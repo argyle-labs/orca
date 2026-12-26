@@ -10,9 +10,6 @@ use std::sync::{Arc, Mutex};
 
 static CTX: Mutex<Option<Arc<ToolCtx>>> = Mutex::new(None);
 
-/// Wire the shared ctx into the process-global slot so the mesh relay can
-/// dispatch directly. Same `Arc` the axum router uses, so all surfaces
-/// share one set of service handles. Idempotent.
 pub fn install(ctx: Arc<ToolCtx>) {
     let mut guard = CTX
         .lock()
@@ -92,7 +89,6 @@ pub(crate) fn reset_for_tests() {
         .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
 }
 
-/// Serializes tests that install/reset the process-global ctx.
 #[cfg(test)]
 pub(crate) async fn test_guard() -> tokio::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();

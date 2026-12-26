@@ -16,9 +16,6 @@ use axum::{
 #[cfg(feature = "server")]
 pub const PEER_HEADER: &str = "x-orca-peer";
 
-/// Marker request extension: the request authenticated with a token that
-/// resolves to no user, so it carries no role. It must never borrow the
-/// ctx's ambient host-operator identity, which is an admin.
 #[cfg(feature = "server")]
 #[derive(Clone, Debug, Copy)]
 pub struct UnboundCaller;
@@ -31,15 +28,9 @@ use std::time::Duration;
 use contract::ToolCtx;
 use tool_registry::{ErasedTool, value_to_text, with_id};
 
-// ── Cache ────────────────────────────────────────────────────────────────────
-
 struct ToolCache {
-    /// Stable order from inventory walk; used for `mcp_definitions` /
-    /// `names` / `role_table` so output is deterministic per build.
     ordered: &'static [Box<dyn ErasedTool>],
-    /// Name → index into `ordered`. `dispatch` and friends look up here.
     by_name: HashMap<&'static str, usize>,
-    /// One message per id claimed by two tools.
     id_conflicts: Vec<String>,
 }
 
@@ -81,7 +72,6 @@ fn index_ids(ordered: &[Box<dyn ErasedTool>]) -> (HashMap<&'static str, usize>, 
     (by_id, conflicts)
 }
 
-/// Fails, naming both tools, when two registered tools share an id.
 pub fn validate_tool_ids() -> Result<()> {
     conflicts_to_result(&cache().id_conflicts)
 }
@@ -101,24 +91,8 @@ pub(crate) fn find(name: &str) -> Option<&'static dyn ErasedTool> {
         .map(AsRef::as_ref)
 }
 
-// ── Dynamic (loaded-plugin) fallback hook ──────────────────────────────────────
-//
-// `dispatch` knows only the statically-linked `inventory` registry. Runtime
-// subprocess plugins live in `plugin-loader`'s registry, which `dispatch` cannot
-// depend on (plugin-loader → dispatch). To keep one tool namespace across REST
-// / MCP / CLI without a dependency cycle, the host installs a *fallback* here
-// at startup: a synchronous `(name, args) -> Option<Result<Value>>` that returns
-// `Some` iff a loaded plugin owns the name. `dispatch` consults it on a miss.
-// This inverts the dependency — `dispatch` holds a fn pointer the server wires —
-// rather than re-exporting plugin-loader.
-
-/// Returns `Some(result)` iff a dynamically-loaded plugin owns `name`. The
-/// identity a plugin may act for is the ctx's verified caller
-/// ([`ToolCtx::verified_caller`]), never the host operator.
 type DynamicInvoker = dyn Fn(&str, &Value, &ToolCtx) -> Option<Result<Value>> + Send + Sync;
 
-/// Returns the JSON tool defs (`{name, description, input_schema, output_schema}`)
-/// of every dynamically-loaded plugin, for merging into list surfaces.
 type DynamicDefs = dyn Fn() -> Vec<Value> + Send + Sync;
 
 static DYNAMIC_INVOKER: OnceLock<Box<DynamicInvoker>> = OnceLock::new();
@@ -153,9 +127,6 @@ fn invoke_permits(threads: std::num::NonZeroUsize) -> Arc<tokio::sync::Semaphore
     Arc::clone(PERMITS.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(threads.get()))))
 }
 
-/// Run blocking `f` on its own thread, holding a permit from `permits` for the
-/// thread's whole life so a hung call keeps counting against the cap. Only the
-/// wait for a permit is bounded, by `permit_wait`.
 async fn run_off_worker<T: Send + 'static>(
     permits: Arc<tokio::sync::Semaphore>,
     permit_wait: Duration,
@@ -173,7 +144,6 @@ async fn run_off_worker<T: Send + 'static>(
         .name("plugin-invoke".into())
         .spawn(move || {
             let _permit = permit;
-            // A dropped receiver means the caller went away; nothing to report.
             tx.send(span.in_scope(f)).ok();
         })
         .map_err(|e| anyhow::anyhow!("spawn plugin invoke thread: {e}"))?;
@@ -181,13 +151,10 @@ async fn run_off_worker<T: Send + 'static>(
         .map_err(|_| anyhow::anyhow!("plugin invoke thread panicked"))
 }
 
-/// JSON tool defs contributed by loaded plugins. Empty when no fallback
-/// is installed.
 pub fn dynamic_tool_defs() -> Vec<Value> {
     DYNAMIC_DEFS.get().map(|f| f()).unwrap_or_default()
 }
 
-/// True iff a loaded plugin owns `name` (via the installed fallback).
 #[must_use]
 pub fn dynamic_owns(name: &str) -> bool {
     dynamic_tool_defs()
@@ -195,33 +162,10 @@ pub fn dynamic_owns(name: &str) -> bool {
         .any(|d| d.get("name").and_then(|n| n.as_str()) == Some(name))
 }
 
-// ── Ambient inputs (surface-parity) ────────────────────────────────────────────
-//
-// Peer-dispatch and correlation-id are *ambient* tool inputs: they ride
-// alongside a tool's own args on every surface, delivered by whatever channel
-// that transport offers — CLI global `--peer` flag, REST `X-Orca-Peer` /
-// `x-correlation-id` headers, and (on JSON-RPC, which has no header/flag
-// channel for a tool call) reserved keys inside the MCP `arguments` object.
-// They are stripped before the tool's typed `Args` deserialization and folded
-// onto `ToolCtx`, so the universal macro-emitted peer-dispatch stanza fires for
-// EVERY `remote_ok` tool with zero per-tool code. This keeps MCP at full parity
-// with CLI/REST automatically — a new `#[orca_tool]` is peer-dispatchable on all
-// three surfaces the moment it exists.
-
-/// Reserved MCP `arguments` key carrying a remote peer hostname. Mirrors the
-/// REST `X-Orca-Peer` header and the CLI `--peer` flag.
 pub const AMBIENT_PEER_KEY: &str = "peer";
-/// Optional target-system argument on plugin and unit ops: the system's UUID.
-/// Resolved and routed by [`dispatch`]; stripped before the op runs unless the
-/// op's own schema declares it.
 pub const SYSTEM_ID_KEY: &str = "systemId";
-/// Reserved MCP `arguments` key carrying a correlation id. Mirrors the REST
-/// `x-correlation-id` header.
 pub(crate) const AMBIENT_CORRELATION_KEY: &str = "correlation_id";
 
-/// A caller-supplied peer selector. Absent is `None`; a blank or non-string
-/// value is refused, since reading it as "no peer" would run the call locally
-/// when the caller asked for somewhere else.
 pub(crate) fn peer_selector(
     raw: Option<&Value>,
 ) -> std::result::Result<Option<String>, contract::OrcaError> {
@@ -255,8 +199,6 @@ pub fn take_ambient(mut args: Value) -> std::result::Result<Ambient, contract::O
     Ok((args, peer, correlation_id))
 }
 
-/// Removes the ambient `correlation_id` key from an args object, returning its
-/// trimmed value when it is a non-blank string.
 fn take_correlation_id(args: &mut Value) -> Option<String> {
     args.as_object_mut()?
         .remove(AMBIENT_CORRELATION_KEY)
@@ -264,10 +206,6 @@ fn take_correlation_id(args: &mut Value) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// Advertise the ambient `peer` property on an MCP `inputSchema` for a
-/// peer-dispatchable (`remote_ok`) tool, so clients discover that any tool can
-/// be aimed at a mesh peer. Local-only tools are left untouched — they reject a
-/// peer target by design. Idempotent: never overrides a tool's own field.
 fn advertise_ambient(mut schema: Value, remote_ok: bool) -> Value {
     if !remote_ok {
         return schema;
@@ -287,8 +225,6 @@ fn advertise_ambient(mut schema: Value, remote_ok: bool) -> Value {
     schema
 }
 
-/// Advertise the optional [`SYSTEM_ID_KEY`] target on a plugin/unit op schema.
-/// Never overrides an op's own field of that name.
 pub(crate) fn advertise_system(mut schema: Value) -> Value {
     let Some(obj) = schema.as_object_mut() else {
         return schema;
@@ -307,8 +243,6 @@ pub(crate) fn advertise_system(mut schema: Value) -> Value {
     schema
 }
 
-/// True when an op's own input schema has a `systemId` field, so the value is
-/// the op's argument rather than a routing target.
 pub(crate) fn declares_system(name: &str) -> bool {
     let has = |schema: Option<&Value>| {
         schema
@@ -329,9 +263,6 @@ pub(crate) fn declares_system(name: &str) -> bool {
             .is_some_and(|op| has(Some(&op.input_schema)))
 }
 
-/// Pull a `systemId` target out of `args` and resolve it against the mesh
-/// roster. `Ok(None)` means run here (absent, or names this system);
-/// `Ok(Some(id))` is the remote system's machine id to forward to.
 async fn take_system_target(name: &str, args: &mut Value, ctx: &ToolCtx) -> Result<Option<String>> {
     if args.get(SYSTEM_ID_KEY).is_none() || declares_system(name) {
         return Ok(None);
@@ -374,9 +305,6 @@ pub fn dispatchable(name: &str, args: &Value) -> bool {
         || args.get(SYSTEM_ID_KEY).is_some()
 }
 
-// ── MCP ──────────────────────────────────────────────────────────────────────
-
-/// Build the JSON array for `tools/list`.
 pub fn mcp_definitions() -> Vec<Value> {
     let mut defs: Vec<Value> = cache()
         .ordered
@@ -391,9 +319,6 @@ pub fn mcp_definitions() -> Vec<Value> {
             })
         })
         .collect();
-    // Merge dynamically-loaded plugin tools so `tools/list` surfaces
-    // them alongside the static registry. `dynamic_tool_defs` carries the
-    // plugin manifest shape (`input_schema`); remap to MCP's `inputSchema`.
     for d in dynamic_tool_defs() {
         let name = d.get("name").and_then(Value::as_str);
         defs.push(with_id(
@@ -409,12 +334,8 @@ pub fn mcp_definitions() -> Vec<Value> {
         ));
     }
     defs.extend(peer_tool_defs(&defs));
-    // Merge the live, plugin-driven unit surface (unit.<kind>.<verb|action>),
-    // built from the current provider catalog — already in MCP `inputSchema` shape.
     defs.extend(crate::unit_surface::unit_mcp_defs());
-    // The two fixed diagnostics ops (diagnostics.diagnose / .repair).
     defs.extend(crate::diagnostics_surface::diagnostics_mcp_defs());
-    // The three fixed UPS ops (ups.state / .config / .configure).
     defs.extend(crate::ups_surface::ups_mcp_defs());
     defs.extend(crate::tunnel_surface::tunnel_mcp_defs());
     defs.extend(crate::vpn_surface::vpn_mcp_defs());
@@ -449,8 +370,6 @@ pub fn tool_manifest_json() -> String {
     tool_registry::registered_manifest_json()
 }
 
-/// Dispatch a `tools/call` by name, returning a structured JSON value.
-/// Returns `Err` for unknown tool names.
 pub async fn dispatch(name: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
     if tool_registry::dry_run_requested(&args)? {
         let result = dispatch_inner(name, args.clone(), ctx).await?;
@@ -504,8 +423,6 @@ pub(crate) fn init_dispatcher() -> Result<()> {
 static CORE_VERB_KEY: OnceLock<contract::invocation_scope::CoreVerbKey> = OnceLock::new();
 
 pub fn init() -> std::result::Result<(), contract::invocation_scope::KeyStolen> {
-    // Serializes check-then-claim so concurrent callers can't both see an empty
-    // cell and have the loser's `claim()` report the key as stolen.
     static INIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = INIT
         .lock()
@@ -547,8 +464,6 @@ fn core_verb(
     Some(key.chained(verb, ctx.call_chain().to_vec(), ctx.call_budget().cloned()))
 }
 
-// `dynamic_dispatch` runs before these surfaces, so a plugin tool of the same
-// name would take the call and ignore `dryRun`.
 fn fixed_surface_dry_run_ok(name: &str) -> bool {
     (crate::unit_surface::unit_dry_run_ok(name)
         || crate::tunnel_surface::tunnel_dry_run_ok(name)
@@ -668,14 +583,8 @@ async fn dispatch_fixed_surfaces(name: &str, args: Value, ctx: &ToolCtx) -> Resu
     forward_unknown_to_peer(name, args, ctx).await
 }
 
-/// Role check for the non-static surfaces, mirroring the one `run_json`
-/// applies to static tools, so a surface that skips its own gate still cannot
-/// reach a plugin/unit/diagnostics/UPS body. A name with no local role is
-/// left to the peer forward, whose recipient authorizes it.
 fn authorize_fallback(name: &str, ctx: &ToolCtx) -> Result<()> {
     authorize_fallback_role(name, ctx)?;
-    // After the role check, so only a caller who already holds the role can
-    // learn that a second factor is what stands between them and the tool.
     if crate::tool_roles::second_factor_missing(
         crate::tool_roles::requires_fresh_second_factor(name),
         ctx,
@@ -723,10 +632,6 @@ fn authorize_fallback_role(name: &str, ctx: &ToolCtx) -> Result<()> {
     .into())
 }
 
-/// Router-level peer pass-through for a tool this host does not have. Only
-/// fires when `ctx.peer()` names an explicit peer; otherwise the call is a
-/// genuine unknown-tool error. Strips the ambient `peer` key from the forwarded
-/// args so the recipient runs the tool LOCALLY instead of bouncing it onward.
 async fn forward_unknown_to_peer(name: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
     let Some(peer) = ctx
         .peer()
@@ -745,11 +650,6 @@ fn peer_owner(name: &str, ctx: &ToolCtx) -> Option<String> {
     crate::peer_tools::owners(name).into_iter().next()
 }
 
-/// Runs `verb` on system `system_id` over the mesh as the current caller. For
-/// core crates only: plugins reach other systems through the toolkit.
-///
-/// A call that arrived relayed from a peer is never forwarded again, so two
-/// systems that each think the other owns something cannot bounce it forever.
 #[cfg(feature = "core")]
 pub async fn run_on_system(
     system_id: &str,
@@ -767,8 +667,6 @@ pub async fn run_on_system(
     forward_to_peer(system_id, verb, args, ctx).await
 }
 
-/// Runs tool `name` on system `peer` over the mesh as the current caller — the
-/// path an explicit `peer` takes — and returns its output.
 pub(crate) async fn forward_to_peer(
     peer: &str,
     name: &str,
@@ -783,9 +681,6 @@ pub(crate) async fn forward_to_peer(
     let dry_run = tool_registry::dry_run_requested(&args)?;
     if let Some(obj) = args.as_object_mut() {
         obj.remove(AMBIENT_PEER_KEY);
-        // Only a tool this host knows as execute-gated gets the explicit
-        // opt-in; a gated plugin loaded solely on the peer plans unless told.
-        // A dry run must never carry `execute`, or an older gate applies it.
         if crate::tool_roles::plugin_execute_gated(name) {
             obj.remove(contract::plan::EXECUTE_FIELD);
             if !dry_run {
@@ -813,18 +708,13 @@ pub(crate) async fn forward_to_peer(
     Ok(result)
 }
 
-/// Dispatch and render the result as plain text. MCP + CLI use this; REST
-/// uses `dispatch` directly so it gets the structured JSON.
 pub async fn dispatch_text(name: &str, args: Value, ctx: &ToolCtx) -> Result<String> {
     let value = dispatch(name, args, ctx).await?;
     Ok(value_to_text(&value))
 }
 
-// ── HTTP / REST ──────────────────────────────────────────────────────────────
-
 #[cfg(feature = "server")]
 pub fn axum_router(ctx: Arc<ToolCtx>) -> Router {
-    // Single wildcard route — the path segment is the tool name.
     Router::new()
         .route("/{name}", post(http_dispatch))
         .with_state(ToolHttpState { ctx })
@@ -874,19 +764,7 @@ async fn http_dispatch(
         )
     })?;
     apply_dry_run_query(&query, &mut args).map_err(|e| orca_error_response(&e))?;
-    // Per-request identity + peer-routing overlay. Both come off the shared
-    // ctx via clone-and-mutate so the base ctx stays immutable across
-    // concurrent requests. Caller swap: auth middleware → real user identity
-    // for caller-token minting on any mesh/exec the tool fires. Peer swap:
-    // `X-Orca-Peer: <hostname>` header → universal peer-dispatch trigger,
-    // same pathway as the CLI `--peer` flag.
-    //
-    // Peer is resolved BEFORE the unknown-tool guard: a tool this host never
-    // loaded (a peer-only plugin) is not a 404 when an explicit peer is named
-    // — `dispatch` forwards it over the mesh. Only 404 when it is unknown AND
-    // no peer was given.
     let peer = request_peer(&headers, &mut args).map_err(|e| orca_error_response(&e))?;
-    // Always stripped from the body, as on MCP; the header wins when both are set.
     let body_correlation_id = take_correlation_id(&mut args);
     let correlation_id = headers
         .get("x-correlation-id")
@@ -895,8 +773,6 @@ async fn http_dispatch(
         .filter(|s| !s.is_empty())
         .map(String::from)
         .or(body_correlation_id);
-    // Unknown-tool guard, deferred until after peer resolution: a peer-only
-    // tool forwards over the mesh; a genuinely unknown local call 404s.
     if peer.is_none() && !dispatchable(&name, &args) {
         let oe = contract::OrcaError::not_found(format!("unknown tool: {name}"))
             .with_code("tool.unknown");
@@ -975,9 +851,6 @@ fn request_peer(
     }
 }
 
-/// Fold the `?dryRun=` query opt-in into the args so the gate, the refusal
-/// and peer forwarding all see one value. Only `true`/`false` parse, and a
-/// body `dryRun` that disagrees is refused rather than one silently winning.
 #[cfg(feature = "server")]
 fn apply_dry_run_query(
     query: &[(String, String)],
@@ -1017,9 +890,6 @@ fn apply_dry_run_query(
     }
 }
 
-/// The classified error behind `e`, if any. `downcast_ref` sees through anyhow
-/// context layers, including one that is itself the `OrcaError`; the chain walk
-/// finds one held as a std `source()`.
 #[cfg(any(feature = "server", test))]
 fn find_orca_error(e: &anyhow::Error) -> Option<&contract::OrcaError> {
     e.downcast_ref::<contract::OrcaError>().or_else(|| {
@@ -1037,16 +907,11 @@ fn orca_error_response(oe: &contract::OrcaError) -> (StatusCode, Json<Value>) {
     (status, Json(body))
 }
 
-// ── Introspection ────────────────────────────────────────────────────────────
-
-/// Returns all registered tool names — used to build CLI help text.
 #[must_use]
 pub fn names() -> Vec<&'static str> {
     cache().ordered.iter().map(|t| t.name()).collect()
 }
 
-/// Names of every registered tool whose `OrcaToolDef::REMOTE_OK` is true.
-/// Used to populate the static allowlist for `mesh/exec` dispatch.
 #[must_use]
 pub fn remote_ok_names() -> Vec<&'static str> {
     cache()
@@ -1067,9 +932,6 @@ pub fn local_only_names() -> Vec<&'static str> {
         .collect()
 }
 
-/// `(name, required_role)` pairs for every registered tool. Used to install
-/// the process-global role lookup the REST middleware consults to gate
-/// `/api/v1/*` invocations.
 #[must_use]
 pub fn role_table() -> Vec<(&'static str, &'static str)> {
     cache()
@@ -1079,7 +941,6 @@ pub fn role_table() -> Vec<(&'static str, &'static str)> {
         .collect()
 }
 
-/// Required role for a single tool, or `None` if no such tool is registered.
 #[must_use]
 pub fn required_role(name: &str) -> Option<&'static str> {
     find(name).map(ErasedTool::required_role)
@@ -1130,9 +991,6 @@ pub fn second_factor_names() -> Vec<&'static str> {
         .collect()
 }
 
-/// Names of every registered tool that is execute-gated — i.e. executes by
-/// default and plans under `dryRun`. Lets a surface (and the conformance test)
-/// enumerate them without walking the inventory.
 #[must_use]
 pub fn execute_gated_names() -> Vec<&'static str> {
     cache()
@@ -1143,8 +1001,6 @@ pub fn execute_gated_names() -> Vec<&'static str> {
         .collect()
 }
 
-/// Names of every registered ungated tool that honours `dryRun` in its own
-/// body.
 #[must_use]
 pub fn dry_run_aware_names() -> Vec<&'static str> {
     cache()
@@ -1155,8 +1011,6 @@ pub fn dry_run_aware_names() -> Vec<&'static str> {
         .collect()
 }
 
-/// Names of every registered tool that clears its apply opt-ins before a dry
-/// run is forwarded to a peer.
 #[must_use]
 pub fn dry_run_neutralized_names() -> Vec<&'static str> {
     cache()
@@ -1167,32 +1021,22 @@ pub fn dry_run_neutralized_names() -> Vec<&'static str> {
         .collect()
 }
 
-/// Whether a statically-linked (inventory) tool with this name exists. Used by
-/// the runtime plugin loader to reject a plugin tool that would shadow a
-/// built-in one.
 #[must_use]
 pub fn tool_exists(name: &str) -> bool {
     find(name).is_some()
 }
-
-// ── CLI ──────────────────────────────────────────────────────────────────────
 
 #[must_use]
 pub fn clap_command() -> clap::Command {
     crate::cli::build_root(clap::Command::new("orca"))
 }
 
-/// How the CLI passes arguments to a tool.
 #[derive(Debug)]
 pub enum CliArgs {
-    /// `--json '{"mode":"hybrid"}'`
     Json(String),
-    /// `mode=hybrid enabled=true`
     Pairs(Vec<String>),
 }
 
-/// Execute a tool by name, accepting args as a JSON string or `key=value`
-/// pairs. Used by `orca exec <name> [--json '{...}' | key=value ...]`.
 pub async fn cli_dispatch(name: &str, raw_args: CliArgs, ctx: &ToolCtx) -> Result<String> {
     let args_json = match raw_args {
         CliArgs::Json(s) => {
@@ -1350,13 +1194,6 @@ fn snake_case(key: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    //! Unit tests for the free-fn dispatchers.
-    //!
-    //! The process-global cache is shared across tests and built from the
-    //! `inventory` slice of this binary. This crate ships no `#[orca_tool]`
-    //! definitions, so the cache is empty in unit tests — the inventory
-    //! walk + populated-dispatch path is exercised in `fleet::inventory_tests`
-    //! where every domain crate is linked in.
     use super::*;
     use anyhow::Result;
     use async_trait::async_trait;
@@ -1474,9 +1311,6 @@ mod tests {
         }
         assert!(inp.to_string().contains('a') && inp.to_string().contains('b'));
 
-        // Exercise the schema methods on EchoTool too, so the
-        // `ToolWrapper<EchoTool>` / `schema_for::<EchoArgs>` monomorphizations
-        // are executed, not just compiled.
         let echo = ToolWrapper::<EchoTool>(PhantomData);
         let echo_erased: &dyn ErasedTool = &echo;
         assert!(echo_erased.input_schema().is_object());
@@ -1521,8 +1355,6 @@ mod tests {
                 args: Value,
                 _origin: contract::RemoteCallOrigin,
             ) -> Result<Value> {
-                // Echo back what would go on the wire so the test can assert
-                // the peer key was stripped before forwarding.
                 Ok(serde_json::json!({ "peer": peer, "tool": tool, "args": args }))
             }
         }
@@ -1541,7 +1373,6 @@ mod tests {
         .unwrap();
         assert_eq!(out["peer"], "node-14");
         assert_eq!(out["tool"], "proxmox.cluster_list");
-        // Ambient peer key stripped so the recipient runs it locally (no bounce).
         assert!(
             out["args"].get("peer").is_none(),
             "peer key must be stripped"
@@ -1644,7 +1475,6 @@ mod tests {
     #[tokio::test]
     async fn dispatch_system_id_local_runs_here() {
         let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
-        // Local target → not forwarded; no local owner, so it is unknown here.
         let err = dispatch(
             "docker.ps",
             serde_json::json!({ "systemId": LOCAL_ID }),
@@ -1729,8 +1559,6 @@ mod tests {
         ctx.register_service(svc);
         ctx.set_peer(Some("node-14".into()));
 
-        // A plugin tool loaded here is refused even with a peer named: this
-        // host knows it does not honour `dryRun`.
         let name = FAKE_PLUGIN_TOOL;
         let err = dispatch(name, serde_json::json!({"id": "u-1", "dryRun": true}), &ctx)
             .await
@@ -1835,7 +1663,6 @@ mod tests {
     #[tokio::test]
     async fn dispatch_unknown_tool_without_peer_still_errors() {
         let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
-        // No peer + no transport → genuine unknown-tool error, not a forward.
         let err = dispatch("proxmox.cluster_list", serde_json::json!({}), &make_ctx())
             .await
             .unwrap_err();
@@ -1884,8 +1711,6 @@ mod tests {
 
     #[tokio::test]
     async fn cli_dispatch_pair_args_parse_into_typed_struct() {
-        // Build an args map exactly the way CliArgs::Pairs would and prove
-        // numeric coercion picks i64 over string.
         let pairs = CliArgs::Pairs(vec!["a=5".into(), "b=3".into()]);
         let CliArgs::Pairs(p) = &pairs else {
             panic!("pairs")
@@ -2015,8 +1840,6 @@ mod tests {
 
     #[test]
     fn cli_args_pairs_constructor_round_trips() {
-        // CliArgs is opaque from outside the crate; this proves both
-        // variants enumerate cleanly inside.
         match CliArgs::Json("{}".into()) {
             CliArgs::Json(s) => assert_eq!(s, "{}"),
             CliArgs::Pairs(_) => panic!(),
@@ -2029,8 +1852,6 @@ mod tests {
 
     #[test]
     fn clap_command_builds_top_level_orca_root() {
-        // Empty inventory → no subcommands, but the root command still has
-        // the right name + about line.
         let cmd = clap_command();
         assert_eq!(cmd.get_name(), "orca");
     }
@@ -2050,7 +1871,6 @@ mod tests {
         .unwrap();
         assert_eq!(peer.as_deref(), Some("host-a"));
         assert_eq!(cid.as_deref(), Some("abc-123"));
-        // Reserved keys removed so they never reach the tool's typed Args.
         assert_eq!(clean, json!({ "secure": true }));
     }
 
@@ -2140,7 +1960,6 @@ mod tests {
         assert!(peer.is_none());
         assert!(cid.is_none());
         assert_eq!(clean, json!({ "x": 1 }));
-        // Non-object args pass through untouched.
         let (clean2, peer2, cid2) = take_ambient(json!("scalar")).unwrap();
         assert_eq!(clean2, json!("scalar"));
         assert!(peer2.is_none() && cid2.is_none());
@@ -2170,7 +1989,6 @@ mod tests {
             with["properties"]["peer"].is_object(),
             "remote_ok tool must advertise `peer`"
         );
-        // local_only: schema untouched.
         let without = advertise_ambient(base, false);
         assert!(without["properties"].get("peer").is_none());
     }
@@ -2179,7 +1997,6 @@ mod tests {
     fn advertise_ambient_never_overrides_a_tools_own_field() {
         let base = json!({ "type": "object", "properties": { "peer": { "type": "integer" } } });
         let out = advertise_ambient(base, true);
-        // A tool that already declares `peer` keeps its own shape.
         assert_eq!(out["properties"]["peer"]["type"], "integer");
     }
 
@@ -2250,8 +2067,6 @@ mod tests {
     #[test]
     fn mcp_definitions_returns_a_vec_even_when_empty() {
         let _registry = crate::UNIT_REGISTRY_LOCK.blocking_lock();
-        // Empty inventory in this test binary: should still be a Vec, not
-        // panic.
         let defs = mcp_definitions();
         assert!(defs.is_empty() || defs.iter().all(Value::is_object));
     }
@@ -2412,14 +2227,11 @@ mod tests {
 
     const FAKE_PLUGIN_TOOL: &str = "rest_fallback_test_plugin.adopt";
 
-    /// Callers the fake plugin saw, by username (`None` = no caller).
     static SEEN: std::sync::Mutex<Vec<Option<String>>> = std::sync::Mutex::new(Vec::new());
     static SEEN_LOCAL: std::sync::Mutex<Vec<bool>> = std::sync::Mutex::new(Vec::new());
 
-    /// Args the fake plugin saw.
     static SEEN_ARGS: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
 
-    /// Serializes the tests that clear and read `SEEN` / `SEEN_ARGS`.
     static SEEN_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     fn install_fake_plugin() {
@@ -2825,7 +2637,6 @@ mod tests {
 
     const GATED_PLUGIN_TOOL: &str = "rest_fallback_test_plugin.gated";
 
-    /// Args the execute-gated fake plugin tool received.
     static GATED_SEEN: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
 
     const SHADOW_TUNNEL_TOOL: &str = "tunnel.apply";
@@ -3225,8 +3036,6 @@ mod tests {
 
     const NESTED_RUNTIME_TOOL: &str = "rest_fallback_test_plugin.nested_block_on";
 
-    /// A plugin invoke that blocks on its own runtime must not run on an async
-    /// worker, where a nested `block_on` panics.
     #[cfg(feature = "in-process")]
     #[tokio::test(flavor = "multi_thread")]
     async fn plugin_invoke_that_blocks_on_a_runtime_runs_off_the_async_worker() {
@@ -3282,7 +3091,6 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(out, 7);
-        // The permit drops with the thread, just after it sends.
         let _permit = tokio::time::timeout(Duration::from_secs(5), permits.acquire())
             .await
             .unwrap()
@@ -3331,9 +3139,6 @@ mod tests {
         }
     }
 
-    /// The daemon's shared ctx carries the host operator. A plugin must see
-    /// only the identity a surface verified for the request, so the host
-    /// operator never rides an `Invoke`.
     #[tokio::test]
     async fn plugin_invoke_carries_the_verified_caller_never_the_host_operator() {
         let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
@@ -3422,7 +3227,6 @@ mod tests {
         };
 
         SEEN.lock().unwrap().clear();
-        // No per-request identity: the shared-ctx fallback branch.
         let resp = router.clone().oneshot(post()).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         let mut with_user = post();
@@ -3436,9 +3240,6 @@ mod tests {
         assert!(!seen.contains(&Some("host_admin".into())), "{seen:?}");
     }
 
-    /// A legacy or orphaned token resolves no user. Forwarding its call to a
-    /// peer must carry no caller, so the peer refuses any role-gated tool,
-    /// rather than borrowing the admin host operator from the shared ctx.
     #[cfg(feature = "server")]
     #[tokio::test]
     async fn rest_unbound_caller_forwards_to_a_peer_without_the_host_operator() {
@@ -3492,7 +3293,6 @@ mod tests {
         let resp = router.clone().oneshot(post(true)).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(caller_of(resp).await, Value::Null);
-        // Control: the loopback/in-process path keeps the host operator.
         let resp = router.oneshot(post(false)).await.unwrap();
         assert_eq!(caller_of(resp).await, json!("host_admin"));
     }

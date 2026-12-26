@@ -20,8 +20,6 @@ pub fn vpn_owns(name: &str) -> bool {
     name == SESSION_TOOL || name == PORT_FORWARD_TOOL
 }
 
-/// Both ops spend the provider's stored account credentials, so they require
-/// `admin`.
 #[must_use]
 pub fn vpn_role_pairs() -> Vec<(&'static str, &'static str)> {
     vec![(SESSION_TOOL, "admin"), (PORT_FORWARD_TOOL, "admin")]
@@ -32,7 +30,6 @@ pub fn vpn_mutation_names() -> Vec<&'static str> {
     vec![SESSION_TOOL, PORT_FORWARD_TOOL]
 }
 
-/// The ops that honour `dryRun` in this surface.
 #[must_use]
 pub fn vpn_dry_run_ok(name: &str) -> bool {
     vpn_owns(name)
@@ -54,7 +51,6 @@ pub fn vpn_mcp_defs() -> Vec<Value> {
     ]
 }
 
-/// Route a `vpn.*` call. Returns `None` when `name` isn't one.
 pub async fn vpn_dispatch(name: &str, args: &Value) -> Option<Result<Value>> {
     match name {
         SESSION_TOOL => Some(run_session(args).await),
@@ -104,7 +100,6 @@ async fn run_port_forward(args: &Value) -> Result<Value> {
     serde_json::to_value(pf).map_err(|e| anyhow::anyhow!("encode port forward: {e}"))
 }
 
-/// The top-level `orca vpn` clap command.
 #[must_use]
 pub fn vpn_cli_command() -> clap::Command {
     let body = clap::Arg::new("args")

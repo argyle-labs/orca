@@ -8,17 +8,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
-/// Connection-establishment cap applied to every pooled client (secure and
-/// insecure). Bounds a dead endpoint to a fast failure without capping the
-/// total request — streaming callers ([`RequestBuilder::send_stream`]) need
-/// an unbounded body but still want a bounded *connect*.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// Mirror of the rest plugin's 8 MiB response cap. Larger responses are
-/// rejected with `HttpError::ResponseTooLarge`.
 pub const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 10;
-/// Pinned pools one scope may hold; a new pin evicts that scope's
-/// least-recently-used pool, so one caller cycling pins never evicts another's.
 const MAX_PINNED_POOLS_PER_SCOPE: usize = 8;
 
 #[derive(Debug, Clone, Copy)]
@@ -31,8 +23,6 @@ pub const DEFAULT_MAX_ATTEMPTS: u32 = 3;
 const RETRY_BASE_DELAY: Duration = Duration::from_millis(200);
 const RETRY_MAX_DELAY: Duration = Duration::from_secs(5);
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(30);
-/// Default-deny: the only request headers carried to a different origin on a
-/// redirect. Anything else may be a credential.
 const CROSS_ORIGIN_SAFE_HEADERS: &[&str] =
     &["accept", "accept-language", "user-agent", "content-type"];
 
@@ -150,22 +140,16 @@ struct Inner {
     pinned: std::sync::Mutex<PinnedPools>,
     #[cfg(test)]
     attempts: std::sync::atomic::AtomicUsize,
-    /// When set, retry delays are recorded here instead of slept.
     #[cfg(test)]
     retry_delays: Option<std::sync::Mutex<Vec<Duration>>>,
-    /// When set, each redirect hop advances [`Inner::now`] by this much.
     #[cfg(test)]
     hop_cost: Option<Duration>,
-    /// When set, the timeout handed to each redirect hop is recorded here.
     #[cfg(test)]
     hop_timeouts: Option<std::sync::Mutex<Vec<Option<Duration>>>>,
     #[cfg(test)]
     skew: std::sync::Mutex<Duration>,
 }
 
-/// One lazily built `reqwest::Client`. The build runs on its own thread and
-/// publishes to every waiter, so a dropped caller neither cancels it nor lets a
-/// retry start a second one.
 #[derive(Default)]
 struct Pool {
     client: std::sync::OnceLock<reqwest::Client>,
@@ -183,9 +167,6 @@ enum Built {
     Panicked(String),
 }
 
-/// Client-level transport settings composed into a [`Client`]. These cannot
-/// vary per request (reqwest builds them into the pooled client); per-request
-/// options live on [`RequestBuilder`].
 #[derive(Clone)]
 struct ClientConfig {
     connect_timeout: Duration,
@@ -213,8 +194,6 @@ impl Default for ClientConfig {
     }
 }
 
-/// Composable builder for [`Client`] — start from [`Client::builder`], layer
-/// only the settings you need, then [`build`](ClientBuilder::build).
 #[derive(Default)]
 pub struct ClientBuilder {
     config: ClientConfig,
@@ -227,23 +206,18 @@ impl std::fmt::Debug for ClientBuilder {
 }
 
 impl ClientBuilder {
-    /// Cap connection establishment. Bounds a dead endpoint to a fast failure
-    /// without capping the (possibly streaming) request body; use a short
-    /// value such as `Duration::from_millis(500)` for reachability probes.
     #[must_use]
     pub const fn connect_timeout(mut self, d: Duration) -> Self {
         self.config.connect_timeout = d;
         self
     }
 
-    /// Max idle connections retained per host in the pool.
     #[must_use]
     pub const fn pool_max_idle_per_host(mut self, n: usize) -> Self {
         self.config.pool_max_idle_per_host = n;
         self
     }
 
-    /// How long an idle pooled connection is kept before being dropped.
     #[must_use]
     pub const fn pool_idle_timeout(mut self, d: Duration) -> Self {
         self.config.pool_idle_timeout = d;
@@ -396,8 +370,6 @@ impl Client {
         Self::default()
     }
 
-    /// Compose a client with non-default transport settings (see
-    /// [`ClientBuilder`]). For everything else, prefer [`Client::new`].
     #[must_use]
     pub fn builder() -> ClientBuilder {
         ClientBuilder::default()
@@ -419,10 +391,6 @@ impl Client {
         self.request(reqwest::Method::DELETE, url)
     }
 
-    /// Start a request for an arbitrary method named by string (`"GET"`,
-    /// `"POST"`, custom verbs). The seam the `http.request` capability proxy
-    /// uses to relay a delegating plugin's method without the plugin naming
-    /// `reqwest::Method`. Errors on a malformed method token.
     pub fn request_str(
         &self,
         method: &str,
@@ -484,8 +452,6 @@ impl Client {
         }
     }
 
-    /// Build the pool for `insecure` without sending, bounded by the client's
-    /// own build wait rather than any request's timeout.
     pub(crate) async fn ready(&self, insecure: bool) -> Result<(), HttpError> {
         self.pool(insecure, None).await.map(drop)
     }
@@ -613,9 +579,6 @@ async fn await_build(
     }
 }
 
-/// Publishes the build outcome and clears `building` on every exit of the build
-/// thread, so a thread that dies outside `catch_unwind` leaves the cell empty
-/// and the next caller retries instead of joining a dead receiver.
 struct BuildGuard {
     inner: Arc<Inner>,
     pool: Arc<Pool>,
@@ -808,9 +771,6 @@ enum Body {
     Json(UpstreamJson),
     Form(Vec<(String, String)>),
     Bytes(Vec<u8>, &'static str),
-    /// Raw body with no implied `Content-Type` — the caller's own headers carry
-    /// it (used by the `http.request` capability, which relays a plugin's body
-    /// and Content-Type header verbatim).
     Raw(Vec<u8>),
 }
 
@@ -870,9 +830,6 @@ impl RequestBuilder {
         self.body = Some(Body::Bytes(b, content_type));
         self
     }
-    /// Set a raw body with no implied `Content-Type` (the caller's headers carry
-    /// it). Used by the `http.request` capability to relay a plugin's body
-    /// verbatim.
     #[must_use]
     pub fn raw_body(mut self, b: Vec<u8>) -> Self {
         self.body = Some(Body::Raw(b));
@@ -883,15 +840,11 @@ impl RequestBuilder {
         self.insecure = on;
         self
     }
-    /// Trust only the certificate with this fingerprint. Requires an https URL;
-    /// combining with [`insecure`](Self::insecure) fails with [`HttpError::Build`].
     #[must_use]
     pub const fn pin(mut self, fp: crate::tls_pin::Fingerprint) -> Self {
         self.pin = Some(fp);
         self
     }
-    /// Owner of the pinned pool this request uses (e.g. the calling plugin);
-    /// pool eviction stays within one scope.
     #[must_use]
     pub fn pool_scope(mut self, scope: impl Into<String>) -> Self {
         self.pool_scope = Some(scope.into());
@@ -906,8 +859,6 @@ impl RequestBuilder {
     pub const fn no_timeout(self) -> Self {
         self.timeout(Duration::MAX)
     }
-    /// Override the default 8 MiB response cap. Use for legitimate large
-    /// payloads (binary releases, container images, backup archives).
     #[must_use]
     pub const fn max_body(mut self, n: usize) -> Self {
         self.max_body = Some(n);
@@ -1157,11 +1108,6 @@ impl RequestBuilder {
         Ok(Some(left))
     }
 
-    /// Stream the response body unbuffered. Unlike [`send`](Self::send) /
-    /// [`send_bytes`](Self::send_bytes) this applies **no** `max_body` cap and
-    /// **no** total-request timeout — it is the terminal for SSE / chunked
-    /// upstreams (model token streams, log tails). The caller checks
-    /// [`StreamResponse::status`] and drains [`StreamResponse::bytes_stream`].
     pub async fn send_stream(self) -> Result<StreamResponse, HttpError> {
         let resp = self.dispatch(&[], false).await?;
         let status = resp.status().as_u16();
@@ -1173,9 +1119,6 @@ impl RequestBuilder {
         })
     }
 
-    /// Send and collect the body as raw bytes. Use for binary downloads
-    /// (release assets, checksums, archives). Status / headers / size cap
-    /// behavior mirror [`send`](Self::send).
     pub async fn send_bytes(self) -> Result<BytesResponse, HttpError> {
         let resp = self.dispatch(&[], true).await?;
         let status = resp.status().as_u16();
@@ -1203,13 +1146,6 @@ impl RequestBuilder {
         })
     }
 
-    /// Send and collect the body as raw bytes for **any** status — unlike
-    /// [`send`](Self::send) / [`send_bytes`](Self::send_bytes) a non-2xx status
-    /// is NOT an error; the caller inspects [`BytesResponse::status`] itself.
-    /// This is the terminal a transparent proxy needs (the `http.request`
-    /// capability): it must relay 4xx/5xx to the delegating plugin verbatim so
-    /// the plugin's own client applies its status semantics. The `max_body` cap
-    /// still applies.
     pub async fn send_raw(self) -> Result<BytesResponse, HttpError> {
         let max = self.max_body.unwrap_or(MAX_RESPONSE_BYTES);
         let resp = self.dispatch(&[], true).await?;
@@ -1270,13 +1206,10 @@ pub struct RawRequest {
     pub pool_scope: Option<String>,
 }
 
-/// Response from [`RequestBuilder::send_bytes`]. Body is the raw byte stream.
 #[derive(Debug, Clone)]
 pub struct BytesResponse {
     pub status: u16,
     pub headers: HashMap<String, String>,
-    /// Every header in wire order with repeats kept (`Set-Cookie`); filled by
-    /// [`RequestBuilder::send_raw`] only.
     pub header_pairs: Vec<(String, String)>,
     pub body: Vec<u8>,
 }
@@ -1306,15 +1239,10 @@ impl StreamResponse {
         (200..300).contains(&self.status)
     }
 
-    /// Drain the entire body to a String. For error bodies on a non-2xx
-    /// status — do not use on a long-lived stream you mean to consume chunk
-    /// by chunk (that is what [`bytes_stream`](Self::bytes_stream) is for).
     pub async fn text(self) -> Result<String, HttpError> {
         Ok(self.inner.text().await?)
     }
 
-    /// The unbuffered body as a stream of byte chunks. Each item is one
-    /// transport chunk or a transport error; no `max_body` cap applies.
     pub fn bytes_stream(self) -> impl Stream<Item = Result<Vec<u8>, HttpError>> {
         self.inner
             .bytes_stream()
@@ -1438,7 +1366,6 @@ const BODY_HEADERS: &[&str] = &[
     "content-type",
 ];
 
-/// Scheme, host and effective port; `https://h` and `https://h:443` match.
 fn same_origin(a: &url::Url, b: &url::Url) -> bool {
     a.origin() == b.origin()
 }
@@ -1507,8 +1434,6 @@ fn flatten_headers(h: &reqwest::header::HeaderMap) -> HashMap<String, String> {
 }
 
 #[cfg(test)]
-/// The build thread blocks until the returned sender sends or drops;
-/// `Notify` fires once the outcome is published.
 pub(crate) fn gated_client(
     build_wait: Option<Duration>,
 ) -> (

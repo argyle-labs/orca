@@ -12,7 +12,6 @@ printf '%s\n' "\$@" > "$log"
 STUB
 chmod +x "$stub_dir/codesign"
 
-# shellcheck source=release-lib.sh
 . "$root/scripts/release-lib.sh"
 
 check() {

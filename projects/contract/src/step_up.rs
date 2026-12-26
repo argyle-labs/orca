@@ -1,8 +1,3 @@
-//! Step-up: the extra proof an approval may need beyond a click.
-//!
-//! The requirement is policy (pure, here); the proof comes from a [`StepUp`]
-//! provider that plugs in later (TOTP, WebAuthn, OIDC) without changing callers.
-
 use std::collections::BTreeSet;
 
 use schemars::JsonSchema;
@@ -72,11 +67,9 @@ pub struct UserTwoFactor {
     pub step_up_tools: BTreeSet<String>,
 }
 
-/// Ordered: the effective requirement is the maximum of its sources.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum StepUpRequirement {
     None,
-    /// An explicit approval, but no extra factor.
     Approval,
     StepUp,
 }
@@ -112,9 +105,6 @@ pub fn requirement(
     from_risk.max(from_org).max(from_user)
 }
 
-/// Who is trying to decide an approval or present a factor. Only a bound user
-/// session is a person; the other classes can never satisfy a step-up or
-/// approve a high-risk request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ApprovalCaller {
     User { user_id: String },
@@ -125,11 +115,8 @@ pub enum ApprovalCaller {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StepUpRefusal {
-    /// The caller class may not decide this approval at all.
     CallerNotPermitted,
-    /// A factor is required but this provider cannot supply one.
     FactorUnavailable,
-    /// The presented proof did not verify.
     ProofRejected,
 }
 
@@ -146,8 +133,6 @@ impl std::fmt::Display for StepUpRefusal {
 impl std::error::Error for StepUpRefusal {}
 
 impl ApprovalCaller {
-    /// The user id allowed to decide an approval or present a factor. Service
-    /// tokens, unbound tokens and system callers never qualify.
     pub fn approver(&self) -> Result<&str, StepUpRefusal> {
         match self {
             Self::User { user_id } => Ok(user_id),
@@ -161,13 +146,9 @@ impl ApprovalCaller {
 pub trait StepUp: Send + Sync {
     fn factor(&self) -> Factor;
 
-    /// Check `proof` for `user_id`. Called only once the caller has been
-    /// established as a bound user; use [`verify`] rather than calling directly.
     fn check(&self, user_id: &str, proof: Option<&str>) -> Result<Factor, StepUpRefusal>;
 }
 
-/// Satisfy `required` for `caller`. The caller-class check runs before any
-/// provider, so a provider cannot forget it.
 pub fn verify(
     provider: &dyn StepUp,
     caller: &ApprovalCaller,
@@ -184,8 +165,6 @@ pub fn verify(
     }
 }
 
-/// The default provider: an approval click is enough, so it can satisfy no
-/// step-up.
 #[derive(Debug, Clone, Copy)]
 pub struct NoneProvider;
 

@@ -8,17 +8,8 @@ use reqwest::{
 use std::fmt;
 use std::time::Duration;
 
-/// Shared connect+request timeout for plugin-built HTTP clients. Matches
-/// progenitor's generated default so swapping a typed-client default
-/// constructor for `new_with_client` is behaviour-preserving.
 pub const DEFAULT_TIMEOUT_SECS: u64 = 15;
 
-/// Composable `reqwest::Client` builder for plugin transports.
-///
-/// Holds the set of headers to send by default, a self-signed-cert
-/// allow flag, and a uniform timeout. `build()` produces a
-/// `reqwest::Client` ready to hand to a progenitor-generated
-/// `Client::new_with_client`.
 #[derive(Debug)]
 pub struct ApiClientBuilder {
     headers: HeaderMap,
@@ -39,17 +30,11 @@ impl Default for ApiClientBuilder {
 }
 
 impl ApiClientBuilder {
-    /// New builder with no headers, TLS verification on, default timeout.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Add a default header sent on every request. Marks the value
-    /// sensitive so debug formatting can't leak it. Returns `Err` if the
-    /// header name or value contains bytes that aren't valid in an HTTP
-    /// header (newlines, NULs, etc.) — the caller's config should be
-    /// validated upstream, this is the final wire guard.
     pub fn header(mut self, name: &str, value: impl AsRef<str>) -> Result<Self> {
         let name = HeaderName::from_bytes(name.as_bytes())
             .with_context(|| format!("invalid HTTP header name: {name:?}"))?;
@@ -60,7 +45,6 @@ impl ApiClientBuilder {
         Ok(self)
     }
 
-    /// `Authorization: Bearer <token>` shorthand.
     pub fn bearer(self, token: impl AsRef<str>) -> Result<Self> {
         self.header("authorization", format!("Bearer {}", token.as_ref()))
     }
@@ -82,24 +66,18 @@ impl ApiClientBuilder {
         self.header("authorization", value.expose_secret())
     }
 
-    /// Skip TLS certificate verification. Required for homelab Proxmox
-    /// nodes and any other endpoint behind a self-signed cert.
     #[must_use]
     pub const fn insecure(mut self, on: bool) -> Self {
         self.insecure = on;
         self
     }
 
-    /// Override the connect+request timeout. Defaults to
-    /// `DEFAULT_TIMEOUT_SECS`.
     #[must_use]
     pub const fn timeout(mut self, dur: Duration) -> Self {
         self.timeout = dur;
         self
     }
 
-    /// Persist cookies across requests. Required for session-cookie
-    /// auth flows (e.g. *arr `/login` form post).
     #[must_use]
     pub const fn cookie_store(mut self, on: bool) -> Self {
         self.cookie_store = on;
@@ -195,11 +173,6 @@ fn rebuild(
     reqwest::Response::from(resp)
 }
 
-// ── Credentials ────────────────────────────────────────────────────────────
-
-/// Static API key (e.g. *arr's `config.xml > ApiKey`, ntfy access token).
-/// Wraps the secret in [`Redacted`] so `Debug` never reveals it and memory
-/// is zeroed on drop.
 pub struct ApiKey(Redacted<String>);
 
 impl ApiKey {
@@ -220,8 +193,6 @@ impl fmt::Debug for ApiKey {
     }
 }
 
-/// Browser-style username + password credentials for form-based login
-/// flows (e.g. *arr `/login`). Password is wrapped in [`Redacted`].
 pub struct Credentials {
     pub username: String,
     password: Redacted<String>,
@@ -250,8 +221,6 @@ impl fmt::Debug for Credentials {
             .finish()
     }
 }
-
-// ── Multipart form login ───────────────────────────────────────────────────
 
 #[derive(Debug)]
 pub struct LoginSession {

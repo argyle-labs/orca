@@ -211,9 +211,6 @@ fn detect_format() -> Option<PackageFormat> {
     })
 }
 
-// ── .deb ──────────────────────────────────────────────────────────────────────
-
-/// Map a Rust/host arch string to a Debian architecture name.
 fn deb_arch(arch: &str) -> &str {
     match arch {
         "x86_64" => "amd64",
@@ -319,7 +316,6 @@ fn build_deb(
         anyhow::bail!("dpkg-deb failed");
     }
 
-    // No dpkg-deb — keep staging for manual build.
     let keep = out_dir.join("orca-deb-staging");
     if keep.exists() {
         std::fs::remove_dir_all(&keep)?;
@@ -367,8 +363,6 @@ fn write_deb_metadata(
     Ok(())
 }
 
-// ── .rpm ──────────────────────────────────────────────────────────────────────
-
 fn build_rpm(
     binary: &Path,
     version: &str,
@@ -398,8 +392,6 @@ fn build_rpm(
         let ok = utils::command::new("rpmbuild")
             .args([
                 "-bb",
-                // Sets the package arch; a foreign `BuildArch` in the spec is
-                // rejected by rpmbuild even with `--target`.
                 "--target",
                 arch,
                 "--define",
@@ -471,8 +463,6 @@ fn write_rpm_spec(staging: &Path, rpm_ver: &str, rpm_rel: &str, maintainer: &str
     Ok(())
 }
 
-// ── .apk (Alpine) ─────────────────────────────────────────────────────────────
-
 fn build_apk(binary: &Path, version: &str, arch: &str, out_dir: &Path) -> Result<()> {
     let apk_ver = package_version(&PackageFormat::Apk, version);
     let checksum = sha512_hex(binary)?;
@@ -525,10 +515,6 @@ fn build_apk(binary: &Path, version: &str, arch: &str, out_dir: &Path) -> Result
     Ok(())
 }
 
-// ── PKGBUILD (AUR / Arch) ─────────────────────────────────────────────────────
-
-/// Select the AUR `arch=(...)` tuple. An aarch64 host produces an
-/// aarch64-only package; otherwise both arches are advertised.
 fn aur_archs(arch: &str) -> &'static str {
     if arch == "aarch64" {
         "'aarch64'"
@@ -578,8 +564,6 @@ fn build_pkgbuild(version: &str, arch: &str, out_dir: &Path) -> Result<()> {
     crate::console::say!("  note: replace SKIP checksums before publishing to AUR");
     Ok(())
 }
-
-// ── .pkg (macOS Installer) ────────────────────────────────────────────────────
 
 #[cfg(target_os = "macos")]
 #[derive(Debug, Clone, Copy, Default)]
@@ -702,7 +686,6 @@ fn build_pkg(
         anyhow::bail!("pkgbuild failed");
     }
 
-    // productsign if installer identity provided.
     if let Some(identity) = pkg_sign_identity {
         if utils::path::which("productsign").is_some() {
             let ok = utils::command::new("productsign")
@@ -726,7 +709,6 @@ fn build_pkg(
         crate::console::say_err!("warn: productsign not found — package will be unsigned");
     }
 
-    // Move unsigned pkg to final path.
     std::fs::rename(&unsigned_pkg, &final_pkg)?;
     std::fs::remove_dir_all(&staging)?;
     crate::console::say!("{} {} (unsigned)", "✓".green(), final_pkg.display());
@@ -748,12 +730,8 @@ fn pkg_unsupported() -> Result<()> {
     anyhow::bail!("--format pkg is macOS-only — use deb/rpm/apk/pkgbuild on Linux")
 }
 
-// ── Homebrew formula ──────────────────────────────────────────────────────────
-
 fn build_homebrew(binary: &Path, version: &str, out_dir: &Path) -> Result<()> {
     let sha256 = utils::hash::sha256_file(binary)?;
-    // Homebrew formula: uses the `service` block for launchd instead of
-    // `orca system install`, which keeps Homebrew as the service manager.
     let formula = format!(
         "class Orca < Formula
   desc \"Orca AI daemon\"
@@ -796,15 +774,6 @@ end
     Ok(())
 }
 
-// ── .plg (Unraid plugin manifest) ─────────────────────────────────────────────
-
-/// Build an Unraid plugin manifest (`.plg`). The Unraid plugin manager
-/// downloads the binary referenced by `<URL>` (verifying `<MD5>`), then
-/// runs the inline install script. Removal runs the inline remove
-/// script. This retires the ssh+scp bootstrap and the
-/// "orca daemon dies after rc swap" symptom — see
-/// [[project-unraid-daemon-dies-after-swap]].
-/// Map an arch to the linux GNU target triple used in release URLs.
 fn linux_triple(arch: &str) -> &str {
     match arch {
         "x86_64" => "x86_64-unknown-linux-gnu",
@@ -845,10 +814,6 @@ fn build_plg(
     );
     let md5 = md5_hex(binary)?;
 
-    // Inline install/remove scripts are SHFS-safe — the .plg only writes
-    // to /boot/config/ at install time, and stages a deferred
-    // post-shfs-install.sh that runs after /mnt/user becomes fuse.shfs.
-    // See [[project-orca-plg-poisons-shfs]] for why this matters.
     let install_script = render_plg_install_script();
     let remove_script = render_plg_remove_script();
 
@@ -915,29 +880,6 @@ fn build_plg(
 }
 
 fn render_plg_install_script() -> String {
-    // Runs at plugin install AND at every boot (Unraid plugin manager
-    // iterates /boot/config/plugins/*.plg via rc.local). MUST be
-    // idempotent.
-    //
-    // CRITICAL: .plg fires BEFORE SHFS mounts on boot. Any write to
-    // /mnt/user/* here creates a tmpfs-poisoned mountpoint that prevents
-    // emhttpd from spawning shfs, taking the entire host's shares + NFS
-    // exports + docker offline. See [[project-orca-plg-poisons-shfs]] for
-    // the 2026-06-09 echo incident. So this script only writes to
-    // /boot/config/ (USB) and /usr/local/emhttp/ (RAM) — never /mnt/user.
-    //
-    // Everything lives under the standard Unraid plugin dir
-    // (/usr/local/emhttp/plugins/orca), recreated from this idempotent
-    // script on every boot:
-    //   scripts/rc.orca            — start|stop|restart|status init script
-    //   event/disks_mounted        — rc.orca start (SHFS guaranteed up)
-    //   event/stopping_svcs        — rc.orca stop  (BEFORE shfs unmount)
-    //   event/unmounting_disks     — rc.orca stop  (force backstop)
-    // rc.orca is symlinked to /etc/rc.d/rc.orca (Slackware convention).
-    // emhttpd firing stopping_svcs before unmount is what lets Unraid own
-    // clean startup AND shutdown — the old go-hook path had no stop event,
-    // so the unmanaged daemon held /mnt/user busy at array-stop and forced
-    // UNCLEAN shutdowns. See [[project-orca-unraid-unclean-shutdown]].
     format!(
         r#"#!/bin/bash
 set -e
@@ -1161,9 +1103,6 @@ esac
 "#;
 
 const fn render_plg_remove_script() -> &'static str {
-    // Stop the daemon via rc.orca (fall back to a direct kill if it's
-    // already gone), then tear down the emhttp plugin dir, the rc.d
-    // symlink, the legacy go-hook, and the USB plugin dir.
     r#"#!/bin/bash
 PLUGIN=/boot/config/plugins/orca
 EMHTTP=/usr/local/emhttp/plugins/orca
@@ -1196,17 +1135,11 @@ echo "orca removed (appdata preserved)"
 }
 
 fn md5_hex(path: &Path) -> Result<String> {
-    // md5 is used here because Unraid's plugin manager verifies the
-    // FILE block with an MD5 entity — not our choice. The hash is
-    // checksum-only (collision-resistance isn't needed for upstream-
-    // signed CDNs); sha256 isn't accepted by the plugin manager.
     use md5::Digest;
     let buf = std::fs::read(path)?;
     let hash = md5::Md5::new().chain_update(&buf).finalize();
     Ok(utils::hash::hex_encode(&hash))
 }
-
-// ── helpers ───────────────────────────────────────────────────────────────────
 
 fn write_script(path: &Path, content: &str) -> Result<()> {
     std::fs::write(path, content)?;
@@ -1254,7 +1187,6 @@ fn find_file_ext(dir: &Path, ext: &str) -> Result<Option<PathBuf>> {
         if path.is_file() && path.extension().and_then(|s| s.to_str()) == Some(ext) {
             return Ok(Some(path));
         }
-        // rpmbuild puts .rpm files in arch subdirs — recurse one level.
         if path.is_dir()
             && let Some(found) = find_file_ext(&path, ext)?
         {
@@ -1347,7 +1279,6 @@ mod tests {
         let s = std::fs::read_to_string(dir.path().join("PKGBUILD")).unwrap();
         assert!(s.contains("orca system install --execute --service-user orca"));
         assert!(s.contains("orca system uninstall --execute"));
-        // `system bootstrap` was folded into `system install` — must not reappear.
         assert!(!s.contains("system bootstrap"));
     }
 
@@ -1359,8 +1290,6 @@ mod tests {
         assert!(s.contains("class Orca < Formula"));
         assert!(s.contains("service do"));
         assert!(s.contains("brew services"));
-        // Formula uses brew services + post_install bootstrap; the legacy
-        // `daemon install` surface no longer exists.
         assert!(!s.contains("daemon install"));
     }
 
@@ -1381,13 +1310,9 @@ mod tests {
         assert!(s.starts_with("<?xml"));
         assert!(s.contains("<!DOCTYPE PLUGIN"));
         assert!(s.contains("<!ENTITY version   \"0.0.6-rc.17\">"));
-        // Binary URL must point at the LEGACY unversioned asset name that
-        // release-lib.sh actually publishes — the versioned form was never an
-        // uploaded asset and 404'd on every `plugin install`.
         assert!(s.contains("releases/download/v0.0.6-rc.17/orca-x86_64-unknown-linux-gnu"));
         assert!(!s.contains("orca-0.0.6-rc.17-x86_64-unknown-linux-gnu"));
         assert!(s.contains("Method=\"remove\""));
-        // md5 of "fake binary contents"
         let expected = {
             use md5::Digest;
             let h = md5::Md5::new()
@@ -1401,36 +1326,22 @@ mod tests {
     #[test]
     fn plg_install_script_installs_event_hooks_and_migrates_go_hook() {
         let s = render_plg_install_script();
-        // Everything lives under the standard Unraid plugin dir.
         assert!(s.contains("/usr/local/emhttp/plugins/orca"));
         assert!(s.contains("$EMHTTP/event/disks_mounted"));
         assert!(s.contains("$EMHTTP/event/stopping_svcs"));
         assert!(s.contains("$EMHTTP/event/unmounting_disks"));
         assert!(s.contains("$EMHTTP/scripts/rc.orca"));
-        // rc.orca is exposed as an /etc/rc.d init script (Slackware convention).
         assert!(s.contains("ln -sf \"$EMHTTP/scripts/rc.orca\" \"$RCD\""));
-        // Event hooks delegate to the rc.orca init script.
         assert!(s.contains("/etc/rc.d/rc.orca start"));
         assert!(s.contains("/etc/rc.d/rc.orca stop"));
-        // The embedded rc.orca carries the real start logic.
         assert!(s.contains("useradd"));
         assert!(s.contains("system install --execute --service-user"));
-        // HOME must be preserved across `runuser` (was the 2026-06-02 bug).
         assert!(s.contains("runuser -u $USER -- env HOME="));
         assert!(s.contains("while true"));
         assert!(s.contains("respawning in 1s"));
-        // Daemon runs under `setsid --wait` so a `system update` self-SIGTERM is
-        // confined to the daemon's session and cannot kill the wrapper — the bug
-        // that twice left Unraid hosts dead. See [[self-update-kills-unraid-wrapper]].
         assert!(s.contains("setsid --wait runuser -u $USER -- env HOME="));
-        // SHFS-safe: re-check before touching /mnt/user — see
-        // [[project-orca-plg-poisons-shfs]].
         assert!(s.contains("findmnt -t fuse.shfs /mnt/user"));
-        // orca is symlinked onto PATH so `orca <cmd>` works from a non-login
-        // shell (the binary lives under appdata, off PATH). Self-heals each boot
-        // because start() runs via disks_mounted. See [[orca-not-on-path-unraid]].
         assert!(s.contains("ln -sf \"$APPDATA/bin/orca\" /usr/local/bin/orca"));
-        // Migration: the legacy go-hook is removed, never (re)written.
         assert!(s.contains("sed -i '/# orca-post-shfs-install hook/,/^fi$/d' /boot/config/go"));
         assert!(!s.contains("cat >> /boot/config/go"));
     }
@@ -1438,22 +1349,14 @@ mod tests {
     #[test]
     fn plg_remove_script_preserves_appdata() {
         let s = render_plg_remove_script();
-        // No `system uninstall` (would tear down state we want to preserve
-        // across plugin re-installs).
         assert!(!s.contains("system uninstall"));
-        // Stops via rc.orca, removes the rc.d symlink + emhttp plugin dir.
         assert!(s.contains("\"$RCD\" stop"));
         assert!(s.contains("rm -f \"$RCD\""));
-        // The PATH symlink is cleaned up on remove.
         assert!(s.contains("rm -f /usr/local/bin/orca"));
         assert!(s.contains("rm -r -f \"$EMHTTP\""));
-        // Split flags (-r -f) so this string never trips local bash-guard
-        // hooks during code review or tool execution; semantics unchanged.
         assert!(s.contains("rm -r -f \"$PLUGIN\""));
         assert!(!s.contains("rm -r -f /mnt/user/appdata/orca"));
-        // Legacy go-hook cleanup must be present.
         assert!(s.contains("# orca-post-shfs-install hook"));
-        // The sudoers go block bootstrap writes is removed with the plugin.
         assert!(s.contains(
             "sed -i '/^# >>> orca sudoers:/,/^# <<< orca sudoers <<<$/d' /boot/config/go"
         ));
@@ -1466,24 +1369,14 @@ mod tests {
         assert!(s.contains("start()"));
         assert!(s.contains("stop()"));
         assert!(s.contains("status()"));
-        // start refuses to poison a pre-SHFS mountpoint.
         assert!(s.contains("findmnt -t fuse.shfs /mnt/user"));
-        // stop kills the wrapper first, then frees /mnt/user so it can
-        // unmount — the crux of the clean-shutdown fix.
         assert!(s.contains("pkill -f \"$WRAPPER\""));
         assert!(s.contains("fuser -k -9 \"$APPDATA\""));
-        // Standard init-script action dispatch.
         assert!(s.contains("start|stop|restart|status"));
-        // Binary staging must CONVERGE by version (newer of USB/appdata wins,
-        // synced both ways) rather than unconditionally clobbering appdata with
-        // the USB copy — otherwise a self-update reverts on reboot.
-        // See [[unraid-update-path-broken-usb-stale]].
         assert!(s.contains("sort -V"));
         assert!(s.contains("_orca_ver"));
         assert!(!s.contains("# Stage the binary from the USB plugin dir into appdata."));
     }
-
-    // ── pure arch mappings ────────────────────────────────────────────
 
     #[test]
     fn deb_arch_maps_known_and_passes_through_unknown() {
@@ -1497,7 +1390,6 @@ mod tests {
     fn linux_triple_maps_known_and_passes_through_unknown() {
         assert_eq!(linux_triple("x86_64"), "x86_64-unknown-linux-gnu");
         assert_eq!(linux_triple("aarch64"), "aarch64-unknown-linux-gnu");
-        // Unknown arch is returned verbatim (already a triple, presumably).
         assert_eq!(linux_triple("s390x"), "s390x");
     }
 
@@ -1505,22 +1397,14 @@ mod tests {
     fn aur_archs_selects_by_host_arch() {
         assert_eq!(aur_archs("aarch64"), "'aarch64'");
         assert_eq!(aur_archs("x86_64"), "'x86_64' 'aarch64'");
-        // Anything that isn't aarch64 advertises both arches.
         assert_eq!(aur_archs("riscv64"), "'x86_64' 'aarch64'");
     }
-
-    // ── deb build (no dpkg-deb → staged fallback) ─────────────────────
 
     fn fake_binary(dir: &Path) -> PathBuf {
         let bin = dir.join("orca-src");
         std::fs::write(&bin, b"fake binary contents").unwrap();
         bin
     }
-
-    // These fallback-path tests assert on the *staged* control/spec files,
-    // which only survive when the packaging tool is absent (on a box with
-    // dpkg-deb/rpmbuild the fn builds a real package and deletes staging).
-    // Skip cleanly when the tool is present so the suite is host-agnostic.
 
     #[test]
     fn deb_control_uses_mapped_arch_and_maintainer() {
@@ -1555,12 +1439,9 @@ mod tests {
     fn deb_build_is_idempotent_across_reruns() {
         let dir = tempfile::tempdir().unwrap();
         let bin = fake_binary(dir.path());
-        // Runs twice without error regardless of whether dpkg-deb is present.
         build_deb(&bin, "0.0.4", "x86_64", "M", dir.path()).unwrap();
         build_deb(&bin, "0.0.4", "x86_64", "M", dir.path()).unwrap();
     }
-
-    // ── rpm build (no rpmbuild → staged fallback) ─────────────────────
 
     #[test]
     fn rpm_spec_splits_version_and_sets_target_arch() {
@@ -1595,8 +1476,6 @@ mod tests {
         assert!(spec.contains("Release:     1%{?dist}"));
     }
 
-    // ── apk build ─────────────────────────────────────────────────────
-
     #[test]
     fn apk_build_writes_apkbuild_with_suffixed_version_and_checksum() {
         if utils::path::which("abuild").is_some() {
@@ -1617,8 +1496,6 @@ mod tests {
         assert!(dir.path().join("orca-apk-staging/orca").exists());
     }
 
-    // ── pkgbuild aarch64 variant ──────────────────────────────────────
-
     #[test]
     fn pkgbuild_aarch64_advertises_single_arch() {
         let dir = tempfile::tempdir().unwrap();
@@ -1627,8 +1504,6 @@ mod tests {
         assert!(s.contains("arch=('aarch64')"));
         assert!(!s.contains("arch=('x86_64' 'aarch64')"));
     }
-
-    // ── plg url defaulting + overrides ────────────────────────────────
 
     #[test]
     fn plg_aarch64_triple_and_default_urls() {
@@ -1659,18 +1534,14 @@ mod tests {
         let s = std::fs::read_to_string(dir.path().join("orca.plg")).unwrap();
         assert!(s.contains("\"https://example.com/my.plg\""));
         assert!(s.contains("\"https://example.com/mybin\""));
-        // Default URL convention must not appear when overridden.
         assert!(!s.contains("releases/download/v1.0.0/orca.plg"));
     }
-
-    // ── hashing helpers ───────────────────────────────────────────────
 
     #[test]
     fn md5_hex_matches_known_vector() {
         let dir = tempfile::tempdir().unwrap();
         let f = dir.path().join("data");
         std::fs::write(&f, b"").unwrap();
-        // md5 of empty input.
         assert_eq!(md5_hex(&f).unwrap(), "d41d8cd98f00b204e9800998ecf8427e");
     }
 
@@ -1697,12 +1568,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let f = dir.path().join("data");
         std::fs::write(&f, b"").unwrap();
-        // sha512 of empty input.
         assert!(sha512_hex(&f).unwrap().starts_with("cf83e1357eefb8bd"));
         assert_eq!(sha512_hex(&f).unwrap().len(), 128);
     }
-
-    // ── find_file_ext ─────────────────────────────────────────────────
 
     #[test]
     fn find_file_ext_missing_dir_returns_none() {
@@ -1737,8 +1605,6 @@ mod tests {
         assert!(find_file_ext(dir.path(), "rpm").unwrap().is_none());
     }
 
-    // ── homebrew arch branches ────────────────────────────────────────
-
     #[test]
     fn homebrew_formula_ships_only_published_targets_with_real_checksums() {
         let dir = tempfile::tempdir().unwrap();
@@ -1756,8 +1622,6 @@ mod tests {
         assert!(s.contains("version \"2.0.0\""));
     }
 
-    // ── write_script ──────────────────────────────────────────────────
-
     #[cfg(unix)]
     #[test]
     fn write_script_writes_content_and_marks_executable() {
@@ -1770,15 +1634,11 @@ mod tests {
         assert_eq!(mode & 0o777, 0o755, "script must be 0755");
     }
 
-    // ── detect_format ─────────────────────────────────────────────────
-
     #[cfg(target_os = "macos")]
     #[test]
     fn detect_format_is_pkg_on_macos() {
         assert_eq!(detect_format().unwrap(), PackageFormat::Pkg);
     }
-
-    // ── system_build (top-level tool entry) ───────────────────────────
 
     fn build_ctx() -> ToolCtx {
         use contract::config::{Config, Model};
@@ -1832,7 +1692,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let bin = fake_binary(dir.path());
         let ctx = build_ctx();
-        // arch omitted → falls back to std::env::consts::ARCH.
         let mut args = build_args(dir.path(), &bin, PackageFormat::Pkgbuild);
         args.arch = None;
         let out = system_build(args, &ctx).unwrap();
@@ -1850,16 +1709,12 @@ mod tests {
         assert!(err.to_string().contains("binary not found"), "{err}");
     }
 
-    // ── build_pkg (macOS) ─────────────────────────────────────────────
-
     #[cfg(target_os = "macos")]
     #[test]
     fn build_pkg_produces_pkg_or_staging_fallback() {
         let dir = tempfile::tempdir().unwrap();
         let bin = fake_binary(dir.path());
         build_pkg(&bin, "0.0.9", "x86_64", PkgSigning::default(), dir.path()).unwrap();
-        // pkgbuild present (Xcode CLT) → a final .pkg; otherwise a staging dir
-        // with the postinstall script + payload is kept for a manual build.
         let final_pkg = dir.path().join("orca_0.0.9_x86_64.pkg");
         let staging = dir.path().join("orca-pkg-staging");
         assert!(
@@ -1880,8 +1735,6 @@ mod tests {
         assert!(err.to_string().contains("macOS-only"), "{err}");
     }
 
-    // ── set_mode_755 ──────────────────────────────────────────────────
-
     #[cfg(unix)]
     #[test]
     fn set_mode_755_sets_executable_bits() {
@@ -1893,12 +1746,6 @@ mod tests {
         let mode = std::fs::metadata(&f).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o755);
     }
-
-    // ── detect_format ─────────────────────────────────────────────────
-    // Pure host-driven detection. On macOS the result is a compile-time
-    // constant (Pkg); on Linux it consults tool presence, so we only assert
-    // the branch it lands in is one of the documented outcomes — never
-    // running a package manager, just probing `which`.
 
     #[test]
     fn detect_format_matches_host() {
@@ -1921,10 +1768,6 @@ mod tests {
         }
     }
 
-    // ── serde shapes ──────────────────────────────────────────────────
-    // The enum is `rename_all = "lowercase"`; the CLI, MCP surface, and
-    // schema all depend on these exact wire tokens.
-
     #[test]
     fn package_format_serializes_lowercase() {
         let cases = [
@@ -1946,7 +1789,6 @@ mod tests {
     #[test]
     fn package_format_rejects_unknown_token() {
         assert!(serde_json::from_str::<PackageFormat>("\"snap\"").is_err());
-        // Case matters — the wire form is strictly lowercase.
         assert!(serde_json::from_str::<PackageFormat>("\"Deb\"").is_err());
     }
 
@@ -1967,8 +1809,6 @@ mod tests {
 
     #[test]
     fn package_build_args_apply_serde_defaults() {
-        // An empty object must hydrate the `#[serde(default = ...)]` fields
-        // and leave every `Option` unset.
         let args: PackageBuildArgs = serde_json::from_str("{}").unwrap();
         assert!(args.format.is_none());
         assert!(args.binary.is_none());
@@ -1993,13 +1833,9 @@ mod tests {
 
     #[test]
     fn default_helpers_match_arg_attributes() {
-        // These back the `#[serde(default = ...)]` attributes; keep them in
-        // lockstep with the clap `default_value`s advertised on the struct.
         assert_eq!(default_out_dir(), PathBuf::from("."));
         assert_eq!(default_maintainer(), "Orca <noreply@orca.local>");
     }
-
-    // ── hashing helpers: propagate IO errors ──────────────────────────
 
     #[test]
     fn md5_hex_errors_on_missing_file() {
@@ -2015,18 +1851,12 @@ mod tests {
 
     #[test]
     fn md5_and_sha512_reflect_content() {
-        // Non-empty vector distinct from the empty-input vectors above,
-        // exercising the hashing loops on real bytes.
         let dir = tempfile::tempdir().unwrap();
         let f = dir.path().join("data");
         std::fs::write(&f, b"abc").unwrap();
         assert_eq!(md5_hex(&f).unwrap(), "900150983cd24fb0d6963f7d28e17f72");
         assert!(sha512_hex(&f).unwrap().starts_with("ddaf35a193617aba"));
     }
-
-    // ── build_* error branches (missing binary) ───────────────────────
-    // Every packager that copies/hashes the input binary must surface an
-    // IO error rather than silently emitting a broken package.
 
     #[test]
     fn build_deb_errors_when_binary_missing() {
@@ -2050,8 +1880,6 @@ mod tests {
 
     #[test]
     fn build_apk_errors_when_binary_missing() {
-        // sha512_hex runs before any tool probe, so this fails regardless of
-        // whether abuild is installed.
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("nope");
         assert!(build_apk(&missing, "0.0.4", "x86_64", dir.path()).is_err());
@@ -2059,13 +1887,10 @@ mod tests {
 
     #[test]
     fn build_plg_errors_when_binary_missing() {
-        // md5_hex of the payload runs before the manifest is written.
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("nope");
         assert!(build_plg(&missing, "0.0.4", "x86_64", PlgUrls::default(), dir.path()).is_err());
     }
-
-    // ── deb control: full metadata + copied binary is executable ──────
 
     #[test]
     fn deb_control_has_static_metadata_and_executable_binary() {
@@ -2082,7 +1907,6 @@ mod tests {
         assert!(control.contains("Priority: optional"));
         assert!(control.contains("Section: utils"));
         assert!(control.contains("Description: Orca AI daemon"));
-        // postinst/prerm must be flagged executable so dpkg runs them.
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -2129,8 +1953,6 @@ mod tests {
         assert_eq!(mode("DEBIAN/control"), 0o644);
     }
 
-    // ── rpm spec: every scriptlet + payload directive ─────────────────
-
     #[test]
     fn rpm_spec_has_all_sections_and_payload_directive() {
         if utils::path::which("rpmbuild").is_some() {
@@ -2155,13 +1977,9 @@ mod tests {
             "%preun\nif [ \"$1\" -eq 0 ]; then\n/usr/local/bin/orca system uninstall --execute 2>/dev/null || true\nfi\n"
         ));
         assert!(spec.contains("%files"));
-        // `system bootstrap` was folded into `system install`.
         assert!(!spec.contains("system bootstrap"));
-        // The staged binary payload must be executable.
         assert!(dir.path().join("orca-rpm-staging/SOURCES/orca").exists());
     }
-
-    // ── apk: full metadata + lifecycle hooks ──────────────────────────
 
     #[test]
     fn apk_build_has_metadata_and_lifecycle_hooks() {
@@ -2196,8 +2014,6 @@ mod tests {
         let a = std::fs::read_to_string(dir.path().join("orca-apk-staging/APKBUILD")).unwrap();
         assert!(a.contains("pkgver=2.5.0"));
     }
-
-    // ── pkgbuild: sources, checksums, remove hook ─────────────────────
 
     #[test]
     fn pkgbuild_has_sources_checksums_and_metadata() {
@@ -2236,8 +2052,6 @@ mod tests {
         assert!(s.contains("\"orca\", \"system\", \"install\", \"--execute\""));
     }
 
-    /// Asserts at least one `system install`/`system uninstall` call is present
-    /// and every one passes `--execute`. `echo` lines are log text, not calls.
     fn assert_lifecycle_calls_execute(what: &str, s: &str) {
         let mut calls = 0;
         for line in s.lines().filter(|l| !l.contains("echo")) {
@@ -2255,8 +2069,6 @@ mod tests {
         assert!(calls > 0, "{what}: no lifecycle call found");
     }
 
-    // `--execute` makes an older binary, whose gated verbs plan by default,
-    // apply; current binaries accept it as a no-op.
     #[test]
     fn generated_package_scripts_pass_execute_to_lifecycle_calls() {
         let dir = tempfile::tempdir().unwrap();
@@ -2274,8 +2086,6 @@ mod tests {
 
         assert_lifecycle_calls_execute("plg start()", RC_ORCA_SCRIPT);
 
-        // Packagers that consume their staging dir on success only leave the
-        // scripts behind when the tool is absent.
         if utils::path::which("dpkg-deb").is_none() {
             build_deb(&bin, "1.0.0", "x86_64", "M", dir.path()).unwrap();
             let debian = dir.path().join("orca-deb-staging/DEBIAN");
@@ -2301,8 +2111,6 @@ mod tests {
         }
     }
 
-    // ── plg manifest: DOCTYPE entities, CHANGES, FILE blocks ──────────
-
     #[test]
     fn plg_manifest_has_doctype_entities_and_file_blocks() {
         let dir = tempfile::tempdir().unwrap();
@@ -2316,51 +2124,37 @@ mod tests {
         assert!(s.contains("<!ENTITY appdata   \"/mnt/user/appdata/orca\">"));
         assert!(s.contains("min=\"6.10\""));
         assert!(s.contains("<CHANGES>"));
-        // The FILE block references the MD5 entity for plugin-manager verify.
         assert!(s.contains("<FILE Name=\"&plugin;/bin/orca\">"));
         assert!(s.contains("<URL>&binary;</URL>"));
         assert!(s.contains("<MD5>&md5;</MD5>"));
-        // Both an install FILE (no Method) and a remove FILE are present.
         assert!(s.contains("<FILE Run=\"/bin/bash\">"));
         assert!(s.contains("<FILE Run=\"/bin/bash\" Method=\"remove\">"));
         assert!(s.ends_with("</PLUGIN>\n"));
     }
 
-    // ── plg install script: manual-install start branch + migration ───
-
     #[test]
     fn plg_install_script_starts_when_shfs_already_mounted() {
         let s = render_plg_install_script();
-        // Manual install on a running box: SHFS up → start now (guarded).
         assert!(s.contains("if findmnt -t fuse.shfs /mnt/user >/dev/null 2>&1; then"));
-        // Legacy staged post-shfs hook file is removed on migration.
         assert!(s.contains("rm -f \"$PLUGIN/post-shfs-install.sh\""));
         assert!(s.contains("mkdir -p \"$EMHTTP/event\" \"$EMHTTP/scripts\""));
-        // Event hooks are made executable.
         assert!(s.contains(
             "chmod 0755 \"$EMHTTP/event/disks_mounted\" \"$EMHTTP/event/stopping_svcs\" \"$EMHTTP/event/unmounting_disks\""
         ));
     }
 
-    // ── rc.orca: converge branches, symlink, wrapper, dispatch ────────
-
     #[test]
     fn rc_orca_converges_both_directions_and_symlinks_path() {
         let s = RC_ORCA_SCRIPT;
-        // USB→appdata and appdata→USB seed branches.
         assert!(s.contains("install -m 0755 -o \"$USER\" -g \"$USER\" \"$usb_bin\" \"$app_bin\""));
         assert!(s.contains("cp -f \"$app_bin\" \"$usb_bin\""));
-        // Version compare uses `_orca_ver` + `sort -V`, newer wins.
         assert!(
             s.contains("newer=\"$(printf '%s\\n%s\\n' \"$uv\" \"$av\" | sort -V | tail -n1)\"")
         );
-        // Guarantees an executable appdata binary even when versions are equal.
         assert!(s.contains(
             "[ -e \"$app_bin\" ] || install -m 0755 -o \"$USER\" -g \"$USER\" \"$usb_bin\" \"$app_bin\""
         ));
-        // PATH symlink for non-login shells.
         assert!(s.contains("ln -sf \"$APPDATA/bin/orca\" /usr/local/bin/orca"));
-        // Bootstrap-only install with explicit service user + port.
         assert!(s.contains("system install --execute --service-user \"$USER\" --port \"$PORT\""));
     }
 
@@ -2369,15 +2163,11 @@ mod tests {
         let s = RC_ORCA_SCRIPT;
         assert!(s.contains("restart) stop; start ;;"));
         assert!(s.contains("usage: $0 {start|stop|restart|status}"));
-        // status() returns non-zero when stopped (init-script convention).
         assert!(s.contains("echo \"orca: stopped\"; return 1"));
-        // stop() escalates: TERM, wait loop, then KILL, then free the mount.
         assert!(s.contains("pkill -9 -f \"$WRAPPER\""));
         assert!(s.contains("pkill -9 -x orca"));
         assert!(s.contains("for _ in $(seq 1 20); do"));
     }
-
-    // ── plg remove: direct-kill fallback when rc.orca is gone ─────────
 
     #[test]
     fn plg_remove_has_direct_kill_fallback() {
@@ -2387,8 +2177,6 @@ mod tests {
         assert!(s.contains("pkill -x orca"));
         assert!(s.contains("echo \"orca removed (appdata preserved)\""));
     }
-
-    // ── write_script produces executable content ──────────────────────
 
     #[cfg(unix)]
     #[test]
@@ -2404,8 +2192,6 @@ mod tests {
         );
     }
 
-    // ── find_file_ext ignores non-matching extensions in subdirs ──────
-
     #[test]
     fn find_file_ext_skips_wrong_ext_in_subdir() {
         let dir = tempfile::tempdir().unwrap();
@@ -2415,21 +2201,13 @@ mod tests {
         assert!(find_file_ext(dir.path(), "rpm").unwrap().is_none());
     }
 
-    // ── PackageFormat clones + equality ───────────────────────────────
-
     #[test]
     fn package_format_compares_and_debugs() {
         let f = PackageFormat::Plg;
         assert_eq!(f, PackageFormat::Plg);
         assert_ne!(PackageFormat::Deb, PackageFormat::Rpm);
-        // Debug is derived; used in error/log surfaces.
         assert_eq!(format!("{:?}", PackageFormat::Homebrew), "Homebrew");
     }
-
-    // ── system_build tool: end-to-end dispatch (no build tool needed) ─────
-    // Homebrew + PKGBUILD are pure file emitters, so the whole `system_build`
-    // tool path — binary-exists check, arch defaulting, out_dir creation, format
-    // dispatch, and output shaping — runs without any packaging tool installed.
 
     fn build_pkg_ctx() -> ToolCtx {
         ToolCtx::new(std::sync::Arc::new(contract::config::Config::isolated()))
@@ -2463,7 +2241,6 @@ mod tests {
     async fn system_build_defaults_arch_and_creates_out_dir() {
         let dir = tempfile::tempdir().unwrap();
         let bin = fake_binary(dir.path());
-        // out_dir does not yet exist — system_build must create it.
         let out = dir.path().join("nested/out");
         let args = PackageBuildArgs {
             format: Some(PackageFormat::Pkgbuild),
@@ -2477,7 +2254,6 @@ mod tests {
             plg_binary_url: None,
         };
         let res = system_build(args, &build_pkg_ctx()).unwrap();
-        // Arch defaults to the host arch.
         assert_eq!(res.arch, std::env::consts::ARCH);
         assert!(out.join("PKGBUILD").exists());
     }
@@ -2522,12 +2298,6 @@ mod tests {
         assert!(manifest.contains("orca-aarch64-unknown-linux-gnu"));
     }
 
-    // ── system_build dispatch for every packaging format ──────────────
-    // Drives the tool's format-match arms (deb/rpm/apk/pkg) that the
-    // homebrew/pkgbuild/plg cases above don't reach. Each asserts the shaped
-    // output; the underlying packagers fall back to a staged tree when their
-    // build tool is absent, so these stay host-agnostic.
-
     #[tokio::test]
     async fn system_build_deb_dispatches_and_shapes_output() {
         let dir = tempfile::tempdir().unwrap();
@@ -2547,7 +2317,6 @@ mod tests {
         let res = system_build(args, &build_pkg_ctx()).unwrap();
         assert_eq!(res.format, PackageFormat::Deb);
         assert_eq!(res.arch, "x86_64");
-        // Either a real .deb (dpkg-deb present) or the staged tree (absent).
         let built = out
             .join(format!(
                 "orca_{}_amd64.deb",
@@ -2560,10 +2329,6 @@ mod tests {
 
     #[tokio::test]
     async fn system_build_rpm_dispatches_and_shapes_output() {
-        // With rpmbuild present a real (possibly cross-arch) build is attempted
-        // and may legitimately fail on a non-RPM host; assert the staged
-        // fallback only when the tool is absent, matching the direct build_rpm
-        // tests above.
         if utils::path::which("rpmbuild").is_some() {
             return;
         }
@@ -2583,7 +2348,6 @@ mod tests {
         };
         let res = system_build(args, &build_pkg_ctx()).unwrap();
         assert_eq!(res.format, PackageFormat::Rpm);
-        // Real .rpm (rpmbuild present) or the staged SPEC tree (absent).
         let staged_spec = out.join("orca-rpm-staging/SPECS/orca.spec").exists();
         let real_rpm = find_file_ext(&out, "rpm").unwrap().is_some();
         assert!(staged_spec || real_rpm, "rpm build produced no artifact");
@@ -2607,7 +2371,6 @@ mod tests {
         };
         let res = system_build(args, &build_pkg_ctx()).unwrap();
         assert_eq!(res.format, PackageFormat::Apk);
-        // APKBUILD is always written (abuild only consumes it afterward).
         assert!(out.join("orca-apk-staging/APKBUILD").exists());
     }
 
@@ -2631,19 +2394,12 @@ mod tests {
         let res = system_build(args, &build_pkg_ctx()).unwrap();
         assert_eq!(res.format, PackageFormat::Pkg);
         assert_eq!(res.arch, "x86_64");
-        // pkgbuild present → real installer; absent → kept staging tree.
         let built = out
             .join(format!("orca_{}_x86_64.pkg", utils::build_info::version()))
             .exists()
             || out.join("orca-pkg-staging").exists();
         assert!(built, "pkg build produced neither installer nor staging");
     }
-
-    // ── build_pkg (macOS .pkg installer) ──────────────────────────────
-    // These exercise the macOS-only packager end to end using the real
-    // pkgbuild/productsign tooling. The payload is a stub file (not a Mach-O),
-    // so codesign is expected to fail and be tolerated as a non-fatal warning —
-    // pkgbuild still packages the staged tree regardless of binary contents.
 
     #[cfg(target_os = "macos")]
     #[test]
@@ -2658,12 +2414,10 @@ mod tests {
 
         build_pkg(&bin, "1.2.3", "x86_64", PkgSigning::default(), &out).unwrap();
 
-        // Unsigned pkg lands at the final path under out_dir…
         assert!(
             out.join("orca_1.2.3_x86_64.pkg").exists(),
             "final unsigned pkg must be written to out_dir"
         );
-        // …and the intermediate staging tree is removed on success.
         assert!(
             !out.join(".orca-pkg-staging").exists(),
             "staging must be cleaned up after a successful build"
@@ -2681,9 +2435,6 @@ mod tests {
         let out = dir.path().join("out");
         std::fs::create_dir_all(&out).unwrap();
 
-        // A non-ad-hoc identity takes the `--options runtime` branch; codesign
-        // then fails on the stub payload, which must be a non-fatal warning so
-        // the package is still produced.
         build_pkg(
             &bin,
             "2.0.0",
@@ -2709,7 +2460,6 @@ mod tests {
         let out = dir.path().join("out");
         std::fs::create_dir_all(&out).unwrap();
 
-        // A bogus installer identity drives the productsign branch to failure.
         let err = build_pkg(
             &bin,
             "3.0.0",
@@ -2725,15 +2475,8 @@ mod tests {
             err.to_string().contains("productsign failed"),
             "unexpected error: {err}"
         );
-        // Staging is torn down even on the failure path.
         assert!(!out.join(".orca-pkg-staging").exists());
     }
-
-    // ── real-tool success/failure branches (tool present) ────────────────
-    // The staged-fallback tests above only run when the packaging tool is
-    // ABSENT. These cover the complementary tool-PRESENT arms — building an
-    // actual package (deb) and driving rpmbuild to its bail path — and skip
-    // cleanly on hosts without the tool so they stay CI-agnostic.
 
     #[test]
     fn build_deb_builds_real_package_when_dpkg_present() {
@@ -2743,23 +2486,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let bin = fake_binary(dir.path());
         build_deb(&bin, "0.0.4", "aarch64", "M <m@x.io>", dir.path()).unwrap();
-        // dpkg-deb produced a real .deb named with the MAPPED arch…
         assert!(
             dir.path().join("orca_0.0.4_arm64.deb").exists(),
             "expected a built .deb with the debian arch name"
         );
-        // …and the intermediate staging tree is removed on success (neither the
-        // hidden build dir nor the kept fallback dir survives).
         assert!(!dir.path().join(".orca-deb-staging").exists());
         assert!(!dir.path().join("orca-deb-staging").exists());
     }
 
     #[test]
     fn build_rpm_reports_failure_when_rpmbuild_rejects_target() {
-        // With rpmbuild present the fn attempts a real (cross-arch) build. On a
-        // host whose rpmbuild has no matching build platform this fails and must
-        // surface as an error rather than a silent partial package. Skip when
-        // rpmbuild is absent (that path is covered by the staged-fallback tests).
         if utils::path::which("rpmbuild").is_none() {
             return;
         }
@@ -2767,21 +2503,16 @@ mod tests {
         let bin = fake_binary(dir.path());
         let res = build_rpm(&bin, "0.0.4-rc.7", "x86_64", "P", dir.path());
         match res {
-            // rpmbuild succeeded → a real .rpm landed in out_dir and staging is gone.
             Ok(()) => {
                 assert!(find_file_ext(dir.path(), "rpm").unwrap().is_some());
                 assert!(!dir.path().join(".orca-rpm-staging").exists());
             }
-            // rpmbuild rejected the target arch → explicit failure, no staged tree
-            // kept (the tool-present branch bails without renaming staging).
             Err(e) => {
                 assert!(e.to_string().contains("rpmbuild failed"), "{e}");
                 assert!(!dir.path().join("orca-rpm-staging").exists());
             }
         }
     }
-
-    // ── build_pkg cleans a pre-existing staging tree ──────────────────────
 
     #[cfg(target_os = "macos")]
     #[test]
@@ -2790,16 +2521,12 @@ mod tests {
         let bin = fake_binary(dir.path());
         let out = dir.path().join("out");
         std::fs::create_dir_all(&out).unwrap();
-        // Simulate a leftover staging tree from an aborted prior run, with a
-        // stale marker file that must NOT survive into the fresh build.
         let stale = out.join(".orca-pkg-staging");
         std::fs::create_dir_all(&stale).unwrap();
         std::fs::write(stale.join("STALE"), b"leftover").unwrap();
 
         build_pkg(&bin, "0.0.7", "x86_64", PkgSigning::default(), &out).unwrap();
 
-        // The stale marker is gone regardless of whether pkgbuild finished the
-        // build (staging removed on success) or kept a fresh staging dir.
         assert!(
             !out.join(".orca-pkg-staging/STALE").exists(),
             "pre-existing staging must be wiped before building"
@@ -2809,10 +2536,6 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn build_pkg_writes_postinstall_script_when_pkgbuild_absent_fallback() {
-        // When pkgbuild is present (the normal macOS case) this asserts the
-        // full success path already; when it is absent we instead get a kept
-        // staging tree with the postinstall script — assert whichever applies
-        // so the test is host-agnostic across CLT-installed / bare macOS.
         let dir = tempfile::tempdir().unwrap();
         let bin = fake_binary(dir.path());
         let out = dir.path().join("out");
@@ -2825,17 +2548,10 @@ mod tests {
         } else {
             let scripts = out.join("orca-pkg-staging/scripts/postinstall");
             let s = std::fs::read_to_string(&scripts).unwrap();
-            // postinstall installs as the logged-in user, not root.
             assert!(s.contains("REAL_USER=$(stat -f"));
             assert!(s.contains("system install --execute"));
         }
     }
-
-    // ── system_build: binary defaulting to the current exe ────────────────
-    // With `binary: None`, system_build resolves `std::env::current_exe()` —
-    // the running test binary — instead of an explicit path. Homebrew ignores
-    // the binary's contents (it emits a formula pointing at release URLs), so
-    // the whole default-binary path runs without any packaging tool.
 
     #[tokio::test]
     async fn system_build_defaults_binary_to_current_exe() {
@@ -2855,17 +2571,8 @@ mod tests {
         let res = system_build(args, &build_pkg_ctx()).unwrap();
         assert_eq!(res.format, PackageFormat::Homebrew);
         assert_eq!(res.arch, "x86_64");
-        // The current exe exists (it's the test binary), so the exists() gate
-        // passed and the formula was emitted.
         assert!(out.join("orca.rb").exists());
     }
-
-    // ── system_build: format auto-detection dispatch ──────────────────────
-    // With `format: None`, system_build calls detect_format(). On macOS this
-    // resolves to Pkg; on Linux it consults installed tooling and may bail on
-    // a minimal image. Assert whichever documented outcome the host produces —
-    // the dispatch line (`args.format.map(Ok).unwrap_or_else(detect_format)`)
-    // is exercised either way, and no packaging tool is required to fail-fast.
 
     #[tokio::test]
     async fn system_build_auto_detects_format_from_host() {
@@ -2886,7 +2593,6 @@ mod tests {
         let res = system_build(args, &build_pkg_ctx());
         match res {
             Ok(o) => {
-                // A format was detected and its packager ran, writing into out.
                 #[cfg(target_os = "macos")]
                 assert_eq!(o.format, PackageFormat::Pkg);
                 #[cfg(target_os = "linux")]
@@ -2903,8 +2609,6 @@ mod tests {
                     "out dir must contain the built artifact or staging tree"
                 );
             }
-            // A minimal Linux image with no dpkg/rpm/apk and a non-Arch
-            // os-release legitimately bails asking for an explicit --format.
             Err(e) => assert!(
                 e.to_string().contains("could not auto-detect"),
                 "unexpected error: {e}"

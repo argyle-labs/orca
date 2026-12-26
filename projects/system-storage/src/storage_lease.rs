@@ -34,15 +34,11 @@ impl Lease {
         janitor_roots.iter().any(|r| r.starts_with(&self.path))
     }
 
-    /// A lease at or above a janitor root (only possible when the root was
-    /// configured after the grant) protects nothing: honouring it would switch
-    /// the janitor off for that root.
     fn shields(&self, path: &Path, now: u64, janitor_roots: &[PathBuf]) -> bool {
         !self.expired(now) && self.overlaps(path) && !self.covers_a_root(janitor_roots)
     }
 }
 
-/// The lease file and its lock, kept in one directory.
 #[derive(Clone, Debug)]
 pub(crate) struct LeaseStore {
     dir: PathBuf,
@@ -82,8 +78,6 @@ impl LeaseStore {
         change: impl FnOnce(&mut Vec<Lease>) -> anyhow::Result<R>,
     ) -> anyhow::Result<R> {
         let lock = std::fs::File::create(self.file(LEASES_LOCK_FILE)?)?;
-        // Waiting cannot deadlock: a writer holds no other lock, and an
-        // eviction's shared hold is released after one rename or unlink.
         lock.lock()?;
         let mut leases = self.load()?;
         let result = change(&mut leases)?;
@@ -174,7 +168,6 @@ impl LeaseStore {
         })
     }
 
-    /// Moves an unreadable lease file aside so leasing starts empty.
     pub(crate) fn reset(&self) -> anyhow::Result<PathBuf> {
         let lock = std::fs::File::create(self.file(LEASES_LOCK_FILE)?)?;
         lock.lock()?;
@@ -207,8 +200,10 @@ impl LeaseStore {
 
 #[derive(Debug)]
 enum LoadError {
-    /// Read, but not a lease list: only `reset` recovers it.
-    Corrupt { path: PathBuf, reason: String },
+    Corrupt {
+        path: PathBuf,
+        reason: String,
+    },
     Io {
         path: PathBuf,
         error: std::io::Error,
@@ -244,8 +239,6 @@ fn write_json_durably(path: &Path, value: &impl Serialize) -> anyhow::Result<()>
     Ok(())
 }
 
-/// Leases as of one read; when the lease file or the clock cannot be read the
-/// leases are unknown and every path is covered.
 pub(crate) enum LeaseSnapshot {
     Known {
         now: u64,
@@ -268,8 +261,6 @@ impl LeaseSnapshot {
     }
 }
 
-/// A shared hold on the lease lock: no lease is granted or released while it
-/// lives, so a path found unleased stays unleased until it is dropped.
 pub(crate) struct LeaseFreeze {
     _lock: std::fs::File,
 }
@@ -279,7 +270,6 @@ pub(crate) enum Hold {
     LeasedBy(String),
 }
 
-/// A lease on a janitor root or anything above it would switch the janitor off.
 pub(crate) fn refuse_covering(path: &Path, janitor_roots: &[PathBuf]) -> anyhow::Result<()> {
     let path = std::fs::canonicalize(path)
         .map_err(|e| anyhow::anyhow!("cannot lease {}: {e}", path.display()))?;

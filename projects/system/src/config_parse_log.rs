@@ -1,38 +1,20 @@
 use files::config_format::ConfigFormat;
 
-/// One config-parse failure found in log text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseFailure {
-    /// Stable rule id that matched, for dedupe and for naming the check in a
-    /// finding (e.g. `"dotnet-xml"`). Not operator-facing prose.
     pub signature: &'static str,
-    /// The config format the failing parser was reading, when the signature
-    /// implies one. `None` for format-agnostic messages like
-    /// "failed to parse config".
     pub format: Option<ConfigFormat>,
-    /// Config file named on the same line, when there is one. Frequently absent
-    /// — plenty of loggers report the parse error without the path, which is
-    /// exactly why [`ParseFailure::line`] is retained as evidence.
     pub path: Option<String>,
-    /// The matching line, trimmed. The operator needs the parser's own message
-    /// (line/column, offending token), not a summary.
     pub line: String,
 }
 
-/// A detection rule: a needle that must appear (case-insensitively) plus the
-/// format it implicates.
 struct ParseRule {
     signature: &'static str,
     needle: &'static str,
     format: Option<ConfigFormat>,
 }
 
-/// Ordered most-specific first, so the reported `signature` is the most
-/// informative one when a line trips several rules.
 const RULES: &[ParseRule] = &[
-    // ── XML ──────────────────────────────────────────────────────────────────
-    // .NET / Jellyfin / Sonarr / Radarr / Prowlarr — the whole *arr stack plus
-    // outage; `Error loading configuration file` is what Jellyfin actually wrote.
     ParseRule {
         signature: "dotnet-xml",
         needle: "there is an error in xml document",
@@ -48,8 +30,6 @@ const RULES: &[ParseRule] = &[
         needle: "xmlexception",
         format: Some(ConfigFormat::Xml),
     },
-    // libxml2 / Python lxml / PHP — "opening and ending tag mismatch" and
-    // friends all carry this prefix.
     ParseRule {
         signature: "libxml-parser",
         needle: "xml parser error",
@@ -60,8 +40,6 @@ const RULES: &[ParseRule] = &[
         needle: "not well-formed",
         format: Some(ConfigFormat::Xml),
     },
-    // ── YAML ─────────────────────────────────────────────────────────────────
-    // PyYAML (Home Assistant, Bazarr, many Python services).
     ParseRule {
         signature: "pyyaml-scanner",
         needle: "yaml.scanner.scannererror",
@@ -72,8 +50,6 @@ const RULES: &[ParseRule] = &[
         needle: "yaml.parser.parsererror",
         format: Some(ConfigFormat::Yaml),
     },
-    // The two most common YAML hand-edit mistakes: a tab/indent slip and a
-    // missing colon. Both are distinctive enough to be safe needles.
     ParseRule {
         signature: "yaml-mapping-values",
         needle: "mapping values are not allowed",
@@ -89,8 +65,6 @@ const RULES: &[ParseRule] = &[
         needle: "error parsing yaml",
         format: Some(ConfigFormat::Yaml),
     },
-    // ── JSON ─────────────────────────────────────────────────────────────────
-    // Python json, Go encoding/json, serde_json, and JS JSON.parse respectively.
     ParseRule {
         signature: "python-json-decode",
         needle: "jsondecodeerror",
@@ -116,7 +90,6 @@ const RULES: &[ParseRule] = &[
         needle: "invalid json",
         format: Some(ConfigFormat::Json),
     },
-    // ── TOML ─────────────────────────────────────────────────────────────────
     ParseRule {
         signature: "toml-invalid",
         needle: "invalid toml",
@@ -127,10 +100,6 @@ const RULES: &[ParseRule] = &[
         needle: "expected an equals",
         format: Some(ConfigFormat::Toml),
     },
-    // ── Format-agnostic ──────────────────────────────────────────────────────
-    // Worth keeping despite naming no format: a service that says this has
-    // told us the config is unusable, which is the actionable part. The format
-    // is a nicety; the file being ignored is the outage.
     ParseRule {
         signature: "failed-to-parse-config",
         needle: "failed to parse config",
@@ -148,25 +117,14 @@ const RULES: &[ParseRule] = &[
     },
 ];
 
-/// Characters that can legally sit inside a config path we would report. Used to
-/// bound path extraction — a log line is prose around a path, so the path ends
-/// at the first character prose would use.
 const fn is_path_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '~' | '+' | '@')
 }
 
-/// Pull the first plausible config path out of a line.
-///
-/// Requires an extension `config_format` recognises, so this returns the file
-/// that actually failed rather than the first slash-bearing token (a logger
-/// name, a URL path, a namespace). Returns `None` rather than guessing — a
-/// finding with no path but a real log line is still actionable; a finding
-/// pointing at the wrong file is worse than one pointing at none.
 #[must_use]
 pub fn extract_path(line: &str) -> Option<String> {
     let mut best: Option<String> = None;
     for (i, _) in line.char_indices() {
-        // Anchor on separators only, so we start at a token boundary.
         if i > 0 {
             let prev = line.get(..i)?.chars().next_back()?;
             if is_path_char(prev) {
@@ -179,8 +137,6 @@ pub fn extract_path(line: &str) -> Option<String> {
         if tok.len() < 3 {
             continue;
         }
-        // Must look like a file of a format we know, and must not be a bare
-        // extension-looking word (`config.xml` yes, `.xml` no).
         if files::config_format::from_path(std::path::Path::new(tok)).is_some()
             && !tok.starts_with('.')
             && best.is_none()
@@ -191,12 +147,6 @@ pub fn extract_path(line: &str) -> Option<String> {
     best
 }
 
-/// Scan log text for config-parse failures, one finding per matching line.
-///
-/// Lines are independent: a multi-line stack trace yields a finding for the line
-/// carrying the parser message, not for each frame. Order follows the input so a
-/// caller can show the earliest occurrence — which is the one that says how long
-/// the service has been running on a config it could not read.
 #[must_use]
 pub fn scan(log: &str) -> Vec<ParseFailure> {
     let mut out = Vec::new();
@@ -206,9 +156,6 @@ pub fn scan(log: &str) -> Vec<ParseFailure> {
             continue;
         }
         let lower = line.to_ascii_lowercase();
-        // First match wins: RULES is ordered most-specific first, and one log
-        // line describes one failure. Without this a .NET XML error would also
-        // trip the generic rules and report the same outage three times.
         if let Some(rule) = RULES.iter().find(|r| lower.contains(r.needle)) {
             out.push(ParseFailure {
                 signature: rule.signature,
@@ -221,11 +168,6 @@ pub fn scan(log: &str) -> Vec<ParseFailure> {
     out
 }
 
-/// Distinct `(signature, path)` pairs from a scan, keeping the first occurrence.
-///
-/// A service that cannot parse its config logs that on *every* restart and often
-/// every reload, so a raw scan of a long log reports the same defect hundreds of
-/// times. An operator needs the set of broken files, not the repetition count.
 #[must_use]
 pub fn distinct(failures: &[ParseFailure]) -> Vec<ParseFailure> {
     let mut seen: Vec<(&str, Option<&str>)> = Vec::new();
@@ -244,8 +186,6 @@ pub fn distinct(failures: &[ParseFailure]) -> Vec<ParseFailure> {
 mod tests {
     use super::*;
 
-    /// The actual outage, in the shape Jellyfin logs it. If this ever stops
-    /// matching, the six-month-silent-failure class is undetectable again.
     #[test]
     fn detects_the_node_13_jellyfin_xml_failure() {
         let log = "[2026-03-15 04:12:07] [ERR] [1] Emby.Server.Implementations.\
@@ -264,7 +204,6 @@ mod tests {
             scan("System.InvalidOperationException: There is an error in XML document (3, 42).");
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].signature, "dotnet-xml");
-        // No path in the line — the finding is still actionable via `line`.
         assert_eq!(found[0].path, None);
         assert!(found[0].line.contains("(3, 42)"), "evidence is preserved");
     }
@@ -290,8 +229,6 @@ mod tests {
         }
     }
 
-    /// The rules must not fire on ordinary operational noise. This is the test
-    /// that keeps the check trustworthy enough to act on.
     #[test]
     fn healthy_and_unrelated_error_lines_do_not_match() {
         let log = "\
@@ -306,8 +243,6 @@ mod tests {
 
     #[test]
     fn a_specific_rule_wins_over_a_generic_one_on_the_same_line() {
-        // Trips both `dotnet-config-load` and `failed-to-parse-config`; the
-        // report must name the informative one, once.
         let found =
             scan("Error loading configuration file: failed to parse config /app/settings.xml");
         assert_eq!(found.len(), 1);
@@ -330,12 +265,10 @@ Error loading configuration file: /etc/jellyfin/encoding.xml";
 
     #[test]
     fn extract_path_prefers_a_known_config_extension_over_other_tokens() {
-        // A logger name and a URL both precede the real file.
         let line = "Emby.Server.Implementations: GET /web/index.html failed; \
                     reloading /etc/jellyfin/system.xml";
         assert_eq!(
             extract_path(line).as_deref(),
-            // `.html` is not a config format, so it must be skipped.
             Some("/etc/jellyfin/system.xml")
         );
     }

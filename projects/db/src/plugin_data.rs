@@ -1,8 +1,3 @@
-//! Plugin data store.
-//!
-//! Generic encrypted KV store scoped per plugin. Plugins use this to persist
-//! their own state in Orca's database instead of managing their own files.
-
 use anyhow::Result;
 use rusqlite::Connection;
 
@@ -84,7 +79,6 @@ mod tests {
         let found = get(&conn, "p", "key1").unwrap().unwrap();
         assert_eq!(found.value, "val1");
 
-        // Upsert
         set(&conn, "p", "key1", "updated").unwrap();
         assert_eq!(get(&conn, "p", "key1").unwrap().unwrap().value, "updated");
 

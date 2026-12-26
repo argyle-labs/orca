@@ -55,8 +55,6 @@ pub fn bool_ish(v: &JsonRpcValue) -> Option<bool> {
     }
 }
 
-/// Whether a loosely typed flag is on: `true`, any non-zero number, or
-/// `1`/`true`/`yes`/`on` in any case.
 #[must_use]
 pub fn truthy(v: &JsonRpcValue) -> bool {
     match v {

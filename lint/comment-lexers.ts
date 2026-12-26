@@ -58,6 +58,7 @@ const REGEX_KEYWORDS = new Set([
   "yield",
   "await",
 ]);
+const HAKARI_MARKER = /^### (?:BEGIN|END) HAKARI SECTION$/;
 const DOCKER_DIRECTIVE = /^#\s*(?:syntax|escape|check)\s*=/i;
 
 function fileName(path: string): string {
@@ -388,11 +389,17 @@ function tomlString(s: Scanner, quote: string): void {
   }
 }
 
+function restOfLine(s: Scanner): string {
+  const end = s.chars.indexOf("\n", s.i);
+  return s.chars.slice(s.i, end === -1 ? undefined : end).join("");
+}
+
 function toml(src: string): Set<number> {
   const s = new Scanner(src);
   while (!s.done()) {
     const c = s.at();
-    if (c === "#") s.lineComment();
+    if (c === "#" && HAKARI_MARKER.test(restOfLine(s))) s.advance(restOfLine(s).length);
+    else if (c === "#") s.lineComment();
     else if (c === '"' || c === "'") tomlString(s, c);
     else s.advance();
   }

@@ -3,8 +3,6 @@ use utils::json::OpenApiDoc;
 
 use anyhow::{Context, Result};
 
-/// Spec filename suffixes the codegen pipeline accepts. The basename minus the
-/// matched suffix becomes the flavor (module) name.
 const SPEC_SUFFIXES: &[&str] = &[".openapi.json", ".openapi.yaml", ".openapi.yml"];
 
 pub(crate) fn parse_spec_value(raw: &str, flavor: &str) -> Result<OpenApiDoc> {
@@ -15,20 +13,12 @@ pub(crate) fn parse_spec_value(raw: &str, flavor: &str) -> Result<OpenApiDoc> {
     }
 }
 
-/// Strip a recognized spec suffix from a filename, returning the flavor name.
 fn flavor_of(file_name: &str) -> Option<&str> {
     SPEC_SUFFIXES
         .iter()
         .find_map(|suffix| file_name.strip_suffix(suffix))
 }
 
-/// Generate typed clients for every `*.openapi.json` spec under `specs_dir`.
-///
-/// `plugin_tag` is prepended to cargo warning lines emitted by the
-/// normalize pass — typically the plugin name (e.g. `"arr"`).
-///
-/// Each spec produces `<OUT_DIR>/<flavor>_codegen.rs`. Caller `include!`s
-/// these files from `src/lib.rs`.
 pub fn generate_all(specs_dir: impl AsRef<Path>, plugin_tag: &str) -> Result<()> {
     generate_inner(
         specs_dir.as_ref(),
@@ -41,14 +31,7 @@ pub fn generate_all(specs_dir: impl AsRef<Path>, plugin_tag: &str) -> Result<()>
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CodegenOptions<'a> {
     pub envelope_key: Option<&'a str>,
-    /// Anchor `::plugin_toolkit::serde_ext::{bool_lenient, opt_bool_lenient}` on
-    /// every generated `bool` / `Option<bool>` field, so booleans documented as
-    /// such but serialized as integer `0`/`1` (Proxmox VE) still deserialize.
     pub lenient_booleans: bool,
-    /// Anchor `::plugin_toolkit::serde_ext::{f64_lenient, opt_f64_lenient}` on
-    /// every generated `f64` / `Option<f64>` field, so numbers documented as
-    /// `number` but serialized as quoted strings (`"0.00"` — Proxmox VE's PSI
-    /// `pressure*` fields) still deserialize. The type stays `f64`.
     pub lenient_numbers: bool,
 }
 
@@ -160,8 +143,6 @@ fn generate_into(
     Ok(())
 }
 
-/// Run the full lower → prune → normalize → progenitor pipeline for one spec
-/// and return the formatted Rust source.
 pub(crate) fn codegen_one(
     raw: &str,
     flavor: &str,
@@ -169,15 +150,6 @@ pub(crate) fn codegen_one(
     keep_paths: Option<&[&str]>,
     options: CodegenOptions<'_>,
 ) -> Result<String> {
-    // Parse to a raw JSON value first so we can detect the spec version.
-    // `openapiv3` models OpenAPI 3.0 and fails on 3.1-only constructs
-    // (`type: [..,"null"]`, numeric `exclusiveMinimum`, …), so a 3.1
-    // document must be lowered to 3.0 *before* it can deserialize into
-    // `openapiv3::OpenAPI`. 3.0 specs pass straight through unchanged.
-    // Raw JSON value: the input is, by construction, not yet a valid
-    // `openapiv3` document (it may be 3.1), so there is no typed struct to
-    // deserialize into at this stage — the lowering pass rewrites the
-    // open-ended upstream tree before it becomes typed.
     let mut value: OpenApiDoc = parse_spec_value(raw, flavor)?;
 
     if openapi::lower_31::is_31(&value) {
@@ -217,15 +189,7 @@ pub(crate) fn codegen_one(
             "{plugin_tag}::{flavor}: renamed duplicate field {st}.{old} -> {new} (wire key preserved)"
         ))?;
     }
-    // Anchor serde derives to the toolkit's serde *before* unparsing: progenitor
-    // emits `#[derive(::serde::Serialize, …)]` with no `#[serde(crate = …)]`, so
-    // the derive macro would emit `::serde::*` impl paths and the plugin would
-    // need a direct serde dep. (Same fix as the GraphQL codegen.)
     anchor_serde_derives(&mut ast.items);
-    // Anchor lenient bool deserializers on `bool` / `Option<bool>` fields when
-    // the plugin opted in — for APIs (Proxmox VE) that document booleans but
-    // serialize integer 0/1. Runs on the AST before unparse so the attribute is
-    // rendered by prettyplease alongside the field.
     if options.lenient_booleans {
         let n = anchor_lenient_bools(&mut ast.items);
         crate::cargo_out::warning(format_args!(
@@ -238,9 +202,6 @@ pub(crate) fn codegen_one(
             "{plugin_tag}::{flavor}: anchored lenient number deserializer on {n} field(s)"
         ))?;
     }
-    // Map progenitor's external time/id types onto orca-owned surfaces so the
-    // generated client carries neither chrono nor uuid (plugins stay thin —
-    // proxmox carries neither). Runs on the AST before unparse.
     let n_time = rewrite_time_types(&mut ast);
     if n_time > 0 {
         crate::cargo_out::warning(format_args!(
@@ -254,19 +215,6 @@ pub(crate) fn codegen_one(
     })
 }
 
-/// Rewrite progenitor's external time/id types onto orca-owned surfaces, in
-/// every type position (struct fields, method signatures, type aliases, and
-/// nested generics like `Vec<…>` / `Option<…>`):
-///
-/// * `chrono::DateTime<_>` → `::plugin_toolkit::time::Timestamp` (the orca-owned
-///   [`utils::time::Timestamp`], re-exported by the toolkit; rfc3339 serde).
-/// * `chrono::Naive{Date,DateTime,Time}` → `String` (no orca date-only type).
-/// * `uuid::Uuid` → `String` (orca treats ids as opaque strings; see `utils::id`).
-///
-/// So the generated client depends on neither chrono nor uuid — plugins stay
-/// thin (proxmox carries neither, having no such formats). Returns the count of
-/// types rewritten. Recurse-first so nested generics are resolved before an
-/// outer type is replaced wholesale.
 fn rewrite_time_types(file: &mut syn::File) -> usize {
     struct Rewriter {
         count: usize,
@@ -300,11 +248,6 @@ fn rewrite_time_types(file: &mut syn::File) -> usize {
     r.count
 }
 
-/// Anchor `::plugin_toolkit::serde_ext::{bool_lenient, opt_bool_lenient}` on
-/// every `bool` / `Option<bool>` struct field, recursing into the generated
-/// module tree. Returns the number of fields touched. Mirrors
-/// [`anchor_serde_derives`]. A field that already carries `deserialize_with` is
-/// left alone, so this is idempotent and never fights a hand-authored override.
 fn anchor_lenient_bools(items: &mut [syn::Item]) -> usize {
     anchor_lenient(items, lenient_bool_fn)
 }
@@ -340,8 +283,6 @@ fn visit_items(items: &mut [syn::Item], visit: &mut impl FnMut(&mut syn::Item)) 
     }
 }
 
-/// The lenient-deserializer path for a field type, or `None` if it isn't a
-/// bare `bool` or `Option<bool>`.
 fn lenient_bool_fn(ty: &syn::Type) -> Option<&'static str> {
     if is_ident(ty, "bool") {
         return Some("::plugin_toolkit::serde_ext::bool_lenient");
@@ -354,16 +295,10 @@ fn lenient_bool_fn(ty: &syn::Type) -> Option<&'static str> {
     None
 }
 
-/// Anchor `::plugin_toolkit::serde_ext::{f64_lenient, opt_f64_lenient}` on every
-/// `f64` / `Option<f64>` struct field, recursing into the generated module tree.
-/// Returns the number of fields touched. Mirrors [`anchor_lenient_bools`]; a
-/// field that already carries `deserialize_with` is left alone (idempotent).
 fn anchor_lenient_numbers(items: &mut [syn::Item]) -> usize {
     anchor_lenient(items, lenient_number_fn)
 }
 
-/// The lenient-deserializer path for a field type, or `None` if it isn't a
-/// bare `f64` or `Option<f64>`.
 fn lenient_number_fn(ty: &syn::Type) -> Option<&'static str> {
     if is_ident(ty, "f64") {
         return Some("::plugin_toolkit::serde_ext::f64_lenient");
@@ -376,7 +311,6 @@ fn lenient_number_fn(ty: &syn::Type) -> Option<&'static str> {
     None
 }
 
-/// True if `ty` is a path ending in the single segment `ident` (e.g. `bool`).
 fn is_ident(ty: &syn::Type, ident: &str) -> bool {
     matches!(ty, syn::Type::Path(p)
         if p.qself.is_none()
@@ -384,7 +318,6 @@ fn is_ident(ty: &syn::Type, ident: &str) -> bool {
                 && matches!(s.arguments, syn::PathArguments::None)))
 }
 
-/// If `ty` is `Option<T>` (however the path is spelled), return `T`.
 fn option_inner(ty: &syn::Type) -> Option<&syn::Type> {
     let syn::Type::Path(p) = ty else { return None };
     let seg = p.path.segments.last()?;
@@ -403,7 +336,6 @@ fn option_inner(ty: &syn::Type) -> Option<&syn::Type> {
     })
 }
 
-/// True if the field already sets a serde `deserialize_with`.
 fn has_deserialize_with(attrs: &[syn::Attribute]) -> bool {
     use quote::ToTokens;
     attrs.iter().any(|a| {
@@ -438,9 +370,6 @@ fn inject_exec_envelope(
     }
 }
 
-/// Add `#[serde(crate = "::plugin_toolkit::serde")]` to every struct/enum that
-/// derives a serde trait and doesn't already set the crate, recursing into the
-/// generated module tree.
 fn anchor_serde_derives(items: &mut [syn::Item]) {
     visit_items(items, &mut |item| {
         if let syn::Item::Struct(s) = item {
@@ -465,9 +394,6 @@ fn anchor_attrs(attrs: &mut Vec<syn::Attribute>) {
 }
 
 fn rewrite_codegen_paths(s: &str) -> String {
-    // Order matters: redirect `serde_json` before `serde` so the shorter rule
-    // can't be tempted by the longer name (the segment-boundary `::` already
-    // prevents it, but keep it explicit).
     const CRATES: &[&str] = &[
         "serde_json",
         "serde",
@@ -484,11 +410,6 @@ fn rewrite_codegen_paths(s: &str) -> String {
     out
 }
 
-/// Rewrite `<krate>::…` and `::<krate>::…` to `::plugin_toolkit::<krate>::…`.
-/// prettyplease renders paths without spaces (`::serde::`), so the patterns are
-/// the bare-name form; a sentinel guards the already-absolute occurrence so it
-/// is not double-prefixed. The trailing `::` anchors a segment boundary, so
-/// `serde_json` never matches the `serde` rule.
 fn redirect_crate(s: &str, krate: &str) -> String {
     let abs = format!("::{krate}::");
     let bare = format!("{krate}::");
@@ -529,7 +450,6 @@ fn dedupe_struct(s: &mut syn::ItemStruct, renames: &mut Vec<(String, String, Str
         if *count == 1 {
             continue;
         }
-        // Duplicate ident: keep the first, rename this one and pin its wire key.
         if !field_has_serde_rename(&field.attrs) {
             field.attrs.push(make_serde_rename(&base));
         }
@@ -557,8 +477,6 @@ mod tests {
 
     #[test]
     fn rewrite_time_types_maps_chrono_and_uuid() {
-        // Covers bare, `Option<…>`, `Vec<…>`, and naive-date positions so the
-        // recurse-first walk is exercised on nested generics.
         let mut file: syn::File = syn::parse_quote! {
             struct S {
                 a: chrono::DateTime<chrono::Utc>,
@@ -577,8 +495,6 @@ mod tests {
 
     #[test]
     fn rewrite_codegen_paths_leaves_no_chrono_or_uuid_prefix() {
-        // chrono/uuid are handled by rewrite_time_types, not the path rewrite,
-        // so the path rewrite must not invent a `plugin_toolkit::chrono` re-export.
         let out = rewrite_codegen_paths("reqwest::Client bytes::Bytes");
         assert!(out.contains("::plugin_toolkit::reqwest::Client"));
         assert!(out.contains("::plugin_toolkit::bytes::Bytes"));
@@ -586,14 +502,11 @@ mod tests {
         assert!(!out.contains("plugin_toolkit::uuid"));
     }
 
-    // --- flavor_of ---------------------------------------------------------
-
     #[test]
     fn flavor_of_strips_each_recognized_suffix() {
         assert_eq!(flavor_of("arr.openapi.json"), Some("arr"));
         assert_eq!(flavor_of("arr.openapi.yaml"), Some("arr"));
         assert_eq!(flavor_of("arr.openapi.yml"), Some("arr"));
-        // The whole `<flavor>` (which may itself contain dots) is preserved.
         assert_eq!(
             flavor_of("jellyfin-openapi-12.0.0.openapi.json"),
             Some("jellyfin-openapi-12.0.0")
@@ -608,8 +521,6 @@ mod tests {
         assert_eq!(flavor_of(""), None);
     }
 
-    // --- parse_spec_value --------------------------------------------------
-
     #[test]
     fn parse_spec_value_reads_json_by_leading_brace() {
         let v = parse_spec_value(r#"{"openapi":"3.0.0"}"#, "f").expect("json parses");
@@ -618,14 +529,12 @@ mod tests {
 
     #[test]
     fn parse_spec_value_reads_json_with_leading_whitespace() {
-        // `trim_start` means indented/blank-prefixed JSON still routes to JSON.
         let v = parse_spec_value("   \n  {\"a\":1}", "f").expect("json parses");
         assert_eq!(serde_json::to_string(&v).unwrap(), r#"{"a":1}"#);
     }
 
     #[test]
     fn parse_spec_value_reads_yaml_otherwise() {
-        // No leading brace -> YAML path; YAML maps onto the same value model.
         let v = parse_spec_value("openapi: 3.0.0\ninfo:\n  title: x\n", "f").expect("yaml parses");
         let s = serde_json::to_string(&v).unwrap();
         assert!(s.contains(r#""openapi":"3.0.0""#), "got {s}");
@@ -643,7 +552,6 @@ mod tests {
 
     #[test]
     fn parse_spec_value_yaml_error_names_flavor() {
-        // A tab-indented YAML mapping is a hard YAML syntax error.
         let err = parse_spec_value("a:\n\t- bad\n", "yflav").unwrap_err();
         assert!(
             format!("{err:#}").contains("parse yflav as YAML"),
@@ -651,16 +559,12 @@ mod tests {
         );
     }
 
-    // --- is_ident / option_inner ------------------------------------------
-
     #[test]
     fn is_ident_matches_only_bare_last_segment() {
         assert!(is_ident(&syn::parse_quote!(bool), "bool"));
         assert!(is_ident(&syn::parse_quote!(std::primitive::bool), "bool"));
         assert!(!is_ident(&syn::parse_quote!(bool), "f64"));
-        // Type arguments disqualify it (must be `PathArguments::None`).
         assert!(!is_ident(&syn::parse_quote!(Option<bool>), "Option"));
-        // A qself path is not a bare ident.
         assert!(!is_ident(&syn::parse_quote!(<T as Trait>::bool), "bool"));
     }
 
@@ -671,11 +575,8 @@ mod tests {
         let ty: syn::Type = syn::parse_quote!(std::option::Option<f64>);
         assert!(is_ident(option_inner(&ty).expect("inner"), "f64"));
         assert!(option_inner(&syn::parse_quote!(bool)).is_none());
-        // `Option` without angle-bracketed args yields nothing.
         assert!(option_inner(&syn::parse_quote!(Option)).is_none());
     }
-
-    // --- lenient_bool_fn / lenient_number_fn ------------------------------
 
     #[test]
     fn lenient_bool_fn_maps_bool_shapes() {
@@ -705,8 +606,6 @@ mod tests {
         assert_eq!(lenient_number_fn(&syn::parse_quote!(i64)), None);
     }
 
-    // --- has_deserialize_with / field_has_serde_rename --------------------
-
     #[test]
     fn has_deserialize_with_detects_only_serde_attr() {
         let field: syn::Field = syn::parse_quote! {
@@ -717,7 +616,6 @@ mod tests {
             #[serde(default)] a: bool
         };
         assert!(!has_deserialize_with(&field.attrs));
-        // A non-serde attr that mentions the word is not counted.
         let field: syn::Field = syn::parse_quote! {
             #[doc = "deserialize_with"] a: bool
         };
@@ -746,8 +644,6 @@ mod tests {
         assert!(s.contains("Guid"), "got {s}");
     }
 
-    // --- anchor_lenient_bools / anchor_lenient_numbers --------------------
-
     #[test]
     fn anchor_lenient_bools_touches_bool_fields_and_recurses() {
         let mut file: syn::File = syn::parse_quote! {
@@ -762,12 +658,10 @@ mod tests {
             }
         };
         let n = anchor_lenient_bools(&mut file.items);
-        // a, b, and nested e -> 3; c is not bool, d already has deserialize_with.
         assert_eq!(n, 3);
         let out = prettyplease::unparse(&file);
         assert!(out.contains("::plugin_toolkit::serde_ext::bool_lenient"));
         assert!(out.contains("::plugin_toolkit::serde_ext::opt_bool_lenient"));
-        // The pre-existing custom deserializer is not overwritten.
         assert!(out.contains("custom"));
     }
 
@@ -777,7 +671,6 @@ mod tests {
             struct S { a: bool }
         };
         assert_eq!(anchor_lenient_bools(&mut file.items), 1);
-        // Second pass: the field now carries deserialize_with, so it is skipped.
         assert_eq!(anchor_lenient_bools(&mut file.items), 0);
     }
 
@@ -799,8 +692,6 @@ mod tests {
         assert!(out.contains("::plugin_toolkit::serde_ext::f64_lenient"));
         assert!(out.contains("::plugin_toolkit::serde_ext::opt_f64_lenient"));
     }
-
-    // --- anchor_serde_derives ---------------------------------------------
 
     #[test]
     fn anchor_serde_derives_adds_crate_only_when_missing() {
@@ -825,20 +716,14 @@ mod tests {
         };
         anchor_serde_derives(&mut file.items);
         let out = prettyplease::unparse(&file);
-        // A got anchored.
         assert!(out.contains(r#"#[serde(crate = "::plugin_toolkit::serde")]"#));
-        // B kept its existing crate and was not double-anchored.
         assert!(out.contains(r#"crate = "already""#));
         assert_eq!(
             out.matches("::plugin_toolkit::serde").count(),
-            // A struct, E enum, and D nested struct -> 3 additions.
             3,
             "unexpected anchor count in:\n{out}"
         );
-        // C has no serde derive, so it is untouched (no serde attr near it).
     }
-
-    // --- dedupe_struct_fields ---------------------------------------------
 
     #[test]
     fn dedupe_struct_fields_renames_collisions_and_pins_wire_key() {
@@ -860,7 +745,6 @@ mod tests {
         let out = prettyplease::unparse(&file);
         assert!(out.contains("guid_2"));
         assert!(out.contains("guid_3"));
-        // The renamed fields pin their original wire key.
         assert_eq!(out.matches(r#"rename = "guid""#).count(), 2);
     }
 
@@ -875,7 +759,6 @@ mod tests {
         let renames = dedupe_struct_fields(&mut file);
         assert_eq!(renames.len(), 1);
         let out = prettyplease::unparse(&file);
-        // The already-present rename is kept; no second `rename = "guid"` added.
         assert!(out.contains(r#"rename = "Guid""#));
         assert!(!out.contains(r#"rename = "guid""#));
         assert!(out.contains("guid_2"));
@@ -900,11 +783,8 @@ mod tests {
         assert!(!out.contains("_2"));
     }
 
-    // --- redirect_crate / rewrite_codegen_paths ---------------------------
-
     #[test]
     fn redirect_crate_rewrites_bare_and_absolute_without_doubling() {
-        // Bare form gets the prefix; already-absolute form is not double-prefixed.
         let out = redirect_crate("serde::Serialize and ::serde::Deserialize", "serde");
         assert_eq!(
             out,
@@ -914,8 +794,6 @@ mod tests {
 
     #[test]
     fn rewrite_codegen_paths_orders_serde_json_before_serde() {
-        // The segment boundary must keep `serde_json` from being mangled by the
-        // shorter `serde` rule.
         let out = rewrite_codegen_paths("serde_json::Value serde::Serialize");
         assert!(
             out.contains("::plugin_toolkit::serde_json::Value"),
@@ -959,20 +837,16 @@ mod tests {
         ));
     }
 
-    // --- codegen_one (full pipeline) --------------------------------------
-
     const MINIMAL_30: &str = r#"{"openapi":"3.0.0","info":{"title":"t","version":"1"},"paths":{"/ping":{"get":{"operationId":"ping","responses":{"200":{"description":"ok"}}}}}}"#;
 
     #[test]
     fn codegen_one_emits_toolkit_anchored_source() {
         let out = codegen_one(MINIMAL_30, "flav", "tag", None, CodegenOptions::default())
             .expect("codegen");
-        // progenitor's crate-root paths are redirected through the toolkit.
         assert!(
             out.contains("::plugin_toolkit::progenitor_client::"),
             "progenitor_client should be redirected: {out}"
         );
-        // No bare `progenitor_client::` (without the toolkit prefix) survives.
         assert!(
             !out.contains(" progenitor_client::"),
             "bare path leaked: {out}"
@@ -991,7 +865,6 @@ mod tests {
             ..Default::default()
         };
         let out = codegen_one(MINIMAL_30, "flav", "tag", None, opts).expect("codegen");
-        // The empty impl is replaced by the exec override wired to the path.
         assert!(!out.contains("impl ClientHooks<()> for &Client {}"));
         assert!(
             out.contains(
@@ -1003,8 +876,6 @@ mod tests {
 
     #[test]
     fn codegen_one_lowers_31_spec() {
-        // A 3.1 document (nullable via `type: [..,"null"]`) must be lowered to
-        // 3.0 before it can deserialize into openapiv3 and codegen.
         let spec = r#"{
             "openapi":"3.1.0",
             "info":{"title":"t","version":"1"},
@@ -1018,14 +889,11 @@ mod tests {
         }"#;
         let out =
             codegen_one(spec, "flav", "tag", None, CodegenOptions::default()).expect("codegen 3.1");
-        // Codegen succeeded and produced the operation method.
         assert!(out.contains("ping"), "operation method missing: {out}");
     }
 
     #[test]
     fn codegen_one_prunes_to_keep_list() {
-        // Two paths; keep only one. codegen still succeeds and the dropped
-        // operationId must not appear in the generated client.
         let spec = r#"{
             "openapi":"3.0.0",
             "info":{"title":"t","version":"1"},
@@ -1098,7 +966,6 @@ mod tests {
     fn generate_all_scans_dir_and_skips_non_specs() {
         let specs_dir = unique_tmp_dir("all_specs");
         let out_dir = unique_tmp_dir("all_out");
-        // Two recognized specs plus one file that is not a spec.
         fs::write(specs_dir.join("alpha.openapi.json"), MINIMAL_30).unwrap();
         fs::write(specs_dir.join("beta.openapi.json"), MINIMAL_30).unwrap();
         fs::write(specs_dir.join("README.md"), "not a spec").unwrap();
@@ -1106,7 +973,6 @@ mod tests {
             .expect("generate_into");
         assert!(out_dir.join("alpha_codegen.rs").is_file());
         assert!(out_dir.join("beta_codegen.rs").is_file());
-        // The non-spec file produced no codegen output.
         assert!(!out_dir.join("README_codegen.rs").exists());
     }
 

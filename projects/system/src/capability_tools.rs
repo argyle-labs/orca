@@ -1,13 +1,3 @@
-//! Shared projection types for the per-host capability registry.
-//!
-//! The capability surface collapsed onto the six canonical verbs: the read is
-//! `system.detail{view=capabilities}` (this file's [`CapabilityListOutput`]),
-//! and the imperatives are `system.update{action=enable_cap|disable_cap|
-//! recheck_cap}` (in `commands.rs`). Both dispatch through the single daemon
-//! handler so CLI / REST / MCP / UI share one path
-//! ([[feedback-cli-api-mcp-one-path]]). The provider-registry logic itself
-//! lives in `capability.rs`; this module only owns the wire projection.
-
 use hosts::host_capabilities::HostCapability;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

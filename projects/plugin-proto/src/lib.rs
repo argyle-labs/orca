@@ -1,22 +1,3 @@
-//! Out-of-process plugin wire protocol.
-//!
-//! A plugin is a child process of the orca daemon connected over a Unix-domain
-//! socket. This crate defines the frames that cross that socket and a
-//! length-prefixed JSON codec for them. See `docs/OUT-OF-PROCESS-PLUGINS.md`.
-//!
-//! Two directions share one connection:
-//!
-//! * **orca → plugin**: [`Frame::Invoke`] a tool, [`Frame::CapResult`] answer a
-//!   capability call, [`Frame::Welcome`]/[`Frame::Shutdown`] lifecycle.
-//! * **plugin → orca**: [`Frame::Hello`] handshake, [`Frame::Result`] answer an
-//!   invoke, [`Frame::Cap`] request a host capability, [`Frame::Log`].
-//!
-//! `id` correlates request↔response *within each direction* (monotonic per
-//! direction). Tool args/results and capability payloads are carried as
-//! [`serde_json::Value`] — the transport-dynamic boundary, exactly as today's
-//! FFI passes them as JSON strings; per-tool typing happens above this layer
-//! against the declared schemas.
-
 #![expect(
     clippy::disallowed_types,
     reason = "tool args, results, and capability payloads are the transport-dynamic boundary, typed above this layer against each tool's declared schema"
@@ -37,20 +18,14 @@ pub const MAX_API_SURFACE_BYTES: usize = 4 * 1024 * 1024;
 
 pub const MAX_API_SURFACES: usize = 16;
 
-/// Largest frame we will read, guarding against a corrupt/hostile length
-/// prefix. Tool payloads are small JSON; 64 MiB is generous.
 pub const MAX_FRAME_BYTES: u32 = 64 * 1024 * 1024;
 
-/// One tool the plugin contributes. The JSON shape matches the existing
-/// `ToolDef` that already crosses the FFI as a string, so porting is lossless.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ToolDef {
     pub id: String,
     pub name: String,
     pub description: String,
-    /// JSON Schema (Draft 2020-12) for the tool's args.
     pub input_schema: Value,
-    /// JSON Schema for the tool's output.
     pub output_schema: Value,
     pub role: plugin_abi::ToolRole,
     pub risk: String,
@@ -74,13 +49,8 @@ pub struct ApiSurfaceRef {
 }
 
 pub const API_CALL_PLANNED: &str = "api_call_planned";
-/// `CapResult.error_kind` for an `http.request` that hit its timeout.
 pub const HTTP_TIMEOUT: &str = "http_timeout";
-/// `CapResult.error_kind` for an `http.request` that could not connect
-/// (refused, DNS failure, unreachable).
 pub const HTTP_CONNECT: &str = "http_connect";
-/// `CapResult.error_kind` for an `http.request` whose server certificate did
-/// not match `pin_sha256`.
 pub const HTTP_PIN_MISMATCH: &str = "http_pin_mismatch";
 pub const HTTP_BODY_TOO_LARGE: &str = "http_body_too_large";
 
@@ -118,9 +88,6 @@ where
     Option::<T>::deserialize(d)
 }
 
-/// The identity an [`Frame::Invoke`] acts for, resolved by the daemon from the
-/// request itself (REST session, MCP auth, or a verified mesh caller token).
-/// Never the daemon's own operator identity.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct VerifiedCaller {
     pub user_id: String,
@@ -129,26 +96,19 @@ pub struct VerifiedCaller {
     pub can_mutate: bool,
 }
 
-/// A single frame on the wire. `kind` tags the variant.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Frame {
-    /// plugin → orca, first frame after connect. Declares identity + surface.
     Hello {
-        /// Wire-protocol semver the plugin was built against.
         protocol: String,
-        /// Plugin name (== `target_software`; the catalog/install key).
         plugin: String,
-        /// Plugin's own semantic version.
         version: String,
         manifest: Vec<ToolDef>,
         backends: Vec<Value>,
-        /// Declared SQL schema, verbatim (applied by the daemon). `null` = none.
         schema: Value,
         api_surfaces: Vec<ApiSurfaceRef>,
         inventory_count: usize,
     },
-    /// orca → plugin, accepts the handshake. Lists capabilities the daemon offers.
     Welcome {
         protocol: String,
         capabilities: Vec<String>,
@@ -161,12 +121,9 @@ pub enum Frame {
         caller: Option<VerifiedCaller>,
         call_chain: Vec<String>,
     },
-    /// plugin → orca: result of an [`Frame::Invoke`] with the matching `id`.
     Result {
         id: u64,
         ok: bool,
-        /// The tool output when `ok`; when not `ok`, optionally the structured
-        /// `OrcaError` (kind, code, remediation) behind `error`.
         value: Value,
         #[serde(deserialize_with = "present")]
         error: Option<String>,
@@ -180,7 +137,6 @@ pub enum Frame {
         #[serde(deserialize_with = "present")]
         invoke: Option<u64>,
     },
-    /// orca → plugin: result of a [`Frame::Cap`] with the matching `id`.
     CapResult {
         id: u64,
         ok: bool,
@@ -195,10 +151,6 @@ pub enum Frame {
         seq: u64,
         data: Value,
     },
-    /// orca → plugin: terminates a streaming capability's chunk sequence for
-    /// `id`. `ok == false` carries a mid-stream failure in `error` (the plugin
-    /// treats already-delivered chunks as valid but the stream as truncated).
-    /// After this frame no further chunk for `id` will arrive.
     CapStreamEnd {
         id: u64,
         ok: bool,
@@ -216,13 +168,11 @@ pub enum Frame {
         #[serde(deserialize_with = "present")]
         error: Option<String>,
     },
-    /// plugin → orca: structured log line (fire-and-forget, no `id`).
     Log {
         level: String,
         msg: String,
         fields: Value,
     },
-    /// orca → plugin: begin graceful shutdown.
     Shutdown,
 }
 
@@ -266,13 +216,10 @@ pub enum ProtoError {
     TooLarge { len: u32, max: u32 },
     #[error("json: {0}")]
     Json(#[from] serde_json::Error),
-    /// Handshake / session-level protocol violation (unexpected frame, version
-    /// mismatch, peer closed mid-exchange).
     #[error("protocol: {0}")]
     Handshake(String),
 }
 
-/// Serialize a frame to its on-wire bytes: `u32` LE length prefix + JSON body.
 pub fn encode(frame: &Frame) -> Result<Vec<u8>, ProtoError> {
     let body = serde_json::to_vec(frame)?;
     let len = u32::try_from(body.len()).map_err(|_| ProtoError::TooLarge {
@@ -291,7 +238,6 @@ pub fn encode(frame: &Frame) -> Result<Vec<u8>, ProtoError> {
     Ok(out)
 }
 
-/// Write one frame to a blocking writer.
 pub fn write_frame<W: Write>(w: &mut W, frame: &Frame) -> Result<(), ProtoError> {
     let bytes = encode(frame)?;
     w.write_all(&bytes)?;
@@ -299,8 +245,6 @@ pub fn write_frame<W: Write>(w: &mut W, frame: &Frame) -> Result<(), ProtoError>
     Ok(())
 }
 
-/// Read one frame from a blocking reader. Returns `Ok(None)` on a clean EOF at
-/// a frame boundary (peer closed) so callers can end their loop without error.
 pub fn read_frame<R: Read>(r: &mut R) -> Result<Option<Frame>, ProtoError> {
     let mut len_buf = [0u8; 4];
     match r.read_exact(&mut len_buf) {
@@ -332,7 +276,6 @@ mod tests {
 
     fn roundtrip(f: &Frame) {
         let bytes = encode(f).unwrap();
-        // length prefix is correct
         let len = u32::from_le_bytes(bytes[..4].try_into().unwrap());
         assert_eq!(usize::try_from(len).unwrap(), bytes.len() - 4);
         let mut cur = io::Cursor::new(bytes);

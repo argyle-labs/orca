@@ -17,12 +17,6 @@ use system::system_id::SystemId;
 use system::system_info::current_or_collect;
 use system::update_state::{self, read_channel_marker};
 
-// Install-status path shapes (`BinaryStatus`/`ClaudeMdStatus`/...) are
-// defined in `install_status.rs` and reused directly here — there used to
-// be a parallel set (`PathInstalled`/`PathLinked`/`PathExists`/
-// `PathInitialized`/`McpRegistration`) defined locally; the dedup pass
-// collapsed them onto the install-status types.
-
 #[derive::camel_aliases]
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 #[schemars(
@@ -54,7 +48,6 @@ pub struct SystemStatusReport {
     pub pki: PkiStatus,
     pub mcp: McpStatus,
 
-    // ── Runtime (formerly system.runtime.detail) ────────────────────────────
     #[schemars(description = "Orca version from `utils::build_info::version()`.")]
     pub version: String,
     #[schemars(description = "Build target triple of this binary (e.g. `aarch64-apple-darwin`).")]
@@ -353,12 +346,7 @@ async fn system_health(
 ) -> anyhow::Result<SystemHealthResult> {
     let local = collect_health(ctx)?;
     match args.id {
-        // Named, and it is us: this system is the termination point — orca IS
-        // the service here, there is nothing further to reach.
         Some(id) if is_self(&id, &local) => Ok(SystemHealthResult::One(Box::new(local))),
-        // Named, and it is another system: resolve the id to a route and ask it
-        // about ITSELF. It answers locally by the arm above, so this recurses
-        // exactly one hop and never fans out again.
         Some(id) => {
             let report = probe_system(&id, &id, ctx).await;
             match (report.health, report.error) {
@@ -367,13 +355,7 @@ async fn system_health(
                 (None, None) => anyhow::bail!("no health reported for system `{id}`"),
             }
         }
-        // Unnamed: every system in the mesh. Probed CONCURRENTLY — a sweep is
-        // read-only, so there is no ordering requirement and no reason for one
-        // slow or unreachable system to set the latency of the whole answer.
         None => {
-            // A roster read that fails must not erase the one system we can
-            // always answer for — this one. Report it, and say why the rest are
-            // missing, rather than failing the whole call.
             let (targets, roster_error) = match mesh::fleet_targets::fleet_targets() {
                 Ok(t) => (t, None),
                 Err(e) => (Vec::new(), Some(format!("enumerate mesh systems: {e:#}"))),
@@ -408,8 +390,6 @@ async fn system_health(
     }
 }
 
-/// A roster row whose id is not a UUID. It cannot be addressed by id, so it is
-/// reported rather than probed.
 fn unaddressable_row(host: &str, id: &str) -> MeshHealthRow {
     let error = format!(
         "not probed: roster row `{id}` is not a UUIDv7, so it cannot be addressed by id; \
@@ -505,19 +485,10 @@ fn names_this_system(id: &str, ctx: &contract::ToolCtx) -> anyhow::Result<bool> 
     )
 }
 
-/// Does `id` address THIS system? The termination case every id-addressed verb
-/// needs: the system is the resource, and when the resource is us there is no
-/// further hop to make (#647). Wraps the local health read so callers in other
-/// modules need neither it nor [`is_self`].
 pub(crate) fn addresses_this_system(id: &str, ctx: &contract::ToolCtx) -> anyhow::Result<bool> {
     Ok(is_self(id, &collect_health(ctx)?))
 }
 
-/// The peer's current dial-target addresses, from the same source the live
-/// dial path uses (`dial_targets_for_peer`) — so [`cached_row_for`] checks the
-/// route-health cache against the peer's actual address set rather than
-/// whatever happens to already be in the cache. Empty if the peer has no
-/// `mesh_peers` row (never registered) or the DB can't be reached.
 fn current_peer_addresses(peer_id: &str) -> Vec<String> {
     let Ok(conn) = db::open_default() else {
         return Vec::new();
@@ -533,9 +504,6 @@ fn current_peer_addresses(peer_id: &str) -> Vec<String> {
     mesh::dialer::dial_targets_for_peer(&conn, peer_id, &legacy).unwrap_or_default()
 }
 
-/// A cached-skip row for `id`, if the route-health cache already knows this
-/// peer is unreachable — pulled out of [`probe_system`] so it's testable
-/// without a live dial or `ToolCtx`.
 fn cached_row_for(id: &SystemId, host: &str) -> Option<MeshHealthRow> {
     let peer_id = id.to_string();
     let addresses = current_peer_addresses(&peer_id);
@@ -555,9 +523,6 @@ fn cached_row_for(id: &SystemId, host: &str) -> Option<MeshHealthRow> {
     ))
 }
 
-/// Ask one remote system for its own health, as a row that can never fail the
-/// surrounding sweep. Consults the route-health heartbeat cache first so an
-/// already-known-down peer never costs a fresh connect timeout.
 async fn probe_system(id: &SystemId, host: &str, ctx: &contract::ToolCtx) -> MeshHealthRow {
     if let Some(row) = cached_row_for(id, host) {
         return row;
@@ -586,8 +551,6 @@ async fn probe_system(id: &SystemId, host: &str, ctx: &contract::ToolCtx) -> Mes
             error: None,
             remedies: Vec::new(),
         },
-        // A mesh-shaped answer from a single-system probe means the peer did not
-        // understand the id — reporting it as health would be a guess.
         Ok(SystemHealthResult::Mesh(_)) => MeshHealthRow {
             host: host.to_owned(),
             id: id.to_string(),
@@ -599,8 +562,6 @@ async fn probe_system(id: &SystemId, host: &str, ctx: &contract::ToolCtx) -> Mes
     }
 }
 
-/// Lean liveness probe. Local daemon state only — no fan-out, no fat-facts
-/// collection — so it answers at memory speed on any host.
 fn collect_health(ctx: &contract::ToolCtx) -> anyhow::Result<HealthReport> {
     let daemon = daemon::collect_runtime_status(&utils::state::state_path_in(&ctx.config.app_dir))?;
     let conn = db::open_default()?;
@@ -762,10 +723,6 @@ fn disk_remedies(disk: Option<&DiskHealth>, warn_pct: i64) -> Vec<contract::Reme
         .collect()
 }
 
-/// Resolve headroom for just the filesystem hosting `dir`, picking the
-/// longest-matching mount point. Lean: refreshes only the disk list, never the
-/// full fat-facts snapshot. Any error / no match yields `None` so it can never
-/// fail the health call.
 fn probe_orca_disk(dir: &std::path::Path) -> Option<DiskHealth> {
     let d = system::system_info::probe_disk(dir)?;
     let used_pct =
@@ -822,14 +779,10 @@ fn age_ms<T>(cached: &contract::swr::Cached<T>) -> Option<u64> {
         .map(|age| u64::try_from(age.as_millis()).unwrap_or(u64::MAX))
 }
 
-/// The `view=summary` body — the lean install/state/config snapshot.
 fn system_summary(ctx: &contract::ToolCtx) -> anyhow::Result<SystemStatusReport> {
     let report = install_status_report(&ctx.config.env)?;
     let storage = collect_storage(&ctx.config.db_path, ctx.config.env.home.as_deref());
 
-    // The frontend is now served by whichever web plugin owns the `/` route
-    // (Option A — keep the mesh field, repopulate it from the seam). Report the
-    // owning provider's name, or "disabled" when no plugin owns root.
     let frontend =
         contract::web::root_owner().map_or_else(|| "disabled".to_owned(), |p| p.name().to_owned());
     let mode = if ctx.config.dev_mode.is_on() {
@@ -841,22 +794,13 @@ fn system_summary(ctx: &contract::ToolCtx) -> anyhow::Result<SystemStatusReport>
             utils::state::DaemonMode::Dev => "dev".to_owned(),
         })
     };
-    // None ≡ Stable: an absent marker is the stable channel, so always report
-    // a concrete channel (stable | beta) rather than null. Dev is a separate
-    // `mode`, not a channel — a dev build still reports channel = stable.
     let channel = Some(
         read_channel_marker()
             .unwrap_or(update_state::Channel::Stable)
             .as_marker()
             .to_owned(),
     );
-    // Pin removed: hosts always track channel-latest. Always None.
     let pinned_to: Option<String> = None;
-    // `system.detail` is a LEAN snapshot: it carries only the topology facts the
-    // roster/inference/host-cards read, projected from the collected snapshot.
-    // The fat host facts (hardware/process/interfaces/history) + charts are
-    // served on demand by `system.info.detail`, never embedded here — that kept
-    // this payload small enough to traverse the mesh on busy hosts.
     let topology = TopologyFacts::from(&*current_or_collect());
     let diagnostic = diagnostic::collect(&ctx.config)?;
 
@@ -928,8 +872,6 @@ async fn local_health() -> Option<system::host::ReportedHealth> {
 inventory::submit! {
     system::host::LocalHealthSource(|| Box::pin(local_health()))
 }
-
-// ── web-route ownership ────────────────────────────────────────────────────
 
 #[derive::snake_aliases]
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
@@ -1011,7 +953,6 @@ fn web_update(args: WebRouteArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<We
                 selected = web_route_table().into_iter().find(|r| r.path == path);
                 notes.push(format!("path '{path}' now served by '{owner}' (persisted)"));
             }
-            // Non-fatal: incumbent keeps serving; surface the reason.
             Err(e) => notes.push(format!("selection refused: {e}")),
         }
     }
@@ -1023,8 +964,6 @@ fn web_update(args: WebRouteArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<We
     })
 }
 
-/// Snapshot the current web-route table from the registry (active owners) folded
-/// with contested paths (contenders).
 fn web_route_table() -> Vec<WebRouteStatus> {
     let conflicts = contract::web::conflicts();
     let mut table: Vec<WebRouteStatus> = contract::web::providers()
@@ -1367,15 +1306,6 @@ mod tests {
         assert_eq!(full[0].title, "/ is 97% full");
     }
 
-    // Serialized against the ORCA_DB_PATH-setting tests (update.rs etc): this
-    // calls `db::open_default()`, which reads the ambient ORCA_DB_PATH. Without
-    // serialization it can open the same fresh sqlite file a concurrent
-    // `#[serial(env)]` test just pointed ORCA_DB_PATH at, racing the journal-mode
-    // conversion (nextest isolates per process and is immune).
-    //
-    // #647: the system is the RESOURCE. Naming this system must answer locally
-    // — it is the termination point, there is nothing further to reach — so the
-    // id is an address, not a request to run somewhere.
     #[tokio::test]
     async fn naming_this_system_answers_locally() {
         let ctx = empty_ctx();
@@ -1385,8 +1315,6 @@ mod tests {
             view: SystemDetailView::Summary,
             id: Some(id.parse().expect("minted id is a system id")),
         };
-        // No RemoteExec is registered on this ctx, so a dispatch attempt would
-        // error — reaching a report proves it resolved to self.
         let out = db::with_db_path(ctx.config.db_path.clone(), system_detail(args, &ctx)).await;
         let answered_here = match &out {
             Ok(_) => true,
@@ -1446,8 +1374,6 @@ mod tests {
         assert!(report.age_ms.is_some());
     }
 
-    /// A bare `system health` sweeps the mesh, and the LOCAL system is always
-    /// its first row — the one report that needs no network to produce.
     fn local_row(out: SystemHealthResult) -> HealthReport {
         match out {
             SystemHealthResult::Mesh(m) => m
@@ -1463,14 +1389,11 @@ mod tests {
 
     #[tokio::test]
     async fn system_health_is_lean() {
-        // (state file pid, expected running): absent, our own live pid, dead pid.
         for (pid, running) in [
             (None, false),
             (Some(std::process::id()), true),
             (Some(99_999_999), false),
         ] {
-            // A fresh home per case, so the daemon state is the one written here
-            // rather than whatever daemon or roster the host happens to have.
             let ctx = empty_ctx();
             if let Some(pid) = pid {
                 utils::state::write_to(
@@ -1513,8 +1436,6 @@ mod tests {
             .await
             .unwrap(),
         );
-        // Tolerate `None` where the sandbox has no matching mount, so this
-        // can't flake; when present it must be internally consistent.
         if let Some(disk) = h.disk {
             assert!(disk.total_gb > 0, "total_gb should be positive");
             assert!(disk.used_pct <= 100, "used_pct out of range");
@@ -1586,8 +1507,6 @@ mod tests {
 
     #[test]
     fn storage_report_skips_none_sweep() {
-        // `last_retention_sweep_at: None` is skipped in the serialized form
-        // (skip_serializing_if), keeping the wire shape lean.
         let r = StorageReport {
             db_size_bytes: 1,
             db_path: "/x/orca.db".into(),
@@ -1692,28 +1611,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn system_detail_capabilities_view() { /* asserts Capabilities variant */
-    }
+    async fn system_detail_capabilities_view() {}
 
     #[tokio::test]
-    async fn system_detail_retention_view() { /* asserts Retention variant */
-    }
+    async fn system_detail_retention_view() {}
 
     #[tokio::test]
-    async fn web_update_read_only_probe() { /* no path -> no selection/notes */
-    }
+    async fn web_update_read_only_probe() {}
 
     #[tokio::test]
-    async fn web_update_path_without_owner_notes_requirement() { /* whitespace owner -> required note */
-    }
+    async fn web_update_path_without_owner_notes_requirement() {}
 
     #[test]
-    fn web_route_table_is_sorted_and_deduped() { /* sorted, no dup paths */
-    }
+    fn web_route_table_is_sorted_and_deduped() {}
 
     #[test]
-    fn health_report_round_trips() { /* serde round-trip */
-    }
+    fn health_report_round_trips() {}
 
     #[test]
     fn web_route_report_round_trips() {

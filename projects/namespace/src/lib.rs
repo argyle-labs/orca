@@ -9,8 +9,6 @@ pub mod profiles;
 
 pub use manager::{Access, Credential, Grant, Namespace, NamespaceEdit, NamespaceManager, Role};
 
-// ── Shared rows ─────────────────────────────────────────────────────────────
-
 #[derive::snake_aliases]
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -78,8 +76,6 @@ pub struct NamespaceSharesReport {
     pub total: Option<u64>,
 }
 
-// ── Args ────────────────────────────────────────────────────────────────────
-
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 #[derive(Debug)]
@@ -146,10 +142,6 @@ pub struct NamespaceUnshareArgs {
     pub spec: String,
     pub user: String,
 }
-
-// ═══════════════════════════════════════════════════════════════════════════
-// Tools — call free fns in `native` directly. No service trait.
-// ═══════════════════════════════════════════════════════════════════════════
 
 #[orca_tool(
     id = "84f3b634-f3cc-7326-94ad-c7a04accf2f1",

@@ -17,8 +17,6 @@ pub fn opt_bool_lenient<'de, D: Deserializer<'de>>(d: D) -> Result<Option<bool>,
         .ok_or_else(|| D::Error::custom(format!("expected a boolean-ish value, got {v}")))
 }
 
-/// Deserialize an `f64` that may arrive as a JSON number or a numeric string.
-/// Errors only when the value can't be read as a number at all.
 pub fn f64_lenient<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
     let v = JsonRpcValue::deserialize(d)?;
     ::wire::json_wire::number_ish(&v)
@@ -100,7 +98,6 @@ mod tests {
 
     #[test]
     fn accepts_number_and_numeric_string() {
-        // The Proxmox PSI case: documented number, wire sends "0.00".
         let parses_to = |json: &str, want: f64| {
             (serde_json::from_str::<HasNum>(json).unwrap().n - want).abs() < f64::EPSILON
         };

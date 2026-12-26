@@ -3,8 +3,6 @@ pub fn detail_enabled() -> bool {
     detail_enabled_at(&detail_flag_path())
 }
 
-/// Debug-profile builds only: a release-mode local dev override or tarball
-/// build is production.
 #[must_use]
 pub const fn development_build() -> bool {
     cfg!(debug_assertions)
@@ -19,7 +17,6 @@ pub fn detail_flag_path() -> std::path::PathBuf {
     utils::state::state_path().with_file_name("refusal_detail")
 }
 
-/// Persist the refusal-detail flag. Callers must gate this on admin.
 pub fn set_detail(enabled: bool) -> anyhow::Result<()> {
     set_detail_at(&detail_flag_path(), enabled)
 }
@@ -31,9 +28,6 @@ fn set_detail_at(flag: &std::path::Path, enabled: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The flag file is re-read only when its path or identity (mtime, length,
-/// inode) changes, since another process may rewrite it within one mtime
-/// tick, or after an in-process write invalidates it.
 mod flag_cache {
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
@@ -97,15 +91,11 @@ mod flag_cache {
     }
 }
 
-/// Log `detail` to the audit target and return the caller-facing refusal for
-/// `subject`.
 #[must_use]
 pub fn deny(subject: &str, detail: &str) -> String {
     format!("{subject}: {}", reason(subject, detail))
 }
 
-/// [`deny`] without the `subject:` prefix, for error types that render the
-/// subject themselves.
 #[must_use]
 pub fn reason(subject: &str, detail: &str) -> String {
     render(detail_enabled(), subject, detail)
@@ -121,16 +111,12 @@ fn render(detailed: bool, subject: &str, detail: &str) -> String {
     }
 }
 
-/// Caller-facing text for a server fault on an unauthenticated path: a fixed
-/// message and a correlation id, with `detail` sent only to the audit target.
 pub fn internal_error(subject: &str, detail: &str) -> String {
     let id = utils::id::new();
     tracing::error!(target: "audit", correlation_id = %id, subject, detail, "internal error");
     format!("internal error (ref {id})")
 }
 
-/// Audit records carry refusal detail, so only an admin may read them. A
-/// journal or syslog prefix before the JSON record is tolerated.
 #[must_use]
 pub fn is_audit_record(line: &str) -> bool {
     #[derive(serde::Deserialize)]
@@ -146,7 +132,6 @@ pub fn is_audit_record(line: &str) -> bool {
             .is_ok_and(|t| t.target.as_deref() == Some("audit"))
 }
 
-/// `logs` with every audit record removed.
 #[must_use]
 pub fn without_audit_records(logs: &str) -> String {
     logs.split_inclusive('\n')
@@ -261,7 +246,6 @@ mod tests {
             .with_ansi(false)
             .finish();
         let msg = tracing::subscriber::with_default(subscriber, || {
-            // Another test thread may have cached this callsite as uninterested.
             tracing::callsite::rebuild_interest_cache();
             render(false, "t", DETAIL)
         });

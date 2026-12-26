@@ -1,15 +1,3 @@
-//! Cross-platform mount-table primitive shared by every network-share backend.
-//!
-//! Reading the kernel mount table is OS-specific (`/proc/mounts` on Linux,
-//! `/sbin/mount` output on macOS) and was previously duplicated — and divergent
-//! — across the `nfs` and `smb` plugins. This module is the single source: a
-//! typed [`MountEntry`], a typed [`MountHealth`], the platform-gated [`mount_table`]
-//! reader, and a runtime-agnostic timed [`probe_health`]. Backends filter the
-//! table by fstype and contribute the rows as `storage` shares.
-//!
-//! Kept synchronous (std only) so the `storage` domain stays tokio-free; async
-//! callers wrap [`probe_health`] in `spawn_blocking` if they must.
-
 use std::time::Duration;
 
 use schemars::JsonSchema;
@@ -63,24 +51,12 @@ pub enum MountHealth {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecoveryAction {
-    /// Mounted and usable enough to leave in place — a remount would not help.
-    /// [`MountHealth::Ok`] (fully healthy) and [`MountHealth::WriteDenied`] (live and
-    /// readable; the perm drift is server-side, fixed by chmod/chown, never by
-    /// remounting) both land here.
     Leave,
-    /// Not usable, and a force-release + re-attach can restore it:
-    /// [`MountHealth::Stale`], [`MountHealth::Timeout`], [`MountHealth::Missing`].
     Recover,
-    /// Health could not be determined — never acted on, so a probe glitch or an
-    /// unreachable foreign owner never force-releases a healthy mount:
-    /// [`MountHealth::Error`], [`MountHealth::Unknown`].
     Indeterminate,
 }
 
 impl MountHealth {
-    /// Classify this verdict for a recovery sweep. See [`RecoveryAction`]. This
-    /// is the shared table — plugins call it instead of matching `MountHealth`
-    /// variants themselves, so the mapping can't drift between backends.
     #[must_use]
     pub const fn recovery_action(self) -> RecoveryAction {
         match self {
@@ -91,9 +67,6 @@ impl MountHealth {
     }
 }
 
-/// Read the live kernel mount table for the current platform. Unsupported
-/// platforms return an empty table rather than erroring so callers degrade
-/// gracefully.
 pub fn mount_table() -> std::io::Result<Vec<MountEntry>> {
     #[cfg(target_os = "linux")]
     {
@@ -118,8 +91,6 @@ pub fn mount_table() -> std::io::Result<Vec<MountEntry>> {
     }
 }
 
-/// The live mount table restricted to a set of filesystem types. Empty filter
-/// returns everything.
 pub fn mount_table_of(fstypes: &[&str]) -> std::io::Result<Vec<MountEntry>> {
     let all = mount_table()?;
     if fstypes.is_empty() {
@@ -131,7 +102,6 @@ pub fn mount_table_of(fstypes: &[&str]) -> std::io::Result<Vec<MountEntry>> {
         .collect())
 }
 
-/// Parse a `/proc/mounts`-formatted stream (Linux). Pure so tests run anywhere.
 #[must_use]
 pub fn parse_linux_proc_mounts(raw: &str) -> Vec<MountEntry> {
     raw.lines()
@@ -151,9 +121,6 @@ pub fn parse_linux_proc_mounts(raw: &str) -> Vec<MountEntry> {
         .collect()
 }
 
-/// Parse `/sbin/mount` output (macOS / BSD). Lines look like:
-/// `//user@srv/share on /Volumes/share (smbfs, nodev, nosuid, mounted by u)`.
-/// Pure so tests run on any platform.
 #[must_use]
 pub fn parse_macos_mount(raw: &str) -> Vec<MountEntry> {
     raw.lines()
@@ -174,7 +141,6 @@ pub fn parse_macos_mount(raw: &str) -> Vec<MountEntry> {
         .collect()
 }
 
-/// `/proc/mounts` octal-escapes spaces, tabs, and a few specials. Reverse it.
 fn unescape_octal(s: &str) -> String {
     if !s.contains('\\') {
         return s.to_owned();
@@ -208,13 +174,6 @@ fn unescape_octal(s: &str) -> String {
 pub fn probe_health(mountpoint: &str, timeout: Duration) -> MountHealth {
     let owned = mountpoint.to_owned();
     let (tx, rx) = std::sync::mpsc::channel();
-    // Detached worker: if it blocks on a stale handle it leaks one thread until
-    // the kernel gives up — acceptable and unavoidable for stale NFS. All
-    // classification comes from this one stat: `Path::exists()` reports an ESTALE
-    // ("Stale file handle") mountpoint as absent, so a prior `!exists()` guard
-    // misclassified a wedged mount as Missing and starved the stale-remount path.
-    // A genuine NotFound maps to Missing below; every other stat error (ESTALE
-    // included) maps to Stale.
     std::thread::spawn(move || {
         drop(tx.send(std::fs::metadata(&owned).map(|_| ())));
     });
@@ -226,29 +185,8 @@ pub fn probe_health(mountpoint: &str, timeout: Duration) -> MountHealth {
     }
 }
 
-/// Monotonic nonce so concurrent write probes never collide on a marker name
-/// (pid alone is not enough — one process runs many probes).
 static WPROBE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Time-bounded **writability** probe: create, write, and remove a tiny marker
-/// file directly under `mountpoint`, classifying the outcome as a [`MountHealth`].
-///
-/// This catches the permission-drift class that plain [`probe_health`] cannot —
-/// a share whose mode/owner drifted (e.g. 777 → 775) so the mounting identity
-/// lands on "other" without write. Reads (`stat`) still pass, so liveness looks
-/// `Ok`, while every consumer write fails EACCES (the immich upload-loop shape).
-///
-/// Classification:
-/// - marker written and removed cleanly → [`MountHealth::Ok`]
-/// - `PermissionDenied` / read-only fs → [`MountHealth::WriteDenied`]
-/// - mountpoint absent (`NotFound`) → [`MountHealth::Missing`]
-/// - any other stat/IO error, or the probe hangs past `timeout` → [`MountHealth::Stale`]
-///
-/// Runtime-agnostic and side-effect-bounded (the marker is removed on the same
-/// worker); std-only so the `storage` domain stays tokio-free. Async callers
-/// wrap it in `spawn_blocking`, mirroring [`probe_health`]. The detached worker
-/// leaks one thread only if a write hangs on a stale handle — the same, and
-/// unavoidable, tradeoff [`probe_health`] documents.
 pub fn probe_writable(mountpoint: &str, timeout: Duration) -> MountHealth {
     let seq = WPROBE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let marker =
@@ -256,8 +194,6 @@ pub fn probe_writable(mountpoint: &str, timeout: Duration) -> MountHealth {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let res = std::fs::write(&marker, b"orca-wprobe");
-        // Best-effort cleanup regardless of write outcome (a partial write can
-        // still leave the file); never let the marker linger on the share.
         std::fs::remove_file(&marker).ok();
         drop(tx.send(res));
     });
@@ -265,9 +201,6 @@ pub fn probe_writable(mountpoint: &str, timeout: Duration) -> MountHealth {
         Ok(Ok(())) => MountHealth::Ok,
         Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => MountHealth::Missing,
         Ok(Err(e)) if e.kind() == std::io::ErrorKind::PermissionDenied => MountHealth::WriteDenied,
-        // ErrorKind::ReadOnlyFilesystem is unstable-named across toolchains;
-        // match its raw errno (EROFS = 30) to fold a read-only remount into the
-        // same write-denied class.
         Ok(Err(e)) if e.raw_os_error() == Some(30) => MountHealth::WriteDenied,
         Ok(Err(_)) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => MountHealth::Stale,
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => MountHealth::Error,
@@ -287,27 +220,6 @@ pub fn probe_health_rw(mountpoint: &str, timeout: Duration) -> MountHealth {
     }
 }
 
-/// Parse a mount `source` into the `(host, port)` of the server backing it, so
-/// callers can run a TCP liveness probe against the transport itself.
-///
-/// The host is parsed **generically from the source's shape** — no fstype
-/// literal lives here:
-///
-/// - An **authority** source (`//server/share`, optionally `//user@server/share`)
-///   — the SMB shape: the authority is taken up to the next `/`, any `user@`
-///   prefix stripped.
-/// - A **`host:/path`** source (`host:/export`) — the NFS shape: the host is
-///   everything before the first `:`.
-/// - Anything else (a bare device path, no `//` and no `:`): no host.
-///
-/// The **port** is fstype grammar owned by the plugin, not core: it is resolved
-/// via [`source_port_for_fstype`](crate::source_port_for_fstype), which asks the
-/// registered backend that owns `fstype` for its
-/// [`default_source_port`](crate::StorageBackend::default_source_port). Returns
-/// `None` when the host can't be parsed or no registered backend supplies a probe
-/// port for `fstype` (so a disk/object source is never TCP-probed).
-///
-/// The host is trimmed of surrounding whitespace.
 #[must_use]
 pub fn source_endpoint(source: &str, fstype: &str) -> Option<(String, u16)> {
     let host = parse_source_host(source)?;
@@ -315,10 +227,6 @@ pub fn source_endpoint(source: &str, fstype: &str) -> Option<(String, u16)> {
     Some((host, port))
 }
 
-/// Parse the server host out of a mount `source` by its shape alone — generic,
-/// no fstype knowledge. `//user@server/share` → `server`; `host:/export` →
-/// `host`. `None` for a source that is neither an authority nor `host:/path`
-/// form (e.g. a bare device path), or whose host is empty. Trims whitespace.
 fn parse_source_host(source: &str) -> Option<String> {
     let host = source
         .strip_prefix("//")
@@ -349,10 +257,7 @@ pub fn probe_source(source: &str, fstype: &str, timeout: Duration) -> bool {
 }
 
 const NFS_PORT: u16 = 2049;
-/// ONC RPC program number for NFS.
 const NFS_PROGRAM: u32 = 100_003;
-/// NFS version whose RPC NULL we call — v3's NULL is universally answered by any
-/// server that also speaks v4, and needs no session/state.
 const NFS_VERSION: u32 = 3;
 
 #[must_use]
@@ -369,21 +274,18 @@ pub fn probe_source_nfs(host: &str, timeout: Duration) -> bool {
     else {
         return false;
     };
-    // Bound the whole exchange by the caller's budget.
     if stream.set_read_timeout(Some(timeout)).is_err()
         || stream.set_write_timeout(Some(timeout)).is_err()
     {
         return false;
     }
 
-    let xid: u32 = 0x0ca5_a1d0; // arbitrary nonce; matched on the reply
+    let xid: u32 = 0x0ca5_a1d0;
     let call = rpc_null_call(xid);
     if stream.write_all(&call).is_err() {
         return false;
     }
 
-    // Read the RPC-over-TCP record: a 4-byte record mark (last-fragment bit +
-    // length), then that many bytes. We only need the reply header.
     let mut mark = [0u8; 4];
     if stream.read_exact(&mut mark).is_err() {
         return false;
@@ -392,7 +294,7 @@ pub fn probe_source_nfs(host: &str, timeout: Duration) -> bool {
         return false;
     };
     if !(24..=4096).contains(&len) {
-        return false; // too short to be a reply header, or implausibly large
+        return false;
     }
     let mut body = vec![0u8; len];
     if stream.read_exact(&mut body).is_err() {
@@ -403,19 +305,16 @@ pub fn probe_source_nfs(host: &str, timeout: Duration) -> bool {
 
 fn rpc_null_call(xid: u32) -> Vec<u8> {
     let mut msg = Vec::with_capacity(44);
-    msg.extend_from_slice(&xid.to_be_bytes()); // xid
-    msg.extend_from_slice(&0u32.to_be_bytes()); // msg_type = CALL (0)
-    msg.extend_from_slice(&2u32.to_be_bytes()); // rpcvers = 2
-    msg.extend_from_slice(&NFS_PROGRAM.to_be_bytes()); // program
-    msg.extend_from_slice(&NFS_VERSION.to_be_bytes()); // version
-    msg.extend_from_slice(&0u32.to_be_bytes()); // procedure = NULL (0)
-    // cred: AUTH_NONE (flavor 0), length 0
+    msg.extend_from_slice(&xid.to_be_bytes());
+    msg.extend_from_slice(&0u32.to_be_bytes());
+    msg.extend_from_slice(&2u32.to_be_bytes());
+    msg.extend_from_slice(&NFS_PROGRAM.to_be_bytes());
+    msg.extend_from_slice(&NFS_VERSION.to_be_bytes());
     msg.extend_from_slice(&0u32.to_be_bytes());
     msg.extend_from_slice(&0u32.to_be_bytes());
-    // verf: AUTH_NONE (flavor 0), length 0
     msg.extend_from_slice(&0u32.to_be_bytes());
     msg.extend_from_slice(&0u32.to_be_bytes());
-    // NULL has no arguments.
+    msg.extend_from_slice(&0u32.to_be_bytes());
 
     let mut framed = Vec::with_capacity(msg.len() + 4);
     let mark = 0x8000_0000u32 | u32::try_from(msg.len()).unwrap_or(0x7FFF_FFFF);
@@ -432,17 +331,15 @@ fn rpc_reply_is_success(xid: u32, body: &[u8]) -> bool {
         return false;
     }
     if u32_at(body, 4) != Some(1) {
-        return false; // msg_type must be REPLY (1)
+        return false;
     }
     if u32_at(body, 8) != Some(0) {
-        return false; // reply_stat must be MSG_ACCEPTED (0)
+        return false;
     }
-    // verifier: flavor (off 12), length (off 16), then `length` opaque bytes.
     let Some(verf_len) = u32_at(body, 16).and_then(|n| usize::try_from(n).ok()) else {
         return false;
     };
     let accept_off = 20 + verf_len;
-    // accept_stat == SUCCESS (0)
     u32_at(body, accept_off) == Some(0)
 }
 
@@ -521,11 +418,6 @@ no parens line
 
     #[test]
     fn probe_health_stale_for_non_notfound_stat_error() {
-        // A stale NFS/SMB handle fails stat with ESTALE — a non-NotFound error.
-        // Simulate that class deterministically with ENOTDIR (a path *under* a
-        // regular file). The old `!path.exists()` guard reported this as absent
-        // and returned Missing; it must classify Stale so convergence force-
-        // unmounts + remounts instead of looping on a bare mount.
         let mut f = std::env::temp_dir();
         f.push(format!("orca_probe_notdir_{}", std::process::id()));
         std::fs::write(&f, b"x").unwrap();
@@ -586,37 +478,27 @@ no parens line
     #[cfg(unix)]
     #[test]
     fn probe_writable_denied_for_readonly_dir() {
-        // A 0o555 dir the process does not own: the exact perm-drift shape
-        // (readable, not writable). Under root, mode bits are bypassed and the
-        // write succeeds — that `Ok` is inconclusive, so we skip rather than fail.
         use std::os::unix::fs::PermissionsExt;
         let mut d = std::env::temp_dir();
         d.push(format!("orca_wprobe_ro_{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o555)).unwrap();
         let got = probe_writable(d.to_str().unwrap(), Duration::from_secs(2));
-        // Restore mode so cleanup can remove it.
         std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).ok();
         std::fs::remove_dir_all(&d).ok();
         if got == MountHealth::Ok {
-            return; // running as root: mode bits bypassed, inconclusive
+            return;
         }
         assert_eq!(got, MountHealth::WriteDenied);
     }
 
     #[test]
     fn probe_health_rw_passes_through_non_ok() {
-        // A missing path never reaches the write probe — liveness verdict wins.
         assert_eq!(
             probe_health_rw("/nonexistent_orca_rw_probe", Duration::from_secs(1)),
             MountHealth::Missing
         );
     }
-
-    // ── Generic host parsing (no fstype grammar, no port) ─────────────────
-    // The port is resolved from the registered backend that owns the fstype
-    // (see the storage lib tests for `source_port_for_fstype` +
-    // `source_endpoint`); here we exercise only the shape-driven host parse.
 
     #[test]
     fn parse_source_host_parses_host_colon_path() {
@@ -649,7 +531,6 @@ no parens line
 
     #[test]
     fn parse_source_host_bare_device_path_is_none() {
-        // A bare device path (no `//`, no `:`) has no network host.
         assert_eq!(parse_source_host("/dev/sda1"), None);
     }
 
@@ -663,16 +544,11 @@ no parens line
 
     #[test]
     fn source_endpoint_without_registered_backend_has_no_port() {
-        // No backend owns `nfs4` in a bare `-p orca-storage` unit run, so the port
-        // cannot be resolved and `source_endpoint` yields `None` even though the
-        // host parses — the port grammar lives in the plugin, not core.
         assert_eq!(source_endpoint("primary:/srv/pool", "nfs4"), None);
     }
 
     #[test]
     fn probe_source_unroutable_is_false() {
-        // TEST-NET-1 (192.0.2.0/24) is reserved and never routable, so a tight
-        // 1ms budget makes this deterministic and fast.
         assert!(!probe_source(
             "192.0.2.1:/export",
             "nfs4",
@@ -682,7 +558,6 @@ no parens line
 
     #[test]
     fn probe_source_nfs_unroutable_is_false() {
-        // TEST-NET-1 is never routable; a tight budget keeps it fast.
         assert!(!probe_source_nfs("192.0.2.1", Duration::from_millis(1)));
     }
 
@@ -690,9 +565,6 @@ no parens line
     fn probe_source_nfs_hung_server_is_false() {
         use std::io::Read;
         use std::net::TcpListener;
-        // A stub that ACCEPTS TCP (so a bare connect/probe_source would pass) but
-        // NEVER answers the RPC NULL — exactly the wedged-nfsd case. The RPC probe
-        // must classify it down.
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind stub");
         let addr = listener.local_addr().expect("addr");
         let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
@@ -701,13 +573,7 @@ no parens line
                 done_rx.recv().ok();
             }
         });
-        // Point the probe at the stub's port by resolving the host:port pair
-        // ourselves would need NFS_PORT; instead exercise the reply parser and a
-        // real short-timeout connect against the stub via a direct call path.
         let host = addr.ip().to_string();
-        // The public probe hardcodes 2049; drive the same logic against the stub
-        // port through a tiny inline connect+parse to prove "TCP up, no RPC reply
-        // ⇒ false" deterministically.
         let up_but_silent = {
             use std::io::Write;
             use std::net::TcpStream;
@@ -729,20 +595,18 @@ no parens line
 
     #[test]
     fn rpc_reply_is_success_accepts_wellformed_success_reply() {
-        // xid, REPLY(1), MSG_ACCEPTED(0), verf flavor(0) len(0), accept SUCCESS(0)
         let xid = 0x1234_5678u32;
         let mut body = Vec::new();
         body.extend_from_slice(&xid.to_be_bytes());
         body.extend_from_slice(&1u32.to_be_bytes());
         body.extend_from_slice(&0u32.to_be_bytes());
-        body.extend_from_slice(&0u32.to_be_bytes()); // verf flavor
-        body.extend_from_slice(&0u32.to_be_bytes()); // verf len
-        body.extend_from_slice(&0u32.to_be_bytes()); // accept_stat SUCCESS
+        body.extend_from_slice(&0u32.to_be_bytes());
+        body.extend_from_slice(&0u32.to_be_bytes());
+        body.extend_from_slice(&0u32.to_be_bytes());
         assert!(rpc_reply_is_success(xid, &body));
-        // Wrong xid, wrong msg_type, and a rejected reply all fail.
         assert!(!rpc_reply_is_success(0xdead_beef, &body));
         let mut denied = body.clone();
-        denied[11] = 2; // reply_stat = MSG_DENIED
+        denied[11] = 2;
         assert!(!rpc_reply_is_success(xid, &denied));
     }
 

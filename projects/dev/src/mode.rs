@@ -8,13 +8,8 @@ use utils::path::chmod_dir_owner_only;
 
 const DEV_REPO_SUBDIR: &str = "dev/orca";
 
-/// Isolated dev instance lives here — a full, independent `ORCA_HOME` nested
-/// under the prod home so it's discoverable and easy to purge, yet carries its
-/// OWN state.json / orca.db / pki / vault. NEVER the prod DB or PKI.
 const DEV_INSTANCE_SUBDIR: &str = "dev-instance";
 
-/// The overlay-state file, written into the PROD home so `disable`/`status`/
-/// `exec` can find the running dev instance regardless of `$ORCA_HOME` churn.
 const DEV_OVERLAY_FILE: &str = "dev-overlay.json";
 
 #[derive(Debug, Clone, Default)]
@@ -81,8 +76,6 @@ fn dev_pid_path(env: &DevEnv) -> Option<PathBuf> {
     Some(env.orca_home.as_ref()?.join("dev.pid"))
 }
 
-/// Find `cargo` for `dev_enable` — daemon-inherited PATH typically lacks
-/// `~/.cargo/bin` because rustup's env hook only runs in interactive shells.
 fn resolve_cargo_bin(env: &DevEnv) -> Option<PathBuf> {
     if let Some(p) = &env.cargo
         && p.is_file()
@@ -197,10 +190,6 @@ fn dev_enable(env: &DevEnv, github_token: &str) -> Result<DevEnableResult> {
     let cargo_bin = resolve_cargo_bin(env)
         .context("locate cargo binary (install rustup and ensure ~/.cargo/bin is reachable)")?;
     let augmented_path = path_with_cargo(env, &cargo_bin)?;
-    // Child is intentionally dropped without wait/kill: std::process::Child does
-    // NOT kill on drop, so the cargo-watch process outlives this call by design.
-    // Lifecycle is owned via the PID file written below; teardown happens via
-    // explicit `kill` in the dev disable path, not Drop.
     let child = utils::command::new(&cargo_bin)
         .args(["watch", "-x", "run -- daemon"])
         .current_dir(&repo)
@@ -413,36 +402,15 @@ fn dev_sync(env: &DevEnv) -> Result<DevSyncResult> {
     })
 }
 
-// ── isolated working-checkout overlay (Slice 1) ───────────────────────────────
-//
-// A LOCAL build from the developer's WORKING CHECKOUT (uncommitted changes and
-// all) that supersedes the installed release for live verification — WITHOUT
-// endangering prod. It runs under an isolated `ORCA_HOME` (`dev-instance`) on
-// its own port block, so the prod daemon keeps running untouched: no park, no
-// reclaim, no shared state. This is distinct from `cmd_dev_enable` above, which
-// clones HEAD and parks prod for a fleet-style hot-reload.
-
-/// Persisted description of the running dev overlay. Round-trips through
-/// `<prod ORCA_HOME>/dev-overlay.json` so lifecycle verbs can find the child.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DevOverlay {
-    /// Working-checkout repo root the dev daemon builds from.
     pub checkout: PathBuf,
-    /// Where the dev build writes `orca`, resolved at enable time in the
-    /// build's own environment.
     pub bin_dir: PathBuf,
-    /// Isolated `ORCA_HOME` for the dev instance.
     pub dev_home: PathBuf,
     pub http_port: u16,
     pub https_port: u16,
     pub mesh_port: u16,
-    /// PID of the spawned supervisor (cargo-watch or cargo run).
     pub pid: u32,
-    /// Process-group id of the supervisor. The supervisor is spawned as its own
-    /// group leader (`process_group(0)`), so `pgid == pid` and the whole tree
-    /// (cargo-watch → cargo run → dev daemon) shares it — killing `-pgid` reaps
-    /// the grandchild daemon even during the initial build/boot window, before it
-    /// has registered a pid in `dev_home/state.json`.
     #[serde(default)]
     pub pgid: u32,
     pub started_at: utils::time::Timestamp,
@@ -460,8 +428,6 @@ fn read_overlay(env: &DevEnv) -> Result<Option<DevOverlay>> {
         return Ok(None);
     }
     let raw = std::fs::read_to_string(&path)?;
-    // A torn/corrupt overlay must not wedge enable/disable/status: warn, drop
-    // the bad file, and self-heal by treating it as no overlay.
     match serde_json::from_str(&raw) {
         Ok(overlay) => Ok(Some(overlay)),
         Err(e) => {
@@ -477,8 +443,6 @@ fn write_overlay(env: &DevEnv, overlay: &DevOverlay) -> Result<()> {
     if let Some(p) = path.parent() {
         std::fs::create_dir_all(p)?;
     }
-    // Write to a temp sibling then atomically rename, so a crash mid-write can't
-    // leave a torn overlay that later reads would choke on.
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, serde_json::to_string_pretty(overlay)?)?;
     std::fs::rename(&tmp, &path)?;
@@ -498,13 +462,10 @@ pub const fn is_dev_overlay_instance(env: &OrcaEnv) -> bool {
     env.dev_overlay
 }
 
-/// Default isolated dev home: `<prod ORCA_HOME>/dev-instance`.
 fn default_dev_home(env: &DevEnv) -> Option<PathBuf> {
     Some(env.orca_home.as_ref()?.join(DEV_INSTANCE_SUBDIR))
 }
 
-/// The prod REST port this host would resolve, used as the base for dev ports.
-/// Reads the port the prod daemon published at bind time, else the const.
 fn prod_http_base(env: &DevEnv) -> u16 {
     if let Some(home) = &env.orca_home
         && let Ok(raw) = std::fs::read_to_string(home.join("http.port"))
@@ -523,7 +484,6 @@ fn allocate_dev_ports(base: u16) -> Result<(u16, u16, u16)> {
     let start = base.saturating_add(1000);
     let mut http = start;
     for _ in 0..64 {
-        // Guard the triple against a high base port wrapping/overflowing u16.
         let (Some(https), Some(mesh)) = (http.checked_add(1), http.checked_add(2)) else {
             anyhow::bail!("dev port base {http} too high for a contiguous triple");
         };
@@ -537,9 +497,6 @@ fn allocate_dev_ports(base: u16) -> Result<(u16, u16, u16)> {
     anyhow::bail!("no free dev port triple found near {start}")
 }
 
-/// Resolve the working-checkout repo root. `--path` if given, else the git
-/// toplevel of the cwd. Errors clearly if it's not a git repo or not an orca
-/// checkout.
 fn resolve_checkout_root(env: &DevEnv, path: Option<&Path>) -> Result<PathBuf> {
     let start = match path {
         Some(p) => p.to_path_buf(),
@@ -565,7 +522,6 @@ fn resolve_checkout_root(env: &DevEnv, path: Option<&Path>) -> Result<PathBuf> {
     Ok(root)
 }
 
-/// Does `cargo watch` resolve? Falls back to a one-shot `cargo run` if not.
 fn has_cargo_watch(cargo_bin: &Path) -> bool {
     utils::command::new(cargo_bin)
         .args(["watch", "--version"])
@@ -573,11 +529,6 @@ fn has_cargo_watch(cargo_bin: &Path) -> bool {
         .is_ok_and(|o| o.status.success())
 }
 
-/// Bootstrap the isolated instance's own vault dirs + PKI + CLI cert under
-/// `dev_home`. The DB itself is created by the dev daemon on first boot
-/// (migrations run against `dev_home/orca.db`). Idempotent; returns whether a
-/// fresh CA had to be minted. NEVER touches prod PKI — `dev_home` is a distinct
-/// state root.
 fn bootstrap_dev_home(dev_home: &Path) -> Result<bool> {
     std::fs::create_dir_all(dev_home)?;
     chmod_dir_owner_only(dev_home)
@@ -604,8 +555,6 @@ pub struct DevOverlayResult {
     pub bootstrapped: bool,
 }
 
-/// Bring up the isolated dev daemon from the working checkout. Prod is left
-/// running and untouched — a different port block + home means no park.
 pub fn cmd_dev_overlay_enable(env: &OrcaEnv, path: Option<&Path>) -> Result<DevOverlayResult> {
     dev_overlay_enable(&DevEnv::from_env(env), path)
 }
@@ -623,10 +572,6 @@ fn dev_overlay_enable(env: &DevEnv, path: Option<&Path>) -> Result<DevOverlayRes
 
     let checkout = resolve_checkout_root(env, path)?;
     let dev_home = default_dev_home(env).context("no ORCA_HOME or HOME to place dev-instance")?;
-    // TOCTOU: `allocate_dev_ports` scans for a free triple, but the child binds
-    // them a moment later — a racing process could grab one in between. Acceptable
-    // on a single-user dev box; a lost race surfaces as a child bind failure that
-    // crashes the dev daemon (not prod), which `disable` then cleans up.
     let (http, https, mesh) = allocate_dev_ports(prod_http_base(env))?;
     let bootstrapped = bootstrap_dev_home(&dev_home)?;
 
@@ -643,9 +588,6 @@ fn dev_overlay_enable(env: &DevEnv, path: Option<&Path>) -> Result<DevOverlayRes
     let augmented_path = path_with_cargo(env, &cargo_bin)?;
 
     let used_cargo_watch = has_cargo_watch(&cargo_bin);
-    // Child is intentionally dropped without wait/kill (std::process::Child does
-    // NOT kill on drop): the supervisor outlives this call by design and is torn
-    // down via the overlay pgid in `cmd_dev_overlay_disable`, not Drop.
     let mut cmd = utils::command::new(&cargo_bin);
     if used_cargo_watch {
         cmd.args(["watch", "-x", "run -- daemon"]);
@@ -654,13 +596,8 @@ fn dev_overlay_enable(env: &DevEnv, path: Option<&Path>) -> Result<DevOverlayRes
     }
     let child = cmd
         .current_dir(&checkout)
-        // Own process group (leader pgid == child pid): lets `disable` signal the
-        // whole tree (cargo-watch → cargo run → dev daemon) at once, reaping the
-        // grandchild daemon even before it registers in dev_home/state.json.
         .process_group(0)
         .env("PATH", &augmented_path)
-        // Isolated home + own port block ⇒ the dev daemon reads/writes its OWN
-        // state.json, orca.db and http.port and binds only its own ports.
         .env("ORCA_HOME", &dev_home)
         .env("ORCA_HTTP_PORT", http.to_string())
         .env("ORCA_HTTPS_PORT", https.to_string())
@@ -672,9 +609,6 @@ fn dev_overlay_enable(env: &DevEnv, path: Option<&Path>) -> Result<DevOverlayRes
     let pid = child.id();
     let group_leader = pid;
 
-    // Persist the overlay AFTER spawn (pid is only known now). If that write
-    // fails, never leave an untracked running supervisor: reap the whole group
-    // before returning the error.
     if let Err(e) = write_overlay(
         env,
         &DevOverlay {
@@ -764,17 +698,11 @@ fn dev_overlay_disable(env: &DevEnv, purge: bool) -> Result<DevOverlayDisableRes
     };
 
     let stopped = pid_alive(overlay.pid);
-    // Kill the whole process group first: reaps cargo-watch, cargo run, and the
-    // grandchild daemon in one shot — even mid-build, before it writes state.json.
-    // Fall back to the leader pid for overlays written before pgid was tracked.
     if overlay.pgid != 0 {
         terminate_group(overlay.pgid);
     } else if stopped {
         terminate(overlay.pid);
     }
-    // Belt-and-suspenders: if cargo-watch orphaned the daemon out of the group,
-    // kill the real daemon via the dev home's own state.json so nothing survives
-    // holding the dev port.
     if let Ok(Some(s)) = utils::state::read_from(&overlay.dev_home.join("state.json")) {
         terminate(s.daemon_pid);
         if s.active_pid != s.daemon_pid {
@@ -803,7 +731,6 @@ pub struct DevOverlayStatus {
     pub dirty: Option<bool>,
 }
 
-/// Short git rev + dirty flag for a checkout, or `(None, None)` if git fails.
 fn git_rev_dirty(env: &DevEnv, checkout: &Path) -> (Option<String>, Option<bool>) {
     let Some(dir) = checkout.to_str() else {
         return (None, None);
@@ -845,7 +772,6 @@ fn dev_overlay_status(env: &DevEnv) -> Result<DevOverlayStatus> {
     })
 }
 
-/// Env pairs that point a command at the dev instance (`orca dev exec`).
 pub fn dev_overlay_exec_env(env: &OrcaEnv) -> Result<Vec<(String, String)>> {
     overlay_exec_env_for(&DevEnv::from_env(env))
 }
@@ -1042,7 +968,6 @@ mod tests {
         let env = env_at(home.path());
 
         write_dev_pid(&env, 4242).unwrap();
-        // Parent dir must exist and file must carry a trailing newline.
         let raw = std::fs::read_to_string(home.path().join("dev.pid")).unwrap();
         assert_eq!(raw, "4242\n");
         assert_eq!(read_dev_pid(&env), Some(4242));
@@ -1099,7 +1024,6 @@ mod tests {
 
         clear_dev_pid(&env);
         assert!(!pid_file.exists());
-        // Second call on an already-absent file must not panic or error.
         clear_dev_pid(&env);
         assert!(!pid_file.exists());
     }
@@ -1154,7 +1078,6 @@ mod tests {
 
     #[test]
     fn pid_alive_false_for_unused_pid() {
-        // Very high PID is not in use on any realistic system.
         assert!(!pid_alive(4_294_967_294));
     }
 
@@ -1162,7 +1085,6 @@ mod tests {
     fn cmd_dev_sync_errors_when_repo_missing() {
         let home = tempfile::tempdir().unwrap();
         let env = env_at(home.path());
-        // DevSyncResult has no Debug impl, so `.err()` rather than `unwrap_err()`.
         let err = dev_sync(&env).expect_err("expected repo-missing error");
         assert!(
             err.to_string().contains("dev repo not found"),
@@ -1170,7 +1092,6 @@ mod tests {
         );
     }
 
-    /// Runs `git args...` in `dir` with deterministic identity, asserting success.
     fn git_in(dir: &Path, args: &[&str]) {
         let status = clean_git()
             .args(args)
@@ -1213,7 +1134,6 @@ mod tests {
         let _origin = setup_synced_repo(home.path());
 
         let r = dev_sync(&env).err();
-        // Should be Ok, not an error.
         assert!(r.is_none(), "sync should succeed, got {r:?}");
         let r = dev_sync(&env).expect("second sync Ok");
         assert!(r.already_up_to_date, "no new commits → already up to date");
@@ -1234,7 +1154,6 @@ mod tests {
         };
         let (_origin_td, origin) = setup_synced_repo(home.path());
 
-        // Add a new commit on origin so the clone can fast-forward.
         std::fs::write(origin.join("f.txt"), "hello\n").unwrap();
         git_in(&origin, &["add", "f.txt"]);
         git_in(&origin, &["commit", "-q", "-m", "add f"]);
@@ -1251,7 +1170,6 @@ mod tests {
     #[test]
     fn cmd_dev_sync_errors_without_home() {
         let env = DevEnv::default();
-        // DevSyncResult has no Debug impl, so `.err()` rather than `unwrap_err()`.
         let err = dev_sync(&env).expect_err("expected no-home error");
         assert!(
             err.to_string().contains("ORCA_HOME") || err.to_string().contains("HOME"),
@@ -1263,7 +1181,6 @@ mod tests {
     fn cmd_dev_disable_with_no_pid_and_no_state_is_clean_noop() {
         let home = tempfile::tempdir().unwrap();
         let env = env_at(home.path());
-        // No dev.pid file and no daemon state file under this ORCA_HOME.
         let r = dev_disable(&env).expect("disable with nothing running is Ok");
         assert!(!r.dev_process_stopped, "no pid file → nothing to stop");
         assert!(!r.daemon_reclaimed, "no daemon state → nothing to reclaim");
@@ -1271,8 +1188,6 @@ mod tests {
 
     #[test]
     fn cmd_dev_disable_clears_stale_pid_file_for_dead_pid() {
-        // A pid file pointing at a dead pid: dev_process_stopped stays false
-        // (pid not alive) but the stale file is cleared as a side effect.
         let home = tempfile::tempdir().unwrap();
         let env = env_at(home.path());
         std::fs::write(home.path().join("dev.pid"), "4294967294\n").unwrap();
@@ -1322,9 +1237,6 @@ mod tests {
 
     #[test]
     fn cmd_dev_enable_returns_early_when_dev_daemon_already_alive() {
-        // State says mode=Dev with a live daemon_pid (this process): the first
-        // early-return fires, so nothing is cloned or parked and no cargo-watch
-        // is spawned.
         let home = tempfile::tempdir().unwrap();
         let env = env_at(home.path());
         let me = std::process::id();
@@ -1346,18 +1258,14 @@ mod tests {
 
     #[test]
     fn cmd_dev_enable_returns_early_on_live_dev_pid_with_parked_daemon() {
-        // No live Dev daemon in state (mode=Parked), but a live dev.pid file
-        // exists → second early-return fires and reports the daemon as parked.
         let home = tempfile::tempdir().unwrap();
         let env = env_at(home.path());
         let me = std::process::id();
-        // Daemon state is Parked (not Dev), so the first branch is skipped.
         utils::state::write_to(
             &env.state_file,
             &state_with(utils::state::DaemonMode::Parked, me),
         )
         .unwrap();
-        // A live dev-process pid triggers the second early return.
         std::fs::write(home.path().join("dev.pid"), format!("{me}\n")).unwrap();
 
         let r = dev_enable(&env, "").expect("enable Ok on live dev pid");
@@ -1367,8 +1275,6 @@ mod tests {
 
     #[test]
     fn cmd_dev_enable_live_dev_pid_reports_unparked_for_plain_daemon() {
-        // Live dev.pid but state mode=Daemon → second branch reports
-        // daemon_parked=false (daemon still owns the port).
         let home = tempfile::tempdir().unwrap();
         let env = env_at(home.path());
         let me = std::process::id();
@@ -1386,7 +1292,6 @@ mod tests {
 
     #[test]
     fn dev_enable_result_fields_are_addressable() {
-        // Guards the public result struct shape used by the CLI layer.
         let r = DevEnableResult {
             repo_path: "/tmp/x".into(),
             cloned: true,
@@ -1412,8 +1317,6 @@ mod tests {
         assert!(!s.already_up_to_date);
         assert_eq!(s.detail, "pulled");
     }
-
-    // ── isolated overlay (Slice 1) ────────────────────────────────────────────
 
     #[test]
     fn overlay_path_is_under_orca_home() {
@@ -1466,9 +1369,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let env = env_at(home.path());
         let path = home.path().join("dev-overlay.json");
-        // Garbage that is not valid DevOverlay JSON.
         std::fs::write(&path, "{ not json").unwrap();
-        // Must not error — treated as no overlay and the bad file removed.
         assert!(read_overlay(&env).unwrap().is_none());
         assert!(!path.exists(), "corrupt overlay should be cleared");
     }
@@ -1492,7 +1393,6 @@ mod tests {
             },
         )
         .unwrap();
-        // Atomic rename must not leave the temp sibling behind.
         assert!(home.path().join("dev-overlay.json").exists());
         assert!(!home.path().join("dev-overlay.json.tmp").exists());
         assert!(read_overlay(&env).unwrap().is_some());
@@ -1500,8 +1400,6 @@ mod tests {
 
     #[test]
     fn allocate_dev_ports_errors_on_overflowing_base() {
-        // Base near u16::MAX: base+1000 saturates to u16::MAX, so no contiguous
-        // triple fits and the checked arithmetic must bail rather than wrap.
         let err = allocate_dev_ports(u16::MAX).unwrap_err();
         assert!(
             err.to_string().contains("too high"),
@@ -1531,24 +1429,16 @@ mod tests {
     fn prod_http_base_reads_published_port_else_const() {
         let home = tempfile::tempdir().unwrap();
         let env = env_at(home.path());
-        // No http.port file → compile-time const.
         assert_eq!(prod_http_base(&env), contract::config::APP_REST_HTTP_PORT);
-        // With a published port → that wins.
         std::fs::write(home.path().join("http.port"), "12345\n").unwrap();
         assert_eq!(prod_http_base(&env), 12345);
     }
 
-    // These two allocate REAL ports, and nextest runs each test in its own
-    // process concurrently. Scanning from a shared base made them race: one
-    // process bound the triple the other had just validated, so whichever lost
-    // failed — a flake that hit roughly 1 run in 5, on a different test each
-    // time. Distinct bases keep their scans from ever meeting.
     const BASE_FREE_TRIPLE: u16 = 12000;
     const BASE_SKIP_OCCUPIED: u16 = 13500;
 
     #[test]
     fn allocate_dev_ports_returns_free_contiguous_triple() {
-        // Base+1000 offset, contiguous (http, http+1, http+2), all bindable.
         let (http, https, mesh) = allocate_dev_ports(BASE_FREE_TRIPLE).unwrap();
         assert!(
             http >= BASE_FREE_TRIPLE + 1000,
@@ -1556,10 +1446,6 @@ mod tests {
         );
         assert_eq!(https, http + 1);
         assert_eq!(mesh, http + 2);
-        // Prove bindability by BINDING, not by asking again: re-probing with
-        // `port_is_free` re-opens the very window the allocator just closed, so
-        // the assertion could fail without the allocator being wrong. Holding
-        // the listeners is the actual guarantee callers depend on.
         let mut held = Vec::with_capacity(3);
         for p in [http, https, mesh] {
             held.push(
@@ -1572,7 +1458,6 @@ mod tests {
 
     #[test]
     fn allocate_dev_ports_skips_occupied_triple() {
-        // Occupy the primary http slot so allocation advances to a later block.
         let (http, _, _) = allocate_dev_ports(BASE_SKIP_OCCUPIED).unwrap();
         let _held = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, http)).unwrap();
         let (http2, _, _) = allocate_dev_ports(BASE_SKIP_OCCUPIED).unwrap();
@@ -1593,7 +1478,6 @@ mod tests {
     fn resolve_checkout_root_errors_when_not_orca_checkout() {
         let dir = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(dir.path()).unwrap();
-        // A git repo, but with no projects/server → not an orca checkout.
         let ok = clean_git()
             .args(["-C", root.to_str().unwrap(), "init", "-q"])
             .status()
@@ -1809,7 +1693,6 @@ mod tests {
         assert!(dev_home.join("memory").is_dir());
         assert!(dev_home.join("logs/sessions").is_dir());
         assert!(pki::ca_cert_path(&dev_home.join(contract::config::APP_PKI_DIR)).exists());
-        // Idempotent: second run must not re-mint.
         assert!(!bootstrap_dev_home(&dev_home).expect("second bootstrap Ok"));
     }
 }

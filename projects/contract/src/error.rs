@@ -36,7 +36,6 @@ impl ErrorKind {
         }
     }
 
-    /// CLI exit code (1..125 reserved for shell semantics; 64..78 sysexits).
     #[must_use]
     pub const fn cli_exit_code(self) -> i32 {
         match self {
@@ -114,7 +113,6 @@ impl OrcaError {
         }
     }
 
-    /// An `Unavailable` failure with a stable `reason_code` and the way out.
     pub fn blocked(
         reason_code: impl Into<String>,
         detail: impl Into<String>,
@@ -134,9 +132,6 @@ impl OrcaError {
         self
     }
 
-    /// Attach a stable machine-readable code. Use for cross-language
-    /// clients that need to branch on specific failures (e.g. show a
-    /// "set up 1Password" button when `secrets.backend_missing` returns).
     #[must_use]
     pub fn with_code(mut self, code: impl Into<String>) -> Self {
         self.code = Some(code.into());
@@ -198,9 +193,6 @@ impl std::error::Error for OrcaError {}
 
 impl From<anyhow::Error> for OrcaError {
     fn from(e: anyhow::Error) -> Self {
-        // anyhow::Error has no kind info — default to Internal. Tools that
-        // want classification should return OrcaError directly with a
-        // specific kind instead of bailing through anyhow.
         Self::new(ErrorKind::Internal, format!("{e:#}"))
     }
 }
@@ -311,14 +303,10 @@ mod tests {
             ErrorKind::Unavailable,
             ErrorKind::Internal,
         ] {
-            // serde round-trip uses the snake_case representation.
             let s = serde_json::to_string(&k).unwrap();
             let back: ErrorKind = serde_json::from_str(&s).unwrap();
             assert_eq!(k, back);
-            // as_str matches the serde tag (with quotes stripped).
             assert_eq!(format!("\"{}\"", k.as_str()), s);
-            // http_status + cli_exit_code never panic and stay in plausible
-            // ranges.
             assert!((400..=599).contains(&k.http_status()));
             assert!((64..=78).contains(&k.cli_exit_code()));
         }

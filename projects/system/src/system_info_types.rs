@@ -1,10 +1,3 @@
-//! Cross-platform OS / hardware / process / network snapshot types.
-//!
-//! Pure data shapes — no collectors here. Collection logic lives in
-//! `server::system_info` (sysinfo-based). Moved out of `fleet::lifecycle`
-//! so domain crates can depend on the snapshot shape without pulling in
-//! the full install-lifecycle module.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -15,7 +8,6 @@ use serde::{Deserialize, Serialize};
     description = "Cross-platform OS / hardware / process / network snapshot. Every field is optional so the same shape works on macOS, Linux, and (eventually) Windows — a collector failure leaves the field `None` rather than breaking the whole report."
 )]
 pub struct SystemInfoReport {
-    // ── OS ──
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub os_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -26,7 +18,6 @@ pub struct SystemInfoReport {
     #[schemars(description = "Linux distro long name (`Ubuntu 24.04.2 LTS`). `None` on macOS.")]
     pub distro: Option<String>,
 
-    // ── Virtualization ──
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
         description = "Hypervisor / container kind: `kvm`, `qemu`, `vmware`, `lxc`, `docker`, `none`, etc. Linux-only. Container signals (`container=` in `/proc/1/environ`, `/run/systemd/container`, `/.dockerenv`, `/proc/1/cgroup`, lxcfs mounted over `/proc`) win over DMI (`/sys/class/dmi/id/`), which inside a container describes the host. macOS reports `None`."
@@ -73,7 +64,6 @@ pub struct SystemInfoReport {
     )]
     pub capability_labels: Vec<String>,
 
-    // ── Hardware ──
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -116,7 +106,6 @@ pub struct SystemInfoReport {
     )]
     pub amd_gpu_device_gids: Vec<u32>,
 
-    // ── Host / uptime ──
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hostname: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -133,7 +122,6 @@ pub struct SystemInfoReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub load_avg_15: Option<f64>,
 
-    // ── This orca process ──
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub process_pid: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -157,7 +145,6 @@ pub struct SystemInfoReport {
     )]
     pub history: Vec<SystemHistoryPoint>,
 
-    // ── Storage (filesystem hosting ~/.orca) ──
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orca_dir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -169,7 +156,6 @@ pub struct SystemInfoReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orca_fs_avail_mb: Option<u64>,
 
-    // ── Runtime / integrations ──
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mesh_peer_count: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -191,7 +177,6 @@ pub struct SystemInfoReport {
     )]
     pub mesh_port: Option<u16>,
 
-    // ── Network interfaces ──
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub interfaces: Vec<NetIfaceDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -205,7 +190,6 @@ pub struct SystemInfoReport {
     )]
     pub snapshot_at_unix: Option<i64>,
 
-    // ── Topology ──
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
         description = "Inferred parent in the physical/virtual/container hierarchy. Set by the inference task (mac-match on peers' `claims`), never by user config. `None` until a claim matches one of this host's interface MACs."
@@ -254,8 +238,6 @@ pub struct TopProcess {
     pub mem_mb: u64,
 }
 
-// Persisted snake_case in the local metrics db so a v0.2.1-rc.11 daemon can
-// still read the history after a downgrade.
 #[derive::camel_aliases]
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
 #[serde(rename_all = "snake_case")]
@@ -294,7 +276,6 @@ pub struct SystemHistoryPoint {
     pub gpus: Vec<GpuPoint>,
 }
 
-// Persisted inside [`SystemHistoryPoint`]; snake_case for the same reason.
 #[derive::camel_aliases]
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
 #[serde(rename_all = "snake_case")]

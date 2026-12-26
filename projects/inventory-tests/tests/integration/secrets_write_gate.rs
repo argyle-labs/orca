@@ -2,8 +2,6 @@ use crate::support::caller_ctx as ctx;
 
 #[tokio::test]
 async fn super_admin_without_a_second_factor_passes_the_gate() {
-    // These tools don't opt into `second_factor = true` — there's no 2FA
-    // enrollment yet, so requiring it would lock every super-admin out.
     for (tool, args) in [
         (
             "secrets.put",

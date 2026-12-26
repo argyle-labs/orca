@@ -1,17 +1,3 @@
-//! Schedule tools — operator view + control over the in-process scheduler.
-//!
-//! Schedule rows live in `config_rows` (noun = `schedule`); the scheduler
-//! loop reads them every minute (see `server::scheduler`). These verbs
-//! give operators visibility and an "invoke now" escape hatch.
-//!
-//! No `install` verb: schedules are in-process. Setting a `schedule` row
-//! via `orca config upsert schedule …` is the install step.
-//!
-//! Lives in `db` (the crate that owns the rows) — proof-of-shape for
-//! content crates carrying their own tools. The body calls
-//! `crate::config_store` / `crate::scheduler_runs` directly without going
-//! through any service trait.
-
 use derive_tool::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -157,8 +143,6 @@ pub struct ScheduleRunOutput {
     pub error: Option<String>,
 }
 
-// ── Native support ───────────────────────────────────────────────────────────
-
 mod native_support {
     use serde::Deserialize;
 
@@ -180,8 +164,6 @@ mod native_support {
             .map(|t| t.to_rfc3339())
     }
 }
-
-// ── Tools ────────────────────────────────────────────────────────────────────
 
 #[orca_tool(
     id = "005706de-75a2-7fd2-b0b3-943af4197213",
@@ -309,10 +291,6 @@ async fn schedule_run(
         parsed.job
     );
 
-    // Dispatch the scheduled job through the shared inventory. The free-fn
-    // dispatcher walks `inventory::iter::<ToolRegistration>` directly — no
-    // service-bag handoff. CLI invocations still work because the inventory
-    // slice is populated at link time regardless of daemon state.
     let args_value = parsed.args.map_or_else(|| serde_json::json!({}), |j| j.0);
     let t0 = std::time::Instant::now();
     let outcome = dispatch::dispatch(&parsed.job, args_value, ctx).await;

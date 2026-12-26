@@ -7,24 +7,16 @@ use futures_util::FutureExt;
 use rust_socketio::Payload;
 use rust_socketio::asynchronous::{Client, ClientBuilder};
 
-/// A handler for a server-pushed event (e.g. dockge's `stackList`,
-/// `terminalWrite`). Registered at connect time — Socket.IO callbacks bind to
-/// the builder, not a live client.
 pub type PushHandler = Arc<dyn Fn(UpstreamJson) + Send + Sync + 'static>;
 
-/// Connection parameters for a [`SocketSession`].
 #[derive(Debug, Clone)]
 pub struct SocketConfig {
-    /// Base URL to connect to, e.g. `wss://host:5001` or `http://host:5001`.
     pub url: String,
-    /// Accept self-signed / invalid TLS certs — common for homelab `wss`.
     pub accept_invalid_certs: bool,
-    /// How long to wait for the initial connect handshake.
     pub connect_timeout: Duration,
 }
 
 impl SocketConfig {
-    /// Config with sane defaults (verified TLS, 20s connect timeout).
     pub fn new(url: impl Into<String>) -> Self {
         Self {
             url: url.into(),
@@ -33,14 +25,12 @@ impl SocketConfig {
         }
     }
 
-    /// Accept invalid/self-signed TLS certificates on this connection.
     #[must_use]
     pub const fn insecure(mut self, on: bool) -> Self {
         self.accept_invalid_certs = on;
         self
     }
 
-    /// Override the connect-handshake timeout.
     #[must_use]
     pub const fn connect_timeout(mut self, dur: Duration) -> Self {
         self.connect_timeout = dur;
@@ -48,8 +38,6 @@ impl SocketConfig {
     }
 }
 
-/// A connected Socket.IO session. Hold one per endpoint for its lifetime —
-/// Socket.IO authorization is per-connection.
 pub struct SocketSession {
     client: Client,
 }
@@ -69,13 +57,10 @@ fn fire_once(slot: &Mutex<Option<tokio::sync::oneshot::Sender<()>>>) {
 }
 
 impl SocketSession {
-    /// Connect with no server-push handlers (request/ack usage only).
     pub async fn connect(cfg: SocketConfig) -> Result<Self> {
         Self::connect_with(cfg, Vec::new()).await
     }
 
-    /// Connect and register handlers for server-pushed events. Handlers must be
-    /// supplied up front because Socket.IO binds callbacks to the builder.
     pub async fn connect_with(
         cfg: SocketConfig,
         handlers: Vec<(String, PushHandler)>,
@@ -91,11 +76,6 @@ impl SocketSession {
             builder = builder.tls_config(connector);
         }
 
-        // `ClientBuilder::connect()` returns once the Engine.IO transport is up,
-        // but BEFORE the Socket.IO namespace `connect` (the `40` packet)
-        // completes — emitting in that window races ahead of a ready socket and
-        // the server never sees it (the first `emit_ack` then times out). Signal
-        // readiness from the reserved `Connect` event and wait for it below.
         let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<()>();
         let ready_tx = Arc::new(Mutex::new(Some(ready_tx)));
         {
@@ -124,18 +104,11 @@ impl SocketSession {
             .map_err(|_| anyhow!("socket.io connect to {} timed out", cfg.url))?
             .with_context(|| format!("socket.io connect to {}", cfg.url))?;
 
-        // Wait for the namespace `connect` before handing the session back, so
-        // the caller's first emit lands on a ready socket. Bounded by the same
-        // connect timeout; if the event never arrives we proceed rather than
-        // hang (emit_ack has its own timeout as a backstop).
         let _readiness = tokio::time::timeout(cfg.connect_timeout, ready_rx).await;
 
         Ok(Self { client })
     }
 
-    /// Emit an event with a single argument and await the server's ack. See
-    /// [`Self::emit_ack_args`] for events that take multiple positional args
-    /// (e.g. dockge's agent wrapper: `("agent", endpoint, event, …)`).
     pub async fn emit_ack(
         &self,
         event: &str,
@@ -145,10 +118,6 @@ impl SocketSession {
         self.emit_ack_args(event, vec![args], timeout).await
     }
 
-    /// Emit an event with **multiple positional arguments** and await the ack.
-    /// Socket.IO events are positional (`emit(event, a, b, c, cb)`); this sends
-    /// `args` as those positions. Single-arg acks are unwrapped; multi-arg acks
-    /// come back as a JSON array.
     pub async fn emit_ack_args(
         &self,
         event: &str,
@@ -168,7 +137,6 @@ impl SocketSession {
                     async move {
                         let Ok(mut guard) = tx.lock() else { return };
                         if let Some(tx) = guard.take() {
-                            // receiver may be gone if the caller already timed out
                             tx.send(payload_to_value(payload)).ok();
                         }
                     }
@@ -178,9 +146,6 @@ impl SocketSession {
             .await
             .map_err(|e| anyhow!("emit_with_ack '{event}': {e}"))?;
 
-        // rust_socketio invokes the ack callback only on receipt; guard the wait
-        // with our own timeout (a hair beyond the ack timeout) so a silent server
-        // can't hang the caller.
         match tokio::time::timeout(timeout + Duration::from_secs(1), rx).await {
             Ok(Ok(v)) => Ok(unwrap_ack(v)),
             Ok(Err(_)) => bail!("ack channel closed for '{event}'"),
@@ -188,12 +153,10 @@ impl SocketSession {
         }
     }
 
-    /// Fire an event with a single argument, without awaiting an ack.
     pub async fn emit(&self, event: &str, args: UpstreamJson) -> Result<()> {
         self.emit_args(event, vec![args]).await
     }
 
-    /// Fire an event with **multiple positional arguments**, without an ack.
     pub async fn emit_args(&self, event: &str, args: Vec<UpstreamJson>) -> Result<()> {
         self.client
             .emit(event.to_owned(), Payload::Text(args))
@@ -201,7 +164,6 @@ impl SocketSession {
             .map_err(|e| anyhow!("emit '{event}': {e}"))
     }
 
-    /// Disconnect the session.
     pub async fn disconnect(self) -> Result<()> {
         self.client
             .disconnect()
@@ -210,10 +172,6 @@ impl SocketSession {
     }
 }
 
-/// A Socket.IO ack delivers the callback's *args array* as the payload, so a
-/// single-arg ack (the common case — `callback({ ok, … })`) arrives wrapped one
-/// level deep: `[{ ok, … }]`. Strip that wrapper so callers get the value they
-/// acked with; multi-arg acks (`[a, b]`) are left as an array.
 fn unwrap_ack(v: UpstreamJson) -> UpstreamJson {
     match v {
         UpstreamJson::Array(mut items) if items.len() == 1 => items.remove(0),
@@ -226,8 +184,6 @@ fn unwrap_ack(v: UpstreamJson) -> UpstreamJson {
     }
 }
 
-/// Flatten a Socket.IO [`Payload`] into a single JSON value. A one-element text
-/// payload (the common ack shape) is unwrapped; multiple args become an array.
 fn payload_to_value(payload: Payload) -> UpstreamJson {
     if let Payload::Text(mut items) = payload {
         if items.len() == 1 {
@@ -270,7 +226,6 @@ mod tests {
 
     #[test]
     fn unwrap_ack_strips_single_arg_array() {
-        // dockge login ack shape: `[{ ok, msg }]` → the object.
         assert_eq!(
             unwrap_ack(json!([{ "ok": true, "token": "jwt" }])),
             json!({ "ok": true, "token": "jwt" })

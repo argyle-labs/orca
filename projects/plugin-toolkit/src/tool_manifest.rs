@@ -1,11 +1,3 @@
-//! Thin-profile tool-surface helpers a subprocess plugin needs, with no reactor
-//! or transport dependency.
-//!
-//! [`serve`](crate::serve) (the out-of-process socket loop) filters its
-//! `#[orca_tool]` manifest and runs tools against a [`minimal_ctx`]. Those two
-//! functions only walk the dispatch inventory and build a `ToolCtx`, so they
-//! are gated on `tools` alone and link neither tokio nor any transport.
-
 use std::sync::Arc;
 
 use anyhow::{Context, Result};

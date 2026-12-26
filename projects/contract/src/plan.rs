@@ -1,10 +1,3 @@
-//! The dry-run plan an execute-gated tool returns when invoked with
-//! `dryRun: true`.
-//!
-//! A dry run must describe what the verb would change and change nothing. This
-//! is the shape that description takes, so every surface (REST, MCP, CLI, peacock) renders one
-//! thing rather than each verb inventing its own "would have" payload.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -117,14 +110,6 @@ pub struct ExecutionPlan {
 }
 
 impl ExecutionPlan {
-    /// The generic plan used when a gated verb has not implemented its own.
-    /// Deliberately honest: `detailed: false` and no invented changes.
-    ///
-    /// `inputs` is redacted here, because this is the one constructor every
-    /// gated verb's dry-run funnels through. Echoing args verbatim printed
-    /// `secrets.upsert.value`, `spec.update.token`, `model.create.apiKey` and
-    /// friends straight to stdout and into anything that logged the plan; a
-    /// per-verb fix would have leaked again on the next verb added.
     #[must_use]
     pub fn generic(tool: &str, inputs: JsonAny) -> Self {
         Self {
@@ -164,11 +149,8 @@ impl ExecutionPlan {
     }
 }
 
-/// Execute opt-in field, accepted and ignored; [`DRY_RUN_FIELD`] is the opt-in.
 pub const EXECUTE_FIELD: &str = "execute";
 
-/// Field name of the universal dry-run opt-in, in wire (camelCase) form. Gated
-/// verbs execute by default; `dryRun: true` returns an [`ExecutionPlan`].
 pub const DRY_RUN_FIELD: &str = "dryRun";
 
 #[cfg(test)]
@@ -188,8 +170,6 @@ mod tests {
         assert!(!p.how_to_execute.contains("execute: true"));
     }
 
-    /// The measured defect: `printf 'CANARY-VALUE-12345' | orca secrets upsert
-    /// … --value-stdin` printed the literal secret in the dry-run output.
     #[test]
     fn plan_never_echoes_a_secret_but_keeps_the_key() {
         let inputs = serde_json::json!({
@@ -203,8 +183,6 @@ mod tests {
             !text.contains("CANARY-VALUE-12345"),
             "secret echoed in plan: {text}"
         );
-        // The key must survive — a dry-run that drops the field lies about
-        // which inputs would be written.
         assert!(text.contains("\"value\""), "key was dropped: {text}");
         assert_eq!(p.inputs.0["value"], scrub::REDACTED);
         assert_eq!(p.inputs.0["name"], "canary.probe");
@@ -227,7 +205,6 @@ mod tests {
             !text.contains("CANARY-VALUE-12345"),
             "nested secret echoed in plan: {text}"
         );
-        // Control: the addressing fields an operator confirms against are intact.
         assert_eq!(p.inputs.0["host"], "ct/107");
         assert_eq!(p.inputs.0["shares"][0]["path"], "/mnt/a");
         assert_eq!(p.inputs.0["shares"][1]["path"], "/mnt/b");
@@ -235,7 +212,6 @@ mod tests {
 
     #[test]
     fn redaction_survives_attaching_change_detail() {
-        // `detailed()` must not reconstruct `inputs` from the raw args.
         let inputs = serde_json::json!({ "token": "CANARY-VALUE-12345" });
         let p = ExecutionPlan::generic("spec.update", inputs.into()).detailed(
             "would replace 1 spec",
@@ -262,8 +238,6 @@ mod tests {
 
     #[test]
     fn plan_round_trips_and_keeps_dry_run_visible() {
-        // dryRun must survive serialization: it is the one field a caller that
-        // cannot distinguish response shapes structurally branches on.
         let p = ExecutionPlan::generic("storage.share.delete", JsonAny::default());
         let json = serde_json::to_string(&p).unwrap();
         assert!(json.contains("\"dryRun\":true"), "got {json}");

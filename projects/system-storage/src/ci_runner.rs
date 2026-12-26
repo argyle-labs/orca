@@ -7,13 +7,8 @@ use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_CONFIG_DIR: &str = "/etc/act_runner";
 
-/// Where the macOS host runner keeps its registration, under orca's home
-/// (`$ORCA_HOME`). Nothing in this repo creates it; the operator registers it there.
 pub const MACOS_CONFIG_DIR: &str = "ci-runner-macos";
 
-/// Slot root of the shared `mint-cargo-slot` action (`root=` in its `slot.sh`),
-/// under the runner user's home; slots sit at `<root>/<scope>/<target>/s<k>`.
-/// Only macOS hosts run that action.
 pub const MACOS_SLOT_SUBPATH: &str = "Library/Caches/orca-ci/target";
 
 pub const DEFAULT_CACHE_SUBPATH: &str = ".cache/actcache";
@@ -30,8 +25,6 @@ pub struct Registration {
     pub address: String,
 }
 
-/// Registration as it sits on disk. Private so the token cannot escape: the
-/// field is not even declared, so nothing can read it off this struct.
 #[derive(Deserialize)]
 struct RunnerFile {
     id: i64,
@@ -42,13 +35,6 @@ struct RunnerFile {
     address: String,
 }
 
-/// Parse `.runner`.
-///
-/// Labels are stored as `<label>:<runner-image>` (e.g.
-/// `ubuntu-latest:docker://gitea/runner-images:ubuntu-latest`) but a workflow's
-/// `runs-on` matches only the part before the FIRST colon. Reporting the raw
-/// string would mean an operator comparing a blocked job's `runs-on` against
-/// this list sees no match and concludes the runner cannot serve it.
 pub fn parse_registration(raw: &str) -> Result<Registration> {
     let f: RunnerFile = serde_json::from_str(raw)?;
     Ok(Registration {
@@ -108,14 +94,10 @@ pub fn cache_dir(config_yaml: &str, runner_home: Option<&Path>) -> Result<Option
     }
     Ok(match cfg.cache.dir.as_deref() {
         Some(d) if !d.trim().is_empty() => Some(PathBuf::from(d.trim())),
-        // The default is relative to the RUNNER user's home. Unknown home =>
-        // unknown path; guessing one would invent a finding.
         _ => runner_home.map(|h| h.join(DEFAULT_CACHE_SUBPATH)),
     })
 }
 
-/// Directories this runner owns per its config: the cache dir and the
-/// `container`/`host` workdir parents. Only absolute paths are returned.
 #[must_use]
 pub fn owned_dirs(config_yaml: &str, runner_home: Option<&Path>) -> Vec<PathBuf> {
     let cfg: ConfigFile = if config_yaml.trim().is_empty() {
@@ -184,7 +166,6 @@ pub fn sccache_dir<S: std::hash::BuildHasher>(
         })
 }
 
-/// `mint-cargo-slot`'s slot root for a runner whose home is `runner_home`.
 #[must_use]
 pub fn slot_root(runner_home: Option<&Path>) -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
@@ -194,7 +175,6 @@ pub fn slot_root(runner_home: Option<&Path>) -> Option<PathBuf> {
     }
 }
 
-/// Config dirs a registered runner on this host may live in.
 #[must_use]
 pub fn config_dirs(orca_home: Option<&Path>) -> Vec<PathBuf> {
     std::iter::once(PathBuf::from(DEFAULT_CONFIG_DIR))
@@ -231,7 +211,6 @@ pub fn probe_cache(dir: Option<&Path>) -> CacheHealth {
         Ok(m) if m.is_dir() => {}
         Ok(_) => return CacheHealth::Missing,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return CacheHealth::Missing,
-        // Anything else — permission, most often — is not knowledge of absence.
         Err(e) => return CacheHealth::Unknown(e.to_string()),
     }
     let probe = dir.join(".orca-cache-probe");
@@ -267,8 +246,6 @@ inventory::submit! {
     })
 }
 
-/// Whether a registered runner lives on this host, in the system config dir or
-/// the macOS one under `orca_home`.
 #[must_use]
 pub fn is_installed(orca_home: Option<&Path>) -> bool {
     config_dirs(orca_home)
@@ -286,10 +263,6 @@ pub struct RunnerHealth {
     pub cache_dir: Option<String>,
 }
 
-/// Read this host's runner health, or `None` when no runner is installed.
-///
-/// A host with no `.runner` is not a defect — most of the fleet runs no runner
-/// — so absence returns `None` rather than an error a caller must special-case.
 pub fn local_runner(config_dir: &Path, runner_home: Option<&Path>) -> Result<Option<RunnerHealth>> {
     let reg_path = config_dir.join(".runner");
     if !reg_path.is_file() {
@@ -298,8 +271,6 @@ pub fn local_runner(config_dir: &Path, runner_home: Option<&Path>) -> Result<Opt
     let registration = parse_registration(&std::fs::read_to_string(&reg_path)?)?;
     let raw = std::fs::read_to_string(config_dir.join("config.yaml")).unwrap_or_default();
     let dir = cache_dir(&raw, runner_home)?;
-    // An unresolvable home is only a problem when the path depends on it: an
-    // explicit `cache.dir` is absolute and needs no home at all.
     let cache = match (&dir, runner_home) {
         (Some(_), _) => probe_cache(dir.as_deref()),
         (None, _) if is_cache_disabled(&raw) => CacheHealth::Disabled,
@@ -315,7 +286,6 @@ pub fn local_runner(config_dir: &Path, runner_home: Option<&Path>) -> Result<Opt
     }))
 }
 
-/// Whether the config explicitly switches caching off.
 fn is_cache_disabled(config_yaml: &str) -> bool {
     wire::yaml::from_str::<ConfigFile>(config_yaml).is_ok_and(|c| c.cache.enabled == Some(false))
 }
@@ -324,8 +294,6 @@ fn is_cache_disabled(config_yaml: &str) -> bool {
 mod tests {
     use super::*;
 
-    // Shape taken from a real `.runner`, with the credential and the real
-    // address replaced — a fixture must not carry either.
     const RUNNER_JSON: &str = r#"{
       "WARNING": "generated; do not edit",
       "id": 7,
@@ -343,8 +311,6 @@ mod tests {
     #[test]
     fn labels_are_reported_the_way_runs_on_matches_them() {
         let r = parse_registration(RUNNER_JSON).unwrap();
-        // NOT the raw `ubuntu-latest:docker://...` — an operator comparing a
-        // blocked job's `runs-on` against that would see no match.
         assert_eq!(r.labels, vec!["ubuntu-latest", "ubuntu-22.04"]);
         assert_eq!(r.id, 7);
         assert_eq!(r.name, "example-runner");
@@ -363,8 +329,6 @@ mod tests {
 
     #[test]
     fn caching_is_on_unless_it_says_otherwise() {
-        // The broken host's config: `cache: enabled: true` and no `dir`. Treating
-        // an absent `enabled` as off would skip the check on the default config.
         let home = Path::new("/home/x");
         let got = cache_dir("cache:\n  enabled: true\n", Some(home)).unwrap();
         assert_eq!(got, Some(home.join(".cache/actcache")));
@@ -387,7 +351,6 @@ mod tests {
             cache_dir("cache:\n  enabled: false\n", Some(home)).unwrap(),
             None
         );
-        // An absolute dir needs no home at all.
         assert_eq!(
             cache_dir("cache:\n  dir: /var/cache/act\n", None).unwrap(),
             Some(PathBuf::from("/var/cache/act"))
@@ -399,16 +362,12 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let absent = tmp.path().join("not-created");
         assert_eq!(probe_cache(Some(&absent)), CacheHealth::Missing);
-        // Control: the same probe on a real directory passes, so Missing is a
-        // reading and not a constant.
         assert_eq!(probe_cache(Some(tmp.path())), CacheHealth::Ok);
         assert_eq!(probe_cache(None), CacheHealth::Disabled);
     }
 
     #[test]
     fn the_probe_writes_rather_than_stats() {
-        // act_runner must open bolt.db in there; presence alone is not the
-        // property that matters. Proven by leaving no probe file behind.
         let tmp = tempfile::tempdir().unwrap();
         assert_eq!(probe_cache(Some(tmp.path())), CacheHealth::Ok);
         let leftovers: Vec<_> = std::fs::read_dir(tmp.path())
@@ -420,10 +379,6 @@ mod tests {
 
     #[test]
     fn an_unknown_runner_user_yields_unknown_not_a_false_alarm() {
-        // The bug this guards: orca runs as `orca` (/var/lib/orca) while
-        // act_runner runs as root (/root). Resolving the default cache path
-        // against the WRONG home names a directory that never existed, and
-        // reporting that as Missing calls a healthy runner broken.
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join(".runner"), RUNNER_JSON).unwrap();
         std::fs::write(tmp.path().join("config.yaml"), "cache:\n  enabled: true\n").unwrap();
@@ -439,7 +394,6 @@ mod tests {
 
     #[test]
     fn disabled_caching_is_known_good_even_without_a_home() {
-        // Nothing to look for, so an unresolvable home does not make it unknown.
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join(".runner"), RUNNER_JSON).unwrap();
         std::fs::write(tmp.path().join("config.yaml"), "cache:\n  enabled: false\n").unwrap();
@@ -459,8 +413,6 @@ mod tests {
 
     #[test]
     fn a_runner_with_no_config_still_gets_its_cache_checked() {
-        // Missing config.yaml means act_runner's defaults, and those include
-        // caching — skipping the check here would miss the default install.
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join(".runner"), RUNNER_JSON).unwrap();
         let health = local_runner(tmp.path(), Some(tmp.path())).unwrap().unwrap();

@@ -1,18 +1,3 @@
-//! Subprocess environment-exposure seam.
-//!
-//! orca spawns child processes (MCP servers over stdio, and their children). A
-//! plugin sometimes needs to expose environment to those subprocesses **without
-//! core knowing the plugin exists** — e.g. the docker plugin exposes
-//! `DOCKER_HOST` pointing at whichever runtime is registered and active, so a
-//! docker-based MCP server talks to the right engine.
-//!
-//! Providers register into a process-global registry — in-process, or (for an
-//! external subprocess plugin) via the [`register_from_def`] JSON proxy
-//! the plugin-loader installs for `domain = "subprocess_env"`. Whoever spawns a
-//! subprocess calls [`collect`] and merges the result into the child's
-//! environment. Core stays domain-agnostic, exactly the way the
-//! `topology` / `storage` / `web` domains already work.
-
 use std::sync::{Arc, LazyLock, RwLock};
 use utils::json::JsonRpcValue;
 use utils::op_wire::{encode_reply, op_error, op_failed};
@@ -29,18 +14,13 @@ pub struct EnvVar {
 }
 
 pub trait EnvProvider: Send + Sync {
-    /// Stable id — used to replace-in-place on re-register and to deregister on
-    /// plugin unload.
     fn name(&self) -> &str;
-    /// Environment to expose right now. Errors are non-fatal to spawning: a
-    /// failing provider is skipped, never blocks the child.
     fn env(&self) -> Result<Vec<EnvVar>>;
 }
 
 static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn EnvProvider>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
-/// Register (or replace, by name) an env provider.
 pub fn register_provider(provider: Arc<dyn EnvProvider>) {
     if let Ok(mut reg) = GLOBAL.write() {
         reg.retain(|p| p.name() != provider.name());
@@ -48,12 +28,10 @@ pub fn register_provider(provider: Arc<dyn EnvProvider>) {
     }
 }
 
-/// Snapshot of the registered providers.
 pub fn providers() -> Vec<Arc<dyn EnvProvider>> {
     GLOBAL.read().map(|r| r.clone()).unwrap_or_default()
 }
 
-/// Remove a provider by name (plugin unload). Returns whether one was present.
 pub fn deregister_provider(name: &str) -> bool {
     if let Ok(mut reg) = GLOBAL.write() {
         let before = reg.len();
@@ -81,12 +59,7 @@ pub fn collect() -> Vec<(String, String)> {
     out
 }
 
-// ── Host-side loaded-plugin proxy ─────────────────────────────────────────
-
 #[cfg(feature = "in-process")]
-/// The synchronous invoke thunk a plugin's env provider is driven through
-/// across the FFI / socket boundary (same shape the loader uses for every
-/// domain backend): `(op, args) -> Result<result, error>`, all `serde_json::Value`.
 type InvokeThunk = Arc<
     dyn Fn(
             &str,
@@ -97,8 +70,6 @@ type InvokeThunk = Arc<
         + Sync,
 >;
 
-/// Operation name the [`EnvProviderProxy`] invokes. The plugin exposes a tool
-/// `"{invoke_prefix}.{ENV_OP}"` returning a JSON `Vec<EnvVar>`.
 pub const ENV_OP: &str = "env";
 
 pub fn dispatch_op(
@@ -116,8 +87,6 @@ pub fn dispatch_op(
 }
 
 #[cfg(feature = "in-process")]
-/// Install a plugin-backed env provider (called by the plugin-loader for
-/// `domain = "subprocess_env"`).
 pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
     register_provider(Arc::new(EnvProviderProxy { name, invoke }));
     Ok(())
@@ -183,7 +152,6 @@ mod tests {
 
     #[test]
     fn collect_merges_and_later_wins_and_skips_failures() {
-        // Isolate: clear any providers a parallel test left behind.
         if let Ok(mut reg) = GLOBAL.write() {
             reg.clear();
         }
@@ -198,7 +166,6 @@ mod tests {
         )));
 
         let env = collect();
-        // failing provider skipped; later provider overrode the key.
         assert_eq!(
             env.iter().filter(|(k, _)| k == "DOCKER_HOST").count(),
             1,

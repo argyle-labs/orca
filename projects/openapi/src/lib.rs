@@ -12,7 +12,6 @@ pub mod lower_31;
 pub mod normalize;
 pub mod surface;
 
-/// Lightweight per-operation view used by the spec registry / MCP / UI.
 #[derive(Debug, Clone, Serialize)]
 pub struct OperationSummary {
     pub method: String,
@@ -22,7 +21,6 @@ pub struct OperationSummary {
     pub tags: Vec<String>,
 }
 
-/// Parse a spec from raw text. Accepts JSON or YAML.
 pub fn parse_str(raw: &str) -> Result<Spec> {
     if raw.trim_start().starts_with('{') {
         serde_json::from_str(raw).context("openapi: invalid JSON spec")
@@ -31,15 +29,12 @@ pub fn parse_str(raw: &str) -> Result<Spec> {
     }
 }
 
-/// Parse a spec from disk.
 pub fn parse_file(path: impl AsRef<Path>) -> Result<Spec> {
     let raw = std::fs::read_to_string(path.as_ref())
         .with_context(|| format!("openapi: read {}", path.as_ref().display()))?;
     parse_str(&raw)
 }
 
-/// Fetch a spec from a URL (blocking; intended for build scripts and
-/// occasional sync operations).
 pub fn fetch_blocking(url: &str) -> Result<Spec> {
     let raw = reqwest::blocking::get(url)
         .with_context(|| format!("openapi: GET {url}"))?
@@ -48,7 +43,6 @@ pub fn fetch_blocking(url: &str) -> Result<Spec> {
     parse_str(&raw)
 }
 
-/// Fetch a spec from a URL asynchronously.
 pub async fn fetch(url: &str) -> Result<Spec> {
     let raw = reqwest::get(url)
         .await
@@ -59,8 +53,6 @@ pub async fn fetch(url: &str) -> Result<Spec> {
     parse_str(&raw)
 }
 
-/// Flatten a spec into a list of `(method, path, operationId, summary, tags)`.
-/// Operations are emitted in spec order; the registry/UI groups by tag.
 #[must_use]
 pub fn operations(spec: &Spec) -> Vec<OperationSummary> {
     let mut out = Vec::new();

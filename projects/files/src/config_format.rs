@@ -1,21 +1,6 @@
-//! Syntax validation for managed config files — the one place that knows how to
-//! tell "this text parses as its declared format" from "this text does not".
-//!
-//! Exists because a service will happily keep running on a config file it could
-//! stripped by an over-eager `sed` on 2026-03-15, Jellyfin logged
-//! `Error loading configuration file`, fell back to defaults, and silently
-//! discarded six months of real config (`KnownProxies`, `LocalNetworkSubnets`).
-//! The service was "healthy" the whole time. orca must never be the thing that
-//! leaves a service in that state, so every managed config write validates first.
-//!
-//! Deliberately domain-free: formats only, no schemas, no knowledge of which
-//! service owns which file. Callers map a path to a format and get a parse
-//! verdict; an unrecognised extension is never an error (see [`validate_for_path`]).
-
 use anyhow::{Context, Result, anyhow, bail};
 use std::path::Path;
 
-/// A config text format orca can check for syntactic validity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigFormat {
     Json,
@@ -25,7 +10,6 @@ pub enum ConfigFormat {
 }
 
 impl ConfigFormat {
-    /// Lower-case name used in error messages.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -37,8 +21,6 @@ impl ConfigFormat {
     }
 }
 
-/// Infer the format from a path's extension, case-insensitively. `None` means
-/// "orca does not know this format" — never "invalid".
 #[must_use]
 pub fn from_path(path: &Path) -> Option<ConfigFormat> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
@@ -51,12 +33,8 @@ pub fn from_path(path: &Path) -> Option<ConfigFormat> {
     }
 }
 
-/// Check that `bytes` parse as `fmt`. The parser's own message is preserved in
-/// the error chain — an operator needs the line/column, not "invalid config".
 pub fn validate(fmt: ConfigFormat, bytes: &[u8]) -> Result<()> {
     match fmt {
-        // `IgnoredAny` over a `Value`: syntax is all we check, so there is no
-        // reason to allocate a document tree (and no opaque JSON in the tree).
         ConfigFormat::Json => {
             serde_json::from_slice::<serde::de::IgnoredAny>(bytes).map(|_| ())?;
         }
@@ -70,20 +48,12 @@ pub fn validate(fmt: ConfigFormat, bytes: &[u8]) -> Result<()> {
         }
         ConfigFormat::Xml => {
             let text = as_text(fmt, bytes)?;
-            // Well-formedness only — no schema/DTD. roxmltree is strict enough to
-            // reject the unquoted-attribute corruption that started all this.
             roxmltree::Document::parse(text).map(|_| ())?;
         }
     }
     Ok(())
 }
 
-/// Validate `bytes` against the format implied by `path`'s extension.
-///
-/// `Ok(())` when the extension is unrecognised: not knowing a format may never
-/// be a reason to block a write. Only a *recognised* format that *fails to
-/// parse* is an error, and the error names the format, the path, and the parse
-/// failure so an operator can see what to fix.
 pub fn validate_for_path(path: &Path, bytes: &[u8]) -> Result<()> {
     let Some(fmt) = from_path(path) else {
         return Ok(());
@@ -97,9 +67,6 @@ pub fn validate_for_path(path: &Path, bytes: &[u8]) -> Result<()> {
     })
 }
 
-/// Decode bytes the text-only parsers need. Non-UTF-8 XML (a declared legacy
-/// encoding) is a genuine "cannot check", not a corruption — say so rather than
-/// failing the write on our own limitation.
 fn as_text(fmt: ConfigFormat, bytes: &[u8]) -> Result<&str> {
     std::str::from_utf8(bytes)
         .map_err(|e| anyhow!("{} content is not valid UTF-8: {e}", fmt.as_str()))
@@ -110,28 +77,6 @@ pub fn write_validated(path: &Path, contents: &[u8]) -> Result<()> {
     utils::atomic::write(path, contents)
 }
 
-/// Validate bytes bound for `path`, with a logged escape hatch.
-///
-/// The shared decision behind every orca-managed config write, wherever the
-/// bytes are going — a local file, a guest over `pct push`, a plugin's render.
-/// It lived in one call site before, so the write paths that did not happen to
-/// pass through it got no guard at all.
-///
-/// 2026-09-24. Jellyfin logged the parse failure on every startup, fell back
-/// to defaults, and silently discarded six months of real config — the reverse
-/// proxy's `KnownProxies` among it — while reporting healthy the entire time.
-/// Up and serving is not the same as running the config we think it is.
-///
-/// Unknown extensions pass through untouched: this guards formats we can
-/// actually parse and never invents an opinion about opaque bytes.
-/// `allow_unparseable` is the opt-out for repairing an already-broken file
-/// through an intermediate state; the overridden error is RETURNED so the
-/// caller can log it, because an unparseable config written deliberately and
-/// one written by accident are indistinguishable six months later.
-/// Returns the parse error that was OVERRIDDEN when `allow_unparseable` let a
-/// bad file through, so the caller can log it. `utils` carries no logging
-/// dependency by design, and a forced write that left no trace would be the
-/// same silent-bad-config failure one layer up.
 pub fn guard(path: &Path, contents: &[u8], allow_unparseable: bool) -> Result<Option<String>> {
     let err = match validate_for_path(path, contents) {
         Ok(()) => return Ok(None),
@@ -145,17 +90,6 @@ pub fn guard(path: &Path, contents: &[u8], allow_unparseable: bool) -> Result<Op
     ))
 }
 
-/// Write a config file, validating the bytes BEFORE the write and the file
-/// AFTER it.
-///
-/// The "after" half is not redundant with the "before" half. The bytes being
-/// good proves the caller's intent was good; re-reading proves what is
-/// actually on disk now. A short write, a full filesystem, or a mangling
-/// filesystem all land a file that no longer parses after bytes that did — and
-/// what matters is the state a service will read, not the state we meant.
-///
-/// Writes atomically, so a crash mid-write leaves the old file rather than half
-/// of the new one. Partial config is the exact failure being guarded.
 pub fn write_guarded(
     path: &Path,
     contents: &[u8],
@@ -164,8 +98,6 @@ pub fn write_guarded(
     let overridden = guard(path, contents, allow_unparseable)?;
     utils::atomic::write(path, contents)?;
     if overridden.is_some() {
-        // Forced past the check deliberately: re-reading would only refuse the
-        // write the caller explicitly asked to force.
         return Ok(overridden);
     }
     validate_file(path).with_context(|| {
@@ -191,8 +123,6 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    /// The shape of the file that broke: a real-ish Jellyfin `network.xml`.
-    /// IPs are 10.0.0.x — never real fleet addresses in fixtures.
     const NETWORK_XML_GOOD: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 <NetworkConfiguration xmlns:xsd="http://www.w3.org/2001/XMLSchema">
   <EnableHttps>false</EnableHttps>
@@ -245,7 +175,6 @@ mod tests {
     #[test]
     fn yaml_valid_and_invalid() {
         validate(ConfigFormat::Yaml, b"a: 1\nb:\n  - x\n  - y\n").unwrap();
-        // Unclosed flow sequence — not recoverable as a scalar.
         assert!(validate(ConfigFormat::Yaml, b"a: [1, 2\nb: {").is_err());
     }
 
@@ -258,7 +187,6 @@ mod tests {
     #[test]
     fn xml_valid_and_invalid() {
         validate(ConfigFormat::Xml, NETWORK_XML_GOOD.as_bytes()).unwrap();
-        // Mismatched close tag.
         assert!(validate(ConfigFormat::Xml, b"<a><b></a></b>").is_err());
     }
 
@@ -281,8 +209,6 @@ mod tests {
 
     #[test]
     fn unknown_extension_passes_through_untouched() {
-        // A PEM body is not valid JSON/XML/TOML; an unknown extension may never
-        // block a write.
         validate_for_path(
             &p("/etc/ssl/mesh.pem"),
             b"-----BEGIN CERTIFICATE-----\nAA==\n",

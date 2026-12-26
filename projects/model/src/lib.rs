@@ -1,10 +1,3 @@
-//! Model domain: the `ModelBackend` trait and its backend registry.
-//!
-//! Abstracts the LLM providers orca can talk to (Anthropic / claude-code /
-//! Ollama / LM Studio) behind one trait, plus discovery of locally-available
-//! engines. Higher layers select and invoke a backend without depending on any
-//! provider SDK directly.
-
 pub mod backend;
 pub mod discovery;
 pub mod engine;
@@ -16,8 +9,6 @@ pub mod search;
 pub mod tools;
 pub mod types;
 
-/// Install ring as the rustls process-default crypto provider.
-///
 pub fn ensure_crypto_provider() {
     tls::ensure_crypto_provider();
 }

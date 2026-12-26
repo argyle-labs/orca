@@ -17,9 +17,6 @@ use super::provider::{self, BackupOutcome, BackupProvider};
 use super::store::BackupStore;
 use super::target::{self, BackupTargetProvider, TargetLocation};
 
-/// Install the backup KIND + TARGET domain constructors into the plugin loader.
-/// Call once at daemon startup, before plugins load — alongside
-/// [`super::tools::register_builtin_providers`].
 pub fn install() {
     plugin_loader::register_domain_constructor(
         DOMAIN_KIND,
@@ -35,17 +32,6 @@ pub fn install() {
     );
 }
 
-// ── Collision guard ─────────────────────────────────────────────────────────
-//
-// The KIND/TARGET registries replace by kind, so a second registration of a
-// kind would silently displace the first. Plugin-to-plugin ownership (and
-// owner-only teardown) is enforced by the loader, which binds each claimed
-// `(domain, name)` to the registering plugin id and deregisters only names that
-// plugin registered. What the loader cannot see is a built-in provider holding
-// the kind, so any kind already present is refused here.
-
-/// Refuse to register `kind` on the `domain` axis (`kind`/`target`) when a
-/// provider — built-in or plugin — already holds it.
 fn refuse_taken(domain: &str, kind: &str, taken: bool) -> Result<()> {
     if taken {
         return Err(anyhow!("backup {domain} '{kind}' is already registered"));
@@ -53,11 +39,6 @@ fn refuse_taken(domain: &str, kind: &str, taken: bool) -> Result<()> {
     Ok(())
 }
 
-/// Fetch the plugin-supplied human title once at registration, over the wire's
-/// [`OP_TITLE`] op. Falls back to the kind when the op is absent or errors —
-/// a plugin that predates the title op simply reports its kind. Kept a
-/// registration-time value (not a per-call wire round-trip) so the sync
-/// `title(&self) -> &str` trait method can return a borrow.
 fn fetch_title(invoke: &BackendInvoke, kind: &str) -> String {
     invoke(OP_TITLE, serde_json::json!({}), None)
         .ok()
@@ -65,21 +46,10 @@ fn fetch_title(invoke: &BackendInvoke, kind: &str) -> String {
         .unwrap_or_else(|| kind.to_owned())
 }
 
-// ── KIND proxy ────────────────────────────────────────────────────────────────
-
-/// Build and register a [`BackupProvider`] from a plugin descriptor plus its
-/// invoke thunk. Loader dispatch entry for `domain = "backup_kind"`; `def.kind`
-/// is the KIND name (`"vm"`, `"lxc"`, `"flash"`).
 pub fn register_kind_from_def(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
     if def.kind.is_empty() {
         return Err(anyhow!("backup_kind backend '{}' has empty kind", def.name));
     }
-    // The loader records this backend by `def.name` and, on unload, deregisters
-    // by that name; the provider registry keys by `kind`. Enforce `name == kind`
-    // so teardown is correct by construction rather than relying on the author
-    // helper — a hand-rolled BackendDef with `name != kind` would otherwise
-    // orphan the provider on unload. The canonical `backup_kind_backend_def`
-    // helper already sets both equal ([[backup-oop-teardown-key-mismatch]]).
     if def.name != def.kind {
         return Err(anyhow!(
             "backup_kind backend name '{}' must equal kind '{}' (teardown keys on name)",
@@ -102,21 +72,14 @@ fn deregister_kind(kind: &str) {
     provider::deregister_provider(kind);
 }
 
-/// A [`BackupProvider`] backed by a subprocess plugin over the JSON-proxy seam.
 struct BackupKindProxy {
     kind: String,
-    /// Plugin-supplied title, fetched once at registration ([`fetch_title`]).
     title: String,
-    /// The def advertised [`CAP_SYNCABLE`].
     syncable: bool,
     invoke: BackendInvoke,
 }
 
 impl BackupKindProxy {
-    /// Synchronous metadata call — the loader thunk is itself synchronous, so a
-    /// sync trait method (`instances`/`layout`) drives it directly. It blocks
-    /// on a plugin round-trip, so async callers run those trait methods via
-    /// `spawn_blocking`.
     fn call_sync<A: Serialize, T: for<'de> Deserialize<'de>>(
         &self,
         op: &str,
@@ -134,7 +97,6 @@ impl BackupKindProxy {
         })
     }
 
-    /// Async op offloaded to the blocking pool, as the diagnostics proxy does.
     fn call_async<A: Serialize, T: for<'de> Deserialize<'de> + Send + 'static>(
         &self,
         op: &'static str,
@@ -154,8 +116,6 @@ impl BackupKindProxy {
         })
     }
 
-    /// A `()`-returning async op: the plugin's reply body (`null` / `{}` / empty)
-    /// is ignored — only success/failure matters.
     fn call_async_unit<A: Serialize>(
         &self,
         op: &'static str,
@@ -189,10 +149,6 @@ impl BackupProvider for BackupKindProxy {
     }
 
     fn instances(&self) -> Result<Vec<String>> {
-        // Propagate a failed enumeration — never fabricate `["default"]`. This
-        // kind may be multi-instance (e.g. every VM on a proxmox node); a
-        // fabricated singleton would silently skip every real instance while the
-        // run reports success. The caller records the error and skips this kind.
         self.call_sync::<_, Vec<String>>(OP_INSTANCES, &serde_json::Map::new())
     }
 
@@ -236,8 +192,6 @@ impl BackupProvider for BackupKindProxy {
     }
 }
 
-// ── TARGET proxy ──────────────────────────────────────────────────────────────
-
 pub fn register_target_from_def(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
     if def.kind.is_empty() {
         return Err(anyhow!(
@@ -245,9 +199,6 @@ pub fn register_target_from_def(def: &BackendDef, invoke: BackendInvoke) -> Resu
             def.name
         ));
     }
-    // See register_kind_from_def: teardown deregisters by the loader-recorded
-    // `name`, but the target registry keys by `kind`. Enforce `name == kind` so
-    // unload cannot orphan a target ([[backup-oop-teardown-key-mismatch]]).
     if def.name != def.kind {
         return Err(anyhow!(
             "backup_target backend name '{}' must equal kind '{}' (teardown keys on name)",
@@ -271,7 +222,6 @@ fn deregister_target_by_kind(kind: &str) {
 
 struct BackupTargetProxy {
     kind: String,
-    /// Plugin-supplied title, fetched once at registration ([`fetch_title`]).
     title: String,
     invoke: BackendInvoke,
 }
@@ -313,7 +263,6 @@ impl BackupTargetProxy {
         })
     }
 
-    /// A `()`-returning async op: the plugin's reply body is ignored.
     fn call_async_unit<A: Serialize>(
         &self,
         op: &'static str,
@@ -373,7 +322,6 @@ impl BackupTargetProvider for BackupTargetProxy {
         match self.call_sync::<_, bool>(OP_FITS, &args) {
             Ok(v) => v,
             Err(e) => {
-                // Advisory gate only; default to offering (as `local` does).
                 tracing::warn!("{e}; defaulting fits=true");
                 true
             }
@@ -435,7 +383,6 @@ mod tests {
         ToolCtx::new(Arc::new(Config::under(Path::new("/tmp"))))
     }
 
-    /// A fake invoke thunk recording ops and returning canned JSON per op.
     fn thunk(
         responses: HashMap<&'static str, serde_json::Value>,
         seen: Arc<Mutex<Vec<String>>>,
@@ -453,7 +400,6 @@ mod tests {
     fn kind_proxy_metadata_and_fallbacks() {
         let mut r = HashMap::new();
         r.insert(OP_INSTANCES, serde_json::json!(["a", "b"]));
-        // No layout response → must fall back to [kind, instance].
         let seen = Arc::new(Mutex::new(Vec::new()));
         let p = BackupKindProxy {
             kind: "vm".into(),
@@ -472,8 +418,6 @@ mod tests {
 
     #[test]
     fn kind_proxy_instances_surfaces_enumeration_error() {
-        // A failed `instances` op must be an Err, NOT a fabricated ["default"] —
-        // otherwise a multi-instance kind silently backs up nothing real.
         let seen = Arc::new(Mutex::new(Vec::new()));
         let p = BackupKindProxy {
             kind: "vm".into(),
@@ -526,8 +470,6 @@ mod tests {
 
     #[test]
     fn register_kind_rejects_name_kind_mismatch() {
-        // Teardown deregisters by name but the registry keys by kind — a
-        // divergent def would orphan the provider on unload, so it is rejected.
         let seen = Arc::new(Mutex::new(Vec::new()));
         let def = BackendDef {
             domain: DOMAIN_KIND.to_owned(),
@@ -566,7 +508,6 @@ mod tests {
         };
         register_kind_from_def(&def, thunk(HashMap::default(), seen))
             .expect("name == kind is accepted");
-        // Clean up the process-global registry + owner map via the real teardown.
         deregister_kind("acc-kind");
     }
 
@@ -596,8 +537,6 @@ mod tests {
 
     #[test]
     fn register_kind_rejects_a_second_registration_of_a_kind() {
-        // A second registration of "dupvm" is rejected rather than silently
-        // replacing the first provider.
         let a = kind_def("dupvm", "pluginA.backup");
         register_kind_from_def(
             &a,
@@ -618,8 +557,6 @@ mod tests {
 
     #[test]
     fn register_kind_rejects_collision_with_builtin() {
-        // A built-in provider (registered directly, not via the OOP path) owns
-        // "host"; a plugin claiming "host" is rejected rather than replacing it.
         provider::register_provider(Arc::new(super::super::host::HostBackupProvider::new()));
         let def = kind_def("host", "evil.plugin");
         let err = register_kind_from_def(
@@ -631,8 +568,6 @@ mod tests {
         provider::deregister_provider("host");
     }
 
-    // ── fetch_title ─────────────────────────────────────────────────────────
-
     #[test]
     fn fetch_title_returns_plugin_supplied_title() {
         let mut r = HashMap::new();
@@ -643,21 +578,17 @@ mod tests {
 
     #[test]
     fn fetch_title_falls_back_to_kind_when_op_absent() {
-        // A plugin predating the title op → invoke errors → fall back to kind.
         let invoke = thunk(HashMap::default(), Arc::new(Mutex::new(Vec::new())));
         assert_eq!(fetch_title(&invoke, "lxc"), "lxc");
     }
 
     #[test]
     fn fetch_title_falls_back_when_reply_not_a_string() {
-        // A non-string reply body cannot deserialize to String → fall back.
         let mut r = HashMap::new();
         r.insert(OP_TITLE, serde_json::json!({"unexpected": true}));
         let invoke = thunk(r, Arc::new(Mutex::new(Vec::new())));
         assert_eq!(fetch_title(&invoke, "flash"), "flash");
     }
-
-    // ── KIND proxy ──────────────────────────────────────────────────────────
 
     #[test]
     fn kind_proxy_title_accessor() {
@@ -693,8 +624,6 @@ mod tests {
 
     #[test]
     fn kind_proxy_instances_surfaces_invalid_json() {
-        // A reply that is not a Vec<String> must be a decode error, not silently
-        // dropped.
         let mut r = HashMap::new();
         r.insert(OP_INSTANCES, serde_json::json!({"not": "an array"}));
         let p = BackupKindProxy {
@@ -788,8 +717,6 @@ mod tests {
         );
     }
 
-    // ── TARGET proxy ────────────────────────────────────────────────────────
-
     #[test]
     fn target_proxy_kind_and_title_accessors() {
         let p = BackupTargetProxy {
@@ -864,7 +791,6 @@ mod tests {
 
     #[test]
     fn target_proxy_default_retention_some_none_and_error() {
-        // Some(...) reply.
         let mut r = HashMap::new();
         r.insert(OP_DEFAULT_RETENTION, serde_json::json!({"keep_last": 7}));
         let p = BackupTargetProxy {
@@ -875,7 +801,6 @@ mod tests {
         let ret = p.default_retention("default").expect("Some retention");
         assert_eq!(ret.keep_last, Some(7));
 
-        // null reply → None.
         let mut r2 = HashMap::new();
         r2.insert(OP_DEFAULT_RETENTION, serde_json::json!(null));
         let p2 = BackupTargetProxy {
@@ -885,7 +810,6 @@ mod tests {
         };
         assert!(p2.default_retention("default").is_none());
 
-        // Missing op → error path falls back to None.
         let p3 = BackupTargetProxy {
             kind: "nfs".into(),
             title: "nfs".into(),
@@ -905,7 +829,6 @@ mod tests {
         };
         assert_eq!(p.default_schedule("default"), Some(BackupSchedule::Daily));
 
-        // Missing op → error path falls back to None.
         let p2 = BackupTargetProxy {
             kind: "nfs".into(),
             title: "nfs".into(),
@@ -984,8 +907,6 @@ mod tests {
         assert!(err.to_string().contains("already registered"), "{err}");
     }
 
-    // ── target registration lifecycle ───────────────────────────────────────
-
     #[test]
     fn register_target_rejects_empty_kind() {
         let def = BackendDef {
@@ -1043,16 +964,9 @@ mod tests {
         deregister_target_by_kind("duptgt");
     }
 
-    // ── async decode-error branches (call_async invalid-JSON path) ───────────
-    //
-    // The existing async error tests use a *missing* op, which trips the
-    // invoke-failed branch. These feed a present-but-undeserializable reply so
-    // the distinct "returned invalid JSON" decode branch of `call_async` runs.
-
     #[tokio::test]
     async fn kind_proxy_backup_surfaces_invalid_json() {
         let mut r = HashMap::new();
-        // A bare number cannot deserialize into BackupOutcome.
         r.insert(OP_BACKUP, serde_json::json!(42));
         let p = BackupKindProxy {
             kind: "vm".into(),
@@ -1070,7 +984,6 @@ mod tests {
     #[tokio::test]
     async fn target_proxy_available_surfaces_invalid_json() {
         let mut r = HashMap::new();
-        // Not an array of locations.
         r.insert(OP_AVAILABLE, serde_json::json!({"nope": true}));
         let p = BackupTargetProxy {
             kind: "nfs".into(),
@@ -1087,7 +1000,6 @@ mod tests {
     #[tokio::test]
     async fn target_proxy_backing_key_surfaces_invalid_json() {
         let mut r = HashMap::new();
-        // A number cannot deserialize into String.
         r.insert(OP_BACKING_KEY, serde_json::json!(7));
         let p = BackupTargetProxy {
             kind: "nfs".into(),
@@ -1104,7 +1016,6 @@ mod tests {
     #[tokio::test]
     async fn target_proxy_open_surfaces_invalid_reply_shape() {
         let mut r = HashMap::new();
-        // Missing the required `root` field → OpenReply decode fails.
         r.insert(OP_OPEN, serde_json::json!({"unexpected": "x"}));
         let p = BackupTargetProxy {
             kind: "nfs".into(),
@@ -1118,12 +1029,8 @@ mod tests {
         assert!(err.to_string().contains("invalid JSON"), "{err}");
     }
 
-    // ── target metadata: sync decode-error fallbacks ─────────────────────────
-
     #[test]
     fn target_proxy_default_retention_invalid_json_falls_back_to_none() {
-        // A present but malformed reply exercises the call_sync decode-error arm
-        // (distinct from the missing-op arm), which also falls back to None.
         let mut r = HashMap::new();
         r.insert(OP_DEFAULT_RETENTION, serde_json::json!("not-a-retention"));
         let p = BackupTargetProxy {
@@ -1160,20 +1067,13 @@ mod tests {
         assert!(seen.lock().unwrap().iter().any(|s| s.starts_with("fits:")));
     }
 
-    // ── install() wires both domain constructors into the loader ──────────────
-
     #[test]
     fn install_registers_both_domain_constructors() {
-        // install() is idempotent registration of the KIND + TARGET domain
-        // constructors into the loader's extension table; calling it must not
-        // panic and leaves the injected domains dispatchable.
         install();
     }
 
     #[test]
     fn register_kind_fetches_title_at_registration() {
-        // A registered kind proxy exposes the plugin-supplied title over its
-        // trait accessor, proving fetch_title ran during registration.
         let mut r = HashMap::new();
         r.insert(OP_TITLE, serde_json::json!("Titled Kind"));
         let def = kind_def("titled-kind", "titled.plugin");

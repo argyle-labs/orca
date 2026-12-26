@@ -9,36 +9,20 @@ use contract::diagnostics::{
 };
 use plugin_toolkit::storage::capacity_trend::{self, Projection, Sample, Trend};
 
-/// Registry name. Stable — operators type it as `--provider`.
 pub const PROVIDER_NAME: &str = "capacity";
 
-/// Time window fitted over. Long enough that sampling quantization and short
-/// bursts cannot dominate the slope, short enough that a filesystem that filled
-/// last month and has been flat since reads Stable today.
 const WINDOW_SECS: i64 = 24 * 60 * 60;
 
-/// Below this observed span there is no growth verdict at all.
 const MIN_SPAN_SECS: i64 = 6 * 60 * 60;
 
-/// Samples are averaged into buckets this wide before fitting, so a 2 s ring
-/// and a sparse one weigh time equally.
 const BUCKET_SECS: i64 = 10 * 60;
 
 const MIB_PER_GIB: f64 = 1024.0;
 
-/// "Soon enough that I must act." A week is the useful line for a homelab: long
-/// enough to order a disk or prune, short enough that the warning still matters.
 const HORIZON_DAYS: f64 = 7.0;
 
-/// Level at which a *non-growing* filesystem is still worth mentioning. Being
-/// nearly full is a real constraint even with a flat trend — it just is not the
-/// same urgency as filling.
 const HIGH_WATER: f64 = 0.90;
 
-/// Build a finding from a projection, or `None` when there is nothing to say.
-///
-/// Split out from the provider so the decision table is unit-testable without a
-/// database — the history read is the untestable part, the judgement is not.
 fn finding_for(p: &Projection) -> Option<Finding> {
     let pct = p.used_fraction * 100.0;
     match p.trend {
@@ -59,8 +43,6 @@ fn finding_for(p: &Projection) -> Option<Finding> {
         }),
         Trend::Stable | Trend::Unknown => None,
         Trend::Filling => {
-            // Growing but beyond the horizon. Worth recording, not worth waking
-            // anyone — Info is the honest severity.
             let days = p.days_to_full()?;
             Some(Finding {
                 id: "fs-filling".to_owned(),
@@ -90,21 +72,12 @@ fn finding_for(p: &Projection) -> Option<Finding> {
                      writing through it down at once.",
                     p.per_day
                 ),
-                // No repair: reclaiming space means deciding what to delete, and
-                // that is never orca's call to make unattended.
                 repair: None,
             })
         }
     }
 }
 
-/// Pull `(ts, used, total)` triples in GiB out of history points that carry
-/// disk data, with the coarsest quantization step among them. MiB fields win
-/// when present; whole-GiB fields are the fallback for older points.
-///
-/// Points predating the disk fields simply lack them, so an upgraded host fits
-/// over whatever it has and reports `Unknown` until the ring refills — which is
-/// correct, and the reason `Unknown` is distinct from `Stable`.
 fn samples_from(points: &[system::system_info_types::SystemHistoryPoint]) -> (Vec<Sample>, f64) {
     let mut quantum: f64 = 0.0;
     let samples = points
@@ -152,9 +125,6 @@ fn downsample(samples: &[Sample]) -> Vec<Sample> {
         .collect()
 }
 
-/// Project over the window, refusing a growth verdict that the data cannot
-/// support: too short a span is `Unknown`, and a net change no larger than one
-/// quantization step is `Stable`.
 fn assess(samples: &[Sample], quantum: f64) -> Projection {
     let pts = downsample(samples);
     let p = capacity_trend::project(&pts, HORIZON_DAYS);
@@ -180,7 +150,6 @@ fn assess(samples: &[Sample], quantum: f64) -> Projection {
     p
 }
 
-/// Reports filesystems trending toward full. See the module docs for scope.
 #[derive(Clone, Copy, Debug)]
 pub struct CapacityDiagnostics;
 
@@ -210,7 +179,6 @@ impl DiagnosticsProvider for CapacityDiagnostics {
     }
 }
 
-/// Register this provider. Idempotent — `register_provider` replaces by name.
 pub fn register() {
     contract::diagnostics::register_provider(Arc::new(CapacityDiagnostics));
 }
@@ -237,7 +205,6 @@ mod tests {
 
     #[test]
     fn filling_inside_the_horizon_is_crit() {
-        // 100 GiB, +10/day, at 60 => 4 days left.
         let f = finding_for(&proj(100.0, &[20.0, 30.0, 40.0, 50.0, 60.0])).expect("must report");
         assert_eq!(f.severity, Severity::Crit);
         assert_eq!(f.id, "fs-filling-fast");
@@ -245,8 +212,6 @@ mod tests {
         assert!(f.repair.is_none(), "orca must not choose what to delete");
     }
 
-    /// The case a level threshold inverts: low usage, terminal trajectory. A
-    /// "warn above 85%" check reports nothing here.
     #[test]
     fn a_low_but_fast_filling_filesystem_is_still_crit() {
         let p = proj(100.0, &[20.0, 30.0, 40.0, 50.0, 60.0]);
@@ -259,14 +224,11 @@ mod tests {
 
     #[test]
     fn filling_beyond_the_horizon_is_info_not_crit() {
-        // +1/day with 60 remaining = 60 days.
         let f = finding_for(&proj(100.0, &[36.0, 37.0, 38.0, 39.0, 40.0])).expect("must report");
         assert_eq!(f.severity, Severity::Info);
         assert_eq!(f.id, "fs-filling");
     }
 
-    /// The other inversion: parked high for years is not an emergency, but the
-    /// thin headroom is still worth saying once.
     #[test]
     fn high_but_flat_is_a_warn_about_headroom_not_a_projection() {
         let f = finding_for(&proj(100.0, &[95.0, 95.1, 95.0, 94.9, 95.0])).expect("must report");
@@ -288,7 +250,6 @@ mod tests {
         assert!(finding_for(&proj(100.0, &[95.0, 85.0, 75.0, 65.0])).is_none());
     }
 
-    /// No history yet must be silent rather than a finding on every fresh host.
     #[test]
     fn unknown_reports_nothing() {
         assert_eq!(proj(100.0, &[50.0]).trend, Trend::Unknown);
@@ -303,8 +264,6 @@ mod tests {
             fs_used_gb: fs.map(|(_, u)| u),
             ..Default::default()
         };
-        // Pre-upgrade points carry no disk data; treating them as used=0 would
-        // invent a huge fake growth spike.
         let pts = vec![
             mk(0, None),
             mk(DAY, None),

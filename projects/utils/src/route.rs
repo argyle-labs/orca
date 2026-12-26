@@ -1,24 +1,3 @@
-//! Ordered endpoint reachability paths.
-//!
-//! An addressable thing (a plugin endpoint, a mesh peer, a mounted share) is
-//! reachable by several independent paths — a LAN `IP`, an IPv6 address, a
-//! Tailscale address, an FQDN via a reverse proxy, or a local unix socket.
-//! There is **no scalar `baseUrl`/`host`/`url`/`socketPath` anywhere**: every
-//! addressable thing carries ONE ordered `routes: Vec<Route>`, index 0 = the
-//! primary/base, the rest alternates in priority order. A consumer tries each
-//! enabled [`Route`] in order until one answers.
-//!
-//! This is the single shared type across the whole system — the mesh
-//! (`contract::ClaimAddress`, `db::MeshPeerAddress`, `system::mesh::PeerAddressDto`)
-//! and every plugin endpoint (`#[endpoint_resource]`'s built-in `routes`
-//! column) all use `Route`, not just a shared field name. `utils` is the
-//! dependency-free leaf so this one type can be shared without a dependency
-//! cycle.
-//!
-//! A `Route` is a reachability path, NOT an IP routing-table entry or an HTTP
-//! route — the mandatory [`Route::kind`] tag (`lan_v4`, `tailscale_v4`, `unix`,
-//! …) disambiguates.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -60,7 +39,6 @@ pub struct Route {
     )]
     pub register: bool,
 
-    // ── mesh-only, defaulted so plugin endpoints ignore them ──────────────────
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(description = "How this route was learned (`mdns`, `proxmox`, `autodetect`, …).")]
     pub source: Option<String>,
@@ -77,7 +55,6 @@ const fn default_true() -> bool {
 }
 
 impl Route {
-    /// An enabled plugin-endpoint route: `scheme://value:port`.
     pub fn new(
         kind: impl Into<String>,
         scheme: impl Into<String>,
@@ -98,13 +75,6 @@ impl Route {
         }
     }
 
-    /// A *learned* schemeless mesh route: dialed by `value`, tagged with where
-    /// it was learned (`source`) and when it was last observed reachable
-    /// (`last_seen_at`, epoch seconds). The one constructor for turning an
-    /// addressing DB row (`mesh_peer_addresses`, `host_addressing`) into a
-    /// [`Route`] — callers never hand-assemble the `source`/`last_seen_at`
-    /// `Option` wrapping. `kind_label` is left unset; it is a presentation
-    /// concern stamped at the edge (the mesh label vocabulary lives in `system`).
     pub fn learned(
         kind: impl Into<String>,
         value: impl Into<String>,
@@ -118,7 +88,6 @@ impl Route {
         }
     }
 
-    /// A schemeless mesh route: dialed by `value` (+ optional `port`), no URL.
     pub fn mesh(kind: impl Into<String>, value: impl Into<String>, port: Option<u16>) -> Self {
         Self {
             kind: kind.into(),
@@ -134,15 +103,10 @@ impl Route {
         }
     }
 
-    /// Reconstruct the base URL `scheme://value[:port]`, or `None` when this
-    /// route has no scheme (a schemeless mesh entry that is not URL-addressable).
-    /// An IPv6 literal `value` is bracketed. No trailing slash, no path — the
-    /// caller appends any plugin-specific suffix.
     #[must_use]
     pub fn base_url(&self) -> Option<String> {
         let scheme = self.scheme.as_ref()?;
         let host = if self.value.contains(':') && !self.value.starts_with('[') {
-            // Bare IPv6 literal → bracket it for URL authority form.
             format!("[{}]", self.value)
         } else {
             self.value.clone()
@@ -262,17 +226,11 @@ impl RouteKind {
 pub struct Routes(Vec<Route>);
 
 impl Routes {
-    /// An empty set.
     #[must_use]
     pub const fn new() -> Self {
         Self(Vec::new())
     }
 
-    /// Append `route` unless an equal-identity path (same `kind` + `value`,
-    /// matching the `mesh_peer_addresses` PK and the inventory union semantics)
-    /// is already present. Preserves priority order — the first occurrence
-    /// wins, so a higher-priority earlier entry is never displaced by a later
-    /// duplicate.
     pub fn push(&mut self, route: Route) {
         if !self
             .0
@@ -283,58 +241,35 @@ impl Routes {
         }
     }
 
-    /// Number of routes in the set (enabled or not).
     #[must_use]
     pub const fn len(&self) -> usize {
         self.0.len()
     }
 
-    /// True when the set holds no routes. Named inherently (not only via the
-    /// `Deref` slice method) so it is reachable as a `Routes::is_empty` path in
-    /// `#[serde(skip_serializing_if = "Routes::is_empty")]`.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
-    /// The primary reachable path: the first enabled route. `None` when the set
-    /// is empty or every route is disabled.
     #[must_use]
     pub fn primary(&self) -> Option<&Route> {
         self.0.iter().find(|r| r.enabled)
     }
 
-    /// The enabled routes in priority order — the sequence a resolver probes.
     pub fn enabled(&self) -> impl Iterator<Item = &Route> {
         self.0.iter().filter(|r| r.enabled)
     }
 
-    /// The highest-priority route of a given `kind` (`"lan_v4"`, `"fqdn"`, …).
     #[must_use]
     pub fn find_kind(&self, kind: &str) -> Option<&Route> {
         self.0.iter().find(|r| r.kind == kind)
     }
 
-    /// Consume into the underlying `Vec<Route>`.
-    /// The primary reachable URL (`scheme://value[:port]`) — the first enabled,
-    /// URL-addressable route. Empty when nothing here is URL-addressable.
-    ///
-    /// This is the single-URL convenience for a caller that probes one path; a
-    /// caller that wants failover walks [`Routes::enabled`] in priority order
-    /// itself. There is no scalar `base_url` anywhere — reachability IS the
-    /// ordered set, and this only reconstructs a URL from it.
     #[must_use]
     pub fn primary_url(&self) -> String {
         self.enabled().find_map(Route::base_url).unwrap_or_default()
     }
 
-    /// The host port a workload should publish on. Taken from the dedicated
-    /// `lan_v4` route — the LOCAL bind, distinct from the reach paths
-    /// (fqdn/tailscale/wireguard) — falling back to `default`, the software's
-    /// own in-container port, when no `lan_v4` route pins one.
-    ///
-    /// This is what lets N instances of one provider coexist on a host: each
-    /// binds its own port.
     #[must_use]
     pub fn publish_port(&self, default: u16) -> u16 {
         self.find_kind("lan_v4")
@@ -356,15 +291,12 @@ impl std::ops::Deref for Routes {
 }
 
 impl From<Vec<Route>> for Routes {
-    /// Adopt an existing vec as-is (order preserved; NOT de-duplicated — the
-    /// caller asserted the order). Use [`Routes::push`] to dedup on insert.
     fn from(v: Vec<Route>) -> Self {
         Self(v)
     }
 }
 
 impl FromIterator<Route> for Routes {
-    /// Collect with dedup-on-insert via [`Routes::push`], preserving priority.
     fn from_iter<I: IntoIterator<Item = Route>>(iter: I) -> Self {
         let mut routes = Self::new();
         for r in iter {
@@ -415,7 +347,6 @@ where
             "endpoint '{key}' has no enabled URL-addressable routes; register one with `--route kind=scheme://value[:port]`"
         );
     }
-    // One route leaves nothing to choose; the request's own error is the answer.
     if let [(url, _)] = candidates.as_slice() {
         return Ok(url.clone());
     }
@@ -482,11 +413,9 @@ mod tests {
     fn serde_omits_none_and_defaults_enabled() {
         let json =
             serde_json::to_string(&Route::new("lan_v4", "http", "10.0.0.15", Some(80))).unwrap();
-        // No null scheme/port noise; camelCase; enabled present.
         assert!(json.contains("\"kind\":\"lan_v4\""));
         assert!(json.contains("\"value\":\"10.0.0.15\""));
         assert!(!json.contains("lastSeenAt"));
-        // Round-trips.
         let back: Route = serde_json::from_str(&json).unwrap();
         assert!(back.enabled);
     }
@@ -495,7 +424,6 @@ mod tests {
     fn routes_push_dedups_by_kind_and_value_preserving_priority() {
         let mut routes = Routes::new();
         routes.push(Route::new("lan_v4", "http", "10.0.0.5", Some(80)));
-        // Same (kind, value) — dropped even though port differs (first wins).
         routes.push(Route::new("lan_v4", "https", "10.0.0.5", Some(443)));
         routes.push(Route::new("fqdn", "https", "x.example.com", None));
         assert_eq!(routes.len(), 2);

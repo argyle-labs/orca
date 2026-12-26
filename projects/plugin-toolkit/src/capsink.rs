@@ -1,27 +1,9 @@
-//! Out-of-process capability sink — the plugin end of the capability channel.
-//!
-//! In the subprocess model there is no `set_host` FFI. Instead the toolkit's
-//! serve loop installs a **capability sink** — a closure over the session socket
-//! — for the duration of each `Invoke`, and delegated operations
-//! (`db.op` / `secret.op` / `http.request`) route their typed payload through it
-//! as a capability round-trip to orca.
-//!
-//! Thread-local because a plugin's serve loop and its dispatch run on ONE thread,
-//! serially: the sink is valid exactly while a tool is executing, so tool code
-//! deep in the call graph reaches the socket without threading a channel through
-//! every signature. When no sink is installed (in-process cdylib, or in-core
-//! `endpoint_resource!`) callers fall through to their FFI / pooled paths.
-
 use anyhow::{Result, anyhow};
 
 use crate::abi::{HttpRequest, HttpResponse};
 
-/// Brackets a `CapResult.error_kind` the serve loop prefixes onto a sink error,
-/// so the kind survives the `String` sink signature.
 pub(crate) const ERROR_KIND_MARKER: char = '\u{1e}';
 
-/// An `http.request` failure core classified as a timeout or a connect failure
-/// (refused, DNS, unreachable). Reach it with `err.downcast_ref()`.
 #[derive(Debug)]
 pub struct HttpTransportError {
     kind: String,
@@ -58,7 +40,6 @@ impl std::fmt::Display for HttpTransportError {
 
 impl std::error::Error for HttpTransportError {}
 
-/// A capability round-trip: `(cap_name, op_json) -> reply_json | error`.
 pub type CapSink = Box<dyn FnMut(&str, &str) -> std::result::Result<String, String>>;
 
 pub type CapStreamSink = Box<
@@ -113,8 +94,6 @@ pub(crate) fn record_cap_call<R>(
     (out, cap, json)
 }
 
-/// Route one op through the installed capability sink. `Some(_)` in subprocess
-/// mode; `None` when no sink is installed (fall through to FFI / in-core).
 pub(crate) fn cap_route(cap: &str, op_json: &str) -> Option<Result<String>> {
     CAP_SINK.with(|c| {
         c.borrow_mut()
@@ -135,9 +114,6 @@ pub fn with_cap_stream_sink<R>(sink: CapStreamSink, body: impl FnOnce() -> R) ->
     body()
 }
 
-/// Route one streaming op through the installed stream sink, delivering each
-/// chunk to `on_chunk`. `Some(_)` in subprocess mode; `None` when no stream sink
-/// is installed.
 pub(crate) fn cap_route_stream(
     cap: &str,
     op_json: &str,

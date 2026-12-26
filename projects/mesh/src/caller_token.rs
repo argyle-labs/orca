@@ -1,28 +1,3 @@
-//! Signed caller token for `mesh/exec` (S1 of remote-exec-full-fix).
-//!
-//! The mesh mTLS chain proves which *peer* is on the wire, but not which
-//! *user* that peer is acting for. Today the calling side just asserts a role
-//! string and the recipient trusts it. This module replaces the bare assertion
-//! with an Ed25519-signed token, minted by the calling peer's bootstrap key,
-//! that binds the request to a specific user, tool, and argument set with an
-//! expiry and a replay nonce.
-//!
-//! Trust model: the signing key is per-*peer* (the bootstrap key), not
-//! per-user — per-user keypairs are out of scope. So the token does not defend
-//! against a fully compromised peer (which already holds mesh mTLS certs).
-//! What it does provide:
-//!   - authenticated origin: the signer fp must match the authenticated peer's
-//!     pinned `mesh_peers.pubkey_fp` (verified by the recipient, not here);
-//!   - anti-tamper: the signature covers `tool` + `args_hash`;
-//!   - binding: a bound envelope (method `mesh/exec`) names the sender and the
-//!     target member, so a token cannot be replayed against another member;
-//!   - anti-replay: the nonce is recorded in the persistent mesh nonce store;
-//!   - expiry: the binding's `expires_at` bounds a captured token's use.
-//!
-//! The recipient still derives the *effective* role from its own replicated
-//! `users` table keyed by `caller_user_id` (S2/S3) — the `role` field here is
-//! advisory only and is never trusted for the authorization decision.
-
 #![expect(
     clippy::disallowed_types,
     reason = "caller tokens hash the tool's raw on-wire args, which are free-form at this boundary"
@@ -33,8 +8,6 @@ use contract::CallerIdentity;
 use serde::{Deserialize, Serialize};
 use utils::hash;
 
-/// Default token lifetime. Tokens are minted per request immediately before
-/// dispatch, so a tight window is fine and limits replay exposure.
 pub const DEFAULT_TTL_SECS: i64 = 60;
 
 pub const METHOD: &str = "mesh/exec";
@@ -43,14 +16,11 @@ pub const METHOD: &str = "mesh/exec";
 pub struct CallerClaims {
     pub caller_user_id: String,
     pub caller_username: String,
-    /// Advisory: the recipient caps it with its own replicated `users` row.
     pub role: String,
     pub tool: String,
     pub args_hash: String,
 }
 
-/// Token shape sent by daemons that predate bound envelopes. Accepted only
-/// while [`crate::mesh::trust_registry::unbound_allowed`] holds for the peer.
 #[derive(Debug, Clone, Deserialize)]
 struct LegacyCallerToken {
     caller_user_id: String,
@@ -64,11 +34,6 @@ struct LegacyCallerToken {
 
 #[must_use]
 pub fn args_hash(args: &serde_json::Value) -> String {
-    // Canonicalize: recursively sort object keys before serializing. We can't
-    // rely on `serde_json::Map`'s natural order because workspace feature
-    // unification may pull in `serde_json/preserve_order` via deps like
-    // `oas3` (integrations/openapi), flipping Map from BTreeMap to IndexMap.
-    // Sorting here keeps the hash stable across any feature combination.
     let canonical = canonicalize(args);
     let bytes = serde_json::to_vec(&canonical).unwrap_or_default();
     hash::sha256_hex(&bytes)
@@ -142,8 +107,6 @@ pub fn mint(
     .context("sign caller token")
 }
 
-/// A verified token: its claims, the nonce and expiry to replay-check, and
-/// the signer fp to match against the calling peer's pinned key.
 #[derive(Debug)]
 pub struct Verified {
     pub claims: CallerClaims,
@@ -152,9 +115,6 @@ pub struct Verified {
     pub signer_fp: String,
 }
 
-/// Verify a token from `sender` to `receiver` for exactly `tool` and `args`.
-/// An unbound token is accepted only when `allow_unbound` (a pre-binding
-/// peer during rollout).
 pub fn verify(
     env: &pki::SignedEnvelope,
     call: ExecCall<'_>,
@@ -207,8 +167,6 @@ pub fn verify(
     })
 }
 
-/// Reject a token whose nonce `sender` already used. Nonces persist in the
-/// mesh nonce store, so a restart does not reopen replay.
 pub fn check_replay(
     conn: &rusqlite::Connection,
     sender: &str,

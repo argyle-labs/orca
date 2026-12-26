@@ -1,15 +1,3 @@
-//! Per-host capability registry — see
-//! `migrations/20260615200000__host_capabilities.up.sql`.
-//!
-//! Written by `system::capability::probe_all_capabilities` at daemon
-//! startup and by `system.capability.{recheck,disable,enable}` tools.
-//! Read by collectors and tool surfaces (topology, containers, vms) so
-//! absent providers stay silent — no warn-every-tick when docker isn't
-//! installed.
-//!
-//! `Disabled` is sticky across daemon restarts. `Available` and `Absent`
-//! are derived fresh from probes on each startup.
-
 use anyhow::{Result, anyhow};
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -44,11 +32,8 @@ impl CapabilityState {
 pub struct HostCapability {
     pub provider: String,
     pub state: CapabilityState,
-    /// Unix epoch seconds; advanced on every probe (and on disable/enable).
     pub last_probed: i64,
-    /// Human-readable failure/disable reason. None when Available.
     pub reason: Option<String>,
-    /// Version string when Available (e.g. `"Docker 27.0.3"`). None otherwise.
     pub detail: Option<String>,
 }
 

@@ -1,7 +1,3 @@
-//! Per-member clock offsets learned from refusals. A receiver tags clock-based
-//! refusals with its own time; the sender records the difference and re-signs
-//! once with the receiver's clock, so drift does not lock a member out.
-
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
@@ -24,8 +20,6 @@ pub(crate) fn assume(peer: &str, offset: i64) {
     OFFSETS.lock().unwrap().insert(peer.to_owned(), offset);
 }
 
-/// Record `peer`'s clock from a refusal. Returns true when the offset changed,
-/// meaning a retry signed with the new offset can succeed.
 pub(crate) fn learn(peer: &str, err: &anyhow::Error) -> bool {
     let Some(receiver_now) = pki::receiver_time_in(&format!("{err:#}")) else {
         return false;
@@ -38,8 +32,6 @@ pub(crate) fn learn(peer: &str, err: &anyhow::Error) -> bool {
     (measured - previous).abs() > 1
 }
 
-/// Run `attempt` with `peer`'s estimated clock; when the refusal carries the
-/// receiver's time and the offset moved, retry once.
 pub(crate) async fn with_clock_retry<T, F, Fut>(peer: &str, mut attempt: F) -> anyhow::Result<T>
 where
     F: FnMut(i64) -> Fut,

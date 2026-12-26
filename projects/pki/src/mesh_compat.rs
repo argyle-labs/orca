@@ -1,28 +1,16 @@
-/// SNI the paired-peer mTLS surface answered on before the rename.
 const LEGACY_SERVER_SNI: &str = "pod.orca.local";
 
-/// SNI the pre-pairing bootstrap surface answered on before the rename.
 const LEGACY_BOOTSTRAP_SNI: &str = "pod-bootstrap.orca.local";
 
-/// Subscribe event frame name used by pre-rename peers.
 pub const LEGACY_SUBSCRIBE_EVENT: &str = "pod/subscribe.event";
 
-/// Subscribe heartbeat frame name used by pre-rename peers.
 pub const LEGACY_SUBSCRIBE_HEARTBEAT: &str = "pod/subscribe.heartbeat";
 
-/// Should the paired-peer listener answer this SNI?
-///
-/// True for the current name and for the pre-rename one, so a peer that has
-/// not been upgraded yet can still reach this host.
-///
-/// Gated with `pki`, which owns the CURRENT names: a consumer thin enough to
-/// build `utils` without PKI has no listener to answer with.
 #[must_use]
 pub fn accepts_server_sni(sni: &str) -> bool {
     sni == crate::MESH_SERVER_SAN || sni == LEGACY_SERVER_SNI
 }
 
-/// Should the bootstrap listener answer this SNI? See [`accepts_server_sni`].
 #[must_use]
 pub fn accepts_bootstrap_sni(sni: &str) -> bool {
     sni == crate::MESH_BOOTSTRAP_SAN || sni == LEGACY_BOOTSTRAP_SNI
@@ -33,51 +21,21 @@ pub const fn server_sni_fallback() -> &'static str {
     LEGACY_SERVER_SNI
 }
 
-/// Legacy DNS names a mesh SERVER cert must also carry so a pre-rename peer
-/// can validate it. Empty once this module is deleted.
 #[must_use]
 pub fn legacy_server_sans() -> Vec<String> {
     vec![LEGACY_SERVER_SNI.to_owned()]
 }
 
-/// Legacy per-host DNS names a mesh CLIENT cert must also carry.
 #[must_use]
 pub fn legacy_client_sans(host_cn: &str) -> Vec<String> {
     vec![format!("{host_cn}.{LEGACY_SERVER_SNI}")]
 }
 
-/// Legacy DNS names a BOOTSTRAP cert must also carry.
 #[must_use]
 pub fn legacy_bootstrap_sans() -> Vec<String> {
     vec![LEGACY_BOOTSTRAP_SNI.to_owned()]
 }
 
-/// Does `err` mean "this peer cannot be reached under the CURRENT name",
-/// rather than the connection failing outright?
-///
-/// Two distinct shapes, both measured on this fleet on 2026-09-27:
-///
-/// 1. **The peer refuses the name.** A pre-rename listener rejects the current
-///    SNI at the TLS layer. rustls renders the alert as one word
-///    (`AccessDenied`), OpenSSL as two (`access denied`) — matching only the
-///    spaced form would make this predicate silently never fire.
-///
-/// 2. **The peer's CERT does not carry the name.** The likelier case, and the
-///    one that actually took the fleet down: every host was upgraded, but their
-///    server certs were issued before the rename and carry only the legacy SAN:
-///
-///    ```text
-///    invalid peer certificate: certificate not valid for name
-///    "mesh.orca.local"; certificate is only valid for DnsName("pod.orca.local")
-///    ```
-///
-///    A mesh cert lives 30 days and the reissue path has to reach a signing peer
-///    OVER THE MESH — so the cert that cannot be validated is the same cert
-///    needed to fetch its replacement. That deadlock does not clear on its own;
-///    dialing the legacy name breaks it.
-///
-/// Anything else — a host that is down, a genuine CA mismatch — must NOT retry:
-/// a second dial would double the timeout on an unreachable host.
 #[must_use]
 pub fn is_sni_refusal(err: &str) -> bool {
     let e = err.to_lowercase();

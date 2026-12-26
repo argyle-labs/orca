@@ -1,10 +1,8 @@
 use anyhow::{Result, ensure};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-/// Maximum frame body size (16 MiB). Guards against malformed/malicious peers.
 const MAX_FRAME: u32 = 16 * 1024 * 1024;
 
-/// Write one framed message: length header + body.
 pub async fn write_frame<W: AsyncWrite + Unpin>(w: &mut W, body: &[u8]) -> Result<()> {
     let len = u32::try_from(body.len())
         .map_err(|_| anyhow::anyhow!("message too large to frame: {} bytes", body.len()))?;
@@ -26,7 +24,6 @@ pub async fn write_flush_locked<W: AsyncWrite + Unpin>(
     written
 }
 
-/// Read one framed message: consume 4-byte length header, then that many bytes.
 pub async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> Result<Vec<u8>> {
     let mut hdr = [0u8; 4];
     r.read_exact(&mut hdr).await?;

@@ -1,22 +1,4 @@
 #!/usr/bin/env bash
-# Controller-side push deploy. Use when the target host can't reach GitHub
-# (private network, VPN-restricted, no curl/wget). Runs ON YOUR LAPTOP, uses
-# ssh + scp to ship binary + install.sh, then invokes install.sh on the host.
-#
-# Pull mode (the one-liner in docs/install-runbook.md) remains the primary
-# path. This script is the fallback for hosts where pull mode fails.
-#
-# Usage:
-#   scripts/deploy-host.sh [--user <user>] [--version <tag>] [--prerelease] <host>
-#
-# Defaults:
-#   user         root  (install.sh will pivot to the `orca` service user)
-#   version      latest -rc.* tag from GitHub
-#   prerelease   on (this script is primarily used for RC fleet deploys)
-#
-# Requirements on controller: gh, scp, ssh, sha256sum (or shasum).
-# Requirements on target: sh, mv, chmod, mkdir, sha256sum (or shasum).
-# The target does NOT need curl, wget, or outbound GitHub access.
 
 set -euo pipefail
 
@@ -50,7 +32,6 @@ command -v gh >/dev/null || die "gh not installed on controller"
 command -v scp >/dev/null || die "scp not installed on controller"
 command -v ssh >/dev/null || die "ssh not installed on controller"
 
-# Repo + tag resolution
 REPO="argyle-labs/orca"
 if [ -z "$VERSION" ]; then
   if [ "$PRERELEASE" = "1" ]; then
@@ -62,7 +43,6 @@ if [ -z "$VERSION" ]; then
 fi
 [ -n "$VERSION" ] || die "could not resolve version"
 
-# Probe target's libc + arch over SSH so we pick the right asset.
 echo "→ probing $REMOTE_USER@$HOST"
 PROBE=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$REMOTE_USER@$HOST" \
   'echo "$(uname -s)|$(uname -m)|$(ldd --version 2>&1 | head -1)"' )
@@ -94,20 +74,17 @@ _asset_ver="${VERSION#v}"
 ASSET="orca-${_asset_ver}-${TARGET}"
 ASSET_SHA="${ASSET}.sha256"
 
-# Fetch once on the controller (cached by version).
 if [ ! -f "$STAGING/$ASSET" ] || [ ! -f "$STAGING/$ASSET_SHA" ]; then
   echo "→ fetching $VERSION / $ASSET"
   gh release download "$VERSION" --repo "$REPO" --pattern "$ASSET" --pattern "$ASSET_SHA" --dir "$STAGING" --clobber
 fi
 
-# Pubkey to install for the orca user. First key wins.
 PUBKEY=""
 for k in ~/.ssh/id_ed25519.pub ~/.ssh/id_ecdsa.pub ~/.ssh/id_rsa.pub; do
   [ -f "$k" ] && PUBKEY="$(cat "$k")" && break
 done
 [ -n "$PUBKEY" ] || die "no SSH pubkey found in ~/.ssh — run ssh-keygen -t ed25519 first"
 
-# Resolve install.sh next to this script.
 INSTALL_SH="$(dirname "$(realpath "$0")")/install.sh"
 [ -f "$INSTALL_SH" ] || die "install.sh not found at $INSTALL_SH"
 
@@ -118,8 +95,6 @@ REMOTE_BIN="/tmp/$ASSET"
 REMOTE_SHA="/tmp/$ASSET_SHA"
 REMOTE_INSTALLER="/tmp/install.sh"
 
-# Normalize the sha file name so install.sh finds `${FROM_FILE}.sha256` next to it.
-# Then run installer in --from-file mode with the admin pubkey. Tokenless.
 echo "→ installing on $REMOTE_USER@$HOST"
 sh_assign() {
   local escaped="${2//\'/\'\\\'\'}"

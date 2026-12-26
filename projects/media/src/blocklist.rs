@@ -1,47 +1,23 @@
-//! Blocklist / anti-retry-storm (#496 epic, #501).
-//!
-//! A release that can never succeed (dead usenet article, dead torrent, a
-//! wrong-format grab the importer keeps rejecting) otherwise re-grabs forever —
-//! the "Rhythm of War" class this session hit was ~60 identical Failed rows
-//! churning against the same release. This detects that pattern from the
-//! requester's failure history and recommends blocklisting the offending
-//! release so it stops re-grabbing; the caller applies it via
-//! [`crate::seam::Requester::blocklist`].
-//!
-//! Pure + generic: it counts failures per `(work, release)` and thresholds. No
-//! timestamps needed — repeated identical Failed rows ARE the signal, and the
-//! existing failed rows serve as the de-facto blocklist once the release is
-//! skipped. Works for any requester.
-
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// One failed acquisition attempt as read from the requester's history.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FailureRow {
-    /// The work this attempt was for (normalized title / identity key).
     pub identity_key: String,
-    /// The specific release that failed (nzb id, torrent guid, release title).
     pub release_id: String,
 }
 
-/// How many identical-release failures before we blocklist it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Copy)]
 pub struct BlocklistPolicy {
-    /// Failures of the SAME release at/above which it should be blocklisted.
     pub max_failures: u32,
 }
 
 impl Default for BlocklistPolicy {
     fn default() -> Self {
-        // Three strikes: enough to distinguish a transient hiccup from a release
-        // that will never succeed, without letting a storm build.
         Self { max_failures: 3 }
     }
 }
 
-/// A release the detector recommends blocklisting, with its observed failure
-/// count so the caller can log/report why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlocklistRecommendation {
     pub identity_key: String,
@@ -54,7 +30,6 @@ pub fn recommend_blocklist(
     rows: &[FailureRow],
     policy: &BlocklistPolicy,
 ) -> Vec<BlocklistRecommendation> {
-    // Count failures per (identity_key, release_id). BTreeMap → stable order.
     let mut counts: BTreeMap<(&str, &str), u32> = BTreeMap::new();
     for r in rows {
         *counts
@@ -88,7 +63,6 @@ mod tests {
 
     #[test]
     fn churning_release_is_recommended_for_blocklist() {
-        // Rhythm-of-War class: the same release fails over and over.
         let rows: Vec<FailureRow> = (0..60)
             .map(|_| fail("rhythm of war", "ROW.RETAIL.EPUB-DEADGRP"))
             .collect();
@@ -100,17 +74,12 @@ mod tests {
 
     #[test]
     fn transient_failures_below_threshold_are_left_alone() {
-        let rows = vec![
-            fail("dune", "rel-a"),
-            fail("dune", "rel-a"), // 2 < 3
-        ];
+        let rows = vec![fail("dune", "rel-a"), fail("dune", "rel-a")];
         assert!(recommend_blocklist(&rows, &BlocklistPolicy::default()).is_empty());
     }
 
     #[test]
     fn distinct_releases_counted_separately_not_summed() {
-        // Two different releases for one work, each failing twice: neither hits
-        // the threshold — we must not sum across releases.
         let rows = vec![
             fail("book", "rel-a"),
             fail("book", "rel-a"),
@@ -131,7 +100,6 @@ mod tests {
         }
         let recs = recommend_blocklist(&rows, &BlocklistPolicy::default());
         assert_eq!(recs.len(), 2);
-        // BTreeMap key order → a-work before z-work.
         assert_eq!(recs[0].identity_key, "a-work");
         assert_eq!(recs[1].identity_key, "z-work");
     }

@@ -1,37 +1,23 @@
-//! Daemon state file: cooperative port handoff between stable daemon and dev server.
-//!
-//! `DaemonState` is written to `~/.orca/state.json` (orca's state dir). The dev server reads it to find
-//! the daemon's PID, sends SIGUSR1 to park it, then reclaims with SIGUSR2 on exit.
-//! All writes go through a tmp-then-rename so readers never see a torn file.
-
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 use crate::time::Timestamp;
 use std::path::{Path, PathBuf};
 
-/// Current operating mode of the `orca` process that owns the port.
 #[derive(Copy, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum DaemonMode {
-    /// Stable background daemon — handles all traffic.
     Daemon,
-    /// Parked by SIGUSR1 — port released, waiting for SIGUSR2 to reclaim.
     Parked,
-    /// Dev server has the port — hot reload active.
     Dev,
 }
 
-/// Persisted runtime state for the orca daemon/dev handoff protocol.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DaemonState {
-    /// PID of the stable daemon process — persists across park/dev cycles
     pub daemon_pid: u32,
-    /// PID of the process currently holding the port (daemon or dev)
     pub active_pid: u32,
     pub port: u16,
     pub mode: DaemonMode,
-    /// Path to the installed binary
     pub binary: String,
     pub version: String,
     pub started_at: Timestamp,
@@ -50,8 +36,6 @@ pub fn state_path() -> PathBuf {
             .unwrap_or_else(|| PathBuf::from("/tmp").join(crate::home::APP_STATE_DIR)),
     )
 }
-
-// ── path-parameterised internals (used by tests and public API alike) ─────────
 
 pub fn read_from(path: &Path) -> Result<Option<DaemonState>> {
     if !path.exists() {
@@ -83,24 +67,18 @@ pub(crate) fn set_mode_at(path: &Path, mode: DaemonMode) -> Result<()> {
     Ok(())
 }
 
-// ── public API (thin wrappers over the path-parameterised internals) ──────────
-
-/// Read the current daemon state, or `None` if the state file does not exist.
 pub fn read() -> Result<Option<DaemonState>> {
     read_from(&state_path())
 }
 
-/// Persist daemon state to `~/.orca/state.json` — orca's state dir (atomic write).
 pub fn write(state: &DaemonState) -> Result<()> {
     write_to(&state_path(), state)
 }
 
-/// Update only the `mode` field in the state file, leaving all other fields unchanged.
 pub fn set_mode(mode: DaemonMode) -> Result<()> {
     set_mode_at(&state_path(), mode)
 }
 
-/// Update only the `active_pid` field in the state file.
 pub fn set_active_pid(pid: u32) -> Result<()> {
     if let Some(mut s) = read()? {
         s.active_pid = pid;
@@ -109,12 +87,10 @@ pub fn set_active_pid(pid: u32) -> Result<()> {
     Ok(())
 }
 
-/// Remove the state file (called on clean shutdown).
 pub fn clear() -> Result<()> {
     clear_at(&state_path())
 }
 
-/// Poll state file until mode matches or timeout elapses.
 #[cfg(feature = "reactor")]
 pub async fn wait_for_mode(target: DaemonMode, timeout_secs: u64) -> Result<()> {
     use std::time::{Duration, Instant};
@@ -132,8 +108,6 @@ pub async fn wait_for_mode(target: DaemonMode, timeout_secs: u64) -> Result<()> 
     }
 }
 
-// ── tests ─────────────────────────────────────────────────────────────────────
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -150,8 +124,6 @@ mod tests {
             started_at: crate::time::now(),
         }
     }
-
-    // ── DaemonMode serialization ──────────────────────────────────────────────
 
     #[test]
     fn daemon_mode_serializes_lowercase() {
@@ -178,13 +150,10 @@ mod tests {
         assert_eq!(mode, DaemonMode::Dev);
     }
 
-    // ── read_from ─────────────────────────────────────────────────────────────
-
     #[test]
     fn read_from_missing_file_returns_none() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("state.json");
-        // File does not exist — should be Ok(None), not an error.
         let result = read_from(&path);
         assert!(result.is_ok(), "expected Ok, got: {result:?}");
         assert!(result.unwrap().is_none());
@@ -215,8 +184,6 @@ mod tests {
         assert!(result.is_err(), "expected Err on malformed JSON, got Ok");
     }
 
-    // ── write_to + read_from round-trip ───────────────────────────────────────
-
     #[test]
     fn write_and_read_round_trip() {
         let dir = tempdir().unwrap();
@@ -239,7 +206,6 @@ mod tests {
     #[test]
     fn write_to_creates_parent_directories() {
         let dir = tempdir().unwrap();
-        // Nested path that does not yet exist.
         let path = dir.path().join("nested").join("deep").join("state.json");
 
         let state = sample_state();
@@ -251,14 +217,12 @@ mod tests {
         assert!(path.exists(), "state file should exist after write_to");
     }
 
-    // ── set_mode_at ───────────────────────────────────────────────────────────
-
     #[test]
     fn set_mode_at_updates_only_mode_field() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("state.json");
 
-        let original = sample_state(); // mode = Daemon
+        let original = sample_state();
         write_to(&path, &original).unwrap();
 
         set_mode_at(&path, DaemonMode::Parked).unwrap();
@@ -267,7 +231,6 @@ mod tests {
             .unwrap()
             .expect("expected Some after set_mode_at");
         assert_eq!(updated.mode, DaemonMode::Parked, "mode should be updated");
-        // All other fields must be unchanged.
         assert_eq!(updated.daemon_pid, original.daemon_pid);
         assert_eq!(updated.active_pid, original.active_pid);
         assert_eq!(updated.port, original.port);
@@ -279,7 +242,6 @@ mod tests {
     fn set_mode_at_on_missing_file_is_noop() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("state.json");
-        // No state file — set_mode_at should succeed silently (nothing to update).
         let result = set_mode_at(&path, DaemonMode::Dev);
         assert!(result.is_ok());
         assert!(
@@ -287,8 +249,6 @@ mod tests {
             "no file should be created when state is absent"
         );
     }
-
-    // ── clear_at ──────────────────────────────────────────────────────────────
 
     #[test]
     fn clear_at_removes_existing_file() {
@@ -310,31 +270,25 @@ mod tests {
     fn clear_at_on_missing_file_is_ok() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("state.json");
-        // File never existed — should succeed without error.
         let result = clear_at(&path);
         assert!(result.is_ok());
     }
-
-    // ── full lifecycle ─────────────────────────────────────────────────────────
 
     #[test]
     fn full_lifecycle_write_update_clear() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("state.json");
 
-        // 1. Write initial state.
         let state = sample_state();
         write_to(&path, &state).unwrap();
         assert_eq!(read_from(&path).unwrap().unwrap().mode, DaemonMode::Daemon);
 
-        // 2. Transition through modes.
         set_mode_at(&path, DaemonMode::Parked).unwrap();
         assert_eq!(read_from(&path).unwrap().unwrap().mode, DaemonMode::Parked);
 
         set_mode_at(&path, DaemonMode::Dev).unwrap();
         assert_eq!(read_from(&path).unwrap().unwrap().mode, DaemonMode::Dev);
 
-        // 3. Clear — file gone.
         clear_at(&path).unwrap();
         assert!(read_from(&path).unwrap().is_none());
     }

@@ -40,7 +40,6 @@ pub struct PowerConfig {
     pub model_ports: Option<Vec<u16>>,
 }
 
-/// Work a sleeping member can be woken for.
 pub const WAKE_ACTIONS: &[&str] = &["model"];
 pub const WAKE_FOR_MODEL: &str = "model";
 const DEFAULT_WAKE_WAIT: Duration = Duration::from_secs(90);

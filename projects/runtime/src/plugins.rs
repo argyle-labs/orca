@@ -5,8 +5,6 @@ use utils::json::ConfigJson;
 
 use derive_tool::orca_tool;
 
-// ── Row shapes ──────────────────────────────────────────────────────────────
-
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginCredEntry {
@@ -60,10 +58,6 @@ fn plugin_exists(conn: &rusqlite::Connection, id: &str) -> anyhow::Result<bool> 
     Ok(db::plugins::list(conn)?.into_iter().any(|p| p.id == id))
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// plugin.data.list
-// ═══════════════════════════════════════════════════════════════════════════
-
 #[derive::orca_struct(args)]
 #[serde(default)]
 #[derive(Debug)]
@@ -99,10 +93,6 @@ fn plugin_list(args: PluginListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result
     }
     Ok(PluginListOutput { plugins })
 }
-
-// ═══════════════════════════════════════════════════════════════════════════
-// plugin.data.detail
-// ═══════════════════════════════════════════════════════════════════════════
 
 #[derive::snake_aliases]
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
@@ -154,10 +144,6 @@ fn plugin_detail(
     Ok(PluginDetailOutput { plugin, data_value })
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// plugin.data.create — install a new plugin from a manifest
-// ═══════════════════════════════════════════════════════════════════════════
-
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginCreateArgs {
@@ -192,10 +178,6 @@ fn plugin_create(
         manifest,
         instance_id,
     } = args;
-    // Pre-check: if the caller specified an instance_id, refuse early on
-    // collision. (When the id is derived from the manifest, the conflict
-    // surfaces inside `install_plugin`; we still wrap that with a clean
-    // error below.)
     if let Some(id) = instance_id.as_deref() {
         let conn = db::open_default()?;
         if plugin_exists(&conn, id)? {
@@ -205,10 +187,6 @@ fn plugin_create(
     let id = crate::install::install_plugin(&manifest, instance_id.as_deref())?;
     Ok(PluginCreateOutput { id })
 }
-
-// ═══════════════════════════════════════════════════════════════════════════
-// plugin.data.update — modify an existing plugin (enabled, creds, data)
-// ═══════════════════════════════════════════════════════════════════════════
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -338,10 +316,6 @@ async fn plugin_update(
     Ok(out)
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// plugin.data.delete — remove the plugin, a credential, or a data entry
-// ═══════════════════════════════════════════════════════════════════════════
-
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginDeleteArgs {
@@ -434,18 +408,14 @@ mod tests {
         }
     }
 
-    /// A throwaway `ToolCtx`. Every tool body in this file ignores `_ctx`, so
-    /// the config contents are irrelevant — only its existence matters.
     fn test_ctx() -> contract::ToolCtx {
         contract::ToolCtx::new(Arc::new(Config::under(&PathBuf::from("/tmp"))))
     }
 
-    /// Open a fresh unencrypted DB inside `dir` (schema auto-created on open).
     fn open_db(dir: &std::path::Path) -> rusqlite::Connection {
         db::open_unencrypted(&dir.join("plugins-test.db")).unwrap()
     }
 
-    /// Seed a bare plugin row so the registry-existence checks pass.
     fn seed_plugin(conn: &rusqlite::Connection, id: &str, tier: &str) {
         db::plugins::upsert(
             conn,
@@ -463,8 +433,6 @@ mod tests {
         )
         .unwrap();
     }
-
-    // ── plugin_exists / load_row ────────────────────────────────────────────
 
     #[test]
     fn plugin_exists_reflects_registry() {
@@ -498,12 +466,9 @@ mod tests {
         assert!(row.enabled);
         assert_eq!(row.credentials.len(), 1);
         assert_eq!(row.credentials[0].key, "API_KEY");
-        // Credential was never synced to the runtime.
         assert!(!row.credentials[0].synced);
         assert_eq!(row.data_keys, vec!["cfg".to_owned()]);
     }
-
-    // ── plugin_list ─────────────────────────────────────────────────────────
 
     #[test]
     fn list_filters_by_tier() {
@@ -526,8 +491,6 @@ mod tests {
         assert_eq!(out.plugins.len(), 1);
         assert_eq!(out.plugins[0].id, "team-a");
     }
-
-    // ── plugin_detail ───────────────────────────────────────────────────────
 
     #[test]
     fn detail_returns_data_value_when_key_given() {
@@ -573,8 +536,6 @@ mod tests {
         assert!(out.data_value.is_none());
     }
 
-    // ── plugin_create ───────────────────────────────────────────────────────
-
     #[test]
     fn create_rejects_existing_instance_id() {
         let dir = tempfile::tempdir().unwrap();
@@ -602,7 +563,7 @@ mod tests {
     fn create_installs_from_manifest() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("plugins-test.db");
-        db::open_unencrypted(&path).unwrap(); // materialize schema
+        db::open_unencrypted(&path).unwrap();
         let manifest = dir.path().join("orca-plugin.toml");
         std::fs::write(
             &manifest,
@@ -622,8 +583,6 @@ mod tests {
         }));
         assert_eq!(out.id, "fresh");
     }
-
-    // ── plugin_update ───────────────────────────────────────────────────────
 
     #[test]
     fn update_unknown_plugin_errors() {
@@ -680,7 +639,6 @@ mod tests {
         assert!(out.applied.iter().any(|a| a == "cred-set:TOKEN"));
         assert!(out.applied.iter().any(|a| a == "data-set:dk"));
 
-        // Side effects landed in the DB.
         let conn = db::open_unencrypted(&path).unwrap();
         assert!(!db::plugins::get(&conn, "u1").unwrap().unwrap().enabled);
         assert!(db::plugin_data::get(&conn, "u1", "dk").unwrap().is_some());
@@ -744,8 +702,6 @@ mod tests {
         assert!(err.contains("no plugin.update operation"), "got: {err}");
     }
 
-    // ── plugin_delete ───────────────────────────────────────────────────────
-
     #[test]
     fn delete_unknown_plugin_errors() {
         let dir = tempfile::tempdir().unwrap();
@@ -790,7 +746,6 @@ mod tests {
         }));
         assert!(out.applied.iter().any(|a| a == "cred-removed:CK:yes"));
         assert!(out.applied.iter().any(|a| a == "data-removed:DK:yes"));
-        // The plugin itself was left in place (only sub-resources removed).
         assert!(!out.applied.iter().any(|a| a.starts_with("plugin-removed")));
     }
 

@@ -173,7 +173,7 @@ pub struct SchemaObject {
     pub max_properties: Option<u64>,
     pub dependent_required: Option<BTreeMap<String, Vec<String>>>,
     pub dependent_schemas: Option<BTreeMap<String, JsonSchemaNode>>,
-    pub dependencies: Option<BTreeMap<String, Dependency>>, // draft-07
+    pub dependencies: Option<BTreeMap<String, Dependency>>,
 
     pub items: Option<Items>,
     pub prefix_items: Option<Vec<JsonSchemaNode>>,
@@ -434,8 +434,6 @@ impl<'de> Deserialize<'de> for SchemaObject {
     }
 }
 
-/// Compile-time guard: every entry in `KNOWN_KEYS` is unique. Catches typos
-/// in either the serialize block or the deserialize match.
 #[cfg(test)]
 mod tests {
     use super::*;

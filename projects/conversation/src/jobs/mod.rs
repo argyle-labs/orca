@@ -1,9 +1,3 @@
-//! Orca jobs — background agent execution.
-//!
-//! `JobManager` spawns independent Tokio tasks that run a full chat+tool loop
-//! without blocking the foreground session. Results are buffered in memory and
-//! retrieved via `get_output`. Cancellation is handled via `CancellationToken`.
-
 use ::model::tools::ToolRegistry;
 use ::model::{Message, ModelBackend, OutputSink, buffer_sink, sink_write};
 use anyhow::Result;
@@ -14,7 +8,6 @@ use std::sync::{Arc, Mutex};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-/// A background agent job that runs independently of the foreground session.
 #[derive(Debug)]
 pub struct BackgroundJob {
     pub id: usize,
@@ -26,13 +19,11 @@ pub struct BackgroundJob {
 }
 
 impl BackgroundJob {
-    /// Check if the background task has finished.
     #[must_use]
     pub fn is_finished(&self) -> bool {
         self.handle.is_finished()
     }
 
-    /// Read the buffered output as a string.
     #[must_use]
     pub fn output(&self) -> String {
         self.buffer.lock().map_or_else(
@@ -42,12 +33,8 @@ impl BackgroundJob {
     }
 }
 
-/// Cap on retained finished jobs. Oldest finished+notified entries beyond this
-/// cap are dropped so their JoinHandle/CancellationToken/prompt/output buffer
-/// can be reclaimed. Running jobs are never pruned.
 const MAX_RETAINED_FINISHED: usize = 32;
 
-/// Manages background jobs for a session.
 #[derive(Debug)]
 pub struct JobManager {
     jobs: Vec<BackgroundJob>,
@@ -69,7 +56,6 @@ impl JobManager {
         }
     }
 
-    /// Spawn a background agent job. Returns the job ID.
     pub fn spawn(
         &mut self,
         config: &Config,
@@ -102,8 +88,6 @@ impl JobManager {
         Ok(id)
     }
 
-    /// Check for newly completed jobs and return notifications.
-    /// Call this before each readline prompt.
     pub fn drain_notifications(&mut self) -> Vec<String> {
         let mut notes = Vec::new();
         for job in &mut self.jobs {
@@ -147,7 +131,6 @@ impl JobManager {
         });
     }
 
-    /// List all jobs with their status.
     #[must_use]
     pub fn list(&self) -> Vec<String> {
         if self.jobs.is_empty() {
@@ -171,7 +154,6 @@ impl JobManager {
             .collect()
     }
 
-    /// Get the output of a specific job.
     #[must_use]
     pub fn get_output(&self, id: usize) -> Option<String> {
         self.jobs
@@ -180,7 +162,6 @@ impl JobManager {
             .map(BackgroundJob::output)
     }
 
-    /// Cancel a running job.
     pub fn cancel(&mut self, id: usize) -> bool {
         if let Some(job) = self
             .jobs
@@ -195,7 +176,6 @@ impl JobManager {
     }
 }
 
-/// Run a full chat + tool loop in the background, writing all output to the sink.
 async fn run_background_chat(
     backend: Box<dyn ModelBackend>,
     system_prompt: String,
@@ -327,14 +307,10 @@ mod tests {
         }
     }
 
-    // ── BackgroundJob ─────────────────────────────────────────────────────────
-
     #[tokio::test]
     async fn background_job_is_finished_after_task_completes() {
         let job = make_finished_job(1, "test");
-        // Give tokio a chance to run the spawned task
         tokio::task::yield_now().await;
-        // The task is an instant Ok(()), so it should be done quickly
         tokio::time::timeout(tokio::time::Duration::from_millis(100), async {
             while !job.is_finished() {
                 tokio::task::yield_now().await;
@@ -365,8 +341,6 @@ mod tests {
         let job = make_finished_job(1, "empty");
         assert_eq!(job.output(), "");
     }
-
-    // ── JobManager state management ───────────────────────────────────────────
 
     #[tokio::test]
     async fn job_manager_starts_empty() {
@@ -402,13 +376,11 @@ mod tests {
     async fn drain_notifications_notifies_once_then_silent() {
         let mut manager = JobManager::new();
         let job = make_finished_job(1, "do something");
-        // Wait for task to finish
         tokio::task::yield_now().await;
         tokio::time::sleep(tokio::time::Duration::from_millis(10)).await;
         manager.jobs.push(job);
 
         let notes = manager.drain_notifications();
-        // Should have a notification for the finished job
         assert!(!notes.is_empty(), "should notify about finished job");
         assert!(
             notes[0].contains("#1"),
@@ -416,7 +388,6 @@ mod tests {
             notes[0]
         );
 
-        // Second drain: already notified, no more notes
         let notes2 = manager.drain_notifications();
         assert!(notes2.is_empty(), "second drain should be empty");
     }
@@ -462,12 +433,10 @@ mod tests {
             manager.cancel(5),
             "cancel should return true for running job"
         );
-        // Job is still sleeping (token cancelled, task not yet woken) — cancel is idempotent
         assert!(
             manager.cancel(5),
             "second cancel on still-running job also returns true"
         );
-        // Unknown id always returns false
         assert!(!manager.cancel(999), "cancel unknown id returns false");
     }
 
@@ -479,7 +448,6 @@ mod tests {
         tokio::time::sleep(tokio::time::Duration::from_millis(10)).await;
         manager.jobs.push(job);
 
-        // Job is finished so cancel finds no running job with that id
         assert!(!manager.cancel(9), "can't cancel an already-finished job");
     }
 
@@ -504,12 +472,9 @@ mod tests {
 
     #[tokio::test]
     async fn job_id_increments_correctly() {
-        // Verify next_id by manually constructing two job states
         let manager = JobManager::new();
         assert_eq!(manager.next_id, 1);
     }
-
-    // ── truncate_preview ──────────────────────────────────────────────────────
 
     #[test]
     fn truncate_preview_short_string_unchanged() {
@@ -529,11 +494,8 @@ mod tests {
 
     #[test]
     fn truncate_preview_multibyte_chars_counted_by_char_not_byte() {
-        // 3 multibyte chars, limit 3 -> unchanged (char-based, not byte-based)
         assert_eq!(truncate_preview("héllo", 3), "hél…");
     }
-
-    // ── write_to_sink ─────────────────────────────────────────────────────────
 
     #[tokio::test]
     async fn write_to_sink_appends_to_buffer() {
@@ -544,19 +506,15 @@ mod tests {
         assert_eq!(contents, "first second");
     }
 
-    // ── reap_finished ─────────────────────────────────────────────────────────
-
     #[tokio::test]
     async fn reap_finished_drops_oldest_beyond_cap() {
         let mut manager = JobManager::new();
-        // Push MAX_RETAINED_FINISHED + 5 finished+notified jobs.
         let total = MAX_RETAINED_FINISHED + 5;
         for i in 0..total {
             let mut job = make_finished_job(i, "old");
             job.notified = true;
             manager.jobs.push(job);
         }
-        // Let all spawned tasks complete so is_finished() is true.
         tokio::time::sleep(tokio::time::Duration::from_millis(20)).await;
         manager.reap_finished();
         assert_eq!(
@@ -564,7 +522,6 @@ mod tests {
             MAX_RETAINED_FINISHED,
             "should retain exactly the cap"
         );
-        // The oldest (lowest ids) should have been dropped.
         assert!(
             manager.get_output(0).is_none(),
             "oldest job should be reaped"
@@ -591,7 +548,6 @@ mod tests {
     #[tokio::test]
     async fn reap_finished_preserves_running_jobs() {
         let mut manager = JobManager::new();
-        // One running job stays regardless of cap pressure.
         manager.jobs.push(make_running_job(1000, "long runner"));
         for i in 0..(MAX_RETAINED_FINISHED + 3) {
             let mut job = make_finished_job(i, "done");
@@ -600,17 +556,13 @@ mod tests {
         }
         tokio::time::sleep(tokio::time::Duration::from_millis(20)).await;
         manager.reap_finished();
-        // Running job survives.
         assert!(
             manager.jobs.iter().any(|j| j.id == 1000),
             "running job must never be reaped"
         );
     }
 
-    // ── run_background_chat ───────────────────────────────────────────────────
-
     struct MockBackend {
-        // Number of tool-call rounds to emit before finishing with plain text.
         tool_rounds: std::sync::atomic::AtomicUsize,
     }
 
@@ -683,7 +635,6 @@ mod tests {
             run_background_chat(backend, "sys".to_owned(), "go".to_owned(), sink, cancel).await;
         assert!(res.is_ok());
         let out = String::from_utf8_lossy(&buffer.lock().unwrap()).to_string();
-        // The tool call is echoed to the sink before execution.
         assert!(
             out.contains("nonexistent_tool"),
             "tool call should be logged to sink: {out:?}"

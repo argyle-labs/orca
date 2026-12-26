@@ -1,27 +1,3 @@
-//! Privileged in-container exec for Proxmox LXC guests — the `pct exec` analogue
-//! of the autofs `storage-apply` seam.
-//!
-//! Managing a Jellyfin (or any) deployment that lives in an LXC means running a
-//! command *inside* the container: `apt-get install --only-upgrade jellyfin`,
-//! `systemctl restart jellyfin`, etc. On Proxmox that is `pct exec <vmid> -- …`,
-//! which needs root/pmxcfs access the non-root orca daemon does not have. Rather
-//! than grant the daemon raw `pct` in sudoers (a broad, wildcard privilege), the
-//! daemon shells `sudo -n <orca> admin lxc-exec` and the payload rides on stdin —
-//! exactly the [`crate::autofs`] `run_privileged` / `execute_privileged` model,
-//! so the sudoers grant stays scoped to one orca subcommand with no wildcard.
-//!
-//! **Defense in depth (root side).** The privileged executor never trusts the
-//! op blindly: the target `vmid` must be numeric (it is a `u32`, so this is by
-//! construction), `argv[0]` must be a bare name or an exact system path on
-//! [`ALLOWED_COMMANDS`] — the small set the deployment-lifecycle tools actually
-//! need, and its arguments pass a per-command check that refuses hook and
-//! config-injection options and sensitive read paths.
-//!
-//! Runs **root-side only**, inside the `orca admin lxc-exec` helper behind the
-//! `sudo -n` boundary. The daemon-side bridge is [`crate::autofs::run_privileged`]'s
-//! sibling; plugins reach it through `plugin_toolkit`'s `lxc_exec` helper (which
-//! spawns the same `sudo -n <orca> admin lxc-exec`), never this module directly.
-
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tokio::process::Command;
@@ -39,8 +15,7 @@ pub const ALLOWED_COMMANDS: &[&str] = &[
     "dpkg-query",
     "rpm",
     "systemctl",
-    "true", // no-op used by capability preflights
-    // Read-only diagnostics for in-guest monitoring (disk usage, file/log peeks).
+    "true",
     "df",
     "cat",
     "ls",
@@ -59,25 +34,16 @@ pub const ALLOWED_COMMANDS: &[&str] = &[
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LxcExecOp {
-    /// Target Proxmox LXC vmid.
     pub vmid: u32,
-    /// Command + args to run inside the container. `argv[0]` must be on
-    /// [`ALLOWED_COMMANDS`].
     pub argv: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct LxcExecResult {
-    /// True when the command ran and exited zero.
     pub success: bool,
-    /// Process exit code; `None` if it never ran (validation/spawn failure) or
-    /// was killed by signal/timeout.
     pub exit_code: Option<i32>,
-    /// Captured stdout, lossily decoded; exact bytes are in `stdout_b64`.
     pub stdout: String,
-    /// Captured stderr, lossily decoded; exact bytes are in `stderr_b64`.
     pub stderr: String,
-    /// Set when the op was refused or could not run; empty on a clean run.
     pub error: String,
     pub stdout_b64: String,
     pub stderr_b64: String,
@@ -299,10 +265,6 @@ const APK_OPTIONS: &[&str] = &["-q", "--quiet", "--no-cache"];
 
 const COMMUNITY_UPDATER: &str = "/usr/bin/update";
 
-/// `find` primaries/options safe for read-only diagnostics. No action primary
-/// that executes, deletes, or writes (`-exec`, `-execdir`, `-ok`, `-okdir`,
-/// `-delete`, `-fprintf`, `-fprint`, `-fls`, `-printf`) is on this list —
-/// default-deny, extend only with more read-only primaries.
 const FIND_SAFE_OPTIONS: &[&str] = &[
     "-maxdepth",
     "-mindepth",
@@ -467,7 +429,6 @@ fn check_apk(args: &[String]) -> Result<(), String> {
                 return refuse("apk", arg);
             }
         } else if let Some(sub) = subcommand {
-            // Package names only: a path or `.apk` file would install unsigned local content.
             if sub == "update" || arg.contains('/') || has_extension(arg, "apk") {
                 return refuse("apk", arg);
             }
@@ -589,7 +550,6 @@ fn check_find(args: &[String]) -> Result<(), String> {
             }
             continue;
         }
-        // Positional: a search-root path.
         if !arg.starts_with('/') || is_sensitive_path(arg) {
             return Err(format!(
                 "refused find path '{arg}': must be absolute and not sensitive"
@@ -643,9 +603,6 @@ fn check_read(cmd: &str, args: &[String]) -> Result<(), String> {
     })
 }
 
-/// Validate an op against the allowlist without running it. Exposed so the
-/// daemon-side bridge (and tests) can reject early with the same rule the root
-/// executor enforces.
 pub fn validate(op: &LxcExecOp) -> Result<(), String> {
     let prog = op
         .argv
@@ -706,8 +663,6 @@ pub async fn execute_privileged_lxc(op: LxcExecOp) -> LxcExecResult {
         Err(e) => return LxcExecResult::refused(e.to_string()),
     };
 
-    // `pct exec <vmid> -- <argv...>` — the `--` terminates pct's own option
-    // parsing so an argv starting with `-` is passed through to the container.
     let mut pct_argv: Vec<String> = vec!["exec".to_owned(), op.vmid.to_string(), "--".to_owned()];
     pct_argv.extend(op.argv.iter().cloned());
 
@@ -715,34 +670,16 @@ pub async fn execute_privileged_lxc(op: LxcExecOp) -> LxcExecResult {
     run_capped(cmd, "pct exec", exec_timeout(&op), LXC_EXEC_OUTPUT_CAP).await
 }
 
-// ── File push (write_file) ────────────────────────────────────────────────────
-//
-// `write_file` deliberately does NOT ride the exec allowlist: routing file bytes
-// through `pct exec` would force allowlisting a shell/`tee`/`dd` and blow the
-// scoped seam wide open. Instead this is a separate, confined `pct push` op —
-// the daemon hands over `{vmid, path, contents, mode?, owner?}` and the root side
-// materializes a host temp file *it alone names* (O_EXCL, 0600, in a root-owned
-// state dir), pushes it into the guest, and always unlinks it.
-
-/// Hard cap on pushed file size. A config/secret file is small; a multi-MiB cap
-/// keeps a buggy or hostile caller from spilling the host temp dir. Reject over.
 const LXC_PUSH_MAX_BYTES: usize = 8 * 1024 * 1024;
 
-/// `pct push` is a local file copy into the container rootfs — fast, but bounded
-/// so a wedged push never piles up in D-state.
 const LXC_PUSH_TIMEOUT: Duration = Duration::from_mins(1);
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LxcPushOp {
-    /// Target Proxmox LXC vmid.
     pub vmid: u32,
-    /// Absolute destination path inside the container.
     pub path: String,
-    /// File contents. May carry a secret — redacted from `Debug`.
     pub contents: Vec<u8>,
-    /// POSIX mode as an octal string (e.g. `"0640"`). `None` → guest default.
     pub mode: Option<String>,
-    /// Owner as `user` or `user:group`. `None` → guest default (root).
     pub owner: Option<String>,
 }
 
@@ -758,13 +695,9 @@ impl std::fmt::Debug for LxcPushOp {
     }
 }
 
-/// Outcome of an [`LxcPushOp`]. Errors are collected into the payload (not thrown
-/// across the `sudo` boundary), mirroring [`LxcExecResult`].
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct LxcPushResult {
-    /// True when the file was written into the container.
     pub ok: bool,
-    /// Set when the op was refused or `pct push` failed; empty on success.
     pub error: String,
 }
 
@@ -815,13 +748,9 @@ const PUSH_DENIED_PREFIXES: &[&str] = &[
     "/etc/systemd/",
 ];
 
-// proxmox console autologin drop-in; any other systemd unit + systemctl restart is root exec.
 const PUSH_SYSTEMD_AUTOLOGIN: &str =
     "/etc/systemd/system/container-getty@.service.d/autologin.conf";
 
-/// Split an `owner` string into `(--user, --group?)` arguments. `"u:g"` →
-/// `("u", Some("g"))`, `"u"` → `("u", None)`; empty/`None`/blank → `None` (apply
-/// no ownership). Pure so it is unit-testable without a push.
 fn split_owner(owner: Option<&str>) -> Option<(String, Option<String>)> {
     let raw = owner?.trim();
     if raw.is_empty() {
@@ -836,9 +765,6 @@ fn split_owner(owner: Option<&str>) -> Option<(String, Option<String>)> {
     }
 }
 
-/// Validate a guest destination path: must be absolute and carry no `..`
-/// component (a traversal segment could escape the intended target). The path is
-/// the *guest-side* destination `pct push` writes to; keep it well-formed. Pure.
 fn validate_push_path(path: &str) -> Result<(), String> {
     if !path.starts_with('/') {
         return Err(format!("guest path '{path}' is not absolute"));
@@ -862,7 +788,6 @@ fn validate_push_path(path: &str) -> Result<(), String> {
             ),
         ));
     }
-    // A denied directory prefix also covers the bare directory itself.
     let denied = PUSH_DENIED_PREFIXES
         .iter()
         .any(|p| path.starts_with(p) || path == p.trim_end_matches('/'));
@@ -872,9 +797,6 @@ fn validate_push_path(path: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Collapse empty and `.` segments and drop a trailing slash so `/etc//apk/`,
-/// `/etc/./apk/` and `/etc/apk/` match the same prefixes. Callers reject `..`
-/// before this runs.
 fn normalize_guest_path(path: &str) -> String {
     let segs: Vec<&str> = path
         .split('/')
@@ -883,9 +805,6 @@ fn normalize_guest_path(path: &str) -> String {
     format!("/{}", segs.join("/"))
 }
 
-/// Root-owned directory for host temp files staged before `pct push`. Under
-/// orca's own state dir (never /tmp — /tmp is RAM-backed/world-writable on some
-/// hosts), created 0700 so only root can see staged content.
 fn push_staging_dir() -> Result<std::path::PathBuf, String> {
     let dir = contract::config::paths::state_dir()
         .map_err(|e| format!("resolve orca state dir: {e}"))?
@@ -896,7 +815,6 @@ fn push_staging_dir() -> Result<std::path::PathBuf, String> {
     Ok(dir)
 }
 
-/// Removes its path on drop so an early return still unlinks the host temp file.
 struct TempFileGuard(std::path::PathBuf);
 impl Drop for TempFileGuard {
     fn drop(&mut self) {
@@ -1148,7 +1066,6 @@ mod tests {
 
     #[test]
     fn allowlist_accepts_readonly_diagnostics() {
-        // Read-only probes added to unblock in-guest disk/log monitoring.
         for cmd in ["df", "cat", "ls", "stat", "head", "tail", "du"] {
             assert!(
                 validate(&LxcExecOp {
@@ -1167,7 +1084,6 @@ mod tests {
             .is_ok(),
             "ps should be allowlisted"
         );
-        // A clearly-destructive command stays rejected.
         assert!(
             validate(&LxcExecOp {
                 vmid: 100,
@@ -1571,7 +1487,6 @@ mod tests {
             Some(("root".to_owned(), Some("root".to_owned())))
         );
         assert_eq!(split_owner(Some("root")), Some(("root".to_owned(), None)));
-        // A trailing colon with no group applies just the user.
         assert_eq!(split_owner(Some("root:")), Some(("root".to_owned(), None)));
         assert_eq!(split_owner(Some("")), None);
         assert_eq!(split_owner(Some("   ")), None);
@@ -1616,8 +1531,6 @@ mod tests {
 
     #[tokio::test]
     async fn refused_command_never_spawns_pct() {
-        // A non-allowlisted command must be refused before any pct spawn, so this
-        // returns a clean refusal even on a host with no pct.
         let res = execute_privileged_lxc(LxcExecOp {
             vmid: 113,
             argv: vec!["curl".into(), "evil.example".into()],

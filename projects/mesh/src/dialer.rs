@@ -1,13 +1,9 @@
-/// Channel-kind constants — match the `host_addressing.kind` / `mesh_peer_addresses.kind`
-/// vocabulary used in the DB.
 pub const LAN_V4: &str = "lan_v4";
 pub const LAN_V6: &str = "lan_v6";
 pub const TAILSCALE_V4: &str = "tailscale_v4";
 pub const TAILSCALE_V6: &str = "tailscale_v6";
 pub const FQDN: &str = "fqdn";
 
-/// One (kind, value) row — caller flattens its DB rows into this shape so the
-/// dialer doesn't depend on `orca-db` types.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DialChannel {
     pub kind: String,
@@ -31,7 +27,6 @@ pub fn select_dial_targets(
 ) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
 
-    // 1. lan_v4 — only if we share a /24
     if let Some(peer_v4) = first_value(peer, LAN_V4)
         && local
             .iter()
@@ -41,7 +36,6 @@ pub fn select_dial_targets(
         push_unique(&mut out, peer_v4);
     }
 
-    // 2. tailscale_v4 — only if BOTH sides have Tailscale
     if let (Some(peer_ts4), Some(_)) = (
         first_value(peer, TAILSCALE_V4),
         first_value(local, TAILSCALE_V4),
@@ -49,12 +43,10 @@ pub fn select_dial_targets(
         push_unique(&mut out, peer_ts4);
     }
 
-    // 3. fqdn — DNS routes itself; no local-side gate
     if let Some(peer_fqdn) = first_value(peer, FQDN) {
         push_unique(&mut out, peer_fqdn);
     }
 
-    // 4. lan_v6 — peer must have one and we must have any v6 ourselves
     if let Some(peer_v6) = first_value(peer, LAN_V6)
         && local
             .iter()
@@ -63,7 +55,6 @@ pub fn select_dial_targets(
         push_unique(&mut out, peer_v6);
     }
 
-    // 5. tailscale_v6 — gated like tailscale_v4
     if let (Some(peer_ts6), Some(_)) = (
         first_value(peer, TAILSCALE_V6),
         first_value(local, TAILSCALE_V6),
@@ -71,7 +62,6 @@ pub fn select_dial_targets(
         push_unique(&mut out, peer_ts6);
     }
 
-    // 6. legacy fallback
     if !legacy_peer_addr.is_empty() {
         push_unique(&mut out, legacy_peer_addr);
     }
@@ -91,8 +81,6 @@ fn push_unique(out: &mut Vec<String>, v: &str) {
     }
 }
 
-/// Cheap "same private LAN" gate — compare first three octets. Returns false
-/// on any parse error so we never mis-route to a non-routable address.
 fn same_v4_slash_24(a: &str, b: &str) -> bool {
     let prefix = |s: &str| -> Option<[u8; 3]> {
         let mut it = s.split('.');
@@ -113,8 +101,6 @@ where
     F: FnMut(String) -> Fut,
     Fut: Future<Output = anyhow::Result<R>>,
 {
-    // Untracked variant — used where there's no peer identity to attribute
-    // per-address health to (e.g. bootstrap, leave-notify).
     try_targets_tracked(None, targets, f).await
 }
 
@@ -144,7 +130,6 @@ where
                 }
                 return Ok(r);
             }
-            // The route worked; only the call failed.
             Err(mut e) if e.downcast_ref::<crate::PeerAnswered>().is_some() => {
                 if let Some(pid) = peer_id {
                     crate::route_health::record_success(pid, t);
@@ -179,10 +164,6 @@ pub fn dial_targets_for_peer(
         .map(|r| DialChannel::new(r.kind, r.value))
         .collect();
     let mut targets = select_dial_targets(&local, &peer, legacy_peer_addr);
-    // Health-aware overlay on top of the pure preference order: a recently-good
-    // address for this peer (from THIS host's vantage) sorts first; a
-    // repeatedly-failing one (e.g. an unroutable ULA v6) sinks to last so we
-    // stop paying its connect timeout on every dial.
     crate::route_health::reorder(peer_id, &mut targets);
     Ok(targets)
 }
@@ -219,16 +200,13 @@ mod tests {
         let local = vec![ch(LAN_V4, "10.0.0.4")];
         let peer = vec![ch(LAN_V4, "10.0.9.5"), ch(FQDN, "host-g.lan")];
         let out = select_dial_targets(&local, &peer, "");
-        // lan_v4 fails /24 match → fqdn moves up; lan_v4 not retried
         assert_eq!(out, vec!["host-g.lan"]);
     }
 
     #[test]
     fn tailscale_requires_both_sides() {
         let peer = vec![ch(TAILSCALE_V4, "100.64.0.1")];
-        // Local has no tailscale → skip
         assert!(select_dial_targets(&[], &peer, "").is_empty());
-        // Both have it → pick
         let local = vec![ch(TAILSCALE_V4, "100.64.0.9")];
         let out = select_dial_targets(&local, &peer, "");
         assert_eq!(out, vec!["100.64.0.1"]);
@@ -253,12 +231,11 @@ mod tests {
         assert_eq!(
             out,
             vec![
-                "10.0.0.5",            // 1. lan_v4 (same /24)
-                "100.64.0.1",          // 2. tailscale_v4
-                "host-g.example.test", // 3. fqdn
-                "fe80::5",             // 4. lan_v6
-                "fd00::5",             // 5. tailscale_v6
-                                       // 6. legacy "10.0.0.5" dedup'd
+                "10.0.0.5",
+                "100.64.0.1",
+                "host-g.example.test",
+                "fe80::5",
+                "fd00::5",
             ]
         );
     }
@@ -274,9 +251,7 @@ mod tests {
     #[test]
     fn lan_v6_requires_local_v6_of_any_kind() {
         let peer = vec![ch(LAN_V6, "fe80::5")];
-        // No local v6 → skip
         assert!(select_dial_targets(&[], &peer, "").is_empty());
-        // tailscale_v6 counts as "we have v6"
         let local = vec![ch(TAILSCALE_V6, "fd00::1")];
         let out = select_dial_targets(&local, &peer, "");
         assert_eq!(out, vec!["fe80::5"]);
@@ -297,7 +272,6 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(out, 42);
-        // stops after first success
         assert_eq!(tried, vec!["a", "b"]);
     }
 
@@ -380,7 +354,6 @@ mod tests {
 
     #[test]
     fn malformed_v4_does_not_match_subnet() {
-        // Defense in depth — bad input never satisfies same_v4_slash_24.
         assert!(!same_v4_slash_24("not.an.ip", "10.0.0.5"));
         assert!(!same_v4_slash_24("10.0.0.5", ""));
         assert!(!same_v4_slash_24("10.0.0.5.6", "10.0.0.5"));

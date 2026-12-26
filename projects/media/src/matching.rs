@@ -31,65 +31,48 @@ impl Default for MatchPolicy {
     }
 }
 
-/// What we're trying to acquire.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MatchTarget {
     pub title: String,
-    /// Creator/author, when the media type has one (`"Stephen King"`).
     #[serde(default)]
     pub creator: Option<String>,
 }
 
-/// A candidate the backend returned (one search row / edition).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MatchCandidate {
-    /// Opaque backend id, echoed back so the caller can act on the accepted row.
     pub id: String,
     pub title: String,
     #[serde(default)]
     pub creator: Option<String>,
 }
 
-/// Why a candidate was rejected (for reporting alt-sourcing needs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RejectReason {
-    /// Target creator surname absent from the candidate's creator field.
     CreatorMismatch,
-    /// Target title not found as a substring of the candidate title.
     TitleMismatch,
-    /// Candidate title carries non-ASCII characters (foreign/junk edition).
     NonAsciiTitle,
 }
 
-/// A per-candidate verdict.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Verdict {
     pub candidate_id: String,
     pub accepted: bool,
-    /// First failing check when rejected (checks apply creator→title→ascii).
     #[serde(default)]
     pub reason: Option<RejectReason>,
 }
 
-/// The result of judging a candidate set against a target.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MatchResult {
-    /// Ids of candidates that passed every enforced check.
     pub accepted: Vec<String>,
-    /// Per-candidate verdicts (accepted + rejected), input order preserved.
     pub verdicts: Vec<Verdict>,
-    /// True when there were candidates but NONE matched — the "junk-only" signal
-    /// the caller reports so the title can be sourced elsewhere (#499).
     pub junk_only: bool,
 }
 
-/// Normalize a string for comparison: lowercased, non-alphanumeric collapsed to
-/// single spaces, trimmed. Makes "The Waste Lands" vs "waste-lands" comparable.
 pub(crate) fn normalize(s: &str) -> String {
     let s = s.to_lowercase();
     let mut out = String::with_capacity(s.len());
-    let mut prev_space = true; // trims leading
+    let mut prev_space = true;
     for c in s.chars() {
         if c.is_alphanumeric() {
             out.push(c);
@@ -105,9 +88,6 @@ pub(crate) fn normalize(s: &str) -> String {
     out
 }
 
-/// The surname = last whitespace-separated token of a creator name, normalized.
-/// `"Brandon Sanderson"` → `"sanderson"`; `"King, Stephen"` → `"stephen"` (the
-/// caller should pass display order, but a trailing token still beats nothing).
 fn surname(creator: &str) -> Option<String> {
     normalize(creator)
         .split(' ')
@@ -116,8 +96,6 @@ fn surname(creator: &str) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
-/// Judge one candidate against the target under the policy. Returns the first
-/// failing check (creator, then title, then ascii) or acceptance.
 pub fn judge(target: &MatchTarget, cand: &MatchCandidate, policy: &MatchPolicy) -> Verdict {
     let mk = |reason: Option<RejectReason>| Verdict {
         candidate_id: cand.id.clone(),
@@ -125,7 +103,6 @@ pub fn judge(target: &MatchTarget, cand: &MatchCandidate, policy: &MatchPolicy) 
         reason,
     };
 
-    // Creator surname: only when both a target creator and its surname exist.
     if policy.creator_surname_in_candidate.enforced()
         && let Some(tc) = target.creator.as_deref()
         && let Some(family_name) = surname(tc)
@@ -145,7 +122,6 @@ pub fn judge(target: &MatchTarget, cand: &MatchCandidate, policy: &MatchPolicy) 
         }
     }
 
-    // ASCII check on the RAW title (normalize drops non-alnum, hiding Cyrillic).
     if policy.ascii_only_title.enforced() && !cand.title.is_ascii() {
         return mk(Some(RejectReason::NonAsciiTitle));
     }
@@ -153,9 +129,6 @@ pub fn judge(target: &MatchTarget, cand: &MatchCandidate, policy: &MatchPolicy) 
     mk(None)
 }
 
-/// Judge every candidate; collect the accepted ids and flag junk-only. There is
-/// deliberately NO fallback to the first row — an empty `accepted` means grab
-/// nothing (#499's "never a rows[0] fallback").
 #[must_use]
 pub fn evaluate(
     target: &MatchTarget,
@@ -193,7 +166,6 @@ mod tests {
 
     #[test]
     fn dark_tower_does_not_match_waste_lands() {
-        // The exact trap: fuzzy backend offered "The Waste Lands" for the target.
         let target = MatchTarget {
             title: "The Dark Tower VII: The Dark Tower".into(),
             creator: Some("Stephen King".into()),
@@ -225,8 +197,6 @@ mod tests {
         ];
         let r = evaluate(&target, &cands, &MatchPolicy::default());
         assert_eq!(r.accepted, vec!["ok".to_owned()]);
-        // Cyrillic title fails the title-substring check first (normalize strips
-        // it to empty), before the ascii check — either way it's rejected.
         assert!(r.verdicts[0].reason.is_some());
         assert_eq!(r.verdicts[1].reason, Some(RejectReason::CreatorMismatch));
     }

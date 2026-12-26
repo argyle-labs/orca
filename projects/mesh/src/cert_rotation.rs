@@ -14,19 +14,12 @@ use super::pki_dir;
 use db::mesh as pdb;
 use system::periodic;
 
-/// Cheap when nothing is due (two cert parses). Hourly so a failed renewal
-/// retries many times inside the 7-day refresh window instead of once a day.
 const TICK_INTERVAL: Duration = Duration::from_hours(1);
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Caps one candidate's whole exchange (connect, TLS handshake, request,
-/// response): a peer that accepts TCP and then stalls must cost one slot in
-/// the candidate list, not the tick.
 const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Caps one renewal across every candidate so a long candidate list still
-/// leaves the hourly retry cadence intact.
 const RENEW_TIMEOUT: Duration = Duration::from_mins(10);
 
 const NOTIFY_KEY: &str = "mesh.cert_renewal";
@@ -36,7 +29,6 @@ pub fn spawn() -> tokio::task::JoinHandle<()> {
     periodic::spawn(
         periodic::PeriodicSpec {
             name: "mesh.cert_rotation.run",
-            // Small initial delay so we don't slam the daemon on every restart.
             initial_delay: Duration::from_mins(1),
             interval: TICK_INTERVAL,
         },
@@ -47,10 +39,6 @@ pub fn spawn() -> tokio::task::JoinHandle<()> {
 async fn tick() -> Result<()> {
     let pki_d = pki_dir();
 
-    // Drop the previous CA slot once its overlap window has elapsed. Done
-    // unconditionally (independent of whether leaf rotation is needed) so a
-    // host that's been online through a rotation eventually shrinks back
-    // to a single trust anchor without a daemon restart.
     if pki::has_mesh_ca_previous(&pki_d)
         && let Err(e) = db::pool::with_pooled_or_open(|conn| {
             if let Ok(Some(expires_at)) = pdb::get_ca_previous_expires_at(conn)
@@ -72,18 +60,12 @@ async fn tick() -> Result<()> {
     }
 
     if !pki::mesh_server_cert_path(&pki_d).exists() {
-        return Ok(()); // not a mesh member yet
+        return Ok(());
     }
 
     let server_pem = read_leaf(&pki::mesh_server_cert_path(&pki_d));
     let client_pem = read_leaf(&pki::mesh_client_cert_path(&pki_d));
     let threshold = pki::PEER_REFRESH_THRESHOLD_DAYS;
-    // A cert issued before the mesh stopped being called a "mesh" carries only
-    // the legacy SAN, so an upgraded peer dialing `mesh.orca.local` cannot
-    // validate it. Certs live 30 days and rotate lazily under 7, so waiting for
-    // expiry would leave this host unreachable for up to 23 days — a partition,
-    // not an upgrade. Treat a missing SAN as rotation-due and converge on the
-    // first tick after the upgrade instead.
     let stale_san = pki::cert_lacks_mesh_san(&server_pem);
     if stale_san {
         info!("[cert-rotation] mesh server cert predates the mesh SAN — reissuing");
@@ -91,8 +73,6 @@ async fn tick() -> Result<()> {
     let need_server = stale_san || pki::should_rotate(&server_pem, threshold).unwrap_or(true);
     let need_client = pki::should_rotate(&client_pem, threshold).unwrap_or(true);
     if !need_server && !need_client {
-        // Leaves renewed out of band (manual reissue, re-join) never pass
-        // through the success arm below.
         clear_renewal_notification();
         return Ok(());
     }
@@ -116,9 +96,6 @@ async fn tick() -> Result<()> {
     renewed
 }
 
-/// An unreadable leaf reads as empty, which parses as due-for-renewal: a cert
-/// this host cannot read cannot serve a handshake either, so it must renew
-/// (and raise the notification if that fails) rather than end the tick quietly.
 fn read_leaf(path: &std::path::Path) -> String {
     std::fs::read_to_string(path).unwrap_or_else(|e| {
         warn!(
@@ -160,7 +137,6 @@ const fn renewal_severity(days_left: i64) -> Severity {
     }
 }
 
-/// An unparseable cert counts as 0 days: it cannot serve a handshake either.
 fn renewal_days_left(server_pem: &str, client_pem: &str) -> i64 {
     let days = |pem: &str| pki::cert_days_remaining(pem).unwrap_or(0);
     days(server_pem).min(days(client_pem))
@@ -184,9 +160,6 @@ fn not_after(cert_pem: &str) -> String {
         .map_or_else(|| "unparseable".to_owned(), |t| t.to_rfc3339())
 }
 
-/// `periodic` logs tick errors at debug, so the warn here is what makes a
-/// failing renewal visible before the certs actually lapse. Best-effort: a
-/// notify error must never mask the renewal error.
 fn report_renewal_failure(server_pem: &str, client_pem: &str, err: &anyhow::Error) {
     let days_left = renewal_days_left(server_pem, client_pem);
     warn!("[cert-rotation] mesh cert renewal failed with {days_left} day(s) left: {err:#}");
@@ -211,8 +184,6 @@ fn report_renewal_failure(server_pem: &str, client_pem: &str, err: &anyhow::Erro
     }
 }
 
-/// Dismiss only an active notification: dismissing a suppressed one would
-/// undo the operator's "ignore permanently".
 fn clear_renewal_notification() {
     let active = match notifications::dismissable::get(NOTIFY_KEY) {
         Ok(n) => n.is_some_and(|n| n.state == notifications::dismissable::State::Active),
@@ -226,11 +197,8 @@ fn clear_renewal_notification() {
     }
 }
 
-/// How refresh candidates are dialed.
 #[derive(Debug, Clone, Copy)]
 struct DialPolicy {
-    /// The port every mesh listener binds by default; tried after a roster's
-    /// stored port when the two differ.
     canonical_port: u16,
     exchange_timeout: Duration,
 }
@@ -244,13 +212,11 @@ impl DialPolicy {
     }
 }
 
-/// One (peer, address, port) to ask for a refresh.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RotationCandidate {
     peer_id: String,
     addr: String,
     port: u16,
-    /// Bootstrap pubkey fp to pin; unused on the mTLS path.
     pinned_fp: Option<String>,
 }
 
@@ -260,10 +226,6 @@ impl std::fmt::Display for RotationCandidate {
     }
 }
 
-/// Each dial target on the roster's stored port, then on the canonical port.
-/// Roster rows can carry a dead ephemeral port while the peer listens on the
-/// canonical one; the stored port still goes first because a host configured
-/// with a non-default mesh port is reachable only there.
 fn peer_candidates(
     p: &pdb::PeerRow,
     targets: &[String],
@@ -285,10 +247,6 @@ fn peer_candidates(
     out
 }
 
-/// Ask candidates in order until one returns leaves that `install` accepts.
-/// Every failure — dial, refusal, timeout, or leaves that fail verification —
-/// moves on to the next candidate, so one bad or stalled signer cannot end
-/// the search. Returns the candidate that succeeded, or the last failure.
 async fn first_installed<F, Fut>(
     candidates: Vec<RotationCandidate>,
     exchange_timeout: Duration,
@@ -339,13 +297,6 @@ struct RefreshCertParams<'a> {
     envelope: pki::SignedEnvelope,
 }
 
-/// Non-secure refresh dispatcher. While our mesh client cert is still valid we
-/// authenticate the refresh over mTLS (cheap, no envelope). If that fails, or
-/// the leaf has already **expired** (an expired leaf can't authenticate the
-/// very call that would renew it), we use the bootstrap channel, whose
-/// long-lived cert is unaffected by leaf expiry. Any mTLS failure falls back,
-/// so a signer reachable only over bootstrap still renews us before the leaf
-/// lapses.
 async fn refresh_via_peer(policy: DialPolicy) -> Result<()> {
     let pki_d = pki_dir();
     let client_valid = std::fs::read_to_string(pki::mesh_client_cert_path(&pki_d))
@@ -372,9 +323,6 @@ async fn refresh_via_peer(policy: DialPolicy) -> Result<()> {
     }
 }
 
-/// Every other non-departed member is a candidate, most-recently-seen first;
-/// the signer (`listener::handle_refresh_cert`) enforces CA custody and CN
-/// identity.
 async fn refresh_via_peer_mtls(policy: DialPolicy) -> Result<()> {
     let host = system::host_identity::machine_id().to_owned();
     let candidates = refresh_candidates(&host, policy.canonical_port, |_| true)?;
@@ -407,12 +355,6 @@ async fn refresh_via_peer_mtls(policy: DialPolicy) -> Result<()> {
     Ok(())
 }
 
-/// Bootstrap-channel refresh: used when our mesh client cert has expired and
-/// can no longer authenticate an mTLS refresh. We sign the CSRs with our
-/// long-lived bootstrap key and dial each peer's bootstrap SNI (pinned to its
-/// bootstrap fp). The peer verifies our signed envelope against its own pinned
-/// record of us, then signs the CSRs. Dial targets come from the multi-address
-/// dialer so a peer with a stale legacy addr is still reached.
 async fn refresh_via_peer_bootstrap(policy: DialPolicy) -> Result<()> {
     let host = system::host_identity::machine_id().to_owned();
     let candidates = refresh_candidates(&host, policy.canonical_port, |p| p.pubkey_fp.is_some())?;
@@ -669,9 +611,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
             system::host_identity::init(dir.path()).unwrap();
-            // Reaching the candidate loop (not the "no peers"
-            // bail) proves candidacy only; no dial happens, since this host
-            // has no mesh client bundle to dial with.
             let conn = db::open_default().unwrap();
             pdb::upsert_peer(
                 &conn,
@@ -790,8 +729,6 @@ mod tests {
             )
             .unwrap();
             drop(conn);
-            // Valid client cert → mTLS first; the dead peer fails it, so the
-            // bootstrap channel must be tried against the same peer.
             let err = format!("{:#}", refresh_via_peer(test_policy()).await.unwrap_err());
             assert!(
                 err.contains("all candidate peers refused refresh"),
@@ -810,9 +747,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
             system::host_identity::init(dir.path()).unwrap();
-            // Seed one non-departed member at an unroutable target.
-            // mtls path builds CSRs, sorts candidates, dials, and exhausts the
-            // loop against the dead peer.
             let conn = db::open_default().unwrap();
             let peer_id = utils::id::new();
             pdb::upsert_peer(
@@ -843,7 +777,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
             system::host_identity::init(dir.path()).unwrap();
-            // Fresh DB has no peers → no pinned bootstrap fp to sign against.
             let err = refresh_via_peer_bootstrap(test_policy()).await.unwrap_err();
             assert!(
                 err.to_string()
@@ -859,9 +792,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
             system::host_identity::init(dir.path()).unwrap();
-            // No mesh client cert on disk → cert_days_remaining fails → treated
-            // as expired → bootstrap channel. Empty DB then bails on the
-            // bootstrap-specific message, proving the dispatch went that way.
             let err = refresh_via_peer(test_policy()).await.unwrap_err();
             assert!(
                 err.to_string().contains("pinned bootstrap fp"),
@@ -877,8 +807,6 @@ mod tests {
         with_home_db(dir.path(), async {
             system::host_identity::init(dir.path()).unwrap();
             let pki = pki_dir();
-            // A freshly-issued mesh client cert is valid (days_remaining > 0),
-            // so refresh_via_peer takes the mTLS path first.
             pki::init_mesh_ca(&pki, TEST_CN).unwrap();
             let err = format!("{:#}", refresh_via_peer(test_policy()).await.unwrap_err());
             assert!(
@@ -894,9 +822,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
             system::host_identity::init(dir.path()).unwrap();
-            // Seed one non-departed peer carrying a pinned pubkey_fp and an
-            // unroutable address, so the bootstrap path builds CSRs, signs the
-            // envelope, and exhausts the dial loop against a dead target.
             let conn = db::open_default().unwrap();
             let peer_id = utils::id::new();
             pdb::upsert_peer(
@@ -928,8 +853,6 @@ mod tests {
         with_home_db(dir.path(), async {
             let pki = pki_dir();
             pki::init_mesh_ca(&pki, TEST_CN).unwrap();
-            // Rotate to populate the previous CA slot, then mark its overlap
-            // window as already elapsed (expires far in the past).
             pki::rotate_mesh_ca(&pki).unwrap();
             assert!(pki::has_mesh_ca_previous(&pki));
             let conn = db::open_default().unwrap();
@@ -938,7 +861,6 @@ mod tests {
 
             rt_now_tick().await.unwrap();
 
-            // Previous slot dropped and DB expiry cleared.
             assert!(!pki::has_mesh_ca_previous(&pki));
             let conn = db::open_default().unwrap();
             assert_eq!(pdb::get_ca_previous_expires_at(&conn).unwrap(), None);
@@ -954,7 +876,6 @@ mod tests {
             pki::init_mesh_ca(&pki, TEST_CN).unwrap();
             pki::rotate_mesh_ca(&pki).unwrap();
             assert!(pki::has_mesh_ca_previous(&pki));
-            // Overlap window ends far in the future → must be retained.
             let future = now_secs() + 86_400;
             let conn = db::open_default().unwrap();
             pdb::set_ca_previous_expires_at(&conn, Some(future)).unwrap();
@@ -1000,8 +921,6 @@ mod tests {
             apply_schema();
             let pki = pki_dir();
             pki::init_mesh_ca(&pki, TEST_CN).unwrap();
-            // Without the CA key the host must renew via a peer, and with no
-            // peers that renewal fails.
             std::fs::remove_file(pki::mesh_ca_key_path(&pki)).unwrap();
             corrupt_leaves(&pki);
 
@@ -1052,14 +971,10 @@ mod tests {
         });
     }
 
-    // Tiny wrapper so the two CA-cleanup tests can `.await tick()` inside the
-    // async body without re-block_on-ing (with_home_db already drives the rt).
     async fn rt_now_tick() -> Result<()> {
         tick().await
     }
 
-    /// Port 1 is never listening, and pinning the canonical port to it keeps
-    /// tests from dialing a real daemon on the default mesh port.
     fn test_policy() -> DialPolicy {
         DialPolicy {
             canonical_port: 1,
@@ -1154,7 +1069,6 @@ mod tests {
             sign(&csr_c, TEST_CN, pki::PeerRole::Client),
             sign(&csr_s, TEST_CN, pki::PeerRole::Server),
         );
-        // A CA-signed leaf naming another host: chains fine, wrong identity.
         let bad = (
             sign(&csr_c, "someone-else", pki::PeerRole::Client),
             good.1.clone(),
@@ -1207,8 +1121,6 @@ mod tests {
         with_home_db(dir.path(), async {
             system::host_identity::init(dir.path()).unwrap();
             pki::init_mesh_ca(&pki_dir(), TEST_CN).unwrap();
-            // Never accepted: the kernel completes the TCP handshake from the
-            // backlog, so the TLS ClientHello is simply never answered.
             let stall = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let port = stall.local_addr().unwrap().port();
             let conn = db::open_default().unwrap();
@@ -1247,10 +1159,6 @@ mod tests {
         client: String,
     }
 
-    /// Refresh with a client leaf from a foreign CA, so the mTLS path is
-    /// refused and the bootstrap fallback runs against a signer served by this
-    /// process as `serve_as`. `signer_offset` is this host's stale estimate of
-    /// the signer's clock, in seconds.
     async fn serve_bootstrap(
         listener: tokio::net::TcpListener,
         acceptor: tokio_rustls::TlsAcceptor,

@@ -1,8 +1,3 @@
-//! Integration tier: OPEN (unauthenticated) daemon HTTP endpoints.
-//!
-//! Drives the real axum router in-process and asserts status + body shape for
-//! every route that `require_auth` lets through without a credential.
-
 use crate::common;
 use crate::http;
 
@@ -24,25 +19,18 @@ async fn health_reports_ok_true() {
 #[tokio::test]
 async fn mcp_catalog_has_version_and_tools() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
-    // NOTE: `/api/mcp/catalog` is NOT an open path — it is gated by `require_auth`
-    // (only `/api/health`, `/api/auth/bootstrap`, and
-    // the web-auth routes are open). The mcp-serve stdio bridge reads it with the
-    // loopback bearer token, so we authenticate here too.
     let token = common::mint_admin_token(&env)?;
     let (status, body) =
         oneshot_json(env.router()?, "GET", "/api/mcp/catalog", Some(&token), None).await?;
     assert_eq!(status, StatusCode::OK);
-    // Version is the compiled crate version — a non-empty string.
     let version = body["version"].as_str().expect("version is a string");
     assert!(!version.is_empty(), "version must not be empty");
-    // Tools is an array with real tool entries (registry force-linked via dev-deps).
     let tools = body["tools"].as_array().expect("tools is an array");
     assert!(
         !tools.is_empty(),
         "tool catalog should be populated: got {} tools",
         tools.len()
     );
-    // Every tool entry carries a name field.
     assert!(
         tools.iter().all(|t| t.get("name").is_some()),
         "each tool entry must have a name"
@@ -54,7 +42,6 @@ async fn mcp_catalog_has_version_and_tools() -> anyhow::Result<()> {
 #[tokio::test]
 async fn bootstrap_status_available_on_loopback_with_no_tokens() {
     let env = with_isolated_env().unwrap();
-    // Fresh DB, zero tokens, loopback peer → bootstrap is available.
     let (status, body) = oneshot_json(
         env.router().unwrap(),
         "GET",
@@ -76,7 +63,6 @@ async fn bootstrap_status_unavailable_once_a_token_exists() -> anyhow::Result<()
     let (status, body) =
         oneshot_json(env.router()?, "GET", "/api/auth/bootstrap", None, None).await?;
     assert_eq!(status, StatusCode::OK);
-    // A token now exists → bootstrap closes.
     assert_eq!(body["available"], serde_json::json!(false));
     drop(env);
     Ok(())
@@ -181,12 +167,10 @@ async fn prefix_confusion_paths_are_not_public() -> anyhow::Result<()> {
 #[tokio::test]
 async fn catalog_returns_json_document() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
-    // Also auth-gated (consumed by the `orca unit` CLI with a bearer token).
     let token = common::mint_admin_token(&env)?;
     let (status, body) =
         oneshot_json(env.router()?, "GET", "/api/catalog", Some(&token), None).await?;
     assert_eq!(status, StatusCode::OK);
-    // The unit catalog is a JSON object/array — assert it decoded to a container.
     assert!(
         body.is_object() || body.is_array(),
         "catalog should be a JSON object or array, got: {body}"

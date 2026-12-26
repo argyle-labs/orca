@@ -3,15 +3,11 @@ use serde::{Deserialize, Serialize};
 
 use derive_tool::orca_tool;
 
-// ── Typed entities ──────────────────────────────────────────────────────────
-
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct AgentEntry {
     pub name: String,
     pub description: String,
 }
-
-// ── Args / Outputs ──────────────────────────────────────────────────────────
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
@@ -50,8 +46,6 @@ pub struct GetAgentOutput {
     pub prompt: String,
 }
 
-// ── Native tool bodies ──────────────────────────────────────────────────────
-
 #[orca_tool(
     id = "f8136a00-24c8-7cc0-bda6-a52afd9a35e3",
     domain = "agent",
@@ -62,11 +56,6 @@ pub fn list_agents(
     args: ListAgentsArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<ListAgentsOutput> {
-    // Compose across every registered provider (embedded baseline + external
-    // repo sources + the plugin-supplied `argyle-labs/agents` roster) — not just
-    // the embedded set, which core no longer populates (the roster is contributed
-    // by the agents plugin at runtime). Reading only embedded agents made this
-    // list always empty on a roster-less core.
     let mut agents: Vec<AgentEntry> = crate::compose_agents()
         .into_iter()
         .map(|a| AgentEntry {
@@ -95,10 +84,6 @@ pub fn list_agents(
     description = "Return the full system prompt for a named orca agent."
 )]
 fn get_agent(args: GetAgentArgs, ctx: &contract::ToolCtx) -> anyhow::Result<GetAgentOutput> {
-    // Prefer the composed roster (embedded + external repos + plugin-supplied),
-    // matching `agent.list`. Fall back to the profile-aware on-disk search for
-    // agents that only exist as files. `body` carries frontmatter; strip it to
-    // preserve the prior "prompt only" semantics of the filesystem path.
     let prompt = crate::compose_agents()
         .into_iter()
         .find(|a| a.name == args.name)

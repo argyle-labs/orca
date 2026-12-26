@@ -3,45 +3,25 @@ use std::sync::{OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 pub const BACKOFF_BASE: Duration = Duration::from_mins(1);
-/// Ceiling on the backoff window. Also the slow-heartbeat cadence for a Dormant
-/// `AlwaysOn` peer — one dial every 15 min is enough to notice recovery.
 pub const BACKOFF_MAX: Duration = Duration::from_mins(15);
-/// Fail streak at which a peer graduates from Backoff to Dormant. With a 60s
-/// base doubling to the 900s cap, streak 5 is ~15 min of continuous
-/// unreachability (60+120+240+480+900 ≈ 30 min of windows, saturating the cap),
-/// matching the design's "~15 min unreachable → Dormant".
 const DORMANT_STREAK: u32 = 5;
 
-/// How a peer is expected to be reachable. Set from config; drives whether a
-/// Dormant peer is slow-probed (`AlwaysOn`) or left entirely alone (`Wakeable`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum PeerClass {
-    /// Always expected up. A Dormant `AlwaysOn` peer is a fault worth a slow
-    /// heartbeat probe (and, in Phase 3, a health penalty).
     #[default]
     AlwaysOn,
-    /// Deliberately sleeps and is network-woken on demand (Phase 3). Dormant is
-    /// its healthy steady state — never probed, never penalised.
     Wakeable,
 }
 
-/// The reachability lifecycle state for one peer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReachState {
-    /// Last contact succeeded (or we've never failed) — dial freely.
     Reachable,
-    /// Failing; suppressed until `until`. `streak` drives the exponential widen.
     Backoff { until: Instant, streak: u32 },
-    /// Persistently unreachable; dropped from the fast loops.
     Dormant,
-    /// A wake is in flight (Phase 3); the wake path owns the transition out.
     Waking,
-    /// The peer announced it is suspending. Nothing dials it until it
-    /// announces it is awake; only an explicit wake contacts it.
     Asleep,
 }
 
-/// A peer's reachability record.
 #[derive(Clone, Copy, Debug)]
 struct PeerReach {
     class: PeerClass,
@@ -107,8 +87,6 @@ fn table() -> &'static RwLock<HashMap<String, PeerReach>> {
     TABLE.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
-/// Public snapshot of a peer's reachability for read-only consumers (roster
-/// render, health) that must never dial.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Snapshot {
     pub class: PeerClass,
@@ -117,26 +95,21 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    /// Whether the fast loops treat this peer as suppressed (not Reachable).
     #[must_use]
     pub const fn suppressed(&self) -> bool {
         !matches!(self.state, ReachState::Reachable)
     }
-    /// Whether this peer is Dormant.
     #[must_use]
     pub const fn dormant(&self) -> bool {
         matches!(self.state, ReachState::Dormant)
     }
 }
 
-/// The exponential backoff window for a given fail streak (1-based), capped.
 fn backoff_delay(streak: u32) -> Duration {
     let shift = streak.saturating_sub(1).min(4);
     BACKOFF_BASE.saturating_mul(1u32 << shift).min(BACKOFF_MAX)
 }
 
-/// Set a peer's class (from config). Creates the record if absent. Phase 3 calls
-/// this as it loads `power: always_on | wakeable`.
 pub fn set_class(peer_id: &str, class: PeerClass, now: Instant) {
     if let Ok(mut g) = table().write() {
         g.entry(peer_id.to_owned())
@@ -145,13 +118,6 @@ pub fn set_class(peer_id: &str, class: PeerClass, now: Instant) {
     }
 }
 
-/// Whether a dial loop should probe/contact this peer on the current pass.
-///
-/// * `Reachable` / never-seen → yes.
-/// * `Backoff` → only once the window has elapsed (the retry probe).
-/// * `Dormant` `AlwaysOn` → only on the slow heartbeat ([`BACKOFF_MAX`] cadence).
-/// * `Dormant` `Wakeable` → never (Phase 3 wakes it explicitly).
-/// * `Waking` → never (the wake path drives it).
 #[must_use]
 pub fn should_dial(peer_id: &str, now: Instant) -> bool {
     let Ok(g) = table().read() else { return true };
@@ -166,23 +132,12 @@ pub fn should_dial(peer_id: &str, now: Instant) -> bool {
     })
 }
 
-/// The outcome of recording a probe result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct ReachabilityChange {
-    /// This probe took the peer from a not-Reachable state back to Reachable —
-    /// the caller must fire the catch-up hook ([`notify_reachable`]).
     pub became_reachable: bool,
-    /// This probe pushed the peer into Dormant for the first time.
     pub became_dormant: bool,
 }
 
-/// Record a probe/contact result and advance the state machine.
-///
-/// Success resets the streak and returns to `Reachable`, flagging a down→up
-/// transition. Failure widens the backoff and, once the streak saturates,
-/// transitions to `Dormant`. A `Wakeable` peer's own down transition goes
-/// straight toward Dormant without being treated as a fault (Phase 3 reads the
-/// class for health).
 #[must_use]
 pub fn record_probe(peer_id: &str, ok: bool, now: Instant) -> ReachabilityChange {
     let Ok(mut g) = table().write() else {
@@ -206,7 +161,6 @@ pub fn mark_waking(peer_id: &str, now: Instant) {
     }
 }
 
-/// Force a peer to Dormant (e.g. a Wakeable peer we deliberately let sleep).
 pub fn mark_dormant(peer_id: &str, now: Instant) {
     if let Ok(mut g) = table().write() {
         let p = g
@@ -217,8 +171,6 @@ pub fn mark_dormant(peer_id: &str, now: Instant) {
     }
 }
 
-/// The peer announced it is suspending. Probe results no longer move it; only
-/// [`mark_awake`] does.
 pub fn mark_asleep(peer_id: &str, now: Instant) {
     if let Ok(mut g) = table().write() {
         let p = g
@@ -230,8 +182,6 @@ pub fn mark_asleep(peer_id: &str, now: Instant) {
     }
 }
 
-/// The peer is awake again. Returns whether it was asleep, so the caller can
-/// run the catch-up hook.
 #[must_use]
 pub fn mark_awake(peer_id: &str, now: Instant) -> bool {
     let Ok(mut g) = table().write() else {
@@ -251,8 +201,6 @@ pub fn is_asleep(peer_id: &str) -> bool {
     reachability(peer_id).is_some_and(|s| s.state == ReachState::Asleep)
 }
 
-/// Cheap, non-dialing read of a peer's reachability. `None` when we've never
-/// recorded a probe for it (caller treats as unknown → dialable).
 #[must_use]
 pub fn reachability(peer_id: &str) -> Option<Snapshot> {
     let g = table().read().ok()?;
@@ -263,16 +211,12 @@ pub fn reachability(peer_id: &str) -> Option<Snapshot> {
     })
 }
 
-/// Drop a peer's record. Called from peer-retirement paths so cardinality stays
-/// bounded by live peers (mirrors `peer_info::remove`).
 pub fn remove(peer_id: &str) {
     if let Ok(mut g) = table().write() {
         g.remove(peer_id);
     }
 }
 
-/// Retain only the supplied peer ids; evict the rest. Called from the periodic
-/// peer reconcile (mirrors `peer_info::retain_only`).
 pub fn retain_only<S: std::hash::BuildHasher>(active_peer_ids: &HashSet<String, S>) {
     if let Ok(mut g) = table().write() {
         g.retain(|k, _| active_peer_ids.contains(k));
@@ -286,8 +230,6 @@ fn hook() -> &'static RwLock<Option<ReachableHook>> {
     HOOK.get_or_init(|| RwLock::new(None))
 }
 
-/// Register the down→up catch-up action. `server` installs a closure that forces
-/// an unthrottled replicate sync + roster resync for the returning peer.
 pub fn set_on_peer_reachable<F>(f: F)
 where
     F: Fn(&str) + Send + Sync + 'static,
@@ -297,8 +239,6 @@ where
     }
 }
 
-/// Fire the registered catch-up hook for a peer that just came back. No-op if no
-/// hook is registered (e.g. unit tests, early startup).
 pub fn notify_reachable(peer_id: &str) {
     if let Ok(g) = hook().read()
         && let Some(f) = g.as_ref()
@@ -312,11 +252,6 @@ mod tests {
     use super::*;
     use std::sync::{Mutex, MutexGuard};
 
-    /// These tests all mutate the one process-global reachability table, and one
-    /// of them (`retain_only`) deliberately wipes every other peer — so they
-    /// cannot run in parallel without clobbering each other. Serialize them
-    /// behind a shared guard. (Production only ever calls `retain_only` with the
-    /// real live-peer set, so this is a test-only concern.)
     fn guard() -> MutexGuard<'static, ()> {
         static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
         LOCK.get_or_init(|| Mutex::new(()))
@@ -383,7 +318,7 @@ mod tests {
         assert_eq!(backoff_delay(2), Duration::from_mins(2));
         assert_eq!(backoff_delay(3), Duration::from_mins(4));
         assert_eq!(backoff_delay(4), Duration::from_mins(8));
-        assert_eq!(backoff_delay(5), BACKOFF_MAX); // 960 capped to 900
+        assert_eq!(backoff_delay(5), BACKOFF_MAX);
         assert_eq!(backoff_delay(50), BACKOFF_MAX);
     }
 

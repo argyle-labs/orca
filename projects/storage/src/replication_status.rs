@@ -1,19 +1,3 @@
-//! Observed replication health — the *read* side of a replication relationship.
-//!
-//! A replication relationship (core's `storage.replication` generic) is split
-//! per [[on-demand-not-poll-and-cache]] into **config** (what *should* be kept in
-//! sync — provider/folder/member routes) and **observed health** (is it
-//! *actually* synced). This module owns the observed side: a
-//! [`ReplicationStatus`] and the provider seam that yields it, mirroring the
-//! [`StorageBackend`](crate::StorageBackend) registry exactly — a process-global
-//! set of registered providers, one per backend, that the plugin loader
-//! populates from a plugin's descriptor (slice 4: the `syncthing` plugin).
-//!
-//! Core ships **no** provider. With none registered, [`resolve`] returns `None`
-//! (status *Unknown*), and the converge failover-safety gate treats Unknown as
-//! "hold" — failing an active mount over to a member whose replication is
-//! unconfirmed is worse than waiting.
-
 use crate::StorageError;
 use derive::orca_async;
 use schemars::JsonSchema;
@@ -46,23 +30,14 @@ pub struct ReplicationStatus {
 
 #[orca_async]
 pub trait ReplicationStatusProvider: Send + Sync {
-    /// Provider name the registry keys/dedupes on — the same string a
-    /// relationship's `provider` field carries (`syncthing`).
     fn name(&self) -> &str;
 
-    /// Observe the relationship's sync health, host-local and on-demand. `folder`
-    /// is the provider's opaque folder id; `members` are the member host
-    /// identifiers (a relationship's route `value`s). An error is surfaced by
-    /// [`resolve`] as an *unhealthy* status carrying the error detail — the gate
-    /// then holds, never fails over on an observation error.
     async fn status(
         &self,
         folder: &str,
         members: &[String],
     ) -> Result<ReplicationStatus, StorageError>;
 }
-
-// ── Process-global registry (mirrors the `StorageBackend` GLOBAL) ────────────
 
 static PROVIDERS: LazyLock<RwLock<Vec<Arc<dyn ReplicationStatusProvider>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
@@ -77,7 +52,6 @@ pub fn register_status_provider(provider: Arc<dyn ReplicationStatusProvider>) {
     }
 }
 
-/// Snapshot of every registered status provider.
 pub fn status_providers() -> Vec<Arc<dyn ReplicationStatusProvider>> {
     PROVIDERS
         .read()
@@ -85,8 +59,6 @@ pub fn status_providers() -> Vec<Arc<dyn ReplicationStatusProvider>> {
         .clone()
 }
 
-/// Deregister the provider named `name`, if present. Returns `true` if one was
-/// removed — the reversibility a plugin unload needs.
 pub fn deregister_status_provider(name: &str) -> bool {
     let mut g = PROVIDERS.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
@@ -94,15 +66,6 @@ pub fn deregister_status_provider(name: &str) -> bool {
     before != g.len()
 }
 
-/// Observe a relationship's health via its registered provider.
-///
-/// - No provider registered for `provider` → `None` (status *Unknown*). The gate
-///   treats this as "hold" — the state all of core is in until the `syncthing`
-///   plugin registers its provider (slice 4).
-/// - Provider present, observation ok → `Some(status)`.
-/// - Provider present, observation errored → `Some` with `healthy = false` and
-///   the error in `detail`, so the gate holds and the failure is surfaced rather
-///   than silently read as healthy.
 pub async fn resolve(
     provider: &str,
     folder: &str,
@@ -122,12 +85,8 @@ pub async fn resolve(
     }
 }
 
-// ── Plugin-side dispatch (the wire's single source of truth) ──────────────────
-
 pub const STATUS_OP: &str = "status";
 
-/// Wire args for [`STATUS_OP`] — the [`ReplicationStatusProvider::status`]
-/// parameters, encoded once here so both halves of the boundary agree.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StatusArgs {
     folder: String,
@@ -159,20 +118,12 @@ pub async fn dispatch_op(
     }
 }
 
-// ── Host-side proxy for loaded plugins ────────────────────────────────────────
-
 #[cfg(feature = "in-process")]
 pub fn register_from_def(name: String, invoke: crate::InvokeThunk) -> Result<(), StorageError> {
     register_status_provider(Arc::new(ReplicationStatusProxy { name, invoke }));
     Ok(())
 }
 
-/// A [`ReplicationStatusProvider`] backed by a subprocess plugin reached over the
-/// JSON-proxy wire. `status()` serializes its args, offloads the synchronous
-/// [`InvokeThunk`](crate::InvokeThunk) onto `spawn_blocking` (so a slow/wedged
-/// plugin never blocks the async runtime), and deserializes the JSON result.
-///
-/// Host-side loaded-plugin proxy — in-process only; a thin build links no tokio.
 #[cfg(feature = "in-process")]
 struct ReplicationStatusProxy {
     name: String,
@@ -209,15 +160,10 @@ impl ReplicationStatusProvider for ReplicationStatusProxy {
     }
 }
 
-// Exercises the host-side `register_from_def` proxy + plugin-side `dispatch_op`,
-// so it is owned by the `in-process` profile (the one that links tokio), matching
-// the storage crate's own proxy tests.
 #[cfg(all(test, feature = "in-process"))]
 mod proxy_tests {
     use super::*;
 
-    /// A trivial in-process provider used as the *plugin side* of the boundary:
-    /// `dispatch_op` routes to it, and the host proxy reaches it through a thunk.
     struct FakeSync {
         name: String,
         healthy: bool,
@@ -242,9 +188,6 @@ mod proxy_tests {
         }
     }
 
-    /// The full round-trip: a registered proxy whose thunk stands in for the
-    /// subprocess wire (decode args → produce the JSON a plugin's `dispatch_op`
-    /// would), resolved through the public `resolve` seam the gate uses.
     #[tokio::test]
     async fn register_from_def_proxy_round_trips() {
         let thunk: crate::InvokeThunk = Arc::new(move |op: &str, args_json: String, _call| {
@@ -271,11 +214,9 @@ mod proxy_tests {
         assert_eq!(status.detail.as_deref(), Some("media: 2 members"));
 
         assert!(deregister_status_provider("syncthing"));
-        // Gone → Unknown (the gate holds), the state core is in with no plugin.
         assert!(resolve("syncthing", "media", &members).await.is_none());
     }
 
-    /// An unknown op is a wire error surfaced as `Err`, never a silent healthy.
     #[tokio::test]
     async fn dispatch_op_rejects_unknown_op() {
         let p = FakeSync {

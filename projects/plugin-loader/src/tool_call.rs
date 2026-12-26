@@ -368,8 +368,6 @@ mod tests {
         json!({ "tool": tool, "args": args })
     }
 
-    /// The refusal text, or for an authorization refusal its audit-log detail
-    /// after asserting the caller-facing text is generic.
     fn audited(f: impl FnOnce() -> Result<(String, JsonRpcValue, ToolCtx)>) -> String {
         let sink = utils::shared_buffer::SharedBuffer::default();
         let writer = sink.clone();

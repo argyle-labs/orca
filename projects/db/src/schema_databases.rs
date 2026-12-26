@@ -1,5 +1,3 @@
-//! Schema database registry — MySQL/Postgres connections used by schema-introspection tools.
-
 use anyhow::Result;
 use rusqlite::Connection;
 use schemars::JsonSchema;

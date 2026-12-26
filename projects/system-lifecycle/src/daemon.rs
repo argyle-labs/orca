@@ -23,9 +23,6 @@ pub struct DaemonRuntimeStatus {
     pub uptime_seconds: Option<i64>,
 }
 
-/// Read daemon state and return the runtime snapshot. Returns the
-/// `running: false` default when no state file is present (daemon not
-/// installed or never started).
 pub(crate) fn collect_runtime_status(state_file: &std::path::Path) -> Result<DaemonRuntimeStatus> {
     let Some(s) = utils::state::read_from(state_file)? else {
         return Ok(DaemonRuntimeStatus::default());
@@ -39,10 +36,7 @@ pub(crate) fn collect_runtime_status(state_file: &std::path::Path) -> Result<Dae
     })
 }
 
-/// Default HTTP port for `system.install` when no explicit port is passed.
 pub(crate) const DEFAULT_HTTP_PORT: u16 = contract::config::APP_REST_HTTP_PORT;
-
-// ── internal helpers (signals + supervisor install/uninstall) ──────────────
 
 pub(crate) fn stop(state_file: &std::path::Path) -> Result<u32> {
     let s = utils::state::read_from(state_file)?
@@ -88,12 +82,6 @@ fn pid_alive(pid: u32) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-// ── Install / Uninstall ───────────────────────────────────────────────────────
-
-/// Validate that a string is safe to interpolate into a shell script written
-/// to disk (init scripts, go-hooks, plist XML). Accepts Unix username chars
-/// and absolute path chars only; rejects metacharacters that could turn a
-/// written script into an injection vector.
 fn validate_shell_safe(label: &str, s: &str) -> Result<()> {
     if s.is_empty() {
         anyhow::bail!("{label} must not be empty");
@@ -118,23 +106,14 @@ pub(crate) fn install(
     let binary = resolve_binary(env)?;
     match service_user {
         None => {
-            // User-mode install — current behavior, runs in the caller's $HOME.
             ensure_pki_for_home(&home_var(env)?)?;
             install_service(&binary, port, env)
         }
         Some(user) => {
-            // System-mode install — requires root, runs as `user` at boot.
             if !is_root() {
                 anyhow::bail!("--service-user requires running as root");
             }
             validate_shell_safe("--service-user", &user)?;
-            // On Unraid the orca user's home MUST be the appdata path so
-            // state/db/pki/secrets persist across reboot. `home_dir_of` falls
-            // back to `/var/lib/<user>` (tmpfs, wiped on Unraid reboot) when
-            // the user doesn't exist yet or has no passwd entry — relying on
-            // it has bricked mesh membership twice. Force the canonical home
-            // here. See [[project-unraid-rc-orca-home-bug]],
-            // [[project-unraid-persistence-via-appdata]].
             #[cfg(target_os = "linux")]
             let home = if matches!(detect_linux_init(), LinuxInit::Unraid) {
                 "/mnt/user/appdata/orca".to_owned()
@@ -145,7 +124,6 @@ pub(crate) fn install(
             let home = home_dir_of(&user)?;
             validate_shell_safe("home directory", &home)?;
             ensure_pki_for_home(&home)?;
-            // chown the PKI tree to the service user so the daemon can read it.
             let pki_dir = std::path::PathBuf::from(&home)
                 .join(APP_STATE_DIR)
                 .join(contract::config::APP_PKI_DIR);
@@ -202,11 +180,6 @@ fn chown_recursive(path: &std::path::Path, user: &str) -> Result<()> {
 }
 
 fn resolve_binary(env: &contract::config::OrcaEnv) -> Result<String> {
-    // current_exe is the highest-confidence source: it's literally the
-    // running binary's path, regardless of $HOME, PATH, or whether we were
-    // invoked as a different user than the install owner. This is the case
-    // that breaks `which` + `$HOME/.local/bin/orca` fallbacks when install.sh
-    // (running as root) invokes `orca daemon install --service-user orca`.
     if let Ok(exe) = std::env::current_exe()
         && let Some(s) = exe.to_str()
     {
@@ -281,8 +254,6 @@ fn install_service(binary: &str, port: u16, env: &contract::config::OrcaEnv) -> 
     let plist_path = format!("{agents_dir}/{APP_PLIST_LABEL}.plist");
     let logs_dir = format!("{home}/{APP_STATE_DIR}/{APP_LOGS_SUBDIR}");
     std::fs::create_dir_all(&logs_dir)?;
-    // Supervisor capture only — the structured log is the subscriber's
-    // rotated tee (`daemon.jsonl`). See APP_DAEMON_STDERR_FILE.
     let daemon_log = format!("{logs_dir}/{APP_DAEMON_STDERR_FILE}");
 
     let plist = render_plist(binary, port, &home, &daemon_log);
@@ -290,7 +261,6 @@ fn install_service(binary: &str, port: u16, env: &contract::config::OrcaEnv) -> 
     std::fs::write(&plist_path, &plist)?;
     crate::console::say!("{} wrote {}", "✓".green(), plist_path);
 
-    // Remove any existing registration before bootstrapping; ignore failure when not loaded
     drop(
         utils::privileged::host_command_sync("launchctl").map(|mut c| {
             c.args(["bootout", &domain, &plist_path])
@@ -310,8 +280,6 @@ fn install_service(binary: &str, port: u16, env: &contract::config::OrcaEnv) -> 
         "{} {APP_NAME} daemon installed — starts now and on login",
         "✓".green()
     );
-    // Point at the STRUCTURED log, not the stderr capture — the latter is
-    // nearly empty by design now. `orca logs` is the better answer than tail.
     warn_about_the_orphaned_legacy_log(&logs_dir);
     crate::console::say!("  logs: orca logs   (structured, filterable)");
     crate::console::say!("  stderr/panics: tail -f {daemon_log}");
@@ -339,10 +307,6 @@ pub(crate) fn uninstall_service(env: &contract::config::OrcaEnv) -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-/// The pre-split `daemon.log` is no longer written by anything, but a long-
-/// install rather than silently leaving it on the disk — deleting an
-/// operator's logs unasked is not ours to do, and leaving them unmentioned is
-/// how 123 MB accumulated in the first place.
 fn warn_about_the_orphaned_legacy_log(logs_dir: &str) {
     let legacy = std::path::Path::new(logs_dir).join(contract::config::APP_DAEMON_LOG_FILE_LEGACY);
     let Ok(meta) = std::fs::metadata(&legacy) else {
@@ -356,9 +320,6 @@ fn warn_about_the_orphaned_legacy_log(logs_dir: &str) {
     );
 }
 
-// macOS-only: `id -u` feeds the launchd domain target. Keep this gate attached
-// to the fn — it was orphaned once when a new fn was inserted directly beneath
-// the attribute, which left this compiling on Linux as dead code.
 #[cfg(target_os = "macos")]
 fn launchd_uid() -> Result<u32> {
     let out = utils::command::new("id").arg("-u").output()?;
@@ -787,8 +748,6 @@ fn install_service(binary: &str, port: u16, env: &contract::config::OrcaEnv) -> 
     let service_path = format!("{service_dir}/{APP_SYSTEMD_SERVICE}.service");
     let logs_dir = format!("{home}/{APP_STATE_DIR}/{APP_LOGS_SUBDIR}");
     std::fs::create_dir_all(&logs_dir)?;
-    // Supervisor capture only — the structured log is the subscriber's
-    // rotated tee (`daemon.jsonl`). See APP_DAEMON_STDERR_FILE.
     let daemon_log = format!("{logs_dir}/{APP_DAEMON_STDERR_FILE}");
 
     let service = render_user_unit(&binary, port, &home, &daemon_log);
@@ -800,8 +759,6 @@ fn install_service(binary: &str, port: u16, env: &contract::config::OrcaEnv) -> 
     crate::console::say!("{} {APP_NAME} daemon enabled and started", "✓".green());
     Ok(())
 }
-
-// ── System-mode install (root) — picks systemd / openrc / unraid by init ──
 
 #[cfg(target_os = "linux")]
 fn detect_linux_init() -> LinuxInit {
@@ -878,10 +835,6 @@ fn install_openrc(binary: &str, port: u16, user: &str, home: &str) -> Result<()>
 
     let path = format!("/etc/init.d/{APP_NAME}");
     let daemon_log = owned_daemon_log(user, home)?;
-    // OpenRC init script. supervise-daemon handles restart-on-crash without
-    // requiring start-stop-daemon/pidfile bookkeeping. `command_user` drops
-    // privs to the orca user. output_log/error_log keep daemon stdout+stderr
-    // off /dev/null — without these supervise-daemon discards everything.
     let script = format!(
         "#!/sbin/openrc-run\n\
          name=\"{APP_NAME}\"\n\
@@ -916,33 +869,8 @@ fn install_openrc(binary: &str, port: u16, user: &str, home: &str) -> Result<()>
     Ok(())
 }
 
-/// Render the `/etc/rc.d/rc.orca` init-script body. Pure / side-effect free
-/// so the Unraid persistence contract (especially the `env HOME=$HOME` runuser
 #[cfg(target_os = "linux")]
 fn install_unraid(binary: &str, _port: u16, user: &str, _home: &str) -> Result<()> {
-    // Unraid: bootstrap-only install. The /etc/rc.d/rc.orca + /boot/config/go
-    // hook lifecycle path was retired 2026-06-06 in favor of the Unraid
-    // plugin manager owning install/upgrade/start/stop via the .plg install
-    // script (see `render_plg_install_script` in package.rs).
-    //
-    // Why retired: the rc.orca stop handler used /var/run/orca.pid which
-    // routinely went stale, leaving a daemon alive while `start` spawned a
-    // second one. The two raced for 0.0.0.0:12002 and the loser stayed up
-    // serving HTTP+HTTPS but no mesh, breaking peer-dispatch silently. See
-    // [[project-unraid-rc-orca-stale-pid-race]] +
-    // [[project-system-detail-hides-mesh-bind-failure]].
-    //
-    // What this fn still does on Unraid:
-    //   - create appdata dirs and chown to the service user
-    //   - persist the binary in appdata (skipping self-copy when called from
-    //     the .plg install path where binary == persist_bin)
-    //   - create the USB plugin dir (so the plugin manager has a place to
-    //     keep the .plg)
-    //
-    // Lifecycle is owned by the .plg. `system install --service-user orca`
-    // on a bare Unraid box is now a no-op for daemon state — install the
-    // .plg via `make unraid-install HOST=<host>` (or `plugin install`) to
-    // bring the daemon up.
     use std::os::unix::fs::PermissionsExt;
 
     let appdata_dir = "/mnt/user/appdata/orca";
@@ -974,8 +902,6 @@ fn install_unraid(binary: &str, _port: u16, user: &str, _home: &str) -> Result<(
     }
     crate::console::say!("{} wrote {}", "✓".green(), persist_bin);
 
-    // Ensure the USB plugin dir exists so `plugin install` has a stable
-    // destination for the .plg on first install.
     std::fs::create_dir_all("/boot/config/plugins/orca")?;
     crate::console::say!(
         "{} {APP_NAME} (unraid) bootstrap complete — daemon lifecycle owned by .plg",
@@ -1020,8 +946,6 @@ fn install_service(_binary: &str, _port: u16, _env: &contract::config::OrcaEnv) 
 pub(crate) fn uninstall_service(_env: &contract::config::OrcaEnv) -> Result<()> {
     anyhow::bail!("daemon uninstall is not supported on this OS")
 }
-
-// ── tests ─────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
@@ -1335,13 +1259,6 @@ mod tests {
         assert!(dir.path().join("orca.service").exists());
     }
 
-    // The render_unraid_rc_script template was retired 2026-06-06 along
-    // with the rc.orca lifecycle path. The HOME-through-runuser regression
-    // (2026-06-02) is now enforced inside the .plg install script — see
-    // `plg_install_script_runuser_keeps_home_*` in package::tests.
-
-    // ── validate_shell_safe ───────────────────────────────────────────────────
-
     #[test]
     fn validate_shell_safe_accepts_valid_identifiers() {
         validate_shell_safe("user", "orca").unwrap();
@@ -1373,8 +1290,6 @@ mod tests {
         assert!(validate_shell_safe("field", "").is_err());
     }
 
-    // ── pid_alive ─────────────────────────────────────────────────────────────
-
     #[test]
     fn pid_alive_current_process_is_true() {
         let pid = std::process::id();
@@ -1386,27 +1301,19 @@ mod tests {
 
     #[test]
     fn pid_alive_impossible_pid_is_false() {
-        // PID 99999999 is far above the OS limit on any platform; kill -0 will fail.
         assert!(
             !pid_alive(99_999_999),
             "pid_alive should return false for an impossible PID"
         );
     }
 
-    // ── send_signal ───────────────────────────────────────────────────────────
-
     #[test]
     fn send_signal_succeeds_for_live_process() {
-        // Signal 0 is the null signal: `kill -0 <pid>` only checks that the
-        // process exists and is signalable — it delivers nothing. Our own pid
-        // is always live, so send_signal must return Ok without side effects.
         send_signal(std::process::id(), "0").expect("null signal to self must succeed");
     }
 
     #[test]
     fn send_signal_errors_for_impossible_pid() {
-        // PID 99999999 is above the OS pid_max on any platform, so `kill`
-        // exits non-zero and send_signal must surface the failure message.
         let err = send_signal(99_999_999, "TERM").expect_err("kill of dead pid must error");
         assert!(
             err.to_string().contains("failed"),
@@ -1414,15 +1321,8 @@ mod tests {
         );
     }
 
-    // ── resolve_binary ────────────────────────────────────────────────────────
-
-    // ── DaemonRuntimeStatus serde ─────────────────────────────────────────────
-
     #[test]
     fn runtime_status_default_serializes_running_false_and_nulls() {
-        // The `system.detail.daemon` read shape: the not-installed default must
-        // wire as running=false with every optional field null, snake_case
-        // because previous-release peers decode it.
         let s = serde_json::to_string(&DaemonRuntimeStatus::default()).unwrap();
         assert_eq!(
             s,
@@ -1443,7 +1343,6 @@ mod tests {
             s,
             r#"{"running":true,"pid":4321,"port":12002,"uptime_seconds":90}"#
         );
-        // Round-trips back to the same values.
         let back: DaemonRuntimeStatus = serde_json::from_str(&s).unwrap();
         assert!(back.running);
         assert_eq!(back.pid, Some(4321));
@@ -1451,15 +1350,10 @@ mod tests {
         assert_eq!(back.uptime_seconds, Some(90));
     }
 
-    // ── DEFAULT_HTTP_PORT wiring ───────────────────────────────────────────────
-
     #[test]
     fn default_http_port_matches_contract_config() {
-        // The install default must track the contract constant, not a local dupe.
         assert_eq!(DEFAULT_HTTP_PORT, contract::config::APP_REST_HTTP_PORT);
     }
-
-    // ── state-file-driven reads (isolated via ORCA_HOME) ───────────────────────
 
     fn write_state(state: &std::path::Path, pid: u32, mode: DaemonMode) {
         utils::state::write_to(
@@ -1481,7 +1375,6 @@ mod tests {
     fn collect_runtime_status_defaults_when_no_state_file() {
         let tmp = tempfile::tempdir().unwrap();
         let state = utils::state::state_path_in(tmp.path());
-        // No state.json under ORCA_HOME → the not-installed default.
         let status = collect_runtime_status(&state).expect("collect never errors on missing state");
         assert!(!status.running);
         assert!(status.pid.is_none());
@@ -1493,8 +1386,6 @@ mod tests {
     fn collect_runtime_status_reports_running_for_live_pid() {
         let tmp = tempfile::tempdir().unwrap();
         let state = utils::state::state_path_in(tmp.path());
-        // Our own pid is alive, so a state file naming it reads as running with
-        // the recorded port and a non-negative uptime.
         write_state(&state, std::process::id(), DaemonMode::Daemon);
         let status = collect_runtime_status(&state).unwrap();
         assert!(status.running, "current pid must read as alive");
@@ -1507,8 +1398,6 @@ mod tests {
     fn stop_park_reclaim_error_without_state_file() {
         let tmp = tempfile::tempdir().unwrap();
         let state = utils::state::state_path_in(tmp.path());
-        // With no state file, every signal helper bails with the "not running"
-        // message before attempting any kill.
         for res in [stop(&state), park(&state), reclaim(&state)] {
             let err = res.expect_err("no state file must be an error");
             assert!(
@@ -1522,8 +1411,6 @@ mod tests {
     fn park_rejects_non_daemon_mode() {
         let tmp = tempfile::tempdir().unwrap();
         let state = utils::state::state_path_in(tmp.path());
-        // park requires Daemon mode; a Dev-mode state file is refused before any
-        // signal is sent.
         write_state(&state, std::process::id(), DaemonMode::Dev);
         let err = park(&state).expect_err("park must reject non-daemon mode");
         assert!(
@@ -1536,8 +1423,6 @@ mod tests {
     fn reclaim_is_noop_when_already_daemon_mode() {
         let tmp = tempfile::tempdir().unwrap();
         let state = utils::state::state_path_in(tmp.path());
-        // reclaim on an already-Daemon-mode process short-circuits: it returns the
-        // pid without sending USR2 (no signal to a possibly-foreign pid).
         let pid = std::process::id();
         write_state(&state, pid, DaemonMode::Daemon);
         assert_eq!(reclaim(&state).unwrap(), pid);
@@ -1547,9 +1432,6 @@ mod tests {
     fn collect_runtime_status_reports_not_running_for_dead_pid() {
         let tmp = tempfile::tempdir().unwrap();
         let state = utils::state::state_path_in(tmp.path());
-        // A state file naming an impossible pid still parses, but the liveness
-        // probe (`kill -0`) fails, so running=false while pid/port are still
-        // surfaced from the recorded state.
         write_state(&state, 99_999_999, DaemonMode::Daemon);
         let status = collect_runtime_status(&state).unwrap();
         assert!(!status.running, "impossible pid must read as not running");
@@ -1559,22 +1441,13 @@ mod tests {
 
     #[test]
     fn home_dir_of_errors_for_missing_user() {
-        // `getent passwd` (Linux) fails for a non-existent user; on hosts with
-        // no `getent` binary (macOS) the Command spawn itself errors. Either way
-        // home_dir_of must surface an error rather than a bogus path.
         let err = home_dir_of("orca-nonexistent-user-xyz-123")
             .expect_err("missing user must not resolve to a home dir");
-        // Just assert it's an error with a message; the exact text differs by
-        // platform (getent-failed vs. spawn error).
         assert!(!err.to_string().is_empty());
     }
 
     #[test]
     fn resolve_binary_falls_back_to_local_bin_when_no_state() {
-        // When there is no state file and `orca` is not on PATH, resolve_binary
-        // should return the ~/.local/bin/orca fallback rather than an error.
-        // We cannot guarantee `orca` is on PATH in CI, so we only assert the
-        // result is non-empty and is either a real path or the fallback path.
         let result = resolve_binary(&contract::config::OrcaEnv::default());
         assert!(
             result.is_ok(),

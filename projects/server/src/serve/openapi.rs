@@ -67,7 +67,6 @@ fn orca_spec_json_with(plugin_tool_defs: &[OpenApiDoc]) -> OpenApiDoc {
     let spec = SPEC.get().cloned().unwrap_or_else(build_spec);
     let mut value = serde_json::to_value(&spec).unwrap_or_default();
     dispatch::openapi::inject_tool_paths(&mut value);
-    // Live, plugin-driven unit surface — reflects currently-loaded providers.
     dispatch::openapi::inject_unit_paths(&mut value);
     dispatch::openapi::inject_plugin_tool_paths(&mut value, plugin_tool_defs);
     dispatch::openapi::inject_event_streams(&mut value, event_streams());
@@ -228,7 +227,6 @@ fn caller_of(auth: Option<&super::middleware::AuthIdentity>) -> (Option<&str>, b
     )
 }
 
-/// Keep only catalog entries whose `name` the caller may invoke.
 pub(super) fn retain_allowed(
     entries: &mut Vec<OpenApiDoc>,
     auth: Option<&super::middleware::AuthIdentity>,
@@ -248,12 +246,6 @@ pub async fn unit_catalog_handler(
     }
     axum::Json(catalog)
 }
-
-// CLI / MCP sister spec handlers were deleted 2026-06-07: the unified
-// spec now emits per-operation `x-codeSamples` (REST/CLI/MCP tabs) and
-// `x-tagGroups` (hierarchical nav) directly from `dispatch::openapi`, so
-// one Scalar page renders all three surfaces. See
-// `projects/dispatch/src/openapi.rs::inject_tool_paths`.
 
 #[cfg(test)]
 mod tests {

@@ -1,26 +1,13 @@
-//! What this host's init system says is BROKEN — reported, not guessed at.
-//!
-//! A service that crashed and was never restarted is invisible: the init system
-//! `orca-smb-mounts.service` were found only because someone went looking by
-//! hand (2026-09-27).
-//!
-//! No registry of "services that matter" is needed, and deliberately so: a
-//! crashed service is always a defect, whoever installed it. Asking the init
-//! system directly means orca reports the same truth the host already knows,
-//! rather than a list someone has to remember to maintain.
-
 use anyhow::Result;
 use derive_tool::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Service manager this host actually runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Init {
     Systemd,
     Openrc,
     Launchd,
-    /// Slackware-derived Unraid: rc scripts with no queryable failed-unit state.
     Unraid,
     Unknown,
 }
@@ -36,9 +23,6 @@ pub struct BrokenService {
     pub detail: String,
 }
 
-/// Detect the service manager. Ordered most-specific first: Unraid is
-/// Slackware+rc and would otherwise read as `Unknown`, and a systemd host can
-/// carry a stray `/sbin/openrc` without using it.
 #[must_use]
 pub fn detect_init() -> Init {
     if cfg!(target_os = "macos") {
@@ -61,12 +45,10 @@ pub fn detect_init() -> Init {
     Init::Unknown
 }
 
-/// `rc-status --crashed` prints one bare service name per line.
 pub fn parse_openrc_crashed(out: &str) -> Vec<BrokenService> {
     out.lines()
         .map(str::trim)
         .filter(|l| !l.is_empty())
-        // OpenRC prefixes advisory chatter with `*`; a service name never has one.
         .filter(|l| !l.starts_with('*'))
         .map(|name| BrokenService {
             name: name.to_owned(),
@@ -83,7 +65,6 @@ pub fn parse_systemd_failed(out: &str) -> Vec<BrokenService> {
             let line = line.trim_start_matches(['●', '*', '×']).trim();
             let mut cols = line.split_whitespace();
             let name = cols.next()?;
-            // `0 loaded units listed.` and similar summaries are not units.
             if !name.contains('.') {
                 return None;
             }
@@ -100,14 +81,6 @@ pub fn parse_systemd_failed(out: &str) -> Vec<BrokenService> {
         .collect()
 }
 
-/// `launchctl list` rows are `PID<TAB>Status<TAB>Label`.
-///
-/// Two things make launchd different, and both are honoured here. `Status` is
-/// the LAST exit status, so a row with a live PID is running now whatever it
-/// exited with before — only a PID-less row is actually down. And the list is
-/// mostly on-demand Apple agents whose non-zero exits are normal, so this
-/// reports only labels the caller vouches for; a blanket scan would be noise
-/// presented as findings.
 #[must_use]
 pub fn parse_launchd_failed(out: &str, label_prefixes: &[&str]) -> Vec<BrokenService> {
     out.lines()
@@ -118,7 +91,6 @@ pub fn parse_launchd_failed(out: &str, label_prefixes: &[&str]) -> Vec<BrokenSer
             if !label_prefixes.iter().any(|p| label.starts_with(p)) {
                 return None;
             }
-            // Running now → not broken, regardless of a past non-zero exit.
             if pid != "-" {
                 return None;
             }
@@ -147,11 +119,6 @@ pub fn restart_plan(init: Init, name: &str) -> Vec<Vec<String>> {
     }
 }
 
-/// Ask the init system what is broken on this host.
-///
-/// A manager that cannot answer returns an empty list rather than an error:
-/// "nothing reported" must never read as "nothing wrong", so callers get the
-/// [`Init`] back and say which it was.
 pub fn broken_services(init: Init, launchd_prefixes: &[&str]) -> Result<Vec<BrokenService>> {
     let out = match init {
         Init::Openrc => run(&["rc-status", "--crashed"]),
@@ -176,8 +143,6 @@ pub fn broken_services(init: Init, launchd_prefixes: &[&str]) -> Result<Vec<Brok
     })
 }
 
-/// Run a query command, returning its stdout. `None` when the binary is absent
-/// or it failed — a query that did not run has no answer to report.
 fn run(argv: &[&str]) -> Option<String> {
     let (program, rest) = argv.split_first()?;
     let out = utils::command::new(program).args(rest).output().ok()?;
@@ -187,7 +152,6 @@ fn run(argv: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Run one command of a restart plan. Returns the failure text, if any.
 fn run_step(argv: &[String]) -> Option<String> {
     let (program, rest) = argv.split_first()?;
     match utils::command::new(program).args(rest).output() {
@@ -252,8 +216,6 @@ fn service_restart(
     let last = plan.len() - 1;
     for (i, argv) in plan.iter().enumerate() {
         steps.push(argv.join(" "));
-        // `zap` on an already-stopped service is a no-op that can still report
-        // non-zero, so only the FINAL step decides success.
         if let Some(err) = run_step(argv)
             && i == last
         {
@@ -313,14 +275,11 @@ mod tests {
 
     #[test]
     fn systemd_summary_lines_are_not_units() {
-        // `--no-legend` usually suppresses this, but a systemd that prints it
-        // anyway must not yield a service literally named "0".
         assert!(parse_systemd_failed("0 loaded units listed.\n").is_empty());
     }
 
     #[test]
     fn launchd_reports_only_vouched_labels() {
-        // are not this host's problem.
         let out = "PID\tStatus\tLabel\n-\t-9\tcom.apple.knowledgeconstructiond\n-\t1\tcom.argyle.gitea-act-runner\n";
         let got = parse_launchd_failed(out, &["com.argyle.", "actions.runner."]);
         assert_eq!(got.len(), 1, "got: {got:?}");
@@ -329,16 +288,12 @@ mod tests {
 
     #[test]
     fn launchd_running_is_not_broken_whatever_it_last_exited_with() {
-        // A live PID with a non-zero last status was killed once and came back.
-        // Reporting that as broken would be reporting history as current state.
         let out = "PID\tStatus\tLabel\n60886\t-9\tcom.argyle.gitea-act-runner\n";
         assert!(parse_launchd_failed(out, &["com.argyle."]).is_empty());
     }
 
     #[test]
     fn an_openrc_restart_zaps_before_starting() {
-        // The whole point: a crashed OpenRC service refuses `start` until its
-        // stale state is cleared.
         let plan = restart_plan(Init::Openrc, "act_runner");
         assert_eq!(plan.len(), 2, "got: {plan:?}");
         assert_eq!(plan[0], vec!["rc-service", "act_runner", "zap"]);
@@ -356,7 +311,6 @@ mod tests {
 
     #[test]
     fn a_manager_we_cannot_drive_offers_no_plan() {
-        // Better an empty plan than a command that silently does nothing.
         assert!(restart_plan(Init::Unraid, "x").is_empty());
         assert!(restart_plan(Init::Unknown, "x").is_empty());
     }

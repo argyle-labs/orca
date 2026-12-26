@@ -1,35 +1,3 @@
-//! Core plugin-management tool surface (`plugin.*`).
-//!
-//! The plugin *install surface* on top of the out-of-process (subprocess)
-//! loader (`plugin-loader`). It gives operators three things, routed through the
-//! `plugin_toolkit::prelude` gateway like any other tool:
-//!
-//! * `plugin.list` — the plugins discovered in the argyle-labs org joined with whatever is
-//!   installed on disk and whatever is loaded live.
-//! * `plugin.install` — **sideload** an executable plugin from a local file. The
-//!   plugin is spawned and completes the `plugin-proto` wire handshake *before*
-//!   anything is copied; only a plugin that handshakes cleanly lands in the
-//!   install dir and registers live. A catalog-name install (auto-download) is
-//!   also supported.
-//! * `plugin.uninstall` — remove a plugin from the install dir and unregister
-//!   its tools.
-//!
-//! ## Why this lives in `system/`
-//!
-//! `system` already owns the install/update tool surface. It already depends on
-//! `dispatch` and the plugin crates, so adding `plugin-loader` introduces no
-//! cycle (`plugin-loader` depends only on `dispatch`/`contract`/`plugin-toolkit`,
-//! none of which depend on `system`). A standalone "plugin-manager" crate would
-//! be a re-export hub over the loader for no gain; the tools belong next to the
-//! other core lifecycle tools.
-//!
-//! ## Install dir
-//!
-//! `orca_home()/plugins/` (reusing `files::ops::orca_home` — `$ORCA_HOME` or
-//! `$HOME/.orca`). Each plugin executable is stored under a deterministic name
-//! derived from its `target_software` so a reinstall overwrites cleanly and the
-//! startup scan can spawn every executable it finds.
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use utils::json::JsonRpcValue;
@@ -39,8 +7,6 @@ use contract::config::{Config, OrcaEnv};
 use plugin_toolkit::prelude::{Context, JsonSchema, Result, ToolCtx, bail, orca_tool};
 use plugin_toolkit::serde_json;
 use serde::{Deserialize, Serialize};
-
-// ── Catalog ────────────────────────────────────────────────────────────────
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -216,34 +182,20 @@ fn catalog_repo_url(catalog: &[CatalogEntry], name: &str) -> Result<String> {
         .ok_or_else(|| anyhow::anyhow!("plugin '{name}' is not in this host's plugin catalog"))
 }
 
-// ── Install dir ──────────────────────────────────────────────────────────────
-
-/// Absolute path to the plugin install dir, `orca_home()/plugins/`. `None` only
-/// in sealed sandboxes where neither `$ORCA_HOME` nor `$HOME` is set.
 #[must_use]
 pub fn install_dir_in(home: &Path) -> PathBuf {
     home.join(contract::config::APP_PLUGINS_SUBDIR)
 }
 
-/// Install-dir filename for a plugin keyed by its `target_software`: the bare
-/// executable name (e.g. `jellyfin`). Deterministic so a reinstall overwrites
-/// and the startup scan can spawn every executable it finds.
 fn install_filename(software: &str) -> String {
     software.to_owned()
 }
 
-/// Put the preserved incumbent plugin back at `dest` after a failed upgrade, and
-/// re-register it so it returns *live* rather than merely present on disk.
-///
-/// Returns a human phrase describing what is installed now, for the error the
-/// caller surfaces: a rejected upgrade that reported only "not installed" read
-/// as "nothing changed" while having actually uninstalled a working plugin.
 fn restore_incumbent(backup: Option<&Path>, dest: &Path, software: &str, env: &OrcaEnv) -> String {
     let Some(backup) = backup else {
         return format!("{software} was not installed before; nothing to restore");
     };
     if let Err(e) = std::fs::rename(backup, dest) {
-        // Worst case: report it loudly rather than let a silent gap look benign.
         tracing::error!(
             plugin = %software,
             backup = %backup.display(),
@@ -267,7 +219,6 @@ fn restore_incumbent(backup: Option<&Path>, dest: &Path, software: &str, env: &O
             );
             format!("previous version {} restored and live", report.semver)
         }
-        // On disk but not re-registered: recoverable by a daemon restart, so say so.
         Err(e) => {
             tracing::error!(
                 plugin = %software,
@@ -318,21 +269,16 @@ fn rollback_install(
     }
 }
 
-/// Set the owner-executable bit on a freshly-written plugin file so the startup
-/// scan (and `spawn_plugin`) can exec it. No-op on non-unix.
 #[cfg(unix)]
 fn make_executable(path: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
 }
 
-/// Install-dir filename of a plugin's release signature.
 fn signature_filename(software: &str) -> String {
     format!("{}.minisig", install_filename(software))
 }
 
-/// Atomically write `<software>.minisig` (0644) beside the installed binary,
-/// or remove a stale one when the release was unsigned.
 fn save_signature(dir: &Path, software: &str, minisig: Option<&str>) -> Result<()> {
     let dest = dir.join(signature_filename(software));
     let Some(sig) = minisig else {
@@ -362,9 +308,6 @@ fn save_signature(dir: &Path, software: &str, minisig: Option<&str>) -> Result<(
     std::fs::rename(&tmp, &dest).with_context(|| format!("install {}", dest.display()))
 }
 
-/// Record the just-installed `software` as trusted for `plugin-apply` through
-/// `sudo -n <self> admin plugin-trust-signed`, which re-verifies the saved
-/// signature as root. Installing is the trust decision, so no admin step.
 #[cfg(unix)]
 async fn request_trust(software: &str) -> Result<()> {
     let call = utils::privileged::PrivilegedCall::helper(
@@ -384,8 +327,6 @@ async fn request_trust(software: &str) -> Result<()> {
     }
     Ok(())
 }
-
-// ── Startup scan ──────────────────────────────────────────────────────────────
 
 #[must_use]
 pub fn scan_and_load(config: &Config) -> (Vec<String>, Vec<String>) {
@@ -410,17 +351,10 @@ fn scan_and_load_in(dir: &Path, env: &OrcaEnv) -> (Vec<String>, Vec<String>) {
         let Some(fname) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        // On non-unix there is no subprocess loader; nothing in the dir is
-        // spawnable, so the bindings below are intentionally unused there.
         #[cfg(not(unix))]
         let _ = (&path, fname);
-        // Plugins are standalone executables in the install dir, spawned as
-        // capability-delegated subprocesses. The subprocess path is unix-only
-        // (UDS wire protocol); on other platforms these files are skipped.
         #[cfg(unix)]
         if is_executable_plugin(&path) {
-            // The install-dir filename is the authoritative plugin id; validate
-            // the plugin's handshake against it and use it as the principal.
             match plugin_loader::spawn_plugin(&path, fname, env) {
                 Ok(report) => {
                     forget_load_failure(fname);
@@ -443,10 +377,6 @@ fn scan_and_load_in(dir: &Path, env: &OrcaEnv) -> (Vec<String>, Vec<String>) {
     (loaded, failed)
 }
 
-/// A handshake error whose top-level message names its cause from the fixed
-/// [`plugin_loader::HandshakeReason`] set, never the error's own text. The full chain goes to the log
-/// under a correlation id. A typed auth refusal is re-raised alone, without
-/// the context wrapped around it.
 fn handshake_failure(stage: &str, e: &anyhow::Error) -> anyhow::Error {
     let refusal = e
         .chain()
@@ -475,10 +405,6 @@ fn handshake_failure(stage: &str, e: &anyhow::Error) -> anyhow::Error {
         )
 }
 
-/// A regular, executable file in the install dir — the shape of an
-/// out-of-process plugin binary. Non-executable files (READMEs, icons, stray
-/// configs) and directories are ignored so the scan stays tolerant of unrelated
-/// contents.
 #[cfg(unix)]
 fn is_executable_plugin(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
@@ -488,12 +414,6 @@ fn is_executable_plugin(path: &Path) -> bool {
     meta.is_file() && (meta.permissions().mode() & 0o111 != 0)
 }
 
-/// Apply a freshly-loaded plugin's declared SQL schemas into its isolated
-/// namespace. The plugin declared the shapes; orca owns the db and performs the
-/// migration. Best-effort + logged: a schema failure is surfaced loudly but does
-/// not unload an already-registered plugin (its tools/backends still work; the
-/// operator sees the migration error and can fix the declaration). A plugin that
-/// declares nothing is a clean no-op.
 fn apply_plugin_schema(report: &plugin_loader::LoadReport) {
     let Some(schema) = &report.declared_schema else {
         return;
@@ -724,8 +644,6 @@ fn raise_load_failure(software: &str, error: &PluginLoadError) {
     }
 }
 
-// ── plugin.list ────────────────────────────────────────────────────────────
-
 #[derive(Copy, Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 #[schemars(description = "Per-plugin load status reported by `plugin.list`.")]
@@ -831,7 +749,6 @@ pub struct PluginListRow {
 }
 
 impl PluginListRow {
-    /// Project a heavy [`PluginDetailOutput`] down to the thin list row.
     fn from_detail(d: &PluginDetailOutput) -> Self {
         Self {
             name: d.name.clone(),
@@ -944,10 +861,6 @@ fn not_loaded_detail(
     (error, Some(remedy))
 }
 
-/// Pure join/dedup behind `plugin.list`: catalog rows first (in catalog order,
-/// joined to the live/on-disk state), then any loaded/installed plugin not in
-/// the catalog as a sorted, deduped sideloaded tail. Split out from the tool
-/// body so the row-building logic is testable without the live registry / disk.
 fn build_plugin_list_rows(
     catalog: &[CatalogEntry],
     loaded: &[plugin_loader::LoadedPluginInfo],
@@ -956,7 +869,6 @@ fn build_plugin_list_rows(
 ) -> Vec<PluginDetailOutput> {
     let mut rows: Vec<PluginDetailOutput> = Vec::new();
 
-    // Catalog rows first, in catalog order.
     for entry in catalog {
         let live = loaded.iter().find(|l| l.software == entry.target_software);
         let on_disk = installed_on_disk.contains(&entry.target_software);
@@ -981,8 +893,6 @@ fn build_plugin_list_rows(
         });
     }
 
-    // Then any loaded/installed plugin NOT covered by the catalog — sideloaded
-    // third parties. Dedup against catalog names already emitted.
     let catalog_names: Vec<&str> = catalog.iter().map(|e| e.target_software.as_str()).collect();
     let mut extra: Vec<String> = loaded
         .iter()
@@ -1017,9 +927,6 @@ fn build_plugin_list_rows(
     rows
 }
 
-/// Software names of every executable plugin currently present in the install
-/// dir (the filename is the `target_software`). Empty on non-unix, where the
-/// subprocess loader is unavailable.
 #[must_use]
 pub fn installed_software_on_disk(app_dir: &Path) -> Vec<String> {
     installed_software_in(&install_dir_in(app_dir))
@@ -1048,8 +955,6 @@ fn installed_software_in(dir: &Path) -> Vec<String> {
             .collect()
     }
 }
-
-// ── plugin.create{action=install|invoke} ────────────────────────────────────
 
 #[derive::orca_struct(args)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1157,9 +1062,6 @@ pub enum PluginCreateOutput {
     Plan(contract::plan::ExecutionPlan),
 }
 
-// Not intercepted by the generic gate: `invoke` reaches plugin verbs that are
-// reads or gate themselves, so an outer gate would plan a `docker.list` and hide
-// the plugin's own plan. Only `install` is gated, here.
 #[orca_tool(
     id = "18542d87-6fff-78a8-aab9-af965a7d2699",
     domain = "plugin",
@@ -1203,8 +1105,6 @@ async fn plugin_create(args: PluginCreateArgs, ctx: &ToolCtx) -> Result<PluginCr
     }
 }
 
-// ── plugin.invoke ──────────────────────────────────────────────────────────────
-
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginInvokeArgs {
@@ -1224,8 +1124,6 @@ pub struct PluginInvokeArgs {
     pub args: JsonRpcValue,
 }
 
-/// Parse a CLI `--args` string as a JSON object. Rejects non-object JSON so a
-/// plugin verb always receives a well-formed argument map.
 fn parse_json_object(s: &str) -> std::result::Result<JsonRpcValue, String> {
     let v: JsonRpcValue = serde_json::from_str(s).map_err(|e| format!("invalid JSON: {e}"))?;
     if !v.is_object() {
@@ -1243,18 +1141,6 @@ pub struct PluginInvokeOutput {
     pub result: JsonRpcValue,
 }
 
-/// Invoke a loaded plugin verb by name — the generic seam that makes plugin
-/// verbs reachable over the mesh. A client attached to one daemon cannot NAME a
-/// peer's dynamically-loaded plugin verbs (they register only on that peer's
-/// tool surface), but `plugin.invoke` is a static, `remote_ok` core tool present
-/// on every daemon. Call it with `peer: <host>` and the universal peer-dispatch
-/// stanza relays THIS tool to the peer, which runs it locally and dispatches the
-/// named verb through its own loaded-plugin registry. Discover verb names with
-/// `plugin.detail` / `plugin.list` (also `peer`-dispatchable).
-///
-/// Restricted to plugin-owned verbs: we verify a loaded plugin owns `tool`
-/// before dispatching, so this cannot be used to reach static core tools and
-/// bypass their own `remote_ok`/role gates.
 async fn plugin_invoke(args: PluginInvokeArgs, ctx: &ToolCtx) -> Result<PluginInvokeOutput> {
     let owned = plugin_loader::loaded_tool_defs()
         .iter()
@@ -1271,8 +1157,6 @@ async fn plugin_invoke(args: PluginInvokeArgs, ctx: &ToolCtx) -> Result<PluginIn
         result,
     })
 }
-
-// ── plugin.install ───────────────────────────────────────────────────────────
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
@@ -1332,16 +1216,6 @@ pub struct PluginInstallOutput {
     pub signed: bool,
 }
 
-/// Install a plugin. Two modes:
-///
-/// * `--file <path>` — **sideload**: spawn the executable and complete the
-///   `plugin-proto` wire handshake FIRST; only on a clean handshake copy it into
-///   the install dir under a deterministic name and register its tools live (no
-///   restart). On a handshake failure the install is refused and nothing is
-///   copied. `--name` is required and the handshake must declare it; without it
-///   the file is probed (no capabilities granted) and the error carries its
-///   declared name and the command to run.
-/// * `--name <catalog-name>` alone — auto-download from the catalog and install.
 async fn plugin_install(args: PluginInstallArgs, ctx: &ToolCtx) -> Result<PluginInstallOutput> {
     if let (None, Some(name)) = (&args.file, &args.name) {
         return install_from_catalog(
@@ -1389,10 +1263,6 @@ async fn plugin_install(args: PluginInstallArgs, ctx: &ToolCtx) -> Result<Plugin
         let dir = install_dir_in(&ctx.config.app_dir);
         check_sideload_name(&dir, name, args.replace)?;
 
-        // ── Spawn + handshake FIRST, from the source path — refuse before
-        //    touching the install dir. A failed handshake (including a declared
-        //    name other than `name`) returns the loader's clean error and
-        //    installs nothing.
         let report = plugin_loader::spawn_plugin_for_install(src, name, &ctx.config.env)
             .map_err(|e| handshake_failure(&format!("refusing to install {file}"), &e))?;
         apply_plugin_schema(&report);
@@ -1445,8 +1315,6 @@ fn persist_sideload(dir: &Path, src: &Path, software: &str) -> Result<PathBuf> {
     Ok(dest)
 }
 
-/// Refuse a sideload name that is reserved for core, or that would silently
-/// overwrite an installed plugin without `replace`.
 fn check_sideload_name(dir: &Path, name: &str, replace: bool) -> Result<()> {
     if !plugin_loader::is_valid_plugin_id(name) {
         bail!(
@@ -1660,8 +1528,6 @@ async fn activate_candidate(
     })
 }
 
-// ── plugin.update ────────────────────────────────────────────────────────────
-
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 #[derive(Debug)]
@@ -1723,18 +1589,11 @@ pub struct PluginUpdateOutput {
     pub load_error: Option<PluginLoadError>,
 }
 
-/// Whether a plugin update is available: an uninstalled plugin always is (the
-/// `--execute` would install it); an installed one only when `target` is
-/// strictly newer under the shared semver comparator.
 #[must_use]
 pub fn plugin_update_available(installed: Option<&str>, target: &str) -> bool {
     installed.is_none_or(|cur| system::update_state::is_update_available(cur, target))
 }
 
-/// Why an `--execute` leaves the installed plugin alone, or `None` to install.
-/// The same version is never reinstalled, and resolving "newest" never
-/// downgrades a newer local install (#751); an explicit `--version` is the
-/// operator choosing that tag, so a pinned downgrade still applies.
 fn plugin_update_skip(installed: Option<&str>, target: &str, pinned: bool) -> Option<String> {
     let cur = installed?;
     if system::update_state::is_update_available(cur, target) {
@@ -1828,19 +1687,10 @@ fn sideloaded_update_output(
     }
 }
 
-/// A dry run forwarded to a peer that ignores `dryRun` still only probes.
 const fn neutralize_plugin_update(args: &mut PluginUpdateArgs) {
     args.execute = false;
 }
 
-// Not intercepted by the GENERIC gate: this verb already implements dry-run by
-// default and its plan is richer than `ExecutionPlan::generic` could be — the
-// generic one carries `detailed: false` and no changes, so gating here would
-// REPLACE a real plan with an empty one. It still spells the opt-in `execute`,
-// which is the single fleet-wide name (#636). Migrating it to return a typed
-// `ExecutionPlan` is the follow-up; that needs the body to run in plan mode,
-// which the intercept-before-body gate cannot express. `dry_run_aware` routes
-// `dryRun: true` to its own plan path.
 #[orca_tool(
     id = "70cc8d12-ff1c-7b7d-b877-6ed9ab64c208",
     domain = "plugin",
@@ -1853,12 +1703,8 @@ const fn neutralize_plugin_update(args: &mut PluginUpdateArgs) {
 async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUpdateOutput> {
     let entry = find_catalog_entry(catalog_resolved(ctx).await, &args.name, false);
 
-    // Installed version from the live/on-disk registry join (same source as
-    // `plugin.list`). `None` when the plugin isn't installed on this host.
     let loaded = plugin_loader::loaded_plugins();
 
-    // Sideloaded plugin: present on disk but not in the catalog, so there is no
-    // release source to resolve. Skip cleanly rather than 404 on a phantom repo.
     let Some(entry) = entry else {
         return Ok(sideloaded_update_output(&args.name, &loaded));
     };
@@ -1869,12 +1715,6 @@ async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUp
         .map(|l| l.semver.clone());
     let load_error = load_error_here(ctx, &entry.target_software, installed_version.is_some());
 
-    // Deliberately NOT gated on the catalog `status` hint. That field is
-    // derived from a bounded window of recent releases, so it can miss an older
-    // matching release. Let release resolution below decide; it already fails
-    // honestly when no asset exists.
-
-    // Resolve-only: pick the target version WITHOUT downloading the asset.
     let target_version = crate::plugin_fetch::resolve_version(crate::plugin_fetch::PluginSource {
         name: &entry.target_software,
         repo_url: &entry.repo_url,
@@ -1888,7 +1728,6 @@ async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUp
     })
     .await?;
 
-    // An uninstalled plugin, or a strictly-newer target, is an available update.
     let update_available = plugin_update_available(installed_version.as_deref(), &target_version);
 
     let skip = plugin_update_skip(
@@ -1923,8 +1762,6 @@ async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUp
         });
     }
 
-    // Execute: run the same catalog install path `plugin.install` uses. A version
-    // omitted installs newest; a pinned `--version` installs that tag.
     let installed = install_from_catalog(
         CatalogInstall {
             name: &entry.name,
@@ -1952,19 +1789,6 @@ async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUp
     })
 }
 
-// ── plugin.serve_asset — delegate-on-miss holder side ────────────────────────
-//
-// Peer-dispatchable. A host whose `github_token` secret is empty calls this on
-// a paired member that DOES hold a token; the holder fetches the plugin
-// release asset from GitHub **for the caller's target triple**, verifies the
-// sha256, and returns the bytes base64-encoded for the JSON-only wire
-// transport. The token never leaves the holder. Mirrors
-// `system.serve_release` for the orca binary. See
-// [[github-token-proxy-delegate-on-miss]].
-
-// Wire stays snake_case for one release: delegated fetch crosses versions in
-// both directions, and a previous-release peer drops camelCase keys
-// (`repoUrl`, `assetB64`). camelCase is accepted.
 #[derive::camel_aliases]
 #[derive::orca_struct(args)]
 #[orca(description = "Args for [`plugin_serve_asset`].")]
@@ -1993,7 +1817,6 @@ pub struct PluginServeAssetArgs {
     pub prerelease: bool,
 }
 
-// Same one-release snake_case wire as `PluginServeAssetArgs`.
 #[derive::camel_aliases]
 #[derive(Serialize, Deserialize, JsonSchema, Default)]
 #[schemars(
@@ -2042,10 +1865,6 @@ async fn plugin_serve_asset(
     })
 }
 
-/// Delegate-on-miss (caller side): when this host has no `github_token`, ask a
-/// paired member that holds one to fetch the plugin asset for OUR triple.
-/// Returns the verified [`crate::plugin_fetch::FetchedPlugin`] as if fetched
-/// locally, or an error aggregating every candidate peer's failure.
 async fn delegate_plugin_fetch(
     entry: &CatalogEntry,
     version: Option<&str>,
@@ -2068,8 +1887,6 @@ async fn delegate_plugin_fetch(
         bail!(system::update::no_peer_message());
     }
 
-    // Surface a clear error if no transport is registered, rather than letting
-    // the macro-emitted peer_dispatch fail per-peer.
     ctx.service::<Arc<dyn RemoteExec>>()
         .context("no RemoteExec transport registered for delegate fetch")?;
 
@@ -2082,8 +1899,6 @@ async fn delegate_plugin_fetch(
             version: version.map(str::to_owned),
             prerelease: prereleases == crate::plugin_fetch::Prereleases::Include,
         };
-        // Setting ctx.peer triggers the macro-emitted peer_dispatch stanza in
-        // `plugin_serve_asset`, routing the call through RemoteExec to the peer.
         let peered = ctx.clone().with_peer(peer.peer_id.clone());
         let out = match plugin_serve_asset(args, &peered).await {
             Ok(o) => o,
@@ -2129,13 +1944,9 @@ async fn delegate_plugin_fetch(
     );
 }
 
-/// A human-facing asset label for logging when the real filename came from a
-/// peer (we know the name+triple but not the exact resolved version string yet).
 fn asset_label(name: &str, triple: &str) -> String {
     format!("{name}-<peer-served>-{triple}")
 }
-
-// ── plugin.delete{action=uninstall} ──────────────────────────────────────────
 
 #[derive::orca_struct(args)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -2254,8 +2065,6 @@ fn purge_plugin_data(
     Ok((revoked, dropped))
 }
 
-// ── plugin.file_fetch ─────────────────────────────────────────────────────────
-
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 #[derive(Debug)]
@@ -2368,29 +2177,20 @@ mod tests {
 
     #[test]
     fn plugin_update_available_gating() {
-        // Not installed → always an available update (execute installs it).
         assert!(plugin_update_available(None, "0.1.0"));
-        // Strictly newer target → available.
         assert!(plugin_update_available(Some("0.1.0"), "0.1.1"));
-        // Same version → no update.
         assert!(!plugin_update_available(Some("0.1.1"), "0.1.1"));
-        // Older target → no update (never a downgrade).
         assert!(!plugin_update_available(Some("0.2.0"), "0.1.9"));
     }
 
     #[test]
     fn plugin_update_skip_never_reinstalls_or_downgrades() {
-        // Not installed: install.
         assert_eq!(plugin_update_skip(None, "0.1.0", false), None);
-        // Strictly newer target: install.
         assert_eq!(plugin_update_skip(Some("0.1.0"), "0.1.1", false), None);
-        // Same version, pinned or not: nothing to do.
         assert!(plugin_update_skip(Some("0.1.1"), "0.1.1", false).is_some());
         assert!(plugin_update_skip(Some("0.1.1"), "v0.1.1", true).is_some());
-        // Catalog older than a local install (#751): never downgrade on "newest".
         let why = plugin_update_skip(Some("0.1.0"), "0.0.2-rc.3", false).expect("skipped");
         assert!(why.contains("newer than catalog"), "{why}");
-        // An explicit older `--version` is the operator's choice.
         assert_eq!(plugin_update_skip(Some("0.1.0"), "0.0.2-rc.3", true), None);
     }
 
@@ -2443,12 +2243,6 @@ mod tests {
         }
     }
 
-    // ── rejected-upgrade restore ──────────────────────────────────────────────
-    //
-    // Regression: `plugin.update` renamed the candidate over the installed
-    // binary, THEN handshook it, and on failure deleted the destination — so a
-    // tools this way to an artifact the handshake correctly refused.
-
     #[test]
     fn a_rejected_upgrade_puts_the_incumbent_back() {
         let dir = std::env::temp_dir().join(format!("orca-restore-{}", std::process::id()));
@@ -2456,8 +2250,6 @@ mod tests {
         let dest = dir.join("unraid");
         let backup = dir.join(".unraid.previous");
 
-        // State at the moment of a failed handshake: candidate already removed
-        // from `dest`, incumbent held aside.
         std::fs::write(&backup, b"incumbent-rc8").unwrap();
 
         let note = restore_incumbent(Some(backup.as_path()), &dest, "unraid", &OrcaEnv::default());
@@ -2465,8 +2257,6 @@ mod tests {
         assert!(dest.exists(), "incumbent must be back at the install path");
         assert_eq!(std::fs::read(&dest).unwrap(), b"incumbent-rc8");
         assert!(!backup.exists(), "backup is consumed by the restore");
-        // It cannot re-register here (not a real plugin binary), and the phrase
-        // must say so rather than imply the plugin is live.
         assert!(
             note.contains("restart the daemon"),
             "note must state it is on disk but not re-registered, got: {note}"
@@ -2476,7 +2266,6 @@ mod tests {
 
     #[test]
     fn a_rejected_fresh_install_has_nothing_to_restore() {
-        // No incumbent: removing the rejected artifact is correct and complete.
         let note = restore_incumbent(
             None,
             Path::new("/nonexistent/unraid"),
@@ -2488,15 +2277,11 @@ mod tests {
 
     #[test]
     fn asset_label_names_peer_served_artifact() {
-        // Peer-served fetches know name + triple but not the exact resolved
-        // version string, so the log label marks the provenance explicitly.
         assert_eq!(
             asset_label("sonarr", "x86_64-unknown-linux-musl"),
             "sonarr-<peer-served>-x86_64-unknown-linux-musl"
         );
     }
-
-    // ── install_filename ──────────────────────────────────────────────────────
 
     #[cfg(unix)]
     #[test]
@@ -2585,8 +2370,6 @@ mod tests {
         }
     }
 
-    // ── PluginLoadStatus serde ────────────────────────────────────────────────
-
     #[test]
     fn load_status_serializes_camel_case() {
         assert_eq!(
@@ -2603,8 +2386,6 @@ mod tests {
         );
     }
 
-    // ── build_plugin_list_rows ────────────────────────────────────────────────
-
     #[test]
     fn rows_preserve_catalog_order_and_status() {
         let catalog = vec![entry("jellyfin", "available"), entry("plex", "available")];
@@ -2615,7 +2396,6 @@ mod tests {
             build_plugin_list_rows(&catalog, &loaded_live, &on_disk, &LoadFailures::default());
         assert_eq!(rows.len(), 2);
 
-        // jellyfin: loaded live.
         assert_eq!(rows[0].name, "jellyfin");
         assert_eq!(rows[0].status, PluginLoadStatus::Loaded);
         assert_eq!(rows[0].installed_version.as_deref(), Some("1.2.3"));
@@ -2623,7 +2403,6 @@ mod tests {
         assert!(!rows[0].sideloaded);
         assert!(rows[0].catalog.is_some());
 
-        // plex: on disk but not loaded.
         assert_eq!(rows[1].name, "plex");
         assert_eq!(rows[1].status, PluginLoadStatus::InstalledNotLoaded);
         assert!(rows[1].installed_version.is_none());
@@ -2644,9 +2423,6 @@ mod tests {
 
     #[test]
     fn plugin_create_is_registered_remote_ok_and_admin() {
-        // The generic mesh seam (action=invoke) folds into `plugin.create`, which
-        // must be present, peer-dispatchable, and gated to admin (verb "create"
-        // is not read-shaped, so it default-denies).
         assert!(
             dispatch::remote_ok_names().contains(&"plugin.create"),
             "plugin.create must be in the remote_ok allowlist for mesh/exec"
@@ -2666,13 +2442,11 @@ mod tests {
     #[test]
     fn sideloaded_plugins_appended_sorted_and_deduped() {
         let catalog = vec![entry("jellyfin", "available")];
-        // "zzz" loaded live and on disk (dup); "aaa" only on disk.
         let loaded_live = vec![loaded("zzz")];
         let on_disk = vec!["zzz".to_owned(), "aaa".to_owned()];
 
         let rows =
             build_plugin_list_rows(&catalog, &loaded_live, &on_disk, &LoadFailures::default());
-        // jellyfin + aaa + zzz (deduped), sideloaded tail sorted.
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].name, "jellyfin");
         assert_eq!(rows[1].name, "aaa");
@@ -2686,16 +2460,12 @@ mod tests {
 
     #[test]
     fn catalog_names_are_never_sideloaded() {
-        // A catalog plugin present both in catalog and on disk must not also
-        // appear in the sideloaded tail.
         let catalog = vec![entry("docker", "available")];
         let on_disk = vec!["docker".to_owned()];
         let rows = build_plugin_list_rows(&catalog, &[], &on_disk, &LoadFailures::default());
         assert_eq!(rows.len(), 1);
         assert!(!rows[0].sideloaded);
     }
-
-    // ── install_dir / installed_software_on_disk (tempdir) ────────────────────
 
     #[test]
     fn install_dir_derives_from_orca_home() {
@@ -2713,8 +2483,6 @@ mod tests {
         let tmp = tempfile::TempDir::new().unwrap();
         let plugins = tmp.path().join("plugins");
         std::fs::create_dir_all(&plugins).unwrap();
-        // Executable plugin files are found by their bare name; a non-executable
-        // file (README) in the same dir is ignored.
         for name in ["jellyfin", "proxmox"] {
             let p = plugins.join(install_filename(name));
             std::fs::write(&p, b"x").unwrap();
@@ -2730,7 +2498,6 @@ mod tests {
     #[test]
     fn installed_software_on_disk_empty_when_no_dir() {
         let tmp = tempfile::TempDir::new().unwrap();
-        // plugins/ never created.
         assert!(installed_software_in(&install_dir_in(tmp.path())).is_empty());
     }
 
@@ -2869,16 +2636,13 @@ mod tests {
         std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert!(!is_executable_plugin(&plain));
 
-        assert!(!is_executable_plugin(tmp.path())); // a directory
+        assert!(!is_executable_plugin(tmp.path()));
     }
-
-    // ── CatalogEntry serde (camelCase) ────────────────────────────────────────
 
     #[test]
     fn catalog_entry_serializes_camel_case_keys() {
         let e = entry("jellyfin", "available");
         let json = serde_json::to_string(&e).unwrap();
-        // camelCase rename must be applied to the multi-word fields.
         assert!(json.contains("\"targetSoftware\":\"jellyfin\""), "{json}");
         assert!(
             json.contains("\"repoUrl\":\"https://github.com/argyle-labs/jellyfin\""),
@@ -2886,7 +2650,6 @@ mod tests {
         );
         assert!(json.contains("\"docsUrl\":"), "{json}");
         assert!(json.contains("\"status\":\"available\""), "{json}");
-        // snake_case aliases must NOT leak into the wire form.
         assert!(!json.contains("target_software"), "{json}");
         assert!(!json.contains("repo_url"), "{json}");
     }
@@ -2919,8 +2682,6 @@ mod tests {
         assert_eq!(back.status, original.status);
     }
 
-    // ── PluginLoadStatus deserialize (camelCase) ──────────────────────────────
-
     #[test]
     fn load_status_deserializes_camel_case() {
         let loaded: PluginLoadStatus = serde_json::from_str("\"loaded\"").unwrap();
@@ -2930,8 +2691,6 @@ mod tests {
         let inl: PluginLoadStatus = serde_json::from_str("\"installedNotLoaded\"").unwrap();
         assert_eq!(inl, PluginLoadStatus::InstalledNotLoaded);
     }
-
-    // ── PluginCreateAction / PluginDeleteAction serde ─────────────────────────
 
     #[test]
     fn create_action_serializes_snake_case() {
@@ -2958,8 +2717,6 @@ mod tests {
         assert_eq!(a, PluginDeleteAction::Uninstall);
     }
 
-    // ── PluginListRow::from_detail projection ─────────────────────────────────
-
     #[test]
     fn list_row_projects_detail_to_thin_shape() {
         let detail = PluginDetailOutput {
@@ -2977,14 +2734,11 @@ mod tests {
         let row = PluginListRow::from_detail(&detail);
         assert_eq!(row.name, "jellyfin");
         assert_eq!(row.installed_version.as_deref(), Some("9.9.9"));
-        // The heavy tools array collapses to a count on the thin row.
         assert_eq!(row.tool_count, 2);
         assert_eq!(row.status, PluginLoadStatus::Loaded);
         assert!(!row.sideloaded);
         assert!(row.catalog.is_some());
     }
-
-    // ── PluginListOutput skip_serializing_if on paging fields ─────────────────
 
     #[test]
     fn list_output_omits_absent_paging_fields() {
@@ -3011,8 +2765,6 @@ mod tests {
         assert!(json.contains("\"total\":7"), "{json}");
     }
 
-    // ── build_plugin_list_rows: extra edge cases ──────────────────────────────
-
     #[test]
     fn rows_empty_catalog_and_no_plugins_is_empty() {
         assert!(build_plugin_list_rows(&[], &[], &[], &LoadFailures::default()).is_empty());
@@ -3020,8 +2772,6 @@ mod tests {
 
     #[test]
     fn rows_sideloaded_loaded_only_not_on_disk() {
-        // A plugin loaded live but absent from disk still surfaces as a
-        // sideloaded row, carrying its live version + tools.
         let loaded_live = vec![loaded("thirdparty")];
         let rows = build_plugin_list_rows(&[], &loaded_live, &[], &LoadFailures::default());
         assert_eq!(rows.len(), 1);
@@ -3031,8 +2781,6 @@ mod tests {
         assert_eq!(rows[0].installed_version.as_deref(), Some("1.2.3"));
         assert!(rows[0].catalog.is_none());
     }
-
-    // ── async guard branches (no side effects reached) ────────────────────────
 
     fn guard_ctx(tmp: &tempfile::TempDir) -> ToolCtx {
         let mut ctx = ToolCtx::new(Arc::new(
@@ -3178,8 +2926,6 @@ mod tests {
     async fn invoke_unknown_verb_is_refused() {
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
-        // No loaded plugin owns this verb, so dispatch is refused before any
-        // plugin subprocess is touched.
         let args = PluginInvokeArgs {
             tool: "definitely-not-a-loaded-plugin.nope".to_owned(),
             args: serde_json::json!({}),
@@ -3210,8 +2956,6 @@ mod tests {
     async fn uninstall_reports_not_installed_for_unknown_plugin() {
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
-        // Fresh temp ORCA_HOME: nothing on disk, nothing loaded, so an unknown
-        // name is neither removed nor unloaded and the tool reports as much.
         let args = PluginUninstallArgs {
             action: PluginDeleteAction::Uninstall,
             name: "no-such-plugin-xyz".to_owned(),
@@ -3223,14 +2967,9 @@ mod tests {
         );
     }
 
-    // ── uninstall removes an on-disk artifact (removed_from_disk branch) ───────
-
     #[tokio::test]
     #[cfg(unix)]
     async fn uninstall_removes_on_disk_artifact() {
-        // A plugin file present in the install dir (but never loaded live) is
-        // removed from disk and the tool reports removed_from_disk=true /
-        // unloaded=false. No subprocess is spawned — pure filesystem side effect.
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         let dir = install_dir_in(tmp.path());
@@ -3258,8 +2997,6 @@ mod tests {
     #[tokio::test]
     #[cfg(unix)]
     async fn uninstall_trims_name_before_lookup() {
-        // The name is trimmed: a padded, on-disk plugin name still resolves and
-        // is removed (guards the `.trim()` + install_filename join path).
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         let dir = install_dir_in(tmp.path());
@@ -3283,12 +3020,8 @@ mod tests {
         assert!(!path.exists());
     }
 
-    // ── plugin_create install dispatch guards (pre-side-effect bails) ──────────
-
     #[tokio::test]
     async fn create_install_file_and_name_takes_the_sideload_path() {
-        // action=install forwards to plugin_install; --file plus --name is a
-        // sideload, so a missing file bails before any fetch or subprocess.
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         let args = PluginCreateArgs {
@@ -3312,8 +3045,6 @@ mod tests {
 
     #[tokio::test]
     async fn create_install_requires_file_or_name() {
-        // action=install with neither --file nor --name bails before touching
-        // the install dir or the network.
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         let args = PluginCreateArgs {
@@ -3337,8 +3068,6 @@ mod tests {
 
     #[tokio::test]
     async fn create_install_rejects_missing_file() {
-        // action=install --file <missing> bails at the is_file() guard, before
-        // any spawn/handshake.
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         let missing = tmp.path().join("nope-binary");
@@ -3363,8 +3092,6 @@ mod tests {
 
     #[tokio::test]
     async fn create_invoke_unknown_verb_is_refused() {
-        // action=invoke with a tool no loaded plugin owns is refused before any
-        // dispatch to a plugin subprocess.
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         let args = PluginCreateArgs {
@@ -3386,12 +3113,8 @@ mod tests {
         );
     }
 
-    // ── loaded catalog rows carry live compat ranges ──────────────────────────
-
     #[test]
     fn loaded_catalog_row_carries_compat_ranges() {
-        // A catalog entry that is loaded live must project the loader's compat
-        // ranges onto the row (target_compat / orca_compat), not just the version.
         let catalog = vec![entry("jellyfin", "available")];
         let live = vec![loaded("jellyfin")];
         let rows = build_plugin_list_rows(&catalog, &live, &[], &LoadFailures::default());
@@ -3401,15 +3124,12 @@ mod tests {
 
     #[test]
     fn not_loaded_catalog_row_has_no_compat_ranges() {
-        // A catalog entry with no live info leaves the compat ranges absent.
         let catalog = vec![entry("plex", "available")];
         let rows = build_plugin_list_rows(&catalog, &[], &[], &LoadFailures::default());
         assert!(rows[0].target_compat.is_none());
         assert!(rows[0].orca_compat.is_none());
         assert!(rows[0].tools.is_empty());
     }
-
-    // ── PluginListArgs / PluginInstallArgs defaults ───────────────────────────
 
     #[test]
     fn list_args_default_is_first_page_no_limit() {
@@ -3426,8 +3146,6 @@ mod tests {
         assert!(a.version.is_none());
         assert_eq!(a.prereleases, crate::plugin_fetch::Prereleases::Exclude);
     }
-
-    // ── output-struct serde (camelCase wire shapes) ───────────────────────────
 
     #[test]
     fn install_output_serializes_camel_case() {
@@ -3541,7 +3259,6 @@ mod tests {
 
     #[test]
     fn create_output_is_untagged_install_and_invoke() {
-        // The untagged enum serializes as the inner payload with no variant tag.
         let install = PluginCreateOutput::Install(PluginInstallOutput {
             software: "s".to_owned(),
             version: "1".to_owned(),
@@ -3601,11 +3318,8 @@ mod tests {
         let json = serde_json::to_string(&row).unwrap();
         assert!(json.contains("\"toolCount\":3"), "{json}");
         assert!(json.contains("\"status\":\"notInstalled\""), "{json}");
-        // The thin row must never carry the heavy tools array.
         assert!(!json.contains("\"tools\""), "{json}");
     }
-
-    // ── serve-asset arg/output serde ──────────────────────────────────────────
 
     #[test]
     fn serve_asset_args_omits_absent_version() {
@@ -3655,8 +3369,6 @@ mod tests {
 
     #[test]
     fn serve_asset_args_and_output_are_sent_snake_case() {
-        // Delegated plugin fetch crosses versions in both directions; a peer
-        // on the previous release reads only snake_case.
         let args = PluginServeAssetArgs {
             name: "sonarr".into(),
             repo_url: "https://github.com/argyle-labs/sonarr".into(),
@@ -3686,20 +3398,13 @@ mod tests {
         assert_eq!(camel.asset_b64, "YWJj");
     }
 
-    // ── plugin.delete registration + role gate ────────────────────────────────
-
     #[test]
     fn plugin_delete_is_registered_and_admin() {
-        // Uninstall is a destructive verb: it must default-deny to admin.
         assert_eq!(dispatch::required_role("plugin.delete"), Some("admin"));
     }
 
-    // ── parse_json_object: non-object scalars are rejected ─────────────────────
-
     #[test]
     fn parse_json_object_rejects_scalar_json() {
-        // Only a JSON object is a legal args payload; every scalar and null is
-        // refused so a caller can't smuggle a bare value where a map is required.
         for bad in ["1", "1.5", "true", "false", "null"] {
             assert!(
                 parse_json_object(bad).is_err(),
@@ -3710,7 +3415,6 @@ mod tests {
 
     #[test]
     fn parse_json_object_accepts_nested_object() {
-        // A nested object parses; the value round-trips through serialization.
         let parsed = parse_json_object(r#"{"a":{"b":[1,2]}}"#).expect("nested object parses");
         assert_eq!(
             serde_json::to_string(&parsed).unwrap(),
@@ -3718,12 +3422,8 @@ mod tests {
         );
     }
 
-    // ── asset_label: provenance framing ────────────────────────────────────────
-
     #[test]
     fn asset_label_frames_name_and_triple_with_peer_marker() {
-        // Empty components still produce the stable `<name>-<peer-served>-<triple>`
-        // shape — the label is a pure format, never a validation gate.
         assert_eq!(asset_label("", ""), "-<peer-served>-");
         assert_eq!(
             asset_label("jellyfin", "aarch64-apple-darwin"),
@@ -3731,13 +3431,8 @@ mod tests {
         );
     }
 
-    // ── build_plugin_list_rows: a catalog plugin loaded live but absent on disk ─
-
     #[test]
     fn catalog_row_loaded_live_without_on_disk_is_loaded_not_sideloaded() {
-        // A catalog entry loaded live (but not scanned from disk) is still a
-        // first-class catalog row — Loaded, carrying its live version, never
-        // relegated to the sideloaded tail.
         let catalog = vec![entry("jellyfin", "available")];
         let live = vec![loaded("jellyfin")];
         let rows = build_plugin_list_rows(&catalog, &live, &[], &LoadFailures::default());
@@ -3747,9 +3442,6 @@ mod tests {
         assert!(!rows[0].sideloaded);
         assert_eq!(rows[0].installed_version.as_deref(), Some("1.2.3"));
     }
-
-    // ── catalog cache + async tool bodies (network-free via seeded cache) ──────
-    //
 
     fn seed_catalog(ctx: &ToolCtx, entries: Vec<CatalogEntry>) {
         *PluginCatalog::for_ctx(ctx).slot() =
@@ -3977,10 +3669,6 @@ mod tests {
 
     #[tokio::test]
     async fn install_by_name_is_release_derived_not_status_gated() {
-        // Installability is release-derived: the catalog `status` (here
-        // "unreleased") is NOT consulted. Install proceeds to resolve the repo's
-        // actual release and fails only because "wip" publishes none — proven by
-        // the error naming the fetch of that repo, not a curated status gate.
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         seed_catalog(&ctx, vec![entry("wip", "unreleased")]);
@@ -4011,14 +3699,6 @@ mod tests {
 
     #[tokio::test]
     async fn update_is_release_derived_not_status_gated() {
-        // Mirrors `install_by_name_is_release_derived_not_status_gated`: update must
-        // not consult the catalog `status` hint either.
-        //
-        // Regression: update short-circuited on `status != "available"` with the note
-        // "is unreleased (no releases published); skipping". That note can be flatly
-        // false — syncthing had five published releases and was still refused on
-        // every host. Update now
-        // resolves the real release and fails only because "wip" publishes none.
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         seed_catalog(&ctx, vec![entry("wip", "unreleased")]);
@@ -4049,8 +3729,6 @@ mod tests {
 
     #[tokio::test]
     async fn update_sideloaded_plugin_not_in_catalog_skips_cleanly() {
-        // A plugin absent from the catalog is sideloaded: no release source to
-        // resolve. `plugin.update` must skip cleanly rather than 404 or error out.
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         seed_catalog(&ctx, vec![entry("known", "available")]);
@@ -4080,9 +3758,6 @@ mod tests {
 
     #[tokio::test]
     async fn update_available_plugin_takes_resolve_path() {
-        // An `available` entry is NOT short-circuited: it proceeds to resolve the
-        // repo's release and fails only because the fake repo publishes none —
-        // proven by the error naming the resolve of that repo, not a skip note.
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         seed_catalog(&ctx, vec![entry("released-xyz", "available")]);
@@ -4108,9 +3783,6 @@ mod tests {
 
     #[tokio::test]
     async fn delegate_plugin_fetch_bails_when_no_paired_peers() {
-        // With a fresh temp ORCA_HOME the peer db is empty, so delegate-on-miss
-        // has no member to relay the fetch to and must fail with actionable
-        // guidance rather than attempting any RemoteExec dispatch.
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         db::with_db_path(tmp.path().join("orca.db"), async {
@@ -4135,9 +3807,6 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn scan_and_load_ignores_non_executable_dir_contents() {
-        // The install dir exists but holds only a non-executable file (a stray
-        // README). `scan_and_load` must read the dir, skip the non-plugin file,
-        // and return empty lists without ever attempting a spawn.
         let tmp = tempfile::TempDir::new().unwrap();
         let plugins = tmp.path().join("plugins");
         std::fs::create_dir_all(&plugins).unwrap();
@@ -4153,11 +3822,6 @@ mod tests {
 
     #[tokio::test]
     async fn delegate_plugin_fetch_bails_when_no_remote_exec_transport() {
-        // A paired member exists, so delegate-on-miss gets past the no-member
-        // guard.
-        // The guard_ctx has no RemoteExec service registered, so the function must
-        // bail at the transport check — before any per-peer wire dispatch — rather
-        // than letting the macro-emitted peer_dispatch fail opaquely per peer.
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
 
@@ -4201,8 +3865,6 @@ mod tests {
         .await;
     }
 
-    // ── apply_plugin_schema: real db materialization + no-op branch ────────────
-
     fn report_with_schema(
         software: &str,
         schema: Option<plugin_toolkit::abi::SchemaDecl>,
@@ -4238,9 +3900,6 @@ mod tests {
 
     #[test]
     fn apply_plugin_schema_materializes_declared_table() {
-        // A plugin that declares a table has it materialized as a real SQL table
-        // in its namespace (`plug__<ns>__<table>`), reachable via the typed db-op
-        // surface — a List on the fresh table returns cleanly with no rows.
         let tmp = tempfile::tempdir().unwrap();
         let _ctx = guard_ctx(&tmp);
         db::with_thread_db_path(&tmp.path().join("orca.db"), || {
@@ -4287,13 +3946,10 @@ mod tests {
 
     #[test]
     fn apply_plugin_schema_is_noop_for_empty_declaration() {
-        // A plugin that declares no tables is a clean no-op: apply touches the db
-        // for nothing, so no `plug__%` table is ever created.
         let tmp = tempfile::tempdir().unwrap();
         let _ctx = guard_ctx(&tmp);
 
         db::with_thread_db_path(&tmp.path().join("orca.db"), || {
-            // Default SchemaDecl has an empty tables vec → early return before any db.
             apply_plugin_schema(&report_with_schema("covempty", None));
 
             let conn = db::open_default().expect("open pinned db");
@@ -4339,9 +3995,6 @@ mod tests {
         )
         .await
         .unwrap_err();
-        // The alias resolved to the catalog entry and install proceeded to the
-        // release fetch (release-derived), targeting the aliased repo — proven by
-        // the error naming that repo rather than a catalog-miss or status gate.
         let msg = format!("{err:#}");
         assert!(
             !msg.contains("not a valid plugin name"),

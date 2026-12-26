@@ -6,10 +6,8 @@ use plugin_toolkit::service::{self, BackupArtifact};
 
 use super::provider::{BackupOutcome, BackupProvider};
 
-/// Sidecar file (inside the payload dir) holding the produced [`BackupArtifact`].
 const SIDECAR: &str = "service-artifact.json";
 
-/// The `service` backup kind.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ServiceKindProvider;
 
@@ -29,8 +27,6 @@ impl BackupProvider for ServiceKindProvider {
         "Service backends"
     }
 
-    /// One instance per registered service backend (its provider name). Reading
-    /// the in-process registry can't fail, so this is always `Ok`.
     fn instances(&self) -> Result<Vec<String>> {
         Ok(service::backends()
             .iter()
@@ -38,13 +34,6 @@ impl BackupProvider for ServiceKindProvider {
             .collect())
     }
 
-    /// Files service backups under the generic `services/<name>` category. This
-    /// bridge is runtime-AGNOSTIC on purpose: core must not label backups with a
-    /// specific runtime/manager (`docker`, `podman`, `lxc`, `proxmox`) — those
-    /// names belong to the runtime/manager IMPLEMENTATIONS
-    /// ([[orca-core-generic-plugins-expose-functionality]]). When a runtime plugin
-    /// registers its own richer backup KIND, IT declares the specific layout
-    /// (e.g. `containers/docker/<name>`).
     fn layout(&self, instance: &str) -> Vec<String> {
         vec!["services".to_owned(), instance.to_owned()]
     }
@@ -101,12 +90,6 @@ impl BackupProvider for ServiceKindProvider {
     }
 }
 
-/// The runtime and backup method registered for `instance`, if it is registered.
-///
-/// `(None, None)` means "not registered", and the backend then falls back to its
-/// own first declared runtime and the auto-selected method — the same behaviour
-/// this bridge had when nothing could be registered at all, so an unregistered
-/// instance is no worse off than before.
 fn backup_inputs(
     instance: &str,
 ) -> (
@@ -131,9 +114,6 @@ fn backup_inputs(
     (runtime, method)
 }
 
-/// Copy the artifact's file into `payload_dir` (when it is a readable local file)
-/// and write the typed sidecar. A staged file's sidecar `path` is the bare
-/// filename; a non-file artifact keeps its original locator.
 fn stage_artifact(payload_dir: &Path, artifact: &BackupArtifact) -> Result<()> {
     let mut stored = artifact.clone();
     let src = Path::new(&artifact.path);
@@ -149,8 +129,6 @@ fn stage_artifact(payload_dir: &Path, artifact: &BackupArtifact) -> Result<()> {
     write_sidecar(payload_dir, &stored)
 }
 
-/// Reconstruct the artifact for restore: read the sidecar, and if its `path` is a
-/// file staged in `payload_dir`, re-anchor it to that absolute path.
 fn load_artifact(payload_dir: &Path) -> Result<BackupArtifact> {
     let mut artifact = read_sidecar(payload_dir)?;
     let staged = payload_dir.join(&artifact.path);
@@ -198,20 +176,17 @@ mod tests {
     #[test]
     fn stage_copies_file_and_load_reanchors() {
         let tmp = tempfile::tempdir().unwrap();
-        // A real artifact tarball on disk.
         let art_src = tmp.path().join("sonarr-main-123.tar.gz");
         std::fs::write(&art_src, b"tar").unwrap();
         let payload = tmp.path().join("payload");
         std::fs::create_dir_all(&payload).unwrap();
 
         stage_artifact(&payload, &artifact(art_src.to_str().unwrap())).unwrap();
-        // The tarball is copied in, and the sidecar stores the bare filename.
         assert!(payload.join("sonarr-main-123.tar.gz").exists());
         let sidecar = read_sidecar(&payload).unwrap();
         assert_eq!(sidecar.path, "sonarr-main-123.tar.gz");
         assert_eq!(sidecar.checksum, "sha256:abc");
 
-        // Restore re-anchors the bare filename to the staged absolute path.
         let loaded = load_artifact(&payload).unwrap();
         assert_eq!(
             loaded.path,
@@ -224,7 +199,6 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let payload = tmp.path().join("payload");
         std::fs::create_dir_all(&payload).unwrap();
-        // A PBS-style locator that is not a local file.
         stage_artifact(&payload, &artifact("pbs:ct/100/2026-07-31")).unwrap();
         let loaded = load_artifact(&payload).unwrap();
         assert_eq!(loaded.path, "pbs:ct/100/2026-07-31");
@@ -238,10 +212,6 @@ mod tests {
 
     #[test]
     fn instances_reflect_registry() {
-        // No service backends are registered in the unit-test process.
-        // Delegation against a real ServiceBackend needs a full backend impl
-        // (workload_spec + WorkloadSpec) — impractical here; covered by the
-        // service crate's own tests. See module LIMITATION note.
         assert!(ServiceKindProvider::new().instances().unwrap().is_empty());
     }
 }

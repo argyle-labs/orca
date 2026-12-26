@@ -1,20 +1,7 @@
-//! Pure state for the log viewer: parsing, filtering, selection.
-//!
-//! Kept free of ratatui and of any terminal so the rules that decide WHAT the
-//! operator sees are testable without a tty. The render half owns only layout.
-
 use std::collections::BTreeMap;
 
-/// Severities, ordered most to least severe. The order is the display order of
-/// the level toggles and the meaning of "minimum level".
 pub const LEVELS: [&str; 5] = ["ERROR", "WARN", "INFO", "DEBUG", "TRACE"];
 
-/// One log line, parsed as far as it will go.
-///
-/// `raw` is always the original bytes of the line. Everything else is
-/// best-effort: the daemon writes JSON, but a panic message or a stray
-/// `println!` lands in the same file, and a viewer that drops what it cannot
-/// parse hides exactly the lines an operator is hunting for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Record {
     pub raw: String,
@@ -22,14 +9,10 @@ pub struct Record {
     pub level: Option<String>,
     pub target: Option<String>,
     pub message: String,
-    /// Remaining top-level JSON fields, for the detail pane. Ordered so the
-    /// pane is stable between frames rather than reshuffling per render.
     pub fields: BTreeMap<String, String>,
 }
 
 impl Record {
-    /// Parse one line. Never fails: an unparseable line becomes a `Record`
-    /// whose `message` is the whole line and whose level is `None`.
     #[must_use]
     pub fn parse(raw: &str) -> Self {
         let raw = raw.trim_end_matches(['\n', '\r']).to_owned();
@@ -49,8 +32,6 @@ impl Record {
             if matches!(k.as_str(), "timestamp" | "level" | "target" | "message") {
                 continue;
             }
-            // Strings unquoted; everything else compact JSON. A nested span
-            // object is more useful rendered than elided.
             let rendered = v.as_str().map_or_else(|| v.to_string(), str::to_owned);
             fields.insert(k.clone(), rendered);
         }
@@ -64,8 +45,6 @@ impl Record {
         }
     }
 
-    /// `HH:MM:SS` out of an RFC3339 timestamp, for the narrow time column.
-    /// Falls back to whatever is there when it does not look like RFC3339.
     #[must_use]
     pub fn short_time(&self) -> &str {
         let Some(t) = &self.timestamp else {
@@ -80,24 +59,11 @@ impl Record {
     }
 }
 
-/// Which lines the operator currently wants to see.
-///
-/// Levels and targets are explicit allow-sets rather than a minimum-severity
-/// scalar: the question "show me only the mesh warnings" is a two-axis filter,
-/// and a single threshold cannot express it.
 #[derive(Debug, Clone)]
 pub struct Filters {
-    /// Enabled severities. A record with no parseable level is governed by
-    /// `show_unlevelled`, not by this set.
     pub levels: BTreeMap<String, bool>,
-    /// Disabled targets. Absent = enabled, so a target first seen mid-stream
-    /// shows up rather than being silently filtered out.
     pub muted_targets: BTreeMap<String, bool>,
-    /// Case-insensitive substring over the raw line. Empty = no search.
     pub search: String,
-    /// Whether lines that parsed no level are kept. Default true: panics and
-    /// raw stderr have no level, and they are the most important lines in the
-    /// file.
     pub show_unlevelled: bool,
 }
 
@@ -133,9 +99,6 @@ impl Filters {
         *e = !*e;
     }
 
-    /// Turn every level back on, unmute every target, clear the search.
-    /// One key back to "show me everything" — a viewer you can filter into a
-    /// corner with no way out is worse than no filter.
     pub fn reset(&mut self) {
         *self = Self::default();
     }
@@ -155,8 +118,6 @@ impl Filters {
         self.search.is_empty() || r.raw.to_lowercase().contains(&self.search.to_lowercase())
     }
 
-    /// True when anything is filtered out — drives the "FILTERED" marker, so
-    /// an operator never mistakes a filtered view for a quiet system.
     #[must_use]
     pub fn is_narrowed(&self) -> bool {
         !self.search.is_empty()
@@ -166,7 +127,6 @@ impl Filters {
     }
 }
 
-/// Indices of the records that pass, in order.
 #[must_use]
 pub fn visible(records: &[Record], f: &Filters) -> Vec<usize> {
     records
@@ -190,8 +150,6 @@ pub fn targets_by_volume(records: &[Record]) -> Vec<(String, usize)> {
     v
 }
 
-/// Clamp a selection into a list of `len` items, keeping it on the last item
-/// when the list shrinks underneath it.
 #[must_use]
 pub fn clamp_selection(sel: usize, len: usize) -> usize {
     if len == 0 { 0 } else { sel.min(len - 1) }
@@ -210,14 +168,12 @@ mod tests {
         assert_eq!(r.level.as_deref(), Some("WARN"));
         assert_eq!(r.target.as_deref(), Some("orca::serve::middleware"));
         assert!(r.message.starts_with("cookie session present"));
-        // Extra fields survive for the detail pane, including the nested span.
         assert_eq!(&r.fields["path"], "/api/mcp/catalog");
         assert!(r.fields["span"].contains("request"));
     }
 
     #[test]
     fn a_line_that_is_not_json_is_kept_whole_not_dropped() {
-        // A panic does not arrive as JSON, and it is the line that matters most.
         let r = Record::parse("thread 'main' panicked at src/lib.rs:42");
         assert_eq!(r.message, "thread 'main' panicked at src/lib.rs:42");
         assert_eq!(r.level, None);
@@ -244,8 +200,6 @@ mod tests {
 
     #[test]
     fn a_target_unseen_at_startup_is_visible_when_it_first_appears() {
-        // Muting is an explicit deny-set precisely so a target that only shows
-        // up once the daemon reaches some code path is not invisible.
         let f = Filters::default();
         let r = Record::parse(r#"{"level":"INFO","target":"orca::brand::new","message":"x"}"#);
         assert!(f.matches(&r));
@@ -268,8 +222,6 @@ mod tests {
     #[test]
     fn search_is_case_insensitive_and_spans_the_whole_raw_line() {
         let recs = vec![Record::parse(REAL)];
-        // Matches a field value, not just the message — an operator searching
-        // for a path or a correlation id expects it to hit.
         let mut f = Filters {
             search: "API/MCP".into(),
             ..Default::default()

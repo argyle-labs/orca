@@ -66,8 +66,6 @@ pub use sequence::{
     SparsePolicy, sequence_gaps,
 };
 
-// ── Domain model ─────────────────────────────────────────────────────────────
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[schemars(
@@ -84,7 +82,6 @@ pub enum MediaType {
 }
 
 impl MediaType {
-    /// Canonical wire string (matches `#[serde(rename_all = "snake_case")]`).
     #[must_use]
     pub const fn as_str(&self) -> &'static str {
         match self {
@@ -127,15 +124,12 @@ impl MediaRole {
     description = "Capability strings a backend advertises (domain-interpreted). Carries both the role markers and the concrete verbs; the media crate parses them off `BackendDef::capabilities`. Role markers (`DownloadedBy`/`ServedBy`) double as capabilities so a backend's role set is derivable from `capabilities()` alone, mirroring how the `web` domain rides existing `BackendDef` axes with no new ABI field."
 )]
 pub enum MediaCapability {
-    // Role markers.
     DownloadedBy,
     ServedBy,
-    // served_by verbs.
     #[schemars(description = "Return reachable base URL(s) for device setup.")]
     Url,
     #[schemars(description = "Return per-user credentials (orca-managed) for device setup.")]
     Credentials,
-    // Shared library verbs.
     #[schemars(description = "Enumerate the backend's library for this media type.")]
     List,
     #[schemars(description = "Free-text search (acquisition or library lookup).")]
@@ -188,8 +182,6 @@ pub enum MediaCapability {
     Parity,
 }
 
-/// Previous name of [`MediaCapability`], kept until every out-of-tree plugin
-/// has been rebuilt against the new name.
 pub type Capability = MediaCapability;
 
 impl MediaCapability {
@@ -263,8 +255,6 @@ pub enum SignInStep {
     AddCatalog { path: String },
 }
 
-/// Previous name of [`MediaProvider`], kept until every out-of-tree plugin
-/// has been rebuilt against the new name.
 pub type Provider = MediaProvider;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -326,14 +316,6 @@ pub struct MediaMutation {
     pub message: Option<String>,
 }
 
-// ── Path invalidation: the acquirer→server seam ──────────────────────────────
-//
-// An acquirer replacing a file with a PROPER/REPACK release leaves every library
-// server pointing at the old name — the bytes are there, the row is stale, and
-// playback dies with `Error opening input: No such file or directory`. The
-// acquirer is the only component that knows the path changed, so it must say so;
-// this is that message, travelling the `served_by` half of the capability graph.
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[schemars(
@@ -362,9 +344,6 @@ impl PathChange {
     }
 }
 
-// Sent daemon -> plugin. Wire stays snake_case until every media plugin is
-// re-released: an older plugin drops `externalIds`/`oldPath`/`newPath` and
-// rescans nothing. camelCase is accepted.
 #[derive::camel_aliases]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(
@@ -394,9 +373,6 @@ pub struct RescanTarget {
 }
 
 impl RescanTarget {
-    /// True when at least one locator is present. A target with neither cannot
-    /// name an item, so fanning it out would degrade into a full-library refresh
-    /// on every backend — exactly what this seam exists to avoid.
     #[must_use]
     pub const fn is_addressable(&self) -> bool {
         !self.external_ids.is_empty() || self.old_path.is_some() || self.new_path.is_some()
@@ -420,16 +396,6 @@ pub struct RescanOutcome {
     #[schemars(description = "Non-fatal failure from this one backend.")]
     pub error: Option<String>,
 }
-
-// ── Media unit: the convergence object ───────────────────────────────────────
-//
-// A MediaUnit is the canonical identity of a piece of media plus EVERYTHING about
-// it: what it is (identity), its concrete variants (variants — resolutions,
-// formats, subtitle/audio tracks), where the bytes live (locations), and who
-// serves it and how (sources — an app stream and/or a raw file over SMB/NFS).
-// This is the convergence of the media-server, storage, and series layers into
-// one holistic object. A movie + its subtitles is ONE unit; a 4K + a 1080p copy
-// is ONE unit; the same title served by Plex AND over NFS is ONE unit.
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[schemars(
@@ -679,7 +645,6 @@ fn absorb(u: &mut MediaUnit, p: MediaUnit) {
     push_new(&mut u.served_by, p.served_by);
 }
 
-/// Errors a media backend op can produce.
 #[derive(Debug, Error)]
 pub enum MediaError {
     #[error("transport error: {0}")]
@@ -692,20 +657,13 @@ pub enum MediaError {
     Other(String),
 }
 
-// ── Adapter trait ─────────────────────────────────────────────────────────────
-
 #[orca_async]
 pub trait MediaBackend: Send + Sync {
-    /// App identity (`audiobookshelf`). Registry key is `(name, media_type)`.
     fn name(&self) -> &str;
-    /// The media type this registration handles.
     fn media_type(&self) -> MediaType;
-    /// Capabilities advertised (includes the role markers).
     fn capabilities(&self) -> Vec<MediaCapability>;
-    /// Non-secret base endpoint for display.
     fn endpoint(&self) -> String;
 
-    /// Roles derived from capabilities (the role markers).
     fn roles(&self) -> Vec<MediaRole> {
         let mut r = Vec::new();
         let caps = self.capabilities();
@@ -722,7 +680,6 @@ pub trait MediaBackend: Send + Sync {
         self.capabilities().contains(&cap)
     }
 
-    /// Descriptor row for the list view. Default builds it from the accessors.
     fn provider(&self) -> MediaProvider {
         MediaProvider {
             name: self.name().to_owned(),
@@ -738,15 +695,12 @@ pub trait MediaBackend: Send + Sync {
         Vec::new()
     }
 
-    // ── served_by verbs ──
-    /// Reachable URL(s) for device setup.
     async fn url(&self) -> Result<MediaUrl, MediaError> {
         Err(MediaError::Unsupported(
             self.name().into(),
             MediaCapability::Url,
         ))
     }
-    /// Per-user credentials (orca-managed) for device setup.
     async fn credentials(&self, _user: &str) -> Result<MediaCredentials, MediaError> {
         Err(MediaError::Unsupported(
             self.name().into(),
@@ -754,7 +708,6 @@ pub trait MediaBackend: Send + Sync {
         ))
     }
 
-    // ── library / acquisition verbs ──
     async fn list(&self) -> Result<Vec<MediaItem>, MediaError> {
         Err(MediaError::Unsupported(
             self.name().into(),
@@ -790,11 +743,6 @@ pub trait MediaBackend: Send + Sync {
         ))
     }
 
-    /// This backend's partial [`MediaUnit`] view: the units it knows about, each
-    /// carrying the identity, variants, and sources THIS backend can see.
-    /// Core merges these across all backends (see [`merge_units`]) into canonical
-    /// units. A media server contributes its stream sources + metadata identity;
-    /// a storage backend would contribute file locations + a `FileShare` source.
     async fn units(&self) -> Result<Vec<MediaUnit>, MediaError> {
         Err(MediaError::Unsupported(
             self.name().into(),
@@ -802,9 +750,6 @@ pub trait MediaBackend: Send + Sync {
         ))
     }
 
-    /// Re-read ONE item whose path an acquirer just mutated. A `served_by` verb:
-    /// the server locates the item by whichever locator in [`RescanTarget`] it
-    /// understands and refreshes just that item, never the whole library.
     async fn rescan(&self, _target: &RescanTarget) -> Result<MediaMutation, MediaError> {
         Err(MediaError::Unsupported(
             self.name().into(),
@@ -913,19 +858,13 @@ pub trait MediaBackend: Send + Sync {
     }
 }
 
-// ── Process-global registry ─────────────────────────────────────────────────
-
 static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn MediaBackend>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
-/// Registry key: an app is identified per media type, so `(name, media_type)` is
-/// the identity — plex registers separately for movies, tv, and music.
 fn same_identity(a: &dyn MediaBackend, name: &str, ty: MediaType) -> bool {
     a.name() == name && a.media_type() == ty
 }
 
-/// Register a media backend. Re-registering the same `(name, media_type)`
-/// replaces the entry so a reload doesn't duplicate providers.
 pub fn register_backend(backend: Arc<dyn MediaBackend>) {
     let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let (name, ty) = (backend.name().to_owned(), backend.media_type());
@@ -936,7 +875,6 @@ pub fn register_backend(backend: Arc<dyn MediaBackend>) {
     }
 }
 
-/// Snapshot of every registered backend.
 pub fn backends() -> Vec<Arc<dyn MediaBackend>> {
     GLOBAL
         .read()
@@ -944,7 +882,6 @@ pub fn backends() -> Vec<Arc<dyn MediaBackend>> {
         .clone()
 }
 
-/// Look up a single backend by `(name, media_type)`.
 pub fn backend(name: &str, media_type: MediaType) -> Option<Arc<dyn MediaBackend>> {
     GLOBAL
         .read()
@@ -954,8 +891,6 @@ pub fn backend(name: &str, media_type: MediaType) -> Option<Arc<dyn MediaBackend
         .cloned()
 }
 
-/// Deregister every backend registered under `name` (across all media types),
-/// the unload path a plugin's domain-registration needs. Returns count removed.
 pub fn deregister_backend(name: &str) -> usize {
     let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
@@ -963,13 +898,11 @@ pub fn deregister_backend(name: &str) -> usize {
     before - g.len()
 }
 
-/// Descriptor rows for every registered provider — the `media.list` view.
 #[must_use]
 pub fn providers() -> Vec<MediaProvider> {
     backends().iter().map(|b| b.provider()).collect()
 }
 
-/// Backends that DOWNLOAD `media_type` — the `downloadedBy` half of `media.detail`.
 #[must_use]
 pub fn downloaders_for(media_type: MediaType) -> Vec<Arc<dyn MediaBackend>> {
     backends()
@@ -978,7 +911,6 @@ pub fn downloaders_for(media_type: MediaType) -> Vec<Arc<dyn MediaBackend>> {
         .collect()
 }
 
-/// Backends that SERVE `media_type` — the `servedBy` half of `media.detail`.
 #[must_use]
 pub fn servers_for(media_type: MediaType) -> Vec<Arc<dyn MediaBackend>> {
     backends()
@@ -1000,10 +932,6 @@ pub struct StaleRow {
 }
 
 impl StaleRow {
-    /// The [`RescanTarget`] that repairs this row, for feeding straight into
-    /// [`notify_path_invalidated`]. `Deleted` rather than `Replaced`: the file is
-    /// gone with no successor known, so the server must drop or re-locate the
-    /// item, not re-read a path that will fail again.
     #[must_use]
     pub fn as_rescan_target(&self) -> RescanTarget {
         RescanTarget {
@@ -1016,29 +944,11 @@ impl StaleRow {
     }
 }
 
-/// Find library rows pointing at files that no longer exist.
-///
-/// The counterpart to [`notify_path_invalidated`]: that one is *pushed* by an
-/// acquirer at the moment it mutates a file, which catches everything going
-/// forward but nothing already broken. This is the *sweep* for the backlog, and
-/// for the cases no acquirer ever announced — a hand-deleted file, a failed
-/// import, a share that vanished mid-write.
-///
-/// `exists` is injected rather than calling the filesystem, because paths here
-/// are **backend-local**: a containerised server's `/media/x.mkv` need not
-/// resolve in orca's namespace, so only the owning backend can judge existence.
-/// It also makes the classification testable without a filesystem.
-///
-/// Rows with no path are skipped, never reported. [`MediaItem::path`] is `None`
-/// for every backend that addresses items by id, and treating unknown as missing
-/// would flag an entire healthy library.
 pub fn stale_library_rows(items: &[MediaItem], exists: impl Fn(&str) -> bool) -> Vec<StaleRow> {
     items
         .iter()
         .filter_map(|i| {
             let path = i.path.as_deref()?;
-            // A blank path is malformed data, not a missing file. Reporting it as
-            // stale would send an operator hunting for a file that was never named.
             if path.trim().is_empty() || exists(path) {
                 return None;
             }
@@ -1051,18 +961,6 @@ pub fn stale_library_rows(items: &[MediaItem], exists: impl Fn(&str) -> bool) ->
         .collect()
 }
 
-/// THE path-invalidation event: an acquirer mutated a file, so tell everyone who
-/// serves this media type to re-read that one item.
-///
-/// This is deliberately a fan-out over the capability graph rather than per-app
-/// webhook wiring — `served_by` ∧ [`MediaCapability::Rescan`] already names exactly the
-/// set that needs telling, so a new library server opts in by advertising the
-/// capability and no acquirer changes. `downloaded_by`-only backends are never
-/// asked: an acquirer holds no library rows to invalidate.
-///
-/// Failures are collected, never propagated. One unreachable server must not stop
-/// the others from being told, and an empty result (nothing registered, or nothing
-/// advertising `Rescan`) is a legitimate success.
 pub async fn notify_path_invalidated(
     media_type: MediaType,
     target: &RescanTarget,
@@ -1089,8 +987,6 @@ pub async fn notify_path_invalidated(
     }
     out
 }
-
-// ── Host-side loaded-plugin proxy + FFI seam (in-process only) ────────────────
 
 #[cfg(feature = "in-process")]
 pub type InvokeThunk = Arc<
@@ -1176,9 +1072,6 @@ fn parse_capability(s: &str) -> Result<MediaCapability, MediaError> {
     }
 }
 
-/// A [`MediaBackend`] backed by a subprocess plugin reached over the JSON-proxy
-/// wire. Each async trait method serializes its args, offloads the synchronous
-/// [`InvokeThunk`] onto `spawn_blocking`, and deserializes the JSON result.
 #[cfg(feature = "in-process")]
 struct MediaProxy {
     name: String,
@@ -1359,8 +1252,6 @@ impl MediaBackend for MediaProxy {
     }
 }
 
-// ── Wire-arg structs (shared by proxy encode + dispatch decode) ───────────────
-
 #[derive(Serialize, Deserialize)]
 struct CredentialsArgs {
     user: String,
@@ -1382,8 +1273,6 @@ struct FixMatchArgs {
     item_id: String,
     target_ref: String,
 }
-/// Wrapped rather than passed bare so the op can grow siblings (e.g. a `reason`)
-/// without breaking already-deployed plugins.
 #[derive(Serialize, Deserialize)]
 struct RescanArgs {
     target: RescanTarget,
@@ -1490,8 +1379,6 @@ mod merge_tests {
         assert!(serde_json::from_value::<MediaCredentials>(v("github_token")).is_err());
     }
 
-    /// `source_by` doubles as the contributing server name, mirroring how the
-    /// unit fan-out tags each partial with the backend that produced it.
     fn unit(title: &str, src: &str, id: &str, source_by: &str) -> MediaUnit {
         MediaUnit {
             media_type: MediaType::Movies,
@@ -1531,9 +1418,6 @@ mod merge_tests {
 
     #[test]
     fn divergent_id_formats_converge_to_one_unit() {
-        // Same movie, two backends: `IMDB`/bare digits vs `imdb`/tt-prefixed.
-        // Pre-#409 these keyed differently and fragmented into two units; now
-        // they canonicalize to the same key and merge, unioning both sources.
         let merged = merge_units(vec![
             unit("The Matrix", "IMDB", "0133093", "plex"),
             unit("the matrix", "imdb", "tt0133093", "jellyfin"),
@@ -1546,9 +1430,6 @@ mod merge_tests {
 
     #[test]
     fn role_contributors_union_across_backends() {
-        // Level 2 of the served-by/downloaded-by relation: multi-provider per role
-        // is normal, so contributors union rather than first-wins — and a repeated
-        // contributor must not duplicate.
         let mut acquired = unit("The Matrix", "imdb", "tt0133093", "plex");
         acquired.served_by.clear();
         acquired.downloaded_by = vec!["radarr".into()];
@@ -1565,8 +1446,6 @@ mod merge_tests {
 
     #[test]
     fn contributors_stay_empty_when_untagged() {
-        // Empty is a legitimate answer (nothing holds it yet) — never an error,
-        // and the fields are skipped on the wire rather than emitted as `[]`.
         let mut u = unit("Nobody's Copy", "imdb", "tt0000001", "plex");
         u.served_by.clear();
         let merged = merge_units(vec![u]);
@@ -1583,8 +1462,6 @@ mod rescan_tests {
     use super::*;
     use std::sync::Mutex;
 
-    /// Records whether `rescan` was called, so a test can assert a backend was
-    /// SKIPPED rather than merely that it returned nothing.
     struct Spy {
         name: &'static str,
         media_type: MediaType,
@@ -1639,7 +1516,6 @@ mod rescan_tests {
         }
     }
 
-    /// The incident verbatim: Sonarr swapped in a PROPER and deleted the old file.
     fn proper_upgrade() -> RescanTarget {
         RescanTarget {
             change: PathChange::Replaced,
@@ -1652,10 +1528,6 @@ mod rescan_tests {
             title: Some("Show".into()),
         }
     }
-
-    // The registry is process-global and tests share a process, so each case owns a
-    // DISTINCT media type and provider names. No lock, no teardown, and the
-    // isolation doubles as coverage that the fan-out is type-scoped.
 
     #[tokio::test]
     async fn every_capable_server_is_told_and_one_failure_is_non_fatal() {
@@ -1670,8 +1542,6 @@ mod rescan_tests {
         let out = notify_path_invalidated(MediaType::Tv, &proper_upgrade()).await;
 
         assert_eq!(out.len(), 3, "every capable server gets a row: {out:?}");
-        // The unreachable server sits BETWEEN two healthy ones, so short-circuiting
-        // on its error would silently skip `t1-emby`.
         assert_eq!(ok_a.calls(), 1);
         assert_eq!(dead.calls(), 1);
         assert_eq!(ok_b.calls(), 1, "a failure must not stop later backends");
@@ -1689,8 +1559,6 @@ mod rescan_tests {
 
     #[tokio::test]
     async fn server_without_rescan_is_skipped_not_errored() {
-        // Advertises the role but not the verb — a server that cannot rescan is not
-        // a failure, it just has nothing to contribute.
         let no_verb = Spy::new(
             "t2-navidrome",
             MediaType::Music,
@@ -1707,8 +1575,6 @@ mod rescan_tests {
 
     #[tokio::test]
     async fn downloaded_by_only_backend_is_never_asked() {
-        // An acquirer holds no library rows to invalidate. It is the SOURCE of this
-        // event, so asking it to rescan would be a loop.
         let acquirer = Spy::new(
             "t3-sonarr",
             MediaType::Movies,
@@ -1725,16 +1591,12 @@ mod rescan_tests {
 
     #[tokio::test]
     async fn no_capable_backends_is_success_not_error() {
-        // Nothing registered for this type: the event is still delivered
-        // successfully to the empty set. The signature cannot fail, which is the
-        // point — an acquirer fires this before any library server has opted in.
         let out = notify_path_invalidated(MediaType::Podcasts, &proper_upgrade()).await;
         assert!(out.is_empty(), "expected no rows, got {out:?}");
     }
 
     #[tokio::test]
     async fn fan_out_ignores_servers_of_other_media_types() {
-        // A comics server must not be woken by a tv upgrade.
         let comics = Spy::new(
             "t5-komga",
             MediaType::Comics,
@@ -1780,8 +1642,6 @@ mod rescan_tests {
     #[cfg(feature = "in-process")]
     #[test]
     fn capability_string_round_trips() {
-        // `as_str` and `parse_capability` are separate exhaustive matches; without
-        // this a new variant can be spelled two different ways on the wire.
         for c in [
             MediaCapability::DownloadedBy,
             MediaCapability::ServedBy,
@@ -1815,8 +1675,6 @@ mod rescan_tests {
                 c,
                 "round-trip failed for {c:?}"
             );
-            // The serde rename must agree with `as_str`, or the BackendDef a plugin
-            // ships and the enum a caller deserializes disagree.
             assert_eq!(
                 serde_json::to_value(c).expect("serialize capability"),
                 serde_json::Value::String(c.as_str().to_owned())
@@ -1834,7 +1692,6 @@ mod rescan_tests {
         assert!(t.is_addressable(), "new path alone is a valid locator");
         t.new_path = None;
         assert!(!t.is_addressable(), "no locator at all must be rejected");
-        // ...and identity alone, with no path, is equally sufficient.
         t.external_ids.push(ExternalId {
             source: "tvdb".into(),
             id: "121361".into(),
@@ -1856,7 +1713,6 @@ mod stale_row_tests {
         }
     }
 
-    /// The defect this exists for: the row says playable, the file is gone.
     #[test]
     fn a_row_whose_file_is_gone_is_reported() {
         let items = vec![item(
@@ -1876,9 +1732,6 @@ mod stale_row_tests {
         assert_eq!(stale_library_rows(&items, |_| true), vec![]);
     }
 
-    /// The false-positive guard that makes this safe to run fleet-wide: most
-    /// backends address by id and expose no path at all. Treating unknown as
-    /// missing would flag an entire healthy library.
     #[test]
     fn rows_without_a_path_are_skipped_not_flagged() {
         let items = vec![item("1", "No path", None), item("2", "Also none", None)];
@@ -1895,8 +1748,6 @@ mod stale_row_tests {
         assert_eq!(stale_library_rows(&items, |_| false), vec![]);
     }
 
-    /// Existence is judged per path, so a partly-broken library reports only the
-    /// broken rows.
     #[test]
     fn only_the_missing_rows_of_a_mixed_library_are_reported() {
         let items = vec![
@@ -1910,8 +1761,6 @@ mod stale_row_tests {
         assert_eq!(ids, vec!["2", "4"]);
     }
 
-    /// The sweep must hand straight to the push seam, so a detected stale row is
-    /// actionable rather than just reported.
     #[test]
     fn a_stale_row_converts_to_an_addressable_deleted_rescan_target() {
         let items = vec![item("1", "Andor S01E01", Some("/media/tv/a.mkv"))];
@@ -1930,14 +1779,11 @@ mod stale_row_tests {
         assert_eq!(stale_library_rows(&[], |_| false), vec![]);
     }
 
-    /// `path` must be optional on the wire so deployed plugins that never send it
-    /// keep deserializing.
     #[test]
     fn media_item_without_path_still_deserializes() {
         let m: MediaItem =
             serde_json::from_str(r#"{"id":"1","title":"T","status":"downloaded"}"#).unwrap();
         assert_eq!(m.path, None);
-        // And an absent path is omitted rather than serialized as null.
         let s = serde_json::to_string(&m).unwrap();
         assert!(!s.contains("path"), "serialized as {s}");
     }

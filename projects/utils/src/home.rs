@@ -1,16 +1,6 @@
-//! Orca state-dir resolution — the single resolver every crate shares
-//! (`contract::config::paths` delegates here), living in the leaf crate so a
-//! thin plugin reaches it without linking `contract`.
-//!
-//! `$ORCA_HOME` if set, else a per-process sandbox under `cargo test`, else
-//! `$HOME/.orca`. A test binary never resolves a real home because opening the
-//! state dir migrates the database.
-
 use std::path::{Path, PathBuf};
 
-/// Environment variable naming the orca state directory root.
 pub const ENV_ORCA_HOME: &str = "ORCA_HOME";
-/// State dir name under `$HOME`.
 pub const APP_STATE_DIR: &str = ".orca";
 
 #[derive(Debug, Clone, Default)]
@@ -111,8 +101,6 @@ pub fn is_test_binary_path(exe: &Path) -> bool {
 
 const SANDBOX_PREFIX: &str = "orca-test-home-";
 
-/// One state dir per test process, shared by every resolved path. Keeps the
-/// `.orca` leaf so shape assertions (`…/.orca/pki`) hold.
 #[doc(hidden)]
 pub fn test_sandbox_home() -> PathBuf {
     static SANDBOX: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();

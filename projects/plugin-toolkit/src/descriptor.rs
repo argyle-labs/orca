@@ -5,18 +5,11 @@ use anyhow::{Result, anyhow, bail};
 
 use crate::abi::HttpRequest;
 
-// ── Data model ───────────────────────────────────────────────────────────────
-
-/// Where a parameter rides on the wire.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParamLoc {
-    /// Substituted into the path template (`/nodes/{node}` ← `node`).
     Path,
-    /// Appended to the query string (`?full=1`).
     Query,
-    /// A member of the JSON request body object.
     Body,
-    /// Sent as a request header.
     Header,
 }
 
@@ -29,18 +22,12 @@ pub struct ParamSpec {
 
 #[derive(Clone, Copy, Debug)]
 pub struct EndpointDescriptor {
-    /// Full orca tool name, e.g. `"proxmox.get_version"`.
     pub name: &'static str,
     pub description: &'static str,
-    /// Uppercase HTTP method.
     pub method: &'static str,
-    /// Path template with `{param}` placeholders, e.g. `/nodes/{node}/status`.
     pub path_template: &'static str,
     pub params: &'static [ParamSpec],
-    /// JSON-Schema text for the args object (an `object` schema whose properties
-    /// are the params plus the always-present `endpoint`).
     pub input_schema: &'static str,
-    /// JSON-Schema text for the (envelope-unwrapped) response body.
     pub output_schema: &'static str,
     pub remote_ok: bool,
     pub required_role: &'static str,
@@ -50,16 +37,12 @@ pub struct EndpointDescriptor {
 #[derive(Debug)]
 pub struct DescriptorTable {
     pub descriptors: &'static [EndpointDescriptor],
-    /// Shared definitions blob (`{"Foo": {…}, …}`) as JSON text. Empty string
-    /// or `"{}"` when the surface inlines all schemas.
     pub defs: &'static str,
     #[doc(hidden)]
     pub defs_cache: OnceLock<JsonRpcValue>,
 }
 
 impl DescriptorTable {
-    /// Construct a table. Use in a `static`:
-    /// `static TABLE: DescriptorTable = DescriptorTable::new(&DESCRIPTORS, DEFS);`
     #[must_use]
     pub const fn new(descriptors: &'static [EndpointDescriptor], defs: &'static str) -> Self {
         Self {
@@ -69,9 +52,6 @@ impl DescriptorTable {
         }
     }
 
-    /// The parsed shared definitions object, cached after first parse. A blank
-    /// or malformed `defs` yields an empty object (schemas with no `$ref` then
-    /// still validate; a `$ref` into a missing pool surfaces as a ref error).
     pub fn defs_value(&self) -> &JsonRpcValue {
         self.defs_cache.get_or_init(|| {
             if self.defs.trim().is_empty() {
@@ -83,15 +63,10 @@ impl DescriptorTable {
         })
     }
 
-    /// Find a descriptor by full tool name.
     pub fn find(&self, name: &str) -> Option<&EndpointDescriptor> {
         self.descriptors.iter().find(|d| d.name == name)
     }
 
-    /// The tool manifest (`Vec<ToolDef>`) JSON for this table — the `__manifest`
-    /// payload for a descriptor-driven plugin. Each tool's `input_schema` is the
-    /// parsed embedded schema; a schema that fails to parse degrades to an open
-    /// object so one bad operation never fails the whole `tools/list`.
     pub fn manifest_json(&self) -> String {
         let defs = self.parsed_defs_for_manifest();
         let tools: Vec<JsonRpcValue> = self
@@ -111,9 +86,6 @@ impl DescriptorTable {
         serde_json::to_string(&tools).unwrap_or_else(|_| "[]".to_owned())
     }
 
-    /// Inline `#/$defs` so MCP clients that don't resolve external `$ref` still
-    /// get a self-contained input schema. Only attached when the schema uses
-    /// `$ref`, to keep the common (ref-free) manifest compact.
     fn parsed_defs_for_manifest(&self) -> JsonRpcValue {
         self.defs_value().clone()
     }
@@ -122,8 +94,6 @@ impl DescriptorTable {
 fn parse_schema_or_open(text: &str, defs: &JsonRpcValue) -> JsonRpcValue {
     let mut schema: JsonRpcValue = serde_json::from_str(text)
         .unwrap_or_else(|_| serde_json::json!({ "type": "object", "additionalProperties": true }));
-    // If the schema references shared defs, embed them as `$defs` so the manifest
-    // consumer can resolve them without the pool.
     if schema.to_string().contains("$ref")
         && let JsonRpcValue::Object(map) = &mut schema
         && let JsonRpcValue::Object(defs_map) = defs
@@ -135,32 +105,19 @@ fn parse_schema_or_open(text: &str, defs: &JsonRpcValue) -> JsonRpcValue {
     schema
 }
 
-// ── Endpoint resolution ──────────────────────────────────────────────────────
-
 #[derive(Clone, Debug)]
 pub struct ResolvedEndpoint {
-    /// Absolute base URL with no trailing slash, e.g. `https://pve:8006/api2/json`.
     pub base_url: String,
-    /// Headers applied to every request (typically the auth header).
     pub headers: Vec<(String, String)>,
-    /// Skip TLS verification (self-signed homelab certs).
     pub insecure: bool,
 }
 
-/// Turns the caller's `endpoint` arg into a [`ResolvedEndpoint`]. Implemented by
-/// the plugin (usually a lookup of the stored endpoint row → base URL + token).
 pub trait EndpointResolver {
     fn resolve(&self, endpoint: &str) -> Result<ResolvedEndpoint>;
 }
 
-/// Optional response-envelope peeler (Proxmox's `{"data": …}`). Returns the
-/// inner value, or `None` to pass the body through unchanged.
 pub type Unwrapper = fn(JsonRpcValue) -> Option<JsonRpcValue>;
 
-// ── Executor ─────────────────────────────────────────────────────────────────
-
-/// Perform `desc` with `args`, validating both request and response against the
-/// embedded schemas. This is the whole runtime for a descriptor-driven plugin.
 pub fn execute(
     desc: &EndpointDescriptor,
     table: &DescriptorTable,
@@ -426,10 +383,8 @@ mod tests {
             with_ref.pointer("/$defs/Node/type"),
             Some(&serde_json::json!("object"))
         );
-        // No $ref ⇒ no $defs injected.
         let no_ref = parse_schema_or_open(r#"{"type":"string"}"#, &defs);
         assert!(no_ref.get("$defs").is_none());
-        // Malformed ⇒ open object fallback.
         let bad = parse_schema_or_open("{oops", &defs);
         assert_eq!(bad.pointer("/type"), Some(&serde_json::json!("object")));
         assert_eq!(
@@ -463,8 +418,6 @@ mod tests {
             Some(&serde_json::json!("object"))
         );
     }
-
-    // ── execute() error-path coverage ────────────────────────────────────────
 
     struct OkResolver;
     impl EndpointResolver for OkResolver {
@@ -520,7 +473,6 @@ mod tests {
     #[test]
     fn execute_rejects_non_object_args() {
         static T: DescriptorTable = DescriptorTable::new(DS_FIND, "{}");
-        // `true` schema accepts a bare scalar, so the as_object guard fires next.
         let d = desc_with("true");
         let err = execute(&d, &T, &json!(5), &OkResolver, None).unwrap_err();
         assert!(err.to_string().contains("must be a JSON object"), "{err}");

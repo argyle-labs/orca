@@ -1,5 +1,3 @@
-/// `arg` single-quoted for a POSIX shell, so it stays one word whatever it
-/// contains.
 #[must_use]
 pub fn quote(arg: &str) -> String {
     format!("'{}'", arg.replace('\'', r"'\''"))

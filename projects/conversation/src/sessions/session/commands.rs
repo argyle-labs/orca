@@ -492,7 +492,6 @@ mod tests {
         s.ledger.record(300, 125);
         s.handle_command("/t").await.unwrap();
         let out = session_output(&buf);
-        // fmt_tokens renders the combined total; ledger format includes both.
         assert!(out.contains(&s.ledger.format()));
     }
 
@@ -536,7 +535,6 @@ mod tests {
         let mut log = SessionLog::new(None, &tmp.path().join("logs")).unwrap();
         log.append("user", "orca", "hello", &[]).ok();
         s.log = Some(log);
-        // No note argument → default note text is used.
         s.handle_command("/flag").await.unwrap();
         assert!(session_output(&buf).contains("flagged: flagged as important"));
     }
@@ -578,9 +576,6 @@ mod tests {
     #[tokio::test]
     async fn sessions_empty_reports_none() {
         let (mut s, buf, tmp) = test_session().await;
-        // Guarantee an empty sessions dir at read time: Session construction may
-        // have written a session-log file here, so clear then recreate it —
-        // otherwise list_sessions reports that stray file instead of "none".
         let sessions_dir = tmp.path().join("logs/sessions");
         drop(std::fs::remove_dir_all(&sessions_dir));
         std::fs::create_dir_all(&sessions_dir).unwrap();
@@ -605,7 +600,6 @@ mod tests {
     #[tokio::test]
     async fn escalate_without_api_key_errors() {
         let (mut s, _buf, _tmp) = test_session().await;
-        // No anthropic_api_key configured → cmd_escalate bubbles a context error.
         let err = s
             .handle_command("/escalate why is the sky blue")
             .await
@@ -651,7 +645,6 @@ mod tests {
     #[tokio::test]
     async fn output_strips_leading_hash() {
         let (mut s, buf, _tmp) = test_session().await;
-        // "#7" must parse as job 7 after trimming the hash, hitting the not-found branch.
         s.handle_command("/output #7").await.unwrap();
         assert!(session_output(&buf).contains("job #7 not found"));
     }
@@ -728,7 +721,7 @@ mod tests {
     async fn context_command_warns_when_over_75_percent() {
         let (mut s, buf, _tmp) = test_session().await;
         s.context_window = 100;
-        s.ledger.record(80, 0); // 80% of window
+        s.ledger.record(80, 0);
         s.cmd_context();
         assert!(session_output(&buf).contains("context over 75%"));
     }
@@ -739,7 +732,6 @@ mod tests {
         s.context_window = 0;
         s.ledger.record(1000, 500);
         s.cmd_context();
-        // 0-window guard yields 0% and must not divide-by-zero panic.
         assert!(session_output(&buf).contains("(0%)"));
     }
 
@@ -767,14 +759,9 @@ mod tests {
         let (s, buf, _tmp) = test_session().await;
         s.cmd_recall_session("nonexistent-id");
         let out = session_output(&buf);
-        // Either an error line or a zero-record session line is acceptable;
-        // the branch under test must produce some deterministic output.
         assert!(out.contains("error:") || out.contains("nonexistent-id"));
     }
 
-    /// Seed a real session-log file inside the Session's own `logs_dir()` so the
-    /// filesystem-reading commands (search, sessions, recall) discover it.
-    /// Returns the generated session id.
     fn seed_log(s: &Session, records: &[(&str, &str, &str)]) -> String {
         let dir = s.config.logs_dir();
         std::fs::create_dir_all(&dir).unwrap();
@@ -788,8 +775,6 @@ mod tests {
     #[tokio::test]
     async fn models_command_reports_none_when_nothing_reachable() {
         let (mut s, buf, _tmp) = test_session().await;
-        // LM Studio points at a dead port and there is no API key → the
-        // aggregate list is empty and the command must say so.
         s.handle_command("/models").await.unwrap();
         let out = session_output(&buf);
         assert!(out.contains("LM Studio: not reachable"));
@@ -811,7 +796,6 @@ mod tests {
     #[tokio::test]
     async fn model_without_arg_lists_models() {
         let (mut s, buf, _tmp) = test_session().await;
-        // `/model` with no spec routes into the listing path.
         s.handle_command("/model").await.unwrap();
         assert!(session_output(&buf).contains("no models available"));
     }
@@ -851,10 +835,8 @@ mod tests {
         s.cmd_recall_session(&sid);
         let out = session_output(&buf);
         assert!(out.contains(&format!("session: {sid}")));
-        // agent present → [role/@agent]; agent empty → [role]
         assert!(out.contains("[user/@orca]"));
         assert!(out.contains("[assistant]"));
-        // content longer than 200 chars gets an ellipsis
         assert!(out.contains('…'));
     }
 
@@ -864,7 +846,6 @@ mod tests {
         let mut log = SessionLog::new(None, &tmp.path().join("logs")).unwrap();
         log.append("user", "orca", "hello", &[]).ok();
         s.log = Some(log);
-        // Only the first whitespace-delimited token after /flag is used as the note.
         s.handle_command("/flag critical detail here")
             .await
             .unwrap();
@@ -889,7 +870,6 @@ mod tests {
     #[tokio::test]
     async fn cleanup_command_runs_without_error() {
         let (mut s, _buf, _tmp) = test_session().await;
-        // No phantom processes tracked → command is a no-op but must not error.
         s.handle_command("/cleanup").await.unwrap();
     }
 }

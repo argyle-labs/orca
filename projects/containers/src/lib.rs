@@ -1,44 +1,3 @@
-//! Unified container runtime aggregator.
-//!
-//! C2 lands the first two real adapters on top of the C1 scaffolding:
-//! `adapters::docker::DockerAdapter` (bollard against the local Docker
-//! Engine API) and `adapters::lxc_proxmox::LxcProxmoxAdapter` (which shells
-//! `pct list` then parses `/etc/pve/lxc/<vmid>.conf`). The reconciliation
-//! loop itself still lands in C3.
-//!
-//! ## Architecture
-//!
-//! Containers, VMs, and inventory are split across three crates by deliberate
-//! design (memory: project-containers-vms-split-inventory-aggregator):
-//!
-//! - **this crate** (`containers`) — runtime-agnostic container model and the
-//!   adapter trait shared by docker + lxc + podman + nspawn.
-//! - `vms` (separate crate) — virtual-machine lifecycle. Different state
-//!   machine, different remediation primitives.
-//! - `inventory` (separate crate) — server-side aggregator that fans out to
-//!   colocated `containers` / `vms` collectors per host
-//!   ([[project-colocated-api-collectors]]).
-//!
-//! ## Plugin namespace
-//!
-//! All tools registered by this crate live under the `containers` namespace.
-//! `containers.list` returns the unified view across every detected runtime
-//! on the local host. Cross-host queries route via mesh dispatch
-//! ([[project-universal-peer-dispatch]]).
-//!
-//! ## Adapter registry
-//!
-//! The runtime adapters follow the same plug-in shape as
-//! `projects/notifications/`: every adapter implements [`RuntimeAdapter`] and
-//! is registered against a process-global registry by the host bootstrap.
-//! `containers.list` iterates the registered set rather than reaching for
-//! specific runtimes by name. The default builder
-//! [`adapters::builtin_adapters`] consults [`detect_available_runtimes`] and
-//! returns one trait object per runtime found on PATH/socket, so single-host
-//! installs work without any wiring code. Hosts that need a non-default mix
-//! (mocked adapter in tests, future Podman/nspawn) call
-//! [`register_adapter`] directly.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
@@ -56,8 +15,6 @@ mod fake_runtime;
 pub mod owner;
 pub mod reconciler;
 pub mod wedge;
-
-// ── Runtime detection ──────────────────────────────────────────────────────
 
 #[must_use]
 pub fn detect_available_runtimes() -> Vec<RuntimeKind> {
@@ -89,11 +46,6 @@ pub(crate) fn on_path(name: &str) -> bool {
     utils::path::which(name).is_some()
 }
 
-// ── Adapter registry ───────────────────────────────────────────────────────
-
-/// One registry slot: the adapter plus the plugin backend name that registered
-/// it (`None` for in-process registrations). The name lets the loader
-/// deregister a specific plugin's adapter on unload — see [`deregister_adapter`].
 struct AdapterEntry {
     name: Option<String>,
     adapter: Arc<dyn RuntimeAdapter>,
@@ -108,9 +60,6 @@ pub fn register_adapter(adapter: Arc<dyn RuntimeAdapter>) {
 fn register_entry(name: Option<String>, adapter: Arc<dyn RuntimeAdapter>) {
     let mut reg = REGISTRY.write().unwrap_or_else(PoisonError::into_inner);
     let kind = adapter.kind();
-    // One adapter per runtime kind. A re-register (hot-reload, daemon
-    // restart-of-bootstrap) replaces the old entry instead of stacking
-    // duplicates that would each get every list/inspect call.
     if let Some(slot) = reg.iter_mut().find(|a| a.adapter.kind() == kind) {
         *slot = AdapterEntry { name, adapter };
     } else {
@@ -120,8 +69,6 @@ fn register_entry(name: Option<String>, adapter: Arc<dyn RuntimeAdapter>) {
     LOCAL_LISTING.expire();
 }
 
-/// Snapshot of currently-registered adapters. Cheap clone of an `Arc` per
-/// adapter; the registry lock is held only for the duration of the read.
 pub fn registered_adapters() -> Vec<Arc<dyn RuntimeAdapter>> {
     REGISTRY
         .read()
@@ -131,9 +78,6 @@ pub fn registered_adapters() -> Vec<Arc<dyn RuntimeAdapter>> {
         .collect()
 }
 
-/// Remove the adapter a plugin backend registered under `name`. Returns whether
-/// an entry was removed. Called by the loader when a container-runtime plugin
-/// unloads.
 pub fn deregister_adapter(name: &str) -> bool {
     let mut reg = REGISTRY.write().unwrap_or_else(PoisonError::into_inner);
     let before = reg.len();
@@ -155,7 +99,6 @@ pub fn replace_registry(adapters: Vec<Arc<dyn RuntimeAdapter>>) {
         .collect();
 }
 
-/// Clear the registry. Tests use this to start from a known-empty state.
 pub fn reset_registry() {
     REGISTRY
         .write()
@@ -164,21 +107,9 @@ pub fn reset_registry() {
     LOCAL_LISTING.expire();
 }
 
-/// Build the default adapter set for `detected`. One trait object per
-/// detected runtime we have a C2 adapter for (docker + lxc/Proxmox today;
-/// podman + nspawn return nothing until their adapters land).
-///
-/// Lives in `lib.rs` rather than `adapters/mod.rs` so the
-/// `containers.list` tool can call it without forcing the adapter modules
-/// into a particular path / re-export shape.
 fn builtin_adapters_for(_detected: &[RuntimeKind]) -> Vec<Arc<dyn RuntimeAdapter>> {
-    // Filled in once `mod adapters` is wired up — the Write order below
-    // creates adapter files first, then this body is replaced to dispatch
-    // on `_detected`.
     Vec::new()
 }
-
-// ── Tool: containers.list ──────────────────────────────────────────────────
 
 #[derive::orca_struct(args, crate = ::macro_runtime)]
 #[serde(rename_all = "camelCase", default)]
@@ -244,8 +175,6 @@ pub struct ContainersListArgs {
     pub system_id: Option<()>,
 }
 
-/// Accept only null for a refused addressing key; anything else is a 400
-/// naming the argument that addresses a system.
 fn refuse_addressing<'de, D: serde::Deserializer<'de>>(
     d: D,
     key: &str,
@@ -326,9 +255,6 @@ async fn containers_list(
     args: ContainersListArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<ContainersListOutput> {
-    // `--system` and `--all-systems` are two ways of naming the same thing
-    // twice; one answer would have to win silently, and the caller would not
-    // know which.
     if args.system.is_some() && args.all_systems.unwrap_or(false) {
         anyhow::bail!("pass `--system <id>` or `--all-systems`, not both");
     }
@@ -342,9 +268,6 @@ async fn containers_list(
         .filter(|s| !s.is_empty())
         && let owner::Answers::Owner(peer) = owner::resolve_system(sel, ctx).await?
     {
-        // Ask that system about ITSELF. The selector is cleared so a name it
-        // does not recognise cannot bounce onward: a resolution loop is a
-        // worse failure than a clear miss.
         let remote = ContainersListArgs {
             system: None,
             ..args
@@ -354,14 +277,6 @@ async fn containers_list(
     list_locally(args).await
 }
 
-/// Run `container.list` on one system over the mesh, preserving the caller's
-/// filters. Separate from the owner search's bare probe because this forwards
-/// the real arguments — a `--runtime` filter the caller asked for must survive
-/// the hop, or the answer is about a different question.
-///
-/// The dispatch itself is `contract::fanout::exec_at`: the encode/name/decode
-/// steps are identical for every domain that fans out, and were duplicated
-/// here and in `backup`.
 async fn exec_list_at(
     peer: &str,
     args: ContainersListArgs,
@@ -370,12 +285,6 @@ async fn exec_list_at(
     contract::fanout::exec_at::<ContainersList>(peer, &args, ctx).await
 }
 
-/// Every container in the mesh, gathered concurrently.
-///
-/// Paging is applied ONCE, over the merged set, so a page is a page of the
-/// fleet rather than of whichever system answered first. A system that cannot
-/// be asked lands in `system_errors` and the rest of the picture still
-/// returns — one unreachable host must not hide the containers on the others.
 async fn list_every_system(
     args: ContainersListArgs,
     ctx: &contract::ToolCtx,
@@ -399,24 +308,15 @@ async fn list_every_system(
     })
 }
 
-/// Systems asked at once during a fleet fan-out.
 const FAN_OUT_CONCURRENCY: usize = 8;
 
-/// Every system's containers, unpaged.
 struct Fleet {
     runtimes: Vec<String>,
-    /// Sorted by `(host, name)`.
     rows: Vec<Container>,
     adapter_errors: Vec<AdapterListError>,
-    /// One per system that could not be asked, sorted.
     system_errors: Vec<String>,
-    /// True when some system's answer was capped.
     truncated: bool,
-    /// The id of the system that reported each row, parallel to `rows`; empty
-    /// for this system.
     row_systems: Vec<String>,
-    /// Each system's current addresses from the mesh cache, by system id.
-    /// Absent or empty when the cache knows none.
     host_addresses: std::collections::HashMap<String, Vec<std::net::IpAddr>>,
 }
 
@@ -427,7 +327,6 @@ async fn cached_addresses(ctx: &contract::ToolCtx, peer: Option<&str>) -> Vec<st
     }
 }
 
-/// Longest one system may take to answer every page of a fleet fan-out.
 const SYSTEM_DEADLINE: std::time::Duration = std::time::Duration::from_mins(1);
 
 type SystemAnswer = (owner::SystemContainers, Vec<std::net::IpAddr>);
@@ -442,8 +341,6 @@ static LOCAL_LISTING: LazyLock<contract::swr::Swr<LocalListing>> = LazyLock::new
     contract::swr::Swr::new(std::time::Duration::from_secs(5)).listing_containers()
 });
 
-/// This system's containers (filtered by `args.runtime` / `args.all`) merged
-/// with every other system's, each system read to its last page.
 async fn gather_every_system(
     args: &ContainersListArgs,
     ctx: &contract::ToolCtx,
@@ -483,8 +380,6 @@ fn fetch_system(
     }
 }
 
-/// [`gather_every_system`] with each system held to `deadline`; a system that
-/// misses it is reported as a timeout in `system_errors`.
 async fn gather_within(
     args: &ContainersListArgs,
     ctx: &contract::ToolCtx,
@@ -553,8 +448,6 @@ async fn gather_within(
         host_addresses,
     })
 }
-
-// ── Tool: container.publish.audit ──────────────────────────────────────────
 
 #[derive::orca_struct(args, crate = ::macro_runtime)]
 #[serde(rename_all = "camelCase", default)]
@@ -634,9 +527,6 @@ pub struct ContainerPublishAuditOutput {
     pub truncated: bool,
 }
 
-/// How `host_ip` is exposed on a host whose current addresses are `current`.
-/// An empty `current` means the addresses are unknown, so membership is not
-/// judged.
 fn exposure(host_ip: Option<&str>, current: &[std::net::IpAddr]) -> Option<PublishExposure> {
     let ip = host_ip.map(str::trim).filter(|ip| !ip.is_empty());
     let Some(ip) = ip else {
@@ -656,8 +546,6 @@ fn exposure(host_ip: Option<&str>, current: &[std::net::IpAddr]) -> Option<Publi
     unlisted.then_some(PublishExposure::AddressUnknown)
 }
 
-/// Every flagged port of `containers`, each judged against the addresses of
-/// the system that reported it (`row_systems`, parallel to `containers`).
 fn exposed_publishes(
     containers: &[Container],
     row_systems: &[String],
@@ -728,8 +616,6 @@ async fn container_publish_audit(
     })
 }
 
-/// This system's own containers — the termination point every routed path
-/// lands on.
 async fn list_locally(args: ContainersListArgs) -> anyhow::Result<ContainersListOutput> {
     let (runtimes, rows, errors) = collect_locally(&args).await?;
     let params = contract::paging::PageParams {
@@ -769,13 +655,9 @@ async fn collect_locally(args: &ContainersListArgs) -> anyhow::Result<LocalListi
         .ok_or_else(|| cached.missing("containers"))
 }
 
-/// This system's containers, unpaged and sorted by `(host, name)`.
 async fn collect_locally_live(args: &ContainersListArgs) -> anyhow::Result<LocalListing> {
     let detected = detect_available_runtimes();
 
-    // Resolve the adapter set. Tests / bootstraps that called
-    // [`register_adapter`] keep their wiring; otherwise fall back to the
-    // built-ins keyed off the detection result.
     let mut adapters = registered_adapters();
     if adapters.is_empty() {
         adapters = builtin_adapters_for(&detected);
@@ -813,13 +695,6 @@ async fn collect_locally_live(args: &ContainersListArgs) -> anyhow::Result<Local
     Ok((runtimes, rows, errors))
 }
 
-// ── Tool: container.detail{view=logs} / container.create{action=exec} ──────
-
-/// Resolve the single adapter that should service a `logs`/`exec` call for
-/// `id`, honoring an explicit `runtime` when given. With a runtime filter,
-/// matches that adapter; without one, requires exactly one registered adapter
-/// so the target is unambiguous (the caller passes a runtime when several are
-/// present). Mirrors `containers.list`'s registry-then-builtin fallback.
 fn adapter_for(runtime: Option<&str>) -> anyhow::Result<Arc<dyn RuntimeAdapter>> {
     let detected = detect_available_runtimes();
     let mut adapters = registered_adapters();
@@ -919,7 +794,6 @@ async fn container_detail(
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<ContainersLogsOutput> {
     let mut out = tail_container_logs(args, ctx).await?;
-    // An orca daemon in a container writes its audit records to stdout.
     let may_read_audit =
         ctx.owner_cli() || ctx.relay_caller().is_some_and(|c| c.satisfies("admin"));
     if !may_read_audit {
@@ -933,9 +807,6 @@ async fn tail_container_logs(
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<ContainersLogsOutput> {
     let ContainerDetailView::Logs = args.view;
-    // An explicit `--system` is an instruction, not a hint: honor it without
-    // looking locally, so naming a system can never be overridden by a local
-    // container that happens to share the id.
     if let Some(sel) = args
         .system
         .as_deref()
@@ -943,8 +814,6 @@ async fn tail_container_logs(
         .filter(|s| !s.is_empty())
     {
         if let owner::Answers::Owner(peer) = owner::resolve_system(sel, ctx).await? {
-            // `system` is resolved away rather than forwarded, so the hop
-            // terminates at the owner instead of bouncing onward.
             let remote = ContainerDetailArgs {
                 system: None,
                 ..args
@@ -953,10 +822,6 @@ async fn tail_container_logs(
         }
         return detail_locally(args).await;
     }
-    // Try HERE first. A local container costs no mesh traffic at all, and the
-    // local attempt is the authoritative test of whether this system has it —
-    // stronger than consulting a listing, which an adapter can under-report.
-    // Searching the mesh is what a local MISS costs, never what a hit costs.
     let id = args.id.clone();
     let probe = ContainerDetailArgs {
         id: id.clone(),
@@ -978,16 +843,11 @@ async fn tail_container_logs(
     };
     match owner::find(&id, &[], ctx).await {
         owner::Found::On(peer) => exec_detail_at(&peer, args, ctx).await,
-        // Nobody else has it either. The LOCAL failure is the real answer —
-        // it says what actually went wrong here, where a generic "not found"
-        // would bury an adapter error behind a search result.
         owner::Found::Locally | owner::Found::Missing { .. } => Err(local_err),
         other @ owner::Found::Ambiguous { .. } => Err(owner::unresolved(&id, &other)),
     }
 }
 
-/// Tail a container's logs on THIS system — the termination point every routed
-/// path lands on.
 async fn detail_locally(args: ContainerDetailArgs) -> anyhow::Result<ContainersLogsOutput> {
     let adapter = adapter_for(args.runtime.as_deref())?;
     let tail = args.tail.map(LogTail).unwrap_or_default();
@@ -999,7 +859,6 @@ async fn detail_locally(args: ContainerDetailArgs) -> anyhow::Result<ContainersL
     })
 }
 
-/// Run `container.detail` on one system over the mesh.
 async fn exec_detail_at(
     peer: &str,
     args: ContainerDetailArgs,
@@ -1076,8 +935,6 @@ async fn container_create(
     contract::swr::forget_container_listings();
     Ok(ran?)
 }
-
-// ── Tests ──────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -1553,15 +1410,12 @@ pub(crate) mod tests {
     #[serial_test::serial]
     fn adapter_for_disambiguates_by_runtime_and_count() {
         reset_registry();
-        // No adapters → explicit error.
         assert!(adapter_for(None).is_err());
 
         register_adapter(Arc::new(FakeRuntime::empty(RuntimeKind::Docker)));
-        // Single adapter → resolves without a runtime hint.
         assert_eq!(adapter_for(None).unwrap().kind(), RuntimeKind::Docker);
 
         register_adapter(Arc::new(FakeRuntime::empty(RuntimeKind::Lxc)));
-        // Two adapters → ambiguous without a hint, precise with one.
         assert!(adapter_for(None).is_err());
         assert_eq!(adapter_for(Some("lxc")).unwrap().kind(), RuntimeKind::Lxc);
         assert!(adapter_for(Some("podman")).is_err());
@@ -1584,8 +1438,6 @@ pub(crate) mod tests {
         reset_registry();
     }
 
-    // ── Container label helpers ────────────────────────────────────────────
-
     #[test]
     fn container_label_lookups() {
         let c = sample_container(
@@ -1597,11 +1449,8 @@ pub(crate) mod tests {
         assert!(!c.has_label("missing", "x"));
         assert_eq!(c.label("com.docker"), Some("x"));
         assert_eq!(c.label("nope"), None);
-        // `No` policy is not desired-running regardless of labels.
         assert!(!c.desires_running());
     }
-
-    // ── Trait default methods (adapter that overrides nothing optional) ────
 
     struct BareAdapter;
 
@@ -1633,23 +1482,17 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn trait_defaults_exec_observe_probe_wedge() {
         let a = BareAdapter;
-        // Default exec refuses loudly.
         let err = a.exec("1", &["sh".into()], None).await.unwrap_err();
         assert!(matches!(err, AdapterError::Refused(_)));
         assert!(err.to_string().contains("exec not supported"));
 
         let c = sample_container(RestartPolicy::No, Vec::new());
-        // Default observe is empty.
         let obs = a.observe(&c).await;
         assert!(obs.lxc_journal_tail.is_none());
         assert!(obs.lxc_previous_state.is_none());
-        // Default liveness is NotApplicable.
         assert_eq!(a.probe_liveness(&c).await, Liveness::NotApplicable);
-        // No wedge recovery path by default.
         assert!(a.wedge_recoverer().is_none());
     }
-
-    // ── Registry mechanics ─────────────────────────────────────────────────
 
     #[test]
     #[serial_test::serial]
@@ -1657,7 +1500,6 @@ pub(crate) mod tests {
         reset_registry();
         register_adapter(Arc::new(FakeRuntime::empty(RuntimeKind::Docker)));
         register_adapter(Arc::new(FakeRuntime::empty(RuntimeKind::Docker)));
-        // Re-registering the same kind replaces rather than stacks.
         assert_eq!(registered_adapters().len(), 1);
         register_adapter(Arc::new(FakeRuntime::empty(RuntimeKind::Lxc)));
         assert_eq!(registered_adapters().len(), 2);
@@ -1674,10 +1516,8 @@ pub(crate) mod tests {
             Arc::new(FakeRuntime::empty(RuntimeKind::Docker)),
         );
         register_adapter(Arc::new(FakeRuntime::empty(RuntimeKind::Lxc)));
-        // Unknown name removes nothing.
         assert!(!deregister_adapter("nope"));
         assert_eq!(registered_adapters().len(), 2);
-        // Named entry is removed; the anonymous one survives.
         assert!(deregister_adapter("docker-plugin"));
         let remaining = registered_adapters();
         assert_eq!(remaining.len(), 1);
@@ -1698,8 +1538,6 @@ pub(crate) mod tests {
         assert_eq!(kinds, vec![RuntimeKind::Lxc, RuntimeKind::Podman]);
         reset_registry();
     }
-
-    // ── containers.list / container.detail / container.create tools ────────
 
     fn fleet_ctx() -> contract::ToolCtx {
         contract::swr::set_first_fill_budget(std::time::Duration::from_mins(2));
@@ -1726,17 +1564,10 @@ pub(crate) mod tests {
         }))
     }
 
-    /// A mesh transport that records what it was asked and answers from a
-    /// fixed script. Lets these tests assert WHERE a call went — the whole
-    /// claim of #647 is about routing, and a test that only checks the
-    /// returned value cannot tell a routed call from a local one.
     #[derive(Default)]
     pub(crate) struct SpyMesh {
         pub(crate) peers: Vec<contract::PeerRef>,
-        /// Containers each peer reports, keyed by peer id. A peer absent from
-        /// this map is UNREACHABLE — its `exec` fails.
         pub(crate) holdings: std::collections::BTreeMap<String, Vec<Container>>,
-        /// `(peer, tool)` for every dispatched call, in order.
         pub(crate) calls: Arc<std::sync::Mutex<Vec<(String, String)>>>,
     }
 
@@ -1857,7 +1688,6 @@ pub(crate) mod tests {
         let out = containers_list(ContainersListArgs::default(), &tool_ctx())
             .await
             .unwrap();
-        // Sorted by (host, name): beta before zeta.
         assert_eq!(
             out.containers
                 .iter()
@@ -1865,7 +1695,6 @@ pub(crate) mod tests {
                 .collect::<Vec<_>>(),
             vec!["beta", "zeta"]
         );
-        // The failing lxc adapter is recorded, not fatal.
         assert_eq!(out.adapter_errors.len(), 1);
         assert_eq!(out.adapter_errors[0].runtime, "lxc");
         assert!(out.adapter_errors[0].message.contains("boom"));
@@ -1888,7 +1717,6 @@ pub(crate) mod tests {
             vec![row("c", "h", RuntimeKind::Lxc)],
         )));
 
-        // Runtime filter excludes the lxc rows entirely.
         let filtered = containers_list(
             ContainersListArgs {
                 runtime: Some("Docker".into()),
@@ -1911,7 +1739,6 @@ pub(crate) mod tests {
                 .all(|c| c.runtime == RuntimeKind::Docker)
         );
 
-        // A limit of 1 yields a next_cursor for the remaining rows.
         let paged = containers_list(
             ContainersListArgs {
                 runtime: None,
@@ -1930,8 +1757,6 @@ pub(crate) mod tests {
         assert!(paged.next_cursor.is_some());
         reset_registry();
     }
-
-    // ── #647: a caller addresses the resource, never a host ───────────────
 
     #[tokio::test]
     #[serial_test::serial]
@@ -1954,7 +1779,6 @@ pub(crate) mod tests {
         .await
         .expect("routed list");
 
-        // even though the caller typed the display name.
         assert_eq!(out.containers.len(), 1);
         assert_eq!(out.containers[0].name, "sonarr");
         assert_eq!(
@@ -1994,7 +1818,6 @@ pub(crate) mod tests {
             assert!(err.to_string().contains(key), "{err}");
         }
 
-        // Null is what clients send for an unset optional; it addresses nothing.
         let args: ContainersListArgs = serde_json::from_value(
             serde_json::json!({ "id": null, "peerId": null, "peer": null, "systemId": null }),
         )
@@ -2091,7 +1914,6 @@ pub(crate) mod tests {
         .expect("local list");
 
         assert_eq!(out.containers.len(), 1);
-        // The termination case: a host must never dial itself over the mesh.
         assert!(calls.lock().unwrap().is_empty(), "dialed itself");
         reset_registry();
     }
@@ -2110,9 +1932,6 @@ pub(crate) mod tests {
         }
         .ctx();
 
-        // Answering locally would report THIS host's containers as if they
-        // were the named system's — the misapplication the whole module is
-        // built to prevent.
         let err = containers_list(
             ContainersListArgs {
                 system: Some("nowhere".into()),
@@ -2138,7 +1957,6 @@ pub(crate) mod tests {
             peers: vec![
                 peer("", "node-14", true),
                 peer("mid-node-11", "node-11", false),
-                // No holdings entry: unreachable.
                 peer("mid-node-12", "node-12", false),
             ],
             holdings: std::collections::BTreeMap::from([(
@@ -2160,10 +1978,8 @@ pub(crate) mod tests {
         .await
         .expect("fan-out");
 
-        // The reachable systems' rows still come back...
         let names: Vec<&str> = out.containers.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, vec!["sonarr", "here"], "sorted by (host, name)");
-        // ...and the gap is stated, not swallowed. A fleet view that silently
         assert_eq!(out.system_errors.len(), 1, "{:?}", out.system_errors);
         assert!(
             out.system_errors[0].contains("node-12"),
@@ -2194,11 +2010,9 @@ pub(crate) mod tests {
     #[serial_test::serial]
     async fn a_container_only_another_system_has_is_found_without_naming_one() {
         reset_registry();
-        // This host's adapter knows nothing about `sonarr`.
         register_adapter(Arc::new(FakeRuntime::empty(RuntimeKind::Docker)));
         let (calls, ctx) = node_14_beside_node_11(sonarr_on_node_11());
 
-        // hit terminates and nothing is dialed.
         let out = container_detail(
             ContainerDetailArgs {
                 view: ContainerDetailView::Logs,
@@ -2224,7 +2038,6 @@ pub(crate) mod tests {
     #[serial_test::serial]
     async fn a_local_miss_searches_the_mesh_and_routes_to_the_holder() {
         reset_registry();
-        // No adapters at all: every local attempt fails, so the search runs.
         let (calls, ctx) = node_14_beside_node_11(sonarr_on_node_11());
 
         let out = container_detail(
@@ -2241,8 +2054,6 @@ pub(crate) mod tests {
         .await
         .expect("routed detail");
         assert_eq!(out.logs, "logs-from-mid-node-11");
-        // Searched, then fetched — both at the holder, neither named by the
-        // caller.
         let seen = calls.lock().unwrap().clone();
         assert_eq!(
             seen,
@@ -2262,8 +2073,6 @@ pub(crate) mod tests {
             RuntimeKind::Docker,
             vec![row("here", "node-14", RuntimeKind::Docker)],
         )));
-        // No transport registered at all — the shape of a non-meshed install.
-        // It must keep working, not fail trying to resolve a roster.
         let out = containers_list(
             ContainersListArgs {
                 system: Some("node-14".into()),
@@ -2308,13 +2117,11 @@ pub(crate) mod tests {
         reset_registry();
         register_adapter(Arc::new(FakeRuntime::empty(RuntimeKind::Docker)));
 
-        // Missing action.
         let err = container_create(ContainerCreateArgs::default(), &tool_ctx())
             .await
             .unwrap_err();
         assert!(err.to_string().contains("action=exec"));
 
-        // Action present but empty cmd.
         let err = container_create(
             ContainerCreateArgs {
                 action: Some(ContainerCreateAction::Exec),
@@ -2329,7 +2136,6 @@ pub(crate) mod tests {
         .unwrap_err();
         assert!(err.to_string().contains("--cmd"));
 
-        // Valid exec routes to the adapter.
         let out = container_create(
             ContainerCreateArgs {
                 action: Some(ContainerCreateAction::Exec),

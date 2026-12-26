@@ -1,9 +1,3 @@
-//! Feature flags — typed boolean toggles backed by the `feature_flags` table.
-//!
-//! Promoted out of the generic `settings` K/V store so the schema can enforce
-//! the value domain (0|1) instead of every reader parsing a free-form TEXT
-//! column. New flags should land here, not in `settings`.
-
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension};
 

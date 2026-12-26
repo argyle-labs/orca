@@ -6,20 +6,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 static PROCESS: OnceLock<Db> = OnceLock::new();
 
-/// Per-reader page cache, in KiB (negative `cache_size` = KiB). 8 MiB keeps the
-/// pool's total cache footprint bounded (~N×8 MiB) instead of N×64 MiB.
 const READER_CACHE_KIB: i64 = 8192;
 
-/// Upper bound on reader connections. Reads are short; a handful of connections
-/// saturates the shared-lock parallelism the DELETE journal allows without
-/// paying N× the open/KDF cost or cache RSS.
 const MAX_READERS: usize = 8;
 
-// ── The seam ───────────────────────────────────────────────────────────────
-
-/// The single data-access handle. Cheap to clone (one `Arc`). All call sites go
-/// through a `Db` and express intent (`read` / `write` / `tx`), never the
-/// acquisition mechanism.
 #[derive(Clone)]
 pub struct Db {
     strategy: Arc<Strategy>,
@@ -31,11 +21,6 @@ impl std::fmt::Debug for Db {
     }
 }
 
-/// The connection-acquisition strategy behind the seam. v1 ships two:
-///   * `Pooled` — process default after [`Db::init_process`]: writer + reader pool.
-///   * `PerCall` — CLI/test/pre-init: open a fresh connection per call, honoring
-///     the task-local / thread-local / `ORCA_DB_PATH` path override in
-///     `open_default`.
 enum Strategy {
     Pooled(Pooled),
     PerCall,
@@ -48,27 +33,16 @@ struct Pooled {
 }
 
 impl Db {
-    /// The process-wide handle: the pooled strategy once [`Db::init_process`]
-    /// has run, else a per-call strategy (CLI, tests, pre-startup).
     pub fn process() -> Self {
         PROCESS.get().cloned().unwrap_or_else(Self::per_call)
     }
 
-    /// A per-call handle that opens a fresh `open_default()` connection for each
-    /// `read`/`write`/`tx`. Honors the task-local/thread-local/env path
-    /// override. Used by CLI (one call per process) and tests.
     pub fn per_call() -> Self {
         Self {
             strategy: Arc::new(Strategy::PerCall),
         }
     }
 
-    /// Open the process-wide pooled strategy. Call once at server startup.
-    /// Idempotent: subsequent calls return the existing handle unchanged.
-    ///
-    /// The writer opens FIRST (running `apply_schema` + migrations via
-    /// `open_default`), so the readers that follow find the schema initialized
-    /// and skip it — and, being `query_only`, could not create it anyway.
     pub fn init_process() -> Result<Self> {
         if let Some(db) = PROCESS.get() {
             return Ok(db.clone());
@@ -86,23 +60,16 @@ impl Db {
                 next_reader: AtomicUsize::new(0),
             })),
         };
-        // Race-safe: if another thread won, drop ours and use theirs.
         match PROCESS.set(db.clone()) {
             Ok(()) => Ok(db),
             Err(ours) => Ok(PROCESS.get().cloned().unwrap_or(ours)),
         }
     }
 
-    /// Whether the process-wide pooled strategy has been initialized.
     pub fn is_process_initialized() -> bool {
         PROCESS.get().is_some()
     }
 
-    // ── Intent: READ ──────────────────────────────────────────────────────
-
-    /// Run a SELECT-only closure against a reader. On the pooled strategy this
-    /// is a `query_only` pool connection (reads parallelize); on the per-call
-    /// strategy it is a fresh open. Runs on the CALLER's thread.
     pub fn read<F, R>(&self, f: F) -> Result<R>
     where
         F: FnOnce(&Connection) -> Result<R>,
@@ -119,15 +86,11 @@ impl Db {
         R: Send + 'static,
     {
         let db = self.clone();
-        // Task-locals don't cross into spawn_blocking; carry the DB-path
-        // override over as a thread-local so a per-call open honors it.
         let path = crate::db_path_override_snapshot();
         tokio::task::spawn_blocking(move || run_with_path_override(path, || db.read(f)))
             .await
             .map_err(|e| anyhow::anyhow!("db read task join error: {e}"))?
     }
-
-    // ── Intent: WRITE ─────────────────────────────────────────────────────
 
     pub fn write<F, R>(&self, f: F) -> Result<R>
     where
@@ -139,9 +102,6 @@ impl Db {
         }
     }
 
-    /// `write` on a `spawn_blocking` thread — keeps the writer mutex +
-    /// `synchronous=FULL` fsync off the tokio workers. `f`/`R` must be
-    /// `Send + 'static`.
     pub async fn write_async<F, R>(&self, f: F) -> Result<R>
     where
         F: FnOnce(&Connection) -> Result<R> + Send + 'static,
@@ -154,11 +114,6 @@ impl Db {
             .map_err(|e| anyhow::anyhow!("db write task join error: {e}"))?
     }
 
-    // ── Intent: TRANSACTION ───────────────────────────────────────────────
-
-    /// Run a closure inside an explicit transaction on the writer. Commits on
-    /// `Ok`, rolls back on `Err` (via `Transaction` drop). Multi-statement
-    /// writes that must be atomic use this rather than a bare `write`.
     pub fn tx<F, R>(&self, f: F) -> Result<R>
     where
         F: FnOnce(&Transaction<'_>) -> Result<R>,
@@ -220,10 +175,6 @@ impl Pooled {
     }
 }
 
-/// Run `f` on the current (blocking) thread with `path`, if any, pinned as the
-/// thread-local DB-path override. Bridges the task-local override across the
-/// `spawn_blocking` boundary for the `*_async` wrappers; a `None` path runs `f`
-/// unchanged (pooled strategy, or no override active).
 fn run_with_path_override<R>(path: Option<std::path::PathBuf>, f: impl FnOnce() -> R) -> R {
     match path {
         Some(p) => crate::with_thread_db_path(&p, f),
@@ -231,7 +182,6 @@ fn run_with_path_override<R>(path: Option<std::path::PathBuf>, f: impl FnOnce() 
     }
 }
 
-/// How many reader connections to open: `min(MAX_READERS, parallelism)`, min 2.
 fn reader_count() -> usize {
     let par = std::thread::available_parallelism().map_or(2, std::num::NonZero::get);
     par.clamp(2, MAX_READERS)
@@ -245,8 +195,6 @@ fn open_reader() -> Result<Connection> {
     Ok(conn)
 }
 
-// ── Legacy shims (delegate into the seam) ────────────────────────────────────
-
 pub fn with_pooled_or_open<F, R>(f: F) -> Result<R>
 where
     F: FnOnce(&Connection) -> Result<R>,
@@ -254,9 +202,6 @@ where
     Db::process().write(f)
 }
 
-/// LEGACY. Prefer `Db::process().read(f)`. Thin shim routing a SELECT-only
-/// closure to the reader pool. Use ONLY for closures that exclusively read; if
-/// in any doubt use [`with_pooled_or_open`] (writer).
 pub fn with_read_pooled_or_open<F, R>(f: F) -> Result<R>
 where
     F: FnOnce(&Connection) -> Result<R>,
@@ -264,11 +209,9 @@ where
     Db::process().read(f)
 }
 
-/// LEGACY name kept for the startup call site. Delegates to [`Db::init_process`].
 #[derive(Debug, Clone, Copy)]
 pub struct DbPool;
 impl DbPool {
-    /// Initialize the process-wide pooled strategy. See [`Db::init_process`].
     pub fn init_or_get() -> Result<Db> {
         Db::init_process()
     }
@@ -278,8 +221,6 @@ impl DbPool {
 mod tests {
     use super::*;
 
-    /// Drive the seam against a throwaway unencrypted DB via a per-call handle
-    /// (honors the thread-local path override; no process-global state touched).
     fn with_temp_db<R>(f: impl FnOnce(&Db) -> R) -> R {
         let tmp = tempfile::NamedTempFile::new().unwrap();
         crate::with_thread_db_path(tmp.path(), || {
@@ -318,7 +259,6 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-            // Rolls back: the closure errors after an insert, so nothing sticks.
             let rolled: Result<()> = db.tx(|tx| {
                 tx.execute("INSERT INTO seam_kv (k, v) VALUES ('d', '2')", [])?;
                 anyhow::bail!("boom")

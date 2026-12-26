@@ -1,13 +1,3 @@
-//! Shared helpers for plugin deploy-lifecycle tool surfaces (`*.install` /
-//! `*.update` / `*.backup` / `*.restore`).
-//!
-//! Composition, not inheritance: these are small free functions a lifecycle
-//! module calls, not a trait or base type it implements. They capture the
-//! exec/stderr/timestamp boilerplate that was byte-identical across every
-//! deploy-engine plugin (docker, dockge, jellyfin, homeassistant, plex, ntfy),
-//! so the per-plugin `lifecycle.rs` keeps only the commands unique to that
-//! service.
-
 use anyhow::{Context, Result, bail};
 
 use crate::process::{Command, Output};
@@ -25,8 +15,6 @@ pub async fn run(cmd: Command) -> Result<Output> {
     Ok(output)
 }
 
-/// Decode a command's captured `stdout` as a lossy UTF-8 `String` — the `log`
-/// field every lifecycle tool returns. Pairs with [`run`].
 #[must_use]
 pub fn stdout_string(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()

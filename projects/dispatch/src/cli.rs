@@ -1,15 +1,3 @@
-//! Unified CLI surface for `OrcaOp`-flavoured tools.
-//!
-//! Each migrated op contributes one `CliOp` to a linker-time inventory via
-//! the [`register_op!`] macro. The orca binary walks the inventory once at
-//! startup to build a clap `Command` tree (`orca <domain> <verb> [args]`)
-//! and dispatches matched args back through the tool's own `OrcaTool::run`.
-//!
-//! Why this exists: before this module, every tool needed a hand-written
-//! `commands/<domain>_cmd.rs` shim duplicating arg parsing + dispatch that
-//! already lives on the tool. With `register_op!`, that file goes away —
-//! Args/Output flow end-to-end across MCP/REST/WASM/CLI from one source.
-
 use std::collections::HashMap;
 use std::sync::Arc;
 use utils::json::JsonRpcValue;
@@ -27,15 +15,8 @@ pub use tool_registry::cli::{
 
 use contract::RemoteExec;
 
-/// Top-level `--peer <hostname>` flag exposed on every CLI invocation. When
-/// present, the dispatcher populates `ToolCtx::peer_target` before invoking
-/// the matched tool. Tools marked `local_only` will reject the peer routing
-/// and surface a clear error.
 const PEER_FLAG: &str = "__orca_peer";
 
-/// Iterate over every registered CLI op. Stable order is **not** guaranteed
-/// (`inventory` is linker-order); callers that need stable order should sort
-/// by `(domain, verb)`.
 pub fn ops() -> impl Iterator<Item = &'static CliOp> {
     inventory::iter::<CliOp>()
         .filter(|op| !tool_registry::withheld(&format!("{}.{}", op.domain, op.verb)))
@@ -43,12 +24,8 @@ pub fn ops() -> impl Iterator<Item = &'static CliOp> {
 
 const CLI_ALIASES: &[(&str, &str, &str)] = &[("update", "system", "update")];
 
-/// Clap arg defaults an alias overrides, as `(alias, arg id, default value)`.
-/// Empty: `orca update` and `orca system update` now mean exactly the same
-/// thing. Kept because the mechanism is generic and the next alias may need it.
 const ALIAS_ARG_DEFAULTS: &[(&str, &str, &str)] = &[];
 
-/// Resolve a top-level command name to the aliased `(domain, verb)`.
 #[must_use]
 pub fn alias_target(name: &str) -> Option<(&'static str, &'static str)> {
     CLI_ALIASES
@@ -83,11 +60,6 @@ pub fn build_root(mut root: Command) -> Command {
 
     let mut tree = Node::default();
     for op in ops() {
-        // An EMPTY domain would be a bare TOP-LEVEL command — attach it
-        // directly to the root's ops. Splitting "" on '.' would otherwise mint a
-        // bogus ""-named subcommand. No op registers this way today (top-level
-        // ergonomics come from CLI_ALIASES instead); the guard stays so a
-        // stray empty domain can never corrupt the tree.
         if op.domain.is_empty() {
             tree.ops.push(op);
             continue;
@@ -99,8 +71,6 @@ pub fn build_root(mut root: Command) -> Command {
         cur.ops.push(op);
     }
 
-    // Empty-domain ops would become bare top-level commands, rendered by their
-    // verb directly on the root — no intervening domain subcommand.
     tree.ops.sort_by_key(|o| o.verb);
     for op in tree.ops {
         root = root.subcommand((op.build)());
@@ -108,9 +78,6 @@ pub fn build_root(mut root: Command) -> Command {
     for (name, node) in tree.children {
         root = root.subcommand(materialize(name, node));
     }
-    // CLI-only aliases: re-render the target op's command at the root under the
-    // alias name, with the alias's arg defaults applied. `try_dispatch` maps the
-    // alias back to the same (domain, verb) op, so there is one implementation.
     for (alias, domain, verb) in CLI_ALIASES {
         let Some(op) = ops().find(|o| o.domain == *domain && o.verb == *verb) else {
             continue;
@@ -134,9 +101,6 @@ pub fn build_root(mut root: Command) -> Command {
     )
 }
 
-/// Pull `--peer` out of the matched args (top-level or any subcommand level,
-/// since it's a clap global). `None` means run locally; a blank value is
-/// refused like on every other surface.
 fn extract_peer_flag(matches: &ArgMatches) -> Result<Option<String>> {
     let mut cur = matches;
     loop {
@@ -175,33 +139,8 @@ pub(crate) fn post_local_daemon<'a>(
     })
 }
 
-/// Verbs whose LAST act restarts the local daemon, mapped to the filename
-/// prefix of the run record they flush immediately before doing it.
-///
-/// `system.update --execute` (every system) updates the local host last, on
-/// purpose ([[orca-must-never-bring-down-host]]) — but the local host is the
-/// controller, so the final apply restarts the very daemon this request is
-/// addressed to. The socket dies, and the CLI reported that transport error as
-/// the outcome of the whole roll: exit 1, and the entire report discarded,
-/// after a roll in which every host had in fact been updated (#625).
-///
-/// Only `system.update` is listed, and only because the fan-out is written to
-/// flush its record before the severing step. A verb added here without that
-/// guarantee would report a stale run as its own.
 const SEVERING_RUN_RECORDS: &[(&str, &str)] = &[("system.update", "fleet-update-")];
 
-/// Recover a severed verb's outcome from the run record it flushed before it
-/// cut the connection. `None` when this is not that situation, and the caller
-/// must surface the original error.
-///
-/// Three conditions must all hold, because reporting a stale record as this
-/// call's result would be a worse lie than the error it replaces:
-///
-/// 1. the verb is one whose last act severs the caller (`SEVERING_RUN_RECORDS`);
-/// 2. the failure is a TRANSPORT failure — a daemon that answered with an HTTP
-///    status was alive to answer, so its error is real and must stand;
-/// 3. the record was written at or after this call started, so it belongs to
-///    this run and not a previous one.
 fn recover_severed_output(
     name: &str,
     err: &anyhow::Error,
@@ -221,13 +160,6 @@ fn recover_severed_output(
     Some(value)
 }
 
-/// Stops the progress tail on scope exit, including the early `return Err(e)`
-/// path. Without this a severed roll would leave the tailer narrating into a
-/// process that is already printing its result.
-///
-/// A plain OS thread, not a task: `dispatch` deliberately carries no tokio, and
-/// a one-off 2-second poll is not worth handing a runtime to every crate that
-/// depends on the dispatcher.
 struct StopOnDrop(std::sync::mpsc::Sender<()>);
 
 impl Drop for StopOnDrop {
@@ -236,11 +168,6 @@ impl Drop for StopOnDrop {
     }
 }
 
-/// Newest run record with `prefix` written at or after `started`.
-///
-/// Shared by the severed-output recovery and the live progress tail, so both
-/// agree on which file is "this run" — the tail must never narrate a previous
-/// roll, for the same reason recovery must never report one as its result.
 fn newest_run_record(prefix: &str, started: std::time::SystemTime) -> Option<std::path::PathBuf> {
     let dir = contract::config::paths::orca_home()?.join(contract::config::APP_LOGS_SUBDIR);
     let mut newest: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
@@ -257,8 +184,6 @@ fn newest_run_record(prefix: &str, started: std::time::SystemTime) -> Option<std
         let Ok(modified) = entry.metadata().and_then(|m| m.modified()) else {
             continue;
         };
-        // Tolerate a second of clock granularity either side of the start
-        // instant — the record can legitimately be stamped as the call begins.
         if modified + std::time::Duration::from_secs(1) < started {
             continue;
         }
@@ -279,21 +204,15 @@ fn say_out(line: &str) -> std::io::Result<()> {
     writeln!(std::io::stdout().lock(), "{line}")
 }
 
-/// How often the progress tail re-reads the run record.
 const PROGRESS_POLL: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// Rows already narrated, so each host is reported exactly once.
 #[derive(Default)]
 struct ProgressSeen {
     systems: usize,
     notes: usize,
 }
 
-/// Print whatever is new in `value` since the last call. Pure w.r.t. the
-/// filesystem so the incremental logic is testable without a running roll.
 fn emit_new_progress(value: &JsonRpcValue, seen: &mut ProgressSeen) {
-    // Notes carry the narration the fan-out already writes ("applied X,
-    // health-gating…", "healthy on X"); systems carry the per-host outcome.
     if let Some(notes) = value.get("notes").and_then(|n| n.as_array()) {
         for n in notes.iter().skip(seen.notes).filter_map(|n| n.as_str()) {
             say_err(&format!("[orca] {n}"));
@@ -308,8 +227,6 @@ fn emit_new_progress(value: &JsonRpcValue, seen: &mut ProgressSeen) {
     }
 }
 
-/// One narration line for a fleet-update system row, from its `status` and
-/// `reason`. A row with no `status` reads as `unknown`.
 fn system_progress_line(row: &JsonRpcValue) -> String {
     let field = |k: &str| row.get(k).and_then(|v| v.as_str());
     let host = field("host").unwrap_or("?");
@@ -331,22 +248,8 @@ fn system_progress_line(row: &JsonRpcValue) -> String {
     }
 }
 
-/// Narrate a long fan-out to stderr WHILE it runs.
-///
-/// The whole roll buffers its result until the end, so a ~21-minute fleet update
-/// wrote one line of output for its entire duration and there was no way to tell
-/// work from a hang (#608). The fan-out already flushes its run record after
-/// every host (it must, for #625), so the progress signal exists on disk — this
-/// reads it and reports each host as it lands, which is what operators were
-/// otherwise reduced to grepping `daemon.jsonl` for.
-///
-/// stderr, never stdout: stdout carries the machine-readable result and must
-/// stay parseable. Best-effort throughout — a tail that cannot read a record
-/// prints nothing and never fails the call.
 fn spawn_progress_tail(name: &str, started: std::time::SystemTime) -> Option<StopOnDrop> {
     let (_, prefix) = SEVERING_RUN_RECORDS.iter().find(|(n, _)| *n == name)?;
-    // Only narrate for a human watching. Piped or redirected stderr belongs to a
-    // script or a log, where a running commentary is noise.
     if !std::io::IsTerminal::is_terminal(&std::io::stderr()) {
         return None;
     }
@@ -374,26 +277,12 @@ fn spawn_progress_tail(name: &str, started: std::time::SystemTime) -> Option<Sto
     Some(StopOnDrop(stop))
 }
 
-/// Did the request fail because the connection died, rather than because the
-/// daemon answered unsuccessfully?
-///
-/// A status response proves the daemon was alive and judged the call, so that
-/// error is the true outcome and must never be replaced by a record. The two
-/// shapes are distinguished by how the client reports them (see
-/// `server::daemon_client`): a status failure names the status, a transport
-/// failure does not.
 fn is_transport_error(msg: &str) -> bool {
     !msg.contains("local daemon returned")
 }
 
-/// Try to dispatch one parsed clap match through the inventory.
-/// Returns `Some(result)` if the (domain, verb) pair was found and ran;
-/// `None` if no match — caller should fall through to legacy dispatch.
 pub async fn try_dispatch(matches: &ArgMatches, ctx: Arc<ToolCtx>) -> Option<Result<()>> {
     let (domain, verb, op_matches) = walk_to_verb(matches)?;
-    // A top-level alias (`orca update`) walks out as domain="" — map it back to
-    // the op it aliases. The alias command was built from that same op, so its
-    // matches parse identically.
     let (domain, verb): (&str, &str) = match alias_target(verb).filter(|_| domain.is_empty()) {
         Some((d, v)) => (d, v),
         None => (domain.as_str(), verb),
@@ -406,8 +295,6 @@ pub async fn try_dispatch(matches: &ArgMatches, ctx: Arc<ToolCtx>) -> Option<Res
     Some((op.run)(op_matches, ctx, &crate::DISPATCHER).await)
 }
 
-/// Lift the per-invocation `--peer` onto a fresh ctx clone so the shared base
-/// ctx stays immutable (REST hot-path pattern).
 fn ctx_with_peer(matches: &ArgMatches, ctx: Arc<ToolCtx>) -> Result<Arc<ToolCtx>> {
     Ok(match extract_peer_flag(matches)? {
         Some(peer) => {
@@ -419,11 +306,6 @@ fn ctx_with_peer(matches: &ArgMatches, ctx: Arc<ToolCtx>) -> Result<Arc<ToolCtx>
     })
 }
 
-/// Walk nested subcommands to the verb leaf. A node whose `.subcommand()` is
-/// `Some` is treated as a domain segment (`system` → `mesh`); the first node
-/// without a further subcommand is the verb. Returns `(domain, verb,
-/// verb_matches)`, where `domain` is the dotted concat of the traversed
-/// segments. `None` when no subcommand was selected.
 fn walk_to_verb(matches: &ArgMatches) -> Option<(String, &str, &ArgMatches)> {
     let mut domain_parts: Vec<&str> = Vec::new();
     let mut cur = matches.subcommand()?;
@@ -439,19 +321,6 @@ fn walk_to_verb(matches: &ArgMatches) -> Option<(String, &str, &ArgMatches)> {
     Some((domain_parts.join("."), verb, op_matches))
 }
 
-// ── Live unit surface (runtime service discovery) ───────────────────────────────
-//
-// The unit surface is not in the static `CliOp` inventory — its ops come from
-// loaded plugins, known only at runtime. `unit` is internal: each kind is a
-// top-level command (`orca vm …`, `orca lxc …`). The CLI process usually has no
-// plugins loaded (the daemon does), so it fetches the live catalog from the
-// daemon to build those commands + `--help`, and round-trips invocations through
-// the same `POST /api/v1/<name>` path as REST/MCP. Falls back to the local
-// catalog when the daemon isn't up (e.g. an embedded/in-process build).
-
-/// Fetch the live managed-unit ops. Prefers the running daemon's
-/// `GET /api/catalog` (so `--help` reflects what's actually loaded); falls back
-/// to the in-process catalog when the daemon isn't reachable.
 pub async fn fetch_unit_ops(daemon: &DaemonEndpoint) -> Vec<crate::unit_surface::UnitOp> {
     if !daemon.reachable() {
         return crate::unit_surface::unit_ops();
@@ -516,7 +385,6 @@ pub async fn dispatch_diagnostics(matches: &ArgMatches, ctx: Arc<ToolCtx>) -> Op
         }
         "repair" => {
             for k in ["provider", "repair_id"] {
-                // clap arg id is repair_id; flag is --repair-id
                 if let Some(v) = op_sub.get_one::<String>(k) {
                     map.insert(k.into(), JsonRpcValue::String(v.clone()));
                 }
@@ -534,9 +402,6 @@ pub async fn dispatch_diagnostics(matches: &ArgMatches, ctx: Arc<ToolCtx>) -> Op
     Some(run_diag(name, JsonRpcValue::Object(map), &ctx).await)
 }
 
-/// Dispatch an `orca ups <state|config|configure> [flags]` invocation. Static
-/// top-level command mirroring [`dispatch_diagnostics`]. Returns `None` if the
-/// top subcommand isn't `ups`.
 pub async fn dispatch_ups(matches: &ArgMatches, ctx: Arc<ToolCtx>) -> Option<Result<()>> {
     use serde_json::Map;
     let (top, sub) = matches.subcommand()?;
@@ -582,9 +447,6 @@ pub async fn dispatch_ups(matches: &ArgMatches, ctx: Arc<ToolCtx>) -> Option<Res
     Some(run_diag(name, JsonRpcValue::Object(map), &ctx).await)
 }
 
-/// Dispatch `orca tunnel <list|apply|port-alias-set>` and
-/// `orca vpn <session|port-forward>`. Mutating ops take their typed
-/// body as `--args JSON`. Returns `None` for any other top subcommand.
 pub async fn dispatch_tunnel(matches: &ArgMatches, ctx: Arc<ToolCtx>) -> Option<Result<()>> {
     use serde_json::Map;
     let (top, sub) = matches.subcommand()?;
@@ -625,27 +487,12 @@ pub async fn dispatch_tunnel(matches: &ArgMatches, ctx: Arc<ToolCtx>) -> Option<
     Some(run_diag(name, JsonRpcValue::Object(map), &ctx).await)
 }
 
-// ── Live plugin-verb surface (runtime registry projection) ──────────────────────
-//
-// Loaded-plugin tools (`agents.install`, `dockge.<verb>`, …) aren't in the static
-// `CliOp` inventory — they register only in the running daemon. This mirrors the
-// unit surface: fetch the live MCP catalog, project each `<domain>.<verb>` tool as
-// `orca <domain> <verb>`, and round-trip invocations through `POST /api/v1/<name>`.
-// Empty when the daemon isn't reachable (the CLI process loads no plugins), so the
-// commands simply don't appear — the CLI is a projection of the live registry.
-
-/// One loaded-plugin verb projected from the live MCP catalog.
 #[derive(Clone, Debug)]
 pub struct PluginVerbOp {
-    /// Top-level command name (`orca <domain> …`), e.g. `agents`.
     pub domain: String,
-    /// Verb leaf (`orca <domain> <verb>`), e.g. `install`.
     pub verb: String,
-    /// One-line help sourced from the tool's description.
     pub description: String,
-    /// The tool's declared input schema (shown in `--help`).
     pub input_schema: JsonRpcValue,
-    /// Mutating verb: the CLI offers `--dry-run` to preview it.
     pub execute_gated: bool,
 }
 
@@ -667,9 +514,6 @@ pub async fn fetch_plugin_verb_ops(daemon: &DaemonEndpoint) -> Vec<PluginVerbOp>
         let Some(name) = t.get("name").and_then(|n| n.as_str()) else {
             continue;
         };
-        // Split at the LAST dot: the verb is the final segment, the domain is
-        // the dotted prefix. `rsplit_once` returns None only for bare names
-        // (no dot), which have no domain to nest under and are skipped.
         let Some((domain, verb)) = name.rsplit_once('.') else {
             continue;
         };
@@ -699,9 +543,6 @@ pub async fn fetch_plugin_verb_ops(daemon: &DaemonEndpoint) -> Vec<PluginVerbOp>
 }
 
 pub async fn is_dynamic_domain(domain: &str, daemon: &DaemonEndpoint) -> bool {
-    // A dotted domain (`systems.backups.schedules`) is projected as a top-level
-    // `orca systems …` command, so the routable top-level token is its FIRST
-    // segment — match on that, not the whole dotted domain.
     if fetch_plugin_verb_ops(daemon)
         .await
         .iter()
@@ -714,9 +555,6 @@ pub async fn is_dynamic_domain(domain: &str, daemon: &DaemonEndpoint) -> bool {
         .any(|k| k == domain)
 }
 
-/// Unique top-level plugin domains from a set of verb ops — the FIRST segment of
-/// each (possibly dotted) domain, since that is the `orca <domain>` command a
-/// dotted domain nests beneath.
 #[must_use]
 pub fn plugin_verb_domains_from(ops: &[PluginVerbOp]) -> Vec<String> {
     let mut domains: Vec<String> = Vec::new();
@@ -835,14 +673,10 @@ pub async fn dispatch_plugin_verb<S: std::hash::BuildHasher + Sync>(
     domains: &[String],
     input_schemas: &HashMap<String, JsonRpcValue, S>,
 ) -> Option<Result<()>> {
-    // Gate on the top-level segment: a dotted domain nests beneath its first
-    // segment (`orca systems …`), so that is the token `domains` carries.
     let top = matches.subcommand().map(|(name, _)| name)?;
     if !domains.iter().any(|d| d == top) {
         return None;
     }
-    // Reuse the shared walker so nested plugin verbs reconstruct the same dotted
-    // NAME the static tree uses (`systems.backups.schedules.runs.list`).
     let Some((domain, verb, verb_sub)) = walk_to_verb(matches) else {
         return Some(Err(anyhow::anyhow!(
             "usage: orca {top} <verb> [--json '{{…}}' | key=value …]"
@@ -860,8 +694,6 @@ pub async fn dispatch_plugin_verb<S: std::hash::BuildHasher + Sync>(
     Some(run_unit(&name, args, &ctx).await)
 }
 
-// Diagnostics op payload/response across the daemon boundary — same opaque seam
-// as unit ops (typed at the contract layer; forwarded as JSON here).
 async fn run_diag(name: &str, args: JsonRpcValue, ctx: &ToolCtx) -> Result<()> {
     let out = if let Some(peer) = ctx.peer() {
         exec_on_peer(peer, name, args, ctx).await?
@@ -896,8 +728,6 @@ async fn exec_on_peer(
         .await
 }
 
-/// The `--system-id <uuid>` flag on unit and plugin verb leaves; carried to
-/// the daemon as the `systemId` arg, which routes the call to that system.
 pub(crate) fn system_id_flag() -> clap::Arg {
     clap::Arg::new(crate::registry::SYSTEM_ID_KEY)
         .long("system-id")
@@ -905,10 +735,6 @@ pub(crate) fn system_id_flag() -> clap::Arg {
         .help("UUID of the system to run this on (default: this system)")
 }
 
-/// Unit-op args cross the CLI→daemon boundary as opaque JSON: each op's payload
-/// is typed per-plugin (declared in its schema), but at this generic dispatch
-/// layer the CLI only forwards the free-form object to the daemon's REST
-/// surface — the designated opaque seam, like plugin-loader's file-level allow.
 fn build_unit_args(m: &ArgMatches, schema: Option<&JsonRpcValue>) -> Result<JsonRpcValue> {
     let mut args = build_unit_payload(m, schema)?;
     let system_id = m
@@ -944,7 +770,6 @@ fn build_unit_payload(m: &ArgMatches, schema: Option<&JsonRpcValue>) -> Result<J
     Ok(JsonRpcValue::Object(map))
 }
 
-// Opaque unit-op payload forwarded to the daemon — see [`build_unit_args`].
 async fn run_unit(name: &str, args: JsonRpcValue, ctx: &ToolCtx) -> Result<()> {
     let routed = args.get(crate::registry::SYSTEM_ID_KEY).is_some()
         && !crate::registry::declares_system(name);
@@ -974,12 +799,6 @@ async fn run_unit(name: &str, args: JsonRpcValue, ctx: &ToolCtx) -> Result<()> {
     Ok(())
 }
 
-/// POST a raw `(name, body)` through the daemon's `/api/v1/<name>` — the same
-/// route REST/MCP use. Mirrors [`exec_local_daemon`] but for a dynamic name
-/// (unit ops have no static `OrcaToolDef`).
-///
-/// Opaque unit-op payload/response across the daemon boundary — see
-/// [`build_unit_args`].
 async fn post_daemon_raw(name: &str, body: &JsonRpcValue, ctx: &ToolCtx) -> Result<JsonRpcValue> {
     let client =
         daemon_client().ok_or_else(|| anyhow::anyhow!("no daemon client installed for {name}"))?;
@@ -1012,7 +831,7 @@ mod tests {
                         .subcommand_required(true)
                         .subcommand(Command::new("list")),
                 )
-                .subcommand(Command::new("list")), // system.list lives alongside system.mesh.*
+                .subcommand(Command::new("list")),
         )
     }
 
@@ -1034,8 +853,6 @@ mod tests {
 
     #[test]
     fn walk_to_verb_mixed_tree_resolves_shallow_verb() {
-        // `system.list` must still resolve when `system.mesh.*` exists as a
-        // sibling branch under the same `system` segment.
         let m = nested_root().get_matches_from(["orca", "system", "list"]);
         let (domain, verb, _) = walk_to_verb(&m).unwrap();
         assert_eq!(domain, "system");
@@ -1044,9 +861,6 @@ mod tests {
 
     #[test]
     fn walk_to_verb_bare_top_level_command_has_empty_domain() {
-        // A bare top-level command (`orca update`) — the empty-domain surface —
-        // resolves to (domain="", verb) so `ops().find(domain=="" && verb)` hits
-        // the first-class fan-out op.
         let root = Command::new("orca").subcommand(Command::new("update"));
         let m = root.get_matches_from(["orca", "update"]);
         let (domain, verb, _) = walk_to_verb(&m).unwrap();
@@ -1079,7 +893,6 @@ mod tests {
             plugin_op("systems.backups.schedules.runs", "list"),
             plugin_op("systems", "list"),
         ];
-        // Top-level domains collapse to first segments (systems appears once).
         let mut tops = plugin_verb_domains_from(&ops);
         tops.sort();
         assert_eq!(tops, vec!["agents".to_owned(), "systems".to_owned()]);
@@ -1089,8 +902,6 @@ mod tests {
         for c in cmds {
             root = root.subcommand(c);
         }
-        // The deep path parses as nested subcommands and walk_to_verb rebuilds
-        // the canonical dotted NAME.
         let m = root.clone().get_matches_from([
             "orca",
             "systems",
@@ -1103,7 +914,6 @@ mod tests {
         assert_eq!(domain, "systems.backups.schedules.runs");
         assert_eq!(verb, "list");
 
-        // A verb leaf living alongside the nested branch still resolves.
         let m2 = root.get_matches_from(["orca", "systems", "list"]);
         let (domain2, verb2, _) = walk_to_verb(&m2).unwrap();
         assert_eq!(domain2, "systems");
@@ -1112,10 +922,7 @@ mod tests {
 
     #[test]
     fn ops_iterator_returns_inventory_entries() {
-        // Smoke: just ensure the iterator can be exhausted without panicking.
         let count = ops().count();
-        // dispatch's own test binary has no registered ops, but inventory
-        // may carry entries pulled in from upstream crates — either is fine.
         let _ = count;
     }
 
@@ -1129,7 +936,6 @@ mod tests {
     #[test]
     fn build_root_adds_global_peer_flag_even_with_empty_inventory() {
         let cmd = build_root(Command::new("orca"));
-        // The global --peer flag is always present.
         let m = cmd.try_get_matches_from(["orca", "--peer", "host-e"]);
         assert!(m.is_ok(), "global --peer must parse: {m:?}");
     }
@@ -1153,7 +959,6 @@ mod tests {
                 .as_deref(),
             Some("host-a")
         );
-        // Subcommand-level set (clap globals attach there too).
         assert_eq!(
             peer(&["orca", "engine", "list", "--peer", "host-b"])
                 .unwrap()
@@ -1169,8 +974,6 @@ mod tests {
 
     #[tokio::test]
     async fn try_dispatch_returns_none_for_unregistered_domain() {
-        // Construct a synthetic root containing a subcommand whose
-        // (domain, verb) pair is guaranteed not to match any registered op.
         let cmd = Command::new("orca").subcommand(
             Command::new("__orca_unregistered_domain_xyz")
                 .subcommand_required(true)
@@ -1197,7 +1000,6 @@ mod tests {
         use serde::{Deserialize, Serialize};
         use std::sync::Arc;
 
-        // Minimal tool definition.
         #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
         struct Args {
             x: u32,
@@ -1347,8 +1149,6 @@ mod tests {
         assert!(exec_remote::<T2>("h", A, &ctx).await.is_err());
     }
 
-    // ── build_unit_args ─────────────────────────────────────────────────────
-
     fn unit_leaf() -> Command {
         Command::new("op")
             .arg(clap::Arg::new("json").long("json"))
@@ -1378,10 +1178,8 @@ mod tests {
     fn build_unit_args_key_value_pairs_parse_as_json_then_string() {
         let m = unit_leaf().get_matches_from(["op", "n=5", "flag=true", "name=vm1"]);
         let v = build_unit_args(&m, None).unwrap();
-        // Numbers/bools parse as JSON scalars.
         assert_eq!(v["n"], serde_json::json!(5));
         assert_eq!(v["flag"], serde_json::json!(true));
-        // Bare word isn't valid JSON → falls back to a string.
         assert_eq!(v["name"], serde_json::json!("vm1"));
     }
 
@@ -1471,12 +1269,8 @@ mod tests {
         );
     }
 
-    // ── build_root: dotted-domain nesting ───────────────────────────────────
-
     #[test]
     fn build_root_adds_global_peer_to_nested_subcommands() {
-        // With an empty inventory there are no domains, but the global --peer is
-        // still attached and must be accepted anywhere on the line.
         let cmd = build_root(Command::new("orca"));
         assert!(cmd.try_get_matches_from(["orca", "--peer", "h"]).is_ok());
     }
@@ -1515,8 +1309,6 @@ mod tests {
         );
     }
 
-    // ── shared ctx helper for the async dispatch tests ──────────────────────
-
     fn closed_port() -> DaemonEndpoint {
         DaemonEndpoint::at("http://127.0.0.1:1")
     }
@@ -1539,8 +1331,6 @@ mod tests {
             .block_on(fut)
     }
 
-    // ── dispatch_unit ───────────────────────────────────────────────────────
-
     #[tokio::test]
     async fn dispatch_unit_returns_none_when_kind_not_in_kinds() {
         let cmd = Command::new("orca").subcommand(
@@ -1549,7 +1339,6 @@ mod tests {
                 .subcommand(Command::new("create")),
         );
         let m = cmd.get_matches_from(["orca", "vm", "create"]);
-        // routes do not include "vm.create" → fall through to the static tree.
         let out = dispatch_unit(&m, test_ctx(), &["lxc.create".to_owned()], &HashMap::new()).await;
         assert!(out.is_none());
     }
@@ -1587,8 +1376,6 @@ mod tests {
 
     #[tokio::test]
     async fn dispatch_unit_invalid_json_args_error_before_daemon() {
-        // op present with a bad --json → build_unit_args fails before run_unit,
-        // so no daemon round-trip is attempted.
         let cmd = Command::new("orca").subcommand(
             Command::new("vm")
                 .subcommand_required(true)
@@ -1601,8 +1388,6 @@ mod tests {
             .unwrap_err();
         assert!(out.to_string().contains("invalid --json"), "{out}");
     }
-
-    // ── dispatch_diagnostics ────────────────────────────────────────────────
 
     #[tokio::test]
     async fn dispatch_diagnostics_returns_none_for_other_top() {
@@ -1644,8 +1429,6 @@ mod tests {
         );
     }
 
-    // ── dispatch_ups ────────────────────────────────────────────────────────
-
     #[tokio::test]
     async fn dispatch_ups_returns_none_for_other_top() {
         let cmd = Command::new("orca").subcommand(
@@ -1683,8 +1466,6 @@ mod tests {
         assert!(out.to_string().contains("unknown ups op: bogus"), "{out}");
     }
 
-    // ── dispatch_plugin_verb ────────────────────────────────────────────────
-
     #[tokio::test]
     async fn dispatch_plugin_verb_returns_none_when_domain_not_registered() {
         let cmd = Command::new("orca").subcommand(
@@ -1693,7 +1474,6 @@ mod tests {
                 .subcommand(Command::new("install")),
         );
         let m = cmd.get_matches_from(["orca", "agents", "install"]);
-        // domains list doesn't include "agents".
         let out =
             dispatch_plugin_verb(&m, test_ctx(), &["dockge".to_owned()], &HashMap::new()).await;
         assert!(out.is_none());
@@ -1709,8 +1489,6 @@ mod tests {
 
     #[tokio::test]
     async fn dispatch_plugin_verb_invalid_json_args_error_before_daemon() {
-        // matching domain + nested verb, but a bad --json aborts in
-        // build_unit_args before any daemon round-trip.
         let cmd = Command::new("orca").subcommand(
             Command::new("agents")
                 .subcommand_required(true)
@@ -1729,8 +1507,6 @@ mod tests {
         assert!(!closed_port().reachable());
     }
 
-    // ── plugin_verb_domains_from edge cases ─────────────────────────────────
-
     #[test]
     fn plugin_verb_domains_from_empty_is_empty() {
         assert_eq!(plugin_verb_domains_from(&[]), Vec::<String>::new());
@@ -1741,7 +1517,7 @@ mod tests {
         let ops = vec![
             plugin_op("dockge", "up"),
             plugin_op("agents", "install"),
-            plugin_op("dockge", "down"), // duplicate top → collapsed
+            plugin_op("dockge", "down"),
         ];
         assert_eq!(
             plugin_verb_domains_from(&ops),
@@ -1760,13 +1536,9 @@ mod tests {
         ) -> Pin<Box<dyn Future<Output = Result<JsonRpcValue>> + Send + 'a>> {
             Box::pin(async move {
                 if name == "example.echo" {
-                    // Echo-double so the caller can assert the payload flowed both
-                    // ways through serialize → post → deserialize.
                     let x = args["x"].as_u64().unwrap_or(0);
                     Ok(serde_json::json!({ "y": x * 2 }))
                 } else {
-                    // A shape that cannot decode into the caller's Output type,
-                    // to exercise the decode-error branch.
                     Ok(serde_json::json!({ "unexpected": true }))
                 }
             })
@@ -1830,7 +1602,6 @@ mod tests {
             const ID: &'static str = "4e01a310-6a76-7f39-ba63-306b5639eb04";
             type Args = Args;
             type Output = Out;
-            // NAME != "example.echo" → the mock returns an undecodable shape.
             const NAME: &'static str = "other.mismatch";
             const DESCRIPTION: &'static str = "mismatch";
         }
@@ -1851,7 +1622,6 @@ mod tests {
         let out = post_daemon_raw("example.echo", &serde_json::json!({ "x": 5 }), &test_ctx())
             .await
             .expect("mock post must succeed");
-        // The dynamic (unit-op) path returns the raw daemon Value verbatim.
         assert_eq!(out["y"], serde_json::json!(10));
     }
 
@@ -1879,9 +1649,6 @@ mod tests {
 
     #[test]
     fn dispatch_ups_state_routes_provider_id_to_ups_state_op() {
-        // provider + id are lifted into the payload and the op resolves to
-        // `ups.state`; with no daemon, the in-process diagnostics dispatch
-        // doesn't own that name → a clear "unknown op" error.
         let m = ups_root().get_matches_from([
             "orca",
             "ups",
@@ -1908,8 +1675,6 @@ mod tests {
 
     #[test]
     fn dispatch_ups_configure_parses_config_json_and_routes() {
-        // A valid JSON --config is parsed into an object payload; the op name
-        // resolves to `ups.configure`.
         let m = ups_root().get_matches_from([
             "orca",
             "ups",
@@ -1930,7 +1695,6 @@ mod tests {
 
     #[test]
     fn dispatch_ups_configure_non_json_config_falls_back_to_string() {
-        // A non-JSON --config still routes (stored as a string scalar).
         let m =
             ups_root().get_matches_from(["orca", "ups", "configure", "--config", "plain-string"]);
         let err = block_on(dispatch_ups(&m, test_ctx()))
@@ -1944,9 +1708,6 @@ mod tests {
 
     #[test]
     fn dispatch_diagnostics_diagnose_runs_in_process_with_provider_filter() {
-        // The `diagnose` branch lifts --provider into the payload and runs the
-        // in-process diagnostics dispatch. Filtering on a provider that isn't
-        // registered yields no findings and a successful run.
         let cmd = Command::new("orca").subcommand(
             Command::new("diagnostics")
                 .subcommand_required(true)
@@ -1968,9 +1729,6 @@ mod tests {
 
     #[test]
     fn dispatch_diagnostics_repair_extracts_provider_and_repair_id() {
-        // The `repair` branch lifts both --provider and --repair-id into the
-        // payload; an unknown provider surfaces the contract-layer error,
-        // proving the args reached `diagnostics::repair`.
         let cmd = Command::new("orca").subcommand(
             Command::new("diagnostics")
                 .subcommand_required(true)
@@ -2196,13 +1954,8 @@ mod tests {
         );
     }
 
-    // ── dynamic-domain / live-catalog fallbacks when daemon unreachable ──────
-
     #[test]
     fn is_dynamic_domain_false_when_daemon_unreachable() {
-        // With no reachable daemon there are no live plugin verbs and the unit
-        // kinds come only from the in-process catalog, so an arbitrary name is
-        // never a dynamic domain.
         assert!(!block_on(is_dynamic_domain(
             "definitely-not-a-live-domain-xyz",
             &closed_port()
@@ -2214,10 +1967,6 @@ mod tests {
         assert!(block_on(fetch_plugin_verb_ops(&closed_port())).is_empty());
     }
 
-    // A uniquely-named provider exposing a uniquely-named kind, so asserting on
-    // the in-process catalog is containment-based: the provider registry is
-    // process-global and other tests register/deregister into it concurrently,
-    // so comparing catalog SIZES across two reads is inherently racy.
     struct CatalogProbe;
     impl contract::unit::UnitProvider for CatalogProbe {
         fn name(&self) -> &'static str {
@@ -2244,8 +1993,6 @@ mod tests {
     #[test]
     fn fetch_unit_ops_falls_back_to_in_process_catalog_when_unreachable() {
         let _registry = crate::UNIT_REGISTRY_LOCK.blocking_lock();
-        // Unreachable daemon → the in-process unit catalog is returned, so this
-        // provider's op must appear without any daemon round-trip.
         contract::unit::register_provider(Arc::new(CatalogProbe));
         let fetched = block_on(fetch_unit_ops(&closed_port()));
         let names: Vec<&str> = fetched.iter().map(|o| o.name.as_str()).collect();
@@ -2257,8 +2004,6 @@ mod tests {
         assert!(found, "in-process catalog op missing from [{listed}]");
     }
 
-    // ── plugin_verb_cli_commands_from: leaf accepts --json and key=value ─────
-
     #[test]
     fn plugin_verb_leaf_accepts_json_and_pairs_args() {
         let ops = vec![plugin_op("dockge", "deploy")];
@@ -2267,8 +2012,6 @@ mod tests {
         for c in cmds {
             root = root.subcommand(c);
         }
-        // The leaf's --json flag and trailing key=value pairs both parse and
-        // feed build_unit_args to the same object.
         let m = root
             .clone()
             .get_matches_from(["orca", "dockge", "deploy", "--json", r#"{"a":1}"#]);
@@ -2342,8 +2085,6 @@ mod tests {
         );
     }
 
-    // A unit-op leaf carries the same generic `--json` / `key=value` args that
-    // the live surface builds, so `build_unit_args` can query them.
     fn unit_op_leaf(name: &'static str) -> Command {
         Command::new(name)
             .arg(clap::Arg::new("json").long("json"))
@@ -2352,8 +2093,6 @@ mod tests {
 
     #[test]
     fn dispatch_unit_routes_through_reachable_daemon_client() {
-        // kind matches + op present + daemon reachable → run_unit posts the
-        // built args through the mock client and prints its response (Ok).
         let cmd = Command::new("orca").subcommand(
             Command::new("vm")
                 .subcommand_required(true)
@@ -2374,8 +2113,6 @@ mod tests {
 
     #[test]
     fn dispatch_unit_unknown_op_falls_back_to_in_process_error() {
-        // kind matches but the daemon is unreachable and the in-process unit
-        // catalog owns no such op → `run_unit` surfaces "unknown unit op".
         let cmd = Command::new("orca").subcommand(
             Command::new("zzznotreal")
                 .subcommand_required(true)
@@ -2396,10 +2133,6 @@ mod tests {
 
     #[test]
     fn dispatch_plugin_verb_routes_to_run_unit_and_falls_back_when_unreachable() {
-        // A matching plugin domain with a nested verb walks to the dotted NAME
-        // and reaches `run_unit`; unreachable daemon → in-process "unknown unit
-        // op" for a name no local surface owns. Exercises the full
-        // dispatch_plugin_verb → run_unit path (beyond the invalid-json guard).
         let cmd = Command::new("orca").subcommand(
             Command::new("zzzplugin")
                 .subcommand_required(true)
@@ -2417,13 +2150,8 @@ mod tests {
         );
     }
 
-    // ── #608 live progress ─────────────────────────────────────────────────
-
     #[test]
     fn progress_reports_each_host_exactly_once_as_the_record_grows() {
-        // The record is rewritten in full after every host, so the tail must
-        // emit only the delta — otherwise a 10-host roll reprints host 1 ten
-        // times and the narration is unreadable.
         let mut seen = ProgressSeen::default();
         let first = serde_json::json!({
             "notes": ["run record: /tmp/x.json"],
@@ -2444,7 +2172,6 @@ mod tests {
         assert_eq!(seen.systems, 2);
         assert_eq!(seen.notes, 2);
 
-        // Re-reading an unchanged record emits nothing new.
         emit_new_progress(&grown, &mut seen);
         assert_eq!(seen.systems, 2);
         assert_eq!(seen.notes, 2);
@@ -2488,8 +2215,6 @@ mod tests {
 
     #[test]
     fn progress_tolerates_a_record_missing_the_arrays_entirely() {
-        // The first flush happens before any host has run, and a half-written
-        // record can parse with fields absent. Neither may panic.
         let mut seen = ProgressSeen::default();
         emit_new_progress(&serde_json::json!({}), &mut seen);
         assert_eq!(seen.systems, 0);
@@ -2498,8 +2223,6 @@ mod tests {
 
     #[test]
     fn a_shrinking_record_never_rewinds_the_cursor() {
-        // Defensive: if the newest-record scan ever crossed to a different
-        // file mid-roll, a smaller array must not replay rows as "new".
         let mut seen = ProgressSeen {
             systems: 5,
             notes: 5,

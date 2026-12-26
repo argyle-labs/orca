@@ -1,12 +1,9 @@
 #!/usr/bin/env bash
-# Blocks git commit if credentials or secrets are detected in staged changes.
-# Uses gitleaks if installed; falls back to grep-based pattern matching.
 
 set -uo pipefail
 
 CMD=$(jq -r '.tool_input.command // ""' 2>/dev/null)
 
-# Only act on git commit commands
 if ! echo "$CMD" | grep -qE 'git\s+commit'; then
   exit 0
 fi
@@ -20,8 +17,7 @@ if command -v gitleaks &>/dev/null; then
     FINDINGS=$(echo "$OUTPUT" | grep -E 'RuleID|Secret|File|Line' | head -20 | tr '\n' '|' | sed 's/|/ — /g')
   fi
 else
-  # Fallback: scan staged diff for common secret patterns
-  DIFF=$(git diff --cached 2>/dev/null) || exit 0  # not a git repo, pass through
+  DIFF=$(git diff --cached 2>/dev/null) || exit 0
 
   declare -A PATTERN_LABELS
   PATTERN_LABELS["eyJ[A-Za-z0-9_-]{20,}\\.[A-Za-z0-9_-]{20,}\\.[A-Za-z0-9_-]{20,}"]="JWT token"

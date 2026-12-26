@@ -120,7 +120,6 @@ impl RpcResponse {
     }
 }
 
-/// Any message received from the wire.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Message {

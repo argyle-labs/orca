@@ -1,21 +1,8 @@
-//! Dismissable-notification tools: `notify.list`, plus the merged
-//! `notify.create{action=raise|ingest|send}` and
-//! `notify.update{action=dismiss|suppress|sync_diagnostics}` dispatchers.
-//!
-//! These drive the STATEFUL notification plane (see
-//! `notifications::dismissable`), complementing the EPHEMERAL send path
-//! (fire-and-forget fan-out, in the `notifications` crate). A raised
-//! notification persists with a lifecycle and an *audience*; user-audience
-//! raises are additionally fanned once through the ephemeral dispatcher so
-//! they reach the user's configured backends immediately.
-
 use derive_tool::orca_tool;
 use notifications::dismissable as store;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use store::{Audience, Fix, RaiseInput, Severity, State};
-
-// ── Serializable view ─────────────────────────────────────────────────────
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -103,8 +90,6 @@ impl From<store::Notification> for NotificationView {
     }
 }
 
-// ── raise ──────────────────────────────────────────────────────────────────
-
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 #[derive(Debug)]
@@ -140,10 +125,6 @@ pub struct NotifyRaiseArgs {
     pub user_id: Option<String>,
 }
 
-/// Raise (create or reactivate) a dismissable notification. Idempotent on
-/// `key`. Returns the persisted row; `audience` is derived (user iff
-/// severity>=error OR actionable). User-audience raises also fan once through
-/// the ephemeral dispatcher. Reached via `notify.create{action=raise}`.
 async fn notify_raise(args: NotifyRaiseArgs) -> anyhow::Result<NotificationView> {
     let severity = Severity::parse(args.severity.as_deref().unwrap_or("info"))?;
     let input = RaiseInput {
@@ -159,9 +140,6 @@ async fn notify_raise(args: NotifyRaiseArgs) -> anyhow::Result<NotificationView>
     };
     let raised = store::raise(&input)?;
 
-    // User-plane notifications fan once through the ephemeral dispatcher so
-    // they hit the user's configured backends (ntfy/slack) on raise. Only for
-    // freshly-active user-audience rows — a suppressed no-op must stay silent.
     if raised.audience == Audience::User && raised.state == State::Active {
         fan_ephemeral(&raised).await;
     }
@@ -169,8 +147,6 @@ async fn notify_raise(args: NotifyRaiseArgs) -> anyhow::Result<NotificationView>
     Ok(raised.into())
 }
 
-/// Emit a raised user-audience notification through the ephemeral dispatcher.
-/// Best-effort: an unconfigured host (no backends) is a silent no-op.
 async fn fan_ephemeral(n: &store::Notification) {
     use notifications::{Event, EventClass, Severity as ESeverity};
     if notifications::registered_backend_names().is_empty() {
@@ -191,14 +167,11 @@ async fn fan_ephemeral(n: &store::Notification) {
     if let Some(body) = &n.body {
         event = event.with_body(body.clone());
     }
-    // Surface the fix as the click target when it carries an external URL.
     if let Some(url) = n.fix.as_ref().and_then(|f| f.url.clone()) {
         event = event.with_click(url);
     }
     drop(notifications::emit(&event).await);
 }
-
-// ── list ─────────────────────────────────────────────────────────────────
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
@@ -259,8 +232,6 @@ fn notify_list(args: NotifyListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result
     })
 }
 
-// ── dismiss / suppress ─────────────────────────────────────────────────────
-
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 #[derive(Debug)]
@@ -298,11 +269,6 @@ pub struct NotifyMutateOutput {
     pub source_dismiss: Option<SourceDismissResult>,
 }
 
-/// Dismiss a notification (user acknowledged it). A later re-raise of the same
-/// key reactivates it. If the notification came from an external source that
-/// supports dismiss-at-source, the dismiss is also pushed back to that source
-/// (best-effort — a source failure is reported but the local dismiss stands).
-/// Reached via `notify.update{action=dismiss}`.
 async fn notify_dismiss(args: NotifyKeyArgs) -> anyhow::Result<NotifyMutateOutput> {
     let updated = store::dismiss(&args.key)?;
     let source_dismiss = match &updated {
@@ -315,10 +281,6 @@ async fn notify_dismiss(args: NotifyKeyArgs) -> anyhow::Result<NotifyMutateOutpu
     })
 }
 
-/// Push a dismiss back to the notification's external source, when one is
-/// registered for it, supports remote dismiss, and the row carries a
-/// `source_ref`. Returns `None` when there is nothing to push (a local-only or
-/// diagnostics-originated notification).
 async fn dismiss_at_source(n: &store::Notification) -> Option<SourceDismissResult> {
     let source_ref = n.source_ref.as_ref()?;
     let src = contract::notification_source::source(&n.source)?;
@@ -336,9 +298,6 @@ async fn dismiss_at_source(n: &store::Notification) -> Option<SourceDismissResul
     })
 }
 
-/// Suppress a notification permanently ("ignore permanently"). Re-raises of the
-/// same key become no-ops until the row is deleted. Reached via
-/// `notify.update{action=suppress}`.
 fn notify_suppress(args: &NotifyKeyArgs) -> anyhow::Result<NotifyMutateOutput> {
     let updated = store::suppress(&args.key)?;
     Ok(NotifyMutateOutput {
@@ -346,8 +305,6 @@ fn notify_suppress(args: &NotifyKeyArgs) -> anyhow::Result<NotifyMutateOutput> {
         source_dismiss: None,
     })
 }
-
-// ── create{action=raise|ingest|send} ─────────────────────────────────────────
 
 #[derive::orca_struct(args)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -478,8 +435,6 @@ async fn notify_create(
     }
 }
 
-// ── update{action=dismiss|suppress|sync_diagnostics} ─────────────────────────
-
 #[derive::orca_struct(args)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -592,7 +547,6 @@ mod tests {
         assert_eq!(v["actionable"], true);
         assert_eq!(v["createdAt"], 1);
         assert_eq!(v["updatedAt"], 2);
-        // Absent optionals are skipped.
         assert!(v.get("sourceRef").is_none());
         assert!(v.get("fix").is_none());
     }
@@ -611,15 +565,9 @@ mod tests {
         assert_eq!(a.audience.as_deref(), Some("user"));
     }
 
-    // ── ToolCtx for the async error branches (no DB hit) ──────────────────────
-    // The action-dispatch guards short-circuit BEFORE touching the store, so
-    // these exercise real code paths without a live DB. A unique per-invocation
-    // temp dir mirrors the crate's `empty_ctx()` pattern.
     fn empty_ctx() -> contract::ToolCtx {
         contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::isolated()))
     }
-
-    // ── FixView full round-trip (all fields Some) ─────────────────────────────
 
     #[test]
     fn fix_view_round_trips_with_all_fields_set() {
@@ -633,8 +581,6 @@ mod tests {
         let back: FixView = Fix::from(v.clone()).into();
         assert_eq!(back, v);
     }
-
-    // ── NotificationView serde with all optionals present ─────────────────────
 
     #[test]
     fn notification_view_serializes_all_optionals_and_mappings() {
@@ -694,8 +640,6 @@ mod tests {
         assert_eq!(view.audience, "system");
     }
 
-    // ── action enum serde (snake_case) ────────────────────────────────────────
-
     #[test]
     fn create_action_serializes_snake_case() {
         assert_eq!(
@@ -736,8 +680,6 @@ mod tests {
         assert_eq!(a, NotifyUpdateAction::SyncDiagnostics);
     }
 
-    // ── args defaults + camelCase deserialize ─────────────────────────────────
-
     #[test]
     fn raise_args_default_and_deserialize() {
         let d = NotifyRaiseArgs::default();
@@ -773,8 +715,6 @@ mod tests {
         assert_eq!(a.key.as_deref(), Some("k"));
     }
 
-    // ── NotifyListOutput skips None cursor/total ──────────────────────────────
-
     #[test]
     fn list_output_skips_none_cursor_and_total() {
         let out = NotifyListOutput {
@@ -800,8 +740,6 @@ mod tests {
         assert!(s.contains("\"total\":3"));
     }
 
-    // ── SourceDismissResult / NotifyMutateOutput serde ────────────────────────
-
     #[test]
     fn source_dismiss_result_skips_none_error() {
         let ok = SourceDismissResult {
@@ -823,8 +761,6 @@ mod tests {
         let s = serde_json::to_string(&out).unwrap();
         assert_eq!(s, "{}");
     }
-
-    // ── async dispatcher error guards (no DB hit) ─────────────────────────────
 
     #[tokio::test]
     async fn notify_create_requires_action() {
@@ -910,8 +846,6 @@ mod tests {
         assert!(err.to_string().contains("key"));
     }
 
-    // ── notify_raise: severity parse error path (no DB reached) ────────────────
-
     #[tokio::test]
     async fn notify_raise_rejects_bad_severity() {
         let args = NotifyRaiseArgs {
@@ -925,22 +859,6 @@ mod tests {
         assert!(!err.to_string().is_empty());
     }
 
-    // ── success paths against a real (temp, migrated) SQLite DB ───────────────
-    // `db::with_db_path` scopes an ephemeral unencrypted DB — every
-    // `open_default()`/`with_pooled_or_open` inside the future opens the temp
-    // file (schema + migrations applied on first open), so these drive the
-    // full store round-trip, not just the guard branches.
-
-    /// A throwaway DB for one test, removed when the test ends.
-    ///
-    /// This was `temp_dir()/orca-notify-db-{pid}-{seq}`, which is not unique.
-    /// nextest runs a process per test, so `seq` restarts at 0 every time and
-    /// `create_dir_all` succeeds on an existing directory — a recycled pid
-    /// reuses index 0's path and inherits the previous test's rows, which
-    /// breaks the row-count assertions (#674). It showed up only in
-    /// full-workspace runs because those spawn enough processes to recycle
-    /// pids; `-p orca-system` alone almost never collides. Nothing cleaned up
-    /// either, so the dirs accumulated indefinitely.
     struct TmpDb(tempfile::TempDir);
 
     impl TmpDb {
@@ -958,7 +876,6 @@ mod tests {
         let tmp = TmpDb::new();
         let path = tmp.path();
         db::with_db_path(path, async {
-            // Non-actionable info stays system-audience → no ephemeral fan.
             let args = NotifyRaiseArgs {
                 key: "unraid:host:1".into(),
                 source: "unraid@host".into(),
@@ -1042,7 +959,6 @@ mod tests {
             assert_eq!(out.total, Some(2));
             assert_eq!(out.notifications.len(), 2);
 
-            // Audience filter narrows to the error (user-audience) row only.
             let filtered = notify_list(
                 NotifyListArgs {
                     audience: Some("user".into()),
@@ -1091,7 +1007,6 @@ mod tests {
                 .expect("dismiss ok");
             let n = out.notification.expect("row present");
             assert_eq!(n.state, State::Dismissed);
-            // `diagnostics:*` is not a registered notification source → no push.
             assert!(out.source_dismiss.is_none());
         })
         .await;
@@ -1129,7 +1044,6 @@ mod tests {
             assert_eq!(out.notification.expect("row").state, State::Suppressed);
             assert!(out.source_dismiss.is_none());
 
-            // A re-raise of a suppressed key is a no-op: stays suppressed.
             let re = notify_raise(NotifyRaiseArgs {
                 key: "k2".into(),
                 source: "s".into(),

@@ -167,10 +167,6 @@ fn validate_sub(
     checker.errs.is_empty()
 }
 
-/// Resolve a local `$ref` (`#/components/schemas/X`, `#/$defs/X`, or `#/X`)
-/// against the shared `defs` pool. `defs` is expected to be the *contents* of
-/// `components/schemas` (or `$defs`), so the leaf name is looked up directly;
-/// a fully-qualified pointer falls back to walking `defs` by its tail segment.
 fn resolve_ref<'a>(r: &str, defs: &'a JsonSchemaDoc) -> Option<&'a JsonSchemaDoc> {
     let leaf = r.rsplit('/').next()?;
     defs.get(leaf)
@@ -203,7 +199,7 @@ fn single_type_matches(value: &JsonSchemaDoc, t: &str) -> bool {
                 || value.as_f64().is_some_and(|f| f.fract() == 0.0)
         }
         "number" => value.is_number(),
-        _ => true, // unknown type keyword: don't reject
+        _ => true,
     }
 }
 

@@ -9,9 +9,6 @@ license.workspace = true
 name = "spec"
 path = "src/lib.rs"
 
-# `spec.*` tool surface — OpenAPI + GraphQL specs registered in orca.db.
-# First-class objects that assign to a namespace via `namespace_id`; not
-# children of the namespace crate.
 
 [dependencies]
 macro-runtime = { workspace = true }

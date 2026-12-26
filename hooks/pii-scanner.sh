@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# PostToolUse hook — scans written/edited files for PII before it can leak.
-# Exit 2 = block + warn the model. Exit 0 = clean.
-# Output goes to stderr so the Claude Code runner displays the blocking message.
 
 set -euo pipefail
 
@@ -18,9 +15,6 @@ print(inp.get('file_path', ''))
 [[ -z "$FILE_PATH" ]] && exit 0
 [[ ! -f "$FILE_PATH" ]] && exit 0
 
-# ── Exclusions — private internal files, not public-facing content ────────────
-# Brain vault agent definitions and commands document PII patterns as examples;
-# they are private and never published.
 case "$FILE_PATH" in
   "$HOME/orca/ai/claude/agents/"*) exit 0 ;;
   "$HOME/orca/ai/claude/commands/"*) exit 0 ;;
@@ -29,27 +23,17 @@ case "$FILE_PATH" in
   "$HOME/.claude/CLAUDE.md") exit 0 ;;
 esac
 
-# ── PII patterns ──────────────────────────────────────────────────────────────
-# Generic, non-identifying patterns live here. Personal identifiers (your own
-# phone/email/aliases) must NOT be committed — put them in a gitignored
-# `hooks/pii-patterns.local` (one regex per line) and this hook sources them.
 PATTERNS=(
-  # Phone numbers (US, with common formatting variants)
   '\+?1[-.\s]?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}'
-  # SSN shape
   '\b\d{3}-\d{2}-\d{4}\b'
-  # Staging domain — must not appear in public files
   'staging\.example\.com'
-  # Raw API key prefixes (Resend, Stripe, generic Bearer)
   're_[A-Za-z0-9]{20,}'
   'sk_live_[A-Za-z0-9]+'
   'pk_live_[A-Za-z0-9]+'
   'Bearer [A-Za-z0-9\-_\.]{20,}'
-  # Cloudflare Turnstile secret (starts with 0x)
   '0x[A-Fa-f0-9]{32,}'
 )
 
-# Load machine-private personal patterns if present (never committed).
 LOCAL_PATTERNS="$(dirname "$0")/pii-patterns.local"
 if [[ -f "$LOCAL_PATTERNS" ]]; then
   while IFS= read -r line; do

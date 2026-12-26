@@ -1,14 +1,9 @@
-/// Whether a failed probe is worth retrying.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProbeErrorClass {
-    /// Expected during a restart — keep polling until the gate's deadline.
     Transient,
-    /// Retrying cannot help. The gate should fail immediately and report why.
     Permanent,
 }
 
-/// Substrings that mark a probe failure as unretryable. Matched
-/// case-insensitively against the full error chain text.
 const PERMANENT_MARKERS: &[&str] = &[
     "unknown tool",
     "unsupported verb",
@@ -25,7 +20,6 @@ const PERMANENT_MARKERS: &[&str] = &[
     "unknown peer",
 ];
 
-/// Classify a probe error by its text.
 #[must_use]
 pub fn classify(err: &str) -> ProbeErrorClass {
     let lower = err.to_ascii_lowercase();
@@ -36,7 +30,6 @@ pub fn classify(err: &str) -> ProbeErrorClass {
     }
 }
 
-/// Convenience over anything `Display` — the shape errors arrive in.
 pub fn classify_err<E: std::fmt::Display>(err: &E) -> ProbeErrorClass {
     classify(&err.to_string())
 }

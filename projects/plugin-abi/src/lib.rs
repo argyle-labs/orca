@@ -1,25 +1,3 @@
-//! Plain-serde plugin capability contract.
-//!
-//! This crate is the *one* canonical set of capability data types shared by
-//! orca core and every external, independently-compiled plugin repo. A plugin
-//! now runs as an out-of-process subprocess: these types are (de)serialized
-//! over the `plugin-proto` wire and the loader's capability channel — there is
-//! no FFI, no `abi_stable`, no cdylib boundary.
-//!
-//! It is deliberately isolated from `plugin-toolkit`: the contract depends only
-//! on `serde` + `schemars`, so a consumer that needs only the wire types (the
-//! loader, a thin plugin) does not pull orca core. `plugin-toolkit` re-exports
-//! this crate as `plugin_toolkit::abi` for source-compatibility.
-//!
-//! - The plugin's tool manifest is a JSON array of [`ToolDef`] — the same shape
-//!   `dispatch`/`openapi` already expect.
-//! - A tool invocation is a tool name + a JSON args blob returning a JSON
-//!   result (or an error string); the plugin owns whatever async runtime it
-//!   needs internally.
-//! - [`DbOp`]/[`SecretOp`]/[`HttpRequest`]/… are the typed capability payloads a
-//!   plugin sends to core (and core's replies), so a plugin never opens its own
-//!   db connection or links its own HTTP/TLS stack.
-
 use schemars::{JsonSchema, Schema};
 
 fn present<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
@@ -77,24 +55,13 @@ impl ToolRole {
     }
 }
 
-/// JSON shape of a single tool definition in a plugin's tool manifest.
-///
-/// Defined here (not just documented) so plugin authors build their manifest
-/// against a typed struct and the loader deserializes against the same one —
-/// one canonical contract, no drift. The schema fields are `schemars::Schema`
-/// (a typed, serde-(de)serializable JSON-Schema document) — the same type
-/// `schemars::schema_for!` produces.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct ToolDef {
     #[serde(deserialize_with = "non_empty")]
     pub id: String,
-    /// Fully-qualified tool name, e.g. `"jellyfin.server_info"`.
     pub name: String,
-    /// One-line human description.
     pub description: String,
-    /// JSON Schema for the tool's args (schemars Draft 2020-12 shape).
     pub input_schema: Schema,
-    /// JSON Schema for the tool's output.
     pub output_schema: Schema,
     pub role: ToolRole,
     pub risk: String,
@@ -124,41 +91,22 @@ pub enum ToolFlag {
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default)]
 pub struct BackendDef {
-    /// Domain registry this backend belongs to, e.g. `"storage"` or
-    /// `"deploy_target"`. The loader refuses a `BackendDef` whose domain has no
-    /// registered constructor.
     pub domain: String,
-    /// Backend name within its domain (storage: `"nfs"`, `"smb"`). For the
-    /// `deploy_target` domain this carries the **host** axis (the machine, e.g.
-    /// `"host-a"`, `"host-b"`) — one of the three discrete identity axes, never a
-    /// flattened `host-runtime` token. Used as (part of) the registry key;
-    /// re-registering the same identity replaces in place.
     pub name: String,
     pub kind: String,
     pub runtime: String,
-    /// Non-secret endpoint string for display, e.g. `nfs://10.0.0.5:/export`.
     pub endpoint: String,
     pub capabilities: Vec<String>,
     pub mount_style: String,
-    /// storage **net-fstypes** axis: the kernel filesystem-type strings this
-    /// backend's mounts appear as in the mount table (nfs: `["nfs4","nfs"]`, smb:
-    /// `["cifs","smbfs"]`). Core unions these across registered backends to learn
-    /// which mount-table entries are network shares — so no fstype literal lives in
-    /// core. Empty for domains that don't mount and for a disk/object backend.
     pub net_fstypes: Vec<String>,
     #[serde(deserialize_with = "present")]
     pub default_source_port: Option<u16>,
-    /// Tool-name prefix the proxy uses when calling back through `invoke`. The
-    /// proxy invokes `"{invoke_prefix}.{op}"` (e.g. `"nfs.recover_stale"`) with
-    /// the operation's JSON args. Lets one plugin host several backends that
-    /// each map to a distinct tool family.
     pub invoke_prefix: String,
     #[serde(deserialize_with = "present")]
     pub provisioning: Option<ProvisioningConfig>,
     pub data_roots: Vec<String>,
     pub reaches: Vec<String>,
     pub tool_calls: Vec<String>,
-    /// Plain `Vec<String>` rather than `contract::backup::BackupSpec`, to keep this crate's serde+schemars-only isolation.
     pub backup_include: Vec<String>,
     pub backup_exclude: Vec<String>,
 }
@@ -194,22 +142,12 @@ pub struct ProxmoxProvisioning {
     pub memory_mb: u64,
 }
 
-// ── Plugin-declared SQL schema (the `schemas()` ABI fn payload) ───────────────
-//
-// Pure serde types so a THIN plugin (no rusqlite / `db` feature) can declare its
-// tables: the descriptor lives in the ABI contract crate, and `db` consumes it
-// to materialize real SQL tables. The plugin declares the shape; orca owns the
-// connection and performs the migration into the plugin's isolated namespace.
-
-/// One column in a plugin-declared table. Real typed column — NOT JSONB/KV.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct ColumnDef {
     pub name: String,
     pub sql_type: String,
     #[serde(flatten)]
     pub constraints: ColumnConstraints,
-    /// Literal SQL default; required for a `not_null` column added to a table
-    /// that may already hold rows.
     #[serde(deserialize_with = "present")]
     pub default: Option<String>,
     pub secret: bool,
@@ -221,7 +159,6 @@ pub struct ColumnConstraints {
     pub primary_key: bool,
 }
 
-/// One index over a plugin-declared table.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct IndexDef {
     pub name: String,
@@ -229,8 +166,6 @@ pub struct IndexDef {
     pub unique: bool,
 }
 
-/// A full declared table: logical name (within the plugin's namespace) + its
-/// columns and indexes.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct TableDef {
     pub table: String,
@@ -238,28 +173,12 @@ pub struct TableDef {
     pub indexes: Vec<IndexDef>,
 }
 
-/// The whole `schemas()` payload: the plugin's namespace plus every table it
-/// declares. orca applies each table into `plug__<namespace>__<table>` with a
-/// safe additive diff-migration on load.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct SchemaDecl {
-    /// The plugin's data namespace — the isolation key. A plugin reads/writes
-    /// only within this namespace; it can never name another plugin's or a core
-    /// table.
     #[serde(deserialize_with = "non_empty")]
     pub namespace: String,
     pub tables: Vec<TableDef>,
 }
-
-// ── Host DB service (the `db.op` capability payload) ──────────────────────────
-//
-// "The plugin declares; orca owns the db and performs every operation." Plugins
-// NEVER open their own SQLite connection (a second connection to the encrypted
-// db races the daemon's on the WAL/shm index → SQLITE_IOERR_SHMOPEN). Instead
-// the plugin sends a typed [`DbOp`] over the loader's `db.op` capability channel
-// and gets back a [`DbReply`]; core runs it on its one serialized connection.
-// These are pure serde types — a THIN plugin carries them without linking
-// `rusqlite`.
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 #[serde(tag = "t", content = "v", rename_all = "snake_case")]
@@ -272,43 +191,37 @@ pub enum DbValue {
     Blob(Vec<u8>),
 }
 
-/// One row: ordered column name → typed value.
 pub type DbRow = std::collections::BTreeMap<String, DbValue>;
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum DbOp {
-    /// All rows of the table, in insertion order.
-    List { namespace: String, table: String },
-    /// The single row whose `key_col` equals `key`, if any.
+    List {
+        namespace: String,
+        table: String,
+    },
     Get {
         namespace: String,
         table: String,
         key_col: String,
         key: String,
     },
-    /// Insert a row; errors on PK/UNIQUE conflict.
     Insert {
         namespace: String,
         table: String,
         row: DbRow,
     },
-    /// Update the row identified by `key_col`; `affected` reports whether a row
-    /// matched.
     Update {
         namespace: String,
         table: String,
         key_col: String,
         row: DbRow,
     },
-    /// Insert or replace on PK/UNIQUE conflict.
     Upsert {
         namespace: String,
         table: String,
         row: DbRow,
     },
-    /// Delete the row whose `key_col` equals `key`; `affected` reports whether a
-    /// row matched.
     Delete {
         namespace: String,
         table: String,
@@ -318,9 +231,6 @@ pub enum DbOp {
 }
 
 impl DbOp {
-    /// The `namespace` this op targets. Every variant carries one; the loader
-    /// checks it against the calling plugin's principal so a plugin can only
-    /// reach its own `plug__<namespace>__*` tables.
     #[must_use]
     pub fn namespace(&self) -> &str {
         match self {
@@ -333,7 +243,6 @@ impl DbOp {
         }
     }
 
-    /// Static op-kind label for diagnostics (e.g. cross-namespace warnings).
     #[must_use]
     pub const fn kind(&self) -> &'static str {
         match self {
@@ -347,46 +256,32 @@ impl DbOp {
     }
 }
 
-/// The reply to a [`DbOp`]. `rows` carries results for `List`/`Get` (0..1 for
-/// `Get`); `affected` carries the changed-row count for writes.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default)]
 pub struct DbReply {
     pub rows: Vec<DbRow>,
     pub affected: u64,
 }
 
-// ── Host secrets service (the `secret.op` capability payload) ─────────────────
-//
-// Secrets carry crypto (inline values are encrypted with the host key) and their
-// tables are core tables, so — unlike per-plugin `DbOp` — the whole operation
-// runs in core; the plugin sends a typed [`SecretOp`] over the loader's
-// `secret.op` capability channel and gets a [`SecretReply`]. This keeps
-// `plugin_toolkit::secrets` from opening its own connection.
-
-/// A secrets operation a plugin asks core to perform on its behalf, on core's
-/// single pooled connection. Mirrors `plugin_toolkit::secrets`' surface.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum SecretOp {
-    /// Resolve `name` to its value (`None` if unregistered). Core performs the
-    /// backend resolution (inline decrypt; external backends error).
-    Get { name: String },
-    /// Create/replace an inline secret.
+    Get {
+        name: String,
+    },
     Set {
         name: String,
         value: String,
         description: Option<String>,
     },
-    /// Whether a secret with this name is registered.
-    Exists { name: String },
-    /// Remove a secret (inline value zeroed). `found` reports whether one existed.
-    Delete { name: String },
+    Exists {
+        name: String,
+    },
+    Delete {
+        name: String,
+    },
 }
 
 impl SecretOp {
-    /// The secret `name` this op targets. The loader checks it is scoped to the
-    /// calling plugin's principal (prefixed `<principal>.`) so a plugin can only
-    /// reach its own secrets, never another plugin's or a core secret.
     #[must_use]
     pub fn name(&self) -> &str {
         match self {
@@ -397,7 +292,6 @@ impl SecretOp {
         }
     }
 
-    /// Static op-kind label for diagnostics.
     #[must_use]
     pub const fn kind(&self) -> &'static str {
         match self {
@@ -418,18 +312,13 @@ pub struct SecretReply {
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct HttpRequest {
-    /// Uppercase HTTP method (`GET`, `POST`, …).
     pub method: String,
-    /// Absolute request URL.
     pub url: String,
-    /// Request headers as ordered `(name, value)` pairs (repeats preserved).
     pub headers: Vec<(String, String)>,
     #[serde(with = "b64")]
     pub body: Vec<u8>,
-    /// Per-request timeout in milliseconds. `None` = core's default.
     #[serde(deserialize_with = "present")]
     pub timeout_ms: Option<u64>,
-    /// Skip TLS verification (self-signed upstreams, e.g. a PVE node's cert).
     pub insecure: bool,
     #[serde(deserialize_with = "present")]
     pub max_body_bytes: Option<u64>,
@@ -452,7 +341,6 @@ pub const TOOL_CALL: &str = "tool.call";
 
 pub const REQUIRED_CAPABILITIES: &[&str] = &[LXC_EXEC, LXC_PUSH, PRIVILEGED_APPLY, TOOL_CALL];
 
-/// Raw outcome of a root helper the daemon ran for a privileged capability.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct HelperOutput {
     pub success: bool,
@@ -475,8 +363,6 @@ pub struct HttpStreamRequest {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
-    /// Whole-stream timeout in milliseconds (from send to final chunk). `None` =
-    /// core's default. A per-chunk idle timeout is core's concern.
     #[serde(deserialize_with = "present")]
     pub timeout_ms: Option<u64>,
     pub insecure: bool,
@@ -486,61 +372,36 @@ pub struct HttpStreamRequest {
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum HttpStreamChunk {
-    /// Response status + headers (the stream head; always `seq == 0`).
     Head {
         status: u16,
         headers: Vec<(String, String)>,
     },
-    /// One slice of the response body, in wire order (`seq >= 1`).
-    Body { bytes: Vec<u8> },
+    Body {
+        bytes: Vec<u8>,
+    },
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default)]
 pub struct AgentRegistration {
-    /// Provider name the registration is keyed under; re-registering the same
-    /// name replaces the provider in place.
     pub name: String,
-    /// JSON array string of the registry's `AgentDef`s.
     pub agents_json: String,
-    /// JSON array string of the registry's `HookDef`s.
     pub hooks_json: String,
-    /// JSON array string of the registry's `SkillDef`s.
     pub skills_json: String,
-    /// JSON array string of the registry's `CommandDef`s.
     pub commands_json: String,
-    /// JSON array string of the registry's `PromptFragment`s.
     pub prompt_fragments_json: String,
 }
 
-// ── Host-brokered WebSocket (the `ws.*` capability payloads) ─────────────────
-//
-// Core owns the WebSocket/TLS stack; a plugin opens a session, then pulls
-// inbound messages and pushes outbound ones by session id. Inbound delivery is
-// a pull (`ws.recv`) because the capability wire is serial: a plugin cannot
-// issue a `ws.send` while it is inside a host-driven stream.
-
-/// Open a WebSocket — the payload of the `ws.open` capability. The reply is a
-/// [`WsChunk::Open`] carrying the session id every other `ws.*` op names.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct WsOpen {
-    /// Absolute `ws://` or `wss://` URL.
     pub url: String,
-    /// Handshake request headers as ordered `(name, value)` pairs.
     pub headers: Vec<(String, String)>,
-    /// Skip TLS verification (self-signed upstreams).
     pub insecure: bool,
-    /// Connect + handshake timeout in milliseconds. `None` = core's default.
     #[serde(deserialize_with = "present")]
     pub timeout_ms: Option<u64>,
-    /// Largest inbound message (and single frame) to accept, in bytes. `None` =
-    /// core's default (1 MiB). Core clamps it to 16 MiB. A larger message
-    /// fails the session.
     #[serde(deserialize_with = "present")]
     pub max_message_bytes: Option<u64>,
 }
 
-/// One event on a WebSocket session: the `ws.open` reply ([`WsChunk::Open`]) or
-/// one inbound message (the `ws.recv` reply; `null` there means the peer closed).
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum WsChunk {
@@ -556,18 +417,13 @@ pub enum WsChunk {
     },
 }
 
-/// Wait for the next inbound message — the payload of the `ws.recv` capability.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq, Copy)]
 pub struct WsRecv {
     pub session: u64,
-    /// Give up (error, session kept) after this many milliseconds. `None` =
-    /// core's default (30s). Core clamps it to 30s and to the time left before
-    /// the enclosing tool invocation's ceiling.
     #[serde(deserialize_with = "present")]
     pub timeout_ms: Option<u64>,
 }
 
-/// An outbound message body for [`WsSend`].
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum WsPayload {
@@ -575,7 +431,6 @@ pub enum WsPayload {
     Binary(#[serde(with = "b64")] Vec<u8>),
 }
 
-/// Send one message — the payload of the `ws.send` capability.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct WsSend {
     pub session: u64,
@@ -583,8 +438,6 @@ pub struct WsSend {
     pub payload: WsPayload,
 }
 
-/// Close a session — the payload of the `ws.close` capability. `code` defaults
-/// to 1000 (normal closure).
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq, Copy)]
 pub struct WsClose {
     pub session: u64,
@@ -592,8 +445,6 @@ pub struct WsClose {
     pub code: Option<u16>,
 }
 
-/// Standard-alphabet padded base64 for binary WebSocket payloads, hand-rolled so
-/// this crate keeps only its serde + schemars deps.
 mod b64 {
     fn encode_sextet(v: u8) -> char {
         char::from(match v {

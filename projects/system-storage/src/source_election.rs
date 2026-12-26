@@ -1,51 +1,15 @@
-//! Source-liveness election for managed network mounts.
-//!
-//! autofs (see [`crate::autofs`]) cannot do liveness-ordered source selection
-//! *or* fail-back: given a map line with several replicated locations it picks
-//! one by response time and never returns to a higher-priority source once it is
-//! live again. So a host that fell over to the secondary while the primary was
-//! briefly down stays on the secondary indefinitely — the exact defect this
-//! module cures.
-//!
-//! orca instead **elects a single live source** per mount and renders only that
-//! one into the map. Election is deterministic: from the mount's ordered sources
-//! (primary first — see [`crate::managed_mounts::ordered_sources`]) it picks the
-//! **first live** one. Because the primary is index 0, a recovered primary always
-//! wins the next election, which *is* fail-back. When no source is live the
-//! election is empty and the caller logs a non-silent degraded/empty-target
-//! warning rather than churning the mount.
-//!
-//! This module is backend-agnostic: liveness is a caller-supplied predicate
-//! (in production a TCP probe from [`plugin_toolkit::storage::probe_source`],
-//! which already speaks NFS `:2049` and SMB `:445`), so NFS today and SMB next
-//! ride the same election with no change here. Everything is pure and
-//! synchronous so it unit-tests without a network.
-
-/// How aggressively a re-election may disrupt an actively-held mount. Defined in
-/// the `storage` domain ([`plugin_toolkit::storage::RemountAggression`]) so the
-/// typed [`RemountPolicy`](plugin_toolkit::storage::RemountPolicy) and this axis
-/// have a single home; re-exported here for the election callers.
 pub use plugin_toolkit::storage::RemountAggression;
 
-/// The result of electing a source for one mount.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Election {
-    /// A live source was elected. `index` is its position in the ordered-source
-    /// list (0 = primary), carried so callers can log degrade vs. fail-back.
-    Elected { source: String, index: usize },
-    /// Every ordered source probed as down — nothing to mount. Non-silent:
-    /// the caller must log an empty-target warning.
+    Elected {
+        source: String,
+        index: usize,
+    },
     #[default]
     Empty,
 }
 
-/// Elect the first live source from a priority-ordered list.
-///
-/// `is_live` is the liveness predicate (a TCP probe in production, a stub in
-/// tests). Sources are tried in order and the **first** that answers live wins,
-/// so index 0 (the primary) is always preferred whenever it is live — that
-/// preference *is* the fail-back guarantee. Returns [`Election::Empty`] for an
-/// empty input or when no source is live.
 pub fn elect(sources: &[String], is_live: impl Fn(&str) -> bool) -> Election {
     for (index, source) in sources.iter().enumerate() {
         if is_live(source) {
@@ -58,29 +22,15 @@ pub fn elect(sources: &[String], is_live: impl Fn(&str) -> bool) -> Election {
     Election::Empty
 }
 
-/// Classify what an election means relative to the source that is *currently*
-/// mounted, so the caller can log the right non-silent line and decide whether a
-/// remount is needed at all.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Transition {
-    /// No live source — degraded to nothing. Log an empty-target warning.
     EmptyTarget,
-    /// Elected source already matches what is mounted; nothing to do.
     Unchanged,
-    /// Elected a higher-priority source than the one mounted (e.g. primary came
-    /// back while on the secondary): a **fail-back**. Remount to the elected.
     FailBack { to: String },
-    /// Elected a lower-priority source than the one mounted (primary went down):
-    /// a **degrade** to a secondary. Remount to the elected.
     Degrade { to: String },
-    /// Elected a different same-nothing source (no source currently mounted, or
-    /// the current source isn't in the ordered list): mount the elected.
     Mount { to: String },
 }
 
-/// Decide the transition from the `current` mounted source (if any) to the
-/// `election`, using `sources` to compare priorities by index. Pure — the
-/// caller performs the resulting remount.
 #[must_use]
 pub fn transition(sources: &[String], current: Option<&str>, election: &Election) -> Transition {
     let (elected, elected_idx) = match election {
@@ -114,12 +64,9 @@ mod tests {
         items.iter().map(ToString::to_string).collect()
     }
 
-    // ── elect ─────────────────────────────────────────────────────────────
-
     #[test]
     fn elect_picks_first_live_in_priority_order() {
         let s = srcs(&["primary:/x", "secondary:/x", "tertiary:/x"]);
-        // all live → primary wins (deterministic fail-back to index 0)
         assert_eq!(
             elect(&s, |_| true),
             Election::Elected {
@@ -132,7 +79,6 @@ mod tests {
     #[test]
     fn elect_degrades_when_primary_down() {
         let s = srcs(&["primary:/x", "secondary:/x"]);
-        // primary down, secondary up → secondary elected at index 1
         assert_eq!(
             elect(&s, |src| src != "primary:/x"),
             Election::Elected {
@@ -145,7 +91,6 @@ mod tests {
     #[test]
     fn elect_fails_back_when_primary_returns() {
         let s = srcs(&["primary:/x", "secondary:/x"]);
-        // everything live again → primary (index 0) re-wins == fail-back
         assert_eq!(
             elect(&s, |_| true),
             Election::Elected {
@@ -178,8 +123,6 @@ mod tests {
         );
     }
 
-    // ── transition ────────────────────────────────────────────────────────
-
     #[test]
     fn transition_empty_target_when_no_live_source() {
         let s = srcs(&["a", "b"]);
@@ -201,7 +144,6 @@ mod tests {
 
     #[test]
     fn transition_failback_when_higher_priority_elected() {
-        // on secondary (idx 1), primary (idx 0) elected → fail-back
         let s = srcs(&["primary:/x", "secondary:/x"]);
         let e = Election::Elected {
             source: "primary:/x".into(),
@@ -217,7 +159,6 @@ mod tests {
 
     #[test]
     fn transition_degrade_when_lower_priority_elected() {
-        // on primary (idx 0), secondary (idx 1) elected → degrade
         let s = srcs(&["primary:/x", "secondary:/x"]);
         let e = Election::Elected {
             source: "secondary:/x".into(),
@@ -246,7 +187,6 @@ mod tests {
 
     #[test]
     fn transition_mount_when_current_not_in_ordered_list() {
-        // mounted from a source no longer declared → treat as a fresh mount
         let s = srcs(&["a", "b"]);
         let e = Election::Elected {
             source: "a".into(),

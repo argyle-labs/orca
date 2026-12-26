@@ -9,26 +9,17 @@ pub use tool_registry::OpenApiToolRegistration;
 
 use crate::verb_meta::{PluginVerbDecl, VerbMeta};
 
-/// Walk every inventory entry and inject a `POST /api/v1/<name>` path into
-/// the given spec value. Mutates `spec` in place.
 pub fn inject_tool_paths(spec: &mut Value) {
     let Some(obj) = spec.as_object_mut() else {
         return;
     };
 
-    // OpenAPI 3.1 + 2020-12 schema dialect. Schemars 1.x emits 2020-12 natively.
     obj.insert("openapi".to_owned(), Value::String("3.1.0".to_owned()));
     obj.insert(
         "jsonSchemaDialect".to_owned(),
         Value::String("https://json-schema.org/draft/2020-12/schema".to_owned()),
     );
 
-    // Declare the cookie-based session as a security scheme so Scalar's
-    // per-operation UI can show a lock icon and explain how to authenticate.
-    // The Scalar wrapper page (`render_scalar` in server) renders an inline
-    // sign-in widget that calls `/api/auth/web/signin` and lets the browser
-    // cookie jar do the rest — every subsequent "try it" request is
-    // same-origin so the cookie auto-attaches.
     let components = obj
         .entry("components".to_owned())
         .or_insert_with(|| Value::Object(Map::new()));
@@ -516,14 +507,10 @@ fn tag_for(domain: &str, name: &str) -> String {
     }
 }
 
-/// Root segment of a tag — the `x-tagGroups` bucket it belongs to.
 fn tag_root(tag: &str) -> &str {
     tag.split('.').next().unwrap_or(tag)
 }
 
-/// Group label for a root segment, title-cased so it can never equal a tag
-/// name (tags are lowercase dotted): `storage` → `Storage`,
-/// `plugin-data` → `Plugin Data`. Derived mechanically — no category map.
 fn tag_group_name(root: &str) -> String {
     root.split(['-', '_'])
         .filter(|w| !w.is_empty())
@@ -537,9 +524,6 @@ fn tag_group_name(root: &str) -> String {
         .join(" ")
 }
 
-/// Bucket flat tags into one `x-tagGroups` entry per ROOT segment. Input is a
-/// `BTreeSet`, so both the group order and the tag order inside each group are
-/// deterministic.
 fn build_tag_groups(tags: &std::collections::BTreeSet<String>) -> Vec<Value> {
     let mut by_root: std::collections::BTreeMap<&str, Vec<&str>> =
         std::collections::BTreeMap::new();
@@ -622,9 +606,6 @@ fn normalize_schema(v: &mut Value, namespace: &str) {
     strip_meta(v);
 }
 
-/// Merge hoisted defs into `components.schemas`. An existing entry (a
-/// utoipa-registered schema, or one an earlier injector placed) is never
-/// clobbered; a different body under the same name is recorded instead.
 fn merge_schemas(
     schemas: &mut Map<String, Value>,
     defs: Map<String, Value>,
@@ -680,8 +661,6 @@ fn tool_surface_defs() -> (Map<String, Value>, std::collections::BTreeSet<String
     (defs, collisions)
 }
 
-/// Rewrite all `$ref: "#/$defs/X"` → `$ref: "#/components/schemas/X"`,
-/// recursively, in place.
 fn rewrite_refs(v: &mut Value, namespace: &str) {
     match v {
         Value::Object(map) => {
@@ -741,7 +720,6 @@ fn wrap_ref_siblings(v: &mut Value) {
     }
 }
 
-/// Keywords whose value is one schema.
 pub const SCHEMA_KEYS: &[&str] = &[
     "items",
     "additionalItems",
@@ -755,10 +733,7 @@ pub const SCHEMA_KEYS: &[&str] = &[
     "unevaluatedItems",
     "unevaluatedProperties",
 ];
-/// Keywords whose value is a list of schemas.
 pub const SCHEMA_LIST_KEYS: &[&str] = &["allOf", "anyOf", "oneOf", "prefixItems"];
-/// Keywords whose value maps names to schemas (`dependencies` values may also
-/// be property-name lists, which hold no schema).
 pub const SCHEMA_MAP_KEYS: &[&str] = &[
     "properties",
     "patternProperties",
@@ -768,11 +743,8 @@ pub const SCHEMA_MAP_KEYS: &[&str] = &[
     "definitions",
     "schemas",
 ];
-/// Keywords whose value is instance data, never a schema. `x-*` extensions
-/// are data too.
 pub const DATA_KEYS: &[&str] = &["example", "examples", "default", "const", "enum"];
 
-/// True when `key` holds instance data rather than schema.
 #[must_use]
 pub fn is_data_key(key: &str) -> bool {
     DATA_KEYS.contains(&key) || key.starts_with("x-")
@@ -805,13 +777,10 @@ pub fn replace_boolean_schemas(v: &mut Value) {
                 } else if SCHEMA_MAP_KEYS.contains(&key)
                     && let Value::Object(schemas) = child
                 {
-                    // Map keys are names, not keywords: a property named
-                    // `default` is still a schema.
                     schemas.values_mut().for_each(object_form);
                 } else if key == "responses"
                     && let Value::Object(responses) = child
                 {
-                    // The `default` response is an object, not data.
                     responses.values_mut().for_each(replace_boolean_schemas);
                 } else {
                     replace_boolean_schemas(child);
@@ -888,7 +857,6 @@ mod tests {
         assert_eq!(tag_group_name("storage"), "Storage");
         assert_eq!(tag_group_name("plugin-data"), "Plugin Data");
         assert_eq!(tag_group_name("system_info"), "System Info");
-        // Must never equal the tag it groups, or Scalar renders it twice.
         assert_ne!(tag_group_name("storage"), "storage");
     }
 
@@ -913,7 +881,6 @@ mod tests {
                 json!({ "name": "Update", "tags": ["update"] }),
             ]
         );
-        // No group name may equal a tag name, or Scalar renders it twice.
         for g in &groups {
             let name = g["name"].as_str().unwrap();
             assert!(!tags.contains(name), "group {name} collides with a tag");
@@ -946,9 +913,6 @@ mod tests {
 
     #[test]
     fn wrap_ref_siblings_lifts_discriminator_into_all_of() {
-        // Schemars emits this shape for `#[serde(tag = "state")]` variants —
-        // `$ref` to the inner struct + sibling `properties`/`required` for
-        // the tag. hey-api drops the siblings; the allOf form survives.
         let mut v = json!({
             "oneOf": [
                 {
@@ -1041,9 +1005,6 @@ mod tests {
 
     #[test]
     fn hoist_defs_reports_a_name_claimed_by_two_different_bodies() {
-        // The bug this guards: `or_insert` kept the first body and dropped the
-        // second without a word, so one of the two types shipped the other's
-        // schema — and which one won moved with `inventory` link order.
         let mut a = json!({ "$defs": { "Dup": { "type": "string" }, "Same": { "type": "null" } } });
         let mut b =
             json!({ "$defs": { "Dup": { "type": "integer" }, "Same": { "type": "null" } } });
@@ -1052,7 +1013,6 @@ mod tests {
         hoist_defs(&mut a, "", &mut out, &mut collisions);
         hoist_defs(&mut b, "", &mut out, &mut collisions);
         assert_eq!(collisions.iter().cloned().collect::<Vec<_>>(), ["Dup"]);
-        // An identical repeat of the same type is not a collision.
         assert_eq!(out.get("Same").unwrap(), &json!({ "type": "null" }));
     }
 
@@ -1374,7 +1334,6 @@ mod tests {
         assert!(paths.contains_key("/api/v1/gizmo_oa.list"));
         let tune = &paths["/api/v1/gizmo_oa.tune"]["post"];
         assert_eq!(tune["tags"][0], "gizmo_oa");
-        // update op's request body requires an id (a UnitId)
         let schema = &tune["requestBody"]["content"]["application/json"]["schema"];
         assert!(schema["properties"]["id"].is_object());
 

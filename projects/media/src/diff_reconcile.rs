@@ -1,20 +1,3 @@
-//! Scheduled diff-only reconcile (#494 epic, #503).
-//!
-//! The completeness reconcile (#496) computes ALL current gaps. Run on a
-//! schedule, it must not re-emit a want-request every tick for a gap already
-//! requested — that is exactly the tight-loop churn the Libation 6h-loop
-//! throttle incident taught us to avoid. This layer diffs the current gaps
-//! against a persisted "already requested" set and returns only the NEW gaps,
-//! so a scheduled run acts once per genuinely-new gap.
-//!
-//! Pacing itself is an orca `schedule` row on a throttle-safe cadence
-//! (daily/weekly, never a tight loop); this module is the pure diff the
-//! scheduled job runs. Pairs with the [`crate::search_driver`] pacing gate.
-//!
-//! Pure + generic. Gap identity is reduced to a stable [`identity_key`] so the
-//! "seen" set survives across runs regardless of which id vocabulary a backend
-//! reports.
-
 use crate::MediaIdentity;
 use crate::identity;
 use serde::{Deserialize, Serialize};
@@ -50,20 +33,12 @@ pub fn identity_key(id: &MediaIdentity) -> String {
     )
 }
 
-/// The diff of current gaps against the persisted "already requested" set.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiffResult {
-    /// Gaps not previously requested — the ONLY ones a scheduled run should act on.
     pub new_gaps: Vec<MediaIdentity>,
-    /// Keys of ALL current gaps. The caller persists THIS as the next "already
-    /// requested" set — replacing (not unioning) it, so a gap that is later
-    /// filled drops out and can be re-requested if it ever regresses, while
-    /// still-open gaps are never re-emitted.
     pub current_keys: Vec<String>,
 }
 
-/// Diff current gaps against what was already requested. Returns the new gaps
-/// (to act on) and the full current key set (to persist for next run).
 #[must_use]
 pub fn diff_new_gaps(
     current_gaps: &[MediaIdentity],
@@ -142,18 +117,14 @@ mod tests {
 
     #[test]
     fn filled_gap_drops_from_persisted_set_and_can_requeue() {
-        // Run 1: A and B are gaps, both new → requested; persist current_keys.
         let run1 = diff_new_gaps(&[isbn("A", "1"), isbn("B", "2")], &BTreeSet::new());
         assert_eq!(run1.new_gaps.len(), 2);
         let seen: BTreeSet<String> = run1.current_keys.into_iter().collect();
 
-        // Run 2: A got filled (no longer a gap); B still a gap → NOT re-emitted.
         let run2 = diff_new_gaps(&[isbn("B", "2")], &seen);
         assert!(run2.new_gaps.is_empty());
         let seen2: BTreeSet<String> = run2.current_keys.into_iter().collect();
 
-        // Run 3: A regressed (gap again). Because we REPLACE the set each run,
-        // A's key is gone from seen2 → it re-requests. B still suppressed.
         let run3 = diff_new_gaps(&[isbn("A", "1"), isbn("B", "2")], &seen2);
         let titles: Vec<_> = run3.new_gaps.iter().map(|g| g.title.clone()).collect();
         assert_eq!(titles, vec!["A".to_owned()]);

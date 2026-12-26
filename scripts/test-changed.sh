@@ -1,22 +1,4 @@
 #!/usr/bin/env bash
-# Run tests only for crates (and frontend) whose sources changed vs a base ref.
-#
-# Usage:
-#   scripts/test-changed.sh                  # diff vs main + working tree
-#   BASE=origin/main scripts/test-changed.sh # diff vs a different ref
-#   scripts/test-changed.sh --include-deps   # also run reverse-dep crates
-#
-# Strategy:
-#   1. Collect changed paths from `git diff --name-only $BASE` plus uncommitted
-#      changes (`git status --porcelain`).
-#   2. For each path, walk up to the nearest Cargo.toml that declares a
-#      [package]; record the package name.
-#   3. If --include-deps, expand the set via `cargo tree --invert -p <pkg>` so
-#      reverse dependents are tested too.
-#   4. Run `cargo nextest run` with `-p` flags.
-#
-# Bails out to a full workspace test if it can't determine the set safely
-# (e.g. workspace Cargo.toml or a root config touched).
 
 set -euo pipefail
 
@@ -33,7 +15,6 @@ for arg in "$@"; do
   esac
 done
 
-# Files changed since BASE plus anything dirty in the working tree.
 mapfile -t CHANGED < <({
   git diff --name-only "$BASE"... 2>/dev/null || true
   git status --porcelain | awk '{ print $NF }'
@@ -44,7 +25,6 @@ if [[ ${#CHANGED[@]} -eq 0 ]]; then
   exit 0
 fi
 
-# Tripwires: if these change, fall back to a full run.
 for f in "${CHANGED[@]}"; do
   case "$f" in
     Cargo.toml|Cargo.lock|rust-toolchain*|.cargo/*|Makefile|deny.toml)
@@ -56,8 +36,6 @@ done
 
 declare -A PKGS=()
 
-# Map a file to its owning package by walking up looking for a Cargo.toml
-# with a [package] section. Returns empty if none found (e.g. doc-only edits).
 owner_pkg() {
   local p="$1" dir
   dir="$(dirname "$p")"

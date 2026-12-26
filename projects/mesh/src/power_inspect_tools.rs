@@ -1,10 +1,3 @@
-//! `system.power.inspect`: why a host will or will not sleep, read-only.
-//!
-//! Reads the kernel's sleep states and wake sources from sysfs/procfs, each
-//! wired NIC's Wake-on mode, logind's inhibitors and idle settings, and the
-//! recent suspend/resume kernel messages. Each part that cannot be read is
-//! named in `errors` and the rest still returns.
-
 use std::path::Path;
 use std::time::Duration;
 

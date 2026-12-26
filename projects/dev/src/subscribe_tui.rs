@@ -1,16 +1,3 @@
-//! DEV-ONLY terminal client for `/api/subscribe/fleet-update`.
-//!
-//! Connects to the endpoint as a REAL WebSocket client (not an in-process
-//! mock) and renders incoming `FleetUpdateEvent` frames live in a table — this
-//! is what proves the wire format and the endpoint actually work, before any
-//! real frontend touches them. Never wired into the public `orca` command
-//! tree as a first-class feature; reached only via the hidden
-//! `orca dev subscribe-tui` subcommand.
-//!
-//! Terminal setup (alternate screen, raw mode, restore-on-every-path) mirrors
-//! `system::logs_tui`; the model here is a one-row-per-host table instead of
-//! a scrolling, filterable log.
-
 use anyhow::{Context, Result};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use futures_util::StreamExt;
@@ -26,7 +13,6 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
-/// Redraw/poll cadence.
 const TICK: Duration = Duration::from_millis(120);
 
 const MIN_COLS: u16 = 40;
@@ -36,16 +22,13 @@ const fn usable_size(cols: u16, rows: u16) -> bool {
     cols >= MIN_COLS && rows >= MIN_ROWS
 }
 
-/// One host's latest narrated outcome, keyed by host name in [`App::rows`].
 struct HostRow {
     status: String,
     version: String,
 }
 
 enum Incoming {
-    /// One WS frame, exactly as the daemon sent it.
     Frame(String),
-    /// The socket closed or errored — terminal, no more frames are coming.
     Disconnected(String),
 }
 
@@ -197,8 +180,6 @@ async fn read_frames(url: String, token: String, tx: mpsc::UnboundedSender<Incom
     drop(tx.send(Incoming::Disconnected("socket closed".to_owned())));
 }
 
-/// Run the dev TUI against `url` (e.g. `ws://127.0.0.1:12000/api/subscribe/fleet-update`)
-/// with `token` as the bearer presented to `require_auth`.
 pub fn run(url: String, token: String) -> Result<()> {
     let (cols, rows) = crossterm::terminal::size().unwrap_or((0, 0));
     if !usable_size(cols, rows) {
@@ -227,7 +208,6 @@ pub fn run(url: String, token: String) -> Result<()> {
 
     let result = event_loop(&mut term, &mut app, &mut rx);
 
-    // Restore the terminal on EVERY path, including the error one.
     crossterm::terminal::disable_raw_mode()?;
     crossterm::execute!(
         term.backend_mut(),

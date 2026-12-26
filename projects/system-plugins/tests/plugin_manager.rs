@@ -1,22 +1,3 @@
-//! Slice-4 integration proof: the `plugin.*` install surface on top of the
-//! proven slice-3 cdylib loader.
-//!
-//! Exercises the *real* registered tools through `dispatch::dispatch` (the same
-//! entrypoint REST/MCP/CLI use), against a temp `$ORCA_HOME` so nothing touches
-//! the operator's real install dir. The cdylib-invocability seam is wired by
-//! installing the same dynamic-dispatch fallback the daemon installs at startup.
-//!
-//! Four proofs, in one test (the plugin registry is process-global, so order
-//! matters and a single test keeps it deterministic):
-//!   (i)   `plugin.list` shows jellyfin in the embedded catalog.
-//!   (ii)  `plugin.install --file <libjellyfin>` passes the gate, lands in the
-//!         install dir, and `jellyfin.*` tools become invocable.
-//!   (iii) `plugin.install --file <bogus>` is cleanly REFUSED and NOT installed.
-//!   (iv)  the startup scan loads an already-installed plugin.
-//!
-//! Gated on `JELLYFIN_CDYLIB` (absolute path to `libjellyfin.dylib`). When unset
-//! the test early-returns so CI without the artifact stays green.
-
 use std::path::Path;
 use std::sync::Arc;
 use utils::json::JsonRpcValue;

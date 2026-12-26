@@ -12,18 +12,12 @@ const WAKE_TARGET_PREFIX: &str = "mesh.power.wake.";
 const MODEL_PORTS_PREFIX: &str = "mesh.power.model_ports.";
 const MAX_MODEL_PORTS: usize = 16;
 const ANNOUNCE_TIMEOUT: Duration = Duration::from_secs(3);
-/// Calls already in flight when a peer announced it is going to sleep arrive
-/// during its suspend window; they prove nothing about it being awake.
 const AWAKE_PROOF_GRACE_SECS: i64 = 120;
-/// A member asleep longer than this is treated as gone rather than asleep, so
-/// the ordinary reachability backoff takes over from the fence.
 const ASLEEP_TTL_SECS: i64 = 3 * 24 * 3600;
 const EXPIRY_INTERVAL: Duration = Duration::from_hours(1);
 const MAX_WAKE_MACS: usize = 8;
 const MAX_WAKE_LAN_V4: usize = 4;
 
-/// How long this member refuses outbound dials after announcing sleep. Suspend
-/// follows within seconds; past this the machine evidently did not sleep.
 const SELF_FENCE_TTL_SECS: i64 = 60;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,7 +36,6 @@ fn with_self_fence<T>(f: impl FnOnce(&mut Option<SelfFence>) -> T) -> T {
         .unwrap_or_else(std::sync::PoisonError::into_inner))
 }
 
-// Per test thread, so one test's fence never refuses another test's dials.
 #[cfg(test)]
 thread_local! {
     static SELF_FENCE: std::cell::RefCell<Option<SelfFence>> = const { std::cell::RefCell::new(None) };
@@ -52,8 +45,6 @@ thread_local! {
 fn with_self_fence<T>(f: impl FnOnce(&mut Option<SelfFence>) -> T) -> T {
     SELF_FENCE.with_borrow_mut(f)
 }
-/// One announcement at a time, in the order they were made, so a slow
-/// `asleep` cannot raise the fence after a later `awake` lowered it.
 static ANNOUNCE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[must_use]
@@ -91,8 +82,6 @@ pub fn lower_self_fence() {
     with_self_fence(|f| *f = None);
 }
 
-/// Whether this member is still fencing itself off; an expired or
-/// resumed-past fence is lowered here.
 #[must_use]
 pub fn self_fenced() -> bool {
     with_self_fence(|fence| {
@@ -185,7 +174,6 @@ pub fn is_asleep_error(e: &anyhow::Error) -> bool {
     e.downcast_ref::<PeerAsleep>().is_some() || e.downcast_ref::<SelfAsleep>().is_some()
 }
 
-/// Apply a peer's own announcement. Only the announcing peer's state moves.
 pub fn apply_announcement(peer_id: &str, params: &PowerStateParams) -> Result<()> {
     if let Some(ports) = &params.wake.model_ports {
         record_model_ports(peer_id, ports)?;
@@ -257,7 +245,6 @@ pub fn record_model_ports(peer_id: &str, asserted: &[u16]) -> Result<()> {
     })
 }
 
-/// Ports `peer_id` last announced it serves models on.
 pub fn model_ports(peer_id: &str) -> Result<Vec<u16>> {
     let raw = db::pool::with_pooled_or_open(|conn| {
         db::settings::get(conn, &format!("{MODEL_PORTS_PREFIX}{peer_id}"))
@@ -301,8 +288,6 @@ pub fn record_awake(peer_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// A call from a peer well after it announced sleep proves it is awake, so a
-/// lost `awake` announcement cannot leave it fenced off.
 pub fn observe_inbound(peer_id: &str, method: &str) {
     if method == MESH_POWER_STATE_METHOD || !db::reachability::is_asleep(peer_id) {
         return;
@@ -326,14 +311,12 @@ pub const fn asleep_expired(since_unix: i64, now_unix: i64) -> bool {
     now_unix.saturating_sub(since_unix) >= ASLEEP_TTL_SECS
 }
 
-/// Lift fences older than the TTL. Returns the members released.
 pub fn expire_stale() -> Result<Vec<String>> {
     let rows =
         db::pool::with_pooled_or_open(|conn| db::settings::list_prefix(conn, ASLEEP_PREFIX))?;
     Ok(expire_rows(rows, utils::time::now().unix_seconds(), forget))
 }
 
-/// One fence that cannot be lifted must not keep the rest up.
 fn expire_rows(
     rows: Vec<(String, String)>,
     now: i64,
@@ -355,12 +338,10 @@ fn expire_rows(
     released
 }
 
-/// Drop the fence without the member's word that it is awake.
 pub fn forget(peer_id: &str) -> Result<()> {
     record_awake(peer_id)
 }
 
-/// Re-fence peers that were asleep when this daemon last stopped.
 pub fn restore() -> Result<usize> {
     for peer_id in expire_stale()? {
         tracing::info!("[mesh] system {peer_id} asleep past its TTL; no longer fenced");
@@ -415,8 +396,6 @@ pub struct AnnounceResult {
     pub error: Option<String>,
 }
 
-/// Tell every member this one is going to sleep or has woken. Members already
-/// asleep are not contacted.
 pub async fn announce(state: PowerState, wake: WakeTarget) -> Result<Vec<AnnounceResult>> {
     let _turn = ANNOUNCE.lock().await;
     if state == PowerState::Awake {

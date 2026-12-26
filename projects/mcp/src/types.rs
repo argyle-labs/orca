@@ -7,8 +7,6 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-// ── Registry CRUD types ─────────────────────────────────────────────────────
-
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
 pub struct McpServerEntry {
     pub name: String,
@@ -120,8 +118,6 @@ pub struct ListToolMappingsArgs {
 pub struct ListToolMappingsOutput {
     pub mappings: Vec<MappingEntry>,
 }
-
-// ── MCP federation types (opaque MCP protocol blobs) ────────────────────────
 
 mod mcp_fed {
     use super::{Deserialize, JsonSchema, Serialize};

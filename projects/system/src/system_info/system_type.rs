@@ -1,31 +1,9 @@
-//! Canonical system-type detection + capability tables.
-//!
-//! Every host has exactly ONE `system_type` value (e.g. `"proxmox-ve"`).
-//! `expected_capabilities(t)` returns the capability profile we'd expect to
-//! observe for that type; the daemon separately reports
-//! `detected_capabilities`. The UI diffs the two to surface anomaly badges
-//! (e.g. PBS host with running VMs → `unexpected: vm-host`).
-//!
-//! See `project_system_type_detection.md` for the model.
-
 use std::path::Path;
 
-/// Trait for filesystem + OS introspection so the detector is testable
-/// without root, without proxmox/unraid being installed, and without
-/// running on linux.
-///
-/// Production uses `RealHostFs` (below). Tests construct a `FakeHostFs`
-/// with the markers they want present.
 pub trait HostFs {
-    /// True when the path exists (file or dir; we don't care which).
     fn exists(&self, path: &Path) -> bool;
-    /// `System::name()` (sysinfo) — the OS family name as the kernel reports
-    /// it. `"Linux"`, `"Darwin"`, `"Unraid OS"`, etc.
     fn os_name(&self) -> Option<String>;
-    /// `System::long_os_version()` — distro long name. `"Debian GNU/Linux 13"`,
-    /// `"Alpine Linux v3.20"`, `"TrueNAS-SCALE-24.10.0"`, etc.
     fn os_long(&self) -> Option<String>;
-    /// True when `name` resolves to an executable on `PATH`.
     fn which(&self, name: &str) -> bool;
 }
 
@@ -51,9 +29,6 @@ impl HostFs for RealHostFs {
     }
 }
 
-/// Canonical system-type tags. String constants so the wire shape stays
-/// stable when new variants land — adding a tag is additive, not a serde
-/// break.
 pub mod tag {
     pub const UNRAID: &str = "unraid";
     pub const PROXMOX_VE: &str = "proxmox-ve";
@@ -64,12 +39,9 @@ pub mod tag {
     pub const NIXOS: &str = "nixos";
     pub const DEBIAN: &str = "debian";
     pub const ALPINE: &str = "alpine";
-    /// Catch-all when we know it's linux but can't pin down a distro.
     pub const LINUX: &str = "linux";
 }
 
-/// Canonical capability tags. Used in both the expected table and the
-/// detected list — single vocabulary keeps the UI's diff trivial.
 pub mod cap {
     pub const DOCKER: &str = "docker";
     pub const VM_HOST: &str = "vm-host";
@@ -82,25 +54,15 @@ pub mod cap {
     pub const CLUSTER_MEMBER: &str = "cluster-member";
 }
 
-/// Detect the canonical system type. First match wins (priority order matches
-/// the spec memo). Never returns `None` — at minimum we fall through to
-/// `"linux"` or `"macos"` based on `os_name`.
 pub fn detect<F: HostFs>(fs: &F) -> String {
-    // Unraid — distinctive ident file + OS-name string. Check before the
-    // generic linux distros since unraid IS a linux derivative.
     if fs.exists(Path::new("/etc/unraid-version")) || fs.os_name().as_deref() == Some("Unraid OS") {
         return tag::UNRAID.to_owned();
     }
 
-    // PBS — proxy config file is the canonical marker. Check before
-    // proxmox-ve so a PBS host running alongside pve tools doesn't
-    // misidentify.
     if fs.exists(Path::new("/etc/proxmox-backup/proxy.cfg")) {
         return tag::PROXMOX_BACKUP_SERVER.to_owned();
     }
 
-    // Proxmox VE — pmxcfs cert OR pveversion binary. Check before debian
-    // because PVE is debian-based.
     if fs.exists(Path::new("/etc/pve/local/pve-ssl.pem"))
         || fs.exists(Path::new("/etc/pve"))
         || fs.which("pveversion")
@@ -108,12 +70,10 @@ pub fn detect<F: HostFs>(fs: &F) -> String {
         return tag::PROXMOX_VE.to_owned();
     }
 
-    // macOS — sysinfo reports `"Darwin"`.
     if fs.os_name().as_deref() == Some("Darwin") {
         return tag::MACOS.to_owned();
     }
 
-    // TrueNAS — long version starts with `TrueNAS-SCALE-` or `TrueNAS-CORE-`.
     if let Some(long) = fs.os_long() {
         if long.starts_with("TrueNAS-SCALE") {
             return tag::TRUENAS_SCALE.to_owned();
@@ -123,14 +83,10 @@ pub fn detect<F: HostFs>(fs: &F) -> String {
         }
     }
 
-    // NixOS — distinctive marker file. Check before debian since nixos.os_name
-    // can be `"Linux"` and the long version varies.
     if fs.exists(Path::new("/etc/NIXOS")) {
         return tag::NIXOS.to_owned();
     }
 
-    // Debian / Alpine via sysinfo OS-name. These come last so a
-    // proxmox-on-debian host doesn't get demoted to plain debian.
     match fs.os_name().as_deref() {
         Some("Debian GNU/Linux" | "Debian") => return tag::DEBIAN.to_owned(),
         Some("Alpine Linux" | "Alpine") => return tag::ALPINE.to_owned(),
@@ -151,22 +107,16 @@ pub fn expected_capabilities(system_type: &str) -> &'static [&'static str] {
     }
 }
 
-/// Probe the host for capabilities the daemon can observe at runtime.
-/// Pure side-effect-free queries against `HostFs`; never panics, never shells
-/// out (callers compose with async GPU detection separately).
 pub fn detect_capabilities<F: HostFs>(fs: &F) -> Vec<String> {
     let mut caps = Vec::new();
 
     if fs.which("docker") {
         caps.push(cap::DOCKER.to_owned());
     }
-    // Proxmox VE → vm-host + lxc-host. Detect via the same markers as the
-    // type detector so the two stay aligned.
     if fs.exists(Path::new("/etc/pve")) || fs.which("pveversion") {
         caps.push(cap::VM_HOST.to_owned());
         caps.push(cap::LXC_HOST.to_owned());
     } else {
-        // Non-PVE vm-host signal: libvirt or qemu present.
         if fs.which("virsh") || fs.which("qemu-system-x86_64") {
             caps.push(cap::VM_HOST.to_owned());
         }
@@ -183,7 +133,6 @@ pub fn detect_capabilities<F: HostFs>(fs: &F) -> Vec<String> {
     if fs.exists(Path::new("/etc/proxmox-backup/proxy.cfg")) {
         caps.push(cap::BACKUP_TARGET.to_owned());
     }
-    // Unraid → array-storage + smb-host (unraid runs samba by default).
     if fs.exists(Path::new("/etc/unraid-version")) {
         if !caps.iter().any(|c| c == cap::ARRAY_STORAGE) {
             caps.push(cap::ARRAY_STORAGE.to_owned());
@@ -192,7 +141,6 @@ pub fn detect_capabilities<F: HostFs>(fs: &F) -> Vec<String> {
             caps.push(cap::SMB_HOST.to_owned());
         }
     }
-    // macOS — launchd is always there.
     if fs.os_name().as_deref() == Some("Darwin") {
         caps.push(cap::LAUNCHD_SERVICES.to_owned());
     }
@@ -248,8 +196,6 @@ mod tests {
         }
     }
 
-    // ── detect() ─────────────────────────────────────────────────────────────
-
     #[test]
     fn detect_unraid_by_ident_file() {
         let fs = FakeHostFs::default().with_file("/etc/unraid-version");
@@ -288,7 +234,6 @@ mod tests {
 
     #[test]
     fn detect_pve_wins_over_debian_os_name() {
-        // PVE is debian-based; OS-name says Debian. Type must NOT demote.
         let fs = FakeHostFs::default()
             .with_file("/etc/pve")
             .with_os_name("Debian GNU/Linux");
@@ -345,7 +290,6 @@ mod tests {
 
     #[test]
     fn detect_falls_through_to_linux() {
-        // No markers, no recognized os_name → catch-all.
         let fs = FakeHostFs::default().with_os_name("Some Weird Distro");
         assert_eq!(detect(&fs), tag::LINUX);
     }
@@ -358,15 +302,11 @@ mod tests {
 
     #[test]
     fn detect_pbs_wins_over_pve_when_both_markers_present() {
-        // A PBS host shouldn't be misidentified as PVE just because /etc/pve
-        // happens to exist as a side-effect of pve-common packages.
         let fs = FakeHostFs::default()
             .with_file("/etc/proxmox-backup/proxy.cfg")
             .with_file("/etc/pve");
         assert_eq!(detect(&fs), tag::PROXMOX_BACKUP_SERVER);
     }
-
-    // ── expected_capabilities() ──────────────────────────────────────────────
 
     #[test]
     fn expected_caps_unraid_includes_docker_and_smb() {
@@ -417,8 +357,6 @@ mod tests {
     fn expected_caps_unknown_type_is_empty() {
         assert!(expected_capabilities("alien-os").is_empty());
     }
-
-    // ── detect_capabilities() ────────────────────────────────────────────────
 
     #[test]
     fn detect_caps_docker_when_binary_on_path() {
@@ -511,16 +449,9 @@ mod tests {
         assert!(detect_capabilities(&fs).is_empty());
     }
 
-    // ── RealHostFs sanity — runs against the actual machine. Must not depend
-    // on a specific distro or capability set; just verifies the impl wires up.
-    // ────────────────────────────────────────────────────────────────────────
-
     #[test]
     fn real_host_fs_exists_for_etc() {
-        // Every supported OS has /etc (linux + macos). We don't assert what's
-        // *missing* because that varies.
         let real = RealHostFs;
-        // `/etc` exists on linux + macos; tests don't run on windows.
         assert!(real.exists(Path::new("/etc")));
     }
 
@@ -542,7 +473,6 @@ mod tests {
 
     #[test]
     fn real_host_fs_os_name_present() {
-        // sysinfo returns Some on linux + macos.
         let real = RealHostFs;
         assert!(real.os_name().is_some());
     }

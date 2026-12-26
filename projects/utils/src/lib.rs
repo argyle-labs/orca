@@ -22,12 +22,9 @@ pub mod privileged;
 pub mod procs;
 #[cfg(feature = "reactor")]
 pub mod reactor;
-/// Ordered endpoint reachability paths — the ONE shared `Route` type used by
-/// mesh (contract/db/mesh) and plugins alike. No scalar URL/host fields anywhere.
 pub mod route;
 pub mod secret;
 pub mod shared_buffer;
-/// Shell argument quoting.
 pub mod shell;
 #[cfg(feature = "rt")]
 pub mod shutdown;

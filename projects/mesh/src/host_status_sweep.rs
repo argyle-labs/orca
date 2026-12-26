@@ -1,30 +1,10 @@
-//! Periodic enforcement of this host's `host_status` retention caps.
-//!
-//! Applies the resolved policy (age + size + count) to this host's own rows.
-//! Runs every [`SWEEP_INTERVAL`] — caps are "eventually enforced", not
-//! safety-critical. Idempotent.
-//!
-//! This is the single enforcer for the DB retention contract. JSONL ring
-//! honor for the same caps is a separate task (see `system_info::history`).
-
 use std::sync::OnceLock;
 use std::time::Duration;
 
-/// How often the sweeper wakes. Tight enough that operator changes
-/// take effect quickly; loose enough that it doesn't compete with the
-/// per-tick writer for the connection.
 const SWEEP_INTERVAL: Duration = Duration::from_mins(5);
 
-/// Initial delay: let startup probes settle so the first sweep doesn't
-/// contend with peer pairing inserts.
 const SWEEP_INITIAL_DELAY: Duration = Duration::from_secs(30);
 
-/// Spawn the periodic sweeper. Idempotent — second call is a no-op.
-///
-/// Runs on the shared [`crate::periodic`] scaffold (shutdown handling + a
-/// `scheduler_runs` history row per tick) instead of a hand-rolled
-/// `loop { … sleep … }`. At a 5-minute cadence the per-tick recording is
-/// cheap and gives operators sweep visibility via `schedule status`.
 pub fn spawn() {
     static SPAWNED: OnceLock<()> = OnceLock::new();
     if SPAWNED.set(()).is_err() {
@@ -43,8 +23,6 @@ pub fn spawn() {
 async fn sweep_once() -> anyhow::Result<()> {
     let report =
         tokio::task::spawn_blocking(|| -> anyhow::Result<hosts::host_status::SweepReport> {
-            // Retention policy is config (orca.db); the timeseries it prunes is data
-            // (metrics.db).
             let policy =
                 db::pool::with_pooled_or_open(|conn| Ok(hosts::host_status::retention_for(conn)))?;
             let now = utils::time::now().unix_seconds();

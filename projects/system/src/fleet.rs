@@ -1,12 +1,3 @@
-//! Fleet-update seam: result types + the hook `system.update` with no `--id`
-//! drives.
-//!
-//! The fan-out itself lives in the `mesh` crate (it needs the peer roster and
-//! the mesh transport). This crate owns only the TYPES and the trait, so
-//! `system.update` can expose the fleet scope without depending on `mesh` —
-//! the same seam shape as [`crate::host::HostRefreshHook`]. The server wires
-//! mesh's implementation in at startup.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -121,8 +112,6 @@ pub struct FleetUpdateRequest {
     pub scope: FleetUpdateScope,
 }
 
-/// Hook the server registers at startup so a fleet-wide `system.update` can
-/// drive mesh's fleet fan-out without this domain crate depending on `mesh`.
 #[async_trait::async_trait]
 pub trait FleetUpdateHook: Send + Sync {
     async fn fleet_update(

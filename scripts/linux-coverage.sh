@@ -1,18 +1,9 @@
 #!/usr/bin/env bash
-# CI-exact coverage inside a Linux container (matches .github/workflows/ci.yml).
-# macOS builds skip Linux-gated code, so local `cargo llvm-cov` overstates the
-# CI number by ~3 points — this reproduces the real Linux line set.
-#
-# Usage: scripts/linux-coverage.sh [/path/to/worktree]
-# Prints the per-file report to stdout and the TOTAL line at the end.
 set -euo pipefail
 
 WT="${1:-$(pwd)}"
 IMG="rust:1.95-bookworm"
 
-# Named volumes keep the cargo registry + a Linux target dir warm across runs,
-# so only the first build is slow. Target dir is container-local (NOT the host
-# target/, which holds macOS artifacts).
 docker run --rm \
   -v "${WT}:/src" \
   -v orca-cov-registry:/usr/local/cargo/registry \

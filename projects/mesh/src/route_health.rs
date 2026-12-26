@@ -1,51 +1,16 @@
-//! In-memory, per-vantage route-health cache for peer dialing.
-//!
-//! Address reachability is **directional**: a peer's `fd00::/…` ULA IPv6 may be
-//! reachable from a host on the same L2 but permanently dead from another
-//! segment. So this cache is keyed `(peer_id, address)` **from THIS host's
-//! vantage** and is deliberately **local + in-memory only** — never persisted,
-//! never replicated onto the mesh (that would be a global up/down flag, which is
-//! wrong). It rebuilds on restart and self-warms on the first probe tick.
-//!
-//! Two consumers:
-//!   * [`reorder`] — health-aware sort applied on top of the pure preference
-//!     order in `dialer::select_dial_targets`, so a recently-good address is
-//!     tried first and a repeatedly-failing one sinks to last (never dropped —
-//!     reachability can return).
-//!   * [`record_success`] / [`record_failure`] — fed by every live `exec`/`ping`
-//!     dial and by the 60s `roster_sync` probe (the reused heartbeat).
-//!
-//! Sustained failure surfaces via [`take_stale_routes`], which the roster tick
-//! turns into an operator notification with a suppress-address remediation.
-//!
-//! [`known_down`] is a third, read-only consumer: the mesh-wide `system
-//! health` sweep checks it before dialing a peer, so a peer the heartbeat
-//! already knows is unreachable doesn't cost the operator a fresh connect
-//! timeout on every call.
-//!
-//! Cache freshness TTL is 60s — matched to the `roster_sync` tick so a "last
-//! good" address stays trusted exactly until the next probe re-confirms it.
-
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const TTL_MS: u64 = 60_000;
 
-/// How long an address must be continuously failing (no success since the first
-/// failure) before we raise a stale-route notification. ~15 roster ticks.
 const SUSTAINED_FAIL_MS: u64 = 900_000;
 
 #[derive(Debug, Clone, Default)]
 struct Route {
-    /// Epoch-ms of the most recent successful dial, if any.
     last_success_ms: Option<u64>,
-    /// Consecutive failed dials since the last success.
     consecutive_failures: u32,
-    /// Epoch-ms of the first failure in the current failing streak.
     first_fail_ms: Option<u64>,
-    /// Set once we've raised a notification for the current outage, so we don't
-    /// re-notify every tick. Cleared on the next success.
     notified: bool,
 }
 
@@ -68,8 +33,6 @@ fn now_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-/// Record a successful dial to `addr` for `peer_id`. Clears the failing streak
-/// and any pending stale-route notification flag.
 pub fn record_success(peer_id: &str, addr: &str) {
     let now = now_ms();
     let mut g = lock_cache();
@@ -81,8 +44,6 @@ pub fn record_success(peer_id: &str, addr: &str) {
     drop(g);
 }
 
-/// Record a failed dial to `addr` for `peer_id`. Starts (or extends) the
-/// failing streak.
 pub fn record_failure(peer_id: &str, addr: &str) {
     let now = now_ms();
     let mut g = lock_cache();
@@ -92,10 +53,6 @@ pub fn record_failure(peer_id: &str, addr: &str) {
     drop(g);
 }
 
-/// Rank an address for `peer_id` — lower sorts earlier:
-///   0 = fresh success (last success within TTL) → try first
-///   1 = neutral (never dialed, or stale success) → preserve preference order
-///   2 = currently failing (failures since last success) → try last
 fn rank(g: &HashMap<(String, String), Route>, peer_id: &str, addr: &str, now: u64) -> u8 {
     match g.get(&(peer_id.to_owned(), addr.to_owned())) {
         Some(r)
@@ -109,20 +66,15 @@ fn rank(g: &HashMap<(String, String), Route>, peer_id: &str, addr: &str, now: u6
     }
 }
 
-/// Stable-sort `targets` in place by route health, preserving the caller's
-/// original preference order within each rank tier.
 pub fn reorder(peer_id: &str, targets: &mut [String]) {
     if targets.len() < 2 {
         return;
     }
     let now = now_ms();
     let g = lock_cache();
-    // Stable sort keeps the pure preference order (`select_dial_targets`) as the
-    // tie-breaker within a rank tier.
     targets.sort_by_key(|addr| rank(&g, peer_id, addr, now));
 }
 
-/// The address this host most recently reached `peer_id` on, if within the TTL.
 #[must_use]
 pub fn last_reached(peer_id: &str) -> Option<String> {
     let now = now_ms();
@@ -135,7 +87,6 @@ pub fn last_reached(peer_id: &str) -> Option<String> {
         .map(|(_, addr)| addr.clone())
 }
 
-/// A route that has been failing long enough to warrant an operator alert.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StaleRoute {
     pub addr: String,
@@ -155,8 +106,6 @@ pub fn take_stale_routes(peer_id: &str) -> Vec<StaleRoute> {
         let Some(first_fail) = r.first_fail_ms else {
             continue;
         };
-        // A success since the first failure would have reset first_fail_ms, so a
-        // present first_fail_ms with no fresher success means a live outage.
         let fresh_success = r.last_success_ms.is_some_and(|s| s >= first_fail);
         if fresh_success {
             continue;
@@ -175,25 +124,15 @@ pub fn take_stale_routes(peer_id: &str) -> Vec<StaleRoute> {
     out
 }
 
-/// A peer whose every cached address is currently in a failing streak, as
-/// reported by [`known_down`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KnownDown {
-    /// Epoch-ms of the earliest ongoing failure across the peer's addresses.
     pub down_since_ms: u64,
-    /// The worst (highest) consecutive-failure count across its addresses.
     pub consecutive_failures: u32,
 }
 
-/// Outcome of checking one cached [`Route`] against `now`.
 enum RouteCheck {
-    /// Failing, with the epoch-ms of the first failure in the streak.
     Down(u64, u32),
-    /// A fresh success, or no failing streak at all.
     Reachable,
-    /// `consecutive_failures > 0` but `first_fail_ms` is unset — `record_failure`
-    /// always sets both together, so this should never happen; treat as
-    /// "can't tell" rather than letting it blow up the caller.
     Unknown,
 }
 
@@ -209,25 +148,6 @@ fn check_route(r: &Route, now: u64) -> RouteCheck {
     })
 }
 
-/// Read-only: is `peer_id` known-down from the route-health cache, with no
-/// live dial needed?
-///
-/// `current_addresses` is the peer's *current* address set (e.g. from
-/// [`crate::mesh::dialer::dial_targets_for_peer`]) — the same source the live
-/// dial path uses. True only when EVERY address in it has a cache entry that
-/// is both failing and has no success within [`TTL_MS`]; an address the peer
-/// currently has but that was never dialed (so it has no cache entry at all)
-/// means we can't rule it out, so this fails open to `None` rather than
-/// reporting the peer down. A fresh success on any one address also means the
-/// peer is reachable by at least one route.
-///
-/// When `current_addresses` is empty — no authoritative address list is
-/// available (e.g. the peer has no registered routes at all) — falls back to
-/// whatever is cached for the peer, since there's nothing else to check
-/// against.
-///
-/// Side-effect-free: unlike [`take_stale_routes`], this never mutates
-/// `notified`, so it is safe to call on every `system health` sweep.
 #[must_use]
 pub fn known_down(peer_id: &str, current_addresses: &[String]) -> Option<KnownDown> {
     let now = now_ms();
@@ -255,8 +175,6 @@ pub fn known_down(peer_id: &str, current_addresses: &[String]) -> Option<KnownDo
     })
 }
 
-/// Cache-only fallback for [`known_down`] when the caller has no current
-/// address list to cross-check against.
 fn known_down_from_cache(g: &RouteCache, peer_id: &str, now: u64) -> Option<KnownDown> {
     let mut down_since_ms: Option<u64> = None;
     let mut consecutive_failures = 0u32;
@@ -284,9 +202,6 @@ pub fn retain_peers<S: std::hash::BuildHasher>(active: &HashSet<String, S>) {
     g.retain(|(pid, _), _| active.contains(pid));
 }
 
-/// Forget every cached route for a single peer — for explicit retirement
-/// (`system.mesh.delete` / departure) so its entries don't linger until the next
-/// membership-driven [`retain_peers`] sweep.
 pub fn forget_peer(peer_id: &str) {
     let mut g = lock_cache();
     g.retain(|(pid, _), _| pid != peer_id);
@@ -296,14 +211,11 @@ pub fn forget_peer(peer_id: &str) {
 mod tests {
     use super::*;
 
-    // The cache is a process-global; use peer ids unique per test to avoid
-    // cross-test interference.
     #[test]
     fn success_ranks_before_neutral_before_failing() {
         let p = "peer-rank";
         record_success(p, "good");
         record_failure(p, "bad");
-        // "neutral" never dialed.
         let mut targets = vec!["bad".to_owned(), "neutral".to_owned(), "good".to_owned()];
         reorder(p, &mut targets);
         assert_eq!(targets, vec!["good", "neutral", "bad"]);
@@ -312,7 +224,6 @@ mod tests {
     #[test]
     fn reorder_is_stable_within_a_tier() {
         let p = "peer-stable";
-        // All neutral → original order preserved.
         let mut targets = vec!["a".to_owned(), "b".to_owned(), "c".to_owned()];
         reorder(p, &mut targets);
         assert_eq!(targets, vec!["a", "b", "c"]);
@@ -326,9 +237,7 @@ mod tests {
         record_success(p, "x");
         let mut targets = vec!["x".to_owned(), "y".to_owned()];
         reorder(p, &mut targets);
-        // x now fresh-success → ranks first.
         assert_eq!(targets, vec!["x", "y"]);
-        // And no stale route should be pending.
         assert!(take_stale_routes(p).is_empty());
     }
 
@@ -336,7 +245,6 @@ mod tests {
     fn stale_route_reported_once_after_sustained_failure() {
         let p = "peer-stale";
         let addr = "dead".to_owned();
-        // Seed a failing streak whose first failure is well past the threshold.
         {
             let mut g = cache().lock().unwrap();
             g.insert(
@@ -353,7 +261,6 @@ mod tests {
         assert_eq!(first.len(), 1);
         assert_eq!(first[0].addr, "dead");
         assert!(first[0].minutes_down >= 15);
-        // Second call: already notified → nothing.
         assert!(take_stale_routes(p).is_empty());
     }
 
@@ -361,7 +268,6 @@ mod tests {
     fn fresh_failure_not_yet_stale() {
         let p = "peer-fresh-fail";
         record_failure(p, "z");
-        // Only just started failing → below sustained threshold.
         assert!(take_stale_routes(p).is_empty());
     }
 
@@ -460,9 +366,6 @@ mod tests {
 
     #[test]
     fn known_down_is_none_when_a_current_address_has_never_been_dialed() {
-        // Reproduces the bug: one stale-failing cached address plus a second
-        // current address that has no cache entry at all (never dialed) must
-        // fail open to `None`, not report the peer down.
         let p = "peer-known-down-untried-address";
         let stale = "stale".to_owned();
         let untried = "untried".to_owned();
@@ -483,9 +386,6 @@ mod tests {
 
     #[test]
     fn known_down_skips_a_route_that_violates_the_first_fail_invariant() {
-        // `consecutive_failures > 0` with no `first_fail_ms` should never
-        // happen (record_failure always sets both together) but must skip
-        // the route rather than aborting the whole check.
         let p = "peer-known-down-invariant-violation";
         let addr = "a".to_owned();
         {

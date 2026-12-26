@@ -1,4 +1,3 @@
-/// Tracks cumulative token usage for one interactive session.
 #[derive(Debug, Default)]
 pub struct TokenLedger {
     pub session_input: u32,

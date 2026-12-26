@@ -1,9 +1,3 @@
-//! The approval request model and its state machine.
-//!
-//! [`transition`] is pure: it decides whether an event is legal for a request
-//! at a given instant and returns the next state. Storage applies the result
-//! atomically; nothing here touches a clock or a database.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -73,7 +67,6 @@ pub struct ApprovalRequest {
     pub decided_factor: Option<Factor>,
 }
 
-/// What the caller asks to open; id and state are assigned here.
 #[derive(Clone, Debug)]
 pub struct NewApproval {
     pub correlation_id: String,
@@ -134,23 +127,14 @@ pub struct ApprovalDecision {
 pub enum ApprovalEvent<'a> {
     Approve,
     Deny,
-    /// Records that a pending request ran out of time.
     Expire,
-    /// Runs the approved action with these args' hash.
-    Execute {
-        args_hash: &'a str,
-    },
+    Execute { args_hash: &'a str },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TransitionError {
-    /// The event is not legal from the current state.
-    Illegal {
-        from: ApprovalState,
-    },
-    /// The request's window closed before the event; the request is expired.
+    Illegal { from: ApprovalState },
     Expired,
-    /// `Expire` arrived before the window closed.
     NotYetExpired,
     ArgsHashMismatch,
 }

@@ -1,9 +1,3 @@
-//! Plugin credentials.
-//!
-//! Orca is the single source of truth for plugin credentials.
-//! Values are stored encrypted at rest by SQLCipher.
-//! Synced to each plugin's local encrypted store via the HTTP /creds API.
-
 use anyhow::{Context, Result};
 use rusqlite::Connection;
 
@@ -18,7 +12,6 @@ pub struct CredentialRow {
     pub updated_at: String,
 }
 
-/// Store or update a credential for a plugin.
 pub fn set(conn: &Connection, plugin_id: &str, key: &str, value: &str) -> Result<()> {
     conn.execute(
         "INSERT INTO plugin_credentials (plugin_id, key, value, synced_at, updated_at)
@@ -32,8 +25,6 @@ pub fn set(conn: &Connection, plugin_id: &str, key: &str, value: &str) -> Result
     Ok(())
 }
 
-/// List all credentials for a plugin. Returns key names and metadata; value is included
-/// for sync purposes — never surface values in CLI output.
 pub fn list(conn: &Connection, plugin_id: &str) -> Result<Vec<CredentialRow>> {
     let mut stmt = conn.prepare(
         "SELECT plugin_id, key, value, synced_at, updated_at
@@ -52,7 +43,6 @@ pub fn list(conn: &Connection, plugin_id: &str) -> Result<Vec<CredentialRow>> {
         .map_err(Into::into)
 }
 
-/// Delete a single credential for a plugin.
 pub fn delete(conn: &Connection, plugin_id: &str, key: &str) -> Result<bool> {
     let n = conn.execute(
         "DELETE FROM plugin_credentials WHERE plugin_id = ?1 AND key = ?2",
@@ -61,7 +51,6 @@ pub fn delete(conn: &Connection, plugin_id: &str, key: &str) -> Result<bool> {
     Ok(n > 0)
 }
 
-/// Mark all credentials for a plugin as synced (called after a successful push).
 pub fn mark_synced(conn: &Connection, plugin_id: &str) -> Result<()> {
     conn.execute(
         "UPDATE plugin_credentials SET synced_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
@@ -121,7 +110,6 @@ async fn sync_with(client: &net::http::Client, plugin_id: &str) -> Result<()> {
 
     for cred in &creds {
         if cred.key == "PLUGIN_TOKEN" {
-            // Don't push the auth token to itself — it's already on the host.
             continue;
         }
         let body = serde_json::json!({"key": cred.key, "value": cred.value});
@@ -145,8 +133,6 @@ async fn sync_with(client: &net::http::Client, plugin_id: &str) -> Result<()> {
     Ok(())
 }
 
-// The task-local DB override doesn't follow into spawn_blocking, so the
-// snapshot taken on the async side is reopened explicitly.
 async fn with_conn<T: Send + 'static>(
     db_path: Option<std::path::PathBuf>,
     f: impl FnOnce(&Connection) -> Result<T> + Send + 'static,
@@ -162,7 +148,6 @@ async fn with_conn<T: Send + 'static>(
     .context("credential DB task panicked")?
 }
 
-// Redirect errors embed the target URL; status and transport errors are URL-free.
 fn push_error_text(e: &net::http::HttpError) -> String {
     match e {
         net::http::HttpError::Status { status, .. } => format!("HTTP {status}"),
@@ -198,7 +183,6 @@ mod tests {
                 .any(|c| c.key == "API_KEY" && c.value == "secret-val")
         );
 
-        // Upsert resets synced_at
         set(&conn, "acme", "API_KEY", "new-val").unwrap();
         let creds2 = list(&conn, "acme").unwrap();
         let api = creds2.iter().find(|c| c.key == "API_KEY").unwrap();
@@ -224,8 +208,6 @@ mod tests {
         let after = list(&conn, "p").unwrap();
         assert!(after[0].synced_at.is_some());
     }
-
-    // ── sync() — credential push primitive ────────────────────────────────────
 
     fn write_manifest(dir: &std::path::Path, content: &str) -> String {
         let path = dir.join("orca-plugin.toml");
@@ -263,8 +245,6 @@ url = "{base_url}"
         crate::plugins::upsert(conn, &row).unwrap();
     }
 
-    // Each test builds its own runtime; the process-global shared() client's
-    // pooled connections are bound to whichever runtime first used them.
     fn block_sync(plugin_id: &str) -> Result<()> {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()

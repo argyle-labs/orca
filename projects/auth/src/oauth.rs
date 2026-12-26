@@ -1,6 +1,5 @@
 use anyhow::{Context, Result, bail};
 use contract::config::APP_NAME;
-// rand 0.10: fill_bytes is on the `Rng` trait (was on `RngCore`).
 use rand::Rng;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -10,8 +9,6 @@ use std::net::TcpListener;
 use std::time::Duration;
 
 use crate::auth::say;
-
-// ── DB token helpers ──────────────────────────────────────────────────────────
 
 fn open_db() -> Result<rusqlite::Connection> {
     db::open_default()
@@ -43,8 +40,6 @@ fn delete_oauth(service: &str) {
     }
 }
 
-/// Drop a stored OAuth token without printing. Used by the unified
-/// `AuthService::logout` impl. Returns `true` if a row was removed.
 #[must_use]
 pub fn delete_oauth_silent(service: &str) -> bool {
     let Ok(conn) = open_db() else {
@@ -55,7 +50,6 @@ pub fn delete_oauth_silent(service: &str) -> bool {
         .unwrap_or(false)
 }
 
-// Public aliases used across the codebase
 #[must_use]
 pub fn load_github_token() -> Option<String> {
     load_oauth("github").map(|r| r.access_token)
@@ -71,13 +65,10 @@ pub fn load_atlassian_refresh_token() -> Option<String> {
     load_oauth("atlassian").and_then(|r| r.refresh_token)
 }
 
-/// Update just the access token for Atlassian (used by server after token refresh).
 pub fn update_atlassian_access_token(access_token: &str) -> Result<()> {
     let refresh = load_atlassian_refresh_token();
     store_oauth("atlassian", access_token, refresh.as_deref())
 }
-
-// ── GitHub Device Flow ───────────────────────────────────────────────────────
 
 #[derive(Deserialize)]
 struct DeviceCodeResponse {
@@ -168,8 +159,6 @@ pub fn cmd_logout_github() -> Result<()> {
     Ok(())
 }
 
-// ── Atlassian OAuth 2.0 (3LO) with PKCE ─────────────────────────────────────
-
 const ATLASSIAN_AUTH_URL: &str = "https://auth.atlassian.com/authorize";
 const ATLASSIAN_TOKEN_URL: &str = "https://auth.atlassian.com/oauth/token";
 const ATLASSIAN_SCOPES: &str = "read:jira-work write:jira-work read:confluence-space.summary read:confluence-content.all offline_access";
@@ -253,8 +242,6 @@ pub fn cmd_logout_atlassian() -> Result<()> {
     Ok(())
 }
 
-// ── PKCE helpers ─────────────────────────────────────────────────────────────
-
 fn pkce_pair() -> (String, String) {
     let mut bytes = [0u8; 32];
     rand::rng().fill_bytes(&mut bytes);
@@ -272,8 +259,6 @@ fn random_hex(bytes: usize) -> String {
         s
     })
 }
-
-// ── Callback server ───────────────────────────────────────────────────────────
 
 fn receive_callback(listener: &TcpListener, expected_state: &str) -> Result<String> {
     listener.set_nonblocking(false)?;
@@ -311,8 +296,6 @@ fn receive_callback(listener: &TcpListener, expected_state: &str) -> Result<Stri
     code.context("no code in callback URL")
 }
 
-// ── Browser opener ────────────────────────────────────────────────────────────
-
 fn open_browser(url: &str) {
     #[cfg(target_os = "macos")]
     utils::command::new("open").arg(url).spawn().ok();
@@ -322,13 +305,10 @@ fn open_browser(url: &str) {
     eprintln!("Cannot open browser automatically on this platform — visit the URL manually.");
 }
 
-// ── Tests ──────────────────────────────────────────────────────────────────────
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::net::TcpStream;
-
-    // ---- random_hex --------------------------------------------------------
 
     #[test]
     fn random_hex_has_two_chars_per_byte() {
@@ -352,16 +332,12 @@ mod tests {
 
     #[test]
     fn random_hex_is_not_constant() {
-        // Extremely unlikely to collide across 32 random bytes.
         assert_ne!(random_hex(32), random_hex(32));
     }
-
-    // ---- pkce_pair ---------------------------------------------------------
 
     #[test]
     fn pkce_pair_challenge_derives_from_verifier() {
         let (verifier, challenge) = pkce_pair();
-        // The challenge must be the base64url(SHA-256(verifier)) per RFC 7636 S256.
         let digest = Sha256::digest(verifier.as_bytes());
         let expected = utils::encoding::base64url_encode(digest.as_slice());
         assert_eq!(challenge, expected);
@@ -396,8 +372,6 @@ mod tests {
     fn pkce_pair_is_not_constant() {
         assert_ne!(pkce_pair().0, pkce_pair().0);
     }
-
-    // ---- serde response shapes --------------------------------------------
 
     #[test]
     fn device_code_response_deserializes() {
@@ -452,17 +426,11 @@ mod tests {
         assert!(err.is_err());
     }
 
-    // ---- receive_callback --------------------------------------------------
-
-    /// Spawn a client that sends `request_line` to the given port, drains the
-    /// response, and returns. Runs on its own thread so the server-side
-    /// `accept()`/`read()` can proceed on the test thread.
     fn spawn_callback_client(port: u16, request_line: String) -> std::thread::JoinHandle<()> {
         std::thread::spawn(move || {
             let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
             stream.write_all(request_line.as_bytes()).expect("write");
             stream.flush().ok();
-            // Drain the server's HTTP response so its write side does not error.
             let mut sink = Vec::new();
             stream.read_to_end(&mut sink).ok();
         })
@@ -518,13 +486,6 @@ mod tests {
         client.join().unwrap();
     }
 
-    // ---- DB token helpers --------------------------------------------------
-    //
-    // `store_oauth`/`load_oauth`/`delete_oauth` and the public aliases all route
-    // through `open_db()` → `db::open_default()`. Pointing the thread-local DB
-    // path override at an ephemeral, schema-migrated SQLite file exercises the
-    // real persistence path without touching the production database.
-
     fn with_temp_db<R>(f: impl FnOnce() -> R) -> R {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("oauth-test.db");
@@ -575,7 +536,6 @@ mod tests {
         with_temp_db(|| {
             store_oauth("atlassian", "tok", None).unwrap();
             assert!(delete_oauth_silent("atlassian"));
-            // Second delete finds no row.
             assert!(!delete_oauth_silent("atlassian"));
         });
     }

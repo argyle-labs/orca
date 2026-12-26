@@ -1,19 +1,8 @@
-//! Secrets domain — named secrets with pluggable backends.
-//!
-//! Surface: `secrets.list`, `secrets.detail`, `secrets.upsert`,
-//! `secrets.delete`, all admin-only. `upsert` is the idempotent
-//! create-or-replace (HTTP PUT semantics) used for rotation and automation.
-//! The only backend in v1 is `inline` (value stored in the
-//! SQLCipher-encrypted orca.db). v2 plan adds 1Password / Bitwarden / OS
-//! keychain backends as separate integration crates.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use anyhow::{anyhow, bail};
 use derive_tool::orca_tool;
-
-// ── Shared types ────────────────────────────────────────────────────────────
 
 #[derive::snake_aliases]
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
@@ -32,8 +21,6 @@ pub struct SecretEntry {
     pub description: Option<String>,
     pub updated_at: String,
 }
-
-// ── secret.list ─────────────────────────────────────────────────────────────
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
@@ -62,8 +49,6 @@ pub struct SecretListReport {
     pub total: Option<u64>,
 }
 
-// ── secret.get ──────────────────────────────────────────────────────────────
-
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct SecretGetArgs {
     pub name: String,
@@ -86,8 +71,6 @@ impl std::fmt::Debug for SecretGetReport {
             .finish()
     }
 }
-
-// ── secret write args (shared by create / update / upsert) ─────────────────────
 
 #[derive::snake_aliases]
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
@@ -206,8 +189,6 @@ pub struct SecretBackendListReport {
     pub backends: Vec<SecretBackendEntry>,
 }
 
-// ── secret.delete ───────────────────────────────────────────────────────────
-
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct SecretDeleteArgs {
     pub name: String,
@@ -259,12 +240,7 @@ pub struct SecretGrantListReport {
     pub grants: Vec<SecretGrantEntry>,
 }
 
-// ── Backends ────────────────────────────────────────────────────────────────
-
 pub async fn get_secret(name: &str) -> anyhow::Result<(String, utils::secret::Secret<String>)> {
-    // All DB access goes through the pool seam. (Production never sets a
-    // task-/thread-local DB override, so the pool resolves the canonical
-    // encrypted db; test isolation is handled by scoped overrides.)
     let row = db::pool::Db::process()
         .read(|c| secrets::get(c, name))?
         .ok_or_else(|| anyhow!("no secret named '{name}'"))?;
@@ -430,9 +406,6 @@ pub async fn restore_secret(name: &str) -> anyhow::Result<String> {
     Ok(row.backend)
 }
 
-// ── Native dispatch ─────────────────────────────────────────────────────────
-
-// Admin despite being read-shaped: `ref_path` discloses external vault layout.
 #[orca_tool(
     id = "2cf75106-8204-7f20-9ea3-e3dd2f9f6a4f",
     domain = "secrets",
@@ -465,7 +438,6 @@ fn secret_list(args: SecretListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result
     })
 }
 
-// Admin despite being read-shaped: returns the plaintext value.
 #[orca_tool(
     id = "0f3e084c-a3cc-7dd9-84ca-9ae63fcbd146",
     domain = "secrets",
@@ -486,19 +458,10 @@ async fn secret_detail(
     })
 }
 
-/// The `secrets.upsert` write path. Validates the backend + required fields,
-/// then upserts the metadata row and (for `inline`) the encrypted value.
-/// Idempotent create-or-replace (HTTP PUT semantics).
 pub(crate) async fn write_secret(
     args: SecretWriteArgs,
     registry: BackendRegistry<'_>,
 ) -> anyhow::Result<SecretMutationReport> {
-    // Field-based, backend-agnostic validation: `inline` stores a value locally;
-    // every other backend is resolved by a registered `secrets_backend` plugin
-    // from its `ref_path`, so we don't gate on a known-backends list here.
-    // Reaching the shared write path with this still set means a REST/MCP
-    // caller sent it; those surfaces have no stdin, so reject rather than
-    // silently ignore (same stance as the retired `--scope` field).
     if args.value_stdin {
         bail!("`value_stdin` is a CLI-only flag; REST/MCP callers must send `value`");
     }
@@ -732,27 +695,16 @@ fn resolve_value_from_stdin<A: StdinValue, R: std::io::Read>(
     let mut buf = String::new();
     src.read_to_string(&mut buf)
         .map_err(|e| anyhow!("read secret value from stdin: {e}"))?;
-    // Shells and `printf` append a line ending; a stored token with a trailing
-    // "\n" silently breaks every consumer. Strip only that line ending —
-    // leading and interior whitespace can be part of the secret.
     let value = buf.strip_suffix('\n').unwrap_or(&buf);
     let value = value.strip_suffix('\r').unwrap_or(value);
     if value.is_empty() {
         bail!("--value-stdin got empty stdin; pipe the secret value in");
     }
     *value_slot = Some(value.to_owned());
-    // Cleared so the flag can never be serialized onto the wire.
     *value_stdin = false;
     Ok(())
 }
 
-/// Manual CLI block for `orca secrets upsert` and `orca secrets put`. The generated `register_op!`
-/// parses args and dispatches straight to the daemon, but `--value-stdin` has
-/// to be consumed in the *calling* process — only the CLI has a stdin. Same
-/// reasoning as `orca auth login`'s hand-rolled block: a purely client-side
-/// affordance the daemon must not know about. The dispatch below mirrors
-/// `register_op!`'s execute-gated path verbatim so `--dry-run` holds for this
-/// verb.
 macro_rules! stdin_value_cli {
     ($tool:ident, $verb:literal) => {
 const _: () = {
@@ -801,7 +753,6 @@ const _: () = {
             )
             .await?;
             if dry_run {
-                // The plan IS the answer here — print it as-is.
                 println!(
                     "{}",
                     ::serde_json::to_string_pretty(&value)
@@ -995,7 +946,6 @@ mod tests {
         const { assert!(!<SecretGrantList as OrcaToolDef>::DATA_MUTATION) };
         const { assert!(<SecretGrantCreate as OrcaToolDef>::EXECUTE_GATED) };
         const { assert!(<SecretGrantDelete as OrcaToolDef>::EXECUTE_GATED) };
-        // DATA_MUTATION would let a non-admin `can_mutate` caller through.
         const { assert!(!<SecretList as OrcaToolDef>::DATA_MUTATION) };
         const { assert!(!<SecretDetail as OrcaToolDef>::DATA_MUTATION) };
         const { assert!(!<SecretUpsert as OrcaToolDef>::DATA_MUTATION) };
@@ -1008,7 +958,6 @@ mod tests {
             ("tok\n", "tok"),
             ("tok\r\n", "tok"),
             ("tok", "tok"),
-            // Interior newlines and surrounding spaces survive.
             ("  a b\nc \n", "  a b\nc "),
         ] {
             let mut args = inline_args(None, true);

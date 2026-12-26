@@ -1,30 +1,3 @@
-//! Out-of-process plugin supervisor — the counterpart to `plugin_toolkit::serve`
-//! on the plugin side.
-//!
-//! The supervisor **spawns the plugin as a child process** (crash-isolated,
-//! libc/ABI-independent) and talks to it over a Unix-domain socket using the
-//! [`plugin_proto`] wire protocol:
-//!
-//! 1. bind a per-plugin UDS, hand its path to the child via `ORCA_PLUGIN_SOCKET`,
-//!    spawn the executable, and `accept()` its connection;
-//! 2. read the child's [`Hello`](Frame::Hello) (identity + tool/backend/schema
-//!    surface), reply [`Welcome`](Frame::Welcome) advertising the daemon's
-//!    [capabilities](crate::capability::CAPABILITIES) — or refuse on a
-//!    wire-protocol major mismatch;
-//! 3. [`invoke`](PluginProcess::invoke) a tool as a synchronous round-trip:
-//!    write [`Invoke`](Frame::Invoke), then pump the socket — servicing the
-//!    plugin's [`Cap`](Frame::Cap) requests through
-//!    [`capability::handle_cap`](crate::capability::handle_cap) and forwarding
-//!    [`Log`](Frame::Log) lines — until the matching [`Result`](Frame::Result).
-//!
-//! ## Serial contract
-//!
-//! Exactly one `Invoke` is in flight per plugin at a time (a `Mutex` around the
-//! stream enforces it), so the mid-invoke exchange is a simple synchronous loop:
-//! the only frames expected while a tool runs are that tool's `Cap` requests and
-//! `Log` lines. This matches the plugin-side contract in `plugin_proto::session`
-//! — no per-plugin read multiplexing.
-
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -42,26 +15,20 @@ use plugin_proto::{
 use crate::capability::{self, CAPABILITIES};
 use contract::config::OrcaEnv;
 
-/// Env var naming the UDS path a plugin connects back on. Mirrors
-/// `plugin_toolkit::serve::SOCKET_ENV`.
 pub const SOCKET_ENV: &str = "ORCA_PLUGIN_SOCKET";
 
 pub const ORCA_BIN_ENV: &str = "ORCA_BIN";
 
-/// The plugin surface learned from the handshake `Hello`.
 #[derive(Debug, Clone)]
 pub struct Handshake {
     pub software: String,
     pub semver: String,
     pub manifest: Vec<ToolDef>,
     pub backends: Vec<JsonRpcValue>,
-    /// Declared SQL schema, verbatim (applied by the caller that owns the db).
     pub schema: JsonRpcValue,
     pub api_surfaces: Vec<ApiSurfaceRef>,
 }
 
-/// Read the child's `Hello`, reply `Welcome` (advertising `capabilities`), and
-/// return the declared surface. Refuses on a wire-protocol major mismatch.
 pub fn handshake<S: Read + Write>(stream: &mut S, capabilities: &[&str]) -> Result<Handshake> {
     let hello = read_frame(stream)
         .context("reading plugin Hello")?
@@ -111,9 +78,6 @@ pub fn handshake<S: Read + Write>(stream: &mut S, capabilities: &[&str]) -> Resu
     })
 }
 
-/// A tool's own error, delivered in a well-formed `Result` frame — the
-/// session is still in sync, unlike an I/O or protocol failure.
-/// Carries the plugin's structured `OrcaError` as its source, when it sent one.
 #[derive(Debug)]
 pub(crate) struct ToolFailed {
     pub(crate) message: String,
@@ -390,11 +354,6 @@ pub fn surface_get_on<S: Read + Write>(stream: &mut S, id: u64, name: &str) -> R
     }
 }
 
-/// Bind the session principal to the id orca launched the plugin under. The
-/// self-declared `Hello` id is never trusted: a mismatch is refused so a plugin
-/// cannot claim another plugin's namespace. An empty or reserved
-/// ([`crate::is_reserved_plugin_id`]) id is refused, since a principal owns
-/// every secret named `<id>` / `<id>.…`.
 fn resolve_principal(expected_id: &str, declared: &str) -> Result<String> {
     if !crate::is_valid_plugin_id(expected_id) {
         bail!(
@@ -413,11 +372,6 @@ fn resolve_principal(expected_id: &str, declared: &str) -> Result<String> {
     Ok(expected_id.to_owned())
 }
 
-/// A spawned plugin subprocess and its session socket.
-///
-/// Drops send `Shutdown` (best-effort) and reap the child; a plugin crash is
-/// isolated to this process — the daemon logs it and can respawn, never dies
-/// with the plugin.
 #[derive(Debug)]
 pub struct PluginProcess {
     pub software: String,
@@ -437,8 +391,6 @@ pub struct PluginProcess {
     next_id: AtomicU64,
 }
 
-/// How long the next invoke waits for an idle-timed-out call's late `Result`
-/// before giving up on the session.
 const DRAIN_GRACE: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Default)]
@@ -493,10 +445,7 @@ struct Session {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum SessionState {
     Healthy,
-    /// The invoke with this id went silent past the idle timeout; its `Result`
-    /// may still arrive and is drained before the session is reused.
     Stale(u64),
-    /// The stream may hold a partial frame (failed exchange, panic): respawn.
     Broken,
 }
 
@@ -509,14 +458,6 @@ impl Session {
 }
 
 impl PluginProcess {
-    /// Spawn `exe`, connect its session socket, complete the handshake, and
-    /// return a live process advertising the daemon's capabilities.
-    ///
-    /// `expected_id` is the authoritative plugin id orca is loading this binary
-    /// as (the install-dir filename, or the operator-supplied sideload id). The
-    /// self-declared `Hello` id is validated against it (mismatch is refused)
-    /// and it becomes the session **principal** for capability namespace
-    /// scoping — so a plugin cannot widen its reach by lying in `Hello`.
     pub fn spawn(exe: &Path, expected_id: &str, env: &OrcaEnv) -> Result<Self> {
         let (child, stream, hs, principal) = start(exe, expected_id, env)?;
         tracing::info!(
@@ -528,7 +469,6 @@ impl PluginProcess {
         );
 
         Ok(Self {
-            // Authoritative identity is the expected id (validated equal above).
             software: principal,
             semver: hs.semver,
             manifest: hs.manifest,
@@ -551,17 +491,6 @@ impl PluginProcess {
         })
     }
 
-    /// Invoke a tool. Serialized by the session `Mutex` — one `Invoke` in
-    /// flight per plugin, per the serial contract — and a queued call waits at
-    /// most `session_wait` for it, so callers stuck behind a wedged plugin give
-    /// back their invoke threads. Each socket read and write is bounded by
-    /// `idle_timeout`; any frame (including a heartbeat) resets the read wait,
-    /// so only a silent plugin times out. Every socket read and write is also
-    /// capped by `max_invoke`, which heartbeats and streamed chunks don't
-    /// reset; hitting it kills the plugin. A `Cap` (plain or streaming) runs
-    /// host-side between socket operations and is bounded only by its own
-    /// timeouts, so it can overrun `max_invoke` by that much. A stale session is drained first, and
-    /// a broken one (failed exchange, poisoned by a panic) respawned.
     pub fn invoke(
         &self,
         tool: &str,
@@ -584,7 +513,6 @@ impl PluginProcess {
         }
         session.stream.set_read_timeout(Some(self.idle_timeout))?;
         session.stream.set_write_timeout(Some(self.idle_timeout))?;
-        // Broken until the exchange completes, so an unwind leaves it broken.
         session.state = SessionState::Broken;
         let mut stream = Ceiling {
             stream: &mut session.stream,
@@ -605,15 +533,11 @@ impl PluginProcess {
                 },
             )
         });
-        // A tool error arrives as a well-formed `Result` frame; an idle timeout
-        // may still be followed by one; anything else (including the ceiling)
-        // means the stream is mid-frame or the plugin is gone or wedged.
         session.state = match &result {
             Ok(_) => SessionState::Healthy,
             Err(e) if e.is::<ToolFailed>() => SessionState::Healthy,
             Err(e) if is_ceiling(e) => {
                 tracing::warn!(plugin = %self.software, "invoke hit its ceiling; killing the plugin");
-                // Keep stop()'s Shutdown write from blocking up to `idle`.
                 session
                     .stream
                     .set_write_timeout(Some(Duration::from_millis(1)))
@@ -687,8 +611,6 @@ impl PluginProcess {
             stream,
             state: SessionState::Broken,
         };
-        // The registered tools, roles, and backends describe the binary loaded
-        // at spawn; a different binary on disk must be reloaded, not served.
         if hs.semver != self.semver
             || hs.manifest != self.manifest
             || hs.api_surfaces != self.api_surfaces
@@ -700,10 +622,6 @@ impl PluginProcess {
                 on_disk = %hs.semver,
                 "plugin binary changed since load; reload the plugin"
             );
-            // Every later invoke would fail the same way: unload so the plugin's
-            // backend names and claims are released. On its own thread because
-            // this invoke can run under the registry lock (a backend constructor
-            // calling into the plugin during load).
             let software = self.software.clone();
             let addr = std::ptr::from_ref(self).addr();
             std::thread::spawn(move || crate::unload_if_backed_by(&software, addr));
@@ -719,7 +637,6 @@ impl PluginProcess {
         Ok(())
     }
 
-    /// Best-effort graceful shutdown: send `Shutdown`, then terminate + reap.
     pub fn shutdown(&mut self) {
         self.session
             .get_mut()
@@ -735,8 +652,6 @@ impl Drop for PluginProcess {
     }
 }
 
-/// The plugin socket with each read and write capped at `idle` and at the time
-/// left before `deadline`, which no frame extends.
 struct Ceiling<'a> {
     stream: &'a mut std::os::unix::net::UnixStream,
     idle: Duration,
@@ -827,8 +742,6 @@ fn is_idle_timeout(e: &anyhow::Error) -> bool {
     })
 }
 
-/// Read until the `Result` for invoke `stale`, skipping `Log` frames and other
-/// ids, within `grace`. A `Cap` cannot be answered for an abandoned call.
 fn drain(stream: &mut std::os::unix::net::UnixStream, stale: u64, grace: Duration) -> Result<()> {
     let deadline = Instant::now() + grace;
     loop {
@@ -855,19 +768,12 @@ fn drain(stream: &mut std::os::unix::net::UnixStream, stale: u64, grace: Duratio
     }
 }
 
-/// Launch `exe` and complete the handshake, returning the child, its socket,
-/// the handshake, and the validated principal.
 fn start(
     exe: &Path,
     expected_id: &str,
     env: &OrcaEnv,
 ) -> Result<(Child, std::os::unix::net::UnixStream, Handshake, String)> {
     let (mut child, mut stream) = launch(exe, env, |cmd| {
-        // Tell the plugin which orca binary the sudoers grants name, so
-        // toolkit helpers that need a privileged round-trip (e.g. `sudo -n
-        // <orca> admin lxc-exec`) can reach it — a plugin never guesses it.
-        // Best-effort: absent ORCA_BIN, the toolkit falls back to a direct
-        // (non-orca) path where one exists.
         if let Ok(orca_bin) = utils::path::privileged_exe() {
             cmd.env(ORCA_BIN_ENV, orca_bin);
         }
@@ -901,22 +807,14 @@ pub fn probe(exe: &Path, env: &OrcaEnv) -> Result<Handshake> {
     hs
 }
 
-/// Bind a private rendezvous socket, spawn `exe` with the scrubbed env plus
-/// whatever `configure` adds, and accept its peer-verified session connection.
-/// The child is killed and reaped on any failure.
 fn launch(
     exe: &Path,
     env: &OrcaEnv,
     configure: impl FnOnce(&mut Command),
 ) -> Result<(Child, std::os::unix::net::UnixStream)> {
-    // Bind BEFORE spawn so the child's connect() can't race an unbound path.
     let (rendezvous, listener) = bind_rendezvous(private_socket_dir()?, "s.sock")?;
     let sock_path = rendezvous.sock.clone();
 
-    // Trust model: the env is scrubbed so daemon secrets don't leak by
-    // default, but the plugin runs as the daemon's uid — it can still read
-    // anything the daemon can (e.g. `~/.orca/.db_key`, mode 0600). That is
-    // not an isolation boundary; installed plugins are trusted code.
     let mut cmd = utils::command::new(exe);
     cmd.env_clear();
     cmd.envs(env.plugin_child_env().into_vars());
@@ -926,7 +824,6 @@ fn launch(
         .spawn()
         .with_context(|| format!("spawning plugin executable {}", exe.display()));
     let accepted = spawned.and_then(|mut child| {
-        // The child connects back; accept its single session connection.
         let stream = listener
             .accept()
             .map(|(stream, _addr)| stream)
@@ -945,20 +842,10 @@ fn launch(
             }
         }
     });
-    // The dir is only needed for the connect rendezvous; remove it now so a
-    // crash can't leave a stale socket blocking a respawn.
     drop(rendezvous);
     accepted
 }
 
-/// Create a fresh 0700 directory under the temp dir to hold one plugin's
-/// rendezvous socket, so no other uid can connect to (or pre-plant) it.
-///
-/// `mkdir` with the mode is atomic (umask only narrows it). The name is
-/// predictable, so an existing entry is adopted only if it is a real directory
-/// (not a symlink) owned by us with mode 0700 — e.g. left by a crashed spawn.
-///
-/// Names stay short: macOS `$TMPDIR` is long and `sun_path` caps at 104 bytes.
 fn private_socket_dir() -> Result<PathBuf> {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!(
@@ -995,8 +882,6 @@ fn ensure_private_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// A plugin's private socket dir and socket path, removed on drop so every
-/// exit path from [`PluginProcess::spawn`] cleans up.
 struct Rendezvous {
     dir: PathBuf,
     sock: PathBuf,
@@ -1009,8 +894,6 @@ impl Drop for Rendezvous {
     }
 }
 
-/// Bind `name` inside `dir`, which the returned guard (or a failed bind)
-/// removes.
 fn bind_rendezvous(
     dir: PathBuf,
     name: &str,
@@ -1092,13 +975,10 @@ mod tests {
 
     #[test]
     fn bind_failure_removes_socket_dir() {
-        // Skip inside the spawned plugin child: it is killed mid-run and
-        // would leak the dir.
         if crate::fake_plugin_socket().is_some() {
             return;
         }
         let dir = private_socket_dir().unwrap();
-        // Longer than any platform's sun_path, so bind() must fail.
         let res = bind_rendezvous(dir.clone(), &"s".repeat(200));
         assert!(res.is_err());
         assert!(!dir.exists(), "socket dir left behind: {dir:?}");
@@ -1106,8 +986,6 @@ mod tests {
 
     #[test]
     fn rendezvous_drop_removes_socket_and_dir() {
-        // Skip inside the spawned plugin child: it is killed mid-run and
-        // would leak the dir.
         if crate::fake_plugin_socket().is_some() {
             return;
         }
@@ -1133,7 +1011,6 @@ mod tests {
         std::os::unix::fs::symlink(&target, &link).unwrap();
         assert!(ensure_private_dir(&link).is_err());
 
-        // A leftover dir that is already ours and 0700 is adopted.
         ensure_private_dir(&target).unwrap();
     }
 
@@ -1148,7 +1025,6 @@ mod tests {
     #[test]
     fn handshake_reads_surface_and_sends_welcome() {
         let (plugin_end, mut orca_end) = UnixStream::pair().unwrap();
-        // Plugin side: just send Hello, then read the Welcome back.
         let plugin = thread::spawn(move || {
             let mut s = plugin_end;
             write_frame(&mut s, &fake_hello()).unwrap();
@@ -1332,10 +1208,6 @@ mod tests {
 
     #[test]
     fn invoke_echoes_tool_result() {
-        // A fake plugin running the real plugin-side serve loop; the daemon side
-        // drives it through handshake + invoke_on. `db.op`/`secret.op` caps are
-        // not exercised here (they'd need a live db) — routing is covered in the
-        // `capability` module's tests.
         let (plugin_end, mut orca_end) = UnixStream::pair().unwrap();
         let plugin = thread::spawn(move || {
             serve(plugin_end, &fake_hello(), |tool, args, _caps| {
@@ -1385,22 +1257,15 @@ mod tests {
 
     #[test]
     fn invoke_services_log_and_cap_before_result() {
-        // Drive invoke_on against a hand-rolled "plugin" that, mid-invoke, emits
-        // a Log line and an (unknown) Cap request before the Result. This
-        // exercises the Log branch and the non-streaming Cap branch — the Cap is
-        // answered with a failing CapResult (unknown capability), which the fake
-        // plugin verifies, and the invoke still completes with the tool value.
         let (plugin_end, mut orca_end) = UnixStream::pair().unwrap();
         let plugin = thread::spawn(move || {
             let mut s = plugin_end;
-            // Read the Invoke the supervisor writes.
             let f = read_frame(&mut s).unwrap().unwrap();
             let Frame::Invoke { id, tool, .. } = &f else {
                 panic!("expected Invoke, got {f:?}");
             };
             assert_eq!(tool, "work");
             let inv_id = *id;
-            // Log lines at each level exercise all match arms.
             for level in ["error", "warn", "debug", "trace", "info", "other"] {
                 write_frame(
                     &mut s,
@@ -1412,8 +1277,6 @@ mod tests {
                 )
                 .unwrap();
             }
-            // A capability request; handle_cap rejects the unknown cap, so the
-            // supervisor answers with a failing CapResult.
             write_frame(
                 &mut s,
                 &Frame::Cap {
@@ -1431,7 +1294,6 @@ mod tests {
             assert_eq!(*id, 99);
             assert!(!ok);
             assert!(error.as_ref().unwrap().contains("unknown capability"));
-            // Finally the tool Result.
             write_frame(
                 &mut s,
                 &Frame::Result {
@@ -1645,9 +1507,6 @@ mod tests {
 
     #[test]
     fn invoke_services_streaming_cap_then_result() {
-        // A streaming Cap ("http.stream") with a bad payload: handle_cap_stream
-        // fails to parse, so the supervisor writes CapStreamEnd{ok:false} and
-        // then continues until the Result.
         let (plugin_end, mut orca_end) = UnixStream::pair().unwrap();
         let plugin = thread::spawn(move || {
             let mut s = plugin_end;
@@ -1661,7 +1520,6 @@ mod tests {
                 &Frame::Cap {
                     id: 7,
                     cap: "http.stream".into(),
-                    // Not a valid HttpStreamRequest -> parse error.
                     args: json!("not an object"),
                     invoke: None,
                 },
@@ -1752,12 +1610,10 @@ mod tests {
 
     #[test]
     fn invoke_errors_when_plugin_closes_before_result() {
-        // Plugin reads the Invoke, then drops the socket without a Result.
         let (plugin_end, mut orca_end) = UnixStream::pair().unwrap();
         let plugin = thread::spawn(move || {
             let mut s = plugin_end;
             drop(read_frame(&mut s).unwrap());
-            // drop `s` -> EOF on the orca side.
         });
         let err = invoke_on(
             &mut orca_end,
@@ -1778,7 +1634,6 @@ mod tests {
 
     #[test]
     fn handshake_errors_when_closed_before_hello() {
-        // Empty stream: no Hello ever arrives.
         let (plugin_end, mut orca_end) = UnixStream::pair().unwrap();
         drop(plugin_end);
         let err = handshake(&mut orca_end, CAPABILITIES)
@@ -1802,8 +1657,6 @@ mod tests {
 
     #[test]
     fn private_socket_dir_names_by_pid() {
-        // Skip inside the spawned plugin child: it is killed mid-run and
-        // would leak the dir.
         if crate::fake_plugin_socket().is_some() {
             return;
         }
@@ -1857,9 +1710,6 @@ mod tests {
         );
     }
 
-    /// Spawn this test binary as the `loaderfakeplugin` subprocess (see
-    /// `plugin_child_serve_entrypoint` in lib.rs). `None` only inside that
-    /// child, which re-runs every test; in the parent a failed spawn panics.
     fn spawn_fake_plugin() -> Option<PluginProcess> {
         if crate::fake_plugin_socket().is_some() {
             return None;
@@ -1980,8 +1830,6 @@ mod tests {
             let (mut conn, _) = http.accept().unwrap();
             let mut req = [0u8; 1024];
             drop(conn.read(&mut req));
-            // No response head: no chunk ever reaches the socket, so only the
-            // relay's own deadline can end the cap. Hold until the relay hangs up.
             drop(conn.read_to_end(&mut Vec::new()));
         });
 

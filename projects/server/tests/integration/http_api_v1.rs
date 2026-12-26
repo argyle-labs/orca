@@ -1,10 +1,3 @@
-//! Integration tier: authenticated `/api/v1/*` tool surface.
-//!
-//! Drives the real axum router in-process with a minted bearer token, hitting
-//! read-only / pure-compute tool handlers (no host mutation, no network, no
-//! subprocess). Also covers the auth-failure paths: no token → 401, bad token
-//! → 401, wrong-role → 403 (exercises `require_auth` + `require_tool_role`).
-
 use crate::common;
 use crate::http;
 
@@ -14,8 +7,6 @@ use common::{
 };
 use http::{oneshot_json, oneshot_raw};
 use utils::json::JsonRpcValue;
-
-// ── successful authenticated dispatch ───────────────────────────────────────
 
 #[tokio::test]
 async fn system_health_sweeps_every_system_with_admin_token() -> anyhow::Result<()> {
@@ -31,8 +22,6 @@ async fn system_health_sweeps_every_system_with_admin_token() -> anyhow::Result<
     .await
     .unwrap();
     assert_eq!(status, StatusCode::OK, "body: {body}");
-    // No id => every system in the mesh. The LOCAL one is always the first row,
-    // because it is the one report that needs no network to produce.
     let systems = body["systems"]
         .as_array()
         .unwrap_or_else(|| panic!("mesh sweep must return `systems`: {body}"));
@@ -60,9 +49,6 @@ async fn system_health_sweeps_every_system_with_admin_token() -> anyhow::Result<
     Ok(())
 }
 
-/// Naming ONE system by id answers with that system's bare `HealthReport` —
-/// the shape every existing decoder of this verb already reads. The id is the
-/// resource being asked about, not a host selector (#647).
 #[tokio::test]
 async fn system_health_by_id_returns_one_bare_report() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
@@ -104,7 +90,6 @@ async fn system_health_by_id_returns_one_bare_report() -> anyhow::Result<()> {
         "a single-system answer must NOT be a mesh sweep: {body}"
     );
 
-    // A name is not an id (#783): refused, never resolved.
     let (status, body) = oneshot_json(
         env.router().unwrap(),
         "POST",
@@ -123,8 +108,6 @@ async fn system_health_by_id_returns_one_bare_report() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A blank id is an invalid id, never "absent": on a read it would widen to a
-/// sweep, on a mutation to "this system" or "no filter".
 #[tokio::test]
 async fn blank_id_is_rejected_naming_the_argument() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
@@ -176,7 +159,6 @@ async fn system_detail_capabilities_view_lists_capabilities() -> anyhow::Result<
     .await
     .unwrap();
     assert_eq!(status, StatusCode::OK, "body: {body}");
-    // Untagged Capabilities variant → { "capabilities": [ ... ] }.
     assert!(
         body["capabilities"].is_array(),
         "capabilities view must return a capabilities array: {body}"
@@ -203,7 +185,6 @@ async fn auth_token_list_round_trips_minted_token() -> anyhow::Result<()> {
     assert_eq!(tokens.len(), 1, "the one minted token should be listed");
     assert_eq!(tokens[0]["name"], serde_json::json!("integration"));
     assert_eq!(tokens[0]["role"], serde_json::json!("admin"));
-    // The list surface never leaks plaintext or hash.
     assert!(
         !body.to_string().contains(&token),
         "token plaintext must not appear in the list body"
@@ -212,13 +193,9 @@ async fn auth_token_list_round_trips_minted_token() -> anyhow::Result<()> {
     Ok(())
 }
 
-// ── auth failure paths ──────────────────────────────────────────────────────
-
 #[tokio::test]
 async fn missing_token_is_unauthorized() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
-    // A token exists in the DB, so the loopback bootstrap fallback stays closed
-    // for non-token_create paths.
     let _admin = mint_admin_token(&env)?;
     let (status, bytes) = oneshot_raw(
         env.router().unwrap(),
@@ -262,15 +239,6 @@ async fn bad_token_is_unauthorized() -> anyhow::Result<()> {
 #[tokio::test]
 async fn read_role_token_forbidden_on_admin_tool() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
-    // `config.upsert` derives REQUIRED_ROLE = "admin" — it WRITES. A read-role
-    // token authenticates (require_auth passes) but fails the per-tool role
-    // gate (require_tool_role) → 403.
-    //
-    // This used to probe `system.health`, which derived "admin" only because
-    // the classifier's read-shaped set was `list|detail|search` and nothing
-    // else. A health probe changes nothing and requiring admin for it was the
-    // gap, not the rule (#636) — so the test now names a verb that genuinely
-    // mutates.
     let token = mint_token(&env, "read")?;
     let (status, bytes) = oneshot_raw(
         env.router().unwrap(),
@@ -296,8 +264,6 @@ async fn read_role_token_forbidden_on_admin_tool() -> anyhow::Result<()> {
 #[tokio::test]
 async fn read_role_token_allowed_on_any_role_tool() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
-    // `system.detail` derives REQUIRED_ROLE = "any" (read-shaped verb), so a
-    // read-role token passes the role gate.
     let token = mint_token(&env, "read")?;
     let (status, body) = oneshot_json(
         env.router().unwrap(),
@@ -318,7 +284,6 @@ async fn read_role_token_allowed_on_any_role_tool() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A blank `peer` selector is refused, never read as "run on this system".
 #[tokio::test]
 async fn blank_peer_selector_is_rejected() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
@@ -345,7 +310,6 @@ async fn blank_peer_selector_is_rejected() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The body `peer` is validated even when the `X-Orca-Peer` header is given.
 #[tokio::test]
 async fn blank_body_peer_is_rejected_beside_a_header() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
@@ -382,7 +346,6 @@ async fn blank_peer_header_is_rejected() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A header and body `peer` naming different systems is ambiguous, so neither wins.
 #[tokio::test]
 async fn conflicting_header_and_body_peer_is_rejected() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
@@ -439,10 +402,6 @@ async fn oneshot_with_peer_header(
     Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
 }
 
-// ── role gate keys off the decoded tool name (#819) ─────────────────────────
-
-/// `auth.token.create` is admin-only; a read token reaching it could mint
-/// itself an admin token.
 const ENCODED_ADMIN_TOOL: &str = "/api/v1/auth.token%2Ecreate";
 
 #[tokio::test]
@@ -475,7 +434,6 @@ async fn read_token_forbidden_on_a_percent_encoded_admin_tool() -> anyhow::Resul
 #[tokio::test]
 async fn double_encoded_or_mixed_case_tool_names_are_unknown() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
-    // Even an admin gets a 404: no tool answers to these spellings.
     let token = mint_admin_token(&env)?;
     for path in [
         "/api/v1/auth.token%252Ecreate",
@@ -605,8 +563,6 @@ async fn admin_token_routes_to_an_admin_plugin_tool() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The fixed diagnostics/UPS reads are `any` and route through the REST
-/// dispatcher, so the role gate must know them (MCP-stdio reaches them here).
 #[tokio::test]
 async fn read_token_reaches_fixed_surface_reads() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
@@ -629,7 +585,6 @@ async fn read_token_reaches_fixed_surface_reads() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A body `peer` forwards an unknown name like the `X-Orca-Peer` header does.
 #[tokio::test]
 async fn body_peer_forwards_a_locally_unknown_tool() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
@@ -694,7 +649,6 @@ async fn read_role_token_forbidden_on_secrets_detail() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Below admin, an unknown tool and a forbidden one answer identically.
 #[tokio::test]
 async fn read_role_cannot_tell_unknown_from_forbidden() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
@@ -853,7 +807,6 @@ async fn admin_token_reads_secret_value() -> anyhow::Result<()> {
 async fn unknown_tool_is_not_found() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
     let token = mint_admin_token(&env)?;
-    // Authenticated + admin, but the tool does not exist → registry 404.
     let (status, body) = oneshot_json(
         env.router().unwrap(),
         "POST",
@@ -867,8 +820,6 @@ async fn unknown_tool_is_not_found() -> anyhow::Result<()> {
     drop(env);
     Ok(())
 }
-
-// ── HTTP JSON-RPC MCP endpoint (#538 P2 Phase 1) ────────────────────────────
 
 #[tokio::test]
 async fn mcp_endpoint_initialize_returns_server_info() -> anyhow::Result<()> {
@@ -893,7 +844,6 @@ async fn mcp_endpoint_initialize_returns_server_info() -> anyhow::Result<()> {
 #[tokio::test]
 async fn mcp_endpoint_requires_auth() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
-    // A token exists so bootstrap stays closed; no bearer → 401 before dispatch.
     let _admin = mint_admin_token(&env)?;
     let (status, _body) = oneshot_json(
         env.router().unwrap(),
@@ -912,8 +862,6 @@ async fn mcp_endpoint_requires_auth() -> anyhow::Result<()> {
 #[tokio::test]
 async fn mcp_endpoint_tools_call_enforces_role() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
-    // A read-role caller must be rejected by the re-applied per-tool RBAC on an
-    // admin-gated tool — a JSON-RPC authz error (-32000), never a dispatch.
     let token = mint_token(&env, "read")?;
     let (status, body) = oneshot_json(
         env.router().unwrap(),
@@ -935,8 +883,6 @@ async fn mcp_endpoint_tools_call_enforces_role() -> anyhow::Result<()> {
     drop(env);
     Ok(())
 }
-
-// ── ?dryRun= query opt-in ───────────────────────────────────────────────────
 
 #[tokio::test]
 async fn dry_run_query_plans_a_gated_tool() -> anyhow::Result<()> {

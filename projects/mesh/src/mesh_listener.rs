@@ -1,14 +1,3 @@
-//! Mesh TCP+mTLS accept loop on `db::ports::mesh_port()` (default 12002).
-//!
-//! Serves two SNIs on the same port:
-//!
-//!   * `mesh.orca.local` (`MESH_SERVER_SAN`) — paired-peer mTLS. Requires a
-//!     client cert signed by the mesh CA; CN drives every authorization
-//!     decision in `handle_mesh_connection`.
-//!   * `mesh-bootstrap.orca.local` (`MESH_BOOTSTRAP_SAN`) — pre-pairing
-//!     channel. No client cert: trust is established at the next layer via
-//!     pinned bootstrap pubkey + pairing code.
-
 use anyhow::{Context, Result};
 use rustls::server::WebPkiClientVerifier;
 use rustls_pemfile::certs;
@@ -26,10 +15,6 @@ pub async fn spawn(pki_dir: &Path) -> Result<tokio::task::JoinHandle<()>> {
         .await
         .with_context(|| format!("bind mesh listener {addr}"))?;
     system::mesh_status::set_listening(true);
-    // Wire the process-wide shutdown token + tracker: the accept loop stops
-    // taking new peers on cancel, and in-flight per-connection tasks drain
-    // through the tracker so `shutdown::drain` waits for an in-flight peer
-    // tool-call before the daemon exits.
     let handle = tokio::spawn(serve(
         listener,
         acceptor,
@@ -61,12 +46,7 @@ async fn serve(
             },
         };
         let acceptor = acceptor.clone();
-        // Per-connection correlation id. Every line below carries it, so four
-        // concurrent handshake failures are four distinguishable connections
-        // instead of four identical lines.
         let conn_id = utils::id::new();
-        // Track the per-connection task so `shutdown::drain` waits for an
-        // in-flight peer tool-call to complete before the daemon exits.
         tracker.spawn(async move {
             let tls = match acceptor.accept(tcp).await {
                 Ok(s) => s,
@@ -99,10 +79,6 @@ async fn serve(
                 .map(str::to_owned)
                 .unwrap_or_default();
 
-            // Bootstrap SNI: pre-pair channel, no client cert.
-            // Pairing CANNOT happen without this path.
-            // Both names are accepted, never both offered: a peer still on a
-            // pre-rename build dials the legacy SNI, and refusing it would
             if pki::mesh_compat::accepts_bootstrap_sni(&sni) {
                 if let Err(e) = crate::handle_mesh_bootstrap_connection(tls, peer).await {
                     warn!("[mesh] {peer} bootstrap connection error: {e:#}");
@@ -141,8 +117,6 @@ fn extract_peer_cn(tls: &tokio_rustls::server::TlsStream<tokio::net::TcpStream>)
     let leaf = certs.first().context("peer cert chain empty")?;
     pki::peer_common_name(leaf.as_ref())
 }
-
-// ── TLS acceptor ─────────────────────────────────────────────────────────────
 
 pub(crate) fn build_acceptor(pki_dir: &Path) -> Result<TlsAcceptor> {
     pki::load_or_init_bootstrap_cert(pki_dir).context("init bootstrap TLS cert")?;
@@ -252,8 +226,6 @@ impl rustls::server::ResolvesServerCert for HotReloadResolver {
     ) -> Option<Arc<rustls::sign::CertifiedKey>> {
         let sni = client_hello.server_name()?;
         match sni {
-            // Legacy names resolve to the same certs — those certs carry both
-            // DNS names, so one cert satisfies a dialer of either vintage.
             s if pki::mesh_compat::accepts_server_sni(s) => self.load_mesh_server_ck().ok(),
             s if pki::mesh_compat::accepts_bootstrap_sni(s) => self.load_bootstrap_ck().ok(),
             _ => None,
@@ -261,12 +233,6 @@ impl rustls::server::ResolvesServerCert for HotReloadResolver {
     }
 }
 
-/// Client-cert verifier whose trust roots track the mesh CA file's mtime.
-/// `orca mesh accept` writes a fresh `mesh/ca.cert.pem`; without a hot reload, the
-/// daemon's startup snapshot stays stale and rejects the inviter's client
-/// cert with `UnknownCA` until restart. `allow_unauthenticated()` lets the
-/// bootstrap SNI through (it has no client cert by design) — SNI dispatch
-/// in `serve` enforces that the unauthenticated path is bootstrap-only.
 #[derive(Debug)]
 struct HotReloadClientVerifier {
     pki_dir: PathBuf,
@@ -316,14 +282,6 @@ impl HotReloadClientVerifier {
                 }
             }
         }
-        // Pre-pair: no mesh CA on disk yet → no trust anchors → rustls'
-        // `WebPkiClientVerifier::builder().build()` rejects empty roots.
-        // Use the no-client-auth verifier: bootstrap SNI is allowed
-        // (`MESH_BOOTSTRAP_SAN` never presents a client cert by design),
-        // and `MESH_SERVER_SAN` connections that DO present a cert are
-        // refused — which is correct, since this host hasn't joined a
-        // mesh yet. `current()` swaps to a real verifier the moment
-        // `orca mesh accept` writes the mesh CA into place.
         if roots.is_empty() {
             return Ok(WebPkiClientVerifier::no_client_auth());
         }
@@ -397,17 +355,6 @@ impl rustls::server::danger::ClientCertVerifier for HotReloadClientVerifier {
     }
 
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        // Never delegate to `current()`: pre-pair (no mesh CA on disk yet) the
-        // inner verifier is rustls' `NoClientAuth`, whose
-        // `supported_verify_schemes()` is `unimplemented!()`. rustls calls THIS
-        // method while building the CertificateRequest (we always
-        // `offer_client_auth`), so delegating panics on every incoming
-        // handshake — including the bootstrap-SNI channel used for pairing —
-        // and a fresh node can never be joined. Advertise the crypto provider's
-        // schemes directly: that's exactly what the real `WebPkiClientVerifier`
-        // returns post-pair, and the actual client-cert / signature checks
-        // still flow through `current()` in `verify_client_cert` and
-        // `verify_tls1{2,3}_signature`.
         tls::crypto_provider()
             .signature_verification_algorithms
             .supported_schemes()
@@ -440,10 +387,6 @@ mod tests {
         }
     }
 
-    /// An accepted-but-not-yet-handshaked connection is registered on the
-    /// tracker, so `drain` waits for it instead of letting it be aborted: the
-    /// accept loop returns immediately on cancel, yet `tracker.wait()` only
-    /// completes once the in-flight connection task itself finishes.
     #[tokio::test]
     async fn in_flight_connection_drains_through_tracker() {
         tls::ensure_crypto_provider();
@@ -459,22 +402,15 @@ mod tests {
         let serve_handle =
             tokio::spawn(serve(listener, acceptor, shutdown.clone(), tracker.clone()));
 
-        // Open a raw TCP connection but send NO ClientHello. The per-conn
-        // task parks inside `acceptor.accept(tcp)` waiting for handshake
-        // bytes — it is in-flight and tracked.
         let mut client = tokio::net::TcpStream::connect(addr).await.expect("connect");
-        // Give the accept loop a beat to register the connection task.
         tokio::time::sleep(Duration::from_millis(100)).await;
 
-        // Cancel: the accept loop must stop and return promptly.
         shutdown.cancel();
         tokio::time::timeout(Duration::from_secs(2), serve_handle)
             .await
             .expect("accept loop returns on cancel")
             .expect("serve task joins");
 
-        // The in-flight connection is still tracked, so a closed tracker's
-        // wait() must NOT complete yet.
         tracker.close();
         let early = tokio::time::timeout(Duration::from_millis(200), tracker.wait()).await;
         assert!(
@@ -482,8 +418,6 @@ mod tests {
             "tracker.wait() must block while the connection is in-flight"
         );
 
-        // Let the connection finish: closing the client makes the TLS accept
-        // fail, the per-conn task returns, and the tracker drains.
         client.shutdown().await.ok();
         drop(client);
         tokio::time::timeout(Duration::from_secs(5), tracker.wait())
@@ -495,7 +429,6 @@ mod tests {
     fn supported_verify_schemes_pre_pair_does_not_panic() {
         tls::ensure_crypto_provider();
         let pki = tempfile::tempdir().expect("tempdir");
-        // No mesh CA written → inner verifier is `NoClientAuth`.
         let verifier = HotReloadClientVerifier::new(pki.path()).expect("verifier");
         let schemes =
             rustls::server::danger::ClientCertVerifier::supported_verify_schemes(&verifier);
@@ -514,7 +447,6 @@ mod tests {
         install_provider();
         let pki = tempfile::tempdir().expect("tempdir");
         pki::init_mesh_ca(pki.path(), "test-host").expect("init mesh ca");
-        // build_acceptor eagerly writes the bootstrap cert to disk.
         let _acceptor = build_acceptor(pki.path()).expect("acceptor");
 
         let resolver = HotReloadResolver::new(pki.path());
@@ -536,8 +468,6 @@ mod tests {
         );
     }
 
-    /// Missing on-disk material is a load error, not a panic — the resolver's
-    /// `resolve` maps this to `None` so the handshake fails cleanly.
     #[test]
     fn resolver_missing_files_error() {
         install_provider();
@@ -634,16 +564,11 @@ mod tests {
         assert_ne!(first.cert, rotated.cert);
     }
 
-    /// With a mesh CA on disk, the client verifier trusts a cert this CA
-    /// issued (the host's own mesh client cert) and rejects one it did not
-    /// (the self-signed bootstrap cert). This drives `build`'s CA-present arm
-    /// and the delegating `verify_client_cert` path.
     #[test]
     fn verifier_accepts_mesh_issued_rejects_foreign_cert() {
         install_provider();
         let pki = tempfile::tempdir().expect("tempdir");
         pki::init_mesh_ca(pki.path(), "test-host").expect("init mesh ca");
-        // Bootstrap cert exists but is NOT signed by the mesh CA.
         pki::load_or_init_bootstrap_cert(pki.path()).expect("bootstrap cert");
 
         let verifier = HotReloadClientVerifier::new(pki.path()).expect("verifier");
@@ -705,9 +630,6 @@ mod tests {
         assert!(rejected.is_err(), "an expired mesh cert must be rejected");
     }
 
-    /// The verifier advertises the static policy the accept loop relies on:
-    /// no root hints, client auth offered but not mandatory (so the
-    /// bootstrap SNI without a client cert is admitted).
     #[test]
     fn verifier_static_policy() {
         use rustls::server::danger::ClientCertVerifier;
@@ -719,18 +641,13 @@ mod tests {
         assert!(!verifier.client_auth_mandatory());
     }
 
-    /// `current()` hot-reloads when the mesh CA appears on disk after the
-    /// verifier was built pre-pair: a client cert that was un-trusted (no CA)
-    /// becomes trusted once `init_mesh_ca` writes the CA and mtime shifts.
     #[test]
     fn verifier_hot_reloads_when_ca_appears() {
         install_provider();
         let pki = tempfile::tempdir().expect("tempdir");
-        // Pre-pair: no mesh CA. Verifier's inner is NoClientAuth.
         let verifier = HotReloadClientVerifier::new(pki.path()).expect("verifier");
         let now = rustls::pki_types::UnixTime::now();
 
-        // Now the founder writes the mesh CA + this host's client cert.
         pki::init_mesh_ca(pki.path(), "test-host").expect("init mesh ca");
         let client_pem =
             std::fs::read_to_string(pki::mesh_client_cert_path(pki.path())).expect("read");
@@ -739,7 +656,6 @@ mod tests {
             .expect("one cert")
             .expect("der");
 
-        // current() must detect the mtime change and rebuild against the CA.
         rustls::server::danger::ClientCertVerifier::verify_client_cert(
             &verifier,
             &client_der,

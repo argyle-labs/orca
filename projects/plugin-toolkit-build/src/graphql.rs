@@ -1,14 +1,3 @@
-//! GraphQL codegen helper for plugin `build.rs` files.
-//!
-//! Walks `<schemas_dir>/<version>.introspection.json` + `<queries_dir>/*.graphql`
-//! and emits one Rust module per version into `<OUT_DIR>/modules.rs`. The
-//! plugin includes `modules.rs` from `src/lib.rs`.
-//!
-//! Plus top-level constants:
-//! - `SUPPORTED_VERSIONS: &[(&str, &str)]` — `(version, module_ident)` pairs
-//! - `SCHEMAS: &[(&str, &str)]` — `(version, schema_json_bytes)` pairs via
-//!   `include_str!`, so the plugin can drift-check at runtime without I/O.
-
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -17,11 +6,6 @@ use graphql_client_codegen::{
     CodegenMode, GraphQLClientCodegenOptions, generate_module_token_stream,
 };
 
-/// Generate the versioned GraphQL client module tree.
-///
-/// `schemas_dir` must contain one or more `<version>.introspection.json`
-/// files. `queries_dir` contains the `.graphql` query files run against
-/// every schema version.
 pub fn generate(schemas_dir: impl AsRef<Path>, queries_dir: impl AsRef<Path>) -> Result<()> {
     let schemas_dir = schemas_dir.as_ref();
     let queries_dir = queries_dir.as_ref();
@@ -176,15 +160,6 @@ fn with_toolkit_crate_after(s: &str, derive: &str) -> String {
     out
 }
 
-/// Rewrite every `<krate>::…` path in generated code to
-/// `::plugin_toolkit::<krate>::…`.
-///
-/// `proc_macro2`'s `to_string()` renders `::` with surrounding spaces, so paths
-/// appear as `serde ::` (bare) and `:: serde ::` (already-absolute). A sentinel
-/// guards the absolute form so it is not double-prefixed into
-/// `:: :: plugin_toolkit`. The trailing ` ::` in the match anchors on a path
-/// segment boundary, so a sibling crate like `serde_json` (rendered
-/// `serde_json ::`) never matches the `serde` rule.
 fn redirect_crate(s: &str, krate: &str) -> String {
     let abs = format!(":: {krate} ::");
     let bare = format!("{krate} ::");

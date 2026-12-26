@@ -14,7 +14,6 @@ pub struct MemberEndpoint {
 }
 
 impl MemberEndpoint {
-    /// `None` for an ordinary URL.
     #[must_use]
     pub fn parse(endpoint: &str) -> Option<Result<Self>> {
         let rest = endpoint.strip_prefix(SCHEME)?;

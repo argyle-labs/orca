@@ -1,7 +1,6 @@
 use anyhow::{Context, Result};
 use serde::de::DeserializeOwned;
 
-/// Deserialize a YAML document into `T`. Errors carry a parse-failure context.
 pub fn from_str<T: DeserializeOwned>(raw: &str) -> Result<T> {
     serde_yaml::from_str(raw).context("parse YAML")
 }

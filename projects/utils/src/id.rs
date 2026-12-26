@@ -1,6 +1,3 @@
-/// A fresh, time-ordered unique ID as a lowercase-hyphenated string.
-/// This is the default — use it anywhere you need a new identifier, nonce,
-/// session id, or correlation id.
 #[must_use]
 pub fn new() -> String {
     uuid::Uuid::now_v7().to_string()
@@ -11,8 +8,6 @@ pub fn new_short() -> String {
     new().chars().take(8).collect()
 }
 
-/// True if `s` is a syntactically valid orca ID (parses as a UUID). Use to
-/// validate externally-supplied identifiers without naming the UUID library.
 #[must_use]
 pub fn is_valid(s: &str) -> bool {
     uuid::Uuid::parse_str(s).is_ok()
@@ -235,9 +230,6 @@ mod tests {
     fn v7_ids_sort_by_creation_order() {
         let first = new();
         let second = new();
-        // UUIDv7 is time-ordered: a later ID sorts lexicographically after an
-        // earlier one (same-millisecond ties are broken by random bits, so we
-        // only assert the two are ordered, not which way on a tie).
         assert!(first != second);
     }
 
@@ -248,15 +240,10 @@ mod tests {
 
     #[test]
     fn is_uuidv7_accepts_minted_ids_only() {
-        // A freshly minted id is UUIDv7.
         assert!(is_uuidv7(&new()));
-        // A bare 32-hex OS machine-id parses as a UUID (so `is_valid` passes)
-        // but is NOT v7 — the exact case that split the fleet's identities.
         assert!(is_valid("dd7a73cda6222ddfaae8fbff692f27f6"));
         assert!(!is_uuidv7("dd7a73cda6222ddfaae8fbff692f27f6"));
-        // A v4 UUID is a valid UUID but not v7.
         assert!(!is_uuidv7("f47ac10b-58cc-4372-a567-0e02b2c3d479"));
-        // Garbage / short hex is neither.
         assert!(!is_uuidv7("c56ccc7c2039"));
         assert!(!is_uuidv7("not-a-uuid"));
         let minted = new();

@@ -1,6 +1,3 @@
-//! orca.db admin domain — schema status, migrate, up, down, stats,
-//! retention sweep, compact (full VACUUM).
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -25,8 +22,6 @@ fn run_migrate(
     })
 }
 
-// ── Shared outputs ──────────────────────────────────────────────────────────
-
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct DbStatusReport {
     #[schemars(
@@ -47,8 +42,6 @@ pub struct DbMigrateReport {
     pub applied: u32,
     pub direction: String,
 }
-
-// ── Args (db lives in a fixed path — no locator args) ──────────────────────
 
 #[derive::orca_struct(args)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -259,8 +252,6 @@ fn db_compact(incremental: bool, pages: u32) -> anyhow::Result<DbCompactReport> 
         bytes_after,
     })
 }
-
-// ── stats / sweep / compact payloads (folded into detail{view}/update{action}) ─
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
 #[serde(rename_all = "camelCase")]

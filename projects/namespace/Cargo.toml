@@ -9,10 +9,6 @@ license.workspace = true
 name = "namespace"
 path = "src/lib.rs"
 
-# Namespace (formerly "profile") domain — per-user, shareable workspaces.
-# Each namespace owns filesystem content (`~/.orca/profiles/<id>/`) and
-# metadata in orca.db. Free fns called directly by `#[orca_tool]` sites
-# (no service trait, per feedback_no_indirection).
 
 [dependencies]
 macro-runtime = { workspace = true }

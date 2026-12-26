@@ -188,21 +188,11 @@ fn record_joined_inviter(
     })
 }
 
-/// Ordered dial targets for a peer: the `addresses[]` channels (via the
-/// dialer) then the legacy `peer_addr` fallback. A stale legacy `peer_addr` —
-/// e.g. left behind by a wired→wireless interface change — no longer
-/// dead-ends a notify as long as the peer advertises any live address.
-///
-/// Synchronous by design: the `rusqlite::Connection` is not `Sync`, so callers
-/// must build targets *before* awaiting the dial (holding `&conn` across an
-/// `.await` would make the enclosing future non-`Send`).
 fn dial_targets(conn: &rusqlite::Connection, peer: &pdb::PeerRow) -> Vec<String> {
     crate::dialer::dial_targets_for_peer(conn, &peer.peer_id, &peer.peer_addr)
         .unwrap_or_else(|_| vec![peer.peer_addr.clone()])
 }
 
-/// Send a one-shot mesh method to the first reachable target, retrying the rest
-/// on connect failure. Holds no DB handle, so it's safe to `.await`.
 #[expect(
     clippy::disallowed_types,
     reason = "JSON-RPC params and results are untyped at the wire boundary"
@@ -480,9 +470,6 @@ pub async fn leave_peer(peer_id: &str) -> Result<MeshLeaveOutput> {
 
     let rows_removed = db::pool::with_pooled_or_open(|conn| {
         let removed = conn.execute("DELETE FROM mesh_peers WHERE peer_id = ?", [peer_id])?;
-        // Durable, replicated forget-tombstone so a straggler that missed the
-        // `mesh/peer-removed` notice cannot re-gossip the kicked peer back into the
-        // mesh on the next roster tick (issue #232).
         if let Err(e) = pdb::write_forget_tombstone(conn, peer_id) {
             tracing::warn!("[mesh] kick tombstone for {peer_id} failed: {e:#}");
         }
@@ -527,16 +514,8 @@ pub async fn exec_with(
     route: crate::ExecRoute,
 ) -> Result<MeshExecDispatch> {
     route.origin.signed_caller(tool)?;
-    // "local" / "localhost" → loopback round-trip via the same /api/v1
-    // path peers use. Lets the same code path validate the allowlist
-    // without leaving the host.
     let is_local = matches!(peer.to_ascii_lowercase().as_str(), "local" | "localhost");
 
-    // Build the ordered dial-target list up front (single "127.0.0.1" for the
-    // loopback case, else the peer's full multi-channel address set) so we can
-    // try each in turn — a peer reachable on tailscale_v4 but not lan_v4 (e.g.
-    // behind an exit-node / subnet-route quirk) still connects instead of
-    // failing on the single legacy `peer_addr`.
     let (targets, peer_id): (Vec<String>, Option<String>) = if is_local {
         (vec!["127.0.0.1".to_owned()], None)
     } else {
@@ -553,8 +532,6 @@ pub async fn exec_with(
         crate::wire_compat::check(pid, peer, &targets, tool, &args).await?;
     }
 
-    // Track per-address health against the resolved peer_id so the winning
-    // address sorts first next time and a dead one sinks (loopback is untracked).
     let r = crate::dialer::try_targets_tracked(peer_id.as_deref(), &targets, |addr| {
         let tool = tool.to_owned();
         let args = args.clone();
@@ -586,13 +563,10 @@ pub fn unpin(peer_id: &str) -> Result<crate::MeshUnpinOutput> {
 }
 
 pub async fn forget(peer_id: &str) -> Result<crate::MeshForgetOutput> {
-    // Build dial targets for every recipient while the DB handle is live, then
-    // release it before awaiting (Connection is not Sync — can't cross `.await`).
     let plans: Vec<(String, u16, Vec<String>)> = db::pool::with_pooled_or_open(|conn| {
         let members = pdb::list_peers(conn)?;
         Ok(members
             .iter()
-            // Skip the target itself and any already-departed members.
             .filter(|m| m.peer_id != peer_id && m.departed_at.is_none())
             .map(|m| (m.peer_id.clone(), m.peer_port, dial_targets(conn, m)))
             .collect())
@@ -999,9 +973,6 @@ pub fn accept_promotion(
     Ok(true)
 }
 
-/// Revoke member `target`'s secure grant in the registry. Run on a secure
-/// member holding the mesh CA key; needs nothing from `target`, which is
-/// excluded from CA rotations and key pushes from then on.
 pub fn revoke_member(target: &str) -> Result<bool> {
     let pki = pki_dir();
     anyhow::ensure!(
@@ -1080,9 +1051,6 @@ pub(crate) fn verify_promotion_grant<'a>(
     Ok(grant)
 }
 
-/// Build the local-host row for `system.list`. Uses the in-process lifecycle
-/// service so the synthetic local entry stays in lock-step with what every
-/// remote peer would self-report via `system.runtime-spec`.
 fn local_peer_row() -> MeshPeerDto {
     let frontend = "embedded";
     let mode = utils::state::read().ok().flatten().map(|s| match s.mode {
@@ -1091,13 +1059,7 @@ fn local_peer_row() -> MeshPeerDto {
         utils::state::DaemonMode::Dev => "dev".to_owned(),
     });
     let channel = read_channel_marker().map(|c| c.as_marker().to_owned());
-    // Pin removed: hosts always track channel-latest. Always None.
     let pinned_to: Option<String> = None;
-    // The local row must surface this host's REAL network identity, never
-    // loopback: locality is a flag (`local: true`), it must not hide the
-    // address (the same masking bug as hiding the id/version). Pull our own
-    // autodetected addressing — the same rows remote peers publish — and prefer
-    // the LAN IPv4 as the primary `addr`.
     let routes: Routes = db::pool::with_pooled_or_open(db::host_addressing::list_host_addressing)
         .ok()
         .unwrap_or_default()
@@ -1110,14 +1072,7 @@ fn local_peer_row() -> MeshPeerDto {
         .find(|a| a.kind == "lan_v4")
         .or_else(|| routes.first())
         .map_or_else(|| "127.0.0.1".into(), |a| a.value.clone());
-    // update-check is intentionally skipped for the local row: it requires
-    // the secrets service to mint a GitHub token, and we don't want system.list
-    // to fail (or hang on GitHub) when called before the daemon is fully
-    // wired. Remote peers go through their own service registration so it's
-    // available for them via the fanout path.
     MeshPeerDto {
-        // The local row carries this host's real machine identity; `local: true`
-        // (below) is what marks it as local — never mask the id to "local".
         peer_id: system::host_identity::machine_id().to_owned(),
         hostname: system::host_identity::display_hostname().to_owned(),
         addr,
@@ -1143,9 +1098,6 @@ fn local_peer_row() -> MeshPeerDto {
         system: Some(system::system_info_types::TopologyFacts::from(
             &*system::system_info::current_or_collect(),
         )),
-        // The local row publishes our own bootstrap-pubkey fp so peers that
-        // learn about us via roster-sync can pin it transitively (otherwise
-        // every cross-host mesh/exec lands on "no pinned bootstrap key").
         pubkey_fp: pki::load_or_init_bootstrap_key(&pki_dir())
             .ok()
             .map(|k| pki::bootstrap_pubkey_fingerprint(&k.verifying_key())),
@@ -1178,8 +1130,6 @@ pub async fn list_raw() -> Result<Vec<MeshPeerDto>> {
             Ok((members, saw_self))
         })
         .await??;
-    // First-boot fallback: prepend the synthesized local row so the source's own
-    // identity is represented (clients skip local=true rows on ingest anyway).
     if !saw_self {
         members.insert(0, local_peer_row());
     }
@@ -1190,14 +1140,9 @@ pub async fn list_lite() -> Result<Vec<MeshPeerDto>> {
     let mut rows = list_raw().await?;
     for p in &mut rows {
         if p.local {
-            // Local telemetry is fresh (built locally), but this roster is thin:
-            // drop the topology facts — they ride the enriched views. Cheap
-            // version/channel stay.
             p.system = None;
             continue;
         }
-        // The cached `mesh_peers` row carries NO trustworthy telemetry — wipe
-        // every telemetry field so a stale mirror value never leaks.
         p.version = None;
         p.target = None;
         p.frontend = None;
@@ -1208,8 +1153,6 @@ pub async fn list_lite() -> Result<Vec<MeshPeerDto>> {
         p.update_latest = None;
         p.update_available = None;
         p.update_checked_secs = None;
-        // READ-ONLY, NO DIAL: serve reachability + version from the liveness
-        // cache. Absent/expired => reachability unknown (`None`), sub-ms return.
         if let Some(live) = crate::peer_info::liveness_if_fresh(&p.peer_id) {
             p.reachable = Some(live.reachable);
             p.version = live.version;
@@ -1232,30 +1175,15 @@ pub fn spawn_liveness_refresher() -> tokio::task::JoinHandle<()> {
     )
 }
 
-/// One liveness-refresh pass: probe every remote peer with bounded concurrency
-/// and a tight per-dial timeout, writing results into the liveness cache.
 async fn refresh_liveness_once() -> Result<()> {
-    /// Cap on simultaneous mesh dials so a large mesh can't fan out unbounded.
     const MAX_CONCURRENCY: usize = 8;
-    /// Per-peer probe deadline — well under the roster budget and far below the
-    /// 5s `mesh/ping` default, so one slow peer can't stall the pass.
     const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(750);
-    /// Deadline for the heavier `system.detail` + `system.update` cache warm.
-    /// Larger than the ping budget (these carry the host snapshot) but still
-    /// bounded so a slow peer can't stall the pass.
     const WARM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
     let rows = list_raw().await?;
     let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENCY));
     let mut tasks = Vec::new();
     for p in rows.into_iter().filter(|p| !p.local) {
-        // A peer the shared reachability source of truth says not to dial
-        // (backoff / dormant) is skipped this pass; carry its last-known liveness
-        // forward so the roster still shows it (typically down) without churning a
-        // 750ms dial every 10s. This is the fastest churn source against an
-        // offline peer; the shared backoff widens it to at most one probe every
-        // 15 min (or never, for a Wakeable peer) and collapses to every-pass on
-        // recovery. Same authority replicate.pull and roster-sync honour.
         if !db::reachability::should_dial(&p.peer_id, Instant::now()) {
             crate::peer_info::touch_liveness(&p.peer_id);
             continue;
@@ -1279,24 +1207,13 @@ async fn refresh_liveness_once() -> Result<()> {
                 },
             };
             let reachable = live.reachable;
-            // Feed the shared reachability source of truth. The liveness refresher
-            // is the canonical prober, so a down→up transition observed here fires
-            // the catch-up hook (forced replicate sync + roster resync). Whichever
-            // loop sees the transition first fires it; the hook runs on a detached
-            // task, so this is not a re-entrant sync within the pass.
             if db::reachability::record_probe(&peer_id, reachable, Instant::now()).became_reachable
             {
                 db::reachability::notify_reachable(&peer_id);
             }
             crate::peer_info::put_liveness(&peer_id, live);
-            // Keep the write-through detail + update caches warm so the enriched
-            // roster + topology reads (system.list --snapshot / system.list --instances /
-            // network.topology_view) hit cache instead of dialing on the read
-            // path. Only for reachable peers; best-effort, route-aware by peer_id.
             if reachable {
                 let warm = crate::peer_info::revalidate_as_node(&peer_id);
-                // Best-effort: a warm that times out leaves the last-good cache
-                // entry in place for the next pass.
                 if tokio::time::timeout(WARM_TIMEOUT, warm).await.is_err() {
                     tracing::debug!("mesh.liveness detail/update warm timed out for {peer_id}");
                 }
@@ -1311,16 +1228,6 @@ async fn refresh_liveness_once() -> Result<()> {
     Ok(())
 }
 
-/// Assemble the enriched mesh member set. `mesh_peers` supplies identity +
-/// addressing; every cross-host observed field (version, channel, update state,
-/// OS snapshot, reachability) is fetched ON DEMAND from each active remote peer
-/// via `peer_info` (short-TTL in-memory cache), fanned out in parallel. Nothing
-/// is read from a mirror table — telemetry is not synced under the
-/// data-classification law. The LOCAL row is built from local sources
-/// (`local_peer_row`), never a self-RPC.
-///
-/// A per-peer fetch failure degrades that one peer (reachable=false, cross-host
-/// fields left as-is/None) and never aborts the list.
 async fn list_enriched_impl() -> Result<Vec<MeshPeerDto>> {
     let own = local_peer_id();
     let own_for_blocking = own.clone();
@@ -1342,8 +1249,6 @@ async fn list_enriched_impl() -> Result<Vec<MeshPeerDto>> {
 
     let saw_self = active.iter().any(|p| p.local) || inactive.iter().any(|p| p.local);
 
-    // Enrich active peers, preserving order. The local row is built locally; each
-    // remote row fans out its on-demand fetches concurrently.
     let mut slots: Vec<Option<MeshPeerDto>> = (0..active.len()).map(|_| None).collect();
     let mut tasks = Vec::new();
     for (i, p) in active.into_iter().enumerate() {
@@ -1369,14 +1274,10 @@ async fn list_enriched_impl() -> Result<Vec<MeshPeerDto>> {
     let mut out: Vec<MeshPeerDto> = slots.into_iter().flatten().collect();
     out.extend(inactive);
 
-    // First-boot fallback only — once mDNS / pairing populates mesh_peers the DB
-    // row carries the canonical identity and this branch never fires again.
     if !saw_self {
         out.insert(0, local_peer_row());
     }
 
-    // Derive `parent_peer_id` edges from TopologyClaim ↔ interface MAC matches
-    // across the assembled peer set. Read-time only — no DB writes.
     crate::topology_infer::infer(&mut out);
 
     Ok(out)
@@ -1447,7 +1348,6 @@ fn resolve_peer_addr(peers: &[pdb::PeerRow], input: &str) -> Result<String> {
 }
 
 fn resolve_peer_row<'a>(peers: &'a [pdb::PeerRow], input: &str) -> Result<&'a pdb::PeerRow> {
-    // A blank selector would match rows with a blank hostname or addr.
     if input.trim().is_empty() {
         return Err(contract::OrcaError::invalid(
             "peer: a blank peer selector matches no system; omit it to run here",
@@ -1469,15 +1369,6 @@ fn resolve_peer_row<'a>(peers: &'a [pdb::PeerRow], input: &str) -> Result<&'a pd
         [] => anyhow::bail!("no active paired peer matches '{input}'"),
         [one] => Ok(*one),
         many => {
-            // Multiple rows routinely describe the SAME physical peer: a
-            // legacy `peer.`-prefixed id alongside the bare `machine_id_short`,
-            // or a stale re-keyed identity next to the current one. All such
-            // rows carry the same dial address. Collapse them — if every match
-            // points at one address, pick the most recently seen row and dial
-            // it. The mTLS handshake verifies identity by the peer's live
-            // cert, so the redundant rows don't matter. Only
-            // a genuine multi-host collision (one selector, distinct addresses)
-            // stays ambiguous.
             let mut addrs: Vec<String> = many
                 .iter()
                 .map(|p| p.peer_addr.to_ascii_lowercase())
@@ -1603,7 +1494,6 @@ mod tests {
 
     #[test]
     fn same_host_prefixed_and_bare_id_one_address_is_not_ambiguous() {
-        // row, same hostname, same dial address → collapse, don't bail.
         let peers = vec![
             peer_seen("019e7105-991", "node-12", "192.0.2.15", 100),
             peer_seen("019e7105-991", "node-12", "192.0.2.15", 90),
@@ -1613,7 +1503,6 @@ mod tests {
 
     #[test]
     fn multiple_stale_identities_one_address_collapse() {
-        // insecure), all one address → resolves.
         let peers = vec![
             peer_seen("019e7105-683", "nas-12", "192.0.2.11", 100),
             peer_seen("dd7a73cda622", "nas-12", "192.0.2.11", 100),
@@ -1624,8 +1513,6 @@ mod tests {
 
     #[test]
     fn same_hostname_distinct_addresses_still_ambiguous() {
-        // Two genuinely different hosts sharing a hostname must still be
-        // rejected — collapse only applies when the address is unambiguous.
         let peers = vec![
             peer_seen("abc", "host-e", "10.0.0.1", 100),
             peer_seen("def", "host-e", "10.0.0.2", 100),
@@ -1634,12 +1521,8 @@ mod tests {
         assert!(err.to_string().contains("ambiguous"), "got: {err}");
     }
 
-    // ── resolve_peer_row best-row selection ──────────────────────────────────
-
     #[test]
     fn resolve_peer_row_addr_match_is_case_insensitive() {
-        // Selector matching on peer_addr should be case-folded like the id and
-        // hostname paths (IPv6 literals carry hex that can vary in case).
         let peers = vec![peer("abc", "host-e", "fe80::AB", false)];
         let row = resolve_peer_row(&peers, "FE80::ab").unwrap();
         assert_eq!(row.peer_id, "abc");
@@ -1647,7 +1530,6 @@ mod tests {
 
     #[test]
     fn resolve_peer_row_collapse_prefers_the_most_recent() {
-        // Same identity, same address, three rows: the most-recently-seen wins.
         let peers = vec![
             peer_seen("019e7105-991", "node-12", "192.0.2.15", 200),
             peer_seen("019e7105-991", "node-12", "192.0.2.15", 90),
@@ -1656,8 +1538,6 @@ mod tests {
         let row = resolve_peer_row(&peers, "node-12").unwrap();
         assert_eq!(row.last_seen_at, 200);
     }
-
-    // ── serde shapes (assert on serialized strings, never Value) ──────────────
 
     #[test]
     fn ping_output_omits_none_fields_on_failure() {
@@ -1710,8 +1590,6 @@ mod tests {
             last_seen_at: 2,
         };
         let s = serde_json::to_string(&dto).unwrap();
-        // The field is serialized as `discovery_state`, NOT `state`, to avoid
-        // colliding with MeshMember's `#[serde(tag = "state")]` discriminant.
         assert!(s.contains(r#""discovery_state":"unclaimed""#), "{s}");
         assert!(
             !s.contains(r#""state":"#),
@@ -1785,20 +1663,13 @@ mod tests {
         assert_eq!(s, r#"{"peer_id":"abc","cleared":false}"#);
     }
 
-    // ── db-backed read/guard paths (ephemeral, migrated SQLite) ───────────────
-
     fn tmp_db() -> tempfile::NamedTempFile {
         tempfile::NamedTempFile::new().unwrap()
     }
 
-    // Ensure the process-global host identity is initialized before any test
-    // that reaches `machine_id()` (local_peer_id / local row synthesis). The
-    // underlying OnceCell means the first caller wins and the rest are no-ops,
-    // so the value is stable across the whole test binary.
     fn ensure_host_identity() {
         static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
         let dir = DIR.get_or_init(|| tempfile::tempdir().unwrap());
-        // First caller wins; a later `AlreadyInit` error is expected and fine.
         drop(system::host_identity::init(dir.path()));
     }
 
@@ -1868,7 +1739,6 @@ mod tests {
                 },
             )
             .unwrap();
-            // Outbound offer must be excluded by the "in" filter.
             pdb::insert_pending_offer(
                 &conn,
                 pdb::NewPendingOffer {
@@ -1926,7 +1796,6 @@ mod tests {
             )
             .unwrap();
             drop(conn);
-            // First cancel removes the row; the second is a no-op.
             assert_eq!(cancel_offer("10.0.0.9", None).unwrap(), 1);
             assert_eq!(cancel_offer("10.0.0.9", None).unwrap(), 0);
         })
@@ -1937,7 +1806,6 @@ mod tests {
     async fn offer_errors_when_addr_not_in_discovery() {
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
-            // Empty discovery table → the pre-dial lookup fails before any push.
             let Err(err) = offer("203.0.113.9", None, None).await else {
                 panic!("expected offer to fail on empty discovery table");
             };
@@ -2088,7 +1956,6 @@ mod tests {
             .unwrap();
             pdb::mark_peer_departed(&conn, &pid).unwrap();
             drop(conn);
-            // First recover clears the flag; the second finds nothing to clear.
             let first = recover(&pid).unwrap();
             assert_eq!(first.peer_id, pid);
             assert!(first.cleared);
@@ -2113,7 +1980,6 @@ mod tests {
         let _home = system::test_env::fresh_home();
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
-            // Default is false on a fresh, migrated db.
             assert!(!get_secure().unwrap());
             let err = set_secure(true).await.unwrap_err();
             assert!(err.to_string().contains("promotion grant"), "{err}");
@@ -2144,7 +2010,6 @@ mod tests {
     async fn ping_unknown_peer_returns_no_such_peer_without_dialing() {
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
-            // No matching peer row → the guard returns before any network dial.
             let out = ping("nonexistent").await;
             assert!(!out.ok);
             assert_eq!(out.latency_ms, 0);
@@ -2184,8 +2049,6 @@ mod tests {
         assert!(!proves_ca_with(&ca, "peer-y", &nonce, real.as_deref()));
     }
 
-    // ── reject_legacy_peer_cn ─────────────────────────────────────────────────
-
     #[test]
     fn reject_legacy_peer_cn_errors_on_unparseable_pem() {
         let err = reject_legacy_peer_cn("not a certificate", "server").unwrap_err();
@@ -2197,7 +2060,6 @@ mod tests {
 
     #[test]
     fn reject_legacy_peer_cn_accepts_modern_cn() {
-        // A leaf minted under a bare machine-id CN (rc.16+ convention) passes.
         let dir = tempfile::tempdir().unwrap();
         pki::init_mesh_ca(dir.path(), "24647a14a251e863cdf8dcee692f2915").unwrap();
         let pem = std::fs::read_to_string(pki::mesh_client_cert_path(dir.path())).unwrap();
@@ -2206,7 +2068,6 @@ mod tests {
 
     #[test]
     fn reject_legacy_peer_cn_rejects_peer_prefixed_cn() {
-        // A leaf carrying the retired `peer.<id>` CN must be refused loudly.
         let dir = tempfile::tempdir().unwrap();
         pki::init_mesh_ca(dir.path(), "peer.019e7105991").unwrap();
         let pem = std::fs::read_to_string(pki::mesh_client_cert_path(dir.path())).unwrap();
@@ -2215,8 +2076,6 @@ mod tests {
         assert!(msg.contains("legacy"), "got: {msg}");
         assert!(msg.contains("peer.019e7105991"), "got: {msg}");
     }
-
-    // ── mutation handlers: empty / unknown-peer paths (no network dial) ────────
 
     #[tokio::test]
     async fn leave_peer_unknown_errors_before_dial() {
@@ -2245,7 +2104,6 @@ mod tests {
     async fn forget_unknown_peer_removes_zero_rows_and_notifies_none() {
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
-            // No members registered → nothing to fan out to, nothing to delete.
             let out = forget("ghost").await.unwrap();
             assert_eq!(out.peer_id, "ghost");
             assert_eq!(out.rows_removed, 0);
@@ -2254,17 +2112,7 @@ mod tests {
         .await;
     }
 
-    // ── found-peer mutation paths ─────────────────────────────────────────────
-    //
-    // These exercise the body of leave_peer / forget / leave_self PAST the
-    // unknown-peer guard, including the best-effort notify fan-out. The peer's
-    // dial address is loopback on a port with no listener, so `notify_targets`
-    // fails with connection-refused IMMEDIATELY (no network timeout) and lands
-    // in the `warn:` arm — then the local row-deletion / tombstone logic runs.
-    // No real mesh PKI or live daemon is touched.
-
     fn seed_peer(conn: &rusqlite::Connection, id: &str) {
-        // Loopback + an unused low port → connect refused instantly on dial.
         pdb::upsert_peer(
             conn,
             pdb::PeerEndpoint {
@@ -2291,13 +2139,11 @@ mod tests {
             let out = leave_peer(&pid).await.unwrap();
             assert_eq!(out.peer_id, pid);
             assert_eq!(out.rows_removed, 1);
-            // Dial to a dead loopback port must have failed into the warn arm.
             assert!(
                 out.notify_result.starts_with("warn:"),
                 "expected best-effort warn, got: {}",
                 out.notify_result
             );
-            // The peer row is gone locally.
             let conn = db::open_default().unwrap();
             assert!(
                 !pdb::list_peers(&conn)
@@ -2323,7 +2169,6 @@ mod tests {
 
             let out = forget(&target).await.unwrap();
             assert_eq!(out.peer_id, target);
-            // The one other member is a fan-out recipient (dial refused → warn).
             assert_eq!(out.notified.len(), 1);
             assert_eq!(out.notified[0].peer_id, member);
             assert!(
@@ -2331,7 +2176,6 @@ mod tests {
                 "got: {}",
                 out.notified[0].result
             );
-            // The target identity is hard-deleted; the member remains.
             assert!(out.rows_removed >= 1);
             let conn = db::open_default().unwrap();
             let ids: Vec<String> = pdb::list_peers(&conn)
@@ -2357,7 +2201,6 @@ mod tests {
             drop(conn);
 
             let out = leave_self().await.unwrap();
-            // One result per paired peer; both dropped locally afterwards.
             assert_eq!(out.rows_removed, 2);
             assert_eq!(out.peers.len(), 2);
             let conn = db::open_default().unwrap();
@@ -2368,8 +2211,6 @@ mod tests {
 
     #[tokio::test]
     async fn retire_superseded_identities_is_noop_without_shed_ids() {
-        // A test host has no superseded machine ids recorded, so this returns
-        // early before any forget fan-out. Exercises the empty-guard branch.
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
             retire_superseded_identities().await;
@@ -2377,13 +2218,10 @@ mod tests {
         .await;
     }
 
-    // ── exec dispatch guard ───────────────────────────────────────────────────
-
     #[tokio::test]
     async fn exec_unknown_peer_errors_at_resolution_before_dial() {
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
-            // Empty peer table → resolve_peer_row bails before any network dial.
             let Err(err) = exec(
                 "nope",
                 "system.list",
@@ -2403,8 +2241,6 @@ mod tests {
         })
         .await;
     }
-
-    // ── dial_targets fallback ─────────────────────────────────────────────────
 
     #[tokio::test]
     async fn dial_targets_includes_peer_addr_when_no_routes() {
@@ -2438,8 +2274,6 @@ mod tests {
         .await;
     }
 
-    // ── local_peer_id ─────────────────────────────────────────────────────────
-
     #[test]
     fn local_peer_id_is_nonempty_and_stable() {
         ensure_host_identity();
@@ -2448,8 +2282,6 @@ mod tests {
         assert!(!a.is_empty(), "local peer id must not be empty");
         assert_eq!(a, b, "local peer id must be stable across calls");
     }
-
-    // ── output DTO serde shapes ───────────────────────────────────────────────
 
     #[test]
     fn leave_output_serializes_all_fields() {
@@ -2515,8 +2347,6 @@ mod tests {
         assert!(!back.secure);
     }
 
-    // ── cert-status output DTO shape ──────────────────────────────────────────
-
     #[test]
     fn cert_status_output_omits_none_cert_infos_and_keeps_version() {
         let out = MeshCertStatusOutput {
@@ -2538,18 +2368,13 @@ mod tests {
         let s = serde_json::to_string(&out).unwrap();
         assert!(s.contains(r#""version":"0.20.0""#), "{s}");
         assert!(s.contains(r#""daysRemaining":42"#), "{s}");
-        // Present Some field serializes; None cert infos are skipped.
         assert!(s.contains("leafServer"), "{s}");
         assert!(!s.contains("meshCa"), "None meshCa omitted: {s}");
         assert!(!s.contains("leafClient"), "None leafClient omitted: {s}");
     }
 
-    // ── cert_status: file-only read, no db/network ────────────────────────────
-
     #[test]
     fn cert_status_reports_compiled_version_and_secure_false() {
-        // cert_status only reads PKI files (absent on a test host → all cert
-        // infos None) and hard-codes secure=false; it never touches the db.
         let out = cert_status().unwrap();
         let expected = utils::build_info::version();
         assert_eq!(out.version, expected, "version must be the compiled value");
@@ -2559,19 +2384,14 @@ mod tests {
         );
     }
 
-    // ── status(): layers db secure over the file-only cert_status ────────
-
     #[tokio::test]
     async fn status_layers_db_secure_over_cert_status() {
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
-            // cert_status() hard-codes secure=false; status() reads the db
-            // flag and overrides it. Default db → false.
             let out = status().unwrap();
             assert!(!out.secure, "fresh db defaults secure=false");
             let expected = utils::build_info::version();
             assert_eq!(out.version, expected);
-            // Flip the db flag; status() must now surface true.
             db::pool::with_pooled_or_open(|c| pdb::set_secure(c, true)).unwrap();
             assert!(
                 status().unwrap().secure,
@@ -2581,42 +2401,30 @@ mod tests {
         .await;
     }
 
-    // ── local_peer_row(): synthesized self row from local sources ─────────────
-
     #[tokio::test]
     async fn local_peer_row_carries_local_identity() {
         ensure_host_identity();
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
-            // Built from local sources only — no peer table read, no dial.
             let me = local_peer_row();
             assert!(me.local, "the synthetic row is flagged local");
             assert_eq!(me.peer_id, local_peer_id(), "carries the real machine id");
             assert_eq!(me.hostname, system::host_identity::display_hostname());
-            // A host reports itself active/reachable.
             assert_eq!(me.status, "active");
             assert_eq!(me.reachable, Some(true));
             assert_eq!(me.latency_ms, Some(0));
             assert_eq!(me.port, mesh_port());
-            // Version is the compiled build version, never masked.
             let expected = utils::build_info::version();
             assert_eq!(me.version.as_deref(), Some(expected));
-            // No addressing rows on a fresh db → addr falls back to loopback,
-            // but the row is still present (locality is a flag, not a mask).
             assert!(!me.addr.is_empty(), "addr must never be empty");
         })
         .await;
     }
 
-    // ── trust(): found-peer path warns on a dead dial, still flips local_secure ─
-
-    // ── accept(): pre-dial guards (bad code / missing CA) ─────────────────────
-
     #[tokio::test]
     async fn accept_unknown_code_errors_before_any_dial() {
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
-            // Empty offer table → find_pending_offer_by_code returns None.
             let Err(err) = accept("WXYZ-0000").await else {
                 panic!("expected accept to fail for an unknown code");
             };
@@ -2636,8 +2444,6 @@ mod tests {
         db::with_db_path(tmp.path().to_path_buf(), async move {
             let code = "PAIR-1234";
             let conn = db::open_default().unwrap();
-            // Inbound offer keyed by the code's hash but with NO mesh CA cert.
-            // accept() finds it, then bails on the missing CA before dialing.
             pdb::insert_pending_offer(
                 &conn,
                 pdb::NewPendingOffer {
@@ -2669,13 +2475,10 @@ mod tests {
         .await;
     }
 
-    // ── cancel_offer: no-match / inbound-only scoping ─────────────────────────
-
     #[tokio::test]
     async fn cancel_offer_no_match_returns_zero() {
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
-            // Nothing pinned to this addr → 0 rows removed, not an error.
             assert_eq!(cancel_offer("198.51.100.1", None).unwrap(), 0);
         })
         .await;
@@ -2686,8 +2489,6 @@ mod tests {
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
             let conn = db::open_default().unwrap();
-            // An INBOUND offer at this addr must NOT be cancelled — cancel_offer
-            // only clears outbound rows.
             pdb::insert_pending_offer(
                 &conn,
                 pdb::NewPendingOffer {
@@ -2723,8 +2524,6 @@ mod tests {
         .await;
     }
 
-    // ── pending / discover: read-mapping edge cases ───────────────────────────
-
     #[tokio::test]
     async fn pending_empty_on_fresh_db() {
         let tmp = tmp_db();
@@ -2739,7 +2538,6 @@ mod tests {
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
             let conn = db::open_default().unwrap();
-            // A claimed discovery row carries a peer_id and is not invitable.
             pdb::upsert_discovery(
                 &conn,
                 pdb::DiscoveredPeer {
@@ -2764,12 +2562,8 @@ mod tests {
         .await;
     }
 
-    // ── resolve_peer_row: distinct-address ambiguity lists all ids ────────────
-
     #[test]
     fn resolve_peer_row_distinct_addresses_bails_with_all_ids() {
-        // Same selector, two genuinely different hosts (distinct addresses) →
-        // the error must enumerate every colliding peer_id for disambiguation.
         let peers = vec![
             peer_seen("id-a", "dup", "10.0.0.1", 100),
             peer_seen("id-b", "dup", "10.0.0.2", 100),
@@ -2780,8 +2574,6 @@ mod tests {
         assert!(msg.contains("id-a") && msg.contains("id-b"), "got: {msg}");
         assert!(msg.contains("distinct addresses"), "got: {msg}");
     }
-
-    // ── forget: departed members are excluded from the fan-out ────────────────
 
     #[tokio::test]
     async fn forget_skips_departed_members_in_fanout() {
@@ -2798,8 +2590,6 @@ mod tests {
             drop(conn);
 
             let out = forget(&target).await.unwrap();
-            // Only the LIVE member is a fan-out recipient; the departed one and
-            // the target itself are excluded.
             assert_eq!(out.notified.len(), 1, "only the live member is notified");
             assert_eq!(out.notified[0].peer_id, live);
         })

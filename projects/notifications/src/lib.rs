@@ -1,17 +1,3 @@
-//! Unified notification dispatcher. One generic [`Event`] shape, many backends.
-//!
-//! This is the initial slice:
-//! `Event` types, the [`Backend`] trait, a [`Dispatcher`] that fans events
-//! out to a static set of registered backends, and the ntfy backend ported
-//! behind the trait. Routing engine, escalation, Slack/Discord, email and SMS
-//! backends are explicit follow-ups.
-//!
-//! Callers never branch on backend; they emit one [`Event`] and the dispatcher
-//! decides who receives it.
-//!
-//! Crate name is `notifications` (not `notify`) — the latter collides with
-//! the popular fs-watcher crate on crates.io.
-
 use derive::orca_async;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -22,8 +8,6 @@ pub mod dismissable;
 pub mod notify_send;
 #[cfg(feature = "store")]
 pub mod smtp;
-
-// ── Event shape ─────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -61,8 +45,6 @@ pub enum Severity {
     Critical,
 }
 
-/// A `key: value` data row. `inline` is a hint for grid-capable backends
-/// (Slack, Discord) — text backends ignore it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Field {
     pub key: String,
@@ -86,8 +68,6 @@ pub enum ActionStyle {
     Secondary,
 }
 
-/// The single shape every backend renders. Callers in reconcilers / detectors /
-/// the scheduler construct this and call [`Dispatcher::emit`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Event {
     pub class: EventClass,
@@ -98,24 +78,16 @@ pub struct Event {
     pub fields: Vec<Field>,
     #[serde(default)]
     pub actions: Vec<Action>,
-    /// Ties this event back to a pending change (for ack/approve flows).
     #[serde(default)]
     pub correlation: Option<String>,
-    /// Host this event is about (not necessarily the host that emitted it).
     #[serde(default)]
     pub host: Option<String>,
-    /// Emitter identification, e.g. `"reconciler:lxc"`, `"scheduler"`, `"drift"`.
     pub source: String,
-    /// Optional URL for backends that support a tap/click target (ntfy
-    /// `X-Click`, Slack/Discord embed title link). Email/SMS render as a
-    /// trailing link line.
     #[serde(default)]
     pub click: Option<String>,
 }
 
 impl Event {
-    /// Minimum-friction constructor: class + severity + title + source.
-    /// Use the with_* setters to add body/host/etc.
     pub fn new(
         class: EventClass,
         severity: Severity,
@@ -155,12 +127,7 @@ impl Event {
     }
 }
 
-// ── Severity / Class → presentation hints ──────────────────────────────────
-
 impl Severity {
-    /// Single-emoji shortcode used as a title prefix and as the first ntfy
-    /// tag. Shortcodes (not unicode) so ntfy / Slack / Discord all expand
-    /// them natively.
     #[must_use]
     pub const fn emoji_tag(self) -> &'static str {
         match self {
@@ -173,9 +140,6 @@ impl Severity {
 }
 
 impl EventClass {
-    /// Class glyph shown after the severity emoji. Picked for visual
-    /// distinctness in a notification list — heartbeat is a heartbeat,
-    /// drift is a compass, rotation is a recycle arrow, etc.
     #[must_use]
     pub const fn emoji_tag(self) -> &'static str {
         match self {
@@ -188,8 +152,6 @@ impl EventClass {
         }
     }
 }
-
-// ── Backend trait ──────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MessageRef {
@@ -210,8 +172,6 @@ impl MessageRef {
 pub enum BackendError {
     #[error("transport error: {0}")]
     Transport(String),
-    /// Backend cannot perform the requested operation (e.g. ntfy can't
-    /// edit an existing message). Caller may fall back to posting fresh.
     #[error("operation not supported by backend: {0}")]
     Unsupported(String),
 }
@@ -220,17 +180,11 @@ pub enum BackendError {
 pub trait Backend: Send + Sync {
     fn name(&self) -> &str;
 
-    /// Render and send an event. Backends MAY drop actions if they don't
-    /// support interaction; they must NOT silently drop body/title content.
     async fn emit(&self, event: &Event) -> Result<MessageRef, BackendError>;
 }
 
-/// The op name the host-side `NotifyProxy` invokes across the FFI boundary
-/// (`"{invoke_prefix}.{EMIT_OP}"`), taking a JSON [`Event`].
 pub const EMIT_OP: &str = "emit";
 
-/// One notification endpoint a [`NotifyProvider`] advertises. `name` is the
-/// registry key (the invoke-prefix suffix); `base_url` is surfaced in the def.
 #[derive(Debug, Clone)]
 pub struct NotifyEndpoint {
     pub name: String,
@@ -238,9 +192,7 @@ pub struct NotifyEndpoint {
 }
 
 pub trait NotifyProvider: Send + Sync {
-    /// Endpoints this plugin currently serves (read from its store at startup).
     fn endpoints(&self) -> Vec<NotifyEndpoint>;
-    /// Resolve one endpoint name to its typed notification [`Backend`].
     fn backend(&self, endpoint: &str) -> Option<Box<dyn Backend>>;
 }
 
@@ -272,10 +224,6 @@ pub async fn dispatch_op(
     serde_json::to_value(&msg).map_err(|e| err(e.to_string()))
 }
 
-// ── Routing ────────────────────────────────────────────────────────────────
-
-/// Severity matcher. Parsed from strings like `"Warn"`, `"==Critical"`, or
-/// `">=Warn"` for use in TOML route definitions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SeverityMatch {
     pub op: SeverityOp,
@@ -324,7 +272,6 @@ impl<'de> Deserialize<'de> for SeverityMatch {
     }
 }
 
-/// Route matcher. All present fields must hold (logical AND).
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Match {
     #[serde(default)]
@@ -364,8 +311,6 @@ impl Match {
     }
 }
 
-/// One row in the routing table. `send` is the list of backend names
-/// (matching [`Backend::name`]) the event is dispatched to when `match` holds.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Route {
     #[serde(rename = "match", default)]
@@ -373,16 +318,6 @@ pub struct Route {
     pub send: Vec<String>,
 }
 
-/// Routing config. Loadable from TOML under a `[notify]` table:
-///
-/// ```toml
-/// [[notify.route]]
-/// match = { class = "drift", severity = ">=Warn" }
-/// send  = ["ntfy-alerts"]
-///
-/// [notify]
-/// default = ["ntfy-default"]
-/// ```
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct RoutingConfig {
     #[serde(default)]
@@ -392,10 +327,6 @@ pub struct RoutingConfig {
 }
 
 impl RoutingConfig {
-    /// Parse from a TOML string with a top-level `[notify]` table (per §5).
-    ///
-    /// Gated by the default-on `config` feature: this crate is in every thin
-    /// plugin's dependency graph, and a plugin never reads the daemon's config.
     #[cfg(feature = "config")]
     pub fn from_toml(s: &str) -> Result<Self, toml::de::Error> {
         #[derive(Deserialize)]
@@ -407,9 +338,6 @@ impl RoutingConfig {
         Ok(outer.notify)
     }
 
-    /// Decide which backend names should receive `event`. Returns
-    /// `default` if no routes match, or an empty vec if there are no
-    /// routes AND no default (caller's responsibility to fall back).
     #[must_use]
     pub fn targets(&self, event: &Event) -> Vec<String> {
         let mut hit = false;
@@ -426,25 +354,12 @@ impl RoutingConfig {
     }
 }
 
-// ── Dispatcher ─────────────────────────────────────────────────────────────
-
-/// Per-backend outcome of [`Dispatcher::emit`]. Errors from one backend
-/// never fail the dispatch as a whole — peer backends still receive the
-/// event. Callers inspect this to log/escalate failures.
 #[derive(Debug)]
 pub struct EmitOutcome {
     pub backend: String,
     pub result: Result<MessageRef, BackendError>,
 }
 
-/// Dispatcher. Holds the registered backends and an optional [`RoutingConfig`].
-///
-/// Without routing configured, the dispatcher fans every event out to every
-/// registered backend in registration order (the §9.2 behavior).
-///
-/// With routing configured, only backends named by a matching route receive
-/// the event. If no route matches, [`RoutingConfig::default`] is used; if
-/// that is empty, the event is dropped and the returned outcome list is empty.
 pub struct Dispatcher {
     backends: Vec<Box<dyn Backend>>,
     routing: Option<RoutingConfig>,
@@ -489,12 +404,6 @@ impl Dispatcher {
         self.routing = Some(routing);
     }
 
-    /// Dispatch `event` to the backends selected by the routing config (or
-    /// to all backends when no routing is configured). Always returns an
-    /// outcome row per dispatched backend — never short-circuits on the
-    /// first failure. Backend names in the routing config that don't
-    /// resolve to a registered backend are silently skipped (logging is
-    /// the caller's job).
     pub async fn emit(&self, event: &Event) -> Vec<EmitOutcome> {
         let selected: Vec<&Box<dyn Backend>> = self.routing.as_ref().map_or_else(
             || self.backends.iter().collect(),
@@ -523,8 +432,6 @@ impl Default for Dispatcher {
     }
 }
 
-// ── Process-global dispatcher ──────────────────────────────────────────────
-
 use std::sync::{Arc, LazyLock, RwLock};
 
 static GLOBAL: LazyLock<RwLock<GlobalState>> =
@@ -541,9 +448,6 @@ pub fn register_backend(backend: Arc<dyn Backend>) {
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let name = backend.name().to_owned();
-    // Replace any existing entry with the same name. A backend plugin
-    // reconnecting (or a dev rebuild that re-bootstraps) would otherwise
-    // duplicate the entry and fan the same event out N times.
     if let Some(slot) = g.backends.iter_mut().find(|b| b.name() == name) {
         *slot = backend;
     } else {
@@ -602,8 +506,6 @@ pub fn deregister_backend(name: &str) -> bool {
     before != g.backends.len()
 }
 
-// ── cdylib JSON-proxy backend ───────────────────────────────────────────────
-
 pub type InvokeThunk = Arc<
     dyn Fn(
             &str,
@@ -620,10 +522,6 @@ pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<(), Backen
     Ok(())
 }
 
-/// A [`Backend`] backed by a cdylib plugin reached over the JSON-proxy FFI
-/// boundary. `emit` serializes the [`Event`] to JSON, offloads the synchronous
-/// [`InvokeThunk`] onto `spawn_blocking` (so a slow/wedged plugin never blocks
-/// the async runtime), and deserializes the returned [`MessageRef`].
 struct NotifyProxy {
     name: String,
     invoke: InvokeThunk,
@@ -647,8 +545,6 @@ impl Backend for NotifyProxy {
             .map_err(|e| BackendError::Transport(format!("decode `emit` result: {e}")))
     }
 }
-
-// ── Tests ──────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
@@ -793,11 +689,9 @@ default = ["ntfy-default"]
 
         let drift_warn =
             Event::new(EventClass::Drift, Severity::Warn, "t", "src").with_host("charlie");
-        // both routes match → dedup ntfy-alerts
         let t = cfg.targets(&drift_warn);
         assert_eq!(t, vec!["ntfy-alerts", "slack-ops", "email"]);
 
-        // no match → default
         let info = Event::new(EventClass::Heartbeat, Severity::Info, "t", "src");
         assert_eq!(cfg.targets(&info), vec!["ntfy-default"]);
     }
@@ -828,7 +722,6 @@ default = ["ntfy-default"]
         assert_eq!(arcs[1].captured.lock().expect("mutex").len(), 1);
         assert_eq!(arcs[2].captured.lock().expect("mutex").len(), 0);
 
-        // unmatched → falls to default
         let hb = Event::new(EventClass::Heartbeat, Severity::Info, "t", "src");
         let outcomes = d.emit(&hb).await;
         assert_eq!(outcomes.len(), 1);

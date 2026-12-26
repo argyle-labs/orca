@@ -1,29 +1,15 @@
-//! Parent side of the opt-in plugin instrumentation framework.
-//!
-//! The daemon activates heap profiling + auto-diagnostics for a *specific*
-//! plugin by respawning it with instrumentation env. This module is the single
-//! propagation point: it holds the per-plugin enable set and builds the env the
-//! supervisor injects when spawning a plugin subprocess.
-
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::sync::{LazyLock, PoisonError, RwLock};
 
-/// The plugin-side env marker (mirrors `plugin_toolkit::instrument::INSTRUMENT_ENV`).
 pub const INSTRUMENT_ENV: &str = "ORCA_PLUGIN_INSTRUMENT";
 
 pub const MALLOC_CONF_ENV: &str = "_RJEM_MALLOC_CONF";
 
-/// Heap-profile sampling granularity: sample one allocation per `2^19` bytes
-/// (~512 KiB) — low overhead, enough resolution to localize a leak.
 const LG_PROF_SAMPLE: u32 = 19;
 
-/// Per-plugin enable set. Small (a handful of plugins profiled at a time), so a
-/// plain `RwLock<HashSet>` is ample.
 static ENABLED: LazyLock<RwLock<HashSet<String>>> = LazyLock::new(|| RwLock::new(HashSet::new()));
 
-/// Enable or disable instrumentation for `plugin`. Takes effect on the plugin's
-/// next spawn (see the toggle+restart contract). Returns the previous state.
 pub fn set_enabled(plugin: &str, on: bool) -> bool {
     let mut g = ENABLED.write().unwrap_or_else(PoisonError::into_inner);
     let was = g.contains(plugin);
@@ -35,7 +21,6 @@ pub fn set_enabled(plugin: &str, on: bool) -> bool {
     was
 }
 
-/// Whether instrumentation is enabled for `plugin`.
 pub fn is_enabled(plugin: &str) -> bool {
     ENABLED
         .read()
@@ -43,7 +28,6 @@ pub fn is_enabled(plugin: &str) -> bool {
         .contains(plugin)
 }
 
-/// Snapshot of every plugin with instrumentation enabled.
 pub fn enabled_plugins() -> Vec<String> {
     let mut v: Vec<String> = ENABLED
         .read()
@@ -55,9 +39,6 @@ pub fn enabled_plugins() -> Vec<String> {
     v
 }
 
-/// The directory heap-profile dumps land in for `plugin`:
-/// `<state_dir>/logs/jeprof/<plugin>/`. Best-effort created. `None` if no state
-/// dir can be resolved.
 pub fn prof_dir(plugin: &str) -> Option<std::path::PathBuf> {
     let dir = crate::config::state_dir()
         .ok()?
@@ -84,8 +65,6 @@ pub fn env_for(plugin: &str) -> Vec<(String, String)> {
     out
 }
 
-/// The `jeprof` recipe an operator runs to inspect / diff the dumps a profiled
-/// plugin produced. `exe` is the plugin binary path (for symbolization).
 #[must_use]
 pub fn jeprof_recipe(plugin: &str, exe: &str) -> String {
     let dir = prof_dir(plugin).map_or_else(
@@ -125,7 +104,6 @@ mod tests {
         assert_eq!(mc.0, "_RJEM_MALLOC_CONF");
         assert!(mc.1.contains("prof:true"), "{}", mc.1);
         assert!(mc.1.contains("lg_prof_sample:19"), "{}", mc.1);
-        // Cleanup so a parallel test isn't affected.
         set_enabled("t-enabled", false);
     }
 

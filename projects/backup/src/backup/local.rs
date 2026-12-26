@@ -5,16 +5,12 @@ use serde::{Deserialize, Serialize};
 use super::store::BackupStore;
 use super::target::{BackupTargetProvider, TargetLocation};
 
-/// The `backup`/`target:local:<name>` config row shape.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct LocalTargetConfig {
-    /// Absolute root directory for this target's backups. Absent/empty → the
-    /// default store (`~/.orca/backups`).
     #[serde(default)]
     pub path: Option<String>,
 }
 
-/// The `local` target provider.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct LocalTarget;
 
@@ -24,7 +20,6 @@ impl LocalTarget {
         Self
     }
 
-    /// The config-row name for a local target instance: `target:local:<name>`.
     fn row_name(name: &str) -> String {
         format!("target:local:{name}")
     }
@@ -53,9 +48,6 @@ impl BackupTargetProvider for LocalTarget {
         })
     }
 
-    /// The one local location: this host's default backups dir. A user can still
-    /// point a `local` target at any path via its config row; this is the
-    /// discoverable default.
     fn available<'a>(&'a self, _ctx: &'a ToolCtx) -> BoxFuture<'a, Result<Vec<TargetLocation>>> {
         Box::pin(async move {
             let base = BackupStore::default_store()?
@@ -71,8 +63,6 @@ impl BackupTargetProvider for LocalTarget {
         })
     }
 
-    /// `local://<hostname>` — a per-host key, so two machines' local disks NEVER
-    /// register as a fleet-wide collision even when their paths string-match.
     fn backing_key<'a>(
         &'a self,
         _name: &'a str,
@@ -82,7 +72,6 @@ impl BackupTargetProvider for LocalTarget {
     }
 }
 
-/// Stable per-host backing id for local storage.
 fn local_backing_key() -> String {
     format!(
         "local://{}",
@@ -90,9 +79,6 @@ fn local_backing_key() -> String {
     )
 }
 
-/// Load a local target's config row, falling back to defaults on any DB/parse
-/// error so a local target never fails to open just because config is
-/// unavailable — it degrades to the default store.
 fn load_config(name: &str) -> LocalTargetConfig {
     let row_name = LocalTarget::row_name(name);
     let read = db::pool::with_pooled_or_open(|conn| {

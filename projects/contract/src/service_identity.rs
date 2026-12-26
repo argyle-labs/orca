@@ -1,24 +1,3 @@
-//! Runtime service-identity registration domain.
-//!
-//! A colocated plugin (sonarr, adguard, qbittorrent, …) registers a
-//! [`ServiceRegistration`] bound to a network endpoint (host + port) at
-//! runtime, declaring *what type of service it is* and the typed
-//! [`ServicePrimitive`]s it exposes from the core. The inventory layer
-//! correlates each registration to a running [`crate::topology::TopologyClaim`]
-//! by `(host, port)`, so a container node learns its service role and endpoint
-//! link without core hardcoding any role table (roles are free strings the
-//! plugin owns) and without image-name guessing.
-//!
-//! ## Registry + aggregator
-//!
-//! Providers register into a process-global registry ([`register_backend`] /
-//! [`register_from_def`]). [`collect_registrations`] fans `list_registrations()`
-//! out across every registered provider and concatenates, so the correlation
-//! pass sees one flat set regardless of how many plugins contribute. This
-//! mirrors the `topology` / `cluster_roster` domain registries the
-//! plugin-loader already drives; async trait methods are hand-desugared to
-//! [`BoxFuture`] (no `async_trait` macro, per the workspace rule).
-
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 #[cfg(feature = "in-process")]
 use utils::json::JsonRpcValue;
@@ -70,14 +49,7 @@ pub struct ServiceRegistration {
     pub primitives: Vec<ServicePrimitive>,
 }
 
-// ── Provider registry ────────────────────────────────────────────────────────
-
-/// A source of [`ServiceRegistration`]s — one per plugin. Registered into the
-/// process-global registry so [`collect_registrations`] can fan out
-/// plugin-agnostically. Async methods return [`BoxFuture`].
 pub trait ServiceIdentityProvider: Send + Sync {
-    /// Provider/registry name (e.g. `"sonarr"`). Registry key; used to
-    /// replace-in-place on re-register and to deregister on plugin unload.
     fn name(&self) -> &str;
 
     fn list_registrations(&self) -> BoxFuture<'_, Result<Vec<ServiceRegistration>>>;
@@ -86,9 +58,6 @@ pub trait ServiceIdentityProvider: Send + Sync {
 static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn ServiceIdentityProvider>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
-/// Register a service-identity provider with the process-global registry.
-/// Re-registering the same `name()` replaces the existing entry so a dev
-/// rebuild / plugin reload doesn't duplicate providers.
 pub fn register_backend(backend: Arc<dyn ServiceIdentityProvider>) {
     let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let name = backend.name().to_owned();
@@ -99,7 +68,6 @@ pub fn register_backend(backend: Arc<dyn ServiceIdentityProvider>) {
     }
 }
 
-/// Snapshot of every registered provider.
 pub fn backends() -> Vec<Arc<dyn ServiceIdentityProvider>> {
     GLOBAL
         .read()
@@ -114,9 +82,6 @@ pub fn deregister_backend(name: &str) -> bool {
     before != g.len()
 }
 
-/// Fan `list_registrations()` out across every registered provider and
-/// concatenate. A provider that errors is logged and skipped — one broken
-/// plugin must not blank out the whole set.
 pub async fn collect_registrations() -> Option<Vec<ServiceRegistration>> {
     #[cfg(feature = "in-process")]
     {
@@ -152,8 +117,6 @@ async fn collect_registrations_live() -> Vec<ServiceRegistration> {
     out
 }
 
-// ── FFI proxy ─────────────────────────────────────────────────────────────────
-
 #[cfg(feature = "in-process")]
 pub type InvokeThunk = Arc<
     dyn Fn(
@@ -166,9 +129,6 @@ pub type InvokeThunk = Arc<
         + 'static,
 >;
 
-/// Operation name the [`ServiceIdentityProxy`] invokes across the FFI boundary.
-/// The plugin exposes a tool `"{invoke_prefix}.{LIST_OP}"` returning a JSON
-/// `Vec<ServiceRegistration>`.
 pub const LIST_OP: &str = "list_registrations";
 
 #[cfg(feature = "in-process")]
@@ -177,12 +137,6 @@ pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
     Ok(())
 }
 
-/// A [`ServiceIdentityProvider`] backed by a subprocess plugin reached over the
-/// JSON-proxy FFI boundary. `list_registrations()` offloads the synchronous
-/// [`InvokeThunk`] onto `spawn_blocking` (so a slow/wedged plugin never blocks
-/// the async runtime) and deserializes the JSON result.
-///
-/// Host-side loaded-plugin proxy — in-process only; a thin build links no tokio.
 #[cfg(feature = "in-process")]
 struct ServiceIdentityProxy {
     name: String,

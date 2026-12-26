@@ -3,12 +3,6 @@
     reason = "replication bundles carry heterogeneous per-entity rows as JSON"
 )]
 
-//! Mesh-mesh implementation of `db::replicate_engine::ReplicationTransport`.
-//!
-//! Engine in `db` decides what + when; this transport implements the wire
-//! shape: bootstrap-key signing, mTLS dial, pinned-fp verification. Register
-//! at daemon boot before the engine spawns.
-
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -108,10 +102,6 @@ impl ReplicationTransport for MeshTransport {
     }
 }
 
-/// Ordered dial targets for a replication peer: every known address (LAN v4/v6,
-/// Tailscale, fqdn) with the legacy `peer_addr` last, so replication reaches a
-/// dual-homed peer even when its primary interface is momentarily down. Falls
-/// back to the single legacy addr if the DB is unreachable.
 fn dial_targets(peer: &TransportPeer) -> Vec<String> {
     db::pool::with_pooled_or_open(|conn| {
         Ok(
@@ -124,9 +114,6 @@ fn dial_targets(peer: &TransportPeer) -> Vec<String> {
 
 pub const BUNDLE_TTL_SECS: i64 = 120;
 
-/// Sign `entities` with this host's bootstrap key, bound to `method`,
-/// `receiver` and `nonce`. Shared by push (transport) and the
-/// `mesh/replicate-export` handler.
 pub fn sign_bundle(
     entities: BTreeMap<String, Value>,
     method: &str,
@@ -185,7 +172,6 @@ pub fn verify_bundle<'a>(
     Ok((bundle.entities, binding))
 }
 
-/// Verify an unbound bundle from a peer that predates bound envelopes.
 pub fn verify_legacy_bundle(
     envelope: &pki::SignedEnvelope,
     pinned_fp: &str,
@@ -200,9 +186,6 @@ pub fn verify_legacy_bundle(
     Ok(bundle.entities)
 }
 
-/// Verify an exported bundle answers this host's own request `nonce`. The
-/// exporter's clock is accepted: the requester's fresh nonce already proves
-/// the answer is not a replay.
 pub fn verify_export(
     envelope: &pki::SignedEnvelope,
     pinned_fp: &str,

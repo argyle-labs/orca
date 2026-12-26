@@ -4,12 +4,9 @@ use colored::Colorize;
 use std::collections::HashSet;
 use std::time::Duration;
 
-/// Permissions granted for this session (commands that bypass the prompt).
 #[derive(Default, Debug)]
 pub struct BashPermissions {
     always_allow: HashSet<String>,
-    /// When true, all commands are auto-approved (TUI mode).
-    /// Commands are still logged to the output sink.
     pub auto_approve: bool,
 }
 
@@ -140,8 +137,6 @@ mod tests {
     use super::*;
     use crate::buffer_sink;
 
-    // ── BashPermissions ───────────────────────────────────────────────────────
-
     #[test]
     fn is_allowed_default_denies_all() {
         let perms = BashPermissions::default();
@@ -183,10 +178,8 @@ mod tests {
         let mut perms = BashPermissions::default();
         perms.allow("git status");
         assert!(perms.is_allowed("git status --short"));
-        assert!(!perms.is_allowed("git")); // prefix is longer than command
+        assert!(!perms.is_allowed("git"));
     }
-
-    // ── run_bash (auto_approve mode) ──────────────────────────────────────────
 
     #[tokio::test]
     async fn run_bash_runs_simple_command() {
@@ -224,7 +217,6 @@ mod tests {
             auto_approve: true,
             ..Default::default()
         };
-        // Produce output so we get the "[exit code N]" prefix rather than an Err
         let result = run_bash("echo failing; exit 42", &mut perms, None, &sink)
             .await
             .unwrap();
@@ -242,7 +234,6 @@ mod tests {
             ..Default::default()
         };
         let result = run_bash("exit 1", &mut perms, None, &sink);
-        // exit 1 with no output → returns Err
         assert!(result.await.is_err());
     }
 

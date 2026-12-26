@@ -1,15 +1,3 @@
-//! Read-only tail/filter/paginate over this host's daemon log.
-//!
-//! `system.logs` reads `~/.orca/logs/daemon.log` from the END in bounded
-//! chunks so a 47 MB log never lands in memory. The verb is
-//! peer-dispatchable: `orca system logs --peer <host>` runs the same read on
-//! a remote host over the mesh, making it the enabling primitive for
-//! diagnosing a peer whose `system.detail` is failing.
-//!
-//! Paging goes backwards in time: `next_cursor` is the byte offset the
-//! returned window started at; pass it back as `cursor` to fetch the
-//! next-older window. `None` means the start of file was reached.
-
 use contract::config::{APP_DAEMON_JSONL_FILE, APP_LOGS_SUBDIR, APP_STATE_DIR};
 use derive_tool::orca_tool;
 use schemars::JsonSchema;
@@ -75,8 +63,6 @@ fn older_generation(base: &str, generation: u32) -> Option<LogCursor> {
     })
 }
 
-/// Best-effort log severity, ordered least → most severe for the
-/// minimum-level filter.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Level {
     Trace,
@@ -109,14 +95,11 @@ impl Level {
     }
 }
 
-/// Strip ANSI escape sequences (`ESC [ ... m` etc.) so a color-coded level
-/// token still matches.
 fn strip_ansi(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     let mut chars = line.chars();
     while let Some(c) = chars.next() {
         if c == '\u{1b}' {
-            // Consume until a letter (the final byte of a CSI/SGR sequence).
             for n in chars.by_ref() {
                 if n.is_ascii_alphabetic() {
                     break;
@@ -129,9 +112,6 @@ fn strip_ansi(line: &str) -> String {
     out
 }
 
-/// Best-effort severity of a log line. Matches the first uppercase level
-/// token the tracing fmt subscriber emits. `None` when no token is found
-/// (continuation / stack-trace lines pass level filters).
 fn parse_level(line: &str) -> Option<Level> {
     let clean = strip_ansi(line);
     for tok in clean.split(|c: char| !c.is_ascii_alphabetic()) {
@@ -150,10 +130,6 @@ fn parse_level(line: &str) -> Option<Level> {
 fn resolve_log_path(home: &std::path::Path) -> String {
     let home = home.display();
     let logs_dir = format!("{home}/{APP_STATE_DIR}/{APP_LOGS_SUBDIR}");
-    // The STRUCTURED log. This read `daemon.log` — the supervisor's
-    // stdout/stderr capture — which after the stream split holds only panics
-    // and early-boot output, so `system.logs` would have returned almost
-    // nothing.
     format!("{logs_dir}/{APP_DAEMON_JSONL_FILE}")
 }
 
@@ -214,21 +190,13 @@ pub struct LogsOutput {
     pub truncated: bool,
 }
 
-/// Result of scanning the file backwards from `end`.
 struct LogScan {
-    /// Raw lines (no trailing newline), oldest first.
     lines: Vec<String>,
-    /// Byte offset the scan started reading at (window start).
     start: u64,
-    /// True if the scan stopped on the byte cap rather than reaching enough
-    /// lines or the start of file.
     truncated: bool,
-    /// True if byte 0 was reached.
     hit_bof: bool,
 }
 
-/// Read backwards from `end` in [`CHUNK`] steps until `want` lines are held
-/// or `max_bytes` are scanned, whichever comes first.
 fn scan_backwards(
     file: &mut std::fs::File,
     end: u64,
@@ -261,8 +229,6 @@ fn scan_backwards(
         pos = chunk_start;
         scanned += step;
 
-        // Count complete lines currently buffered (newlines seen). Once we
-        // have more than `want` newlines the earliest full line is settled.
         let newlines = buf
             .iter()
             .fold(0_usize, |n, &b| n + usize::from(b == b'\n'));
@@ -273,18 +239,14 @@ fn scan_backwards(
 
     let hit_bof = pos == 0;
     let text = String::from_utf8_lossy(&buf);
-    // Trim a single leading partial line unless we reached BOF (then the
-    // first line is genuinely complete).
     let mut lines: Vec<String> = text.lines().map(ToOwned::to_owned).collect();
     if !hit_bof && !lines.is_empty() {
         lines.remove(0);
     }
 
-    // `start` is the offset of the first line we are keeping.
     let dropped_prefix = if hit_bof {
         0
     } else {
-        // Bytes up to and including the first newline were dropped.
         let kept_from = buf
             .iter()
             .position(|&b| b == b'\n')
@@ -379,11 +341,9 @@ fn system_logs(args: LogsArgs, ctx: &contract::ToolCtx) -> anyhow::Result<LogsOu
         })
         .collect();
 
-    // Keep only the last `tail` lines after filtering.
     let over = filtered.len().saturating_sub(tail);
     let lines: Vec<LogLine> = filtered.into_iter().skip(over).collect();
 
-    // `truncated` = hit the byte cap before satisfying `tail`.
     let truncated = scan.truncated && lines.len() < tail;
 
     let next_cursor = if scan.hit_bof {
@@ -426,9 +386,6 @@ mod tests {
 
     #[test]
     fn system_logs_reads_the_structured_log_not_the_stderr_capture() {
-        // After the stream split the supervisor's file holds only panics and
-        // early-boot output. Reading it would make `system.logs` return
-        // almost nothing on a healthy daemon.
         let p = resolve_log_path(std::path::Path::new("/home/orca"));
         assert!(
             p.ends_with("daemon.jsonl"),
@@ -462,30 +419,22 @@ mod tests {
 
     #[test]
     fn max_bytes_truncates_and_cursor_pages_older() {
-        // 200 lines of a fixed width; a tiny cap forces truncation.
         let all: Vec<String> = (0..200).map(|i| format!("row-{i:04}-padpadpad")).collect();
         let refs: Vec<&str> = all.iter().map(String::as_str).collect();
         let (_dir, path) = temp_log(&refs);
         let len = std::fs::metadata(&path).unwrap().len();
 
-        // Cap of 64 KiB is bigger than the file; use the min cap and a big
-        // tail so the cap is the binding limit. Each line ~20 bytes; 64 KiB
-        // covers all 200, so force with a manual small cap below MIN via the
-        // scanner directly.
         let cap = 256u64;
         let first = read_lines(&path, len, 5_000, cap);
         assert!(first.truncated);
         assert!(!first.hit_bof);
         assert!(first.start > 0);
-        // Newest line must be present in the first (EOF) window.
         assert_eq!(first.lines.last().unwrap(), "row-0199-padpadpad");
 
-        // Page older using the returned start as the next window end.
         let oldest_in_first = first.lines.first().unwrap().clone();
         let idx = all.iter().position(|l| *l == oldest_in_first).unwrap();
         let second = read_lines(&path, first.start, 5_000, cap);
         assert!(second.start < first.start);
-        // The older window must end just before the first window began.
         assert_eq!(second.lines.last().unwrap(), &all[idx - 1]);
     }
 

@@ -1,20 +1,13 @@
-// Plugin manifest install/remove helpers shared by the `MgmtService` impl, the
-// `/api/plugins` REST handler, and tests. Manifest parsing itself lives in
-// `db::plugin_manifest` so dial-time consumers (mcp client, plugin_creds sync)
-// share one parser.
 use anyhow::Result;
 use db::{self as db, plugin_manifest, plugins::PluginRow};
 use files::ops::expand_tilde;
 use std::path::Path;
 
-/// Public entry point: install a plugin from a manifest path.
-/// `instance_id` overrides the plugin's own id (for multi-instance scenarios).
 pub fn install_plugin(manifest_path: &str, instance_id: Option<&str>) -> Result<String> {
     let conn = db::open_default()?;
     install_manifest(&conn, manifest_path, instance_id)
 }
 
-/// Public entry point: remove a plugin and cascade-remove exclusive deps.
 pub fn remove_plugin(id: &str) -> Result<bool> {
     let conn = db::open_default()?;
     let deps = db::plugins::list_deps(&conn, id)?;
@@ -27,13 +20,6 @@ pub fn remove_plugin(id: &str) -> Result<bool> {
     db::plugins::remove(&conn, id)
 }
 
-/// Install a single plugin manifest into the DB.
-///
-/// - `instance_id_override`: use this id instead of the one declared in the toml.
-///   Enables multiple instances of the same plugin template (e.g. `atlassian@infra-a`
-///   and `atlassian@infra-b`) each with their own credentials and MCP connection.
-///
-/// Returns the instance id that was registered.
 fn install_manifest(
     conn: &rusqlite::Connection,
     manifest_path: &str,
@@ -78,7 +64,6 @@ fn install_manifest(
         abs_path
     );
 
-    // Recursively install uses, resolving paths relative to this manifest's directory.
     let manifest_dir = Path::new(&abs_path)
         .parent()
         .unwrap_or_else(|| Path::new("."));
@@ -88,7 +73,6 @@ fn install_manifest(
         } else {
             manifest_dir.join(&dep.path).to_string_lossy().into_owned()
         };
-        // Resolve the dep's base id from its manifest to build the default scoped id.
         let dep_base_id = peek_plugin_id(&dep_path).unwrap_or_else(|_| "plugin".to_owned());
         let dep_instance_id = dep
             .id
@@ -101,7 +85,6 @@ fn install_manifest(
     Ok(instance_id)
 }
 
-/// Parse a manifest just to read the plugin id, without full validation.
 fn peek_plugin_id(path: &str) -> Result<String> {
     let (m, _) = plugin_manifest::parse_path(path)?;
     Ok(m.plugin.id)
@@ -191,7 +174,6 @@ label = "Dashboard"
         assert_eq!(row.context_injection, "full");
         assert_eq!(row.nav_links.len(), 1);
 
-        // Transport stays in the manifest, not the row — re-parse to verify.
         let (m, _) = plugin_manifest::parse_path(&row.manifest_path).unwrap();
         let mcp = m.plugin.mcp.unwrap();
         assert_eq!(mcp.command, "node");

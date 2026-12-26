@@ -5,15 +5,12 @@ fn filenames() -> impl Iterator<Item = &'static str> {
     CONFIG_DOCS.files().filter_map(|f| f.path().to_str())
 }
 
-/// All embedded config doc filenames (e.g. `TOOL_RULES.md`, `plugin-schema.json`).
 pub fn list_filenames() -> Vec<String> {
     let mut names: Vec<String> = filenames().map(str::to_owned).collect();
     names.sort();
     names
 }
 
-/// All embedded config doc base names without extension (e.g. `TOOL_RULES`,
-/// `plugin-schema`). Useful for the CLI lister.
 #[must_use]
 pub fn list_basenames() -> Vec<String> {
     let mut names: Vec<String> = filenames()
@@ -27,11 +24,6 @@ pub fn list_basenames() -> Vec<String> {
     names
 }
 
-/// Read an embedded config doc by name. Tries (in order):
-///   1. `<name>.md`
-///   2. `<NAME>.md` (uppercase)
-///   3. `<name>.json`
-///   4. `<name>` (verbatim — for callers passing the full filename)
 #[must_use]
 pub fn get(name: &str) -> Option<String> {
     let candidates = [
@@ -60,7 +52,6 @@ mod tests {
 
     #[test]
     fn known_docs_present() {
-        // These are the agent-config docs we expect at minimum.
         for required in ["AGENTS", "RULES", "TOOL_RULES", "DELEGATION", "PERSONA"] {
             assert!(
                 get(required).is_some(),
@@ -83,7 +74,6 @@ mod tests {
 
     #[test]
     fn json_doc_resolvable() {
-        // plugin-schema.json should be reachable by basename.
         assert!(get("plugin-schema").is_some());
     }
 }

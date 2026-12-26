@@ -1,16 +1,3 @@
-//! `orca logs` — an interactive viewer for the daemon log.
-//!
-//! The daemon writes one JSON object per line to `~/.orca/logs/daemon.jsonl`.
-//! Reading it meant `tail -f | jq`, re-typing a filter expression every time
-//! the question changed, and selecting text with the mouse to copy a line —
-//! which in a wrapped terminal picks up the neighbouring lines too.
-//!
-//! So: levels and targets toggle live, search is incremental, and `y` copies
-//! the exact bytes of the focused line.
-//!
-//! The pure half (parse / filter / select) lives in [`model`] and is tested
-//! without a terminal; this module owns layout, keys, and the tty.
-
 pub mod model;
 
 use anyhow::{Context, Result};
@@ -28,37 +15,23 @@ use std::io::Write;
 use std::time::Duration;
 use utils::json::JsonRpcValue;
 
-/// How much of the tail to load. The log is unrotated and has reached 123 MB
-/// on this machine, so reading it whole is not an option.
 const DEFAULT_TAIL_BYTES: u64 = 8 * 1024 * 1024;
 
-/// Hard cap on retained records, oldest dropped first. Bounds memory on a
-/// follow session left running for days.
 const MAX_RECORDS: usize = 100_000;
 
-/// Redraw/poll cadence. Fast enough to feel live, slow enough that an idle
-/// viewer is not a busy loop.
 const TICK: Duration = Duration::from_millis(120);
 
-/// Below this the viewer cannot lay out its columns, and a terminal
-/// reporting 0x0 (no winsize) would otherwise render a blank screen and exit
-/// 0 — a silent no-op the operator cannot diagnose.
 const MIN_COLS: u16 = 40;
 const MIN_ROWS: u16 = 8;
 
-/// Can the viewer lay itself out at this size? Pure so the rule is tested
-/// rather than restated.
 const fn usable_size(cols: u16, rows: u16) -> bool {
     cols >= MIN_COLS && rows >= MIN_ROWS
 }
 
-/// Which overlay, if any, is up.
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Overlay {
     None,
-    /// Target mute menu.
     Targets,
-    /// Full record, pretty-printed, for reading and manual selection.
     Detail,
     Help,
     Search,
@@ -68,16 +41,11 @@ struct App {
     path: std::path::PathBuf,
     records: Vec<Record>,
     filters: Filters,
-    /// Index into the VISIBLE list, not into `records`.
     selected: usize,
-    /// Pinned to the newest line, and new lines keep it there.
     follow: bool,
     overlay: Overlay,
-    /// Selection within the target menu.
     target_sel: usize,
-    /// Byte offset we have consumed up to, for the follow tail.
     read_to: u64,
-    /// Transient line shown in the status bar (copy confirmations, errors).
     flash: Option<String>,
     should_quit: bool,
 }
@@ -87,7 +55,6 @@ impl App {
         visible(&self.records, &self.filters)
     }
 
-    /// The record under the cursor, if the filtered view is non-empty.
     fn focused(&self) -> Option<&Record> {
         let v = self.visible();
         v.get(self.selected).and_then(|&i| self.records.get(i))
@@ -106,9 +73,6 @@ impl App {
             self.selected.saturating_add(step)
         }
         .min(last);
-        // Any upward move means the operator is reading history, not watching
-        // the tail; silently yanking them back to the bottom on the next line
-        // is the single most irritating thing a log viewer can do.
         if delta < 0 {
             self.follow = false;
         }
@@ -128,13 +92,6 @@ impl App {
     }
 }
 
-/// Copy via OSC 52, which asks the TERMINAL to set the clipboard.
-///
-/// Deliberately not a clipboard crate: the daemon log is most often read over
-/// SSH, where a host-side clipboard API writes to a clipboard nobody is
-/// looking at. OSC 52 travels the tty back to the operator's own machine.
-/// Returns false when the terminal ignores it — we cannot detect that, so the
-/// status line says "sent to terminal", not "copied".
 fn osc52_copy(text: &str) -> std::io::Result<()> {
     use base64::Engine as _;
     let payload = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
@@ -150,13 +107,10 @@ fn level_style(level: Option<&str>) -> Style {
         Some("INFO") => Style::default().fg(Color::Green),
         Some("DEBUG") => Style::default().fg(Color::Blue),
         Some("TRACE") => Style::default().fg(Color::DarkGray),
-        // No level parsed — a panic or raw stderr. Make it loud rather than dim.
         _ => Style::default().fg(Color::Magenta),
     }
 }
 
-/// Trim a `module::path::like::this` to its last two segments so the target
-/// column stays narrow without becoming ambiguous.
 fn short_target(t: &str) -> String {
     let parts: Vec<&str> = t.split("::").collect();
     parts
@@ -191,8 +145,6 @@ fn draw_toggles(f: &mut Frame<'_>, area: Rect, app: &App) {
     let mut spans = vec![Span::styled(" ", Style::default())];
     for (i, lvl) in LEVELS.iter().enumerate() {
         let on = app.filters.level_enabled(lvl);
-        // The number key that toggles it is part of the label, so the binding
-        // is discoverable without opening help.
         let label = format!(" {}:{} ", i + 1, lvl);
         let style = if on {
             level_style(Some(lvl)).add_modifier(Modifier::REVERSED)
@@ -282,7 +234,6 @@ fn draw_status(f: &mut Frame<'_>, area: Rect, app: &App) {
     f.render_widget(Paragraph::new(Line::from(Span::styled(text, style))), area);
 }
 
-/// Centered box `pct_x` × `pct_y` of the screen.
 fn centered(pct_x: u16, pct_y: u16, r: Rect) -> Rect {
     let [_, middle, _] = Layout::default()
         .direction(Direction::Vertical)
@@ -363,9 +314,6 @@ fn pretty_record(r: &Record) -> String {
 }
 
 fn draw_help(f: &mut Frame<'_>) {
-    // 90% tall, and the text is kept to 14 lines: at 70% on a standard 24-row
-    // terminal the overlay clipped before the OSC 52 note — the one caveat a
-    // user actually needs. A help pane that hides the caveat is worse than none.
     let area = centered(64, 90, f.area());
     f.render_widget(Clear, area);
     let text = "\
@@ -394,7 +342,6 @@ fn draw_help(f: &mut Frame<'_>) {
     );
 }
 
-/// Load the tail of the log, newest `DEFAULT_TAIL_BYTES`.
 fn load_tail(path: &std::path::Path, bytes: u64) -> Result<(Vec<Record>, u64)> {
     use std::io::{Read, Seek, SeekFrom};
     let mut f =
@@ -407,29 +354,23 @@ fn load_tail(path: &std::path::Path, bytes: u64) -> Result<(Vec<Record>, u64)> {
     f.take(len - start).read_to_end(&mut raw)?;
     buf.push_str(&String::from_utf8_lossy(&raw));
     let mut lines: Vec<&str> = buf.lines().collect();
-    // A mid-file start almost certainly lands inside a line; drop the shard.
     if start > 0 && !lines.is_empty() {
         lines.remove(0);
     }
     Ok((lines.into_iter().map(Record::parse).collect(), len))
 }
 
-/// Read whatever has been appended since `from`.
 fn read_appended(path: &std::path::Path, from: u64) -> Result<(Vec<Record>, u64)> {
     use std::io::{Read, Seek, SeekFrom};
     let mut f = std::fs::File::open(path)?;
     let len = f.metadata()?.len();
     if len <= from {
-        // Truncated or rotated underneath us: start over from the new end
-        // rather than seeking past EOF forever.
         return Ok((Vec::new(), if len < from { len } else { from }));
     }
     f.seek(SeekFrom::Start(from))?;
     let mut raw = Vec::new();
     f.take(len - from).read_to_end(&mut raw)?;
     let text = String::from_utf8_lossy(&raw);
-    // Only consume through the last newline; a partially-written final line is
-    // left for the next tick rather than parsed in half.
     let consumed = text.rfind('\n').map_or(0, |i| i + 1);
     let recs = text
         .get(..consumed)
@@ -634,7 +575,6 @@ fn copy_view(app: &mut App) {
     ));
 }
 
-/// Run the viewer. Blocks until the operator quits.
 pub fn run(path: std::path::PathBuf, tail_bytes: Option<u64>) -> Result<()> {
     let (records, read_to) = load_tail(&path, tail_bytes.unwrap_or(DEFAULT_TAIL_BYTES))?;
 
@@ -651,11 +591,6 @@ pub fn run(path: std::path::PathBuf, tail_bytes: Option<u64>) -> Result<()> {
         should_quit: false,
     };
 
-    // A terminal that reports no usable size renders an EMPTY alternate
-    // screen and then exits 0 — the operator sees a blank flash and no
-    // explanation, which is indistinguishable from the command doing nothing.
-    // Refuse up front with a reason instead. Measured: a pty with no winsize
-    // produced exactly that silent blank.
     let (cols, rows) = crossterm::terminal::size().unwrap_or((0, 0));
     if !usable_size(cols, rows) {
         anyhow::bail!(
@@ -673,8 +608,6 @@ pub fn run(path: std::path::PathBuf, tail_bytes: Option<u64>) -> Result<()> {
 
     let result = event_loop(&mut term, &mut app);
 
-    // Restore the terminal on EVERY path, including the error one. A viewer
-    // that leaves raw mode on after a panic hands back an unusable shell.
     crossterm::terminal::disable_raw_mode()?;
     crossterm::execute!(
         term.backend_mut(),
@@ -684,25 +617,18 @@ pub fn run(path: std::path::PathBuf, tail_bytes: Option<u64>) -> Result<()> {
     result
 }
 
-// Concrete in the backend rather than generic: ratatui 0.30's associated
-// `Backend::Error` is unconstrained, so `?` on a generic backend cannot prove
-// the Send + Sync that `anyhow` needs.
 fn event_loop(term: &mut Terminal<CrosstermBackend<std::io::Stdout>>, app: &mut App) -> Result<()> {
     loop {
         term.draw(|f| draw(f, app))?;
         if event::poll(TICK)?
             && let Event::Key(key) = event::read()?
+            && key.kind == KeyEventKind::Press
         {
-            // Windows reports press AND release; acting on both double-fires.
-            if key.kind == KeyEventKind::Press {
-                handle_key(app, key);
-            }
+            handle_key(app, key);
         }
         if app.should_quit {
             return Ok(());
         }
-        // Tail whether or not we are following — pausing freezes the VIEW, not
-        // the ingest, so resuming with G shows what happened meanwhile.
         let (new, read_to) =
             read_appended(&app.path, app.read_to).unwrap_or((Vec::new(), app.read_to));
         app.read_to = read_to;
@@ -743,15 +669,8 @@ mod tests {
         handle_key(app, KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
     }
 
-    // ── What the viewer actually draws ───────────────────────────────────
-    //
-    // ratatui's TestBackend renders into an in-memory buffer, so the layout
-    // is asserted without a tty. This is the only way these paths get
-    // exercised at all: the real backend needs a terminal, and CI has none.
-
     use ratatui::backend::TestBackend;
 
-    /// Render one frame of `app` into an 80x20 buffer and return it as text.
     fn render(app: &mut App) -> String {
         let mut term = Terminal::new(TestBackend::new(100, 20)).unwrap();
         term.draw(|f| draw(f, app)).unwrap();
@@ -776,15 +695,9 @@ mod tests {
 
     #[test]
     fn a_terminal_too_small_to_draw_is_refused_with_a_reason() {
-        // The failure this prevents: a terminal reporting 0x0 entered the
-        // alternate screen, drew nothing, and exited 0 — a blank flash the
-        // operator cannot tell from the command doing nothing at all.
-        // Measured under a pty with no winsize before the guard existed.
         for (c, r) in [(0, 0), (20, 20), (120, 2), (39, 50)] {
             assert!(!usable_size(c, r), "{c}x{r} must be refused");
         }
-        // And an ordinary terminal is not refused — a guard that rejects a
-        // real window would be a worse bug than the blank screen.
         for (c, r) in [(80, 24), (120, 30), (40, 8)] {
             assert!(usable_size(c, r), "{c}x{r} must be allowed");
         }
@@ -806,7 +719,6 @@ mod tests {
         let out = render(&mut sample_app());
         assert!(out.contains("03:08:35"), "time column:\n{out}");
         assert!(out.contains("WARN"), "level column:\n{out}");
-        // Shortened to the last two segments, which is what fits the column.
         assert!(out.contains("serve::middleware"), "target column:\n{out}");
         assert!(out.contains("cookie session stale"), "message:\n{out}");
     }
@@ -824,7 +736,7 @@ mod tests {
     fn the_filtered_marker_appears_only_once_something_is_hidden() {
         let mut app = sample_app();
         assert!(!render(&mut app).contains("FILTERED"));
-        press(&mut app, '1'); // mute ERROR
+        press(&mut app, '1');
         assert!(
             render(&mut app).contains("FILTERED"),
             "a narrowed view must say so, or it reads as a quiet system"
@@ -846,7 +758,7 @@ mod tests {
         let out = render(&mut app);
         assert!(out.contains("orca::serve::middleware"), "{out}");
         assert!(out.contains("[x]"), "enabled targets are checked:\n{out}");
-        press(&mut app, ' '); // mute the focused (noisiest) target
+        press(&mut app, ' ');
         let out = render(&mut app);
         assert!(out.contains("[ ]"), "muting must show:\n{out}");
     }
@@ -857,7 +769,6 @@ mod tests {
         app.selected = 0;
         handle_key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         let out = render(&mut app);
-        // Pretty-printed means one field per line, not the compact source.
         assert!(out.contains("\"level\""), "{out}");
         assert!(out.contains("record"), "the overlay is titled:\n{out}");
     }
@@ -866,7 +777,6 @@ mod tests {
     fn help_lists_the_copy_keys_on_a_standard_terminal() {
         let mut app = sample_app();
         press(&mut app, '?');
-        // 80x24 is the floor worth supporting; the caveat must survive it.
         let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
         term.draw(|f| draw(f, &mut app)).unwrap();
         let buf = term.backend().buffer().clone();
@@ -900,8 +810,6 @@ mod tests {
 
     #[test]
     fn an_empty_view_renders_without_panicking() {
-        // Filter everything out: the list, the selection and the detail pane
-        // all have to cope with nothing to show.
         let mut app = sample_app();
         app.filters.search = "no-line-contains-this".into();
         app.filters.show_unlevelled = false;
@@ -937,7 +845,6 @@ mod tests {
 
     #[test]
     fn typing_in_search_does_not_trigger_commands() {
-        // The bug this prevents: '/' then typing "query" would hit 'q' = quit.
         let mut app = app_with(&[r#"{"level":"INFO","message":"a"}"#]);
         press(&mut app, '/');
         for c in "query".chars() {
@@ -967,7 +874,6 @@ mod tests {
         std::fs::write(&p, "{\"message\":\"one\"}\n{\"message\":\"par").unwrap();
         let (recs, to) = read_appended(&p, 0).unwrap();
         assert_eq!(recs.len(), 1, "the half-written line must wait");
-        // Finish the line; the next read picks it up whole.
         std::fs::write(&p, "{\"message\":\"one\"}\n{\"message\":\"partial\"}\n").unwrap();
         let (recs2, _) = read_appended(&p, to).unwrap();
         assert_eq!(recs2.len(), 1);
@@ -979,7 +885,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("d.jsonl");
         std::fs::write(&p, "{\"message\":\"a\"}\n").unwrap();
-        // Truncate: the new file is shorter than where we had read to.
         let (_, _) = read_appended(&p, 0).unwrap();
         std::fs::write(&p, "").unwrap();
         let (recs, to) = read_appended(&p, 9999).unwrap();
@@ -993,7 +898,6 @@ mod tests {
         let p = dir.path().join("d.jsonl");
         let body = "{\"message\":\"old\"}\n{\"message\":\"new\"}\n";
         std::fs::write(&p, body).unwrap();
-        // A window smaller than the file starts mid-line.
         let (recs, _) = load_tail(&p, 20).unwrap();
         assert!(
             recs.iter().all(|r| !r.raw.starts_with("essage")),
@@ -1011,7 +915,6 @@ mod tests {
     #[test]
     fn osc52_wraps_the_payload_in_the_clipboard_escape() {
         use base64::Engine as _;
-        // The encoding is what the terminal reads; assert the shape we emit.
         let encoded = base64::engine::general_purpose::STANDARD.encode(b"hello");
         assert_eq!(encoded, "aGVsbG8=");
     }

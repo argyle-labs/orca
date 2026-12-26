@@ -1,32 +1,19 @@
-//! Minisign verification of plugin release binaries.
-//!
-//! Release CI signs every plugin asset with the trusted comment
-//! `plugin=<name> version=<v> sha256=<hex>`. The signature covers that comment,
-//! so a valid signature binds the binary's bytes to the plugin name it was
-//! released as; a correctly signed binary of another plugin is refused.
-
 use anyhow::{Context, Result, bail, ensure};
 use minisign_verify::{PublicKey, Signature};
 
-/// The argyle-labs plugin release key (key id AA954BEC52A1AED5), the same key
-/// as `keys/plugin-release.pub` in the shared CI repo.
 const ARGYLE_LABS_PLUGIN_KEY: &str = "RWTVrqFS7EuVqssBkmxckIHagYOZcLz4beDvFcAxtiDSqqVvl3fjobl4";
 
-/// Base64 minisign public keys a plugin signature may verify against.
 #[must_use]
 pub const fn trusted_keys() -> &'static [&'static str] {
     &[ARGYLE_LABS_PLUGIN_KEY]
 }
 
-/// What a verified signature attests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignedPlugin {
     pub version: String,
     pub sha256: String,
 }
 
-/// Verify `minisig` over `bytes` against any of `keys`, then check its trusted
-/// comment names `expected_name` and carries the sha256 of `bytes`.
 pub fn verify(
     bytes: &[u8],
     minisig: &str,

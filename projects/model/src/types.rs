@@ -1,9 +1,5 @@
-//! LLM backend types — message history, backend response, stop conditions.
-
 use contract::{ToolCall, ToolResult};
 
-/// Canonical internal message representation.
-/// Each backend converts to/from its own wire format.
 #[derive(Debug, Clone)]
 pub enum Message {
     User {
@@ -24,7 +20,6 @@ impl Message {
     }
 }
 
-/// What a backend returns after a full (streamed) response.
 #[derive(Debug, Clone, Default)]
 pub struct BackendResponse {
     pub text: String,
@@ -34,7 +29,6 @@ pub struct BackendResponse {
     pub stop_reason: StopReason,
 }
 
-/// Why the model stopped generating.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Copy)]
 pub enum StopReason {
     #[default]

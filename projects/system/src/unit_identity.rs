@@ -2,8 +2,6 @@ use anyhow::Result;
 use plugin_toolkit::endpoint_resource;
 use utils::id::Id;
 
-/// One `natural_key -> uuidv7` binding. `name` (PK) is the natural key; `uuid`
-/// is the minted canonical identity, stored as its hyphenated string form.
 #[endpoint_resource(
     plugin = "unit.identity",
     table = "unit_identities",
@@ -11,13 +9,10 @@ use utils::id::Id;
 )]
 pub struct UnitIdentity {
     pub name: String,
-    /// The canonical identity: a uuidv7, hyphenated string form.
     pub uuid: String,
     pub enabled: bool,
 }
 
-/// Resolve `natural_key` to its canonical uuidv7, minting one (time-ordered) on
-/// first sight and persisting the binding so it is stable forever after.
 pub fn resolve_or_mint(natural_key: &str) -> Result<Id> {
     bind(natural_key, Id::mint())
 }
@@ -289,7 +284,6 @@ mod tests {
             let a = resolve_or_mint("cluster:a/lxc/100").expect("mint");
             let b = resolve_or_mint("cluster:a/lxc/100").expect("resolve");
             assert_eq!(a, b, "the same natural key must resolve to the same uuid");
-            // uuidv7 (version nibble == 7).
             assert!(utils::id::is_uuidv7(a.as_str()), "identity must be uuidv7");
         });
     }

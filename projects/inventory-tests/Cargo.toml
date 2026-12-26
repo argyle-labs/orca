@@ -5,12 +5,6 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
-# Sibling test-only crate that links every #[orca_tool] bucket and verifies
-# the inventory graph end-to-end. Lives in its own crate so it can dev-dep
-# every domain crate at once without any one of them having to dev-dep the
-# others (which would link a bucket twice — once as the lib under test, once
-# transitively — duplicating every inventory::submit! and panicking
-# orca_dispatch::cache() with "duplicate tool name").
 
 [lib]
 name = "inventory_tests"
@@ -33,7 +27,6 @@ async-trait = { workspace = true }
 tempfile = { workspace = true }
 utils = { workspace = true, features = ["test-scope"] }
 
-# Link every bucket so its inventory::submit! statics are pulled in.
 agents = { workspace = true, default-features = true }
 auth = { workspace = true }
 plugins = { workspace = true }
@@ -60,7 +53,6 @@ containers = { workspace = true }
 dev = { workspace = true }
 mcp = { workspace = true }
 plugin-toolkit = { workspace = true, features = ["tools"] }
-# `spec.detail` is an #[orca_tool] hosted in the server crate itself.
 orca = { workspace = true }
 
 [lints]

@@ -2,7 +2,6 @@ use anyhow::{Result, bail};
 use std::fmt::Write as _;
 use std::path::Path;
 
-/// Find files matching a glob pattern under an optional base directory.
 pub fn glob_files(pattern: &str, base: Option<&str>) -> Result<String> {
     let full_pattern = base.map_or_else(|| pattern.to_owned(), |b| format!("{b}/{pattern}"));
 
@@ -37,7 +36,6 @@ pub fn grep_content(pattern: &str, path: &str, case_insensitive: bool) -> Result
         return Ok(format!("no matches for '{pattern}' in {path}"));
     }
 
-    // Limit output to 200 lines to avoid context explosion
     let total = results.len();
     results.truncate(200);
     let mut out = results.join("\n");
@@ -53,7 +51,6 @@ fn search_file(
     case_insensitive: bool,
     results: &mut Vec<String>,
 ) -> Result<()> {
-    // Skip binary-looking files and very large files
     let meta = std::fs::metadata(path)?;
     if meta.len() > 10_000_000 {
         return Ok(());
@@ -93,7 +90,6 @@ fn search_dir(
     entries.sort_by_key(std::fs::DirEntry::path);
     for entry in entries {
         let path = entry.path();
-        // Skip hidden dirs and common noise dirs
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         if name.starts_with('.') || name == "target" || name == "node_modules" {
             continue;
@@ -104,7 +100,7 @@ fn search_dir(
             search_dir(&path, pattern, case_insensitive, results)?;
         }
         if results.len() > 500 {
-            break; // safety cap
+            break;
         }
     }
     Ok(())
@@ -121,8 +117,6 @@ mod tests {
         fs::write(&p, content).unwrap();
         p
     }
-
-    // ── glob_files ────────────────────────────────────────────────────────────
 
     #[test]
     fn glob_files_finds_matching_files() {
@@ -162,8 +156,6 @@ mod tests {
         );
     }
 
-    // ── grep_content ──────────────────────────────────────────────────────────
-
     #[test]
     fn grep_content_finds_match_in_file() {
         let dir = tempdir().unwrap();
@@ -186,7 +178,6 @@ mod tests {
         let p = write(dir.path(), "a.txt", "Hello World");
         let result = grep_content("hello", p.to_str().unwrap(), true).unwrap();
         assert!(result.contains("Hello World"), "got: {result}");
-        // Case-sensitive should NOT match
         let result2 = grep_content("hello", p.to_str().unwrap(), false).unwrap();
         assert!(
             result2.contains("no matches"),

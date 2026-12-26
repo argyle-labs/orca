@@ -1,5 +1,3 @@
-//! Auth domain — unified surface for credential management across providers.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -9,8 +7,6 @@ use rand::Rng;
 use utils::hash;
 
 const ANTHROPIC_KEY: &str = "anthropic_api_key";
-
-// ── Shared rows ─────────────────────────────────────────────────────────────
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct AuthProviderStatus {
@@ -190,8 +186,6 @@ async fn auth_session_create(
     }
 }
 
-// ── API tokens (REST/MCP bearer auth, local-host scope) ─────────────────────
-
 #[derive::snake_aliases]
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -296,9 +290,6 @@ pub struct TokenRevokeOutput {
     pub revoked: bool,
 }
 
-/// Validate a token `role` string. Pure decision extracted from
-/// [`auth_token_create`] so the accept/reject branch is unit-testable
-/// without a DB.
 fn validate_token_role(role: &str) -> anyhow::Result<()> {
     if !matches!(role, "admin" | "read") {
         bail!("role must be 'admin' or 'read', got '{role}'");
@@ -306,18 +297,12 @@ fn validate_token_role(role: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Derive `(plaintext, token_hash)` from 16 random bytes. `orca_` prefix keeps
-/// tokens self-identifying in logs/secret-scanners. Pure given the byte input
-/// so the format + hashing is unit-testable without an RNG.
 fn mint_token(raw: &[u8]) -> (String, String) {
     let plaintext = format!("orca_{}", hash::hex_encode(raw));
     let token_hash = hash::sha256_hex(plaintext.as_bytes());
     (plaintext, token_hash)
 }
 
-/// Compute the RFC3339 expiry from a base instant and an optional day count.
-/// `None` days = never expires. Extracted from [`auth_token_create`] so the
-/// expiry math is testable with an injected `base` instead of `now()`.
 fn compute_expires_at(base: utils::time::Timestamp, days: Option<u32>) -> Option<String> {
     let days = days?;
     Some(
@@ -326,8 +311,6 @@ fn compute_expires_at(base: utils::time::Timestamp, days: Option<u32>) -> Option
     )
 }
 
-/// A caller may only mint tokens at or below its own tier, otherwise a token
-/// becomes a privilege-escalation path.
 fn check_role_within_caller(requested: &str, caller_role: &str) -> anyhow::Result<()> {
     if contract::roles::role_rank(requested) > contract::roles::role_rank(caller_role) {
         return Err(contract::OrcaError::forbidden(contract::refusal::deny(
@@ -362,10 +345,6 @@ fn auth_token_create(
     let now = utils::time::now_rfc3339();
     let expires_at = compute_expires_at(utils::time::now(), args.expires_in_days);
 
-    // Bind the new token to the authenticated operator so later bearer-auth
-    // requests resolve to a real user (S4 of [[project-remote-exec-full-fix]]).
-    // The bootstrap path (first token, no auth yet) has no caller → user_id
-    // is NULL and that token authenticates only locally.
     let caller_user_id = ctx.relay_caller().map(|c| c.user_id);
     let conn = db::open_default()?;
     crate::api_tokens::insert(
@@ -441,16 +420,6 @@ fn auth_token_delete(
     Ok(TokenRevokeOutput { revoked })
 }
 
-// Hex / sha helpers used to live here; replaced by utils::hash::*.
-
-// ── Operator login (CLI / MCP-stdio) ────────────────────────────────────────
-//
-// Replaces the implicit `first_admin` ambient-identity fallback on the CLI
-// and MCP-stdio surfaces (see [[project-orca-login-local-auth]]). The
-// session id is held in `$ORCA_HOME/session` (mode 0600) and the row of
-// record lives in the existing `sessions` table so revoke / password-reset
-// flows work uniformly. 24h sliding expiry — see `resolve_host_operator` in
-// `server/src/mcp/mod.rs`, which slides on each authenticated call.
 pub const CLI_SESSION_TTL_SECS: u64 = 24 * 60 * 60;
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
@@ -495,15 +464,6 @@ pub struct LoginOutput {
     pub expires_at: String,
 }
 
-// `role = "any"`: login is how an operator ACQUIRES a role, so it cannot itself
-// require one — the default-deny (`admin`) made `auth.login` unreachable on the
-// tool surface (CLI creds / MCP / REST), leaving the browser signin route as the
-// only working path. The handler self-validates credentials and throttles, and
-// the REST middleware only lets this verb through unauthenticated from loopback
-// (remote login uses `/api/auth/web/signin`, which throttles per real IP).
-// Not execute-gated: a login cannot be planned. There is no "what would
-// change" to show an operator — the act of authenticating IS the call, and a
-// dry-run that returns a plan instead of a session just breaks sign-in (#636).
 #[orca_tool(
     id = "dfcaa69e-53cd-7a20-9814-2f3cdf723297",
     domain = "auth",
@@ -525,8 +485,6 @@ fn auth_login(
     let password = password
         .as_deref()
         .ok_or_else(|| anyhow::anyhow!("password required"))?;
-    // Throttle on the CLI path too: same IP-bucket as REST signin keeps brute
-    // force from sneaking in via a local invocation loop.
     let ip = "127.0.0.1";
 
     let conn = db::open_default()?;
@@ -540,7 +498,6 @@ fn auth_login(
 
     let session_path = ctx.config.app_dir.join("session");
 
-    // Single-session model: revoke any previous CLI session for this host.
     if let Ok(prev) = std::fs::read_to_string(&session_path) {
         let prev = prev.trim();
         if !prev.is_empty() {
@@ -598,16 +555,10 @@ const _: () = {
             if peer.is_none() && args.username.is_none() && args.password.is_none() {
                 use ::std::io::IsTerminal;
                 if ::std::io::stdin().is_terminal() {
-                    // Interactive terminal login — prompt for username + hidden
-                    // password. Works without a web UI (the browser flow needs
-                    // the peacock signin page). The populated creds fall through
-                    // to the local-daemon dispatch below, which the middleware
-                    // now allows unauthenticated from loopback.
                     let (u, p) = prompt_login_credentials()?;
                     args.username = Some(u);
                     args.password = Some(p);
                 } else {
-                    // No TTY to prompt on — fall back to the browser signin flow.
                     browser_login_flow(&::tool_registry::cli::DaemonEndpoint::for_ctx(&ctx))
                         .await?;
                     return Ok(());
@@ -641,10 +592,6 @@ const _: () = {
     }
 };
 
-/// Prompt the operator for a username and a hidden password on an interactive
-/// terminal. Used by `orca auth login` with no args when stdin is a TTY, so the
-/// CLI works without a browser / web UI plugin. The password is read with echo
-/// disabled via `rpassword`.
 pub(crate) fn say(line: &str) -> std::io::Result<()> {
     use std::io::Write as _;
     writeln!(std::io::stdout().lock(), "{line}")
@@ -737,8 +684,6 @@ pub struct LogoutOutput {
     pub revoked: bool,
 }
 
-// Not execute-gated, for the same reason as `login`, and because refusing to
-// revoke a session until a second opt-in arrives is a security footgun.
 #[orca_tool(
     id = "21d8cb08-6e45-7525-929b-176fce4d23bc",
     domain = "auth",
@@ -791,8 +736,6 @@ mod tests {
     #[test]
     fn auth_and_pki_writes_are_not_data_mutations() {
         use contract::OrcaToolDef;
-        // DATA_MUTATION would let a non-admin `can_mutate` caller through.
-        // `auth.login` is role "any", so the flag never widens it.
         const { assert!(!<AuthSessionCreate as OrcaToolDef>::DATA_MUTATION) };
         const { assert!(!<AuthSessionDelete as OrcaToolDef>::DATA_MUTATION) };
         const { assert!(!<AuthTokenCreate as OrcaToolDef>::DATA_MUTATION) };
@@ -800,8 +743,6 @@ mod tests {
         const { assert!(!<AuthLogout as OrcaToolDef>::DATA_MUTATION) };
         const { assert!(!<crate::pki::PkiCreate as OrcaToolDef>::DATA_MUTATION) };
     }
-
-    // ── validate_token_role ─────────────────────────────────────────────────
 
     #[test]
     fn validate_token_role_accepts_admin_and_read() {
@@ -819,15 +760,13 @@ mod tests {
         }
     }
 
-    // ── mint_token ──────────────────────────────────────────────────────────
-
     #[test]
     fn mint_token_has_orca_prefix_and_32_hex_body() {
         let raw = [0u8; 16];
         let (plaintext, _hash) = mint_token(&raw);
         assert!(plaintext.starts_with("orca_"));
         let body = plaintext.strip_prefix("orca_").unwrap();
-        assert_eq!(body.len(), 32); // 16 bytes → 32 hex chars
+        assert_eq!(body.len(), 32);
         assert!(body.chars().all(|c| c.is_ascii_hexdigit()));
         assert_eq!(body, "00000000000000000000000000000000");
     }
@@ -840,10 +779,8 @@ mod tests {
         ];
         let (plaintext, token_hash) = mint_token(&raw);
         assert_eq!(plaintext, "orca_0123456789abcdeffedcba9876543210");
-        // Hash is sha256 over the *plaintext* bytes, not the raw bytes.
         assert_eq!(token_hash, hash::sha256_hex(plaintext.as_bytes()));
         assert_eq!(token_hash.len(), 64);
-        // Determinism: same input → same output.
         let (p2, h2) = mint_token(&raw);
         assert_eq!((plaintext, token_hash), (p2, h2));
     }
@@ -855,10 +792,7 @@ mod tests {
         assert_ne!(h_a, h_b);
     }
 
-    // ── compute_expires_at ──────────────────────────────────────────────────
-
     fn base() -> Timestamp {
-        // 2021-01-01T00:00:00Z
         Timestamp::from_unix_seconds(1_609_459_200).unwrap()
     }
 
@@ -881,7 +815,6 @@ mod tests {
 
     #[test]
     fn compute_expires_at_zero_days_is_base_instant() {
-        // A 0-day expiry maps to the base instant itself (edge, but well-defined).
         let got = compute_expires_at(base(), Some(0)).unwrap();
         assert_eq!(got, "2021-01-01T00:00:00Z");
     }
@@ -892,8 +825,6 @@ mod tests {
         let parsed = Timestamp::parse_rfc3339(&got).unwrap();
         assert_eq!(parsed.unix_seconds(), 1_609_459_200 + 7 * 86_400);
     }
-
-    // ── serde round-trips of the wire rows ──────────────────────────────────
 
     #[test]
     fn api_token_summary_omits_none_options_and_defaults_can_mutate() {
@@ -910,7 +841,6 @@ mod tests {
         assert!(v.get("last_used_at").is_none());
         assert!(v.get("expires_at").is_none());
         assert_eq!(v["canMutate"], serde_json::json!(false));
-        // can_mutate defaults to false when absent on the wire.
         let back: ApiTokenSummary = serde_json::from_value(serde_json::json!({
             "id": "t1", "name": "ci", "role": "read",
             "createdAt": "2021-01-01T00:00:00Z"
@@ -970,8 +900,6 @@ mod tests {
         assert_eq!(CLI_SESSION_TTL_SECS, 86_400);
     }
 
-    // ── serde: string-level round-trips (no serde_json::Value) ──────────────
-
     #[test]
     fn auth_provider_status_skips_none_identity_in_json() {
         let s = serde_json::to_string(&AuthProviderStatus {
@@ -1029,11 +957,9 @@ mod tests {
 
     #[test]
     fn auth_login_args_key_optional_and_skipped_when_none() {
-        // `key` absent on the wire deserializes to None.
         let a: AuthLoginArgs = serde_json::from_str("{\"provider\":\"github\"}").unwrap();
         assert_eq!(a.provider, "github");
         assert_eq!(a.key, None);
-        // and a None key is omitted on re-serialization.
         let s = serde_json::to_string(&a).unwrap();
         assert!(!s.contains("key"), "None key must be omitted: {s}");
     }
@@ -1098,7 +1024,6 @@ mod tests {
 
     #[test]
     fn token_list_args_camel_case_and_defaults() {
-        // camelCase rename + `default` container attr: empty object is valid.
         let empty: TokenListArgs = serde_json::from_str("{}").unwrap();
         assert_eq!(empty.limit, None);
         assert_eq!(empty.cursor, None);
@@ -1175,8 +1100,6 @@ mod tests {
         let back: LogoutOutput = serde_json::from_str("{\"revoked\":false}").unwrap();
         assert!(!back.revoked);
     }
-
-    // ── async error branches that bail before any DB / network access ────────
 
     fn test_ctx() -> contract::ToolCtx {
         use contract::config::Config;
@@ -1272,12 +1195,6 @@ mod tests {
         assert!(err.contains("password required"), "{err}");
     }
 
-    // ── DB-backed happy paths (task-local db via `with_db_path`) ─────────────
-    //
-    // `with_db_path` scopes an ephemeral unencrypted SQLite file for every
-    // `db::open_default()` inside the future — async-safe and race-free, so no
-    // process-global env mutation and no serialization needed.
-
     fn temp_db() -> (tempfile::TempDir, std::path::PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("orca.db");
@@ -1289,14 +1206,12 @@ mod tests {
         use contract::OrcaTool;
         let (_dir, path) = temp_db();
         db::with_db_path(path, async {
-            // Empty host lists nothing.
             let empty = AuthTokenList::run(TokenListArgs::default(), &test_ctx())
                 .await
                 .unwrap();
             assert!(empty.tokens.is_empty());
             assert_eq!(empty.total, Some(0));
 
-            // Mint a token — plaintext is returned exactly once, self-identifying.
             let created = AuthTokenCreate::run(
                 TokenCreateArgs {
                     name: "ci-runner".into(),
@@ -1312,7 +1227,6 @@ mod tests {
             assert_eq!(created.name, "ci-runner");
             assert_ne!(created.id, "");
 
-            // It now shows up in the list with the fields we set.
             let listed = AuthTokenList::run(TokenListArgs::default(), &test_ctx())
                 .await
                 .unwrap();
@@ -1326,7 +1240,6 @@ mod tests {
             assert!(row.last_used_at.is_none());
             assert!(row.expires_at.is_none());
 
-            // Revoke it — true the first time, false when already gone.
             let revoked = AuthTokenDelete::run(
                 TokenRevokeArgs {
                     id: created.id.parse().unwrap(),
@@ -1369,7 +1282,6 @@ mod tests {
             .to_string();
             assert!(err.contains("role must be 'admin' or 'read'"), "{err}");
             assert!(err.contains("superuser"), "{err}");
-            // Nothing was persisted.
             let listed = AuthTokenList::run(TokenListArgs::default(), &test_ctx())
                 .await
                 .unwrap();
@@ -1463,7 +1375,6 @@ mod tests {
                 .unwrap();
             let row = listed.tokens.iter().find(|t| t.id == created.id).unwrap();
             let exp = row.expires_at.as_deref().expect("expiry stored");
-            // Parseable RFC3339 and strictly after creation.
             let exp_ts = Timestamp::parse_rfc3339(exp).unwrap();
             let created_ts = Timestamp::parse_rfc3339(&row.created_at).unwrap();
             assert!(exp_ts.unix_seconds() > created_ts.unix_seconds());
@@ -1487,12 +1398,10 @@ mod tests {
             .unwrap();
             assert_eq!(out.provider, "anthropic");
             assert!(out.stored);
-            // Identity is masked, not the raw key.
             let ident = out.identity.expect("identity present");
             assert_ne!(ident, "sk-ant-supersecret-1234");
             assert_eq!(ident, db::settings::mask_key("sk-ant-supersecret-1234"));
 
-            // The key is actually persisted and readable back.
             let conn = db::open_default().unwrap();
             assert_eq!(
                 db::settings::secret_get(&conn, ANTHROPIC_KEY)
@@ -1509,7 +1418,6 @@ mod tests {
         use contract::OrcaTool;
         let (_dir, path) = temp_db();
         db::with_db_path(path, async {
-            // Nothing stored yet → removed=false.
             let none = AuthSessionDelete::run(
                 AuthLogoutArgs {
                     provider: "anthropic".into(),
@@ -1521,7 +1429,6 @@ mod tests {
             assert_eq!(none.provider, "anthropic");
             assert!(!none.removed);
 
-            // Store one, then delete → removed=true.
             let conn = db::open_default().unwrap();
             db::settings::secret_set(&conn, ANTHROPIC_KEY, "sk-ant-xyz").unwrap();
             drop(conn);
@@ -1534,7 +1441,6 @@ mod tests {
             .await
             .unwrap();
             assert!(some.removed);
-            // Gone now.
             let conn = db::open_default().unwrap();
             assert!(
                 db::settings::secret_get(&conn, ANTHROPIC_KEY)

@@ -1,33 +1,10 @@
 #!/usr/bin/env bash
-# bench-db-concurrency.sh — measure DB read concurrency before/after the
-# reader-pool seam (perf/db-reader-pool-spawn-blocking).
-#
-# Two layers, pick with the first arg:
-#
-#   micro   (default) — runs the db-crate microbench
-#                       (examples/db_concurrency_bench.rs) which routes the SAME
-#                       concurrent read workload through BOTH the old single-
-#                       writer path (`Db::write`) and the new reader pool
-#                       (`Db::read`) in one process, printing wall + p50/p95/max
-#                       per thread count {1,10,50,100,200}. This isolates the
-#                       seam's effect with no daemon to stand up — the numbers in
-#                       the PR come from here.
-#
-#   daemon  — end-to-end: builds the release `orca` binary, boots a throwaway
-#             daemon on a test port against a temp DB, then times
-#             `orca pod list` sequentially (100×) and concurrently
-#             ({10,50,100,200}×). Requires a buildable release daemon and a free
-#             port; use to confirm the micro result carries to the real surface.
-#
-# Usage:
-#   scripts/bench-db-concurrency.sh micro
-#   scripts/bench-db-concurrency.sh daemon [PORT]
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
 MODE="${1:-micro}"
 
-pctile() { # pctile <fraction> < sorted_numbers
+pctile() {
   awk -v p="$1" '{a[NR]=$0} END{if(NR==0){print 0;exit} i=int(NR*p); if(i<1)i=1; if(i>NR)i=NR; print a[i]}'
 }
 
@@ -48,13 +25,12 @@ run_daemon() {
   ORCA_DB_PATH="$db" "$ORCA" daemon --port "$port" >/tmp/bench-daemon.log 2>&1 &
   local pid=$!
   trap 'kill $pid 2>/dev/null || true' EXIT
-  # Wait for readiness.
   for _ in $(seq 1 50); do
     if ORCA_API="http://127.0.0.1:$port" "$ORCA" pod list >/dev/null 2>&1; then break; fi
     sleep 0.2
   done
 
-  bench() { # bench <label> <concurrency> <total>
+  bench() {
     local label="$1" conc="$2" total="$3" tmp; tmp="$(mktemp)"
     local start; start=$(python3 -c 'import time;print(time.time())')
     local i=0

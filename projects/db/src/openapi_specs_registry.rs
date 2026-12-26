@@ -5,8 +5,6 @@ use std::path::PathBuf;
 
 use crate::openapi_specs;
 
-// ── Shared row shapes ──────────────────────────────────────────────────────
-
 #[derive(Debug, Copy, Serialize, Deserialize, JsonSchema, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct SpecFilesPresence {
@@ -71,8 +69,6 @@ pub struct SyncMcpSpecsResult {
     pub errors: Vec<String>,
 }
 
-// ── Spec directory + on-disk registry ─────────────────────────────────────
-
 #[must_use]
 pub fn specs_dir() -> PathBuf {
     #[cfg(test)]
@@ -89,14 +85,12 @@ fn specs_dir_from(custom: Option<String>, home: Option<String>) -> PathBuf {
     )
 }
 
-/// Registry entry for a tracked external API spec.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SpecEntry {
     pub repo: String,
     pub project: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// "manual" or "snapshot" (snapshot not yet implemented)
     pub source: String,
     #[serde(rename = "baseUrl", skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
@@ -129,8 +123,6 @@ impl SpecRegistry {
         Ok(())
     }
 
-    /// Register an entry and scaffold both spec files if they don't exist yet.
-    /// Returns the path to the full spec file.
     pub fn add(&mut self, entry: SpecEntry) -> Result<PathBuf> {
         let scaffold_full = scaffold::full_spec(&entry);
         let scaffold_public = scaffold::public_spec(&entry);
@@ -596,8 +588,6 @@ mod tests {
         }
     }
 
-    // ── specs_dir ──────────────────────────────────────────────────────────
-
     #[test]
     fn specs_dir_honors_env_override() {
         assert_eq!(
@@ -616,8 +606,6 @@ mod tests {
             PathBuf::from("/home/tester/.orca/specs")
         );
     }
-
-    // ── serde row shapes ───────────────────────────────────────────────────
 
     #[test]
     fn spec_meta_row_serializes_camel_case_and_skips_none() {
@@ -644,7 +632,6 @@ mod tests {
         assert!(v.get("sourceMcp").is_none());
         assert!(v.get("capturedAt").is_none());
 
-        // round-trips
         let back: SpecMetaRow = serde_json::from_value(v).unwrap();
         assert_eq!(back.repo, "r");
         assert_eq!(back.path_count, Some(7));
@@ -710,8 +697,6 @@ mod tests {
         assert!(v2.get("description").is_none());
     }
 
-    // ── scaffold builders ──────────────────────────────────────────────────
-
     #[test]
     fn full_spec_has_expected_shape() {
         let spec = serde_json::to_value(scaffold::full_spec(&sample_entry())).unwrap();
@@ -723,10 +708,8 @@ mod tests {
         assert_eq!(spec["x-orca"]["project"], "myproject");
         assert_eq!(spec["x-orca"]["source"], "manual");
         assert_eq!(spec["x-orca"]["capturedAt"], "2026-01-01T00:00:00Z");
-        // base_url present -> one server entry
         assert_eq!(spec["servers"][0]["url"], "https://api.example.com");
         assert_eq!(spec["servers"][0]["description"], "Production");
-        // full spec carries both public + internal tags
         let tags = spec["tags"].as_array().unwrap();
         assert_eq!(tags.len(), 2);
         assert_eq!(tags[0]["name"], "public");
@@ -747,7 +730,6 @@ mod tests {
         let spec = serde_json::to_value(scaffold::full_spec(&entry)).unwrap();
         assert_eq!(spec["info"]["description"], "");
         assert!(spec["servers"].as_array().unwrap().is_empty());
-        // captured_at defaults to a generated timestamp (non-empty)
         assert!(!spec["x-orca"]["capturedAt"].as_str().unwrap().is_empty());
         assert_eq!(spec["x-orca"]["baseUrl"], OpenApiDoc::Null);
     }
@@ -760,8 +742,6 @@ mod tests {
         assert_eq!(tags.len(), 1);
         assert_eq!(tags[0]["name"], "public");
     }
-
-    // ── SpecRegistry ───────────────────────────────────────────────────────
 
     #[test]
     fn registry_load_missing_is_empty() {
@@ -777,26 +757,22 @@ mod tests {
             let mut reg = SpecRegistry::load().unwrap();
             let full_path = reg.add(sample_entry()).unwrap();
 
-            // full + public scaffolds written
             assert!(full_path.exists());
             assert_eq!(full_path, dir.join("myrepo.json"));
             assert!(dir.join("myrepo.public.json").exists());
             assert!(dir.join("registry.json").exists());
             assert_eq!(reg.entries.len(), 1);
 
-            // reload sees the persisted entry
             let reloaded = SpecRegistry::load().unwrap();
             assert_eq!(reloaded.entries.len(), 1);
             assert_eq!(reloaded.entries[0].repo, "myrepo");
 
-            // adding same repo updates in place (no duplicate)
             let mut updated = sample_entry();
             updated.project = "renamed".into();
             reg.add(updated).unwrap();
             assert_eq!(reg.entries.len(), 1);
             assert_eq!(reg.entries[0].project, "renamed");
 
-            // adding a different repo appends
             let mut other = sample_entry();
             other.repo = "other".into();
             reg.add(other).unwrap();
@@ -820,8 +796,6 @@ mod tests {
         });
     }
 
-    // ── ops: db-backed + validation ────────────────────────────────────────
-
     #[test]
     fn register_spec_requires_name_and_url() {
         with_isolated_env(|_dir| async {
@@ -833,9 +807,7 @@ mod tests {
     #[test]
     fn refresh_spec_validates_name_and_existence() {
         with_isolated_env(|_dir| async {
-            // invalid characters rejected before any IO
             assert!(refresh_spec("bad name!").await.is_err());
-            // valid name but no such spec
             let err = refresh_spec("ghost").await.err().unwrap().to_string();
             assert!(err.contains("no spec named"));
         });
@@ -863,7 +835,6 @@ mod tests {
     fn unregister_spec_validates_and_removes() {
         with_isolated_env(|_dir| async {
             assert!(unregister_spec("bad/name").await.is_err());
-            // removing a missing spec returns false (no error)
             assert!(!unregister_spec("missing").await.unwrap());
 
             let conn = crate::open_default().unwrap();
@@ -906,8 +877,6 @@ mod tests {
     #[test]
     fn list_specs_mcp_source_sets_namespace_and_source() {
         with_isolated_env(|_dir| async {
-            // A db spec carrying source_mcp is surfaced as source="mcp" with the
-            // mcp server name as its namespace, and path_count derived from JSON.
             let conn = crate::open_default().unwrap();
             let row = openapi_specs::OpenApiSpecRow {
                 name: "mcpspec".into(),
@@ -934,7 +903,6 @@ mod tests {
     #[test]
     fn list_specs_skips_db_spec_already_present_on_disk() {
         with_isolated_env(|dir| async move {
-            // Same name on disk and in db → the disk entry wins, db one skipped.
             std::fs::write(dir.join("dup.json"), r#"{"paths":{}}"#).unwrap();
             let conn = crate::open_default().unwrap();
             let row = openapi_specs::OpenApiSpecRow {
@@ -950,7 +918,6 @@ mod tests {
             let rows = list_specs().await.unwrap();
             let dups: Vec<_> = rows.iter().filter(|r| r.repo == "dup").collect();
             assert_eq!(dups.len(), 1, "db spec deduped against disk");
-            // The surviving row is the disk one (source "manual", not "url").
             assert_eq!(dups[0].source, "manual");
             assert_eq!(dups[0].base_url, None);
         });
@@ -959,8 +926,6 @@ mod tests {
     #[test]
     fn list_specs_includes_enabled_plugin_specs_dir() {
         with_isolated_env(|_dir| async {
-            // A plugin with a populated specs_dir contributes its spec files
-            // under the plugin id as namespace with source "plugin".
             let plugin_specs = tempfile::tempdir().unwrap();
             std::fs::write(
                 plugin_specs.path().join("pluginapi.json"),
@@ -975,7 +940,6 @@ mod tests {
             .unwrap();
 
             let conn = crate::open_default().unwrap();
-            // enabled plugin → its specs_dir is scanned.
             let enabled = crate::plugins::PluginRow {
                 id: "myplugin".into(),
                 manifest_path: "/m.json".into(),
@@ -988,7 +952,6 @@ mod tests {
                 specs_dir: Some(plugin_specs.path().to_string_lossy().into_owned()),
             };
             crate::plugins::upsert(&conn, &enabled).unwrap();
-            // disabled plugin → filtered out even though it has a specs_dir.
             let disabled = crate::plugins::PluginRow {
                 id: "offplugin".into(),
                 manifest_path: "/m2.json".into(),
@@ -1019,7 +982,6 @@ mod tests {
             assert!(g.has_graphql);
             assert!(!g.files.full);
 
-            // Nothing carries the disabled plugin's namespace.
             assert!(!rows.iter().any(|r| r.namespace == "offplugin"));
         });
     }
@@ -1027,18 +989,15 @@ mod tests {
     #[test]
     fn list_specs_scans_disk_and_merges_db() {
         with_isolated_env(|dir| async move {
-            // disk specs: a full+public pair, and a graphql-only spec
             std::fs::write(dir.join("diskapi.json"), r#"{"paths":{}}"#).unwrap();
             std::fs::write(dir.join("diskapi.public.json"), "{}").unwrap();
             std::fs::write(dir.join("gqlapi.graphql"), "type Query { x: Int }").unwrap();
-            // registry.json provides project/baseUrl metadata for diskapi
             std::fs::write(
                 dir.join("registry.json"),
                 r#"[{"repo":"diskapi","project":"Disk Project","baseUrl":"https://d","source":"manual"}]"#,
             )
             .unwrap();
 
-            // a db-only spec (not present on disk) should be merged in
             let conn = crate::open_default().unwrap();
             let row = openapi_specs::OpenApiSpecRow {
                 name: "dbonly".into(),
@@ -1064,7 +1023,6 @@ mod tests {
             let gql = rows.iter().find(|r| r.repo == "gqlapi").unwrap();
             assert!(gql.has_graphql);
             assert!(!gql.files.full);
-            // project falls back to repo when no registry metadata
             assert_eq!(gql.project, "gqlapi");
             assert_eq!(gql.source, "manual");
 

@@ -1,12 +1,3 @@
-//! The CA-signed secure-member registry and mesh policy switches on top of
-//! `db::mesh::registry`. Only a mesh-CA key holder can write a record; every
-//! reader verifies it against the current or previous CA cert.
-//!
-//! A member may receive CA key material when a verified grant names it and no
-//! verified revocation was issued under the same or a newer CA. A revoked
-//! member can sign under the CA it kept, but never under the CA that rotation
-//! withholds from it, so only a rotation can lift a revocation.
-
 use anyhow::{Context, Result};
 use db::mesh as pdb;
 use rusqlite::Connection;
@@ -92,8 +83,6 @@ pub(crate) fn revoke(conn: &Connection, pki: &Path, member_id: &str) -> Result<(
     record(conn, &signer(pki)?, member_id, pdb::SECURE_REVOKED)
 }
 
-/// Register this member when it is a secure CA holder the registry does not
-/// list yet (founders, and holders that predate the registry).
 pub(crate) fn ensure_self_registered(conn: &Connection, pki: &Path, own_id: &str) -> Result<()> {
     if pdb::get_secure(conn)?
         && pki::has_mesh_ca_key(pki)
@@ -105,8 +94,6 @@ pub(crate) fn ensure_self_registered(conn: &Connection, pki: &Path, own_id: &str
     Ok(())
 }
 
-/// Demote this member locally when the registry revokes it, so the CA key it
-/// holds is purged without its cooperation.
 pub(crate) fn apply_own_revocation(conn: &Connection, pki: &Path, own_id: &str) -> Result<bool> {
     if is_revoked(conn, pki, own_id) && pdb::get_secure(conn)? {
         pdb::set_secure(conn, false)?;
@@ -115,8 +102,6 @@ pub(crate) fn apply_own_revocation(conn: &Connection, pki: &Path, own_id: &str) 
     Ok(false)
 }
 
-/// Rotation and key pushes go only to a member the registry grants that has
-/// also just proven its claim (`proved`).
 pub(crate) fn may_receive_ca_material(
     conn: &Connection,
     pki: &Path,
@@ -126,9 +111,6 @@ pub(crate) fn may_receive_ca_material(
     proved && is_registered_secure(conn, pki, member_id)
 }
 
-/// After a merge: when the registry now revokes this host, demote it and
-/// purge its CA key. The revoking holder signed the revocation, so the mesh
-/// keeps a CA-key holder.
 fn react_to_own_revocation(conn: &Connection) -> Result<()> {
     let Some(own_id) = system::host_identity::try_machine_id() else {
         return Ok(());
@@ -147,10 +129,6 @@ inventory::submit! {
     }
 }
 
-/// Re-sign, under the current CA, every grant that is still in force and every
-/// policy switch, so records outlive the previous CA's overlap window.
-/// Revocations are not carried: a revoked member never receives the new CA,
-/// so it cannot forge a grant under it.
 pub(crate) fn resign_all(conn: &Connection, pki: &Path) -> Result<()> {
     let signer = signer(pki)?;
     let mut members: Vec<String> = pdb::registry_entries(conn)?
@@ -195,8 +173,6 @@ fn record_require_bound(conn: &Connection, signer: &Signer) -> Result<()> {
     pdb::insert_policy_entry(conn, &entry)
 }
 
-/// Turn on the mesh-wide refusal of unbound envelopes. One-way. Refused until
-/// every active member has advertised bound-envelope support.
 pub(crate) fn enable_require_bound(conn: &Connection, pki: &Path) -> Result<()> {
     let laggards = pdb::members_without_bound_envelopes(conn)?;
     anyhow::ensure!(
@@ -207,8 +183,6 @@ pub(crate) fn enable_require_bound(conn: &Connection, pki: &Path) -> Result<()> 
     record_require_bound(conn, &signer(pki)?)
 }
 
-/// An unbound envelope from `peer_id` is accepted only while the mesh has not
-/// switched to require-bound and the peer never advertised bound support.
 pub(crate) fn unbound_allowed(conn: &Connection, pki: &Path, peer_id: &str) -> bool {
     !require_bound(conn, pki) && !pdb::advertises_bound_envelopes(conn, peer_id).unwrap_or(true)
 }

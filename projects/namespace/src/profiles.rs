@@ -1,5 +1,3 @@
-//! Profiles + profile shares + active-profile pointer.
-
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension};
 
@@ -55,7 +53,6 @@ pub fn get(conn: &Connection, id: &str) -> Result<Option<ProfileRow>> {
     Ok(row)
 }
 
-/// Find a profile owned by `owner_user_id` with the given `name`.
 pub fn get_by_owner_and_name(
     conn: &Connection,
     owner_user_id: &str,
@@ -80,7 +77,6 @@ pub fn get_by_owner_and_name(
     Ok(row)
 }
 
-/// All profiles a user can access — owned + shared (any role).
 pub fn list_for_user(conn: &Connection, user_id: &str) -> Result<Vec<ProfileRow>> {
     let mut stmt = conn.prepare(
         "SELECT id, name, owner_user_id, description, created_at, updated_at FROM profiles
@@ -124,7 +120,6 @@ pub fn delete(conn: &Connection, id: &str) -> Result<bool> {
     Ok(n > 0)
 }
 
-/// Share or update a share role. Owner cannot self-share (caller enforces).
 pub fn share(conn: &Connection, profile_id: &str, user_id: &str, role: &str) -> Result<()> {
     if role != "viewer" && role != "collaborator" {
         return Err(anyhow::anyhow!(
@@ -166,7 +161,6 @@ pub fn list_shares(conn: &Connection, profile_id: &str) -> Result<Vec<ShareRow>>
         .map_err(Into::into)
 }
 
-/// Get the role a user has on a profile: 'owner', 'viewer', 'collaborator', or None.
 pub fn role_for_user(conn: &Connection, profile_id: &str, user_id: &str) -> Result<Option<String>> {
     let owner: Option<String> = conn
         .query_row(

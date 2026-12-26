@@ -1,26 +1,7 @@
 #!/usr/bin/env bash
-# Local release orchestrator. All logic lives in scripts/release-lib.sh —
-# this file is just the CLI surface and rollback state machine.
-#
-# Usage:
-#   scripts/release-local.sh rc <patch|minor|major>   — cut + publish RC
-#   scripts/release-local.sh promote                  — promote latest RC to stable
-#
-# Knobs (env):
-#   RELEASE_PARALLEL_TARGETS   max targets built in parallel (default: cores/4)
-#   RELEASE_CARGO_JOBS         cargo -j per target build   (default: cores/parallel)
-#   RELEASE_TARGETS            override target list (space-separated)
-#   RELEASE_FEATURES                extra cargo features (ui is on by default
-#                                   via Cargo.toml — only set this for additional
-#                                   features like `pdf` or `php-ast`)
-#   RELEASE_NO_DEFAULT_FEATURES=1   build headless (no embedded UI)
 
 set -euo pipefail
 
-# Raise the per-process FD limit before any cross-compile. cargo-zigbuild's
-# linker opens every object file in one invocation (~1000+ for orca on
-# Linux targets); the default macOS interactive ulimit (256) causes
-# `ProcessFdQuotaExceeded` mid-link. Cap at kern.maxfilesperproc.
 if [ "$(uname -s)" = "Darwin" ]; then
   hard=$(sysctl -n kern.maxfilesperproc 2>/dev/null || echo 65536)
   ulimit -n "$hard" 2>/dev/null || ulimit -n 65536 2>/dev/null || true
@@ -28,11 +9,9 @@ else
   ulimit -n 65536 2>/dev/null || true
 fi
 
-# shellcheck source=./release-lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/release-lib.sh"
 cd "$REPO_ROOT"
 
-# Resolve target list once. RELEASE_TARGETS env overrides defaults.
 if [ -n "${RELEASE_TARGETS:-}" ]; then
   read -r -a TARGETS <<<"$RELEASE_TARGETS"
 else

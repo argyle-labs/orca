@@ -101,12 +101,6 @@ pub fn is_sensitive_key(key: &str) -> bool {
     })
 }
 
-/// Recursively replace every sensitive value with [`REDACTED`], walking nested
-/// objects and arrays.
-///
-/// The key is **kept**. A plan's whole job is letting an operator confirm what
-/// will be written, so a silently missing field makes the dry-run lie about its
-/// own inputs.
 #[expect(
     clippy::disallowed_types,
     reason = "redacts arbitrary JSON of any shape"
@@ -158,7 +152,6 @@ fn redact_free_text(s: &mut String) {
     }
 }
 
-/// Owned form of [`redact_json_in_place`].
 #[expect(
     clippy::disallowed_types,
     reason = "redacts arbitrary JSON of any shape"
@@ -489,7 +482,6 @@ struct Learned {
     matchers: Matchers,
 }
 
-/// Redacts exact secrets and their percent/JSON/base64 encodings; secrets under 4 chars or all-`*` are skipped and rely on key-based pattern scrubbing.
 pub struct Scrubber {
     secrets: Vec<String>,
     learned: std::sync::RwLock<Learned>,
@@ -546,7 +538,6 @@ impl Scrubber {
         drop(guard);
     }
 
-    /// Has no input cap; callers scrubbing untrusted bodies should use [`excerpt`].
     pub fn scrub(&self, text: &str) -> String {
         let out = self
             .learned
@@ -568,7 +559,6 @@ impl std::fmt::Debug for Scrubber {
     }
 }
 
-/// Caps input at 64 KiB, scrubs the full trimmed body, then truncates to [`EXCERPT_CHARS`], so a cut never exposes a secret fragment.
 pub fn excerpt(body: &str, scrubber: &Scrubber) -> String {
     let mut cap = body.len().min(EXCERPT_INPUT_BYTES);
     while !body.is_char_boundary(cap) {

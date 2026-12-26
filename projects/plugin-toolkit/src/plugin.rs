@@ -1,31 +1,9 @@
-//! Unified multi-facet plugin entrypoint: the [`Plugin`] builder.
-//!
-//! A plugin is not one domain. Audiobookshelf is a deployable **service** AND a
-//! media **server**; lazylibrarian is a **service** AND a media **acquirer**. The
-//! per-domain `serve_*_plugin!` macros each emit their own `fn main` advertising
-//! exactly one domain, so historically a plugin could only be one thing per
-//! binary. That is an accident of how the macros grew, not a property of the wire
-//! — [`PluginSpec`](crate::serve::PluginSpec) already carries `backends_json` as a
-//! JSON *array* and a single `backend_dispatch`, so one binary can advertise any
-//! mix of domain backends.
-//!
-//! [`Plugin`] is that unified seam. It collects N facets across domains, derives
-//! one combined [`BackendDef`] array (via the typed `*_backend_def` builders +
-//! the single [`backends_json`](crate::backend_def::backends_json)), and composes
-//! each facet's dispatcher into one — so a facet's proxied ops route to that
-//! facet's backend, and anything unmatched falls through to the `#[orca_tool]`
-//! surface.
-//!
 #![cfg(all(feature = "tools", feature = "endpoints"))]
 
 use crate::abi::{BackendDef, TableDef};
 use crate::serve::{BackendDispatch, PluginSpec, serve};
 use utils::json::JsonRpcValue;
 
-/// One facet's proxied-op router: strips its own `{invoke_prefix}` and answers
-/// the bare op, or returns `None` so the next facet — or the `#[orca_tool]`
-/// surface — gets a shot. Boxed so facets capturing different backend types
-/// compose into one homogeneous list.
 type Dispatcher = Box<dyn Fn(&str, JsonRpcValue) -> Option<Result<JsonRpcValue, JsonRpcValue>>>;
 
 pub struct Plugin {
@@ -71,9 +49,6 @@ fn is_namespace_prefix(prefix: &str) -> bool {
 }
 
 impl Plugin {
-    /// Start building a plugin named `name` (== its `target_software`). Version
-    /// defaults to `"0"`; set it with [`version`](Plugin::version) — plugins pass
-    /// `env!("CARGO_PKG_VERSION")` so the handshake reports the real build.
     pub fn named(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
@@ -88,18 +63,12 @@ impl Plugin {
         }
     }
 
-    /// Set the plugin's semantic version (typically `env!("CARGO_PKG_VERSION")`).
     #[must_use]
     pub fn version(mut self, version: impl Into<String>) -> Self {
         self.version = version.into();
         self
     }
 
-    /// Declare tool namespaces this plugin owns (each trailing-dot included, e.g.
-    /// `"audiobookshelf."`). The manifest is derived from the linked
-    /// `#[orca_tool]` inventory filtered to these prefixes. Call once with all
-    /// prefixes, or repeatedly — they accumulate. Without a call the plugin owns
-    /// `"<name>."`.
     #[must_use]
     pub fn tools<I, S>(mut self, prefixes: I) -> Self
     where
@@ -119,33 +88,24 @@ impl Plugin {
         self
     }
 
-    /// Declare plugin-scoped SQL tables (materialized by core at load). Replaces
-    /// the default empty declaration.
     #[must_use]
     pub fn schemas(mut self, namespace: &str, tables: Vec<TableDef>) -> Self {
         self.schema_json = crate::backend_def::schemas_json(namespace, tables);
         self
     }
 
-    /// Set the plugin-scoped SQL schema from a pre-built `schemas_json` string —
-    /// the escape hatch for a plugin whose schema helper already returns the
-    /// serialized form (e.g. `crate::backend_def::schemas_json(ns, tables)`).
-    /// Prefer [`schemas`](Plugin::schemas) when you hold the `TableDef`s directly.
     #[must_use]
     pub fn schema_json(mut self, schema_json: impl Into<String>) -> Self {
         self.schema_json = schema_json.into();
         self
     }
 
-    /// Embed an `orca.api-surface/v1` document (e.g. `include_bytes!`) that
-    /// orca's generic executor drives; advertised by name and content hash.
     #[must_use]
     pub fn api_surface(mut self, name: impl Into<String>, body: &'static [u8]) -> Self {
         self.api_surfaces.push((name.into(), body));
         self
     }
 
-    /// Register a **service** facet: this plugin deploys/backs-up/serves an app.
     #[must_use]
     pub fn service<B: crate::service::ServiceBackend + 'static>(mut self, backend: B) -> Self {
         let prefix = format!("service.__backend.{}", backend.provider());
@@ -163,7 +123,6 @@ impl Plugin {
         self
     }
 
-    /// Register a **storage** facet: this plugin realizes/lists a storage backend.
     #[must_use]
     pub fn storage<B: crate::storage::StorageBackend + 'static>(mut self, backend: B) -> Self {
         let prefix = format!("storage.__backend.{}", backend.name());
@@ -181,10 +140,6 @@ impl Plugin {
         self
     }
 
-    /// Register a **media** facet: this plugin acquires (`downloaded_by`) and/or
-    /// serves (`served_by`) one media type. Register once per media type the app
-    /// handles — the prefix carries the type, so `audiobooks` and `podcasts`
-    /// facets of one server never collide.
     #[must_use]
     pub fn media<B: crate::media::MediaBackend + 'static>(mut self, backend: B) -> Self {
         let prefix = format!(
@@ -206,10 +161,6 @@ impl Plugin {
         self
     }
 
-    /// Register a **unit** facet: this plugin manages declarative units (a
-    /// container-compose stack, an LXC guest, …). The plugin implements the typed
-    /// [`UnitProvider`](crate::contract::unit::UnitProvider); the builder emits the
-    /// prefix router + `dispatch_op` glue — no hand-written op strings.
     #[must_use]
     pub fn unit<P: contract::unit::UnitProvider + 'static>(mut self, provider: P) -> Self {
         let prefix = format!("unit.__backend.{}", provider.name());
@@ -227,11 +178,6 @@ impl Plugin {
         self
     }
 
-    /// Register a **replication** facet: this plugin observes the sync health of a
-    /// replication relationship (the mount-converge failover gate reads it). The
-    /// plugin implements the typed
-    /// [`ReplicationStatusProvider`](crate::storage::replication_status::ReplicationStatusProvider);
-    /// the builder emits the router + `dispatch_op` glue.
     #[must_use]
     pub fn replication<P>(mut self, provider: P) -> Self
     where
@@ -254,11 +200,6 @@ impl Plugin {
         self
     }
 
-    /// Register a **topology** facet: this plugin reports [`TopologyClaim`]s (one
-    /// per colocated child workload) for fleet parent-host inference. The plugin
-    /// implements the typed
-    /// [`TopologyCollector`](crate::contract::topology::TopologyCollector); the
-    /// builder emits the router + `dispatch_op` glue.
     #[must_use]
     pub fn topology<C>(mut self, collector: C) -> Self
     where
@@ -369,9 +310,6 @@ impl Plugin {
         self
     }
 
-    /// Register a **secrets** facet: this plugin resolves secret references
-    /// (1Password, Vaultwarden, …). Implements the typed
-    /// [`SecretsBackend`](crate::contract::secrets_backend::SecretsBackend).
     #[must_use]
     pub fn secrets<P: contract::secrets_backend::SecretsBackend + 'static>(
         mut self,
@@ -394,8 +332,6 @@ impl Plugin {
         self
     }
 
-    /// Register a **ups** facet: this plugin reports/manages UPS power state.
-    /// Implements the typed [`UpsProvider`](crate::contract::ups::UpsProvider).
     #[must_use]
     pub fn ups<P: contract::ups::UpsProvider + 'static>(mut self, provider: P) -> Self {
         let prefix = format!("ups.__backend.{}", provider.name());
@@ -462,8 +398,6 @@ impl Plugin {
         self
     }
 
-    /// Register a **tunnel** facet: this plugin applies tunnel settings on the
-    /// firewall side. Implements [`TunnelProvider`](crate::contract::tunnel::TunnelProvider).
     #[must_use]
     pub fn tunnel<P: contract::tunnel::TunnelProvider + 'static>(mut self, provider: P) -> Self {
         let def = crate::backend_def::tunnel_backend_def(provider.name());
@@ -481,9 +415,6 @@ impl Plugin {
         self
     }
 
-    /// Register a **vpn** facet: this plugin issues VPN tunnel
-    /// settings. Implements
-    /// [`VpnProvider`](crate::contract::vpn::VpnProvider).
     #[must_use]
     pub fn vpn<P: contract::vpn::VpnProvider + 'static>(mut self, provider: P) -> Self {
         let def = crate::backend_def::vpn_backend_def(provider.name());
@@ -536,9 +467,6 @@ impl Plugin {
         self
     }
 
-    /// Register a **diagnostics** facet: this plugin diagnoses/repairs an
-    /// external subsystem. Implements the typed
-    /// [`DiagnosticsProvider`](crate::contract::diagnostics::DiagnosticsProvider).
     #[must_use]
     pub fn diagnostics<P: contract::diagnostics::DiagnosticsProvider + 'static>(
         mut self,
@@ -584,10 +512,6 @@ impl Plugin {
         self
     }
 
-    /// Register a **permissions** facet: this plugin exposes how to read a path's
-    /// permissions and enumerate its reference peers for its filesystem, so the
-    /// host serving a share owns permission introspection for it. Implements the
-    /// typed [`PermissionsProvider`](crate::contract::permissions::PermissionsProvider).
     #[must_use]
     pub fn permissions<P: contract::permissions::PermissionsProvider + 'static>(
         mut self,
@@ -634,11 +558,6 @@ impl Plugin {
         self
     }
 
-    /// Register a **notify** facet (dynamic backend set): this plugin serves N
-    /// notification endpoints (one per DB row). Implements the typed
-    /// [`NotifyProvider`](crate::notify::NotifyProvider) — the builder advertises
-    /// one def per endpoint and routes `notify.__backend.<endpoint>.emit` to the
-    /// resolved typed [`Backend`](crate::notify::Backend).
     #[cfg(feature = "notify")]
     #[must_use]
     pub fn notify<P: crate::notify::NotifyProvider + 'static>(mut self, provider: P) -> Self {
@@ -663,15 +582,6 @@ impl Plugin {
         self
     }
 
-    /// Register an **agents** facet: contribute agents, slash-commands, hooks,
-    /// skills, and prompt-fragments to orca core's roster. ANY plugin may add its
-    /// own agents this way — the `agents` plugin is just the baseline roster, not
-    /// a privileged special case. Call it repeatedly to push several providers.
-    ///
-    /// The builder advertises the `domain = "agents"` trigger backend; the
-    /// `agents.register` capability needs a live cap sink, which only exists while
-    /// the plugin is servicing an `Invoke`, so the push happens the first time
-    /// orca drives the backend (idempotent thereafter).
     #[must_use]
     pub fn agents(mut self, registration: crate::abi::AgentRegistration) -> Self {
         let prefix = format!("agents.__backend.{}", registration.name);
@@ -707,10 +617,6 @@ impl Plugin {
         self
     }
 
-    /// Escape hatch: advertise a backend with a custom dispatcher, for a domain
-    /// the typed facet methods don't cover yet (deploy / replication / backup).
-    /// `dispatcher` must strip its own `{invoke_prefix}` and answer the bare op,
-    /// or return `None` to fall through.
     #[must_use]
     pub fn backend(mut self, def: BackendDef, dispatcher: Dispatcher) -> Self {
         self.defs.push(def);
@@ -738,9 +644,6 @@ impl Plugin {
         }
     }
 
-    /// Build the [`PluginSpec`] without serving — the composed dispatch + merged
-    /// backends. Split out so a test can drive facet routing over an in-memory
-    /// socket pair (see [`crate::serve::serve_on`]).
     pub fn into_spec(
         self,
         dispatcher: &'static tool_registry::ToolDispatcher,
@@ -781,7 +684,6 @@ mod tests {
     use crate::media::{MediaBackend, MediaCapability, MediaError, MediaType, MediaUrl};
     use crate::service::{Runtime, ServiceBackend, ServiceCapability};
 
-    // A media served_by backend for one type, answering `url`.
     struct DemoMedia {
         media_type: MediaType,
     }
@@ -1034,13 +936,11 @@ mod tests {
             .into_spec(&tool_registry::INVENTORY_DISPATCHER)
             .unwrap();
 
-        // All three facets ride ONE backends array.
         let defs: Vec<BackendDef> = serde_json::from_str(&spec.backends_json).unwrap();
         assert_eq!(defs.len(), 3);
         let domains: Vec<&str> = defs.iter().map(|d| d.domain.as_str()).collect();
         assert!(domains.contains(&"service"));
         assert_eq!(domains.iter().filter(|d| **d == "media").count(), 2);
-        // Media facets get distinct, type-qualified invoke prefixes (no collision).
         let media_prefixes: Vec<&str> = defs
             .iter()
             .filter(|d| d.domain == "media")
@@ -1059,7 +959,6 @@ mod tests {
             .into_spec(&tool_registry::INVENTORY_DISPATCHER)
             .unwrap();
         let dispatch = spec.backend_dispatch.expect("has a dispatcher");
-        // The audiobooks media facet answers its `url` op.
         let got = dispatch(
             "media.__backend.audiobookshelf.audiobooks.url",
             serde_json::json!(null),
@@ -1069,7 +968,6 @@ mod tests {
             out.pointer("/primary"),
             Some(&serde_json::json!("http://abs:13378"))
         );
-        // An unrelated tool falls through (None → #[orca_tool] dispatch).
         assert!(dispatch("audiobookshelf.some_tool", serde_json::json!({})).is_none());
     }
 

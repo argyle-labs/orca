@@ -1,14 +1,3 @@
-//! Reusable periodic-loop primitive.
-//!
-//! Three production tickers (mesh cache GC, cert rotation, host-identity
-//! refresh) historically each hand-rolled the same `loop { tick().await;
-//! sleep(interval).await }` shape. This module is the shared scaffold and
-//! adds free observability — every tick is recorded to `scheduler_runs`
-//! with outcome and duration.
-//!
-//! Single-instance is implicit: the daemon owns the handle, runs one
-//! process per host. No locking, no leader election.
-
 use std::time::Duration;
 
 use tokio::task::JoinHandle;
@@ -16,23 +5,14 @@ use tracing::debug;
 
 pub use utils::shutdown::{shutdown, token as shutdown_token};
 
-/// A periodic job's logic. Returned errors are logged at `debug` and
-/// recorded in `scheduler_runs`; the loop keeps running.
 pub type TickFn = Box<
     dyn Fn() -> std::pin::Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send>> + Send + Sync,
 >;
 
-/// Configure a periodic job.
 #[derive(Clone, Copy, Debug)]
 pub struct PeriodicSpec {
-    /// Canonical job name (e.g. `mesh.scheduler.run`, `host.backup.run`).
-    /// Used as the `scheduler_runs.job_name` key.
     pub name: &'static str,
-    /// Delay before the first tick. Useful for "don't slam the daemon at
-    /// startup" — set to a few seconds (or longer for daily jobs).
     pub initial_delay: Duration,
-    /// Interval between tick start times (sleep-after-tick semantics —
-    /// long ticks shift the next start, no overlap).
     pub interval: Duration,
 }
 
@@ -57,9 +37,6 @@ pub(crate) fn daemon_key() -> Option<&'static contract::invocation_scope::Daemon
     key
 }
 
-/// Spawn the loop. Returns immediately; the task runs until the process
-/// exits. Callers should drop the handle to "leak it" — that's the
-/// daemon-task convention.
 #[must_use]
 pub fn spawn(spec: PeriodicSpec, tick: TickFn) -> JoinHandle<()> {
     let Some(key) = daemon_key() else {
@@ -132,15 +109,6 @@ fn record_run(
     Ok(())
 }
 
-/// Convenience: wrap an async fn into a `TickFn`.
-///
-/// ```
-/// # use system::periodic::{self, PeriodicSpec};
-/// # async fn my_tick() -> anyhow::Result<()> { Ok(()) }
-/// # fn start(spec: PeriodicSpec) {
-/// periodic::spawn(spec, periodic::boxed(my_tick));
-/// # }
-/// ```
 pub fn boxed<F, Fut>(f: F) -> TickFn
 where
     F: Fn() -> Fut + Send + Sync + 'static,

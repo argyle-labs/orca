@@ -1,10 +1,3 @@
-/// MCP stdio server — exposes orca tools to Claude Code via JSON-RPC 2.0.
-///
-/// Usage: orca mcp-serve
-/// Register: claude mcp add orca-local -- orca mcp-serve
-// Server-side tool-implementations moved to `crate::services::*` — only
-// the MCP-protocol pieces (handlers, context7 federation, run_agent legacy
-// static tool defs) stay here.
 mod tools;
 use ::mcp::context7;
 use utils::json::JsonRpcValue;
@@ -20,41 +13,21 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 #[must_use]
 pub fn build_tool_ctx(config: Arc<Config>) -> ToolCtx {
     let mut ctx = ToolCtx::new(config);
-    // Host-addressing refresh hook: host.refresh tool calls into this to
-    // trigger a fresh detect + persist before reading host_addressing rows.
     let host_refresh: Arc<dyn system::host::HostRefreshHook + Send + Sync> =
         Arc::new(system::host_identity::ServerHostRefreshHook);
     ctx.register_service(host_refresh);
-    // Fleet fan-out hook: `system.update` with no `--id` (and its CLI alias
-    // `orca update`) calls into the mesh-wide update fan-out through this seam.
     let fleet_update: Arc<dyn system::fleet::FleetUpdateHook + Send + Sync> =
         Arc::new(system_lifecycle::fleet_update::MeshFleetUpdateHook);
     ctx.register_service(fleet_update);
-    // Peer transport for `cli::exec_remote` (orca-dispatch dispatches
-    // remote_ok tools through whatever RemoteExec the host registers).
     mesh::register_host_transport(&mut ctx);
-    // Mesh cluster roster — plugin-agnostic discovery used by
-    // `system.list --snapshot` so the systems UI can group peers by cluster without
-    // depending on a specific virtualization plugin. The installed service is
-    // an aggregator that fans out across every roster provider registered in
-    // `contract::cluster_roster` — contributed by a loaded cdylib plugin
-    // (proxmox, …) through the loader's `cluster_roster` domain.
     let cluster_roster: Arc<dyn contract::ClusterRoster> =
         Arc::new(contract::cluster_roster::AggregateClusterRoster);
     ctx.register_service(cluster_roster);
-    // Names the system a hostname or address passed as a system id belongs to;
-    // reads this host's roster only when an args parse has already failed.
     let arg_hint: Arc<dyn contract::ArgRefusalHint> = Arc::new(system::system_id::SystemIdHint);
     ctx.register_service(arg_hint);
     let secret_refs: Arc<dyn contract::SecretRefResolver> = Arc::new(auth::secret_refs::SecretRefs);
     ctx.register_service(secret_refs);
-    // Everything is REMOTE_OK by default; install only the `local_only`
-    // opt-outs as the denylist (reachability is default-allow, tightened per
-    // tool via `local_only`, and separately gated by role).
     dispatch::remote_ok::install(dispatch::local_only_names());
-    // Fold in the fixed diagnostics surface ops (not OrcaToolDefs): make
-    // `diagnostics.repair` an admin + data-mutation op so delegated,
-    // runtime-mutating repairs are gated like any other write.
     dispatch::tool_roles::install(
         dispatch::role_table()
             .into_iter()
@@ -79,14 +52,6 @@ pub fn build_tool_ctx(config: Arc<Config>) -> ToolCtx {
     }
 }
 
-/// Fallback operator identity for `mcp-serve` when there is no interactive
-/// session on disk: present the admin bearer token supplied via `ORCA_TOKEN`
-/// (or `ORCA_MCP_TOKEN`), resolved through the SAME `api_tokens` → replicated
-/// `users` path as REST bearer auth. This is an explicit credential — the
-/// operator must supply a valid admin token — so it does NOT violate the
-/// "local DB access does not imply admin" rule that bars a `first_admin`
-/// fallback. Without it, remote peer-dispatch over MCP cannot mint a signed
-/// caller token and every admin mesh op refuses (see the mesh-admin-auth gap).
 fn resolve_token_operator(env: &contract::config::OrcaEnv) -> Option<contract::CallerIdentity> {
     let secret =
         |t: &Option<utils::secret::Secret<String>>| t.as_ref().map(|t| t.expose_secret().clone());
@@ -105,13 +70,6 @@ fn token_operator_from(
     crate::serve::middleware::caller_from_token(token)
 }
 
-/// Resolve the host's ambient operator identity for minting signed caller
-/// tokens on the CLI/MCP remote-dispatch path. Reads the on-disk session
-/// written by `orca auth login` (see [[project-orca-login-local-auth]]),
-/// validates it against `sessions`, and slides expiry by the CLI TTL.
-/// Returns `None` when there is no active session — remote admin tools then
-/// refuse with the recipient's normal zero-trust handling. No `first_admin`
-/// fallback: local DB access does not imply admin.
 fn resolve_host_operator() -> Option<contract::CallerIdentity> {
     host_operator_under(&files::ops::orca_home()?)
 }
@@ -149,8 +107,6 @@ pub fn build_local_tool_ctx(config: Arc<Config>) -> ToolCtx {
     ctx
 }
 
-/// Servers whose tools orca already exposes natively or that must not be proxied back.
-/// - orca-local: orca itself — proxying would spawn a recursive child
 const FEDERATION_SKIP: &[&str] = &["orca-local"];
 
 type SharedStdout = Arc<tokio::sync::Mutex<tokio::io::BufWriter<tokio::io::Stdout>>>;
@@ -180,9 +136,6 @@ fn spawn_catalog_watcher(out: SharedStdout, initialized: Arc<std::sync::atomic::
 }
 
 pub async fn serve(config: &Config) -> Result<()> {
-    // Reqwest is built with `rustls-no-provider`; without this the first HTTPS
-    // client construction (e.g. on tools/list federation calls) panics with
-    // "No provider set" and Claude Code sees zero tools. Mirrors `build_router`.
     ::model::ensure_crypto_provider();
 
     let pool = ::mcp::client::McpPool::new_with_db(config.db_path.clone(), &config.env);
@@ -190,37 +143,19 @@ pub async fn serve(config: &Config) -> Result<()> {
     let config_arc = Arc::new(config.clone());
     let tool_ctx = build_local_tool_ctx(config_arc);
 
-    // Maps exposed tool name → (server_name, internal_tool_name).
-    // For universal-mapped tools: exposed name differs from internal name.
-    // For pass-through tools: both names are the same.
     let mut tool_registry = FederatedTools::default();
 
     let stdin = tokio::io::stdin();
     let stdout = tokio::io::stdout();
     let mut lines = BufReader::new(stdin).lines();
-    // Shared with the catalog-watcher task below, which pushes
-    // `notifications/tools/list_changed` on the same stream — guard it so a
-    // notification never interleaves a response mid-write.
     let out = Arc::new(tokio::sync::Mutex::new(tokio::io::BufWriter::new(stdout)));
 
-    // Auto-refresh without a manual reconnect: watch the live daemon catalog and,
-    // when it changes (a self-update added/removed tools), emit
-    // `notifications/tools/list_changed`. The client re-requests tools/list, which
-    // #136 already serves from the daemon — so new tools appear on their own.
-    // Gated on `initialized` so we never notify before the handshake.
     let initialized = Arc::new(std::sync::atomic::AtomicBool::new(false));
     spawn_catalog_watcher(Arc::clone(&out), Arc::clone(&initialized));
 
-    // Resilient read loop (#538 P1): a transient stdin read error must NOT
-    // silently kill the bridge while the daemon stays healthy. Distinguish
-    // clean EOF from recoverable errors, log every terminal path to stderr
-    // (stdout is reserved for the JSON-RPC frame stream), and bound retries so
-    // a persistently failing stdin can't hot-spin.
     tracing::info!("stdio MCP bridge: read loop started");
     let mut consecutive_errors: u32 = 0;
     loop {
-        // `classify_read` owns the pure decision (unit-tested); the loop body
-        // stays a thin shell for the impure parts (logging, backoff, break).
         let line = match classify_read(
             lines.next_line().await,
             &mut consecutive_errors,
@@ -228,7 +163,6 @@ pub async fn serve(config: &Config) -> Result<()> {
         ) {
             ReadStep::Line(line) => line,
             ReadStep::Eof => {
-                // True EOF — the client closed stdin. Clean shutdown.
                 tracing::info!("stdio MCP bridge: stdin EOF, clean shutdown");
                 break;
             }
@@ -238,7 +172,6 @@ pub async fn serve(config: &Config) -> Result<()> {
             }
             ReadStep::Retry(e) => {
                 tracing::warn!(error = %e, consecutive_errors, "stdio MCP bridge: recoverable stdin read error, retrying");
-                // Brief backoff so a persistently failing stdin can't hot-spin.
                 tokio::time::sleep(BACKOFF).await;
                 continue;
             }
@@ -252,19 +185,12 @@ pub async fn serve(config: &Config) -> Result<()> {
             Err(_) => continue,
         };
 
-        // `initialize` arms the catalog watcher; detect it before dispatch so
-        // the stdio-only watcher stays wired without leaking that concern into
-        // the shared (HTTP-reused) `handle_jsonrpc` seam.
         if req.get("method").and_then(JsonRpcValue::as_str) == Some("initialize")
             && req.get("id").is_some()
         {
             initialized.store(true, std::sync::atomic::Ordering::Relaxed);
         }
 
-        // stdio transport = the fragile mcp-serve child: `in_daemon = false`, so
-        // tools/list + tools/call keep forwarding to the live daemon exactly as
-        // before. RBAC role/can_mutate are unused on this path (the child holds
-        // an admin ORCA_TOKEN and forwards to the daemon, which re-gates).
         let rpc = RpcContext {
             tool_ctx: &tool_ctx,
             pool: &pool,
@@ -517,18 +443,12 @@ async fn call_via_daemon(name: &str, args: &JsonRpcValue, config: &Config) -> Js
     }
 }
 
-/// A cheap fingerprint of the live daemon catalog: `(version, hash-of-tool-names)`.
-/// The watcher compares successive signatures to decide whether to push a
-/// `tools/list_changed`. `None` when the daemon is unreachable (treated as "no
-/// change" so a transient outage doesn't spam notifications).
 async fn catalog_signature() -> Option<(String, u64)> {
     let (version, tools) = fetch_daemon_catalog().await?;
     let names: Vec<&str> = tools.iter().filter_map(|t| str_field(t, "name")).collect();
     Some((version, tool_names_hash(&names)))
 }
 
-/// Order-independent hash of a tool-name set. Two catalogs with the same names
-/// in any order hash equal; adding/removing a tool changes the hash.
 fn tool_names_hash(names: &[&str]) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut sorted: Vec<&str> = names.to_vec();
@@ -540,18 +460,8 @@ fn tool_names_hash(names: &[&str]) -> u64 {
     h.finish()
 }
 
-// ── Plugin tool bridge ────────────────────────────────────────────────────────
-//
-// `mcp-serve` is a stdio child process spawned by Claude — distinct from the
-// orca daemon, so it cannot share the in-process `PluginRegistry`. Plugin tool
-// declarations are read from orca.db (cheap, no IPC); calls go through the
-// daemon's `/api/v1/{name}` route, which dispatches via the registry.
-
 const PLUGIN_TOOL_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(35);
 
-/// Loopback base URL for plugin-tool HTTP dispatch. Read fresh from env
-/// so an operator override (`ORCA_HTTPS_PORT=…`) takes effect without
-/// recompiling. Cheap (pure env parse).
 fn plugin_tool_http_base() -> String {
     let ports = db::ports::current();
     format!("https://127.0.0.1:{}", ports.https)
@@ -567,17 +477,6 @@ fn load_plugin_tool_rows() -> Vec<db::plugin_tools::PluginToolRow> {
     }
 }
 
-/// The orca-core tool catalog (registry-derived + not-yet-migrated static +
-/// plugin-declared), WITHOUT federated servers. Shared by two callers:
-///   1. the daemon's `/api/mcp/catalog` handler (fresh binary — authoritative);
-///   2. this stdio child's `tools/list`, as the fallback when the daemon is
-///      unreachable.
-///
-/// This is the seam that un-pins the MCP bridge: a long-lived `mcp-serve`
-/// child normally serves ITS OWN compiled inventory, so tools added by a
-/// self-update never appear until the child is restarted. `tools/list` now
-/// prefers the daemon's copy of this list (via `fetch_daemon_catalog`), so a
-/// stale child projects the live daemon's surface instead of its frozen one.
 #[must_use]
 pub fn core_tool_catalog() -> Vec<JsonRpcValue> {
     let registry_defs = dispatch::mcp_definitions();
@@ -587,7 +486,6 @@ pub fn core_tool_catalog() -> Vec<JsonRpcValue> {
         .collect();
 
     let mut all_orca: Vec<JsonRpcValue> = registry_defs;
-    // Static tools not yet migrated to the registry.
     if let Some(arr) = tools::tool_defs().as_array() {
         for t in arr {
             if str_field(t, "name").is_none_or(|n| !registry_names.contains(n)) {
@@ -595,7 +493,6 @@ pub fn core_tool_catalog() -> Vec<JsonRpcValue> {
             }
         }
     }
-    // Plugin-declared tools (`<plugin_id>.<tool>`) from orca.db.
     for row in load_plugin_tool_rows() {
         let schema: JsonRpcValue =
             serde_json::from_str(&row.input_schema).unwrap_or_else(|_| json!({"type": "object"}));
@@ -611,9 +508,6 @@ pub fn core_tool_catalog() -> Vec<JsonRpcValue> {
     all_orca
 }
 
-/// GET the running daemon's live MCP catalog (`{version, tools}`). Returns
-/// `None` on any transport/auth failure so callers fall back to the compiled-in
-/// `core_tool_catalog()`. This is what keeps a stale `mcp-serve` child honest.
 async fn fetch_daemon_catalog() -> Option<(String, Vec<JsonRpcValue>)> {
     let url = format!("{}/api/mcp/catalog", plugin_tool_http_base());
     let token = auth::loopback_token::get()
@@ -639,20 +533,10 @@ async fn fetch_daemon_catalog() -> Option<(String, Vec<JsonRpcValue>)> {
     Some((version, tools))
 }
 
-/// The live daemon's reported version, or `None` if it can't be reached.
 async fn daemon_version() -> Option<String> {
     fetch_daemon_catalog().await.map(|(v, _)| v)
 }
 
-/// Forward a core (non-plugin, non-federated) tool call to the daemon's
-/// `/api/v1/{name}` REST surface — the SAME registry this stdio child would
-/// dispatch in-process, but executed by the LIVE binary. Used for tools this
-/// (possibly stale) child does not recognize locally, so a self-update's new
-/// tools are callable without a bridge restart.
-///
-/// Returns `Ok(None)` when the daemon also doesn't know the tool (so the caller
-/// can fall through to legacy federation dispatch), `Ok(Some(result))` on
-/// success, and `Err` on transport failure.
 async fn call_core_tool_via_daemon(
     name: &str,
     args: &JsonRpcValue,
@@ -663,8 +547,6 @@ async fn call_core_tool_via_daemon(
         .map(ToOwned::to_owned)
         .or_else(auth::loopback_token::read_from_disk)
         .context("loopback token unavailable — is the daemon running?")?;
-    // Forward args verbatim: the daemon's `http_dispatch` performs the same
-    // ambient-peer / correlation-id overlay this child would, off the body.
     let resp = auth::loopback_token::loopback_only_request("POST", &url)?
         .bearer(token)
         .json(args)
@@ -679,7 +561,6 @@ async fn call_core_tool_via_daemon(
     if (200..300).contains(&status) {
         return Ok(Some(payload));
     }
-    // A `tool.unknown` from the daemon means fall through to legacy dispatch.
     let code = payload
         .get("code")
         .and_then(JsonRpcValue::as_str)
@@ -702,15 +583,11 @@ async fn call_core_tool_via_daemon(
     anyhow::bail!("tool '{name}' failed ({status}): {msg}");
 }
 
-/// A daemon error body that carries a remediation, rebuilt so the MCP reply
-/// can return it as `structuredContent` instead of flattening it to text.
 fn structured_daemon_error(payload: &JsonRpcValue) -> Option<contract::OrcaError> {
     payload.get("remediation")?;
     serde_json::from_value(payload.clone()).ok()
 }
 
-/// The `tools/call` result for a successful tool. Follow-up steps under
-/// `actionRequired` also ride as `structuredContent` so agents relay them intact.
 fn tool_ok_result(value: &JsonRpcValue) -> JsonRpcValue {
     let text = dispatch::value_to_text(value);
     if value.get(contract::ACTION_REQUIRED_FIELD).is_some() {
@@ -724,8 +601,6 @@ fn tool_ok_result(value: &JsonRpcValue) -> JsonRpcValue {
     }
 }
 
-/// The `tools/call` result for a failed tool. A classified error with a
-/// remediation also rides as `structuredContent` (kind, code, remediation).
 fn tool_error_result(e: &anyhow::Error) -> JsonRpcValue {
     let structured = e
         .chain()
@@ -739,8 +614,6 @@ fn tool_error_result(e: &anyhow::Error) -> JsonRpcValue {
         }))
 }
 
-// Context7 federation dispatch. All other tools flow through
-// `orca_dispatch`'s inventory and never reach this match.
 async fn dispatch(name: &str, args: &JsonRpcValue, config: &Config) -> Result<String> {
     match name {
         "resolve_library" | "get_library_docs" => {
@@ -750,25 +623,16 @@ async fn dispatch(name: &str, args: &JsonRpcValue, config: &Config) -> Result<St
     }
 }
 
-/// Bound retries so a persistently failing stdin can't kill the bridge on a
-/// single transient error — but also can't hot-spin forever (#538 P1).
 const MAX_CONSECUTIVE_ERRORS: u32 = 5;
-/// Brief backoff between recoverable stdin read errors to avoid a busy-loop.
 const BACKOFF: std::time::Duration = std::time::Duration::from_millis(50);
 
-/// Next action for the resilient stdin read loop.
 enum ReadStep {
     Line(String),
     Eof,
-    /// Recoverable read error (streak below threshold); carries the error text.
     Retry(String),
-    /// Read-error threshold exceeded; carries the error text.
     GiveUp(String),
 }
 
-/// Pure decision for the read loop: maps a read outcome to the next step and
-/// updates the consecutive-error streak. Extracted so the retry/EOF policy is
-/// unit-testable without real stdin, async, or timing.
 fn classify_read<E: std::fmt::Display>(
     outcome: Result<Option<String>, E>,
     consecutive: &mut u32,
@@ -776,7 +640,6 @@ fn classify_read<E: std::fmt::Display>(
 ) -> ReadStep {
     match outcome {
         Ok(Some(line)) => {
-            // Any successful read clears the transient-error streak.
             *consecutive = 0;
             ReadStep::Line(line)
         }
@@ -860,7 +723,6 @@ mod tests {
             panic!("expected Retry");
         };
         assert_eq!(consecutive, 4);
-        // A successful read must clear the accumulated error streak.
         let ok: Result<Option<String>, std::io::Error> = Ok(Some("hi".into()));
         let ReadStep::Line(l) = classify_read(ok, &mut consecutive, 5) else {
             panic!("expected Line");
@@ -871,7 +733,6 @@ mod tests {
 
     #[test]
     fn classify_read_threshold_boundary() {
-        // max-1 consecutive errors still retries; the max-th gives up (>= 5).
         let mut consecutive = 3;
         assert!(matches!(
             classify_read(err("e"), &mut consecutive, 5),
@@ -887,7 +748,6 @@ mod tests {
 
     #[test]
     fn classify_read_eof_never_retries() {
-        // EOF is a clean shutdown regardless of prior errors — never Retry.
         let mut consecutive = 4;
         let eof: Result<Option<String>, std::io::Error> = Ok(None);
         assert!(matches!(
@@ -898,8 +758,6 @@ mod tests {
 
     #[test]
     fn federation_skip_excludes_orca_local() {
-        // Proxying orca-local back through federation would spawn a recursive
-        // mcp-serve child. The skip list is the sole guard against that.
         assert!(
             FEDERATION_SKIP.contains(&"orca-local"),
             "orca-local must be in the federation skip list to avoid recursion"
@@ -908,9 +766,6 @@ mod tests {
 
     #[test]
     fn build_tool_ctx_installs_dispatch_surface() {
-        // build_tool_ctx wires the role/mutation/remote-ok tables and registers
-        // the host/remote/cluster services. After it runs, the dispatch
-        // inventory must be populated (the tables it installs are process-global).
         let cfg = Arc::new(Config::sandboxed());
         let ctx = build_tool_ctx(Arc::clone(&cfg));
         assert!(!ctx.local_transport());
@@ -943,12 +798,10 @@ mod tests {
 
     #[test]
     fn tool_names_hash_is_order_independent_and_change_sensitive() {
-        // Reordering the same set must not trigger a spurious list_changed.
         assert_eq!(
             tool_names_hash(&["a", "b", "c"]),
             tool_names_hash(&["c", "a", "b"])
         );
-        // Adding a tool (the self-update case) must change the signature.
         assert_ne!(
             tool_names_hash(&["a", "b"]),
             tool_names_hash(&["a", "b", "storage.mount.create"])
@@ -957,9 +810,6 @@ mod tests {
 
     #[test]
     fn core_tool_catalog_entries_are_well_formed() {
-        // The daemon serves this to the stdio bridge; every entry must carry a
-        // name + inputSchema so tools/list is a valid MCP catalog. (Federation
-        // is merged client-side and is intentionally absent here.)
         let cat = core_tool_catalog();
         assert!(!cat.is_empty(), "registry should yield at least one tool");
         for t in &cat {
@@ -976,8 +826,6 @@ mod tests {
 
     #[test]
     fn plugin_tool_http_is_loopback() {
-        // The dispatch base must stay loopback regardless of which port the
-        // operator overrode — it's the same-process daemon, not a peer.
         let base = plugin_tool_http_base();
         assert!(
             base.contains("127.0.0.1") || base.contains("localhost") || base.contains("[::1]"),
@@ -985,15 +833,9 @@ mod tests {
         );
     }
 
-    // ── JSON-RPC framing: assert on the serialized wire bytes, not Value
-    // indexing — the client parses a UTF-8 string, so that is the real
-    // contract. ────────────────────────────────────────────────────────────
-
     #[test]
     fn reply_serializes_numeric_id_verbatim() {
         let wire = serde_json::to_string(&reply(json!(7), json!({ "ok": true }))).unwrap();
-        // JSON-RPC 2.0 envelope, numeric id preserved (not stringified), and
-        // the result nested under `result`.
         assert_eq!(
             wire, r#"{"jsonrpc":"2.0","id":7,"result":{"ok":true}}"#,
             "reply wire shape drifted: {wire}"
@@ -1004,9 +846,6 @@ mod tests {
     fn reply_preserves_string_and_null_ids() {
         let s = serde_json::to_string(&reply(json!("abc"), json!(null))).unwrap();
         assert_eq!(s, r#"{"jsonrpc":"2.0","id":"abc","result":null}"#);
-        // A null id is legal (matches the request's missing/None id fallback in
-        // the serve loop) and must serialize as JSON null, never the string
-        // "null".
         let n = serde_json::to_string(&reply(json!(null), json!({}))).unwrap();
         assert_eq!(n, r#"{"jsonrpc":"2.0","id":null,"result":{}}"#);
     }
@@ -1020,8 +859,6 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":3,"error":{"code":-32601,"message":"method not found: bogus"}}"#,
             "error_reply wire shape drifted: {wire}"
         );
-        // An error reply must never carry a `result` member — the two are
-        // mutually exclusive in JSON-RPC 2.0.
         assert!(
             !wire.contains("\"result\""),
             "error must not contain result: {wire}"
@@ -1030,26 +867,17 @@ mod tests {
 
     #[test]
     fn tool_names_hash_empty_differs_from_populated() {
-        // The watcher seeds an empty baseline; the first real catalog must read
-        // as a change.
         assert_ne!(tool_names_hash(&[]), tool_names_hash(&["host.detail"]));
-        // Two independent empty sets hash equal (stable baseline).
         assert_eq!(tool_names_hash(&[]), tool_names_hash(&[]));
     }
 
     #[test]
     fn tool_names_hash_multiplicity_is_significant() {
-        // Multiset semantics: a duplicated name is not the same as a single
-        // one. Real catalogs never duplicate, but the hash must not silently
-        // collapse them (which could mask a malformed catalog).
         assert_ne!(tool_names_hash(&["a"]), tool_names_hash(&["a", "a"]));
     }
 
     #[test]
     fn core_tool_catalog_names_are_unique() {
-        // The daemon merges federation on top of this list keyed by name; a
-        // duplicate here would let one entry shadow another. Registry, static,
-        // and plugin sources must not collide.
         let cat = core_tool_catalog();
         let mut names: Vec<&str> = cat.iter().filter_map(|t| t["name"].as_str()).collect();
         let total = names.len();
@@ -1064,9 +892,6 @@ mod tests {
 
     #[test]
     fn core_tool_catalog_round_trips_as_json() {
-        // Every entry is emitted verbatim into `tools/list`; each must be
-        // serializable (no NaN/invalid) and re-parseable — the bridge writes
-        // these straight to the wire.
         for t in &core_tool_catalog() {
             let s = serde_json::to_string(t).expect("catalog entry must serialize");
             assert!(s.starts_with('{'), "entry must be a JSON object: {s}");
@@ -1083,7 +908,6 @@ mod tests {
             base.starts_with("https://"),
             "must be HTTPS loopback: {base}"
         );
-        // A concrete port must be present so the URL is dialable.
         let port = base.rsplit(':').next().unwrap_or("");
         assert!(
             port.parse::<u16>().is_ok(),
@@ -1093,16 +917,11 @@ mod tests {
 
     #[test]
     fn load_plugin_tool_rows_never_panics() {
-        // Robustness: a missing/locked db must degrade to an empty list, not a
-        // panic — the bridge falls back to the registry-only catalog.
         let _rows = load_plugin_tool_rows();
     }
 
     #[tokio::test]
     async fn dispatch_rejects_unknown_tool() {
-        // Legacy context7 federation dispatch only knows two names; anything
-        // else must error out (never silently succeed) without touching the
-        // network.
         let cfg = Config::sandboxed();
         let err = dispatch("nope_not_a_tool", &json!({}), &cfg)
             .await
@@ -1114,17 +933,6 @@ mod tests {
         );
     }
 
-    // Take a paired (catalog, daemon_version) observation that is internally
-    // stable: because both are independent live probes of the same daemon, a
-    // reachability transition *between* the two calls would produce an
-    // inconsistent snapshot. Re-read until two consecutive snapshots agree on
-    // availability (a window with no transition), so the caller asserts the real
-    // invariant against a coherent observation rather than a torn one. Returns
-    // the stable snapshot; the invariant assertions themselves are NOT relaxed.
-    // Version-only projections of the three live daemon probes, so callers can
-    // assert the real invariants without naming the catalog's opaque payload
-    // type. Returns each probe's version string (None when the probe found no
-    // daemon).
     #[cfg(test)]
     async fn stable_catalog_and_version_versions() -> (Option<String>, Option<String>) {
         let mut prev_present = None;
@@ -1163,9 +971,6 @@ mod tests {
 
     #[tokio::test]
     async fn fetch_daemon_catalog_is_consistent_with_daemon_version() {
-        // Daemon-independent invariant: whatever the environment (daemon up or
-        // down), a returned catalog must carry a non-empty version and its
-        // version must equal what `daemon_version` reports from the same seam.
         ::model::ensure_crypto_provider();
         let (cat_ver, daemon_ver) = stable_catalog_and_version_versions().await;
         if let Some(version) = cat_ver {
@@ -1183,8 +988,6 @@ mod tests {
 
     #[tokio::test]
     async fn catalog_signature_tracks_catalog_presence() {
-        // The watcher only fires on a real change; a signature is present iff a
-        // catalog is fetchable, so the two seams must agree on availability.
         ::model::ensure_crypto_provider();
         let (sig_ver, cat_ver) = stable_signature_and_catalog_versions().await;
         assert_eq!(
@@ -1229,9 +1032,6 @@ mod tests {
         let _home_guard = ORCA_HOME_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // With ORCA_HOME pointed at an empty dir there is no `session` file, so
-        // `std::fs::read_to_string` fails and the `?` short-circuits to None —
-        // no ambient operator is fabricated from mere local state.
         let dir = std::env::temp_dir().join(format!("orca-mcp-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("mk tmp home");
         assert!(
@@ -1246,8 +1046,6 @@ mod tests {
         let _home_guard = ORCA_HOME_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // A present-but-blank `session` file trims to empty and must be rejected
-        // (never treated as a valid session id) before any db lookup.
         let dir = std::env::temp_dir().join(format!("orca-mcp-test-empty-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("mk tmp home");
         std::fs::write(dir.join("session"), "   \n").expect("write blank session");
@@ -1263,9 +1061,6 @@ mod tests {
         let _home_guard = ORCA_HOME_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // A non-empty but bogus session id is looked up in `sessions` and finds
-        // no active row (or the db can't be opened at all), so the resolver
-        // still yields None — never an identity for an unrecognized session.
         let dir = std::env::temp_dir().join(format!("orca-mcp-test-bogus-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("mk tmp home");
         std::fs::write(dir.join("session"), "not-a-real-session-id").expect("write session");
@@ -1276,12 +1071,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    // Build an isolated on-disk db + orca-home under a unique temp dir, wired
-    // through ORCA_DB_PATH (so `db::open_default` targets it) and ORCA_HOME (so
-    // `files::ops::orca_home` resolves the `session` file there). Returns the
-    // opened connection and the home dir; caller seeds rows and writes the
-    // `session` file. nextest's process-per-test isolation makes the env set
-    // race-free.
     fn wire_isolated_home(tag: &str) -> (db::Conn, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!(
             "orca-mcp-host-{tag}-{}-{}",
@@ -1306,9 +1095,6 @@ mod tests {
         let _home_guard = ORCA_HOME_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // Happy path: a present `session` file whose id maps to a non-expired,
-        // non-revoked row must yield the joined user's identity (user_id /
-        // username / role), and the resolver slides the session's expiry.
         let (conn, dir) = wire_isolated_home("ok");
         let created = utils::time::now_rfc3339();
         identities::users::insert(
@@ -1335,7 +1121,6 @@ mod tests {
         assert_eq!(id.username, "carol");
         assert_eq!(id.role, "admin");
 
-        // Expiry slid forward by the CLI TTL (was `future`, now well beyond it).
         let row = auth::sessions::find_active(&conn, "sess-abc")
             .unwrap()
             .expect("session still active");
@@ -1349,9 +1134,6 @@ mod tests {
         let _home_guard = ORCA_HOME_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // A session row whose `expires_at` is in the past must be rejected by the
-        // wall-clock guard (`exp_parsed <= now`) even though it is non-revoked
-        // and present on disk.
         let (conn, dir) = wire_isolated_home("expired");
         let created = utils::time::now_rfc3339();
         identities::users::insert(
@@ -1388,9 +1170,6 @@ mod tests {
         let _home_guard = ORCA_HOME_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // A plugin-declared row in orca.db must surface in the catalog as an
-        // `<namespace>.<name>` entry carrying the plugin's description and its
-        // parsed input schema — this is the plugin bridge's slice of tools/list.
         let (conn, dir) = wire_isolated_home("plugincat");
         db::plugin_tools::upsert(
             &conn,
@@ -1461,9 +1240,6 @@ mod tests {
         let _home_guard = ORCA_HOME_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // A plugin row whose stored input_schema is not valid JSON must not
-        // break the catalog: the entry falls back to a bare `{"type":"object"}`
-        // schema so tools/list stays a valid MCP catalog.
         let (conn, dir) = wire_isolated_home("badschema");
         db::plugin_tools::upsert(
             &conn,
@@ -1490,9 +1266,6 @@ mod tests {
         unwire_isolated_home(&dir);
     }
 
-    // ── handle_jsonrpc (shared stdio + HTTP dispatch seam) ──────────────────
-
-    // Build the collaborators handle_jsonrpc needs without a running daemon.
     fn jsonrpc_fixtures() -> (ToolCtx, ::mcp::client::McpPool, Config) {
         let cfg = Config::sandboxed();
         let ctx = build_tool_ctx(Arc::new(cfg.clone()));
@@ -1502,9 +1275,6 @@ mod tests {
 
     #[tokio::test]
     async fn stdio_tools_call_secrets_put_passes_without_a_second_factor() {
-        // secrets.put doesn't opt into `second_factor = true` — no 2FA
-        // enrollment exists yet, so requiring it would lock every super-admin
-        // out. Role alone (asserted elsewhere) still gates it.
         use auth as _;
         ::model::ensure_crypto_provider();
         let cfg = Config::sandboxed();
@@ -1541,7 +1311,6 @@ mod tests {
         let (ctx, pool, cfg) = jsonrpc_fixtures();
         let mut reg = FederatedTools::default();
         let req = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" });
-        // in_daemon=true so version is the compiled-in one (no daemon probe).
         let resp = handle_jsonrpc(
             &req,
             &RpcContext {
@@ -1592,7 +1361,6 @@ mod tests {
         let tools = resp["result"]["tools"]
             .as_array()
             .expect("tools must be an array");
-        // In-daemon path serves the in-process catalog directly (non-empty).
         assert!(!tools.is_empty(), "in-daemon tools/list must be non-empty");
     }
 
@@ -1626,7 +1394,6 @@ mod tests {
         ::model::ensure_crypto_provider();
         let (ctx, pool, cfg) = jsonrpc_fixtures();
         let mut reg = FederatedTools::default();
-        // No `id` → notification → fire-and-forget, no reply.
         let req = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
         let resp = handle_jsonrpc(
             &req,
@@ -1689,8 +1456,6 @@ mod tests {
         ::model::ensure_crypto_provider();
         let (ctx, pool, cfg) = jsonrpc_fixtures();
         let mut reg = FederatedTools::default();
-        // Pick a real admin-gated tool from the role table so the RBAC re-check
-        // fires; a viewer role with no mutate opt-in must be rejected (-32000).
         let admin_tool = dispatch::names()
             .into_iter()
             .find(|n| dispatch::tool_roles::required_role(n) == "admin");
@@ -1802,7 +1567,6 @@ mod tests {
     const REMOTE_SYSTEM: &str = "0190a1b2-0000-7000-8000-000000000002";
 
     struct RosterExec;
-    // Hand-desugared `async_trait` impl: this crate does not depend on the macro.
     impl contract::RemoteExec for RosterExec {
         fn peers<'a, 'b>(
             &'a self,
@@ -1923,10 +1687,6 @@ mod tests {
 
     #[tokio::test]
     async fn call_core_tool_via_daemon_never_succeeds_for_unknown_tool() {
-        // Stable across daemon up/down: an unknown core tool must resolve to
-        // "fall through to legacy dispatch" (Ok(None)) or a transport error
-        // (Err) — it must NEVER return Ok(Some(_)), which would fabricate a
-        // successful result for a tool that does not exist.
         ::model::ensure_crypto_provider();
         let res = call_core_tool_via_daemon("definitely_not_a_registered_tool", &json!({})).await;
         assert!(

@@ -8,7 +8,6 @@ use utils::json::JsonRpcValue;
 pub struct HttpDaemonClient;
 
 impl HttpDaemonClient {
-    /// Install the HTTP daemon client as the process-global transport.
     pub fn install() {
         dispatch::cli::set_daemon_client(Box::new(Self));
     }
@@ -46,8 +45,6 @@ impl DaemonClient for HttpDaemonClient {
             let url = format!("{}/api/v1/{}", daemon.url(), name);
             let mut req = local_request(net::http::shared().post(&url)).json(&args);
             if let Some(sid) = daemon.state_dir().and_then(read_session_id) {
-                // Daemon middleware accepts cookie or bearer for the same session
-                // row. Cookie form keeps us bit-for-bit identical to the UI.
                 req = req.header("cookie", format!("orca_session={sid}"));
             } else if let Some(tok) = daemon.state_dir().and_then(read_loopback_token) {
                 req = req.header("authorization", format!("Bearer {tok}"));
@@ -62,7 +59,6 @@ impl DaemonClient for HttpDaemonClient {
             let status = resp.status;
             let text = String::from_utf8_lossy(&resp.body).into_owned();
             if !(200..300).contains(&status) {
-                // A remediation renders as numbered steps via `OrcaError`'s Display.
                 if let Ok(oe) = serde_json::from_str::<contract::OrcaError>(&text)
                     && oe.remediation.is_some()
                 {
@@ -105,7 +101,6 @@ impl DaemonClient for HttpDaemonClient {
     }
 }
 
-/// The local daemon never redirects; following one could replay args off-box.
 const fn local_request(req: net::http::RequestBuilder) -> net::http::RequestBuilder {
     req.follow_redirects(false)
         .no_timeout()

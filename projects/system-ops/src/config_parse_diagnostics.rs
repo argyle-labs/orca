@@ -8,22 +8,14 @@ use contract::diagnostics::{
 };
 use system::config_parse_log::{self, ParseFailure};
 
-/// Registry name. Stable — it is the `--provider` filter operators type.
 pub const PROVIDER_NAME: &str = "config-parse";
 
-/// Cap per log file, read from the tail. A parse failure repeats on every
-/// restart, so the newest window is enough to prove the condition still holds,
-/// and an unbounded read of a multi-GB log is not something a health check may do.
 const MAX_SCAN_BYTES: u64 = 2 * 1024 * 1024;
 
 fn logs_dir_under(home: &std::path::Path) -> std::path::PathBuf {
     home.join(APP_STATE_DIR).join(APP_LOGS_SUBDIR)
 }
 
-/// Read at most the last `MAX_SCAN_BYTES` of `path` as lossy UTF-8.
-///
-/// Lossy on purpose: a truncated multi-byte char at the window boundary must not
-/// turn into an error that hides a real finding further down the file.
 fn tail_text(path: &std::path::Path, max_bytes: u64) -> Result<String> {
     use std::io::{Read, Seek, SeekFrom};
     let mut f = std::fs::File::open(path)?;
@@ -36,12 +28,6 @@ fn tail_text(path: &std::path::Path, max_bytes: u64) -> Result<String> {
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
-/// Turn one detected failure into an operator-facing finding.
-///
-/// `Crit`, not `Warn`: the service is running on a config it could not read, so
-/// its actual behaviour silently differs from its declared config. That is the
-/// condition that stayed invisible for six months precisely because everything
-/// downstream looked healthy.
 fn finding_for(source: &str, f: &ParseFailure) -> Finding {
     let where_ = f
         .path
@@ -64,14 +50,10 @@ fn finding_for(source: &str, f: &ParseFailure) -> Finding {
              fallback defaults rather than this file's contents. Logged line:\n{}",
             f.line
         ),
-        // No RepairSpec: fixing malformed config means editing it, and orca must
-        // not guess an operator's intended content. Detection is the deliverable.
         repair: None,
     }
 }
 
-/// Diagnoses config-parse failures in orca's own logs. See the module docs for
-/// why the guest half belongs to plugins.
 #[derive(Clone, Debug)]
 pub struct ConfigParseDiagnostics {
     logs_dir: std::path::PathBuf,
@@ -86,8 +68,6 @@ impl DiagnosticsProvider for ConfigParseDiagnostics {
         Box::pin(async move {
             let dir = &self.logs_dir;
             let Ok(entries) = std::fs::read_dir(dir) else {
-                // No log dir yet (fresh install) is healthy, not an error — a
-                // provider that errors here would blank its own report.
                 return Ok(Vec::new());
             };
             let mut out = Vec::new();
@@ -96,8 +76,6 @@ impl DiagnosticsProvider for ConfigParseDiagnostics {
                 if path.extension().and_then(|x| x.to_str()) != Some("log") {
                     continue;
                 }
-                // An unreadable individual log is skipped, not fatal: one
-                // permission-denied file must not hide findings in the others.
                 let Ok(text) = tail_text(&path, MAX_SCAN_BYTES) else {
                     continue;
                 };
@@ -116,8 +94,6 @@ impl DiagnosticsProvider for ConfigParseDiagnostics {
 
     fn repair(&self, args: RepairArgs) -> BoxFuture<'_, Result<RepairOutcome>> {
         Box::pin(async move {
-            // Deliberately unrepairable — see `finding_for`. Returning an error
-            // rather than a false success keeps the surface honest.
             Err(anyhow!(
                 "{PROVIDER_NAME} has no automatic repair for {:?}: a malformed config \
                  must be corrected by hand, then the service reloaded",
@@ -127,7 +103,6 @@ impl DiagnosticsProvider for ConfigParseDiagnostics {
     }
 }
 
-/// Register this provider. Idempotent — `register_provider` replaces by name.
 pub fn register(env: &contract::config::OrcaEnv) {
     contract::diagnostics::register_provider(Arc::new(ConfigParseDiagnostics {
         logs_dir: logs_dir_under(&env.home.clone().unwrap_or_default()),
@@ -151,7 +126,6 @@ mod tests {
         assert_eq!(got.provider, PROVIDER_NAME);
         assert!(got.title.contains("/etc/jellyfin/network.xml"));
         assert!(got.title.contains("xml parse failure"));
-        // Evidence must survive into the finding, not just the summary.
         assert!(got.detail.contains("Error loading configuration file"));
         assert!(got.repair.is_none(), "orca must not guess config contents");
     }
@@ -187,12 +161,10 @@ mod tests {
     fn tail_text_reads_only_the_window_and_never_splits_into_an_error() {
         let dir = tempfile::tempdir().expect("tempdir");
         let p = dir.path().join("big.log");
-        // Multi-byte char straddling the cap boundary must not error.
         let body = format!("{}émalformed configuration\n", "x".repeat(4096));
         std::fs::write(&p, &body).expect("write");
         let got = tail_text(&p, 64).expect("tail must not fail on a split char");
         assert!(got.len() <= 64 + 4, "window is bounded");
-        // And the detector still works on the lossy window.
         assert_eq!(config_parse_log::scan(&got).len(), 1);
     }
 
@@ -214,8 +186,6 @@ mod tests {
         );
     }
 
-    /// Registering must be idempotent and must make the provider visible to the
-    /// `diagnose` fan-out — otherwise the detector is still unreachable.
     #[tokio::test]
     async fn register_is_idempotent_and_the_provider_is_reachable() {
         register(&contract::config::OrcaEnv::default());

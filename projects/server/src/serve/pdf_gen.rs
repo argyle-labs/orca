@@ -8,8 +8,6 @@ use typst::text::{Font, FontBook};
 use typst::utils::LazyHash;
 use typst::{Library, LibraryExt, World};
 
-// ── In-memory World ───────────────────────────────────────────────────────────
-
 struct MemWorld {
     source: Source,
     library: LazyHash<Library>,
@@ -75,8 +73,6 @@ impl World for MemWorld {
     }
 }
 
-// ── Public API ────────────────────────────────────────────────────────────────
-
 #[doc = "Render a slice of `(title, markdown)` pairs into a single PDF.\n\n# Errors\n\nReturns the joined typst compile or PDF export diagnostics."]
 pub fn render_pdf(pages: &[(String, String)]) -> Result<Vec<u8>, String> {
     let source = pages_to_typst(pages);
@@ -97,8 +93,6 @@ pub fn render_pdf(pages: &[(String, String)]) -> Result<Vec<u8>, String> {
     })
 }
 
-// ── Typst document builder ────────────────────────────────────────────────────
-
 fn pages_to_typst(pages: &[(String, String)]) -> String {
     let mut out = String::from(
         "#set text(size: 11pt)\n\
@@ -116,8 +110,6 @@ fn pages_to_typst(pages: &[(String, String)]) -> String {
     out
 }
 
-// ── Markdown → Typst converter ────────────────────────────────────────────────
-
 fn markdown_to_typst(md: &str) -> String {
     let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_FOOTNOTES;
 
@@ -128,7 +120,6 @@ fn markdown_to_typst(md: &str) -> String {
 
     for event in parser {
         match event {
-            // Headings
             Event::Start(Tag::Heading { level, .. }) => {
                 out.push('\n');
                 out.push_str(&"=".repeat(heading_depth(level)));
@@ -136,16 +127,13 @@ fn markdown_to_typst(md: &str) -> String {
             }
             Event::End(TagEnd::Heading(_)) => out.push('\n'),
 
-            // Paragraphs
             Event::End(TagEnd::Paragraph) => out.push_str("\n\n"),
 
-            // Inline formatting
             Event::Start(Tag::Strong) | Event::End(TagEnd::Strong) => out.push('*'),
             Event::Start(Tag::Emphasis) | Event::End(TagEnd::Emphasis) => out.push('_'),
             Event::Start(Tag::Strikethrough) => out.push_str("#strike["),
             Event::End(TagEnd::Strikethrough | TagEnd::Link) => out.push(']'),
 
-            // Code blocks
             Event::Start(Tag::CodeBlock(kind)) => {
                 in_code = true;
                 out.push_str("```");
@@ -159,7 +147,6 @@ fn markdown_to_typst(md: &str) -> String {
                 in_code = false;
             }
 
-            // Lists
             Event::Start(Tag::List(start)) => list_stack.push(start),
             Event::End(TagEnd::List(_)) => {
                 list_stack.pop();
@@ -174,7 +161,6 @@ fn markdown_to_typst(md: &str) -> String {
                 out.push('\n');
             }
 
-            // Blockquotes
             Event::Start(Tag::BlockQuote(_)) => {
                 out.push_str(
                     "#block(inset: (left: 1em), stroke: (left: 2pt + gray.lighten(30%)))[",
@@ -182,12 +168,10 @@ fn markdown_to_typst(md: &str) -> String {
             }
             Event::End(TagEnd::BlockQuote(_)) => out.push_str("]\n\n"),
 
-            // Links
             Event::Start(Tag::Link { dest_url, .. }) => {
                 out.extend(["#link(\"", &*dest_url, "\")["]);
             }
 
-            // Tables
             Event::Start(Tag::Table(alignments)) => {
                 out.extend(["#table(\n  columns: ", &alignments.len().to_string(), ",\n"]);
             }
@@ -195,7 +179,6 @@ fn markdown_to_typst(md: &str) -> String {
             Event::Start(Tag::TableCell) => out.push_str("  ["),
             Event::End(TagEnd::TableCell) => out.push_str("],\n"),
 
-            // Inline code
             Event::Code(text) => out.extend(["`", &*text, "`"]),
             Event::Text(text) if in_code => out.push_str(&text),
             Event::Text(text) => typst_escape(&text, &mut out),

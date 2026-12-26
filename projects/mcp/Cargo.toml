@@ -10,9 +10,6 @@ name = "mcp"
 path = "src/lib.rs"
 
 [dependencies]
-# Serving core only — the federation `#[orca_tool]` surface moved to the
-# external `argyle-labs/mcp` cdylib, so the macro toolchain deps
-# (plugin-toolkit / derive / dispatch / macro-runtime / inventory) are gone.
 contract = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }

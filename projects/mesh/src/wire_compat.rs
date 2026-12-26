@@ -24,8 +24,6 @@ pub const RENAMED_ARGS: &[(&str, &[&str])] = &[
     ("system.install", &["adminPubkey", "homeDir", "serviceUser"]),
 ];
 
-/// Renamed keys of `tool` present with a non-null value at any depth of
-/// `args`. A dropped `null` reads as the default anyway.
 fn renamed_keys_present(tool: &str, args: &serde_json::Value) -> Vec<&'static str> {
     let Some((_, renamed)) = RENAMED_ARGS.iter().find(|(t, _)| *t == tool) else {
         return Vec::new();
@@ -56,9 +54,6 @@ fn collect(v: &serde_json::Value, renamed: &[&'static str], found: &mut Vec<&'st
     }
 }
 
-/// Pure decision: `Some(reason)` when forwarding `args` for `tool` to `peer`
-/// could lose fields. `camel_wire` is the peer's ping marker, or the ping
-/// error when the peer could not be asked.
 #[must_use]
 pub fn incompatibility(
     peer: &str,
@@ -85,8 +80,6 @@ pub fn incompatibility(
     }
 }
 
-/// Gate a by-peer tool call. Pings the peer only when `args` carries a renamed
-/// key, so ordinary calls pay nothing.
 pub async fn check(
     peer_id: &str,
     peer: &str,
@@ -154,8 +147,6 @@ mod tests {
 
     #[test]
     fn args_camelcase_at_rc11_pass_to_old_peers() {
-        // Already camelCase at rc.11, or free-form maps whose keys are data:
-        // none is a renamed field, so an old peer reads them all.
         for (tool, args) in [
             (
                 "container.create",

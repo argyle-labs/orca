@@ -1,22 +1,3 @@
-//! Trait for discovering mesh cluster membership without depending on
-//! any specific virtualization-platform plugin.
-//!
-//! Domain crates that want to group peers by cluster (the systems UI being
-//! the canonical consumer) resolve a `ClusterRoster` service from `ToolCtx`
-//! and walk its `list_clusters()` output. Plugins (proxmox today, others
-//! later) register concrete impls — in-process or, for an external subprocess
-//! plugin, a [`register_from_def`] JSON proxy — at daemon start so the
-//! rollup stays plugin-agnostic.
-//!
-//! ## Registry + aggregator
-//!
-//! Providers register into a process-global registry ([`register_backend`] /
-//! [`register_from_def`]). The host installs a single [`AggregateClusterRoster`]
-//! as the `ToolCtx` service; it fans `list_clusters()` out across every
-//! registered provider so a consumer sees one roster regardless of how many
-//! plugins contribute. This mirrors the `storage`/`notifications` domain
-//! registries the plugin-loader already drives.
-
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 #[cfg(feature = "in-process")]
 use utils::json::JsonRpcValue;
@@ -44,21 +25,14 @@ pub struct ClusterNode {
 
 #[async_trait::async_trait]
 pub trait ClusterRoster: Send + Sync {
-    /// Provider/registry name (e.g. `"proxmox"`). The registry key; used to
-    /// replace-in-place on re-register and to deregister on plugin unload.
     fn name(&self) -> &str;
 
     async fn list_clusters(&self) -> Result<Vec<ClusterEntry>>;
 }
 
-// ── Process-global registry ─────────────────────────────────────────────────
-
 static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn ClusterRoster>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
-/// Register a cluster-roster provider with the process-global registry.
-/// Re-registering the same `name()` replaces the existing entry so a dev
-/// rebuild / plugin reload doesn't duplicate providers.
 pub fn register_backend(backend: Arc<dyn ClusterRoster>) {
     let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let name = backend.name().to_owned();
@@ -69,7 +43,6 @@ pub fn register_backend(backend: Arc<dyn ClusterRoster>) {
     }
 }
 
-/// Snapshot of every registered provider.
 pub fn backends() -> Vec<Arc<dyn ClusterRoster>> {
     GLOBAL
         .read()
@@ -96,9 +69,6 @@ pub type InvokeThunk = Arc<
         + 'static,
 >;
 
-/// Operation name the [`ClusterRosterProxy`] invokes across the FFI boundary.
-/// The plugin exposes a tool `"{invoke_prefix}.{ROSTER_OP}"` returning a JSON
-/// `Vec<ClusterEntry>`.
 pub const ROSTER_OP: &str = "list_clusters";
 
 #[cfg(feature = "in-process")]
@@ -107,12 +77,6 @@ pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
     Ok(())
 }
 
-/// A [`ClusterRoster`] backed by a subprocess plugin reached over the JSON-proxy
-/// FFI boundary. `list_clusters()` offloads the synchronous [`InvokeThunk`]
-/// onto `spawn_blocking` (so a slow/wedged plugin never blocks the async
-/// runtime) and deserializes the JSON `Vec<ClusterEntry>` result.
-///
-/// Host-side loaded-plugin proxy — in-process only; a thin build links no tokio.
 #[cfg(feature = "in-process")]
 struct ClusterRosterProxy {
     name: String,

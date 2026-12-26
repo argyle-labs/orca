@@ -80,9 +80,6 @@ pub(crate) fn error_chain<'a>(
     })
 }
 
-/// Accepts the one certificate whose SHA-256 matches the pin, ignoring CA chain
-/// and hostname, but still verifies handshake signatures so the peer must hold
-/// that certificate's private key.
 #[derive(Clone, Copy, Debug)]
 pub struct PinVerifier {
     pin: Fingerprint,

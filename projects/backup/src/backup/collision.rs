@@ -1,45 +1,17 @@
-//! Fleet-wide backup-collision detection.
-//!
-//! Two backups CONFLICT when they are written to the same folder on the same
-//! underlying storage — even from DIFFERENT machines. Example: two hosts both
-//! interleave their payloads and corrupt each other's retention.
-//!
-//! Detection is over the FLEET, not one host: each node self-reports its resolved
-//! backup destinations into a `backup`/`destinations` config row, which
-//! replicates across the mesh ([[mesh-data-is-eventually-consistent]]); the check
-//! unions every owner's destinations and looks for overlaps.
-//!
-//! A collision is keyed on **(backing identity, sub-path)**. The backing identity
-//! is globally stable
-//! ([`TargetLocation::backing_key`](super::target::TargetLocation::backing_key)):
-//! per-host local disks carry `local://<host>`, shared storage carries its shared
-//! address (`nfs://server/export`), so two hosts collide only when they write the
-//! same shared backing. Sub-paths overlap when they are equal or one nests under
-//! the other. This module computes collisions from a plain list of destinations;
-//! the `tools` layer gathers them and raises notifications.
-
 use serde::{Deserialize, Serialize};
 
-/// One resolved backup destination: WHERE a given `(kind, instance)` writes.
-/// Stored (per owner) in the `backup`/`destinations` config row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Destination {
-    /// Backup kind (`host`, `service`, …).
     pub kind: String,
-    /// Instance within the kind.
     pub instance: String,
     pub backing_key: String,
     pub subpath: String,
-    /// The target ref this resolved from (`<kind>/<name>`), for messaging.
     pub target: String,
-    /// The target is a pool several hosts write on purpose (see
-    /// [`BackupTargetRef::shared`](contract::backup::BackupTargetRef::shared)).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shared: bool,
 }
 
-/// A destination tagged with the host that owns/writes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnedDestination {
     pub owner: String,
@@ -47,13 +19,10 @@ pub struct OwnedDestination {
 }
 
 impl OwnedDestination {
-    /// A stable identity tuple: two entries with the same tuple are the SAME
-    /// logical backup, not a collision.
     fn identity(&self) -> (&str, &str, &str) {
         (&self.owner, &self.dest.kind, &self.dest.instance)
     }
 
-    /// Human party label for a collision message.
     fn party(&self) -> String {
         format!(
             "{}:{}/{} ({})",
@@ -62,8 +31,6 @@ impl OwnedDestination {
     }
 }
 
-/// A detected collision between two destinations sharing a backing + overlapping
-/// path. `nested` is true when one path is a parent of the other (vs identical).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Collision {
     pub backing_key: String,
@@ -75,7 +42,6 @@ pub struct Collision {
 }
 
 impl Collision {
-    /// Stable notification key, independent of pair order.
     #[must_use]
     pub fn key(&self) -> String {
         let mut ends = [
@@ -89,7 +55,6 @@ impl Collision {
         )
     }
 
-    /// One-line human description for the notification body.
     #[must_use]
     pub fn describe(&self) -> String {
         let rel = if self.nested {
@@ -104,7 +69,6 @@ impl Collision {
     }
 }
 
-/// Normalize a sub-path into comparable components (trim slashes/empties).
 fn components(subpath: &str) -> Vec<&str> {
     subpath
         .split('/')
@@ -113,9 +77,6 @@ fn components(subpath: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Whether two sub-paths overlap on the same backing: `Some(nested)` when they
-/// are equal (`nested=false`) or one is a prefix of the other (`nested=true`);
-/// `None` when they are disjoint.
 fn overlap(a: &str, b: &str) -> Option<bool> {
     let (ca, cb) = (components(a), components(b));
     if ca.iter().zip(&cb).any(|(x, y)| x != y) {
@@ -132,8 +93,6 @@ pub fn detect_collisions(dests: &[OwnedDestination]) -> Vec<Collision> {
             if a.dest.backing_key != b.dest.backing_key {
                 continue;
             }
-            // Identical identity AND identical path is the same row echoed twice
-            // (e.g. a host re-reporting) — not a real conflict.
             if a.identity() == b.identity() && a.dest.subpath == b.dest.subpath {
                 continue;
             }
@@ -195,10 +154,8 @@ mod tests {
             "games/elden",
         );
         assert!(detect_collisions(&[shared(a.clone()), shared(b.clone())]).is_empty());
-        // Only when BOTH sides declare the pool shared.
         assert_eq!(detect_collisions(&[shared(a.clone()), b.clone()]).len(), 1);
         assert_eq!(detect_collisions(&[a, b]).len(), 1);
-        // A different kind on the same pool path still collides.
         let host = dest(
             "node-15",
             "host",
@@ -242,7 +199,6 @@ mod tests {
 
     #[test]
     fn same_local_path_on_different_hosts_does_not_collide() {
-        // Per-host local backing keys differ, so identical paths are independent.
         let d = vec![
             dest(
                 "node-14",

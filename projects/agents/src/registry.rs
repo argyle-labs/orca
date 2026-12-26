@@ -1,22 +1,3 @@
-//! Agent / hook / prompt composition registry.
-//!
-//! The core composition seam for the capability-registry architecture
-//! (see `docs/CAPABILITY-REGISTRIES.md`). Any plugin can contribute
-//! **subagents**, **hooks**, and **CLAUDE.md prompt fragments** by registering
-//! an [`AgentProvider`]. Core **composes** every registered provider's
-//! contributions into the two sinks that consume them:
-//!
-//! 1. the materialized Claude Code config (`~/.claude/CLAUDE.md` +
-//!    `~/.claude/agents/*` + hook entries in `settings.json`), written by
-//!    `orca install`; and
-//! 2. the internal chat's subagent roster (`conversation`).
-//!
-//! Mirrors the `projects/service` registry shape (trait + process-global
-//! `LazyLock<RwLock<..>>`); all payloads are typed (no opaque JSON).
-//! The base roster (wolf/otter/…) becomes an external `argyle-labs/agents`
-//! plugin that registers as an `AgentProvider` — nothing here is
-//! agent-specific by name.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -109,7 +90,6 @@ pub struct CommandDef {
 }
 
 pub trait AgentProvider: Send + Sync {
-    /// Unique provider name (used for precedence + reporting).
     fn name(&self) -> &str;
     fn agents(&self) -> Vec<AgentDef> {
         Vec::new()
@@ -128,12 +108,9 @@ pub trait AgentProvider: Send + Sync {
     }
 }
 
-// ── Registry ─────────────────────────────────────────────────────────────────
-
 static PROVIDERS: LazyLock<RwLock<Vec<Arc<dyn AgentProvider>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
-/// Register (or replace, by provider name) an agent/hook/prompt provider.
 pub fn register_provider(provider: Arc<dyn AgentProvider>) {
     let mut g = PROVIDERS.write().unwrap_or_else(PoisonError::into_inner);
     let name = provider.name().to_owned();
@@ -158,18 +135,6 @@ pub fn deregister_provider(name: &str) -> bool {
     before != g.len()
 }
 
-// ── FFI bridge ────────────────────────────────────────────────────────────────
-//
-// The same JSON-proxy boundary every capability domain uses (storage, service,
-// cluster_roster, topology, …): a plugin cdylib advertises `domain = "agents"`
-// and the loader hands us an [`InvokeThunk`] that maps an op to a
-// `"{prefix}.{op}"` call across FFI, returning result/error JSON.
-// [`register_from_def`] wraps that thunk in an [`FfiAgentProvider`] so an
-// external plugin contributes agents/hooks/skills/commands/fragments exactly
-// like the in-process [`FsRosterProvider`] — the loader's `domain_register`
-// table just adds an `"agents"` arm. No new mechanism: this is the identical
-// register-from-def pattern used by every other core capability.
-
 #[expect(
     clippy::disallowed_types,
     reason = "the plugin FFI invoke boundary carries raw JSON-RPC args and results"
@@ -184,11 +149,6 @@ pub type InvokeThunk = Arc<
         + Sync,
 >;
 
-/// An [`AgentProvider`] backed by a plugin across the FFI boundary. Each
-/// accessor calls its op (`agents`/`hooks`/`skills`/`commands`/`prompt_fragments`)
-/// with empty args and parses the returned JSON array. A transport or decode
-/// failure yields an empty contribution rather than panicking — a broken plugin
-/// composes to nothing instead of taking down `orca install`.
 struct FfiAgentProvider {
     name: String,
     invoke: InvokeThunk,
@@ -208,8 +168,6 @@ impl FfiAgentProvider {
     }
 }
 
-/// An item whose `origin` core overwrites with the registering provider name,
-/// so a plugin cannot attribute its contributions to another provider.
 trait Originated {
     fn set_origin(&mut self, origin: &str);
 }
@@ -232,9 +190,6 @@ fn stamp_origin<T: Originated>(mut items: Vec<T>, origin: &str) -> Vec<T> {
     items
 }
 
-/// Drop hooks whose matcher or command carries a control character other than
-/// tab, or a Unicode format (Cf) character such as a bidi override or
-/// zero-width space; either can disguise the command an operator approves.
 fn valid_hooks(hooks: Vec<HookDef>) -> Vec<HookDef> {
     let clean = |s: &str| {
         !s.chars()
@@ -246,7 +201,6 @@ fn valid_hooks(hooks: Vec<HookDef>) -> Vec<HookDef> {
         .collect()
 }
 
-/// Unicode general category Cf (format characters).
 fn is_format_char(c: char) -> bool {
     matches!(
         u32::from(c),
@@ -303,10 +257,6 @@ pub fn register_from_def(name: String, invoke: InvokeThunk) {
     register_provider(Arc::new(FfiAgentProvider { name, invoke }));
 }
 
-/// An [`AgentProvider`] holding a plugin's composition pushed once over the
-/// `agents.register` capability. Unlike [`FfiAgentProvider`] (which pulls each
-/// op across FFI on demand), a subprocess plugin serializes its whole
-/// contribution up front, so this just owns the decoded vecs.
 struct StaticProvider {
     name: String,
     agents: Vec<AgentDef>,
@@ -387,7 +337,6 @@ pub fn compose_hooks() -> Vec<HookDef> {
         .collect()
 }
 
-/// Registered hooks still awaiting operator approval (withheld by [`compose_hooks`]).
 #[cfg(test)]
 pub(crate) fn compose_unapproved_hooks() -> Vec<HookDef> {
     let approved = crate::hook_approval::load();
@@ -401,8 +350,6 @@ pub(crate) fn all_hooks() -> Vec<HookDef> {
     valid_hooks(providers().iter().flat_map(|p| p.hooks()).collect())
 }
 
-/// Compose all skills across registered providers. Registration order is
-/// precedence: a later provider overrides an earlier one on skill-name collision.
 #[must_use]
 pub fn compose_skills() -> Vec<SkillDef> {
     let mut by_name: BTreeMap<String, SkillDef> = BTreeMap::new();
@@ -414,8 +361,6 @@ pub fn compose_skills() -> Vec<SkillDef> {
     by_name.into_values().collect()
 }
 
-/// Compose all slash commands across registered providers (later provider wins
-/// on name collision).
 #[must_use]
 pub fn compose_commands() -> Vec<CommandDef> {
     let mut by_name: BTreeMap<String, CommandDef> = BTreeMap::new();
@@ -427,7 +372,6 @@ pub fn compose_commands() -> Vec<CommandDef> {
     by_name.into_values().collect()
 }
 
-/// Compose all CLAUDE.md fragments across registered providers.
 #[must_use]
 pub fn compose_prompt_fragments() -> Vec<PromptFragment> {
     providers()
@@ -491,7 +435,6 @@ mod tests {
 
     #[test]
     fn later_provider_wins_on_name_collision() {
-        // Isolated by unique provider names so the global registry stays clean.
         register_provider(Arc::new(FakeProvider {
             name: "base-xyz",
             agents: vec![agent("wolf-xyz", "base-xyz")],
@@ -611,7 +554,6 @@ mod tests {
             name: "dup-name-xyz",
             agents: vec![agent("a-second", "v2")],
         }));
-        // Replacement, not append: only one provider by that name remains.
         assert_eq!(
             providers()
                 .iter()
@@ -661,7 +603,6 @@ mod tests {
             .cloned()
             .unwrap();
         assert_eq!(hook.event, HookEvent::Stop);
-        // matcher is #[serde(default)] — absent in the payload above.
         assert_eq!(hook.matcher, "");
         assert!(compose_skills().iter().any(|s| s.name == "fs"));
         assert!(compose_commands().iter().any(|c| c.name == "fc"));
@@ -672,7 +613,6 @@ mod tests {
 
     #[test]
     fn ffi_provider_undecodable_payload_yields_empty() {
-        // A well-formed transport reply that isn't the expected array shape.
         let invoke: InvokeThunk =
             Arc::new(|_op: &str, _args, _call| Ok(serde_json::json!({"not":"an array"})));
         register_from_def("ffi-baddecode-xyz".to_owned(), invoke);

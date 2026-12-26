@@ -1,20 +1,3 @@
-//! A REAL backup/restore round-trip against a live docker container.
-//!
-//! Every other test of this path asserts argv and ordering against a fake CLI.
-//! Those catch the silent failures well — a wrong archive name, a missing
-//! trailing `/.`, an unquiesced write — but none of them moves a byte, so none
-//! of them is evidence that a backup can actually be taken and read back.
-//!
-//! This one does: it writes a file into a container, backs it up, CORRUPTS the
-//! file, restores, and checks the original content came back. If the restore
-//! silently did nothing, the corrupted content survives and this fails — which
-//! is precisely the failure mode #676 describes, where the command succeeds
-//! and nothing is restored.
-//!
-//! Skipped (not failed) when no docker daemon is reachable, so CI and any
-//! machine without one stay green. A skip prints why: a test that silently
-//! passes by not running is worse than no test.
-
 fn sh(args: &[&str]) -> (bool, String) {
     let Some((program, rest)) = args.split_first() else {
         return (false, String::new());
@@ -52,8 +35,6 @@ async fn a_restore_actually_brings_back_the_backed_up_bytes() {
     let name = format!("orca-restore-it-{}", std::process::id());
     drop(sh(&["docker", "rm", "-f", &name]));
 
-    // A container that stays up and has a shell. `sleep` keeps PID 1 alive so
-    // stop/start is meaningful rather than a no-op on an already-exited unit.
     let (ok, err) = sh(&[
         "docker", "run", "-d", "--name", &name, "alpine:3", "sleep", "600",
     ]);
@@ -94,8 +75,6 @@ async fn a_restore_actually_brings_back_the_backed_up_bytes() {
             artifact.path
         );
 
-        // Corrupt it. Without this the test would pass even if restore were a
-        // no-op, which is the exact bug being guarded against.
         assert!(
             sh(&[
                 "docker",
@@ -115,14 +94,11 @@ async fn a_restore_actually_brings_back_the_backed_up_bytes() {
 
         method.restore(ctx(), &artifact).await.expect("restore");
 
-        // The bytes came back...
         assert_eq!(
             sh(&["docker", "exec", &name, "cat", "/data/state.txt"]).1,
             "ORIGINAL",
             "restore reported success but the data did not come back"
         );
-        // ...and the unit is RUNNING again. A restore that leaves the service
-        // stopped has traded one outage for another.
         assert_eq!(
             sh(&["docker", "inspect", "-f", "{{.State.Running}}", &name]).1,
             "true",

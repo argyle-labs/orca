@@ -1,25 +1,3 @@
-//! Diagnostics → dismissable-notification bridge.
-//!
-//! The first internal consumer of the stateful notification plane
-//! (`notifications::dismissable`). It runs the diagnostics fan-out
-//! (`contract::diagnostics::diagnose`) and reconciles the result into
-//! dismissable notifications:
-//!
-//! * Every `Warn`+ [`Finding`] is [`raise`](notifications::dismissable::raise)d
-//!   under the stable key `diag:<provider>:<finding_id>`. Re-running is
-//!   idempotent (upsert); a finding the user suppressed stays suppressed.
-//! * A finding's [`RepairSpec`] becomes the notification's `fix` link — either
-//!   an in-place repair (`provider` + `repair_id`, run via `diagnostics.repair`)
-//!   or a delegated one (the target `unit` + `action`).
-//! * `actionable` = the finding carries a repair.
-//! * A previously-raised diagnostics notification whose finding has **cleared**
-//!   (no longer in the current fan-out) is auto-dismissed — but only if it is
-//!   still `active` (a user `dismissed`/`suppressed` row is left alone).
-//!
-//! Audience follows the core policy (`notifications::dismissable::derive_audience`):
-//! a non-actionable warning stays system-side; an error/critical or any
-//! actionable finding reaches the user.
-
 use anyhow::Result;
 use contract::diagnostics::{self, Finding, RepairSpec, Severity as DiagSeverity};
 use notifications::dismissable::{
@@ -29,12 +7,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
-/// Prefix on `source` for notifications this bridge owns. Used to scope the
-/// auto-dismiss sweep so we never clear notifications from other sources.
 const SOURCE_PREFIX: &str = "diagnostics:";
 
-/// Map a diagnostics severity onto the notification severity ladder. `Ok`/`Info`
-/// return `None` — they are healthy/advisory and do not raise a notification.
 const fn map_severity(s: DiagSeverity) -> Option<NotifySeverity> {
     match s {
         DiagSeverity::Ok | DiagSeverity::Info => None,
@@ -43,14 +17,10 @@ const fn map_severity(s: DiagSeverity) -> Option<NotifySeverity> {
     }
 }
 
-/// Stable dedup key for a finding's notification.
 fn finding_key(f: &Finding) -> String {
     format!("diag:{}:{}", f.provider, f.id)
 }
 
-/// Build the `fix` link from a finding's repair. A delegated repair records the
-/// target unit + action; an in-place repair records the diagnosing provider +
-/// repair id so the user can invoke `diagnostics.repair`.
 fn fix_from_repair(provider: &str, repair: &RepairSpec) -> Fix {
     repair.delegate.as_ref().map_or_else(
         || Fix {
@@ -68,8 +38,6 @@ fn fix_from_repair(provider: &str, repair: &RepairSpec) -> Fix {
     )
 }
 
-/// Turn one finding into a `RaiseInput`, or `None` if it should not raise
-/// (healthy/advisory severity).
 fn raise_input_for(f: &Finding) -> Option<RaiseInput> {
     let severity = map_severity(f.severity)?;
     let actionable = f.repair.is_some();
@@ -97,15 +65,11 @@ pub struct BridgeReport {
     pub cleared: Vec<String>,
 }
 
-/// Run one diagnose→notify reconcile pass. Idempotent: safe to call on a timer
-/// or on demand. See the module docs for the reconcile rules.
 pub async fn reconcile_diagnostics() -> Result<BridgeReport> {
     let findings = diagnostics::diagnose(diagnostics::DiagnoseArgs::default()).await;
     reconcile_with(&findings)
 }
 
-/// The pure reconcile step over an already-collected finding set — split out so
-/// tests can drive it without the process-global provider registry.
 fn reconcile_with(findings: &[Finding]) -> Result<BridgeReport> {
     let mut report = BridgeReport::default();
     let mut current: HashSet<String> = HashSet::new();
@@ -119,9 +83,6 @@ fn reconcile_with(findings: &[Finding]) -> Result<BridgeReport> {
         }
     }
 
-    // Auto-dismiss diagnostics notifications whose finding cleared. Only touch
-    // still-active rows owned by this bridge — a user-dismissed or suppressed
-    // row must stay as the user left it.
     let active = store::list(store::ListFilter {
         state: Some(State::Active),
         audience: None,
@@ -141,9 +102,6 @@ fn reconcile_with(findings: &[Finding]) -> Result<BridgeReport> {
     report.cleared.sort();
     Ok(report)
 }
-
-// `reconcile_diagnostics` above backs `notify.update{action=sync_diagnostics}`
-// (tool in `notify_tools`).
 
 #[cfg(test)]
 mod tests {
@@ -238,7 +196,6 @@ mod tests {
     }
 
     fn with_db<T>(f: impl FnOnce() -> T) -> T {
-        // Isolate the store on a temp DB so the reconcile can hit the pool.
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("notify-bridge.db");
         db::with_thread_db_path(&path, || {
@@ -266,14 +223,12 @@ mod tests {
     #[test]
     fn reconcile_auto_dismisses_cleared_findings() {
         with_db(|| {
-            // First pass: two findings raise.
             reconcile_with(&[
                 finding("a", "p", DiagSeverity::Crit, None),
                 finding("b", "p", DiagSeverity::Warn, None),
             ])
             .unwrap();
 
-            // Second pass: only `a` still fires. `b` cleared → auto-dismissed.
             let report = reconcile_with(&[finding("a", "p", DiagSeverity::Crit, None)]).unwrap();
             assert_eq!(report.raised, vec!["diag:p:a"]);
             assert_eq!(report.cleared, vec!["diag:p:b"]);
@@ -287,16 +242,13 @@ mod tests {
     fn reconcile_leaves_suppressed_rows_alone_when_cleared() {
         with_db(|| {
             reconcile_with(&[finding("s", "p", DiagSeverity::Warn, None)]).unwrap();
-            // User says "ignore permanently".
             store::suppress("diag:p:s").unwrap();
 
-            // Finding clears; the suppressed row must NOT be auto-dismissed.
             let report = reconcile_with(&[]).unwrap();
             assert!(report.cleared.is_empty(), "suppressed row is not swept");
             let s = store::get("diag:p:s").unwrap().unwrap();
             assert_eq!(s.state, State::Suppressed);
 
-            // And a later re-raise stays a no-op (suppressed wins).
             let report = reconcile_with(&[finding("s", "p", DiagSeverity::Warn, None)]).unwrap();
             assert_eq!(report.raised, vec!["diag:p:s"]);
             let s = store::get("diag:p:s").unwrap().unwrap();

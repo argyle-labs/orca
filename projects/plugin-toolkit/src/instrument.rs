@@ -1,53 +1,11 @@
-//! Opt-in plugin instrumentation framework.
-//!
-//! Every plugin *inherits* this from the orca parent with no per-plugin code:
-//!
-//! 3. **Auto-diagnostics (opt-in).** When (and only when) [`enabled`] is true,
-//!    the serve loop advertises a built-in `diagnostics` provider and answers its
-//!    `diagnose`/`repair` ops with typed findings — jemalloc stats, open FDs,
-//!    process RSS, and the size of every registered [`PollInventory`]. With the
-//!    flag off, nothing is advertised, no provider is registered, and no extra
-//!    work runs: the plugin behaves exactly as before.
-//!
-//! 4. **Anti-leak primitives.** [`PollInventory`] holds poll-cycle entity state
-//!    keyed by `K`; each cycle the plugin hands it the *full* current set via
-//!    [`PollInventory::reconcile`], which REPLACES the contents — so cross-cycle
-//!    accumulation (the unbounded-poll-cache leak class) is structurally
-//!    impossible. [`PollDriver`] owns the poll loop with fixed interval and
-//!    single-flight (no overlapping polls). Every `PollInventory` registers a weak
-//!    handle into a process-global registry so the auto-diagnostics provider can
-//!    report its size without the plugin wiring anything.
-
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-/// Environment marker the parent sets (to `"1"`) on a plugin subprocess to
-/// activate instrumentation. Absent/unset → the plugin runs stock.
 pub const INSTRUMENT_ENV: &str = "ORCA_PLUGIN_INSTRUMENT";
 
-// ── Allocator substrate ──────────────────────────────────────────────────────
-
-/// The serve macros emit this for every plugin automatically. A **hand-rolled
-/// `main`** (a plugin that does not use a `serve_*_plugin!` macro) calls it at
-/// module scope instead:
-///
-/// ```
-/// plugin_toolkit::instrument::bootstrap!();
-///
-/// fn main() -> anyhow::Result<()> {
-///     Ok(())
-/// }
-/// ```
-///
-/// **Single-declaration rule:** a `#[global_allocator]` may be declared exactly
-/// once per binary. A plugin therefore uses *either* a `serve_*_plugin!` macro
-/// (which emits it) *or* one explicit `bootstrap!()` — never both, or the two
-/// `__ORCA_PLUGIN_ALLOC` statics collide at compile time. A hybrid main (e.g.
-/// nut, which hand-rolls `main` but merges toolkit backend defs) is the
-/// hand-rolled case: it calls `bootstrap!()` once and is the single source.
 #[cfg(feature = "jemalloc")]
 #[macro_export]
 macro_rules! instrument_bootstrap {
@@ -65,21 +23,13 @@ macro_rules! instrument_bootstrap {
 #[doc(inline)]
 pub use crate::instrument_bootstrap as bootstrap;
 
-// ── PollInventory: the anti-leak primitive ──────────────────────────────────
-
-/// A snapshot of one [`PollInventory`]'s size, read by the auto-diagnostics
-/// provider through the process-global registry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InventoryStats {
-    /// Registry name (the plugin-supplied inventory label).
     pub name: String,
-    /// Live entry count (after TTL pruning).
     pub len: usize,
-    /// Configured capacity cap, if any.
     pub capacity: Option<usize>,
 }
 
-/// Object-safe view every `PollInventory` exposes to the registry, erasing `K`/`V`.
 trait InventoryHandle: Send + Sync {
     fn stats(&self) -> InventoryStats;
 }
@@ -94,8 +44,6 @@ fn register_inventory(h: Weak<dyn InventoryHandle>) {
     }
 }
 
-/// Snapshot of every live [`PollInventory`]'s stats. Dead (dropped) inventories
-/// are pruned here. Used by the auto-diagnostics provider.
 pub fn inventory_stats() -> Vec<InventoryStats> {
     let mut out = Vec::new();
     if let Ok(mut reg) = REGISTRY.lock() {
@@ -117,7 +65,6 @@ struct Entry<V> {
 struct Inner<K, V> {
     name: String,
     map: HashMap<K, Entry<V>>,
-    /// Insertion/recency order; front = oldest. Used for capacity eviction.
     order: VecDeque<K>,
     capacity: Option<usize>,
     ttl: Option<Duration>,
@@ -207,7 +154,6 @@ where
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// A new inventory labeled `name` (surfaced in diagnostics), unbounded, no TTL.
     pub fn new(name: impl Into<String>) -> Self {
         let inner = Arc::new(Mutex::new(Inner {
             name: name.into(),
@@ -216,35 +162,24 @@ where
             capacity: None,
             ttl: None,
         }));
-        // The registry holds only a Weak, erased to `dyn InventoryHandle`; it
-        // upgrades while this struct's `inner` strong ref lives and prunes once
-        // the inventory is dropped.
         let handle: Arc<dyn InventoryHandle> = Arc::<Mutex<Inner<_, _>>>::clone(&inner);
         register_inventory(Arc::downgrade(&handle));
         drop(handle);
         Self { inner }
     }
 
-    /// Set a capacity cap. Beyond it, [`reconcile`](Self::reconcile) /
-    /// [`insert`](Self::insert) evict the oldest entries.
     #[must_use]
     pub fn with_capacity(self, capacity: usize) -> Self {
         self.locked().capacity = Some(capacity);
         self
     }
 
-    /// Set a per-entry TTL. Entries older than `ttl` are pruned on the next
-    /// mutation or stats read.
     #[must_use]
     pub fn with_ttl(self, ttl: Duration) -> Self {
         self.locked().ttl = Some(ttl);
         self
     }
 
-    /// Replace the contents with `snapshot` (the full current set from one poll).
-    /// Keys present in both keep their original insertion time (so TTL measures
-    /// age, not last-seen); keys absent from the snapshot are DROPPED. Capacity is
-    /// enforced after the replace.
     pub fn reconcile(&self, snapshot: impl IntoIterator<Item = (K, V)>) {
         let now = Instant::now();
         let mut g = self.locked();
@@ -263,8 +198,6 @@ where
         g.enforce_capacity();
     }
 
-    /// Incrementally insert or update one entry (for plugins that stream events
-    /// rather than snapshot). Refreshes the insertion time. Capacity is enforced.
     pub fn insert(&self, key: K, value: V) {
         let now = Instant::now();
         let mut g = self.locked();
@@ -282,7 +215,6 @@ where
         g.enforce_capacity();
     }
 
-    /// Live entry count after TTL pruning.
     #[must_use]
     pub fn len(&self) -> usize {
         let now = Instant::now();
@@ -291,13 +223,11 @@ where
         g.map.len()
     }
 
-    /// Whether the inventory is empty (after TTL pruning).
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
-    /// Read a value by key, if present and unexpired (via `f` to avoid cloning `V`).
     pub fn with<R>(&self, key: &K, f: impl FnOnce(&V) -> R) -> Option<R> {
         let now = Instant::now();
         let mut g = self.locked();
@@ -305,24 +235,17 @@ where
         g.map.get(key).map(|e| f(&e.value))
     }
 
-    /// This inventory's current stats (name, len, capacity).
     #[must_use]
     pub fn stats(&self) -> InventoryStats {
         InventoryHandle::stats(&*self.inner)
     }
 }
 
-// ── PollDriver: single-flight poll loop ──────────────────────────────────────
-
-/// A single-flight guard: at most one holder at a time. `PollDriver` uses it so
-/// a slow poll never overlaps the next tick (the leak-prone re-entrancy the
-/// throttle-map fix addressed, generalized here).
 #[derive(Default, Debug)]
 pub struct SingleFlight {
     busy: AtomicBool,
 }
 
-/// RAII guard from [`SingleFlight::try_enter`]; releases on drop.
 #[derive(Debug)]
 pub struct FlightGuard<'a>(&'a AtomicBool);
 
@@ -338,7 +261,6 @@ impl SingleFlight {
         Self::default()
     }
 
-    /// Enter the critical section, or `None` if another holder is active.
     pub fn try_enter(&self) -> Option<FlightGuard<'_>> {
         match self
             .busy
@@ -357,7 +279,6 @@ pub struct PollDriver {
 }
 
 impl PollDriver {
-    /// A driver polling every `interval`.
     #[must_use]
     pub fn new(interval: Duration) -> Self {
         Self {
@@ -366,8 +287,6 @@ impl PollDriver {
         }
     }
 
-    /// Run one poll → reconcile cycle, skipped (returning `false`) if a poll is
-    /// already in flight. Pure of the loop/sleep so it is unit-testable.
     pub async fn poll_once<K, V, F, Fut, I>(&self, inv: &PollInventory<K, V>, poll: F) -> bool
     where
         K: Eq + Hash + Clone + Send + 'static,
@@ -384,9 +303,6 @@ impl PollDriver {
         true
     }
 
-    /// Drive the loop forever: reconcile, then sleep `interval`. Never overlaps
-    /// (each cycle awaits to completion). A plugin spawns this on the shared
-    /// reactor. `poll` is called once per cycle.
     pub async fn run<K, V, F, Fut, I>(&self, inv: &PollInventory<K, V>, mut poll: F) -> !
     where
         K: Eq + Hash + Clone + Send + 'static,
@@ -402,9 +318,6 @@ impl PollDriver {
     }
 }
 
-// ── Runtime stats substrate ──────────────────────────────────────────────────
-
-/// jemalloc heap stats, in bytes, as reported by mallctl.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct JemallocStats {
     pub allocated: usize,
@@ -414,16 +327,10 @@ pub struct JemallocStats {
     pub mapped: usize,
 }
 
-/// A source of allocator stats. The real source reads jemalloc via mallctl
-/// (`jemalloc-stats` feature); tests substitute a mock so the finding shape is
-/// verifiable without a live allocator.
 pub trait StatsSource {
     fn read(&self) -> Option<JemallocStats>;
 }
 
-/// Live jemalloc stats via `tikv-jemalloc-ctl` (`jemalloc-stats` feature). Off
-/// the feature, [`read`](StatsSource::read) returns `None` and the provider
-/// degrades gracefully.
 #[derive(Debug, Clone, Copy)]
 pub struct JemallocSource;
 
@@ -431,7 +338,6 @@ impl StatsSource for JemallocSource {
     #[cfg(feature = "jemalloc-stats")]
     fn read(&self) -> Option<JemallocStats> {
         use tikv_jemalloc_ctl::{epoch, stats};
-        // Refresh the cached stats epoch, then read each counter.
         epoch::advance().ok()?;
         Some(JemallocStats {
             allocated: stats::allocated::read().ok()?,
@@ -448,8 +354,6 @@ impl StatsSource for JemallocSource {
     }
 }
 
-/// Count this process's open file descriptors (Linux: entries in `/proc/self/fd`).
-/// `None` off Linux.
 #[cfg(target_os = "linux")]
 #[must_use]
 pub fn open_fd_count() -> Option<usize> {
@@ -464,8 +368,6 @@ pub const fn open_fd_count() -> Option<usize> {
     None
 }
 
-/// This process's resident set size in bytes (Linux: `/proc/self/statm`).
-/// `None` off Linux.
 #[cfg(target_os = "linux")]
 #[must_use]
 pub fn process_rss_bytes() -> Option<u64> {
@@ -481,10 +383,6 @@ pub const fn process_rss_bytes() -> Option<u64> {
     None
 }
 
-// ── Auto-diagnostics provider (opt-in, gated on `tools`) ─────────────────────
-
-/// The built-in instrumentation diagnostics provider. Advertised by the serve
-/// loop ONLY when [`enabled`] is true, so a stock plugin registers nothing.
 #[cfg(feature = "tools")]
 pub mod diag {
     use super::{JemallocSource, StatsSource, inventory_stats, open_fd_count, process_rss_bytes};
@@ -493,22 +391,16 @@ pub mod diag {
     use crate::serde_json;
     use utils::json::JsonRpcValue;
 
-    /// Diagnostics-provider registry name for a plugin's built-in instrumentation
-    /// provider (distinct from any provider the plugin already ships).
     #[must_use]
     pub fn provider_name(plugin: &str) -> String {
         format!("{plugin}-instrument")
     }
 
-    /// Invoke prefix the core diagnostics proxy calls back through.
     #[must_use]
     pub fn invoke_prefix(plugin: &str) -> String {
         format!("{plugin}.__orca_diag")
     }
 
-    /// The `diagnostics` [`BackendDef`](crate::abi::BackendDef) JSON value the
-    /// serve loop appends to the plugin's advertised backends when instrumentation
-    /// is active.
     #[must_use]
     pub fn backend_def(plugin: &str) -> JsonRpcValue {
         serde_json::json!({
@@ -518,7 +410,6 @@ pub mod diag {
         })
     }
 
-    /// Build the instrumentation findings for `plugin` from a stats source.
     pub fn findings(plugin: &str, stats: &dyn StatsSource) -> Vec<Finding> {
         let provider = provider_name(plugin);
         let mut out = Vec::new();
@@ -582,9 +473,6 @@ pub mod diag {
         out
     }
 
-    /// Answer `<plugin>.__orca_diag.{diagnose,repair}` — the ops the core
-    /// diagnostics proxy invokes. Returns `None` for any tool outside this
-    /// prefix, so the serve loop falls through to normal dispatch.
     #[must_use]
     pub fn dispatch(
         plugin: &str,
@@ -596,15 +484,11 @@ pub mod diag {
             .and_then(|r| r.strip_prefix('.'))?;
         Some(match op {
             DIAGNOSE_OP => {
-                // Args are a DiagnoseArgs filter; we ignore the provider filter
-                // (core already routes to us) and always return our findings.
                 drop(serde_json::from_value::<DiagnoseArgs>(args));
                 let findings = findings(plugin, &JemallocSource);
                 serde_json::to_value(findings).map_err(|e| JsonRpcValue::String(e.to_string()))
             }
             REPAIR_OP => {
-                // Instrumentation findings are read-only observations; there is
-                // nothing to repair. Return a benign no-op outcome.
                 let repair: RepairArgs = match serde_json::from_value(args) {
                     Ok(a) => a,
                     Err(e) => return Some(Err(JsonRpcValue::String(e.to_string()))),
@@ -633,7 +517,6 @@ mod tests {
         let inv: PollInventory<u32, &str> = PollInventory::new("t-reconcile");
         inv.reconcile([(1, "a"), (2, "b")]);
         assert_eq!(inv.len(), 2);
-        // Next cycle: key 1 kept+updated, 2 dropped, 3 added.
         inv.reconcile([(1, "a2"), (3, "c")]);
         assert_eq!(inv.len(), 2);
         assert_eq!(inv.with(&1, |v| *v), Some("a2"));
@@ -694,7 +577,6 @@ mod tests {
         assert!(ran);
         assert_eq!(inv.len(), 1);
 
-        // Hold the flight to simulate an overlapping tick → the poll is skipped.
         let _held = driver.flight.try_enter().unwrap();
         let polled = AtomicBool::new(false);
         let ran2 = driver

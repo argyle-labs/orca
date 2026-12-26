@@ -1,10 +1,3 @@
-//! Web-UI account storage. Mesh-synced across every paired host.
-//!
-//! Username UNIQUE is case-insensitive — `username_lower` is the canonical key
-//! used for every lookup. `username` preserves the original case for display.
-//! Password hashes are argon2id (encoded form); this crate stores the string
-//! opaquely and leaves verification to the server crate.
-
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -16,7 +9,6 @@ pub struct User {
     pub role: String,
     pub created_at: String,
     pub password_updated_at: String,
-    /// Optional contact address for per-user notification routing; `None` until set.
     #[serde(default)]
     pub email: Option<String>,
 }
@@ -40,15 +32,10 @@ pub struct ReplicaUser {
     pub created_at: String,
     pub password_updated_at: String,
     pub updated_at: String,
-    // Optional; carried on the wire. `#[serde(default)]` keeps mixed-version
-    // mesh safe: an OLD peer's bundle omits `email` → deserializes to `None`,
-    // and old peers ignore this extra field on a NEW peer's bundle.
     #[serde(default)]
     pub email: Option<String>,
 }
 
-/// `password_hash` of an account with no orca-local password. It is not a PHC
-/// string, so no password ever verifies against it.
 pub const NO_LOCAL_PASSWORD: &str = "!";
 
 #[derive(Clone, Copy)]
@@ -92,9 +79,6 @@ pub fn insert(conn: &Connection, user: &NewUser<'_>) -> Result<User> {
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?6)",
         params![id, username, username_lower, password_hash, role, now],
     )?;
-    // Re-creating a previously-deleted username: supersede any delete op so the
-    // resurrected account is not swept on the next sync (no-op otherwise). Keyed
-    // by the natural key (username_lower), same as the delete op.
     db::replication_ops::note_write(
         conn,
         "users",
@@ -125,8 +109,6 @@ pub fn find_by_id(conn: &Connection, id: &str) -> Result<Option<User>> {
     Ok(r)
 }
 
-/// Case-insensitive username lookup returning the auth-relevant fields,
-/// including `password_hash`. Used by `auth.signin` and `auth.reset_password`.
 pub fn find_auth_by_username(conn: &Connection, username: &str) -> Result<Option<UserAuth>> {
     let key = username.to_lowercase();
     let r = conn
@@ -158,8 +140,6 @@ pub fn set_password_hash(conn: &Connection, id: &str, new_hash: &str, now: &str)
     Ok(n > 0)
 }
 
-/// 1 to 64 ASCII letters, digits, `.`, `_` or `-`. ASCII only, so no control
-/// characters and no look-alike Unicode.
 #[must_use]
 pub fn is_valid_username(s: &str) -> bool {
     (1..=64).contains(&s.len())
@@ -192,13 +172,8 @@ pub fn set_email(conn: &Connection, id: &str, email: Option<&str>, now: &str) ->
     Ok(n > 0)
 }
 
-/// Mirrors `dispatch::tool_roles::role_rank`'s tiers — duplicated since
-/// `identities` doesn't depend on `dispatch`. Excludes the legacy
-/// `admin`/`member` signup-only aliases.
 pub const ASSIGNABLE_ROLES: &[&str] = &["read-only", "user", "admin", "super-admin"];
 
-/// The only writer of `role` after `insert` — reachable only via `orca admin
-/// set-role` (local shell access), never REST/MCP.
 pub fn set_role(conn: &Connection, id: &str, role: &str, now: &str) -> Result<bool> {
     anyhow::ensure!(
         ASSIGNABLE_ROLES.contains(&role),
@@ -234,8 +209,6 @@ pub fn count(conn: &Connection) -> Result<i64> {
     Ok(n)
 }
 
-/// Counts `admin` and `super-admin` alike — both rank as admin-tier in
-/// `dispatch::tool_roles::role_rank`.
 pub fn count_admins(conn: &Connection) -> Result<i64> {
     let n: i64 = conn.query_row(
         "SELECT COUNT(*) FROM users WHERE role IN ('admin','super-admin')",
@@ -254,8 +227,6 @@ pub fn count_super_admins(conn: &Connection) -> Result<i64> {
     Ok(n)
 }
 
-/// A peer row whose username breaks [`is_valid_username`] is dropped, and
-/// the merge audits the rejection.
 fn peer_row_username_is_valid(_conn: &Connection, row: &ReplicaUser) -> bool {
     is_valid_username(&row.username) && row.username_lower == row.username.to_lowercase()
 }
@@ -277,9 +248,6 @@ fn peer_may_delete(conn: &Connection, username_lower: &str) -> bool {
 }
 
 pub fn delete_by_id(conn: &Connection, id: &str) -> Result<bool> {
-    // Capture the natural key before deleting — the command-log op is keyed by
-    // username_lower so peers (which may hold a divergent local `id` for the
-    // same account) apply the delete to the right row.
     let username_lower: Option<String> = conn
         .query_row(
             "SELECT username_lower FROM users WHERE id = ?1",
@@ -314,9 +282,6 @@ pub fn list_full(conn: &Connection) -> Result<Vec<UserRow>> {
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
-/// The earliest-created admin user, if any. Used to resolve the host's
-/// ambient operator identity for minting signed caller tokens on the
-/// CLI/daemon remote-dispatch path.
 pub fn first_admin(conn: &Connection) -> Result<Option<User>> {
     let r = conn
         .query_row(
@@ -433,7 +398,6 @@ mod tests {
             },
         )
         .unwrap();
-        // Same username different case — must reject.
         assert!(
             insert(
                 &conn,
@@ -448,12 +412,10 @@ mod tests {
             .is_err()
         );
 
-        // Lookup by any case finds the same row.
         let by_upper = find_auth_by_username(&conn, "SCOTT").unwrap().unwrap();
         let by_mixed = find_auth_by_username(&conn, "sCoTt").unwrap().unwrap();
         assert_eq!(by_upper.id, "u1");
         assert_eq!(by_mixed.id, "u1");
-        // Display case is preserved.
         assert_eq!(by_upper.username, "Scott");
     }
 
@@ -744,7 +706,6 @@ mod tests {
         )
         .unwrap();
         delete_by_id(&conn, "u1").unwrap();
-        // Same username, fresh id — divergent-id re-create.
         insert(
             &conn,
             &NewUser {
@@ -794,24 +755,20 @@ mod tests {
             },
         )
         .unwrap();
-        // No email set yet.
         assert_eq!(find_by_id(&conn, "u1").unwrap().unwrap().email, None);
 
-        // Set a valid address; it comes back on read.
         assert!(set_email(&conn, "u1", Some("a@example.test"), "t1").unwrap());
         assert_eq!(
             find_by_id(&conn, "u1").unwrap().unwrap().email.as_deref(),
             Some("a@example.test")
         );
 
-        // Invalid address is rejected without mutating the row.
         assert!(set_email(&conn, "u1", Some("bogus"), "t2").is_err());
         assert_eq!(
             find_by_id(&conn, "u1").unwrap().unwrap().email.as_deref(),
             Some("a@example.test")
         );
 
-        // Clearing back to NULL works.
         assert!(set_email(&conn, "u1", None, "t3").unwrap());
         assert_eq!(find_by_id(&conn, "u1").unwrap().unwrap().email, None);
     }
@@ -839,7 +796,6 @@ mod tests {
 
         let err = set_role(&conn, "u1", "wizard", "t2").unwrap_err();
         assert!(err.to_string().contains("unknown role"), "{err}");
-        // The rejected call never mutated the row.
         assert_eq!(
             find_by_id(&conn, "u1").unwrap().unwrap().role,
             "super-admin"

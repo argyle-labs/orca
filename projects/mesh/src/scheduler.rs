@@ -1,9 +1,3 @@
-//! Mesh scheduler.
-//!
-//! Periodically GCs the in-memory peer caches. Discovery never produces an
-//! offer: pairing requires an operator-pushed offer (`orca mesh offer`) or a
-//! joiner presenting an admin-issued join token (`orca mesh join --token`).
-
 use anyhow::{Context, Result};
 use db::ports::mesh_port;
 use rand::Rng;
@@ -23,8 +17,6 @@ const TICK_INTERVAL: Duration = Duration::from_secs(15);
 pub const OFFER_TTL_SECS: i64 = 600;
 const PAIRING_CODE_LEN: usize = 6;
 
-/// Spawn the scheduler. Returns immediately; the task runs until the process
-/// exits.
 pub fn spawn() -> tokio::task::JoinHandle<()> {
     tokio::spawn(warm_local_summary());
     periodic::spawn(
@@ -38,8 +30,6 @@ pub fn spawn() -> tokio::task::JoinHandle<()> {
 }
 
 async fn tick() -> Result<()> {
-    // Evicts cached RuntimeFields for any peer whose row was removed by any
-    // path, so the cache stays bounded by live peers.
     let active_ids: std::collections::HashSet<String> = db::pool::with_pooled_or_open(|conn| {
         Ok(pdb::list_peers(conn)?
             .into_iter()
@@ -76,7 +66,6 @@ where
 
 #[must_use]
 pub fn mint_pairing_code() -> String {
-    // Crockford base32 alphabet minus I/L/O/U to avoid visual confusion.
     const ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTVWXYZ23456789";
     let mut buf = [0u8; PAIRING_CODE_LEN];
     rand::rng().fill_bytes(&mut buf);
@@ -86,18 +75,6 @@ pub fn mint_pairing_code() -> String {
         .collect()
 }
 
-/// Push a mesh-membership offer to a joiner over its bootstrap surface. Mints
-/// no DB state — callers (the scheduler and the `system.join --action offer` tool) must have
-/// already inserted the outbound `mesh_pending_offers` row keyed by
-/// `joiner_pubkey_fp` so the joiner's confirm dial can be reconciled.
-///
-/// `code` is the raw pairing code shown on both sides. The joiner sees it on
-/// the inviter's daemon log + on its own `orca mesh pending` row.
-/// This host's own reachable addresses (LAN v4/v6, tailscale) from the
-/// host-addressing snapshot — the set an inviter advertises so a joiner can
-/// try each for join-confirm. Excludes `display_name`/`fqdn` (not dialable).
-/// Best-effort: returns empty on any DB error (joiner falls back to the TLS
-/// source IP), so it never blocks an offer.
 pub(crate) fn self_advertised_addrs() -> Vec<String> {
     let Ok(rows) = db::pool::with_pooled_or_open(db::host_addressing::list_host_addressing) else {
         return Vec::new();
@@ -145,7 +122,7 @@ pub async fn push_offer(
     let body = OfferBody {
         inviter_peer_id: &inviter_peer_id,
         inviter_hostname: &inviter_hostname,
-        inviter_addr: "", // legacy fallback; joiner prefers `inviter_addrs`, else the TLS source addr
+        inviter_addr: "",
         inviter_port: mesh_port(),
         mesh_ca_cert_pem: &mesh_ca_cert_pem,
         mesh_id,
@@ -156,7 +133,6 @@ pub async fn push_offer(
     };
     let env = pki::sign_envelope(&signing, &body)?;
 
-    // Pinned dial to the joiner's bootstrap surface.
     let verifier = pki::pinned_bootstrap_verifier(joiner_pubkey_fp.to_owned());
     let connector = TlsConnector::from(Arc::new(crate::bootstrap_client_tls(verifier)?));
 
@@ -232,7 +208,6 @@ mod tests {
 
     #[test]
     fn mint_pairing_code_excludes_confusable_chars() {
-        // I, L, O, U are excluded from the alphabet to avoid visual confusion.
         for _ in 0..200 {
             let code = mint_pairing_code();
             assert!(!code.contains('I'), "I found in code: {code}");
@@ -255,7 +230,6 @@ mod tests {
     fn mint_pairing_code_produces_distinct_values() {
         let codes: std::collections::HashSet<String> =
             (0..20).map(|_| mint_pairing_code()).collect();
-        // Extremely unlikely to collide even once with a 30^6 space.
         assert!(codes.len() > 15, "suspiciously many collisions");
     }
 
@@ -264,9 +238,6 @@ mod tests {
         assert_eq!(OFFER_TTL_SECS, 600);
     }
 
-    // Seed host_addressing rows into an ephemeral db scoped to this thread,
-    // then assert self_advertised_addrs() returns exactly the dialable
-    // (lan/tailscale) values and drops everything else.
     fn with_seeded_db<F: FnOnce()>(seed: &[(&str, &str)], f: F) {
         let tmp = tempfile::NamedTempFile::new().unwrap();
         let path = tmp.path().to_path_buf();
@@ -333,8 +304,6 @@ mod tests {
     fn tick_is_noop_without_ca_key() {
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
-            // No mesh CA key on disk → the CA gate returns early. An unclaimed
-            // discovery row must NOT produce an outbound offer.
             db::pool::with_pooled_or_open(|conn| {
                 pdb::upsert_discovery(
                     conn,
@@ -365,7 +334,6 @@ mod tests {
         with_home_db(dir.path(), async {
             let pki = pki_dir();
             pki::init_mesh_ca(&pki, "24647a14a251e863cdf8dcee692f2915").unwrap();
-            // secure defaults to false → the secure gate returns early.
             db::pool::with_pooled_or_open(|conn| {
                 pdb::upsert_discovery(
                     conn,

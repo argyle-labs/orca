@@ -116,13 +116,7 @@ pub struct TunnelList {
     pub errors: Vec<TunnelListError>,
 }
 
-// ── Provider registry ───────────────────────────────────────────────────────
-
-/// A firewall-side tunnel manager — one per provider. Registered into the
-/// process-global registry so the surface layer can route plugin-agnostically.
 pub trait TunnelProvider: Send + Sync {
-    /// Provider/registry name. Registry key; used to replace-in-place on
-    /// re-register and to deregister on plugin unload.
     fn name(&self) -> &str;
 
     fn list(&self, query: TunnelQuery) -> BoxFuture<'_, Result<Vec<TunnelState>>>;
@@ -135,8 +129,6 @@ pub trait TunnelProvider: Send + Sync {
 static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn TunnelProvider>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
-/// Register a tunnel provider. Re-registering the same `name()` replaces the
-/// existing entry so a plugin reload doesn't duplicate it.
 pub fn register_provider(provider: Arc<dyn TunnelProvider>) {
     let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let name = provider.name().to_owned();
@@ -147,7 +139,6 @@ pub fn register_provider(provider: Arc<dyn TunnelProvider>) {
     }
 }
 
-/// Snapshot of every registered provider.
 pub fn providers() -> Vec<Arc<dyn TunnelProvider>> {
     GLOBAL
         .read()
@@ -155,7 +146,6 @@ pub fn providers() -> Vec<Arc<dyn TunnelProvider>> {
         .clone()
 }
 
-/// Deregister the provider named `name`, if present. Returns `true` if removed.
 pub fn deregister_provider(name: &str) -> bool {
     let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
@@ -163,16 +153,11 @@ pub fn deregister_provider(name: &str) -> bool {
     before != g.len()
 }
 
-// ── Surface entry points (used by dispatch::tunnel_surface) ──────────────────
-
-/// Fan `list` across all providers. A failing provider is reported in
-/// `errors` rather than blanking the whole report.
 pub async fn list(query: TunnelQuery) -> TunnelList {
     let mut out = TunnelList::default();
     for p in providers() {
         match p.list(query.clone()).await {
             Ok(tunnels) => out.tunnels.extend(tunnels.into_iter().map(|mut t| {
-                // The registry name is the routing key; a plugin's self-report can't override it.
                 p.name().clone_into(&mut t.provider);
                 t
             })),
@@ -185,7 +170,6 @@ pub async fn list(query: TunnelQuery) -> TunnelList {
     out
 }
 
-/// The registered provider named `name`.
 pub fn provider_named(name: &str) -> Result<Arc<dyn TunnelProvider>> {
     providers()
         .into_iter()
@@ -193,22 +177,16 @@ pub fn provider_named(name: &str) -> Result<Arc<dyn TunnelProvider>> {
         .ok_or_else(|| anyhow::anyhow!("no tunnel provider named '{name}'"))
 }
 
-/// Route one `apply` to the named provider.
 pub async fn apply(apply: TunnelApply) -> Result<TunnelApplyOutcome> {
     provider_named(&apply.provider)?.apply(apply).await
 }
 
-/// Route one `port_alias_set` to the named provider.
 pub async fn port_alias_set(args: PortAliasSetArgs) -> Result<PortAliasOutcome> {
     provider_named(&args.provider)?
         .port_alias_set(args.set)
         .await
 }
 
-// ── Host-side loaded-plugin proxy ─────────────────────────────────────────────
-
-/// `(op, args) -> Result<result, error>`, all as `serde_json::Value`. Plain `Fn`
-/// so `contract` stays free of any ABI/loader dependency.
 #[cfg(feature = "in-process")]
 pub type InvokeThunk = Arc<
     dyn Fn(
@@ -221,14 +199,10 @@ pub type InvokeThunk = Arc<
         + 'static,
 >;
 
-/// Operation names the [`TunnelProxy`] invokes across the FFI boundary. The
-/// plugin exposes tools `"{invoke_prefix}.{LIST_OP|APPLY_OP|PORT_ALIAS_SET_OP}"`.
 pub const LIST_OP: &str = "list";
 pub const APPLY_OP: &str = "apply";
 pub const PORT_ALIAS_SET_OP: &str = "port_alias_set";
 
-/// Plugin-side dispatch: answer a proxied tunnel op by calling the typed
-/// [`TunnelProvider`]. Symmetric with the host-side proxy.
 pub async fn dispatch_op(
     provider: &dyn TunnelProvider,
     op: &str,
@@ -260,16 +234,12 @@ pub async fn dispatch_op(
     }
 }
 
-/// Build and register a [`TunnelProvider`] from a plugin backend descriptor plus
-/// an [`InvokeThunk`]. The plugin-loader calls this for `domain = "tunnel"`.
 #[cfg(feature = "in-process")]
 pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
     register_provider(Arc::new(TunnelProxy { name, invoke }));
     Ok(())
 }
 
-/// A [`TunnelProvider`] backed by a subprocess plugin reached over the
-/// JSON-proxy FFI boundary.
 #[cfg(feature = "in-process")]
 struct TunnelProxy {
     name: String,

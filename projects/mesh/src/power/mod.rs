@@ -1,6 +1,3 @@
-//! The `host.power` seam: wake-on-LAN, suspend, and the sleep inhibitors that
-//! keep a member awake only while orca has work on it.
-
 pub mod grants;
 pub mod idle;
 pub mod keep_awake;
@@ -25,8 +22,6 @@ fn required_provider() -> Result<Arc<dyn PowerProvider>> {
     provider::provider().ok_or_else(|| anyhow::anyhow!("power control is not available on this OS"))
 }
 
-/// What another member needs to wake this one: the MACs armed for magic packet
-/// and this member's LAN addresses.
 pub(crate) async fn own_wake_target(provider: &dyn PowerProvider) -> Result<OwnWakeTarget> {
     let mut unreadable_nics = None;
     let mut no_wake_path = None;
@@ -87,8 +82,6 @@ fn unreadable_reason(nics: &[NicWol]) -> Option<String> {
 
 const ARMED_MACS_KEY: &str = "power.wol.armed_macs";
 
-/// MACs this member armed with `system.power.arm`. They are what it announces,
-/// so a renamed or hot-plugged NIC cannot change the wake target unnoticed.
 pub(crate) fn armed_macs() -> Result<Option<Vec<String>>> {
     let raw = db::pool::with_pooled_or_open(|conn| db::settings::get(conn, ARMED_MACS_KEY))?;
     raw.map(|s| serde_json::from_str(&s).map_err(Into::into))
@@ -125,8 +118,6 @@ fn warn_unreadable(unreadable_nics: Option<&str>) {
     }
 }
 
-/// Every announcement carries this member's `wakeFor` and model ports, so
-/// peers know what work may wake it and which ports that work may reach.
 pub async fn announce(state: PowerState, mut wake: WakeTarget) -> Vec<AnnounceResult> {
     match policy::resolve() {
         Ok(p) => {
@@ -149,8 +140,6 @@ pub async fn announce(state: PowerState, mut wake: WakeTarget) -> Vec<AnnounceRe
     }
 }
 
-/// Tell the mesh this member is going, then suspend. A refused suspend takes
-/// the announcement back.
 pub(crate) async fn go_to_sleep(
     provider: &dyn PowerProvider,
     force: bool,

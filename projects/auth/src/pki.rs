@@ -1,6 +1,3 @@
-//! orca PKI — flat surface (`pki.{create, list}`). `create` handles both CA
-//! initialization and plugin cert issuance via `kind`.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -9,7 +6,6 @@ use derive_tool::orca_tool;
 use std::path::PathBuf;
 
 fn pki_dir() -> PathBuf {
-    // Canonical resolver (honors $ORCA_HOME); was dirs::home_dir() which ignored it.
     contract::config::pki_dir().unwrap_or_default()
 }
 
@@ -52,7 +48,6 @@ pub struct PkiCreateArgs {
 #[derive(Serialize, Deserialize, JsonSchema, Default, Debug)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PkiCreateOutput {
-    // CA fields
     #[serde(skip_serializing_if = "String::is_empty")]
     pub ca_path: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -62,7 +57,6 @@ pub struct PkiCreateOutput {
     )]
     pub created: bool,
 
-    // Cert fields
     #[serde(skip_serializing_if = "String::is_empty")]
     pub plugin_id: String,
     #[serde(skip_serializing_if = "String::is_empty")]

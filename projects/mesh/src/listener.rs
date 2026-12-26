@@ -126,7 +126,6 @@ pub(crate) struct CaStatePayload {
     pub(crate) current_key_pem: Zeroizing<String>,
     pub(crate) previous_cert_pem: Option<String>,
     pub(crate) previous_key_pem: Option<Zeroizing<String>>,
-    /// Unix timestamp at which the previous slot should be dropped.
     pub(crate) previous_expires_at: Option<i64>,
 }
 
@@ -235,9 +234,6 @@ pub async fn handle_mesh_connection(
         }
     };
 
-    // mesh/subscribe takes over the stream for the rest of the connection:
-    // one request → ack → streamed events until close. The normal one-shot
-    // request/response path below is bypassed.
     if request.method == crate::subscribe_wire::METHOD {
         let own_peer_id = system::host_identity::machine_id().to_owned();
         return crate::subscribe_wire::serve_session_with_request(tls, request, &own_peer_id).await;
@@ -452,7 +448,6 @@ fn drop_ca_keys_if_demoted(pki: &std::path::Path, secure: bool, method: &str) ->
     Ok(())
 }
 
-/// Handle `mesh/power-state`: the calling peer announcing its own sleep or wake.
 fn handle_power_state(peer_cn: &str, request: Request) -> Result<()> {
     let params: crate::power_state::PowerStateParams = match request.params {
         Some(v) => serde_json::from_value(v).context("parse mesh/power-state params")?,
@@ -475,9 +470,6 @@ fn handle_peer_leaving(peer_cn: &str) -> Result<()> {
     Ok(())
 }
 
-/// Handle `mesh/peer-forget`: a peer retiring its own identity from our roster.
-/// Forgetting any other peer is a local admin action; a remote peer may only
-/// name itself, and never this host.
 fn handle_peer_forget(peer_cn: &str, request: Request) -> Result<u32> {
     #[derive(serde::Deserialize)]
     struct ForgetParams {
@@ -551,8 +543,6 @@ fn daemon_env() -> contract::config::OrcaEnv {
         .unwrap_or_default()
 }
 
-/// Handle `mesh/dev-enable`: flip the peer into dev mode (clone repo if
-/// missing, park production daemon, spawn cargo-watch).
 async fn handle_dev_enable() -> Result<MeshDevEnableResult> {
     let token = system::update::resolve_github_token(&daemon_env());
     match tokio::task::spawn_blocking(move || cmd_dev_enable(&daemon_env(), &token)).await {
@@ -580,8 +570,6 @@ async fn handle_dev_enable() -> Result<MeshDevEnableResult> {
     }
 }
 
-/// Handle `mesh/dev-disable`: stop cargo-watch and let the production daemon
-/// reclaim the port.
 async fn handle_dev_disable() -> Result<MeshDevDisableResult> {
     match tokio::task::spawn_blocking(|| cmd_dev_disable(&daemon_env())).await {
         Ok(Ok(r)) => Ok(MeshDevDisableResult {
@@ -607,19 +595,11 @@ async fn handle_dev_disable() -> Result<MeshDevDisableResult> {
 
 fn remote_ok_gate(tool: &str, remote_ok: bool, required_role: &str) -> Result<bool> {
     deny_unless!(remote_ok, tool, "local_only on this peer");
-    // "any" tools are authorized by mesh membership alone (the mTLS chain already
-    // proved a paired peer). Role-gated tools additionally require a verified
-    // caller token bound to a user whose replicated role satisfies the gate.
     Ok(required_role != "any")
 }
 
-/// `role = "any"` tools that still change state, so no unauthenticated peer
-/// may drive them.
 const MESH_ANY_ROLE_DENY: &[&str] = &["auth.login"];
 
-/// Peers poll every member in the background (ping, liveness reads, roster,
-/// replication, power state). Only a call that changes something is work that
-/// should hold off idle sleep, as does a peer asking it to stay awake.
 fn inbound_is_work(method: &str, params: Option<&Value>) -> bool {
     method == crate::power::keep_awake::MESH_KEEP_AWAKE_METHOD
         || method == MESH_EXEC_METHOD
@@ -637,9 +617,6 @@ fn is_mutating_tool(tool: &str) -> bool {
         || dispatch::execute_gated_names().contains(&tool)
 }
 
-/// Deny-by-default role resolution for `mesh/exec`: an unroutable tool is
-/// refused, and an `any`-role tool runs without a caller only when it is a
-/// read.
 fn remote_role_gate(
     tool: &str,
     known_role: Option<&'static str>,
@@ -655,12 +632,6 @@ fn remote_role_gate(
     Ok(role)
 }
 
-/// Per-action local-only guard for `mesh/exec`. `system.mesh.update` and `system.mesh.delete`
-/// are remote-dispatchable as a whole, but two of their actions repair or exit
-/// THIS host's own membership (formerly the `local_only` `mesh.recover` /
-/// `mesh.leave` verbs) and must never be driven by a remote peer. The mTLS chain
-/// proving a paired peer is not enough — these act on local identity, so they
-/// stay local-origin only. Pure over `(tool, args)` so it's unit-testable.
 fn reject_remote_local_only_action(tool: &str, args: &Value) -> Result<()> {
     let action = args.get("action").and_then(|v| v.as_str());
     let demote = args.get("secure") == Some(&Value::Bool(false));
@@ -676,8 +647,6 @@ fn reject_remote_local_only_action(tool: &str, args: &Value) -> Result<()> {
         "action '{}' is local-only and cannot be invoked by a remote peer",
         action.unwrap_or_default()
     );
-    // `plugin.create action=invoke` names a plugin verb in its args; without
-    // this a local-only plugin verb is reachable through the remote-OK seam.
     if tool == "plugin.create" && action == Some("invoke") {
         let inner = args
             .get("tool")
@@ -751,7 +720,6 @@ fn authorize_role_gated(
         crate::trust_registry::unbound_allowed(conn, &pki_dir(), peer_cn),
     )
     .map_err(|e| {
-        // The receiver's clock rides along so a skewed sender can retry.
         PeerRefusal(pki::with_receiver_time(
             &contract::refusal::deny(tool, &format!("caller token verification failed: {e:#}")),
             now,
@@ -802,7 +770,6 @@ fn authorize_role_gated(
         user_id: user.id,
         username: user.username,
         role,
-        // A caller token carries no capability grant; unknown means no.
         can_mutate: false,
     })
 }
@@ -822,12 +789,7 @@ fn role_satisfies(role: &str, required: &str) -> bool {
     dispatch::tool_roles::satisfies(role, required)
 }
 
-/// A relayed tool's failure as a JSON-RPC error. A classified `OrcaError`
-/// keeps its kind and code in `data`, so the caller re-raises it with the same
-/// kind, and so the same HTTP status, rather than as a generic internal error.
 fn exec_error_object(e: &anyhow::Error) -> ErrorObject {
-    // `downcast_ref` sees through anyhow context layers; the chain walk finds
-    // one held as a std `source()`.
     let Some(oe) = e.downcast_ref::<contract::OrcaError>().or_else(|| {
         e.chain()
             .find_map(|c| c.downcast_ref::<contract::OrcaError>())
@@ -893,10 +855,6 @@ async fn handle_exec(request: Request, peer_cn: &str) -> Result<MeshExecResult> 
         None => refuse!("mesh/exec requires params"),
     };
 
-    // Reachability is default-allow: every tool — core, plugin, unit — is
-    // callable cross-host unless it opted out via `local_only`. `is_allowed` is
-    // the denylist check; `required_role` is the orthogonal auth-tightening axis,
-    // covering plugin tools through the roles their manifests declared.
     reject_remote_local_only_action(&params.tool, &params.args)?;
     reject_insecure_secret_source(&params.tool, || {
         db::pool::with_pooled_or_open(db::mesh::get_secure)
@@ -950,15 +908,6 @@ async fn handle_exec(request: Request, peer_cn: &str) -> Result<MeshExecResult> 
     })
 }
 
-/// Handle `mesh/replicate-export`: return this host's full view of every shared
-/// entity registered via `#[derive(Replicated)]`, signed with the host
-/// bootstrap key. The mTLS chain already authenticated the requesting peer; the
-/// signature lets the puller bind the payload to this host's pinned bootstrap
-/// fp before merging.
-/// Handle `mesh/replicate-roots`: return this host's per-entity content roots.
-/// No signature needed — roots are opaque hashes; the engine only uses them
-/// to short-circuit identical-state bundle fetches. mTLS already authenticated
-/// the caller as a paired peer.
 fn handle_replicate_roots() -> Result<ReplicateRootsResult> {
     let roots = db::pool::with_pooled_or_open(db::replicate::roots)?;
     Ok(ReplicateRootsResult { roots })
@@ -987,10 +936,6 @@ fn handle_replicate_export(peer_cn: &str, request: Request) -> Result<pki::Signe
     )
 }
 
-/// Handle `mesh/replicate-push`: caller (the writer) sent us a signed bundle.
-/// Verify against the caller's pinned bootstrap fp, then hand off to the db
-/// engine to merge. Trust model mirrors `mesh/replicate-export` (mTLS proves
-/// transport, signature proves bundle origin).
 fn handle_replicate_push(peer_cn: &str, request: Request) -> Result<ReplicatePushResult> {
     let envelope: pki::SignedEnvelope = match request.params {
         Some(v) => serde_json::from_value(v).context("parse mesh/replicate-push params")?,
@@ -1069,11 +1014,6 @@ fn handle_push_ca_state(peer_cn: &str, frame: &[u8]) -> Result<()> {
 
 const MAX_CA_OVERLAP_SECS: i64 = 90 * 86_400;
 
-/// A pushed CA state is accepted only as a forward rotation of the CA this host
-/// pins now: the pushed `previous` slot must be our current CA cert, and its key
-/// must be that cert's private key, which proves the sender holds the current
-/// CA. Any other change of CA identity, a rollback to our previous CA or to any
-/// CA in this host's retired history, or an unbounded overlap window is refused.
 fn check_ca_rotation(
     params: &CaStatePayload,
     local_current: &str,
@@ -1123,12 +1063,6 @@ fn check_ca_rotation(
     Ok(())
 }
 
-/// Sign refreshed CSRs for a peer that doesn't hold the mesh CA key itself
-/// (non-secure joiner that needs rotation before its 30-day cert expires).
-/// The mTLS handshake authenticates the CN; the caller must also have a
-/// non-departed `mesh_peers` row, as the bootstrap refresh requires, and no
-/// forget-tombstone. The dispatch gate only rejects rows marked departed, so
-/// it lets an unknown CN (forgotten, or never paired with this host) through.
 fn handle_refresh_cert(peer_cn: &str, request: Request) -> Result<RefreshCertResult> {
     anyhow::ensure!(
         pki::has_mesh_ca_key(&pki_dir()),
@@ -1139,9 +1073,6 @@ fn handle_refresh_cert(peer_cn: &str, request: Request) -> Result<RefreshCertRes
         None => refuse!("mesh/refresh-cert requires params"),
     };
 
-    // Enforce that the joiner identifier matches the authenticated CN. CN is
-    // `<machine_id_short>`; the param is named `joiner_hostname` for wire
-    // compat but now carries the stable machine_id, not the OS hostname.
     let expected_cn = params.joiner_hostname.clone();
     refuse_unless!(
         peer_cn == expected_cn,
@@ -1208,8 +1139,6 @@ fn handle_refresh_cert(peer_cn: &str, request: Request) -> Result<RefreshCertRes
     })
 }
 
-/// Verify `envelope` is bound from `peer_cn` to this host for `method`, signed
-/// by `peer_cn`'s pinned bootstrap key, and record its nonce.
 fn admit_bound_from_member<T: serde::de::DeserializeOwned>(
     conn: &rusqlite::Connection,
     envelope: &pki::SignedEnvelope,
@@ -1262,10 +1191,6 @@ fn value_response<T: Serialize>(id: Value, v: &T) -> RpcResponse {
     }
 }
 
-/// Read the local host's addressing rows and shape them for the
-/// `mesh/ping` wire. Returns `None` if the DB is unreachable or empty —
-/// callers fall back to the legacy single-address path on the receiver
-/// side (Slice 4b will start consuming this snapshot).
 fn build_addressing_snapshot() -> Option<HostAddressingSnapshot> {
     let rows = db::pool::with_pooled_or_open(db::host_addressing::list_host_addressing).ok()?;
     if rows.is_empty() {
@@ -1312,7 +1237,6 @@ mod tests {
         assert_eq!(oe.kind, contract::ErrorKind::Invalid);
         assert_eq!(oe.message, "invalid args for t: id: bad");
         assert!(back.downcast_ref::<crate::PeerAnswered>().is_some());
-        // A relay that re-raises it keeps the kind for the next hop.
         let relayed = back.context("dispatch mesh-relayed tool 't'");
         assert_eq!(exec_error_object(&relayed).code, -32602);
 
@@ -1414,7 +1338,6 @@ mod tests {
 
     #[test]
     fn remote_ok_gate_refuses_local_only() {
-        // Only a local_only tool (remote_ok=false at the gate) is refused.
         let err = remote_ok_gate("system.dev_enable", false, "any").unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains(DENIED), "got: {msg}");
@@ -1422,13 +1345,11 @@ mod tests {
 
     #[test]
     fn remote_ok_gate_any_role_needs_no_auth() {
-        // Reachable + "any" → mesh membership is sufficient, no token needed.
         assert!(!remote_ok_gate("fs.search", true, "any").unwrap());
     }
 
     #[test]
     fn remote_ok_gate_admin_role_needs_auth() {
-        // Reachable + role-gated → a verified caller token is required.
         assert!(remote_ok_gate("test.gate.probe", true, "admin").unwrap());
     }
 
@@ -1448,7 +1369,6 @@ mod tests {
             x: u32,
         }
         let resp = value_response(Value::Number(1.into()), &Simple { x: 42 });
-        // The response must contain the field we serialized
         let text = serde_json::to_string(&resp).unwrap();
         assert!(text.contains("42"), "serialized: {text}");
     }
@@ -1456,14 +1376,11 @@ mod tests {
     #[test]
     fn value_response_serialization_error_becomes_err_response() {
         use std::collections::HashMap;
-        // serde_json cannot serialize a map with non-string keys → to_value
-        // returns Err, which value_response must turn into an error Response.
         let mut bad: HashMap<Vec<i32>, i32> = HashMap::new();
         bad.insert(vec![1, 2], 3);
         let resp = value_response(Value::Number(7.into()), &bad);
         let text = serde_json::to_string(&resp).unwrap();
         assert!(text.contains("\"error\""), "expected error resp: {text}");
-        // The id must be echoed back on the error response.
         assert!(text.contains('7'), "expected id echoed: {text}");
     }
 
@@ -1506,14 +1423,10 @@ mod tests {
 
     #[test]
     fn reject_remote_local_only_action_allows_other_actions() {
-        // A remote-dispatchable action on the same tool is permitted.
         let args = serde_json::json!({ "action": "list" });
         assert!(reject_remote_local_only_action("system.mesh.update", &args).is_ok());
-        // A wholly different tool with the "recover" action is not gated —
-        // the guard keys on the (tool, action) pair, not the action alone.
         let recover = serde_json::json!({ "action": "recover" });
         assert!(reject_remote_local_only_action("other.tool", &recover).is_ok());
-        // Missing action field must not panic and must be allowed.
         let empty = serde_json::json!({});
         assert!(reject_remote_local_only_action("system.mesh.delete", &empty).is_ok());
     }
@@ -1622,7 +1535,6 @@ mod tests {
 
     #[test]
     fn peer_forget_with_malformed_params_errors() {
-        // ForgetParams requires a `peer_id` string.
         let err = handle_peer_forget(
             "peer-a",
             req_with_params(MESH_PEER_FORGET_METHOD, serde_json::json!({ "wrong": 1 })),
@@ -1650,8 +1562,6 @@ mod tests {
 
     #[test]
     fn push_ca_key_with_malformed_params_errors() {
-        // PushCaKeyParams needs both cert_pem and key_pem; omitting key_pem
-        // fails deserialization in the Some(v) parse arm before any DB/PKI access.
         let err = handle_push_ca_key(
             "peer-a",
             &frame(&req_with_params(
@@ -1668,7 +1578,6 @@ mod tests {
 
     #[test]
     fn push_ca_state_with_malformed_params_errors() {
-        // PushCaStateParams requires current_cert_pem + current_key_pem.
         let err = handle_push_ca_state(
             "peer-a",
             &frame(&req_with_params(
@@ -1685,8 +1594,6 @@ mod tests {
 
     #[test]
     fn replicate_push_with_malformed_params_errors() {
-        // A SignedEnvelope needs payload/signer_pubkey_b64/signature_b64; an
-        // unrelated object fails to deserialize in the Some(v) parse arm.
         let err = handle_replicate_push(
             "peer-a",
             req_with_params(MESH_REPLICATE_PUSH_METHOD, serde_json::json!({ "foo": 1 })),
@@ -1700,9 +1607,6 @@ mod tests {
 
     #[test]
     fn authorize_role_gated_with_bogus_token_fails_verification() {
-        // A token that is present but structurally invalid fails at
-        // caller_token::verify (base64/signature decode) before the pinned-key
-        // lookup, so an empty in-memory DB is sufficient.
         let home = tempfile::tempdir().unwrap();
         system::host_identity::init(home.path()).ok();
         let conn = rusqlite::Connection::open_in_memory().unwrap();
@@ -1736,22 +1640,18 @@ mod tests {
 
     #[test]
     fn effective_role_is_capped_by_the_token_scope() {
-        // An admin's read-scoped token must not act as admin on a peer.
         assert_eq!(effective_role("admin", "member"), "member");
         assert!(!role_satisfies(effective_role("admin", "member"), "admin"));
         assert!(!role_satisfies(effective_role("admin", "read"), "member"));
         assert_eq!(effective_role("super-admin", "admin"), "admin");
-        // A token cannot claim more than the replicated user holds.
         assert_eq!(effective_role("member", "admin"), "member");
         assert_eq!(effective_role("admin", "admin"), "admin");
     }
 
     #[test]
     fn role_satisfies_admin_meets_all_and_unknown_meets_any_only() {
-        // admin satisfies member and user-tier requirements.
         assert!(role_satisfies("admin", "member"));
         assert!(role_satisfies("admin", "user"));
-        // an unknown role ranks as "any" — meets only an "any" requirement.
         assert!(role_satisfies("ghost", "any"));
         assert!(!role_satisfies("ghost", "member"));
         assert!(!role_satisfies("ghost", "phantom"));
@@ -1760,8 +1660,6 @@ mod tests {
 
     #[test]
     fn remote_ok_gate_local_only_takes_priority_over_role() {
-        // Even a role-gated tool is refused outright when it is local_only —
-        // the reachability check runs before the auth-axis decision.
         let err = remote_ok_gate("mesh.internal", false, "admin").unwrap_err();
         assert!(err.to_string().contains(DENIED), "got: {err}");
     }
@@ -1796,8 +1694,6 @@ mod tests {
 
     #[tokio::test]
     async fn exec_with_malformed_params_errors() {
-        // MeshExecParams requires a `tool` string; an object without it fails
-        // deserialization in the Some(v) parse arm before any DB/PKI access.
         let err = handle_exec(
             req_with_params(MESH_EXEC_METHOD, serde_json::json!({ "args": {} })),
             "peer-a",
@@ -1812,8 +1708,6 @@ mod tests {
 
     #[tokio::test]
     async fn exec_rejects_remote_local_only_action() {
-        // system.mesh.update/recover is a local-only action; handle_exec must reject it
-        // at the per-action guard, which runs before any DB or dispatch access.
         let params = serde_json::json!({
             "tool": "system.mesh.update",
             "args": { "action": "recover" }
@@ -1829,13 +1723,10 @@ mod tests {
     const PLUGIN_ANY_TOOL: &str = "listener_test_plugin.status";
     const PLUGIN_LOCAL_TOOL: &str = "listener_test_plugin.engine_update";
 
-    /// Callers the fake plugin saw, by username (`None` = no caller).
     static SEEN_CALLERS: std::sync::Mutex<Vec<Option<String>>> = std::sync::Mutex::new(Vec::new());
     static SEEN_TRANSPORT: std::sync::Mutex<Vec<(bool, bool)>> = std::sync::Mutex::new(Vec::new());
     static SEEN_PROOFS: std::sync::Mutex<Vec<bool>> = std::sync::Mutex::new(Vec::new());
 
-    /// Load a fake plugin owning two tools whose manifest declared `admin` and
-    /// `any`, recording the caller each invoke carries.
     fn install_fake_plugin() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
@@ -1933,8 +1824,6 @@ mod tests {
 
     #[test]
     fn exec_refuses_an_admin_plugin_tool_without_a_caller_token() {
-        // An ephemeral DB, so the role check never opens the shared default db
-        // other tests are migrating.
         with_db(async {
             install_fake_plugin();
             let params = serde_json::json!({ "tool": PLUGIN_ADMIN_TOOL, "args": {} });
@@ -1952,7 +1841,6 @@ mod tests {
         let _g = crate::dispatcher::test_guard().await;
         install_fake_plugin();
         crate::dispatcher::reset_for_tests();
-        // The shared ctx carries the host operator; a peer must never inherit it.
         let mut host =
             (*crate::dispatcher::tests::make_ctx())
                 .clone()
@@ -1980,10 +1868,6 @@ mod tests {
 
     #[test]
     fn refresh_cert_cn_mismatch_or_no_ca_key_errors() {
-        // Without the mesh CA key present, handle_refresh_cert fails fast on the
-        // CA-key ensure. If a key does happen to exist in this host's pki_dir,
-        // the params still fail to parse (no params) — either way it errors and
-        // never signs a cert. This exercises the early guard path.
         let err =
             handle_refresh_cert("peer-a", req_no_params(MESH_REFRESH_CERT_METHOD)).unwrap_err();
         let msg = err.to_string();
@@ -2546,8 +2430,6 @@ mod tests {
 
     #[test]
     fn authorize_role_gated_without_token_refuses() {
-        // The no-token branch returns before touching the connection, so an
-        // empty in-memory DB is sufficient to exercise it.
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         let err = authorize_role_gated(
             &conn,
@@ -2566,11 +2448,6 @@ mod tests {
         assert!(msg.contains("test.gate.probe"), "got: {msg}");
     }
 
-    // Drive `body` on a current-thread runtime with an ephemeral DB pointed at a
-    // temp file. `db::with_db_path` installs a task-local override that
-    // `with_pooled_or_open` / `open_default` honor on the single-threaded
-    // executor, so both the sync handlers under test and our seed/assert queries
-    // share one throwaway database.
     fn with_db<T>(body: impl Future<Output = T>) -> T {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("listener-test.db");
@@ -2662,8 +2539,6 @@ mod tests {
     #[test]
     fn replicate_push_refused_without_pinned_fp() {
         with_db(async {
-            // A structurally-valid envelope parses, but with no pinned bootstrap
-            // fp for the peer the merge is refused before touching the engine.
             let env = pki::SignedEnvelope {
                 payload: "{}".into(),
                 signer_pubkey_b64: "AA==".into(),
@@ -2688,8 +2563,6 @@ mod tests {
     #[test]
     fn replicate_roots_on_empty_db_returns_roots_map() {
         with_db(async {
-            // A fresh DB still yields a roots map (one entry per replicated
-            // entity kind); the call must succeed and return that structure.
             let r = handle_replicate_roots().unwrap();
             let v = serde_json::to_value(&r).unwrap();
             assert!(v.get("roots").is_some(), "missing roots: {v}");
@@ -2715,8 +2588,6 @@ mod tests {
 
             let snap = build_addressing_snapshot().expect("snapshot present");
             assert_eq!(snap.display_name, "nas-11");
-            // The display_name row is folded into display_name, not a channel;
-            // only the lan_v4 row becomes a channel.
             assert_eq!(snap.channels.len(), 1);
             assert_eq!(snap.channels[0].kind, "lan_v4");
             assert_eq!(snap.channels[0].value, "10.0.0.9");
@@ -2729,8 +2600,6 @@ mod tests {
         system::host_identity::init(iddir.path()).unwrap();
         with_db(async {
             let conn = db::open_default().unwrap();
-            // Only a channel row, no display_name → display_name falls back to
-            // the host identity's display hostname (non-empty).
             db::host_addressing::upsert_host_addressing(&conn, "lan_v4", "10.0.0.10", "test")
                 .unwrap();
             drop(conn);
@@ -2776,8 +2645,6 @@ mod tests {
             pdb::mark_peer_departed(&conn, &cn).unwrap();
             drop(conn);
 
-            // A departed peer hitting any method other than mesh/peer-leaving is
-            // rejected at the gate with a re-pair message.
             let resp = dispatch(req_no_params(MESH_HAS_CA_KEY_METHOD), &cn).await;
             let text = serde_json::to_string(&resp).unwrap();
             assert!(text.contains("has departed this mesh"), "got: {text}");
@@ -2821,8 +2688,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("dispatch-hasca.db");
         db::with_db_path(db_path, async {
-            // Non-departed peer, no CA key on this host → has_key: false, and the
-            // departed gate lets the call through to the handler.
             let resp = dispatch(req_no_params(MESH_HAS_CA_KEY_METHOD), "peer-ok").await;
             let text = serde_json::to_string(&resp).unwrap();
             assert!(text.contains("has_key"), "got: {text}");
@@ -2855,8 +2720,6 @@ mod tests {
             let resp = dispatch(req_no_params(MESH_PEER_REMOVED_METHOD), &cn).await;
             let text = serde_json::to_string(&resp).unwrap();
             assert!(!text.contains("\"error\""), "unexpected error: {text}");
-            // mesh/peer-removed must NOT mark the caller departed (that's the
-            // 2026-05-28 regression this method guards against).
             let conn = db::open_default().unwrap();
             assert!(!pdb::is_peer_departed(&conn, &cn).unwrap());
         })
@@ -2866,9 +2729,6 @@ mod tests {
     #[serial_test::serial(env)]
     #[test]
     fn refresh_cert_cn_mismatch_rejected_with_ca_key_present() {
-        // With the mesh CA key present but the joiner_hostname param not matching
-        // the authenticated CN, the handler must refuse on the CN check rather
-        // than sign anything.
         let _guard = system::test_env::fresh_home();
         let pki = pki_dir();
         pki::init_mesh_ca(&pki, "24647a14a251e863cdf8dcee692f2915").unwrap();
@@ -3014,7 +2874,6 @@ mod tests {
             pki::init_mesh_ca(&pki_dir(), "24647a14a251e863cdf8dcee692f2915").unwrap();
             let cn = utils::id::new();
             let conn = db::open_default().unwrap();
-            // A row resurrected by any path other than join-confirm keeps the tombstone.
             pdb::upsert_peer(
                 &conn,
                 pdb::PeerEndpoint {

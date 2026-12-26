@@ -41,8 +41,6 @@ pub struct Ethernet {
     pub mac: String,
 }
 
-/// Physical, wired interfaces: virtual links and Wi-Fi cannot take a magic
-/// packet while the machine sleeps.
 #[must_use]
 pub fn wired_interfaces(sys_class_net: &Path) -> Vec<Ethernet> {
     let Ok(entries) = std::fs::read_dir(sys_class_net) else {
@@ -73,9 +71,6 @@ pub fn wired_interfaces(sys_class_net: &Path) -> Vec<Ethernet> {
     out
 }
 
-/// A `.link` file replaces the default one for the interfaces it matches, so it
-/// repeats systemd's default naming and MAC policies. The MAC list is the only
-/// thing that varies.
 pub fn link_file(macs: &[Mac]) -> String {
     let macs: Vec<String> = macs.iter().map(format_mac).collect();
     format!(

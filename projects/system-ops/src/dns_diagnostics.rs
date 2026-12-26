@@ -6,36 +6,19 @@ use contract::diagnostics::{
     DiagnoseArgs, DiagnosticsProvider, Finding, RepairArgs, RepairOutcome, Severity,
 };
 
-/// Registry name. Stable — operators type it as `--provider`.
 pub const PROVIDER_NAME: &str = "dns-resolver";
 
-/// Internal domain that makes internal-only hostnames resolve. Not a secret
-/// (it's orca's public canonical endpoint domain), so it is a plain default —
-/// unlike the gateway IP below.
 const DEFAULT_SEARCH_DOMAIN: &str = "scottkey.me";
 
 const RESOLV_CONF_PATH: &str = "/etc/resolv.conf";
 
-/// What's wrong with a host's resolver configuration, or nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Drift {
     nameservers: Vec<String>,
-    /// Vacuously `true` when no nameserver is expected (env var unset), so it
-    /// never contributes a finding on its own.
     has_internal_nameserver: bool,
     has_internal_search: bool,
 }
 
-/// Parse `resolv.conf` text into its `nameserver`/`search` (or `domain`,
-/// resolver(5)'s single-entry synonym for `search`) lines and judge whether
-/// it matches the internal convention.
-///
-/// Only the last `search`/`domain` line counts, per resolver(5) — a later
-/// line overrides, not adds to, earlier ones. `expected_nameserver` of `None`
-/// skips the nameserver check entirely (treated as a match).
-///
-/// Split from the provider so the judgement is unit-testable without a
-/// filesystem — the read is the untestable part, the comparison is not.
 fn parse(text: &str, expected_nameserver: Option<&str>, expected_search_domain: &str) -> Drift {
     let mut nameservers = Vec::new();
     let mut search_domains: Vec<String> = Vec::new();
@@ -62,8 +45,6 @@ fn parse(text: &str, expected_nameserver: Option<&str>, expected_search_domain: 
     }
 }
 
-/// Build a finding from a parsed resolver config, or `None` when it already
-/// matches the internal convention.
 fn finding_for(
     drift: &Drift,
     hostname: &str,
@@ -117,8 +98,6 @@ fn finding_for(
     })
 }
 
-/// Reports hosts whose resolver config has drifted from the internal
-/// nameserver/search-domain convention. See the module docs for scope.
 #[derive(Clone, Debug)]
 pub struct DnsDiagnostics {
     nameserver: Option<String>,
@@ -172,7 +151,6 @@ impl DiagnosticsProvider for DnsDiagnostics {
     }
 }
 
-/// Register this provider. Idempotent — `register_provider` replaces by name.
 pub fn register(env: &contract::config::OrcaEnv) {
     contract::diagnostics::register_provider(Arc::new(DnsDiagnostics::from_env(env)));
 }
@@ -181,7 +159,6 @@ pub fn register(env: &contract::config::OrcaEnv) {
 mod tests {
     use super::*;
 
-    // Doc-range placeholder — matches the repo's "no real fleet IPs" convention.
     const NS: &str = "10.0.0.1";
     const DOMAIN: &str = "scottkey.me";
 
@@ -241,8 +218,6 @@ domain example.com
 
     #[test]
     fn internal_nameserver_without_search_domain_is_still_flagged() {
-        // The nameserver alone is not enough — without the search domain,
-        // bare internal hostnames like `gitea` still won't resolve.
         let drift = parse(INTERNAL_NAMESERVER_NO_SEARCH, Some(NS), DOMAIN);
         assert!(drift.has_internal_nameserver);
         assert!(!drift.has_internal_search);
@@ -266,8 +241,6 @@ domain example.com
 
     #[test]
     fn nameserver_check_is_skipped_when_expectation_is_unset() {
-        // No ORCA_DNS_EXPECTED_NAMESERVER configured: a "wrong" nameserver
-        // present must not contribute a finding on its own.
         let drift = parse(INTERNAL_SEARCH_PUBLIC_NAMESERVER, None, DOMAIN);
         assert!(
             drift.has_internal_nameserver,

@@ -1,21 +1,3 @@
-//! `system.telemetry.list` — per-host snapshot timeseries.
-//!
-//! The recorded `host_status` snapshots for a host, newest-first (the UI's
-//! sparkline/timeseries source). This is the reframed home of the former
-//! `system.topology view=history` — a distinct dataset from `system.history` (which
-//! is the `db::metrics` series). Named for what it is: periodic host telemetry
-//! snapshots, not "history".
-//!
-//! Storage holds only this host's own rows (telemetry is local-only, fetched on
-//! demand), so `--id <other system>` is forwarded to that system, which reads
-//! and stamps its own rows. Rows are only ever stamped with the id of the
-//! system that read them. Read-only — writers live in the server's background
-//! tasks.
-//!
-//! Lives in the `system` crate (not `mesh`): it reads only `hosts::host_status`,
-//! `db::metrics`, and this crate's `SystemInfoReport`, so it carries no mesh
-//! dependency — part of dissolving `system.topology`.
-
 use derive_tool::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -89,7 +71,6 @@ fn refuse_peer_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<()>, 
     }
 }
 
-/// This system's id, stamped onto every row it reads.
 fn this_system_id() -> anyhow::Result<&'static str> {
     system::host_identity::try_machine_id().ok_or_else(|| {
         contract::OrcaError::unavailable(
@@ -99,8 +80,6 @@ fn this_system_id() -> anyhow::Result<&'static str> {
     })
 }
 
-/// Storage rows carry no system id or source (they are always this system's
-/// own), so both are stamped here.
 fn rows_to_dtos(
     rows: Vec<hosts::host_status::HostStatusRow>,
     system_id: &str,
@@ -119,8 +98,6 @@ fn rows_to_dtos(
         .collect()
 }
 
-/// Refuse a forwarded answer containing any row stamped with a different
-/// system's id, so one host's numbers can never be returned as another's.
 fn only_rows_of(id: &str, out: TelemetrySnapshots) -> anyhow::Result<TelemetrySnapshots> {
     if let Some(r) = out.0.iter().find(|r| !r.system_id.eq_ignore_ascii_case(id)) {
         anyhow::bail!(
@@ -141,13 +118,9 @@ async fn system_telemetry_list(
     args: SystemTelemetryListArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<TelemetrySnapshots> {
-    // Without a host identity this system cannot be the one `id` names, so
-    // the read still forwards rather than failing on the missing identity.
     if let Some(id) = args.id.clone()
         && !system::host_identity::try_machine_id().is_some_and(|me| id.eq_ignore_ascii_case(me))
     {
-        // Ask with NO id: the target reports on itself, so a hop can never
-        // bounce onward.
         let remote = SystemTelemetryListArgs { id: None, ..args };
         let out = dispatch::cli::exec_remote::<SystemTelemetryList>(&id, remote, ctx)
             .await
@@ -169,8 +142,6 @@ mod tests {
 
     #[test]
     fn a_host_status_row_persisted_in_snake_case_still_decodes() {
-        // `rows_to_dtos` decodes with `.ok()`, so a row written before the
-        // camelCase rename that failed to decode would silently show no system.
         let rows = vec![hosts::host_status::HostStatusRow {
             snapshot_at_unix: 1,
             received_at_unix: 2,
@@ -196,14 +167,11 @@ mod tests {
         conn
     }
 
-    /// This host's own rows, one payload malformed to exercise the `system =
-    /// None` branch. Recent timestamps so age-based pruning doesn't evict them.
     fn seed(conn: &db::Conn, t: i64) {
         hosts::host_status::insert_status(conn, t - 200, "not json at all", t, 86_400).unwrap();
         hosts::host_status::insert_status(conn, t - 100, "not json at all", t, 86_400).unwrap();
     }
 
-    /// This system's id, after initializing host identity in a throwaway dir.
     fn me() -> &'static str {
         static HOME: std::sync::LazyLock<tempfile::TempDir> =
             std::sync::LazyLock::new(|| tempfile::tempdir().expect("tempdir"));
@@ -277,12 +245,9 @@ mod tests {
 
     const NODE_14: &str = "019f9f7b-3333-7e40-9e30-4987d8d12dcb";
 
-    /// `(peer, tool, forwarded id, forwarded limit)` per forwarded call.
     type Calls =
         std::sync::Arc<std::sync::Mutex<Vec<(String, String, Option<String>, Option<u64>)>>>;
 
-    /// Records every forwarded call and answers with one row stamped `stamp`,
-    /// or fails when `stamp` is `None` (an unreachable system).
     struct SpyMesh {
         stamp: Option<&'static str>,
         calls: Calls,
@@ -359,7 +324,6 @@ mod tests {
         assert_eq!(calls.len(), 1, "{calls:?}");
         assert_eq!(calls[0].0, NODE_14);
         assert_eq!(calls[0].1, "system.telemetry.list");
-        // The target reports on itself: the id is not forwarded, the filters are.
         assert_eq!(calls[0].2, None);
         assert_eq!(calls[0].3, Some(5));
         drop(calls);
@@ -367,7 +331,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_remote_read_forwards_without_a_host_identity() {
-        // Deliberately no `me()`: under nextest this process has no identity.
         let (ctx, calls) = spy_ctx(Some(NODE_14));
         let out = system_telemetry_list(addressed_to(NODE_14), &ctx)
             .await

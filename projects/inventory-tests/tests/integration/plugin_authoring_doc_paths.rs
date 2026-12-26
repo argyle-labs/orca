@@ -1,15 +1,7 @@
-//! Every in-repo `projects/…` path (and `:line`) the plugin-authoring docs cite
-//! still exists on disk. Lives here rather than in plugin-toolkit because it
-//! reads the whole tree, which only this crate's CI hash covers.
-
-/// Every in-repo `projects/…` path (optionally `:line`) the plugin-authoring
-/// docs cite must resolve. Cross-repo `argyle-labs/*` references are
-/// illustrative and intentionally not checked.
 #[test]
 fn doc_paths_resolve() {
     use std::path::PathBuf;
 
-    // CARGO_MANIFEST_DIR = <root>/projects/inventory-tests
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(|p| p.parent())
@@ -30,7 +22,6 @@ fn doc_paths_resolve() {
             if !tok.starts_with("projects/") {
                 continue;
             }
-            // Split a trailing `:<line>` if present.
             let (rel, line) = match tok.rsplit_once(':') {
                 Some((p, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => {
                     (p, Some(n.parse::<usize>().unwrap()))

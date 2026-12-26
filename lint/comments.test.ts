@@ -99,6 +99,11 @@ test("shell arithmetic shift is not a heredoc", () => {
   assert.deepEqual(commentLines("shell", "(( y = 1 << EOF ))\n# yes\n"), [2]);
 });
 
+test("toml keeps the cargo-hakari section markers", () => {
+  const src = "[dependencies]\n### BEGIN HAKARI SECTION\na = 1\n### END HAKARI SECTION\n# note\n";
+  assert.deepEqual(commentLines("toml", src), [5]);
+});
+
 test("toml ignores hashes inside strings", () => {
   const src = 'reason = "see #12"\nlit = \'a # b\'\nmulti = """\n# inside\n"""\nkey = 1 # trailing\n';
   assert.deepEqual(commentLines("toml", src), [6]);

@@ -1,7 +1,5 @@
 use std::path::Path;
 
-/// Expand a leading `~/` to the user's `$HOME` directory. If `$HOME` is
-/// unset, the tilde is replaced with an empty string.
 #[must_use]
 pub fn expand_tilde(path: &str) -> String {
     expand_tilde_in(path, crate::env::var("HOME").as_deref())
@@ -140,7 +138,6 @@ mod tests {
 
     #[test]
     fn which_finds_common_binary() {
-        // `sh` exists on every supported platform.
         let result = which("sh");
         assert!(result.is_some(), "expected to resolve `sh` on PATH");
         let path = result.unwrap();
@@ -175,8 +172,6 @@ mod tests {
 
     #[test]
     fn a_non_executable_file_is_not_a_command() {
-        // Right name, no execute bit. Treating it as a command turns a clear
-        // "not found" into a confusing spawn failure further along.
         let dir = tempfile::tempdir().expect("tempdir");
         let f = dir.path().join("orca-not-exec");
         std::fs::write(&f, "data").expect("write");

@@ -10,9 +10,6 @@ pub enum WatchError {
     Notify(#[from] notify::Error),
 }
 
-/// One change event reported by [`watch`]. Coalesces notify's many event
-/// kinds into a small enum so callers don't have to match on platform-
-/// specific subtleties.
 #[derive(Debug, Clone)]
 pub struct WatchEvent {
     pub kind: WatchEventKind,
@@ -80,8 +77,6 @@ pub fn watch(
     Ok((w, rx))
 }
 
-/// Convenience: same as [`watch`] but returns an `anyhow::Result` and
-/// re-uses anyhow context for the path string.
 pub fn watch_anyhow(
     path: &Path,
     recursive: bool,

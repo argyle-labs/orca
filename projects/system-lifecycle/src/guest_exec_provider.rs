@@ -1,20 +1,3 @@
-//! Core-owned `guest_exec` provider backed by orca's privileged LXC seam.
-//!
-//! This is the in-tree counterpart to the plugin-loaded [`contract::guest_exec`]
-//! providers: rather than a subprocess plugin, core registers a `"proxmox-lxc"`
-//! provider at daemon startup that routes an [`ExecRequest`] straight to the
-//! existing `orca admin lxc-exec` seam (via [`crate::lxc_exec::run_privileged_lxc`]).
-//! The exec surface stays allowlisted by that seam — a request whose `argv[0]`
-//! is not on [`crate::lxc_exec::ALLOWED_COMMANDS`] is refused root-side.
-//!
-//! `write_file` routes through a dedicated `pct push` seam (`orca admin
-//! lxc-push`) — deliberately NOT the exec allowlist, so file bytes never force
-//! allowlisting a shell/`tee`/`dd`.
-//!
-//! The name is `"proxmox-lxc"`, NOT `"proxmox"`: the proxmox plugin registers a
-//! *different* transport (QEMU guest agent, VM-only) under `"proxmox"`, and the
-//! registry replaces by name — sharing one name silently swaps transports.
-
 use std::path::Path;
 use std::sync::Arc;
 
@@ -31,22 +14,12 @@ use crate::lxc_exec::{
     LxcExecOp, LxcExecResult, LxcPushOp, run_privileged_lxc, run_privileged_lxc_push,
 };
 
-/// Registry name of this provider. Must stay distinct from the proxmox plugin's
-/// `"proxmox"` VM/guest-agent backend — see the module docs.
 pub const PROVIDER_NAME: &str = "proxmox-lxc";
 
-/// Registry name of the proxmox plugin's QEMU-guest-agent backend (VM-only).
-/// Named here only so [`provider_for_kind`] can route VMs to it.
 const VM_PROVIDER_NAME: &str = "proxmox";
 
-/// A [`GuestExec`] whose `exec` runs inside a Proxmox LXC through the scoped
-/// `orca admin lxc-exec` sudoers seam. LXC-only: the VM/guest-agent path is the
-/// proxmox plugin's `"proxmox"` provider; the trait shape is transport-agnostic.
 struct ProxmoxGuestExec;
 
-/// Map a unit `kind` to the guest-exec provider whose transport can reach it.
-/// Unknown/absent kinds fall back to the in-tree LXC backend: it is always
-/// present, so the caller gets a legible failure instead of "no such provider".
 fn provider_for_kind(kind: Option<&str>) -> &'static str {
     match kind {
         Some("vm" | "qemu") => VM_PROVIDER_NAME,
@@ -54,14 +27,10 @@ fn provider_for_kind(kind: Option<&str>) -> &'static str {
     }
 }
 
-/// Resolve a guest id to its provider by asking the unit registry what kind of
-/// unit it is. Best-effort: with no unit provider loaded (or an unknown id) this
-/// yields `None` and the caller falls back to the in-tree LXC backend.
 async fn kind_of(id: &str) -> Option<String> {
     unit_id_of(id).await.map(|u| u.kind)
 }
 
-/// The registry's `UnitId` for a guest id, if it knows one.
 async fn unit_id_of(id: &str) -> Option<contract::unit::UnitId> {
     contract::unit::all_units()
         .await
@@ -70,17 +39,6 @@ async fn unit_id_of(id: &str) -> Option<contract::unit::UnitId> {
         .map(|u| u.id)
 }
 
-/// Fill in the PVE `scope` the VM backend needs when the caller did not give one.
-///
-/// The caller addresses a guest by id and orca resolves where it lives — that is
-/// the whole addressing rule ([[no-peer-concept-in-cli-address-by-id-route-internally]]).
-/// Requiring the operator to also know the PVE endpoint broke it: `guest.exec`
-/// answered `scope (PVE endpoint) is required for the proxmox backend`, and
-/// diagnosing a guest meant `ssh` + `pct exec` by hand (#563).
-///
-/// The registry already knows — it stores the manager as `proxmox@<scope>`, and
-/// the same lookup that picks the backend can read the scope off it. An explicit
-/// `scope` still wins, so an operator can override a stale registry.
 async fn resolve_scope(id: &str, given: Option<String>) -> Option<String> {
     if given.is_some() {
         return given;
@@ -88,9 +46,6 @@ async fn resolve_scope(id: &str, given: Option<String>) -> Option<String> {
     scope_from_unit(unit_id_of(id).await.as_ref(), None)
 }
 
-/// Pure half of [`resolve_scope`], so the precedence is testable without a
-/// registry: an explicit scope wins, otherwise the unit's `manager@scope`
-/// supplies it, otherwise there is none to give.
 fn scope_from_unit(unit: Option<&contract::unit::UnitId>, given: Option<&str>) -> Option<String> {
     if let Some(g) = given {
         return Some(g.to_owned());
@@ -110,14 +65,10 @@ fn remote_node<'a>(provider: &str, node: Option<&'a str>, local: &str) -> Option
     })
 }
 
-/// Route a guest id to the guest-exec provider that can actually reach it.
 async fn provider_for(id: &str) -> &'static str {
     provider_for_kind(kind_of(id).await.as_deref())
 }
 
-/// Build the privileged LXC op from a transport-agnostic request. The guest's
-/// `id` is the LXC vmid (numeric); `req.command` is the argv the seam validates
-/// against its allowlist. Pure so the mapping is unit-testable without a seam.
 fn op_from(guest: &GuestRef, req: &ExecRequest) -> Result<LxcExecOp> {
     let vmid: u32 = guest
         .id
@@ -129,9 +80,6 @@ fn op_from(guest: &GuestRef, req: &ExecRequest) -> Result<LxcExecOp> {
     })
 }
 
-/// Build the privileged LXC push op from a transport-agnostic write request. The
-/// guest's `id` is the LXC vmid (numeric); `path`/`mode`/`owner` pass through to
-/// the root `pct push` executor. Pure so the mapping is unit-testable.
 fn push_op_from(guest: &GuestRef, req: WriteFileRequest) -> Result<LxcPushOp> {
     let vmid: u32 = guest
         .id
@@ -146,8 +94,6 @@ fn push_op_from(guest: &GuestRef, req: WriteFileRequest) -> Result<LxcPushOp> {
     })
 }
 
-/// Map the seam's result into the trait's [`ExecOutput`]. `timed_out` reflects the
-/// caller-side deadline elapsing (the seam itself has its own hard cap).
 fn output_from(res: LxcExecResult) -> ExecOutput {
     ExecOutput {
         exit_code: res.exit_code.map(i64::from),
@@ -173,8 +119,6 @@ impl GuestExec for ProxmoxGuestExec {
             let timeout = std::time::Duration::from_millis(req.timeout_ms());
             match tokio::time::timeout(timeout, run_privileged_lxc(&op)).await {
                 Ok(res) => {
-                    // A seam-level failure (validation/spawn) carries no exit code;
-                    // surface it as an error rather than an empty success.
                     if !res.error.is_empty() && res.exit_code.is_none() {
                         bail!("{}", res.error);
                     }
@@ -199,8 +143,6 @@ impl GuestExec for ProxmoxGuestExec {
         })
     }
 }
-
-// ── Tool surface ──────────────────────────────────────────────────────────────
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
@@ -407,10 +349,6 @@ impl std::fmt::Debug for GuestWriteFileArgs {
     }
 }
 
-/// Refuse to plant a config a service cannot read. `/etc/jellyfin/network.xml` on
-/// defaults and silently discarded six months of real config while looking
-/// healthy. Unknown extensions pass through untouched; `allow_unparseable` is the
-/// logged opt-out for repairing an already-broken file.
 fn check_contents_parse(path: &str, contents: &[u8], allow_unparseable: bool) -> Result<()> {
     if let Some(overridden) =
         files::config_format::guard(Path::new(path), contents, allow_unparseable)?
@@ -444,8 +382,6 @@ async fn guest_write_file(args: GuestWriteFileArgs, ctx: &ToolCtx) -> Result<()>
         let local = GuestWriteFileArgs { node: None, ..args };
         return dispatch::cli::exec_remote::<GuestWriteFile>(&node, local, ctx).await;
     }
-    // Same addressing rule as `guest.exec`: the id is the address, orca finds
-    // the endpoint.
     let scope = resolve_scope(&args.id, args.scope).await;
     let guest = GuestRef {
         scope,
@@ -678,9 +614,6 @@ mod tests {
         assert!(out.truncated.stdout && out.truncated.stderr);
     }
 
-    // A duplicate registry name does not error — `register_provider` REPLACES by
-    // name, so colliding with the plugin's `"proxmox"` VM backend silently swaps
-    // this LXC transport out and `guest.exec` starts demanding `scope`/`node`.
     #[test]
     fn core_provider_name_does_not_collide_with_plugin() {
         assert_ne!(PROVIDER_NAME, "proxmox");
@@ -693,7 +626,6 @@ mod tests {
         assert_eq!(provider_for_kind(Some("container")), "proxmox-lxc");
         assert_eq!(provider_for_kind(Some("vm")), "proxmox");
         assert_eq!(provider_for_kind(Some("qemu")), "proxmox");
-        // Unknown/absent kind falls back to the always-present in-tree backend.
         assert_eq!(provider_for_kind(Some("tv_show")), "proxmox-lxc");
         assert_eq!(provider_for_kind(None), "proxmox-lxc");
     }
@@ -729,7 +661,6 @@ mod tests {
         );
     }
 
-    // over-eager sed. IPs are 10.0.0.x — never real fleet addresses.
     const BROKEN_NETWORK_XML: &str = r"<?xml version=1.0 encoding=utf-8?>
 <NetworkConfiguration>
   <KnownProxies>
@@ -762,7 +693,6 @@ mod tests {
             false,
         )
         .unwrap();
-        // Opaque bytes must never be blocked just because we cannot name them.
         check_contents_parse("/etc/ssl/mesh.pem", b"-----BEGIN CERTIFICATE-----\n", false).unwrap();
     }
 
@@ -855,9 +785,6 @@ mod tests {
 
     #[test]
     fn the_pve_scope_comes_off_the_unit_so_a_caller_need_not_know_it() {
-        // The bug: `guest.exec` refused with "scope (PVE endpoint) is required"
-        // and the caller had no way to know the endpoint, so diagnosing a guest
-        // meant ssh + pct exec by hand (#563).
         assert_eq!(
             scope_from_unit(Some(&unit("proxmox@cluster-a")), None),
             Some("cluster-a".to_owned())
@@ -866,7 +793,6 @@ mod tests {
 
     #[test]
     fn an_explicit_scope_still_wins_over_the_registry() {
-        // A stale registry must not be unoverridable.
         assert_eq!(
             scope_from_unit(Some(&unit("proxmox@cluster-a")), Some("cluster-b")),
             Some("cluster-b".to_owned())
@@ -875,8 +801,6 @@ mod tests {
 
     #[test]
     fn an_unscoped_manager_yields_nothing_rather_than_a_guess() {
-        // A bare `proxmox` manager carries no endpoint; inventing one would send
-        // the call somewhere the operator never named.
         assert_eq!(scope_from_unit(Some(&unit("proxmox")), None), None);
         assert_eq!(scope_from_unit(None, None), None);
     }

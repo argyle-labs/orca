@@ -52,9 +52,6 @@ impl Session {
         Self::new_with_output_and_model(config, ctx, output, None).await
     }
 
-    /// Like `new_with_output` but bypasses model auto-discovery when `forced_model`
-    /// is `Some` — the caller has already decided which backend serves this session
-    /// and any failure to honor it must surface, not fall back.
     pub async fn new_with_output_and_model(
         config: Config,
         ctx: ProjectContext,
@@ -70,9 +67,6 @@ impl Session {
         let context_window = estimate_context_window(&model);
         let backend = build_backend(&config, &model)?;
 
-        // Claude and tool-capable backends get the full Wolf persona.
-        // Local models that don't support tools get a stripped prompt without
-        // the Otter narration and agent routing table, which confuse them.
         let system_prompt = ctx.build_system_prompt_for_backend(&config, !backend.is_local());
 
         let log = SessionLog::new(project.as_deref(), &config.logs_dir()).ok();
@@ -94,8 +88,6 @@ impl Session {
             config,
         })
     }
-
-    // ── Output helpers ───────────────────────────────────────────────────────
 
     pub(super) fn out(&self, s: &str) {
         sink_writeln(&self.output, s);
@@ -124,8 +116,6 @@ impl Session {
         }
         agent.clone_into(&mut self.active_agent);
     }
-
-    // ── Public entry points ──────────────────────────────────────────────────
 
     pub async fn one_shot(&mut self, prompt: String) -> Result<()> {
         self.chat(prompt).await
@@ -407,28 +397,18 @@ mod tests {
     use crate::sessions::context::ProjectContext;
     use ::model::buffer_sink;
 
-    // ── Construction with a forced model ─────────────────────────────────────
-
     #[tokio::test]
     async fn forced_model_bypasses_discovery_and_sets_defaults() {
         let (s, _buf, _tmp) = test_session().await;
-        // A forced LMStudio model is honored verbatim — no auto-discovery.
         assert!(matches!(s.current_model, Model::LMStudio { .. }));
-        // Fresh session baselines.
         assert_eq!(s.active_agent, "orca");
         assert!(s.messages.is_empty());
         assert!(!s.narration);
-        // Local backends get a nonzero estimated context window.
         assert!(s.context_window > 0);
     }
 
-    // ── Discovery path (forced_model = None) ─────────────────────────────────
-
     #[tokio::test]
     async fn new_with_output_resolves_default_model_without_network() {
-        // A non-empty LMStudio default_model short-circuits resolve_model, so the
-        // discovery path (forced_model = None) never touches the network and honors
-        // the configured default verbatim.
         colored::control::set_override(false);
         let tmp = tempfile::tempdir().unwrap();
         let config = test_config(tmp.path());
@@ -445,8 +425,6 @@ mod tests {
 
     #[tokio::test]
     async fn new_delegates_to_output_variant() {
-        // Session::new is a thin delegator to new_with_output(stdout_sink); it must
-        // still produce a fully-formed session off the resolved default model.
         colored::control::set_override(false);
         let tmp = tempfile::tempdir().unwrap();
         let config = test_config(tmp.path());
@@ -457,14 +435,8 @@ mod tests {
         assert!(s.messages.is_empty());
     }
 
-    // ── one_shot delegates to chat and records the user turn ──────────────────
-
     #[tokio::test]
     async fn one_shot_pushes_user_message_and_surfaces_backend_error() {
-        // The forced LMStudio backend points at an unreachable URL, so the chat
-        // round-trip fails — but one_shot must have appended the user turn before
-        // the backend was ever consulted, and the error propagates rather than
-        // being swallowed.
         let (mut s, _buf, _tmp) = test_session().await;
         let err = s.one_shot("hello there".to_owned()).await;
         assert!(err.is_err(), "unreachable backend must surface an error");
@@ -476,8 +448,6 @@ mod tests {
         assert!(matches!(&s.messages[0], Message::User { .. }));
     }
 
-    // ── Output helpers ───────────────────────────────────────────────────────
-
     #[tokio::test]
     async fn out_appends_newline_out_raw_does_not() {
         let (s, buf, _tmp) = test_session().await;
@@ -488,7 +458,6 @@ mod tests {
             text.contains("line-one\n"),
             "out must append newline: {text:?}"
         );
-        // out_raw writes its argument without a trailing newline appended by us.
         assert!(
             text.ends_with("raw-no-newline"),
             "out_raw must not append: {text:?}"
@@ -502,8 +471,6 @@ mod tests {
         assert_eq!(session_output(&buf), "42\n");
     }
 
-    // ── set_output rewires both the session and tool sinks ───────────────────
-
     #[tokio::test]
     async fn set_output_redirects_subsequent_writes() {
         let (mut s, first_buf, _tmp) = test_session().await;
@@ -511,15 +478,11 @@ mod tests {
         s.set_output(new_sink);
 
         s.out("after-redirect");
-        // The new buffer receives the write; the original does not.
         assert!(session_output(&new_buf).contains("after-redirect"));
         assert!(!session_output(&first_buf).contains("after-redirect"));
-        // The tool registry's sink was rewired to the same target.
         ::model::sink_writeln(&s.tools.output, "tool-line");
         assert!(session_output(&new_buf).contains("tool-line"));
     }
-
-    // ── enable_tui_mode flips auto-approve on the permission gate ─────────────
 
     #[tokio::test]
     async fn enable_tui_mode_sets_auto_approve() {
@@ -529,36 +492,22 @@ mod tests {
         assert!(s.tools.permissions.auto_approve);
     }
 
-    // ── set_agent updates the active agent name ───────────────────────────────
-
-    // ── run() drives the readline loop; a non-interactive stdin yields EOF ────
-
     #[tokio::test]
     async fn run_prints_banner_then_exits_on_eof() {
-        // Under nextest stdin is not a TTY, so rustyline's first readline returns
-        // EOF, which drives the loop straight through the banner and the graceful
-        // "bye." exit branch. run() must return Ok and the banner output must have
-        // been emitted to the session sink.
         let (mut s, buf, _tmp) = test_session().await;
         let res = tokio::time::timeout(std::time::Duration::from_secs(5), s.run()).await;
         let ret = res.expect("run() must not hang on a non-interactive stdin");
         assert!(ret.is_ok(), "run() should exit cleanly on EOF: {ret:?}");
         let text = session_output(&buf);
-        // The banner names the active agent; the EOF branch prints a "bye." line.
         assert!(
             text.contains("orca") || text.contains("bye"),
             "run() must emit banner/exit output: {text:?}"
         );
     }
 
-    // ── set_agent updates the active agent name ───────────────────────────────
-
     #[tokio::test]
     async fn set_agent_updates_active_agent_name() {
         let (mut s, _buf, _tmp) = test_session().await;
-        // The temp config has no agent roster, so load_agent_prompt returns None
-        // and the system prompt is left untouched — but the active agent name is
-        // always updated regardless of prompt resolution.
         let before_prompt = s.system_prompt.clone();
         s.set_agent("wolf");
         assert_eq!(s.active_agent, "wolf");
@@ -568,9 +517,6 @@ mod tests {
         );
     }
 
-    /// Seed an active profile whose `agents/<name>.md` exists, so
-    /// `set_agent` resolves a prompt and swaps the system prompt (the `Some`
-    /// arm of `load_agent_prompt`, uncovered by the no-roster path above).
     fn seed_agent(config: &Config, name: &str, body: &str) {
         seed_agent_file(config, name, &format!("---\n---\n{body}\n"));
     }

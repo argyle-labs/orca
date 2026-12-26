@@ -1,20 +1,3 @@
-//! Config-standard guards — declared, per-kind provisioning invariants validated
-//! before a mutating action runs (MINIMAL-BACKUP.md §4.4).
-//!
-//! A [`UnitGuard`] is the typed, orca-owned replacement for the ad-hoc
-//! "may cause data loss / this container is under-provisioned" prompts a guest's
-//! in-place updater emits. Core owns *what* a well-formed unit of a kind must
-//! look like (minimum CPU/memory, a reachable root console, a working update
-//! command); a plugin declares the concrete minimums for its kinds and supplies
-//! the observed [`UnitFacts`]. On a violation the caller first takes the unit's
-//! minimal backup (§4.3) and then either auto-remediates the
-//! [auto-remediable](GuardViolation::is_auto_remediable) shortfalls (e.g. raise
-//! memory to the minimum) or refuses with a precise, typed reason.
-//!
-//! Everything here is pure declaration + a total check function — no I/O, no
-//! provider concepts. The plugin decides how to gather [`UnitFacts`] and how to
-//! remediate; core decides whether the facts satisfy the guard.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -81,16 +64,11 @@ pub enum GuardViolation {
 }
 
 impl GuardViolation {
-    /// Whether this shortfall can be fixed by orca adjusting the unit's config
-    /// (raise CPU/memory) versus requiring out-of-band operator action (a missing
-    /// console or update command can't be conjured by editing the unit spec).
-    /// Guides §4.4: auto-remediate the remediable, refuse on the rest.
     #[must_use]
     pub const fn is_auto_remediable(&self) -> bool {
         matches!(self, Self::UnderCpu { .. } | Self::UnderMem { .. })
     }
 
-    /// A one-line human reason, for prompts and refusal messages.
     #[must_use]
     pub fn reason(&self) -> String {
         match self {
@@ -114,8 +92,6 @@ fn fmt_opt<T: std::fmt::Display>(v: Option<&T>) -> String {
 }
 
 impl UnitGuard {
-    /// A guard imposing only CPU/memory floors — the common provisioning-standard
-    /// case (no console/update-command requirement).
     pub fn min_resources(kind: impl Into<String>, min_cpu: u32, min_mem_mb: u64) -> Self {
         Self {
             kind: kind.into(),
@@ -126,9 +102,6 @@ impl UnitGuard {
         }
     }
 
-    /// Every way `facts` fails this guard, empty when the unit is compliant.
-    /// Fails closed: an unset (`None`) fact never satisfies a declared floor, so a
-    /// probe that couldn't read a value is reported rather than silently passed.
     #[must_use]
     pub fn check(&self, facts: &UnitFacts) -> Vec<GuardViolation> {
         let mut out = Vec::new();
@@ -157,15 +130,12 @@ impl UnitGuard {
         out
     }
 
-    /// True when `facts` satisfies every declared invariant.
     #[must_use]
     pub fn is_satisfied(&self, facts: &UnitFacts) -> bool {
         self.check(facts).is_empty()
     }
 }
 
-/// Partition a set of violations into `(auto_remediable, must_refuse)` — the
-/// split §4.4 acts on: fix the first, refuse on the second.
 pub fn partition_violations(
     violations: Vec<GuardViolation>,
 ) -> (Vec<GuardViolation>, Vec<GuardViolation>) {
@@ -208,7 +178,6 @@ mod tests {
             min: 2048,
             actual: Some(512)
         }));
-        // Both resource shortfalls are auto-remediable.
         let (fix, refuse) = partition_violations(v);
         assert_eq!(fix.len(), 2);
         assert!(refuse.is_empty());
@@ -217,7 +186,6 @@ mod tests {
     #[test]
     fn unknown_facts_fail_closed() {
         let g = UnitGuard::min_resources("vm", 4, 4096);
-        // Nothing observed → both floors reported with actual: None.
         let v = g.check(&UnitFacts::default());
         assert!(v.contains(&GuardViolation::UnderCpu {
             min: 4,

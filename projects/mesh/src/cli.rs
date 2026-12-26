@@ -18,8 +18,6 @@ use wire::jsonrpc::{Message, Request};
 use crate::pki_dir;
 use db::mesh as pdb;
 
-// ── mesh discover ─────────────────────────────────────────────────────────────
-
 pub fn cmd_mesh_discover() -> Result<()> {
     let conn = db::open_default()?;
     let rows = pdb::list_discovery(&conn)?;
@@ -52,8 +50,6 @@ pub fn cmd_mesh_discover() -> Result<()> {
     Ok(())
 }
 
-// ── mesh pending ──────────────────────────────────────────────────────────────
-
 pub fn cmd_mesh_pending() -> Result<()> {
     let conn = db::open_default()?;
     let rows = pdb::list_pending_offers(&conn, "in")?;
@@ -85,17 +81,10 @@ pub fn cmd_mesh_pending() -> Result<()> {
     Ok(())
 }
 
-// ── mesh accept ───────────────────────────────────────────────────────────────
-
 #[derive(Debug)]
 pub enum AcceptLookup {
-    /// Live offer, ready to dial. Boxed to keep the enum lean — `PendingOffer`
-    /// is ~240 bytes while the other variants are tiny.
     Active(Box<pdb::PendingOffer>),
-    /// Code matched but the offer's TTL elapsed; `expired_secs_ago` is the
-    /// gap from the offer's `expires_at` to `now`.
     Expired { expired_secs_ago: i64 },
-    /// No row whose `code_hash` matches the typed code.
     NotFound,
 }
 
@@ -145,15 +134,10 @@ pub async fn cmd_mesh_accept(code: &str) -> Result<()> {
     Ok(())
 }
 
-// ── mesh connect (manual fallback when mDNS is blocked) ───────────────────────
-
 pub async fn cmd_mesh_connect(addr: &str, token: &str) -> Result<()> {
     cmd_mesh_join(addr, token).await
 }
 
-/// Thin CLI wrapper over [`mesh_join_core`]: joiner-initiated pairing that dials
-/// the inviter directly (no mDNS) with an admin-issued join token and accepts.
-/// Prints a human summary.
 pub async fn cmd_mesh_join(addr: &str, token: &str) -> Result<()> {
     let out = mesh_join_core(addr, None, None, token).await?;
     writeln!(
@@ -343,14 +327,10 @@ pub async fn mesh_join_core(
     );
 }
 
-// ── mesh offer (manual: push to a specific address) ───────────────────────────
-
 #[derive(Debug)]
 pub enum OfferTargetResolution {
     Match(Box<pdb::DiscoveryRow>),
     NoMatch,
-    /// Multiple discovery rows share the host (different ports / multi-homed).
-    /// Caller prints the candidates so the user can re-run with `:port`.
     Ambiguous(Vec<pdb::DiscoveryRow>),
 }
 
@@ -521,8 +501,6 @@ pub async fn cmd_mesh_pair(addr: &str) -> Result<()> {
     }
 }
 
-// ── mesh list ─────────────────────────────────────────────────────────────────
-
 pub fn cmd_mesh_list() -> Result<()> {
     let conn = db::open_default()?;
     let peers = pdb::list_peers(&conn)?;
@@ -584,9 +562,6 @@ async fn peer_holds_ca(peer: &pdb::PeerRow, ca_cert_pem: &str) -> Result<bool> {
     ))
 }
 
-/// Push the CA key to `peer`, the member this host just promoted. Never fans
-/// out: who receives the key is decided by the promotion, not by any claim
-/// the receiver makes.
 async fn push_ca_key_to_promoted(peer: &pdb::PeerRow, grant_nonce: &str) -> Result<()> {
     let pki_d = pki_dir();
     if !pki::has_mesh_ca_key(&pki_d) {
@@ -646,8 +621,6 @@ async fn push_ca_key_to_promoted(peer: &pdb::PeerRow, grant_nonce: &str) -> Resu
     Ok(())
 }
 
-// ── mesh cert-status ──────────────────────────────────────────────────────────
-
 pub fn cmd_mesh_cert_status() -> Result<()> {
     let pki_d = pki_dir();
     if !pki::mesh_ca_cert_path(&pki_d).exists() {
@@ -676,7 +649,6 @@ pub fn cmd_mesh_cert_status() -> Result<()> {
         print_cert_row("mesh client", &p, pki::PEER_REFRESH_THRESHOLD_DAYS)?;
     }
     if let Some(p) = bootstrap_pem {
-        // Bootstrap is long-lived; no auto-rotation. Show ample threshold.
         print_cert_row("bootstrap TLS", &p, 30)?;
     }
     writeln!(
@@ -707,8 +679,6 @@ fn print_cert_row(label: &str, pem: &str, threshold_days: i64) -> Result<()> {
     }
     Ok(())
 }
-
-// ── mesh ca-rotate ────────────────────────────────────────────────────────────
 
 pub async fn cmd_mesh_ca_rotate(overlap_days: i64) -> Result<()> {
     anyhow::ensure!(
@@ -860,8 +830,6 @@ async fn push_ca_state(
     Ok(())
 }
 
-// ── mesh leave ────────────────────────────────────────────────────────────────
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LeaveWipe {
     Membership,
@@ -873,7 +841,6 @@ pub async fn cmd_mesh_leave(wipe: LeaveWipe) -> Result<()> {
     let conn = db::open_default()?;
     let peers = pdb::list_peers(&conn)?;
 
-    // Best-effort: notify peers we're leaving. Fire-and-forget per peer.
     for p in &peers {
         if p.departed_at.is_some() {
             continue;
@@ -895,10 +862,8 @@ pub async fn cmd_mesh_leave(wipe: LeaveWipe) -> Result<()> {
         }
     }
 
-    // Local wipe of mesh membership state.
     pdb::wipe_mesh_membership(&conn)?;
 
-    // Optional secret/data wipes.
     if wipe != LeaveWipe::Membership {
         conn.execute("DELETE FROM secrets", [])?;
         writeln!(std::io::stdout().lock(), "✓ wiped secrets table")?;
@@ -918,8 +883,6 @@ pub async fn cmd_mesh_leave(wipe: LeaveWipe) -> Result<()> {
         )?;
     }
 
-    // Remove mesh PKI material. Bootstrap key stays (host identity persists
-    // across mesh re-joins).
     let pki_d = pki_dir();
     let mesh = pki::mesh_dir(&pki_d);
     if mesh.exists() {
@@ -938,17 +901,10 @@ pub async fn cmd_mesh_leave(wipe: LeaveWipe) -> Result<()> {
     Ok(())
 }
 
-// ── helpers ──────────────────────────────────────────────────────────────────
-
 use utils::time::now_secs_since_epoch as now_secs;
 
-/// Caps a whole dial (connect, TLS handshake, request, response). The per-step
-/// timeouts leave the handshake unbounded, so a peer that accepts TCP and then
-/// stalls would otherwise hold the caller forever.
 const DIAL_EXCHANGE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Dial a paired peer with our mesh client cert. Used by post-join methods
-/// (has-ca-key, push-ca-key, peer-leaving).
 pub async fn call_mesh_method_pub(
     host: &str,
     port: u16,
@@ -958,8 +914,6 @@ pub async fn call_mesh_method_pub(
     call_mesh_method(host, port, method, params).await
 }
 
-/// [`call_mesh_method`] for a known peer: refuses a listener that answers as
-/// another system before any request is written.
 async fn call_peer(
     peer_id: &str,
     host: &str,
@@ -1143,8 +1097,6 @@ async fn attested_inviter_fp(
     Ok(fp)
 }
 
-/// Dial a peer over the bootstrap SNI with a pinned pubkey. Used by `mesh
-/// accept` (join-confirm) and by the operator offer push.
 async fn dial_bootstrap(
     host: &str,
     port: u16,
@@ -1280,7 +1232,7 @@ mod tests {
             mk_disc("10.0.0.5", "host-g", 12002, "fp1"),
             mk_disc("10.0.0.5", "host-g", 12003, "fp2"),
         ];
-        let got = resolve_offer_target(&rows, "host-g", 12003, /* explicit */ false);
+        let got = resolve_offer_target(&rows, "host-g", 12003, false);
         assert!(matches!(got, OfferTargetResolution::Match(r) if r.pubkey_fp == "fp2"));
     }
 
@@ -1301,7 +1253,6 @@ mod tests {
 
     #[test]
     fn classify_active_at_exact_boundary() {
-        // expires_at == now should still count as active (>= in SQL query too).
         let o = mk_offer(1_000);
         let got = classify_accept_lookup(Some(o), 1_000);
         assert!(matches!(got, AcceptLookup::Active(_)));
@@ -1321,7 +1272,6 @@ mod tests {
 
     #[test]
     fn classify_expired_one_second_past() {
-        // now is exactly one second past expiry → Expired { 1 }, not Active.
         let o = mk_offer(1_000);
         let got = classify_accept_lookup(Some(o), 1_001);
         assert!(matches!(
@@ -1334,8 +1284,6 @@ mod tests {
 
     #[test]
     fn classify_active_preserves_offer_fields() {
-        // The boxed offer must round-trip untouched so `cmd_mesh_accept` can
-        // dial the peer it names.
         let o = mk_offer(5_000);
         let resolved = classify_accept_lookup(Some(o), 1_000);
         let AcceptLookup::Active(p) = &resolved else {
@@ -1346,12 +1294,8 @@ mod tests {
         assert_eq!(p.peer_hostname, "host-g");
     }
 
-    // ── resolve_offer_target additional cases ────────────────────────────────
-
     #[test]
     fn resolve_no_match_when_explicit_port_differs() {
-        // Explicit port (default_port_used = false) must exclude rows whose
-        // port differs, even when host matches.
         let rows = vec![mk_disc("10.0.0.5", "host-g", 12002, "fp1")];
         let got = resolve_offer_target(&rows, "host-g", 12099, false);
         assert!(matches!(got, OfferTargetResolution::NoMatch));
@@ -1359,7 +1303,6 @@ mod tests {
 
     #[test]
     fn resolve_match_when_default_port_ignores_port_mismatch() {
-        // default_port_used = true → port is ignored, single host row matches.
         let rows = vec![mk_disc("10.0.0.5", "host-g", 12002, "fp1")];
         let got = resolve_offer_target(&rows, "host-g", 99, true);
         assert!(matches!(got, OfferTargetResolution::Match(r) if r.pubkey_fp == "fp1"));
@@ -1373,7 +1316,6 @@ mod tests {
 
     #[test]
     fn resolve_explicit_port_from_ambiguous_addr_matches_one() {
-        // Two multi-homed rows on the same addr; explicit port selects exactly one.
         let rows = vec![
             mk_disc("10.0.0.5", "host-g", 12002, "fp1"),
             mk_disc("10.0.0.5", "host-h", 12003, "fp2"),
@@ -1381,8 +1323,6 @@ mod tests {
         let got = resolve_offer_target(&rows, "10.0.0.5", 12002, false);
         assert!(matches!(got, OfferTargetResolution::Match(r) if r.pubkey_fp == "fp1"));
     }
-
-    // ── parse_resp ───────────────────────────────────────────────────────────
 
     fn frame(msg: &RpcResponse) -> Vec<u8> {
         serde_json::to_vec(msg).unwrap()
@@ -1409,7 +1349,6 @@ mod tests {
 
     #[test]
     fn parse_resp_errors_when_no_result() {
-        // Response with neither result nor error → "response had no result".
         let raw = br#"{"jsonrpc":"2.0","id":1}"#;
         let err = parse_resp(raw).unwrap_err();
         assert!(
@@ -1420,7 +1359,6 @@ mod tests {
 
     #[test]
     fn parse_resp_rejects_non_response_message() {
-        // A request-shaped frame parses as Message::Request → unexpected type.
         let raw = br#"{"jsonrpc":"2.0","id":1,"method":"mesh/ping"}"#;
         let err = parse_resp(raw).unwrap_err();
         assert!(
@@ -1432,15 +1370,11 @@ mod tests {
     #[test]
     fn parse_resp_errors_on_invalid_json() {
         let err = parse_resp(b"not json at all").unwrap_err();
-        // Any deserialize failure is fine; just confirm it is an error path.
         assert!(!format!("{err:#}").is_empty());
     }
 
     #[test]
     fn parse_resp_treats_null_result_as_absent() {
-        // A null `result` round-trips to an absent field on the wire, so
-        // parse_resp's `.context("response had no result")` fires — a null
-        // payload is indistinguishable from "no result" here.
         let resp = RpcResponse::ok(serde_json::json!(1), serde_json::Value::Null);
         let err = parse_resp(&frame(&resp)).unwrap_err();
         assert!(
@@ -1459,8 +1393,6 @@ mod tests {
 
     #[test]
     fn parse_resp_error_takes_precedence_over_result_field() {
-        // When both an error and (conceptually) a result could be present, the
-        // error branch wins — parse_resp checks `resp.error` first.
         let resp = RpcResponse::err(
             serde_json::json!(9),
             wire::jsonrpc::ErrorObject::internal("boom"),
@@ -1470,11 +1402,6 @@ mod tests {
         assert!(msg.contains("peer returned error"), "got: {msg}");
         assert!(msg.contains("boom"), "got: {msg}");
     }
-
-    // ── cmd_mesh_ca_rotate argument validation (pre-I/O guard) ─────────────────
-    //
-    // The `overlap_days` bound is checked before any filesystem/DB access, so
-    // out-of-range values are fully deterministic without a daemon or PKI dir.
 
     #[tokio::test]
     async fn ca_rotate_rejects_zero_overlap() {
@@ -1496,7 +1423,6 @@ mod tests {
 
     #[tokio::test]
     async fn ca_rotate_rejects_overlap_above_ceiling() {
-        // 91 is one past the inclusive upper bound.
         let err = cmd_mesh_ca_rotate(91).await.unwrap_err();
         assert!(
             format!("{err:#}").contains("between 1 and 90"),
@@ -1513,11 +1439,8 @@ mod tests {
         );
     }
 
-    // ── resolve_offer_target — additional distinct branches ───────────────────
-
     #[test]
     fn resolve_match_by_hostname_with_explicit_matching_port() {
-        // Explicit port that DOES match, selection by hostname (not addr).
         let rows = vec![mk_disc("10.0.0.5", "host-g", 12002, "fp1")];
         let got = resolve_offer_target(&rows, "host-g", 12002, false);
         assert!(matches!(got, OfferTargetResolution::Match(r) if r.pubkey_fp == "fp1"));
@@ -1525,7 +1448,6 @@ mod tests {
 
     #[test]
     fn resolve_no_match_when_only_port_matches_but_host_differs() {
-        // Port matches but neither addr nor hostname does → NoMatch.
         let rows = vec![mk_disc("10.0.0.5", "host-g", 12002, "fp1")];
         let got = resolve_offer_target(&rows, "host-zzz", 12002, false);
         assert!(matches!(got, OfferTargetResolution::NoMatch));
@@ -1547,7 +1469,6 @@ mod tests {
 
     #[test]
     fn resolve_selects_correct_row_among_distinct_hosts() {
-        // Query addr matches exactly one of several distinct hosts.
         let rows = vec![
             mk_disc("10.0.0.5", "host-g", 12002, "fp1"),
             mk_disc("192.0.2.6", "host-h", 12002, "fp2"),
@@ -1559,8 +1480,6 @@ mod tests {
 
     #[test]
     fn resolve_ambiguous_when_query_is_addr_of_one_and_hostname_of_another() {
-        // `host_matches` fires on either addr OR hostname, so a value that is
-        // one row's addr and another row's hostname hits both → Ambiguous.
         let rows = vec![
             mk_disc("shared", "host-g", 12002, "fp1"),
             mk_disc("10.0.0.9", "shared", 12002, "fp2"),
@@ -1581,8 +1500,6 @@ mod tests {
         let got = resolve_offer_target(&rows, "host-g", 12003, false);
         assert!(matches!(got, OfferTargetResolution::Match(r) if r.pubkey_fp == "fp2"));
     }
-
-    // ── classify_accept_lookup — additional distinct values ───────────────────
 
     #[test]
     fn classify_expired_large_gap() {
@@ -1608,7 +1525,6 @@ mod tests {
 
     #[test]
     fn classify_not_found_independent_of_now() {
-        // No offer → NotFound regardless of the clock value.
         assert!(matches!(
             classify_accept_lookup(None, i64::MIN),
             AcceptLookup::NotFound
@@ -1618,8 +1534,6 @@ mod tests {
             AcceptLookup::NotFound
         ));
     }
-
-    // ── print_cert_row — parse-error branch (does not panic on junk PEM) ──────
 
     #[test]
     fn print_cert_row_handles_unparseable_pem_without_panicking() {
@@ -1632,13 +1546,6 @@ mod tests {
         print_cert_row("empty", "", pki::PEER_REFRESH_THRESHOLD_DAYS).unwrap();
     }
 
-    // ── DB-backed CLI command handlers ────────────────────────────────────────
-    //
-    // These exercise the read/print command bodies against an ephemeral,
-    // migrated SQLite scoped via `with_db_path`. They deliberately avoid any
-    // command that touches `pki_dir()` (real `$HOME`) so the suite never reads
-    // or mutates the developer's actual mesh PKI material.
-
     fn tmp_db() -> tempfile::NamedTempFile {
         tempfile::NamedTempFile::new().unwrap()
     }
@@ -1647,7 +1554,6 @@ mod tests {
     async fn cmd_mesh_discover_empty_then_populated() {
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
-            // Empty branch (the "no peers discovered yet" message path).
             cmd_mesh_discover().unwrap();
             let conn = db::open_default().unwrap();
             pdb::upsert_discovery(
@@ -1664,9 +1570,7 @@ mod tests {
             )
             .unwrap();
             drop(conn);
-            // Populated branch (the table-printing loop).
             cmd_mesh_discover().unwrap();
-            // Confirm the row the loop iterates actually landed.
             let conn = db::open_default().unwrap();
             assert_eq!(pdb::list_discovery(&conn).unwrap().len(), 1);
         })
@@ -1677,7 +1581,6 @@ mod tests {
     async fn cmd_mesh_pending_empty_then_populated() {
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
-            // Empty branch.
             cmd_mesh_pending().unwrap();
             let conn = db::open_default().unwrap();
             pdb::insert_pending_offer(
@@ -1700,7 +1603,6 @@ mod tests {
             )
             .unwrap();
             drop(conn);
-            // Populated branch (expires-in / from-... print loop).
             cmd_mesh_pending().unwrap();
             let conn = db::open_default().unwrap();
             assert_eq!(pdb::list_pending_offers(&conn, "in").unwrap().len(), 1);
@@ -1712,7 +1614,6 @@ mod tests {
     async fn cmd_mesh_list_empty_then_active_and_departed() {
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
-            // Empty branch (the "no mesh peers" message).
             cmd_mesh_list().unwrap();
             let active = utils::id::new();
             let gone = utils::id::new();
@@ -1743,8 +1644,6 @@ mod tests {
             .unwrap();
             pdb::mark_peer_departed(&conn, &gone).unwrap();
             drop(conn);
-            // Populated branch, exercising both the "active" and "DEPARTED"
-            // status arms of the print loop.
             cmd_mesh_list().unwrap();
             let conn = db::open_default().unwrap();
             assert_eq!(pdb::list_peers(&conn).unwrap().len(), 2);
@@ -1754,8 +1653,6 @@ mod tests {
 
     #[tokio::test]
     async fn cmd_mesh_accept_unknown_code_reports_not_recognized() {
-        // Empty DB → no offer matches the typed code → the NotFound arm bails
-        // with the "not recognized" guidance, before any PKI/network access.
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
             let err = cmd_mesh_accept("zzzzzz").await.unwrap_err();
@@ -1770,9 +1667,6 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(env)]
     async fn cmd_mesh_accept_expired_offer_reports_expiry() {
-        // An inbound offer whose TTL already elapsed classifies as Expired, so
-        // accept bails with the "expired … ago" message (and the 600s TTL hint)
-        // rather than dialing. Insert with a negative ttl so expires_at < now.
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
             let code = "abc123";
@@ -1846,7 +1740,6 @@ mod tests {
             .unwrap();
             pdb::mark_peer_departed(&conn, &pid).unwrap();
             pdb::set_mesh_id(&conn, "mesh-xyz").unwrap();
-            // Insert a secret that must survive when no wipe flag is passed.
             conn.execute(
                 "INSERT INTO secrets (name, backend) VALUES ('keep', 'env')",
                 [],
@@ -1857,10 +1750,8 @@ mod tests {
             cmd_mesh_leave(LeaveWipe::Membership).await.unwrap();
 
             let conn = db::open_default().unwrap();
-            // Membership state is gone…
             assert!(pdb::list_peers(&conn).unwrap().is_empty());
             assert!(pdb::get_mesh_id(&conn).unwrap().is_none());
-            // …but secrets are untouched without a wipe flag.
             let n: i64 = conn
                 .query_row("SELECT COUNT(*) FROM secrets", [], |r| r.get(0))
                 .unwrap();
@@ -1884,7 +1775,6 @@ mod tests {
             .unwrap();
             drop(conn);
 
-            // No peers → the best-effort notify loop is skipped entirely.
             cmd_mesh_leave(LeaveWipe::All).await.unwrap();
 
             let conn = db::open_default().unwrap();
@@ -1896,26 +1786,18 @@ mod tests {
         .await;
     }
 
-    // ── cmd_mesh_cert_status ───────────────────────────────────────────────────
-
     #[serial_test::serial(env)]
     #[test]
     fn cmd_mesh_cert_status_not_a_member_returns_ok() {
-        // HOME points at an empty tempdir → no mesh CA cert on disk → the
-        // "(not a mesh member …)" early-return branch, without touching PKI.
         let home = tempfile::tempdir().unwrap();
         let _home = set_home(home.path());
         cmd_mesh_cert_status().unwrap();
         assert!(!pki::mesh_ca_cert_path(&pki_dir()).exists());
     }
 
-    // ── cmd_mesh_ca_rotate — missing-CA-key guard (post-range, pre-rotate) ──────
-
     #[serial_test::serial(env)]
     #[tokio::test]
     async fn ca_rotate_bails_without_mesh_ca_key() {
-        // Valid overlap passes the range check, then the `has_mesh_ca_key` guard
-        // fires because the tempdir HOME holds no mesh key.
         let home = tempfile::tempdir().unwrap();
         let _home = set_home(home.path());
         let err = cmd_mesh_ca_rotate(7).await.unwrap_err();
@@ -1925,12 +1807,6 @@ mod tests {
         );
     }
 
-    // ── cmd_mesh_accept — active offer with no CA cert ─────────────────────────
-    //
-    // An offer that classifies Active but carries no `mesh_ca_cert_pem` makes
-    // accept fail with a specific message *after* the mesh dir is created but
-    // *before* any network dial. HOME points at a tempdir so the mesh dir is
-    // created there, never in the developer's real `~/.orca`.
     #[serial_test::serial(env)]
     #[tokio::test]
     async fn cmd_mesh_accept_active_offer_without_ca_cert_errors() {
@@ -1969,11 +1845,6 @@ mod tests {
         .await;
     }
 
-    // ── push_pairing_offer / cmd_mesh_offer — not-a-member guard ───────────────
-    //
-    // With HOME at an empty tempdir there is no mesh client bundle, so the
-    // inviter-side flows bail with the "not a mesh member yet" guidance before
-    // touching discovery or the network.
     #[serial_test::serial(env)]
     #[tokio::test]
     async fn push_pairing_offer_bails_when_not_a_member() {
@@ -2006,7 +1877,6 @@ mod tests {
         .await;
     }
 
-    // ── cmd_mesh_leave — wipe_secrets only (plugin tables preserved) ───────────
     #[serial_test::serial(env)]
     #[tokio::test]
     async fn cmd_mesh_leave_wipe_secrets_only_clears_secrets_keeps_plugin_data() {
@@ -2027,7 +1897,6 @@ mod tests {
             .unwrap();
             drop(conn);
 
-            // wipe_secrets=true, wipe_all=false → secrets cleared, plugin_data kept.
             cmd_mesh_leave(LeaveWipe::Secrets).await.unwrap();
 
             let conn = db::open_default().unwrap();
@@ -2042,12 +1911,6 @@ mod tests {
         })
         .await;
     }
-
-    // ── mesh_join_core — pre-dial parse guards (no HOME / network needed) ───────
-    //
-    // `parse_peer_addr` runs before any bootstrap-key load or TCP dial, so these
-    // input-shape failures are fully deterministic and touch neither PKI nor the
-    // network.
 
     #[tokio::test]
     async fn mesh_join_core_rejects_empty_addr() {
@@ -2209,8 +2072,6 @@ mod tests {
 
     #[tokio::test]
     async fn mesh_join_core_rejects_invalid_port() {
-        // `host:99999` overflows u16 → the `invalid port` parse error fires
-        // before any key material is generated.
         let err = mesh_join_core(
             "host-x:99999",
             None,
@@ -2223,19 +2084,11 @@ mod tests {
         assert!(format!("{err:#}").contains("invalid port"), "got: {err:#}");
     }
 
-    // ── mesh_join_core / cmd_mesh_connect / cmd_mesh_join — dead-port dial ────────
-    //
-    // A well-formed but unreachable target passes parsing and the bootstrap-key
-    // init (HOME points at a tempdir so the key lands there, never in the real
-    // `~/.orca`), then fails at `TcpStream::connect`. 127.0.0.1:1 is refused
-    // instantly, so no real timeout elapses.
-
     #[serial_test::serial(env)]
     #[tokio::test]
     async fn mesh_join_core_dead_port_fails_at_connect() {
         let home = tempfile::tempdir().unwrap();
         let _home = set_home(home.path());
-        // machine_id() (called before the dial) requires a one-time global init.
         drop(system::host_identity::init(home.path()));
         let err = mesh_join_core(
             "127.0.0.1",
@@ -2258,7 +2111,6 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home = set_home(home.path());
         drop(system::host_identity::init(home.path()));
-        // Delegates through cmd_mesh_join → mesh_join_core; port 1 parsed from addr.
         let err = cmd_mesh_connect(
             "127.0.0.1:1",
             "s.0000000000000000000000000000000000000000000000000000000000000000",
@@ -2289,13 +2141,9 @@ mod tests {
         );
     }
 
-    // Drives the real dial path end to end, so a spawn anywhere between the
-    // tracked dialer and the handshake (which would drop the task-local
-    // expected peer id) makes this dial succeed instead of being refused.
     #[serial_test::serial(env)]
     #[tokio::test]
     async fn tracked_dial_refuses_a_peer_answering_with_another_identity() {
-        // Fails only when another test already installed one.
         tls::ensure_crypto_provider();
         let home = tempfile::tempdir().unwrap();
         let _home = set_home(home.path());
@@ -2500,11 +2348,6 @@ mod tests {
         .await;
     }
 
-    // ── call_mesh_method_pub — not-a-member guard (mesh client bundle absent) ───
-    //
-    // With HOME at an empty tempdir there is no mesh client bundle, so the mTLS
-    // dialer bails at bundle load with the "not a mesh member" context before any
-    // TCP connect.
     #[serial_test::serial(env)]
     #[tokio::test]
     async fn call_mesh_method_pub_bails_without_mesh_client_bundle() {
@@ -2539,10 +2382,6 @@ mod tests {
             .unwrap();
     }
 
-    // ── dial_bootstrap_pub — dead-port connect failure ────────────────────────
-    //
-    // The bootstrap dialer uses a pinned pubkey verifier (no client bundle), so
-    // it needs no PKI; it fails at `TcpStream::connect` against a refused port.
     #[tokio::test]
     async fn dial_bootstrap_pub_fails_at_connect_on_dead_port() {
         let err = dial_bootstrap_pub(
@@ -2560,10 +2399,6 @@ mod tests {
         );
     }
 
-    // ── cmd_mesh_pair — not-a-member guard ─────────────────────────────────────
-    //
-    // Mirrors `cmd_mesh_offer` / `push_pairing_offer`: with no mesh client bundle
-    // the inviter-side pair flow bails before discovery or network access.
     #[serial_test::serial(env)]
     #[tokio::test]
     async fn cmd_mesh_pair_bails_when_not_a_member() {

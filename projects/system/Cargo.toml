@@ -13,9 +13,6 @@ path = "src/lib.rs"
 test-util = ["utils/test-scope"]
 
 [dependencies]
-# `db-incore`: `managed_mounts` uses `endpoint_resource!` compiled INTO the
-# daemon, so its CRUD needs the in-process pooled-connection fallback (no
-# capability sink / host FFI channel in-core). Plugins never enable this.
 plugin-toolkit = { workspace = true, features = ["tools", "db-incore"] }
 dispatch = { workspace = true, default-features = true, features = ["core"] }
 contract = { workspace = true }
@@ -47,18 +44,11 @@ num-traits = { workspace = true }
 if-addrs = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
-# macOS self-restart detaches the launchctl-kickstart helper into its own
-# session via `setsid(2)` so the supervisor killing THIS daemon's job (which
-# SIGKILLs the whole job process tree) can't take the helper down mid-restart.
-# No `setsid` binary ships on macOS, so we call it through `pre_exec`. The
-# crontab helper (`cron.rs`) also needs getpwnam_r/geteuid/kill on Linux. libc
-# is already present transitively; declared direct for every unix target.
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 nix = { workspace = true, features = ["user"] }
 rustix = { workspace = true, features = ["process"] }
 
-# logind (inhibitors, idle state and config) over the system bus.
 
 [dev-dependencies]
 utils = { workspace = true, features = ["test-scope"] }
@@ -66,7 +56,6 @@ tempfile = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
 wiremock = { workspace = true }
 db = { workspace = true, default-features = true, features = ["test-util"] }
-# A hook test drives libc fork/dup2/waitpid directly.
 libc = { workspace = true }
 
 [lints]

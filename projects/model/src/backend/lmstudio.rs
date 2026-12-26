@@ -11,16 +11,8 @@ use net::http::{Client, StreamResponse};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
-/// Bail if no streamed chunk arrives for this long. Reasoning models can sit
-/// silently producing internal tokens with no visible output; this keeps the
-/// CLI from hanging forever when the server is genuinely stuck (model crashed,
-/// runtime deadlocked) without penalizing legitimate slow generation —
-/// chunks normally arrive ≪1s apart even on heavily-loaded local hardware.
 const STREAM_INACTIVITY: Duration = Duration::from_mins(1);
 
-/// First-chunk hint — emit a dimmed status line if no token has streamed yet
-/// after this delay. Reassures the user the CLI is alive while a reasoning
-/// model warms up its scratchpad.
 const FIRST_CHUNK_HINT_AFTER: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
@@ -34,19 +26,13 @@ impl LMStudioBackend {
     pub fn new(base_url: impl Into<String>, model: impl Into<String>) -> Self {
         crate::ensure_crypto_provider();
         Self {
-            // The shared pooled client applies a 10s connect timeout but no
-            // total-request timeout, so slow local models can stream for as
-            // long as they need.
             client: net::http::shared().clone(),
             base_url: base_url.into(),
             model: model.into(),
         }
     }
 
-    /// Fetch available model IDs from the LM Studio server.
     pub async fn list_models(&self) -> Result<Vec<String>> {
-        // `send()` errors on a non-2xx status, so a failed /v1/models surfaces
-        // through `?` here.
         let url = utils::url::join(&self.base_url, "v1/models");
         let resp = self
             .client
@@ -94,8 +80,6 @@ impl ModelBackend for LMStudioBackend {
             if !response.is_success() {
                 let status = response.status();
                 let text = response.text().await.unwrap_or_default();
-                // Detect "model can't load" — separate from generic errors so callers
-                // can distinguish "model not available" from "bad request".
                 if text.contains("Failed to load model")
                     || text.contains("insufficient system resources")
                 {
@@ -226,8 +210,6 @@ mod tests {
     use crate::types::Message;
     use crate::types::StopReason;
 
-    // ── construction / accessors ──────────────────────────────────────────────
-
     #[test]
     fn new_stores_base_url_and_model() {
         let b = LMStudioBackend::new("http://localhost:1234", "qwen3-8b");
@@ -260,8 +242,6 @@ mod tests {
         assert!(!b.supports_tools());
     }
 
-    // ── request body / URL construction ───────────────────────────────────────
-
     fn user_msg(s: &str) -> Message {
         Message::User {
             content: s.to_owned(),
@@ -282,8 +262,6 @@ mod tests {
             utils::url::join("http://h:1", "v1/models")
         );
     }
-
-    // ── end-to-end over a local mock HTTP server ──────────────────────────────
 
     #[tokio::test]
     async fn list_models_reads_data_ids() {

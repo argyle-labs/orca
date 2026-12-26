@@ -121,7 +121,6 @@ impl ClaudeBackend {
         }
     }
 
-    /// Anthropic models available for server-side use, newest-first.
     #[must_use]
     pub const fn known_models() -> &'static [&'static str] {
         &[
@@ -294,14 +293,11 @@ mod tests {
     use std::io::{Read, Write as _};
     use std::net::TcpListener;
 
-    /// Spawn a one-shot HTTP/1.1 server on 127.0.0.1 that replies to the first
-    /// connection with `body` as the response body, then returns its URL.
     fn serve_once(body: String) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         std::thread::spawn(move || {
             if let Ok((mut stream, _)) = listener.accept() {
-                // Read request headers (until CRLFCRLF) so the client isn't reset.
                 let mut buf = [0u8; 1024];
                 drop(stream.read(&mut buf));
                 let resp = format!(
@@ -316,7 +312,6 @@ mod tests {
         format!("http://{addr}/v1/messages")
     }
 
-    /// Format a list of JSON events into an SSE body.
     fn sse<T: Serialize>(events: &[T]) -> String {
         let mut s = String::new();
         for e in events {
@@ -374,8 +369,6 @@ mod tests {
                    "delta": {"stop_reason": "tool_use"}}),
         ];
         let mut body = sse(&events);
-        // Exercise the ignored-line branches: non-data line, [DONE], empty data,
-        // malformed JSON, and an unknown event type.
         body.push_str(": comment line\n\n");
         body.push_str("data: [DONE]\n\n");
         body.push_str("data: \n\n");
@@ -398,7 +391,6 @@ mod tests {
         let events = vec![
             json!({"type": "content_block_start", "index": 0,
                    "content_block": {"type": "tool_use", "id": "t9", "name": "noargs"}}),
-            // no input_json_delta at all -> accumulated json is empty -> defaults to {}
             json!({"type": "content_block_stop", "index": 0}),
             json!({"type": "message_delta", "delta": {"stop_reason": "max_tokens"}}),
         ];

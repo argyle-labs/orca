@@ -46,9 +46,7 @@ pub struct McpSection {
     pub args: Vec<String>,
     #[serde(default)]
     pub env: HashMap<String, String>,
-    /// Env var name whose value is the Bearer token for HTTP/SSE transport.
     pub token_env: Option<String>,
-    /// Shorthand for a single-entry `urls` list.
     pub url: Option<String>,
     #[serde(default)]
     pub urls: Vec<String>,
@@ -66,7 +64,6 @@ pub struct UsesSection {
 }
 
 impl McpSection {
-    /// Effective URL list — `urls` wins, falling back to the single-`url` shorthand.
     #[must_use]
     pub fn urls(&self) -> Vec<String> {
         if !self.urls.is_empty() {
@@ -89,9 +86,6 @@ impl McpSection {
 }
 
 impl Manifest {
-    /// Canonical HTTP base for this plugin — first `mcp.urls` entry, else an
-    /// `http(s)://` `mcp.command`, else an `http(s)://` arg. Trailing slashes
-    /// stripped so callers can append paths cleanly. `None` for stdio plugins.
     #[must_use]
     pub fn resolve_url(&self) -> Option<String> {
         let mcp = self.plugin.mcp.as_ref()?;
@@ -112,7 +106,6 @@ impl Manifest {
     }
 }
 
-/// Parse a manifest from a file on disk. Tilde-expands the path and canonicalizes.
 pub fn parse_path(path: &str) -> Result<(Manifest, String)> {
     let resolved = utils::path::expand_tilde(path);
     let abs = std::fs::canonicalize(&resolved)

@@ -29,8 +29,6 @@ fn redact_error_text(text: &str) -> String {
     text.to_owned()
 }
 
-/// Wraps a serialized [`OrcaError`] on the backend error wire, so an upstream
-/// JSON body that happens to look like one stays plain text.
 const ORCA_ERROR_ENVELOPE: &str = "orca_error";
 
 #[expect(
@@ -90,25 +88,19 @@ pub use error::{ErrorKind, OrcaError, OrcaResult};
 
 pub mod json_any;
 
-/// Shared pagination primitive for every `*.list` verb (PageParams + Page<T>).
 pub mod paging;
 pub mod refusal;
-/// Structured way out of a blocked state (automatic op or manual steps).
 pub mod remediation;
 pub use remediation::{
     ACTION_REQUIRED_FIELD, ActionItem, ActionState, Blocked, Completion, CompletionInput,
     FollowUpCall, ManualStep, ManualSteps, MissingAccess, Remediation, Remedy, SaveTarget,
 };
-/// Dry-run plan returned by execute-gated tools (see `plan::ExecutionPlan`).
 pub mod plan;
-/// Per-verb risk level.
 pub mod risk;
 pub use risk::Risk;
 
 pub const SECRET_EXTENSION: &str = "x-orca-secret";
-/// Approval requests and their state machine.
 pub mod approval;
-/// Step-up policy and providers.
 pub mod step_up;
 pub use json_any::JsonAny;
 
@@ -182,8 +174,6 @@ pub use arg_hint::ArgRefusalHint;
 pub mod cluster_roster;
 pub mod config_format;
 mod ctx;
-/// Ask every system the same question and merge the answers. `in-process`
-/// only: it spawns, and a thin plugin links no tokio.
 #[cfg(feature = "in-process")]
 pub mod fanout;
 pub mod mesh_relay;

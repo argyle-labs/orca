@@ -1,26 +1,3 @@
-//! Generic storage tool surface.
-//!
-//! orca does not care *what kind* of storage a provider is — NFS, SMB,
-//! Proxmox-managed disk — only that it has access to storage and what that
-//! storage can do. These verbs iterate the process-global `storage` registry
-//! ([`plugin_toolkit::storage`]) that each adapter plugin registers itself
-//! against at bootstrap, rather than naming any backend by type:
-//!
-//! * `storage.list`             — every registered provider + its capabilities
-//! * `storage.detail{view}`     — capacity/usage for a volume (`view=usage`)
-//! * `storage.share.list{live}` — canonical share definitions, or (`live=true`) a live enumeration across registered backends
-//! * `storage.mount.update{action}` — the mount imperatives folded onto one verb:
-//!   `action=apply` renders the declared `managed_mounts` into autofs + reload;
-//!   `action=unmount` unmounts a target on a named backend; `action=recover`
-//!   self-heals stale autofs mounts; (absent) edits a `mounts` placement row.
-//!
-//! The CRUD verbs of `storage.mount.*` and `storage.share.*` are macro-generated
-//! (see `mounts.rs` / `shares.rs`); the collision-free `update` / `list` above and
-//! the imperatives here are hand-written and dispatch on `action` / `live`.
-//!
-//! Dispatched through the single daemon handler so CLI / REST / MCP / UI share
-//! one path ([[feedback-cli-api-mcp-one-path]]).
-
 use derive_tool::orca_tool;
 use plugin_toolkit::storage::{
     self, ExportEntry, MountOutcome, StorageCapability, StorageProvider, Usage,
@@ -30,8 +7,6 @@ use serde::{Deserialize, Serialize};
 use utils::id::Id;
 
 use system::system_id::SystemId;
-
-// ── mount placement views (reference-object pattern) ─────────────────────────
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -104,15 +79,6 @@ pub struct ActiveRouteState {
     pub drift: bool,
 }
 
-/// Project a placement row onto its API view, deriving its routes from the joined
-/// `share` (the canonical route set). `share` is `None` when the placement points
-/// at a share that no longer exists — the routes list is then empty.
-/// `local` = this daemon owns the placement (`row.host == machine_id()`), so its
-/// host-LOCAL runtime columns (`health`, `active_route`, `active_options`,
-/// `drift`, `multi_mounted`) are freshly-probed truth. When `false` the placement
-/// belongs to another host whose owner this read could not reach: those columns
-/// are a meaningless default here, so the view reports `MountHealth::Unknown` and
-/// annotates no active route rather than presenting a peer's state as fact.
 fn mount_view(
     row: &crate::mounts::EndpointRow,
     share: Option<&crate::shares::EndpointRow>,
@@ -143,10 +109,6 @@ fn mount_view(
     }
 }
 
-/// Derive the annotated route set: each canonical `share.routes` entry with the
-/// placement's live state. A route is `active` when its rendered source matches
-/// the source the tick last mounted at the target (`row.active_route`); the live
-/// `options`/`drift` the tick observed attach to that active route only.
 fn mount_routes(
     row: &crate::mounts::EndpointRow,
     share: &crate::shares::EndpointRow,
@@ -158,9 +120,6 @@ fn mount_routes(
         .iter()
         .map(|r| {
             let source = crate::mount_converge::source_of_route(&share.fstype, r);
-            // `active`/`options`/`drift` are this host's tick-observed reality;
-            // for a foreign placement we have no such observation, so no route is
-            // annotated active (options/drift already gate on `active`).
             let active = (local && active_src == Some(source.as_str())).then(|| ActiveRouteState {
                 options: row.active_options.clone(),
                 drift: row.drift.is_drifted(),
@@ -177,8 +136,6 @@ fn mount_routes(
         .collect()
 }
 
-/// Every share, indexed by its uuidv7 `id`, for joining placements to their
-/// canonical routes in the read path (no fan-out; a single local table read).
 fn shares_by_id() -> std::collections::HashMap<String, crate::shares::EndpointRow> {
     crate::shares::endpoint_db::list()
         .unwrap_or_default()
@@ -186,8 +143,6 @@ fn shares_by_id() -> std::collections::HashMap<String, crate::shares::EndpointRo
         .map(|s| (s.id.clone(), s))
         .collect()
 }
-
-// ── list ─────────────────────────────────────────────────────────────
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
@@ -235,8 +190,6 @@ fn storage_list(args: StorageListArgs, _ctx: &contract::ToolCtx) -> StorageListO
         total: page.total,
     }
 }
-
-// ── share.list ───────────────────────────────────────────────────────
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
@@ -320,14 +273,7 @@ pub enum StorageShareListOutput {
     Live(StorageSharesOutput),
 }
 
-/// Live-enumerate shares/volumes across registered backends. Backends that don't
-/// advertise `list` are skipped; per-backend failures are collected into
-/// `errors` rather than failing the whole call.
 async fn discover_live_shares(provider: Option<&str>) -> StorageSharesOutput {
-    // Join key: mount `target` → its configured ordered sources (primary →
-    // failover) from the declarative store. A live share reports only its active
-    // source; the authored failover order lives in `managed_mounts`. A failed
-    // store read leaves the map empty so discovery still returns the live shares.
     let configured_by_target: std::collections::HashMap<String, Vec<String>> =
         crate::managed_mounts::endpoint_db::list()
             .unwrap_or_default()
@@ -413,14 +359,6 @@ async fn storage_share_list(
     ))
 }
 
-// ── share.update{action} + coordinated source ops ────────────────────
-// Hand-written (macro `update` skipped) so the CRUD PATCH can also dispatch the
-// coordinated source operations: `drain`/`resume` hold or return a failover
-// route, and `reboot_source` composes drain → source reboot → wait-healthy →
-// resume. `drain`/`resume`/`reboot_source` are genuinely distinct ops (not
-// context detection), so they are explicit `action` variants.
-
-/// Project a share row onto its API entry (credential folded to `has_credential`).
 fn share_entry(row: &crate::shares::EndpointRow) -> crate::shares::EndpointEntry {
     crate::shares::EndpointEntry {
         name: row.name.clone(),
@@ -436,13 +374,6 @@ fn share_entry(row: &crate::shares::EndpointRow) -> crate::shares::EndpointEntry
         enabled: row.enabled,
     }
 }
-
-// ── storage.replication.detail (config + observed status) ────────────────
-// Hand-written (macro `detail` skipped) so the read folds in the relationship's
-// OBSERVED health alongside its config — the read side of the config/health
-// split ([[on-demand-not-poll-and-cache]]). The status is resolved host-local,
-// on-demand, via the registered provider seam; with none registered (core today)
-// it is `None` (unknown), which is exactly what the converge failover gate sees.
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -478,8 +409,6 @@ async fn storage_replication_detail(
     let row = crate::replication::endpoint_db::get(&args.name)?.ok_or_else(|| {
         plugin_toolkit::runtime::missing_row_error("storage.replication", &args.name)
     })?;
-    // Members are the relationship's route values — the generic reused as
-    // membership. Observe health via the registered provider (Unknown → None).
     let members: Vec<String> = row.routes.iter().map(|r| r.value.clone()).collect();
     let status = storage::resolve_replication_status(&row.provider, &row.folder, &members).await;
     Ok(StorageReplicationDetailOutput {
@@ -524,7 +453,6 @@ pub struct StorageShareUpdateArgs {
     #[orca(description = "Coordinated source op. Omit to edit the share row (CRUD PATCH).")]
     pub action: Option<StorageShareAction>,
 
-    // ── CRUD row edit (action omitted) ──
     #[arg(long)]
     pub id: Option<Id>,
     #[arg(long)]
@@ -561,7 +489,6 @@ pub struct StorageShareUpdateArgs {
     #[arg(long)]
     pub enabled: Option<bool>,
 
-    // ── action=drain|resume|reboot_source ──
     #[arg(long = "source-route")]
     #[orca(
         description = "The failover route to drain/return, identified by its `value` (the source host, e.g. an NFS server address). Required for the coordinated actions.\n\nCLI flag is `--source-route` (not `--route`): the CRUD `routes` field above already owns the repeatable `--route` flag for replacing the route set, so the coordinated single-route selector needs a distinct long name to be reachable from the CLI. The JSON/MCP/REST field name stays `route`."
@@ -643,8 +570,6 @@ pub enum StorageShareUpdateOutput {
     Coord(StorageShareCoordOutput),
 }
 
-/// Set the `enabled` flag on the share route whose `value` matches `route_value`,
-/// persisting the change (replicated). Returns whether a route matched.
 fn set_route_enabled(
     row: &mut crate::shares::EndpointRow,
     route_value: &str,
@@ -664,10 +589,6 @@ fn set_route_enabled(
     found
 }
 
-/// Lazily release every LOCAL placement of `share_id` mounted from a source on
-/// `route_value` host: `umount -l` → wait `settle_secs` → `umount -l -f`. Remote
-/// placements are left to each client's convergence loop (which sees the held
-/// route and fails off it). Returns the targets it released here.
 async fn drain_local_placements(share_id: &str, this_host: &str, settle_secs: u32) -> Vec<String> {
     let targets: Vec<String> = crate::mounts::endpoint_db::list()
         .unwrap_or_default()
@@ -678,11 +599,6 @@ async fn drain_local_placements(share_id: &str, this_host: &str, settle_secs: u3
     if targets.is_empty() {
         return targets;
     }
-    // Lazy detach first (lets in-flight I/O finish), settle, then force.
-    // The first pass is deliberately best-effort — non-fatal errors here are
-    // expected when I/O is still in flight and the forced retry below is the
-    // real attempt — so they are logged only at debug. `run_privileged`
-    // collects errors into the result rather than returning a `Result`.
     let lazy = crate::autofs::run_privileged(&crate::autofs::PrivilegedOp::Unmount {
         targets: targets.clone(),
     })
@@ -694,9 +610,6 @@ async fn drain_local_placements(share_id: &str, this_host: &str, settle_secs: u3
         );
     }
     tokio::time::sleep(std::time::Duration::from_secs(u64::from(settle_secs))).await;
-    // Final forced pass: if even this reports errors the placement may still be
-    // mounted and the drain did not fully release it — surface that to the
-    // operator.
     let forced = crate::autofs::run_privileged(&crate::autofs::PrivilegedOp::Unmount {
         targets: targets.clone(),
     })
@@ -710,10 +623,6 @@ async fn drain_local_placements(share_id: &str, this_host: &str, settle_secs: u3
     targets
 }
 
-/// Poll `probe_source_nfs` until the source host answers RPC (nfsd live, not just
-/// TCP up) or the `overall` budget elapses. The real orchestration guard: a
-/// reboot is only "done" once the server serves NFS again. Returns `true` on
-/// healthy, `false` on timeout.
 async fn wait_source_healthy(
     host: &str,
     per_attempt: std::time::Duration,
@@ -735,8 +644,6 @@ async fn wait_source_healthy(
     }
 }
 
-/// Edit a share row (CRUD PATCH) — mirrors the macro-generated update the
-/// `skip = "update"` withholds.
 fn share_row_edit(args: &StorageShareUpdateArgs) -> anyhow::Result<StorageShareEditOutput> {
     if args.options_rendered.is_some() {
         anyhow::bail!(
@@ -767,7 +674,6 @@ fn share_row_edit(args: &StorageShareUpdateArgs) -> anyhow::Result<StorageShareE
         applied.push("credential".to_owned());
     }
     if let Some(v) = args.replication.clone() {
-        // Empty string clears the ref; any other value sets it.
         row.replication = if v.is_empty() { None } else { Some(v) };
         applied.push("replication".to_owned());
     }
@@ -897,7 +803,6 @@ async fn reboot_and_await_source(
     Ok(healthy)
 }
 
-/// Drive a coordinated `drain` / `resume` / `reboot_source` on a share route.
 async fn share_coord(
     args: &StorageShareUpdateArgs,
     action: StorageShareAction,
@@ -933,7 +838,6 @@ async fn share_coord(
                 )
             })?;
             let peer = args.source_peer.as_deref().unwrap_or(route_value);
-            // 1. Drain: hold the route + release local placements.
             set_route_enabled(&mut row, route_value, false);
             crate::shares::endpoint_db::update(&row)?;
             steps.push(format!("drained route {route_value}"));
@@ -949,7 +853,6 @@ async fn share_coord(
                 &mut steps,
             )
             .await?;
-            // 4. Resume: return the route so convergence fails back.
             let mut row = crate::shares::endpoint_db::get(&args.name)?.ok_or_else(|| {
                 plugin_toolkit::runtime::missing_row_error("storage.share", &args.name)
             })?;
@@ -960,18 +863,6 @@ async fn share_coord(
         }
     }
 }
-
-// ── storage.share.repair-permissions ─────────────────────────────────────────
-//
-// Repairs a write-denied (server-side permission-drift) share. Runs on the host
-// that SERVES the share — invoke it with `--peer <serving-host>` so the built-in
-// peer dispatch runs it where `/mnt/user/<share>` lives; its local sudo helper
-// then applies the mode. Two modes on one tool:
-//   * default (dry-run): DETECT — return the path's current perms and candidate
-//     modes inferred from what sibling shares use. Applies nothing.
-//   * `apply=true`: apply an EXPLICIT, confirmed `mode` (never inferred) via the
-//     privileged, allowlisted `SetShareMode` op.
-// It never guesses: apply requires a mode the caller chose from the candidates.
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
@@ -1017,13 +908,6 @@ pub struct StorageShareRepairPermsOutput {
     pub path: String,
     #[schemars(description = "Whether a change was applied (`false` for a dry-run detect).")]
     pub applied: bool,
-    //
-    // `default` is not optional here: every `skip_serializing_if` field is
-    // absent from the wire in its empty case, and peer-dispatch decodes this
-    // struct on the CALLING host. Without it a detect run with no candidates
-    // serialized fine and then failed to decode with `missing field
-    // `candidates``, making the tool unusable over the mesh exactly when there
-    // was nothing to report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(description = "The path's current permissions, when readable.")]
     pub current: Option<contract::permissions::PermInfo>,
@@ -1047,7 +931,6 @@ pub struct StorageShareRepairPermsOutput {
     pub steps: Vec<String>,
 }
 
-/// Parse an octal mode string (`"0777"`, `"0o755"`, `"775"`) to its bits.
 fn parse_octal_mode(s: &str) -> anyhow::Result<u32> {
     let t = s.trim();
     let digits = t
@@ -1057,19 +940,10 @@ fn parse_octal_mode(s: &str) -> anyhow::Result<u32> {
     u32::from_str_radix(digits, 8).map_err(|_| anyhow::anyhow!("invalid octal mode `{s}`"))
 }
 
-/// A dry run forwarded to a peer that ignores `dryRun` still only detects.
 const fn neutralize_repair_permissions(args: &mut StorageShareRepairPermsArgs) {
     args.apply = false;
 }
 
-// Not intercepted by the GENERIC gate: this verb already implements dry-run by
-// default and its plan is richer than `ExecutionPlan::generic` could be — the
-// generic one carries `detailed: false` and no changes, so gating here would
-// REPLACE a real plan with an empty one. It still spells the opt-in `apply`,
-// a legacy spelling that migrates with it (#636). Migrating it to return a typed
-// `ExecutionPlan` is the follow-up; that needs the body to run in plan mode,
-// which the intercept-before-body gate cannot express. `dry_run_aware` routes
-// `dryRun: true` to its own plan path.
 #[orca_tool(
     id = "83363072-dc30-700f-9c3e-fc856602e8e8",
     domain = "storage.share",
@@ -1225,8 +1099,6 @@ async fn storage_share_update(
     }
 }
 
-// ── exports ──────────────────────────────────────────────────────────
-
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 #[derive(Debug)]
@@ -1299,8 +1171,6 @@ async fn storage_exports(
     }
     Ok(StorageExportsOutput { exports, errors })
 }
-
-// ── export.update / export.delete ────────────────────────────────────
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
@@ -1461,8 +1331,6 @@ async fn storage_export_delete(
     })
 }
 
-// ── mount.update{action=apply} ───────────────────────────────────────
-
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct StorageMountOutput {
@@ -1488,22 +1356,6 @@ pub struct StorageMountOutput {
     pub errors: Vec<String>,
 }
 
-/// Render every enabled network-share entry in the `managed_mounts` store into
-/// the orca autofs direct map and reload autofs. autofs then owns on-demand
-/// mounting, idle unmount, and ordered-source (primary → failover) failover;
-/// the recover sweep covers the one case autofs can't self-heal (an
-/// actively-held stale hard mount). Idempotent — a run that changes nothing
-/// neither rewrites files nor reloads autofs. Reached via
-/// `storage.mount.update{action=apply}`.
-/// Adapt one resolved [`crate::mount_converge::DesiredMount`] (a placement joined
-/// to its share, with the share's ordered/enabled routes and rendered options)
-/// into the [`crate::managed_mounts::ManagedMount`] render input the autofs
-/// builders consume. Primary is `sources[0]`; any remaining sources become the
-/// newline-joined `failover_sources` autofs lists as replicated servers. Render
-/// concern only: `remount_policy` (a plan/failover concern) never shapes a map
-/// line, so it is left `None`. `kind` is derived from `fstype` so object-store
-/// backends (rendered by the userspace path, not autofs) are excluded from the
-/// direct map exactly as before.
 fn desired_to_render_mount(
     d: &crate::mount_converge::DesiredMount,
 ) -> crate::managed_mounts::ManagedMount {
@@ -1535,24 +1387,11 @@ fn desired_to_render_mount(
 }
 
 async fn mount_apply(trigger: Option<bool>) -> anyhow::Result<StorageMountOutput> {
-    // Source the render set from the replicated `mounts` placements joined to
-    // their `shares` (the share's ordered, enabled routes — primary first,
-    // failover after — with backend-rendered options) for THIS host. The retired
-    // per-host-local `managed_mounts` table is unreplicated and no longer
-    // authored, so reading it rendered a header-only (0-line) map that wiped
-    // `/etc/auto.orca`; resolving from `mounts`⋈`shares`⋈`routes` is what lets
-    // `apply` emit the declared primary/failover map orca actually owns.
     let host = system::host_identity::machine_id();
     let desired = crate::mount_converge::desired_for_host(host)?;
     let mounts: Vec<crate::managed_mounts::ManagedMount> =
         desired.iter().map(desired_to_render_mount).collect();
 
-    // Pin each mount to its PRIMARY route (`sources[0]`) as the elected single
-    // autofs location. Rendering all ordered sources on one line lets autofs treat
-    // them as replicated servers and pick by lowest latency — which is NOT the
-    // A single elected location is deterministic: orca owns the primary, and the
-    // convergence loop (source-health election in `mount_converge::tick`) is what
-    // re-points to a failover when the primary is actually unhealthy.
     let elected: std::collections::HashMap<String, String> = desired
         .iter()
         .filter_map(|d| d.sources.first().map(|s| (d.target.clone(), s.clone())))
@@ -1562,9 +1401,6 @@ async fn mount_apply(trigger: Option<bool>) -> anyhow::Result<StorageMountOutput
         .filter(|l| !l.starts_with('#'))
         .count();
 
-    // Kernel-mount (nfs/smb) path. autofs owns these; the elected renderer filters
-    // to `kind == "network_share"`, and userspace-process mounts (object stores)
-    // never enter the map, so this call is unaffected by them.
     let applied = crate::autofs::apply_elected(&mounts, &elected).await;
 
     let mut triggered = Vec::new();
@@ -1579,10 +1415,6 @@ async fn mount_apply(trigger: Option<bool>) -> anyhow::Result<StorageMountOutput
         triggered = targets;
     }
 
-    // Userspace-process (object-store/FUSE) path — driven through the backend's
-    // helper, NOT autofs. Branches on the backend's `mount_style` per row; a
-    // kernel-mount row is skipped here (and vice-versa above), so the two paths
-    // never overlap.
     let usp = crate::userspace_mounts::reconcile(&mounts).await;
     errors.extend(usp.errors);
 
@@ -1597,8 +1429,6 @@ async fn mount_apply(trigger: Option<bool>) -> anyhow::Result<StorageMountOutput
     })
 }
 
-// ── recover (shared backend-routed helper) ───────────────────────────
-
 #[derive(Debug, Default, Clone)]
 pub struct MergedRecover {
     pub recovered: Vec<String>,
@@ -1612,9 +1442,7 @@ pub struct MergedRecover {
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct RecoveryPlan {
-    /// `(backend_name, targets)` for each recover-capable backend, sorted by name.
     pub backend_calls: Vec<(String, Vec<String>)>,
-    /// Targets owned by an unknown or non-recover-capable backend — autofs fallback.
     pub fallback_targets: Vec<String>,
 }
 
@@ -1643,7 +1471,6 @@ pub fn plan_recovery<'a>(
     plan
 }
 
-/// Whether a registered backend of `name` advertises [`StorageCapability::RecoverStale`].
 fn backend_recover_capable(name: &str) -> bool {
     storage::backend(name)
         .is_some_and(|b| b.capabilities().contains(&StorageCapability::RecoverStale))
@@ -1656,7 +1483,6 @@ pub async fn recover_backends_only<'a>(
     let plan = plan_recovery(entries, backend_recover_capable);
     let mut merged = MergedRecover::default();
     for (backend_name, targets) in plan.backend_calls {
-        // Guaranteed present + recover-capable by `plan_recovery`.
         let Some(b) = storage::backend(&backend_name) else {
             continue;
         };
@@ -1686,29 +1512,10 @@ pub async fn recover_backends_only<'a>(
     merged
 }
 
-/// Route stale-mount recovery through registered storage backends, with an
-/// autofs fallback for any target no recover-capable backend owns.
-///
-/// Each managed mount names its owning backend ([`ManagedMount::backend`]); we
-/// group the targets by that name. For every registered backend that advertises
-/// [`StorageCapability::RecoverStale`] we invoke `recover_stale(watch, timeout)` with
-/// exactly the targets attributed to it — so the nfs plugin's consumer-aware
-/// bind-mount self-heal (host-healthy + consumer-stale ESTALE guard, restart of
-/// containers pinning a stale superblock) actually runs. Out-of-process plugins
-/// are reached transparently via the storage FFI proxy.
-///
-/// Targets whose backend is unknown or is not recover-capable fall back to
-/// [`crate::autofs::recover`] — preserving today's behavior exactly for hosts
-/// with no recover-capable backend registered.
-///
-/// Core never restarts containers itself: the consumer-restart path lives
-/// entirely inside the plugin behind its own guard. Core's only job is to call
-/// the backend.
 pub async fn recover_via_backends(
     mounts: &[crate::managed_mounts::ManagedMount],
     timeout: std::time::Duration,
 ) -> MergedRecover {
-    // Recover-capable backends first (the consumer-aware bind-mount self-heal)…
     let mut merged = recover_backends_only(
         mounts
             .iter()
@@ -1717,9 +1524,6 @@ pub async fn recover_via_backends(
     )
     .await;
 
-    // …then the autofs fallback for any target whose backend is unknown or not
-    // recover-capable — preserving today's behavior exactly for hosts with no
-    // recover-capable backend registered.
     let fallback_targets: Vec<String> = mounts
         .iter()
         .filter(|m| !backend_recover_capable(&m.backend))
@@ -1740,8 +1544,6 @@ pub async fn recover_via_backends(
     merged
 }
 
-// ── mount.update{action=recover} ─────────────────────────────────────
-
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct StorageRecoverOutput {
@@ -1752,12 +1554,6 @@ pub struct StorageRecoverOutput {
     pub no_stale_found: bool,
 }
 
-/// Self-heal stale autofs mounts across the declared network shares — the one
-/// failure mode autofs can't recover itself (an actively-held stale `hard`
-/// mount). Probes each declared target; a stale one is force-released and
-/// re-accessed so autofs remounts + fails over to the next ordered source.
-/// This is what the periodic self-heal schedule invokes per host. Reached via
-/// `storage.mount.update{action=recover}`.
 async fn mount_recover(health_timeout_secs: Option<u64>) -> anyhow::Result<StorageRecoverOutput> {
     let mounts: Vec<crate::managed_mounts::ManagedMount> =
         crate::managed_mounts::endpoint_db::list()?
@@ -1768,8 +1564,6 @@ async fn mount_recover(health_timeout_secs: Option<u64>) -> anyhow::Result<Stora
     let timeout = std::time::Duration::from_secs(health_timeout_secs.unwrap_or(5));
     let mut r = recover_via_backends(&mounts, timeout).await;
 
-    // Fold the declared-but-absent remount vecs (populated by consumer-aware
-    // backends) into the flat recovered/still_stale surface this tool reports.
     r.recovered.append(&mut r.remounted);
     r.still_stale.append(&mut r.still_missing);
 
@@ -1782,11 +1576,6 @@ async fn mount_recover(health_timeout_secs: Option<u64>) -> anyhow::Result<Stora
     })
 }
 
-// ── mount.update{action=unmount} ─────────────────────────────────────
-
-/// Unmount a target on a named backend. Errors if the provider is unknown or
-/// does not advertise the `unmount` capability. Reached via
-/// `storage.mount.update{action=unmount}`.
 async fn mount_unmount(provider: &str, target: &str) -> anyhow::Result<MountOutcome> {
     let b = storage::backend(provider)
         .ok_or_else(|| anyhow::anyhow!("no storage backend named `{provider}`"))?;
@@ -1795,8 +1584,6 @@ async fn mount_unmount(provider: &str, target: &str) -> anyhow::Result<MountOutc
     }
     Ok(utils::invocation_scope::targeting("storage", provider, b.unmount(target)).await?)
 }
-
-// ── mount.update (dispatcher) ────────────────────────────────────────
 
 #[derive::orca_struct(args)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1823,7 +1610,6 @@ pub struct StorageMountUpdateArgs {
     )]
     pub action: Option<StorageMountAction>,
 
-    // ── The `mounts` placement, keyed by `id` ──
     #[arg(long)]
     #[orca(
         description = "Placement uuidv7 `id` (the row PK). With `action` omitted, the row to edit. With `action=apply` or `action=unmount`, the placement being ADDRESSED: orca acts on the host that row declares as its owner, not on whichever daemon took the call (#647)."
@@ -1850,19 +1636,16 @@ pub struct StorageMountUpdateArgs {
     #[orca(description = "Enable/disable this placement.")]
     pub enabled: Option<bool>,
 
-    // ── action=apply ──
     #[arg(long)]
     #[orca(
         description = "`action=apply`: immediately trigger each declared mountpoint after rendering so shares come up now. Defaults to true."
     )]
     pub trigger: Option<bool>,
 
-    // ── action=unmount ──
     #[arg(long)]
     #[orca(description = "`action=unmount`: backend provider name (e.g. `nfs`, `smb`).")]
     pub provider: Option<String>,
 
-    // ── action=recover ──
     #[arg(long)]
     #[orca(
         description = "`action=recover`: per-target liveness-probe timeout in seconds. Defaults to 5."
@@ -1890,10 +1673,6 @@ pub enum StorageMountUpdateOutput {
     Recover(StorageRecoverOutput),
 }
 
-/// Parse a `--remount-policy` CLI argument (a JSON [`RemountPolicy`] object) into
-/// the typed policy. An empty/blank value clears the policy (`None`); a malformed
-/// object is a hard error rather than a silent default, so a typo surfaces at
-/// author time.
 fn parse_remount_policy_arg(v: &str) -> anyhow::Result<Option<storage::RemountPolicy>> {
     let t = v.trim();
     if t.is_empty() {
@@ -1904,9 +1683,6 @@ fn parse_remount_policy_arg(v: &str) -> anyhow::Result<Option<storage::RemountPo
     Ok(Some(policy))
 }
 
-/// Edit a `mounts` placement row (PATCH semantics — must already exist). Mirrors
-/// the macro-generated CRUD update the `skip = "update"` withholds so this one
-/// canonical `storage.mount.update` can also dispatch the imperatives.
 fn mount_row_edit(args: &StorageMountUpdateArgs) -> anyhow::Result<StorageMountEditOutput> {
     let id = args
         .id
@@ -1942,8 +1718,6 @@ fn mount_row_edit(args: &StorageMountUpdateArgs) -> anyhow::Result<StorageMountE
     if applied.is_empty() {
         anyhow::bail!("no fields to update; pass at least one flag");
     }
-    // Multi-mount guard on a moved placement: if this edit changed host/target,
-    // reject a collision with a DIFFERENT enabled placement at the same target.
     if (applied.iter().any(|a| a == "host" || a == "target"))
         && let Some(other) = mount_at_target(&row.host, &row.target)?
         && other.id != row.id
@@ -1971,16 +1745,6 @@ fn mount_row_edit(args: &StorageMountUpdateArgs) -> anyhow::Result<StorageMountE
     })
 }
 
-/// Converge the host an `apply` is addressed at — which is the host the named
-/// placement declares, never whichever daemon happened to take the call.
-///
-/// `mount_apply` is a whole-HOST convergence keyed on `machine_id()`. Before
-/// #647 the `--id` on an apply was parsed and then dropped, so
-/// `/etc/auto.master` on macOS and reporting `changed: [...]` while doing it.
-/// Addressing a placement now resolves its owner and routes there.
-///
-/// With no `--id` this is still a local "converge me", which is the legitimate
-/// use the convergence loop itself makes of it.
 async fn mount_apply_addressed(
     args: &StorageMountUpdateArgs,
     ctx: &contract::ToolCtx,
@@ -1997,10 +1761,6 @@ async fn mount_apply_addressed(
             mount_apply(args.trigger).await?,
         )),
         system::owner::Answers::Owner(owner) => {
-            // Forward the call as-is. At the owner `answers_for` sees itself,
-            // so this terminates in exactly one hop. An owner we cannot reach
-            // is an error, never a fallback to applying here — applying here
-            // is the bug.
             let forwarded = args.clone();
             system::owner::tell_owner::<StorageMountUpdate>(&owner, forwarded, ctx)
                 .await
@@ -2011,19 +1771,6 @@ async fn mount_apply_addressed(
     }
 }
 
-/// Release the mount a placement declares, on the host that declares it.
-///
-/// `mount_unmount` takes a raw `(provider, target)` and releases it on whatever
-/// daemon runs it, so naming another host's target either unmounted a
-/// same-named path here or failed — the caller chose the host, which is exactly
-/// what #647 forbids. Addressing the PLACEMENT resolves its owner and routes
-/// there; the backend and path come from the row rather than from the operator.
-///
-/// The provider is a single deterministic value: `mounts.share_id` → the
-/// share's `backend`. A share's several routes are failover SOURCES, not
-/// alternative backends, so there is no ambiguity to resolve here.
-///
-/// Passing `--provider`/`--target` without `--id` keeps the old raw behaviour.
 async fn mount_unmount_addressed(
     args: &StorageMountUpdateArgs,
     ctx: &contract::ToolCtx,
@@ -2044,18 +1791,12 @@ async fn mount_unmount_addressed(
     if let system::owner::Answers::Owner(owner) =
         system::owner::answers_for(&row.host, system::host_identity::machine_id())
     {
-        // Forward as-is; the owner sees itself and unmounts, so this terminates
-        // in one hop. An owner we cannot reach is an error, never a fallback to
-        // releasing something here.
         return system::owner::tell_owner::<StorageMountUpdate>(&owner, args.clone(), ctx)
             .await
             .map_err(|e| {
                 anyhow::anyhow!("mount placement `{id}` is owned by `{owner}`; unmount {e}")
             });
     }
-    // Owned here. A guest placement is materialized INSIDE the guest by a
-    // `GuestMountApplier`, so a host-level backend unmount would release the
-    // wrong thing (or nothing) while reporting success. Refuse instead.
     if let Some(guest) = row
         .guest
         .as_deref()
@@ -2106,12 +1847,6 @@ async fn storage_mount_update(
     }
 }
 
-// ── mount.list / .detail / .create / .delete ─────────────────────────
-// Hand-written (not macro-generated) because the `mounts` table keys by a
-// uuidv7 `id` with a per-host `name` label, and the responses use the nested
-// reference-object shape (`share`/`host` → `{ id }`), neither of which the
-// generic `endpoint_resource` surface expresses.
-
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 #[derive(Debug)]
@@ -2123,18 +1858,8 @@ pub struct StorageMountListArgs {
     pub host: Option<SystemId>,
 }
 
-/// Per-owner timeout for the live foreign-liveness read. A live `storage.mount.list`
-/// on a reachable peer answers in well under this; the bound keeps the whole read
-/// fast even when several owners are down (they resolve to `Unknown`, not a hang).
 const FOREIGN_READ_TIMEOUT_SECS: u64 = 5;
 
-/// Read the authoritative [`MountView`]s from the OWNER of each foreign placement
-/// and key them by placement `id`. A host's mount liveness is host-LOCAL and never
-/// crosses the mesh, so the only way a non-owner sees true health is to read it
-/// live from the owner — state is READ from whoever holds it, never mirrored. The
-/// per-owner call is scoped to that owner's own placements (`host` filter), so on
-/// the peer every row is local and it does not fan out again. Unreachable/erroring
-/// owners are simply absent from the map; the caller renders those `Unknown`.
 static FOREIGN_MOUNTS: std::sync::LazyLock<contract::swr::Swr<Vec<MountView>>> =
     std::sync::LazyLock::new(|| {
         contract::swr::Swr::per_system(std::time::Duration::from_secs(
@@ -2268,11 +1993,6 @@ async fn storage_mount_detail(
     } else {
         anyhow::bail!("pass `--id`, or both `--host` and `--name`");
     };
-    // The caller addressed a PLACEMENT, not a host. Where it is answered is
-    // orca's problem: this host if it owns the row, otherwise the system that
-    // does (#647). An owner that cannot be reached falls through to the local
-    // projection below, which reports foreign liveness as `Unknown` rather than
-    // as this host's stale copy.
     if let system::owner::Answers::Owner(owner) =
         system::owner::answers_for(&row.host, system::host_identity::machine_id())
     {
@@ -2347,8 +2067,6 @@ fn non_blank<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error>
     Ok(s)
 }
 
-/// Blank is refused rather than read as absent: a caller sending `""` meant a
-/// value, and dropping it would author a host mount instead of a guest one.
 fn opt_non_blank<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     match Option::<String>::deserialize(d)? {
         Some(s) if s.trim().is_empty() => Err(serde::de::Error::custom("must not be blank")),
@@ -2366,8 +2084,6 @@ fn storage_mount_create(
     args: StorageMountCreateArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<MountView> {
-    // The CLI builds args through clap and may run this body in-process,
-    // bypassing the serde blank checks.
     for (field, value) in [
         ("name", Some(&args.name)),
         ("target", Some(&args.target)),
@@ -2424,10 +2140,6 @@ fn storage_mount_create(
     Ok(mount_view(&row, share.as_ref(), local))
 }
 
-/// The existing enabled placement targeting `(host, target)`, if any — the
-/// multi-mount guard's lookup. Distinct from `get_by_host_name`: this keys on the
-/// mountpoint, catching a second placement (different `name`) that would stack on
-/// the same target.
 fn mount_at_target(host: &str, target: &str) -> anyhow::Result<Option<crate::mounts::EndpointRow>> {
     Ok(crate::mounts::endpoint_db::list()?
         .into_iter()
@@ -2466,8 +2178,6 @@ fn storage_mount_delete(
         changed,
     })
 }
-
-// ── detail{view=usage} ───────────────────────────────────────────────
 
 #[derive::orca_struct(args)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -2532,12 +2242,6 @@ mod tests {
         assert!(parse_octal_mode("rwx").is_err());
     }
 
-    // The coordinated drain/resume selector and the CRUD route-set replacer are
-    // two distinct fields that both used to want `--route`, which clap resolves to
-    // the repeatable ROUTES parser — leaving `action=drain` unreachable from the
-    // CLI. The coord selector now exposes `--source-route`; assert BOTH surfaces
-    // parse so every action is reachable on the CLI (parity with MCP/REST, whose
-    // JSON field names — `route` / `routes` — were never ambiguous).
     #[test]
     fn cli_exposes_both_route_set_and_coord_source_route() {
         use clap::Parser;
@@ -2559,7 +2263,6 @@ mod tests {
         assert_eq!(cli.args.route.as_deref(), Some("10.0.0.1"));
         assert!(matches!(cli.args.action, Some(StorageShareAction::Drain)));
 
-        // The repeatable `--route` still fills the CRUD route-set replacer.
         let cli = Cli::try_parse_from([
             "prog",
             "--name",
@@ -2593,8 +2296,6 @@ mod tests {
 
     #[test]
     fn render_adapter_splits_primary_and_failover_and_renders_map_line() {
-        // primary, failover_sources = the rest, and render one non-empty map
-        // line (the fix for the `rendered: 0` map-wipe).
         let d = desired(
             "/mnt/data",
             "nfs4",
@@ -2657,7 +2358,6 @@ mod tests {
     #[test]
     fn plan_routes_recover_capable_backend_and_falls_back_otherwise() {
         let mounts = [mm("a", "nfs"), mm("b", "nfs"), mm("c", "smb")];
-        // `nfs` is recover-capable; `smb` is not (→ autofs fallback).
         let plan = plan_recovery(
             mounts
                 .iter()
@@ -2698,7 +2398,6 @@ mod tests {
         );
         assert!(plan.fallback_targets.is_empty());
         assert_eq!(plan.backend_calls.len(), 2);
-        // Deterministic ordering (BTreeMap): nfs before smb.
         assert_eq!(plan.backend_calls[0].0, "nfs");
         assert_eq!(plan.backend_calls[1].0, "smb");
     }
@@ -2723,7 +2422,6 @@ mod tests {
         let a: StorageShareListArgs = serde_json::from_str("{}").unwrap();
         assert!(a.live.is_none());
         assert!(a.provider.is_none());
-        // absent `live` is a table read
         assert!(!a.live.unwrap_or(false));
         let a2 = StorageShareListArgs::default();
         assert!(a2.live.is_none());
@@ -2741,7 +2439,7 @@ mod tests {
     #[test]
     fn mount_update_args_action_optional_defaults_none() {
         let a: StorageMountUpdateArgs = serde_json::from_str("{}").unwrap();
-        assert!(a.action.is_none()); // absent action = CRUD row edit
+        assert!(a.action.is_none());
         let apply: StorageMountUpdateArgs =
             serde_json::from_str(r#"{"action":"apply","trigger":false}"#).unwrap();
         assert_eq!(apply.action, Some(StorageMountAction::Apply));
@@ -2885,14 +2583,11 @@ mod tests {
         let held: Vec<_> = row.routes.iter().filter(|r| !r.enabled).collect();
         assert_eq!(held.len(), 1);
         assert_eq!(held[0].value, "10.0.0.1");
-        // A value no route carries → no change reported.
         assert!(!set_route_enabled(&mut row, "10.0.9.9", false));
     }
 
     #[tokio::test]
     async fn wait_source_healthy_times_out_false_for_unroutable() {
-        // TEST-NET-1 never answers; a zero overall budget means one failed probe
-        // then immediate timeout — no 3s sleep.
         let ok = wait_source_healthy(
             "192.0.2.1",
             std::time::Duration::from_millis(1),
@@ -2954,8 +2649,6 @@ mod tests {
     #[test]
     fn mount_route_self_annotates_active_with_options_and_drift() {
         use plugin_toolkit::route::Route;
-        // Two candidate routes; the placement is mounted from the second, with
-        // drifted options. Only that route is active and carries options/drift.
         let share = share_row(vec![
             Route::new("lan_v4", "nfs", "10.0.0.1", Some(2049)),
             Route::new("lan_v4", "nfs", "10.0.0.2", Some(2049)),
@@ -2966,10 +2659,8 @@ mod tests {
         };
         let routes = mount_routes(&row, &share, true);
         assert_eq!(routes.len(), 2);
-        // Non-active route: no self-annotation.
         assert_eq!(routes[0].value, "10.0.0.1");
         assert!(routes[0].active.is_none());
-        // Active route self-annotates with the live options + drift.
         assert_eq!(routes[1].value, "10.0.0.2");
         assert_eq!(
             routes[1].active,
@@ -3016,7 +2707,6 @@ mod tests {
     #[test]
     fn foreign_projection_is_unknown_with_no_active_route() {
         use plugin_toolkit::route::Route;
-        // An owner's row: mounted, healthy, an active route with live options.
         let share = share_row(vec![
             Route::new("lan_v4", "nfs", "10.0.0.1", Some(2049)),
             Route::new("lan_v4", "nfs", "10.0.0.2", Some(2049)),
@@ -3027,22 +2717,16 @@ mod tests {
             ..mount_row(Some("10.0.0.2"), Some("soft,timeo=50"))
         };
 
-        // Projected locally (owner) → the stored liveness is truth.
         let local = mount_view(&row, Some(&share), true);
         assert_eq!(local.health, storage::MountHealth::Ok);
         assert!(local.multi_mounted);
         assert!(local.routes.iter().any(|r| r.active.is_some()));
 
-        // Projected as a foreign placement → this daemon has not observed it, so
-        // no host-local column is presented as fact.
         let foreign = mount_view(&row, Some(&share), false);
         assert_eq!(foreign.health, storage::MountHealth::Unknown);
         assert!(!foreign.multi_mounted);
         assert!(foreign.routes.iter().all(|r| r.active.is_none()));
     }
-
-    // ── parse_remount_policy_arg ──────────────────────────────────────────
-    // Serialized-string assertions (no serde_json::Value) per the coverage pass.
 
     #[test]
     fn parse_remount_policy_empty_and_blank_clear_to_none() {
@@ -3055,7 +2739,6 @@ mod tests {
     fn parse_remount_policy_valid_default_object() {
         let p = parse_remount_policy_arg("{}").unwrap();
         assert!(p.is_some());
-        // Round-trips to the default policy.
         assert_eq!(p.unwrap(), storage::RemountPolicy::default());
     }
 
@@ -3078,11 +2761,8 @@ mod tests {
 
     #[test]
     fn parse_remount_policy_wrong_type_errors() {
-        // A syntactically valid JSON that is not a policy object.
         assert!(parse_remount_policy_arg("42").is_err());
     }
-
-    // ── desired_to_render_mount: kind derivation + edge sources ───────────
 
     #[test]
     fn render_adapter_cifs_and_smb_are_network_share() {
@@ -3112,8 +2792,6 @@ mod tests {
         let m = desired_to_render_mount(&desired("/mnt/x", "nfs4", &["h:/e"], "soft,timeo=50"));
         assert_eq!(m.options.as_deref(), Some("soft,timeo=50"));
     }
-
-    // ── arg serde: remaining Args structs ─────────────────────────────────
 
     #[test]
     fn exports_args_default_and_provider() {
@@ -3241,8 +2919,6 @@ mod tests {
         assert!(a.routes.is_empty(), "routes default to empty");
     }
 
-    // ── value-enum serde round-trips (camelCase) ──────────────────────────
-
     #[test]
     fn share_action_serde_camel_case() {
         assert_eq!(
@@ -3276,8 +2952,6 @@ mod tests {
         assert_eq!(StorageDetailView::default(), StorageDetailView::Usage);
     }
 
-    // ── share_entry projection (credential → has_credential) ──────────────
-
     #[test]
     fn share_entry_folds_credential_presence() {
         let mut row = share_row(vec![]);
@@ -3291,8 +2965,6 @@ mod tests {
         let e2 = share_entry(&row);
         assert!(!e2.has_credential);
     }
-
-    // ── output shaping (serialized strings, no Value) ─────────────────────
 
     #[test]
     fn export_row_serializes_camel_case() {
@@ -3373,8 +3045,6 @@ mod tests {
         assert!(s2.contains(r#""sourceHealthy":true"#));
     }
 
-    // ── untagged enum shapes ──────────────────────────────────────────────
-
     #[test]
     fn share_update_output_untagged_variants_distinguishable() {
         let edit = StorageShareUpdateOutput::Edit(StorageShareEditOutput {
@@ -3394,7 +3064,6 @@ mod tests {
         let sc = serde_json::to_string(&coord).unwrap();
         assert!(sc.contains(r#""held":false"#));
         assert!(sc.contains(r#""route":"r""#));
-        // The coord shape carries no `applied` key (distinguishes it from Edit).
         assert!(!sc.contains("applied"));
     }
 
@@ -3429,11 +3098,8 @@ mod tests {
             errors: vec![],
         });
         let sl = serde_json::to_string(&live).unwrap();
-        // Live shape carries an `errors` key; Registered does not.
         assert!(sl.contains(r#""errors":[]"#));
     }
-
-    // ── MergedRecover default ─────────────────────────────────────────────
 
     #[test]
     fn merged_recover_default_is_empty() {
@@ -3447,12 +3113,8 @@ mod tests {
         assert!(!m.no_stale_found);
     }
 
-    // ── plan_recovery: grouping details ───────────────────────────────────
-
     #[test]
     fn plan_recovery_preserves_target_order_and_groups_same_backend() {
-        // Same backend appearing across interleaved entries collapses to one call
-        // with targets in encounter order.
         let entries = [
             ("nfs", "/mnt/a"),
             ("smb", "/mnt/x"),
@@ -3460,7 +3122,6 @@ mod tests {
             ("nfs", "/mnt/c"),
         ];
         let plan = plan_recovery(entries.iter().map(|(b, t)| (*b, *t)), |_| true);
-        // BTreeMap ⇒ nfs before smb.
         assert_eq!(plan.backend_calls[0].0, "nfs");
         assert_eq!(
             plan.backend_calls[0].1,
@@ -3473,8 +3134,6 @@ mod tests {
         assert_eq!(plan.backend_calls[1].0, "smb");
         assert_eq!(plan.backend_calls[1].1, vec!["/mnt/x".to_owned()]);
     }
-
-    // ── mount_view full field mapping ─────────────────────────────────────
 
     #[test]
     fn mount_view_maps_refs_and_scalar_fields() {
@@ -3492,13 +3151,9 @@ mod tests {
         assert_eq!(view.routes.len(), 1);
     }
 
-    // ── mount_routes: active matching through source_of_route (path branches) ──
-
     #[test]
     fn mount_routes_active_matches_nfs_source_with_path() {
         use plugin_toolkit::route::Route;
-        // An nfs route carrying a path renders its source as `value:path`; the
-        // placement's active_route must equal that rendered source to be active.
         let mut r = Route::new("lan_v4", "nfs", "10.0.0.5", Some(2049));
         r.path = Some("/export/data".into());
         let share = share_row(vec![r]);
@@ -3516,7 +3171,6 @@ mod tests {
     #[test]
     fn mount_routes_active_matches_cifs_source_with_path() {
         use plugin_toolkit::route::Route;
-        // A non-nfs (cifs) route with a path renders `//value/path`.
         let mut r = Route::new("lan_v4", "smb", "nas", None);
         r.path = Some("/media".into());
         let mut share = share_row(vec![r]);
@@ -3533,7 +3187,6 @@ mod tests {
     #[test]
     fn mount_routes_active_route_mismatch_leaves_all_inactive() {
         use plugin_toolkit::route::Route;
-        // active_route names a source none of the rendered routes produce.
         let share = share_row(vec![Route::new("lan_v4", "nfs", "10.0.0.1", Some(2049))]);
         let row = crate::mounts::EndpointRow {
             drift: crate::mounts::OptionsDrift::Drifted,
@@ -3542,8 +3195,6 @@ mod tests {
         let routes = mount_routes(&row, &share, true);
         assert!(routes.iter().all(|r| r.active.is_none()));
     }
-
-    // ── MountRoute serde: skip_serializing_if on port/path/options ─────────
 
     #[test]
     fn mount_route_omits_none_port_path_options() {
@@ -3582,8 +3233,6 @@ mod tests {
         assert!(s.contains(r#""drift":true"#));
     }
 
-    // ── MountRef serde ─────────────────────────────────────────────────────
-
     #[test]
     fn mount_ref_serializes_bare_id() {
         let r = MountRef {
@@ -3593,8 +3242,6 @@ mod tests {
         assert_eq!(s, r#"{"id":"share-1"}"#);
     }
 
-    // ── MountView: remount_policy skip-if-none vs present ───────────────────
-
     #[test]
     fn mount_view_omits_none_remount_policy() {
         let row = mount_row(None, None);
@@ -3602,7 +3249,6 @@ mod tests {
         assert!(view.remount_policy.is_none());
         let s = serde_json::to_string(&view).unwrap();
         assert!(!s.contains("remountPolicy"));
-        // health is a stored scalar, always present.
         assert!(s.contains("health"));
     }
 
@@ -3616,8 +3262,6 @@ mod tests {
         assert!(s.contains("remountPolicy"));
     }
 
-    // ── StorageMountEditOutput serde shape ─────────────────────────────────
-
     #[test]
     fn mount_edit_output_serializes() {
         let row = mount_row(None, None);
@@ -3630,8 +3274,6 @@ mod tests {
         assert!(s.contains(r#""mount""#));
         assert!(s.contains(r#""id":"m1""#));
     }
-
-    // ── StorageMountUpdateOutput untagged Recover variant ──────────────────
 
     #[test]
     fn mount_update_output_untagged_recover_variant() {
@@ -3647,8 +3289,6 @@ mod tests {
         assert!(s.contains(r#""noStaleFound":false"#));
     }
 
-    // ── arg serde: limit/cursor paging fields ──────────────────────────────
-
     #[test]
     fn list_args_limit_and_cursor() {
         let a: StorageListArgs = serde_json::from_str(r#"{"limit":25,"cursor":"abc"}"#).unwrap();
@@ -3663,7 +3303,6 @@ mod tests {
             serde_json::from_str(r#"{"limit":10,"cursor":"page2"}"#).unwrap();
         assert_eq!(a.limit, Some(10));
         assert_eq!(a.cursor.as_deref(), Some("page2"));
-        // table-read args coexist with (absent) live discovery flag.
         assert!(a.live.is_none());
     }
 
@@ -3699,8 +3338,6 @@ mod tests {
         assert_eq!(a.remount_policy.as_deref(), Some("{}"));
     }
 
-    // ── desired_to_render_mount: backend/credential propagation + 3 sources ─
-
     #[test]
     fn render_adapter_propagates_backend_and_credential() {
         let d = crate::mount_converge::DesiredMount {
@@ -3718,7 +3355,6 @@ mod tests {
         assert_eq!(m.backend, "smb");
         assert_eq!(m.credential.as_deref(), Some("cred-ref"));
         assert_eq!(m.name, "/mnt/sec", "name mirrors target");
-        // remount_policy is a plan concern, never a render-input.
         assert!(m.remount_policy.is_none());
     }
 
@@ -3735,8 +3371,6 @@ mod tests {
         let m = desired_to_render_mount(&desired("/mnt/n3", "nfs3", &["h:/e"], ""));
         assert_eq!(m.kind, "network_share");
     }
-
-    // ── StorageShareRegisteredList: skip-if-none cursor/total ───────────────
 
     #[test]
     fn share_registered_list_omits_none_cursor_and_total() {
@@ -3775,8 +3409,6 @@ mod tests {
         assert!(s.contains(r#""total":7"#));
     }
 
-    // ── StorageReplicationDetailOutput: skip-if-none status ─────────────────
-
     #[test]
     fn replication_detail_output_omits_none_status() {
         let out = StorageReplicationDetailOutput {
@@ -3796,8 +3428,6 @@ mod tests {
         assert!(s.contains(r#""folder":"tank/data""#));
     }
 
-    // ── StorageShareEditOutput serde shape ─────────────────────────────────
-
     #[test]
     fn share_edit_output_serializes() {
         let out = StorageShareEditOutput {
@@ -3808,8 +3438,6 @@ mod tests {
         assert!(s.contains(r#""applied":["backend","routes"]"#));
         assert!(s.contains(r#""share""#));
     }
-
-    // ── StorageShareCoordOutput steps trail ────────────────────────────────
 
     #[test]
     fn share_coord_output_carries_steps_trail() {
@@ -3825,8 +3453,6 @@ mod tests {
         assert!(s.contains(r#""sourceHealthy":false"#));
     }
 
-    // ── MergedRecover Clone + populated no_stale_found derivation ───────────
-
     #[test]
     fn merged_recover_clone_is_independent() {
         let mut m = MergedRecover::default();
@@ -3838,8 +3464,6 @@ mod tests {
         assert!(c.no_stale_found);
     }
 
-    // ── set_route_enabled: enable path + multi-value match ─────────────────
-
     #[test]
     fn set_route_enabled_enables_and_matches_all_with_value() {
         use plugin_toolkit::route::Route;
@@ -3847,7 +3471,6 @@ mod tests {
             Route::new("lan_v4", "nfs", "10.0.0.1", Some(2049)),
             Route::new("lan_v6", "nfs", "10.0.0.1", Some(2049)),
         ]);
-        // Two routes share the same value → both toggled, one `found=true`.
         assert!(row.routes.iter().all(|r| r.enabled));
         assert!(set_route_enabled(&mut row, "10.0.0.1", false));
         assert!(row.routes.iter().all(|r| !r.enabled));
@@ -3855,29 +3478,13 @@ mod tests {
         assert!(row.routes.iter().all(|r| r.enabled));
     }
 
-    // ── backend_recover_capable: unknown backend is not recover-capable ────
-
     #[test]
     fn backend_recover_capable_unknown_backend_is_false() {
-        // No backend is registered under this name in a bare test process, so the
-        // `unwrap_or(false)` branch is exercised.
         assert!(!backend_recover_capable("definitely-not-a-real-backend"));
     }
 
-    // ── DB-backed helpers: exercised against an isolated thread-local sqlite ─
-    //
-    // `with_thread_db_path` scopes a private on-disk db to this test thread, so
-    // these never race the rest of the suite. `open_default` runs `apply_schema`
-    // and `apply_fragments` materialises the endpoint tables (`shares`,
-    // `mounts`).
-
     fn with_db<F: FnOnce()>(name: &str, f: F) {
         let dir = tempfile::tempdir().expect("tempdir");
-        // The mount read/write verbs resolve `machine_id()` to decide which
-        // placements are host-local; init identity so it doesn't panic. The
-        // generated id won't match the seeded `h1`/`h2` hosts, so those rows read
-        // as foreign — with no mesh transport on the test ctx they degrade to the
-        // Unknown projection, which these tests don't assert on.
         system::host_identity::init(dir.path()).ok();
         let path = dir.path().join(name);
         db::with_thread_db_path(&path, || {
@@ -3935,11 +3542,9 @@ mod tests {
             )
             .unwrap();
             let out = share_row_edit(&args).expect("edit ok");
-            // Every changed field is reported.
             for f in ["backend", "fstype", "options", "credential", "enabled"] {
                 assert!(out.applied.iter().any(|a| a == f), "missing applied {f}");
             }
-            // Persisted round-trip.
             let stored = crate::shares::endpoint_db::get("data").unwrap().unwrap();
             assert_eq!(stored.backend, "smb");
             assert_eq!(stored.fstype, "cifs");
@@ -4072,14 +3677,11 @@ mod tests {
     fn mount_row_edit_blocks_collision_at_target() {
         with_db("mount_collision.db", || {
             seed_share();
-            // Existing enabled placement occupies /mnt/shared on the host.
             seed_mount(
                 "m-existing",
                 "01900000-0000-7000-8000-0000000000a1",
                 "/mnt/shared",
             );
-            // A second placement on the same host, elsewhere; move it onto the
-            // occupied target and expect the multi-mount guard to fire.
             seed_mount(
                 "01900000-0000-7000-8000-000000000004",
                 "01900000-0000-7000-8000-0000000000a1",
@@ -4121,12 +3723,10 @@ mod tests {
         });
     }
 
-    // ── shares_by_id (DB projection) ──────────────────────────────────────
-
     #[test]
     fn shares_by_id_keys_rows_by_uuid() {
         with_db("shares_by_id.db", || {
-            seed_share(); // id = "01900000-0000-7000-8000-0000000000f1"
+            seed_share();
             let map = shares_by_id();
             assert_eq!(map.len(), 1);
             assert_eq!(map["01900000-0000-7000-8000-0000000000f1"].name, "data");
@@ -4141,19 +3741,10 @@ mod tests {
         });
     }
 
-    // ── storage_mount_create / delete (tool bodies; DB only, no network) ───
-    //
-    // The `_ctx` argument is unused by these bodies, so a bare ToolCtx over a
-    // throwaway Config suffices — all state flows through the thread-local db.
-
     fn test_ctx() -> contract::ToolCtx {
         contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::isolated()))
     }
 
-    /// A current-thread runtime so `block_on` runs the async tool body on THIS
-    /// thread — the one `with_thread_db_path` scoped the db to. `#[tokio::test]`
-    /// cannot be used: its runtime is already active, so a nested `block_on`
-    /// inside the sync `with_thread_db_path` closure would panic.
     fn rt() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -4161,8 +3752,6 @@ mod tests {
             .expect("build current-thread runtime")
     }
 
-    /// Insert a placement owned by THIS host, so the owner check resolves
-    /// `Locally` and the local branch is what gets exercised.
     fn seed_local_mount(id: &str, share_id: &str, guest: Option<&str>) {
         let row = crate::mounts::EndpointRow {
             guest: guest.map(str::to_owned),
@@ -4200,9 +3789,6 @@ mod tests {
                 .block_on(mount_unmount_addressed(&args, &ctx))
                 .unwrap_err();
             let msg = err.to_string();
-            // It routed at the owner rather than unmounting a same-named path
-            // here, and said plainly that nothing ran — the test ctx has no
-            // mesh transport, so this is the NotAttempted case.
             assert!(msg.contains("owned by `h-other`"), "{msg}");
             assert!(msg.contains("nothing ran"), "{msg}");
         });
@@ -4226,8 +3812,6 @@ mod tests {
                 .block_on(mount_unmount_addressed(&args, &ctx))
                 .unwrap_err();
             let msg = err.to_string();
-            // A guest placement is mounted inside the guest; releasing the host
-            // path would report success having freed the wrong thing.
             assert!(msg.contains("inside guest `101`"), "{msg}");
         });
     }
@@ -4235,9 +3819,6 @@ mod tests {
     #[test]
     fn unmount_derives_the_backend_from_the_addressed_placements_share() {
         with_db("mount_unmount_backend.db", || {
-            // A backend name that is deliberately not registered: reaching the
-            // "no such backend" error proves the provider was derived from the
-            // share, and guarantees no real unmount is attempted in a test.
             let share = crate::shares::EndpointRow {
                 id: "sh-odd".into(),
                 name: "odd".into(),
@@ -4275,8 +3856,6 @@ mod tests {
             let err = rt()
                 .block_on(mount_unmount_addressed(&args, &ctx))
                 .unwrap_err();
-            // The message names both ways of addressing it, so an operator who
-            // omitted everything learns the id form exists.
             let msg = err.to_string();
             assert!(msg.contains("--id"), "{msg}");
             assert!(msg.contains("--provider"), "{msg}");
@@ -4424,10 +4003,6 @@ mod tests {
         });
     }
 
-    // ── storage_mount_update: unmount dispatch guard branches ─────────────
-    // The action=unmount arm validates `provider`/`target` synchronously before
-    // any backend call, so these error guards are reachable without network.
-
     #[test]
     fn storage_mount_update_unmount_requires_provider() {
         with_db("mu_unmount_noprovider.db", || {
@@ -4460,9 +4035,6 @@ mod tests {
 
     #[test]
     fn storage_mount_update_unmount_unknown_backend_errors() {
-        // Both required fields present → dispatch reaches `mount_unmount`, whose
-        // `backend()` lookup misses in a bare test process (no backend named
-        // `ghost-backend` is registered) → the unknown-backend error branch.
         with_db("mu_unmount_unknown.db", || {
             let ctx = test_ctx();
             let args: StorageMountUpdateArgs = serde_json::from_str(
@@ -4477,8 +4049,6 @@ mod tests {
             );
         });
     }
-
-    // ── storage_detail: unknown-provider sync guard ───────────────────────
 
     #[test]
     fn storage_detail_unknown_provider_errors() {
@@ -4497,8 +4067,6 @@ mod tests {
             );
         });
     }
-
-    // ── storage_mount_detail: selector guards + DB lookups ────────────────
 
     #[test]
     fn storage_mount_detail_requires_a_selector() {
@@ -4576,8 +4144,6 @@ mod tests {
         });
     }
 
-    // ── storage_mount_list: host-scope filter ─────────────────────────────
-
     #[test]
     fn storage_mount_list_filters_by_host_and_lists_all() {
         with_db("ml_filter.db", || {
@@ -4589,12 +4155,10 @@ mod tests {
             );
             seed_mount("m-2", "01900000-0000-7000-8000-0000000000a2", "/mnt/b");
             let ctx = test_ctx();
-            // Unscoped: both placements.
             let all = rt()
                 .block_on(storage_mount_list(StorageMountListArgs::default(), &ctx))
                 .expect("list ok");
             assert_eq!(all.len(), 2);
-            // Scoped to h2: only its placement.
             let scoped = rt()
                 .block_on(storage_mount_list(
                     StorageMountListArgs {
@@ -4608,17 +4172,13 @@ mod tests {
         });
     }
 
-    // ── storage_list tool body: empty registry + paging clamp ─────────────
-
     #[test]
     #[serial_test::serial(storage_registry)]
     fn storage_list_empty_registry_returns_no_providers() {
         let ctx = test_ctx();
         let out = storage_list(StorageListArgs::default(), &ctx);
-        // A bare test process registers no storage adapters.
         assert!(out.providers.is_empty());
         assert!(out.next_cursor.is_none());
-        // Page::from_slice reports a total of zero.
         assert_eq!(out.total, Some(0));
     }
 
@@ -4628,13 +4188,10 @@ mod tests {
         let ctx = test_ctx();
         let args: StorageListArgs =
             serde_json::from_str(r#"{"limit":5,"cursor":"deadbeef"}"#).unwrap();
-        // An empty registry still returns cleanly with paging args present.
         let out = storage_list(args, &ctx);
         assert!(out.providers.is_empty());
         assert_eq!(out.total, Some(0));
     }
-
-    // ── storage_exports tool body: no exports-capable backends ────────────
 
     #[test]
     #[serial_test::serial(storage_registry)]
@@ -4659,13 +4216,9 @@ mod tests {
         assert!(out.errors.is_empty());
     }
 
-    // ── discover_live_shares: no registered backends ──────────────────────
-
     #[test]
     fn discover_live_shares_no_backends_is_empty() {
         with_db("discover_empty.db", || {
-            // The backend registry is process-global and other tests register
-            // fakes into it, so scope to a provider nothing registers.
             let out = rt().block_on(discover_live_shares(Some("discover-empty-none")));
             assert!(out.shares.is_empty());
             assert!(out.errors.is_empty());
@@ -4680,8 +4233,6 @@ mod tests {
             assert!(out.errors.is_empty());
         });
     }
-
-    // ── storage_share_list tool body: table read vs live discovery ────────
 
     #[test]
     #[serial_test::serial(storage_registry)]
@@ -4729,8 +4280,6 @@ mod tests {
         system::host_identity::init(&dir).ok();
     }
 
-    // ── storage_share_update tool body: Edit + coordinated Resume/Drain ────
-
     #[test]
     fn storage_share_update_edit_variant_persists_row() {
         with_db("ssu_edit.db", || {
@@ -4756,7 +4305,6 @@ mod tests {
         use plugin_toolkit::route::Route;
         with_db("ssu_resume.db", || {
             ensure_host_identity();
-            // Seed a share whose single route starts held (enabled=false).
             let mut row = seed_share();
             let mut r = Route::new("lan_v4", "nfs", "10.0.0.1", Some(2049));
             r.enabled = false;
@@ -4778,7 +4326,6 @@ mod tests {
                 }
                 StorageShareUpdateOutput::Edit(_) => panic!("expected the coordinated variant"),
             }
-            // The route is persisted as enabled again.
             let stored = crate::shares::endpoint_db::get("data").unwrap().unwrap();
             assert!(stored.routes.iter().all(|r| r.enabled));
         });
@@ -4798,8 +4345,6 @@ mod tests {
             )]);
             crate::shares::endpoint_db::update(&row).unwrap();
             let ctx = test_ctx();
-            // No placement of this share on the local machine_id, so the drain
-            // never issues a privileged unmount (targets resolve empty).
             let args: StorageShareUpdateArgs =
                 serde_json::from_str(r#"{"name":"data","action":"drain","route":"10.0.0.1"}"#)
                     .unwrap();
@@ -4839,7 +4384,7 @@ mod tests {
     fn storage_share_update_resume_unknown_route_errors() {
         with_db("ssu_unknownroute.db", || {
             ensure_host_identity();
-            seed_share(); // no routes seeded
+            seed_share();
             let ctx = test_ctx();
             let args: StorageShareUpdateArgs =
                 serde_json::from_str(r#"{"name":"data","action":"resume","route":"10.0.9.9"}"#)
@@ -4870,8 +4415,6 @@ mod tests {
             );
         });
     }
-
-    // ── storage_replication_detail: missing row + present-row status=None ──
 
     fn seed_replication(name: &str, id: &str) {
         use plugin_toolkit::route::Route;
@@ -4923,12 +4466,9 @@ mod tests {
             assert_eq!(out.relationship.id, "rep-1");
             assert_eq!(out.relationship.provider, "syncthing");
             assert_eq!(out.relationship.folder, "folder-1");
-            // No status provider registered in a bare test process → unknown.
             assert!(out.status.is_none());
         });
     }
-
-    // ── recover_backends_only / recover_via_backends: empty → no_stale_found ──
 
     #[test]
     #[serial_test::serial(storage_registry)]
@@ -4948,8 +4488,6 @@ mod tests {
     #[test]
     #[serial_test::serial(storage_registry)]
     fn recover_backends_only_unknown_backend_is_skipped() {
-        // A non-recover-capable (unregistered) backend produces no backend calls,
-        // so the sweep finds nothing and reports no_stale_found.
         let entries = [("mystery-backend", "/mnt/a")];
         let out = rt().block_on(recover_backends_only(
             entries.iter().map(|(b, t)| (*b, *t)),
@@ -4963,15 +4501,12 @@ mod tests {
     #[test]
     #[serial_test::serial(storage_registry)]
     fn recover_via_backends_empty_mounts_reports_no_stale() {
-        // Empty mount set → no backend calls and no autofs fallback targets.
         let out = rt().block_on(recover_via_backends(&[], std::time::Duration::from_secs(1)));
         assert!(out.recovered.is_empty());
         assert!(out.still_stale.is_empty());
         assert!(out.healthy.is_empty());
         assert!(out.no_stale_found);
     }
-
-    // ── mount_recover: empty declared store → clean no-op ─────────────────
 
     #[test]
     #[serial_test::serial(storage_registry)]
@@ -5007,8 +4542,6 @@ mod tests {
         });
     }
 
-    // ── discover_live_shares: managed_mounts join key building ─────────────
-
     fn insert_failover_mount(backend: &str) {
         let mm = crate::managed_mounts::ManagedMount {
             name: "/mnt/data".into(),
@@ -5031,24 +4564,12 @@ mod tests {
     #[serial_test::serial(storage_registry)]
     fn discover_live_shares_builds_configured_by_target_from_store() {
         with_db("discover_configured.db", || {
-            // A managed mount declares a target with a primary + failover source.
-            // No backends are registered, so the discovery returns no live shares,
-            // but the configured-source join map is still built from this row.
             insert_failover_mount("nfs");
             let out = rt().block_on(discover_live_shares(None));
-            // No backend advertises `list` → empty live shares, no errors.
             assert!(out.shares.is_empty());
             assert!(out.errors.is_empty());
         });
     }
-
-    // ── registered-backend success paths ──────────────────────────────────
-    //
-    // A fake in-memory backend registered against the process-global storage
-    // registry unlocks the success half of every aggregator/imperative that a
-    // bare test process (no adapters) otherwise only exercises on its empty
-    // branch. nextest isolates each test in its own process, but we deregister
-    // explicitly so the shared-process `cargo test` runner stays clean too.
 
     struct FakeBackend {
         name: String,
@@ -5118,7 +4639,6 @@ mod tests {
         }
     }
 
-    /// Register a fake backend with the given capabilities for the duration of `f`.
     fn with_backend<T>(name: &str, caps: &[StorageCapability], f: impl FnOnce() -> T) -> T {
         let _reg = crate::test_storage::Registered::new(std::sync::Arc::new(FakeBackend {
             name: name.to_owned(),
@@ -5194,7 +4714,6 @@ mod tests {
     fn storage_exports_provider_filter_excludes_other_backends() {
         use plugin_toolkit::storage::StorageCapability;
         let ctx = test_ctx();
-        // Filter names a different backend than the one registered → skipped.
         let args: StorageExportsArgs = serde_json::from_str(r#"{"provider":"other"}"#).unwrap();
         let out = with_backend("fake-exp2", &[StorageCapability::Exports], || {
             rt().block_on(storage_exports(args, &ctx))
@@ -5213,7 +4732,6 @@ mod tests {
             rt().block_on(storage_exports(StorageExportsArgs::default(), &ctx))
                 .expect("exports ok")
         });
-        // Backend registered but does not advertise Exports → nothing surfaced.
         assert!(out.exports.is_empty());
         assert!(out.errors.is_empty());
     }
@@ -5371,7 +4889,6 @@ mod tests {
             assert_eq!(s.id, "exp-1");
             assert_eq!(s.target.as_deref(), Some("/mnt/data"));
             assert!(s.mounted);
-            // The live share's target joins to the managed mount's ordered sources.
             assert_eq!(
                 s.configured_sources,
                 vec!["primary:/srv/data", "secondary:/srv/data"]
@@ -5435,7 +4952,6 @@ mod tests {
         assert_eq!(merged.recovered, vec!["/mnt/data"]);
         assert_eq!(merged.still_stale, vec!["/mnt/stuck"]);
         assert_eq!(merged.remounted, vec!["/mnt/absent"]);
-        // Something was recovered/stale → not a no-op sweep.
         assert!(!merged.no_stale_found);
     }
 
@@ -5450,8 +4966,6 @@ mod tests {
                 std::time::Duration::from_secs(1),
             ))
         });
-        // The capable backend owns the target, so no autofs fallback runs and its
-        // remounted/recovered outcome is folded through.
         assert!(merged.recovered.contains(&"/mnt/data".to_owned()));
         assert!(merged.remounted.contains(&"/mnt/absent".to_owned()));
         assert!(!merged.no_stale_found);
@@ -5480,8 +4994,6 @@ mod tests {
             let out = with_backend("fake-recover4", &[StorageCapability::RecoverStale], || {
                 rt().block_on(mount_recover(Some(1))).expect("recover ok")
             });
-            // `remounted` is appended onto `recovered`, `still_missing` onto
-            // `still_stale` — the flat surface the tool reports.
             assert!(out.recovered.contains(&"/mnt/data".to_owned()));
             assert!(out.recovered.contains(&"/mnt/absent".to_owned()));
             assert!(out.still_stale.contains(&"/mnt/stuck".to_owned()));
@@ -5503,12 +5015,9 @@ mod tests {
         };
 
         let wire = serde_json::to_string(&out).expect("serialize");
-        // The empty fields really are absent — that is what broke the decode.
         assert!(!wire.contains("candidates"), "wire: {wire}");
         assert!(!wire.contains("current"), "wire: {wire}");
         assert!(!wire.contains("applied_mode"), "wire: {wire}");
-        // The ownership fields added for #620 must obey the same rule — an
-        // empty one absent from the wire, not serialized as null.
         assert!(!wire.contains("ownerCandidates"), "wire: {wire}");
         assert!(!wire.contains("appliedOwner"), "wire: {wire}");
 

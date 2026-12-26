@@ -1,21 +1,7 @@
-//! Config store tools — CRUD over the host-owned config row store.
-//!
-//! Four canonical verbs (six-verb surface — no domain verb names):
-//!   - `config.list`   — enumerate rows (optionally filtered by noun/host).
-//!   - `config.detail` — fetch one row by noun+name.
-//!   - `config.upsert` — create-or-replace a row owned by the local host
-//!     (cross-host writes route via mesh once §3.3 lands).
-//!   - `config.delete` — remove a row owned by the local host.
-//!
-//! Each `config_row` is owned by a system id. Only the owning system may
-//! mutate it.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use derive_tool::orca_tool;
-
-// ── Args / Output ────────────────────────────────────────────────
 
 #[derive::snake_aliases]
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
@@ -121,8 +107,6 @@ pub struct ConfigDeleteOutput {
     pub removed: bool,
 }
 
-// ── Native support ───────────────────────────────────────────────────────────
-
 mod native_support {
     use super::ConfigRowOut;
 
@@ -148,7 +132,6 @@ mod native_support {
         )
     }
 
-    /// This host's system id, which is what owns a config row.
     pub(super) fn local_system(_conn: &db::Conn) -> String {
         system::host_identity::machine_id().to_owned()
     }
@@ -157,8 +140,6 @@ mod native_support {
 fn is_csp_row(noun: &str, name: &str) -> bool {
     noun == crate::csp::CONFIG_NOUN && name == crate::csp::CONFIG_NAME
 }
-
-// ── Tools ────────────────────────────────────────────────────────────────────
 
 #[orca_tool(
     id = "a1e0067b-7e50-7b33-830a-e215312cced2",
@@ -216,7 +197,6 @@ fn config_get(args: ConfigGetArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<C
     })
 }
 
-/// Nouns with a dedicated, role-gated write tool are not writable through `config.*`.
 fn ensure_generic_writable(noun: &str, dev_mode: contract::config::DevMode) -> anyhow::Result<()> {
     let writer = match noun {
         system_storage::storage_quota::CONFIG_NOUN => "storage.quota.config.upsert",

@@ -1,5 +1,3 @@
-//! Mesh / mesh tools surfaced to every tool surface (CLI + REST + MCP).
-
 pub mod cli;
 pub mod exec;
 pub mod fleet_targets;
@@ -13,14 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use derive_tool::orca_tool;
 
-// ── Args / Output types (shared by every surface) ────────────────
-
 pub use utils::route::{Route, Routes};
 
-/// Stamp the server-owned `kind_label` onto a mesh [`Route`] so every surface
-/// renders identical channel text without re-implementing the switch per
-/// client. The single label-stamping step reused by the local-row builder and
-/// the peer-DTO shaping.
 pub(crate) fn labeled(mut route: Route) -> Route {
     route.kind_label = Some(system::system_info::labels::addr_kind_label(&route.kind));
     route
@@ -160,7 +152,6 @@ pub enum MeshMember {
     Discovered(MeshDiscoveryRowDto),
 }
 
-/// A roster row that also carries its system id under `peer_id`.
 trait LegacyPeerId: Serialize {
     fn legacy_peer_id(&self) -> Option<&str>;
 }
@@ -183,9 +174,6 @@ impl LegacyPeerId for MeshDiscoveryRowDto {
     }
 }
 
-/// Roster rows carry their id under both `id` and `peer_id`: peers on releases
-/// that decode `peer_id` as a required field otherwise reject the whole roster.
-/// Drop once every system runs a release that reads `id`.
 mod legacy_id {
     use super::LegacyPeerId;
     use serde::{Deserialize, Serialize};
@@ -209,9 +197,6 @@ mod legacy_id {
         .serialize(serializer)
     }
 
-    /// `peer_id` is an alias of `id`, so a row carrying both would be refused
-    /// as a duplicate field; the copy is dropped when it agrees with `id`, and
-    /// a row whose keys name different systems is refused.
     pub(crate) fn deserialize<'de, T, D>(deserializer: D) -> Result<T, D::Error>
     where
         T: serde::de::DeserializeOwned,
@@ -280,15 +265,6 @@ pub enum MeshListResult {
     Instances(Box<MeshInstancesOutput>),
     List(MeshListOutput),
 }
-
-// ── system.list --snapshot — pre-classified one-shot rollup for the systems UI ─────────
-//
-// `system.list` returns raw mesh state; the frontend then re-implements peer/
-// candidate/stale/inbound-offer classification + cluster grouping in JS. That
-// logic moves here so every surface gets the same shaped view and the systems
-// page collapses from ~2000 lines to a thin renderer. The original JS
-// source-of-truth (`refreshMeshPeers` + `refreshProxmoxClusters`) lived in the
-// in-repo frontend, since extracted to the peacock plugin (argyle-labs/peacock).
 
 #[derive::camel_aliases]
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -709,14 +685,6 @@ fn match_clusters(
         .collect()
 }
 
-// ── system.list --instances — fully-shaped DTO for the systems UI ─────────────────────
-//
-// Returns a flat list of `MeshInstance` rows the frontend renders directly:
-// local row + every active joined peer, plus the same candidate / stale /
-// inbound-offer classification as `system.list --snapshot`. Replaces the client-side
-// `seedInstancesFromLoad` / `seedInboundOffersFromLoad` / `reachableAddrs`
-// utilities and the ~60-line bucketing block in `peers.svelte.ts`.
-
 #[derive::camel_aliases]
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema, Clone)]
 pub struct MeshInstanceAddress {
@@ -841,14 +809,8 @@ pub struct MeshInstancesOutput {
     pub inbound_offers: Vec<MeshInboundOffer>,
 }
 
-/// Pure helper. Project a `MeshPeerDto` (or the synthetic local row) into the
-/// frontend-shaped `MeshInstance`. Unit-tested.
 fn build_instance(p: &MeshPeerDto, is_local: bool, now_secs: i64) -> MeshInstance {
     let role = if is_local { "local" } else { "system" };
-    // Hard rule: ids are bare UUIDv7, never prefixed. Locality is carried
-    // on the separate `role` field, so `id` and `peer_id` are simply the
-    // machine's UUIDv7 — the same value the tree/roster exposes as a
-    // selector, round-trippable with no `local:`/`system:` decoration.
     let peer_id = p.peer_id.clone();
     let id = p.peer_id.clone();
     let label = if p.hostname.is_empty() {
@@ -862,8 +824,6 @@ fn build_instance(p: &MeshPeerDto, is_local: bool, now_secs: i64) -> MeshInstanc
         format!("{}:{}", p.addr, p.port)
     };
     let health = if is_local {
-        // local health is filled in by the caller via the local probe; default
-        // to "unknown" so a stale local row doesn't misreport.
         "unknown".to_owned()
     } else if p.asleep {
         "asleep".to_owned()
@@ -1031,13 +991,6 @@ fn reachable_addrs(
     vec![origin.to_owned()]
 }
 
-// ── system.join — unified pairing entry point ───────────────────────────────────
-//
-// `action` selects the pairing role:
-//   "invite"  — inviter pushes offer to a discovered joiner  (needs `addr`)
-//   "join"    — joiner pulls offer from an out-of-mDNS host  (needs `addr`)
-//   "accept"  — joiner accepts a pending inbound offer        (needs `code`)
-
 #[derive::orca_struct(args)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
@@ -1095,7 +1048,6 @@ pub enum MeshCreateOutput {
     Offer(MeshOfferOutput),
 }
 
-// kept for internal use by accept path
 #[derive::snake_aliases]
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -1107,8 +1059,6 @@ pub struct MeshAcceptOutput {
     pub inviter_port: u16,
     pub secure: bool,
 }
-
-// ── mesh ping transport ───────────────────────────────────────────────────────
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct MeshSyncOutput {
@@ -1130,8 +1080,6 @@ pub struct MeshPingOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
 }
-
-// ── system.list --discovery ─────────────────────────────────────────────────────────────
 
 #[derive::camel_aliases]
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -1166,8 +1114,6 @@ pub struct MeshDiscoveryRowDto {
 #[serde(transparent)]
 pub struct MeshDiscoveryListOutput(pub Vec<MeshDiscoveryRowDto>);
 
-// ── system.list --pending ──────────────────────────────────────────────────────────────
-
 #[derive::camel_aliases]
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct MeshPendingOfferDto {
@@ -1189,8 +1135,6 @@ pub struct MeshPendingOfferDto {
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(transparent)]
 pub struct MeshPendingListOutput(pub Vec<MeshPendingOfferDto>);
-
-// ── system.join --action offer ────────────────────────────────────────────────────────────────
 
 #[derive::snake_aliases]
 #[derive(Serialize, Deserialize, schemars::JsonSchema)]
@@ -1242,8 +1186,6 @@ impl std::fmt::Debug for MeshJoinTokenOutput {
     }
 }
 
-// ── system.mesh.delete (kick / leave / forget) ───────────────────────────────────────
-
 #[derive::orca_struct(args)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
@@ -1265,7 +1207,6 @@ pub struct MeshDeleteArgs {
     #[arg(long, default_value = "kick")]
     #[orca(description = "`kick` (default), `leave`, or `forget`.")]
     pub action: MeshDeleteAction,
-    // Aliases: pre-rename daemons send `peer_id` over the mesh.
     #[arg(long)]
     #[serde(alias = "peerId", alias = "peer_id")]
     #[orca(
@@ -1297,8 +1238,6 @@ pub struct MeshLeaveOutput {
     pub rows_removed: u32,
 }
 
-// ── mesh.leave (voluntary self exit) ──────────────────────────────────────────
-
 #[derive::snake_aliases]
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -1317,8 +1256,6 @@ pub struct MeshLeaveSelfOutput {
     pub rows_removed: u32,
     pub peers: Vec<MeshLeaveSelfResult>,
 }
-
-// ── mesh.recover ──────────────────────────────────────────────────────────────
 
 #[derive::camel_aliases]
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -1341,8 +1278,6 @@ pub struct MeshUnpinOutput {
     pub cleared: bool,
 }
 
-// ── mesh.forget ───────────────────────────────────────────────────────────────
-
 #[derive::snake_aliases]
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -1364,8 +1299,6 @@ pub struct MeshForgetOutput {
     pub notified: Vec<MeshForgetNotice>,
 }
 
-// ── mesh.cancel_offer ─────────────────────────────────────────────────────────
-
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MeshCancelOfferOutput {
@@ -1374,11 +1307,7 @@ pub struct MeshCancelOfferOutput {
     pub rows_removed: u32,
 }
 
-// ── mesh.cert-status ──────────────────────────────────────────────────────────
-
 pub use pki::{CertInfo, MeshCertStatus as MeshCertStatusOutput};
-
-// ── system.mesh.update (settings / trust / sync / recover / cancel_offer) ────────────
 
 #[derive::orca_struct(args)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -1469,7 +1398,6 @@ pub struct MeshUpdateArgs {
     #[arg(skip)]
     #[orca(description = "(settings) Single-use mesh-CA-signed grant authorising promotion.")]
     pub grant: Option<PromotionGrant>,
-    // Aliases: pre-rename daemons send `peer_id` over the mesh.
     #[arg(long)]
     #[serde(alias = "peerId", alias = "peer_id")]
     #[orca(description = "(recover/unpin/cancel_offer) Target system.")]
@@ -1527,8 +1455,6 @@ pub enum MeshUpdateOutput {
 pub struct MeshRequireBoundOutput {
     pub require_bound: bool,
 }
-
-// ── DTO conversions + wire-dispatch types ───────────────────────────────────
 
 mod dto_conversions {
     use super::{MeshPeerDto, Route, Routes, labeled};
@@ -1631,12 +1557,6 @@ impl contract::RemoteExec for MeshRemoteExec {
     }
 
     async fn peers(&self) -> Result<Vec<contract::PeerRef>> {
-        // Trait method (RemoteExec): the roster, projected to the minimum a
-        // domain crate needs to find a resource's owner. Built on
-        // `fleet_targets` so there is ONE answer to "who is in the mesh" —
-        // a second enumeration here could disagree with the one a fleet roll
-        // uses, and a domain searching a different set than the roller walks
-        // is how a container goes missing on a host that is plainly joined.
         roster_snapshot().map_or_else(refresh_roster, Ok)
     }
 
@@ -1655,9 +1575,6 @@ impl contract::RemoteExec for MeshRemoteExec {
     }
 
     async fn refresh_peer_runtime(&self, peer: &str) -> Result<()> {
-        // Trait method (RemoteExec): force-refresh the peer's write-through
-        // system.detail cache so the next system.list reflects a just-applied
-        // update without waiting out the TTL.
         peer_info::detail_as_node(peer, true).await?;
         Ok(())
     }
@@ -1778,8 +1695,6 @@ pub(crate) fn refresh_roster() -> Result<Vec<contract::PeerRef>> {
     Ok(roster)
 }
 
-/// Project fleet targets to `PeerRef`s, giving the local entry this system's
-/// real id so a caller addressing this system by its own id matches.
 fn peer_refs(targets: Vec<fleet_targets::Target>, local_id: &str) -> Vec<contract::PeerRef> {
     targets
         .into_iter()
@@ -1795,23 +1710,6 @@ fn peer_refs(targets: Vec<fleet_targets::Target>, local_id: &str) -> Vec<contrac
         .collect()
 }
 
-// ── Tools ───────────────────────────────────────────────────────────────────
-
-/// Canonical assembly of the mesh member set — the ONE place that answers
-/// "who is in the mesh". Every read surface (`system.list`, `system.list --snapshot`,
-/// `system.list --instances`) builds on this so their member views can never diverge.
-///
-/// Joins the three source layers (joined membership + in-flight handshakes +
-/// mDNS-discovered candidates) and applies the two identity-dedup rules
-/// exactly once (cf. canonical-identity: one row per real host):
-///  - drop the mDNS discovery phantom for any host already joined, and our own
-///    self-sighting, by collapsing to the `<mid>` machine key;
-///  - drop any non-local joined row that is really THIS host registered as a
-///    peer of itself — the local row already represents it. Locality is a
-///    flag, never a masked id, so this compares real machine keys.
-///
-/// Returns pre-classification members; callers layer their own projection
-/// (thin list / classified snapshot / UI instances) on top.
 async fn assemble_members() -> Result<Vec<MeshMember>> {
     let joined = exec::list_enriched().await?;
     let handshaking = exec::pending().unwrap_or_default();
@@ -1836,9 +1734,6 @@ async fn assemble_members() -> Result<Vec<MeshMember>> {
         .collect();
 
     let mut members = Vec::with_capacity(joined.len() + handshaking.len() + discovered.len());
-    // Every id is a canonical uuidv7 (the legacy `peer.`/`unclaimed.` prefix
-    // forms are retired), so ids are compared and surfaced as-is — no key
-    // collapse.
     members.extend(
         joined
             .into_iter()
@@ -1857,8 +1752,6 @@ async fn assemble_members() -> Result<Vec<MeshMember>> {
     description = "Unified systems roster: joined members + in-flight handshakes + mDNS-discovered candidates, each row tagged by `state`. A \"peer\" is just another system, so this is `system.list` — the canonical roster of systems (local + remote), replacing the old `system.list`."
 )]
 async fn mesh_list(args: MeshListArgs, ctx: &contract::ToolCtx) -> Result<MeshListResult> {
-    // The former `system.list --snapshot` / `system.list --instances` verbs fold into `system.list`
-    // as query flags — one roster verb, richer shapes on demand.
     let sees_update_state = may_see_update_state(ctx);
     if args.instances {
         return Ok(MeshListResult::Instances(Box::new(
@@ -1876,14 +1769,6 @@ async fn mesh_list(args: MeshListArgs, ctx: &contract::ToolCtx) -> Result<MeshLi
         }
         return Ok(MeshListResult::Snapshot(Box::new(out)));
     }
-    // `system.list` is THE thin systems roster: identity + addressing from the
-    // cached `mesh_peers` row, plus a LIVE-LITE per-host probe for
-    // reachability + version/channel. The controller caches NOTHING about
-    // another host's telemetry — a failed probe leaves those fields absent and
-    // `reachable = false`, never a stale mirror value. The heavy
-    // `SystemInfoReport` (~85 KB/host) is NOT fetched here; it lives on
-    // `system.detail`, and the fat classified candidate/stale/inbound-offer
-    // view lives on `system.list --snapshot` / `system.list --instances`.
     let legacy = ::db::pool::with_pooled_or_open(|conn| {
         Ok(!trust_registry::require_bound(conn, &pki_dir()))
     })?;
@@ -1891,7 +1776,6 @@ async fn mesh_list(args: MeshListArgs, ctx: &contract::ToolCtx) -> Result<MeshLi
         .into_iter()
         .map(|p| MeshMember::Joined(Box::new(p)))
         .collect();
-    // Stable, deterministic order before paginating: group by state, then by id.
     members.sort_by_key(member_sort_key);
     let params = contract::paging::PageParams {
         limit: args.limit,
@@ -1960,7 +1844,6 @@ fn with_trust_wire(mut peers: Vec<MeshPeerDto>, legacy: bool) -> Vec<MeshPeerDto
     peers
 }
 
-/// Deterministic sort key for a [`MeshMember`]: `(state ordinal, identity)`.
 fn member_sort_key(m: &MeshMember) -> (u8, String) {
     match m {
         MeshMember::Joined(p) => (0, p.peer_id.clone()),
@@ -1970,8 +1853,6 @@ fn member_sort_key(m: &MeshMember) -> (u8, String) {
 }
 
 pub async fn collect_mesh_snapshot(ctx: &contract::ToolCtx) -> Result<MeshSnapshotOutput> {
-    // Canonical member set shared with `system.list` / `system.list --instances` so no
-    // surface can get a diverging view.
     let members = assemble_members().await?;
 
     let now_secs = utils::time::now().unix_seconds();
@@ -1999,7 +1880,6 @@ pub async fn collect_mesh_snapshot(ctx: &contract::ToolCtx) -> Result<MeshSnapsh
 }
 
 pub async fn collect_mesh_instances() -> Result<MeshInstancesOutput> {
-    // Canonical member set shared with `system.list` / `system.list --snapshot`.
     let members_raw = assemble_members().await?;
 
     let now_secs = utils::time::now().unix_seconds();
@@ -2010,8 +1890,6 @@ pub async fn collect_mesh_instances() -> Result<MeshInstancesOutput> {
         inbound_offers,
     } = classify_snapshot(members_raw, now_secs);
 
-    // Project joined rows into MeshInstance. Local row first, then active
-    // remote peers in stable order. Departed / non-active rows go to `stale`.
     let mut instances: Vec<MeshInstance> = Vec::new();
     let mut local_seen = false;
     for m in &members_classified {
@@ -2024,9 +1902,6 @@ pub async fn collect_mesh_instances() -> Result<MeshInstancesOutput> {
         }
     }
     if !local_seen {
-        // Synthesize a minimal local row so the UI always has one. Carry this
-        // host's real identity — locality is signalled by `local: true`, not by
-        // masking the id (see build_instance).
         let synthetic = MeshPeerDto {
             peer_id: system::host_identity::machine_id().to_owned(),
             hostname: system::host_identity::hostname().to_owned(),
@@ -2410,14 +2285,12 @@ mod tests {
 
     #[test]
     fn learned_route_carries_source_and_stamped_label() {
-        // The DB→Route path is `Route::learned`; the DTO edge stamps the label.
         let route = labeled(Route::learned("lan_v4", "10.0.0.5", "mdns", 42));
         assert_eq!(route.kind, "lan_v4");
         assert_eq!(route.value, "10.0.0.5");
         assert_eq!(route.source.as_deref(), Some("mdns"));
         assert_eq!(route.last_seen_at, Some(42));
         assert_eq!(route.kind_label.as_deref(), Some("LAN IPv4"));
-        // Schemeless mesh route → not URL-addressable.
         assert!(route.base_url().is_none());
     }
 
@@ -2441,20 +2314,10 @@ mod tests {
         assert!(dto.system.is_none());
     }
 
-    // ── migrate-never-wipe: mesh leaf identity/format reconcile ──────────────
-    //
-    // Regression backstop for the rc.20 incident: the leaf CN moved from the
-    // short 12-hex machine-id to the full 32-hex machine_id, and the daemon
-    // *wiped* its leaf + mesh membership on the first restart, coming up
-    // unpaired. The correct behaviour — asserted here — is to MIGRATE the leaf
-    // in place from the existing CA and PRESERVE membership + trust.
-
     const OLD_SHORT_CN: &str = "24647a14a251";
     const NEW_FULL_CN: &str = "24647a14a251e863cdf8dcee692f2915";
 
     fn test_db() -> rusqlite::Connection {
-        // Unencrypted on-disk temp DB with schema + migrations applied. Leaked
-        // tempdir keeps the file alive for the connection's lifetime.
         let dir = Box::leak(Box::new(tempfile::tempdir().unwrap()));
         ::db::open_unencrypted(&dir.path().join("orca.db")).unwrap()
     }
@@ -2480,14 +2343,10 @@ mod tests {
         pki::cert_summary(&pem).unwrap().cn
     }
 
-    /// The incident scenario: an on-disk leaf carrying the OLD short-CN format
-    /// on a CA-holding node. Reconciling to the NEW full-CN format must MIGRATE
-    /// the leaf in place and leave mesh membership untouched — never unpaired.
     #[test]
     fn old_format_leaf_is_migrated_not_wiped() {
         let dir = tempfile::tempdir().unwrap();
         let pki = dir.path();
-        // Founder-style init under the OLD short CN — leaf + CA both present.
         pki::init_mesh_ca(pki, OLD_SHORT_CN).unwrap();
         assert_eq!(leaf_cn(pki), OLD_SHORT_CN, "fixture: leaf starts on old CN");
 
@@ -2495,22 +2354,16 @@ mod tests {
         seed_membership(&conn);
         assert_eq!(db::mesh::list_peers(&conn).unwrap().len(), 1);
 
-        // Reconcile to the NEW full-CN format (as the rc.20 upgrade would).
         let outcome = reconcile_mesh_leaf_identity(pki, NEW_FULL_CN, &conn).unwrap();
 
-        // MIGRATE, never wipe: leaf carries the new CN...
         assert_eq!(outcome, LeafReconcileOutcome::Migrated);
         assert_eq!(
             leaf_cn(pki),
             NEW_FULL_CN,
             "leaf must be re-issued under new CN"
         );
-        // ...and the CA + server leaf are intact...
         assert!(pki::has_mesh_ca_key(pki));
         assert!(pki::mesh_server_cert_path(pki).exists());
-        // ...and — the whole point — mesh membership/trust SURVIVES.
-        // Under the old wipe behaviour this row would be gone and the node
-        // would come up unpaired.
         assert_eq!(
             db::mesh::list_peers(&conn).unwrap().len(),
             1,
@@ -2518,7 +2371,6 @@ mod tests {
         );
     }
 
-    /// A leaf already on the expected format is a no-op.
     #[test]
     fn current_format_leaf_is_noop() {
         let dir = tempfile::tempdir().unwrap();
@@ -2533,7 +2385,6 @@ mod tests {
         assert_eq!(db::mesh::list_peers(&conn).unwrap().len(), 1);
     }
 
-    /// A host with neither leaf nor CA was never enrolled — no-op, no wipe.
     #[test]
     fn unenrolled_host_is_noop() {
         let dir = tempfile::tempdir().unwrap();
@@ -2546,11 +2397,9 @@ mod tests {
     fn enrolled_host_with_lost_mesh_material_resets_not_noop() {
         let dir = tempfile::tempdir().unwrap();
         let pki = dir.path();
-        // No mesh material at all on disk...
         assert!(!pki::mesh_client_cert_path(pki).exists());
         assert!(!pki::has_mesh_ca_key(pki));
 
-        // ...but the DB still records prior enrollment.
         let conn = test_db();
         seed_membership(&conn);
         assert_eq!(db::mesh::list_peers(&conn).unwrap().len(), 1);
@@ -2568,15 +2417,10 @@ mod tests {
         );
     }
 
-    /// Last resort only: a drifted leaf whose CA key is genuinely absent cannot
-    /// be migrated, so it resets. This is the sole path allowed to drop
-    /// membership — and even then it comes up ready to re-pair, not dead.
     #[test]
     fn drifted_leaf_without_ca_resets_as_last_resort() {
         let dir = tempfile::tempdir().unwrap();
         let pki = dir.path();
-        // Build an old-CN leaf, then remove the CA key so migration is
-        // impossible (a joiner-only host that somehow lost its CA).
         pki::init_mesh_ca(pki, OLD_SHORT_CN).unwrap();
         std::fs::remove_file(pki::mesh_ca_key_path(pki)).unwrap();
         assert!(!pki::has_mesh_ca_key(pki));
@@ -2593,18 +2437,11 @@ mod tests {
         );
     }
 
-    /// A CA-holding host that has LOST its client leaf (file removed) but still
-    /// holds the CA key must re-issue the leaf in place under the expected CN —
-    /// the `LeafState::Absent && has_ca` migration branch — without touching
-    /// membership. Distinct from the drifted-CN path: here there is no leaf to
-    /// read at all.
     #[test]
     fn absent_leaf_with_ca_is_reissued_in_place() {
         let dir = tempfile::tempdir().unwrap();
         let pki = dir.path();
         pki::init_mesh_ca(pki, NEW_FULL_CN).unwrap();
-        // Delete the client leaf so the on-disk state is Absent, but keep the
-        // CA key (migration is possible).
         std::fs::remove_file(pki::mesh_client_cert_path(pki)).unwrap();
         assert!(!pki::mesh_client_cert_path(pki).exists());
         assert!(pki::has_mesh_ca_key(pki));
@@ -2614,22 +2451,15 @@ mod tests {
 
         let outcome = reconcile_mesh_leaf_identity(pki, NEW_FULL_CN, &conn).unwrap();
         assert_eq!(outcome, LeafReconcileOutcome::Migrated);
-        // The leaf was re-minted under the expected CN from the local CA...
         assert_eq!(leaf_cn(pki), NEW_FULL_CN);
-        // ...and membership survived — a missing leaf is never a reason to wipe.
         assert_eq!(db::mesh::list_peers(&conn).unwrap().len(), 1);
     }
 
-    /// An unreadable (corrupt) leaf on a CA-holding host is treated as drifted
-    /// and re-issued in place — exercising the `None =>` (unparseable CN)
-    /// classification branch, which is distinct from a readable-but-mismatched
-    /// CN. Membership is preserved.
     #[test]
     fn unreadable_leaf_with_ca_is_migrated_in_place() {
         let dir = tempfile::tempdir().unwrap();
         let pki = dir.path();
         pki::init_mesh_ca(pki, NEW_FULL_CN).unwrap();
-        // Corrupt the client leaf so its CN cannot be parsed (not valid PEM).
         std::fs::write(pki::mesh_client_cert_path(pki), b"not a certificate at all").unwrap();
 
         let conn = test_db();
@@ -2646,7 +2476,6 @@ mod tests {
     }
 }
 
-// ── mesh networking: mTLS dials, PKI, bootstrap signing, mesh-wire methods ──
 mod bootstrap;
 pub mod caller_token;
 pub mod cert_rotation;
@@ -2713,27 +2542,16 @@ mod replicate_wire {
 
 pub use replicate_wire::ReplicateBundle;
 
-// The `mesh/ping` JSON-RPC result. Node-to-node wire, so snake_case: a node on
-// the previous release fails to decode `peerId` and marks the peer
-// unreachable. camelCase is accepted.
 #[derive::camel_aliases]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MeshPingResult {
     pub peer_id: String,
     pub version: String,
     pub hostname: String,
-    /// The responder reads camelCase tool args. Daemons that predate the
-    /// camelCase wire omit it, so `false` means "would drop renamed args".
     #[serde(default)]
     pub camel_wire: bool,
-    /// The responder signs and accepts bound envelopes. Once seen, unbound
-    /// envelopes from that member are refused.
     #[serde(default)]
     pub bound_envelopes: bool,
-    /// Addressing snapshot of the responding peer (rc.25+). Optional +
-    /// `#[serde(default)]` so rc.≤24 daemons that omit the field still
-    /// deserialize cleanly. Callers use this to refresh
-    /// `mesh_peer_addresses` without requiring a re-pair.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub addressing: Option<HostAddressingSnapshot>,
 }
@@ -2748,18 +2566,11 @@ pub struct HostAddressingSnapshot {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AddressChannel {
     pub kind: String,
-    /// Human-readable label for `kind`. Server-owned (see
-    /// [`MeshPeerAddressDto::kind_label`]). `#[serde(default)]` for
-    /// wire-tolerance against rc.≤25 peers.
     #[serde(default)]
     pub kind_label: String,
     pub value: String,
 }
 
-/// Result of `mesh/dev-sync`. `status` is one of:
-/// - `"synced"` — `git pull` completed; cargo-watch will rebuild.
-/// - `"skipped"` — peer is not in dev mode (intentional no-op).
-/// - `"error"`  — pull failed; `detail` carries the message.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MeshDevSyncResult {
     pub status: String,
@@ -2777,64 +2588,14 @@ pub fn pki_dir() -> PathBuf {
     PathBuf::from(APP_STATE_DIR).join(APP_PKI_DIR)
 }
 
-/// Outcome of [`reconcile_mesh_leaf_identity`]. Distinguishes the paths so
-/// callers (and tests) can assert on *how* identity was brought into line,
-/// not merely that something changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LeafReconcileOutcome {
-    /// On-disk leaf already matched the expected identity/format. No-op.
     AlreadyCurrent,
-    /// No leaf and no CA — this host has never been part of a mesh. No-op.
     NotEnrolled,
-    /// The leaf drifted from the expected identity/format but the host still
-    /// holds its CA key, so a corrected leaf was re-issued **in place** and
-    /// mesh membership + peer trust were fully preserved. No pairing loss.
     Migrated,
-    /// Migration was genuinely impossible (CA key absent, so no way to
-    /// re-issue a trusted leaf). Cert material was reset and membership wiped;
-    /// the daemon will attempt to re-pair. This is the last resort and is
-    /// logged loudly — it should never happen on a CA-holding host.
     ResetUnpaired,
 }
 
-/// Reconcile the on-disk mesh leaf to the expected identity/format —
-/// **migrating in place, never wiping**, whenever migration is possible.
-///
-/// This is the single hook for mesh identity/format changes. The motivating
-/// case: rc.20 changed the leaf CN from the 12-hex short machine-id to the
-/// full 32-hex `machine_id`. Older behaviour *deleted* the leaf and wiped
-/// `mesh_peers/mesh_pending_offers/mesh_discovery`, so the node came
-/// up unpaired and unreachable over mTLS — even though the shared mesh CA and
-/// the host keypair were intact the whole time, i.e. everything needed to
-/// re-issue a correct leaf without losing pairing.
-///
-/// Policy — **migrate, never wipe**:
-/// - Leaf CN matches `expected_cn` → [`LeafReconcileOutcome::AlreadyCurrent`].
-/// - Leaf drifted (or is unreadable/missing) **and this host holds the CA
-///   key** → re-issue client+server leaves under `expected_cn` from the
-///   existing CA and **preserve mesh membership + trust**
-///   → [`LeafReconcileOutcome::Migrated`]. This is the path every current
-///   node hits on a format bump; no pairing is ever lost.
-/// - No leaf and no CA **and no mesh membership** → genuinely pre-mesh host
-///   → [`LeafReconcileOutcome::NotEnrolled`].
-/// - No leaf and no CA **but mesh membership rows exist** → the host was
-///   enrolled and lost its mesh material entirely (e.g. a reinstall displaced
-///   `pki/mesh/`). Cannot re-mint without the CA key; reset stale membership
-///   and come up ready to re-pair → [`LeafReconcileOutcome::ResetUnpaired`].
-///   Logged loudly. Without this, the daemon comes up "paired but
-///   identity-less" and every handshake fails `no server certificate chain
-///   resolved`.
-/// - Leaf drifted but the CA key is genuinely absent → migration is
-///   impossible; reset cert material + membership and come up ready to
-///   re-pair → [`LeafReconcileOutcome::ResetUnpaired`]. Logged loudly.
-///
-/// Future identity/format migrations extend this function (e.g. add cases to
-/// the CN/format check) so the class stays "always migrate, never wipe".
-///
-/// `expected_cn` is the CN the leaf *should* carry (normally
-/// `machine_id()`); `conn` is the membership DB. Split out from
-/// [`reset_if_stale_mesh_identity`] so it is deterministic and unit-testable
-/// against a tempdir CA + in-memory DB.
 enum LeafState {
     Current,
     Drifted,
@@ -3005,8 +2766,6 @@ pub async fn ping(host: &str) -> Result<MeshPingResult> {
     Ok(pong)
 }
 
-/// Result of `mesh/dev-enable`. `status` is `"enabled"` on success, `"error"`
-/// on failure (`detail` carries the message).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MeshDevEnableResult {
     pub status: String,
@@ -3020,8 +2779,6 @@ pub struct MeshDevEnableResult {
     pub daemon_parked: Option<bool>,
 }
 
-/// Result of `mesh/dev-disable`. `status` is `"disabled"` on success,
-/// `"error"` on failure.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MeshDevDisableResult {
     pub status: String,
@@ -3034,8 +2791,6 @@ pub struct MeshDevDisableResult {
 }
 
 pub async fn dev_sync(host: &str) -> Result<MeshDevSyncResult> {
-    // git pull + cargo-watch detect can run long on a slow LAN; allow more
-    // headroom than `mesh/ping`.
     call_typed(
         host,
         MESH_DEV_SYNC_METHOD,
@@ -3062,19 +2817,6 @@ mod exec_wire {
     )]
     use serde::{Deserialize, Serialize};
 
-    /// Parameters for `mesh/exec`. `tool` is a fully-qualified
-    /// `<domain>.<verb>` name; `args` is the on-wire JSON args payload.
-    ///
-    /// `caller_token` is a bound envelope of [`crate::mesh::caller_token::CallerClaims`]
-    /// signed by the calling peer's bootstrap key. The recipient verifies the
-    /// signature, binds the signer fp to the authenticated peer, checks
-    /// expiry/replay/args, and derives the effective role from its own
-    /// replicated `users` table. Optional for back-compat with rc.≤11 peers.
-    ///
-    /// `caller_role` is the legacy unsigned role assertion, retained so newly
-    /// updated peers can still drive rc.≤11 recipients that don't understand
-    /// the token. New recipients prefer `caller_token` and ignore this when a
-    /// valid token is present.
     #[derive(Debug, Clone, Serialize, Deserialize)]
     pub struct MeshExecParams {
         pub tool: String,
@@ -3086,16 +2828,10 @@ mod exec_wire {
         pub caller_token: Option<pki::SignedEnvelope>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub ca_proof: Option<String>,
-        /// End-to-end trace id stamped by the originating REST/SDK request
-        /// (or synthesized by the daemon middleware). The recipient sets it
-        /// on its per-request ctx + tracing span so a single browser action
-        /// shows up under one trace id across every host's logs. Optional
-        /// for back-compat with older peers.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub correlation_id: Option<String>,
     }
 
-    /// Wire result of `mesh/exec` — `result` is the tool's serialized output.
     #[derive(Debug, Clone, Serialize, Deserialize)]
     pub struct MeshExecResult {
         pub tool: String,
@@ -3158,8 +2894,6 @@ pub async fn exec_as(
     exec_as_with(host, tool, args, route).await
 }
 
-/// Same as [`exec_as`] but lets a relay withhold its own CA proof
-/// (`attach_ca_proof = false`) when forwarding a call it didn't originate.
 #[expect(
     clippy::disallowed_types,
     reason = "relays free-form tool args and results over mesh/exec"
@@ -3239,8 +2973,6 @@ pub async fn exec_as_with(
     .await
 }
 
-/// Pull a peer's signed bundle of all shared-state entities. The returned
-/// envelope is verified + merged by [`replication_sync`]; this fn just dials.
 pub async fn fetch_replicate_bundle(host: &str, nonce: &str) -> Result<pki::SignedEnvelope> {
     call_typed(
         host,
@@ -3251,8 +2983,6 @@ pub async fn fetch_replicate_bundle(host: &str, nonce: &str) -> Result<pki::Sign
     .await
 }
 
-/// Push our signed bundle to `host`. Recipient verifies sig + pinned bootstrap
-/// fp before merging. Returns the count of rows merged on the recipient.
 pub async fn push_replicate_bundle(host: &str, envelope: &pki::SignedEnvelope) -> Result<usize> {
     let result: ReplicatePushResult = call_typed(
         host,
@@ -3269,14 +2999,11 @@ pub struct ReplicatePushResult {
     pub merged: usize,
 }
 
-/// Cheap divergence-check response: per-entity content roots from the peer.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReplicateRootsResult {
     pub roots: std::collections::BTreeMap<String, String>,
 }
 
-/// Fetch a peer's per-entity content roots. Cheap (32 bytes/entity); the
-/// engine uses this to skip the full bundle fetch when nothing diverged.
 pub async fn fetch_replicate_roots(host: &str) -> Result<ReplicateRootsResult> {
     call_typed(
         host,
@@ -3287,7 +3014,6 @@ pub async fn fetch_replicate_roots(host: &str) -> Result<ReplicateRootsResult> {
     .await
 }
 
-/// Ask `host` to drop dev mode and let the production daemon reclaim.
 pub async fn dev_disable(host: &str) -> Result<MeshDevDisableResult> {
     call_typed(
         host,
@@ -3325,9 +3051,6 @@ async fn connect_tcp(addr: &str, limit: Duration) -> Result<TcpStream> {
         .with_context(|| format!("connect {addr}"))
 }
 
-/// Open a fresh mTLS client connection to a peer's mesh channel. Used by
-/// both one-shot `call_typed` and long-lived streaming dials
-/// (`subscribe_client`). The caller owns the returned stream.
 pub(crate) async fn connect_mesh_tls(
     host: &str,
 ) -> Result<tokio_rustls::client::TlsStream<TcpStream>> {
@@ -3368,15 +3091,9 @@ pub(crate) async fn connect_mesh_tls(
 }
 
 tokio::task_local! {
-    /// The peer id a dial is meant to reach. Set by
-    /// [`dialer::try_targets_tracked`]; unset for pairing, bootstrap, and other
-    /// dials made before the peer's id is known.
     pub(crate) static DIAL_PEER: String;
 }
 
-/// When the dial is for a known peer id, refuse a server cert bound to another
-/// system and pin the peer once it presents its own name: any mesh member
-/// chains to the CA, so the chain alone does not show which one answered.
 pub(crate) async fn verify_dialled_peer(
     host: &str,
     tls: &tokio_rustls::client::TlsStream<TcpStream>,
@@ -3407,9 +3124,6 @@ pub(crate) async fn verify_dialled_peer(
     Ok(())
 }
 
-/// `Ok(true)` when the cert names `expected`. A cert without an identity name
-/// is refused only for a peer already pinned; refusing it for every peer is a
-/// later phase, once the whole fleet carries identity names.
 fn check_peer_identity(host: &str, expected: &str, leaf_der: &[u8], pinned: bool) -> Result<bool> {
     match pki::mesh_server_identity(leaf_der)? {
         Some(id) if id == expected => Ok(true),
@@ -3427,9 +3141,6 @@ fn check_peer_identity(host: &str, expected: &str, leaf_der: &[u8], pinned: bool
     }
 }
 
-/// Marks an error as the peer's answer rather than a failure to reach it, so
-/// the dialer does not retry it on another address. `peer_id` is filled in by
-/// the dialer when it knows which peer the address belongs to.
 #[derive(Debug)]
 pub(crate) struct PeerAnswered {
     pub(crate) peer_id: Option<String>,
@@ -3447,16 +3158,8 @@ impl std::fmt::Display for PeerAnswered {
 
 impl std::error::Error for PeerAnswered {}
 
-/// Longest peer error message relayed, in bytes.
 const PEER_MESSAGE_MAX: usize = 4096;
 
-/// A peer's JSON-RPC error, always marked [`PeerAnswered`]: the peer received
-/// the call, so retrying another address could run a mutating tool twice. One
-/// carrying an `OrcaError` kind is re-raised as that error so a remote 400
-/// stays a 400 on this host's surface. The peer's text is untrusted, so
-/// control characters are stripped and its length capped; a 401 is never
-/// relayed, since it would read as this host refusing the caller's own
-/// credentials.
 fn peer_error(addr: &str, err: &wire::jsonrpc::ErrorObject) -> anyhow::Error {
     let answered = anyhow::Error::new(PeerAnswered {
         peer_id: None,
@@ -3503,7 +3206,6 @@ fn sanitize_peer_message(raw: &str) -> String {
     out
 }
 
-/// `^[a-z0-9_.]{1,64}$`: the shape of orca's own error codes.
 fn is_relayable_code(code: &str) -> bool {
     (1..=64).contains(&code.len())
         && code
@@ -3511,10 +3213,6 @@ fn is_relayable_code(code: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'.')
 }
 
-/// Generic mTLS JSON-RPC roundtrip to a peer over the mesh channel. One-shot:
-/// connect → write one request → read one response → return. No pooling yet;
-/// adopters call this directly per peer. Keeping the connection short-lived
-/// matches how `mesh/ping` worked previously and avoids leaking sockets.
 async fn call_typed<P, R>(
     host: &str,
     method: &str,
@@ -3987,16 +3685,12 @@ mod mesh_snapshot_tests {
 
     #[test]
     fn joined_member_omits_top_level_addr() {
-        // The collapse: `addr` is never serialized — every address is an equal
-        // channel in `addresses`. Guards against a regression that reintroduces
-        // a privileged top-level address on the roster row.
         let dto = make_peer("p1", "h", "active", false);
         let v = serde_json::to_value(&dto).unwrap();
         assert!(
             v.get("addr").is_none(),
             "roster row must not serialize a top-level addr, got: {v}"
         );
-        // And it still round-trips a legacy inbound `addr` (serde default).
         let back: MeshPeerDto =
             serde_json::from_value(serde_json::json!({"peerId":"p1","hostname":"h","addr":"10.0.0.9","port":7777,"lastSeenAt":0,"localSecure":false,"peerSecure":false,"status":"active"})).unwrap();
         assert_eq!(back.addr, "10.0.0.9");
@@ -4318,7 +4012,6 @@ mod mesh_snapshot_tests {
         } = classify_snapshot(members, 0);
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].hostname, "other");
-        // self-echo lands in stale with the dedicated reason.
         assert!(stale.iter().any(|s| s.reason == "stale self identity"));
     }
 
@@ -4343,7 +4036,6 @@ mod mesh_snapshot_tests {
 
     #[test]
     fn stale_includes_orphan_discovered_with_peer_id() {
-        // Non-unclaimed discovery row with a peer_id but no matching joined.
         let members = vec![discovered("fp", Some("orph"), "host", "mesh:other")];
         let SnapshotParts {
             candidates, stale, ..
@@ -4386,8 +4078,6 @@ mod mesh_snapshot_tests {
         assert_eq!(m.get("byip").map(String::as_str), Some("alpha"));
         assert_eq!(m.get("byname").map(String::as_str), Some("alpha"));
     }
-
-    // ── system.list --instances helpers ────────────────────────────────────────────────
 
     #[test]
     fn update_state_is_shown_only_to_callers_the_update_verb_admits() {
@@ -4586,14 +4276,10 @@ mod mesh_snapshot_tests {
         );
         let inst = build_instance(&p, true, 1000);
         assert_eq!(inst.role, "local");
-        // Hard rule: the id is the bare peer_id UUIDv7, never prefixed.
-        // Locality lives in `role`, so `id` == `peer_id`.
         assert_eq!(inst.id, "019e7105-0000-7000-8000-000000000001");
         assert_eq!(inst.peer_id, "019e7105-0000-7000-8000-000000000001");
         assert_eq!(inst.id, inst.peer_id);
         assert_eq!(inst.origin, "");
-        // Local health defaults to "unknown" — frontend overlays the real
-        // value from /api/health.
         assert_eq!(inst.health, "unknown");
     }
 
@@ -4629,12 +4315,7 @@ mod mesh_snapshot_tests {
 
 #[cfg(test)]
 mod added_coverage {
-    //! Extra pure/deterministic coverage: serde shapes, dispatch enums,
-    //! classification edge branches, cluster matching on the `MeshInstance`
-    //! projection, and the DB→DTO conversion. No network / DB / subprocess.
     use super::*;
-
-    // ── helpers (independent from the other test modules) ────────────────────
 
     fn peer(peer_id: &str, hostname: &str, status: &str, local: bool) -> MeshPeerDto {
         mesh_snapshot_tests::make_peer(peer_id, hostname, status, local)
@@ -4717,20 +4398,15 @@ mod added_coverage {
         assert_eq!(kept[0].last_seen_at, Some(8));
     }
 
-    // ── labeled() over more kinds ────────────────────────────────────────────
-
     #[test]
     fn labeled_stamps_known_and_unknown_kinds() {
         let ts = labeled(Route::learned("tailscale_v4", "100.64.0.1", "test", 0));
         assert_eq!(ts.kind_label.as_deref(), Some("Tailscale IPv4"));
         let fq = labeled(Route::learned("fqdn", "host.lan", "test", 0));
         assert_eq!(fq.kind_label.as_deref(), Some("FQDN"));
-        // Unknown kinds pass through untranslated but are still stamped Some.
         let wg = labeled(Route::learned("wireguard_v4", "10.0.9.9", "test", 0));
         assert_eq!(wg.kind_label.as_deref(), Some("wireguard_v4"));
     }
-
-    // ── dto From<PeerSummary> — legacy addr fold + dedup ─────────────────────
 
     fn summary(addr: &str, routes: Routes) -> db::mesh::PeerSummary {
         db::mesh::PeerSummary {
@@ -4748,8 +4424,6 @@ mod added_coverage {
     #[test]
     fn from_summary_folds_legacy_addr_into_routes_as_channel() {
         let dto: MeshPeerDto = summary("1.2.3.4", Routes::new()).into();
-        // The legacy single addr becomes a "legacy" channel so it isn't lost
-        // now that `addr` is no longer serialized.
         assert!(dto.routes.iter().any(|r| r.value == "1.2.3.4"));
         let legacy = dto.routes.iter().find(|r| r.value == "1.2.3.4").unwrap();
         assert_eq!(legacy.kind, "legacy");
@@ -4762,7 +4436,6 @@ mod added_coverage {
         let mut routes = Routes::new();
         routes.push(labeled(Route::learned("lan_v4", "1.2.3.4", "mdns", 0)));
         let dto: MeshPeerDto = summary("1.2.3.4", routes).into();
-        // No duplicate "legacy" channel for a value an existing route carries.
         assert_eq!(
             dto.routes.iter().filter(|r| r.value == "1.2.3.4").count(),
             1
@@ -4776,8 +4449,6 @@ mod added_coverage {
         assert!(dto.routes.is_empty());
         assert_eq!(dto.addr, "");
     }
-
-    // ── member_sort_key — state ordinal + identity ordering ───────────────────
 
     #[test]
     fn member_sort_key_orders_by_state_then_identity() {
@@ -4809,16 +4480,11 @@ mod added_coverage {
         });
         assert_eq!(member_sort_key(&j), (0, "z".to_owned()));
         assert_eq!(member_sort_key(&h), (1, "off".to_owned()));
-        // Discovered with no peer_id falls back to the pubkey fingerprint.
         assert_eq!(member_sort_key(&d), (2, "fpd".to_owned()));
     }
 
-    // ── classify_snapshot — additional branches ──────────────────────────────
-
     #[test]
     fn classify_no_local_row_treats_unclaimed_as_candidate() {
-        // With no local joined row, own_hostname is empty so nothing is a
-        // self-echo — an unclaimed discovery becomes a candidate.
         let members = vec![MeshMember::Discovered(MeshDiscoveryRowDto {
             pubkey_fp: "fp".into(),
             candidate_id: Some(utils::id::Id::mint()),
@@ -4841,8 +4507,6 @@ mod added_coverage {
 
     #[test]
     fn classify_non_unclaimed_discovery_without_peer_id_is_skipped() {
-        // Claimed (mesh:*) discovery row with NO peer_id is neither a candidate
-        // nor a stale row — it silently drops.
         let members = vec![MeshMember::Discovered(MeshDiscoveryRowDto {
             pubkey_fp: "fp".into(),
             candidate_id: Some(utils::id::Id::mint()),
@@ -4869,21 +4533,17 @@ mod added_coverage {
         )))];
         let SnapshotParts { stale, .. } = classify_snapshot(members, 0);
         assert_eq!(stale.len(), 1);
-        // Empty hostname falls back to the peer_id for the display label.
         assert_eq!(stale[0].hostname, "pid");
     }
 
     #[test]
     fn classify_local_departed_row_is_not_stale() {
-        // The local row is never classified as departed even when inactive.
         let members = vec![MeshMember::Joined(Box::new(peer(
             "me", "myhost", "departed", true,
         )))];
         let SnapshotParts { stale, .. } = classify_snapshot(members, 0);
         assert!(stale.is_empty());
     }
-
-    // ── build_instance — down health + update flags ──────────────────────────
 
     #[test]
     fn instance_last_checked_shares_the_last_seen_unit() {
@@ -4933,8 +4593,6 @@ mod added_coverage {
         assert!(inst.available_versions.is_empty());
     }
 
-    // ── reachable_addrs — system primary_ipv4 fallback ───────────────────────
-
     #[test]
     fn reachable_addrs_uses_system_primary_ipv4_when_no_lan_address() {
         let sys = system::system_info_types::TopologyFacts {
@@ -4953,8 +4611,6 @@ mod added_coverage {
         );
         assert_eq!(r, vec!["10.0.1.9:12000"]);
     }
-
-    // ── match_clusters_instances — parity resolver on MeshInstance ─────────────
 
     fn instance_with_routes(peer_id: &str, hostname: &str, ip: Option<&str>) -> MeshInstance {
         let mut p = peer(peer_id, hostname, "active", false);
@@ -4988,7 +4644,6 @@ mod added_coverage {
 
     #[test]
     fn match_clusters_instances_hostname_fallback_via_label() {
-        // No address hit, no system facts: fall back to lowercased label.
         let instances = vec![instance_with_routes("byname", "Node-B", None)];
         let clusters = vec![cluster("beta", "node-b", None)];
         let m = match_clusters_instances(&instances, &clusters);
@@ -5020,8 +4675,6 @@ mod added_coverage {
         assert!(m.is_empty(), "unnamed clusters contribute no membership");
     }
 
-    // ── serde: MeshMember state tag ───────────────────────────────────────────
-
     #[test]
     fn mesh_member_serializes_state_discriminant() {
         let j = serde_json::to_string(&MeshMember::Joined(Box::new(peer(
@@ -5043,11 +4696,8 @@ mod added_coverage {
         }))
         .unwrap();
         assert!(d.contains("\"state\":\"discovered\""), "got: {d}");
-        // `discovery_state` must NOT be renamed to the reserved `state` key.
         assert!(d.contains("\"discovery_state\":\"unclaimed\""), "got: {d}");
     }
-
-    // ── serde: dispatch action enums (snake_case) ────────────────────────────
 
     #[test]
     fn action_enums_serialize_snake_case() {
@@ -5093,8 +4743,6 @@ mod added_coverage {
         let a: MeshUpdateAction = serde_json::from_str("\"cancel_offer\"").unwrap();
         assert_eq!(a, MeshUpdateAction::CancelOffer);
     }
-
-    // ── serde: args defaults + camelCase ─────────────────────────────────────
 
     #[test]
     fn mesh_list_args_default_and_camel_case() {
@@ -5154,8 +4802,6 @@ mod added_coverage {
             .is_err()
         );
     }
-
-    // ── serde: skip_serializing_if on rollup rows ────────────────────────────
 
     #[test]
     fn mesh_candidate_omits_none_peer_id() {
@@ -5233,8 +4879,6 @@ mod added_coverage {
         assert!(!s.contains("inviterId"), "got: {s}");
     }
 
-    // ── serde: transparent newtype wrappers ──────────────────────────────────
-
     #[test]
     fn discovery_list_output_is_transparent_array() {
         let out = MeshDiscoveryListOutput(vec![MeshDiscoveryRowDto {
@@ -5262,8 +4906,6 @@ mod added_coverage {
         assert_eq!(serde_json::to_string(&out).unwrap(), "[]");
     }
 
-    // ── serde: untagged result enums pick the inner shape ────────────────────
-
     #[test]
     fn mesh_create_output_untagged_offer_and_accept() {
         let offer = MeshCreateOutput::Offer(MeshOfferOutput {
@@ -5277,7 +4919,6 @@ mod added_coverage {
         });
         let s = serde_json::to_string(&offer).unwrap();
         assert!(s.contains("\"code\":\"ABC123\""), "got: {s}");
-        // Untagged: no variant discriminant leaks onto the wire.
         assert!(
             !s.contains("Offer"),
             "untagged must not emit variant name: {s}"
@@ -5303,8 +4944,6 @@ mod added_coverage {
         assert_eq!(serde_json::to_string(&out).unwrap(), r#"{"secure":true}"#);
     }
 
-    // ── serde: cert-status defaults + skip ───────────────────────────────────
-
     #[test]
     fn cert_status_defaults_version_and_secure() {
         let out: MeshCertStatusOutput =
@@ -5329,8 +4968,6 @@ mod added_coverage {
         assert_eq!(back.cn, "host");
         assert_eq!(back.days_remaining, 30);
     }
-
-    // ── serde: mesh wire result tolerance ────────────────────────────────────
 
     #[test]
     fn address_channel_defaults_kind_label() {
@@ -5374,8 +5011,6 @@ mod added_coverage {
         assert_eq!(rr.roots.get("users").map(String::as_str), Some("deadbeef"));
     }
 
-    // ── outcome enum semantics used by reset_if_stale wrapper ────────────────
-
     #[test]
     fn leaf_reconcile_outcome_equality() {
         assert_eq!(
@@ -5388,8 +5023,6 @@ mod added_coverage {
         );
     }
 
-    // ── pki_dir composition ──────────────────────────────────────────────────
-
     #[serial_test::serial(env)]
     #[test]
     fn pki_dir_is_the_state_dir_pki_child() {
@@ -5397,16 +5030,12 @@ mod added_coverage {
         assert_eq!(pki_dir(), home.join(APP_PKI_DIR));
     }
 
-    // ── build_instance: empty-hostname label fallback ────────────────────────
-
     #[test]
     fn build_instance_empty_hostname_falls_back_to_peer_id_label() {
         let p = peer("019e7105-0000-7000-8000-0000000000ff", "", "active", false);
         let inst = build_instance(&p, false, 0);
         assert_eq!(inst.label, "019e7105-0000-7000-8000-0000000000ff");
     }
-
-    // ── match_clusters: system.primary_ipv4 fallback (no route hit) ───────────
 
     #[test]
     fn match_clusters_falls_back_to_system_primary_ipv4() {
@@ -5430,8 +5059,6 @@ mod added_coverage {
         assert_eq!(m.get("bysys").map(String::as_str), Some("alpha"));
     }
 
-    // ── match_clusters: unnamed clusters contribute nothing ──────────────────
-
     #[test]
     fn match_clusters_skips_unnamed_cluster() {
         let mut p = peer("byip", "h", "active", false);
@@ -5452,8 +5079,6 @@ mod added_coverage {
         assert!(m.is_empty(), "unnamed clusters yield no membership");
     }
 
-    // ── match_clusters_instances: system.primary_ipv4 fallback ───────────────
-
     #[test]
     fn match_clusters_instances_falls_back_to_system_primary_ipv4() {
         let mut p = peer("bysys", "unmatched-host", "active", false);
@@ -5467,12 +5092,8 @@ mod added_coverage {
         assert_eq!(m.get("bysys").map(String::as_str), Some("beta"));
     }
 
-    // ── reachable_addrs: v6 via system.primary_ipv6 fallback ─────────────────
-
     #[test]
     fn reachable_addrs_uses_system_primary_ipv6_when_no_lan_address() {
-        // No lan_v4/lan_v6 channels and no primary_ipv4 — the only reachable
-        // channel is the system-reported primary_ipv6, bracketed per URL rules.
         let sys = system::system_info_types::TopologyFacts {
             primary_ipv6: Some("fd00::9".into()),
             ..Default::default()
@@ -5510,12 +5131,8 @@ mod added_coverage {
         assert_eq!(r, vec!["10.0.1.1:8080", "[fd00::1]:8080"]);
     }
 
-    // ── reachable_addrs: empty fqdn is skipped, falls through to label ────────
-
     #[test]
     fn reachable_addrs_empty_fqdn_is_skipped_falls_to_label() {
-        // fqdn present but empty must NOT produce a ":port" address — the code
-        // guards `!fqdn.is_empty()`, so a non-IP label wins next.
         let sys = system::system_info_types::TopologyFacts {
             fqdn: Some(String::new()),
             ..Default::default()
@@ -5535,8 +5152,6 @@ mod added_coverage {
 
     #[test]
     fn reachable_addrs_empty_label_falls_to_origin() {
-        // Non-local role but an empty label: the `!label.is_empty()` guard fails
-        // so we fall through to the origin fallback.
         let r = reachable_addrs(
             &AddrFallback {
                 label: "",
@@ -5550,12 +5165,8 @@ mod added_coverage {
         assert_eq!(r, vec!["the-origin"]);
     }
 
-    // ── match_clusters: system.hostname wins over the peer's own hostname ─────
-
     #[test]
     fn match_clusters_uses_system_hostname_over_peer_hostname() {
-        // No route/IP hit; the system-reported hostname (not the peer row's
-        // hostname) is what resolves the cluster node.
         let mut p = peer("byhost", "wrong-hostname", "active", false);
         p.system = Some(system::system_info_types::TopologyFacts {
             hostname: Some("Real-Node".into()),
@@ -5589,8 +5200,6 @@ mod added_coverage {
         assert_eq!(m.get("byhost").map(String::as_str), Some("beta"));
     }
 
-    // ── build_instance: reachable_addrs is derived from the lan_v4 route ──────
-
     #[test]
     fn build_instance_populates_reachable_addrs_from_route() {
         let mut p = peer("p", "h", "active", false);
@@ -5600,8 +5209,6 @@ mod added_coverage {
         let inst = build_instance(&p, false, 0);
         assert_eq!(inst.reachable_addrs, vec!["10.0.2.2:9000"]);
     }
-
-    // ── serde: HostAddressingSnapshot / AddressChannel round-trip ─────────────
 
     #[test]
     fn host_addressing_snapshot_roundtrips_channels() {
@@ -5623,15 +5230,12 @@ mod added_coverage {
 
     #[test]
     fn address_channel_kind_label_defaults_when_absent() {
-        // rc.≤25 peers omit `kind_label`; the `#[serde(default)]` fills "".
         let ch: AddressChannel =
             serde_json::from_str(r#"{"kind":"fqdn","value":"host.lan"}"#).unwrap();
         assert_eq!(ch.kind, "fqdn");
         assert_eq!(ch.value, "host.lan");
         assert_eq!(ch.kind_label, "");
     }
-
-    // ── serde: MeshPeerDto never serializes the legacy top-level addr ──────────
 
     #[test]
     fn mesh_peer_dto_skips_top_level_addr_on_serialize() {
@@ -5642,8 +5246,6 @@ mod added_coverage {
             "legacy addr must not serialize: {json}"
         );
     }
-
-    // ── serde: MeshListResult untagged List variant is the thin roster ─────────
 
     #[test]
     fn mesh_list_result_untagged_list_is_wire_identical_to_output() {
@@ -5668,7 +5270,6 @@ mod handler_dispatch_tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
-    /// A well-formed system id that no test seeds as a peer.
     const GHOST: &str = "019f0000-0000-7000-8000-000000000000";
 
     fn empty_ctx() -> ToolCtx {
@@ -5693,17 +5294,12 @@ mod handler_dispatch_tests {
         tempfile::NamedTempFile::new().unwrap()
     }
 
-    /// Extract the error from a `Result` whose `Ok` variant does not implement
-    /// `Debug` (the tagged output enums are serde-only), so guard tests can
-    /// assert on the message without an `unwrap_err` Debug bound.
     fn expect_err<T>(r: Result<T>) -> anyhow::Error {
         match r {
             Ok(_) => panic!("expected an error, got Ok"),
             Err(e) => e,
         }
     }
-
-    // ── member_sort_key: one tuple per MeshMember variant ─────────────────────
 
     #[test]
     fn member_sort_key_orders_variants_and_carries_identity() {
@@ -5780,7 +5376,6 @@ mod handler_dispatch_tests {
             first_seen_at: 0,
             last_seen_at: 0,
         });
-        // No peer_id → the pubkey_fp is used as the stable sort discriminator.
         assert_eq!(member_sort_key(&no_id), (2, "fp-y".to_owned()));
     }
 
@@ -5811,8 +5406,6 @@ mod handler_dispatch_tests {
         classify_discovered(&row(Some(minted.clone())), &active, "", &mut parts);
         assert_eq!(parts.candidates[0].id, minted.as_str());
     }
-
-    // ── mesh_create: per-action required-argument guards (pre-I/O) ─────────────
 
     #[tokio::test]
     async fn mesh_create_join_requires_addr_or_id() {
@@ -5871,8 +5464,6 @@ mod handler_dispatch_tests {
         );
     }
 
-    // ── mesh_update: required-argument guards (pre-I/O) ────────────────────────
-
     #[tokio::test]
     async fn mesh_update_recover_requires_peer_id() {
         let ctx = empty_ctx();
@@ -5910,8 +5501,6 @@ mod handler_dispatch_tests {
             "got: {err:#}"
         );
     }
-
-    // ── mesh_update: DB-backed arms ────────────────────────────────────────────
 
     #[test]
     fn two_tier_promotion_needs_a_mesh_ca_signed_grant() {
@@ -6130,7 +5719,6 @@ mod handler_dispatch_tests {
         let tmp = tmp_db();
         let ctx = empty_ctx();
         db::with_db_path(tmp.path().to_path_buf(), async move {
-            // secure = None → read current (default false) without mutating.
             let out = mesh_update(
                 MeshUpdateArgs {
                     action: MeshUpdateAction::Settings,
@@ -6305,8 +5893,6 @@ mod handler_dispatch_tests {
         .await;
     }
 
-    // ── mesh_delete: guards + DB-backed arms ───────────────────────────────────
-
     #[tokio::test]
     async fn mesh_delete_kick_requires_peer_id() {
         let ctx = empty_ctx();
@@ -6427,12 +6013,8 @@ mod handler_dispatch_tests {
         .await;
     }
 
-    // ── reset_if_stale_mesh_identity: outcome → bool mapping ──────────────────
-
     #[tokio::test]
     async fn reset_if_stale_returns_false_for_unenrolled_host() {
-        // A pki dir with neither leaf nor CA is a pre-mesh host: the reconcile
-        // returns NotEnrolled, and the wrapper reports "nothing changed".
         let app = tempfile::tempdir().unwrap();
         system::host_identity::init(app.path()).unwrap();
         let pki = tempfile::tempdir().unwrap();
@@ -6446,19 +6028,14 @@ mod handler_dispatch_tests {
 
     #[tokio::test]
     async fn reset_if_stale_reports_change_when_leaf_migrated() {
-        // A CA-holding host whose leaf carries a CN that cannot match this
-        // machine's real machine_id() is drifted → migrated in place, so the
-        // wrapper reports `true` (on-disk state changed).
         let app = tempfile::tempdir().unwrap();
         system::host_identity::init(app.path()).unwrap();
         let pki = tempfile::tempdir().unwrap();
-        // Some CN guaranteed != machine_id() (a 32-hex string), forcing drift.
         pki::init_mesh_ca(pki.path(), "not-the-real-machine-id").unwrap();
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
             let changed = reset_if_stale_mesh_identity(pki.path()).unwrap();
             assert!(changed, "a drifted leaf that migrates must report a change");
-            // The leaf was re-issued under the real machine_id().
             let pem = std::fs::read_to_string(pki::mesh_client_cert_path(pki.path())).unwrap();
             let cn = pki::cert_summary(&pem).unwrap().cn;
             assert_eq!(cn, system::host_identity::machine_id().to_owned());
@@ -6466,15 +6043,9 @@ mod handler_dispatch_tests {
         .await;
     }
 
-    // ── mesh_update: Trust DB-backed arm (non-push) ────────────────────────────
-
-    // ── mesh_update: Sync arm requires a registered replication transport ───────
-
     #[tokio::test]
     async fn mesh_update_sync_without_transport_bails() {
         let ctx = empty_ctx();
-        // No daemon has registered a replication transport in this unit-test
-        // process, so the Sync arm surfaces the "pair this host first" error.
         let err = expect_err(
             mesh_update(
                 MeshUpdateArgs {
@@ -6490,8 +6061,6 @@ mod handler_dispatch_tests {
             "got: {err:#}"
         );
     }
-
-    // ── mesh_delete: Kick DB-backed arm ────────────────────────────────────────
 
     #[tokio::test]
     async fn mesh_delete_kick_removes_seeded_peer_rows() {
@@ -6529,7 +6098,6 @@ mod handler_dispatch_tests {
             };
             assert_eq!(l.peer_id, pid);
             assert_eq!(l.rows_removed, 1, "kick drops the mesh_peers row");
-            // The peer row is actually gone from the DB after the kick.
             let conn = db::open_default().unwrap();
             assert!(db::mesh::list_peers(&conn).unwrap().is_empty());
         })
@@ -6560,8 +6128,6 @@ mod handler_dispatch_tests {
         .await;
     }
 
-    // ── exec_peer: peer-identity resolution failure (pre-network) ──────────────
-
     #[serial_test::serial(env)]
     #[tokio::test]
     async fn exec_peer_unknown_peer_id_errors_before_dial() {
@@ -6584,8 +6150,6 @@ mod handler_dispatch_tests {
         with_fresh_home(|rt| {
             let err =
                 expect_err(rt.block_on(exec("10.0.255.1", "system.list", serde_json::json!({}))));
-            // connect_mesh_tls loads the mesh client bundle first, so an
-            // un-initialised host fails there — never reaching a socket.
             assert!(
                 format!("{err:#}").contains("load mesh client bundle"),
                 "got: {err:#}"
@@ -6604,17 +6168,6 @@ mod handler_dispatch_tests {
             );
         });
     }
-
-    // NOTE: `collect_mesh_instances` / `collect_mesh_snapshot` are intentionally
-    // NOT exercised here. Their shared `assemble_members` → `list_enriched`
-    // path performs a live self-probe over the loopback runtime socket (and
-    // remote-peer enrichment), so on an ephemeral DB it blocks on real network
-    // timeouts and its member set depends on the ambient daemon rather than the
-    // seeded rows. That is the "async network / live daemon" class the task
-    // scopes out; covering it would require injecting a probe seam into
-    // production code. The pure classification/projection helpers they call
-    // (`classify_snapshot`, `match_clusters`, `build_instance`) are already
-    // covered directly in `mesh_snapshot_tests` / `added_coverage`.
 }
 
 #[cfg(test)]

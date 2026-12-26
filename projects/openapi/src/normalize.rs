@@ -6,37 +6,12 @@ use std::io::Write;
 
 #[derive(Debug, Default, Clone)]
 pub struct NormalizeReport {
-    /// Synthesized operationIds: `(method, path, generated_id)`.
     pub synthesized_ids: Vec<(String, String, String)>,
-    /// Operations whose multipart request body was rewritten to
-    /// `application/octet-stream` (raw bytes) so progenitor can codegen them.
-    /// Callers must assemble the multipart body themselves (e.g. via
-    /// `reqwest::multipart::Form` → bytes) before invoking the generated fn.
     pub rewrote_multipart: Vec<String>,
-    /// Request bodies whose alternate media types were collapsed away.
-    /// `(op_label, kept, dropped)`.
     pub collapsed_requests: Vec<(String, String, Vec<String>)>,
-    /// Responses whose alternate media types were collapsed away.
-    /// `(op_label + status, kept, dropped)`.
     pub collapsed_responses: Vec<(String, String, Vec<String>)>,
-    /// Operations whose multiple 2xx responses had their schemas merged
-    /// into a synthetic `oneOf` covering every distinct response shape, so
-    /// progenitor emits a single sum-type return for all success statuses.
-    /// All status codes stay routable; every response shape stays
-    /// callable as a variant of the generated enum. Empty-body 2xx
-    /// responses contribute a `null`-typed variant.
-    /// `(op_label, statuses, variant_count)`.
     pub merged_success_responses: Vec<(String, Vec<String>, usize)>,
-    /// Same as `merged_success_responses` but for the error bucket
-    /// (4xx/5xx + `default`). Progenitor's assertion fires there too when
-    /// schemas diverge across error statuses.
     pub merged_error_responses: Vec<(String, Vec<String>, usize)>,
-    /// Query parameters whose `style: deepObject` was rewritten to `form`.
-    /// progenitor only codegens `form`-style query params; it rejects every
-    /// other style outright (it does *not* care whether the schema is an
-    /// object). Rewriting the style to `form` keeps the parameter — with its
-    /// full object type — in the generated client rather than dropping it.
-    /// `(op_label, param_name)`.
     pub rewrote_deepobject_params: Vec<(String, String)>,
 }
 
@@ -98,19 +73,6 @@ pub fn for_progenitor(spec: &mut OpenAPI) -> NormalizeReport {
     r
 }
 
-/// Rewrite query parameters declared with `style: deepObject` to `style: form`.
-///
-/// progenitor's method codegen accepts *only* `QueryStyle::Form` for query
-/// parameters and returns `unsupported style of query parameter` for any
-/// other style — regardless of the parameter's schema. `deepObject` is the
-/// common style for object-valued query params (e.g. Plex's `prefs`, `hints`).
-/// Rewriting the style to `form` keeps the parameter, with its full object
-/// type, in the generated client instead of forcing it to be dropped — the
-/// wire serialization progenitor emits for the object is form-style, which is
-/// the only encoding it supports anyway.
-///
-/// Parameters can live on the path item (shared across methods) or on the
-/// individual operation; both are handled.
 pub fn rewrite_deepobject_query_params(spec: &mut OpenAPI, report: &mut NormalizeReport) {
     fn fix(params: &mut [ReferenceOr<Parameter>], label: &str, report: &mut NormalizeReport) {
         for p in params.iter_mut() {
@@ -238,7 +200,6 @@ pub fn collapse_response_media_types(spec: &mut OpenAPI, report: &mut NormalizeR
     report.collapsed_responses.extend(hits);
 }
 
-/// Same idea as `collapse_response_media_types`, applied to request bodies.
 pub fn collapse_request_media_types(spec: &mut OpenAPI, report: &mut NormalizeReport) {
     let mut hits: Vec<(String, String, Vec<String>)> = Vec::new();
     for_each_op_mut(spec, |method, path, op| {
@@ -252,24 +213,12 @@ pub fn collapse_request_media_types(spec: &mut OpenAPI, report: &mut NormalizeRe
     report.collapsed_requests.extend(hits);
 }
 
-/// Returns `Some((kept, dropped))` only when a genuinely different media
-/// type was dropped (e.g. `application/xml`, `application/octet-stream`).
-/// The *arr stack and most .NET-based APIs advertise the same JSON payload
-/// under several labels (`application/json`, `text/json`,
-/// `application/*+json`, `text/plain`); collapsing those is a no-op on the
-/// wire, so we do it silently to keep build output readable. Anything we
-/// can't recognize as a JSON-equivalent label gets surfaced.
 fn keep_one_json_media_type(
     content: &mut indexmap::IndexMap<String, MediaType>,
 ) -> Option<(String, Vec<String>)> {
     if content.len() <= 1 {
         return None;
     }
-    // Prefer the exact `application/json` media type — progenitor only
-    // typecodes that one (or `application/json;…` parameterized variants).
-    // Anything else (`text/json`, `application/*+json`) gets categorized as
-    // Raw, which breaks the success-type unification this whole pass is
-    // trying to achieve.
     let json_key = content
         .keys()
         .find(|k| *k == "application/json" || k.starts_with("application/json;"))
@@ -301,10 +250,6 @@ fn merge_bucket(
     let mut hits: Vec<(String, Vec<String>, usize)> = Vec::new();
     for_each_op_mut(spec, |method, path, op| {
         let Some(op) = op else { return };
-        // Both buckets include the `default` response (progenitor's
-        // `is_success_or_default` / `is_error_or_default`). Unify schemas
-        // across the whole bucket, otherwise progenitor's
-        // `response_types.len() <= 1` assertion fires on divergent shapes.
         let statuses: Vec<SuccessKey> = op
             .responses
             .responses
@@ -318,15 +263,6 @@ fn merge_bucket(
             return;
         }
 
-        // Strip non-JSON content (e.g. a `503` carrying `text/html`) from
-        // every bucketed response first. orca only ever deserializes the JSON
-        // body, but progenitor counts each non-JSON content entry as its own
-        // response *type* — so a bucket mixing a JSON schema and a `text/html`
-        // body trips its `response_types.len() <= 1` assertion even after the
-        // JSON schemas are unified below. Clearing the non-JSON content makes
-        // such a response contribute the empty/`null` variant instead of a
-        // distinct raw type. Only do this when the bucket has >1 status, so a
-        // lone non-JSON response (its own success type) is left untouched.
         for key in &statuses {
             if let Some(resp) = get_success_response_mut(op, key)
                 && !resp.content.is_empty()
@@ -336,9 +272,6 @@ fn merge_bucket(
             }
         }
 
-        // Collect distinct response shapes by serde-value identity. A
-        // missing JSON content entry contributes a synthetic `null`
-        // variant so empty-body successes still round-trip.
         let mut variants: Vec<ReferenceOr<Schema>> = Vec::new();
         let mut had_empty = false;
         for key in &statuses {
@@ -379,8 +312,6 @@ fn merge_bucket(
     hits
 }
 
-/// Mirror of `OperationResponseStatus::is_error_or_default` from
-/// progenitor's method.rs (sans `Default`, which is tracked separately).
 fn is_progenitor_error(s: &StatusCode) -> bool {
     match s {
         StatusCode::Code(c) => (400..600).contains(c),
@@ -432,8 +363,6 @@ fn get_success_response_mut<'a>(
     }
 }
 
-/// Mirror of `OperationResponseStatus::is_success_or_default` from
-/// progenitor's method.rs (sans `Default`, which is tracked separately).
 fn is_progenitor_success(s: &StatusCode) -> bool {
     match s {
         StatusCode::Code(101) | StatusCode::Range(2) => true,
@@ -457,7 +386,6 @@ fn json_schema(resp: &openapiv3::Response) -> Option<ReferenceOr<Schema>> {
 }
 
 fn set_json_schema(resp: &mut openapiv3::Response, schema: ReferenceOr<Schema>) {
-    // Ensure exactly one `application/json` entry, pointing at the union.
     let mt = resp.content.entry("application/json".into()).or_default();
     mt.schema = Some(schema);
 }
@@ -555,7 +483,6 @@ mod tests {
         synthesize_operation_ids(&mut s, &mut r);
         assert_eq!(r.synthesized_ids.len(), 1);
         assert_eq!(r.synthesized_ids[0].2, "get_a");
-        // Keep existing.
         let op_b = s.paths.paths.get("/b").unwrap();
         if let ReferenceOr::Item(item) = op_b {
             assert_eq!(
@@ -611,9 +538,7 @@ mod tests {
                     "responses": { "200": { "description": "ok" } }
                 }
             },
-            // No body — function must early-return.
             "/ping": { "get": { "responses": { "200": { "description": "ok" } } } },
-            // Non-multipart body — untouched.
             "/json": {
                 "post": {
                     "requestBody": {
@@ -661,7 +586,6 @@ mod tests {
         })));
         let mut r = NormalizeReport::default();
         collapse_response_media_types(&mut s, &mut r);
-        // All dropped types are json-equivalent → no entry surfaced.
         assert!(r.collapsed_responses.is_empty());
 
         let kept = get_a_200_media_types(&s);
@@ -748,7 +672,6 @@ mod tests {
         collapse_response_media_types(&mut s, &mut r);
         assert!(r.collapsed_responses.is_empty());
         let kept = get_a_200_media_types(&s);
-        // Both kept — no JSON key to anchor on.
         assert_eq!(kept.len(), 2);
     }
 
@@ -813,7 +736,6 @@ mod tests {
         s_sorted.sort();
         assert_eq!(s_sorted, vec!["200", "201"]);
 
-        // Both responses now point at the same oneOf schema.
         let a = s.paths.paths.get("/a").unwrap();
         let ReferenceOr::Item(item) = a else { panic!() };
         let responses = &item.post.as_ref().unwrap().responses;
@@ -876,7 +798,6 @@ mod tests {
             }
         })));
         let mut r = NormalizeReport::default();
-        // success bucket includes `default` per get_success_response logic
         merge_success_response_schemas(&mut s, &mut r);
         let (_, statuses, _) = &r.merged_success_responses[0];
         assert!(statuses.iter().any(|s| s == "default"));
@@ -921,7 +842,6 @@ mod tests {
         })));
         let mut r = NormalizeReport::default();
         merge_success_response_schemas(&mut s, &mut r);
-        // Only one distinct shape across both statuses → no union needed.
         assert!(r.merged_success_responses.is_empty());
     }
 
@@ -1024,7 +944,6 @@ mod tests {
         assert!(!r1.merged_error_responses.is_empty());
 
         let r2 = for_progenitor(&mut s);
-        // Idempotent: a second pass finds nothing else to do.
         assert!(r2.synthesized_ids.is_empty());
         assert!(r2.rewrote_multipart.is_empty());
         assert!(r2.collapsed_responses.is_empty());
@@ -1096,8 +1015,6 @@ mod tests {
 
     #[test]
     fn paths_with_reference_or_ref_are_skipped() {
-        // path item is a `$ref` rather than an inline PathItem — iterator
-        // hits the `continue` branch.
         let s_json = serde_json::json!({
             "openapi": "3.0.0",
             "info": { "title": "t", "version": "0" },
@@ -1113,8 +1030,6 @@ mod tests {
 
     #[test]
     fn response_reference_is_treated_as_no_schema() {
-        // ReferenceOr::Reference in the success bucket → get_success_response
-        // returns None, which contributes nothing to the variants list.
         let s_json = serde_json::json!({
             "openapi": "3.0.0",
             "info": { "title": "t", "version": "0" },
@@ -1140,7 +1055,6 @@ mod tests {
         let mut s: OpenAPI = serde_json::from_value(s_json).unwrap();
         let mut r = NormalizeReport::default();
         merge_success_response_schemas(&mut s, &mut r);
-        // Only one inline shape — no union emitted.
         assert!(r.merged_success_responses.is_empty());
     }
 }

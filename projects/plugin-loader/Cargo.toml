@@ -9,15 +9,6 @@ license.workspace = true
 name = "plugin_loader"
 path = "src/lib.rs"
 
-# Runtime loader for out-of-process (subprocess) plugins.
-#
-# Deliberately NOT folded into `dispatch`: dispatch is depended on by `derive`,
-# `macro-runtime`, and every plugin via the toolkit, and is `inventory`-only by
-# design (link-time tool registration). The loader instead sits ABOVE dispatch —
-# it owns a parallel runtime registry of dynamically-loaded plugin tools (spawned
-# subprocesses spoken to over `plugin-proto`) and falls back to
-# `dispatch::dispatch` for the statically-linked ones. The server depends on
-# plugin-loader, not the reverse.
 [dependencies]
 tls = { workspace = true }
 agents = { workspace = true, default-features = true }

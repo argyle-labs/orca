@@ -1,7 +1,4 @@
 #!/bin/bash
-# bash-destructive-guard.sh — block destructive shell commands against homelab infrastructure
-# Fires on PreToolUse:Bash. Reads tool input JSON from stdin.
-# Exit 2 = block the command and surface the message to Claude.
 
 input=$(cat)
 command=$(echo "$input" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('command',''))" 2>/dev/null)

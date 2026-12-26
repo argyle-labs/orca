@@ -64,7 +64,6 @@ def parse_registry_entries(content: str, project_root: str) -> list[dict]:
             continue
         if stripped.startswith("---") or stripped.startswith("indexed:") or stripped.startswith("root:") or not stripped:
             continue
-        # Parse: rel/path [hash] — annotation  OR  rel/path [hash]  OR  rel/path
         m = re.match(r"^([^\[—\s][^\[—]*?)\s*(?:\[([a-f0-9]+)\])?\s*(?:—.*)?$", stripped)
         if m:
             rel_path = m.group(1).strip()
@@ -84,10 +83,8 @@ def paths_match_pattern(entries: list[dict], pattern: str, search_path: str) -> 
     matching = []
     for entry in entries:
         abs_path = entry["abs_path"]
-        # Check path is under search_path
         if search_path and not abs_path.startswith(search_path):
             continue
-        # Match against pattern (relative to search_path or absolute)
         rel_to_search = abs_path[len(search_path):].lstrip("/") if search_path else abs_path
         if fnmatch.fnmatch(rel_to_search, pattern) or fnmatch.fnmatch(abs_path, pattern):
             matching.append(entry)
@@ -128,21 +125,20 @@ def main():
 
     registry_path, project_root = find_registry(search_path)
     if not registry_path:
-        sys.exit(0)  # No index for this project — let Glob run
+        sys.exit(0)
 
     content = registry_path.read_text()
     entries = parse_registry_entries(content, project_root)
     matching = paths_match_pattern(entries, pattern, search_path)
 
     if not matching:
-        sys.exit(0)  # Nothing in cache for this pattern — let Glob run
+        sys.exit(0)
 
     valid_entries, all_valid = validate_entries(matching)
 
     if not all_valid:
-        sys.exit(0)  # Some entries stale — let Glob run and re-cache
+        sys.exit(0)
 
-    # Full cache hit — return results and block the Glob
     paths = [e["abs_path"] for e in valid_entries]
     print(
         f"BLOODHOUND CACHE HIT — {len(paths)} results for pattern `{pattern}` in {project_root}:\n"

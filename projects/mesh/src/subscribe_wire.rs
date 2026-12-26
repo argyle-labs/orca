@@ -1,20 +1,3 @@
-//! Wire protocol for `mesh/subscribe` (slice B).
-//!
-//! Pure framing/serialization layer. Works over any
-//! `AsyncRead + AsyncWrite + Unpin` stream so it's exercisable via
-//! `tokio::io::duplex` in unit tests — no TLS pair required. The TLS shim
-//! that wraps this for real mesh connections is slice C.
-//!
-//! Wire shape:
-//! ```text
-//! client → server:  Request      { method = METHOD,        params = SubscribeParams }
-//! server → client:  Response     { result = SubscribeOk }   // accepted
-//!                OR Response     { error  = ErrorObject }   // rejected; conn ends
-//! server → client:  Notification { method = EVENT_METHOD,  params = EventFrame }  // streamed
-//! ```
-//!
-//! Heartbeat + adaptive cadence are slice D.
-
 use super::refusal::{PeerRefusal, peer_facing_message, refuse};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -30,36 +13,26 @@ use super::subscribe_demand;
 
 pub const METHOD: &str = "mesh/subscribe";
 
-/// Canonical frame names. Accepted now; emitted once the shim is deleted.
 pub const EVENT_METHOD: &str = "mesh/subscribe.event";
 pub const HEARTBEAT_METHOD: &str = "mesh/subscribe.heartbeat";
 
-/// What this build puts ON the wire: the name a pre-rename peer understands.
-/// A receiver is always upgraded before a sender that depends on it.
 const EVENT_METHOD_WIRE: &str = pki::mesh_compat::LEGACY_SUBSCRIBE_EVENT;
-/// See [`EVENT_METHOD_WIRE`].
 const HEARTBEAT_METHOD_WIRE: &str = pki::mesh_compat::LEGACY_SUBSCRIBE_HEARTBEAT;
 
-/// Is `m` an event frame under either spelling?
 #[must_use]
 pub fn is_event_method(m: &str) -> bool {
     m == EVENT_METHOD || m == pki::mesh_compat::LEGACY_SUBSCRIBE_EVENT
 }
 
-/// Is `m` a heartbeat frame under either spelling?
 #[must_use]
 pub fn is_heartbeat_method(m: &str) -> bool {
     m == HEARTBEAT_METHOD || m == pki::mesh_compat::LEGACY_SUBSCRIBE_HEARTBEAT
 }
 
-/// Client-side cadence for heartbeat frames. Sized to land well inside
-/// the server's [`subscribe_demand::DEMAND_WINDOW`] so a single dropped
-/// heartbeat doesn't flip the publisher into slow mode.
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SubscribeParams {
-    /// Canonical topic string — e.g. `"host:peer.abc123:status"`.
     pub topic: String,
 }
 
@@ -75,7 +48,6 @@ pub struct EventFrame {
     pub payload: String,
 }
 
-/// Format the canonical topic string for a host's status stream.
 #[must_use]
 pub fn host_status_topic(peer_id: &str) -> String {
     format!("host:{peer_id}:status")
@@ -106,9 +78,6 @@ where
     serve_session_with_request(stream, request, own_peer_id).await
 }
 
-/// Variant of [`serve_session`] for callers that already parsed the first
-/// frame as a `Request` (e.g. the mesh listener dispatcher, which peeks the
-/// method to decide whether to take the streaming path).
 pub async fn serve_session_with_request<S>(
     mut stream: S,
     request: Request,
@@ -149,7 +118,6 @@ where
             ev = rx.recv() => match ev {
                 Ok(ev) => {
                     if ev.peer_id != topic_peer_id {
-                        // Bus is global; filter out other producers.
                         continue;
                     }
                     let frame = EventFrame {
@@ -175,17 +143,13 @@ where
                     if is_heartbeat_frame(&bytes) {
                         subscribe_demand::touch();
                     }
-                    // Silently ignore non-heartbeat client frames.
                 }
-                Err(_) => return Ok(()), // client closed
+                Err(_) => return Ok(()),
             },
         }
     }
 }
 
-/// True iff the bytes parse as a `Notification` whose method is
-/// [`HEARTBEAT_METHOD`]. Bad/unrelated frames silently return false so
-/// the server treats unknown traffic as "ignore, but don't disconnect".
 #[must_use]
 pub fn is_heartbeat_frame(bytes: &[u8]) -> bool {
     matches!(
@@ -210,7 +174,6 @@ fn check_subscribe(request: &Request, own_peer_id: &str) -> Result<String> {
         None => refuse!("mesh/subscribe requires params"),
     };
     let peer_id = parse_host_status_topic(&params.topic)?.to_owned();
-    // Peer ids are canonical uuidv7s, so the topic id must match ours exactly.
     anyhow::ensure!(
         peer_id == own_peer_id,
         "topic peer_id '{peer_id}' is not owned by this daemon ('{own_peer_id}')"
@@ -255,8 +218,6 @@ where
     result
 }
 
-/// Background task: send a heartbeat notification every `interval` until
-/// the write half errors (server closed) or the task is aborted.
 async fn send_heartbeats<W>(mut write_half: W, interval: Duration)
 where
     W: AsyncWrite + Unpin,
@@ -437,16 +398,13 @@ mod tests {
             drop(run_client(client_io, &own_for_client, tx).await);
         });
 
-        // Let the handshake (subscribe → ack) complete before publishing.
         tokio::time::sleep(Duration::from_millis(50)).await;
 
-        // Publish a foreign-peer event first to exercise the filter branch.
         publish_host_status(HostStatusEvent {
             peer_id: "e2e-foreign".into(),
             snapshot_at_unix: 1,
             payload: "ignored".into(),
         });
-        // Then a matching event the client should receive.
         publish_host_status(HostStatusEvent {
             peer_id: own.into(),
             snapshot_at_unix: 99,
@@ -461,15 +419,11 @@ mod tests {
         assert_eq!(got.snapshot_at_unix, 99);
         assert_eq!(got.payload, "good");
 
-        // Dropping the receiver makes run_client exit; dropping that side of
-        // the duplex makes serve_session's next write fail and exit.
         drop(rx);
         drop(tokio::time::timeout(Duration::from_secs(2), client).await);
         drop(tokio::time::timeout(Duration::from_secs(2), server).await);
     }
 
-    /// End-to-end: client's auto-heartbeat reaches the server. Drive the
-    /// loop with a short heartbeat interval so we don't have to wait 5s.
     #[tokio::test]
     async fn server_observes_client_heartbeats() {
         let own = "e2e-heartbeat";
@@ -480,12 +434,8 @@ mod tests {
         let server = tokio::spawn(async move {
             drop(serve_session(server_io, &own_for_server).await);
         });
-        // Manually drive the subscribe handshake on the client side, then
-        // inject a heartbeat frame so the test doesn't have to wait for
-        // the production 5s interval.
         let driver = tokio::spawn(async move {
             let mut s = client_io;
-            // Subscribe.
             let req = Request::new(
                 1,
                 METHOD,
@@ -494,22 +444,17 @@ mod tests {
             write_frame(&mut s, &serde_json::to_vec(&req).unwrap())
                 .await
                 .unwrap();
-            // Read ack.
             drop(read_frame(&mut s).await.unwrap());
-            // Send a single heartbeat.
             let hb = Notification::new(HEARTBEAT_METHOD, None);
             write_frame(&mut s, &serde_json::to_vec(&hb).unwrap())
                 .await
                 .unwrap();
-            // Keep the connection open briefly so the server has time to
-            // observe and touch the demand counter.
             tokio::time::sleep(Duration::from_millis(50)).await;
             s
         });
 
         let before = subscribe_demand::heartbeats_seen();
         let _client_io = driver.await.unwrap();
-        // Give the server task a tick to process the heartbeat.
         tokio::time::sleep(Duration::from_millis(50)).await;
         let after = subscribe_demand::heartbeats_seen();
         assert!(
@@ -526,10 +471,8 @@ mod tests {
         let (client_io, server_io) = tokio::io::duplex(64 * 1024);
         let (tx, _rx) = mpsc::channel::<HostStatusEvent>(8);
 
-        let server = tokio::spawn(async move {
-            // own_peer_id mismatches the client's request → rejection.
-            serve_session(server_io, "server-owns-this").await
-        });
+        let server =
+            tokio::spawn(async move { serve_session(server_io, "server-owns-this").await });
         let client_err = run_client(client_io, "something-else", tx)
             .await
             .expect_err("client should see rejection");
@@ -561,7 +504,6 @@ mod tests {
 
         let server = tokio::spawn(async move {
             ack_subscribe(&mut server_io, "bad-payload").await;
-            // Correct method, wrong shape (number where EventFrame expected).
             let notif = Notification::new(EVENT_METHOD, Some(serde_json::json!(7)));
             write_frame(&mut server_io, &serde_json::to_vec(&notif).unwrap())
                 .await
@@ -602,7 +544,6 @@ mod tests {
 
         let server = tokio::spawn(async move {
             ack_subscribe(&mut server_io, "garbage").await;
-            // Not valid JSON.
             write_frame(&mut server_io, b"not json").await.unwrap();
         });
 
@@ -618,8 +559,6 @@ mod tests {
         let (client_io, mut server_io) = tokio::io::duplex(64 * 1024);
         let (tx, _rx) = mpsc::channel::<HostStatusEvent>(8);
 
-        // Client side will send subscribe request first; we read & discard,
-        // then send a Notification back (wrong type for ack).
         let server = tokio::spawn(async move {
             drop(read_frame(&mut server_io).await.unwrap());
             let notif = Notification::new("mesh/ping", None);
@@ -639,17 +578,14 @@ mod tests {
 
         let server = tokio::spawn(async move {
             ack_subscribe(&mut server_io, "skip-test").await;
-            // Send a non-Notification frame (a Request) → client should skip.
             let stray = Request::new(2, "mesh/ping", None);
             write_frame(&mut server_io, &serde_json::to_vec(&stray).unwrap())
                 .await
                 .unwrap();
-            // Send a Notification with the wrong method → client should skip.
             let wrong = Notification::new("mesh/other.event", None);
             write_frame(&mut server_io, &serde_json::to_vec(&wrong).unwrap())
                 .await
                 .unwrap();
-            // Send a real event → client should forward.
             let frame = EventFrame {
                 peer_id: "skip-test".into(),
                 snapshot_at_unix: 7,
@@ -660,7 +596,6 @@ mod tests {
             write_frame(&mut server_io, &serde_json::to_vec(&notif).unwrap())
                 .await
                 .unwrap();
-            // Close the stream so client exits via read_frame Err path.
             drop(server_io);
         });
 
@@ -679,8 +614,6 @@ mod tests {
         drop(tokio::time::timeout(Duration::from_secs(2), client).await);
     }
 
-    // ── frame-name compat direction (see the constants' rationale) ─────────
-
     #[test]
     fn both_spellings_of_each_frame_are_accepted() {
         assert!(is_event_method("mesh/subscribe.event"));
@@ -689,18 +622,12 @@ mod tests {
         assert!(is_heartbeat_method(
             pki::mesh_compat::LEGACY_SUBSCRIBE_HEARTBEAT
         ));
-        // An unrelated method is still not a subscribe frame.
         assert!(!is_event_method("mesh/subscribe.heartbeat"));
         assert!(!is_heartbeat_method("mesh/subscribe.event"));
     }
 
     #[test]
     fn this_build_still_sends_the_legacy_frame_names() {
-        // The guard against repeating the SNI mistake: a receiver must be
-        // upgraded before a sender that depends on it. Flipping these to the
-        // canonical names is a DELIBERATE later step, taken only once every
-        // host runs a build that accepts both — so if this assertion is
-        // changed, that precondition must actually hold across the fleet.
         assert_eq!(EVENT_METHOD_WIRE, pki::mesh_compat::LEGACY_SUBSCRIBE_EVENT);
         assert_eq!(
             HEARTBEAT_METHOD_WIRE,
@@ -710,9 +637,6 @@ mod tests {
 
     #[test]
     fn a_peer_sending_canonical_names_is_understood_today() {
-        // The forward half: a future build that has flipped its sender is
-        // readable by THIS build. Without this, the flip breaks the fleet the
-        // same way the SNI flip did.
         let hb = Notification::new(HEARTBEAT_METHOD, None);
         let bytes = serde_json::to_vec(&hb).unwrap();
         assert!(is_heartbeat_frame(&bytes));

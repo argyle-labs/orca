@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# UserPromptSubmit hook — logs the user's prompt to the orca session JSONL.
-# Fires every time the user submits a message.
 
 set -euo pipefail
 

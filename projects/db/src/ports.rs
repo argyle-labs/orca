@@ -8,8 +8,6 @@ const PORTS_NAME: &str = "rest";
 
 static CACHE: OnceLock<Ports> = OnceLock::new();
 
-/// JSON shape persisted in `config_rows`. Each field is optional so
-/// operators can write partial overrides (e.g. only `mesh`).
 #[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub struct PortsRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -30,11 +28,6 @@ impl PortsRow {
     }
 }
 
-/// Resolve the live port set with caching. Reads the DB on first call,
-/// applies env-var overrides, then caches the result process-wide.
-///
-/// Falls back to `Ports::default()` if the DB is unreadable — daemons
-/// must boot even when the encrypted DB hasn't been opened yet.
 pub fn current() -> Ports {
     *CACHE.get_or_init(|| {
         let env = crate::startup::shared_config()
@@ -45,8 +38,6 @@ pub fn current() -> Ports {
     })
 }
 
-/// Bypass the cache — used by writers after persisting a new value and
-/// by tests that need to verify resolution without process-wide state.
 pub fn resolve_uncached(conn: &Connection, env: &OrcaEnv) -> Result<Ports> {
     let from_db = read_row(conn)?.unwrap_or_default();
     Ok(from_db
@@ -89,36 +80,18 @@ pub fn write_row(conn: &Connection, local_host: &str, ports: PortsRow) -> Result
     Ok(())
 }
 
-pub const fn invalidate_cache() {
-    // OnceLock doesn't expose a public reset, so we cheat with a take
-    // when available. On stable Rust there's no `OnceLock::take`, so
-    // tests use `resolve_uncached` directly when they need a fresh read.
-    // Writers in production trigger a daemon restart for the new ports
-    // to bind — a stale cache only affects loopback URLs that read
-    // through `current()`, and those are re-built on next call after
-    // the daemon restarts.
-}
+pub const fn invalidate_cache() {}
 
-// ── Convenience accessors ───────────────────────────────────────────────────
-//
-// Use these at call sites that just need a single port — they sidestep
-// the need to import `Ports` and pluck the field. Each is a one-line
-// thin wrapper around `current()` so the precedence chain stays in one
-// place.
-
-/// Current HTTP port (env > DB > const).
 #[must_use]
 pub fn http_port() -> u16 {
     current().http
 }
 
-/// Current HTTPS port (env > DB > const).
 #[must_use]
 pub fn https_port() -> u16 {
     current().https
 }
 
-/// Current mesh-mesh mTLS port (env > DB > const).
 #[must_use]
 pub fn mesh_port() -> u16 {
     current().mesh
@@ -129,8 +102,6 @@ mod tests {
     use super::*;
     use contract::config::{APP_PLUGIN_PORT, APP_REST_HTTP_PORT, APP_REST_HTTPS_PORT};
 
-    /// The shared harness, which runs migrations too — `config_rows` carries
-    /// migrated columns that the base schema alone does not.
     fn open_test_db() -> Connection {
         crate::testing::test_conn().unwrap()
     }

@@ -4,23 +4,11 @@ use std::io::Write;
 
 #[derive(Debug, Default, Clone)]
 pub struct Lowering {
-    /// `type: [..,"null"]` arrays collapsed to a scalar `type` + `nullable`.
-    /// Each entry is the JSON pointer of the schema object.
     pub nullable_type_arrays: Vec<String>,
-    /// Schema-level `examples` arrays (3.1) replaced by a singular `example`
-    /// (3.0). `(pointer, dropped_count)` — `dropped_count` is how many array
-    /// elements past the first were discarded.
     pub examples_to_example: Vec<(String, usize)>,
-    /// Numeric `exclusiveMinimum`/`exclusiveMaximum` (3.1) rewritten to the
-    /// 3.0 `minimum`/`maximum` + boolean form. `(pointer, keyword)`.
     pub numeric_exclusive: Vec<(String, String)>,
-    /// `const` keywords rewritten to a single-value `enum`. Pointer of the
-    /// schema object.
     pub const_to_enum: Vec<String>,
-    /// `$schema` keywords dropped (forbidden in 3.0). Pointer of the schema.
     pub dropped_schema_keyword: Vec<String>,
-    /// `contentMediaType`/`contentEncoding` keywords dropped (progenitor
-    /// ignores them). `(pointer, keyword)`.
     pub dropped_content_keywords: Vec<(String, String)>,
 }
 
@@ -66,7 +54,6 @@ impl Lowering {
     }
 }
 
-/// True when the document's top-level `openapi` field begins with `3.1`.
 pub fn is_31(spec_json: &Value) -> bool {
     spec_json
         .get("openapi")
@@ -92,18 +79,10 @@ pub fn lower_to_30(spec_json: &mut Value) -> Result<Lowering> {
     Ok(report)
 }
 
-/// Recurse through the entire document. Every object encountered is treated
-/// as a *potential* schema and run through [`lower_schema_object`]; that fn
-/// only touches schema-specific keywords, so non-schema objects (info, paths,
-/// responses, …) pass through untouched. This single recursive walk reaches
-/// `components/schemas`, inline parameter/requestBody/response schemas,
-/// `items`, `properties`, `additionalProperties`, and the
-/// `allOf`/`anyOf`/`oneOf`/`not` arrays without enumerating each site.
 fn walk(value: &mut Value, pointer: &str, report: &mut Lowering) -> Result<()> {
     match value {
         Value::Object(_) => {
             lower_schema_object(value, pointer, report)?;
-            // `lower_schema_object` may have reshaped the map; re-borrow.
             let Value::Object(map) = value else {
                 return Ok(());
             };
@@ -248,7 +227,6 @@ fn ptr_or_root(pointer: &str) -> String {
     }
 }
 
-/// RFC 6901 token escaping for JSON pointers (`~` -> `~0`, `/` -> `~1`).
 fn escape_token(token: &str) -> String {
     token.replace('~', "~0").replace('/', "~1")
 }
@@ -343,8 +321,6 @@ mod tests {
 
     #[test]
     fn examples_map_left_alone() {
-        // The map form (keyed examples on a media type) is valid 3.0 and
-        // must NOT be touched.
         let mut v = json!({
             "openapi": "3.1.0",
             "info": { "title": "t", "version": "0" },
@@ -477,7 +453,6 @@ mod tests {
 
     #[test]
     fn lowers_nested_schemas_recursively() {
-        // Exercise items, properties, additionalProperties, allOf/anyOf.
         let mut v = base(&json!({
             "A": {
                 "type": "object",
@@ -510,8 +485,6 @@ mod tests {
 
     #[test]
     fn idempotent_after_lowering() {
-        // After one lowering, the result is 3.0-shaped; running again finds
-        // nothing to change (and the version gate would skip it in practice).
         let mut v = base(&json!({
             "A": { "type": ["string", "null"], "examples": ["x"] }
         }));

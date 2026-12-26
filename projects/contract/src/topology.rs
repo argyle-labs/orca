@@ -31,11 +31,6 @@ pub struct ClaimEndpoint {
     pub host_ip: Option<String>,
 }
 
-/// One reachable path a claimed workload is reachable at — the SAME shared
-/// [`Route`] type peers and plugin endpoints use, so claim nodes carry the
-/// same channels peers do. A topology claim uses the schemeless mesh form
-/// (`Route::mesh`): `kind` (`"lan_v4"`/`"lan_v6"`/`"tailscale_*"`/`"fqdn"`) +
-/// bare `value`, with `source` set to where the provider learned it.
 pub use ::utils::route::{Route, Routes};
 
 fn default_protocol() -> String {
@@ -135,31 +130,6 @@ impl TopologyClaim {
         stack_key(&self.kind, self.service_identity.as_deref())
     }
 
-    /// Build the canonical, host-scoped `service_identity` correlation key from
-    /// the raw inputs a compose-aware provider (docker, dockge) can see.
-    ///
-    /// The output is DESCRIPTIVE, not an identity — it is the join key that lets
-    /// two providers observing the same stack dedup onto one stack node. It is
-    /// deliberately deterministic and reporter-agnostic: docker (which learns
-    /// the stack from container labels `com.docker.compose.project.working_dir`
-    /// / `com.docker.compose.project`) and dockge (which learns it from the
-    /// stack directory it manages) MUST yield byte-identical strings for the
-    /// same real stack, so callers route both through this helper.
-    ///
-    /// Precedence:
-    /// 1. `working_dir` — the compose project working directory, when known.
-    ///    This is the strongest signal (`/opt/stacks/<project>`); it is
-    ///    path-normalized (trailing slashes stripped, collapsed).
-    /// 2. `project` — the bare compose project name, when no working dir is
-    ///    available.
-    ///
-    /// Both are host-scoped by prefixing `host` so the same stack name on two
-    /// hosts stays distinct. Returns `None` when neither signal is present or
-    /// both are blank after trimming.
-    ///
-    /// Canonical shape: `"<host>\u{1f}<normalized-signal>"` — the `\u{1f}` unit
-    /// separator can't occur in a hostname or a filesystem path, so the two
-    /// segments never collide.
     #[must_use]
     pub fn normalize_service_identity(
         host: &str,
@@ -168,14 +138,12 @@ impl TopologyClaim {
     ) -> Option<String> {
         let host = normalize_host_scope(host);
 
-        // Prefer the working-directory path signal.
         if let Some(wd) = working_dir {
             let wd = normalize_path_key(wd);
             if !wd.is_empty() {
                 return Some(format!("{host}\u{1f}{wd}"));
             }
         }
-        // Fall back to the bare compose project name.
         if let Some(p) = project {
             let p = p.trim().trim_matches('/');
             if !p.is_empty() {
@@ -186,21 +154,16 @@ impl TopologyClaim {
     }
 }
 
-/// Host-scope prefix: trimmed, lowercased so casing differences between
 fn normalize_host_scope(host: &str) -> String {
     host.trim().to_ascii_lowercase()
 }
 
-/// Normalize a compose working-directory path into a stable key segment:
-/// trim whitespace, strip a trailing slash, and collapse any runs of `/`.
-/// Case is preserved (POSIX paths are case-sensitive). Empty in → empty out.
 fn normalize_path_key(path: &str) -> String {
     let path = path.trim();
     if path.is_empty() {
         return String::new();
     }
     let trimmed = path.trim_end_matches('/');
-    // Collapse duplicate slashes without allocating unless needed.
     if !trimmed.contains("//") {
         return trimmed.to_owned();
     }
@@ -220,12 +183,8 @@ fn normalize_path_key(path: &str) -> String {
     out
 }
 
-// ── Collector registry ──────────────────────────────────────────────────────
-
 #[async_trait::async_trait]
 pub trait TopologyCollector: Send + Sync {
-    /// Provider/registry name (e.g. `"proxmox"`). Registry key; used to
-    /// replace-in-place on re-register and to deregister on plugin unload.
     fn name(&self) -> &str;
 
     async fn collect_claims(&self) -> Result<Vec<TopologyClaim>>;
@@ -234,9 +193,6 @@ pub trait TopologyCollector: Send + Sync {
 static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn TopologyCollector>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
-/// Register a topology collector with the process-global registry.
-/// Re-registering the same `name()` replaces the existing entry so a dev
-/// rebuild / plugin reload doesn't duplicate collectors.
 pub fn register_collector(collector: Arc<dyn TopologyCollector>) {
     let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let name = collector.name().to_owned();
@@ -247,7 +203,6 @@ pub fn register_collector(collector: Arc<dyn TopologyCollector>) {
     }
 }
 
-/// Snapshot of every registered collector.
 pub fn collectors() -> Vec<Arc<dyn TopologyCollector>> {
     GLOBAL
         .read()
@@ -255,8 +210,6 @@ pub fn collectors() -> Vec<Arc<dyn TopologyCollector>> {
         .clone()
 }
 
-/// Deregister the collector named `name`, if present. The reversal path a
-/// plugin unload needs. Returns `true` if a collector was removed.
 pub fn deregister_collector(name: &str) -> bool {
     let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
@@ -276,12 +229,7 @@ pub type InvokeThunk = Arc<
         + 'static,
 >;
 
-/// Operation name the [`TopologyCollectorProxy`] invokes across the FFI
-/// boundary. The plugin exposes a tool `"{invoke_prefix}.{COLLECT_OP}"`
-/// returning a JSON `Vec<TopologyClaim>`.
 pub const COLLECT_OP: &str = "collect_claims";
-
-// ── Plugin-side dispatch ──────────────────────────────────────────────────────
 
 pub async fn dispatch_op(
     collector: &dyn TopologyCollector,
@@ -297,22 +245,12 @@ pub async fn dispatch_op(
     }
 }
 
-/// Build and register a [`TopologyCollector`] from a plugin backend descriptor
-/// plus an [`InvokeThunk`]. The plugin-loader calls this from its domain
-/// dispatch table for `domain = "topology"`.
-///
-/// Host-side loaded-plugin proxy — in-process only; a thin build links no tokio.
 #[cfg(feature = "in-process")]
 pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
     register_collector(Arc::new(TopologyCollectorProxy { name, invoke }));
     Ok(())
 }
 
-/// A [`TopologyCollector`] backed by a subprocess plugin reached over the
-/// JSON-proxy FFI boundary. `collect_claims()` offloads the synchronous
-/// [`InvokeThunk`] onto `spawn_blocking` and deserializes the JSON result.
-///
-/// Host-side loaded-plugin proxy — in-process only; a thin build links no tokio.
 #[cfg(feature = "in-process")]
 struct TopologyCollectorProxy {
     name: String,
@@ -391,8 +329,6 @@ mod tests {
 
     #[test]
     fn a_snake_case_claim_from_an_older_plugin_still_decodes() {
-        // `provider_instance` has no default: without the alias an older
-        // plugin's claim fails to decode and its topology goes empty.
         let c: TopologyClaim = serde_json::from_str(
             r#"{"kind":"vm","id":"100","name":"n","provider":"proxmox","provider_instance":"pve1","runs_on":"node-14","service_role":"media"}"#,
         )
@@ -404,13 +340,11 @@ mod tests {
 
     #[test]
     fn normalization_identical_for_equivalent_docker_and_dockge_inputs() {
-        // Docker path: label value may carry a trailing slash and casing on host.
         let from_docker = TopologyClaim::normalize_service_identity(
             "node-12",
             Some("/opt/stacks/jellyfin/"),
             Some("jellyfin"),
         );
-        // Dockge path: manages `/opt/stacks/jellyfin`, reports lowercase host.
         let from_dockge = TopologyClaim::normalize_service_identity(
             "node-12",
             Some("/opt/stacks/jellyfin"),

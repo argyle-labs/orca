@@ -15,11 +15,8 @@ pub const CORRELATION_ID_HEADER: &str = "x-correlation-id";
 #[derive(Debug, Clone)]
 pub struct CorrelationId(pub String);
 
-/// Paths where we skip body logging — response is too large to be useful in logs.
-/// Prefix-matched: any path that starts with one of these is skipped.
 const SKIP_BODY_PREFIXES: &[&str] = &["/docs.json", "/api/specs"];
 
-/// Paths to skip logging entirely (no request/response log lines).
 const SKIP_LOG_PREFIXES: &[&str] = &["/api/health", "/assets/", "/favicon"];
 
 fn skip_body(path: &str) -> bool {
@@ -30,25 +27,6 @@ fn skip_log(path: &str) -> bool {
     SKIP_LOG_PREFIXES.iter().any(|p| path.starts_with(p))
 }
 
-/// Per-request logging, in two tiers.
-///
-/// **DEBUG** — a bare `→ request` / `← response` pair (method, path, status).
-/// 41,963 lines in an 8 MB window, drowning everything an operator opens the
-/// log to find. They are routine traffic, not events.
-///
-/// **TRACE** — the same pair WITH request and response bodies, compacted,
-/// capped at 4 KiB, binary described by size. Bodies pass through the
-/// subscriber's `ScrubWriter`, which rewrites `token`/`password`/`secret`/
-/// `api_key`/`access_token`/`refresh_token` values, PVE API tokens and auth
-/// headers to `***` before anything reaches a file.
-///
-/// Turn bodies on for this target alone — `orca=trace` would bury them:
-/// ```text
-/// ORCA_LOG="warn,orca=info,orca::serve::middleware=trace" orca daemon
-/// ```
-///
-/// Bodies are collected ONLY when TRACE is enabled for this target
-/// (`tracing::enabled!`), so the non-trace path never buffers a response.
 fn new_correlation_id() -> String {
     utils::id::new()
 }
@@ -95,10 +73,6 @@ pub async fn log_requests(req: Request, next: Next) -> Response {
 
     req.extensions_mut().insert(CorrelationId(cid.clone()));
 
-    // Per-request span — every `tracing` event emitted while the handler
-    // runs (and any task it awaits in this scope) inherits `correlation_id`
-    // as a structured field, so `jq -c 'select(.correlation_id == "...")'`
-    // pulls the full lifecycle of one request.
     let span = tracing::info_span!("request", correlation_id = %cid);
     let response = next.run(req).instrument(span).await;
     let status = response.status().as_u16();
@@ -159,7 +133,6 @@ fn format_body(bytes: &Bytes) -> String {
             }
             return compact;
         }
-        // Not JSON — truncate raw string
         if s.len() > MAX_RAW {
             return format!("{}…[{} bytes total]", truncated(s, MAX_RAW), bytes.len());
         }
@@ -168,19 +141,10 @@ fn format_body(bytes: &Bytes) -> String {
     format!("[{} bytes binary]", bytes.len())
 }
 
-// ── Auth ────────────────────────────────────────────────────────────────────
-
-/// Identity attached to every request that passes `require_auth`.
-/// Handlers can pull it via `req.extensions().get::<AuthIdentity>()`.
 #[derive(Clone, Debug)]
 pub struct AuthIdentity {
     pub kind: AuthKind,
-    /// "admin" | "read" (token) | "member" (user session)
     pub role: String,
-    /// Data-mutation opt-in carried from the token / session row. Lets a
-    /// non-admin identity invoke `DATA_MUTATION` tools that would otherwise
-    /// require admin. Never unlocks control-plane admin tools. Ambient
-    /// host-admin identities set this true (admin already passes everything).
     pub can_mutate: bool,
 }
 
@@ -191,13 +155,11 @@ pub enum AuthKind {
         name: String,
         user_id: Option<String>,
     },
-    /// Browser cookie session from `sessions`. Carries the session id + user id.
     Session {
         session_id: String,
         user_id: String,
         username: String,
     },
-    /// Loopback with zero tokens in DB — only `auth.token_create` is reachable.
     Bootstrap,
 }
 
@@ -276,25 +238,13 @@ pub async fn security_headers(
     resp
 }
 
-/// Name of the HTTP-only cookie carrying the web-UI session id.
 pub const SESSION_COOKIE: &str = "orca_session";
 
-/// 30 days, the sliding-expiry horizon refreshed on every authenticated request.
 pub const SESSION_TTL: std::time::Duration = std::time::Duration::from_hours(720);
 
-/// Routes reachable without auth, matched exactly. Keep this list short.
 const AUTH_OPEN_PATHS: &[&str] = &[
     "/api/health",
-    // Bootstrap probe: the TokenGate UI hits this before any token exists to
-    // decide which sign-in flow to show. Handler enforces loopback + zero-tokens
-    // itself, so leaving it open in middleware is safe.
     "/api/auth/bootstrap",
-    // Sign-in / sign-up / sign-up-status / sign-out: the browser hits these
-    // before (or to clear) a session cookie. Handlers validate credentials
-    // themselves. NOTE: `/me` and `/change_password` are deliberately NOT
-    // open — they need the cookie→identity chain to run so the handler can
-    // read `req.extensions().get::<AuthIdentity>()`. Opening them here would
-    // make `/me` always return "not signed in" even with a valid cookie.
     "/api/auth/web/signin",
     "/api/auth/web/signup",
     "/api/auth/web/signup_status",
@@ -302,16 +252,8 @@ const AUTH_OPEN_PATHS: &[&str] = &[
     "/api/hooks/config-source",
 ];
 
-/// Tool name inside the `/api/v1/` namespace that the bootstrap window is
-/// allowed to invoke. Anything else requires a real token. MUST name a real
-/// registered tool — the `auth.token` domain rename made the old
-/// `auth.token_create` name dangle, silently breaking first-token minting on a
-/// fresh daemon (`bootstrap_tool_is_a_real_tool` guards against a re-break).
 const BOOTSTRAP_ALLOWED_TOOL: &str = "/api/v1/auth.token.create";
 
-/// Operator-login tool path, allowed unauthenticated from loopback (see
-/// `require_auth`). Login mints a session, so it can't require one; the handler
-/// self-validates + throttles. MUST name the real registered `auth.login` tool.
 const LOGIN_TOOL_PATH: &str = "/api/v1/auth.login";
 
 const AUTH_REQUIRED_PATHS: &[&str] = &["/docs.json"];
@@ -326,12 +268,6 @@ fn is_api_path(path: &str) -> bool {
 
 use utils::hash::sha256_hex;
 
-/// Extract a single named cookie value from the request's `Cookie:` headers.
-/// HTTP/1.1 sends a single `Cookie:` header with `name=val; name=val` pairs;
-/// HTTP/2 may split into multiple individual `cookie:` headers (RFC 9113 §8.2.3,
-/// "cookie pair concatenation"). We must walk all of them — `headers().get`
-/// returns only the first, so reading a single header silently loses any
-/// cookie that wasn't first on the wire.
 fn extract_cookie<'a>(req: &'a Request, name: &str) -> Option<&'a str> {
     for hv in req.headers().get_all(axum::http::header::COOKIE) {
         let Ok(header) = hv.to_str() else { continue };
@@ -608,18 +544,12 @@ pub(crate) fn caller_from_token(token: &str) -> Option<contract::CallerIdentity>
 
 pub const LOCAL_LOGIN_SETTING: &str = "auth.local_login_enabled";
 
-/// Read the local-login toggle. Defaults to ENABLED when unset or on any DB
-/// error — losing local login by accident (e.g. a transient DB blip) would be a
-/// worse failure than leaving the loopback path open on a host the operator
-/// already controls.
 fn local_login_enabled() -> bool {
     db::open_default()
         .ok()
         .is_none_or(|c| local_login_enabled_with(&c))
 }
 
-/// Pure read of the toggle from a connection (testable). Any value other than
-/// the literal `"false"` — including unset — is treated as enabled.
 fn local_login_enabled_with(conn: &db::Conn) -> bool {
     db::settings::get(conn, LOCAL_LOGIN_SETTING)
         .ok()
@@ -627,17 +557,10 @@ fn local_login_enabled_with(conn: &db::Conn) -> bool {
         .is_none_or(|v| v != "false")
 }
 
-/// Pure path/peer predicate: is this the login tool over loopback? Split from
-/// the toggle read so the routing decision is unit-testable without a DB.
 fn loopback_login_path(path: &str, peer: SocketAddr) -> bool {
     path == LOGIN_TOOL_PATH && peer.ip().is_loopback()
 }
 
-/// `auth.login` is reachable unauthenticated ONLY from loopback, and only while
-/// local login is enabled: login mints a session so it can't require one, and
-/// the handler self-validates + throttles on `127.0.0.1` (the local-operator
-/// bucket). Remote login uses the open `/api/auth/web/signin` route, which
-/// throttles per real client IP.
 fn loopback_login_allowed(path: &str, peer: SocketAddr) -> bool {
     loopback_login_path(path, peer) && local_login_enabled()
 }
@@ -652,8 +575,6 @@ fn bootstrap_allowed(path: &str, peer: SocketAddr) -> bool {
     bootstrap_allowed_with(&conn, path, peer)
 }
 
-/// Pure decision function for `bootstrap_allowed`. The path/peer guards
-/// remain in the wrapper above so this fn only handles the DB-side check.
 fn bootstrap_allowed_with(conn: &db::Conn, path: &str, peer: SocketAddr) -> bool {
     if !peer.ip().is_loopback() || path != BOOTSTRAP_ALLOWED_TOOL {
         return false;
@@ -785,19 +706,13 @@ pub async fn require_auth(mut req: Request, next: Next) -> Response {
     (StatusCode::UNAUTHORIZED, "auth required").into_response()
 }
 
-/// Prefix under which `/api/v1/<tool_name>` is mounted. The role gate parses
-/// the tool name off the tail of the path.
 const TOOLS_PREFIX: &str = "/api/v1/";
 
-/// Extract the tool name from a `/api/v1/<name>` path, if any. Returns None
-/// for non-tools paths or the bare `/api/v1/` prefix with no name.
 fn tool_name_from_path(path: &str) -> Option<&str> {
     let rest = path.strip_prefix(TOOLS_PREFIX)?;
     if rest.is_empty() {
         return None;
     }
-    // Tool names live in a single path segment; if anything trails a `/` we
-    // ignore it (no current tool registers a multi-segment name).
     Some(rest.split('/').next().unwrap_or(rest))
 }
 
@@ -822,10 +737,6 @@ pub async fn require_tool_role(req: Request, next: Next) -> Response {
     };
     let mut req = req;
     let mut decision = refuse_unbound_if(unbound, &path, check(header_peer));
-    // Every refusal buffers under the same cap, so an oversize body draws the
-    // same 413 whether the tool is unknown or forbidden. The handler also takes
-    // the peer from a top-level body field (how MCP-stdio forwards), which can
-    // only turn an unknown name into a forwarded call.
     if !header_peer && decision != ToolRoleCheck::Pass {
         let (parts, body) = req.into_parts();
         let Ok(bytes) = axum::body::to_bytes(body, TOOL_BODY_LIMIT).await else {
@@ -843,14 +754,11 @@ pub async fn require_tool_role(req: Request, next: Next) -> Response {
             contract::refusal::deny(&tool, &format!("requires role '{required}'")),
         )
             .into_response(),
-        // Below admin, an unknown name is refused exactly like a forbidden one
-        // so a caller cannot enumerate which tools exist.
         ToolRoleCheck::NotFound { tool } if below_admin(caller_role.as_deref()) => (
             StatusCode::FORBIDDEN,
             contract::refusal::deny(&tool, "unknown tool"),
         )
             .into_response(),
-        // Same body the registry's own unknown-tool 404 returns.
         ToolRoleCheck::NotFound { tool } => (
             StatusCode::NOT_FOUND,
             axum::Json(
@@ -862,11 +770,8 @@ pub async fn require_tool_role(req: Request, next: Next) -> Response {
     }
 }
 
-/// The `/api/v1/*` `DefaultBodyLimit`, which sits inside this layer and so
-/// does not bound a body buffered here.
 const TOOL_BODY_LIMIT: usize = 4 * 1024 * 1024;
 
-/// True when a tool-call body carries a non-blank top-level peer selector.
 #[derive(serde::Deserialize)]
 #[serde(untagged)]
 enum TopLevelField {
@@ -884,9 +789,6 @@ fn body_names_peer(body: &[u8]) -> bool {
         .unwrap_or(false)
 }
 
-/// Pure decision function for `require_tool_role`. Split out so the branching
-/// logic is testable without spinning up an axum middleware harness — axum
-/// 0.8 made `Next::new` private, so we can't fabricate one in a unit test.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum ToolRoleCheck {
     Pass,
@@ -899,20 +801,8 @@ pub(crate) enum ToolRoleCheck {
     },
 }
 
-/// Non-`/api/v1/*` routes gated to a fixed role, keyed by exact path.
-/// `/api/subscribe/fleet-update` streams the same live host/version/update-status
-/// data `system.update.status` reports, so it needs the same admin bar rather
-/// than falling open under bare `require_auth`. The role is hardcoded here
-/// rather than looked up via `system.update.status`'s own required role —
-/// that tool is read-shaped and defaults to `"any"`, which would make this
-/// gate a no-op.
 const EXTRA_PATH_ROLES: &[(&str, &str)] = &[("/api/subscribe/fleet-update", "admin")];
 
-/// REST role decision. The raw path is still percent-encoded while the router
-/// decodes its `{name}` segment, so the lookup runs on the decoded name — the
-/// same string the registry will dispatch. An unregistered name is refused
-/// rather than falling open to "any", unless the request names a peer (header
-/// or body `peer`) that gates it itself.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct GrantedCaller<'a> {
     pub role: Option<&'a str>,
@@ -960,9 +850,6 @@ fn refuse_unbound_if(unbound: bool, path: &str, decision: ToolRoleCheck) -> Tool
     }
 }
 
-/// A token with no bound user has no role a demotion could cap, so its stored
-/// role is never honoured for role-gated tools. The first-token bootstrap
-/// window authenticates as `AuthKind::Bootstrap`, not as an unbound token.
 pub(crate) fn refuse_unbound(path: &str, decision: ToolRoleCheck) -> ToolRoleCheck {
     if decision != ToolRoleCheck::Pass {
         return decision;
@@ -985,9 +872,6 @@ fn role_decision(
     if required == "any" {
         return ToolRoleCheck::Pass;
     }
-    // `authorize` combines the role hierarchy with the `can_mutate` opt-in:
-    // a non-admin identity holding it may invoke DATA_MUTATION tools that
-    // require admin, but never control-plane admin tools.
     let is_data_mutation = dispatch::tool_roles::is_data_mutation(tool);
     if dispatch::tool_roles::authorize(
         dispatch::tool_roles::CallerGrant::new(caller_role.unwrap_or(""), can_mutate),
@@ -1008,12 +892,6 @@ pub(crate) fn below_admin(caller_role: Option<&str>) -> bool {
     )
 }
 
-/// Role gate for the HTTP MCP endpoint (`/api/mcp`). That single route hides
-/// the tool name inside the JSON-RPC body, so the path-keyed
-/// `require_tool_role` layer can't see it — the MCP `tools/call` path re-applies
-/// the role decision by tool name before dispatching in-process. The name
-/// arrives as JSON (nothing to decode), and an unknown one falls open because
-/// MCP also proxies federated servers' tools.
 pub(crate) fn mcp_tool_role_allows(
     tool: &str,
     caller_role: Option<&str>,
@@ -1043,8 +921,6 @@ pub(crate) fn tool_role_allows(
 mod tests {
     use super::*;
 
-    // ── skip_body ─────────────────────────────────────────────────────────────
-
     #[test]
     fn skip_body_matches_prefix() {
         assert!(skip_body("/docs.json"));
@@ -1055,11 +931,9 @@ mod tests {
 
     #[test]
     fn skip_body_exact_prefix_not_matches_shorter() {
-        assert!(!skip_body("/api/open")); // shorter than the registered prefix
+        assert!(!skip_body("/api/open"));
         assert!(!skip_body("/api"));
     }
-
-    // ── skip_log ──────────────────────────────────────────────────────────────
 
     #[test]
     fn skip_log_matches_known_prefixes() {
@@ -1074,12 +948,6 @@ mod tests {
         assert!(!skip_log("/api/sessions"));
     }
 
-    // ── format_body ───────────────────────────────────────────────────────────
-
-    // ── request/response logging levels + body scrubbing ────────────────
-
-    /// The routine pair must NOT be INFO. It was, and it made 28,016 of
-    /// 41,963 lines in an 8 MB window of the real daemon log — 67% noise.
     #[test]
     fn the_routine_request_pair_is_not_logged_at_info() {
         let src = include_str!("middleware.rs");
@@ -1102,14 +970,10 @@ mod tests {
         );
     }
 
-    /// CONTROL for the body logging: a login body carries a plaintext
-    /// password, and it must not survive the path from body to log line.
     #[test]
     fn a_password_in_a_logged_body_is_scrubbed() {
         let raw = Bytes::from(r#"{"username":"scott","password":"hunter2-real-secret"}"#);
         let formatted = format_body(&raw);
-        // format_body alone does NOT scrub — the writer does. Assert the
-        // composition, which is what actually reaches the file.
         assert!(
             formatted.contains("hunter2-real-secret"),
             "precondition: the formatter passes the body through verbatim"
@@ -1148,7 +1012,6 @@ mod tests {
         let pretty = serde_json::json!({"key": "value", "n": 42});
         let bytes = Bytes::from(serde_json::to_string_pretty(&pretty).unwrap());
         let result = format_body(&bytes);
-        // compact JSON has no newlines
         assert!(!result.contains('\n'), "should be compact: {result}");
         assert!(result.contains("\"key\""), "should contain key: {result}");
     }
@@ -1165,8 +1028,6 @@ mod tests {
         let result = format_body(&bytes);
         assert!(result.contains("bytes binary"), "got: {result}");
     }
-
-    // ── tool_name_from_path ───────────────────────────────────────────────────
 
     #[test]
     fn tool_name_from_path_extracts_single_segment() {
@@ -1211,10 +1072,6 @@ mod tests {
 
     #[test]
     fn bootstrap_tool_is_a_real_registered_tool() {
-        // BOOTSTRAP_ALLOWED_TOOL must name a tool that actually exists, else the
-        // bootstrap window can't mint the first token on a fresh daemon. The
-        // `auth.token` domain rename once left this dangling at the stale
-        // `auth.token_create`; this guard makes such a rename fail loudly.
         let name = tool_name_from_path(BOOTSTRAP_ALLOWED_TOOL)
             .expect("BOOTSTRAP_ALLOWED_TOOL must be a /api/v1/<tool> path");
         assert!(
@@ -1227,14 +1084,6 @@ mod tests {
     fn tool_name_from_path_returns_none_for_bare_prefix() {
         assert!(tool_name_from_path("/api/v1/").is_none());
     }
-
-    // ── check_tool_role (pure decision) ───────────────────────────────────────
-    //
-    // The middleware itself is a thin wrapper over `check_tool_role`. Testing
-    // the pure function gives full branch coverage without an axum harness
-    // (Next::new is private in 0.8) and without depending on the global
-    // tool_roles map — we install our own keys and inspect what survived
-    // first-call-wins.
 
     #[test]
     fn only_admin_may_set_refusal_detail() {
@@ -1276,8 +1125,6 @@ mod tests {
             ),
             ToolRoleCheck::Pass
         );
-        // Bare /api/v1/ with no name is non-routable; treat as pass and
-        // let the registry's own 404 handle it downstream.
         assert_eq!(
             check_tool_role(
                 "/api/v1/",
@@ -1318,7 +1165,6 @@ mod tests {
             ),
             not_found
         );
-        // A peer-only tool is unknown here; the named peer gates it.
         assert_eq!(
             check_tool_role(
                 "/api/v1/__no_such_tool__",
@@ -1403,7 +1249,6 @@ mod tests {
                 "{path}"
             );
         }
-        // Decoded once, a double-encoded name is a different, unknown name.
         assert_eq!(
             check_tool_role(
                 "/api/v1/check_tool_role_test%252Eadmin_only",
@@ -1430,11 +1275,8 @@ mod tests {
         );
     }
 
-    // ── sha256_hex ────────────────────────────────────────────────────────────
-
     #[test]
     fn sha256_hex_empty_input_matches_known_digest() {
-        // Known empty-string sha256 (RFC 4648 vector).
         assert_eq!(
             sha256_hex(b""),
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
@@ -1448,19 +1290,13 @@ mod tests {
         assert!(h.chars().all(|c| c.is_ascii_hexdigit()));
     }
 
-    // ── is_open_path / is_api_path ────────────────────────────────────────────
-
     #[test]
     fn is_open_path_matches_known_open_prefixes() {
         assert!(is_open_path("/api/health"));
         assert!(is_open_path("/api/auth/web/signin"));
         assert!(is_open_path("/api/auth/web/signup"));
         assert!(is_open_path("/api/auth/web/signup_status"));
-        // `/me` is deliberately NOT open — the cookie middleware must run
-        // and resolve the session identity, otherwise the handler returns 401.
         assert!(!is_open_path("/api/auth/web/me"));
-        // Old top-level paths must NOT be open — they were moved under /web/
-        // 2026-06-07 to disambiguate from the `auth.login` orca-tool surface.
         assert!(!is_open_path("/api/auth/signin"));
         assert!(is_open_path("/api/auth/bootstrap"));
     }
@@ -1496,8 +1332,6 @@ mod tests {
         assert!(!is_api_path("/"));
     }
 
-    // ── extract_cookie / extract_bearer ───────────────────────────────────────
-
     fn req_with_headers(headers: &[(&str, &str)]) -> Request {
         let mut b = Request::builder().uri("/api/x");
         for (k, v) in headers {
@@ -1526,7 +1360,6 @@ mod tests {
 
     #[test]
     fn extract_cookie_returns_none_when_header_is_not_utf8() {
-        // Build a header value with raw non-UTF-8 bytes via try_from.
         let mut r = Request::builder().uri("/x").body(Body::empty()).unwrap();
         r.headers_mut().insert(
             axum::http::header::COOKIE,
@@ -1537,7 +1370,6 @@ mod tests {
 
     #[test]
     fn extract_cookie_returns_none_for_malformed_segment() {
-        // Segment without an `=` is skipped — not split_once-able.
         let r = req_with_headers(&[("cookie", "noequals; orca_session=hit")]);
         assert_eq!(extract_cookie(&r, SESSION_COOKIE), Some("hit"));
     }
@@ -1565,9 +1397,6 @@ mod tests {
         let r = req_with_headers(&[]);
         assert_eq!(extract_bearer(&r), None);
     }
-
-    // ── DB-bound helpers (try_session_auth_with / try_token_auth_with /
-    //    bootstrap_allowed_with) — driven against a tempdir-backed DB ──────────
 
     use tempfile::TempDir;
 
@@ -1671,7 +1500,6 @@ mod tests {
     fn try_session_auth_with_rejects_expired_session() {
         let (_d, c) = test_db();
         let uid = insert_user(&c, "member");
-        // Past expiry — now > expires_at.
         let past = utils::time::now()
             .minus(std::time::Duration::from_hours(1))
             .to_rfc3339();
@@ -1681,8 +1509,6 @@ mod tests {
 
     #[test]
     fn try_session_auth_with_accepts_session_when_expiry_unparseable() {
-        // Garbage expires_at string → DateTime::parse_from_rfc3339 returns Err
-        // → the `if let Ok` guard is false → we fall through to issue identity.
         let (_d, c) = test_db();
         let uid = insert_user(&c, "member");
         let sid = insert_session(&c, &uid, "not-an-rfc3339-date");
@@ -1716,9 +1542,6 @@ mod tests {
 
     #[test]
     fn caller_from_token_with_resolves_issuing_user() {
-        // mcp-serve ORCA_TOKEN path: a valid admin token bound to a replicated
-        // user resolves to that user's CallerIdentity so peer-dispatch can mint
-        // a signed caller token.
         let (_d, c) = test_db();
         let uid = insert_user(&c, "admin");
         let token = "orca_admin_plaintext";
@@ -1766,8 +1589,6 @@ mod tests {
 
     #[test]
     fn caller_from_token_with_none_when_token_has_no_user() {
-        // A legacy/local token with NULL user_id cannot present a caller
-        // identity — it must not silently escalate to host-admin here.
         let (_d, c) = test_db();
         let token = "userless_token";
         let hash = sha256_hex(token.as_bytes());
@@ -1837,8 +1658,6 @@ mod tests {
 
     #[test]
     fn try_token_auth_with_accepts_token_with_unparseable_expiry() {
-        // expires_at present but not parseable → `if let Ok(when)` is false →
-        // the chain shortcircuits and we issue identity.
         let (_d, c) = test_db();
         let token = "weird_expiry_token";
         let hash = sha256_hex(token.as_bytes());
@@ -1861,7 +1680,6 @@ mod tests {
     #[test]
     fn bootstrap_allowed_with_requires_loopback_peer() {
         let (_d, c) = test_db();
-        // Non-loopback IPv4 — rejected before DB touched.
         let peer: SocketAddr = "10.0.0.1:12345".parse().unwrap();
         assert!(!bootstrap_allowed_with(&c, BOOTSTRAP_ALLOWED_TOOL, peer));
     }
@@ -1888,23 +1706,17 @@ mod tests {
         assert!(!bootstrap_allowed_with(&c, BOOTSTRAP_ALLOWED_TOOL, peer));
     }
 
-    // ── loopback login allowance + local-login toggle ─────────────────────────
-
     #[test]
     fn loopback_login_path_true_only_for_login_tool_over_loopback() {
         let lo: SocketAddr = "127.0.0.1:12345".parse().unwrap();
         assert!(loopback_login_path(LOGIN_TOOL_PATH, lo));
-        // Wrong tool path over loopback → false.
         assert!(!loopback_login_path("/api/v1/system.update", lo));
-        // Login tool but not loopback → false (remote uses web signin).
         let remote: SocketAddr = "10.0.0.1:12345".parse().unwrap();
         assert!(!loopback_login_path(LOGIN_TOOL_PATH, remote));
     }
 
     #[test]
     fn login_tool_path_names_a_real_tool() {
-        // Guards against a domain/verb rename silently dangling the const the
-        // way the auth.token rename broke bootstrap minting.
         let name = tool_name_from_path(LOGIN_TOOL_PATH).expect("parses to a tool name");
         assert!(
             dispatch::required_role(name).is_some(),
@@ -1915,17 +1727,12 @@ mod tests {
     #[test]
     fn local_login_defaults_enabled_and_toggles_off_only_on_false() {
         let (_d, c) = test_db();
-        // Unset → enabled by default.
         assert!(local_login_enabled_with(&c));
-        // Explicit "false" → disabled.
         db::settings::set(&c, LOCAL_LOGIN_SETTING, "false").unwrap();
         assert!(!local_login_enabled_with(&c));
-        // Anything else (e.g. "true") → enabled.
         db::settings::set(&c, LOCAL_LOGIN_SETTING, "true").unwrap();
         assert!(local_login_enabled_with(&c));
     }
-
-    // ── format_body large-payload truncation ──────────────────────────────────
 
     #[test]
     fn format_body_truncates_oversized_json() {
@@ -1942,14 +1749,6 @@ mod tests {
         let out = format_body(&bytes);
         assert!(out.contains("bytes total]"), "got: {out}");
     }
-
-    // ── collect_body / log_requests via a real Router ─────────────────────────
-    //
-    // We route through a real axum Router because `Next` cannot be fabricated
-    // in axum 0.8. The handler returns 200 with a body so the response-path
-    // branches in log_requests are exercised too. We toggle the TRACE branch
-    // by using `tracing::subscriber::with_default` to install a TRACE-enabled
-    // collector — without that, log_requests falls through the INFO branches.
 
     use axum::http::Request as AxumReq;
     use tower::ServiceExt;
@@ -2021,8 +1820,6 @@ mod tests {
 
     #[tokio::test]
     async fn log_requests_info_branch_passes_through_request() {
-        // No TRACE subscriber → falls into the INFO branches that skip body
-        // capture.
         let req = AxumReq::builder()
             .method("POST")
             .uri("/api/echo")
@@ -2031,7 +1828,6 @@ mod tests {
             .unwrap();
         let resp = log_router().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        // Correlation-Id header roundtrips even on the INFO branch.
         assert!(resp.headers().get(CORRELATION_ID_HEADER).is_some());
     }
 
@@ -2052,7 +1848,6 @@ mod tests {
 
     #[tokio::test]
     async fn log_requests_skips_skip_log_paths_silently() {
-        // /docs.json matches skip_body; the request still routes successfully.
         let req = AxumReq::builder()
             .method("GET")
             .uri("/docs.json")
@@ -2064,13 +1859,11 @@ mod tests {
 
     #[tokio::test]
     async fn log_requests_trace_branch_captures_and_replays_body() {
-        // Install a TRACE-enabled subscriber so the at_trace branch fires
-        // and exercises collect_body + body replay in both directions.
         let subscriber = tracing_subscriber::fmt()
             .with_max_level(tracing::Level::TRACE)
             .with_test_writer()
             .finish();
-        tracing::subscriber::with_default(subscriber, || ()); // no-op; we set per-call below
+        tracing::subscriber::with_default(subscriber, || ());
 
         let _guard = tracing::subscriber::set_default(
             tracing_subscriber::fmt()
@@ -2090,7 +1883,6 @@ mod tests {
         let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
             .await
             .unwrap();
-        // Body replay round-trips the JSON intact.
         assert_eq!(&bytes[..], br#"{"key":"value"}"#);
     }
 
@@ -2102,7 +1894,6 @@ mod tests {
                 .with_test_writer()
                 .finish(),
         );
-        // /docs.json matches skip_body on the trace branch.
         let req = AxumReq::builder()
             .method("GET")
             .uri("/docs.json")
@@ -2120,9 +1911,6 @@ mod tests {
                 .with_test_writer()
                 .finish(),
         );
-        // Construct a path that's traceable (not in SKIP_LOG) but matches
-        // SKIP_BODY (e.g. /api/specs/*). We don't have that route registered,
-        // so register one inline.
         let router = axum::Router::new()
             .route(
                 "/api/specs/x",
@@ -2137,8 +1925,6 @@ mod tests {
         let resp = router.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
     }
-
-    // ── require_auth (end-to-end via Router) ──────────────────────────────────
 
     fn auth_router() -> axum::Router {
         axum::Router::new()
@@ -2176,7 +1962,6 @@ mod tests {
 
     #[tokio::test]
     async fn require_auth_returns_401_when_no_credentials() {
-        // Closed path, no cookie, no bearer, non-loopback peer → 401.
         let mut req = AxumReq::builder()
             .uri("/api/agents")
             .body(Body::empty())
@@ -2187,10 +1972,6 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     }
 
-    /// RAII guard that clears the thread-local DB-path override on drop —
-    /// including on a panicking `.await.unwrap()`. Without this, a failed
-    /// assertion leaks the override onto the shared test-runner thread and
-    /// poisons every later test that lands on it (silent wrong-db reads).
     struct DbPathGuard(std::path::PathBuf);
     impl Drop for DbPathGuard {
         fn drop(&mut self) {
@@ -2204,13 +1985,8 @@ mod tests {
         }
     }
 
-    /// Wire a thread-local DB path so `db::open_default()` returns our
-    /// temp-dir-backed connection for the duration of the test. The returned
-    /// guard clears the override on drop, so no test can leak it.
     fn override_default_db(dir: &TempDir) -> DbPathGuard {
         let path = dir.path().join("orca.db");
-        // Materialize the schema by opening once before we install the override
-        // — the override path is the same file open_default() will reach.
         drop(db::open_unencrypted(&path).unwrap());
         db::set_thread_db_path(Some(path.to_str().unwrap()));
         DbPathGuard(path)
@@ -2240,8 +2016,6 @@ mod tests {
     async fn require_auth_with_invalid_cookie_falls_through_to_401() {
         let dir = tempfile::tempdir().unwrap();
         let _db_guard = override_default_db(&dir);
-        // Cookie present but session id unknown → try_session_auth None →
-        // no bearer → no loopback peer → 401.
         let req = AxumReq::builder()
             .uri("/api/agents")
             .header("cookie", format!("{SESSION_COOKIE}=ghost"))
@@ -2333,7 +2107,6 @@ mod tests {
         assert!(token_ident(&conn, token, utils::time::now()).is_none());
         assert_eq!(call().await.unwrap().status(), StatusCode::UNAUTHORIZED);
 
-        // An admin row that outlives the demotion is still capped per request.
         insert_token_for_user(&conn, "admin", &sha256_hex(token.as_bytes()), Some(&uid));
         let ident = token_ident(&conn, token, utils::time::now()).unwrap();
         assert_eq!(ident.role, "read-only");
@@ -2378,8 +2151,6 @@ mod tests {
     async fn require_auth_with_loopback_peer_and_zero_tokens_bootstrap_passes() {
         let dir = tempfile::tempdir().unwrap();
         let _db_guard = override_default_db(&dir);
-        // Loopback peer, zero tokens in DB, path = BOOTSTRAP_ALLOWED_TOOL →
-        // bootstrap_allowed returns true → identity = Bootstrap/admin → pass.
         let router = axum::Router::new()
             .route(
                 "/api/v1/auth.token.create",
@@ -2399,8 +2170,6 @@ mod tests {
 
     #[tokio::test]
     async fn require_auth_accepts_loopback_token_fast_path() {
-        // Install a loopback token, then send it. The handler short-circuits
-        // before any DB lookup.
         auth::loopback_token::set_for_tests("x-lb-fixture".into());
         let req = AxumReq::builder()
             .uri("/api/agents")
@@ -2408,9 +2177,6 @@ mod tests {
             .body(Body::empty())
             .unwrap();
         let resp = auth_router().oneshot(req).await.unwrap();
-        // If another test set the loopback first, the comparison fails and we
-        // get 401. In that case the fast-path branch is still exercised; we
-        // just can't assert success.
         if auth::loopback_token::get() == Some("x-lb-fixture") {
             assert_eq!(resp.status(), StatusCode::OK);
         }
@@ -2418,13 +2184,8 @@ mod tests {
 
     #[test]
     fn check_tool_role_admin_branches() {
-        // Best-effort install; first-call-wins across the test binary.
         dispatch::tool_roles::install([("check_tool_role_test.admin_only", "admin")]);
         if dispatch::tool_roles::required_role("check_tool_role_test.admin_only") != "admin" {
-            // Another test owned the global before us; can't drive the admin
-            // branches deterministically. Pure-function correctness for the
-            // admin paths is still covered via tool_roles::satisfies in
-            // tool_roles.rs.
             return;
         }
         let path = "/api/v1/check_tool_role_test.admin_only";
@@ -2467,10 +2228,6 @@ mod tests {
                 required: "admin"
             }
         );
-        // The `can_mutate` opt-in must NOT unlock this tool: it is admin-gated
-        // but NOT registered as a data mutation (the mutation table has no
-        // entry for it), so a mutate-opted member is still Forbidden. Guards
-        // the opt-in from reaching control-plane admin.
         assert_eq!(
             check_tool_role(
                 path,
@@ -2535,8 +2292,6 @@ mod tests {
         dispatch::tool_roles::remove_plugin_tools([tool]);
     }
 
-    /// A plugin unit provider exposing one mutating action, the shape of the
-    /// docker `stack` kind's `fix`/`label_volumes`/`edit`.
     struct StackProvider;
 
     impl contract::unit::UnitProvider for StackProvider {

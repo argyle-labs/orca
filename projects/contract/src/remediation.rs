@@ -1,12 +1,3 @@
-//! How to unblock something orca cannot do on its own.
-//!
-//! A tool that hits a wall (no official API, a missing grant, a host setting
-//! only the operator can flip) answers with a [`Remediation`]: either an
-//! [`Automatic`](Remediation::Automatic) tool call orca can run, or
-//! [`ManualSteps`] for the operator. It rides on [`OrcaError::remediation`] so
-//! every surface carries it intact: REST as the JSON error body, MCP as
-//! `structuredContent`, the CLI as numbered steps.
-
 use std::fmt;
 
 use schemars::JsonSchema;
@@ -134,7 +125,6 @@ impl ManualSteps {
         }
     }
 
-    /// Append a step; `command`/`file`/`verify` then apply to it.
     #[must_use]
     pub fn step(mut self, title: impl Into<String>, detail: impl Into<String>) -> Self {
         self.steps.push(ManualStep {
@@ -262,7 +252,6 @@ impl From<ManualSteps> for Remediation {
     }
 }
 
-/// Renders for a terminal: numbered steps, indented specifics.
 impl fmt::Display for Remediation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -332,8 +321,6 @@ impl fmt::Display for Remediation {
     }
 }
 
-/// Output field a successful call uses to carry follow-up [`Remediation`]
-/// (e.g. a create that left out a root-only setting).
 pub const ACTION_REQUIRED_FIELD: &str = "actionRequired";
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]

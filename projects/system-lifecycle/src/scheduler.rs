@@ -10,18 +10,12 @@ use utils::time::{self, Timestamp};
 
 use system::periodic;
 
-/// How often the scheduler wakes to check what's due. Cron expressions
-/// in the config store have minute resolution, so 60s is the right
-/// cadence.
 const TICK_INTERVAL: Duration = Duration::from_mins(1);
 
-/// The schedule row payload, as stored in `config_rows.json`.
 #[derive(Debug, Clone, Deserialize)]
 struct ScheduleRow {
-    /// Canonical tool name to invoke, e.g. `"host.backup.run"`.
     job: String,
     cron: String,
-    /// Optional input to the tool. If omitted, dispatches with `{}`.
     #[serde(default)]
     args: Option<JsonAny>,
 }
@@ -109,8 +103,6 @@ async fn dispatch_as_owner(
     Ok(())
 }
 
-/// Spawn the scheduler. Returns the periodic-loop handle; daemon should
-/// drop it ("leak it") for the lifetime of the process.
 #[must_use]
 pub fn spawn(ctx: Arc<ToolCtx>) -> tokio::task::JoinHandle<()> {
     let daemon_start = time::now();
@@ -135,8 +127,6 @@ async fn tick(ctx: &ToolCtx, daemon_start: Timestamp) -> Result<()> {
     let now = time::now();
 
     for row in rows {
-        // Replicas are read-only mirrors of another host's schedules —
-        // the owning host runs them.
         if row.is_replica {
             continue;
         }
@@ -162,9 +152,6 @@ async fn tick(ctx: &ToolCtx, daemon_start: Timestamp) -> Result<()> {
             continue;
         }
 
-        // Dispatch. The periodic primitive records *this* tick's outcome
-        // under `scheduler.run`; the dispatched job records its own row
-        // under its canonical name so `schedule status` can show both.
         let args = parsed
             .args
             .unwrap_or_else(|| JsonAny(serde_json::json!({})));
@@ -183,9 +170,6 @@ async fn tick(ctx: &ToolCtx, daemon_start: Timestamp) -> Result<()> {
             info!("[scheduler] {job_name}: ok");
         }
 
-        // Best-effort: record the dispatched job's run so `schedule status`
-        // shows last-run/outcome under the job's canonical name (not the
-        // scheduler's own loop).
         if let Ok(conn) = db::open_default() {
             drop(db::scheduler_runs::record(
                 &conn,
@@ -235,8 +219,6 @@ mod tests {
 
     #[test]
     fn is_due_returns_false_for_recently_run_job() {
-        // Schedule math (no DB): a job that fires hourly, with baseline = now,
-        // should not be due within the same minute.
         let schedule = Schedule::parse("@hourly").unwrap();
         let now = time::now();
         assert!(!schedule.is_due(now, now));

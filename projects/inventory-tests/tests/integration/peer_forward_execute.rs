@@ -1,8 +1,3 @@
-//! A gated verb executes on the peer by default; a `dryRun` call plans locally
-//! and never forwards. The forwarded args keep `execute: true` so an older
-//! peer, whose gate still plans by default, applies too. A dry run of a
-//! dry-run-aware verb forwards `dryRun` with its apply opt-ins cleared.
-
 use std::sync::{Arc, Mutex};
 use utils::json::JsonRpcValue;
 
@@ -153,7 +148,6 @@ async fn config_reads_refuse_a_member_without_naming_a_role() {
 async fn an_ungated_verb_forwards_without_execute() {
     let (ctx, spy) = peered_ctx(serde_json::json!({ "rows": [] }));
 
-    // Only the forwarded args matter; the canned reply need not decode.
     drop(dispatch::dispatch("service.instance.list", serde_json::json!({}), &ctx).await);
 
     let calls = spy.calls.lock().unwrap();
@@ -166,9 +160,6 @@ async fn an_ungated_verb_forwards_without_execute() {
     drop(calls);
 }
 
-/// `plugin.create action=invoke` is the mesh seam for peer-loaded plugin verbs.
-/// It is not generically gated (#802): a read verb runs without an outer
-/// `execute`, and the call is forwarded rather than planned locally.
 #[tokio::test]
 async fn plugin_create_invoke_runs_a_read_verb_without_execute() {
     let gated = dispatch::execute_gated_names();
@@ -193,8 +184,6 @@ async fn plugin_create_invoke_runs_a_read_verb_without_execute() {
     drop(calls);
 }
 
-/// A mutating plugin verb's own opt-in rides inside `args` untouched, so the
-/// plugin's gate (not orca's) decides between plan and apply.
 #[tokio::test]
 async fn plugin_create_invoke_forwards_the_inner_args_verbatim() {
     let (ctx, spy) = peered_ctx(serde_json::json!({ "tool": "docker.stack_allow", "result": {} }));
@@ -219,8 +208,6 @@ async fn plugin_create_invoke_forwards_the_inner_args_verbatim() {
     drop(calls);
 }
 
-/// `install` still applies only on an explicit opt-in: without it the peer is
-/// asked for a plan (`execute: false`) and the plan decodes as the output.
 #[tokio::test]
 async fn plugin_create_install_without_execute_asks_the_peer_for_a_plan() {
     let (ctx, spy) = peered_ctx(serde_json::json!({
@@ -247,7 +234,6 @@ async fn plugin_create_install_without_execute_asks_the_peer_for_a_plan() {
     drop(calls);
 }
 
-/// Without a peer, `install` with no opt-in plans locally and touches nothing.
 #[tokio::test]
 async fn plugin_create_install_without_execute_plans_locally() {
     let cfg = Arc::new(contract::config::Config::sandboxed());
@@ -291,8 +277,6 @@ async fn plugin_create_install_with_execute_forwards_the_opt_in() {
     drop(calls);
 }
 
-/// A dry run of a dry-run-aware verb forwards `dryRun: true` for a current
-/// peer and cleared apply opt-ins for one that ignores `dryRun`.
 #[tokio::test]
 async fn a_dry_run_forwards_dry_run_and_neutralized_args() {
     let cases = [
@@ -311,7 +295,6 @@ async fn a_dry_run_forwards_dry_run_and_neutralized_args() {
     ];
     for (tool, args) in cases {
         let (ctx, spy) = peered_ctx(serde_json::json!({}));
-        // Only the forwarded args matter; the canned reply need not decode.
         drop(dispatch::dispatch(tool, args, &ctx).await);
 
         let calls = spy.calls.lock().unwrap();
@@ -330,8 +313,6 @@ async fn a_dry_run_forwards_dry_run_and_neutralized_args() {
     }
 }
 
-/// The plan is answered by the role check first: a non-admin gets neither a
-/// plan nor a forward.
 #[tokio::test]
 async fn plugin_create_dry_run_is_admin_only() {
     let (mut ctx, spy) = peered_ctx(serde_json::json!({}));

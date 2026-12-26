@@ -1,30 +1,10 @@
-//! Where a workload's published ports may bind.
-//!
-//! A bare `host_port:container_port` publish binds every host interface, so
-//! every core publish path resolves an explicit bind address here and refuses
-//! the ones that would widen exposure.
-
 use std::net::{IpAddr, Ipv4Addr};
 
 use utils::route::Routes;
 
 pub trait RoutesPublish {
-    /// The `host_ip:host_port:container_port` publish spec for a workload,
-    /// bound to the member's `lan_v4` address (else `lan_v6`). A bare
-    /// `host_port:container_port` binds every host interface, so this never
-    /// widens: no usable LAN route is an error, not a wildcard.
     fn publish_spec(&self, container_port: u16) -> Result<String, PublishError>;
 
-    /// `specs` (`[ip:]host_port:container_port[/proto]`, or a bare container
-    /// port) with every bind address made explicit. A spec that names an
-    /// address keeps it once [`check_publish`] accepts it; one that does not is
-    /// bound to this set's LAN address, never to every interface. Every
-    /// non-loopback address must be one of `host_addresses`, the target host's
-    /// own interface addresses.
-    ///
-    /// The `lan_v4` route's port pins the host port of the PRIMARY (first)
-    /// spec only. Every other spec keeps its own host port, and a bare
-    /// container port gets a runtime-chosen one.
     fn bind_publishes(
         &self,
         specs: &[String],
@@ -138,21 +118,15 @@ fn explicit_lan_ip(routes: &Routes) -> Option<IpAddr> {
         .and_then(|r| r.value.trim_matches(['[', ']']).parse().ok())
 }
 
-/// Where a published port may bind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PublishScope {
-    /// RFC 1918 or IPv6 ULA, outside the overlay ranges.
     Lan,
-    /// CGNAT `100.64.0.0/10` or the Tailscale ULA /48 ([`TAILSCALE_ULA`]).
     Overlay,
     Loopback,
 }
 
-/// The first three segments of Tailscale's ULA /48.
 pub const TAILSCALE_ULA: [u16; 3] = [0xfd7a, 0x115c, 0xa1e0];
 
-/// The scope `ip` belongs to, or `None` for an address no publish may use
-/// (public, link-local, unspecified, multicast, broadcast).
 #[must_use]
 pub fn scope_of(ip: IpAddr) -> Option<PublishScope> {
     let ip = ip.to_canonical();
@@ -219,7 +193,6 @@ pub enum PublishError {
     Unbound(String),
 }
 
-/// Validate `ip` as a publish bind address for `scope`.
 pub fn publish_bind(ip: IpAddr, scope: PublishScope) -> Result<IpAddr, PublishError> {
     let ip = ip.to_canonical();
     if ip.is_unspecified() {
@@ -243,7 +216,6 @@ pub fn publish_bind(ip: IpAddr, scope: PublishScope) -> Result<IpAddr, PublishEr
     }
 }
 
-/// A port or an inclusive port range (`8000-8010`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PortSpan {
     first: u16,
@@ -338,9 +310,6 @@ pub fn check_publish(spec: &str) -> Result<(), PublishError> {
     publish_bind(ip, scope_of(ip).unwrap_or(PublishScope::Lan)).map(|_| ())
 }
 
-/// A `127.0.0.1` twin of every non-loopback spec in `bound` (same ports and
-/// protocol), for a service whose same-host clients (a reverse proxy
-/// upstream) dial loopback.
 pub fn loopback_twins(bound: &[String]) -> Result<Vec<String>, PublishError> {
     let mut twins = Vec::new();
     for spec in bound {
@@ -360,7 +329,6 @@ pub fn loopback_twins(bound: &[String]) -> Result<Vec<String>, PublishError> {
     Ok(twins)
 }
 
-/// The host's first LAN-scope address, `lan_v4` before `lan_v6`.
 fn host_lan(host_addresses: &Routes) -> Option<IpAddr> {
     ["lan_v4", "lan_v6"].iter().find_map(|kind| {
         host_addresses
@@ -371,7 +339,6 @@ fn host_lan(host_addresses: &Routes) -> Option<IpAddr> {
     })
 }
 
-/// The parseable IP addresses among `routes`' values.
 fn addresses(routes: &Routes) -> Vec<IpAddr> {
     routes
         .iter()
@@ -380,8 +347,6 @@ fn addresses(routes: &Routes) -> Vec<IpAddr> {
         .collect()
 }
 
-/// True when `host_ip` is an unspecified address (`0.0.0.0`, `::`), which binds
-/// every interface. An empty or unparseable address is not a confirmed wildcard.
 #[must_use]
 pub fn is_wildcard_bind(host_ip: &str) -> bool {
     host_ip

@@ -9,34 +9,25 @@ use serde_json::{Value, json};
 use crate::verb_meta::schema_value;
 use contract::ups::{self, UpsConfigSetArgs, UpsQueryArgs};
 
-/// Canonical MCP/REST tool names. The CLI exposes these as `orca ups state` /
-/// `orca ups config` / `orca ups configure`.
 pub const STATE_TOOL: &str = "ups.state";
 pub const CONFIG_TOOL: &str = "ups.config";
 pub const CONFIGURE_TOOL: &str = "ups.configure";
 
-/// True iff `name` is one of the fixed UPS ops.
 #[must_use]
 pub fn ups_owns(name: &str) -> bool {
     name == STATE_TOOL || name == CONFIG_TOOL || name == CONFIGURE_TOOL
 }
 
-/// Static `(tool, required_role)` gating. `ups.configure` mutates a managed
-/// system (thresholds, kill-power) so it requires `admin`; the reads stay `any`.
 #[must_use]
 pub fn ups_role_pairs() -> Vec<(&'static str, &'static str)> {
     vec![(CONFIGURE_TOOL, "admin")]
 }
 
-/// The UPS ops that are data mutations (write against a managed system). Only
-/// `ups.configure` mutates.
 #[must_use]
 pub fn ups_mutation_names() -> Vec<&'static str> {
     vec![CONFIGURE_TOOL]
 }
 
-/// The three UPS ops as MCP `tools/list` entries, merged by
-/// [`crate::registry::mcp_definitions`].
 #[must_use]
 pub fn ups_mcp_defs() -> Vec<Value> {
     vec![
@@ -58,8 +49,6 @@ pub fn ups_mcp_defs() -> Vec<Value> {
     ]
 }
 
-/// Route a `ups.*` call back through [`contract::ups`]. Returns `None` when
-/// `name` isn't a UPS op (so the caller falls through).
 pub async fn ups_dispatch(name: &str, args: &Value) -> Option<Result<Value>> {
     match name {
         STATE_TOOL => Some(run_query(args, true).await),
@@ -91,7 +80,6 @@ async fn run_configure(args: &Value) -> Result<Value> {
     serde_json::to_value(&outcome).map_err(|e| anyhow::anyhow!("encode ups outcome: {e}"))
 }
 
-/// The top-level `orca ups` clap command (static — three subcommands).
 #[must_use]
 pub fn ups_cli_command() -> clap::Command {
     let provider_arg = clap::Arg::new("provider")

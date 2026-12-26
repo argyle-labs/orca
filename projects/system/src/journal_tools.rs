@@ -1,10 +1,3 @@
-//! `system.journal.read`: a typed, filtered read of the host's systemd journal.
-//!
-//! Every filter becomes one `--flag=value` argument to `journalctl -o json`,
-//! run through the core process runner with no shell, so no filter can name a
-//! path or smuggle another option. Messages pass through the logging redactor
-//! before they leave the host.
-
 use derive_tool::orca_tool;
 use plugin_toolkit::process::{Command, Output};
 use schemars::JsonSchema;

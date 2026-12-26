@@ -1,5 +1,3 @@
-//! MCP tool mapping registry — bridges orca tool names to external MCP server tools.
-
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension};
 
@@ -98,9 +96,6 @@ mod tests {
     #[test]
     fn crud() {
         let conn = test_conn().unwrap();
-        // Need a parent MCP server (FK constraint). The typed `mcp_servers`
-        // helpers now live in the `mcp` crate, so seed the still-resident
-        // `mcp_servers` table directly to keep db self-contained.
         conn.execute(
             "INSERT INTO mcp_servers (name, command, args, env, enabled)
              VALUES ('mcp', 'cmd', '[]', '{}', 1)",

@@ -1,29 +1,3 @@
-//! Plugin-side authoring surface for the out-of-process backup bridge — the
-//! inverse of the host proxies in `system::backup::proxy`.
-//!
-//! A plugin contributes a backup **KIND** (the WHAT axis — `vm` / `lxc` /
-//! `flash`) by implementing [`BackupKindPlugin`], or a backup **TARGET** (the
-//! WHERE axis — `nfs` / `smb` / `s3` / `pbs`) by implementing
-//! [`BackupTargetPlugin`]. The host proxy encodes each op's args into a
-//! `{invoke_prefix}.{op}` call; [`dispatch_kind_op`] / [`dispatch_target_op`]
-//! decode those args against the SAME [`wire`](crate::contract::backup::wire)
-//! structs the proxy encoded them with and route to the trait — so a plugin's
-//! `invoke` is one call to a dispatch fn here, never a hand-copied per-op match
-//! that drifts from the host.
-//!
-//! ## Sync by design
-//!
-//! The loader thunk is synchronous and the host proxy already offloads the
-//! heavy ops (`backup`/`restore`/`open`/…) onto a blocking pool, so these
-//! author methods are plain synchronous fns: do blocking I/O directly.
-//!
-//! ## Shared-filesystem model
-//!
-//! A loaded plugin runs as a subprocess on the SAME host. So a KIND writes its
-//! backup INTO the host-provided `payload_dir` and a TARGET returns a host-local
-//! root path from [`open`](BackupTargetPlugin::open); only small JSON metadata
-//! crosses the seam. No backup bytes are serialized over the wire.
-
 use std::path::Path;
 use utils::json::JsonRpcValue;
 
@@ -36,98 +10,59 @@ use crate::contract::backup::{
     BackupOutcome, BackupSchedule, Placement, Retention, TargetLocation,
 };
 
-/// One backup KIND, authored plugin-side. Mirrors the host's `BackupProvider`;
-/// the defaults match the host proxy's fallbacks so an author overrides only
-/// what the kind actually needs.
 pub trait BackupKindPlugin: Send + Sync {
-    /// Kind name (`"vm"`, `"lxc"`, `"flash"`). Must equal the `kind` the plugin
-    /// advertised in its `backup_kind` backend def.
     fn kind(&self) -> &str;
 
-    /// Human-facing title for listings. Defaults to the kind.
     fn title(&self) -> String {
         self.kind().to_owned()
     }
 
-    /// Instances this kind can back up. Single-instance kinds keep the default
-    /// `["default"]`; a multi-instance kind (every VM on a node) overrides.
-    /// Returning `Err` propagates a failed enumeration rather than masquerading
-    /// as one bogus instance.
     fn instances(&self) -> Result<Vec<String>, String> {
         Ok(vec!["default".to_owned()])
     }
 
-    /// The `<category>/<class>/<name>` layout segments this instance is filed
-    /// under. Defaults to the flat `[kind, instance]`.
     fn layout(&self, instance: &str) -> Vec<String> {
         vec![self.kind().to_owned(), instance.to_owned()]
     }
 
-    /// Capture `instance`'s state into `payload_dir` (host-provided, empty).
-    /// Write files under it and return metadata; `Err` aborts the slot. Return
-    /// [`BackupOutcome::unchanged`] when nothing changed since the latest backup:
-    /// the host discards the slot and does not sync the target.
     fn backup(&self, payload_dir: &Path, instance: &str) -> Result<BackupOutcome, String>;
 
-    /// Restore `instance` from a previously produced `payload_dir`.
     fn restore(&self, payload_dir: &Path, instance: &str) -> Result<(), String>;
 }
 
-/// One backup TARGET, authored plugin-side. Mirrors the host's
-/// `BackupTargetProvider`; defaults match the host proxy's fallbacks.
 pub trait BackupTargetPlugin: Send + Sync {
-    /// Target kind name (`"nfs"`, `"smb"`, `"s3"`, `"pbs"`). Must equal the
-    /// advertised `kind`.
     fn kind(&self) -> &str;
 
-    /// Human-facing title for listings. Defaults to the kind.
     fn title(&self) -> String {
         self.kind().to_owned()
     }
 
-    /// Resolve the named target instance to a host-local root path, provisioning
-    /// storage as needed. The generic store owns layout/retention beneath it.
     fn open(&self, name: &str) -> Result<String, String>;
 
-    /// Push local writes to the remote backing after a run committed (git push,
-    /// s3 upload). Default: nothing to do (a plain local path is already durable).
     fn sync(&self, _name: &str) -> Result<(), String> {
         Ok(())
     }
 
-    /// Pull the remote backing into the local tree before a list/restore reads
-    /// it (git pull, s3 download). Default: nothing to do.
     fn refresh(&self, _name: &str) -> Result<(), String> {
         Ok(())
     }
 
-    /// Whether this target is eligible for a workload at `placement`. Default
-    /// fits everywhere (as `local` does). Only gates what is OFFERED.
     fn fits(&self, _placement: &Placement) -> bool {
         true
     }
 
-    /// This target's default retention, or `None` to fall through to the unit
-    /// policy default.
     fn default_retention(&self, _name: &str) -> Option<Retention> {
         None
     }
 
-    /// This target's default schedule, or `None` to fall through to the unit
-    /// policy default.
     fn default_schedule(&self, _name: &str) -> Option<BackupSchedule> {
         None
     }
 
-    /// Concrete storage locations this kind exposes for the target picker.
-    /// Default: none discoverable.
     fn available(&self) -> Result<Vec<TargetLocation>, String> {
         Ok(Vec::new())
     }
 
-    /// Globally stable backing identity for the named instance, for fleet-wide
-    /// collision detection. Default `<kind>://<name>`; override for per-host or
-    /// shared storage (`local://<host>`, `nfs://server/export`).
     fn backing_key(&self, name: &str) -> Result<String, String> {
         Ok(format!("{}://{}", self.kind(), name))
     }
@@ -276,7 +211,6 @@ mod tests {
     #[test]
     fn kind_dispatch_routes_ops_and_defaults() {
         let p = FakeKind;
-        // title + instances come back as JSON values.
         assert_eq!(
             dispatch_kind_op(&p, OP_TITLE, serde_json::json!({})).unwrap(),
             serde_json::json!("Virtual Machines")
@@ -285,12 +219,10 @@ mod tests {
             dispatch_kind_op(&p, OP_INSTANCES, serde_json::json!({})).unwrap(),
             serde_json::json!(["100", "101"])
         );
-        // layout uses the default flat [kind, instance] and decodes InstanceArgs.
         assert_eq!(
             dispatch_kind_op(&p, OP_LAYOUT, serde_json::json!({"instance":"100"})).unwrap(),
             serde_json::json!(["vm", "100"])
         );
-        // backup decodes PayloadArgs and returns the outcome; restore → null.
         let out = dispatch_kind_op(
             &p,
             OP_BACKUP,
@@ -323,12 +255,10 @@ mod tests {
     #[test]
     fn target_dispatch_open_and_defaults() {
         let p = FakeTarget;
-        // open decodes NameArgs and re-encodes as OpenReply { root }.
         assert_eq!(
             dispatch_target_op(&p, OP_OPEN, serde_json::json!({"name":"default"})).unwrap(),
             serde_json::json!({"root":"/mnt/pbs/default"})
         );
-        // default fits=true, backing_key = <kind>://<name>, available = [].
         assert_eq!(
             dispatch_target_op(&p, OP_FITS, serde_json::json!({"placement":{"labels":[]}}))
                 .unwrap(),

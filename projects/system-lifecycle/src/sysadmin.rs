@@ -17,9 +17,6 @@ pub struct SystemKillOutput {
     pub killed_patterns: Vec<String>,
 }
 
-/// Kill stale orca runtime processes (mcp-serve, daemon start) so a binary
-/// swap is picked up by their clients on next call. Safe to run before any
-/// deploy; no-op when nothing matches. Backs `system.uninstall{action=kill}`.
 pub(crate) fn kill_stale() -> SystemKillOutput {
     let mut killed = Vec::new();
     for pat in STALE_PATTERNS {
@@ -40,24 +37,11 @@ pub(crate) fn kill_stale() -> SystemKillOutput {
 
 const STALE_PATTERNS: &[&str] = &["orca mcp-serve", "orca daemon"];
 
-/// Result of a selective `mcp-serve` reap: which pids were signalled and how
-/// many same-binary instances were intentionally left running.
 pub(crate) struct ReapOutcome {
-    /// Pids that were sent SIGTERM (stale — started before the deploy boundary).
     pub killed: Vec<u32>,
-    /// Count of matching `mcp-serve` processes left alone because they started
-    /// at/after the boundary (i.e. already on the freshly-installed binary, or
-    /// a client that reconnected mid-deploy).
     pub spared: usize,
 }
 
-/// True when `(cmd, name)` identifies an `orca mcp-serve` stdio server.
-///
-/// Matches on the binary identity (process name is `orca`, or argv[0]'s
-/// basename is `orca`) plus an `mcp-serve` argument — mirrors the
-/// `"orca mcp-serve"` entry in [`STALE_PATTERNS`] but as a structured
-/// predicate so the deploy reap can be selective rather than a blanket
-/// `pkill`. Pure and platform-independent so it is unit-testable.
 fn is_mcp_serve(cmd: &[String], name: &str) -> bool {
     let looks_like_orca = name == APP_NAME
         || cmd
@@ -67,15 +51,6 @@ fn is_mcp_serve(cmd: &[String], name: &str) -> bool {
     looks_like_orca && cmd.iter().any(|arg| arg == "mcp-serve")
 }
 
-/// Terminate `orca mcp-serve` processes that started before `boundary_unix`
-/// (epoch seconds) — i.e. instances running a binary image from before the
-/// just-completed deploy. Their MCP clients (Claude Code) respawn a fresh
-/// server on the new binary at the next reconnect.
-///
-/// Same-binary instances (start time at/after the boundary) and this process
-/// itself are left untouched, so a deploy never severs a session that already
-/// reconnected, and the daemon — which carries `daemon`, not `mcp-serve` — is
-/// out of scope here (it is restarted separately by the supervisor reinstall).
 #[cfg(unix)]
 pub(crate) fn reap_stale_mcp_serve(boundary_unix: u64) -> ReapOutcome {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System};
@@ -130,9 +105,6 @@ fn send_sigterm(pid: u32) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-/// Default home directory when `system.install --service-user <u>` is
-/// called without an explicit `--home-dir`. The user name itself is
-/// already required at the call site, so no default constant is needed.
 pub(crate) const DEFAULT_SERVICE_HOME: &str = "/var/lib/orca";
 
 #[cfg(target_os = "linux")]
@@ -149,20 +121,10 @@ pub(crate) fn bootstrap(admin_pubkey: Option<String>, user: &str, home_dir: &str
         add_to_groups(user);
     }
 
-    // A matching primary group MUST exist for the later `chown <user>:<user>`
-    // in `daemon::install`. `useradd` (Debian/Arch) creates it implicitly, but
-    // BusyBox `adduser` (Alpine) does not — and on a re-install where the user
-    // already exists we skip `create_service_user` entirely, so the group can
-    // be permanently absent. Ensure it unconditionally (idempotent).
     ensure_service_group(user);
 
     enable_linger(user);
 
-    // Grant the daemon its scoped privileged helpers: applying autofs config
-    // (write /etc/auto.* + restart autofs) and running verified plugins'
-    // privileged ops. Without these the storage self-heal / failover surface
-    // and plugin root ops are inert (the daemon runs unprivileged). Best-effort:
-    // a failure here shouldn't abort the whole install.
     if let Err(e) = install_autofs_sudoers(user) {
         crate::console::say_err!(
             "{} sudoers drop-in NOT installed; privileged helpers stay inert: {e:#}",
@@ -193,15 +155,6 @@ pub(crate) fn bootstrap(admin_pubkey: Option<String>, user: &str, home_dir: &str
     Ok(())
 }
 
-/// Install `/etc/sudoers.d/orca`: NOPASSWD grants letting the service user run
-/// exactly `<orca> admin storage-apply` and `<orca> admin plugin-apply` (plus
-/// the LXC helpers on Proxmox, and `admin cron-apply` when the
-/// `/etc/orca/cron-users` allow-list exists) as root, where `<orca>` is this binary's real
-/// path, the same one the daemon invokes. No argument wildcards: payloads ride
-/// on stdin. The drop-in is validated with `visudo -cf` before it is moved into
-/// place, so a broken one can never wedge sudo. On Unraid, where `/etc` is
-/// RAM-backed, the validated drop-in is also kept on the flash drive and
-/// re-installed at boot from a marked block in `/boot/config/go`.
 #[cfg(target_os = "linux")]
 fn install_autofs_sudoers(user: &str) -> Result<()> {
     require_service_user(user)?;
@@ -357,8 +310,6 @@ fn privileged_copy_after_update(bytes: &[u8]) {
 #[cfg(target_os = "linux")]
 fn install_sudoers_drop_in(contents: &str) -> Result<()> {
     let path = std::path::Path::new(SUDOERS_DROP_IN);
-    // sudo skips drop-in names containing '.', so the staged file is inert
-    // until the rename.
     let staged = std::path::PathBuf::from(format!(
         "/etc/sudoers.d/.orca.incoming.{}",
         std::process::id()
@@ -658,7 +609,6 @@ pub(crate) fn sudoers_drift() -> Vec<SudoersCheck> {
 
 #[cfg(any(target_os = "linux", test))]
 const SUDOERS_DROP_IN: &str = "/etc/sudoers.d/orca";
-/// Flash-backed copy of the drop-in on Unraid.
 #[cfg(any(target_os = "linux", test))]
 const UNRAID_SUDOERS_COPY: &str = "/boot/config/plugins/orca/sudoers.d/orca";
 #[cfg(any(target_os = "linux", test))]
@@ -728,8 +678,6 @@ fn sudoers_contents(user: &str, binary: &str, extras: &[ExtraGrant]) -> String {
     contents
 }
 
-/// Write `contents` to `path` as 0440 and check it with `visudo -cf`,
-/// removing it if visudo rejects it.
 #[cfg(target_os = "linux")]
 fn write_validated_sudoers(path: &std::path::Path, contents: &str) -> Result<()> {
     use std::io::Write;
@@ -758,8 +706,6 @@ fn write_validated_sudoers(path: &std::path::Path, contents: &str) -> Result<()>
     Ok(())
 }
 
-/// Keep the validated drop-in on the flash drive and make `/boot/config/go`
-/// re-install it at every boot.
 #[cfg(target_os = "linux")]
 fn persist_sudoers_on_unraid(contents: &str) -> Result<()> {
     let copy = std::path::Path::new(UNRAID_SUDOERS_COPY);
@@ -827,7 +773,6 @@ fn write_atomic(path: &std::path::Path, contents: impl AsRef<[u8]>, mode: u32) -
     Ok(())
 }
 
-/// The boot block that re-installs the flash copy of the drop-in.
 #[cfg(any(target_os = "linux", test))]
 fn go_block() -> String {
     format!(
@@ -843,9 +788,6 @@ fn go_block() -> String {
     )
 }
 
-/// `go` with exactly one current orca block: any existing block (complete or
-/// truncated) is replaced, otherwise one is appended. `None` when `go` already
-/// holds exactly the current block.
 #[cfg(any(target_os = "linux", test))]
 fn with_go_block(go: &str) -> Option<String> {
     let mut kept = String::with_capacity(go.len());
@@ -921,11 +863,6 @@ fn create_service_user(user: &str, home_dir: &str) -> Result<()> {
 
 #[cfg(target_os = "linux")]
 fn add_to_groups(user: &str) {
-    // `www-data` is the Proxmox pmxcfs read group — /etc/pve/{lxc,qemu-server}/*.conf
-    // are mode 640 root:www-data. Without it the proxmox topology collector
-    // silently returns no claims and the systems tree never nests VMs under
-    // their host. Best-effort like the others — non-Proxmox hosts won't have
-    // the group, which is fine.
     for grp in &["docker", "systemd-journal", "www-data"] {
         let exists = utils::command::new("getent")
             .args(["group", grp])
@@ -957,9 +894,6 @@ fn add_to_groups(user: &str) {
     }
 }
 
-/// Ensure a group named `user` exists and the service user belongs to it, so
-/// `chown <user>:<user>` succeeds during daemon install. Idempotent,
-/// best-effort — every step tolerates already-present state.
 #[cfg(target_os = "linux")]
 fn ensure_service_group(user: &str) {
     let group_exists = utils::command::new("getent")
@@ -974,7 +908,6 @@ fn ensure_service_group(user: &str) {
                 .status()
                 .is_ok_and(|s| s.success())
         } else if utils::path::which("addgroup").is_some() {
-            // BusyBox addgroup: `-S` creates a system group.
             utils::command::new("addgroup")
                 .args(["-S", user])
                 .status()
@@ -989,14 +922,12 @@ fn ensure_service_group(user: &str) {
         }
     }
 
-    // Make the user a member (harmless if already a member / primary group).
     let ok = if utils::path::which("usermod").is_some() {
         utils::command::new("usermod")
             .args(["-aG", user, user])
             .status()
             .is_ok_and(|s| s.success())
     } else if utils::path::which("addgroup").is_some() {
-        // BusyBox 2-arg form: `addgroup USER GROUP`.
         utils::command::new("addgroup")
             .args([user, user])
             .status()
@@ -1141,9 +1072,6 @@ mod sudoers_tests {
         );
     }
 
-    /// sudo matches a grant's argv exactly when it lists arguments, so the only
-    /// trust command the daemon can run is the bare `plugin-trust-signed`; the
-    /// `plugin-trust` verb (which has `--unsigned`) is never granted.
     #[test]
     fn the_trust_grant_cannot_reach_the_unsigned_override() {
         let bin = "/usr/local/bin/orca";
@@ -1333,7 +1261,6 @@ mod sudoers_tests {
             "install -m 0440 -o root -g root {UNRAID_SUDOERS_COPY} {SUDOERS_DROP_IN}"
         )));
         assert!(b.starts_with(GO_BLOCK_BEGIN) && b.trim_end().ends_with(GO_BLOCK_END));
-        // The .plg remove script deletes the block by these markers.
         assert!(GO_BLOCK_BEGIN.starts_with("# >>> orca sudoers:"));
         assert_eq!(GO_BLOCK_END, "# <<< orca sudoers <<<");
     }
@@ -1443,7 +1370,6 @@ mod reap_tests {
 
     #[test]
     fn ignores_unrelated_process_that_merely_has_an_mcp_serve_arg() {
-        // A non-orca binary carrying an `mcp-serve` argument must not match.
         assert!(!is_mcp_serve(
             &args(&["/usr/bin/python3", "mcp-serve"]),
             "python3"
@@ -1452,21 +1378,17 @@ mod reap_tests {
 
     #[test]
     fn matches_when_name_is_orca_even_if_argv0_is_a_wrapper() {
-        // sysinfo reports the executable name as `orca`; argv[0] may be a
-        // login-shell wrapper. The name check carries the match.
         assert!(is_mcp_serve(&args(&["-orca", "mcp-serve"]), "orca"));
     }
 
     #[test]
     fn empty_cmd_with_orca_name_but_no_arg_does_not_match() {
-        // Name is orca but there is no `mcp-serve` argument at all.
         assert!(!is_mcp_serve(&args(&["orca"]), "orca"));
         assert!(!is_mcp_serve(&[], "orca"));
     }
 
     #[test]
     fn mcp_serve_arg_alone_without_orca_identity_does_not_match() {
-        // Neither the process name nor argv[0] basename is orca.
         assert!(!is_mcp_serve(&args(&["mcp-serve"]), "mcp-serve"));
     }
 }

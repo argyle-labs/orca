@@ -62,10 +62,6 @@ fn validate_provider(provider: &str, endpoint: Option<&str>) -> anyhow::Result<(
     Ok(())
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// model.list
-// ═══════════════════════════════════════════════════════════════════════════
-
 #[derive::snake_aliases]
 #[derive::orca_struct(args)]
 #[serde(default)]
@@ -135,10 +131,6 @@ fn model_list(args: ModelListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<M
     })
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// model.detail
-// ═══════════════════════════════════════════════════════════════════════════
-
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct ModelDetailArgs {
     pub id: String,
@@ -157,10 +149,6 @@ fn model_detail(args: ModelDetailArgs, _ctx: &contract::ToolCtx) -> anyhow::Resu
         db::models::get(&conn, &id)?.ok_or_else(|| anyhow::anyhow!("model '{id}' not found"))?;
     enrich(&conn, row)
 }
-
-// ═══════════════════════════════════════════════════════════════════════════
-// model.create — install a new model
-// ═══════════════════════════════════════════════════════════════════════════
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -260,10 +248,6 @@ fn model_create(
     Ok(ModelCreateOutput { id: args.id })
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// model.update — modify an existing model
-// ═══════════════════════════════════════════════════════════════════════════
-
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelUpdateArgs {
@@ -318,7 +302,6 @@ fn model_update(args: ModelUpdateArgs, _ctx: &contract::ToolCtx) -> anyhow::Resu
     if let Some(p) = args.provider {
         row.provider = p;
     }
-    // endpoint: explicit Some("") means clear; None means leave alone
     if let Some(e) = args.endpoint {
         row.endpoint = if e.is_empty() { None } else { Some(e) };
     }
@@ -345,10 +328,6 @@ fn model_update(args: ModelUpdateArgs, _ctx: &contract::ToolCtx) -> anyhow::Resu
     }
     enrich(&conn, row)
 }
-
-// ═══════════════════════════════════════════════════════════════════════════
-// model.delete
-// ═══════════════════════════════════════════════════════════════════════════
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct ModelDeleteArgs {
@@ -383,10 +362,6 @@ fn model_delete(
     })
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// model.backends_check — live reachability probe
-// ═══════════════════════════════════════════════════════════════════════════
-
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 #[schemars(description = "One probed backend and the models it currently serves.")]
 pub struct BackendStatus {
@@ -418,7 +393,6 @@ pub struct BackendsCheckOutput {
 #[derive(Debug, Clone, Copy)]
 pub struct BackendsCheckArgs {}
 
-// `role = "read"`: the result names every configured backend endpoint.
 #[orca_tool(
     id = "7d1d9017-b946-79ce-b5a9-9e97f9f3679d",
     domain = "model",
@@ -534,15 +508,11 @@ mod tests {
         assert_eq!(report.total_models, 2);
     }
 
-    // ── key_name ──────────────────────────────────────────────────────────────
-
     #[test]
     fn key_name_wraps_id_in_secret_path() {
         assert_eq!(key_name("claude-opus"), "model.claude-opus.api_key");
         assert_eq!(key_name(""), "model..api_key");
     }
-
-    // ── validate_provider ─────────────────────────────────────────────────────
 
     #[test]
     fn validate_provider_anthropic_rejects_endpoint() {
@@ -588,8 +558,6 @@ mod tests {
         );
     }
 
-    // ── ModelRow serde (camelCase, option skipping) ───────────────────────────
-
     fn full_row() -> ModelRow {
         ModelRow {
             id: "m1".into(),
@@ -631,8 +599,6 @@ mod tests {
         );
     }
 
-    // ── ModelListArgs serde (default container) ───────────────────────────────
-
     #[test]
     fn model_list_args_default_is_empty() {
         let a = ModelListArgs::default();
@@ -661,8 +627,6 @@ mod tests {
         assert_eq!(a.cursor.as_deref(), Some("c"));
     }
 
-    // ── ModelListOutput serde (option skipping) ───────────────────────────────
-
     #[test]
     fn model_list_output_omits_none_cursor_and_total() {
         let s = serde_json::to_string(&ModelListOutput {
@@ -686,12 +650,8 @@ mod tests {
         assert!(s.contains("\"total\":9"), "{s}");
     }
 
-    // ── ModelCreateArgs / Output serde ────────────────────────────────────────
-
     #[test]
     fn model_create_args_minimal_option_fields_default_to_none() {
-        // Option fields are absent → None (serde's built-in Option handling);
-        // is_default (bool) and model_name (String) must be supplied.
         let a: ModelCreateArgs = serde_json::from_str(
             "{\"id\":\"m1\",\"provider\":\"claude-code\",\"modelName\":\"\",\"isDefault\":false}",
         )
@@ -722,11 +682,8 @@ mod tests {
         assert_eq!(s, "{\"id\":\"m1\"}");
     }
 
-    // ── ModelUpdateArgs serde ─────────────────────────────────────────────────
-
     #[test]
     fn model_update_args_all_optional() {
-        // Option fields absent → None; clear_api_key (bool) must be supplied.
         let a: ModelUpdateArgs =
             serde_json::from_str("{\"id\":\"m1\",\"clearApiKey\":false}").unwrap();
         assert_eq!(a.id, "m1");
@@ -751,8 +708,6 @@ mod tests {
         assert!(a.clear_api_key);
     }
 
-    // ── ModelDeleteArgs / Output serde ────────────────────────────────────────
-
     #[test]
     fn model_delete_args_and_output_round_trip() {
         let a: ModelDeleteArgs = serde_json::from_str("{\"id\":\"m1\"}").unwrap();
@@ -764,8 +719,6 @@ mod tests {
         .unwrap();
         assert_eq!(s, "{\"id\":\"m1\",\"deleted\":true}");
     }
-
-    // ── BackendStatus / BackendsCheckOutput serde ─────────────────────────────
 
     #[test]
     fn backend_status_serializes_all_fields() {
@@ -808,18 +761,8 @@ mod tests {
         let _d = BackendsCheckArgs::default();
     }
 
-    // ── Tool-body integration against an ephemeral db ─────────────────────────
-    //
-    // The `#[orca_tool]` inner fns call `db::open_default()`, which honors the
-    // task-local override set by `db::with_db_path` (pointing at an unencrypted
-    // tempfile). This exercises `enrich`, the mutation paths, and the api-key
-    // secret plumbing without touching the canonical store.
-
     use std::sync::Arc;
 
-    /// Extract an error message without requiring the `Ok` type to be `Debug`
-    /// (the tool output rows don't derive `Debug`, so `Result::unwrap_err`
-    /// isn't available on them).
     fn err_str<T>(r: anyhow::Result<T>) -> String {
         match r {
             Ok(_) => panic!("expected an error, got Ok"),
@@ -957,7 +900,6 @@ mod tests {
             let ctx = test_ctx();
             model_create(create_args("a", "ollama", Some("http://h")), &ctx).unwrap();
             model_create(create_args("b", "anthropic", None), &ctx).unwrap();
-            // disable b
             model_update(
                 ModelUpdateArgs {
                     id: "b".into(),
@@ -1029,7 +971,7 @@ mod tests {
                 ModelUpdateArgs {
                     id: "u".into(),
                     provider: Some("anthropic".into()),
-                    endpoint: Some(String::new()), // explicit clear
+                    endpoint: Some(String::new()),
                     model_name: Some("claude".into()),
                     is_default: Some(true),
                     enabled: Some(true),
