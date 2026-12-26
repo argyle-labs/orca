@@ -16,6 +16,7 @@ use utils::time::now_secs_since_epoch as now_secs;
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct DiscoveryRow {
     pub pubkey_fp: String,
+    pub candidate_id: String,
     pub peer_id: Option<String>,
     pub hostname: String,
     pub addr: String,
@@ -66,8 +67,8 @@ pub fn upsert_discovery(conn: &Connection, peer: DiscoveredPeer<'_>) -> Result<(
     )?;
     conn.execute(
         "INSERT INTO mesh_discovery
-             (pubkey_fp, peer_id, hostname, addr, port, state, can_invite, first_seen_at, last_seen_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             (pubkey_fp, candidate_id, peer_id, hostname, addr, port, state, can_invite, first_seen_at, last_seen_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(pubkey_fp) DO UPDATE SET
              peer_id      = COALESCE(excluded.peer_id, mesh_discovery.peer_id),
              hostname     = excluded.hostname,
@@ -78,6 +79,7 @@ pub fn upsert_discovery(conn: &Connection, peer: DiscoveredPeer<'_>) -> Result<(
              last_seen_at = excluded.last_seen_at",
         params![
             pubkey_fp,
+            utils::id::new(),
             peer_id,
             hostname,
             addr,
@@ -101,7 +103,7 @@ pub fn evict_stale_self(conn: &Connection, hostname: &str, pubkey_fp: &str) -> R
 
 pub fn list_discovery(conn: &Connection) -> Result<Vec<DiscoveryRow>> {
     let mut stmt = conn.prepare(
-        "SELECT pubkey_fp, peer_id, hostname, addr, port, state, can_invite,
+        "SELECT pubkey_fp, candidate_id, peer_id, hostname, addr, port, state, can_invite,
                 first_seen_at, last_seen_at
          FROM mesh_discovery
          ORDER BY last_seen_at DESC",
@@ -109,18 +111,120 @@ pub fn list_discovery(conn: &Connection) -> Result<Vec<DiscoveryRow>> {
     let rows = stmt.query_map([], |r| {
         Ok(DiscoveryRow {
             pubkey_fp: r.get(0)?,
-            peer_id: r.get(1)?,
-            hostname: r.get(2)?,
-            addr: r.get(3)?,
-            port: u16::try_from(r.get::<_, i64>(4)?).unwrap_or_default(),
-            state: r.get(5)?,
-            can_invite: r.get::<_, i64>(6)? != 0,
-            first_seen_at: r.get(7)?,
-            last_seen_at: r.get(8)?,
+            candidate_id: r.get(1)?,
+            peer_id: r.get(2)?,
+            hostname: r.get(3)?,
+            addr: r.get(4)?,
+            port: u16::try_from(r.get::<_, i64>(5)?).unwrap_or_default(),
+            state: r.get(6)?,
+            can_invite: r.get::<_, i64>(7)? != 0,
+            first_seen_at: r.get(8)?,
+            last_seen_at: r.get(9)?,
         })
     })?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .map_err(Into::into)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LegacyIdRow {
+    pub table: &'static str,
+    pub id: String,
+    pub hostname: String,
+    pub departed_at: Option<i64>,
+    pub last_seen_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LegacyIdScan {
+    Pending,
+    Ready(Vec<LegacyIdRow>),
+    Unreadable,
+}
+
+struct LegacyIdScanCache {
+    answers_for: Option<std::path::PathBuf>,
+    scan: LegacyIdScan,
+}
+
+fn same_database(conn: &Connection) -> Option<std::path::PathBuf> {
+    let scanned = std::fs::canonicalize(conn.path()?).ok()?;
+    crate::default_db_path()
+        .ok()
+        .filter(|default| std::fs::canonicalize(default).is_ok_and(|d| d == scanned))
+}
+
+static LEGACY_ID_SCAN: std::sync::LazyLock<std::sync::RwLock<Option<LegacyIdScanCache>>> =
+    std::sync::LazyLock::new(std::sync::RwLock::default);
+
+pub fn rescan_legacy_ids(conn: &Connection) {
+    let scan = match list_legacy_id_rows(conn) {
+        Ok(rows) => LegacyIdScan::Ready(rows),
+        Err(e) => {
+            tracing::warn!(error = %format!("{e:#}"), "mesh: scanning for non-UUIDv7 ids failed");
+            LegacyIdScan::Unreadable
+        }
+    };
+    *LEGACY_ID_SCAN
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(LegacyIdScanCache {
+        answers_for: same_database(conn),
+        scan,
+    });
+}
+
+#[must_use]
+pub fn cached_legacy_id_scan() -> LegacyIdScan {
+    let db = crate::default_db_path().ok();
+    if db.is_none() {
+        return LegacyIdScan::Pending;
+    }
+    LEGACY_ID_SCAN
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .filter(|cache| cache.answers_for == db)
+        .map_or(LegacyIdScan::Pending, |cache| cache.scan.clone())
+}
+
+pub fn list_legacy_id_rows(conn: &Connection) -> Result<Vec<LegacyIdRow>> {
+    let mut legacy = legacy_id_rows_in(
+        conn,
+        "mesh_peers",
+        "SELECT peer_id, peer_hostname, departed_at, last_seen_at FROM mesh_peers ORDER BY peer_id",
+    )?;
+    legacy.extend(legacy_id_rows_in(
+        conn,
+        "mesh_discovery",
+        "SELECT peer_id, hostname, NULL, last_seen_at FROM mesh_discovery
+         WHERE peer_id IS NOT NULL ORDER BY peer_id",
+    )?);
+    Ok(legacy)
+}
+
+fn legacy_id_rows_in(
+    conn: &Connection,
+    table: &'static str,
+    sql: &str,
+) -> Result<Vec<LegacyIdRow>> {
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map([], |r| {
+        Ok(LegacyIdRow {
+            table,
+            id: r.get(0)?,
+            hostname: r.get(1)?,
+            departed_at: r.get(2)?,
+            last_seen_at: r.get(3)?,
+        })
+    })?;
+    let mut legacy = Vec::new();
+    for row in rows {
+        let row = row?;
+        if utils::id::is_valid(&row.id) && !utils::id::is_uuidv7(&row.id) {
+            legacy.push(row);
+        }
+    }
+    Ok(legacy)
 }
 
 pub fn list_unclaimed_discovery(conn: &Connection) -> Result<Vec<DiscoveryRow>> {
@@ -812,6 +916,7 @@ pub fn forget_peer(conn: &Connection, peer_id: &str) -> Result<u32> {
         )?;
     write_forget_tombstone(&tx, peer_id)?;
     tx.commit()?;
+    rescan_legacy_ids(conn);
     if peer_rows > 0 {
         crate::mesh::roster_written();
     }
@@ -1017,6 +1122,7 @@ pub fn wipe_mesh_membership(conn: &Connection) -> Result<()> {
     tx.execute("DELETE FROM mesh_discovery", [])?;
     tx.execute("DELETE FROM mesh_self", [])?;
     tx.commit()?;
+    rescan_legacy_ids(conn);
     crate::mesh::roster_written();
     Ok(())
 }
@@ -1377,6 +1483,7 @@ mod tests {
             },
         )
         .unwrap();
+        let first_candidate_id = list_discovery(&c).unwrap()[0].candidate_id.clone();
         upsert_discovery(
             &c,
             DiscoveredPeer {
@@ -1392,9 +1499,73 @@ mod tests {
         .unwrap();
         let rows = list_discovery(&c).unwrap();
         assert_eq!(rows.len(), 1);
+        assert!(utils::id::is_uuidv7(&rows[0].candidate_id));
+        assert_eq!(rows[0].candidate_id, first_candidate_id);
         assert_eq!(rows[0].addr, "192.0.2.6");
         assert_eq!(rows[0].state, "mesh:abc");
         assert!(rows[0].can_invite);
+    }
+
+    #[test]
+    fn legacy_id_rows_list_every_non_v7_uuid_in_peers_and_discovery() {
+        let (_d, c) = test_conn();
+        let v4 = "f47ac10b-58cc-4372-a567-0e02b2c3d479";
+        let v5 = "fa3fdf1c-fcf8-5d02-ad1b-b020e71620ac";
+        let v7 = utils::id::new();
+        let upper = v7.to_ascii_uppercase();
+        let braced = format!("{{{v4}}}");
+        c.execute(
+            "INSERT INTO mesh_peers (peer_id, peer_hostname, ca_cert_pem, first_seen_at, last_seen_at, departed_at)
+             VALUES (?1, 'old', '', 0, 40, 50), (?2, 'new', '', 0, 0, NULL),
+                    ('not-a-uuid', 'named', '', 0, 0, NULL), (?3, 'shouty', '', 0, 7, NULL),
+                    (?4, 'braced', '', 0, 8, NULL)",
+            params![v4, v7, upper, braced],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO mesh_discovery
+                 (pubkey_fp, candidate_id, peer_id, hostname, addr, port, state, can_invite, first_seen_at, last_seen_at)
+             VALUES ('fp-old', ?1, ?2, 'old-disc', '192.0.2.9', 1, 'unclaimed', 0, 0, 9)",
+            params![utils::id::new(), v5],
+        )
+        .unwrap();
+        let row = |table, id: &str, hostname: &str, departed_at, last_seen_at| LegacyIdRow {
+            table,
+            id: id.to_owned(),
+            hostname: hostname.to_owned(),
+            departed_at,
+            last_seen_at,
+        };
+        let mut expected = vec![
+            row("mesh_peers", &upper, "shouty", None, 7),
+            row("mesh_peers", &braced, "braced", None, 8),
+            row("mesh_peers", v4, "old", Some(50), 40),
+        ];
+        expected.sort_by(|a, b| a.id.cmp(&b.id));
+        expected.push(row("mesh_discovery", v5, "old-disc", None, 9));
+        assert_eq!(list_legacy_id_rows(&c).unwrap(), expected);
+        let db = c.path().map(std::path::PathBuf::from).unwrap();
+        crate::with_thread_db_path(&db, || {
+            assert_eq!(cached_legacy_id_scan(), LegacyIdScan::Pending);
+            rescan_legacy_ids(&c);
+            assert_eq!(cached_legacy_id_scan(), LegacyIdScan::Ready(expected));
+            for id in [v4, v5, upper.as_str(), braced.as_str()] {
+                assert_eq!(forget_peer(&c, id).unwrap(), 1, "{id}");
+            }
+            assert!(list_legacy_id_rows(&c).unwrap().is_empty());
+            assert_eq!(
+                cached_legacy_id_scan(),
+                LegacyIdScan::Ready(Vec::new()),
+                "a forget refreshes the cached scan"
+            );
+            let other = Connection::open_in_memory().unwrap();
+            rescan_legacy_ids(&other);
+            assert_eq!(
+                cached_legacy_id_scan(),
+                LegacyIdScan::Pending,
+                "a scan of another database never answers for this one"
+            );
+        });
     }
 
     fn active_ids(c: &Connection) -> std::collections::HashSet<String> {

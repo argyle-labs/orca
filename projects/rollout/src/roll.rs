@@ -1268,7 +1268,7 @@ mod tests {
     fn daemons_roll_before_plugins_but_never_block_them_forever() {
         let orca = orca_plan();
         let mut plugin = orca_plan();
-        plugin.id = utils::id::new().parse().unwrap();
+        plugin.id = utils::id::Id::mint();
         plugin.artifact = Artifact::Plugin {
             name: "caddy".to_owned(),
         };

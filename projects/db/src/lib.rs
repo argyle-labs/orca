@@ -719,9 +719,19 @@ const TOLERATE_MISSING_TABLE: &str = "orca:tolerate-missing-table";
 /// migration, and silently swallowing it fleet-wide would turn a broken
 /// migration into a silently skipped one.
 fn tolerates_missing_table(sql: &str) -> bool {
+    declares(sql, TOLERATE_MISSING_TABLE)
+}
+
+const TOLERATE_EXISTING: &str = "orca:tolerate-existing";
+
+fn tolerates_existing(sql: &str) -> bool {
+    declares(sql, TOLERATE_EXISTING)
+}
+
+fn declares(sql: &str, marker: &str) -> bool {
     sql.lines()
         .take_while(|l| l.trim_start().starts_with("--") || l.trim().is_empty())
-        .any(|l| l.contains(TOLERATE_MISSING_TABLE))
+        .any(|l| l.contains(marker))
 }
 
 /// Apply or revert migrations.
@@ -759,28 +769,28 @@ pub fn migrate(conn: &Connection, direction: MigrateDirection, steps: usize) -> 
             }
 
             for m in pending {
-                if let Err(e) = conn.execute_batch(&m.up) {
-                    let msg = e.to_string().to_lowercase();
-                    if msg.contains("duplicate column") || msg.contains("already exists") {
-                        // Column/table already present — idempotent, mark as done.
-                    } else if tolerates_missing_table(&m.up) && msg.contains("no such table") {
-                        // A rename-style migration whose source table is absent
-                        // because the baseline already creates the target name.
-                        // Opt-in per migration (see `tolerates_missing_table`):
-                        // "no such table" is a real failure everywhere else.
-                    } else {
+                let record = |c: &Connection| {
+                    c.execute(
+                        "INSERT INTO schema_migrations (version, slug, applied_at) VALUES (?1, ?2, ?3)",
+                        rusqlite::params![m.version, m.slug, utils::time::now().unix_seconds()],
+                    )
+                    .map(drop)
+                };
+                let tolerance = Tolerance::declared_by(&m.up).map_err(|refusal| {
+                    anyhow::anyhow!("migration {} ({}) {refusal}", m.version, m.slug)
+                })?;
+                if let Err(e) = execute_atomically(conn, &m.up, tolerance, record) {
+                    let nothing_to_rename = tolerates_missing_table(&m.up)
+                        && e.to_string().to_lowercase().contains("no such table");
+                    if !nothing_to_rename {
                         return Err(anyhow::anyhow!(
                             "migration {} ({}) failed: {e}",
                             m.version,
                             m.slug
                         ));
                     }
+                    record(conn)?;
                 }
-                let now = utils::time::now().unix_seconds();
-                conn.execute(
-                    "INSERT INTO schema_migrations (version, slug, applied_at) VALUES (?1, ?2, ?3)",
-                    rusqlite::params![m.version, m.slug, now],
-                )?;
                 tracing::info!("migration applied: {} {}", m.version, m.slug);
             }
         }
@@ -806,28 +816,138 @@ pub fn migrate(conn: &Connection, direction: MigrateDirection, steps: usize) -> 
                          version disagree with the tables."
                     );
                 };
-                match &m.down {
-                    Some(sql) => {
-                        conn.execute_batch(sql)?;
-                        tracing::info!("migration reverted: {} {}", m.version, m.slug);
-                    }
-                    None => {
-                        tracing::warn!(
-                            "{} {}: no down migration — clearing tracking row only",
-                            m.version,
-                            m.slug
-                        );
-                    }
+                let forget = |c: &Connection| {
+                    c.execute(
+                        "DELETE FROM schema_migrations WHERE version = ?1",
+                        rusqlite::params![m.version],
+                    )
+                    .map(drop)
+                };
+                if let Some(sql) = &m.down {
+                    execute_atomically(conn, sql, Tolerance::None, forget)?;
+                    tracing::info!("migration reverted: {} {}", m.version, m.slug);
+                } else {
+                    tracing::warn!(
+                        "{} {}: no down migration — clearing tracking row only",
+                        m.version,
+                        m.slug
+                    );
+                    forget(conn)?;
                 }
-                conn.execute(
-                    "DELETE FROM schema_migrations WHERE version = ?1",
-                    rusqlite::params![m.version],
-                )?;
             }
         }
     }
 
     schema_version(conn)
+}
+
+const TRANSACTION_CONTROL: &[&str] = &[
+    "BEGIN",
+    "BEGIN TRANSACTION",
+    "BEGIN DEFERRED",
+    "BEGIN DEFERRED TRANSACTION",
+    "BEGIN IMMEDIATE",
+    "BEGIN IMMEDIATE TRANSACTION",
+    "BEGIN EXCLUSIVE",
+    "BEGIN EXCLUSIVE TRANSACTION",
+    "COMMIT",
+    "COMMIT TRANSACTION",
+    "END TRANSACTION",
+];
+
+fn manages_its_own_transaction(sql: &str) -> bool {
+    sql.lines()
+        .filter_map(|line| line.trim().strip_suffix(';'))
+        .map(|statement| statement.trim().to_ascii_uppercase())
+        .any(|statement| TRANSACTION_CONTROL.contains(&statement.as_str()))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tolerance {
+    None,
+    ExistingObjects,
+}
+
+impl Tolerance {
+    fn declared_by(sql: &str) -> std::result::Result<Self, &'static str> {
+        if !tolerates_existing(sql) {
+            return Ok(Self::None);
+        }
+        if manages_its_own_transaction(sql) || sql.to_ascii_uppercase().contains("TRIGGER") {
+            return Err(
+                "declares orca:tolerate-existing but runs its own transaction or a trigger, which cannot be applied statement by statement",
+            );
+        }
+        if !statements(sql)
+            .iter()
+            .any(|statement| creates_one_object(statement))
+        {
+            return Err("declares orca:tolerate-existing but creates no table, index or column");
+        }
+        Ok(Self::ExistingObjects)
+    }
+
+    fn excuses(self, statement: &str, error: &rusqlite::Error) -> bool {
+        let msg = error.to_string().to_lowercase();
+        self == Self::ExistingObjects
+            && creates_one_object(statement)
+            && (msg.contains("duplicate column") || msg.contains("already exists"))
+    }
+}
+
+fn statements(sql: &str) -> Vec<String> {
+    sql.lines()
+        .filter(|line| !line.trim_start().starts_with("--"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .split(';')
+        .map(str::trim)
+        .filter(|statement| !statement.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn creates_one_object(statement: &str) -> bool {
+    let upper = statement.to_ascii_uppercase();
+    (upper.starts_with("ALTER TABLE") && upper.contains(" ADD COLUMN "))
+        || upper.starts_with("CREATE TABLE")
+        || upper.starts_with("CREATE INDEX")
+        || upper.starts_with("CREATE UNIQUE INDEX")
+}
+
+fn run_statements(conn: &Connection, sql: &str, tolerance: Tolerance) -> rusqlite::Result<()> {
+    if tolerance == Tolerance::None {
+        return conn.execute_batch(sql);
+    }
+    for statement in statements(sql) {
+        match conn.execute_batch(&statement) {
+            Err(e) if tolerance.excuses(&statement, &e) => {
+                tracing::info!(statement = %statement, "migration statement already applied");
+            }
+            other => other?,
+        }
+    }
+    Ok(())
+}
+
+fn execute_atomically(
+    conn: &Connection,
+    sql: &str,
+    tolerance: Tolerance,
+    ledger: impl Fn(&Connection) -> rusqlite::Result<()>,
+) -> rusqlite::Result<()> {
+    if manages_its_own_transaction(sql) {
+        conn.execute_batch(sql)?;
+        return ledger(conn);
+    }
+    conn.execute_batch("SAVEPOINT migration_step")?;
+    match run_statements(conn, sql, tolerance).and_then(|()| ledger(conn)) {
+        Ok(()) => conn.execute_batch("RELEASE migration_step"),
+        Err(e) => {
+            conn.execute_batch("ROLLBACK TO migration_step; RELEASE migration_step")?;
+            Err(e)
+        }
+    }
 }
 
 // ── Schema ───────────────────────────────────────────────────────────────────
@@ -2064,6 +2184,225 @@ mod registry_tests {
         assert!(has_tables(&conn));
     }
 
+    fn candidate_ids(conn: &Connection) -> Vec<String> {
+        conn.prepare("SELECT candidate_id FROM mesh_discovery ORDER BY pubkey_fp")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    fn candidate_claims(conn: &Connection) -> Vec<(String, String)> {
+        conn.prepare(
+            "SELECT native_id, uuid FROM claim_identity WHERE kind = 'candidate' ORDER BY native_id",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+    }
+
+    fn seed_pre_candidate_discovery(conn: &Connection, minted: &str) {
+        conn.execute_batch(&format!(
+            "INSERT INTO mesh_discovery
+                 (pubkey_fp, hostname, addr, port, state, can_invite, first_seen_at, last_seen_at)
+             VALUES ('fp-a', 'a', '192.0.2.1', 1, 'unclaimed', 0, 0, 0),
+                    ('fp-b', 'b', '192.0.2.2', 1, 'unclaimed', 0, 0, 0),
+                    ('fp-c', 'c', '192.0.2.3', 1, 'unclaimed', 0, 0, 0);
+             INSERT INTO claim_identity (provider, provider_instance, kind, native_id, uuid, minted_at)
+             VALUES ('mesh', 'local', 'candidate', 'fp-a', '{minted}', 0),
+                    ('orca', 'local', 'deploy-target', 'h/lxc/proxmox', uuidv7(), 0);"
+        ))
+        .unwrap();
+    }
+
+    #[test]
+    fn candidate_id_migration_carries_minted_ids_and_requires_one_on_every_row() {
+        let conn = test_conn().unwrap();
+        revert_through(&conn, "mesh_discovery_candidate_id");
+        let minted = utils::id::new();
+        seed_pre_candidate_discovery(&conn, &minted);
+        migrate(&conn, MigrateDirection::Up, usize::MAX).unwrap();
+        let ids = candidate_ids(&conn);
+        assert_eq!(ids.len(), 3);
+        assert_eq!(
+            ids[0], minted,
+            "an id already minted for the candidate is kept"
+        );
+        assert!(ids.iter().all(|id| utils::id::is_uuidv7(id)), "{ids:?}");
+        assert_ne!(
+            ids[1], ids[2],
+            "rows without a carried id each get their own"
+        );
+        assert!(!ids[1..].contains(&minted));
+        assert!(candidate_claims(&conn).is_empty());
+        let not_null: bool = conn
+            .query_row(
+                "SELECT \"notnull\" FROM pragma_table_info('mesh_discovery') WHERE name = 'candidate_id'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(not_null);
+        let older_shape = conn.execute(
+            "INSERT INTO mesh_discovery
+                 (pubkey_fp, hostname, addr, port, state, can_invite, first_seen_at, last_seen_at)
+             VALUES ('fp-d', 'd', '192.0.2.4', 1, 'unclaimed', 0, 0, 0)",
+            [],
+        );
+        assert!(
+            older_shape.is_err(),
+            "a row without a candidate id is refused"
+        );
+        assert_eq!(mesh::list_discovery(&conn).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn candidate_id_migration_round_trips_every_candidate_id() {
+        let conn = test_conn().unwrap();
+        revert_through(&conn, "mesh_discovery_candidate_id");
+        seed_pre_candidate_discovery(&conn, &utils::id::new());
+        migrate(&conn, MigrateDirection::Up, usize::MAX).unwrap();
+        let ids = candidate_ids(&conn);
+        revert_through(&conn, "mesh_discovery_candidate_id");
+        let restored = candidate_claims(&conn);
+        let fps: Vec<&str> = restored.iter().map(|(fp, _)| fp.as_str()).collect();
+        assert_eq!(fps, ["fp-a", "fp-b", "fp-c"]);
+        let restored_ids: Vec<String> = restored.into_iter().map(|(_, id)| id).collect();
+        assert_eq!(restored_ids, ids);
+        let carried_minted_at: i64 = conn
+            .query_row(
+                "SELECT minted_at FROM claim_identity WHERE kind = 'candidate' AND native_id = 'fp-a'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(carried_minted_at, 0, "minted_at survives the round trip");
+        migrate(&conn, MigrateDirection::Up, usize::MAX).unwrap();
+        assert_eq!(candidate_ids(&conn), ids);
+    }
+
+    #[test]
+    fn a_failing_migration_leaves_no_partial_schema() {
+        let conn = test_conn().unwrap();
+        let ledger =
+            |c: &Connection| c.execute_batch("CREATE TABLE IF NOT EXISTS ledger_written (x)");
+        let failed = execute_atomically(
+            &conn,
+            "CREATE TABLE half_applied (x); CREATE TABLE half_applied (x);",
+            Tolerance::None,
+            ledger,
+        );
+        assert!(failed.is_err());
+        assert!(!table_exists(&conn, "half_applied"));
+        assert!(!table_exists(&conn, "ledger_written"));
+        let refused = execute_atomically(
+            &conn,
+            "CREATE TABLE schema_only (x);",
+            Tolerance::None,
+            |c| c.execute_batch("SELECT * FROM no_such_ledger"),
+        );
+        assert!(refused.is_err());
+        assert!(
+            !table_exists(&conn, "schema_only"),
+            "a failed ledger write rolls the schema change back"
+        );
+        execute_atomically(
+            &conn,
+            "CREATE TABLE whole_applied (x);",
+            Tolerance::None,
+            ledger,
+        )
+        .unwrap();
+        assert!(table_exists(&conn, "whole_applied"));
+        assert!(table_exists(&conn, "ledger_written"));
+        for control in [
+            "PRAGMA foreign_keys=OFF;\nBEGIN;",
+            "BEGIN TRANSACTION;",
+            "begin immediate;",
+            "END TRANSACTION;",
+        ] {
+            assert!(manages_its_own_transaction(control), "{control}");
+        }
+        for wrapped in [
+            "PRAGMA foreign_keys=OFF;\nCREATE TABLE t (x);",
+            "CREATE TRIGGER t AFTER INSERT ON x\n    BEGIN\n    SELECT 1;\n    END;",
+        ] {
+            assert!(!manages_its_own_transaction(wrapped), "{wrapped}");
+        }
+    }
+
+    #[test]
+    fn an_existing_object_fails_a_migration_unless_it_opts_in() {
+        assert!(!tolerates_existing("CREATE TABLE t (x);"));
+        assert!(tolerates_existing(
+            "-- orca:tolerate-existing\nALTER TABLE t ADD COLUMN y;"
+        ));
+        assert!(!tolerates_existing(
+            "CREATE TABLE t (x);\n-- orca:tolerate-existing"
+        ));
+    }
+
+    #[test]
+    fn a_tolerant_migration_skips_only_the_statement_already_applied() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE api_tokens (id TEXT, can_mutate INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE sessions (id TEXT);",
+        )
+        .unwrap();
+        let sql = include_str!("../migrations/20260707000000__auth_can_mutate.up.sql");
+        let tolerance = Tolerance::declared_by(sql).unwrap();
+        execute_atomically(&conn, sql, tolerance, |_| Ok(())).unwrap();
+        let has_column = |table: &str| -> bool {
+            conn.query_row(
+                &format!(
+                    "SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = 'can_mutate'"
+                ),
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
+                == 1
+        };
+        assert!(has_column("api_tokens"));
+        assert!(
+            has_column("sessions"),
+            "the statement after the skipped one still runs"
+        );
+        let refused = execute_atomically(
+            &conn,
+            "-- orca:tolerate-existing\nALTER TABLE sessions ADD COLUMN extra INTEGER;\nINSERT INTO no_such (x) VALUES (1);",
+            Tolerance::ExistingObjects,
+            |_| Ok(()),
+        );
+        assert!(
+            refused.is_err(),
+            "only object-creating statements are excused"
+        );
+    }
+
+    #[test]
+    fn every_tolerant_migration_can_be_applied_statement_by_statement() {
+        for m in discover_migrations() {
+            assert!(
+                Tolerance::declared_by(&m.up).is_ok(),
+                "{} ({})",
+                m.version,
+                m.slug
+            );
+        }
+        assert!(Tolerance::declared_by("-- orca:tolerate-existing\nUPDATE t SET x = 1;").is_err());
+        assert!(
+            Tolerance::declared_by(
+                "-- orca:tolerate-existing\nCREATE TABLE t (x);\nCREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; END;"
+            )
+            .is_err()
+        );
+    }
+
     #[test]
     fn credential_generation_triggers_survive_every_migration() {
         let conn = test_conn().unwrap();
@@ -2208,7 +2547,14 @@ mod registry_tests {
                  id INTEGER PRIMARY KEY, self_secure INTEGER NOT NULL DEFAULT 0, pod_id TEXT,
                  ca_previous_expires_at INTEGER, set_at INTEGER NOT NULL DEFAULT 0
              );
-             CREATE TABLE pod_discovery (pubkey_fp TEXT PRIMARY KEY);
+             CREATE TABLE pod_discovery (
+                 pubkey_fp TEXT PRIMARY KEY, peer_id TEXT, hostname TEXT NOT NULL,
+                 addr TEXT NOT NULL, port INTEGER NOT NULL, state TEXT NOT NULL,
+                 can_invite INTEGER NOT NULL DEFAULT 0, first_seen_at INTEGER NOT NULL,
+                 last_seen_at INTEGER NOT NULL
+             );
+             INSERT INTO pod_discovery (pubkey_fp, hostname, addr, port, state, first_seen_at, last_seen_at)
+                 VALUES ('fp-node-15', 'node-15', '192.0.2.15', 12000, 'unclaimed', 0, 0);
              CREATE TABLE pod_pending_offers (
                  offer_id       TEXT PRIMARY KEY,
                  pod_id         TEXT,
@@ -2275,6 +2621,15 @@ mod registry_tests {
             .query_row("SELECT mesh_id FROM mesh_self", [], |r| r.get(0))
             .expect("pod_id became mesh_id, carrying its value");
         assert_eq!(mesh_id, "mesh-1");
+
+        let candidate: String = conn
+            .query_row(
+                "SELECT candidate_id FROM mesh_discovery WHERE pubkey_fp = 'fp-node-15'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("the discovered row survives with a minted candidate id");
+        assert!(utils::id::is_uuidv7(&candidate), "{candidate}");
     }
 
     fn legacy_mesh_self(old_flag: i64) -> Connection {

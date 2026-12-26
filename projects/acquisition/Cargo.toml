@@ -13,9 +13,9 @@ path = "src/lib.rs"
 contract = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
-schemars = { workspace = true, features = ["uuid1"] }
+schemars = { workspace = true }
 url = { workspace = true, optional = true }
-uuid = { workspace = true, features = ["serde"] }
+utils = { workspace = true }
 
 [features]
 default = ["validate-url"]

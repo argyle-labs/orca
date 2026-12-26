@@ -22,7 +22,7 @@ impl SystemId {
 
 /// Leads every [`InvalidSystemId`] message, followed by the rejected input in
 /// backticks. [`SystemIdHint`] finds the input by it.
-const INVALID_PREFIX: &str = "expected a system id (UUID), got `";
+const INVALID_PREFIX: &str = "expected a system id (UUIDv7), got `";
 
 /// A non-UUID passed where a system id was required.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -299,6 +299,54 @@ impl schemars::JsonSchema for SystemId {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct LegacySystem;
+
+impl utils::id::IdRule for LegacySystem {
+    const NAME: &'static str = "LegacySystemId";
+    const EXPECTED: &'static str =
+        "a system id (any UUID version) — `orca system list` shows each system's id";
+    const UUID_FORMAT: bool = true;
+    const REF: Option<&'static str> = Some("system");
+    fn spell(s: &str) -> Option<String> {
+        utils::id::parse_canonical(s, |u| !u.is_nil() && !u.is_max())
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct StoredSystem;
+
+impl utils::id::IdRule for StoredSystem {
+    const NAME: &'static str = "StoredSystemId";
+    const EXPECTED: &'static str = "a stored system id (any UUID spelling)";
+    const UUID_FORMAT: bool = false;
+    const REF: Option<&'static str> = Some("system");
+    fn spell(s: &str) -> Option<String> {
+        utils::id::is_valid(s).then(|| s.to_owned())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoredIdShape {
+    Legacy,
+    Placeholder,
+    Malformed,
+}
+
+#[must_use]
+pub fn stored_id_shape(stored: &str) -> StoredIdShape {
+    if stored
+        .parse::<Id<LegacySystem>>()
+        .is_ok_and(|id| id.as_str() == stored)
+    {
+        StoredIdShape::Legacy
+    } else if utils::id::parse_canonical(stored, |u| u.is_nil() || u.is_max()).is_some() {
+        StoredIdShape::Placeholder
+    } else {
+        StoredIdShape::Malformed
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -345,6 +393,64 @@ mod tests {
             Some(Hint::One { kind, id }) => (kind, id),
             other => panic!("expected one match for {input}, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn legacy_system_id_accepts_any_uuid_version_and_nothing_else() {
+        for ok in [
+            DEV_12,
+            "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+            "fa3fdf1c-fcf8-5d02-ad1b-b020e71620ac",
+        ] {
+            assert_eq!(ok.parse::<Id<LegacySystem>>().unwrap().as_str(), ok);
+        }
+        assert_eq!(
+            "f47ac10b58cc4372a5670e02b2c3d479"
+                .parse::<Id<LegacySystem>>()
+                .unwrap()
+                .as_str(),
+            "f47ac10b-58cc-4372-a567-0e02b2c3d479"
+        );
+        for bad in [
+            "nope",
+            "",
+            "00000000-0000-0000-0000-000000000000",
+            "{f47ac10b-58cc-4372-a567-0e02b2c3d479}",
+            "F47AC10B58CC4372A5670E02B2C3D479",
+        ] {
+            assert!(bad.parse::<Id<LegacySystem>>().is_err(), "{bad}");
+        }
+        assert!(
+            "f47ac10b-58cc-4372-a567-0e02b2c3d479"
+                .parse::<SystemId>()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn stored_ids_keep_their_exact_spelling_and_only_canonical_ones_are_legacy() {
+        let v4 = "f47ac10b-58cc-4372-a567-0e02b2c3d479";
+        let upper = DEV_12.to_ascii_uppercase();
+        let braced = format!("{{{v4}}}");
+        for stored in [v4, DEV_12, upper.as_str(), braced.as_str()] {
+            assert_eq!(stored.parse::<Id<StoredSystem>>().unwrap().as_str(), stored);
+        }
+        assert!("dev-12".parse::<Id<StoredSystem>>().is_err());
+        assert_eq!(stored_id_shape(v4), StoredIdShape::Legacy);
+        assert_eq!(stored_id_shape(&upper), StoredIdShape::Malformed);
+        assert_eq!(stored_id_shape(&braced), StoredIdShape::Malformed);
+        assert_eq!(
+            stored_id_shape("f47ac10b58cc4372a5670e02b2c3d479"),
+            StoredIdShape::Malformed
+        );
+        assert_eq!(
+            stored_id_shape("00000000-0000-0000-0000-000000000000"),
+            StoredIdShape::Placeholder
+        );
+        assert_eq!(
+            stored_id_shape("FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF"),
+            StoredIdShape::Placeholder
+        );
     }
 
     #[test]
@@ -411,7 +517,7 @@ mod tests {
         let err = "nope".parse::<SystemId>().unwrap_err();
         assert_eq!(
             err.to_string(),
-            "expected a system id (UUID), got `nope` — `orca system list` shows each system's id"
+            "expected a system id (UUIDv7), got `nope` — `orca system list` shows each system's id"
         );
     }
 

@@ -87,7 +87,7 @@ pub(crate) fn record(tool: &str, args: &Value, ctx: &ToolCtx, result: Value) -> 
             && serde_json::to_vec(&replay).is_ok_and(|b| b.len() <= MAX_PLAN_ARGS_BYTES)
     });
     let plan_id = recordable.and_then(|owner| {
-        let plan_id = uuid::Uuid::now_v7().to_string().parse::<Id>().ok()?;
+        let plan_id = Id::mint();
         let expires_at_ms = utils::time::now_millis_since_epoch().saturating_add(ttl_ms());
         let recorded = RecordedPlan {
             tool: tool.to_owned(),
@@ -276,7 +276,7 @@ mod tests {
     }
 
     fn new_id() -> Id {
-        uuid::Uuid::now_v7().to_string().parse().expect("id")
+        Id::mint()
     }
 
     fn code_of(err: &anyhow::Error) -> Option<String> {

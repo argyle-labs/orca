@@ -328,7 +328,7 @@ fn with_warning(detail: Option<String>, warning: &str) -> String {
 }
 
 fn select_deploy_target(
-    candidates: Vec<(uuid::Uuid, Arc<dyn DeployTarget>)>,
+    candidates: Vec<(utils::id::Id, Arc<dyn DeployTarget>)>,
     target_id: Option<&str>,
     host: &str,
     runtime: Runtime,
@@ -337,8 +337,9 @@ fn select_deploy_target(
         if raw.trim().is_empty() {
             anyhow::bail!("`targetId` must not be blank");
         }
-        let uuid = uuid::Uuid::parse_str(raw.trim())
-            .map_err(|e| anyhow::anyhow!("`targetId` `{raw}` is not a UUID: {e}"))?;
+        let uuid = raw
+            .parse::<utils::id::Id>()
+            .map_err(|e| anyhow::anyhow!("`targetId`: {e}"))?;
         let target = candidates
             .into_iter()
             .find(|(u, _)| *u == uuid)
@@ -491,7 +492,7 @@ pub struct DeployListArgs {}
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct DeployTargetRow {
-    pub id: uuid::Uuid,
+    pub id: utils::id::Id,
     pub host: String,
     pub runtime: Runtime,
     pub kind: TargetKind,
@@ -1026,22 +1027,24 @@ mod tests {
             caps: vec![DeployCapability::Launch],
             endpoint: "https://admin:hunter2@scrub-host:2376/api?token=abc",
         });
-        let uuid = t.id().uuid();
-        deploy_target::register_target(t);
+        let uuid = utils::id::Id::mint();
+        deploy_target::register_target(uuid.clone(), Arc::clone(&t)).unwrap();
         let out = deploy_list(DeployListArgs {}, &test_ctx());
-        deploy_target::deregister_target(&deploy_target::target(&uuid).unwrap().id());
+        deploy_target::deregister_target(&t.id());
         let row = out.targets.iter().find(|r| r.id == uuid).expect("listed");
         assert_eq!(row.endpoint, "https://scrub-host:2376/api");
         assert_eq!(row.host, "scrub-host");
     }
 
-    fn two_docker_targets() -> Vec<(uuid::Uuid, Arc<dyn DeployTarget>)> {
+    fn two_docker_targets() -> Vec<(utils::id::Id, Arc<dyn DeployTarget>)> {
         let all: Vec<Arc<dyn DeployTarget>> = vec![
             fake("node-a", TargetKind::Cli, &[DeployCapability::Launch]),
             fake("node-a", TargetKind::Dockge, &[DeployCapability::Launch]),
             fake("node-b", TargetKind::Cli, &[DeployCapability::Stop]),
         ];
-        all.into_iter().map(|t| (t.id().uuid(), t)).collect()
+        all.into_iter()
+            .map(|t| (utils::id::Id::mint(), t))
+            .collect()
     }
 
     #[test]
@@ -1126,7 +1129,7 @@ mod tests {
         }
 
         let t = fake("node-a", TargetKind::Cli, &[DeployCapability::Launch]);
-        let single = vec![(t.id().uuid(), t)];
+        let single = vec![(utils::id::Id::mint(), t)];
         let got = select_deploy_target(single, None, "node-a", Runtime::Docker).unwrap();
         assert_eq!(got.kind(), TargetKind::Cli);
 

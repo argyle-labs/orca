@@ -477,8 +477,7 @@ incremental = false
 [profile.dev]
 opt-level = 0
 debug = 0
-# sccache caches deps only; workspace crates keep incremental state in target/.
-incremental = true
+incremental = false
 
 [profile.dev.package."*"]
 debug = 0

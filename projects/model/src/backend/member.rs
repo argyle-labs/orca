@@ -27,9 +27,9 @@ impl MemberEndpoint {
         let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
         let (id, port) = authority.rsplit_once(':').context("the port is missing")?;
         let system_id = id
-            .parse::<uuid::Uuid>()
-            .context("the system id is not a UUID")?
-            .to_string();
+            .parse::<utils::id::Id>()
+            .context("the system id is not a UUIDv7")?
+            .into_string();
         anyhow::ensure!(
             path.chars()
                 .all(|c| c.is_ascii_alphanumeric() || "/_.-".contains(c))
@@ -191,6 +191,11 @@ mod tests {
         );
         assert!(
             MemberEndpoint::parse(&format!("member://{ID}"))
+                .unwrap()
+                .is_err()
+        );
+        assert!(
+            MemberEndpoint::parse("member://f47ac10b-58cc-4372-a567-0e02b2c3d479:11434")
                 .unwrap()
                 .is_err()
         );
