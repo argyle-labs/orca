@@ -478,7 +478,7 @@ pub fn kernel_lazy_unmount(target: &str, platform: HostPlatform) -> ProgramCall 
     match platform {
         HostPlatform::Linux => ProgramCall {
             program: MountProgram::LinuxUmount,
-            argv: ["--no-canonicalize", "-l", "--", target]
+            argv: ["--no-canonicalize", "-i", "-l", "--", target]
                 .map(str::to_owned)
                 .to_vec(),
         },
@@ -877,9 +877,20 @@ fn rclone_endpoint(endpoint: &str) -> Result<(), String> {
         || host.ends_with(".localhost")
         || host == "metadata"
         || host == "metadata.google.internal";
-    let internal_ip = host.parse::<IpAddr>().is_ok_and(|ip| match ip {
+    let parsed = host.parse::<IpAddr>();
+    let numeric = host.rsplit('.').next().is_some_and(|label| {
+        !label.is_empty()
+            && (label.bytes().all(|b| b.is_ascii_digit())
+                || label.starts_with("0x")
+                || label.starts_with("0X"))
+    });
+    if numeric && parsed.is_err() {
+        return Err(refused());
+    }
+    let internal_ip = parsed.is_ok_and(|ip| match ip {
         IpAddr::V4(v4) => {
-            v4.is_loopback()
+            v4.octets().first() == Some(&0)
+                || v4.is_loopback()
                 || v4.is_link_local()
                 || v4.is_unspecified()
                 || v4.octets() == [100, 100, 100, 200]
@@ -1312,6 +1323,12 @@ mod tests {
             "http://[fd00:ec2::254]",
             "http://[::ffff:127.0.0.1]",
             "http://0.0.0.0",
+            "http://0.1.2.3",
+            "http://2130706433",
+            "http://0x7f000001",
+            "http://127.1",
+            "http://0177.0.0.1",
+            "http://10.0.0.0x1",
             "http://metadata.google.internal",
             "http://user@127.0.0.1",
             "",
@@ -1390,7 +1407,7 @@ mod tests {
         );
         assert_eq!(
             kernel_lazy_unmount("/mnt/d", HostPlatform::Linux).shown(),
-            "/usr/bin/umount --no-canonicalize -l -- /mnt/d"
+            "/usr/bin/umount --no-canonicalize -i -l -- /mnt/d"
         );
         assert_eq!(
             kernel_unmount("/mnt/d", HostPlatform::Linux).argv,

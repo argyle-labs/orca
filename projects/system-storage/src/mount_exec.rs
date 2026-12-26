@@ -135,7 +135,6 @@ pub struct MountRunner {
     pub trusted_owner: u32,
     pub mount_roots: Vec<PathBuf>,
     pub s3_owner: Result<Option<ServiceOwner>, String>,
-    lingering: std::sync::Mutex<Vec<Attempt>>,
     pub timeout: Duration,
     pub kill_grace: Duration,
     pub ledger_path: PathBuf,
@@ -169,7 +168,6 @@ impl MountRunner {
             trusted_owner: 0,
             mount_roots: host_mount_roots().map_err(std::io::Error::other)?,
             s3_owner: host_s3_owner(),
-            lingering: std::sync::Mutex::default(),
             timeout: MOUNT_EXEC_TIMEOUT,
             kill_grace: KILL_GRACE,
             ledger_path: crate::mount_guard::host_ledger_path(),
@@ -281,10 +279,8 @@ impl MountRunner {
             _ => format!("refusing to mount {}: {e}", req.target),
         })?;
         self.mount_root(&req.target)?;
-        let lock = self.lock()?;
-        let mounted = self.mount_locked(req, &plan).await;
-        self.release_after_helpers_exit(lock);
-        mounted
+        let _lock = self.lock()?;
+        self.mount_locked(req, &plan).await
     }
 
     async fn mount_locked(&self, req: &MountReq, plan: &MountPlan) -> Result<(), MountError> {
@@ -344,38 +340,10 @@ impl MountRunner {
 
     pub async fn umount(&self, target: &str) -> Result<(), MountError> {
         self.mount_root(target)?;
-        let lock = self.lock()?;
-        let unmounted = self.umount_locked(target).await;
-        self.release_after_helpers_exit(lock);
-        unmounted
-    }
-
-    async fn umount_locked(&self, target: &str) -> Result<(), MountError> {
-        self.admit(target).await?;
+        let _lock = self.lock()?;
+        self.admit_op(target, AttemptOp::Unmount).await?;
         self.check_target_dirs(target, false).await?;
         self.umount_admitted(target).await
-    }
-
-    fn release_after_helpers_exit(&self, lock: std::fs::File) {
-        let survivors = std::mem::take(
-            &mut *self
-                .lingering
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
-        if survivors.is_empty() {
-            return;
-        }
-        let members = self.members;
-        tokio::spawn(async move {
-            while survivors
-                .iter()
-                .any(|a| members(a).iter().any(|p| !p.has_exited()))
-            {
-                tokio::time::sleep(DAEMON_POLL).await;
-            }
-            drop(lock);
-        });
     }
 
     async fn umount_admitted(&self, target: &str) -> Result<(), MountError> {
@@ -392,10 +360,29 @@ impl MountRunner {
                     || kernel_not_mounted(&e, self.platform),
                     |d| d.not_mounted(&e, self.platform),
                 ) => {}
-            Err(e) => return Err(MountError::Failed(e)),
+            Err(e) => self.detach(target, &plan.call, e).await?,
         }
         self.stop_daemons(target).await;
         Ok(())
+    }
+
+    async fn detach(
+        &self,
+        target: &str,
+        tried: &ProgramCall,
+        why: String,
+    ) -> Result<(), MountError> {
+        let detach = plugin_toolkit::storage::kernel_lazy_unmount(target, self.platform);
+        if detach == *tried {
+            return Err(MountError::Failed(why));
+        }
+        let helpers: Vec<String> = plugin_toolkit::storage::KERNEL_UNMOUNT_HELPERS
+            .iter()
+            .map(|h| (*h).to_owned())
+            .collect();
+        self.run(target, AttemptOp::Unmount, &detach, &helpers)
+            .await
+            .map_err(|e| MountError::Failed(format!("{why}; lazy detach also failed: {e}")))
     }
 
     async fn stop_daemons(&self, target: &str) {
@@ -466,6 +453,10 @@ impl MountRunner {
     }
 
     async fn admit(&self, target: &str) -> Result<Admission, MountError> {
+        self.admit_op(target, AttemptOp::Mount).await
+    }
+
+    async fn admit_op(&self, target: &str, op: AttemptOp) -> Result<Admission, MountError> {
         let normed = norm_path(target);
         let mut ledger = AttemptLedger::load(&self.ledger_path);
         let mut view = observe(&mut ledger, unix_now(), &self.boot_id, self.members);
@@ -498,7 +489,7 @@ impl MountRunner {
         if ledger.corrupt.is_none() {
             self.save(&ledger)?;
         }
-        view.admits(target)
+        view.admits_op(target, op)
             .map_err(|r| MountError::Failed(r.to_string()))?;
         Ok(if served {
             Admission::Served
@@ -638,18 +629,12 @@ impl MountRunner {
                 tokio::task::spawn_blocking(move || utils::procs::wait_exit(pgid, grace)).await;
         }
         let mut ledger = AttemptLedger::load(&self.ledger_path);
-        let survivor = ledger
+        let lingering = ledger
             .attempts
             .iter()
-            .find(|a| a.id == id && (self.members)(a).iter().any(|p| !p.has_exited()))
-            .cloned();
-        let lingering = survivor.is_some();
-        if let Some(attempt) = survivor {
-            self.lingering
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(attempt);
-        } else {
+            .find(|a| a.id == id)
+            .is_some_and(|a| (self.members)(a).iter().any(|p| !p.has_exited()));
+        if !lingering {
             ledger.forget(id);
         }
         if let Err(e) = self.save(&ledger) {
@@ -1091,7 +1076,6 @@ impl MountRunner {
                 uid: 1000,
                 gid: 1000,
             })),
-            lingering: std::sync::Mutex::default(),
             timeout: Duration::from_secs(1),
             kill_grace: Duration::from_millis(200),
             ledger_path: root.join("run").join("mount-attempts.json"),
@@ -1356,18 +1340,44 @@ mod tests {
         let err = rig.runner.mount(&rig.req()).await.unwrap_err().to_string();
         assert!(err.contains("survived and is tracked as stuck"), "{err}");
         std::fs::remove_dir_all(rig.target()).unwrap();
-        let again = rig.runner.mount(&rig.req()).await.unwrap_err();
-        assert!(matches!(again, MountError::Busy(_)), "{again}");
-        let release = rig.runner.umount(&rig.target()).await.unwrap_err();
-        assert!(matches!(release, MountError::Busy(_)), "{release}");
-        let mut ledger = AttemptLedger::load(&rig.runner.ledger_path);
-        let view = observe(&mut ledger, unix_now(), RIG_BOOT, unkillable);
-        assert!(view.admits(&rig.target()).is_err());
+        let again = rig.runner.mount(&rig.req()).await.unwrap_err().to_string();
+        assert!(again.starts_with("wedged:"), "{again}");
+        let below = MountReq {
+            target: format!("{}/below", rig.target()),
+            ..rig.req()
+        };
+        let under = rig.runner.mount(&below).await.unwrap_err().to_string();
+        assert!(under.starts_with("wedged:"), "{under}");
+        let release = rig
+            .runner
+            .umount(&rig.target())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(!release.starts_with("wedged:"), "{release}");
+        assert!(rig.runner.lock().is_ok(), "the host lock is released");
         assert_eq!(rig.calls(), 1);
         assert!(
             !Path::new(&rig.target()).exists(),
             "a wedged mountpoint must not be recreated"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_unmount_falls_back_to_a_lazy_detach() {
+        let rig = Rig::new(
+            "case \" $* \" in *' -i '*|*'unmount force'*) exit 0;; esac; echo boom >&2; exit 1",
+            crate::mount_guard::group_of,
+        );
+        std::fs::create_dir(rig.target()).unwrap();
+        rig.list_table(&rig.target());
+        rig.runner.umount(&rig.target()).await.unwrap();
+        assert_eq!(rig.calls(), 2);
+        let failing = Rig::new("echo boom >&2; exit 1", crate::mount_guard::group_of);
+        std::fs::create_dir(failing.target()).unwrap();
+        failing.list_table(&failing.target());
+        let err = failing.runner.umount(&failing.target()).await.unwrap_err();
+        assert!(err.to_string().contains("lazy detach also failed"), "{err}");
     }
 
     #[tokio::test(flavor = "multi_thread")]
