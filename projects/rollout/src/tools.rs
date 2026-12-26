@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use anyhow::{Context, Result};
 use derive_tool::orca_tool;
 use schemars::JsonSchema;
@@ -207,18 +205,13 @@ fn committed_policy(ctx: &contract::ToolCtx) -> Result<(String, String)> {
     let repo = db::pool::Db::process().read(config_source::sync::configured)?;
     let git =
         config_source::git::Git::new(&repo, config_source::sync::child_env(&ctx.config.env), None);
-    let head = git.head()?;
-    let tree = git.tree(&head, config_source::pipeline::CONFIG_DIR)?;
-    let path = config_source::fleet_docs::fleet_document_path(Path::new(""), POLICY_FILE);
-    if let Some(problem) = tree.problems.iter().find(|p| Path::new(&p.path) == path) {
-        anyhow::bail!("{}: {}", problem.path, problem.message);
-    }
-    let file = tree
-        .files
-        .into_iter()
-        .find(|f| f.path == path)
-        .with_context(|| format!("the config repo has no {} at {head}", path.display()))?;
-    Ok((file.text, format!("{}@{head}", path.display())))
+    let document = db::pool::Db::process().read(|conn| {
+        config_source::fleet_docs::applied_document(conn, &git, repo.require_signed, POLICY_FILE)
+    })?;
+    Ok((
+        document.text,
+        format!("{}@{}", document.path.display(), document.commit),
+    ))
 }
 
 #[orca_tool(
@@ -228,7 +221,7 @@ fn committed_policy(ctx: &contract::ToolCtx) -> Result<(String, String)> {
     role = "admin",
     execute_gated = false,
     dry_run_aware = true,
-    description = "Validate and apply the fleet update policy committed at the config repo's head (`config/_fleet/rollout.toml`, read from the commit, never a working tree), on the controller it names. Every problem in the document is reported at once and nothing is applied unless it is all valid. Returns the revision and what changes; pass that revision back as `--revision` to apply exactly what was reviewed. The applying operator's authority is what automatic rolls act with, so re-applying an unchanged document renews it. Other systems holding a policy for a different controller drop it. `dryRun` validates and diffs without applying."
+    description = "Validate and apply the fleet update policy at the config repo commit this system last applied (`config/_fleet/rollout.toml`, read from that commit, never the unapplied head or a working tree), on the controller it names. The commit that last changed the document must carry `admin` authority. Every problem in the document is reported at once and nothing is applied unless it is all valid. Returns the revision and what changes; pass that revision back as `--revision` to apply exactly what was reviewed. The applying operator's authority is what automatic rolls act with, so re-applying an unchanged document renews it. Other systems holding a policy for a different controller drop it. `dryRun` validates and diffs without applying."
 )]
 async fn rollout_policy_apply(
     args: PolicyApplyArgs,

@@ -2,6 +2,7 @@ use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, Result};
 use contract::config_format::FormatProblem;
@@ -60,6 +61,38 @@ pub enum Range {
     Unattributable(String),
 }
 
+#[derive(Debug)]
+pub struct GitExhausted(pub String);
+
+impl std::fmt::Display for GitExhausted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for GitExhausted {}
+
+const EXHAUSTION: [&str; 7] = [
+    "unable to fork",
+    "cannot fork",
+    "resource temporarily unavailable",
+    "too many open files",
+    "cannot allocate memory",
+    "out of memory",
+    "broken pipe",
+];
+
+#[must_use]
+pub fn failed(verb: &str, status: std::process::ExitStatus, stderr: &str) -> anyhow::Error {
+    let message = format!("git {verb} failed: {}", stderr.trim());
+    let lower = stderr.to_ascii_lowercase();
+    if status.code().is_none() || EXHAUSTION.iter().any(|m| lower.contains(m)) {
+        anyhow::Error::new(GitExhausted(message))
+    } else {
+        anyhow::anyhow!(message)
+    }
+}
+
 #[must_use]
 pub fn hermetic_command(env: &[(OsString, OsString)]) -> Command {
     let mut cmd = utils::command::new("git");
@@ -78,6 +111,7 @@ pub struct Git<'a> {
     repo: &'a ConfigRepo,
     env: Vec<(OsString, OsString)>,
     credential: Option<RepoCredential>,
+    spawned: AtomicUsize,
 }
 
 struct TreeEntry {
@@ -87,6 +121,10 @@ struct TreeEntry {
 
 fn has_control(s: &str) -> bool {
     s.chars().any(char::is_control)
+}
+
+fn shell_quoted(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
 }
 
 impl<'a> Git<'a> {
@@ -100,7 +138,18 @@ impl<'a> Git<'a> {
             repo,
             env,
             credential,
+            spawned: AtomicUsize::new(0),
         }
+    }
+
+    #[must_use]
+    pub const fn repo(&self) -> &'a ConfigRepo {
+        self.repo
+    }
+
+    #[must_use]
+    pub fn spawned(&self) -> usize {
+        self.spawned.load(Ordering::Relaxed)
     }
 
     fn settings(&self) -> Vec<(String, String)> {
@@ -149,11 +198,17 @@ impl<'a> Git<'a> {
     fn ssh_command(&self) -> String {
         self.repo.known_hosts.as_ref().map_or_else(
             || format!("{SSH_BASE} -o UserKnownHostsFile=/dev/null"),
-            |hosts| format!("{SSH_BASE} -o UserKnownHostsFile={}", hosts.display()),
+            |hosts| {
+                format!(
+                    "{SSH_BASE} -o UserKnownHostsFile={}",
+                    shell_quoted(&hosts.display().to_string())
+                )
+            },
         )
     }
 
     fn command(&self) -> Command {
+        self.spawned.fetch_add(1, Ordering::Relaxed);
         let mut cmd = hermetic_command(&self.env);
         cmd.env("GIT_SSH_COMMAND", self.ssh_command());
         let settings = self.settings();
@@ -182,12 +237,14 @@ impl<'a> Git<'a> {
 
     fn run_in(&self, dir: Option<&Path>, args: &[&str]) -> Result<Vec<u8>> {
         let out = self.output(dir, args)?;
-        let verb = args.first().copied().unwrap_or_default();
-        anyhow::ensure!(
-            out.status.success(),
-            "git {verb} failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
+        if !out.status.success() {
+            let verb = args.first().copied().unwrap_or_default();
+            return Err(failed(
+                verb,
+                out.status,
+                &String::from_utf8_lossy(&out.stderr),
+            ));
+        }
         Ok(out.stdout)
     }
 
@@ -282,10 +339,11 @@ impl<'a> Git<'a> {
         match out.status.code() {
             Some(0) => Ok(true),
             Some(1) => Ok(false),
-            _ => anyhow::bail!(
-                "git merge-base failed: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ),
+            _ => Err(failed(
+                "merge-base",
+                out.status,
+                &String::from_utf8_lossy(&out.stderr),
+            )),
         }
     }
 
@@ -300,10 +358,7 @@ impl<'a> Git<'a> {
             .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned()))
     }
 
-    pub fn range(&self, base: Option<&str>, head: &str) -> Result<Range> {
-        let Some(base) = base else {
-            return Ok(Range::Attributable(vec![head.to_owned()]));
-        };
+    pub fn range(&self, base: &str, head: &str) -> Result<Range> {
         if base == head {
             return Ok(Range::Attributable(vec![head.to_owned()]));
         }
@@ -401,6 +456,19 @@ impl<'a> Git<'a> {
             subject: subject.replace(char::is_control, "?"),
             signature,
         })
+    }
+
+    pub fn last_change(&self, commit: &str, path: &str) -> Result<Option<String>> {
+        let sha = self.run(&[
+            "log",
+            "-1",
+            "--first-parent",
+            "--format=%H",
+            commit,
+            "--",
+            path,
+        ])?;
+        Ok((!sha.is_empty()).then_some(sha))
     }
 
     pub fn subtree(&self, commit: &str, prefix: &str) -> Result<Option<String>> {
@@ -502,7 +570,10 @@ impl<'a> Git<'a> {
         writer
             .join()
             .map_err(|_| anyhow::anyhow!("git cat-file writer panicked"))??;
-        anyhow::ensure!(child.wait()?.success(), "git cat-file failed");
+        let status = child.wait()?;
+        if !status.success() {
+            return Err(failed("cat-file", status, "the blob reader exited early"));
+        }
         Ok(blobs)
     }
 }
@@ -597,6 +668,18 @@ mod tests {
     }
 
     #[test]
+    fn a_git_failure_from_resource_exhaustion_is_transient() {
+        let status = utils::command::new("/bin/sh")
+            .args(["-c", "exit 128"])
+            .status()
+            .unwrap();
+        let exhausted = failed("ls-tree", status, "fatal: unable to fork");
+        assert!(crate::pipeline::transient(&exhausted), "{exhausted:#}");
+        let content = failed("ls-tree", status, "fatal: not a tree object");
+        assert!(!crate::pipeline::transient(&content), "{content:#}");
+    }
+
+    #[test]
     fn signatures_only_verify_through_pinned_ssh_keygen() {
         let dir = tempfile::tempdir().unwrap();
         let r = repo("https://git.example.net/ops/fleet.git", dir.path());
@@ -618,6 +701,29 @@ mod tests {
         assert!(git.ssh_command().contains("StrictHostKeyChecking=yes"));
         assert!(git.ssh_command().contains("-F /dev/null"));
         assert!(git.ssh_command().contains("GlobalKnownHostsFile=/dev/null"));
+    }
+
+    #[test]
+    fn a_known_hosts_path_reaches_ssh_as_one_word_and_runs_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("injected");
+        let mut r = repo("ssh://git@git.example.net/ops/fleet.git", dir.path());
+        let hostile = format!("/etc/x;touch {} #'", marker.display());
+        r.known_hosts = Some(PathBuf::from(&hostile));
+        let git = Git::new(&r, Vec::new(), None);
+        let echo = git.ssh_command().replacen("ssh ", "printf '%s\\n' ", 1);
+        let out = utils::command::new("/bin/sh")
+            .arg("-c")
+            .arg(&echo)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let words = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert_eq!(
+            words.lines().last(),
+            Some(format!("UserKnownHostsFile={hostile}").as_str())
+        );
+        assert!(!marker.exists(), "the path must never run as a command");
     }
 
     #[test]

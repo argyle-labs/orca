@@ -76,9 +76,13 @@ path `update = "protected"`.
 including this one, alongside the per-host rows. Every problem, type errors
 included, is listed at once.
 
-`orca rollout policy apply` applies the document committed at the config repo's
-head (read from the commit, never a working tree) on the controller it names, and is refused anywhere else. It needs an admin, and
-automatic rolls act with the applying operator's authority.
+`orca rollout policy apply` applies the document at the config repo commit this
+system last applied (read from that commit, never the unapplied head or a working
+tree) on the controller it names, and is refused anywhere else. The commit that
+last changed the document, along the first-parent history, must carry `admin`
+authority: a bound signer's, an approval of that commit, or an unsigned commit when
+`allowUnsigned` is set. It needs an admin, and automatic rolls act with the
+applying operator's authority.
 
 - `--dry-run` validates and returns the revision and what would change.
 - `--revision <sha256>` applies only if the document is still the revision that
@@ -234,10 +238,12 @@ the mesh has no fleet-wide lease yet.
    - keep `defaults.update = "manual"` until the rings are as wanted.
 4. Check it: `orca config source diff` lists any problem under
    `fleetDocuments`.
-5. On the controller, as an admin, run
+5. Let the controller apply that commit: `orca config source status` shows it
+   as `appliedCommit`.
+6. On the controller, as an admin, run
    `orca rollout policy apply --dry-run`. Review the changes,
    then apply with `--revision <sha256>` from the dry run.
-6. Confirm with `orca rollout policy detail`.
-7. Within ten minutes `orca rollout list` shows the release feeds and any plan.
+7. Confirm with `orca rollout policy detail`.
+8. Within ten minutes `orca rollout list` shows the release feeds and any plan.
    Check it with `orca rollout detail <id>`, then switch the canary to `auto`
    and re-apply, and later the other rings.
