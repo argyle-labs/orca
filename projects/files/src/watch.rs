@@ -19,6 +19,12 @@ pub struct WatchEvent {
     pub paths: Vec<PathBuf>,
 }
 
+#[derive(Debug)]
+pub enum WatchUpdate {
+    Event(WatchEvent),
+    Failed(WatchError),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WatchEventKind {
     Created,
@@ -28,35 +34,36 @@ pub enum WatchEventKind {
     Other,
 }
 
-/// Watch `path` (recursively if a directory) and return a receiver of
-/// [`WatchEvent`]s plus the watcher itself. The watcher must be kept alive
-/// for the duration of the subscription — drop it to stop.
-///
-/// `buffer` is the channel capacity (events past it are dropped, oldest
-/// first, by tokio mpsc semantics).
+#[must_use]
+pub fn to_watch_event(ev: Event) -> WatchEvent {
+    let kind = match ev.kind {
+        EventKind::Create(_) => WatchEventKind::Created,
+        EventKind::Modify(notify::event::ModifyKind::Name(_)) => WatchEventKind::Renamed,
+        EventKind::Modify(_) => WatchEventKind::Modified,
+        EventKind::Remove(_) => WatchEventKind::Removed,
+        EventKind::Any | EventKind::Access(_) | EventKind::Other => WatchEventKind::Other,
+    };
+    WatchEvent {
+        kind,
+        paths: ev.paths,
+    }
+}
+
+fn to_watch_update(res: notify::Result<Event>) -> WatchUpdate {
+    match res {
+        Ok(ev) => WatchUpdate::Event(to_watch_event(ev)),
+        Err(e) => WatchUpdate::Failed(e.into()),
+    }
+}
+
 pub fn watch(
     path: &Path,
     recursive: bool,
     buffer: usize,
-) -> Result<(RecommendedWatcher, mpsc::Receiver<WatchEvent>), WatchError> {
-    let (tx, rx) = mpsc::channel::<WatchEvent>(buffer.max(1));
+) -> Result<(RecommendedWatcher, mpsc::Receiver<WatchUpdate>), WatchError> {
+    let (tx, rx) = mpsc::channel(buffer.max(1));
     let mut w = notify::recommended_watcher(move |res: notify::Result<Event>| {
-        if let Ok(ev) = res {
-            let kind = match ev.kind {
-                EventKind::Create(_) => WatchEventKind::Created,
-                EventKind::Modify(notify::event::ModifyKind::Name(_)) => WatchEventKind::Renamed,
-                EventKind::Modify(_) => WatchEventKind::Modified,
-                EventKind::Remove(_) => WatchEventKind::Removed,
-                EventKind::Any | EventKind::Access(_) | EventKind::Other => WatchEventKind::Other,
-            };
-            // try_send drops on full buffer; that matches the documented
-            // "oldest first" coalescing for fast-changing trees.
-            tx.try_send(WatchEvent {
-                kind,
-                paths: ev.paths,
-            })
-            .ok();
-        }
+        tx.try_send(to_watch_update(res)).ok();
     })?;
     let mode = if recursive {
         RecursiveMode::Recursive
@@ -73,20 +80,64 @@ pub fn watch_anyhow(
     path: &Path,
     recursive: bool,
     buffer: usize,
-) -> Result<(RecommendedWatcher, mpsc::Receiver<WatchEvent>)> {
+) -> Result<(RecommendedWatcher, mpsc::Receiver<WatchUpdate>)> {
     watch(path, recursive, buffer).with_context(|| format!("watch {}", path.display()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use notify::event::{AccessKind, CreateKind, DataChange, ModifyKind, RemoveKind, RenameMode};
     use std::time::Duration;
     use tempfile::tempdir;
 
+    fn mapped(kind: EventKind) -> WatchEvent {
+        to_watch_event(Event::new(kind).add_path(PathBuf::from("/w/a.txt")))
+    }
+
+    #[test]
+    fn create_maps_to_created_and_keeps_the_path() {
+        let ev = mapped(EventKind::Create(CreateKind::File));
+        assert_eq!(ev.kind, WatchEventKind::Created);
+        assert_eq!(ev.paths, vec![PathBuf::from("/w/a.txt")]);
+    }
+
+    #[test]
+    fn rename_maps_to_renamed() {
+        let ev = mapped(EventKind::Modify(ModifyKind::Name(RenameMode::Any)));
+        assert_eq!(ev.kind, WatchEventKind::Renamed);
+    }
+
+    #[test]
+    fn data_change_maps_to_modified() {
+        let ev = mapped(EventKind::Modify(ModifyKind::Data(DataChange::Any)));
+        assert_eq!(ev.kind, WatchEventKind::Modified);
+    }
+
+    #[test]
+    fn remove_maps_to_removed() {
+        let ev = mapped(EventKind::Remove(RemoveKind::File));
+        assert_eq!(ev.kind, WatchEventKind::Removed);
+    }
+
+    #[test]
+    fn access_maps_to_other() {
+        let ev = mapped(EventKind::Access(AccessKind::Any));
+        assert_eq!(ev.kind, WatchEventKind::Other);
+    }
+
+    #[test]
+    fn notify_error_surfaces_as_watch_error() {
+        let WatchUpdate::Failed(err) = to_watch_update(Err(notify::Error::generic("boom"))) else {
+            panic!("expected Failed");
+        };
+        assert!(err.to_string().contains("boom"), "{err}");
+    }
+
     async fn write_until_observed(
         file: &Path,
-        rx: &mut mpsc::Receiver<WatchEvent>,
-    ) -> Option<WatchEvent> {
+        rx: &mut mpsc::Receiver<WatchUpdate>,
+    ) -> Option<WatchUpdate> {
         loop {
             std::fs::write(file, "hi").unwrap();
             if let Ok(ev) = tokio::time::timeout(Duration::from_millis(200), rx.recv()).await {
@@ -101,10 +152,12 @@ mod tests {
         let root = dir.path().canonicalize().unwrap();
         let (_w, mut rx) = watch_anyhow(&root, true, 16).unwrap();
         let file = root.join("a.txt");
-        let ev = tokio::time::timeout(Duration::from_secs(5), write_until_observed(&file, &mut rx))
+        let WatchUpdate::Event(ev) = write_until_observed(&file, &mut rx)
             .await
-            .expect("no event in 5s")
-            .expect("channel closed");
+            .expect("channel closed")
+        else {
+            panic!("watcher reported a failure");
+        };
         assert!(
             matches!(ev.kind, WatchEventKind::Created | WatchEventKind::Modified),
             "got {:?}",

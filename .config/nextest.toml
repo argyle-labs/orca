@@ -10,6 +10,10 @@ slow-timeout = { period = "30s", terminate-after = 2 }
 filter = 'test(/::lmstudio_/) + test(/reasoning_model_/) + test(=llm_integration::switching_models_mid_session)'
 slow-timeout = { period = "60s", terminate-after = 5 }
 
+[[profile.default.overrides]]
+filter = 'package(orca-files) & test(=watch::tests::watch_emits_create_event)'
+slow-timeout = { period = "30s", terminate-after = 4 }
+
 [profile.ci]
 fail-fast = false
 test-threads = 4

@@ -194,7 +194,7 @@
   "projects/files/src/ops.rs": 38,
   "projects/files/src/tools.rs": 18,
   "projects/files/src/tree.rs": 6,
-  "projects/files/src/watch.rs": 13,
+  "projects/files/src/watch.rs": 5,
   "projects/graphql/Cargo.toml": 4,
   "projects/graphql/src/introspection.rs": 12,
   "projects/graphql/src/lib.rs": 14,
