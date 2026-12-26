@@ -17,12 +17,12 @@ A git repository declares the fleet's configuration. Every system that has the r
 | `webhookSecret` | Name of the secret holding the push webhook's HMAC key. Without it, every webhook delivery is refused and orca relies on polling. |
 | `pollIntervalSecs` | Seconds between polls, 30 to 86400. Default 300. |
 | `allowedSigners` | Required. Absolute path, outside the checkout, of the git `allowedSignersFile` that verifies SSH-signed commits. |
-| `revocationFile` | Absolute path, outside the checkout, of the git `gpg.ssh.revocationFile`. List retired keys here, and remove them from `allowedSigners`. |
+| `revocationFile` | Absolute path, outside the checkout, of the git `gpg.ssh.revocationFile`. Retire a key by listing it here, and remove it from `allowedSigners`. A `valid-before` option in `allowedSigners` does not retire a key: git checks it against the committer date, which whoever holds the key can backdate. |
 | `allowUnsigned` | When set, an unsigned commit may authorize `admin` changes. It never authorizes anything higher. Default false. |
 
-"Outside the checkout" is checked on the resolved path, so a symlink cannot place a file inside it.
+"Outside the checkout" is checked on the resolved path, so a symlink cannot place a file inside it. Every path (`checkout`, `allowedSigners`, `revocationFile`, `knownHosts`) may only hold letters, digits, `.`, `_`, `-` and `/`, and `knownHosts` reaches ssh shell-quoted.
 
-Moving the setting to another `url` or `branch` forgets everything this system applied from the old one: the applied commit, any held plan, approvals and object provenance. The next sync then adopts live objects explicitly.
+Moving the setting to another `url` or `branch` forgets everything this system applied from the old one: the applied commit, any held plan, approvals and object provenance. The next sync then adopts live objects explicitly, and, like the first apply, is held for a `super-admin` to approve.
 
 Every problem in the setting is reported at once.
 
@@ -42,7 +42,7 @@ Every git command runs with:
 
 ## Layout and formats
 
-Objects live under `config/`. The native format is `config/<system-id>/*.toml`: each top-level key is a noun, and each `[[noun]]` table is one object with a string `name`. Paths under a directory whose name starts with `_` or `.` are not objects; `config/_fleet/` holds fleet-wide documents.
+Objects live under `config/`. The native format is `config/<system-id>/*.toml`: each top-level key is a noun, and each `[[noun]]` table is one object with a string `name`. Paths under a directory whose name starts with `_` or `.` are not objects; `config/_fleet/` holds fleet-wide documents. A fleet document is read from the commit this system last applied, never the head, and only when the commit that last changed it along the first-parent history carries `admin` authority (or was approved at it).
 
 orca reads the committed tree at the exact commit, through `git ls-tree` and `git cat-file --batch`, never from the working tree.
 - Only regular files are read. A symlink, submodule or any other mode is a problem.
@@ -62,7 +62,8 @@ A noun is declared by registering its schema with `db::config_store::register_sc
 
 1. **Trigger.** A Gitea or GitHub push webhook at `POST /api/hooks/config-source` wakes the watcher. Polling is the fallback, and `orca config source sync` does the same on demand.
    - The delivery is checked on a read path before anything is written: HMAC-SHA256 over the body with a cached key, a delivery id, the sending repository (it must match the configured URL), and the branch.
-   - Each address may make 30 deliveries a minute (IPv6 counted per /64), the webhook as a whole 300, and at most 4096 addresses are tracked at once.
+   - Each client may make 30 deliveries a minute, and at most 4096 clients are tracked at once. The client is the connecting address, or the `X-Forwarded-For` hop a `web.trusted_proxies` proxy reports; IPv6 is counted per /64.
+   - Deliveries that pass that check and the HMAC check count toward 300 a minute for the whole webhook, so one client's refused deliveries never spend anyone else's budget.
    - A repeated delivery id is dropped.
 2. **Pull.** Fast-forward the checkout to the branch. A diverged checkout is an error.
 3. **Validate.** Every problem is reported at once:
@@ -74,17 +75,19 @@ A noun is declared by registering its schema with `db::config_store::register_sc
    - the same object declared twice;
    - a UUID that is not a UUIDv7.
 
-   Any problem rejects the commit. A rejected or failed head is not planned again until a new commit arrives.
+   Any problem rejects the commit. A rejected head is not planned again until a new commit arrives.
 4. **Plan.** The commit's objects for this system are compared with its live config rows:
    - an object that does not exist live is created;
    - an object the repo applied before is updated, and deleted once the repo no longer declares it;
+   - an object the repo stops declaring stops being managed when that commit is applied, whether or not its live row still exists, so a later live row with the same name is unmanaged;
    - an object that already exists live but was never declared by the repo is adopted, explicitly;
    - live objects the repo never declared are reported as unmanaged and left alone.
 5. **Authorize, per commit.** Each change is attributed to the commit that introduced it, walking the head's first-parent history back to the last applied commit (`git rev-list --first-parent --ancestry-path`).
    - The walk must reach the last applied commit through first parents. When it does not (the last applied commit is not an ancestor, a merge's first parent skips it, the range holds more than 500 commits, or more than 64 MiB of config), nothing is attributed: every change is held until a `super-admin` approves the head, at `billable`.
    - A change is blamed on the commit where it first appears, and only when that commit's first parent did not already have it.
-   - A commit whose config does not read (a parse problem or an oversized tree) never takes the blame; the change is blamed on the commit after it.
-   - On the first apply, every change is attributed to the head.
+   - When the walk meets a commit whose config does not read (a parse problem, a symlink, an oversized file or tree), or that commit is the first parent it compares against, the change is not attributed: it is held until a `super-admin` approves the head, at `billable`. The commit after it never takes the blame.
+   - The first apply on this system, and the first after the setting moves to another `url` or `branch`, attributes nothing: every change is held until a `super-admin` approves the head, at `billable`.
+   - Having applied a commit lends nothing: re-applying it to revert a live edit still needs its introducing commit's authority or an approval.
    - Creates and updates need the noun's authority; deletes and adoptions need at least `elevated`.
    - `elevated` and `billable` need the `super-admin` role; `admin` needs `admin`.
    - A change is authorized when its introducing commit carries the authority, or when that exact commit was approved at that authority or higher.
@@ -92,9 +95,12 @@ A noun is declared by registering its schema with `db::config_store::register_sc
 6. **Apply or hold.** An authorized plan is applied in one transaction, and replication is told once, after the commit. The transaction first re-checks every live row the plan touches and refuses if any changed since it was planned. Otherwise the plan is held, and `orca config source status` shows it, with the commits that need approval.
    - A `super-admin` approves it with `orca config source apply --commit <held commit>`.
    - The approval is refused unless the plan computed now has exactly the held plan's changes (object, action, authority and introducing commit).
-   - It records an approval for each introducing commit, with the approver's authority, inside the apply transaction, so the same changes stay authorized under later commits.
+   - It records an approval for each introducing commit, at the highest authority its held changes need, inside the apply transaction, so the same changes stay authorized under later commits. A later approval never lowers one already recorded.
+   - `config.source.apply` without `dryRun` needs `commit` set to the reviewed head.
    - `config.source.apply` with `dryRun` returns an `ExecutionPlan` with a `planId`. `plan.apply` runs exactly that plan, and refuses it when it is held or when the head or the changes have moved.
-   - A head whose run fails is recorded as failed and is not retried until a new commit arrives.
+   - All git work (reading the tree, walking the history, reading signatures) runs before the database write lock is taken, once per commit however many changes there are. Under the lock the plan is computed again, and when the applied commit or the live rows have moved it is prepared again.
+   - A head whose apply is refused is recorded as failed and is not retried until a new commit arrives.
+   - A transient failure (a git process that cannot start, a busy database, or the live configuration moving between plan and apply) is not recorded against the head. The watcher retries it after 5 seconds, doubling up to the poll interval.
 
 ## Commit identity
 
@@ -102,6 +108,7 @@ A noun is declared by registering its schema with `db::config_store::register_sc
 - **Forged fields.** The signature status is read on its own, never alongside the author or subject. A commit whose author or subject carries a control character carries nothing.
 - **Unsigned or unbound.** The commit carries nothing, or `admin` when `allowUnsigned` is set.
 - **Bad signature.** The commit carries nothing.
+- **Retired key.** A key listed in `revocationFile` verifies nothing, whatever the commit's date.
 
 User email addresses are never used for authorization. A user's `role` replicates, but a peer's change to it is dropped on merge, so only the system that owns the account can change it.
 
