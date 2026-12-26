@@ -265,6 +265,10 @@ system-plugins = { path = "projects/system-plugins", version = "=0.2.1-rc.21", r
 mesh = { path = "projects/mesh", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-mesh" }
 system = { path = "projects/system", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-system" }
 verb-shape = { path = "projects/verb-shape", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-verb-shape" }
+net = { path = "projects/net", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-net", default-features = false }
+pki = { path = "projects/pki", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-pki", default-features = false }
+scrub = { path = "projects/scrub", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-scrub", default-features = false }
+wire = { path = "projects/wire", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-wire", default-features = false }
 utils = { path = "projects/utils", version = "=0.2.1-rc.21", registry = "gitea", package = "orca-utils", default-features = false }
 
 [workspace]
@@ -324,6 +328,10 @@ members = [
     "projects/hosts",
     "projects/env",
     "projects/utils",
+    "projects/scrub",
+    "projects/wire",
+    "projects/pki",
+    "projects/net",
     "projects/wol",
     # Per-backend integration crates — every backend builds + caches
     # independently. No facade.
@@ -369,6 +377,10 @@ default-members = [
     "projects/hosts",
     "projects/env",
     "projects/utils",
+    "projects/scrub",
+    "projects/wire",
+    "projects/pki",
+    "projects/net",
     "projects/wol",
     "projects/openapi",
     "projects/plugin-toolkit",

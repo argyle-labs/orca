@@ -171,7 +171,7 @@ fn spawn_catalog_watcher(out: SharedStdout, initialized: Arc<std::sync::atomic::
                     json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" })
                         .to_string();
                 note.push('\n');
-                utils::framing::write_flush_locked(&out, note.as_bytes())
+                wire::framing::write_flush_locked(&out, note.as_bytes())
                     .await
                     .ok();
             }
@@ -278,7 +278,7 @@ pub async fn serve(config: &Config) -> Result<()> {
 
         let mut payload = serde_json::to_string(&response)?;
         payload.push('\n');
-        utils::framing::write_flush_locked(&out, payload.as_bytes()).await?;
+        wire::framing::write_flush_locked(&out, payload.as_bytes()).await?;
     }
 
     Ok(())
@@ -431,7 +431,7 @@ async fn tools_call(
     let name = str_field(params, "name").unwrap_or("");
     let args = params.get("arguments").unwrap_or(&JsonRpcValue::Null);
     if let Some(detail) = call_refusal(name, federated, caller) {
-        return error_reply(id, -32000, &utils::refusal::deny(name, &detail));
+        return error_reply(id, -32000, &contract::refusal::deny(name, &detail));
     }
     if let Some((server_name, internal_name)) = federated.0.get(name).cloned() {
         let result = call_federated(rpc.pool, &server_name, &internal_name, args, &id).await;

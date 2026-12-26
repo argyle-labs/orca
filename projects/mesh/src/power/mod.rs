@@ -268,7 +268,7 @@ fn system_power_forget_asleep(
 ) -> Result<PowerForgetAsleepOutput> {
     let PowerForgetAsleepArgs { id } = args;
     let id = id.to_string();
-    let was_asleep = utils::reachability::is_asleep(&id);
+    let was_asleep = db::reachability::is_asleep(&id);
     power_state::forget(&id)?;
     Ok(PowerForgetAsleepOutput { id, was_asleep })
 }
@@ -393,7 +393,7 @@ async fn system_power_status(
     let mut asleep_systems = Vec::new();
     for p in peers
         .into_iter()
-        .filter(|p| utils::reachability::is_asleep(&p.peer_id))
+        .filter(|p| db::reachability::is_asleep(&p.peer_id))
     {
         asleep_systems.push(AsleepSystem {
             since_unix: power_state::asleep_since(&p.peer_id)?,

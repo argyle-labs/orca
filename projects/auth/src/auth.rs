@@ -330,7 +330,7 @@ fn compute_expires_at(base: utils::time::Timestamp, days: Option<u32>) -> Option
 /// becomes a privilege-escalation path.
 fn check_role_within_caller(requested: &str, caller_role: &str) -> anyhow::Result<()> {
     if contract::roles::role_rank(requested) > contract::roles::role_rank(caller_role) {
-        return Err(contract::OrcaError::forbidden(utils::refusal::deny(
+        return Err(contract::OrcaError::forbidden(contract::refusal::deny(
             "auth.token.create",
             &format!("a '{requested}' token outranks the caller's role '{caller_role}'"),
         ))

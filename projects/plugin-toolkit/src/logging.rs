@@ -64,17 +64,9 @@ impl Zeroize for String {
 
 // ── Sink-side scrub ────────────────────────────────────────────────────────
 
-/// Scrub a single line, rewriting any matched secret to `***`. Returns
-/// `Cow::Borrowed` when nothing matched so the hot path stays
-/// allocation-free.
-///
-/// Thin delegation to [`utils::scrub::scrub_line`]. The patterns and the
-/// sensitive-keyword list live in `utils` so `contract::plan`'s structured
-/// redactor and this log sink decide "is this a secret?" from ONE list — a
-/// second copy here is how one of them ends up missing a field.
 #[must_use]
 pub fn scrub(line: &str) -> Cow<'_, str> {
-    utils::scrub::scrub_line(line)
+    scrub::scrub_line(line)
 }
 
 /// `std::io::Write` wrapper that scrubs each full line before forwarding

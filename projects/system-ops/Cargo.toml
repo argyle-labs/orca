@@ -21,7 +21,8 @@ schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
-utils = { workspace = true, default-features = true }
+utils = { workspace = true }
+pki = { workspace = true }
 db = { workspace = true, default-features = true }
 hosts = { workspace = true }
 secrets = { workspace = true }
@@ -41,6 +42,7 @@ base64 = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
+files = { workspace = true }
 system = { workspace = true, features = ["test-util"] }
 plugin-loader = { workspace = true, features = ["testing"] }
 utils = { workspace = true, features = ["test-scope"] }

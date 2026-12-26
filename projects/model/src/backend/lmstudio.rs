@@ -7,9 +7,9 @@ use crate::types::BackendResponse;
 use anyhow::{Context, Result, bail};
 use colored::Colorize;
 use futures_util::StreamExt;
+use net::http::{Client, StreamResponse};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
-use utils::http::{Client, StreamResponse};
 
 /// Bail if no streamed chunk arrives for this long. Reasoning models can sit
 /// silently producing internal tokens with no visible output; this keeps the
@@ -37,7 +37,7 @@ impl LMStudioBackend {
             // The shared pooled client applies a 10s connect timeout but no
             // total-request timeout, so slow local models can stream for as
             // long as they need.
-            client: utils::http::shared().clone(),
+            client: net::http::shared().clone(),
             base_url: base_url.into(),
             model: model.into(),
         }

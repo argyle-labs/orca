@@ -290,7 +290,7 @@ async fn ca_pem(ca: &DbTlsCa) -> anyhow::Result<String> {
         .await
         .with_context(|| format!("read CA file {}", path.as_str()))?;
     anyhow::ensure!(
-        !utils::pki::ca_root_store(&pem)
+        !pki::ca_root_store(&pem)
             .context("parse the CA PEM")?
             .is_empty(),
         "the CA PEM holds no certificate"
@@ -317,7 +317,7 @@ async fn mysql_ssl_opts(cfg: &DbConfig) -> anyhow::Result<Option<mysql_async::Ss
             return Ok(None);
         }
     };
-    utils::tls::ensure_crypto_provider();
+    pki::tls::ensure_crypto_provider();
     Ok(Some(ssl))
 }
 
@@ -417,14 +417,14 @@ async fn query_database_docker(cfg: &DbConfig, container: &str) -> anyhow::Resul
 }
 
 async fn postgres_tls(cfg: &DbConfig) -> anyhow::Result<Option<rustls::ClientConfig>> {
-    let builder = utils::tls::client_config(utils::tls::TlsVersions::Tls12And13)?;
+    let builder = pki::tls::client_config(pki::tls::TlsVersions::Tls12And13)?;
     Ok(Some(match &cfg.tls {
         DbTls::Verify => builder
             .with_platform_verifier()
             .context("load the platform TLS roots")?
             .with_no_client_auth(),
         DbTls::CaPem { ca } => builder
-            .with_root_certificates(utils::pki::ca_root_store(&ca_pem(ca).await?)?)
+            .with_root_certificates(pki::ca_root_store(&ca_pem(ca).await?)?)
             .with_no_client_auth(),
         DbTls::Disabled => {
             warn_plaintext(cfg);
@@ -1160,7 +1160,7 @@ domainsFile = "~/domains.json"
 
     fn ca_file(dir: &std::path::Path) -> std::path::PathBuf {
         let path = dir.join("ca.pem");
-        let (cert, _) = utils::pki::self_signed_cert(vec!["db.test".to_owned()]).unwrap();
+        let (cert, _) = pki::self_signed_cert(vec!["db.test".to_owned()]).unwrap();
         let pem = format!(
             "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
             utils::encoding::base64_encode(cert.as_ref())

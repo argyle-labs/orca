@@ -137,7 +137,7 @@ impl MeshTarget<'_> {
     }
 
     pub async fn daemon_version(&self) -> Result<String, String> {
-        if !self.target.is_local && utils::reachability::is_asleep(&self.target.peer_id) {
+        if !self.target.is_local && db::reachability::is_asleep(&self.target.peer_id) {
             return Err("asleep".to_owned());
         }
         let probe = SystemUpdateArgs {

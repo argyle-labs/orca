@@ -26,7 +26,7 @@ derive = { workspace = true }
 derive-tool = { workspace = true }
 
 system = { workspace = true }
-utils = { workspace = true }
+scrub = { workspace = true }
 
 schemars = { workspace = true }
 serde = { workspace = true }

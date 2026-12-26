@@ -22,7 +22,7 @@ derive-tool = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }
 
-utils = { workspace = true, default-features = true }
+utils = { workspace = true }
 db = { workspace = true, default-features = true }
 anyhow = { workspace = true }
 rusqlite = { workspace = true }

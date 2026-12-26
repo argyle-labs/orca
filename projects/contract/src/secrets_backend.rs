@@ -425,14 +425,14 @@ impl SecretsBackend for SecretsBackendProxy {
         )
         .await
         .map(drop)
-        .map_err(|e| anyhow::anyhow!(utils::scrub::redact_values(&format!("{e:#}"), &[value])))
+        .map_err(|e| anyhow::anyhow!(scrub::redact_values(&format!("{e:#}"), &[value])))
     }
 
     async fn restore_previous(&self, ref_path: &str) -> Result<()> {
         self.call(RESTORE_OP, serde_json::json!({ "ref_path": ref_path }))
             .await
             .map(drop)
-            .map_err(|e| anyhow::anyhow!(utils::scrub::redact_values(&format!("{e:#}"), &[])))
+            .map_err(|e| anyhow::anyhow!(scrub::redact_values(&format!("{e:#}"), &[])))
     }
 
     async fn item(&self, ref_path: &str) -> Result<BTreeMap<String, String>> {
@@ -596,7 +596,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(!err.contains("hunter2-secret"), "{err}");
-        assert!(err.contains(utils::scrub::REDACTED), "{err}");
+        assert!(err.contains(scrub::REDACTED), "{err}");
     }
 
     #[tokio::test]

@@ -41,7 +41,6 @@
 //! "key" (`credKey`, `dataKey`, `admin_pubkey`, `hasKey`) — redacting identifiers
 //! makes a plan unreadable without protecting anything.
 
-#[cfg(feature = "scrub_text")]
 use std::borrow::Cow;
 use std::fmt::Write as _;
 
@@ -195,16 +194,12 @@ fn redact_json_string(s: &mut String) {
     }
 }
 
-#[cfg(feature = "scrub_text")]
 fn redact_free_text(s: &mut String) {
     let redacted = redact_text(s);
     if redacted != *s {
         *s = redacted;
     }
 }
-
-#[cfg(not(feature = "scrub_text"))]
-const fn redact_free_text(_s: &mut String) {}
 
 /// Owned form of [`redact_json_in_place`].
 #[expect(
@@ -267,7 +262,6 @@ pub fn is_secret(name: &str, value: &str) -> bool {
     is_sensitive_key(name) || is_secret_value(value)
 }
 
-#[cfg(feature = "scrub_text")]
 #[expect(
     clippy::disallowed_types,
     reason = "redacts arbitrary JSON of any shape"
@@ -276,7 +270,6 @@ pub fn redact_result_in_place(value: &mut serde_json::Value) {
     redact_result_walk(value, false);
 }
 
-#[cfg(feature = "scrub_text")]
 #[expect(
     clippy::disallowed_types,
     reason = "redacts arbitrary JSON of any shape"
@@ -307,7 +300,6 @@ fn redact_result_walk(value: &mut serde_json::Value, secret: bool) {
     }
 }
 
-#[cfg(feature = "scrub_text")]
 #[expect(
     clippy::disallowed_types,
     reason = "redacts arbitrary JSON of any shape"
@@ -325,13 +317,9 @@ pub fn redact_values(text: &str, values: &[&str]) -> String {
         matchers.add(v);
     }
     matchers.finish();
-    let out = matchers.redact(text);
-    #[cfg(feature = "scrub_text")]
-    let out = scrub_line(&out).into_owned();
-    out
+    scrub_line(&matchers.redact(text)).into_owned()
 }
 
-#[cfg(feature = "scrub_text")]
 const MIN_SECRET_CHARS: usize = 4;
 const MIN_BASE64_FRAGMENT_CHARS: usize = 8;
 
@@ -363,8 +351,8 @@ fn json_variants(secret: &str, out: &mut Vec<String>) {
 }
 
 fn base64_variants(secret: &str, out: &mut Vec<String>) {
-    let std_b64 = crate::encoding::base64_encode(secret.as_bytes());
-    let url_b64 = crate::encoding::base64url_encode(secret.as_bytes());
+    let std_b64 = utils::encoding::base64_encode(secret.as_bytes());
+    let url_b64 = utils::encoding::base64url_encode(secret.as_bytes());
     out.push(std_b64.trim_end_matches('=').to_owned());
     out.push(format!(
         "{url_b64}{}",
@@ -375,7 +363,7 @@ fn base64_variants(secret: &str, out: &mut Vec<String>) {
     for k in 0..3 {
         let mut bytes = vec![0u8; k];
         bytes.extend_from_slice(secret.as_bytes());
-        let enc = crate::encoding::base64_encode(&bytes);
+        let enc = utils::encoding::base64_encode(&bytes);
         let start = (8 * k).div_ceil(6);
         let end = 8 * bytes.len() / 6;
         if end >= start + MIN_BASE64_FRAGMENT_CHARS
@@ -490,34 +478,27 @@ fn merge_spans(text: &str, mut spans: Vec<(usize, usize)>) -> String {
     out
 }
 
-#[cfg(feature = "scrub_text")]
 pub const EXCERPT_CHARS: usize = 256;
 
-#[cfg(feature = "scrub_text")]
 const EXCERPT_INPUT_BYTES: usize = 64 * 1024;
 
-#[cfg(feature = "scrub_text")]
 const MAX_LEARNED: usize = 256;
 
-#[cfg(feature = "scrub_text")]
 fn is_scrubbable(value: &str) -> bool {
     value.chars().count() >= MIN_SECRET_CHARS && !value.chars().all(|c| c == '*')
 }
 
-#[cfg(feature = "scrub_text")]
 struct Learned {
     values: std::collections::VecDeque<String>,
     matchers: Matchers,
 }
 
 /// Redacts exact secrets and their percent/JSON/base64 encodings; secrets under 4 chars or all-`*` are skipped and rely on key-based pattern scrubbing.
-#[cfg(feature = "scrub_text")]
 pub struct Scrubber {
     secrets: Vec<String>,
     learned: std::sync::RwLock<Learned>,
 }
 
-#[cfg(feature = "scrub_text")]
 impl Scrubber {
     pub fn new(secrets: impl IntoIterator<Item = impl Into<String>>) -> Self {
         let secrets: Vec<String> = secrets
@@ -581,7 +562,6 @@ impl Scrubber {
     }
 }
 
-#[cfg(feature = "scrub_text")]
 impl std::fmt::Debug for Scrubber {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let learned = self.learned.read().map_or(0, |l| l.values.len());
@@ -593,7 +573,6 @@ impl std::fmt::Debug for Scrubber {
 }
 
 /// Caps input at 64 KiB, scrubs the full trimmed body, then truncates to [`EXCERPT_CHARS`], so a cut never exposes a secret fragment.
-#[cfg(feature = "scrub_text")]
 pub fn excerpt(body: &str, scrubber: &Scrubber) -> String {
     let mut cap = body.len().min(EXCERPT_INPUT_BYTES);
     while !body.is_char_boundary(cap) {
@@ -606,7 +585,6 @@ pub fn excerpt(body: &str, scrubber: &Scrubber) -> String {
     }
 }
 
-#[cfg(feature = "scrub_text")]
 mod text {
     use super::{Cow, REDACTED, SECRET_URL_HOSTS, is_sensitive_key};
     use regex_lite::{Captures, Regex};
@@ -917,7 +895,6 @@ mod text {
     }
 }
 
-#[cfg(feature = "scrub_text")]
 pub use text::{redact_text, scrub_line};
 
 #[cfg(test)]
@@ -967,7 +944,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "scrub_text")]
     mod scrubber {
         use super::*;
 
@@ -1088,13 +1064,13 @@ mod tests {
             for k in 0..3 {
                 let mut bytes = b"xyz"[..k].to_vec();
                 bytes.extend_from_slice(b"user:secretpass and more payload");
-                let std_b64 = crate::encoding::base64_encode(&bytes);
+                let std_b64 = utils::encoding::base64_encode(&bytes);
                 let out = sc.scrub(&format!("blob {std_b64} end"));
                 assert!(
                     out.contains(REDACTED) && !out.contains(std_b64.get(8..20).unwrap()),
                     "{k}: {out}"
                 );
-                let url_b64 = crate::encoding::base64url_encode(&bytes);
+                let url_b64 = utils::encoding::base64url_encode(&bytes);
                 let out = sc.scrub(&format!("https://h/cb?auth={url_b64}&x=1"));
                 assert!(
                     out.contains(REDACTED) && !out.contains(url_b64.get(8..20).unwrap()),
@@ -1376,7 +1352,6 @@ mod tests {
         assert_eq!(out, input, "over-redaction destroyed a usable plan");
     }
 
-    #[cfg(feature = "scrub_text")]
     #[test]
     fn text_scrub_catches_every_separator_spelling() {
         for key in [
@@ -1431,7 +1406,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "scrub_text")]
     #[test]
     fn results_redact_secret_keys_and_values_but_keep_structure() {
         let out = redact_result(json!({
@@ -1450,7 +1424,6 @@ mod tests {
         assert_eq!(out["count"], 3);
     }
 
-    #[cfg(feature = "scrub_text")]
     #[test]
     fn results_replace_only_strings_under_secret_keys() {
         let out = redact_result(json!({
@@ -1471,7 +1444,6 @@ mod tests {
         assert_eq!(out["credentials"][1]["id"], REDACTED);
     }
 
-    #[cfg(feature = "scrub_text")]
     #[test]
     fn mesh_topology_shaped_result_round_trips() {
         #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -1519,7 +1491,6 @@ mod tests {
         assert_eq!(node.api_key, REDACTED);
     }
 
-    #[cfg(feature = "scrub_text")]
     #[test]
     fn multi_line_text_is_scrubbed_but_keeps_its_shape() {
         let text = "ID=debian\nDB_PASSWORD=hunter2 PUID=1000\nconnect to postgres://app:pw@db:5432/x now\nAuthorization: Bearer abc.def\nrun --token tok123 --port 80\n(see \"https://hooks.slack.com/services/T0/B0/XX\")\nVersion: 3.0.15\n";
@@ -1544,7 +1515,6 @@ mod tests {
         assert_eq!(out.lines().count(), text.lines().count());
     }
 
-    #[cfg(feature = "scrub_text")]
     #[test]
     fn results_scrub_secrets_inside_strings() {
         let out = redact_result(json!({
@@ -1556,7 +1526,6 @@ mod tests {
         assert_eq!(out["plain"], "Package: openssl\nVersion: 3.0.15\n");
     }
 
-    #[cfg(feature = "scrub_text")]
     #[test]
     fn text_scrub_shares_the_structured_key_list() {
         let line = r#"{"event":"x","clientSecret":"CANARY","dataValue":"keepme"}"#;
@@ -1565,7 +1534,6 @@ mod tests {
         assert!(out.contains("keepme"), "control field was redacted: {out}");
     }
 
-    #[cfg(feature = "scrub_text")]
     mod text_rules {
         use super::*;
 

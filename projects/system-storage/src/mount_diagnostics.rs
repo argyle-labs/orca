@@ -1,38 +1,3 @@
-//! Core diagnostics provider: provisioned mounts set up to cause an outage.
-//!
-//! [`utils::mount_audit`] has classified these since the #563 investigation and
-//! nothing in orca ever called it. The classifier was the easy half; the half
-//! that was missing is gathering the facts it judges, which is why the risk it
-//! describes has stayed invisible.
-//!
-//! `/transcode`, writable, no size cap, and backed by `pve-root`. Jellyfin had
-//! throttling and segment deletion both off, so one stream wrote 514 segments
-//! and 3.7 GB in about two minutes — into the hypervisor's own root filesystem.
-//! Filling that does not degrade one container, it takes down every guest on the
-//! node.
-//!
-//! **It measures zero bytes at rest.** Every level check, every liveness probe
-//! and every capacity trend reads it as perfectly healthy, because at rest it is
-//! — the risk is in the shape of the configuration, not in any current value.
-//! That is the whole reason this is a separate provider rather than another
-//! threshold.
-//!
-//! ## What it can and cannot see
-//!
-//! Gated on the `proxmox` capability: the facts come from `pct config`, so a
-//! host with no `pct` registers nothing rather than reporting an empty audit
-//! that would read as "no risky mounts here".
-//!
-//! `on_host_root_fs` is MEASURED, by comparing the source's device id to `/`'s.
-//! A path-prefix guess would call every `/srv/...` source host-root even on a
-//! node that mounts `/srv` separately — which is the one fact that separates
-//! "a guest can fill its scratch" from "a guest can kill the hypervisor".
-//!
-//! `consumed` is always `None`. Nothing here can tell whether a mount is read
-//! or written, and `mount_audit` treats `None` as "could not tell" precisely so
-//! that unknown never renders as unused. Reporting an idle-looking mount as
-//! disused is how a live mount gets deleted.
-
 use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
@@ -40,7 +5,7 @@ use contract::BoxFuture;
 use contract::diagnostics::{
     DiagnoseArgs, DiagnosticsProvider, Finding, RepairArgs, RepairOutcome, Severity,
 };
-use utils::mount_audit::{self, MountFinding, MountKind, MountSpec, Risk};
+use plugin_toolkit::storage::mount_audit::{self, MountFinding, MountKind, MountSpec, Risk};
 
 /// Registry name. Stable — operators type it as `--provider`.
 pub const PROVIDER_NAME: &str = "mounts";

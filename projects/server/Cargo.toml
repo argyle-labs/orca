@@ -30,7 +30,10 @@ pdf = ["dep:typst", "dep:typst-pdf", "dep:typst-assets"]
 tikv-jemallocator = { workspace = true }
 plugin-toolkit = { workspace = true, features = ["tools", "jemalloc-stats"] }
 # Workspace crates
-utils = { workspace = true, default-features = true }
+utils = { workspace = true }
+net = { workspace = true }
+pki = { workspace = true }
+wire = { workspace = true }
 dispatch = { workspace = true, default-features = true, features = ["server"] }
 plugin-loader = { workspace = true }
 derive = { workspace = true }

@@ -8,6 +8,9 @@
 //! Server cert DNS SAN: `core.orca.local`, `localhost`, `127.0.0.1`, `::1`
 //! Plugin cert DNS SAN: `<plugin-id>.plugin.orca.local`
 
+pub mod mesh_compat;
+pub mod tls;
+
 use anyhow::{Context, Result};
 use aws_lc_rs::rand::{SecureRandom as _, SystemRandom};
 use aws_lc_rs::signature::{
@@ -427,7 +430,7 @@ pub fn mesh_server_sans(host_cn: &str) -> Vec<String> {
 /// ask for one gets, since its build rejects a refreshed cert with extra SANs.
 fn mesh_shared_server_sans() -> Vec<String> {
     let mut sans = vec![MESH_SERVER_SAN.to_owned()];
-    sans.extend(crate::mesh_compat::legacy_server_sans());
+    sans.extend(mesh_compat::legacy_server_sans());
     sans
 }
 
@@ -458,7 +461,7 @@ pub fn mesh_server_identity(cert_der: &[u8]) -> Result<Option<String>> {
 #[must_use]
 pub fn mesh_client_sans(host_cn: &str) -> Vec<String> {
     let mut sans = vec![mesh_identity_san(host_cn)];
-    sans.extend(crate::mesh_compat::legacy_client_sans(host_cn));
+    sans.extend(mesh_compat::legacy_client_sans(host_cn));
     sans
 }
 
@@ -466,7 +469,7 @@ pub fn mesh_client_sans(host_cn: &str) -> Vec<String> {
 #[must_use]
 pub fn mesh_bootstrap_sans() -> Vec<String> {
     let mut sans = vec![MESH_BOOTSTRAP_SAN.to_owned()];
-    sans.extend(crate::mesh_compat::legacy_bootstrap_sans());
+    sans.extend(mesh_compat::legacy_bootstrap_sans());
     sans
 }
 
@@ -684,7 +687,7 @@ impl CsrAlgorithm {
             Self::EcdsaP256Sha256 => (alg_id::ECDSA_P256, alg_id::ECDSA_SHA256),
             Self::EcdsaP384Sha384 => (alg_id::ECDSA_P384, alg_id::ECDSA_SHA384),
         };
-        let provider = crate::tls::crypto_provider();
+        let provider = tls::crypto_provider();
         let verifier = provider
             .signature_verification_algorithms
             .all
@@ -1494,7 +1497,7 @@ pub fn verify_refreshed_peer_certs(
         ca_pems.push(prev);
     }
     let roots = Arc::new(ca_root_store_multi(ca_pems.iter().map(String::as_str))?);
-    let provider = Arc::new(crate::tls::crypto_provider());
+    let provider = Arc::new(tls::crypto_provider());
     let now = UnixTime::now();
 
     let client_der = first_cert_der(certs.client.cert).context("refreshed client cert")?;
@@ -1806,7 +1809,7 @@ pub fn issue(pki_dir: &Path, plugin_id: &str, capability: Capability) -> Result<
 
 pub fn issue_cli_client_cert(pki_dir: &Path, host_cn: &str) -> Result<NodeBundle> {
     let ca_cert_pem = read_pki_file(ca_cert_path(pki_dir))
-        .context("CA cert not found — run `orca install` (which runs utils::pki::init) first")?;
+        .context("CA cert not found — run `orca install` (which runs pki::init) first")?;
 
     if cli_client_cert_path(pki_dir).exists() && cli_client_key_path(pki_dir).exists() {
         return Ok(NodeBundle {
@@ -2038,7 +2041,7 @@ pub fn bootstrap_pubkey_fingerprint(verifying: &ed25519_dalek::VerifyingKey) -> 
 }
 
 fn hex_prefix(digest: &[u8]) -> String {
-    crate::hash::hex_encode(digest.get(..16).unwrap_or(digest))
+    utils::hash::hex_encode(digest.get(..16).unwrap_or(digest))
 }
 
 // ── Bootstrap TLS cert (self-signed, backed by the bootstrap key) ────────────
@@ -2109,7 +2112,7 @@ pub fn ca_pinned_capturing_bootstrap_verifier(
 
 #[must_use]
 pub fn mesh_ca_pin_der(cert_der: &[u8]) -> String {
-    crate::hash::sha256_hex(cert_der)
+    utils::hash::sha256_hex(cert_der)
 }
 
 pub fn mesh_ca_pin(cert_pem: &str) -> Result<String> {
@@ -2145,7 +2148,7 @@ pub fn sign_with_mesh_ca(pki_dir: &Path, message: &[u8]) -> Result<String> {
 pub fn sign_with_ca_key_pem(key_pem: &str, message: &[u8]) -> Result<String> {
     use ed25519_dalek::Signer;
     let signing = signing_key_from_pem(key_pem).context("parse mesh CA key PEM")?;
-    Ok(crate::encoding::base64_encode(
+    Ok(utils::encoding::base64_encode(
         &signing.sign(message).to_bytes(),
     ))
 }
@@ -2157,7 +2160,7 @@ pub fn verify_mesh_ca_signature(
 ) -> Result<()> {
     use ed25519_dalek::Verifier;
     let vk = mesh_ca_verifying_key(ca_cert_pem)?;
-    let sig_bytes = crate::encoding::base64_decode(signature_b64).context("decode signature")?;
+    let sig_bytes = utils::encoding::base64_decode(signature_b64).context("decode signature")?;
     let sig_arr: [u8; 64] = sig_bytes
         .as_slice()
         .try_into()
@@ -2257,7 +2260,7 @@ impl BootstrapCertCheck for CapturingFpVerifier {
 }
 
 fn bootstrap_signature_algorithms() -> rustls::crypto::WebPkiSupportedAlgorithms {
-    crate::tls::crypto_provider().signature_verification_algorithms
+    tls::crypto_provider().signature_verification_algorithms
 }
 
 #[derive(Debug)]
@@ -2355,10 +2358,10 @@ impl BoundEnvelope {
             receiver: route.receiver.to_owned(),
             nonce: nonce.to_owned(),
             expires_at,
-            payload_sha256: crate::hash::sha256_hex(payload),
+            payload_sha256: utils::hash::sha256_hex(payload),
             signature_b64: String::new(),
         };
-        b.signature_b64 = crate::encoding::base64_encode(&signing.sign(&b.canonical()).to_bytes());
+        b.signature_b64 = utils::encoding::base64_encode(&signing.sign(&b.canonical()).to_bytes());
         b
     }
 
@@ -2383,7 +2386,7 @@ impl BoundEnvelope {
             "bound envelope is for another receiver"
         );
         anyhow::ensure!(
-            crate::id::is_uuidv7(&self.nonce),
+            utils::id::is_uuidv7(&self.nonce),
             "bound envelope nonce is invalid"
         );
         anyhow::ensure!(
@@ -2392,11 +2395,11 @@ impl BoundEnvelope {
             "bound envelope is expired or not yet valid"
         );
         anyhow::ensure!(
-            self.payload_sha256 == crate::hash::sha256_hex(payload),
+            self.payload_sha256 == utils::hash::sha256_hex(payload),
             "bound envelope payload does not match its hash"
         );
         let sig_bytes =
-            crate::encoding::base64_decode(&self.signature_b64).context("decode signature")?;
+            utils::encoding::base64_decode(&self.signature_b64).context("decode signature")?;
         let sig_arr: [u8; 64] = sig_bytes
             .as_slice()
             .try_into()
@@ -2516,8 +2519,8 @@ pub fn sign_envelope<T: serde::Serialize>(
     let sig = signing.sign(payload.as_bytes());
     Ok(SignedEnvelope {
         payload,
-        signer_pubkey_b64: crate::encoding::base64_encode(signing.verifying_key().as_bytes()),
-        signature_b64: crate::encoding::base64_encode(&sig.to_bytes()),
+        signer_pubkey_b64: utils::encoding::base64_encode(signing.verifying_key().as_bytes()),
+        signature_b64: utils::encoding::base64_encode(&sig.to_bytes()),
         binding: None,
     })
 }
@@ -2531,7 +2534,7 @@ pub fn verify_envelope<T: serde::de::DeserializeOwned>(
     use ed25519_dalek::Verifier;
 
     let pk_bytes =
-        crate::encoding::base64_decode(&env.signer_pubkey_b64).context("decode signer pubkey")?;
+        utils::encoding::base64_decode(&env.signer_pubkey_b64).context("decode signer pubkey")?;
     let pk_arr: [u8; 32] = pk_bytes
         .as_slice()
         .try_into()
@@ -2540,7 +2543,7 @@ pub fn verify_envelope<T: serde::de::DeserializeOwned>(
         ed25519_dalek::VerifyingKey::from_bytes(&pk_arr).context("parse signer pubkey")?;
 
     let sig_bytes =
-        crate::encoding::base64_decode(&env.signature_b64).context("decode signature")?;
+        utils::encoding::base64_decode(&env.signature_b64).context("decode signature")?;
     let sig_arr: [u8; 64] = sig_bytes
         .as_slice()
         .try_into()
@@ -4320,7 +4323,7 @@ mod tests {
 
     #[test]
     fn pinned_bootstrap_verifier_accepts_matching_fp_and_rejects_other() {
-        crate::tls::ensure_crypto_provider();
+        tls::ensure_crypto_provider();
         let dir = tempfile::tempdir().unwrap();
         let (cert_pem, _) = load_or_init_bootstrap_cert(dir.path()).unwrap();
         let chain = parse_cert_chain(&cert_pem).unwrap();
@@ -4363,16 +4366,16 @@ mod tests {
         let key_der =
             rustls::pki_types::PrivateKeyDer::try_from(signing_key.serialize_der().to_vec())
                 .unwrap();
-        let signer = crate::tls::crypto_provider()
+        let signer = tls::crypto_provider()
             .key_provider
             .load_private_key(key_der)
             .unwrap();
         let ck = rustls::sign::CertifiedKey::new(vec![cert], signer);
-        let server_cfg = crate::tls::server_config(crate::tls::TlsVersions::Tls13)
+        let server_cfg = tls::server_config(tls::TlsVersions::Tls13)
             .unwrap()
             .with_no_client_auth()
             .with_cert_resolver(Arc::new(FixedCert(Arc::new(ck))));
-        let client_cfg = crate::tls::client_config(crate::tls::TlsVersions::Tls13)
+        let client_cfg = tls::client_config(tls::TlsVersions::Tls13)
             .unwrap()
             .dangerous()
             .with_custom_certificate_verifier(verifier)
@@ -4435,7 +4438,7 @@ mod tests {
 
     #[test]
     fn capturing_bootstrap_verifier_stores_fp() {
-        crate::tls::ensure_crypto_provider();
+        tls::ensure_crypto_provider();
         let dir = tempfile::tempdir().unwrap();
         let (cert_pem, _) = load_or_init_bootstrap_cert(dir.path()).unwrap();
         let chain = parse_cert_chain(&cert_pem).unwrap();
@@ -4454,7 +4457,7 @@ mod tests {
 
     #[test]
     fn ca_pinned_verifier_requires_the_pinned_ca_in_the_chain() {
-        crate::tls::ensure_crypto_provider();
+        tls::ensure_crypto_provider();
         let dir = tempfile::tempdir().unwrap();
         init_mesh_ca(dir.path(), "24647a14a251e863cdf8dcee692f2915").unwrap();
         let ca_pem = std::fs::read_to_string(mesh_ca_cert_path(dir.path())).unwrap();

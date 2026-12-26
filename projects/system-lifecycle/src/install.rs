@@ -401,9 +401,8 @@ fn step_config_docs(home: &Path, report: &mut InstallReport) {
 
 fn step_pki_init(home: &Path, report: &mut InstallReport) {
     let pki_dir = home.join(APP_STATE_DIR).join(APP_PKI_DIR);
-    let already = utils::pki::ca_cert_path(&pki_dir).exists()
-        && utils::pki::server_cert_path(&pki_dir).exists();
-    match utils::pki::init(&pki_dir) {
+    let already = pki::ca_cert_path(&pki_dir).exists() && pki::server_cert_path(&pki_dir).exists();
+    match pki::init(&pki_dir) {
         Ok(()) if already => {
             report.skip(format!("pki: already initialized at {}", pki_dir.display()));
         }
@@ -417,12 +416,10 @@ fn step_pki_init(home: &Path, report: &mut InstallReport) {
 /// Idempotent — skips if `client.cert.pem` already exists.
 fn step_cli_client_cert(env: &InstallEnv, home: &Path, report: &mut InstallReport) {
     let pki_dir = home.join(APP_STATE_DIR).join(APP_PKI_DIR);
-    if utils::pki::cli_client_cert_path(&pki_dir).exists()
-        && utils::pki::cli_client_key_path(&pki_dir).exists()
-    {
+    if pki::cli_client_cert_path(&pki_dir).exists() && pki::cli_client_key_path(&pki_dir).exists() {
         report.skip(format!(
             "pki/cli: client cert already present at {}",
-            utils::pki::cli_client_cert_path(&pki_dir).display()
+            pki::cli_client_cert_path(&pki_dir).display()
         ));
         return;
     }
@@ -430,10 +427,10 @@ fn step_cli_client_cert(env: &InstallEnv, home: &Path, report: &mut InstallRepor
     // server-side host_identity OnceLock may not be populated. CN is
     // cosmetic for routing; the trust gate is the signature, not the name.
     let host_cn = local_hostname(env);
-    match utils::pki::issue_cli_client_cert(&pki_dir, &host_cn) {
+    match pki::issue_cli_client_cert(&pki_dir, &host_cn) {
         Ok(_) => report.ok(format!(
             "pki/cli: issued client cert cli.{host_cn} at {}",
-            utils::pki::cli_client_cert_path(&pki_dir).display()
+            pki::cli_client_cert_path(&pki_dir).display()
         )),
         Err(e) => report.err(format!("pki/cli: issue failed: {e}")),
     }
@@ -1733,8 +1730,8 @@ mod tests {
         assert!(r1.done.iter().any(|m| m.contains("pki: initialized")));
 
         let pki_dir = home.path().join(APP_STATE_DIR).join(APP_PKI_DIR);
-        assert!(utils::pki::ca_cert_path(&pki_dir).exists());
-        assert!(utils::pki::server_cert_path(&pki_dir).exists());
+        assert!(pki::ca_cert_path(&pki_dir).exists());
+        assert!(pki::server_cert_path(&pki_dir).exists());
 
         let mut r2 = InstallReport::new();
         step_pki_init(home.path(), &mut r2);
@@ -1765,8 +1762,8 @@ mod tests {
         assert!(r1.done.iter().any(|m| m.contains("issued client cert")));
 
         let pki_dir = home.path().join(APP_STATE_DIR).join(APP_PKI_DIR);
-        assert!(utils::pki::cli_client_cert_path(&pki_dir).exists());
-        assert!(utils::pki::cli_client_key_path(&pki_dir).exists());
+        assert!(pki::cli_client_cert_path(&pki_dir).exists());
+        assert!(pki::cli_client_key_path(&pki_dir).exists());
 
         let mut r2 = InstallReport::new();
         step_cli_client_cert(

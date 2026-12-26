@@ -101,7 +101,7 @@ pub fn cache_dir(config_yaml: &str, runner_home: Option<&Path>) -> Result<Option
     let cfg: ConfigFile = if config_yaml.trim().is_empty() {
         ConfigFile::default()
     } else {
-        utils::yaml::from_str(config_yaml)?
+        wire::yaml::from_str(config_yaml)?
     };
     if !cfg.cache.enabled.unwrap_or(true) {
         return Ok(None);
@@ -121,7 +121,7 @@ pub fn owned_dirs(config_yaml: &str, runner_home: Option<&Path>) -> Vec<PathBuf>
     let cfg: ConfigFile = if config_yaml.trim().is_empty() {
         ConfigFile::default()
     } else {
-        match utils::yaml::from_str(config_yaml) {
+        match wire::yaml::from_str(config_yaml) {
             Ok(c) => c,
             Err(_) => return Vec::new(),
         }
@@ -140,7 +140,7 @@ pub fn owned_dirs(config_yaml: &str, runner_home: Option<&Path>) -> Vec<PathBuf>
 }
 
 pub fn job_env(config_yaml: &str, config_dir: &Path) -> HashMap<String, String> {
-    let Ok(cfg) = utils::yaml::from_str::<ConfigFile>(config_yaml) else {
+    let Ok(cfg) = wire::yaml::from_str::<ConfigFile>(config_yaml) else {
         return HashMap::new();
     };
     let mut env = HashMap::new();
@@ -252,7 +252,7 @@ pub fn runner_home() -> Option<PathBuf> {
         .ok()?
         .into_iter()
         .find(|p| p.args.first().is_some_and(|a| a.ends_with("act_runner")))?;
-    utils::user::home_for_uid(runner.uid).ok()
+    system::user::home_for_uid(runner.uid).ok()
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -317,7 +317,7 @@ pub fn local_runner(config_dir: &Path, runner_home: Option<&Path>) -> Result<Opt
 
 /// Whether the config explicitly switches caching off.
 fn is_cache_disabled(config_yaml: &str) -> bool {
-    utils::yaml::from_str::<ConfigFile>(config_yaml).is_ok_and(|c| c.cache.enabled == Some(false))
+    wire::yaml::from_str::<ConfigFile>(config_yaml).is_ok_and(|c| c.cache.enabled == Some(false))
 }
 
 #[cfg(test)]

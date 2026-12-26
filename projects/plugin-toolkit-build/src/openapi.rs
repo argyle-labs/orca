@@ -11,7 +11,7 @@ pub(crate) fn parse_spec_value(raw: &str, flavor: &str) -> Result<OpenApiDoc> {
     if raw.trim_start().starts_with('{') {
         serde_json::from_str(raw).with_context(|| format!("parse {flavor} as JSON"))
     } else {
-        utils::yaml::from_str(raw).with_context(|| format!("parse {flavor} as YAML"))
+        wire::yaml::from_str(raw).with_context(|| format!("parse {flavor} as YAML"))
     }
 }
 

@@ -341,8 +341,8 @@ fn canonicalize_instances(instances: &[MeshInstance]) -> Vec<MeshInstance> {
 
 fn redact_secret_labels(claim: &mut contract::TopologyClaim) {
     for (k, v) in &mut claim.labels {
-        if utils::scrub::is_secret(k, v) {
-            utils::scrub::REDACTED.clone_into(v);
+        if scrub::is_secret(k, v) {
+            scrub::REDACTED.clone_into(v);
         }
     }
 }
@@ -1258,9 +1258,9 @@ mod tests {
             assert_eq!(labels["app"], "media");
             assert_eq!(
                 labels["traefik.http.middlewares.a.basicauth.users"],
-                utils::scrub::REDACTED
+                scrub::REDACTED
             );
-            assert_eq!(labels["notify.url"], utils::scrub::REDACTED);
+            assert_eq!(labels["notify.url"], scrub::REDACTED);
         }
     }
 

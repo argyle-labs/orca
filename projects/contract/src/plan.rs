@@ -133,7 +133,7 @@ impl ExecutionPlan {
             summary: format!("{tool} would run with the inputs below; nothing was changed"),
             changes: Vec::new(),
             detailed: false,
-            inputs: utils::scrub::redact_json(inputs.0).into(),
+            inputs: scrub::redact_json(inputs.0).into(),
             how_to_execute: format!(
                 "pass `planId` to `plan.apply`, or re-invoke {tool} without `dryRun`"
             ),
@@ -206,7 +206,7 @@ mod tests {
         // The key must survive — a dry-run that drops the field lies about
         // which inputs would be written.
         assert!(text.contains("\"value\""), "key was dropped: {text}");
-        assert_eq!(p.inputs.0["value"], utils::scrub::REDACTED);
+        assert_eq!(p.inputs.0["value"], scrub::REDACTED);
         assert_eq!(p.inputs.0["name"], "canary.probe");
         assert_eq!(p.inputs.0["backend"], "inline");
     }

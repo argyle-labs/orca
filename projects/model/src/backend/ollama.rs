@@ -6,9 +6,9 @@ use super::{BoxFuture, ModelBackend, OutputSink, sink_write, sink_writeln};
 use crate::types::BackendResponse;
 use anyhow::{Context, Result, bail};
 use colored::Colorize;
+use net::http::{Client, StreamResponse};
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
-use utils::http::{Client, StreamResponse};
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -33,7 +33,7 @@ impl OllamaBackend {
     pub fn new(base_url: impl Into<String>, model: impl Into<String>) -> Self {
         crate::ensure_crypto_provider();
         Self {
-            client: utils::http::shared().clone(),
+            client: net::http::shared().clone(),
             base_url: base_url.into(),
             model: model.into(),
         }

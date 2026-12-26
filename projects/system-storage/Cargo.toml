@@ -21,7 +21,9 @@ schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
-utils = { workspace = true, default-features = true }
+utils = { workspace = true }
+wire = { workspace = true }
+scrub = { workspace = true }
 files = { workspace = true }
 db = { workspace = true, default-features = true }
 identities = { workspace = true }

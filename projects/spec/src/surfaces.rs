@@ -385,7 +385,7 @@ fn gate(surface: &ApiSurface, op: &ApiOp, inv: &Invocation, mode: RunMode) -> Re
         }
         .into())
     };
-    let refuse = |detail: &str| deny(utils::refusal::reason(&op.tool, detail));
+    let refuse = |detail: &str| deny(contract::refusal::reason(&op.tool, detail));
     if inv.system && (required != SYSTEM_ROLE || surface.execute_gated(op)) {
         return refuse("system callers may only read");
     }
@@ -413,7 +413,7 @@ pub fn authorize_capability(cap: &str, inv: &Invocation) -> Result<()> {
         .into())
     };
     if inv.system || !dispatch::tool_roles::satisfies(&inv.caller.role, "admin") {
-        return deny(&utils::refusal::reason(cap, "requires role `admin`"));
+        return deny(&contract::refusal::reason(cap, "requires role `admin`"));
     }
     if !inv.reaches.iter().any(|r| r == cap) {
         return deny("not declared in the invoking tool's reaches");
@@ -639,7 +639,7 @@ impl ResolvedCall<'_> {
         let insecure = target.insecure;
         let base =
             utils::route::resolve_reachable(&target.route_key, &target.routes, |url| async move {
-                utils::route::probe_http(&url, insecure).await
+                net::route_probe::probe_http(&url, insecure).await
             })
             .await?;
         let req = self.surface.build_request_with(
@@ -651,8 +651,8 @@ impl ResolvedCall<'_> {
                 columns: &target.columns,
             },
         )?;
-        let resp = utils::http::shared()
-            .raw_request(utils::http::RawRequest {
+        let resp = net::http::shared()
+            .raw_request(net::http::RawRequest {
                 method: req.method,
                 url: req.url,
                 headers: req.headers,
@@ -725,7 +725,7 @@ fn shared_column(field: &str) -> &str {
 }
 
 fn shared_config_field(row: &DbRow, field: &str) -> Option<String> {
-    if utils::scrub::is_sensitive_key(field) {
+    if scrub::is_sensitive_key(field) {
         return None;
     }
     let Some(DbValue::Text(cfg)) = row.get("config") else {
@@ -779,7 +779,7 @@ fn plan(req: openapi::surface::BuiltRequest, endpoint: String, base: &str) -> Pl
         method: req.method,
         url: strip_userinfo(&url),
         query,
-        body: utils::scrub::redact_json(body),
+        body: scrub::redact_json(body),
         endpoint,
         route: strip_userinfo(base),
     }
@@ -828,8 +828,8 @@ fn scrub_body(body: &[u8], secret: Option<&str>) -> String {
         }
     }
     let text = serde_json::from_str::<UpstreamJson>(&text).map_or_else(
-        |_| utils::scrub::scrub_line(&text).into_owned(),
-        |v| utils::scrub::redact_json(v).to_string(),
+        |_| scrub::scrub_line(&text).into_owned(),
+        |v| scrub::redact_json(v).to_string(),
     );
     match text.char_indices().nth(MAX_ERROR_BODY) {
         Some((i, _)) => format!("{}…", text.get(..i).unwrap_or_default()),

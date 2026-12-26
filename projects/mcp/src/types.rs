@@ -125,7 +125,7 @@ pub struct ListToolMappingsOutput {
 
 mod mcp_fed {
     use super::{Deserialize, JsonSchema, Serialize};
-    use ::utils::json_schema::JsonSchemaNode;
+    use ::wire::json_schema::JsonSchemaNode;
     use serde_json::Value;
 
     #[derive(Serialize, Deserialize, JsonSchema, Debug)]

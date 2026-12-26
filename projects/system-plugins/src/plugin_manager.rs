@@ -404,7 +404,7 @@ fn scan_and_load_in(dir: &Path, env: &OrcaEnv) -> (Vec<String>, Vec<String>) {
                 Err(e) => {
                     tracing::warn!(
                         path = %path.display(),
-                        error = %utils::scrub::scrub_line(&format!("{e:#}")),
+                        error = %scrub::scrub_line(&format!("{e:#}")),
                         "skipping failed subprocess plugin on startup"
                     );
                     failed.push(fname.to_owned());
@@ -436,7 +436,7 @@ fn handshake_failure(stage: &str, e: &anyhow::Error) -> anyhow::Error {
     tracing::warn!(
         correlation_id = %reference,
         "{}",
-        utils::scrub::scrub_line(&format!("{stage}: plugin handshake failed: {e:#}"))
+        scrub::scrub_line(&format!("{stage}: plugin handshake failed: {e:#}"))
     );
     e.downcast_ref::<plugin_loader::HandshakeReason>()
         .map_or_else(

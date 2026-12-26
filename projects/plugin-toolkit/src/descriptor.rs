@@ -235,7 +235,7 @@ fn validate_against(
 ) -> Result<()> {
     let schema: JsonRpcValue = serde_json::from_str(direction.schema(desc))
         .map_err(|e| anyhow!("{}: malformed {} schema: {e}", desc.name, direction.label()))?;
-    if let Err(errs) = ::utils::json_validate::validate(value, &schema, defs) {
+    if let Err(errs) = ::wire::json_validate::validate(value, &schema, defs) {
         bail!(
             "{}: {}: {}",
             desc.name,
@@ -261,16 +261,16 @@ fn build_request(
         };
         match p.loc {
             ParamLoc::Path => {
-                let raw = ::utils::json_wire::wire_string(v);
+                let raw = ::wire::json_wire::wire_string(v);
                 let placeholder = format!("{{{}}}", p.name);
                 path = path.replace(&placeholder, &crate::url::encode(&raw));
             }
-            ParamLoc::Query => ::utils::json_wire::push_query(&mut query, p.name, v),
+            ParamLoc::Query => ::wire::json_wire::push_query(&mut query, p.name, v),
             ParamLoc::Body => {
                 body.insert(p.name.to_owned(), v.clone());
             }
             ParamLoc::Header => {
-                headers.push((p.name.to_owned(), ::utils::json_wire::wire_string(v)));
+                headers.push((p.name.to_owned(), ::wire::json_wire::wire_string(v)));
             }
         }
     }

@@ -201,7 +201,7 @@ pub struct ToolWrapper<T>(pub PhantomData<fn() -> T>);
 
 fn authorize_call<T: OrcaTool>(ctx: &ToolCtx) -> Result<()> {
     if ctx.has_no_role() && T::REQUIRED_ROLE != "any" {
-        return Err(contract::OrcaError::forbidden(utils::refusal::deny(
+        return Err(contract::OrcaError::forbidden(contract::refusal::deny(
             T::NAME,
             &format!(
                 "requires role '{}'; a token with no resolvable user has no role",
@@ -216,7 +216,7 @@ fn authorize_call<T: OrcaTool>(ctx: &ToolCtx) -> Result<()> {
             crate::ToolRequirement::new(T::REQUIRED_ROLE, T::DATA_MUTATION),
         )
     {
-        return Err(contract::OrcaError::forbidden(utils::refusal::deny(
+        return Err(contract::OrcaError::forbidden(contract::refusal::deny(
             T::NAME,
             &format!(
                 "requires role '{}'; caller '{}' has '{}'",
@@ -228,7 +228,7 @@ fn authorize_call<T: OrcaTool>(ctx: &ToolCtx) -> Result<()> {
         .into());
     }
     if crate::second_factor_missing(T::REQUIRES_SECOND_FACTOR, ctx) {
-        return Err(contract::OrcaError::forbidden(utils::refusal::deny(
+        return Err(contract::OrcaError::forbidden(contract::refusal::deny(
             T::NAME,
             "requires a verified second factor",
         ))

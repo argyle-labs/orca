@@ -943,8 +943,8 @@ fn system_state(p: &MeshPeerDto, is_local: bool) -> SystemState {
     if p.asleep {
         return SystemState::Asleep;
     }
-    let waking = utils::reachability::reachability(&p.peer_id)
-        .is_some_and(|r| r.state == utils::reachability::ReachState::Waking);
+    let waking = db::reachability::reachability(&p.peer_id)
+        .is_some_and(|r| r.state == db::reachability::ReachState::Waking);
     if waking {
         return SystemState::Busy;
     }
@@ -1371,10 +1371,7 @@ pub struct MeshCancelOfferOutput {
 
 // ── mesh.cert-status ──────────────────────────────────────────────────────────
 
-// Hoisted into `utils::pki` so the cert-status read (and the `system.certs.list`
-// verb) no longer requires a mesh dependency. Re-exported here under the historic
-// names so mesh's internal callers (mesh reconcile, tests) stay unchanged.
-pub use utils::pki::{CertInfo, MeshCertStatus as MeshCertStatusOutput};
+pub use pki::{CertInfo, MeshCertStatus as MeshCertStatusOutput};
 
 // ── system.mesh.update (settings / trust / sync / recover / cancel_offer) ────────────
 
@@ -1698,7 +1695,7 @@ impl CallOrigin {
 
     pub(crate) fn signed_caller(&self, tool: &str) -> Result<Option<contract::CallerIdentity>> {
         if self.relayed && self.caller.is_some() {
-            return Err(contract::OrcaError::forbidden(utils::refusal::deny(
+            return Err(contract::OrcaError::forbidden(contract::refusal::deny(
                 tool,
                 "a relayed caller cannot be signed onward",
             ))
@@ -2462,8 +2459,8 @@ mod tests {
     }
 
     fn leaf_cn(pki_dir: &std::path::Path) -> String {
-        let pem = std::fs::read_to_string(utils::pki::mesh_client_cert_path(pki_dir)).unwrap();
-        utils::pki::cert_summary(&pem).unwrap().cn
+        let pem = std::fs::read_to_string(pki::mesh_client_cert_path(pki_dir)).unwrap();
+        pki::cert_summary(&pem).unwrap().cn
     }
 
     /// The incident scenario: an on-disk leaf carrying the OLD short-CN format
@@ -2474,7 +2471,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let pki = dir.path();
         // Founder-style init under the OLD short CN — leaf + CA both present.
-        utils::pki::init_mesh_ca(pki, OLD_SHORT_CN).unwrap();
+        pki::init_mesh_ca(pki, OLD_SHORT_CN).unwrap();
         assert_eq!(leaf_cn(pki), OLD_SHORT_CN, "fixture: leaf starts on old CN");
 
         let conn = test_db();
@@ -2492,8 +2489,8 @@ mod tests {
             "leaf must be re-issued under new CN"
         );
         // ...and the CA + server leaf are intact...
-        assert!(utils::pki::has_mesh_ca_key(pki));
-        assert!(utils::pki::mesh_server_cert_path(pki).exists());
+        assert!(pki::has_mesh_ca_key(pki));
+        assert!(pki::mesh_server_cert_path(pki).exists());
         // ...and — the whole point — mesh membership/trust SURVIVES.
         // Under the old wipe behaviour this row would be gone and the node
         // would come up unpaired.
@@ -2509,7 +2506,7 @@ mod tests {
     fn current_format_leaf_is_noop() {
         let dir = tempfile::tempdir().unwrap();
         let pki = dir.path();
-        utils::pki::init_mesh_ca(pki, NEW_FULL_CN).unwrap();
+        pki::init_mesh_ca(pki, NEW_FULL_CN).unwrap();
         let conn = test_db();
         seed_membership(&conn);
 
@@ -2533,8 +2530,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let pki = dir.path();
         // No mesh material at all on disk...
-        assert!(!utils::pki::mesh_client_cert_path(pki).exists());
-        assert!(!utils::pki::has_mesh_ca_key(pki));
+        assert!(!pki::mesh_client_cert_path(pki).exists());
+        assert!(!pki::has_mesh_ca_key(pki));
 
         // ...but the DB still records prior enrollment.
         let conn = test_db();
@@ -2563,9 +2560,9 @@ mod tests {
         let pki = dir.path();
         // Build an old-CN leaf, then remove the CA key so migration is
         // impossible (a joiner-only host that somehow lost its CA).
-        utils::pki::init_mesh_ca(pki, OLD_SHORT_CN).unwrap();
-        std::fs::remove_file(utils::pki::mesh_ca_key_path(pki)).unwrap();
-        assert!(!utils::pki::has_mesh_ca_key(pki));
+        pki::init_mesh_ca(pki, OLD_SHORT_CN).unwrap();
+        std::fs::remove_file(pki::mesh_ca_key_path(pki)).unwrap();
+        assert!(!pki::has_mesh_ca_key(pki));
 
         let conn = test_db();
         seed_membership(&conn);
@@ -2588,12 +2585,12 @@ mod tests {
     fn absent_leaf_with_ca_is_reissued_in_place() {
         let dir = tempfile::tempdir().unwrap();
         let pki = dir.path();
-        utils::pki::init_mesh_ca(pki, NEW_FULL_CN).unwrap();
+        pki::init_mesh_ca(pki, NEW_FULL_CN).unwrap();
         // Delete the client leaf so the on-disk state is Absent, but keep the
         // CA key (migration is possible).
-        std::fs::remove_file(utils::pki::mesh_client_cert_path(pki)).unwrap();
-        assert!(!utils::pki::mesh_client_cert_path(pki).exists());
-        assert!(utils::pki::has_mesh_ca_key(pki));
+        std::fs::remove_file(pki::mesh_client_cert_path(pki)).unwrap();
+        assert!(!pki::mesh_client_cert_path(pki).exists());
+        assert!(pki::has_mesh_ca_key(pki));
 
         let conn = test_db();
         seed_membership(&conn);
@@ -2614,13 +2611,9 @@ mod tests {
     fn unreadable_leaf_with_ca_is_migrated_in_place() {
         let dir = tempfile::tempdir().unwrap();
         let pki = dir.path();
-        utils::pki::init_mesh_ca(pki, NEW_FULL_CN).unwrap();
+        pki::init_mesh_ca(pki, NEW_FULL_CN).unwrap();
         // Corrupt the client leaf so its CN cannot be parsed (not valid PEM).
-        std::fs::write(
-            utils::pki::mesh_client_cert_path(pki),
-            b"not a certificate at all",
-        )
-        .unwrap();
+        std::fs::write(pki::mesh_client_cert_path(pki), b"not a certificate at all").unwrap();
 
         let conn = test_db();
         seed_membership(&conn);
@@ -2674,8 +2667,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
-use utils::framing::{read_frame, write_frame};
-use utils::jsonrpc::{Message, Request, Response};
+use wire::framing::{read_frame, write_frame};
+use wire::jsonrpc::{Message, Request, Response};
 
 pub const MESH_PING_METHOD: &str = "mesh/ping";
 pub const MESH_DEV_SYNC_METHOD: &str = "mesh/dev-sync";
@@ -2842,7 +2835,7 @@ fn classify_leaf(cert_path: &std::path::Path, expected_cn: &str) -> LeafState {
                 .next()
                 .and_then(Result::ok)
         })
-        .and_then(|der| utils::pki::peer_common_name(&der).ok());
+        .and_then(|der| pki::peer_common_name(&der).ok());
     match cn {
         Some(cn) if cn == expected_cn => LeafState::Current,
         Some(cn) => {
@@ -2876,9 +2869,9 @@ fn migrate_leaf_in_place(
              (mesh membership preserved)."
         );
     }
-    utils::pki::reissue_mesh_server_cert(pki_dir, expected_cn)
+    pki::reissue_mesh_server_cert(pki_dir, expected_cn)
         .context("migrate mesh leaf: re-issue server cert")?;
-    utils::pki::reissue_mesh_client_cert(pki_dir, expected_cn)
+    pki::reissue_mesh_client_cert(pki_dir, expected_cn)
         .context("migrate mesh leaf: re-issue client cert")?;
     tracing::info!(
         "[mesh] mesh leaf migrated in place under CN {expected_cn:?}; \
@@ -2918,7 +2911,7 @@ fn reset_drifted_identity(
          a last-resort path and indicates the CA was not present when it \
          should have been."
     );
-    let mesh = utils::pki::mesh_dir(pki_dir);
+    let mesh = pki::mesh_dir(pki_dir);
     for sub in ["client", "server"] {
         let d = mesh.join(sub);
         if d.exists() {
@@ -2934,10 +2927,10 @@ pub fn reconcile_mesh_leaf_identity(
     expected_cn: &str,
     conn: &rusqlite::Connection,
 ) -> Result<LeafReconcileOutcome> {
-    let leaf = classify_leaf(&utils::pki::mesh_client_cert_path(pki_dir), expected_cn);
+    let leaf = classify_leaf(&pki::mesh_client_cert_path(pki_dir), expected_cn);
     match leaf {
         LeafState::Current => Ok(LeafReconcileOutcome::AlreadyCurrent),
-        LeafState::Absent | LeafState::Drifted if utils::pki::has_mesh_ca_key(pki_dir) => {
+        LeafState::Absent | LeafState::Drifted if pki::has_mesh_ca_key(pki_dir) => {
             migrate_leaf_in_place(pki_dir, expected_cn, &leaf)
         }
         LeafState::Absent => reset_absent_identity(conn),
@@ -2959,7 +2952,7 @@ pub(crate) fn ca_keys_need_purge(
     pki_dir: &std::path::Path,
     conn: &rusqlite::Connection,
 ) -> Result<bool> {
-    Ok(!db::mesh::get_secure(conn)? && utils::pki::has_mesh_ca_key(pki_dir))
+    Ok(!db::mesh::get_secure(conn)? && pki::has_mesh_ca_key(pki_dir))
 }
 
 pub(crate) fn purge_ca_keys_if_insecure(
@@ -2977,7 +2970,7 @@ pub(crate) fn purge_ca_keys_if_insecure(
         );
         return Ok(false);
     }
-    utils::pki::remove_mesh_ca_keys(pki_dir)?;
+    pki::remove_mesh_ca_keys(pki_dir)?;
     Ok(true)
 }
 
@@ -3073,7 +3066,7 @@ mod exec_wire {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub caller_role: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub caller_token: Option<utils::pki::SignedEnvelope>,
+        pub caller_token: Option<pki::SignedEnvelope>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub ca_proof: Option<String>,
         /// End-to-end trace id stamped by the originating REST/SDK request
@@ -3231,7 +3224,7 @@ pub async fn exec_as_with(
 
 /// Pull a peer's signed bundle of all shared-state entities. The returned
 /// envelope is verified + merged by [`replication_sync`]; this fn just dials.
-pub async fn fetch_replicate_bundle(host: &str, nonce: &str) -> Result<utils::pki::SignedEnvelope> {
+pub async fn fetch_replicate_bundle(host: &str, nonce: &str) -> Result<pki::SignedEnvelope> {
     call_typed(
         host,
         MESH_REPLICATE_EXPORT_METHOD,
@@ -3243,10 +3236,7 @@ pub async fn fetch_replicate_bundle(host: &str, nonce: &str) -> Result<utils::pk
 
 /// Push our signed bundle to `host`. Recipient verifies sig + pinned bootstrap
 /// fp before merging. Returns the count of rows merged on the recipient.
-pub async fn push_replicate_bundle(
-    host: &str,
-    envelope: &utils::pki::SignedEnvelope,
-) -> Result<usize> {
+pub async fn push_replicate_bundle(host: &str, envelope: &pki::SignedEnvelope) -> Result<usize> {
     let result: ReplicatePushResult = call_typed(
         host,
         MESH_REPLICATE_PUSH_METHOD,
@@ -3293,19 +3283,19 @@ pub async fn dev_disable(host: &str) -> Result<MeshDevDisableResult> {
 
 const MESH_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
-pub(crate) fn mesh_client_tls(bundle: &utils::pki::NodeBundle) -> Result<ClientConfig> {
-    let certified = utils::pki::certified_key(&bundle.cert_pem, &bundle.key_pem)
+pub(crate) fn mesh_client_tls(bundle: &pki::NodeBundle) -> Result<ClientConfig> {
+    let certified = pki::certified_key(&bundle.cert_pem, &bundle.key_pem)
         .context("build mesh client TLS config")?;
-    let roots = utils::pki::ca_root_store(&bundle.ca_cert_pem)?;
-    Ok(utils::tls::client_config(utils::tls::TlsVersions::Tls13)?
+    let roots = pki::ca_root_store(&bundle.ca_cert_pem)?;
+    Ok(pki::tls::client_config(pki::tls::TlsVersions::Tls13)?
         .with_root_certificates(roots)
-        .with_client_cert_resolver(utils::pki::single_cert_resolver(certified)))
+        .with_client_cert_resolver(pki::single_cert_resolver(certified)))
 }
 
 pub(crate) fn bootstrap_client_tls(
     verifier: Arc<dyn rustls::client::danger::ServerCertVerifier>,
 ) -> Result<ClientConfig> {
-    Ok(utils::tls::client_config(utils::tls::TlsVersions::Tls13)?
+    Ok(pki::tls::client_config(pki::tls::TlsVersions::Tls13)?
         .dangerous()
         .with_custom_certificate_verifier(verifier)
         .with_no_client_auth())
@@ -3325,8 +3315,8 @@ pub(crate) async fn connect_mesh_tls(
     host: &str,
 ) -> Result<tokio_rustls::client::TlsStream<TcpStream>> {
     let pki = pki_dir();
-    let bundle = utils::pki::load_mesh_client(&pki)
-        .context("load mesh client bundle (run `orca mesh init`)")?;
+    let bundle =
+        pki::load_mesh_client(&pki).context("load mesh client bundle (run `orca mesh init`)")?;
     let connector = TlsConnector::from(Arc::new(mesh_client_tls(&bundle)?));
     let addr = format!("{host}:{}", mesh_port());
 
@@ -3345,20 +3335,14 @@ pub(crate) async fn connect_mesh_tls(
         }
     };
 
-    let tls = match dial(utils::pki::MESH_SERVER_SAN).await {
+    let tls = match dial(pki::MESH_SERVER_SAN).await {
         Ok(tls) => tls,
-        // A peer that has not been upgraded yet answers only the pre-rename
-        // SNI and refuses this one at the TLS layer. Retry under the old name
-        // rather than reporting an unreachable host: without this an upgraded
-        // controller cannot reach a pre-rename peer AT ALL, which is how the
-        // fleet ended up split (see `utils::mesh_compat`). Only a name refusal
-        // is retried — a host that is down must not be dialed twice.
-        Err(e) if utils::mesh_compat::is_sni_refusal(&format!("{e:#}")) => {
+        Err(e) if pki::mesh_compat::is_sni_refusal(&format!("{e:#}")) => {
             tracing::debug!(
                 host,
                 "current mesh SNI refused; retrying as a pre-rename peer"
             );
-            dial(utils::mesh_compat::server_sni_fallback()).await?
+            dial(pki::mesh_compat::server_sni_fallback()).await?
         }
         Err(e) => return Err(e),
     };
@@ -3410,7 +3394,7 @@ pub(crate) async fn verify_dialled_peer(
 /// is refused only for a peer already pinned; refusing it for every peer is a
 /// later phase, once the whole fleet carries identity names.
 fn check_peer_identity(host: &str, expected: &str, leaf_der: &[u8], pinned: bool) -> Result<bool> {
-    match utils::pki::mesh_server_identity(leaf_der)? {
+    match pki::mesh_server_identity(leaf_der)? {
         Some(id) if id == expected => Ok(true),
         Some(id) => anyhow::bail!(
             "{host} answered as system {id}, but the roster expects {expected} there; \
@@ -3456,7 +3440,7 @@ const PEER_MESSAGE_MAX: usize = 4096;
 /// control characters are stripped and its length capped; a 401 is never
 /// relayed, since it would read as this host refusing the caller's own
 /// credentials.
-fn peer_error(addr: &str, err: &utils::jsonrpc::ErrorObject) -> anyhow::Error {
+fn peer_error(addr: &str, err: &wire::jsonrpc::ErrorObject) -> anyhow::Error {
     let answered = anyhow::Error::new(PeerAnswered {
         peer_id: None,
         addr: addr.to_owned(),
@@ -3594,11 +3578,10 @@ mod mesh_tests {
 
     fn server_leaf_der(host_cn: &str) -> Vec<u8> {
         let dir = tempfile::tempdir().unwrap();
-        utils::pki::init_mesh_ca(dir.path(), "founder").unwrap();
-        let (csr, _) = utils::pki::build_peer_csr(host_cn, utils::pki::PeerRole::Server).unwrap();
+        pki::init_mesh_ca(dir.path(), "founder").unwrap();
+        let (csr, _) = pki::build_peer_csr(host_cn, pki::PeerRole::Server).unwrap();
         let (pem, _) =
-            utils::pki::sign_peer_csr(dir.path(), &csr, host_cn, utils::pki::PeerRole::Server)
-                .unwrap();
+            pki::sign_peer_csr(dir.path(), &csr, host_cn, pki::PeerRole::Server).unwrap();
         rustls_pemfile::certs(&mut pem.as_bytes())
             .next()
             .unwrap()
@@ -3625,17 +3608,16 @@ mod mesh_tests {
 
     fn identityless_server_leaf_der() -> Vec<u8> {
         let dir = tempfile::tempdir().unwrap();
-        utils::pki::init_mesh_ca(dir.path(), "founder").unwrap();
-        let key = utils::pki::KeyPair::generate_p256().unwrap();
-        let csr = rcgen::CertificateParams::new(vec![utils::pki::MESH_SERVER_SAN.to_owned()])
+        pki::init_mesh_ca(dir.path(), "founder").unwrap();
+        let key = pki::KeyPair::generate_p256().unwrap();
+        let csr = rcgen::CertificateParams::new(vec![pki::MESH_SERVER_SAN.to_owned()])
             .unwrap()
             .serialize_request(&key)
             .unwrap()
             .pem()
             .unwrap();
         let (pem, _) =
-            utils::pki::sign_peer_csr(dir.path(), &csr, "system-x", utils::pki::PeerRole::Server)
-                .unwrap();
+            pki::sign_peer_csr(dir.path(), &csr, "system-x", pki::PeerRole::Server).unwrap();
         rustls_pemfile::certs(&mut pem.as_bytes())
             .next()
             .unwrap()
@@ -3676,8 +3658,8 @@ mod mesh_tests {
         assert_eq!(unset, None);
     }
 
-    fn classified(kind: &str, code: &str, message: &str) -> utils::jsonrpc::ErrorObject {
-        utils::jsonrpc::ErrorObject {
+    fn classified(kind: &str, code: &str, message: &str) -> wire::jsonrpc::ErrorObject {
+        wire::jsonrpc::ErrorObject {
             code: -32603,
             message: message.to_owned(),
             data: Some(serde_json::json!({ "kind": kind, "code": code })),
@@ -3721,7 +3703,7 @@ mod mesh_tests {
         assert_eq!(oe.message, "bad[31mid");
 
         let huge = "\u{e9}".repeat(PEER_MESSAGE_MAX);
-        let e = peer_error("10.0.0.1", &utils::jsonrpc::ErrorObject::internal(&huge));
+        let e = peer_error("10.0.0.1", &wire::jsonrpc::ErrorObject::internal(&huge));
         let shown = format!("{e}");
         assert!(shown.len() <= "peer returned error: ".len() + PEER_MESSAGE_MAX);
         assert!(e.downcast_ref::<PeerAnswered>().is_some());
@@ -5877,9 +5859,9 @@ mod handler_dispatch_tests {
         const RELAY: &str = "019e7105-0000-7000-8000-0000000abc09";
         let now = 1_000_000;
         let mesh = tempfile::tempdir().unwrap();
-        utils::pki::init_mesh_ca(mesh.path(), "founder").unwrap();
+        pki::init_mesh_ca(mesh.path(), "founder").unwrap();
         let rogue = tempfile::tempdir().unwrap();
-        utils::pki::init_mesh_ca(rogue.path(), "rogue").unwrap();
+        pki::init_mesh_ca(rogue.path(), "rogue").unwrap();
         let insecure = tempfile::tempdir().unwrap();
         let verify = |own: &str, relay: &str, g: &PromotionGrant, at: i64| {
             exec::verify_promotion_grant(mesh.path(), own, Some(relay), Some(g), at).is_ok()
@@ -6003,8 +5985,8 @@ mod handler_dispatch_tests {
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
             let pki = tempfile::tempdir().unwrap();
-            utils::pki::init_mesh_ca(pki.path(), "founder").unwrap();
-            assert!(utils::pki::has_mesh_ca_key(pki.path()));
+            pki::init_mesh_ca(pki.path(), "founder").unwrap();
+            assert!(pki::has_mesh_ca_key(pki.path()));
             db::pool::with_pooled_or_open(|c| db::mesh::set_secure(c, true)).unwrap();
             assert!(
                 exec::set_secure_at(pki.path(), false, || async { false })
@@ -6012,7 +5994,7 @@ mod handler_dispatch_tests {
                     .is_err(),
                 "the last secure CA holder cannot be demoted"
             );
-            assert!(utils::pki::has_mesh_ca_key(pki.path()));
+            assert!(pki::has_mesh_ca_key(pki.path()));
             assert!(exec::get_secure().unwrap());
             let calls = std::cell::Cell::new(0);
             let vanishing = || {
@@ -6026,13 +6008,13 @@ mod handler_dispatch_tests {
                 "a holder that vanishes mid-demotion rolls the tier back"
             );
             assert!(exec::get_secure().unwrap());
-            assert!(utils::pki::has_mesh_ca_key(pki.path()));
+            assert!(pki::has_mesh_ca_key(pki.path()));
             exec::set_secure_at(pki.path(), false, || async { true })
                 .await
                 .unwrap();
             assert!(!exec::get_secure().unwrap());
-            assert!(!utils::pki::has_mesh_ca_key(pki.path()));
-            assert!(utils::pki::mesh_ca_cert_path(pki.path()).exists());
+            assert!(!pki::has_mesh_ca_key(pki.path()));
+            assert!(pki::mesh_ca_cert_path(pki.path()).exists());
         })
         .await;
     }
@@ -6042,17 +6024,17 @@ mod handler_dispatch_tests {
         let dir = tempfile::tempdir().unwrap();
         let conn = ::db::open_unencrypted(&dir.path().join("orca.db")).unwrap();
         let pki = tempfile::tempdir().unwrap();
-        utils::pki::init_mesh_ca(pki.path(), "founder").unwrap();
+        pki::init_mesh_ca(pki.path(), "founder").unwrap();
         db::mesh::set_secure(&conn, true).unwrap();
         assert!(!purge_ca_keys_if_insecure(pki.path(), &conn, true).unwrap());
         db::mesh::set_secure(&conn, false).unwrap();
         assert!(!purge_ca_keys_if_insecure(pki.path(), &conn, false).unwrap());
         assert!(
-            utils::pki::has_mesh_ca_key(pki.path()),
+            pki::has_mesh_ca_key(pki.path()),
             "kept until a peer proves it holds the CA"
         );
         assert!(purge_ca_keys_if_insecure(pki.path(), &conn, true).unwrap());
-        assert!(!utils::pki::has_mesh_ca_key(pki.path()));
+        assert!(!pki::has_mesh_ca_key(pki.path()));
     }
 
     #[tokio::test]
@@ -6375,15 +6357,14 @@ mod handler_dispatch_tests {
         system::host_identity::init(app.path()).unwrap();
         let pki = tempfile::tempdir().unwrap();
         // Some CN guaranteed != machine_id() (a 32-hex string), forcing drift.
-        utils::pki::init_mesh_ca(pki.path(), "not-the-real-machine-id").unwrap();
+        pki::init_mesh_ca(pki.path(), "not-the-real-machine-id").unwrap();
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
             let changed = reset_if_stale_mesh_identity(pki.path()).unwrap();
             assert!(changed, "a drifted leaf that migrates must report a change");
             // The leaf was re-issued under the real machine_id().
-            let pem =
-                std::fs::read_to_string(utils::pki::mesh_client_cert_path(pki.path())).unwrap();
-            let cn = utils::pki::cert_summary(&pem).unwrap().cn;
+            let pem = std::fs::read_to_string(pki::mesh_client_cert_path(pki.path())).unwrap();
+            let cn = pki::cert_summary(&pem).unwrap().cn;
             assert_eq!(cn, system::host_identity::machine_id().to_owned());
         })
         .await;

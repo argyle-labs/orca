@@ -1,5 +1,5 @@
-use crate::json::JsonRpcValue;
 use serde::{Deserialize, Serialize};
+use utils::json::JsonRpcValue;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

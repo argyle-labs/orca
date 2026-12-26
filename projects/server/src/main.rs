@@ -420,7 +420,7 @@ fn prompt(text: &str) -> Result<()> {
 }
 
 fn main() -> Result<std::process::ExitCode> {
-    utils::tls::ensure_crypto_provider();
+    pki::tls::ensure_crypto_provider();
     utils::capabilities::clear_inherited_ambient();
     match run() {
         Ok(()) => Ok(std::process::ExitCode::SUCCESS),
@@ -658,8 +658,8 @@ async fn cmd_mesh(action: MeshAction, env: &OrcaEnv) -> Result<()> {
 fn cmd_mesh_init() -> Result<()> {
     let pki = mesh::pki_dir();
     let host = system::host_identity::machine_id().to_owned();
-    utils::pki::init_mesh_ca(&pki, &host)?;
-    utils::pki::load_or_init_bootstrap_cert(&pki)?;
+    pki::init_mesh_ca(&pki, &host)?;
+    pki::load_or_init_bootstrap_cert(&pki)?;
     let conn = db::open_default()?;
     db::mesh::set_secure(&conn, true)?;
     let mesh_id = utils::id::new();

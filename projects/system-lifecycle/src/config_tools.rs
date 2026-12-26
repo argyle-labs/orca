@@ -143,8 +143,8 @@ mod native_support {
 
     fn redacted_json(json: &str) -> String {
         serde_json::from_str(json).map_or_else(
-            |_| utils::scrub::REDACTED.to_owned(),
-            |value| utils::scrub::redact_json(value).to_string(),
+            |_| scrub::REDACTED.to_owned(),
+            |value| scrub::redact_json(value).to_string(),
         )
     }
 
@@ -243,7 +243,7 @@ fn config_set(args: ConfigSetArgs, ctx: &contract::ToolCtx) -> anyhow::Result<Co
         anyhow::ensure!(
             admin,
             "{}",
-            utils::refusal::deny("config server/csp", "requires role 'admin'")
+            contract::refusal::deny("config server/csp", "requires role 'admin'")
         );
         crate::csp::Relaxations::parse(&args.json)
             .map_err(|e| anyhow::anyhow!("invalid server/csp: {e:#}"))?;

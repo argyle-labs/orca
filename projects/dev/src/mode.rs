@@ -586,10 +586,10 @@ fn bootstrap_dev_home(dev_home: &Path) -> Result<bool> {
         std::fs::create_dir_all(dev_home.join(sub))?;
     }
     let pki_dir = dev_home.join(contract::config::APP_PKI_DIR);
-    let fresh = !utils::pki::ca_cert_path(&pki_dir).exists();
-    utils::pki::init(&pki_dir).context("init dev PKI")?;
-    if !utils::pki::cli_client_cert_path(&pki_dir).exists() {
-        utils::pki::issue_cli_client_cert(&pki_dir, "dev").context("issue dev CLI cert")?;
+    let fresh = !pki::ca_cert_path(&pki_dir).exists();
+    pki::init(&pki_dir).context("init dev PKI")?;
+    if !pki::cli_client_cert_path(&pki_dir).exists() {
+        pki::issue_cli_client_cert(&pki_dir, "dev").context("issue dev CLI cert")?;
     }
     Ok(fresh)
 }
@@ -1808,7 +1808,7 @@ mod tests {
         assert!(fresh, "first bootstrap mints a fresh CA");
         assert!(dev_home.join("memory").is_dir());
         assert!(dev_home.join("logs/sessions").is_dir());
-        assert!(utils::pki::ca_cert_path(&dev_home.join(contract::config::APP_PKI_DIR)).exists());
+        assert!(pki::ca_cert_path(&dev_home.join(contract::config::APP_PKI_DIR)).exists());
         // Idempotent: second run must not re-mint.
         assert!(!bootstrap_dev_home(&dev_home).expect("second bootstrap Ok"));
     }

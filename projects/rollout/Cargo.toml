@@ -22,7 +22,8 @@ contract = { workspace = true }
 derive = { workspace = true }
 derive-tool = { workspace = true }
 db = { workspace = true, default-features = true }
-utils = { workspace = true, default-features = true }
+utils = { workspace = true }
+net = { workspace = true }
 inventory = { workspace = true }
 rusqlite = { workspace = true }
 schemars = { workspace = true }

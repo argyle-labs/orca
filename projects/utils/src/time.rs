@@ -6,9 +6,7 @@ use ::time::format_description::well_known::{Iso8601, Rfc3339};
 use ::time::{Date, OffsetDateTime, PrimitiveDateTime, Time, UtcOffset};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-#[cfg(feature = "clock")]
 mod poll;
-#[cfg(feature = "clock")]
 pub use poll::{Deadline, Polled, Probe, poll_until};
 
 /// Seconds since the Unix epoch as i64, saturating to 0 on the
@@ -51,19 +49,13 @@ impl Timestamp {
         Self(OffsetDateTime::now_utc())
     }
 
-    /// Gated on the only feature that consumes it: `utils` is tree-shakable, so
-    /// in a thin build without `schedule` this pair is genuinely unreachable and
-    /// an ungated `pub(crate)` trips `dead_code`.
-    #[cfg(feature = "schedule")]
     #[must_use]
-    pub(crate) const fn inner(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+    pub const fn to_chrono(&self) -> Option<chrono::DateTime<chrono::Utc>> {
         chrono::DateTime::from_timestamp(self.0.unix_timestamp(), self.0.nanosecond())
     }
 
-    /// Crate-internal inverse of [`inner`](Self::inner).
-    #[cfg(feature = "schedule")]
     #[must_use]
-    pub(crate) fn from_inner(dt: chrono::DateTime<chrono::Utc>) -> Option<Self> {
+    pub fn from_chrono(dt: chrono::DateTime<chrono::Utc>) -> Option<Self> {
         Self::from_unix_nanos(
             i128::from(dt.timestamp()) * 1_000_000_000 + i128::from(dt.timestamp_subsec_nanos()),
         )

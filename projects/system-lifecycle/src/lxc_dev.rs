@@ -68,7 +68,7 @@ pub fn validate(op: &LxcDevPassthroughOp) -> Result<(), String> {
         ));
     }
     if !DEV_PASSTHROUGH_ALLOWLIST.contains(&op.dev_path.as_str()) {
-        return Err(utils::refusal::deny(
+        return Err(contract::refusal::deny(
             "lxc-dev",
             &format!(
                 "dev_path '{}' is not on the device-passthrough allowlist ({})",

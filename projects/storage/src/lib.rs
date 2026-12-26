@@ -18,8 +18,10 @@ use serde::{Deserialize, Serialize};
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 use thiserror::Error;
 
+pub mod capacity_trend;
 pub mod export_policy;
 
+pub mod mount_audit;
 pub mod mount_table;
 
 pub mod options;

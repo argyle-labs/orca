@@ -20,9 +20,9 @@ struct Signer {
 }
 
 fn signer(pki: &Path) -> Result<Signer> {
-    let key = std::fs::read_to_string(utils::pki::mesh_ca_key_path(pki))
+    let key = std::fs::read_to_string(pki::mesh_ca_key_path(pki))
         .context("only a member holding the mesh CA key can sign registry records")?;
-    let cert = std::fs::read_to_string(utils::pki::mesh_ca_cert_path(pki))?;
+    let cert = std::fs::read_to_string(pki::mesh_ca_cert_path(pki))?;
     Ok(Signer {
         key,
         fp: ca_fp(&cert),
@@ -31,7 +31,7 @@ fn signer(pki: &Path) -> Result<Signer> {
 
 fn sign(signer: &Signer, fields: &[String]) -> Result<String> {
     let fields: Vec<&str> = fields.iter().map(String::as_str).collect();
-    utils::pki::sign_ca_record(&signer.key, &fields)
+    pki::sign_ca_record(&signer.key, &fields)
 }
 
 fn record(conn: &Connection, signer: &Signer, member_id: &str, state: &str) -> Result<()> {
@@ -96,7 +96,7 @@ pub(crate) fn revoke(conn: &Connection, pki: &Path, member_id: &str) -> Result<(
 /// list yet (founders, and holders that predate the registry).
 pub(crate) fn ensure_self_registered(conn: &Connection, pki: &Path, own_id: &str) -> Result<()> {
     if pdb::get_secure(conn)?
-        && utils::pki::has_mesh_ca_key(pki)
+        && pki::has_mesh_ca_key(pki)
         && !is_registered_secure(conn, pki, own_id)
         && !is_revoked(conn, pki, own_id)
     {
@@ -135,7 +135,7 @@ fn react_to_own_revocation(conn: &Connection) -> Result<()> {
     };
     let pki = crate::pki_dir();
     if apply_own_revocation(conn, &pki, own_id)? || is_revoked(conn, &pki, own_id) {
-        utils::pki::remove_mesh_ca_keys(&pki)?;
+        pki::remove_mesh_ca_keys(&pki)?;
     }
     Ok(())
 }
@@ -221,7 +221,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let pki = dir.path().join("pki");
         std::fs::create_dir_all(&pki).unwrap();
-        utils::pki::init_mesh_ca(&pki, "holder").unwrap();
+        pki::init_mesh_ca(&pki, "holder").unwrap();
         let conn = db::open_unencrypted(&dir.path().join("orca.db")).unwrap();
         (dir, conn, pki)
     }
@@ -253,9 +253,9 @@ mod tests {
         grant(&c, &pki, "m1").unwrap();
         grant(&c, &pki, "m2").unwrap();
         revoke(&c, &pki, "m1").unwrap();
-        utils::pki::rotate_mesh_ca(&pki).unwrap();
+        pki::rotate_mesh_ca(&pki).unwrap();
         resign_all(&c, &pki).unwrap();
-        utils::pki::drop_mesh_ca_previous(&pki).unwrap();
+        pki::drop_mesh_ca_previous(&pki).unwrap();
         assert!(is_registered_secure(&c, &pki, "m2"));
         assert!(!is_registered_secure(&c, &pki, "m1"));
         grant(&c, &pki, "m1").unwrap();
@@ -298,7 +298,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let guard = system::test_env::fresh_home();
         let pki = crate::pki_dir();
-        utils::pki::init_mesh_ca(&pki, "holder").unwrap();
+        pki::init_mesh_ca(&pki, "holder").unwrap();
         (guard, home, pki)
     }
 
@@ -311,7 +311,7 @@ mod tests {
         grant(&source, &pki, "m1").unwrap();
         grant(&source, &pki, "m2").unwrap();
         let rogue = tempfile::tempdir().unwrap();
-        utils::pki::init_mesh_ca(rogue.path(), "rogue").unwrap();
+        pki::init_mesh_ca(rogue.path(), "rogue").unwrap();
         grant(&source, rogue.path(), "m3").unwrap();
         let mut rows = pdb::registry_entries(&source).unwrap();
         let good = rows.iter().find(|e| e.member_id == "m1").unwrap().clone();
@@ -354,7 +354,7 @@ mod tests {
     fn a_registry_record_not_signed_by_the_mesh_ca_is_ignored() {
         let (_d, c, pki) = fixture();
         let other = tempfile::tempdir().unwrap();
-        utils::pki::init_mesh_ca(other.path(), "rogue").unwrap();
+        pki::init_mesh_ca(other.path(), "rogue").unwrap();
         grant(&c, other.path(), "m1").unwrap();
         assert!(!is_registered_secure(&c, &pki, "m1"));
     }
@@ -383,11 +383,11 @@ mod tests {
         enable_require_bound(&c, &pki).unwrap();
         assert!(require_bound(&c, &pki));
         let other = tempfile::tempdir().unwrap();
-        utils::pki::init_mesh_ca(other.path(), "rogue").unwrap();
+        pki::init_mesh_ca(other.path(), "rogue").unwrap();
         assert!(!require_bound(&c, other.path()));
-        utils::pki::rotate_mesh_ca(&pki).unwrap();
+        pki::rotate_mesh_ca(&pki).unwrap();
         resign_all(&c, &pki).unwrap();
-        utils::pki::drop_mesh_ca_previous(&pki).unwrap();
+        pki::drop_mesh_ca_previous(&pki).unwrap();
         assert!(require_bound(&c, &pki));
     }
 }

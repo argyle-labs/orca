@@ -62,9 +62,9 @@ impl PeerReach {
         }
     }
 
-    fn record_probe(&mut self, ok: bool, now: Instant) -> ProbeOutcome {
+    fn record_probe(&mut self, ok: bool, now: Instant) -> ReachabilityChange {
         if self.state == ReachState::Asleep {
-            return ProbeOutcome::default();
+            return ReachabilityChange::default();
         }
 
         if ok {
@@ -75,7 +75,7 @@ impl PeerReach {
             if became_reachable {
                 self.last_change = now;
             }
-            return ProbeOutcome {
+            return ReachabilityChange {
                 became_reachable,
                 became_dormant: false,
             };
@@ -95,7 +95,7 @@ impl PeerReach {
         if became_dormant {
             self.last_change = now;
         }
-        ProbeOutcome {
+        ReachabilityChange {
             became_reachable: false,
             became_dormant,
         }
@@ -168,7 +168,7 @@ pub fn should_dial(peer_id: &str, now: Instant) -> bool {
 
 /// The outcome of recording a probe result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub struct ProbeOutcome {
+pub struct ReachabilityChange {
     /// This probe took the peer from a not-Reachable state back to Reachable —
     /// the caller must fire the catch-up hook ([`notify_reachable`]).
     pub became_reachable: bool,
@@ -184,9 +184,9 @@ pub struct ProbeOutcome {
 /// straight toward Dormant without being treated as a fault (Phase 3 reads the
 /// class for health).
 #[must_use]
-pub fn record_probe(peer_id: &str, ok: bool, now: Instant) -> ProbeOutcome {
+pub fn record_probe(peer_id: &str, ok: bool, now: Instant) -> ReachabilityChange {
     let Ok(mut g) = table().write() else {
-        return ProbeOutcome::default();
+        return ReachabilityChange::default();
     };
     let outcome = g
         .entry(peer_id.to_owned())
@@ -342,8 +342,8 @@ mod tests {
         mark_asleep(&p, now);
         assert!(is_asleep(&p));
         assert!(!should_dial(&p, now + BACKOFF_MAX * 10));
-        assert_eq!(record_probe(&p, false, now), ProbeOutcome::default());
-        assert_eq!(record_probe(&p, true, now), ProbeOutcome::default());
+        assert_eq!(record_probe(&p, false, now), ReachabilityChange::default());
+        assert_eq!(record_probe(&p, true, now), ReachabilityChange::default());
         assert!(is_asleep(&p));
     }
 
@@ -400,7 +400,7 @@ mod tests {
         let _g = guard();
         let p = key("dormant", line!());
         let now = Instant::now();
-        let mut last = ProbeOutcome::default();
+        let mut last = ReachabilityChange::default();
         for _ in 0..DORMANT_STREAK {
             last = record_probe(&p, false, now);
         }

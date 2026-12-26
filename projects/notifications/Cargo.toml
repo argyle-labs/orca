@@ -14,7 +14,7 @@ path = "src/lib.rs"
 # TOML parser. Gates `RoutingConfig::from_toml`.
 default = ["config", "store"]
 config = ["dep:toml"]
-store = ["utils/tls", "dep:db", "dep:rusqlite", "dep:mail-send", "dep:smtp-proto", "dep:gethostname", "dep:rustls-platform-verifier", "dep:tokio-rustls"]
+store = ["dep:pki", "dep:db", "dep:rusqlite", "dep:mail-send", "dep:smtp-proto", "dep:gethostname", "dep:rustls-platform-verifier", "dep:tokio-rustls"]
 
 [dependencies]
 macro-runtime = { workspace = true }
@@ -25,6 +25,7 @@ rusqlite = { workspace = true, optional = true }
 # feature unification, so every thin plugin linked an XML parser again even after
 # #606 opted `contract` and `containers` out. Measured on proxmox at v0.2.1-rc.3.
 utils = { workspace = true }
+pki = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 # Drives the cdylib JSON-proxy backend (`NotifyProxy`) off the async runtime via

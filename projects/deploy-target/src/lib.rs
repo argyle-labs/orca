@@ -13,6 +13,8 @@
 //! itself against at bootstrap, plus a JSON-proxy [`register_from_def`] path so
 //! a subprocess plugin can contribute a target over the wire `invoke` boundary.
 
+pub mod publish;
+
 use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -255,7 +257,7 @@ pub struct WorkloadSpec {
     pub mounts: Vec<Mount>,
     #[serde(default)]
     #[schemars(
-        description = "Published ports (`ip:host_port:container_port[/proto]`). The bind address is mandatory; see [`utils::publish::check_publish`]."
+        description = "Published ports (`ip:host_port:container_port[/proto]`). The bind address is mandatory; see [`crate::publish::check_publish`]."
     )]
     pub ports: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1065,7 +1067,7 @@ impl WorkloadSpec {
     pub fn publish_errors(&self) -> Vec<String> {
         self.ports
             .iter()
-            .filter_map(|p| utils::publish::check_publish(p).err())
+            .filter_map(|p| publish::check_publish(p).err())
             .map(|e| e.to_string())
             .collect()
     }

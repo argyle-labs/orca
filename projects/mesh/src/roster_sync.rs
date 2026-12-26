@@ -26,7 +26,7 @@ pub async fn resync() -> Result<()> {
     // Gate: we need a mesh client cert to dial any peer. Hosts that haven't
     // completed initial pairing don't have one yet — let `mesh-scheduler`
     // bootstrap them first.
-    if utils::pki::load_mesh_client(&pki_d).is_err() {
+    if pki::load_mesh_client(&pki_d).is_err() {
         return Ok(());
     }
 
@@ -62,7 +62,7 @@ pub async fn resync() -> Result<()> {
         // (unreachable/backoff/dormant), so a fully-down peer isn't full-address-
         // swept every 60s tick. This is the same authority replicate.pull and the
         // liveness refresher honour.
-        if !utils::reachability::should_dial(&src.peer_id, Instant::now()) {
+        if !db::reachability::should_dial(&src.peer_id, Instant::now()) {
             tracing::debug!(
                 "[roster-sync] {} suppressed by reachability backoff",
                 src.peer_hostname
@@ -77,10 +77,10 @@ pub async fn resync() -> Result<()> {
                 // If this loop observed the down→up transition, fire the catch-up
                 // hook (see replicate_engine for the "whichever sees it first"
                 // rationale).
-                if utils::reachability::record_probe(&src.peer_id, true, Instant::now())
+                if db::reachability::record_probe(&src.peer_id, true, Instant::now())
                     .became_reachable
                 {
-                    utils::reachability::notify_reachable(&src.peer_id);
+                    db::reachability::notify_reachable(&src.peer_id);
                 }
                 match ingest_roster(&own_peer_id, &src.peer_hostname, out) {
                     Ok(added) if added > 0 => {
@@ -97,9 +97,8 @@ pub async fn resync() -> Result<()> {
                 }
             }
             Err(e) => {
-                let _outcome =
-                    utils::reachability::record_probe(&src.peer_id, false, Instant::now());
-                let fails = utils::reachability::reachability(&src.peer_id)
+                let _outcome = db::reachability::record_probe(&src.peer_id, false, Instant::now());
+                let fails = db::reachability::reachability(&src.peer_id)
                     .map_or(1, |s| s.consecutive_failures);
                 if fails <= 1 {
                     warn!(
@@ -238,7 +237,7 @@ async fn fetch_roster(addr: &str) -> Result<Vec<MeshPeerDto>> {
 
 fn ingest_roster(own_peer_id: &str, source_label: &str, list: Vec<MeshPeerDto>) -> Result<usize> {
     let pki_d = pki_dir();
-    let ca_cert_pem = std::fs::read_to_string(utils::pki::mesh_ca_cert_path(&pki_d))?;
+    let ca_cert_pem = std::fs::read_to_string(pki::mesh_ca_cert_path(&pki_d))?;
 
     db::pool::with_pooled_or_open(|conn| {
         let mut added = 0;
@@ -514,8 +513,8 @@ mod tests {
     ) -> T {
         let _guard = system::test_env::fresh_home();
         let pki = pki_dir();
-        std::fs::create_dir_all(utils::pki::mesh_dir(&pki)).unwrap();
-        std::fs::write(utils::pki::mesh_ca_cert_path(&pki), FAKE_CA_PEM).unwrap();
+        std::fs::create_dir_all(pki::mesh_dir(&pki)).unwrap();
+        std::fs::write(pki::mesh_ca_cert_path(&pki), FAKE_CA_PEM).unwrap();
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

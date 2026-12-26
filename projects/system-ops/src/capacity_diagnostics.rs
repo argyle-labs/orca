@@ -1,22 +1,3 @@
-//! Core diagnostics provider: filesystems trending full.
-//!
-//! The check everyone writes is "warn above 85%", and it is wrong in both
-//! directions. It pages about a filesystem parked at 86% for two years, and it
-//! says nothing about one that went 20% → 60% this week with four days left.
-//! This provider judges the *derivative* instead, over the `system` history ring
-//! — see [`utils::capacity_trend`] for the fit and why it is least-squares
-//! rather than last-minus-first (an fstrim or log rotation mid-window would
-//! otherwise read as draining).
-//!
-//! ## Scope
-//!
-//! Covers the filesystem hosting `~/.orca` on whichever host this runs on. It is
-//! peer-reachable the same way every diagnostics verb is, so a controller gets
-//! each host's verdict by fanning `diagnostics.diagnose` over the mesh; there is
-//! no attempt to reach *inside* guests from here. Guest and thin-pool series
-//! belong to the proxmox/docker plugins, which is why the projection lives in
-//! `utils` as a pure function they can call with their own samples.
-
 use std::sync::Arc;
 
 use num_traits::ToPrimitive;
@@ -26,7 +7,7 @@ use contract::BoxFuture;
 use contract::diagnostics::{
     DiagnoseArgs, DiagnosticsProvider, Finding, RepairArgs, RepairOutcome, Severity,
 };
-use utils::capacity_trend::{self, Projection, Sample, Trend};
+use plugin_toolkit::storage::capacity_trend::{self, Projection, Sample, Trend};
 
 /// Registry name. Stable — operators type it as `--provider`.
 pub const PROVIDER_NAME: &str = "capacity";

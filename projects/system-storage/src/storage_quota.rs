@@ -2468,7 +2468,7 @@ fn log_enforce_outcome(out: &StorageQuotaEnforceOutput) {
                 .map(|m| format!(": {m}"))
                 .unwrap_or_default()
         );
-        tracing::info!("{}", utils::scrub::scrub_line(&line));
+        tracing::info!("{}", scrub::scrub_line(&line));
     }
     for s in &out.floor_shortfalls {
         let line = format!(
@@ -2477,13 +2477,13 @@ fn log_enforce_outcome(out: &StorageQuotaEnforceOutput) {
             s.need_bytes / 1_048_576,
             s.reachable_bytes / 1_048_576
         );
-        tracing::warn!("{}", utils::scrub::scrub_line(&line));
+        tracing::warn!("{}", scrub::scrub_line(&line));
     }
     for b in &out.build_cache {
         let runtime = b.runtime.as_deref().unwrap_or("-");
         if let Some(e) = &b.error {
             let line = format!("[storage.quota] {runtime} build cache prune failed: {e}");
-            tracing::warn!("{}", utils::scrub::scrub_line(&line));
+            tracing::warn!("{}", scrub::scrub_line(&line));
         } else {
             let line = format!(
                 "[storage.quota] {runtime} build cache pruned to {} MiB ({} item(s), {} MiB reclaimed)",
@@ -2491,30 +2491,30 @@ fn log_enforce_outcome(out: &StorageQuotaEnforceOutput) {
                 b.items.len(),
                 b.reclaimed_bytes / 1_048_576
             );
-            tracing::info!("{}", utils::scrub::scrub_line(&line));
+            tracing::info!("{}", scrub::scrub_line(&line));
         }
     }
     for d in &out.dangling_images {
         let runtime = d.runtime.as_deref().unwrap_or("-");
         if let Some(e) = &d.error {
             let line = format!("[storage.quota] {runtime} dangling image prune failed: {e}");
-            tracing::warn!("{}", utils::scrub::scrub_line(&line));
+            tracing::warn!("{}", scrub::scrub_line(&line));
         } else {
             let line = format!(
                 "[storage.quota] {runtime} dangling images pruned ({} item(s), {} MiB reclaimed)",
                 d.items.len(),
                 d.reclaimed_bytes / 1_048_576
             );
-            tracing::info!("{}", utils::scrub::scrub_line(&line));
+            tracing::info!("{}", scrub::scrub_line(&line));
         }
     }
     for r in &out.refused_bases {
         let line = format!("[storage.quota] base {} refused: {}", r.path, r.reason);
-        tracing::warn!("{}", utils::scrub::scrub_line(&line));
+        tracing::warn!("{}", scrub::scrub_line(&line));
     }
     for r in &out.refused_roots {
         let line = format!("[storage.quota] root {} refused: {}", r.path, r.reason);
-        tracing::warn!("{}", utils::scrub::scrub_line(&line));
+        tracing::warn!("{}", scrub::scrub_line(&line));
     }
 }
 
@@ -2580,7 +2580,7 @@ async fn notify_enforce_outcome(out: &StorageQuotaEnforceOutput) {
     } else {
         Severity::Info
     };
-    let body = utils::scrub::scrub_line(&format!(
+    let body = scrub::scrub_line(&format!(
         "Storage janitor on {host} evicted {deleted} item(s), freeing {} MiB; {failed} failed ({partial} partially deleted); {short} volume(s) below the free floor with too little eligible data to recover it; {refused} configured base(s) or root(s) refused{}{}{}.",
         out.freed_bytes / 1_048_576,
         suffix_when(&refusals, " "),
@@ -2888,7 +2888,7 @@ async fn propose(out: &StorageQuotaEnforceOutput, items: &[String]) {
             .iter()
             .map(|d| d.reclaimed_bytes)
             .sum::<u64>();
-    let body = utils::scrub::scrub_line(&format!(
+    let body = scrub::scrub_line(&format!(
         "Storage janitor on {host} proposes removing {} item(s), freeing about {} MiB; nothing was deleted. Review with `storage.quota.enforce --dry-run`, apply with `storage.quota.enforce`.",
         items.len(),
         reclaimable / 1_048_576,

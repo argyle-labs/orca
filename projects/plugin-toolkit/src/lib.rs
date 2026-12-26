@@ -181,16 +181,14 @@ pub use ::tracing;
 // are then in scope as namespaced modules. All are feature-gated; the default
 // `full` profile provides every one (existing plugins unchanged).
 
-/// HTTP transport. Re-export of `utils::http` so HTTP bug fixes propagate
-/// to every plugin from one place.
 #[cfg(feature = "http")]
 pub mod http {
-    pub use utils::http::*;
+    pub use net::http::*;
 }
 
 #[cfg(feature = "http")]
 pub mod json_schema {
-    pub use utils::json_schema::*;
+    pub use wire::json_schema::*;
 }
 
 /// GraphQL client + envelope types. Re-export of the `graphql` crate so
@@ -354,17 +352,17 @@ pub mod service {
 // thinnest plugin stays thin. Plugins reach `plugin_toolkit::{hash,id,url}`;
 // the backing libs (sha2/uuid/urlencoding) never surface.
 
+#[cfg(feature = "xml")]
+pub use ::roxmltree;
+pub use ::scrub;
+pub use ::scrub::{EXCERPT_CHARS, Scrubber, excerpt};
+pub use ::storage::capacity_trend;
+pub use ::storage::mount_audit;
 /// Crash-safe file primitives — see [`utils::atomic`]. Atomic mode-aware
 /// writes, checksum sidecars, verified private copies, capped regular-file
 /// reads. Re-exported so plugins stop carrying their own copies of the
 /// temp+fsync+rename and verify-then-use patterns, which drift.
 pub use ::utils::atomic;
-/// Time-to-full projection from usage samples — see [`utils::capacity_trend`].
-///
-/// Same split: a plugin holds the series (guest rootfs, LVM-thin pool, share),
-/// orca owns the fit and the "is this filling, and when does it run out" verdict.
-/// Pure maths over `(ts, used, total)`, so it serves any resource that fills.
-pub use ::utils::capacity_trend;
 pub use ::utils::encoding as base64;
 /// SHA-256 / hex helpers — see [`utils::hash`].
 pub use ::utils::hash;
@@ -373,27 +371,9 @@ pub use ::utils::id;
 /// Mint a fresh time-ordered uuidv7 (as a String) — the id every generated
 /// shared-endpoint insert stamps as the `endpoints.id` primary key.
 pub use ::utils::id::new as mint_uuidv7;
-/// Secret scrubbing — see [`utils::scrub`].
-///
-/// Re-exported so a plugin redacts against the SAME keyword list the daemon's
-/// log sink and `contract::plan`'s dry-run redactor use. A plugin rolling its
-/// own list is a list that drifts.
-pub use ::utils::json_wire;
-/// Mount-risk classification — see [`utils::mount_audit`].
-///
-/// Re-exported because the JUDGEMENT must live in one place while only a plugin
-/// can gather the FACTS. Whether an uncapped bind mount shares a filesystem with
-/// the hypervisor root is a `stat`-and-compare on the node; deciding that this
-/// means "a guest can fill the host" is orca's call. Without this re-export every
-/// plugin reimplements the severity rules and they drift.
-pub use ::utils::mount_audit;
 /// Process table inspection — see [`utils::procs`].
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use ::utils::procs;
-#[cfg(feature = "xml")]
-pub use ::utils::roxmltree;
-pub use ::utils::scrub;
-pub use ::utils::scrub::{EXCERPT_CHARS, Scrubber, excerpt};
 /// Path slugs (`slug`, `slug_hex`) — see [`utils::slug`].
 pub use ::utils::slug;
 /// Unix-epoch millis wall clock (`now_millis_since_epoch`) — see [`utils::time`].
@@ -408,6 +388,7 @@ pub use ::utils::touch;
 pub use ::utils::url;
 /// Version-string parsing and comparison — see [`utils::version`].
 pub use ::utils::version;
+pub use ::wire::json_wire;
 
 #[cfg(test)]
 mod gateway_reexport_tests {

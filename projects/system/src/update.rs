@@ -148,11 +148,11 @@ const GITHUB_API_VERSION: &str = "2022-11-28";
 /// token must never blank update discovery (a bad token is worse than none).
 /// The caller keeps its own 404 / JSON handling on the returned Response.
 async fn github_get(
-    client: &utils::http::Client,
+    client: &net::http::Client,
     url: String,
     token: &str,
     user_agent: &str,
-) -> Result<utils::http::Response, utils::http::HttpError> {
+) -> Result<net::http::Response, net::http::HttpError> {
     let build = |use_token: bool, url: String| {
         let req = client
             .get(url)
@@ -166,7 +166,7 @@ async fn github_get(
         }
     };
     match build(true, url.clone()).send().await {
-        Err(utils::http::HttpError::Status { status, .. })
+        Err(net::http::HttpError::Status { status, .. })
             if (status == 401 || status == 403) && !token.is_empty() =>
         {
             build(false, url).send().await
@@ -205,7 +205,7 @@ pub async fn check_for_update(channel: Channel, token: &str) -> Result<Option<Up
     // 60 req/hr per IP — ample for update checks). When a token IS present we
     // send it (higher rate limit / private-repo readiness). Empty token →
     // unauthenticated request, not an error.
-    let client = utils::http::shared();
+    let client = net::http::shared();
     let user_agent = format!("{APP_NAME}/{}", utils::build_info::version());
     // Release source is configurable (default GitHub). A GitHub PAT is only
     // valid against GitHub, so drop it for any other origin (Gitea reads public).
@@ -225,7 +225,7 @@ pub async fn check_for_update(channel: Channel, token: &str) -> Result<Option<Up
         let url = format!("{api}/releases/latest");
         match github_get(client, url, token, &user_agent).await {
             Ok(resp) => vec![resp.json().context("failed to parse release JSON")?],
-            Err(utils::http::HttpError::Status { status: 404, .. }) => return Ok(None),
+            Err(net::http::HttpError::Status { status: 404, .. }) => return Ok(None),
             Err(e) => return Err(anyhow::Error::from(e).context("release API request failed")),
         }
     } else {
@@ -250,7 +250,7 @@ pub async fn check_for_update(channel: Channel, token: &str) -> Result<Option<Up
                     all.push(stable);
                 }
             }
-            Err(utils::http::HttpError::Status { status: 404, .. }) => {}
+            Err(net::http::HttpError::Status { status: 404, .. }) => {}
             Err(e) => {
                 return Err(anyhow::Error::from(e).context("GitHub latest-release request failed"));
             }
@@ -382,7 +382,7 @@ pub async fn list_versions(channel: Channel, token: &str) -> Result<Vec<VersionE
 
     // Public repo → unauthenticated listing works; send the token only when we
     // have one. See the note in `check_for_update`.
-    let client = utils::http::shared();
+    let client = net::http::shared();
     let user_agent = format!("{APP_NAME}/{}", utils::build_info::version());
     let url = format!("{APP_REPO_API_URL}/releases?per_page=100");
     let releases: Vec<ReleaseMeta> = github_get(client, url, token, &user_agent)
@@ -436,7 +436,7 @@ pub async fn apply_update_pinned(
     // present for the higher rate limit). See `check_for_update`. A GitHub PAT
     // is invalid against a non-GitHub origin, so drop it there.
     let token = effective_token(token);
-    let client = utils::http::shared();
+    let client = net::http::shared();
 
     require_checksum_url(&info.version, &info.checksum_url)?;
 
@@ -930,7 +930,7 @@ pub async fn fetch_named_release_asset(
     } else {
         format!("v{v_tag}")
     };
-    let client = utils::http::shared();
+    let client = net::http::shared();
     let user_agent = format!("{APP_NAME}/{}", utils::build_info::version());
     // Configurable release source (default GitHub); drop a GitHub-only PAT for
     // any other origin. `/releases/tags/{tag}` is served by both GitHub and Gitea.
@@ -976,11 +976,7 @@ pub async fn fetch_named_release_asset(
     Ok((bytes, expected, stripped))
 }
 
-pub async fn download_asset(
-    client: &utils::http::Client,
-    url: &str,
-    token: &str,
-) -> Result<Vec<u8>> {
+pub async fn download_asset(client: &net::http::Client, url: &str, token: &str) -> Result<Vec<u8>> {
     // Release binaries are ~30 MiB; the default 8 MiB http cap rejects them.
     const MAX_ASSET_BYTES: usize = 128 * 1024 * 1024;
     let req = client
@@ -2496,7 +2492,7 @@ mod tests {
                 .respond_with(ResponseTemplate::new(200).set_body_string("{\"ok\":true}"))
                 .mount(&server)
                 .await;
-            let client = utils::http::Client::new();
+            let client = net::http::Client::new();
             let resp = github_get(
                 &client,
                 format!("{}/releases/latest", server.uri()),
@@ -2522,7 +2518,7 @@ mod tests {
                 .respond_with(ResponseTemplate::new(401).set_body_string("bad creds"))
                 .mount(&server)
                 .await;
-            let client = utils::http::Client::new();
+            let client = net::http::Client::new();
             let resp = github_get(
                 &client,
                 format!("{}/releases/latest", server.uri()),
@@ -2545,7 +2541,7 @@ mod tests {
                 .respond_with(ResponseTemplate::new(403).set_body_string("rate limited"))
                 .mount(&server)
                 .await;
-            let client = utils::http::Client::new();
+            let client = net::http::Client::new();
             let err = github_get(
                 &client,
                 format!("{}/releases/latest", server.uri()),
@@ -2555,7 +2551,7 @@ mod tests {
             .await
             .expect_err("403 with no token is a hard error");
             assert!(
-                matches!(err, utils::http::HttpError::Status { status: 403, .. }),
+                matches!(err, net::http::HttpError::Status { status: 403, .. }),
                 "expected Status(403), got {err:?}"
             );
         }
@@ -2569,7 +2565,7 @@ mod tests {
                 .respond_with(ResponseTemplate::new(404).set_body_string("not found"))
                 .mount(&server)
                 .await;
-            let client = utils::http::Client::new();
+            let client = net::http::Client::new();
             let err = github_get(
                 &client,
                 format!("{}/releases/latest", server.uri()),
@@ -2579,7 +2575,7 @@ mod tests {
             .await
             .expect_err("404 must propagate as an error");
             assert!(
-                matches!(err, utils::http::HttpError::Status { status: 404, .. }),
+                matches!(err, net::http::HttpError::Status { status: 404, .. }),
                 "expected Status(404), got {err:?}"
             );
         }
@@ -2594,7 +2590,7 @@ mod tests {
                 .respond_with(ResponseTemplate::new(200).set_body_bytes(b"BINARYBYTES".to_vec()))
                 .mount(&server)
                 .await;
-            let client = utils::http::Client::new();
+            let client = net::http::Client::new();
             let body = download_asset(&client, &format!("{}/asset/1", server.uri()), "tok")
                 .await
                 .expect("authed download should return the bytes");
@@ -2611,7 +2607,7 @@ mod tests {
                 .respond_with(ResponseTemplate::new(200).set_body_bytes(b"ANON".to_vec()))
                 .mount(&server)
                 .await;
-            let client = utils::http::Client::new();
+            let client = net::http::Client::new();
             let body = download_asset(&client, &format!("{}/asset/anon", server.uri()), "")
                 .await
                 .expect("anonymous download should return the bytes");
@@ -2763,7 +2759,7 @@ mod tests {
                 .respond_with(ResponseTemplate::new(500).set_body_string("boom"))
                 .mount(&server)
                 .await;
-            let client = utils::http::Client::new();
+            let client = net::http::Client::new();
             let err = download_asset(&client, &format!("{}/asset/broken", server.uri()), "tok")
                 .await
                 .expect_err("a 500 must surface as a download error");

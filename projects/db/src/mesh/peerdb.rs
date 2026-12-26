@@ -1085,7 +1085,7 @@ pub fn consume_promotion_grant(
         },
         now,
     )? {
-        return Err(contract::OrcaError::forbidden(utils::refusal::deny(
+        return Err(contract::OrcaError::forbidden(contract::refusal::deny(
             "mesh.promote",
             "already used",
         ))

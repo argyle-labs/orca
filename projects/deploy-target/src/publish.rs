@@ -6,41 +6,14 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 
-use crate::route::Routes;
+use utils::route::Routes;
 
-impl Routes {
+pub trait RoutesPublish {
     /// The `host_ip:host_port:container_port` publish spec for a workload,
     /// bound to the member's `lan_v4` address (else `lan_v6`). A bare
     /// `host_port:container_port` binds every host interface, so this never
     /// widens: no usable LAN route is an error, not a wildcard.
-    pub fn publish_spec(&self, container_port: u16) -> Result<String, PublishError> {
-        let (ip, port) = self.lan_bind(&Self::new())?;
-        Ok(publish_spec_for(
-            ip,
-            Some(PortSpan::single(port.unwrap_or(container_port))),
-            PortSpan::single(container_port),
-        ))
-    }
-
-    /// The validated LAN bind address and the port its route pins, if any.
-    /// When this set names no LAN IP (no `lan_v4`/`lan_v6` route, or one that
-    /// is a hostname), the target host's own LAN address from
-    /// `host_addresses` stands in.
-    fn lan_bind(&self, host_addresses: &Self) -> Result<(IpAddr, Option<u16>), PublishError> {
-        let route = self
-            .find_kind("lan_v4")
-            .or_else(|| self.find_kind("lan_v6"));
-        let port = route.and_then(|r| r.port);
-        match route.map(|r| r.value.trim_matches(['[', ']']).parse::<IpAddr>()) {
-            Some(Ok(ip)) => Ok((publish_bind(ip, PublishScope::Lan)?, port)),
-            missing_or_hostname => host_lan(host_addresses)
-                .map(|ip| (ip, port))
-                .ok_or_else(|| match (missing_or_hostname, route) {
-                    (Some(Err(_)), Some(r)) => PublishError::NotAnIp(r.value.clone()),
-                    _ => PublishError::NoLanRoute,
-                }),
-        }
-    }
+    fn publish_spec(&self, container_port: u16) -> Result<String, PublishError>;
 
     /// `specs` (`[ip:]host_port:container_port[/proto]`, or a bare container
     /// port) with every bind address made explicit. A spec that names an
@@ -52,7 +25,29 @@ impl Routes {
     /// The `lan_v4` route's port pins the host port of the PRIMARY (first)
     /// spec only. Every other spec keeps its own host port, and a bare
     /// container port gets a runtime-chosen one.
-    pub fn bind_publishes(
+    fn bind_publishes(
+        &self,
+        specs: &[String],
+        host_addresses: &Routes,
+    ) -> Result<Vec<String>, PublishError>;
+
+    fn bind_publishes_unverified(&self, specs: &[String]) -> Result<Vec<String>, PublishError>;
+
+    #[must_use]
+    fn loopback_publish_spec(&self, container_port: u16) -> String;
+}
+
+impl RoutesPublish for Routes {
+    fn publish_spec(&self, container_port: u16) -> Result<String, PublishError> {
+        let (ip, port) = lan_bind(self, &Self::new())?;
+        Ok(publish_spec_for(
+            ip,
+            Some(PortSpan::single(port.unwrap_or(container_port))),
+            PortSpan::single(container_port),
+        ))
+    }
+
+    fn bind_publishes(
         &self,
         specs: &[String],
         host_addresses: &Self,
@@ -60,76 +55,87 @@ impl Routes {
         specs
             .iter()
             .enumerate()
-            .map(|(i, spec)| self.bind_publish(spec, i == 0, Some(host_addresses)))
+            .map(|(i, spec)| bind_publish(self, spec, i == 0, Some(host_addresses)))
             .collect()
     }
 
-    /// [`Self::bind_publishes`] for a known target host whose addresses the
-    /// mesh cache does not hold. Only this set's explicit `lan_v4`/`lan_v6`
-    /// route IP may bind, unverified; a spec naming any non-loopback address,
-    /// or no route IP at all, is [`PublishError::HostAddressesUnknown`].
-    pub fn bind_publishes_unverified(&self, specs: &[String]) -> Result<Vec<String>, PublishError> {
+    fn bind_publishes_unverified(&self, specs: &[String]) -> Result<Vec<String>, PublishError> {
         specs
             .iter()
             .enumerate()
-            .map(|(i, spec)| self.bind_publish(spec, i == 0, None))
+            .map(|(i, spec)| bind_publish(self, spec, i == 0, None))
             .collect()
     }
 
-    fn bind_publish(
-        &self,
-        spec: &str,
-        primary: bool,
-        host_addresses: Option<&Self>,
-    ) -> Result<String, PublishError> {
-        let parts = parse_publish(spec)?;
-        let Some(host_addresses) = host_addresses else {
-            if let Some(ip) = parts.ip {
-                check_publish(spec)?;
-                if !ip.to_canonical().is_loopback() {
-                    return Err(PublishError::HostAddressesUnknown);
-                }
-                return Ok(spec.trim().to_owned());
-            }
-            self.explicit_lan_ip()
-                .ok_or(PublishError::HostAddressesUnknown)?;
-            let (ip, route_port) = self.lan_bind(&Self::new())?;
-            return Ok(bound_spec(ip, route_port, primary, &parts));
-        };
-        let own = addresses(host_addresses);
-        let owned = |ip: IpAddr| {
-            let ip = ip.to_canonical();
-            (ip.is_loopback() || own.contains(&ip))
-                .then_some(ip)
-                .ok_or(PublishError::NotOwnAddress(ip))
-        };
-        if let Some(ip) = parts.ip {
-            check_publish(spec)?;
-            owned(ip)?;
-            return Ok(spec.trim().to_owned());
-        }
-        let (ip, route_port) = self.lan_bind(host_addresses)?;
-        owned(ip)?;
-        Ok(bound_spec(ip, route_port, primary, &parts))
-    }
-
-    /// The IP a `lan_v4` (else `lan_v6`) route names, when it names one.
-    fn explicit_lan_ip(&self) -> Option<IpAddr> {
-        self.find_kind("lan_v4")
-            .or_else(|| self.find_kind("lan_v6"))
-            .and_then(|r| r.value.trim_matches(['[', ']']).parse().ok())
-    }
-
-    /// The loopback-only publish spec, for a service that is reached solely
-    /// from its own host and asks for that explicitly.
-    #[must_use]
-    pub fn loopback_publish_spec(&self, container_port: u16) -> String {
+    fn loopback_publish_spec(&self, container_port: u16) -> String {
         publish_spec_for(
             IpAddr::V4(Ipv4Addr::LOCALHOST),
             Some(PortSpan::single(self.publish_port(container_port))),
             PortSpan::single(container_port),
         )
     }
+}
+
+fn lan_bind(
+    routes: &Routes,
+    host_addresses: &Routes,
+) -> Result<(IpAddr, Option<u16>), PublishError> {
+    let route = routes
+        .find_kind("lan_v4")
+        .or_else(|| routes.find_kind("lan_v6"));
+    let port = route.and_then(|r| r.port);
+    match route.map(|r| r.value.trim_matches(['[', ']']).parse::<IpAddr>()) {
+        Some(Ok(ip)) => Ok((publish_bind(ip, PublishScope::Lan)?, port)),
+        missing_or_hostname => host_lan(host_addresses)
+            .map(|ip| (ip, port))
+            .ok_or_else(|| match (missing_or_hostname, route) {
+                (Some(Err(_)), Some(r)) => PublishError::NotAnIp(r.value.clone()),
+                _ => PublishError::NoLanRoute,
+            }),
+    }
+}
+
+fn bind_publish(
+    routes: &Routes,
+    spec: &str,
+    primary: bool,
+    host_addresses: Option<&Routes>,
+) -> Result<String, PublishError> {
+    let parts = parse_publish(spec)?;
+    let Some(host_addresses) = host_addresses else {
+        if let Some(ip) = parts.ip {
+            check_publish(spec)?;
+            if !ip.to_canonical().is_loopback() {
+                return Err(PublishError::HostAddressesUnknown);
+            }
+            return Ok(spec.trim().to_owned());
+        }
+        explicit_lan_ip(routes).ok_or(PublishError::HostAddressesUnknown)?;
+        let (ip, route_port) = lan_bind(routes, &Routes::new())?;
+        return Ok(bound_spec(ip, route_port, primary, &parts));
+    };
+    let own = addresses(host_addresses);
+    let owned = |ip: IpAddr| {
+        let ip = ip.to_canonical();
+        (ip.is_loopback() || own.contains(&ip))
+            .then_some(ip)
+            .ok_or(PublishError::NotOwnAddress(ip))
+    };
+    if let Some(ip) = parts.ip {
+        check_publish(spec)?;
+        owned(ip)?;
+        return Ok(spec.trim().to_owned());
+    }
+    let (ip, route_port) = lan_bind(routes, host_addresses)?;
+    owned(ip)?;
+    Ok(bound_spec(ip, route_port, primary, &parts))
+}
+
+fn explicit_lan_ip(routes: &Routes) -> Option<IpAddr> {
+    routes
+        .find_kind("lan_v4")
+        .or_else(|| routes.find_kind("lan_v6"))
+        .and_then(|r| r.value.trim_matches(['[', ']']).parse().ok())
 }
 
 /// Where a published port may bind.
@@ -407,7 +413,7 @@ fn publish_spec_for(ip: IpAddr, host: Option<PortSpan>, container: PortSpan) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::route::Route;
+    use utils::route::Route;
 
     fn lan(kind: &str, value: &str, port: Option<u16>) -> Routes {
         Routes::from(vec![Route::new(kind, "http", value, port)])
@@ -552,9 +558,7 @@ mod tests {
     fn port_ranges_parse_and_must_match_in_width() {
         let routes = lan("lan_v4", "10.0.0.15", None);
         assert_eq!(
-            routes
-                .bind_publish("6881-6889:6881-6889/udp", true, Some(&routes))
-                .unwrap(),
+            bind_publish(&routes, "6881-6889:6881-6889/udp", true, Some(&routes)).unwrap(),
             "10.0.0.15:6881-6889:6881-6889/udp"
         );
         assert!(check_publish("10.0.0.15:7000-7002:8000-8002").is_ok());

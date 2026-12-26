@@ -62,11 +62,13 @@ projects/
   mcp/             MCP serving core: the long-lived McpPool JSON-RPC client
   media/           generic media domain: media types, units, served_by/downloaded_by
   mesh/            mesh: mTLS, mDNS discovery, pairing, peer exec, cert rotation, power and wake (orca-mesh)
-  model/           LLM engine + backends (Claude / LMStudio / Ollama) — core
+  model/           LLM engine + backends (Claude / LMStudio / Ollama) + glob search — core
+  net/             HTTP client (reqwest + rustls), TLS pinning, probe-error classification, route probe (orca-net)
   namespace/       resource grouping — shareable per-user workspaces
   notifications/   backend-agnostic event/notification dispatcher
   openapi/         OpenAPI parser + navigable view
   orca-inventory/  topology aggregator (mesh members + system nodes)
+  pki/             X.509 CA + cert issuance, signed envelopes, mesh SAN compat, rustls crypto provider (orca-pki)
   plugin-abi/      plain-serde plugin capability contract (re-exported as plugin_toolkit::abi)
   plugin-proto/    out-of-process plugin wire protocol (Unix socket, JSON frames)
   plugin-loader/   spawns + supervises subprocess plugins; capability delegation
@@ -75,6 +77,7 @@ projects/
   replicate/       mesh table replication: LWW export/merge (package orca-replicate, depends on utils only)
   route/           route model and route invocation
   runtime/         plugin host (package name `plugins`): registry + KV + install
+  scrub/           secret scrubbing: the one keyword list and redactors (orca-scrub)
   secrets/         secret storage and references
   server/          thin HTTP+MCP transport layer (binary `orca`)
   service/         generic service domain (deployable services, location-agnostic)
@@ -88,8 +91,9 @@ projects/
   system-storage/  quotas, mounts, shares, autofs, replication, source election, CI runner (orca-system-storage)
   thin-plugin-fixture/  minimal plugin used to test the plugin toolkit surface
   tool-registry/   what #[orca_tool] expands into: registrations, ErasedTool, CliOp, register_op!
-  utils/           shared helpers (config, hashing, path, http, pki, jsonrpc)
+  utils/           dependency-free primitives: ids, hashing, encoding, time, paths, atomic writes, Route types, procs, privileged exec, daemon state
   verb-shape/      canonical verb names and shapes
+  wire/            JSON schema/validate/wire coercion, JSON-RPC, framing, YAML (orca-wire)
   wol/             Wake-on-LAN magic packets
   workspace-hack/  cargo-hakari feature-unification crate
 ```

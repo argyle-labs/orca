@@ -12,8 +12,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
-use utils::framing::{read_frame, write_frame};
-use utils::jsonrpc::{Message, Request};
+use wire::framing::{read_frame, write_frame};
+use wire::jsonrpc::{Message, Request};
 
 use super::pki_dir;
 use db::mesh as pdb;
@@ -135,9 +135,9 @@ pub async fn push_offer(
     mesh_id: &str,
 ) -> Result<()> {
     let pki_d = pki_dir();
-    let signing = utils::pki::load_or_init_bootstrap_key(&pki_d)?;
-    let mesh_ca_cert_pem = std::fs::read_to_string(utils::pki::mesh_ca_cert_path(&pki_d))
-        .context("read mesh CA cert")?;
+    let signing = pki::load_or_init_bootstrap_key(&pki_d)?;
+    let mesh_ca_cert_pem =
+        std::fs::read_to_string(pki::mesh_ca_cert_path(&pki_d)).context("read mesh CA cert")?;
 
     let inviter_hostname = system::host_identity::hostname().to_owned();
     let inviter_peer_id = system::host_identity::machine_id().to_owned();
@@ -154,17 +154,17 @@ pub async fn push_offer(
         inviter_display_name: &inviter_hostname,
         inviter_addrs: self_advertised_addrs(),
     };
-    let env = utils::pki::sign_envelope(&signing, &body)?;
+    let env = pki::sign_envelope(&signing, &body)?;
 
     // Pinned dial to the joiner's bootstrap surface.
-    let verifier = utils::pki::pinned_bootstrap_verifier(joiner_pubkey_fp.to_owned());
+    let verifier = pki::pinned_bootstrap_verifier(joiner_pubkey_fp.to_owned());
     let connector = TlsConnector::from(Arc::new(crate::bootstrap_client_tls(verifier)?));
 
     let target = format!("{joiner_addr}:{joiner_port}");
     let tcp = TcpStream::connect(&target)
         .await
         .with_context(|| format!("dial {target}"))?;
-    let sni = ServerName::try_from(utils::pki::MESH_BOOTSTRAP_SAN)
+    let sni = ServerName::try_from(pki::MESH_BOOTSTRAP_SAN)
         .context("bootstrap SNI")?
         .to_owned();
     let mut tls = connector
@@ -364,7 +364,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
             let pki = pki_dir();
-            utils::pki::init_mesh_ca(&pki, "24647a14a251e863cdf8dcee692f2915").unwrap();
+            pki::init_mesh_ca(&pki, "24647a14a251e863cdf8dcee692f2915").unwrap();
             // secure defaults to false → the secure gate returns early.
             db::pool::with_pooled_or_open(|conn| {
                 pdb::upsert_discovery(
@@ -397,7 +397,7 @@ mod tests {
         with_home_db(dir.path(), async {
             system::host_identity::init(dir.path()).unwrap();
             let pki = pki_dir();
-            utils::pki::init_mesh_ca(&pki, "24647a14a251e863cdf8dcee692f2915").unwrap();
+            pki::init_mesh_ca(&pki, "24647a14a251e863cdf8dcee692f2915").unwrap();
             db::pool::with_pooled_or_open(|conn| {
                 pdb::set_secure(conn, true)?;
                 pdb::upsert_discovery(

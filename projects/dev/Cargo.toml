@@ -16,7 +16,9 @@ derive = { workspace = true }
 derive-tool = { workspace = true }
 macro-runtime = { workspace = true }
 storage = { workspace = true }
-utils = { workspace = true, default-features = true }
+utils = { workspace = true }
+net = { workspace = true }
+pki = { workspace = true }
 
 grep-matcher = { workspace = true }
 grep-regex = { workspace = true }

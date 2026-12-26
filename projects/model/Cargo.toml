@@ -15,7 +15,10 @@ contract = { workspace = true, default-features = true }
 derive = { workspace = true }
 derive-tool = { workspace = true }
 
-utils = { workspace = true, default-features = true }
+utils = { workspace = true }
+net = { workspace = true }
+pki = { workspace = true }
+glob = { workspace = true }
 files = { workspace = true }
 db = { workspace = true, default-features = true }
 

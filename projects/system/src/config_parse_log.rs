@@ -1,29 +1,4 @@
-//! Detects config-parse failures that a service *already logged*.
-//!
-//! [`super::config_format`] is the write-side guard: orca validates before it
-//! writes, so orca can never be the thing that corrupts a managed config. That
-//! an over-eager `sed` stripped the attribute quotes from
-//! `/etc/jellyfin/network.xml`, and nothing wrote that file through orca, so no
-//! write-side check could ever have fired.
-//!
-//! What DID happen is that Jellyfin logged the parse failure, fell back to
-//! defaults, and kept reporting healthy — for six months. The evidence was
-//! sitting in a log file the whole time and nobody was reading it. This module
-//! is the reader: give it log text, get back typed findings naming the file and
-//! the format that failed.
-//!
-//! Deliberately a pure text function, not a log *collector*. Services keep their
-//! logs in wildly different places (journald, a container's stdout, a file
-//! inside a guest), so the source is the caller's problem — a diagnostics
-//! provider, `guest_exec`, a plugin. Keeping the detector pure is what makes it
-//! testable against real log lines instead of a live service.
-//!
-//! False positives matter here: this feeds an operator-facing finding, so a rule
-//! only earns its place if it cannot plausibly match a healthy log line. Matching
-//! on a bare `"error"` would flag every transient HTTP failure; every signature
-//! below names a *parser* failing on a *document*.
-
-use super::config_format::ConfigFormat;
+use files::config_format::ConfigFormat;
 
 /// One config-parse failure found in log text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,7 +21,7 @@ pub struct ParseFailure {
 
 /// A detection rule: a needle that must appear (case-insensitively) plus the
 /// format it implicates.
-struct Rule {
+struct ParseRule {
     signature: &'static str,
     needle: &'static str,
     format: Option<ConfigFormat>,
@@ -54,100 +29,100 @@ struct Rule {
 
 /// Ordered most-specific first, so the reported `signature` is the most
 /// informative one when a line trips several rules.
-const RULES: &[Rule] = &[
+const RULES: &[ParseRule] = &[
     // ── XML ──────────────────────────────────────────────────────────────────
     // .NET / Jellyfin / Sonarr / Radarr / Prowlarr — the whole *arr stack plus
     // outage; `Error loading configuration file` is what Jellyfin actually wrote.
-    Rule {
+    ParseRule {
         signature: "dotnet-xml",
         needle: "there is an error in xml document",
         format: Some(ConfigFormat::Xml),
     },
-    Rule {
+    ParseRule {
         signature: "dotnet-config-load",
         needle: "error loading configuration file",
         format: Some(ConfigFormat::Xml),
     },
-    Rule {
+    ParseRule {
         signature: "xml-exception",
         needle: "xmlexception",
         format: Some(ConfigFormat::Xml),
     },
     // libxml2 / Python lxml / PHP — "opening and ending tag mismatch" and
     // friends all carry this prefix.
-    Rule {
+    ParseRule {
         signature: "libxml-parser",
         needle: "xml parser error",
         format: Some(ConfigFormat::Xml),
     },
-    Rule {
+    ParseRule {
         signature: "xml-not-well-formed",
         needle: "not well-formed",
         format: Some(ConfigFormat::Xml),
     },
     // ── YAML ─────────────────────────────────────────────────────────────────
     // PyYAML (Home Assistant, Bazarr, many Python services).
-    Rule {
+    ParseRule {
         signature: "pyyaml-scanner",
         needle: "yaml.scanner.scannererror",
         format: Some(ConfigFormat::Yaml),
     },
-    Rule {
+    ParseRule {
         signature: "pyyaml-parser",
         needle: "yaml.parser.parsererror",
         format: Some(ConfigFormat::Yaml),
     },
     // The two most common YAML hand-edit mistakes: a tab/indent slip and a
     // missing colon. Both are distinctive enough to be safe needles.
-    Rule {
+    ParseRule {
         signature: "yaml-mapping-values",
         needle: "mapping values are not allowed",
         format: Some(ConfigFormat::Yaml),
     },
-    Rule {
+    ParseRule {
         signature: "yaml-expected-colon",
         needle: "could not find expected ':'",
         format: Some(ConfigFormat::Yaml),
     },
-    Rule {
+    ParseRule {
         signature: "yaml-generic",
         needle: "error parsing yaml",
         format: Some(ConfigFormat::Yaml),
     },
     // ── JSON ─────────────────────────────────────────────────────────────────
     // Python json, Go encoding/json, serde_json, and JS JSON.parse respectively.
-    Rule {
+    ParseRule {
         signature: "python-json-decode",
         needle: "jsondecodeerror",
         format: Some(ConfigFormat::Json),
     },
-    Rule {
+    ParseRule {
         signature: "go-json-unmarshal",
         needle: "cannot unmarshal",
         format: Some(ConfigFormat::Json),
     },
-    Rule {
+    ParseRule {
         signature: "serde-json-expected-value",
         needle: "expected value at line",
         format: Some(ConfigFormat::Json),
     },
-    Rule {
+    ParseRule {
         signature: "js-json-parse",
         needle: "unexpected token",
         format: Some(ConfigFormat::Json),
     },
-    Rule {
+    ParseRule {
         signature: "json-invalid",
         needle: "invalid json",
         format: Some(ConfigFormat::Json),
     },
     // ── TOML ─────────────────────────────────────────────────────────────────
-    Rule {
+    ParseRule {
         signature: "toml-invalid",
         needle: "invalid toml",
         format: Some(ConfigFormat::Toml),
     },
-    Rule {
+    ParseRule {
         signature: "toml-expected-equals",
         needle: "expected an equals",
         format: Some(ConfigFormat::Toml),
@@ -156,17 +131,17 @@ const RULES: &[Rule] = &[
     // Worth keeping despite naming no format: a service that says this has
     // told us the config is unusable, which is the actionable part. The format
     // is a nicety; the file being ignored is the outage.
-    Rule {
+    ParseRule {
         signature: "failed-to-parse-config",
         needle: "failed to parse config",
         format: None,
     },
-    Rule {
+    ParseRule {
         signature: "malformed-config",
         needle: "malformed configuration",
         format: None,
     },
-    Rule {
+    ParseRule {
         signature: "config-parse-error",
         needle: "error parsing configuration",
         format: None,
@@ -206,7 +181,7 @@ pub fn extract_path(line: &str) -> Option<String> {
         }
         // Must look like a file of a format we know, and must not be a bare
         // extension-looking word (`config.xml` yes, `.xml` no).
-        if super::config_format::from_path(std::path::Path::new(tok)).is_some()
+        if files::config_format::from_path(std::path::Path::new(tok)).is_some()
             && !tok.starts_with('.')
             && best.is_none()
         {

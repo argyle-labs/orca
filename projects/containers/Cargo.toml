@@ -24,6 +24,7 @@ tracing = { workspace = true }
 # every THIN plugin link an XML parser (roxmltree, via `config_format`) plus the
 # http/git stacks — breaking the plugins-stay-thin rule from a transitive default.
 utils = { workspace = true }
+deploy-target = { workspace = true }
 
 # `#[orca_tool]` machinery.
 contract = { workspace = true, features = ["in-process"] }

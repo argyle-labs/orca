@@ -33,7 +33,9 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }
-utils = { workspace = true, default-features = true }
+utils = { workspace = true }
+net = { workspace = true }
+scrub = { workspace = true }
 clap = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 

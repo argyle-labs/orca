@@ -171,7 +171,7 @@ pub fn refuse_if_asleep(peer_id: &str) -> Result<()> {
     if self_fenced() {
         return Err(SelfAsleep.into());
     }
-    if utils::reachability::is_asleep(peer_id) {
+    if db::reachability::is_asleep(peer_id) {
         return Err(PeerAsleep {
             peer_id: peer_id.to_owned(),
         }
@@ -284,7 +284,7 @@ pub fn record_asleep(peer_id: &str, asserted: &WakeTarget) -> Result<()> {
         }
         Ok(())
     })?;
-    utils::reachability::mark_asleep(peer_id, Instant::now());
+    db::reachability::mark_asleep(peer_id, Instant::now());
     tracing::info!("[mesh] system {peer_id} is asleep; no traffic goes to it until it wakes");
     Ok(())
 }
@@ -294,9 +294,9 @@ pub fn record_awake(peer_id: &str) -> Result<()> {
         db::settings::delete(conn, &format!("{ASLEEP_PREFIX}{peer_id}"))?;
         Ok(())
     })?;
-    if utils::reachability::mark_awake(peer_id, Instant::now()) {
+    if db::reachability::mark_awake(peer_id, Instant::now()) {
         tracing::info!("[mesh] system {peer_id} is awake");
-        utils::reachability::notify_reachable(peer_id);
+        db::reachability::notify_reachable(peer_id);
     }
     Ok(())
 }
@@ -304,7 +304,7 @@ pub fn record_awake(peer_id: &str) -> Result<()> {
 /// A call from a peer well after it announced sleep proves it is awake, so a
 /// lost `awake` announcement cannot leave it fenced off.
 pub fn observe_inbound(peer_id: &str, method: &str) {
-    if method == MESH_POWER_STATE_METHOD || !utils::reachability::is_asleep(peer_id) {
+    if method == MESH_POWER_STATE_METHOD || !db::reachability::is_asleep(peer_id) {
         return;
     }
     let now = utils::time::now().unix_seconds();
@@ -370,7 +370,7 @@ pub fn restore() -> Result<usize> {
     let now = Instant::now();
     for (key, _) in &rows {
         if let Some(peer_id) = key.strip_prefix(ASLEEP_PREFIX) {
-            utils::reachability::mark_asleep(peer_id, now);
+            db::reachability::mark_asleep(peer_id, now);
         }
     }
     Ok(rows.len())
@@ -505,10 +505,10 @@ mod tests {
         with_db(|| {
             let peer = id();
             record_asleep(&peer, &WakeTarget::default()).unwrap();
-            utils::reachability::remove(&peer);
-            assert!(!utils::reachability::is_asleep(&peer));
+            db::reachability::remove(&peer);
+            assert!(!db::reachability::is_asleep(&peer));
             assert!(restore().unwrap() >= 1);
-            assert!(utils::reachability::is_asleep(&peer));
+            assert!(db::reachability::is_asleep(&peer));
             assert!(asleep_since(&peer).unwrap().is_some());
         });
     }
@@ -552,10 +552,10 @@ mod tests {
             let peer = id();
             record_asleep(&peer, &WakeTarget::default()).unwrap();
             observe_inbound(&peer, "mesh/ping");
-            assert!(utils::reachability::is_asleep(&peer));
+            assert!(db::reachability::is_asleep(&peer));
             backdate_asleep(&peer, AWAKE_PROOF_GRACE_SECS - 5);
             observe_inbound(&peer, "mesh/exec");
-            assert!(utils::reachability::is_asleep(&peer));
+            assert!(db::reachability::is_asleep(&peer));
         });
     }
 
@@ -566,9 +566,9 @@ mod tests {
             record_asleep(&peer, &WakeTarget::default()).unwrap();
             backdate_asleep(&peer, AWAKE_PROOF_GRACE_SECS + 5);
             observe_inbound(&peer, MESH_POWER_STATE_METHOD);
-            assert!(utils::reachability::is_asleep(&peer));
+            assert!(db::reachability::is_asleep(&peer));
             observe_inbound(&peer, "mesh/ping");
-            assert!(!utils::reachability::is_asleep(&peer));
+            assert!(!db::reachability::is_asleep(&peer));
         });
     }
 
@@ -662,8 +662,8 @@ mod tests {
             record_asleep(&stale, &WakeTarget::default()).unwrap();
             backdate_asleep(&stale, ASLEEP_TTL_SECS + 1);
             assert_eq!(expire_stale().unwrap(), std::slice::from_ref(&stale));
-            assert!(!utils::reachability::is_asleep(&stale));
-            assert!(utils::reachability::is_asleep(&fresh));
+            assert!(!db::reachability::is_asleep(&stale));
+            assert!(db::reachability::is_asleep(&fresh));
         });
     }
 

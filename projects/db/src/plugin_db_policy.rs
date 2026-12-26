@@ -39,7 +39,7 @@ fn core_table_access(table: &str, principal: &str) -> Option<CoreTableAccess> {
 fn deny(principal: &str, op: &DbOp, table: &str, why: &str) -> anyhow::Error {
     anyhow!(
         "{}",
-        utils::refusal::deny(
+        contract::refusal::deny(
             &format!("db.op/{}", op.kind()),
             &format!(
                 "plugin '{principal}' on '{table}' (namespace '{}'): {why}",

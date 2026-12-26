@@ -1,41 +1,3 @@
-//! Transitional compatibility with pre-rename peers.
-//!
-//! # This module is the ONLY place the old name may appear
-//!
-//! The mesh used to be called a "pod". That concept is gone from the codebase —
-//! the crate, the modules, the types, the tables, the verbs, the operator
-//! strings. What cannot be deleted by editing this repository is the name
-//! already baked into daemons that are *running elsewhere*: a peer on a
-//! pre-rename build answers only the old TLS SNI and speaks only the old
-//! subscribe frames, and no amount of renaming here changes that.
-//!
-//! So every remaining occurrence lives here, behind named predicates, as a
-//! single unit with a single deletion trigger. Nothing outside this module
-//! spells the old name; callers ask questions like
-//! [`accepts_server_sni`] instead.
-//!
-//! # Why a shim and not a clean break
-//!
-//! A clean break was tried and it is what broke the fleet. #651 flipped the
-//! dialer to the new SNI while leaving listeners answering both. That is not
-//! compatibility — it is a one-directional bridge: an old host could reach a
-//! 2026-09-27 with `openssl s_client`: the legacy name completed the
-//! handshake, the current name returned `tlsv1 alert access denied`. The fleet
-//! split in half and the roll that was supposed to converge it had to travel
-//! over the direction that was broken.
-//!
-//! The lesson is the ordering rule this module exists to enforce: **a receiver
-//! is upgraded before a sender that depends on it.** Accept both names; keep
-//! emitting the name every peer already understands; flip emission only once
-//! nothing old remains.
-//!
-//! # Deletion trigger
-//!
-//! Delete this module, its call sites, and the legacy SANs in
-//! [`crate::pki::mesh_server_sans`] once every system in the mesh runs
-//! this exists. Verify with `orca system health` before deleting — a host that
-//! is merely unreachable is not a host that has been upgraded.
-
 /// SNI the paired-peer mTLS surface answered on before the rename.
 const LEGACY_SERVER_SNI: &str = "pod.orca.local";
 
@@ -55,27 +17,17 @@ pub const LEGACY_SUBSCRIBE_HEARTBEAT: &str = "pod/subscribe.heartbeat";
 ///
 /// Gated with `pki`, which owns the CURRENT names: a consumer thin enough to
 /// build `utils` without PKI has no listener to answer with.
-#[cfg(feature = "pki")]
 #[must_use]
 pub fn accepts_server_sni(sni: &str) -> bool {
-    sni == crate::pki::MESH_SERVER_SAN || sni == LEGACY_SERVER_SNI
+    sni == crate::MESH_SERVER_SAN || sni == LEGACY_SERVER_SNI
 }
 
 /// Should the bootstrap listener answer this SNI? See [`accepts_server_sni`].
-#[cfg(feature = "pki")]
 #[must_use]
 pub fn accepts_bootstrap_sni(sni: &str) -> bool {
-    sni == crate::pki::MESH_BOOTSTRAP_SAN || sni == LEGACY_BOOTSTRAP_SNI
+    sni == crate::MESH_BOOTSTRAP_SAN || sni == LEGACY_BOOTSTRAP_SNI
 }
 
-/// The SNI to retry a dial with when the current name is refused.
-///
-/// This is the half #651 never had, and the reason an upgraded controller
-/// could not reach a pre-rename host at all: the dialer sent the current name,
-/// the old listener rejected it, and the failure looked like a broken peer
-/// rather than a name mismatch. A caller dials with
-/// [`crate::pki::MESH_SERVER_SAN`] first and falls back to this only when the
-/// handshake is refused, so an upgraded fleet never pays for it.
 #[must_use]
 pub const fn server_sni_fallback() -> &'static str {
     LEGACY_SERVER_SNI
@@ -141,22 +93,22 @@ pub fn is_sni_refusal(err: &str) -> bool {
     refused_the_name || cert_lacks_the_name
 }
 
-#[cfg(all(test, feature = "pki"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn the_listener_answers_both_names() {
-        assert!(accepts_server_sni(crate::pki::MESH_SERVER_SAN));
+        assert!(accepts_server_sni(crate::MESH_SERVER_SAN));
         assert!(accepts_server_sni("pod.orca.local"));
-        assert!(accepts_bootstrap_sni(crate::pki::MESH_BOOTSTRAP_SAN));
+        assert!(accepts_bootstrap_sni(crate::MESH_BOOTSTRAP_SAN));
         assert!(accepts_bootstrap_sni("pod-bootstrap.orca.local"));
         // An unrelated name is still refused — accepting both is not accepting any.
         assert!(!accepts_server_sni("example.com"));
         assert!(!accepts_bootstrap_sni("example.com"));
         // The two surfaces stay distinct; one must never answer the other's name.
-        assert!(!accepts_server_sni(crate::pki::MESH_BOOTSTRAP_SAN));
-        assert!(!accepts_bootstrap_sni(crate::pki::MESH_SERVER_SAN));
+        assert!(!accepts_server_sni(crate::MESH_BOOTSTRAP_SAN));
+        assert!(!accepts_bootstrap_sni(crate::MESH_SERVER_SAN));
     }
 
     #[test]

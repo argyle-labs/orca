@@ -1,6 +1,6 @@
+use net::http::Client;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
-use utils::http::Client;
 
 #[derive(Debug, Deserialize)]
 struct ModelList {

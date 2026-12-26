@@ -37,6 +37,7 @@ pub mod plugin_tools;
 pub mod plugin_types;
 pub mod plugins;
 pub mod pool;
+pub mod reachability;
 pub mod replicate;
 pub mod replicate_engine;
 pub mod replication_ops;

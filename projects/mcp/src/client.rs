@@ -163,13 +163,13 @@ const SSE_HTTP_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(1);
 
 #[derive(Debug)]
 struct SseHttp {
-    client: utils::http::Client,
+    client: net::http::Client,
     token: Option<String>,
     open_timeout: std::time::Duration,
 }
 
 impl SseHttp {
-    fn prepare(&self, req: utils::http::RequestBuilder) -> utils::http::RequestBuilder {
+    fn prepare(&self, req: net::http::RequestBuilder) -> net::http::RequestBuilder {
         // A 307 would replay the JSON-RPC body to wherever the server points.
         let req = req.follow_redirects(false).timeout(SSE_HTTP_TIMEOUT);
         match &self.token {
@@ -178,15 +178,15 @@ impl SseHttp {
         }
     }
 
-    fn get(&self, url: impl Into<String>) -> utils::http::RequestBuilder {
+    fn get(&self, url: impl Into<String>) -> net::http::RequestBuilder {
         self.prepare(self.client.get(url))
     }
 
-    fn post(&self, url: impl Into<String>) -> utils::http::RequestBuilder {
+    fn post(&self, url: impl Into<String>) -> net::http::RequestBuilder {
         self.prepare(self.client.post(url))
     }
 
-    async fn open_sse(&self, base_url: &str) -> Result<utils::http::StreamResponse> {
+    async fn open_sse(&self, base_url: &str) -> Result<net::http::StreamResponse> {
         let req = self
             .get(utils::url::join(base_url, "sse"))
             .header("Accept", "text/event-stream");
@@ -210,7 +210,7 @@ pub struct McpTool {
     pub name: String,
     pub description: String,
     #[serde(rename = "inputSchema")]
-    pub input_schema: utils::json_schema::JsonSchemaNode,
+    pub input_schema: wire::json_schema::JsonSchemaNode,
 }
 
 impl McpClient {
@@ -298,7 +298,7 @@ impl McpClient {
         let base_url = cfg.command.trim_end_matches('/').to_owned();
 
         let http = SseHttp {
-            client: utils::http::Client::builder()
+            client: net::http::Client::builder()
                 .connect_timeout(std::time::Duration::from_secs(2))
                 .build(),
             token: cfg.token.clone().filter(|t| !t.is_empty()),
@@ -391,7 +391,7 @@ impl McpClient {
         match &self.transport {
             Transport::Stdio { stdin, stdout, .. } => {
                 let line = serde_json::to_string(&msg)? + "\n";
-                utils::framing::write_flush_locked(stdin, line.as_bytes()).await?;
+                wire::framing::write_flush_locked(stdin, line.as_bytes()).await?;
                 tokio::time::timeout(timeout, read_stdio_response(stdout, id))
                     .await
                     .map_err(|_| anyhow::anyhow!("MCP server timed out"))?
@@ -425,7 +425,7 @@ impl McpClient {
         match &self.transport {
             Transport::Stdio { stdin, .. } => {
                 let line = serde_json::to_string(&msg)? + "\n";
-                utils::framing::write_flush_locked(stdin, line.as_bytes()).await?;
+                wire::framing::write_flush_locked(stdin, line.as_bytes()).await?;
             }
             Transport::Sse { base_url, http } => {
                 if let Ok(sse_resp) = http.open_sse(base_url).await
@@ -1975,7 +1975,7 @@ for line in sys.stdin:
             drop(sock);
         });
         let http = SseHttp {
-            client: utils::http::Client::new(),
+            client: net::http::Client::new(),
             token: None,
             open_timeout: std::time::Duration::from_millis(200),
         };
@@ -2147,7 +2147,7 @@ for line in sys.stdin:
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sse_connect_handshake_and_call_tool() {
-        utils::tls::ensure_crypto_provider();
+        pki::tls::ensure_crypto_provider();
         let (base, handle) = spawn_sse_server(true).await;
         let cfg = McpServerConfig {
             command: base.clone(),
@@ -2196,7 +2196,7 @@ for line in sys.stdin:
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sse_connect_fails_on_unhealthy_server() {
-        utils::tls::ensure_crypto_provider();
+        pki::tls::ensure_crypto_provider();
         let (base, handle) = spawn_sse_server(false).await;
         let cfg = McpServerConfig {
             command: base,
@@ -2221,7 +2221,7 @@ for line in sys.stdin:
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn connect_uses_fallback_url_when_primary_unreachable() {
-        utils::tls::ensure_crypto_provider();
+        pki::tls::ensure_crypto_provider();
         let (good, handle) = spawn_sse_server(true).await;
         // A port we never bind — connection refused, so the primary candidate errors.
         let cfg = McpServerConfig {
@@ -2244,7 +2244,7 @@ for line in sys.stdin:
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn connect_returns_last_error_when_all_urls_fail() {
-        utils::tls::ensure_crypto_provider();
+        pki::tls::ensure_crypto_provider();
         let cfg = McpServerConfig {
             command: "http://127.0.0.1:1".to_owned(),
             args: vec![],

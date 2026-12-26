@@ -123,7 +123,7 @@ fn operation_markers(specs_dir: &Path) -> Result<MarkerMap> {
         let value: OpenApiDoc = if raw.trim_start().starts_with('{') {
             serde_json::from_str(&raw).with_context(|| format!("parse {name} as JSON"))?
         } else {
-            utils::yaml::from_str(&raw).with_context(|| format!("parse {name} as YAML"))?
+            wire::yaml::from_str(&raw).with_context(|| format!("parse {name} as YAML"))?
         };
         markers_from_spec_value(&value, &mut out).with_context(|| name.to_owned())?;
     }

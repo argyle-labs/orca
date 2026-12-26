@@ -12,8 +12,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
-use utils::framing::{read_frame, write_frame};
-use utils::jsonrpc::{Message, Request};
+use wire::framing::{read_frame, write_frame};
+use wire::jsonrpc::{Message, Request};
 
 use crate::pki_dir;
 use db::mesh as pdb;
@@ -226,7 +226,7 @@ async fn request_offer(
     host: &str,
     port: u16,
     inviter_fp: &str,
-    env: &utils::pki::SignedEnvelope,
+    env: &pki::SignedEnvelope,
 ) -> Result<RequestOfferReply> {
     let resp_value = dial_bootstrap(
         host,
@@ -277,13 +277,13 @@ pub async fn mesh_join_core(
     token: &str,
 ) -> Result<crate::MeshAcceptOutput> {
     let (secret, ca_pin) = split_join_token(token)?;
-    let (host, parsed_port) = utils::pki::parse_peer_addr(addr, mesh_port())?;
+    let (host, parsed_port) = pki::parse_peer_addr(addr, mesh_port())?;
     let port = port_override.unwrap_or(parsed_port);
 
     let pki_d = pki_dir();
-    let signing = utils::pki::load_or_init_bootstrap_key(&pki_d)?;
+    let signing = pki::load_or_init_bootstrap_key(&pki_d)?;
 
-    let attest_env = utils::pki::sign_envelope(&signing, &serde_json::json!({}))?;
+    let attest_env = pki::sign_envelope(&signing, &serde_json::json!({}))?;
     let inviter_fp = attested_inviter_fp(&host, port, attest_env, ca_pin).await?;
     if let Some(expected) = expected_fp
         && inviter_fp != expected
@@ -291,9 +291,9 @@ pub async fn mesh_join_core(
         bail!("inviter at {host}:{port} presented fp {inviter_fp}, expected {expected}");
     }
 
-    let joiner_fp = utils::pki::bootstrap_pubkey_fingerprint(&signing.verifying_key());
+    let joiner_fp = pki::bootstrap_pubkey_fingerprint(&signing.verifying_key());
     let body = RequestOfferBody::for_this_host(joiner_fp, secret);
-    let env = utils::pki::sign_envelope(&signing, &body)?;
+    let env = pki::sign_envelope(&signing, &body)?;
     let r = request_offer(&host, port, &inviter_fp, &env).await?;
     if inviter_fp != r.inviter_pubkey_fp {
         bail!(
@@ -301,7 +301,7 @@ pub async fn mesh_join_core(
             r.inviter_pubkey_fp
         );
     }
-    if utils::pki::mesh_ca_pin(&r.mesh_ca_cert_pem)? != ca_pin {
+    if pki::mesh_ca_pin(&r.mesh_ca_cert_pem)? != ca_pin {
         bail!("inviter offered a mesh CA that does not match the join token");
     }
 
@@ -378,10 +378,10 @@ pub fn resolve_offer_target(
 
 pub async fn push_pairing_offer(addr: &str) -> Result<(pdb::DiscoveryRow, String)> {
     let default_port_used = !addr.contains(':');
-    let (host, port) = utils::pki::parse_peer_addr(addr, mesh_port())?;
+    let (host, port) = pki::parse_peer_addr(addr, mesh_port())?;
 
     let conn = db::open_default()?;
-    if utils::pki::load_mesh_client(&pki_dir()).is_err() {
+    if pki::load_mesh_client(&pki_dir()).is_err() {
         bail!(
             "this host is not a mesh member yet — run `orca mesh init` (or accept an offer) before inviting peers"
         );
@@ -589,7 +589,7 @@ async fn peer_holds_ca(peer: &pdb::PeerRow, ca_cert_pem: &str) -> Result<bool> {
 /// the receiver makes.
 async fn push_ca_key_to_promoted(peer: &pdb::PeerRow, grant_nonce: &str) -> Result<()> {
     let pki_d = pki_dir();
-    if !utils::pki::has_mesh_ca_key(&pki_d) {
+    if !pki::has_mesh_ca_key(&pki_d) {
         return Ok(());
     }
     if !db::pool::with_pooled_or_open(db::mesh::get_secure)? {
@@ -610,11 +610,11 @@ async fn push_ca_key_to_promoted(peer: &pdb::PeerRow, grant_nonce: &str) -> Resu
         "not pushing the CA key: {} is not granted on the secure registry",
         peer.peer_id
     );
-    let ca_cert = std::fs::read_to_string(utils::pki::mesh_ca_cert_path(&pki_d))?;
+    let ca_cert = std::fs::read_to_string(pki::mesh_ca_cert_path(&pki_d))?;
     if peer_holds_ca(peer, &ca_cert).await? {
         return Ok(());
     }
-    let (cert_pem, key_pem) = utils::pki::export_mesh_ca_keypair(&pki_d)?;
+    let (cert_pem, key_pem) = pki::export_mesh_ca_keypair(&pki_d)?;
     let payload = crate::listener::CaKeyPayload {
         cert_pem,
         key_pem,
@@ -650,17 +650,17 @@ async fn push_ca_key_to_promoted(peer: &pdb::PeerRow, grant_nonce: &str) -> Resu
 
 pub fn cmd_mesh_cert_status() -> Result<()> {
     let pki_d = pki_dir();
-    if !utils::pki::mesh_ca_cert_path(&pki_d).exists() {
+    if !pki::mesh_ca_cert_path(&pki_d).exists() {
         writeln!(
             std::io::stdout().lock(),
             "(not a mesh member — no mesh certs to report)"
         )?;
         return Ok(());
     }
-    let ca_pem = std::fs::read_to_string(utils::pki::mesh_ca_cert_path(&pki_d))?;
-    let server_pem = std::fs::read_to_string(utils::pki::mesh_server_cert_path(&pki_d)).ok();
-    let client_pem = std::fs::read_to_string(utils::pki::mesh_client_cert_path(&pki_d)).ok();
-    let bootstrap_pem = std::fs::read_to_string(utils::pki::bootstrap_cert_path(&pki_d)).ok();
+    let ca_pem = std::fs::read_to_string(pki::mesh_ca_cert_path(&pki_d))?;
+    let server_pem = std::fs::read_to_string(pki::mesh_server_cert_path(&pki_d)).ok();
+    let client_pem = std::fs::read_to_string(pki::mesh_client_cert_path(&pki_d)).ok();
+    let bootstrap_pem = std::fs::read_to_string(pki::bootstrap_cert_path(&pki_d)).ok();
 
     writeln!(
         std::io::stdout().lock(),
@@ -668,16 +668,12 @@ pub fn cmd_mesh_cert_status() -> Result<()> {
         "cert",
         "days remaining"
     )?;
-    print_cert_row(
-        "mesh CA",
-        &ca_pem,
-        utils::pki::PEER_REFRESH_THRESHOLD_DAYS * 6,
-    )?;
+    print_cert_row("mesh CA", &ca_pem, pki::PEER_REFRESH_THRESHOLD_DAYS * 6)?;
     if let Some(p) = server_pem {
-        print_cert_row("mesh server", &p, utils::pki::PEER_REFRESH_THRESHOLD_DAYS)?;
+        print_cert_row("mesh server", &p, pki::PEER_REFRESH_THRESHOLD_DAYS)?;
     }
     if let Some(p) = client_pem {
-        print_cert_row("mesh client", &p, utils::pki::PEER_REFRESH_THRESHOLD_DAYS)?;
+        print_cert_row("mesh client", &p, pki::PEER_REFRESH_THRESHOLD_DAYS)?;
     }
     if let Some(p) = bootstrap_pem {
         // Bootstrap is long-lived; no auto-rotation. Show ample threshold.
@@ -686,13 +682,13 @@ pub fn cmd_mesh_cert_status() -> Result<()> {
     writeln!(
         std::io::stdout().lock(),
         "\nLeaf certs auto-rotate when days remaining ≤ {} (daily check).",
-        utils::pki::PEER_REFRESH_THRESHOLD_DAYS
+        pki::PEER_REFRESH_THRESHOLD_DAYS
     )?;
     Ok(())
 }
 
 fn print_cert_row(label: &str, pem: &str, threshold_days: i64) -> Result<()> {
-    match utils::pki::cert_days_remaining(pem) {
+    match pki::cert_days_remaining(pem) {
         Ok(days) => {
             let status = if days <= 0 {
                 "EXPIRED"
@@ -721,7 +717,7 @@ pub async fn cmd_mesh_ca_rotate(overlap_days: i64) -> Result<()> {
     );
     let pki_d = pki_dir();
     anyhow::ensure!(
-        utils::pki::has_mesh_ca_key(&pki_d),
+        pki::has_mesh_ca_key(&pki_d),
         "this host does not have the mesh CA key — cannot rotate"
     );
 
@@ -737,7 +733,7 @@ pub async fn cmd_mesh_ca_rotate(overlap_days: i64) -> Result<()> {
             .collect();
         Ok(ca_rotation_candidates(conn, &pki_d, live))
     })?;
-    let old_cert = std::fs::read_to_string(utils::pki::mesh_ca_cert_path(&pki_d))?;
+    let old_cert = std::fs::read_to_string(pki::mesh_ca_cert_path(&pki_d))?;
     let mut proofs = Vec::with_capacity(candidates.len());
     for p in candidates {
         let proved = peer_holds_ca(&p, &old_cert).await.unwrap_or(false);
@@ -747,15 +743,15 @@ pub async fn cmd_mesh_ca_rotate(overlap_days: i64) -> Result<()> {
     let expires_at = now_secs() + overlap_days * 86_400;
     let recipients = db::pool::with_pooled_or_open(|conn| {
         let recipients = ca_state_recipients(conn, &pki_d, proofs);
-        utils::pki::rotate_mesh_ca(&pki_d)?;
+        pki::rotate_mesh_ca(&pki_d)?;
         crate::trust_registry::resign_all(conn, &pki_d)?;
         pdb::set_ca_previous_expires_at(conn, Some(expires_at))?;
         Ok(recipients)
     })?;
 
     let host = system::host_identity::machine_id().to_owned();
-    utils::pki::reissue_mesh_server_cert(&pki_d, &host)?;
-    utils::pki::reissue_mesh_client_cert(&pki_d, &host)?;
+    pki::reissue_mesh_server_cert(&pki_d, &host)?;
+    pki::reissue_mesh_client_cert(&pki_d, &host)?;
 
     writeln!(std::io::stdout().lock(), "✓ rotated mesh CA")?;
     writeln!(
@@ -786,13 +782,13 @@ async fn replicate_ca_state(
     recipients: Vec<pdb::PeerRow>,
     expires_at: i64,
 ) -> Result<()> {
-    let prev_key = utils::pki::read_key_file(utils::pki::mesh_ca_previous_key_path(pki_d))?;
+    let prev_key = pki::read_key_file(pki::mesh_ca_previous_key_path(pki_d))?;
     let payload = crate::listener::CaStatePayload {
-        current_cert_pem: std::fs::read_to_string(utils::pki::mesh_ca_cert_path(pki_d))?,
-        current_key_pem: utils::pki::read_key_file(utils::pki::mesh_ca_key_path(pki_d))?,
-        previous_cert_pem: Some(std::fs::read_to_string(
-            utils::pki::mesh_ca_previous_cert_path(pki_d),
-        )?),
+        current_cert_pem: std::fs::read_to_string(pki::mesh_ca_cert_path(pki_d))?,
+        current_key_pem: pki::read_key_file(pki::mesh_ca_key_path(pki_d))?,
+        previous_cert_pem: Some(std::fs::read_to_string(pki::mesh_ca_previous_cert_path(
+            pki_d,
+        ))?),
         previous_key_pem: Some(prev_key.clone()),
         previous_expires_at: Some(expires_at),
     };
@@ -925,7 +921,7 @@ pub async fn cmd_mesh_leave(wipe: LeaveWipe) -> Result<()> {
     // Remove mesh PKI material. Bootstrap key stays (host identity persists
     // across mesh re-joins).
     let pki_d = pki_dir();
-    let mesh = utils::pki::mesh_dir(&pki_d);
+    let mesh = pki::mesh_dir(&pki_d);
     if mesh.exists() {
         drop(std::fs::remove_dir_all(&mesh));
         writeln!(
@@ -1005,7 +1001,7 @@ async fn call_mesh_method(
 
 async fn call_mesh_frame(host: &str, port: u16, request: &[u8]) -> Result<serde_json::Value> {
     let pki_d = pki_dir();
-    let bundle = utils::pki::load_mesh_client(&pki_d)
+    let bundle = pki::load_mesh_client(&pki_d)
         .context("load mesh client bundle (this host is not a mesh member)")?;
     dial_mesh_mtls(host, port, crate::mesh_client_tls(&bundle)?, request).await
 }
@@ -1049,7 +1045,7 @@ async fn dial_mesh_mtls(
         let tcp = TcpStream::connect(&target)
             .await
             .with_context(|| format!("connect {target}"))?;
-        let sni = ServerName::try_from(utils::pki::MESH_SERVER_SAN)?.to_owned();
+        let sni = ServerName::try_from(pki::MESH_SERVER_SAN)?.to_owned();
         let mut tls = connector.connect(sni, tcp).await.context("TLS handshake")?;
         crate::verify_dialled_peer(host, &tls).await?;
         write_frame(&mut tls, request).await?;
@@ -1120,14 +1116,12 @@ fn split_join_token(token: &str) -> Result<(&str, &str)> {
 async fn attested_inviter_fp(
     host: &str,
     port: u16,
-    env: utils::pki::SignedEnvelope,
+    env: pki::SignedEnvelope,
     ca_pin: &str,
 ) -> Result<String> {
     let captured: Arc<std::sync::Mutex<Option<String>>> = Arc::new(std::sync::Mutex::new(None));
-    let verifier = utils::pki::ca_pinned_capturing_bootstrap_verifier(
-        Arc::clone(&captured),
-        ca_pin.to_owned(),
-    );
+    let verifier =
+        pki::ca_pinned_capturing_bootstrap_verifier(Arc::clone(&captured), ca_pin.to_owned());
     let value = dial_bootstrap_with(
         host,
         port,
@@ -1137,7 +1131,7 @@ async fn attested_inviter_fp(
     )
     .await?;
     let attest: crate::bootstrap::CaAttestResult = serde_json::from_value(value)?;
-    if utils::pki::mesh_ca_pin(&attest.mesh_ca_cert_pem)? != ca_pin {
+    if pki::mesh_ca_pin(&attest.mesh_ca_cert_pem)? != ca_pin {
         bail!("inviter's mesh CA does not match the join token");
     }
     let fp = captured
@@ -1145,11 +1139,7 @@ async fn attested_inviter_fp(
         .ok()
         .and_then(|g| g.clone())
         .context("TLS verifier did not capture a server cert fp")?;
-    utils::pki::verify_bootstrap_attestation(
-        &attest.mesh_ca_cert_pem,
-        &fp,
-        &attest.attestation_b64,
-    )?;
+    pki::verify_bootstrap_attestation(&attest.mesh_ca_cert_pem, &fp, &attest.attestation_b64)?;
     Ok(fp)
 }
 
@@ -1162,7 +1152,7 @@ async fn dial_bootstrap(
     method: &str,
     params: serde_json::Value,
 ) -> Result<serde_json::Value> {
-    let verifier = utils::pki::pinned_bootstrap_verifier(pinned_fp.to_owned());
+    let verifier = pki::pinned_bootstrap_verifier(pinned_fp.to_owned());
     dial_bootstrap_with(host, port, verifier, method, params).await
 }
 
@@ -1180,7 +1170,7 @@ async fn dial_bootstrap_with(
             .await
             .with_context(|| format!("connect {target} timed out"))?
             .with_context(|| format!("connect {target}"))?;
-        let sni = ServerName::try_from(utils::pki::MESH_BOOTSTRAP_SAN)?.to_owned();
+        let sni = ServerName::try_from(pki::MESH_BOOTSTRAP_SAN)?.to_owned();
         let mut tls = connector
             .connect(sni, tcp)
             .await
@@ -1214,7 +1204,7 @@ fn parse_resp(raw: &[u8]) -> Result<serde_json::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use utils::jsonrpc::Response;
+    use wire::jsonrpc::Response;
 
     fn mk_offer(expires_at: i64) -> pdb::PendingOffer {
         pdb::PendingOffer {
@@ -1408,7 +1398,7 @@ mod tests {
     fn parse_resp_surfaces_peer_error() {
         let resp = Response::err(
             serde_json::json!(1),
-            utils::jsonrpc::ErrorObject::invalid_params("bad code"),
+            wire::jsonrpc::ErrorObject::invalid_params("bad code"),
         );
         let err = parse_resp(&frame(&resp)).unwrap_err();
         let msg = format!("{err:#}");
@@ -1472,7 +1462,7 @@ mod tests {
         // error branch wins — parse_resp checks `resp.error` first.
         let resp = Response::err(
             serde_json::json!(9),
-            utils::jsonrpc::ErrorObject::internal("boom"),
+            wire::jsonrpc::ErrorObject::internal("boom"),
         );
         let err = parse_resp(&frame(&resp)).unwrap_err();
         let msg = format!("{err:#}");
@@ -1638,7 +1628,7 @@ mod tests {
             7,
         )
         .unwrap();
-        print_cert_row("empty", "", utils::pki::PEER_REFRESH_THRESHOLD_DAYS).unwrap();
+        print_cert_row("empty", "", pki::PEER_REFRESH_THRESHOLD_DAYS).unwrap();
     }
 
     // ── DB-backed CLI command handlers ────────────────────────────────────────
@@ -1819,17 +1809,17 @@ mod tests {
     }
 
     fn join_fixture() -> (tempfile::TempDir, tempfile::TempDir) {
-        utils::tls::ensure_crypto_provider();
+        pki::tls::ensure_crypto_provider();
         let home = tempfile::tempdir().unwrap();
         drop(set_home(home.path()));
         drop(system::host_identity::init(home.path()));
         let inviter = tempfile::tempdir().unwrap();
-        utils::pki::init_mesh_ca(inviter.path(), "inviter-host").unwrap();
+        pki::init_mesh_ca(inviter.path(), "inviter-host").unwrap();
         (home, inviter)
     }
 
     fn inviter_ca_pem(inviter: &tempfile::TempDir) -> String {
-        std::fs::read_to_string(utils::pki::mesh_ca_cert_path(inviter.path())).unwrap()
+        std::fs::read_to_string(pki::mesh_ca_cert_path(inviter.path())).unwrap()
     }
 
     #[serial_test::serial(env)]
@@ -1915,7 +1905,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home = set_home(home.path());
         cmd_mesh_cert_status().unwrap();
-        assert!(!utils::pki::mesh_ca_cert_path(&pki_dir()).exists());
+        assert!(!pki::mesh_ca_cert_path(&pki_dir()).exists());
     }
 
     // ── cmd_mesh_ca_rotate — missing-CA-key guard (post-range, pre-rotate) ──────
@@ -2148,24 +2138,24 @@ mod tests {
                     continue;
                 };
                 let req: Request = serde_json::from_slice(&raw).unwrap();
-                let env: utils::pki::SignedEnvelope =
+                let env: pki::SignedEnvelope =
                     serde_json::from_value(req.params.clone().unwrap()).unwrap();
                 let payload: serde_json::Value = serde_json::from_str(&env.payload).unwrap();
                 seen.lock().unwrap().push((req.method.clone(), payload));
                 let resp = if req.method == crate::bootstrap::MESH_CA_ATTEST_METHOD {
-                    let key = utils::pki::load_or_init_bootstrap_key(&pki).unwrap();
-                    let fp = utils::pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
+                    let key = pki::load_or_init_bootstrap_key(&pki).unwrap();
+                    let fp = pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
                     Response::ok(
                         req.id,
                         serde_json::json!({
-                            "mesh_ca_cert_pem": std::fs::read_to_string(utils::pki::mesh_ca_cert_path(&pki)).unwrap(),
-                            "attestation_b64": utils::pki::attest_bootstrap_fp(&pki, &fp).unwrap(),
+                            "mesh_ca_cert_pem": std::fs::read_to_string(pki::mesh_ca_cert_path(&pki)).unwrap(),
+                            "attestation_b64": pki::attest_bootstrap_fp(&pki, &fp).unwrap(),
                         }),
                     )
                 } else {
                     Response::err(
                         req.id,
-                        utils::jsonrpc::ErrorObject::internal("stop after request-offer"),
+                        wire::jsonrpc::ErrorObject::internal("stop after request-offer"),
                     )
                 };
                 write_frame(&mut tls, &serde_json::to_vec(&resp).unwrap())
@@ -2199,7 +2189,7 @@ mod tests {
         let (_home, inviter) = join_fixture();
         let ca_pem = inviter_ca_pem(&inviter);
         let (port, frames) = serve_fake_inviter(inviter.path().to_path_buf()).await;
-        let token = format!("secret-2.{}", utils::pki::mesh_ca_pin(&ca_pem).unwrap());
+        let token = format!("secret-2.{}", pki::mesh_ca_pin(&ca_pem).unwrap());
         let err = mesh_join_core("127.0.0.1", Some(port), None, &token)
             .await
             .err()
@@ -2305,13 +2295,13 @@ mod tests {
     #[tokio::test]
     async fn tracked_dial_refuses_a_peer_answering_with_another_identity() {
         // Fails only when another test already installed one.
-        utils::tls::ensure_crypto_provider();
+        pki::tls::ensure_crypto_provider();
         let home = tempfile::tempdir().unwrap();
         let _home = set_home(home.path());
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
             let pki = pki_dir();
-            utils::pki::init_mesh_ca(&pki, "system-y").unwrap();
+            pki::init_mesh_ca(&pki, "system-y").unwrap();
             let acceptor = crate::mesh_listener::build_acceptor(&pki).unwrap();
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let port = listener.local_addr().unwrap().port();
@@ -2342,7 +2332,7 @@ mod tests {
         let (_home, inviter) = join_fixture();
         let ca_pem = inviter_ca_pem(&inviter);
         let (port, frames) = serve_fake_inviter(inviter.path().to_path_buf()).await;
-        let token = format!("secret-3.{}", utils::pki::mesh_ca_pin(&ca_pem).unwrap());
+        let token = format!("secret-3.{}", pki::mesh_ca_pin(&ca_pem).unwrap());
         let err = mesh_join_core("127.0.0.1", Some(port), Some("fp-other"), &token)
             .await
             .err()
@@ -2361,7 +2351,7 @@ mod tests {
     fn a_demoted_holder_that_kept_its_key_is_excluded_from_rotation() {
         let dir = tempfile::tempdir().unwrap();
         let pki = dir.path().join("pki");
-        utils::pki::init_mesh_ca(&pki, "holder").unwrap();
+        pki::init_mesh_ca(&pki, "holder").unwrap();
         let conn = db::open_unencrypted(&dir.path().join("orca.db")).unwrap();
         let row = |id: &str| pdb::PeerRow {
             peer_id: id.into(),
@@ -2390,7 +2380,7 @@ mod tests {
     #[serial_test::serial(env)]
     #[tokio::test]
     async fn rejoin_drops_local_membership_then_joins_through_the_holder() {
-        utils::tls::ensure_crypto_provider();
+        pki::tls::ensure_crypto_provider();
         let home = tempfile::tempdir().unwrap();
         let _home = set_home(home.path());
         drop(system::host_identity::init(home.path()));
@@ -2418,11 +2408,10 @@ mod tests {
             );
 
             let inviter = tempfile::tempdir().unwrap();
-            utils::pki::init_mesh_ca(inviter.path(), "inviter-host").unwrap();
-            let ca_pem =
-                std::fs::read_to_string(utils::pki::mesh_ca_cert_path(inviter.path())).unwrap();
+            pki::init_mesh_ca(inviter.path(), "inviter-host").unwrap();
+            let ca_pem = std::fs::read_to_string(pki::mesh_ca_cert_path(inviter.path())).unwrap();
             let (port, frames) = serve_fake_inviter(inviter.path().to_path_buf()).await;
-            let token = format!("secret-3.{}", utils::pki::mesh_ca_pin(&ca_pem).unwrap());
+            let token = format!("secret-3.{}", pki::mesh_ca_pin(&ca_pem).unwrap());
             let err = rejoin("127.0.0.1", Some(port), &token).await.err().unwrap();
             assert!(
                 format!("{err:#}").contains("stop after request-offer"),
@@ -2439,10 +2428,10 @@ mod tests {
     async fn mesh_join_core_dials_through_when_the_inviter_fp_matches() {
         let (_home, inviter) = join_fixture();
         let ca_pem = inviter_ca_pem(&inviter);
-        let key = utils::pki::load_or_init_bootstrap_key(inviter.path()).unwrap();
-        let fp = utils::pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
+        let key = pki::load_or_init_bootstrap_key(inviter.path()).unwrap();
+        let fp = pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
         let (port, frames) = serve_fake_inviter(inviter.path().to_path_buf()).await;
-        let token = format!("secret-3.{}", utils::pki::mesh_ca_pin(&ca_pem).unwrap());
+        let token = format!("secret-3.{}", pki::mesh_ca_pin(&ca_pem).unwrap());
         let err = mesh_join_core("127.0.0.1", Some(port), Some(&fp), &token)
             .await
             .err()
@@ -2457,14 +2446,14 @@ mod tests {
     #[serial_test::serial(env)]
     #[tokio::test]
     async fn replicate_ca_key_refuses_another_identity_before_sending_the_key() {
-        utils::tls::ensure_crypto_provider();
+        pki::tls::ensure_crypto_provider();
         let home = tempfile::tempdir().unwrap();
         let _home = set_home(home.path());
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
             let pki = pki_dir();
-            utils::pki::init_mesh_ca(&pki, "system-y").unwrap();
-            assert!(utils::pki::has_mesh_ca_key(&pki));
+            pki::init_mesh_ca(&pki, "system-y").unwrap();
+            assert!(pki::has_mesh_ca_key(&pki));
             let conn = db::open_default().unwrap();
             pdb::set_secure(&conn, true).unwrap();
             crate::trust_registry::grant(&conn, &pki, "system-x").unwrap();

@@ -73,11 +73,6 @@ const PULL_INTERVAL: Duration = Duration::from_secs(30);
 const INITIAL_DELAY: Duration = Duration::from_secs(3);
 const PUSH_COALESCE_WINDOW: Duration = Duration::from_millis(50);
 
-/// Divergence backoff bounds (poison-row storms). Arms when a peer we *can* reach
-/// keeps failing to converge after a fetch+merge (a poison row — a UNIQUE clash,
-/// a key mismatch — keeps an entity's root mismatched), so we don't re-fetch its
-/// whole bundle every tick. Reachability (connect/transport failure) is a
-/// separate concern — the shared `utils::reachability` gate in [`sync_now`].
 const STUCK_BACKOFF_BASE: Duration = Duration::from_secs(30);
 const STUCK_BACKOFF_MAX: Duration = Duration::from_mins(10);
 
@@ -290,8 +285,8 @@ fn gate_skip_reason(p: &TransportPeer, forced: bool, started: Instant) -> Option
     if p.pinned_fp.is_none() {
         return Some("no pinned bootstrap pubkey_fp".into());
     }
-    if !forced && !utils::reachability::should_dial(&p.peer_id, started) {
-        let retry = utils::reachability::reachability(&p.peer_id).map_or("unreachable", |s| {
+    if !forced && !crate::reachability::should_dial(&p.peer_id, started) {
+        let retry = crate::reachability::reachability(&p.peer_id).map_or("unreachable", |s| {
             if s.dormant() {
                 "dormant"
             } else {
@@ -315,8 +310,8 @@ fn unreachable_outcome(
     if forced {
         return SyncOutcome::Failed(format!("fetch_roots: {e:#}"));
     }
-    let _outcome = utils::reachability::record_probe(&p.peer_id, false, started);
-    let fails = utils::reachability::reachability(&p.peer_id).map_or(1, |s| s.consecutive_failures);
+    let _outcome = crate::reachability::record_probe(&p.peer_id, false, started);
+    let fails = crate::reachability::reachability(&p.peer_id).map_or(1, |s| s.consecutive_failures);
     if fails <= 1 {
         warn!(
             "[replicate.pull] {} unreachable ({e:#}) — backing off",
@@ -362,8 +357,8 @@ async fn sync_peer(
         Ok(r) => r,
         Err(e) => return Ok(unreachable_outcome(p, forced, started, &e)),
     };
-    if utils::reachability::record_probe(&p.peer_id, true, started).became_reachable {
-        utils::reachability::notify_reachable(&p.peer_id);
+    if crate::reachability::record_probe(&p.peer_id, true, started).became_reachable {
+        crate::reachability::notify_reachable(&p.peer_id);
     }
     if *local_roots == remote_roots {
         clear_backoff(&p.peer_id);
@@ -425,7 +420,7 @@ pub async fn push_now() -> Result<()> {
         // permanently-offline one (e.g. a sleeping edge node) — rebuilding TLS
         // state per failed dial. That busy-retry is the #386 churn / RSS climb.
         // A recovered peer is caught up by the periodic sync_now mutual-push.
-        if !utils::reachability::should_dial(&p.peer_id, now) {
+        if !crate::reachability::should_dial(&p.peer_id, now) {
             continue;
         }
         let t = Arc::clone(&t);
@@ -445,7 +440,7 @@ pub async fn push_now() -> Result<()> {
                     false
                 }
             };
-            let _outcome = utils::reachability::record_probe(&p.peer_id, ok, now);
+            let _outcome = crate::reachability::record_probe(&p.peer_id, ok, now);
         }));
     }
     for h in handles {
@@ -644,7 +639,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clear();
-        utils::reachability::retain_only(&std::collections::HashSet::new());
+        crate::reachability::retain_only(&std::collections::HashSet::new());
         // Recover from any prior-test panic that left the slot Mutex poisoned.
         let slot = current_slot();
         {
@@ -865,10 +860,10 @@ mod tests {
             // Dormant (unambiguously not dial-eligible); "alive" stays untouched.
             let now = Instant::now();
             for _ in 0..5 {
-                let _outcome = utils::reachability::record_probe("dead", false, now);
+                let _outcome = crate::reachability::record_probe("dead", false, now);
             }
             assert!(
-                !utils::reachability::should_dial("dead", now),
+                !crate::reachability::should_dial("dead", now),
                 "precondition: dormant peer must not be dial-eligible"
             );
             push_now().await.unwrap();
@@ -901,7 +896,7 @@ mod tests {
             // Seed INSIDE the body — with_engine clears the shared table at setup.
             // A fresh, never-probed peer is dial-eligible.
             assert!(
-                utils::reachability::should_dial("edge", Instant::now()),
+                crate::reachability::should_dial("edge", Instant::now()),
                 "precondition: a fresh push-only peer is dialable"
             );
             // One failing push_now must attempt the peer once and record the miss.
@@ -915,7 +910,7 @@ mod tests {
             // now suppresses the peer — proving push_now called record_probe.
             let later = Instant::now() + Duration::from_secs(1);
             assert!(
-                !utils::reachability::should_dial("edge", later),
+                !crate::reachability::should_dial("edge", later),
                 "push_now must record the failure so the reachability gate fires"
             );
             // A subsequent push_now inside the backoff window skips the peer.

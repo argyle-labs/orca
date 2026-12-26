@@ -11,7 +11,7 @@ path = "src/lib.rs"
 
 [features]
 default = ["http", "config"]
-http = ["dep:reqwest", "utils/http"]
+http = ["dep:reqwest", "dep:net"]
 config = ["dep:toml"]
 # Exposes `db::testing::test_conn` (an in-memory schema+migrations connection)
 # to downstream crates' test binaries. Enabled by domain crates that own query
@@ -27,7 +27,9 @@ plugin-abi = { workspace = true }
 # hash/id/path/reachability/route/time/url — is ungated. `utils`' `full` default
 # pulled yaml/toml/xml/git/http, and feature unification pushed that onto every
 # thin plugin through `contract`, undoing #606. Measured on proxmox at v0.2.1-rc.3.
-utils = { workspace = true, features = ["rt", "pki", "state"] }
+utils = { workspace = true }
+pki = { workspace = true }
+net = { workspace = true, optional = true }
 contract = { workspace = true, default-features = true }
 derive = { workspace = true }
 derive-resource = { workspace = true }

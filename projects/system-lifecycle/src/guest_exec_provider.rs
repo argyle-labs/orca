@@ -412,10 +412,8 @@ impl std::fmt::Debug for GuestWriteFileArgs {
 /// healthy. Unknown extensions pass through untouched; `allow_unparseable` is the
 /// logged opt-out for repairing an already-broken file.
 fn check_contents_parse(path: &str, contents: &[u8], allow_unparseable: bool) -> Result<()> {
-    // The decision itself is shared (`utils::config_format::guard`) so the
-    // local-file write path gets the same guard rather than its own near-copy.
     if let Some(overridden) =
-        utils::config_format::guard(Path::new(path), contents, allow_unparseable)?
+        files::config_format::guard(Path::new(path), contents, allow_unparseable)?
     {
         tracing::warn!(
             path,
@@ -635,7 +633,7 @@ mod tests {
             Some("Package: openssl\nVersion: 3.0.15\n")
         );
         assert!(out.apk_installed.is_none(), "{out:?}");
-        assert_eq!(out.rpm_packages.as_deref(), Some(utils::scrub::REDACTED));
+        assert_eq!(out.rpm_packages.as_deref(), Some(scrub::REDACTED));
         assert_eq!(out.os_release.as_deref(), Some("ID=debian\n"));
         assert!(!out.truncated);
     }

@@ -37,7 +37,7 @@ pub fn generate(specs_dir: &Path, out_dir: &Path, flavor: &str) -> Result<()> {
     let spec: OpenApiDoc = if raw.trim_start().starts_with('{') {
         serde_json::from_str(&raw).with_context(|| format!("parse {flavor} as JSON"))?
     } else {
-        utils::yaml::from_str(&raw).with_context(|| format!("parse {flavor} as YAML"))?
+        wire::yaml::from_str(&raw).with_context(|| format!("parse {flavor} as YAML"))?
     };
 
     let defs = spec

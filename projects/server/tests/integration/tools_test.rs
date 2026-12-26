@@ -5,7 +5,7 @@ use utils::json::JsonRpcValue;
 use ::model::tools::bash::BashPermissions;
 use agents::embedded::{list_embedded_agents, load_agent_prompt};
 use files::ops;
-use utils::search;
+use model::search;
 
 // These tests verify the tool implementations work correctly.
 // They use real filesystem operations via the tempfile crate (no race conditions).

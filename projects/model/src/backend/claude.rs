@@ -4,10 +4,10 @@ use crate::types::{BackendResponse, StopReason};
 use anyhow::{Context, Result, bail};
 use colored::Colorize;
 use contract::ToolCall;
+use net::http::{Client, StreamResponse};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio_util::sync::CancellationToken;
-use utils::http::{Client, StreamResponse};
 
 #[derive(Debug, Serialize)]
 struct MessagesRequest<'a, M, T> {
@@ -115,7 +115,7 @@ impl ClaudeBackend {
     pub fn new(api_key: impl Into<String>, model: impl Into<String>) -> Self {
         crate::ensure_crypto_provider();
         Self {
-            client: utils::http::shared().clone(),
+            client: net::http::shared().clone(),
             api_key: api_key.into(),
             model: model.into(),
         }

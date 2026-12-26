@@ -1,7 +1,7 @@
-use crate::json::UpstreamJson;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
+use utils::json::UpstreamJson;
 
 use futures_util::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -250,7 +250,7 @@ impl ClientBuilder {
 
     #[must_use]
     pub fn build(self) -> Client {
-        crate::tls::ensure_crypto_provider();
+        pki::tls::ensure_crypto_provider();
         Client {
             inner: Arc::new(Inner {
                 config: self.config,
@@ -280,7 +280,7 @@ pub fn shared() -> &'static Client {
 impl Client {
     #[must_use]
     pub fn new() -> Self {
-        crate::tls::ensure_crypto_provider();
+        pki::tls::ensure_crypto_provider();
         Self::default()
     }
 
@@ -612,7 +612,7 @@ impl Inner {
     fn build_pool(&self, tls: Tls) -> Built {
         let cfg = &self.config;
         let built = std::panic::catch_unwind(|| {
-            crate::tls::ensure_crypto_provider();
+            pki::tls::ensure_crypto_provider();
             let mut b = reqwest::Client::builder()
                 // Redirects are followed in `RequestBuilder::dispatch`.
                 .redirect(reqwest::redirect::Policy::none())
@@ -1284,7 +1284,7 @@ impl Response {
 
 fn error_summary(body: &str) -> String {
     let cut = body.floor_char_boundary(256);
-    let scrubbed = crate::scrub::scrub_line(body.get(..cut).unwrap_or(body)).into_owned();
+    let scrubbed = scrub::scrub_line(body.get(..cut).unwrap_or(body)).into_owned();
     if cut < body.len() {
         format!("{scrubbed}…")
     } else {
@@ -2450,7 +2450,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, feature = "pki"))]
+#[cfg(test)]
 mod pin_tests {
     use super::*;
     use crate::tls_pin::Fingerprint;
@@ -2470,12 +2470,12 @@ mod pin_tests {
     }
 
     async fn tls_server() -> anyhow::Result<(String, Fingerprint)> {
-        let (der, signing_key) = crate::pki::self_signed_cert(vec!["localhost".into()])?;
+        let (der, signing_key) = pki::self_signed_cert(vec!["localhost".into()])?;
         let fp = Fingerprint::of_der(&der);
         let key = rustls::pki_types::PrivateKeyDer::Pkcs8(
             rustls::pki_types::PrivatePkcs8KeyDer::from(signing_key.serialize_der().to_vec()),
         );
-        let cfg = crate::tls::server_config(crate::tls::TlsVersions::Tls12And13)?
+        let cfg = pki::tls::server_config(pki::tls::TlsVersions::Tls12And13)?
             .with_no_client_auth()
             .with_single_cert(vec![der], key)?;
         let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(cfg));

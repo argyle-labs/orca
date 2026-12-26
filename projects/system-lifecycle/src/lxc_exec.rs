@@ -341,7 +341,7 @@ fn resolve_command(prog: &str) -> Result<&'static str, String> {
         ALLOWED_COMMANDS.iter().copied().find(|name| *name == prog)
     };
     found.ok_or_else(|| {
-        utils::refusal::deny(
+        contract::refusal::deny(
             "lxc-exec",
             &format!(
                 "refused command '{prog}': not on the lxc-exec allowlist ({})",
@@ -428,7 +428,7 @@ fn check_rpm(args: &[String]) -> Result<(), String> {
     {
         ["-qa"] => Ok(()),
         ["-qa", "--qf", format] if *format == RPM_QA_FORMAT => Ok(()),
-        _ => Err(utils::refusal::deny(
+        _ => Err(contract::refusal::deny(
             "lxc-exec",
             &format!(
                 "refused rpm {}: only `rpm -qa` (optionally with the package-list --qf) is allowed",
@@ -503,7 +503,7 @@ fn check_rc_service(args: &[String]) -> Result<(), String> {
         [] if listing => Ok(()),
         [service] if is_rc_name(service) && !listing => Ok(()),
         [service, action] if is_rc_name(service) && RC_SERVICE_ACTIONS.contains(action) => Ok(()),
-        _ => Err(utils::refusal::deny(
+        _ => Err(contract::refusal::deny(
             "lxc-exec",
             &format!(
                 "refused rc-service {}: needs <service> <{}>",
@@ -601,7 +601,7 @@ fn check_find(args: &[String]) -> Result<(), String> {
 
 fn check_update(prog: &str, args: &[String]) -> Result<(), String> {
     if prog != COMMUNITY_UPDATER {
-        return Err(utils::refusal::deny(
+        return Err(contract::refusal::deny(
             "lxc-exec",
             &format!("refused command '{prog}': the updater runs only as {COMMUNITY_UPDATER}"),
         ));
@@ -854,7 +854,7 @@ fn validate_push_path(path: &str) -> Result<(), String> {
     if !PUSH_ALLOWED_PREFIXES.iter().any(|p| path.starts_with(p))
         && !PUSH_ALLOWED_FILES.contains(&path)
     {
-        return Err(utils::refusal::deny(
+        return Err(contract::refusal::deny(
             "lxc-push",
             &format!(
                 "guest path '{path}' is outside the lxc-push allowlist ({})",

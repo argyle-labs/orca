@@ -571,25 +571,22 @@ fn load_rest_tls(pki_dir: &std::path::Path) -> Result<RustlsConfig> {
     // Auto-init on first boot: previously this returned a hard error if the
     // user hadn't run `orca install` yet, which also broke the daemon test
     // harness (fresh HOME, no PKI). Init is idempotent and cheap.
-    if !utils::pki::ca_cert_path(pki_dir).exists()
-        || !utils::pki::server_cert_path(pki_dir).exists()
-    {
-        utils::pki::init(pki_dir).context("auto-init core PKI for REST TLS")?;
+    if !pki::ca_cert_path(pki_dir).exists() || !pki::server_cert_path(pki_dir).exists() {
+        pki::init(pki_dir).context("auto-init core PKI for REST TLS")?;
     } else {
         // Pre-upgrade certs only had `core.orca.local` as SAN. Browsers
         // won't store cookies for `https://localhost:…` with a mismatched
         // hostname even after bypassing the self-signed-CA warning. Detect
         // and re-issue automatically so the daemon fixes itself on restart.
-        let cert_pem =
-            std::fs::read_to_string(utils::pki::server_cert_path(pki_dir)).unwrap_or_default();
-        if !utils::pki::rest_server_cert_has_localhost_san(&cert_pem) {
-            utils::pki::refresh_rest_server_cert(pki_dir)
+        let cert_pem = std::fs::read_to_string(pki::server_cert_path(pki_dir)).unwrap_or_default();
+        if !pki::rest_server_cert_has_localhost_san(&cert_pem) {
+            pki::refresh_rest_server_cert(pki_dir)
                 .context("refresh REST server cert to add localhost SAN")?;
             info!("[pki] REST server cert refreshed — localhost SAN added");
-        } else if !utils::pki::rest_server_cert_is_browser_compatible(&cert_pem) {
+        } else if !pki::rest_server_cert_is_browser_compatible(&cert_pem) {
             // Pre-rc.9 cert used an Ed25519 leaf key. Firefox/Chrome reject
             // Ed25519 in TLS server auth — re-issue with ECDSA P-256.
-            utils::pki::refresh_rest_server_cert(pki_dir)
+            pki::refresh_rest_server_cert(pki_dir)
                 .context("refresh REST server cert to ECDSA P-256 for browser compatibility")?;
             info!("[pki] REST server cert refreshed — Ed25519 → ECDSA P-256 (browser TLS)");
         }
@@ -600,12 +597,12 @@ fn load_rest_tls(pki_dir: &std::path::Path) -> Result<RustlsConfig> {
 }
 
 fn rest_server_config(pki_dir: &std::path::Path) -> Result<rustls::ServerConfig> {
-    let bundle = utils::pki::load_server(pki_dir).context("load REST TLS bundle")?;
-    let certified = utils::pki::certified_key(&bundle.cert_pem, &bundle.key_pem)
+    let bundle = pki::load_server(pki_dir).context("load REST TLS bundle")?;
+    let certified = pki::certified_key(&bundle.cert_pem, &bundle.key_pem)
         .context("build rustls config from core server cert + key")?;
-    let mut config = utils::tls::server_config(utils::tls::TlsVersions::Tls13)?
+    let mut config = pki::tls::server_config(pki::tls::TlsVersions::Tls13)?
         .with_no_client_auth()
-        .with_cert_resolver(utils::pki::single_cert_resolver(certified));
+        .with_cert_resolver(pki::single_cert_resolver(certified));
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(config)
 }
@@ -1189,16 +1186,6 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path, env: &contract::config::O
     drop(mesh::exec::spawn_liveness_refresher());
     info!("[mesh] liveness refresher armed");
 
-    // Mesh TCP+mTLS accept loop on `db::ports::mesh_port()` (default 12002).
-    //
-    // Always spawn — the BOOTSTRAP SNI path
-    // (`utils::pki::MESH_BOOTSTRAP_SAN`) is how unpaired hosts receive
-    // incoming offers and accept pairing. Gating on `mesh_server_cert`
-    // pairing can never start). `build_acceptor` materializes the
-    // bootstrap cert eagerly, and `HotReloadResolver` returns `None` for
-    // `MESH_SERVER_SAN` until the mesh server cert lands on disk — so
-    // paired-peer handshakes are correctly refused on unpaired hosts
-    // without blocking the bootstrap path.
     match mesh::mesh_listener::spawn(pki_dir).await {
         Ok(handle) => {
             info!("[mesh] mesh listener up on :{}", db::ports::mesh_port());
@@ -1228,7 +1215,7 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path, env: &contract::config::O
     // unreachable/dormant back to reachable, force an unthrottled replicate sync
     // with that peer and a roster re-sync so it receives everything it missed
     // while down. Runs on a detached task so the reporting loop isn't blocked.
-    utils::reachability::set_on_peer_reachable(|peer_id| {
+    db::reachability::set_on_peer_reachable(|peer_id| {
         let peer = peer_id.to_owned();
         tokio::spawn(async move {
             info!("[reachability] {peer} back — forcing catch-up sync");
@@ -1738,7 +1725,7 @@ async fn proxy_http(req: axum::extract::Request, origin: String) -> axum::respon
         .to_owned();
     let url = format!("{origin}{path_and_query}");
 
-    let Ok(mut rb) = utils::http::shared().request_str(req.method().as_str(), &url) else {
+    let Ok(mut rb) = net::http::shared().request_str(req.method().as_str(), &url) else {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     };
     // Relay 30x to the browser; following would forward its cookies and
@@ -3425,7 +3412,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         // Fresh dir: no CA/server cert present yet.
         assert!(
-            !utils::pki::ca_cert_path(&dir).exists(),
+            !pki::ca_cert_path(&dir).exists(),
             "precondition: CA cert must be absent on a fresh dir"
         );
         let first = load_rest_tls(&dir);
@@ -3436,11 +3423,11 @@ mod tests {
         );
         // Behavioral side effect: init materialized the CA + server cert on disk.
         assert!(
-            utils::pki::ca_cert_path(&dir).exists(),
+            pki::ca_cert_path(&dir).exists(),
             "auto-init must create the CA cert"
         );
         assert!(
-            utils::pki::server_cert_path(&dir).exists(),
+            pki::server_cert_path(&dir).exists(),
             "auto-init must create the server cert"
         );
         // Second call: certs now exist → the else (reuse/refresh-check) branch.
@@ -3456,7 +3443,7 @@ mod tests {
             .iter()
             .map(|g| g.name())
             .collect();
-        let orca: Vec<_> = utils::tls::crypto_provider()
+        let orca: Vec<_> = pki::tls::crypto_provider()
             .kx_groups
             .iter()
             .map(|g| g.name())
@@ -3468,17 +3455,16 @@ mod tests {
     #[test]
     fn the_rest_listener_refuses_a_tls12_only_client() {
         let dir = tempfile::tempdir().unwrap();
-        utils::pki::init(dir.path()).unwrap();
+        pki::init(dir.path()).unwrap();
         let server_cfg = rest_server_config(dir.path()).unwrap();
         let mut roots = rustls::RootCertStore::empty();
         for der in
-            utils::pki::parse_cert_chain(&utils::pki::load_server(dir.path()).unwrap().ca_cert_pem)
-                .unwrap()
+            pki::parse_cert_chain(&pki::load_server(dir.path()).unwrap().ca_cert_pem).unwrap()
         {
             roots.add(der).unwrap();
         }
         let client_cfg =
-            rustls::ClientConfig::builder_with_provider(Arc::new(utils::tls::crypto_provider()))
+            rustls::ClientConfig::builder_with_provider(Arc::new(pki::tls::crypto_provider()))
                 .with_protocol_versions(&[&rustls::version::TLS12])
                 .unwrap()
                 .with_root_certificates(roots)

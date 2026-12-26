@@ -457,7 +457,7 @@ fn peer_health(mut report: HealthReport, id: &SystemId) -> HealthReport {
 }
 
 fn unreachable_row(id: &SystemId, host: &str, error: String) -> MeshHealthRow {
-    let remedy = if utils::reachability::is_asleep(id.as_str()) {
+    let remedy = if db::reachability::is_asleep(id.as_str()) {
         contract::Remedy::new("system.asleep", format!("{host} is asleep"))
             .cause(error.clone())
             .action(contract::Remediation::Automatic {
@@ -1051,9 +1051,9 @@ mod tests {
         let awake = unreachable_row(&id, "nap", "timed out".into());
         assert_eq!(awake.remedies[0].id, "system.unreachable");
         assert_eq!(awake.remedies[0].cause.as_deref(), Some("timed out"));
-        utils::reachability::mark_asleep(id.as_str(), std::time::Instant::now());
+        db::reachability::mark_asleep(id.as_str(), std::time::Instant::now());
         let asleep = unreachable_row(&id, "nap", "asleep".into());
-        utils::reachability::remove(id.as_str());
+        db::reachability::remove(id.as_str());
         assert_eq!(asleep.remedies[0].id, "system.asleep");
         assert!(matches!(
             &asleep.remedies[0].actions[0],

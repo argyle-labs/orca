@@ -1,7 +1,7 @@
-use crate::time::Timestamp;
 use anyhow::{Context, Result};
 use croner::Cron;
 use croner::parser::{CronParser, Seconds};
+use utils::time::Timestamp;
 
 /// A parsed cron schedule. Accepts both 5-field Unix cron (`"0 3 * * *"`) and
 /// the 6-field seconds form (`"0 0 3 * * *"`); a 5-field expression is treated
@@ -25,9 +25,9 @@ impl Schedule {
     /// further occurrences.
     pub fn next_after(&self, after: Timestamp) -> Option<Timestamp> {
         self.0
-            .find_next_occurrence(&after.inner()?, false)
+            .find_next_occurrence(&after.to_chrono()?, false)
             .ok()
-            .and_then(Timestamp::from_inner)
+            .and_then(Timestamp::from_chrono)
     }
 
     /// The next firing strictly after the current instant.

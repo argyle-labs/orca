@@ -12,13 +12,14 @@ pub mod llm;
 pub mod local;
 pub mod models;
 pub mod resolve;
+pub mod search;
 pub mod tools;
 pub mod types;
 
 /// Install ring as the rustls process-default crypto provider.
 ///
 pub fn ensure_crypto_provider() {
-    utils::tls::ensure_crypto_provider();
+    pki::tls::ensure_crypto_provider();
 }
 
 pub use backend::{

@@ -23,6 +23,7 @@
 use derive_tool::orca_tool;
 use plugin_toolkit::deploy_target::{
     self, DeployCapability, DeployOutcome, DeployTarget, Runtime, TargetKind,
+    publish::RoutesPublish,
 };
 use plugin_toolkit::service::{
     self, BackupArtifact, Route, Routes, ServiceProvider, ServiceStatus, parse_runtime,
@@ -453,7 +454,7 @@ async fn service_create(
                     }
                 };
                 if spec.loopback_publish {
-                    let twins = utils::publish::loopback_twins(&spec.ports)?;
+                    let twins = deploy_target::publish::loopback_twins(&spec.ports)?;
                     spec.ports.extend(twins);
                 }
                 spec.validate_for_target(&target.data_roots())?;
@@ -523,7 +524,7 @@ fn deploy_list(_args: DeployListArgs, _ctx: &contract::ToolCtx) -> DeployListOut
             host: t.id.host,
             runtime: t.id.runtime,
             kind: t.id.kind,
-            endpoint: utils::http::redact_url(&t.endpoint),
+            endpoint: net::http::redact_url(&t.endpoint),
             capabilities: t.capabilities,
             data_roots: t.data_roots,
         })

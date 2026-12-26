@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 pub(super) struct OpenAiEndpoint<'a> {
-    pub client: &'a utils::http::Client,
+    pub client: &'a net::http::Client,
     pub base_url: &'a str,
     pub model: &'a str,
     pub label: &'a str,
@@ -16,7 +16,7 @@ pub(super) async fn open_chat_stream(
     endpoint: OpenAiEndpoint<'_>,
     prompt: super::Prompt<'_>,
     temperature: Option<f32>,
-) -> anyhow::Result<utils::http::StreamResponse> {
+) -> anyhow::Result<net::http::StreamResponse> {
     use anyhow::Context;
     let body = chat_request(endpoint.model, prompt, temperature);
     let url = utils::url::join(endpoint.base_url, "v1/chat/completions");
@@ -221,7 +221,7 @@ pub(super) fn apply_finish_reason(result: &mut BackendResponse, reason: Option<&
 }
 
 pub(super) async fn drain_sse(
-    response: utils::http::StreamResponse,
+    response: net::http::StreamResponse,
     cancel: &tokio_util::sync::CancellationToken,
     output: &OutputSink,
     mut on_payload: impl FnMut(&str),

@@ -32,13 +32,13 @@ impl Fingerprint {
 
     #[must_use]
     pub fn of_der(der: &[u8]) -> Self {
-        Self(crate::hash::sha256(der))
+        Self(utils::hash::sha256(der))
     }
 }
 
 impl fmt::Display for Fingerprint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&crate::hash::hex_encode(&self.0))
+        f.write_str(&utils::hash::hex_encode(&self.0))
     }
 }
 
@@ -144,23 +144,19 @@ impl ServerCertVerifier for PinVerifier {
 }
 
 pub fn pinned_client_config(pin: Fingerprint) -> Result<rustls::ClientConfig, rustls::Error> {
-    let verifier = Arc::new(PinVerifier::new(pin, &crate::tls::crypto_provider()));
-    Ok(
-        crate::tls::client_config(crate::tls::TlsVersions::Tls12And13)?
-            .dangerous()
-            .with_custom_certificate_verifier(verifier)
-            .with_no_client_auth(),
-    )
+    let verifier = Arc::new(PinVerifier::new(pin, &pki::tls::crypto_provider()));
+    Ok(pki::tls::client_config(pki::tls::TlsVersions::Tls12And13)?
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth())
 }
 
-#[cfg(all(test, feature = "pki"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
     fn self_signed() -> anyhow::Result<Vec<u8>> {
-        Ok(crate::pki::self_signed_cert(vec!["pin.test".into()])?
-            .0
-            .to_vec())
+        Ok(pki::self_signed_cert(vec!["pin.test".into()])?.0.to_vec())
     }
 
     fn verify(v: &PinVerifier, der: &[u8]) -> Result<ServerCertVerified, rustls::Error> {
@@ -195,7 +191,7 @@ mod tests {
     #[test]
     fn verifier_accepts_only_the_pinned_certificate() -> anyhow::Result<()> {
         let der = self_signed()?;
-        let provider = crate::tls::crypto_provider();
+        let provider = pki::tls::crypto_provider();
         let v = PinVerifier::new(Fingerprint::of_der(&der), &provider);
         assert!(verify(&v, &der).is_ok());
         let err = verify(&v, &self_signed()?).unwrap_err();

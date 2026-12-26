@@ -3,7 +3,7 @@ use utils::json::JsonRpcValue;
 
 pub fn bool_lenient<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
     let v = JsonRpcValue::deserialize(d)?;
-    ::utils::json_wire::bool_ish(&v)
+    ::wire::json_wire::bool_ish(&v)
         .ok_or_else(|| D::Error::custom(format!("expected a boolean-ish value, got {v}")))
 }
 
@@ -12,7 +12,7 @@ pub fn opt_bool_lenient<'de, D: Deserializer<'de>>(d: D) -> Result<Option<bool>,
     if v.is_null() {
         return Ok(None);
     }
-    ::utils::json_wire::bool_ish(&v)
+    ::wire::json_wire::bool_ish(&v)
         .map(Some)
         .ok_or_else(|| D::Error::custom(format!("expected a boolean-ish value, got {v}")))
 }
@@ -21,7 +21,7 @@ pub fn opt_bool_lenient<'de, D: Deserializer<'de>>(d: D) -> Result<Option<bool>,
 /// Errors only when the value can't be read as a number at all.
 pub fn f64_lenient<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
     let v = JsonRpcValue::deserialize(d)?;
-    ::utils::json_wire::number_ish(&v)
+    ::wire::json_wire::number_ish(&v)
         .ok_or_else(|| D::Error::custom(format!("expected a number-ish value, got {v}")))
 }
 
@@ -30,7 +30,7 @@ pub fn opt_f64_lenient<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D
     if v.is_null() {
         return Ok(None);
     }
-    ::utils::json_wire::number_ish(&v)
+    ::wire::json_wire::number_ish(&v)
         .map(Some)
         .ok_or_else(|| D::Error::custom(format!("expected a number-ish value, got {v}")))
 }

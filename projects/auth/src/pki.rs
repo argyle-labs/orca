@@ -4,9 +4,9 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use ::pki::{self as sdk_pki, Capability};
 use derive_tool::orca_tool;
 use std::path::PathBuf;
-use utils::pki::{self as sdk_pki, Capability};
 
 fn pki_dir() -> PathBuf {
     // Canonical resolver (honors $ORCA_HOME); was dirs::home_dir() which ignored it.

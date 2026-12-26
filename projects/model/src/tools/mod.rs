@@ -1,13 +1,13 @@
 pub mod bash;
 
 use crate::backend::{OutputSink, stdout_sink};
+use crate::search;
 use anyhow::Result;
 use bash::BashPermissions;
 use contract::{ToolDef, ToolResult};
 use files::ops;
 use serde_json::json;
 use utils::json::JsonRpcValue;
-use utils::search;
 
 pub struct ToolRegistry {
     pub permissions: BashPermissions,

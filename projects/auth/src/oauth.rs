@@ -100,7 +100,7 @@ pub async fn cmd_oauth_github(env: &contract::config::OrcaEnv) -> Result<()> {
         .clone()
         .context("GITHUB_OAUTH_CLIENT_ID not set — add to .env.orca.tpl and 1Password")?;
 
-    let client = utils::http::shared();
+    let client = net::http::shared();
 
     let resp: DeviceCodeResponse = client
         .post("https://github.com/login/device/code")
@@ -222,7 +222,7 @@ pub async fn cmd_oauth_atlassian(env: &contract::config::OrcaEnv) -> Result<()> 
 
     let code = receive_callback(&listener, &state)?;
 
-    let token_resp: AtlassianTokenResponse = utils::http::shared()
+    let token_resp: AtlassianTokenResponse = net::http::shared()
         .post(ATLASSIAN_TOKEN_URL)
         .form(vec![
             ("grant_type".into(), "authorization_code".into()),

@@ -31,7 +31,7 @@ path = "src/lib.rs"
 [features]
 default = ["full"]
 full = ["in-process"]
-in-process = ["dep:tokio", "utils/reactor", "utils/scrub_text"]
+in-process = ["dep:tokio"]
 
 [dependencies]
 # Light core only (`utils::{encoding,route,scrub}` — the sole modules this crate uses).
@@ -39,6 +39,7 @@ in-process = ["dep:tokio", "utils/reactor", "utils/scrub_text"]
 # reached by every thin plugin through `plugin-toolkit`, so taking defaults here
 # was the dominant path that made a thin plugin link an XML parser.
 utils = { workspace = true }
+scrub = { workspace = true }
 environment = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }
@@ -56,6 +57,10 @@ include_dir = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync", "time"], optional = true }
 
 [dev-dependencies]
+net = { workspace = true }
+tempfile = { workspace = true }
+tracing-subscriber = { workspace = true }
+uuid = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "test-util"] }
 utils = { workspace = true, features = ["test-scope"] }
 

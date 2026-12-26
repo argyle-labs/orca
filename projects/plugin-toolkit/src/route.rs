@@ -12,6 +12,7 @@
 //! primitive every `endpoint_resource!` plugin inherits — `routes` is a built-in
 //! column on every endpoint. See [[feedback-self-healing-is-mandatory]].
 
+pub use ::deploy_target::publish::RoutesPublish;
 pub use ::utils::route::{Route, Routes};
 
 #[cfg(any(feature = "http", feature = "delegated-http"))]
@@ -96,7 +97,7 @@ fn split_url(url: &str) -> Option<UrlParts> {
 
 #[cfg(feature = "http")]
 async fn probe(url: &str, insecure: bool) -> bool {
-    ::utils::route::probe_http(url, insecure).await
+    ::net::route_probe::probe_http(url, insecure).await
 }
 
 #[cfg(all(feature = "delegated-http", not(feature = "http")))]

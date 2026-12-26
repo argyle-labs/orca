@@ -1,4 +1,4 @@
-use crate::json::JsonSchemaDoc;
+use utils::json::JsonSchemaDoc;
 pub fn validate(
     value: &JsonSchemaDoc,
     schema: &JsonSchemaDoc,

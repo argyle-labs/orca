@@ -5,6 +5,7 @@
 //! from `fs` to `files` to free up `std::fs` collision and reflect the
 //! domain (typed file/root operations) rather than a primitive.
 
+pub mod config_format;
 pub mod confine;
 pub mod docs;
 pub mod embedded;

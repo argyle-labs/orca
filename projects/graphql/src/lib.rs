@@ -3,11 +3,11 @@ pub mod introspection;
 #[cfg(feature = "shopify")]
 pub mod shopify_proxy;
 
+#[cfg(feature = "http")]
+use net::http::{Client as HttpClient, HttpError};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use thiserror::Error;
-#[cfg(feature = "http")]
-use utils::http::{Client as HttpClient, HttpError};
 use utils::json::GraphqlValue;
 
 /// Standard GraphQL response envelope: `data` + optional `errors`.
@@ -57,7 +57,7 @@ impl Client {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            http: utils::http::shared().clone(),
+            http: net::http::shared().clone(),
         }
     }
 

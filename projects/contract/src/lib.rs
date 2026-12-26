@@ -14,14 +14,14 @@ pub fn render_invoke_error(err: &serde_json::Value) -> String {
         | serde_json::Value::Bool(_)
         | serde_json::Value::Number(_)
         | serde_json::Value::Array(_)
-        | serde_json::Value::Object(_)) => utils::scrub::redact_json(other.clone()).to_string(),
+        | serde_json::Value::Object(_)) => scrub::redact_json(other.clone()).to_string(),
     };
     redact_error_text(&text)
 }
 
 #[cfg(feature = "in-process")]
 fn redact_error_text(text: &str) -> String {
-    utils::scrub::redact_text(text)
+    scrub::redact_text(text)
 }
 
 #[cfg(not(feature = "in-process"))]
@@ -68,8 +68,7 @@ pub fn invoke_error_value(e: &anyhow::Error) -> serde_json::Value {
 )]
 pub fn invoke_error_kind(err: &serde_json::Value) -> Option<OrcaError> {
     let inner = err.get(ORCA_ERROR_ENVELOPE)?;
-    let mut oe: OrcaError =
-        serde_json::from_value(utils::scrub::redact_json(inner.clone())).ok()?;
+    let mut oe: OrcaError = serde_json::from_value(scrub::redact_json(inner.clone())).ok()?;
     oe.message = redact_error_text(&oe.message);
     oe.code = oe.code.as_deref().map(redact_error_text);
     oe.context = oe.context.as_deref().map(redact_error_text);
@@ -78,7 +77,7 @@ pub fn invoke_error_kind(err: &serde_json::Value) -> Option<OrcaError> {
             Some(context) => format!("{context}: {}", oe.message),
             None => oe.message.clone(),
         };
-        oe.message = utils::refusal::reason("plugin backend", &detail);
+        oe.message = refusal::reason("plugin backend", &detail);
     }
     Some(oe)
 }
@@ -93,6 +92,7 @@ pub mod json_any;
 
 /// Shared pagination primitive for every `*.list` verb (PageParams + Page<T>).
 pub mod paging;
+pub mod refusal;
 /// Structured way out of a blocked state (automatic op or manual steps).
 pub mod remediation;
 pub use remediation::{
@@ -152,7 +152,7 @@ mod render_invoke_error_tests {
         let back = crate::invoke_error_kind(&wire).expect("typed");
         assert_eq!(back.kind, crate::ErrorKind::Forbidden);
         assert!(back.message.contains("(ref "), "{}", back.message);
-        if !utils::refusal::detail_enabled() {
+        if !crate::refusal::detail_enabled() {
             assert!(!back.message.contains("admin"), "{}", back.message);
         }
     }

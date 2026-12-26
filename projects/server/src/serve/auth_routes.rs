@@ -242,7 +242,7 @@ fn invite_failure(throttle: &InviteThrottle, key: &str) -> Option<Response> {
 fn internal(subject: &str, e: impl std::fmt::Display) -> Response {
     err(
         StatusCode::INTERNAL_SERVER_ERROR,
-        &utils::refusal::internal_error(subject, &format!("{e:#}")),
+        &contract::refusal::internal_error(subject, &format!("{e:#}")),
     )
 }
 

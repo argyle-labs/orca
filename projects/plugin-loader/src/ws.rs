@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
+use net::http::redact_url;
 use plugin_toolkit::abi::{WsChunk, WsClose, WsOpen, WsPayload, WsRecv, WsSend};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
@@ -23,7 +24,6 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::protocol::{CloseFrame, WebSocketConfig};
 use tokio_tungstenite::tungstenite::{Bytes, Message};
 use tokio_tungstenite::{WebSocketStream, client_async_with_config};
-use utils::http::redact_url;
 
 use crate::capability::{cap_runtime, run_on_cap_runtime};
 
@@ -570,11 +570,9 @@ async fn connect(req: WsOpen, max_message: usize) -> Result<WebSocketStream<Box<
     Ok(ws)
 }
 
-/// The same trust policy as `utils::http`: platform roots, or no verification
-/// when the plugin asked for `insecure`.
 fn tls_config(insecure: bool) -> Result<Arc<rustls::ClientConfig>> {
     use rustls_platform_verifier::BuilderVerifierExt;
-    let builder = utils::tls::client_config(utils::tls::TlsVersions::Tls12And13)
+    let builder = pki::tls::client_config(pki::tls::TlsVersions::Tls12And13)
         .map_err(|e| anyhow!("ws.open: TLS versions: {e}"))?;
     let config = if insecure {
         builder
@@ -629,7 +627,7 @@ impl rustls::client::danger::ServerCertVerifier for AcceptAnyCert {
 }
 
 fn signature_algorithms() -> rustls::crypto::WebPkiSupportedAlgorithms {
-    utils::tls::crypto_provider().signature_verification_algorithms
+    pki::tls::crypto_provider().signature_verification_algorithms
 }
 
 enum Flow {
@@ -818,21 +816,21 @@ mod tests {
     }
 
     fn tls_acceptor(impostor: bool) -> tokio_rustls::TlsAcceptor {
-        utils::tls::ensure_crypto_provider();
-        let (cert, cert_key) = utils::pki::self_signed_cert(vec!["localhost".into()]).unwrap();
+        pki::tls::ensure_crypto_provider();
+        let (cert, cert_key) = pki::self_signed_cert(vec!["localhost".into()]).unwrap();
         let signing_key = if impostor {
-            utils::pki::KeyPair::generate_p256().unwrap()
+            pki::KeyPair::generate_p256().unwrap()
         } else {
             cert_key
         };
         let key = rustls::pki_types::PrivateKeyDer::try_from(signing_key.serialize_der().to_vec())
             .unwrap();
-        let signer = utils::tls::crypto_provider()
+        let signer = pki::tls::crypto_provider()
             .key_provider
             .load_private_key(key)
             .unwrap();
         let ck = rustls::sign::CertifiedKey::new(vec![cert], signer);
-        let config = utils::tls::server_config(utils::tls::TlsVersions::Tls12And13)
+        let config = pki::tls::server_config(pki::tls::TlsVersions::Tls12And13)
             .unwrap()
             .with_no_client_auth()
             .with_cert_resolver(Arc::new(FixedCert(Arc::new(ck))));

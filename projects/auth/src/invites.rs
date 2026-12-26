@@ -160,7 +160,7 @@ pub fn validate_grants(ids: &[String], inviter_role: &str) -> Result<Vec<&'stati
         bail!("an invite carries exactly one role grant");
     };
     if contract::roles::role_rank(role.role) > contract::roles::role_rank(inviter_role) {
-        return Err(contract::OrcaError::forbidden(utils::refusal::deny(
+        return Err(contract::OrcaError::forbidden(contract::refusal::deny(
             "auth.invite.create",
             &format!(
                 "grant '{}' outranks the inviter's role '{inviter_role}'",
@@ -1234,7 +1234,7 @@ mod tests {
         let text = err.to_string();
         assert!(text.contains("permission denied"), "{text}");
         assert!(
-            !text.contains("admin") || utils::refusal::detail_enabled(),
+            !text.contains("admin") || contract::refusal::detail_enabled(),
             "{text}"
         );
     }

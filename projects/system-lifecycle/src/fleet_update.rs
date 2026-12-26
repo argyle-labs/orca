@@ -326,8 +326,7 @@ pub async fn health_gate(
             Err(e) => {
                 streak = 0;
                 let msg = e.to_string();
-                if utils::probe_error::classify(&msg) == utils::probe_error::ProbeOutcome::Permanent
-                {
+                if net::probe_error::classify(&msg) == net::probe_error::ProbeOutcome::Permanent {
                     return Err(format!(
                         "health-gate cannot verify {target}: {msg} (unretryable)"
                     ));
@@ -352,7 +351,7 @@ async fn run_system(t: &Target, execute: bool, ctx: &contract::ToolCtx) -> Fleet
         id: t.peer_id.clone(),
         ..Default::default()
     };
-    if !t.is_local && utils::reachability::is_asleep(&t.peer_id) {
+    if !t.is_local && db::reachability::is_asleep(&t.peer_id) {
         row.status = UpdateRowStatus::Asleep;
         row.reason = Some(ASLEEP_SKIPPED.into());
         return row;
@@ -460,7 +459,7 @@ async fn run_plugins(
     ctx: &contract::ToolCtx,
     out: &mut FleetUpdateOutput,
 ) {
-    if !t.is_local && utils::reachability::is_asleep(&t.peer_id) {
+    if !t.is_local && db::reachability::is_asleep(&t.peer_id) {
         return;
     }
     let list = match dispatch_at::<system_plugins::plugin_manager::PluginList>(
@@ -823,7 +822,7 @@ async fn roll_local_daemon(targets: &[Target], ctx: &contract::ToolCtx, run: &mu
 /// Checked only when there are remote targets: a founder alone in its own mesh
 /// updates itself perfectly well and must not be refused.
 fn controller_dial_readiness(pki_dir: &std::path::Path, version: &str) -> Option<String> {
-    let st = utils::pki::mesh_cert_status(pki_dir, version);
+    let st = pki::mesh_cert_status(pki_dir, version);
     let mut missing = Vec::new();
     if !st.membership.member {
         missing.push("mesh CA certificate");
@@ -1363,7 +1362,7 @@ mod tests {
     #[tokio::test]
     async fn an_asleep_host_is_skipped_and_says_so() {
         let peer_id = uuid::Uuid::now_v7().to_string();
-        utils::reachability::mark_asleep(&peer_id, std::time::Instant::now());
+        db::reachability::mark_asleep(&peer_id, std::time::Instant::now());
         let target = Target {
             host: "brisk".into(),
             peer_ref: peer_id.clone(),
@@ -1387,7 +1386,7 @@ mod tests {
         )
         .await;
         assert!(plugins.errors.is_empty());
-        utils::reachability::remove(&peer_id);
+        db::reachability::remove(&peer_id);
     }
 
     #[tokio::test]

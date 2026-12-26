@@ -642,7 +642,7 @@ fn exposure(host_ip: Option<&str>, current: &[std::net::IpAddr]) -> Option<Publi
     let Some(ip) = ip else {
         return Some(PublishExposure::BindUnknown);
     };
-    if utils::publish::is_wildcard_bind(ip) {
+    if deploy_target::publish::is_wildcard_bind(ip) {
         return Some(PublishExposure::Wildcard);
     }
     let parsed = ip
@@ -923,7 +923,7 @@ async fn container_detail(
     let may_read_audit =
         ctx.owner_cli() || ctx.relay_caller().is_some_and(|c| c.satisfies("admin"));
     if !may_read_audit {
-        out.logs = utils::refusal::without_audit_records(&out.logs);
+        out.logs = contract::refusal::without_audit_records(&out.logs);
     }
     Ok(out)
 }

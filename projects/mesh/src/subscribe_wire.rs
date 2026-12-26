@@ -22,20 +22,13 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
-use utils::framing::{read_frame, write_frame};
-use utils::jsonrpc::{ErrorObject, Message, Notification, Request, Response};
+use wire::framing::{read_frame, write_frame};
+use wire::jsonrpc::{ErrorObject, Message, Notification, Request, Response};
 
 use super::subscribe::{HostStatusEvent, subscribe_host_status};
 use super::subscribe_demand;
 
 pub const METHOD: &str = "mesh/subscribe";
-
-// Subscribe frame names.
-//
-// The current names are emitted only once nothing pre-rename remains; until
-// then this sends what every peer already understands and accepts both. The
-// old spellings live in `utils::mesh_compat`, which owns every remaining
-// pre-rename name and carries the deletion trigger.
 
 /// Canonical frame names. Accepted now; emitted once the shim is deleted.
 pub const EVENT_METHOD: &str = "mesh/subscribe.event";
@@ -43,20 +36,20 @@ pub const HEARTBEAT_METHOD: &str = "mesh/subscribe.heartbeat";
 
 /// What this build puts ON the wire: the name a pre-rename peer understands.
 /// A receiver is always upgraded before a sender that depends on it.
-const EVENT_METHOD_WIRE: &str = utils::mesh_compat::LEGACY_SUBSCRIBE_EVENT;
+const EVENT_METHOD_WIRE: &str = pki::mesh_compat::LEGACY_SUBSCRIBE_EVENT;
 /// See [`EVENT_METHOD_WIRE`].
-const HEARTBEAT_METHOD_WIRE: &str = utils::mesh_compat::LEGACY_SUBSCRIBE_HEARTBEAT;
+const HEARTBEAT_METHOD_WIRE: &str = pki::mesh_compat::LEGACY_SUBSCRIBE_HEARTBEAT;
 
 /// Is `m` an event frame under either spelling?
 #[must_use]
 pub fn is_event_method(m: &str) -> bool {
-    m == EVENT_METHOD || m == utils::mesh_compat::LEGACY_SUBSCRIBE_EVENT
+    m == EVENT_METHOD || m == pki::mesh_compat::LEGACY_SUBSCRIBE_EVENT
 }
 
 /// Is `m` a heartbeat frame under either spelling?
 #[must_use]
 pub fn is_heartbeat_method(m: &str) -> bool {
-    m == HEARTBEAT_METHOD || m == utils::mesh_compat::LEGACY_SUBSCRIBE_HEARTBEAT
+    m == HEARTBEAT_METHOD || m == pki::mesh_compat::LEGACY_SUBSCRIBE_HEARTBEAT
 }
 
 /// Client-side cadence for heartbeat frames. Sized to land well inside
@@ -691,10 +684,10 @@ mod tests {
     #[test]
     fn both_spellings_of_each_frame_are_accepted() {
         assert!(is_event_method("mesh/subscribe.event"));
-        assert!(is_event_method(utils::mesh_compat::LEGACY_SUBSCRIBE_EVENT));
+        assert!(is_event_method(pki::mesh_compat::LEGACY_SUBSCRIBE_EVENT));
         assert!(is_heartbeat_method("mesh/subscribe.heartbeat"));
         assert!(is_heartbeat_method(
-            utils::mesh_compat::LEGACY_SUBSCRIBE_HEARTBEAT
+            pki::mesh_compat::LEGACY_SUBSCRIBE_HEARTBEAT
         ));
         // An unrelated method is still not a subscribe frame.
         assert!(!is_event_method("mesh/subscribe.heartbeat"));
@@ -708,13 +701,10 @@ mod tests {
         // canonical names is a DELIBERATE later step, taken only once every
         // host runs a build that accepts both — so if this assertion is
         // changed, that precondition must actually hold across the fleet.
-        assert_eq!(
-            EVENT_METHOD_WIRE,
-            utils::mesh_compat::LEGACY_SUBSCRIBE_EVENT
-        );
+        assert_eq!(EVENT_METHOD_WIRE, pki::mesh_compat::LEGACY_SUBSCRIBE_EVENT);
         assert_eq!(
             HEARTBEAT_METHOD_WIRE,
-            utils::mesh_compat::LEGACY_SUBSCRIBE_HEARTBEAT
+            pki::mesh_compat::LEGACY_SUBSCRIBE_HEARTBEAT
         );
     }
 

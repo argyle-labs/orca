@@ -51,7 +51,7 @@ pub fn server_config(
         .with_protocol_versions(versions.protocols())
 }
 
-#[cfg(all(test, feature = "pki"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use rustls::crypto::SupportedKxGroup;
@@ -66,7 +66,7 @@ mod tests {
     }
 
     fn tls13_server() -> anyhow::Result<(ServerConfig, CertificateDer<'static>)> {
-        let (cert, key) = crate::pki::self_signed_cert(vec![HOST.to_owned()])?;
+        let (cert, key) = crate::self_signed_cert(vec![HOST.to_owned()])?;
         let key =
             PrivateKeyDer::try_from(key.serialize_der().to_vec()).map_err(anyhow::Error::msg)?;
         let config = server_config(TlsVersions::Tls13)?

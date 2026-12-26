@@ -1,6 +1,6 @@
 use anyhow::{Result, anyhow, bail};
+use net::http::redact_url;
 use rusqlite::Connection;
-use utils::http::redact_url;
 use utils::route::Route;
 
 pub(crate) struct Target {

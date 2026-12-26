@@ -89,8 +89,8 @@ pub fn ca_fp(cert_pem: &str) -> String {
 #[must_use]
 pub fn known_cas(pki: &Path) -> Vec<MeshCa> {
     [
-        (utils::pki::mesh_ca_previous_cert_path(pki), 0),
-        (utils::pki::mesh_ca_cert_path(pki), 1),
+        (pki::mesh_ca_previous_cert_path(pki), 0),
+        (pki::mesh_ca_cert_path(pki), 1),
     ]
     .into_iter()
     .filter_map(|(path, rank)| {
@@ -114,7 +114,7 @@ pub fn verified_rank(
     let fields: Vec<&str> = fields.iter().map(String::as_str).collect();
     cas.iter()
         .find(|ca| ca.fp == ca_fp)
-        .filter(|ca| utils::pki::verify_ca_record(&ca.cert, &fields, signature).is_ok())
+        .filter(|ca| pki::verify_ca_record(&ca.cert, &fields, signature).is_ok())
         .map(|ca| ca.rank)
 }
 

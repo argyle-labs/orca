@@ -4,8 +4,8 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use contract::{JsonAny, ToolCtx};
 use serde::Deserialize;
+use system::schedule::Schedule;
 use tracing::{info, warn};
-use utils::schedule::Schedule;
 use utils::time::{self, Timestamp};
 
 use system::periodic;
@@ -203,14 +203,6 @@ async fn tick(ctx: &ToolCtx, daemon_start: Timestamp) -> Result<()> {
     Ok(())
 }
 
-/// Has `schedule` been due at least once since the later of (a) the job's
-/// last completed run and (b) the daemon start?
-///
-/// This is only the orca-specific wiring: read the job's last run from the db
-/// and compute the baseline. The firing decision itself is the reusable
-/// [`utils::schedule::Schedule::is_due`]. "Daemon start" is the cutoff so a
-/// long downtime doesn't trigger a backfill storm. v1 explicitly does not
-/// replay missed runs.
 fn is_due(
     schedule: &Schedule,
     job_name: &str,
@@ -237,8 +229,6 @@ mod tests {
 
     #[test]
     fn cron_parser_accepts_five_field_expression() {
-        // Standard Unix cron — 5 fields, no seconds. The normalization lives in
-        // `utils::schedule`; here we just confirm the scheduler consumes it.
         let s = Schedule::parse("0 * * * *").unwrap();
         assert!(s.next_from_now().is_some());
     }

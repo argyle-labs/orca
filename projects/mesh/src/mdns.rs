@@ -201,11 +201,11 @@ fn handle_event(event: ServiceEvent, our_instance: &str) {
 }
 
 pub fn build_advertisement(pki_dir: &Path, port: u16) -> Result<Advertisement> {
-    let signing = utils::pki::load_or_init_bootstrap_key(pki_dir)?;
-    let pubkey_fp = utils::pki::bootstrap_pubkey_fingerprint(&signing.verifying_key());
+    let signing = pki::load_or_init_bootstrap_key(pki_dir)?;
+    let pubkey_fp = pki::bootstrap_pubkey_fingerprint(&signing.verifying_key());
 
     let hostname = system::host_identity::hostname().to_owned();
-    let can_invite = utils::pki::has_mesh_ca_key(pki_dir);
+    let can_invite = pki::has_mesh_ca_key(pki_dir);
     // mesh_id + secure from DB; failures non-fatal (we just advertise unclaimed).
     let (mesh_id, secure) = db::pool::with_pooled_or_open(|conn| {
         Ok((

@@ -72,10 +72,10 @@ pub fn mark_synced(conn: &Connection, plugin_id: &str) -> Result<()> {
 }
 
 pub async fn sync(plugin_id: &str) -> Result<()> {
-    sync_with(utils::http::shared(), plugin_id).await
+    sync_with(net::http::shared(), plugin_id).await
 }
 
-async fn sync_with(client: &utils::http::Client, plugin_id: &str) -> Result<()> {
+async fn sync_with(client: &net::http::Client, plugin_id: &str) -> Result<()> {
     let db_path = crate::db_path_override_snapshot();
 
     let id = plugin_id.to_owned();
@@ -163,18 +163,18 @@ async fn with_conn<T: Send + 'static>(
 }
 
 // Redirect errors embed the target URL; status and transport errors are URL-free.
-fn push_error_text(e: &utils::http::HttpError) -> String {
+fn push_error_text(e: &net::http::HttpError) -> String {
     match e {
-        utils::http::HttpError::Status { status, .. } => format!("HTTP {status}"),
-        utils::http::HttpError::Redirect(_) => "redirect refused".to_owned(),
-        other @ (utils::http::HttpError::InvalidUrl(_)
-        | utils::http::HttpError::Timeout { .. }
-        | utils::http::HttpError::PinMismatch(_)
-        | utils::http::HttpError::Connect(_)
-        | utils::http::HttpError::Request(_)
-        | utils::http::HttpError::Decode(_)
-        | utils::http::HttpError::Build(_)
-        | utils::http::HttpError::ResponseTooLarge { .. }) => other.to_string(),
+        net::http::HttpError::Status { status, .. } => format!("HTTP {status}"),
+        net::http::HttpError::Redirect(_) => "redirect refused".to_owned(),
+        other @ (net::http::HttpError::InvalidUrl(_)
+        | net::http::HttpError::Timeout { .. }
+        | net::http::HttpError::PinMismatch(_)
+        | net::http::HttpError::Connect(_)
+        | net::http::HttpError::Request(_)
+        | net::http::HttpError::Decode(_)
+        | net::http::HttpError::Build(_)
+        | net::http::HttpError::ResponseTooLarge { .. }) => other.to_string(),
     }
 }
 
@@ -270,12 +270,12 @@ url = "{base_url}"
             .enable_all()
             .build()
             .unwrap()
-            .block_on(sync_with(&utils::http::Client::new(), plugin_id))
+            .block_on(sync_with(&net::http::Client::new(), plugin_id))
     }
 
     #[test]
     fn push_error_text_omits_redirect_target() {
-        let e = utils::http::HttpError::Redirect(
+        let e = net::http::HttpError::Redirect(
             "refusing redirect to http://h/creds?token=secret".into(),
         );
         let text = push_error_text(&e);
@@ -362,7 +362,7 @@ args = ["server.js"]
 
     #[test]
     fn sync_pushes_each_and_marks_synced() {
-        utils::tls::ensure_crypto_provider();
+        pki::tls::ensure_crypto_provider();
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
@@ -395,7 +395,7 @@ args = ["server.js"]
 
     #[test]
     fn sync_token_from_mcp_env_when_not_stored() {
-        utils::tls::ensure_crypto_provider();
+        pki::tls::ensure_crypto_provider();
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
@@ -448,7 +448,7 @@ PLUGIN_TOKEN = "env-secret"
 
     #[test]
     fn sync_reports_failure_without_mark() {
-        utils::tls::ensure_crypto_provider();
+        pki::tls::ensure_crypto_provider();
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()

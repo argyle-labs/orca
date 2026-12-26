@@ -35,7 +35,7 @@ pub fn write_file(path: &str, content: &str, allow_unparseable: bool) -> Result<
     // readily as a good one, and a crash mid-write left half a file. That is
     // the #563 failure — a service up and serving on config it could not read,
     // for six months, while reporting healthy.
-    let overridden = utils::config_format::write_guarded(p, content.as_bytes(), allow_unparseable)?;
+    let overridden = crate::config_format::write_guarded(p, content.as_bytes(), allow_unparseable)?;
     if let Some(error) = &overridden {
         tracing::warn!(path, %error, "files.update forced past config validation");
     }
@@ -92,7 +92,7 @@ pub fn edit_file(path: &str, old: &str, new: &str) -> Result<String> {
     // jellyfin `network.xml` in #563 was mangled by an over-eager sed, which is
     // exactly this operation. Guarded and atomic; no opt-out here, because an
     // edit presupposes a file that already parsed.
-    utils::config_format::write_guarded(p, updated.as_bytes(), false)?;
+    crate::config_format::write_guarded(p, updated.as_bytes(), false)?;
     Ok(format!("edit applied to {path}"))
 }
 

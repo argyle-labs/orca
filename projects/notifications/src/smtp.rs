@@ -109,7 +109,7 @@ impl Backend for SmtpBackend {
 const SMTP_TIMEOUT: Duration = Duration::from_mins(1);
 
 fn smtp_client(backend: &SmtpBackend) -> Result<SmtpClientBuilder<String>, BackendError> {
-    let tls = utils::tls::client_config(utils::tls::TlsVersions::Tls12And13)
+    let tls = pki::tls::client_config(pki::tls::TlsVersions::Tls12And13)
         .map_err(|e| BackendError::Transport(format!("smtp tls setup: {e}")))?
         .with_platform_verifier()
         .map_err(|e| BackendError::Transport(format!("smtp tls roots: {e}")))?

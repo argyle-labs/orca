@@ -412,7 +412,7 @@ fn fill_mesh(report: &mut SystemInfoReport) {
     {
         report.secure = Some(v);
     }
-    report.mesh_listening = Some(utils::mesh_status::is_listening());
+    report.mesh_listening = Some(crate::mesh_status::is_listening());
     report.mesh_port = Some(db::ports::mesh_port());
 }
 

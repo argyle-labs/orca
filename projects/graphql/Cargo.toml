@@ -24,6 +24,7 @@ thiserror = { workspace = true }
 # graphql-shaped plugin (unraid) linked an XML parser and a TOML parser — the
 # same trap as #606/#628, one crate downstream.
 utils = { workspace = true }
+net = { workspace = true, optional = true }
 anyhow = { workspace = true }
 schemars = { workspace = true }
 graphql-parser = { workspace = true, optional = true }
@@ -38,7 +39,7 @@ toml = { workspace = true, optional = true }
 # `plugin-toolkit` takes this crate with `default-features = false`.
 default = ["shopify", "http", "introspection"]
 shopify = ["http", "dep:toml"]
-http = ["utils/http"]
+http = ["dep:net"]
 introspection = ["dep:graphql-parser", "dep:utoipa"]
 
 [dev-dependencies]

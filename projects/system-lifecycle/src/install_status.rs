@@ -63,8 +63,8 @@ pub fn install_status_report(env: &contract::config::OrcaEnv) -> Result<InstallS
     let agents_path = home.join(".claude/agents");
     let vault_dir = home.join(APP_STATE_DIR);
     let pki_dir = vault_dir.join(APP_PKI_DIR);
-    let pki_ca = utils::pki::ca_cert_path(&pki_dir);
-    let pki_server = utils::pki::server_cert_path(&pki_dir);
+    let pki_ca = pki::ca_cert_path(&pki_dir);
+    let pki_server = pki::server_cert_path(&pki_dir);
     let mcp_registered = check_mcp_registered();
 
     Ok(InstallStatusReport {

@@ -151,7 +151,7 @@ pub fn validate_user(user: &str) -> Result<(), String> {
 pub fn target_uid(user: &str, uid: Option<u32>) -> Result<u32, String> {
     match uid {
         None => Err(format!("no such user '{user}'")),
-        Some(0) => Err(utils::refusal::deny(
+        Some(0) => Err(contract::refusal::deny(
             "cron",
             &format!("refusing '{user}': uid 0 crontabs are never managed"),
         )),
@@ -163,7 +163,7 @@ pub fn target_uid(user: &str, uid: Option<u32>) -> Result<u32, String> {
 /// daemon running as root goes nowhere near it.
 #[cfg(unix)]
 fn resolve_target_uid(user: &str) -> Result<u32, String> {
-    let uid = utils::user::uid_for_name(user).map_err(|e| e.to_string())?;
+    let uid = system::user::uid_for_name(user).map_err(|e| e.to_string())?;
     target_uid(user, uid)
 }
 
@@ -181,14 +181,14 @@ pub fn direct_path_allowed(euid: u32) -> Result<(), String> {
 /// Whether the root helper may touch `user`'s crontab.
 pub fn authorize_target(user: &str, uid: u32, allowlist: &[String]) -> Result<(), String> {
     if uid == 0 {
-        return Err(utils::refusal::deny(
+        return Err(contract::refusal::deny(
             "cron",
             &format!("refusing '{user}': uid 0 crontabs are never managed"),
         ));
     }
     if !allowlist.iter().any(|u| u == user) {
         let kind = if uid < 1000 { "system account" } else { "user" };
-        return Err(utils::refusal::deny(
+        return Err(contract::refusal::deny(
             "cron",
             &format!("refusing {kind} '{user}' (uid {uid}): not listed in {CRON_USERS_ALLOWLIST}"),
         ));
@@ -254,7 +254,7 @@ pub async fn run_cron(op: &CronOp) -> CronOpResult {
             return CronOpResult::refused(e);
         }
         let euid = rustix::process::geteuid().as_raw();
-        let me = match utils::user::name_for_uid(euid) {
+        let me = match system::user::name_for_uid(euid) {
             Ok(me) => me,
             Err(e) => return CronOpResult::refused(e.to_string()),
         };

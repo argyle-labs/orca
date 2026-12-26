@@ -300,7 +300,7 @@ impl RegistrySource {
         version: &str,
     ) -> Result<FeedRelease, VerifyError> {
         let api = self.repo_api(artifact).await?;
-        utils::http::shared()
+        net::http::shared()
             .get(format!("{api}/releases/tags/v{version}"))
             .header("Accept", "application/json")
             .header(
@@ -321,7 +321,7 @@ impl RegistrySource {
         release: &FeedRelease,
         version: &str,
     ) -> Result<(Vec<AssetDigest>, bool), VerifyError> {
-        let client = utils::http::shared();
+        let client = net::http::shared();
         let fetch = |url: &str| {
             let url = system::update::localize_asset_url(url);
             async move {
@@ -388,7 +388,7 @@ impl RegistrySource {
 
 async fn list_orca_releases() -> anyhow::Result<Vec<FeedRelease>> {
     let api = system::update::release_api_base();
-    let resp = utils::http::shared()
+    let resp = net::http::shared()
         .get(format!(
             "{api}/releases?limit={RELEASES_PAGE}&per_page={RELEASES_PAGE}"
         ))

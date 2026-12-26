@@ -106,7 +106,7 @@ fn as_text(fmt: ConfigFormat, bytes: &[u8]) -> Result<&str> {
 
 pub fn write_validated(path: &Path, contents: &[u8]) -> Result<()> {
     validate_for_path(path, contents)?;
-    crate::atomic::write(path, contents)
+    utils::atomic::write(path, contents)
 }
 
 /// Validate bytes bound for `path`, with a logged escape hatch.
@@ -161,7 +161,7 @@ pub fn write_guarded(
     allow_unparseable: bool,
 ) -> Result<Option<String>> {
     let overridden = guard(path, contents, allow_unparseable)?;
-    crate::atomic::write(path, contents)?;
+    utils::atomic::write(path, contents)?;
     if overridden.is_some() {
         // Forced past the check deliberately: re-reading would only refuse the
         // write the caller explicitly asked to force.

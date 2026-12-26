@@ -266,7 +266,7 @@ fn localize_against(browser: &str, source_is_github: bool, release_host_api_base
 /// Download a public release asset without authentication (used when no
 /// `github_token` is configured — release repos are public). Mirrors
 /// [`update::download_asset`]'s size/timeout envelope.
-async fn download_public(client: &utils::http::Client, url: &str) -> Result<Vec<u8>> {
+async fn download_public(client: &net::http::Client, url: &str) -> Result<Vec<u8>> {
     const MAX_ASSET_BYTES: usize = 128 * 1024 * 1024;
     let resp = client
         .get(url.to_owned())
@@ -346,14 +346,14 @@ pub struct PluginSource<'a> {
 
 pub async fn resolve_version(source: PluginSource<'_>) -> Result<String> {
     let token = active_api_token(source.env);
-    let client = utils::http::shared();
+    let client = net::http::shared();
     let release = resolve_release(source, client, &token).await?;
     Ok(release.tag_name.trim_start_matches('v').to_owned())
 }
 
 async fn resolve_release(
     source: PluginSource<'_>,
-    client: &utils::http::Client,
+    client: &net::http::Client,
     token: &str,
 ) -> Result<PluginRelease> {
     let PluginSource {
@@ -473,7 +473,7 @@ pub async fn fetch_for_target(source: PluginSource<'_>, triple: &str) -> Result<
     }
     let token = active_api_token(source.env);
 
-    let client = utils::http::shared();
+    let client = net::http::shared();
     let release = resolve_release(source, client, &token).await?;
     let resolved = release.tag_name.trim_start_matches('v').to_owned();
 
@@ -521,7 +521,7 @@ async fn download_verified(
     asset: &PluginAsset,
     token: &str,
 ) -> Result<(Vec<u8>, String, Option<String>)> {
-    let client = utils::http::shared();
+    let client = net::http::shared();
     let fetch_one = |a: &PluginAsset| {
         let (url, browser, tok) = (
             a.url.clone(),
@@ -619,7 +619,7 @@ pub async fn fetch_file(
     let api = repo_api_base(repo_url)
         .with_context(|| format!("catalog repoUrl is not a github.com URL: {repo_url}"))?;
     let token = active_api_token(env);
-    let client = utils::http::shared();
+    let client = net::http::shared();
     fetch_file_from(client, &api, &token, path, ref_).await
 }
 
@@ -632,7 +632,7 @@ pub async fn fetch_file(
 /// release-source settings (see [`repo_api_base_from`] for the analogous
 /// split).
 async fn fetch_file_from(
-    client: &utils::http::Client,
+    client: &net::http::Client,
     api: &str,
     token: &str,
     path: &str,
@@ -671,13 +671,13 @@ async fn fetch_file_from(
         Ok(r) => r,
         // Distinct from an auth/rate-limit failure below: the repo, ref, or
         // path doesn't exist, not a credentials problem.
-        Err(utils::http::HttpError::Status { status: 404, .. }) => {
+        Err(net::http::HttpError::Status { status: 404, .. }) => {
             bail!(
                 "file '{path}' not found at {api} (ref {}); repo, ref, or path may not exist",
                 ref_.unwrap_or("default branch")
             );
         }
-        Err(utils::http::HttpError::Status {
+        Err(net::http::HttpError::Status {
             status, summary, ..
         }) => {
             bail!("fetch {path} from {api}: http {status}: {summary}");
@@ -1028,7 +1028,7 @@ mod tests {
         // rejected before any request is built — a `.`/`..` segment survives
         // percent-encoding unchanged and `url::Url::parse` would otherwise
         // normalize it away, escaping the `/contents/{path}` scope.
-        let client = utils::http::Client::new();
+        let client = net::http::Client::new();
         for path in [
             "../admin/users",
             "contents/../../admin/users",
@@ -1186,7 +1186,7 @@ mod tests {
                 .respond_with(ResponseTemplate::new(500).set_body_string("boom"))
                 .mount(&server)
                 .await;
-            let client = utils::http::Client::new();
+            let client = net::http::Client::new();
             let res = download_public(&client, &format!("{}/asset.bin", server.uri())).await;
             let Err(err) = res else {
                 panic!("a 500 response must fail the public download");
@@ -1207,7 +1207,7 @@ mod tests {
                 .respond_with(ResponseTemplate::new(200).set_body_bytes(payload.clone()))
                 .mount(&server)
                 .await;
-            let client = utils::http::Client::new();
+            let client = net::http::Client::new();
             let bytes = download_public(&client, &format!("{}/asset.bin", server.uri()))
                 .await
                 .expect("public download of a 200 body should succeed");
@@ -1228,7 +1228,7 @@ mod tests {
                 .respond_with(ResponseTemplate::new(200).set_body_bytes(b"ok".to_vec()))
                 .mount(&server)
                 .await;
-            let client = utils::http::Client::new();
+            let client = net::http::Client::new();
             let bytes = download_public(&client, &format!("{}/asset.bin", server.uri()))
                 .await
                 .expect("request with orca UA should match the mock and succeed");
@@ -1239,7 +1239,7 @@ mod tests {
         async fn download_public_errors_on_unreachable_host() {
             // Port 1 refuses connections: the download fails with the wrapping
             // "public asset download failed" context rather than hanging.
-            let client = utils::http::Client::new();
+            let client = net::http::Client::new();
             let res = download_public(&client, "http://127.0.0.1:1/asset.bin").await;
             let Err(err) = res else {
                 panic!("connection to a refused port must fail");
@@ -1276,7 +1276,7 @@ mod tests {
                 .respond_with(ResponseTemplate::new(200).set_body_string(GITHUB_SHAPED_BODY))
                 .mount(&server)
                 .await;
-            let client = utils::http::Client::new();
+            let client = net::http::Client::new();
             let got = fetch_file_from(
                 &client,
                 &format!("{}/repos/x/y", server.uri()),
@@ -1306,7 +1306,7 @@ mod tests {
                 ))
                 .mount(&server)
                 .await;
-            let client = utils::http::Client::new();
+            let client = net::http::Client::new();
             let got = fetch_file_from(
                 &client,
                 &format!("{}/api/v1/repos/x/y", server.uri()),
@@ -1329,7 +1329,7 @@ mod tests {
                 .respond_with(ResponseTemplate::new(404).set_body_string("Not Found"))
                 .mount(&server)
                 .await;
-            let client = utils::http::Client::new();
+            let client = net::http::Client::new();
             let err = fetch_file_from(
                 &client,
                 &format!("{}/repos/x/y", server.uri()),
@@ -1355,7 +1355,7 @@ mod tests {
                 .respond_with(ResponseTemplate::new(401).set_body_string("Bad credentials"))
                 .mount(&server)
                 .await;
-            let client = utils::http::Client::new();
+            let client = net::http::Client::new();
             let err = fetch_file_from(
                 &client,
                 &format!("{}/repos/x/y", server.uri()),
@@ -1384,7 +1384,7 @@ mod tests {
                 )
                 .mount(&server)
                 .await;
-            let client = utils::http::Client::new();
+            let client = net::http::Client::new();
             let err = fetch_file_from(
                 &client,
                 &format!("{}/repos/x/y", server.uri()),
@@ -1412,7 +1412,7 @@ mod tests {
                 )
                 .mount(&server)
                 .await;
-            let client = utils::http::Client::new();
+            let client = net::http::Client::new();
             let err = fetch_file_from(
                 &client,
                 &format!("{}/repos/x/y", server.uri()),
@@ -1437,7 +1437,7 @@ mod tests {
                 )
                 .mount(&server)
                 .await;
-            let client = utils::http::Client::new();
+            let client = net::http::Client::new();
             let got = fetch_file_from(
                 &client,
                 &format!("{}/repos/x/y", server.uri()),
@@ -1496,7 +1496,7 @@ mod tests {
                             ))
                             .mount(&server)
                             .await;
-                        let client = utils::http::Client::new();
+                        let client = net::http::Client::new();
                         fetch_file_from(
                             &client,
                             &format!("{}/repos/x/y", server.uri()),

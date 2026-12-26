@@ -232,8 +232,8 @@ fn audit_origin_failure(reference: &str, verb: &str, origin: &str, err: &anyhow:
         target: "audit",
         correlation_id = %reference,
         verb,
-        origin = %utils::scrub::redact_text(origin),
-        detail = %utils::scrub::redact_text(&format!("{err:#}")),
+        origin = %scrub::redact_text(origin),
+        detail = %scrub::redact_text(&format!("{err:#}")),
         "origin system did not apply the change"
     );
 }

@@ -20,7 +20,9 @@ derive = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
 
-utils = { workspace = true, default-features = true }
+utils = { workspace = true }
+net = { workspace = true }
+scrub = { workspace = true }
 files = { workspace = true }
 db = { workspace = true, default-features = true }
 secrets = { workspace = true }

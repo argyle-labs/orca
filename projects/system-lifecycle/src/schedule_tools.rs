@@ -163,7 +163,7 @@ mod native_support {
     use serde::Deserialize;
 
     use contract::JsonAny;
-    use utils::schedule::Schedule;
+    use system::schedule::Schedule;
 
     #[derive(Deserialize)]
     pub(super) struct ScheduleRow {
@@ -173,10 +173,6 @@ mod native_support {
         pub args: Option<JsonAny>,
     }
 
-    /// The next firing time of `cron_expr` as an RFC 3339 string, or `None` if
-    /// the expression is invalid or has no future occurrence. Cron parsing
-    /// (including 5-field normalization) and the datetime lib are hidden behind
-    /// `utils::schedule`.
     pub(super) fn next_run(cron_expr: &str) -> Option<String> {
         Schedule::parse(cron_expr)
             .ok()?

@@ -63,7 +63,7 @@ pub async fn lookup(
 ) -> Option<UpstreamAction> {
     let hook = format!("{software}.{HOOK_VERB}");
     let mut shown = args.clone();
-    utils::scrub::redact_json_in_place(&mut shown);
+    scrub::redact_json_in_place(&mut shown);
     let input = json!({ "tool": up.tool, "status": up.status, "body": up.body, "args": shown });
     if !dispatch::dispatchable(&hook, &input) {
         return None;
@@ -87,7 +87,7 @@ fn starts_guest(args: &JsonRpcValue) -> bool {
     .into_iter()
     .flatten()
     .any(|v| {
-        utils::json_wire::truthy(v)
+        wire::json_wire::truthy(v)
             || !(matches!(v, JsonRpcValue::Bool(false)) || v.as_f64() == Some(0.0))
     })
 }
@@ -198,7 +198,7 @@ fn take_sensitive(v: &mut JsonRpcValue, prefix: &str, out: &mut Vec<String>) {
         } else {
             format!("{prefix}.{k}")
         };
-        if utils::scrub::is_sensitive_key(&k) {
+        if scrub::is_sensitive_key(&k) {
             obj.remove(&k);
             out.push(path);
         } else if let Some(inner) = obj.get_mut(&k) {
@@ -212,7 +212,7 @@ pub fn with_retry(mut steps: ManualSteps, tool: &str, args: &JsonRpcValue) -> Ma
     let mut removed = Vec::new();
     take_sensitive(&mut kept, "", &mut removed);
     let before = kept.clone();
-    utils::scrub::redact_json_in_place(&mut kept);
+    scrub::redact_json_in_place(&mut kept);
     let completion = steps.completion.get_or_insert_with(Default::default);
     completion.check = None;
     if kept != before {

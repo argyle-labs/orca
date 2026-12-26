@@ -31,7 +31,7 @@ fn plex_31_spec_lowers_and_deserializes_into_openapiv3() -> anyhow::Result<()> {
         reason = "an upstream OpenAPI document is free-form JSON"
     )]
     let mut value: serde_json::value::Value =
-        utils::yaml::from_str(&raw).expect("parse plex spec YAML");
+        wire::yaml::from_str(&raw).expect("parse plex spec YAML");
 
     assert!(
         openapi::lower_31::is_31(&value),

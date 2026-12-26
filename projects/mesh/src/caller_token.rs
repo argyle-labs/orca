@@ -115,12 +115,12 @@ pub fn mint(
     call: ExecCall<'_>,
     hop: TokenHop<'_>,
     lifetime: Lifetime,
-) -> Result<utils::pki::SignedEnvelope> {
+) -> Result<pki::SignedEnvelope> {
     let ExecCall { tool, args } = call;
     let TokenHop { sender, receiver } = hop;
     let Lifetime { now, ttl_secs } = lifetime;
     let signing =
-        utils::pki::load_or_init_bootstrap_key(pki_dir).context("load bootstrap key for token")?;
+        pki::load_or_init_bootstrap_key(pki_dir).context("load bootstrap key for token")?;
     let claims = CallerClaims {
         caller_user_id: identity.user_id.clone(),
         caller_username: identity.username.clone(),
@@ -128,10 +128,10 @@ pub fn mint(
         tool: tool.to_owned(),
         args_hash: args_hash(args),
     };
-    utils::pki::sign_bound_envelope(
+    pki::sign_bound_envelope(
         &signing,
         &claims,
-        utils::pki::EnvelopeRoute {
+        pki::EnvelopeRoute {
             method: METHOD,
             sender,
             receiver,
@@ -156,7 +156,7 @@ pub struct Verified {
 /// An unbound token is accepted only when `allow_unbound` (a pre-binding
 /// peer during rollout).
 pub fn verify(
-    env: &utils::pki::SignedEnvelope,
+    env: &pki::SignedEnvelope,
     call: ExecCall<'_>,
     hop: TokenHop<'_>,
     now: i64,
@@ -166,7 +166,7 @@ pub fn verify(
     let TokenHop { sender, receiver } = hop;
     let (claims, nonce, expires_at, verifying) = if env.binding.is_some() {
         let (claims, verifying, binding) =
-            utils::pki::verify_bound_envelope::<CallerClaims>(env, METHOD, sender, receiver, now)
+            pki::verify_bound_envelope::<CallerClaims>(env, METHOD, sender, receiver, now)
                 .context("verify caller token envelope")?;
         (claims, binding.nonce.clone(), binding.expires_at, verifying)
     } else {
@@ -174,7 +174,7 @@ pub fn verify(
             allow_unbound,
             "caller token is not bound to a receiver and nonce"
         );
-        let (legacy, verifying) = utils::pki::verify_envelope::<LegacyCallerToken>(env)
+        let (legacy, verifying) = pki::verify_envelope::<LegacyCallerToken>(env)
             .context("verify caller token envelope")?;
         anyhow::ensure!(
             now < legacy.expires_at,
@@ -203,7 +203,7 @@ pub fn verify(
         claims,
         nonce,
         expires_at,
-        signer_fp: utils::pki::bootstrap_pubkey_fingerprint(&verifying),
+        signer_fp: pki::bootstrap_pubkey_fingerprint(&verifying),
     })
 }
 
@@ -270,11 +270,7 @@ mod tests {
         }
     }
 
-    fn minted(
-        dir: &std::path::Path,
-        tool: &str,
-        args: &serde_json::Value,
-    ) -> utils::pki::SignedEnvelope {
+    fn minted(dir: &std::path::Path, tool: &str, args: &serde_json::Value) -> pki::SignedEnvelope {
         mint(
             dir,
             &ident(),
@@ -292,7 +288,7 @@ mod tests {
     }
 
     fn check(
-        env: &utils::pki::SignedEnvelope,
+        env: &pki::SignedEnvelope,
         tool: &str,
         args: &serde_json::Value,
         receiver: &str,
@@ -325,10 +321,10 @@ mod tests {
         let v = check(&env, "system.update.create", &args, RECEIVER, NOW).unwrap();
         assert_eq!(v.claims.caller_user_id, "u-1");
         assert_eq!(v.claims.role, "admin");
-        let signing = utils::pki::load_or_init_bootstrap_key(dir.path()).unwrap();
+        let signing = pki::load_or_init_bootstrap_key(dir.path()).unwrap();
         assert_eq!(
             v.signer_fp,
-            utils::pki::bootstrap_pubkey_fingerprint(&signing.verifying_key())
+            pki::bootstrap_pubkey_fingerprint(&signing.verifying_key())
         );
     }
 
@@ -379,13 +375,13 @@ mod tests {
     #[test]
     fn an_unbound_token_is_accepted_only_from_a_pre_binding_peer() {
         let dir = tmp_pki();
-        let signing = utils::pki::load_or_init_bootstrap_key(dir.path()).unwrap();
+        let signing = pki::load_or_init_bootstrap_key(dir.path()).unwrap();
         let legacy = json!({
             "caller_user_id": "u-1", "caller_username": "scott", "role": "admin",
             "tool": "t", "args_hash": args_hash(&json!({})), "issued_at": NOW,
             "expires_at": NOW + 60, "nonce": utils::id::new(),
         });
-        let env = utils::pki::sign_envelope(&signing, &legacy).unwrap();
+        let env = pki::sign_envelope(&signing, &legacy).unwrap();
         let err = check(&env, "t", &json!({}), RECEIVER, NOW).unwrap_err();
         assert!(err.to_string().contains("not bound"), "{err}");
         verify(

@@ -27,7 +27,7 @@ pub(crate) fn assume(peer: &str, offset: i64) {
 /// Record `peer`'s clock from a refusal. Returns true when the offset changed,
 /// meaning a retry signed with the new offset can succeed.
 pub(crate) fn learn(peer: &str, err: &anyhow::Error) -> bool {
-    let Some(receiver_now) = utils::pki::receiver_time_in(&format!("{err:#}")) else {
+    let Some(receiver_now) = pki::receiver_time_in(&format!("{err:#}")) else {
         return false;
     };
     let measured = receiver_now - utils::time::now().unix_seconds();
@@ -66,7 +66,7 @@ mod tests {
                 let receiver_now = utils::time::now().unix_seconds() + receiver_skew;
                 anyhow::ensure!(
                     (receiver_now - now).abs() <= 30,
-                    utils::pki::with_receiver_time("expired", receiver_now)
+                    pki::with_receiver_time("expired", receiver_now)
                 );
                 Ok(())
             }

@@ -15,7 +15,10 @@ contract = { workspace = true }
 derive = { workspace = true }
 derive-tool = { workspace = true }
 db = { workspace = true, default-features = true }
-utils = { workspace = true, default-features = true }
+utils = { workspace = true }
+toml = { workspace = true }
+roxmltree = { workspace = true }
+serde_yaml = { workspace = true }
 
 schemars = { workspace = true }
 serde = { workspace = true }

@@ -1953,7 +1953,7 @@ fn parse_invoke_result(
             .downcast_ref::<supervisor::ToolFailed>()
             .and_then(|f| f.kind)
         {
-            return contract::OrcaError::new(kind, utils::scrub::scrub_line(&msg)).into();
+            return contract::OrcaError::new(kind, scrub::scrub_line(&msg)).into();
         }
         anyhow!(msg)
     })

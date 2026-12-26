@@ -37,7 +37,6 @@ mod tests {
         assert_eq!(DevMode::from_orca_dev(None), DevMode::Off);
     }
 
-    #[cfg(feature = "state")]
     #[test]
     fn a_dev_session_in_the_state_file_does_not_latch_dev_mode() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;

@@ -93,7 +93,7 @@ pub async fn ensure_awake(
     action: &str,
     wait: Duration,
 ) -> Result<()> {
-    if !utils::reachability::is_asleep(peer_id) {
+    if !db::reachability::is_asleep(peer_id) {
         return Ok(());
     }
     let Some(target) =
@@ -142,7 +142,7 @@ async fn wake_once(
         })?;
     tracing::info!("[power] woke system {peer_id} for work; waiting up to {wait:?}");
     let deadline = tokio::time::Instant::now() + wait;
-    while utils::reachability::is_asleep(&peer_id) {
+    while db::reachability::is_asleep(&peer_id) {
         let now = tokio::time::Instant::now();
         if now >= deadline {
             return Err(WakeError::TimedOut {
@@ -423,7 +423,7 @@ mod tests {
         let peer = peer.to_owned();
         tokio::spawn(async move {
             tokio::time::sleep(after).await;
-            let _was_asleep = utils::reachability::mark_awake(&peer, Instant::now());
+            let _was_asleep = db::reachability::mark_awake(&peer, Instant::now());
         });
     }
 
@@ -467,7 +467,7 @@ mod tests {
             let work = open_model(&link, &peer).await.unwrap();
             assert_eq!(work.base_url, "http://10.0.0.9:11434");
             assert_eq!(*link.wakes.lock().unwrap(), 1);
-            assert!(!utils::reachability::is_asleep(&peer));
+            assert!(!db::reachability::is_asleep(&peer));
         });
     }
 

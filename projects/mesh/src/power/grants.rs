@@ -171,7 +171,7 @@ fn grant_wol_helper(user: &str) -> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
 
-    let gid = utils::user::primary_gid_for_name(user)?
+    let gid = system::user::primary_gid_for_name(user)?
         .with_context(|| format!("service user '{user}' does not exist"))?;
     let target = Path::new(WOL_HELPER_PATH);
     std::os::unix::fs::chown(target, Some(0), Some(gid)).context("chown orca-wol")?;

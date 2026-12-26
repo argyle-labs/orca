@@ -120,10 +120,10 @@ fn run(
     let result = crate::capability::run_on_cap_runtime(async move {
         dispatch::dispatch(&tool, args, &ctx).await
     })?;
-    result.map(utils::scrub::redact_result).map_err(|e| {
+    result.map(scrub::redact_result).map_err(|e| {
         let full = format!("{e:#}");
         tracing::warn!(plugin = %principal, tool = %name, error = %full, "tool.call failed");
-        anyhow!("{}", utils::scrub::scrub_line(&full))
+        anyhow!("{}", scrub::scrub_line(&full))
     })
 }
 
@@ -140,7 +140,7 @@ fn declared(tool: &str, tool_calls: &[String]) -> bool {
 }
 
 fn forbidden(principal: &str, tool: &str, why: &str) -> anyhow::Error {
-    contract::OrcaError::forbidden(utils::refusal::deny(
+    contract::OrcaError::forbidden(contract::refusal::deny(
         &format!("tool.call {tool}"),
         &format!("plugin '{principal}': {why}"),
     ))

@@ -69,7 +69,7 @@ pub fn get() -> Option<&'static str> {
     TOKEN.get().map(String::as_str)
 }
 
-pub fn loopback_only_request(method: &str, url: &str) -> Result<utils::http::RequestBuilder> {
+pub fn loopback_only_request(method: &str, url: &str) -> Result<net::http::RequestBuilder> {
     let after_scheme = url
         .trim_start_matches("https://")
         .trim_start_matches("http://");
@@ -84,7 +84,7 @@ pub fn loopback_only_request(method: &str, url: &str) -> Result<utils::http::Req
         "loopback_only_request called with non-loopback URL '{url}' — \
          disabled cert verification is only safe on the loopback interface"
     );
-    Ok(utils::http::shared()
+    Ok(net::http::shared()
         .request_str(method, url)?
         .insecure(true)
         // A redirect would carry the loopback bearer and body off-box.

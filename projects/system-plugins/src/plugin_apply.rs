@@ -134,7 +134,7 @@ pub fn invoking_orca_home(sudo_uid: Option<u32>, own_home: &Path) -> Result<Path
 }
 
 pub fn orca_home_for_uid(uid: u32) -> Result<PathBuf> {
-    Ok(utils::user::home_for_uid(uid)?.join(contract::config::APP_STATE_DIR))
+    Ok(system::user::home_for_uid(uid)?.join(contract::config::APP_STATE_DIR))
 }
 
 #[must_use]

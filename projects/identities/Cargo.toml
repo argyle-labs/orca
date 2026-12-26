@@ -17,7 +17,7 @@ path = "src/lib.rs"
 db = { workspace = true, default-features = true }
 derive-resource = { workspace = true }
 macro-runtime = { workspace = true }
-utils = { workspace = true, default-features = true }
+utils = { workspace = true }
 
 anyhow = { workspace = true }
 rusqlite = { workspace = true }

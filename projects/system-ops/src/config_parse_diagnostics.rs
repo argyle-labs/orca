@@ -1,24 +1,3 @@
-//! Core diagnostics provider: surfaces config-parse failures found in logs.
-//!
-//! Pairs with [`utils::config_format`] (validate before orca writes) and
-//! [`utils::config_parse_log`] (recognise a parse failure a service logged).
-//! This is the piece that makes the read side *reachable* — without a provider
-//! the detector is a function nobody calls, so nobody is told.
-//!
-//! ## Scope, stated honestly
-//!
-//! This provider reads the logs orca itself owns (`~/.orca/logs/*.log`). It does
-//! Jellyfin outage — that message was in Jellyfin's log, on another host, and
-//! nothing about it passed through orca. What it does catch is every
-//! config-parse failure orca logged while reading a plugin, service, or its own
-//! config, which today goes unread in a 47 MB file.
-//!
-//! Closing the guest half is a plugin's job and the reason
-//! [`utils::config_parse_log::scan`] takes text rather than a path: a jellyfin or
-//! docker plugin already has that host's log and can register its own
-//! diagnostics provider calling the same detector, so the signatures live in one
-//! place instead of being re-implemented per plugin.
-
 use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
@@ -27,7 +6,7 @@ use contract::config::{APP_LOGS_SUBDIR, APP_STATE_DIR};
 use contract::diagnostics::{
     DiagnoseArgs, DiagnosticsProvider, Finding, RepairArgs, RepairOutcome, Severity,
 };
-use utils::config_parse_log::{self, ParseFailure};
+use system::config_parse_log::{self, ParseFailure};
 
 /// Registry name. Stable — it is the `--provider` filter operators type.
 pub const PROVIDER_NAME: &str = "config-parse";
@@ -163,7 +142,7 @@ mod tests {
     fn a_detected_failure_becomes_a_crit_finding_naming_the_file() {
         let f = ParseFailure {
             signature: "dotnet-config-load",
-            format: Some(utils::config_format::ConfigFormat::Xml),
+            format: Some(files::config_format::ConfigFormat::Xml),
             path: Some("/etc/jellyfin/network.xml".to_owned()),
             line: "Error loading configuration file: /etc/jellyfin/network.xml".to_owned(),
         };

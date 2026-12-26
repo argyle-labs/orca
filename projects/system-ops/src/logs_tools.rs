@@ -263,7 +263,7 @@ fn parse_min_level(level: Option<&str>) -> anyhow::Result<Option<Level>> {
 }
 
 fn keep_line(line: &str, show_audit: bool, grep: Option<&str>, min_level: Option<Level>) -> bool {
-    if !show_audit && utils::refusal::is_audit_record(line) {
+    if !show_audit && contract::refusal::is_audit_record(line) {
         return false;
     }
     if let Some(g) = grep

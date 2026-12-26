@@ -27,7 +27,7 @@ pub fn parse_str(raw: &str) -> Result<Spec> {
     if raw.trim_start().starts_with('{') {
         serde_json::from_str(raw).context("openapi: invalid JSON spec")
     } else {
-        utils::yaml::from_str(raw).context("openapi: invalid YAML spec")
+        wire::yaml::from_str(raw).context("openapi: invalid YAML spec")
     }
 }
 

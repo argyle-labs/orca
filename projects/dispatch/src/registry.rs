@@ -661,7 +661,7 @@ fn authorize_fallback(name: &str, ctx: &ToolCtx) -> Result<()> {
         crate::tool_roles::requires_fresh_second_factor(name),
         ctx,
     ) {
-        return Err(contract::OrcaError::forbidden(utils::refusal::deny(
+        return Err(contract::OrcaError::forbidden(contract::refusal::deny(
             name,
             "requires a verified second factor",
         ))
@@ -675,7 +675,7 @@ fn authorize_fallback_role(name: &str, ctx: &ToolCtx) -> Result<()> {
         && let Some(required) = crate::tool_roles::known_role(name)
         && required != "any"
     {
-        return Err(contract::OrcaError::forbidden(utils::refusal::deny(
+        return Err(contract::OrcaError::forbidden(contract::refusal::deny(
             name,
             &format!("requires role '{required}'; a token with no resolvable user has no role"),
         ))
@@ -694,7 +694,7 @@ fn authorize_fallback_role(name: &str, ctx: &ToolCtx) -> Result<()> {
     ) {
         return Ok(());
     }
-    Err(contract::OrcaError::forbidden(utils::refusal::deny(
+    Err(contract::OrcaError::forbidden(contract::refusal::deny(
         name,
         &format!(
             "requires role '{required}'; caller '{}' has '{}'",

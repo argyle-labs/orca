@@ -42,6 +42,7 @@ tool-registry = { workspace = true }
 plugin-abi = { workspace = true }
 verb-shape = { workspace = true }
 utils = { workspace = true }
+scrub = { workspace = true }
 anyhow = { workspace = true }
 axum = { workspace = true, optional = true }
 futures = { workspace = true }

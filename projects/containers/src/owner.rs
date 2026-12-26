@@ -185,7 +185,7 @@ pub fn system_error(name: &str, e: &anyhow::Error) -> String {
         return format!("{name}: {fan_out}");
     }
     if let Some(message) = refusal_message(e) {
-        return utils::refusal::deny(name, message);
+        return contract::refusal::deny(name, message);
     }
     e.downcast_ref::<contract::OrcaError>().map_or_else(
         || {

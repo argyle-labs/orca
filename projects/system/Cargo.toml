@@ -26,7 +26,10 @@ schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
-utils = { workspace = true, default-features = true }
+utils = { workspace = true }
+net = { workspace = true }
+scrub = { workspace = true }
+croner = { workspace = true }
 files = { workspace = true }
 db = { workspace = true, default-features = true }
 hosts = { workspace = true }
@@ -52,6 +55,8 @@ orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 # is already present transitively; declared direct for every unix target.
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
+nix = { workspace = true, features = ["user"] }
+rustix = { workspace = true, features = ["process"] }
 
 # logind (inhibitors, idle state and config) over the system bus.
 

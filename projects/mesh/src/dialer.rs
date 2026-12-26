@@ -343,7 +343,7 @@ mod tests {
             async move {
                 Err::<(), _>(crate::peer_error(
                     &t,
-                    &utils::jsonrpc::ErrorObject::internal("boom"),
+                    &wire::jsonrpc::ErrorObject::internal("boom"),
                 ))
             }
         })
@@ -391,7 +391,7 @@ mod tests {
     #[tokio::test]
     async fn an_asleep_peer_is_never_dialed() {
         let peer = uuid::Uuid::now_v7().to_string();
-        utils::reachability::mark_asleep(&peer, std::time::Instant::now());
+        db::reachability::mark_asleep(&peer, std::time::Instant::now());
         let dialed = std::sync::atomic::AtomicBool::new(false);
         let targets = ["10.0.0.5".to_owned()];
         let dial = try_targets_tracked(Some(&peer), &targets, |_| async {
@@ -404,6 +404,6 @@ mod tests {
             .unwrap_err();
         assert!(crate::power_state::is_asleep_error(&err));
         assert!(!dialed.load(std::sync::atomic::Ordering::SeqCst));
-        utils::reachability::remove(&peer);
+        db::reachability::remove(&peer);
     }
 }

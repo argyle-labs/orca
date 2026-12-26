@@ -49,7 +49,7 @@ graphql = ["dep:graphql", "dep:graphql_client"]
 openapi = ["dep:openapi", "dep:progenitor-client", "dep:regress", "dep:bytes"]
 # HTTP transport facade (api_client/http modules + address reachability),
 # backed by reqwest + the utils http stack.
-http = ["utils/http", "graphql?/http", "dep:reqwest", "dep:http"]
+http = ["dep:net", "dep:pki", "graphql?/http", "dep:reqwest", "dep:http"]
 # Socket.IO client transport (plugin_toolkit::socketio) for socket-only services
 # like dockge. Agnostic async client; the plugin owns its event vocabulary.
 socketio = ["in-process", "dep:rust_socketio", "dep:native-tls"]
@@ -67,7 +67,7 @@ delegated-http = ["dep:regress"]
 # swaps the `reqwest`/`api_client` names and excludes `http`; a plugin on the
 # real `http` stack can still delegate WebSocket. Dependency-free.
 delegated-ws = []
-xml = ["utils/xml"]
+xml = ["dep:roxmltree"]
 # Meta-feature: the canonical profile for a full OpenAPI plugin built with
 # `plugin_toolkit_build::openapi_plugin`. Bundles the tool surface (`tools`),
 # the endpoint registry (`db`), and delegated HTTP so the generated progenitor
@@ -140,7 +140,12 @@ macro-runtime = { workspace = true, optional = true }
 notifications = { workspace = true, optional = true }
 container-runtime = { workspace = true, optional = true }
 # Runtime primitives — plugins reach these through the toolkit, never directly.
-utils = { workspace = true, features = ["scrub_text", "reactor"] }
+utils = { workspace = true }
+wire = { workspace = true }
+scrub = { workspace = true }
+net = { workspace = true, optional = true }
+pki = { workspace = true, optional = true }
+roxmltree = { workspace = true, optional = true }
 # `default-features = false` drops graphql's `shopify` feature, and with it
 # reqwest + toml. A plugin using the generic GraphQL client (unraid) goes
 # through delegated `utils::http`; only daemon-side `spec` proxies Shopify.

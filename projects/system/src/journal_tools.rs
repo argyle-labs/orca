@@ -241,7 +241,7 @@ pub fn parse_export(stdout: &[u8], cap: usize) -> Vec<JournalEntry> {
             priority: record.priority.as_deref().and_then(Priority::from_level),
             unit: record.unit,
             identifier: record.identifier,
-            message: utils::scrub::redact_text(&truncate_message(message_text(record.message))),
+            message: scrub::redact_text(&truncate_message(message_text(record.message))),
         })
         .collect();
     let over = entries.len().saturating_sub(cap);
@@ -268,7 +268,7 @@ fn into_output(output: &Output, cap: usize) -> anyhow::Result<JournalReadOutput>
     let notice = stderr
         .lines()
         .find(|line| line.starts_with("Hint:"))
-        .map(|hint| utils::scrub::redact_text(&truncate_message(hint.to_owned())));
+        .map(|hint| scrub::redact_text(&truncate_message(hint.to_owned())));
     Ok(JournalReadOutput { entries, notice })
 }
 

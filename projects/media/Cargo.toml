@@ -21,10 +21,10 @@ path = "src/lib.rs"
 [features]
 default = ["full"]
 full = ["in-process"]
-in-process = ["utils/reactor"]
+in-process = []
 
 [dependencies]
-utils = { workspace = true, features = ["clock"] }
+utils = { workspace = true }
 derive = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

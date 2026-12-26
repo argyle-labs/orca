@@ -17,7 +17,7 @@ path = "src/lib.rs"
 # upward hosts->configs dependency.
 [dependencies]
 db = { workspace = true, default-features = true }
-utils = { workspace = true, default-features = true }
+utils = { workspace = true }
 
 anyhow = { workspace = true }
 rusqlite = { workspace = true }

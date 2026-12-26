@@ -839,14 +839,14 @@ pub async fn require_tool_role(req: Request, next: Next) -> Response {
         ToolRoleCheck::Pass => next.run(req).await,
         ToolRoleCheck::Forbidden { tool, required } => (
             StatusCode::FORBIDDEN,
-            utils::refusal::deny(&tool, &format!("requires role '{required}'")),
+            contract::refusal::deny(&tool, &format!("requires role '{required}'")),
         )
             .into_response(),
         // Below admin, an unknown name is refused exactly like a forbidden one
         // so a caller cannot enumerate which tools exist.
         ToolRoleCheck::NotFound { tool } if below_admin(caller_role.as_deref()) => (
             StatusCode::FORBIDDEN,
-            utils::refusal::deny(&tool, "unknown tool"),
+            contract::refusal::deny(&tool, "unknown tool"),
         )
             .into_response(),
         // Same body the registry's own unknown-tool 404 returns.

@@ -247,7 +247,7 @@ pub fn inhibitor(
     LogindInhibitor {
         what,
         who,
-        why: utils::scrub::redact_text(&why),
+        why: scrub::redact_text(&why),
         mode,
         uid,
     }

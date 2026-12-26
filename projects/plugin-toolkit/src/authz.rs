@@ -26,7 +26,7 @@ fn check_admin(subject: &str, caller: Option<&CallerIdentity>) -> Result<()> {
         Some(c) if c.satisfies("admin") => Ok(()),
         Some(c) => bail!(
             "{}",
-            utils::refusal::deny(
+            contract::refusal::deny(
                 subject,
                 &format!(
                     "requires role 'admin'; caller '{}' has '{}'",
@@ -36,7 +36,7 @@ fn check_admin(subject: &str, caller: Option<&CallerIdentity>) -> Result<()> {
         ),
         None => bail!(
             "{}",
-            utils::refusal::deny(
+            contract::refusal::deny(
                 subject,
                 "the call carries no caller identity, so admin cannot be verified",
             )

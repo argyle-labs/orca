@@ -96,11 +96,6 @@ pub use crate::runtime;
 // resolver plugins call to pick a live base URL at request time.
 pub use crate::route::{self, Route, Routes};
 
-// ── Ecosystem transport primitives ─────────────────────────────────────
-// Plugins reach HTTP / GraphQL / OpenAPI through the toolkit so transport
-// bug fixes land once and propagate. After `use plugin_toolkit::prelude::*;`
-// these are in scope as `http::Client`, `graphql::Client`, `openapi::parse_str`,
-// etc. — never `utils::http::…` or `::graphql::…` directly.
 #[cfg(feature = "http")]
 pub use crate::api_client::ApiClientBuilder;
 #[cfg(feature = "graphql")]

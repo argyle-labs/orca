@@ -149,8 +149,8 @@ pub struct HttpCapError {
     message: String,
 }
 
-impl From<utils::http::HttpError> for HttpCapError {
-    fn from(e: utils::http::HttpError) -> Self {
+impl From<net::http::HttpError> for HttpCapError {
+    fn from(e: net::http::HttpError) -> Self {
         let kind = if e.is_pin_mismatch() {
             Some(plugin_proto::HTTP_PIN_MISMATCH)
         } else if e.is_timeout() {
@@ -292,11 +292,11 @@ fn cap_secret_op(args: JsonRpcValue, principal: &str) -> Result<JsonRpcValue> {
     Ok(serde_json::to_value(reply)?)
 }
 
-fn request_pin(req: &HttpRequest) -> Result<Option<utils::tls_pin::Fingerprint>> {
+fn request_pin(req: &HttpRequest) -> Result<Option<net::tls_pin::Fingerprint>> {
     let pin = req
         .pin_sha256
         .as_deref()
-        .map(utils::tls_pin::Fingerprint::parse)
+        .map(net::tls_pin::Fingerprint::parse)
         .transpose()
         .map_err(|e| anyhow!("http.request: {e}"))?;
     if pin.is_some() {
@@ -320,12 +320,12 @@ fn cap_http_request(args: JsonRpcValue, principal: &str) -> Result<JsonRpcValue>
     let req: HttpRequest = serde_json::from_value(args)
         .map_err(|e| anyhow!("http.request: bad request payload: {e}"))?;
     let max_body = req.max_body_bytes.map(clamp_max_body);
-    let reserve = max_body.unwrap_or(utils::http::MAX_RESPONSE_BYTES);
+    let reserve = max_body.unwrap_or(net::http::MAX_RESPONSE_BYTES);
     let share = plugin_body_share(principal);
     let pin = request_pin(&req)?;
     let insecure = crate::tls_policy::effective_insecure(principal, &req.url, req.insecure)?;
-    let mut builder = utils::http::shared()
-        .raw_request(utils::http::RawRequest {
+    let mut builder = net::http::shared()
+        .raw_request(net::http::RawRequest {
             method: req.method,
             url: req.url,
             headers: req.headers,
@@ -406,8 +406,8 @@ fn exec_http_stream(
     on_chunk: &mut dyn FnMut(u64, JsonRpcValue) -> Result<()>,
 ) -> Result<()> {
     let insecure = crate::tls_policy::effective_insecure(principal, &req.url, req.insecure)?;
-    let builder = utils::http::shared()
-        .raw_request(utils::http::RawRequest {
+    let builder = net::http::shared()
+        .raw_request(net::http::RawRequest {
             method: req.method,
             url: req.url,
             headers: req.headers,
@@ -1220,7 +1220,7 @@ mod tests {
 
     #[test]
     fn pin_mismatch_maps_to_its_own_kind() {
-        let err = HttpCapError::from(utils::http::HttpError::PinMismatch("x".into()));
+        let err = HttpCapError::from(net::http::HttpError::PinMismatch("x".into()));
         assert_eq!(err.kind, Some(plugin_proto::HTTP_PIN_MISMATCH));
     }
 

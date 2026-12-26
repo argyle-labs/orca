@@ -550,7 +550,7 @@ pub mod header {
     ];
 
     fn is_sensitive_name(name: &str) -> bool {
-        SENSITIVE_NAMES.contains(&name) || ::utils::scrub::is_sensitive_key(name)
+        SENSITIVE_NAMES.contains(&name) || ::scrub::is_sensitive_key(name)
     }
 
     /// Placeholder error type for the fallible header constructors.

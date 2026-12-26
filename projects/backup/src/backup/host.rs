@@ -66,10 +66,10 @@ pub fn default_excludes() -> Vec<PathBuf> {
 fn default_excludes_in(state: &Path) -> Vec<PathBuf> {
     let pki = state.join("pki");
     vec![
-        utils::pki::mesh_server_cert_path(&pki),
-        utils::pki::mesh_server_key_path(&pki),
-        utils::pki::mesh_client_cert_path(&pki),
-        utils::pki::mesh_client_key_path(&pki),
+        pki::mesh_server_cert_path(&pki),
+        pki::mesh_server_key_path(&pki),
+        pki::mesh_client_cert_path(&pki),
+        pki::mesh_client_key_path(&pki),
     ]
 }
 

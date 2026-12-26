@@ -1,13 +1,6 @@
-#[cfg(feature = "state")]
 #[must_use]
 pub fn detail_enabled() -> bool {
     detail_enabled_at(&detail_flag_path())
-}
-
-#[cfg(not(feature = "state"))]
-#[must_use]
-pub const fn detail_enabled() -> bool {
-    false
 }
 
 /// Debug-profile builds only: a release-mode local dev override or tarball
@@ -17,27 +10,23 @@ pub const fn development_build() -> bool {
     cfg!(debug_assertions)
 }
 
-#[cfg(feature = "state")]
 fn detail_enabled_at(flag: &std::path::Path) -> bool {
     development_build() && flag_cache::enabled_at(flag)
 }
 
-#[cfg(feature = "state")]
 #[must_use]
 pub fn detail_flag_path() -> std::path::PathBuf {
-    crate::state::state_path().with_file_name("refusal_detail")
+    utils::state::state_path().with_file_name("refusal_detail")
 }
 
 /// Persist the refusal-detail flag. Callers must gate this on admin.
-#[cfg(feature = "state")]
 pub fn set_detail(enabled: bool) -> anyhow::Result<()> {
     set_detail_at(&detail_flag_path(), enabled)
 }
 
-#[cfg(feature = "state")]
 fn set_detail_at(flag: &std::path::Path, enabled: bool) -> anyhow::Result<()> {
     let body: &[u8] = if enabled { b"on\n" } else { b"off\n" };
-    crate::atomic::write_mkdir(flag, body)?;
+    utils::atomic::write_mkdir(flag, body)?;
     flag_cache::invalidate();
     Ok(())
 }
@@ -45,7 +34,6 @@ fn set_detail_at(flag: &std::path::Path, enabled: bool) -> anyhow::Result<()> {
 /// The flag file is re-read only when its path or identity (mtime, length,
 /// inode) changes, since another process may rewrite it within one mtime
 /// tick, or after an in-process write invalidates it.
-#[cfg(feature = "state")]
 mod flag_cache {
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
@@ -124,7 +112,7 @@ pub fn reason(subject: &str, detail: &str) -> String {
 }
 
 fn render(detailed: bool, subject: &str, detail: &str) -> String {
-    let id = uuid::Uuid::now_v7().to_string();
+    let id = utils::id::new();
     tracing::warn!(target: "audit", correlation_id = %id, subject, detail, "authorization refused");
     if detailed {
         format!("permission denied: {detail} (ref {id})")
@@ -136,7 +124,7 @@ fn render(detailed: bool, subject: &str, detail: &str) -> String {
 /// Caller-facing text for a server fault on an unauthenticated path: a fixed
 /// message and a correlation id, with `detail` sent only to the audit target.
 pub fn internal_error(subject: &str, detail: &str) -> String {
-    let id = uuid::Uuid::now_v7().to_string();
+    let id = utils::id::new();
     tracing::error!(target: "audit", correlation_id = %id, subject, detail, "internal error");
     format!("internal error (ref {id})")
 }
@@ -170,7 +158,6 @@ pub fn without_audit_records(logs: &str) -> String {
 mod tests {
     use super::*;
 
-    #[cfg(feature = "state")]
     #[test]
     fn only_the_admin_flag_in_a_development_build_enables_detail() {
         let dir = tempfile::tempdir().unwrap();
@@ -191,11 +178,10 @@ mod tests {
 
     #[test]
     fn a_release_profile_build_is_production_whatever_its_version() {
-        crate::build_info::set_version("9.9.9-dev+test");
+        utils::build_info::set_version("9.9.9-dev+test");
         assert_eq!(development_build(), cfg!(debug_assertions));
     }
 
-    #[cfg(feature = "state")]
     #[test]
     fn cache_notices_a_rewrite_within_one_mtime_tick() {
         let dir = tempfile::tempdir().unwrap();
@@ -249,8 +235,8 @@ mod tests {
             "{msg}"
         );
         assert_eq!(
-            crate::probe_error::classify(&msg),
-            crate::probe_error::ProbeOutcome::Permanent
+            net::probe_error::classify(&msg),
+            net::probe_error::ProbeOutcome::Permanent
         );
     }
 
@@ -272,7 +258,7 @@ mod tests {
 
     #[test]
     fn audit_log_gets_detail_and_correlation_id() {
-        let sink = crate::shared_buffer::SharedBuffer::default();
+        let sink = utils::shared_buffer::SharedBuffer::default();
         let writer = sink.clone();
         let subscriber = tracing_subscriber::fmt()
             .with_writer(move || writer.clone())
