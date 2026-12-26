@@ -3973,16 +3973,21 @@ mod tests {
         assert!(root.join("link").exists());
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn swapped_root_or_unit_is_refused_at_eviction() {
-        let (_d, base) = tmp_base();
+    fn planned_tmp_eviction() -> (tempfile::TempDir, PathBuf, PathBuf, Scan, Vec<usize>) {
+        let (d, base) = tmp_base();
         let root = base.join("tmpdir");
         opted_in(&root);
         write(&root.join("old/file"), 1024);
         let c = cfg(&base, PathClass::Tmp, 0, vec![root.display().to_string()]);
         let s = scan_with_no_leases(&c, None, true);
         let plan = plan_evictions(&s, OPEN, 0).evict;
+        (d, base, root, s, plan)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn swapped_root_or_unit_is_refused_at_eviction() {
+        let (_d, base, root, s, plan) = planned_tmp_eviction();
 
         std::fs::rename(&root, base.join("moved")).unwrap();
         write(&root.join("old/file"), 1024);
@@ -4000,13 +4005,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn replaced_unit_is_refused_at_eviction() {
-        let (_d, base) = tmp_base();
-        let root = base.join("tmpdir");
-        opted_in(&root);
-        write(&root.join("old/file"), 1024);
-        let c = cfg(&base, PathClass::Tmp, 0, vec![root.display().to_string()]);
-        let s = scan_with_no_leases(&c, None, true);
-        let plan = plan_evictions(&s, OPEN, 0).evict;
+        let (_d, base, root, s, plan) = planned_tmp_eviction();
         std::fs::remove_dir_all(root.join("old")).unwrap();
         std::os::unix::fs::symlink(base.join("elsewhere"), root.join("old")).unwrap();
         let ev = apply(&s, &plan, &HashMap::new(), false);

@@ -145,37 +145,12 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sessions::context::ProjectContext;
     use crate::sessions::log::SessionLog;
-    use crate::sessions::session::test_config;
+    use crate::sessions::session::{session_output, test_session};
     use ::model::backend::BoxFuture;
-    use ::model::{BackendResponse, ModelBackend, OutputSink, buffer_sink};
+    use ::model::{BackendResponse, ModelBackend, OutputSink};
     use contract::ToolCall;
-    use contract::config::Model;
-    use std::sync::Arc;
-    use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
-
-    async fn base_session() -> (Session, Arc<Mutex<Vec<u8>>>, tempfile::TempDir) {
-        colored::control::set_override(false);
-        let tmp = tempfile::tempdir().unwrap();
-        let config = test_config(tmp.path());
-        let ctx = ProjectContext::default();
-        let (sink, buf) = buffer_sink();
-        let model = Model::LMStudio {
-            id: "test-model".into(),
-            url: String::new(),
-        };
-        let mut session = Session::new_with_output_and_model(config, ctx, sink, Some(model))
-            .await
-            .unwrap();
-        session.log = None;
-        (session, buf, tmp)
-    }
-
-    fn output(buf: &Arc<Mutex<Vec<u8>>>) -> String {
-        String::from_utf8(buf.lock().unwrap().clone()).unwrap()
-    }
 
     /// A deterministic in-memory backend that plays a fixed script of responses,
     /// one per `chat` round. Once the script is exhausted it returns a terminal
@@ -244,7 +219,7 @@ mod tests {
 
     #[tokio::test]
     async fn chat_text_only_response_records_turn_and_terminates() {
-        let (mut s, buf, _tmp) = base_session().await;
+        let (mut s, buf, _tmp) = test_session().await;
         s.backend = Box::new(ScriptedBackend::new(vec![BackendResponse {
             text: "hello back".into(),
             tool_calls: vec![],
@@ -267,14 +242,14 @@ mod tests {
         assert_eq!(s.ledger.session_input, 12);
         assert_eq!(s.ledger.session_output, 7);
         // The token ledger footer is emitted on the terminal (no-tools) path.
-        assert!(output(&buf).contains("calls: 1"));
+        assert!(session_output(&buf).contains("calls: 1"));
     }
 
     // ── A tool round then a terminal response drives the full loop ────────────
 
     #[tokio::test]
     async fn chat_tool_round_executes_then_terminates() {
-        let (mut s, buf, _tmp) = base_session().await;
+        let (mut s, buf, _tmp) = test_session().await;
         s.backend = Box::new(ScriptedBackend::new(vec![
             BackendResponse {
                 text: "let me confirm".into(),
@@ -319,7 +294,7 @@ mod tests {
         // Both rounds recorded; confirm question surfaced to output.
         assert_eq!(s.ledger.total_calls, 2);
         assert_eq!(s.ledger.session_input, 15);
-        let text = output(&buf);
+        let text = session_output(&buf);
         assert!(
             text.contains("auto-confirmed"),
             "confirm output missing: {text}"
@@ -330,7 +305,7 @@ mod tests {
 
     #[tokio::test]
     async fn chat_empty_text_response_stores_none_text() {
-        let (mut s, _buf, _tmp) = base_session().await;
+        let (mut s, _buf, _tmp) = test_session().await;
         s.backend = Box::new(ScriptedBackend::new(vec![BackendResponse {
             text: String::new(),
             tool_calls: vec![],
@@ -351,7 +326,7 @@ mod tests {
 
     #[tokio::test]
     async fn chat_with_active_log_appends_user_and_assistant_turns() {
-        let (mut s, _buf, tmp) = base_session().await;
+        let (mut s, _buf, tmp) = test_session().await;
         s.log = SessionLog::new(None, &tmp.path().join("logs")).ok();
         assert!(s.log.is_some(), "log should be active for this test");
         s.backend = Box::new(ScriptedBackend::new(vec![BackendResponse {
@@ -376,7 +351,7 @@ mod tests {
 
     #[tokio::test]
     async fn chat_multiple_tool_rounds_emit_round_banner() {
-        let (mut s, buf, _tmp) = base_session().await;
+        let (mut s, buf, _tmp) = test_session().await;
         s.backend = Box::new(ScriptedBackend::new(vec![
             BackendResponse {
                 text: "round one".into(),
@@ -407,9 +382,9 @@ mod tests {
         assert_eq!(s.ledger.total_calls, 3);
         // The "[round 2/30]" banner only prints for round index > 0.
         assert!(
-            output(&buf).contains("round 2/30"),
+            session_output(&buf).contains("round 2/30"),
             "expected second-round banner: {}",
-            output(&buf)
+            session_output(&buf)
         );
     }
 }

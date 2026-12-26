@@ -1546,9 +1546,9 @@ fn filtered_adapters(runtime: Option<&str>) -> Vec<Arc<dyn RuntimeAdapter>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fake_runtime::{FakeRuntime, ScriptedRecoverer};
     use container_runtime::{
-        AdapterError, ContainerMount, ContainerPort, ContainerState, LogTail, RestartPolicy,
-        RuntimeKind,
+        AdapterError, ContainerMount, ContainerPort, ContainerState, RestartPolicy, RuntimeKind,
     };
     use contract::config::{DevMode, Ports};
     use derive::orca_async;
@@ -1557,98 +1557,6 @@ mod tests {
     use std::sync::Mutex;
 
     // ── Test helpers ─────────────────────────────────────────────────
-
-    /// Adapter that returns a canned container list and records every
-    /// `.start()` call against the same lock.
-    struct FakeAdapter {
-        kind: RuntimeKind,
-        containers: Mutex<Vec<Container>>,
-        started: Mutex<Vec<String>>,
-        list_err: Mutex<Option<AdapterError>>,
-        start_err: Mutex<HashMap<String, AdapterError>>,
-        observation: Mutex<crate::HostObservation>,
-    }
-
-    impl FakeAdapter {
-        fn new(kind: RuntimeKind, containers: Vec<Container>) -> Self {
-            Self {
-                kind,
-                containers: Mutex::new(containers),
-                started: Mutex::new(Vec::new()),
-                list_err: Mutex::new(None),
-                start_err: Mutex::new(HashMap::new()),
-                observation: Mutex::new(crate::HostObservation::default()),
-            }
-        }
-        fn started_ids(&self) -> Vec<String> {
-            self.started.lock().expect("mutex poisoned").clone()
-        }
-        fn set_list_error(&self, err: AdapterError) {
-            *self.list_err.lock().expect("mutex poisoned") = Some(err);
-        }
-        fn set_start_error(&self, id: &str, err: AdapterError) {
-            self.start_err
-                .lock()
-                .expect("mutex poisoned")
-                .insert(id.to_owned(), err);
-        }
-        /// Test hook — swap the next-tick state observed by `list()` for
-        /// `id`. Lets the LXC every-tick observation tests simulate
-        /// stopped→running transitions across reconciles.
-        fn set_state(&self, id: &str, state: ContainerState) {
-            let mut g = self.containers.lock().expect("mutex poisoned");
-            for c in g.iter_mut() {
-                if c.id == id {
-                    c.state = state;
-                }
-            }
-        }
-        /// Test hook — override the `HostObservation` returned by
-        /// `observe()`. Default is `HostObservation::default()`.
-        fn set_observation(&self, obs: crate::HostObservation) {
-            *self.observation.lock().expect("mutex poisoned") = obs;
-        }
-    }
-
-    #[orca_async]
-    impl RuntimeAdapter for FakeAdapter {
-        fn kind(&self) -> RuntimeKind {
-            self.kind
-        }
-        async fn list(&self, _f: &ListFilter) -> Result<Vec<Container>, AdapterError> {
-            let injected = self.list_err.lock().expect("mutex poisoned").take();
-            if let Some(e) = injected {
-                return Err(e);
-            }
-            Ok(self.containers.lock().expect("mutex poisoned").clone())
-        }
-        async fn inspect(&self, _id: &str) -> Result<Container, AdapterError> {
-            Err(AdapterError::NotFound("inspect not used in tests".into()))
-        }
-        async fn start(&self, id: &str) -> Result<(), AdapterError> {
-            let injected = self.start_err.lock().expect("mutex poisoned").remove(id);
-            if let Some(e) = injected {
-                return Err(e);
-            }
-            self.started
-                .lock()
-                .expect("mutex poisoned")
-                .push(id.to_owned());
-            Ok(())
-        }
-        async fn stop(&self, _id: &str) -> Result<(), AdapterError> {
-            Ok(())
-        }
-        async fn restart(&self, _id: &str) -> Result<(), AdapterError> {
-            Ok(())
-        }
-        async fn logs(&self, _id: &str, _tail: LogTail) -> Result<String, AdapterError> {
-            Ok(String::new())
-        }
-        async fn observe(&self, _c: &Container) -> crate::HostObservation {
-            self.observation.lock().expect("mutex poisoned").clone()
-        }
-    }
 
     /// Probe that returns canned answers per source.
     struct FakeMountProbe {
@@ -1715,7 +1623,7 @@ mod tests {
     }
 
     async fn run(
-        adapter: Arc<FakeAdapter>,
+        adapter: Arc<FakeRuntime>,
         probe: &dyn MountProbe,
         dry_run: bool,
     ) -> ReconcileOutput {
@@ -1743,7 +1651,7 @@ mod tests {
 
     #[tokio::test]
     async fn unless_stopped_created_starts() {
-        let a = Arc::new(FakeAdapter::new(
+        let a = Arc::new(FakeRuntime::new(
             RuntimeKind::Docker,
             vec![mk(
                 "c1",
@@ -1759,8 +1667,8 @@ mod tests {
         assert_eq!(a.started_ids(), vec!["id-c1"]);
     }
 
-    fn always_dead_adapter() -> Arc<FakeAdapter> {
-        Arc::new(FakeAdapter::new(
+    fn always_dead_adapter() -> Arc<FakeRuntime> {
+        Arc::new(FakeRuntime::new(
             RuntimeKind::Docker,
             vec![mk(
                 "c1",
@@ -1799,7 +1707,7 @@ mod tests {
 
     #[tokio::test]
     async fn unless_stopped_exited_clean_starts() {
-        let a = Arc::new(FakeAdapter::new(
+        let a = Arc::new(FakeRuntime::new(
             RuntimeKind::Docker,
             vec![mk(
                 "c1",
@@ -1817,7 +1725,7 @@ mod tests {
 
     #[tokio::test]
     async fn unless_stopped_exited_nonzero_tentative_proceeds() {
-        let a = Arc::new(FakeAdapter::new(
+        let a = Arc::new(FakeRuntime::new(
             RuntimeKind::Docker,
             vec![mk(
                 "c1",
@@ -1844,7 +1752,7 @@ mod tests {
     async fn always_exited_no_exit_code_treated_as_clean() {
         // Defensive: an adapter that doesn't surface exit_code (e.g.
         // lxc adapter today) must not get classified tentative.
-        let a = Arc::new(FakeAdapter::new(
+        let a = Arc::new(FakeRuntime::new(
             RuntimeKind::Docker,
             vec![mk(
                 "c1",
@@ -1860,7 +1768,7 @@ mod tests {
 
     #[tokio::test]
     async fn policy_no_skips_with_policy_reason() {
-        let a = Arc::new(FakeAdapter::new(
+        let a = Arc::new(FakeRuntime::new(
             RuntimeKind::Docker,
             vec![mk(
                 "c1",
@@ -1884,7 +1792,7 @@ mod tests {
 
     #[tokio::test]
     async fn policy_on_failure_skips_with_policy_reason() {
-        let a = Arc::new(FakeAdapter::new(
+        let a = Arc::new(FakeRuntime::new(
             RuntimeKind::Docker,
             vec![mk(
                 "c1",
@@ -1901,7 +1809,7 @@ mod tests {
 
     #[tokio::test]
     async fn running_container_is_noop_regardless_of_policy() {
-        let a = Arc::new(FakeAdapter::new(
+        let a = Arc::new(FakeRuntime::new(
             RuntimeKind::Docker,
             vec![
                 mk(
@@ -1929,7 +1837,7 @@ mod tests {
 
     #[tokio::test]
     async fn unknown_state_is_noop_even_when_desired_running() {
-        let a = Arc::new(FakeAdapter::new(
+        let a = Arc::new(FakeRuntime::new(
             RuntimeKind::Docker,
             vec![mk(
                 "c1",
@@ -1946,7 +1854,7 @@ mod tests {
 
     #[tokio::test]
     async fn paused_and_stopping_are_noop() {
-        let a = Arc::new(FakeAdapter::new(
+        let a = Arc::new(FakeRuntime::new(
             RuntimeKind::Docker,
             vec![
                 mk(
@@ -1990,7 +1898,7 @@ mod tests {
             ContainerState::Running,
         ];
         for state in cases {
-            let a = Arc::new(FakeAdapter::new(
+            let a = Arc::new(FakeRuntime::new(
                 RuntimeKind::Docker,
                 vec![mk(
                     "c1",
@@ -2015,7 +1923,7 @@ mod tests {
 
     #[tokio::test]
     async fn heal_manual_label_wins_over_policy() {
-        let a = Arc::new(FakeAdapter::new(
+        let a = Arc::new(FakeRuntime::new(
             RuntimeKind::Docker,
             vec![mk(
                 "c1",
@@ -2040,7 +1948,7 @@ mod tests {
     #[tokio::test]
     async fn skip_label_takes_precedence_over_heal_manual() {
         // Both labels present — Skip wins (checked first).
-        let a = Arc::new(FakeAdapter::new(
+        let a = Arc::new(FakeRuntime::new(
             RuntimeKind::Docker,
             vec![mk(
                 "c1",
@@ -2062,7 +1970,7 @@ mod tests {
     #[tokio::test]
     async fn orca_skip_false_does_not_skip() {
         // Only the exact value `true` qualifies.
-        let a = Arc::new(FakeAdapter::new(
+        let a = Arc::new(FakeRuntime::new(
             RuntimeKind::Docker,
             vec![mk(
                 "c1",
@@ -2082,7 +1990,7 @@ mod tests {
     async fn stale_bind_mount_blocks_start_and_records_sources() {
         let bad = PathBuf::from("/mnt/alpha/data");
         let good = PathBuf::from("/mnt/alpha/config");
-        let a = Arc::new(FakeAdapter::new(
+        let a = Arc::new(FakeRuntime::new(
             RuntimeKind::Docker,
             vec![mk(
                 "sabnzbd",
@@ -2107,7 +2015,7 @@ mod tests {
     async fn multiple_stale_sources_all_recorded() {
         let bad1 = PathBuf::from("/mnt/a");
         let bad2 = PathBuf::from("/mnt/b");
-        let a = Arc::new(FakeAdapter::new(
+        let a = Arc::new(FakeRuntime::new(
             RuntimeKind::Docker,
             vec![mk(
                 "c1",
@@ -2134,7 +2042,7 @@ mod tests {
     #[tokio::test]
     async fn non_estale_mount_error_does_not_block() {
         let weird = PathBuf::from("/mnt/x");
-        let a = Arc::new(FakeAdapter::new(
+        let a = Arc::new(FakeRuntime::new(
             RuntimeKind::Docker,
             vec![mk(
                 "c1",
@@ -2161,7 +2069,7 @@ mod tests {
                 MountProbeResult::Stale
             }
         }
-        let a = Arc::new(FakeAdapter::new(
+        let a = Arc::new(FakeRuntime::new(
             RuntimeKind::Docker,
             vec![mk(
                 "c1",
@@ -2222,7 +2130,7 @@ mod tests {
     #[tokio::test]
     async fn compose_recreate_leftover_is_not_started() {
         let (leftover, live) = compose_pair();
-        let a = Arc::new(FakeAdapter::new(RuntimeKind::Docker, vec![leftover, live]));
+        let a = Arc::new(FakeRuntime::new(RuntimeKind::Docker, vec![leftover, live]));
         let out = run(Arc::clone(&a), &FakeMountProbe::all_ok(), false).await;
         assert!(a.started_ids().is_empty(), "started {:?}", a.started_ids());
         let row = out
@@ -2242,7 +2150,7 @@ mod tests {
     #[tokio::test]
     async fn hash_prefixed_name_without_a_live_successor_is_still_reconciled() {
         let (leftover, _) = compose_pair();
-        let a = Arc::new(FakeAdapter::new(RuntimeKind::Docker, vec![leftover]));
+        let a = Arc::new(FakeRuntime::new(RuntimeKind::Docker, vec![leftover]));
         run(Arc::clone(&a), &FakeMountProbe::all_ok(), false).await;
         assert_eq!(a.started_ids(), vec!["4b302fa44bc4deadbeef"]);
     }
@@ -2256,7 +2164,7 @@ mod tests {
 
     #[tokio::test]
     async fn dry_run_produces_plan_without_starting() {
-        let a = Arc::new(FakeAdapter::new(
+        let a = Arc::new(FakeRuntime::new(
             RuntimeKind::Docker,
             vec![
                 mk(
@@ -2301,7 +2209,7 @@ mod tests {
     #[tokio::test]
     async fn dry_run_still_runs_stale_probe() {
         let bad = PathBuf::from("/mnt/alpha/data");
-        let a = Arc::new(FakeAdapter::new(
+        let a = Arc::new(FakeRuntime::new(
             RuntimeKind::Docker,
             vec![mk(
                 "c1",
@@ -2321,7 +2229,7 @@ mod tests {
 
     #[tokio::test]
     async fn list_failure_does_not_abort_other_adapters() {
-        let docker = Arc::new(FakeAdapter::new(
+        let docker = Arc::new(FakeRuntime::new(
             RuntimeKind::Docker,
             vec![mk(
                 "ok",
@@ -2331,12 +2239,12 @@ mod tests {
                 vec![],
             )],
         ));
-        let lxc = Arc::new(FakeAdapter::new(RuntimeKind::Lxc, vec![]));
+        let lxc = Arc::new(FakeRuntime::new(RuntimeKind::Lxc, vec![]));
         lxc.set_list_error(AdapterError::Unavailable("pct not on PATH".into()));
 
         let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![
-            Arc::<FakeAdapter>::clone(&docker),
-            Arc::<FakeAdapter>::clone(&lxc),
+            Arc::<FakeRuntime>::clone(&docker),
+            Arc::<FakeRuntime>::clone(&lxc),
         ];
         let breaker_store = MemoryStore::new();
         let out = reconcile(ReconcileInput {
@@ -2353,7 +2261,7 @@ mod tests {
         assert_eq!(out.adapter_errors[0].runtime, RuntimeKind::Lxc);
     }
 
-    fn bad_start_beside_good() -> Arc<FakeAdapter> {
+    fn bad_start_beside_good() -> Arc<FakeRuntime> {
         let created = |name| {
             mk(
                 name,
@@ -2363,7 +2271,7 @@ mod tests {
                 vec![],
             )
         };
-        let a = Arc::new(FakeAdapter::new(
+        let a = Arc::new(FakeRuntime::new(
             RuntimeKind::Docker,
             vec![created("bad"), created("good")],
         ));
@@ -2423,7 +2331,7 @@ mod tests {
             captured: Mutex::new(Vec::new()),
         });
         let dispatcher = Dispatcher::new().with_backend(Box::new(Forward(Arc::clone(&backend))));
-        let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![Arc::<FakeAdapter>::clone(&a)];
+        let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![Arc::<FakeRuntime>::clone(&a)];
         let breaker_store = MemoryStore::new();
         let out = reconcile(ReconcileInput {
             adapters,
@@ -2481,7 +2389,7 @@ mod tests {
             vec![],
         );
         zulu.host = "alpha".to_owned();
-        let a = Arc::new(FakeAdapter::new(
+        let a = Arc::new(FakeRuntime::new(
             RuntimeKind::Docker,
             vec![bravo, zulu, alpha],
         ));
@@ -2552,7 +2460,7 @@ mod tests {
             vec![],
             vec![],
         );
-        let adapter = Arc::new(FakeAdapter::new(
+        let adapter = Arc::new(FakeRuntime::new(
             RuntimeKind::Docker,
             vec![container.clone()],
         ));
@@ -2567,7 +2475,7 @@ mod tests {
             },
         );
 
-        let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![Arc::<FakeAdapter>::clone(&adapter)];
+        let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![Arc::<FakeRuntime>::clone(&adapter)];
         let out = reconcile(ReconcileInput {
             adapters,
             probe: &probe,
@@ -2601,7 +2509,7 @@ mod tests {
             vec![],
             vec![],
         );
-        let adapter = Arc::new(FakeAdapter::new(
+        let adapter = Arc::new(FakeRuntime::new(
             RuntimeKind::Docker,
             vec![container.clone()],
         ));
@@ -2672,7 +2580,7 @@ mod tests {
         }
     }
 
-    fn held_fixture(name: &str) -> (Arc<FakeAdapter>, MemoryStore, Container) {
+    fn held_fixture(name: &str) -> (Arc<FakeRuntime>, MemoryStore, Container) {
         let container = mk(
             name,
             RestartPolicy::UnlessStopped,
@@ -2680,7 +2588,7 @@ mod tests {
             vec![],
             vec![],
         );
-        let adapter = Arc::new(FakeAdapter::new(
+        let adapter = Arc::new(FakeRuntime::new(
             RuntimeKind::Docker,
             vec![container.clone()],
         ));
@@ -2697,12 +2605,12 @@ mod tests {
     }
 
     async fn run_once_with(
-        adapter: &Arc<FakeAdapter>,
+        adapter: &Arc<FakeRuntime>,
         store: &MemoryStore,
         dispatcher: Option<&Dispatcher>,
     ) {
         let probe = FakeMountProbe::all_ok();
-        let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![Arc::<FakeAdapter>::clone(adapter)];
+        let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![Arc::<FakeRuntime>::clone(adapter)];
         let _output = reconcile(ReconcileInput {
             adapters,
             probe: &probe,
@@ -2881,11 +2789,11 @@ mod tests {
     }
 
     async fn run_once(
-        adapter: &Arc<FakeAdapter>,
+        adapter: &Arc<FakeRuntime>,
         store: &MemoryStore,
         probe: &dyn MountProbe,
     ) -> ReconcileOutput {
-        let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![Arc::<FakeAdapter>::clone(adapter)];
+        let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![Arc::<FakeRuntime>::clone(adapter)];
         reconcile(ReconcileInput {
             adapters,
             probe,
@@ -2903,7 +2811,7 @@ mod tests {
         // observe-only so the cross-tick state is laid down for the
         // next tick's fold_lxc.
         let c = mk_lxc("ct100", ContainerState::Running, RestartPolicy::Always);
-        let adapter = Arc::new(FakeAdapter::new(RuntimeKind::Lxc, vec![c.clone()]));
+        let adapter = Arc::new(FakeRuntime::new(RuntimeKind::Lxc, vec![c.clone()]));
         let store = MemoryStore::new();
 
         let out = run_once(&adapter, &store, &FakeMountProbe::all_ok()).await;
@@ -2933,7 +2841,7 @@ mod tests {
             vec![],
             vec![],
         );
-        let adapter = Arc::new(FakeAdapter::new(RuntimeKind::Docker, vec![c.clone()]));
+        let adapter = Arc::new(FakeRuntime::new(RuntimeKind::Docker, vec![c.clone()]));
         let store = MemoryStore::new();
 
         let out = run_once(&adapter, &store, &FakeMountProbe::all_ok()).await;
@@ -2953,10 +2861,10 @@ mod tests {
         // observe-only path, just like it leaves the start-pipeline arm
         // untouched. Mirror of the existing dry-run start-pipeline guard.
         let c = mk_lxc("ct200", ContainerState::Running, RestartPolicy::Always);
-        let adapter = Arc::new(FakeAdapter::new(RuntimeKind::Lxc, vec![c.clone()]));
+        let adapter = Arc::new(FakeRuntime::new(RuntimeKind::Lxc, vec![c.clone()]));
         let store = MemoryStore::new();
 
-        let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![Arc::<FakeAdapter>::clone(&adapter)];
+        let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![Arc::<FakeRuntime>::clone(&adapter)];
         let _output = reconcile(ReconcileInput {
             adapters,
             probe: &FakeMountProbe::all_ok(),
@@ -2982,7 +2890,7 @@ mod tests {
         // notification, stamps `notified_at`. The second tick sees the
         // sticky Hold with `notified_at` populated and must NOT re-emit.
         let c = mk_lxc("ct201", ContainerState::Running, RestartPolicy::Always);
-        let adapter = Arc::new(FakeAdapter::new(RuntimeKind::Lxc, vec![c.clone()]));
+        let adapter = Arc::new(FakeRuntime::new(RuntimeKind::Lxc, vec![c.clone()]));
         let store = MemoryStore::new();
         seed_held(
             &store,
@@ -2999,7 +2907,7 @@ mod tests {
         }));
 
         // Tick 1: emit + stamp.
-        let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![Arc::<FakeAdapter>::clone(&adapter)];
+        let adapters: Vec<Arc<dyn RuntimeAdapter>> = vec![Arc::<FakeRuntime>::clone(&adapter)];
         let _output = reconcile(ReconcileInput {
             adapters: adapters.clone(),
             probe: &FakeMountProbe::all_ok(),
@@ -3042,7 +2950,7 @@ mod tests {
             ContainerState::Exited,
             RestartPolicy::UnlessStopped,
         );
-        let adapter = Arc::new(FakeAdapter::new(RuntimeKind::Lxc, vec![c.clone()]));
+        let adapter = Arc::new(FakeRuntime::new(RuntimeKind::Lxc, vec![c.clone()]));
         let store = MemoryStore::new();
 
         let _output = run_once(&adapter, &store, &FakeMountProbe::all_ok()).await;
@@ -3079,7 +2987,7 @@ mod tests {
         // doesn't use it today, but the invariant must hold for the
         // shared arm() impl regardless of runtime).
         let c = mk_lxc("ct102", ContainerState::Running, RestartPolicy::Always);
-        let adapter = Arc::new(FakeAdapter::new(RuntimeKind::Lxc, vec![c.clone()]));
+        let adapter = Arc::new(FakeRuntime::new(RuntimeKind::Lxc, vec![c.clone()]));
         let store = MemoryStore::new();
 
         let mut seed = BreakerRecord::fresh(&c.host, c.runtime, &c.id);
@@ -3107,7 +3015,7 @@ mod tests {
         // prev state must produce zero pushes — the next tick's
         // transition is the canonical source of "we started."
         let c = mk_lxc("ct103", ContainerState::Exited, RestartPolicy::Always);
-        let adapter = Arc::new(FakeAdapter::new(RuntimeKind::Lxc, vec![c.clone()]));
+        let adapter = Arc::new(FakeRuntime::new(RuntimeKind::Lxc, vec![c.clone()]));
         let store = MemoryStore::new();
 
         let out = run_once(&adapter, &store, &FakeMountProbe::all_ok()).await;
@@ -3137,7 +3045,7 @@ mod tests {
         // the reconciler's observe-only NoOp arm — a running container
         // whose journal shows recent flap should be held.
         let c = mk_lxc("ct104", ContainerState::Running, RestartPolicy::Always);
-        let adapter = Arc::new(FakeAdapter::new(RuntimeKind::Lxc, vec![c.clone()]));
+        let adapter = Arc::new(FakeRuntime::new(RuntimeKind::Lxc, vec![c.clone()]));
         adapter.set_observation(crate::HostObservation {
             // 4 failure lines — strictly greater than the threshold of 3.
             lxc_journal_tail: Some(["Failed to start pve-container@104.service"; 4].join("\n")),
@@ -3171,7 +3079,6 @@ mod tests {
     // dispatches the emitted `WedgeEvent`s.
 
     use crate::wedge::{WedgeError, WedgeRecord, WedgeStore};
-    use container_runtime::WedgeRecoverer;
 
     /// In-memory `WedgeStore` with fault-injection toggles.
     type WedgeKey = (String, RuntimeKind, String);
@@ -3262,72 +3169,14 @@ mod tests {
         }
     }
 
-    /// Recoverer whose `attempt_unwedge` succeeds or fails on demand.
-    struct FakeRecoverer {
-        fail: bool,
-    }
-
-    fn as_recoverer(recoverer: &FakeRecoverer) -> &dyn WedgeRecoverer {
-        recoverer
-    }
-
-    #[orca_async]
-    impl WedgeRecoverer for FakeRecoverer {
-        async fn attempt_unwedge(&self, _c: &Container) -> Result<(), AdapterError> {
-            if self.fail {
-                Err(AdapterError::Refused("recovery call failed".into()))
-            } else {
-                Ok(())
-            }
-        }
-    }
-
-    /// Adapter that returns a scripted sequence of `Liveness` values
-    /// (the first probe is the observation, later probes are post-attempt
-    /// re-probes) and optionally exposes a `WedgeRecoverer`.
-    struct WedgeAdapter {
-        liveness: Mutex<Vec<crate::Liveness>>,
-        recoverer: Option<FakeRecoverer>,
-    }
-
-    impl WedgeAdapter {
-        fn new(seq: Vec<crate::Liveness>, recoverer: Option<FakeRecoverer>) -> Self {
-            Self {
-                liveness: Mutex::new(seq),
-                recoverer,
-            }
-        }
-    }
-
-    #[orca_async]
-    impl RuntimeAdapter for WedgeAdapter {
-        fn kind(&self) -> RuntimeKind {
-            RuntimeKind::Docker
-        }
-        async fn list(&self, _f: &ListFilter) -> Result<Vec<Container>, AdapterError> {
-            Ok(Vec::new())
-        }
-        async fn inspect(&self, _id: &str) -> Result<Container, AdapterError> {
-            Err(AdapterError::NotFound("unused".into()))
-        }
-        async fn start(&self, _id: &str) -> Result<(), AdapterError> {
-            Ok(())
-        }
-        async fn stop(&self, _id: &str) -> Result<(), AdapterError> {
-            Ok(())
-        }
-        async fn restart(&self, _id: &str) -> Result<(), AdapterError> {
-            Ok(())
-        }
-        async fn logs(&self, _id: &str, _tail: LogTail) -> Result<String, AdapterError> {
-            Ok(String::new())
-        }
-        async fn probe_liveness(&self, _c: &Container) -> crate::Liveness {
-            let mut g = self.liveness.lock().expect("mutex poisoned");
-            if g.len() > 1 { g.remove(0) } else { g[0] }
-        }
-        fn wedge_recoverer(&self) -> Option<&dyn WedgeRecoverer> {
-            self.recoverer.as_ref().map(as_recoverer)
+    fn wedge_adapter(
+        sequence: Vec<crate::Liveness>,
+        recoverer: Option<ScriptedRecoverer>,
+    ) -> FakeRuntime {
+        let adapter = FakeRuntime::empty(RuntimeKind::Docker).with_liveness(sequence);
+        match recoverer {
+            Some(recoverer) => adapter.with_recoverer(recoverer),
+            None => adapter,
         }
     }
 
@@ -3359,7 +3208,7 @@ mod tests {
 
     #[tokio::test]
     async fn wedge_live_no_prior_is_noop() {
-        let adapter = WedgeAdapter::new(vec![crate::Liveness::Live], None);
+        let adapter = wedge_adapter(vec![crate::Liveness::Live], None);
         let c = wedge_container("wlive");
         let store = FakeWedgeStore::new();
         handle_wedge_observation(&adapter, &c, &store, None).await;
@@ -3368,9 +3217,9 @@ mod tests {
 
     #[tokio::test]
     async fn wedge_first_tick_detects_and_saves() {
-        let adapter = WedgeAdapter::new(
+        let adapter = wedge_adapter(
             vec![crate::Liveness::Wedged],
-            Some(FakeRecoverer { fail: false }),
+            Some(ScriptedRecoverer::succeeding()),
         );
         let c = wedge_container("wdetect");
         let store = FakeWedgeStore::new();
@@ -3401,9 +3250,9 @@ mod tests {
     async fn wedge_attempt_recovery_success_deletes_record() {
         // Prior at the arm threshold-1; this tick pushes it to 2 → attempt.
         // Recoverer succeeds and the post-probe reports Live → Delete.
-        let adapter = WedgeAdapter::new(
+        let adapter = wedge_adapter(
             vec![crate::Liveness::Wedged, crate::Liveness::Live],
-            Some(FakeRecoverer { fail: false }),
+            Some(ScriptedRecoverer::succeeding()),
         );
         let c = wedge_container("wrec");
         let store = FakeWedgeStore::new();
@@ -3431,9 +3280,9 @@ mod tests {
 
     #[tokio::test]
     async fn wedge_attempt_recovery_failure_saves_and_stamps_outcome() {
-        let adapter = WedgeAdapter::new(
+        let adapter = wedge_adapter(
             vec![crate::Liveness::Wedged, crate::Liveness::Wedged],
-            Some(FakeRecoverer { fail: true }),
+            Some(ScriptedRecoverer::refusing("recovery call failed")),
         );
         let c = wedge_container("wfail");
         let store = FakeWedgeStore::new();
@@ -3467,9 +3316,9 @@ mod tests {
     async fn wedge_final_failed_attempt_escalates_unrecoverable() {
         // recovery_attempts already at MAX-1; the failing attempt this
         // tick pushes to MAX → escalate + Unrecoverable on the same tick.
-        let adapter = WedgeAdapter::new(
+        let adapter = wedge_adapter(
             vec![crate::Liveness::Wedged, crate::Liveness::Wedged],
-            Some(FakeRecoverer { fail: true }),
+            Some(ScriptedRecoverer::refusing("recovery call failed")),
         );
         let c = wedge_container("wesc");
         let store = FakeWedgeStore::new();
@@ -3504,7 +3353,7 @@ mod tests {
     async fn wedge_spontaneous_recovery_after_attempt_emits_recovered() {
         // Live observation with a prior that already made an attempt →
         // Recovered (spontaneous) event + Delete.
-        let adapter = WedgeAdapter::new(vec![crate::Liveness::Live], None);
+        let adapter = wedge_adapter(vec![crate::Liveness::Live], None);
         let c = wedge_container("wspont");
         let store = FakeWedgeStore::new();
         store.seed(seed_wedge_record(&c, 2, 1, true));
@@ -3529,7 +3378,7 @@ mod tests {
 
     #[tokio::test]
     async fn wedge_store_load_error_returns_without_writing() {
-        let adapter = WedgeAdapter::new(vec![crate::Liveness::Wedged], None);
+        let adapter = wedge_adapter(vec![crate::Liveness::Wedged], None);
         let c = wedge_container("wloaderr");
         let store = FakeWedgeStore {
             records: Mutex::new(HashMap::new()),
@@ -3544,7 +3393,7 @@ mod tests {
     async fn wedge_store_save_error_is_swallowed() {
         // Save failure on the Save branch is a logged non-fatal — the
         // call must return cleanly, leaving the store empty.
-        let adapter = WedgeAdapter::new(vec![crate::Liveness::Wedged], None);
+        let adapter = wedge_adapter(vec![crate::Liveness::Wedged], None);
         let c = wedge_container("wsaveerr");
         let store = FakeWedgeStore {
             records: Mutex::new(HashMap::new()),
@@ -4394,9 +4243,9 @@ mod tests {
 
     #[tokio::test]
     async fn wedge_attempt_recovery_pre_save_error_aborts_before_unwedge() {
-        let adapter = WedgeAdapter::new(
+        let adapter = wedge_adapter(
             vec![crate::Liveness::Wedged, crate::Liveness::Live],
-            Some(FakeRecoverer { fail: false }),
+            Some(ScriptedRecoverer::succeeding()),
         );
         let c = wedge_container("wpresave");
         let store = FakeWedgeStore {

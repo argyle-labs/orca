@@ -732,6 +732,22 @@ struct GuestRemoveArgs {
 /// methods run the sync [`InvokeThunk`] on the blocking pool, matching how the
 /// storage proxy bridges async → the wire.
 #[cfg(feature = "in-process")]
+async fn invoke_on_blocking_pool<A: Serialize>(
+    invoke: &InvokeThunk,
+    name: &str,
+    op: &'static str,
+    args: A,
+) -> Result<String, StorageError> {
+    let args_json = serde_json::to_string(&args)
+        .map_err(|e| StorageError::Other(format!("encode `{op}` args: {e}")))?;
+    let invoke = Arc::clone(invoke);
+    let call = utils::invocation_scope::capture("storage", name);
+    tokio::task::spawn_blocking(move || invoke(op, args_json, call))
+        .await
+        .map_err(|e| StorageError::Transport(format!("`{op}` proxy task failed: {e}")))?
+}
+
+#[cfg(feature = "in-process")]
 struct GuestApplierProxy {
     name: String,
     invoke: InvokeThunk,
@@ -743,15 +759,9 @@ impl GuestApplierProxy {
     where
         A: Serialize,
     {
-        let args_json = serde_json::to_string(&args)
-            .map_err(|e| StorageError::Other(format!("encode `{op}` args: {e}")))?;
-        let invoke = Arc::clone(&self.invoke);
-        let call = utils::invocation_scope::capture("storage", &self.name);
-        let out = tokio::task::spawn_blocking(move || invoke(op, args_json, call))
+        invoke_on_blocking_pool(&self.invoke, &self.name, op, args)
             .await
-            .map_err(|e| StorageError::Transport(format!("`{op}` proxy task failed: {e}")))??;
-        drop(out);
-        Ok(())
+            .map(drop)
     }
 }
 
@@ -940,13 +950,7 @@ impl StorageProxy {
         A: Serialize,
         R: serde::de::DeserializeOwned,
     {
-        let args_json = serde_json::to_string(&args)
-            .map_err(|e| StorageError::Other(format!("encode `{op}` args: {e}")))?;
-        let invoke = Arc::clone(&self.invoke);
-        let call = utils::invocation_scope::capture("storage", &self.name);
-        let out = tokio::task::spawn_blocking(move || invoke(op, args_json, call))
-            .await
-            .map_err(|e| StorageError::Transport(format!("`{op}` proxy task failed: {e}")))??;
+        let out = invoke_on_blocking_pool(&self.invoke, &self.name, op, args).await?;
         serde_json::from_str(&out)
             .map_err(|e| StorageError::Other(format!("decode `{op}` result: {e}")))
     }

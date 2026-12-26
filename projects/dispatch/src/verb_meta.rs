@@ -262,6 +262,33 @@ const fn admin_role() -> ToolRole {
     ToolRole::Admin
 }
 
+pub(crate) fn schema_value<T: JsonSchema>() -> Value {
+    strip_meta(schemars::schema_for!(T).into())
+}
+
+pub(crate) fn strip_meta(mut v: Value) -> Value {
+    if let Some(m) = v.as_object_mut() {
+        m.remove("$schema");
+        m.remove("title");
+    }
+    v
+}
+
+pub(crate) fn mutation_schema<T: JsonSchema>(dry_run_description: &str) -> Value {
+    let mut v = schema_value::<T>();
+    if let Some(props) = v.get_mut("properties").and_then(Value::as_object_mut) {
+        props.insert(
+            contract::plan::DRY_RUN_FIELD.into(),
+            serde_json::json!({
+                "type": "boolean",
+                "default": false,
+                "description": dry_run_description,
+            }),
+        );
+    }
+    v
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
