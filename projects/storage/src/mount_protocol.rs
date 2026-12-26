@@ -155,6 +155,10 @@ pub trait MountDriver: Send + Sync {
 
     fn helper_names(&self) -> &'static [&'static str];
 
+    fn check_credential(&self, _spec: &MountRequest, _contents: &str) -> Result<(), String> {
+        Ok(())
+    }
+
     fn unmount_helper_names(&self) -> &'static [&'static str] {
         KERNEL_UNMOUNT_HELPERS
     }
@@ -241,6 +245,7 @@ impl MountPlan {
         spec: &MountRequest,
         platform: HostPlatform,
         drivers: &MountDrivers,
+        credential: Option<&str>,
     ) -> Result<Self, String> {
         let driver = drivers.driver(&spec.location.protocol).ok_or_else(|| {
             format!(
@@ -255,6 +260,9 @@ impl MountPlan {
                 "{} on this platform cannot take a sealed credential file",
                 spec.location.protocol
             ));
+        }
+        if let Some(contents) = credential {
+            driver.check_credential(spec, contents)?;
         }
         let mount = driver.mount(spec, platform)?;
         validate_invocation(spec, mount.call())?;
@@ -303,6 +311,7 @@ fn owned(names: &[&str]) -> Vec<String> {
 enum OptValue {
     Flag,
     Number,
+    NonRoot,
     Octal,
     Duration,
     Token,
@@ -320,6 +329,9 @@ impl OptValue {
         match self {
             Self::Flag => false,
             Self::Number => v.bytes().all(|b| b.is_ascii_digit()),
+            Self::NonRoot => {
+                v.bytes().all(|b| b.is_ascii_digit()) && v.parse::<u32>().is_ok_and(|n| n > 0)
+            }
             Self::Octal => v.bytes().all(|b| (b'0'..=b'7').contains(&b)),
             Self::Duration => {
                 let digits = v.trim_end_matches(|c: char| "smhd".contains(c));
@@ -517,7 +529,7 @@ const CIFS_OPTIONS: [(&str, OptValue); 19] = [
     ("handletimeout", OptValue::Number),
 ];
 
-const NFS_OPTIONS: [(&str, OptValue); 23] = [
+const NFS_OPTIONS: [(&str, OptValue); 21] = [
     ("nfsvers", OptValue::Token),
     ("softreval", OptValue::Flag),
     ("timeo", OptValue::Number),
@@ -532,8 +544,6 @@ const NFS_OPTIONS: [(&str, OptValue); 23] = [
     ("lock", OptValue::Flag),
     ("intr", OptValue::Flag),
     ("nointr", OptValue::Flag),
-    ("bg", OptValue::Flag),
-    ("fg", OptValue::Flag),
     ("resvport", OptValue::Flag),
     ("noresvport", OptValue::Flag),
     ("nconnect", OptValue::Number),
@@ -672,7 +682,11 @@ impl MountDriver for NfsDriver {
     ) -> Result<MountInvocation, String> {
         let options = kernel_options(spec, &NFS_OPTIONS)?;
         Ok(MountInvocation::OneShot(match platform {
-            HostPlatform::Linux => kernel_mount("nfs4", spec, &options),
+            HostPlatform::Linux => {
+                let mut options = options;
+                options.push("fg".to_owned());
+                kernel_mount("nfs4", spec, &options)
+            }
             HostPlatform::Macos => {
                 let mut argv = with_options(Vec::new(), &options);
                 argv.extend([spec.location.address.clone(), spec.target.path.clone()]);
@@ -704,14 +718,14 @@ impl MountDriver for NfsDriver {
     }
 }
 
-const RCLONE_OPTIONS: [(&str, OptValue); 16] = [
+const RCLONE_OPTIONS: [(&str, OptValue); 15] = [
     ("read-only", OptValue::Flag),
     (
         "vfs-cache-mode",
         OptValue::OneOf(&["off", "minimal", "writes", "full"]),
     ),
-    ("uid", OptValue::Number),
-    ("gid", OptValue::Number),
+    ("uid", OptValue::NonRoot),
+    ("gid", OptValue::NonRoot),
     ("umask", OptValue::Octal),
     ("dir-cache-time", OptValue::Duration),
     ("attr-timeout", OptValue::Duration),
@@ -722,9 +736,39 @@ const RCLONE_OPTIONS: [(&str, OptValue); 16] = [
     ("buffer-size", OptValue::Token),
     ("transfers", OptValue::Number),
     ("checkers", OptValue::Number),
-    ("allow-other", OptValue::Flag),
     ("no-modtime", OptValue::Flag),
 ];
+
+const RCLONE_NOBODY: u32 = 65534;
+
+fn rclone_remote(source: &str) -> Result<&str, String> {
+    let refused = || format!("refused rclone source {source:?}: it must name a configured remote");
+    let (name, rest) = source.split_once(':').ok_or_else(refused)?;
+    let named = !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    if !named || rest.contains('\0') {
+        return Err(refused());
+    }
+    Ok(name)
+}
+
+fn rclone_remote_type<'a>(config: &'a str, remote: &str) -> Option<&'a str> {
+    let header = format!("[{remote}]");
+    let mut in_section = false;
+    for line in config.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_section = line == header;
+        } else if in_section
+            && let Some((key, value)) = line.split_once('=')
+            && key.trim() == "type"
+        {
+            return Some(value.trim());
+        }
+    }
+    None
+}
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RcloneS3Driver;
@@ -760,15 +804,19 @@ impl MountDriver for RcloneS3Driver {
             .iter()
             .map(|o| o.trim().trim_start_matches('-').to_owned())
             .collect();
+        rclone_remote(&spec.location.address)?;
+        let config = sealed_credential(spec)?
+            .ok_or_else(|| "refused an s3 mount without a sealed rclone config".to_owned())?;
+        let flags = checked_options(&flags, &RCLONE_OPTIONS)?;
         let mut argv = vec!["mount".to_owned()];
-        argv.extend(
-            checked_options(&flags, &RCLONE_OPTIONS)?
-                .into_iter()
-                .map(|o| format!("--{o}")),
-        );
-        if let Some(config) = sealed_credential(spec)? {
-            argv.extend(["--config".to_owned(), config.to_owned()]);
+        for (id, fallback) in [("uid", RCLONE_NOBODY), ("gid", RCLONE_NOBODY)] {
+            if !flags.iter().any(|f| f.split('=').next() == Some(id)) {
+                argv.push(format!("--{id}={fallback}"));
+            }
         }
+        argv.extend(flags.into_iter().map(|o| format!("--{o}")));
+        argv.extend(["-o", "nosuid", "-o", "nodev"].map(str::to_owned));
+        argv.extend(["--config".to_owned(), config.to_owned()]);
         argv.extend([spec.location.address.clone(), spec.target.path.clone()]);
         Ok(MountInvocation::Daemon(ProgramCall {
             program: match platform {
@@ -777,6 +825,19 @@ impl MountDriver for RcloneS3Driver {
             },
             argv,
         }))
+    }
+
+    fn check_credential(&self, spec: &MountRequest, contents: &str) -> Result<(), String> {
+        let remote = rclone_remote(&spec.location.address)?;
+        match rclone_remote_type(contents, remote) {
+            Some("s3") => Ok(()),
+            Some(other) => Err(format!(
+                "refused rclone remote {remote:?}: its type is {other:?}, not s3"
+            )),
+            None => Err(format!(
+                "refused rclone remote {remote:?}: the sealed config does not define it"
+            )),
+        }
     }
 
     fn helper_names(&self) -> &'static [&'static str] {
@@ -926,7 +987,7 @@ mod tests {
                 "-t",
                 "nfs4",
                 "-o",
-                "vers=4.2,nosuid,nodev",
+                "vers=4.2,nosuid,nodev,fg",
                 "--",
                 "maple:/data",
                 "/mnt/data"
@@ -950,14 +1011,23 @@ mod tests {
             argv(&inv),
             [
                 "mount",
+                "--uid=65534",
+                "--gid=65534",
                 "--read-only",
                 "--vfs-cache-mode=full",
+                "-o",
+                "nosuid",
+                "-o",
+                "nodev",
                 "--config",
                 SEALED,
                 "garage:media",
                 "/mnt/data"
             ]
         );
+        let owned = sealed(spec("garage:media", &["uid=1000", "gid=1000"]));
+        let inv = RcloneS3Driver.mount(&owned, HostPlatform::Linux).unwrap();
+        assert_eq!(&argv(&inv)[1..3], ["--uid=1000", "--gid=1000"]);
     }
 
     #[test]
@@ -971,13 +1041,79 @@ mod tests {
             "log-file=/etc/cron.d/x",
             "vfs-cache-mode=everything",
             "uid=0,daemon",
+            "uid=0",
+            "gid=0",
+            "allow-other",
             "umask=9",
         ] {
             let err = RcloneS3Driver
-                .mount(&spec("garage:media", &[hostile]), HostPlatform::Linux)
+                .mount(
+                    &sealed(spec("garage:media", &[hostile])),
+                    HostPlatform::Linux,
+                )
                 .unwrap_err();
             assert!(err.starts_with("refused"), "{hostile}: {err}");
         }
+    }
+
+    #[test]
+    fn rclone_refuses_any_source_that_is_not_a_named_remote() {
+        for source in [
+            "/",
+            ":local:/",
+            ":s3,env_auth=true:",
+            "a,b:x",
+            "noremote",
+            "r:\0",
+        ] {
+            let err = RcloneS3Driver
+                .mount(&sealed(spec(source, &[])), HostPlatform::Linux)
+                .unwrap_err();
+            assert!(
+                err.contains("named remote") || err.starts_with("refused"),
+                "{source}: {err}"
+            );
+        }
+        let err = RcloneS3Driver
+            .mount(&spec("garage:media", &[]), HostPlatform::Linux)
+            .unwrap_err();
+        assert!(err.contains("without a sealed rclone config"), "{err}");
+    }
+
+    #[test]
+    fn rclone_remote_must_be_an_s3_remote_in_the_sealed_config() {
+        let mut s = sealed(spec("garage:media", &[]));
+        s.location.protocol = "s3".to_owned();
+        let drivers = MountDrivers::reference();
+        let resolve =
+            |config: &str| MountPlan::resolve(&s, HostPlatform::Linux, &drivers, Some(config));
+        assert!(resolve("[garage]\ntype = s3\nprovider = Other\n").is_ok());
+        assert!(
+            resolve("[other]\ntype = s3\n")
+                .unwrap_err()
+                .contains("does not define it")
+        );
+        assert!(
+            resolve("[garage]\ntype = local\n")
+                .unwrap_err()
+                .contains("not s3")
+        );
+        assert!(resolve("[garage]\n[x]\ntype = s3\n").is_err());
+    }
+
+    #[test]
+    fn nfs_on_linux_always_mounts_in_the_foreground() {
+        for opt in ["bg", "fg"] {
+            assert!(
+                NfsDriver
+                    .mount(&spec("maple:/d", &[opt]), HostPlatform::Linux)
+                    .is_err()
+            );
+        }
+        let inv = NfsDriver
+            .mount(&spec("maple:/d", &[]), HostPlatform::Linux)
+            .unwrap();
+        assert_eq!(argv(&inv)[3], "nosuid,nodev,fg");
     }
 
     #[test]
@@ -1054,8 +1190,11 @@ mod tests {
             assert!(installed.driver(fstype).is_some(), "{fstype}");
             let mut s = spec(if fstype == "s3" { "garage:m" } else { "//w/b" }, &[]);
             s.location.protocol = fstype.to_owned();
+            if fstype == "s3" {
+                s = sealed(s);
+            }
             assert!(
-                MountPlan::resolve(&s, HostPlatform::Linux, &installed).is_ok(),
+                MountPlan::resolve(&s, HostPlatform::Linux, &installed, None).is_ok(),
                 "{fstype}"
             );
         }
@@ -1080,16 +1219,16 @@ mod tests {
         assert!(validate_invocation(&good, &truncated).is_err());
         let mut nfs = good;
         nfs.location.protocol = "nfs4".to_owned();
-        assert!(MountPlan::resolve(&nfs, HostPlatform::Linux, &drivers).is_ok());
+        assert!(MountPlan::resolve(&nfs, HostPlatform::Linux, &drivers, None).is_ok());
         nfs.location.credential_file = Some("/etc/orca/secret-files/x.secret".to_owned());
         assert!(
-            MountPlan::resolve(&nfs, HostPlatform::Linux, &drivers)
+            MountPlan::resolve(&nfs, HostPlatform::Linux, &drivers, None)
                 .unwrap_err()
                 .contains("sealed")
         );
         nfs.location.protocol = "ceph".to_owned();
         assert!(
-            MountPlan::resolve(&nfs, HostPlatform::Linux, &drivers)
+            MountPlan::resolve(&nfs, HostPlatform::Linux, &drivers, None)
                 .unwrap_err()
                 .contains("no mount driver")
         );

@@ -1549,6 +1549,7 @@ struct Holds {
     foreign: BTreeMap<String, Vec<OtherManager>>,
     platform: HostPlatform,
     unreadable_table: Option<String>,
+    outside_roots: BTreeMap<String, String>,
 }
 
 impl Holds {
@@ -1566,6 +1567,7 @@ impl Holds {
             unreadable_table: plugin_toolkit::storage::mount_table()
                 .err()
                 .map(|e| e.to_string()),
+            outside_roots: outside_roots(desired, &crate::mount_exec::host_mount_roots()),
         }
     }
 
@@ -1574,7 +1576,14 @@ impl Holds {
     }
 
     fn holds(&self, target: &str) -> bool {
-        self.paused() || self.guard.is_wedged(target) || self.foreign.contains_key(target)
+        self.paused()
+            || self.guard.is_wedged(target)
+            || self
+                .guard
+                .strangers
+                .contains_key(&mount_guard::norm_path(target))
+            || self.foreign.contains_key(target)
+            || self.outside_roots.contains_key(target)
     }
 
     fn split(&self, declared: Vec<DesiredMount>) -> (HashSet<String>, Vec<DesiredMount>) {
@@ -1582,6 +1591,54 @@ impl Holds {
             declared.into_iter().partition(|d| self.holds(&d.target));
         (held.into_iter().map(|d| d.target).collect(), free)
     }
+}
+
+fn outside_roots(
+    desired: &[DesiredMount],
+    roots: &Result<Vec<PathBuf>, String>,
+) -> BTreeMap<String, String> {
+    desired
+        .iter()
+        .filter_map(|d| {
+            let why = match roots {
+                Ok(roots) => crate::mount_exec::root_for(&d.target, roots).err()?,
+                Err(e) => e.clone(),
+            };
+            Some((d.target.clone(), why))
+        })
+        .collect()
+}
+
+fn outside_roots_remedy(target: &str, why: &str) -> Remedy {
+    Remedy::new(
+        "storage.mount.outside_roots",
+        format!("{target} is outside orca's mount roots"),
+    )
+    .cause(format!(
+        "orca only mounts below its mount roots and leaves {target} unmounted ({why})."
+    ))
+    .action(
+        ManualSteps::new("the mount target is not under an allowed root")
+            .step(
+                "Move the target under a mount root",
+                format!(
+                    "Change the desired mount's target to a path under {}.",
+                    crate::mount_exec::host_mount_roots()
+                        .ok()
+                        .and_then(|r| r.first().map(|p| p.display().to_string()))
+                        .unwrap_or_default()
+                ),
+            )
+            .step(
+                "Or allow its parent as a mount root",
+                format!(
+                    "Add the parent directory on its own line to {}; the file must be owned by root and not group- or world-writable.",
+                    crate::mount_exec::MOUNT_ROOTS_FILE
+                ),
+            )
+            .verify("orca mounts the target and clears this problem on its next pass")
+            .warning("orca never applies this plan on its own"),
+    )
 }
 
 fn foreign_targets(
@@ -1632,6 +1689,14 @@ fn wedged_key(target: &str) -> String {
     format!("remediation:converge:wedged:{target}")
 }
 
+fn outside_roots_key(target: &str) -> String {
+    format!("remediation:converge:outside-roots:{target}")
+}
+
+fn stranger_key(target: &str) -> String {
+    format!("remediation:converge:stranger:{target}")
+}
+
 fn other_manager_key(target: &str) -> String {
     format!("remediation:converge:other-manager:{target}")
 }
@@ -1664,6 +1729,25 @@ fn hold_problems(holds: &Holds, desired_targets: &HashSet<String>) -> Vec<HoldPr
                 .wedged
                 .get(&mount_guard::norm_path(t))
                 .map(|stuck| mount_guard::wedged_remedy(t, stuck, holds.platform)),
+        });
+        out.push(HoldProblem {
+            key: outside_roots_key(t),
+            severity: Severity::Error,
+            remedy: holds
+                .outside_roots
+                .get(t)
+                .map(|why| outside_roots_remedy(t, why)),
+        });
+        out.push(HoldProblem {
+            key: stranger_key(t),
+            severity: Severity::Error,
+            remedy: holds
+                .guard
+                .strangers
+                .get(&mount_guard::norm_path(t))
+                .map(|groups| {
+                    mount_guard::stranger_remedy(t, groups, &mount_guard::host_ledger_path())
+                }),
         });
         out.push(HoldProblem {
             key: other_manager_key(t),
@@ -4349,7 +4433,49 @@ mod tests {
                 .collect(),
             platform: HostPlatform::Linux,
             unreadable_table: None,
+            outside_roots: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn targets_outside_the_mount_roots_are_held_with_a_remedy() {
+        let roots = vec![PathBuf::from("/mnt/orca")];
+        let outside = outside_roots(&[d("/mnt/orca/media"), d("/mnt/legacy")], &Ok(roots));
+        assert_eq!(outside.keys().collect::<Vec<_>>(), ["/mnt/legacy"]);
+        let all = outside_roots(&[d("/mnt/orca/media")], &Err("bad file".to_owned()));
+        assert_eq!(all["/mnt/orca/media"], "bad file");
+        let mut holds = holds_with(&[], &[]);
+        holds.outside_roots = outside;
+        assert!(holds.holds("/mnt/legacy") && !holds.holds("/mnt/orca/media"));
+        let targets: HashSet<String> = ["/mnt/legacy".to_owned()].into();
+        let problems = hold_problems(&holds, &targets);
+        assert!(raised(&problems).contains(&(
+            outside_roots_key("/mnt/legacy").as_str(),
+            "storage.mount.outside_roots"
+        )));
+        let body = remedy_body(
+            problems
+                .iter()
+                .find(|p| p.key == outside_roots_key("/mnt/legacy"))
+                .and_then(|p| p.remedy.as_ref())
+                .unwrap(),
+        );
+        assert!(body.contains(crate::mount_exec::MOUNT_ROOTS_FILE), "{body}");
+    }
+
+    #[test]
+    fn a_stranger_attempt_holds_its_target_with_a_remedy() {
+        let mut holds = holds_with(&[], &[]);
+        holds
+            .guard
+            .strangers
+            .insert("/mnt/orca/a".to_owned(), vec![42]);
+        assert!(holds.holds("/mnt/orca/a/"));
+        let targets: HashSet<String> = ["/mnt/orca/a".to_owned()].into();
+        assert!(raised(&hold_problems(&holds, &targets)).contains(&(
+            stranger_key("/mnt/orca/a").as_str(),
+            "storage.mount.stranger"
+        )));
     }
 
     #[test]

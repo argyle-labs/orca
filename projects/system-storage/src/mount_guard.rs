@@ -275,6 +275,7 @@ pub struct GuardView {
     pub supervised: BTreeMap<String, Vec<u32>>,
     pub corrupt: Option<PathBuf>,
     pub unidentified_boot: Option<String>,
+    pub strangers: BTreeMap<String, Vec<u32>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -374,6 +375,20 @@ pub fn observe(
     ledger.attempts.retain(|a| {
         let group = members(a);
         let ours = a.leader.owns(boot_id, &group);
+        let group: Vec<Process> = if ours {
+            group
+        } else {
+            group
+                .into_iter()
+                .filter(|p| p.start_time.is_some() && p.start_time <= a.leader.start_time)
+                .collect()
+        };
+        if !ours && group.iter().any(|p| !p.has_exited()) {
+            view.strangers
+                .entry(a.target.clone())
+                .or_default()
+                .push(a.leader.pgid);
+        }
         let blocked: Vec<StuckChild> = group
             .iter()
             .filter(|p| p.is_uninterruptible())
@@ -471,6 +486,39 @@ pub fn wedged_remedy(target: &str, stuck: &[StuckChild], platform: HostPlatform)
         join(stuck)
     ))
     .action(lazy_unmount_then_reboot(target, platform))
+}
+
+#[must_use]
+pub fn stranger_remedy(target: &str, groups: &[u32], ledger_path: &Path) -> Remedy {
+    let listed = groups
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    Remedy::new(
+        "storage.mount.stranger",
+        format!("A mount attempt orca cannot claim holds {target}"),
+    )
+    .cause(format!(
+        "orca's attempt ledger lists process groups {listed} for {target}, but their boot id or \
+         start time no longer matches, so orca will not kill them. It makes no attempt on \
+         {target} until those groups exit."
+    ))
+    .action(
+        ManualSteps::new("orca never kills a process it cannot prove it started")
+            .step(
+                "Check the listed process groups",
+                "Confirm none of them is a mount, umount or rclone you still need.",
+            )
+            .command(format!("ps -o pid,pgid,lstart,command -g {listed}"))
+            .step(
+                "Clear the ledger",
+                "orca rebuilds it on the next attempt; only do this with no mount work running.",
+            )
+            .command(format!("rm -- {}", ledger_path.display()))
+            .verify("orca stops reporting this problem once the entry is gone")
+            .warning("orca never applies this plan on its own"),
+    )
 }
 
 #[must_use]
@@ -686,31 +734,80 @@ mod tests {
         assert!(!view.paused());
     }
 
+    fn recorded_at(pgid: u32, start: u64) -> AttemptLedger {
+        let mut ledger = AttemptLedger::default();
+        ledger.record(
+            "/mnt/a",
+            AttemptOp::Mount,
+            Leader {
+                start_time: Some(start),
+                ..leader(pgid)
+            },
+            50,
+        );
+        ledger
+    }
+
+    fn started(pid: u32, start: u64) -> Process {
+        Process {
+            start_time: Some(start),
+            ..proc_in(pid, 'S')
+        }
+    }
+
     #[test]
-    fn entry_from_another_boot_or_a_reused_pid_is_kept_until_its_group_empties() {
-        for (boot, start_time) in [("boot-b", None), (BOOT, Some(42))] {
-            let mut ledger = ledger_with(&["/mnt/a"]);
+    fn a_stranger_is_kept_while_an_original_member_lives() {
+        for (boot, member_start) in [("boot-b", 100), (BOOT, 90)] {
+            let mut ledger = recorded_at(100, 100);
             let view = observe(&mut ledger, 60, boot, |a| {
-                vec![Process {
-                    start_time,
-                    ..proc_in(a.leader.pgid, 'S')
-                }]
+                vec![started(a.leader.pgid, member_start)]
             });
             assert_eq!(ledger.attempts.len(), 1);
+            assert_eq!(view.strangers.get("/mnt/a"), Some(&vec![100]));
             assert!(matches!(
                 view.admits("/mnt/a"),
                 Err(AttemptRefusal::Wedged(_))
             ));
-            let mut early = ledger_with(&["/mnt/a"]);
-            let view = observe(&mut early, 10, boot, |a| vec![proc_in(a.leader.pgid, 'S')]);
+            let mut early = recorded_at(100, 100);
+            let view = observe(&mut early, 10, boot, |a| {
+                vec![started(a.leader.pgid, member_start)]
+            });
             assert!(matches!(
                 view.admits("/mnt/a"),
                 Err(AttemptRefusal::InFlight(_))
             ));
-            let gone = observe(&mut ledger, 60, boot, |_| Vec::new());
-            assert!(ledger.attempts.is_empty());
-            assert_eq!(gone.admits("/mnt/a"), Ok(()));
         }
+    }
+
+    #[test]
+    fn a_stranger_is_dropped_once_only_newer_processes_share_its_group() {
+        let mut ledger = recorded_at(100, 100);
+        let view = observe(&mut ledger, 60, "boot-b", |a| {
+            vec![started(a.leader.pgid, 500)]
+        });
+        assert!(ledger.attempts.is_empty());
+        assert!(view.strangers.is_empty());
+        assert_eq!(view.admits("/mnt/a"), Ok(()));
+        let mut ledger = recorded_at(100, 100);
+        observe(&mut ledger, 60, "boot-b", |_| Vec::new());
+        assert!(ledger.attempts.is_empty());
+    }
+
+    #[test]
+    fn stranger_remedy_lists_the_groups_and_how_to_clear_them() {
+        let remedy = stranger_remedy(
+            "/mnt/a",
+            &[100, 101],
+            Path::new("/run/orca/mount-attempts.json"),
+        );
+        assert!(remedy.cause.as_deref().unwrap().contains("100, 101"));
+        let [contract::Remediation::Manual(steps)] = remedy.actions.as_slice() else {
+            panic!("expected one manual plan");
+        };
+        assert_eq!(
+            steps.steps[1].command.as_deref(),
+            Some("rm -- /run/orca/mount-attempts.json")
+        );
     }
 
     #[test]

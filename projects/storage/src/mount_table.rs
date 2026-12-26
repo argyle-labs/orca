@@ -94,7 +94,7 @@ pub fn deregister_mount_table_provider(name: &str) -> bool {
     before != g.len()
 }
 
-fn provided_mount_table() -> std::io::Result<Vec<MountEntry>> {
+pub fn provided_mount_table() -> std::io::Result<Vec<MountEntry>> {
     let providers = PROVIDERS
         .read()
         .unwrap_or_else(PoisonError::into_inner)
@@ -118,19 +118,58 @@ fn provided_mount_table() -> std::io::Result<Vec<MountEntry>> {
 
 pub const NO_MOUNT_TABLE_PROVIDER: &str = "no mount table provider answered on this host";
 
-pub fn mount_table() -> std::io::Result<Vec<MountEntry>> {
-    host_mount_table().or_else(|_| provided_mount_table())
-}
-
 #[cfg(target_os = "linux")]
-fn host_mount_table() -> std::io::Result<Vec<MountEntry>> {
+pub fn mount_table() -> std::io::Result<Vec<MountEntry>> {
     let raw = std::fs::read_to_string("/proc/self/mountinfo")?;
     Ok(parse_linux_mountinfo(&raw))
 }
 
 #[cfg(not(target_os = "linux"))]
-fn host_mount_table() -> std::io::Result<Vec<MountEntry>> {
-    Err(std::io::ErrorKind::Unsupported.into())
+pub fn mount_table() -> std::io::Result<Vec<MountEntry>> {
+    provided_mount_table()
+}
+
+#[cfg(target_os = "linux")]
+pub fn mounted_fstype(target: &str, _timeout: Duration) -> std::io::Result<Option<String>> {
+    Ok(mount_table()?
+        .into_iter()
+        .find(|e| same_mount_path(&e.mountpoint, target))
+        .map(|e| e.fstype))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn mounted_fstype(target: &str, timeout: Duration) -> std::io::Result<Option<String>> {
+    let key = format!("statfs:{target}");
+    if !probes_in_flight().insert(key.clone()) {
+        return Err(std::io::ErrorKind::TimedOut.into());
+    }
+    let owned = target.to_owned();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let answer = rustix::fs::statfs(owned.as_str());
+        probes_in_flight().remove(&key);
+        drop(tx.send(answer.map(|fs| (c_text(&fs.f_mntonname), c_text(&fs.f_fstypename)))));
+    });
+    match rx.recv_timeout(timeout) {
+        Ok(Ok((mounted_on, fstype))) => Ok(same_mount_path(&mounted_on, target).then_some(fstype)),
+        Ok(Err(e)) if e == rustix::io::Errno::NOENT => Ok(None),
+        Ok(Err(e)) => Err(e.into()),
+        Err(_) => Err(std::io::ErrorKind::TimedOut.into()),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn c_text(raw: &[std::ffi::c_char]) -> String {
+    let bytes: Vec<u8> = raw
+        .iter()
+        .take_while(|c| **c != 0)
+        .map(|c| c.to_ne_bytes()[0])
+        .collect();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn same_mount_path(a: &str, b: &str) -> bool {
+    a.trim_end_matches('/') == b.trim_end_matches('/')
 }
 
 pub const MOUNT_TABLE_OP: &str = "mount_table";
@@ -216,32 +255,24 @@ pub fn parse_linux_mountinfo(raw: &str) -> Vec<MountEntry> {
 }
 
 fn unescape_octal(s: &str) -> String {
-    if !s.contains('\\') {
-        return s.to_owned();
-    }
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            out.push(c);
-            continue;
-        }
-        let mut digits = String::with_capacity(3);
-        while digits.len() < 3
-            && let Some(d) = chars.next_if(char::is_ascii_digit)
-        {
-            digits.push(d);
-        }
-        if digits.len() == 3
-            && let Ok(n) = u8::from_str_radix(&digits, 8)
-        {
-            out.push(char::from(n));
+    let mut rest = s.as_bytes();
+    let mut out = Vec::with_capacity(rest.len());
+    while let Some((&first, tail)) = rest.split_first() {
+        let octal = match tail {
+            [a @ b'0'..=b'3', b @ b'0'..=b'7', c @ b'0'..=b'7', ..] if first == b'\\' => {
+                Some(((a - b'0') << 6) | ((b - b'0') << 3) | (c - b'0'))
+            }
+            _ => None,
+        };
+        if let (Some(byte), Some(after)) = (octal, tail.get(3..)) {
+            out.push(byte);
+            rest = after;
         } else {
-            out.push('\\');
-            out.push_str(&digits);
+            out.push(first);
+            rest = tail;
         }
     }
-    out
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn probes_in_flight() -> std::sync::MutexGuard<'static, std::collections::BTreeSet<String>> {
@@ -449,6 +480,9 @@ malformed
         assert_eq!(m[0].options, ["rw", "nosuid", "relatime", "vers=4.2"]);
         assert_eq!(m[1].source, "//srv/public");
         assert_eq!(m[3].mountpoint, "/mnt/has space");
+        assert_eq!(unescape_octal("/mnt/caf\\303\\251"), "/mnt/caf\u{e9}");
+        assert_eq!(unescape_octal("/mnt/bad\\9x\\"), "/mnt/bad\\9x\\");
+        assert_eq!(unescape_octal("/mnt/raw\\377"), "/mnt/raw\u{fffd}");
     }
 
     struct Fixed(Result<Vec<MountEntry>, String>);
@@ -497,6 +531,23 @@ malformed
         assert_eq!(decoded, [entry("/Volumes/x")]);
         assert!(dispatch_op(&Fixed(Ok(Vec::new())), "other", serde_json::json!({})).is_err());
         assert!(deregister_mount_table_provider("fixed"));
+    }
+
+    #[test]
+    fn mounted_fstype_answers_for_mount_points_only() {
+        let timeout = Duration::from_secs(5);
+        assert!(mounted_fstype("/", timeout).unwrap().is_some());
+        let dir = tempfile::tempdir().unwrap();
+        let below = dir.path().join("plain");
+        std::fs::create_dir(&below).unwrap();
+        assert_eq!(
+            mounted_fstype(below.to_str().unwrap(), timeout).unwrap(),
+            None
+        );
+        assert_eq!(
+            mounted_fstype(dir.path().join("absent").to_str().unwrap(), timeout).unwrap(),
+            None
+        );
     }
 
     #[test]

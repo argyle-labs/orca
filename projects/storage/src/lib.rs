@@ -27,8 +27,9 @@ pub use mount_protocol::{
 };
 pub use mount_table::{
     MountEntry, MountHealth, MountTableProvider, NO_MOUNT_TABLE_PROVIDER, RecoveryAction,
-    deregister_mount_table_provider, mount_table, mount_table_of, probe_health, probe_health_rw,
-    probe_source, probe_source_nfs, probe_writable, register_mount_table_provider, source_endpoint,
+    deregister_mount_table_provider, mount_table, mount_table_of, mounted_fstype, probe_health,
+    probe_health_rw, probe_source, probe_source_nfs, probe_writable, register_mount_table_provider,
+    source_endpoint,
 };
 pub use options::{
     MountOpt, OptionBuilder, apply_option_floor, option_present, parse_option_string,
