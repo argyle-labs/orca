@@ -1318,7 +1318,10 @@ mod tests {
     fn no_plugin_defs_leave_the_spec_untouched() {
         let mut spec = json!({ "paths": { "/api/v1/a": {} }, "tags": [] });
         let before = spec.clone();
-        assert!(inject_plugin_tool_paths(&mut spec, &[]).is_empty());
+        assert_eq!(
+            inject_plugin_tool_paths(&mut spec, &[]),
+            Vec::<String>::new()
+        );
         assert_eq!(spec, before);
     }
 

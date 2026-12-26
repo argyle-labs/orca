@@ -396,8 +396,8 @@ async fn dry_run_lists_targets_and_changes_nothing() {
         assert_eq!(report.targets[1].setting.as_deref(), Some(SETTING));
         assert_eq!(f.stored().await, ORIGINAL);
         f.assert_restored();
-        assert!(f.owner.live.lock().unwrap().attempted.is_empty());
-        assert!(f.journal().is_empty());
+        assert_eq!(f.owner.live.lock().unwrap().attempted.len(), 0);
+        assert_eq!(f.journal().len(), 0);
     })
     .await;
 }
@@ -417,7 +417,7 @@ async fn unmanaged_disabled_and_pending_accounts_are_refused() {
             assert!(rotate::rotate(account, false).await.is_err());
         }
         assert_eq!(f.stored().await, ORIGINAL);
-        assert!(f.owner.live.lock().unwrap().attempted.is_empty());
+        assert_eq!(f.owner.live.lock().unwrap().attempted.len(), 0);
     })
     .await;
 }
@@ -437,7 +437,7 @@ async fn owner_apply_failure_restores_the_stored_value() {
         assert_eq!(report.targets[0].restore_verified, Some(true));
         assert_eq!(f.stored().await, ORIGINAL);
         f.assert_restored();
-        assert!(f.consumer.live.lock().unwrap().attempted.is_empty());
+        assert_eq!(f.consumer.live.lock().unwrap().attempted.len(), 0);
         assert_eq!(f.journal()[0].status, JournalStatus::RolledBack);
     })
     .await;

@@ -33,7 +33,7 @@ mod tests {
         // Before install: everything is allowed (default REMOTE_OK).
         assert!(is_allowed("system.detail"));
         assert!(is_allowed("proxmox.cluster_list"));
-        assert!(snapshot_local_only().is_empty());
+        assert_eq!(snapshot_local_only(), Vec::<&str>::new());
 
         // Install a denylist of local_only opt-outs.
         install(["system.dev_enable", "system.dev_disable"]);
