@@ -715,9 +715,6 @@ pub mod progenitor_client {
         }
     }
 
-    /// Execution hooks. The generated `exec` override calls
-    /// `api_client::exec_with_unwrapper`; the default here just executes over the
-    /// capability. `pre`/`post` default to no-ops.
     pub trait ClientHooks<Inner = ()>: ClientInfo<Inner> {
         fn pre<E>(
             &self,
@@ -865,14 +862,10 @@ pub mod progenitor_client {
     }
 }
 
-/// The `::plugin_toolkit::api_client` surface — the client builder plugins use
-/// and the `exec_with_unwrapper` execution chokepoint, both cap-backed.
 pub mod api_client {
     use super::header::{HeaderMap, HeaderName, HeaderValue};
     use super::reqwest::{Client, Request, Response, Result};
     use ::anyhow::{Context, Result as AnyResult};
-    use ::serde_json::value::RawValue;
-    use ::std::collections::HashMap;
 
     #[derive(Debug, Default)]
     pub struct ApiClientBuilder {
@@ -959,18 +952,15 @@ pub mod api_client {
         }
     }
 
-    /// Execute a request, optionally peeling a JSON envelope (`{"data": …}`),
-    /// over the capability. The delegated counterpart of the real
-    /// `exec_with_unwrapper`: same signature, but the transport is orca's.
-    pub fn exec_with_unwrapper(
+    pub fn exec_peeling_envelope(
         client: &Client,
         request: Request,
         key: &str,
     ) -> impl ::std::future::Future<Output = Result<Response>> {
-        ::std::future::ready(exec_unwrapped(client, request, key))
+        ::std::future::ready(exec_peeled(client, request, key))
     }
 
-    fn exec_unwrapped(client: &Client, request: Request, key: &str) -> Result<Response> {
+    fn exec_peeled(client: &Client, request: Request, key: &str) -> Result<Response> {
         let resp = client.perform(request)?;
         let (status, mut headers, body) = resp.into_parts_pub();
         let is_json = headers
@@ -980,18 +970,14 @@ pub mod api_client {
         if !status.is_success() || !is_json {
             return Ok(Response::from_parts(status, headers, body));
         }
-        let Some(inner) = ::serde_json::from_slice::<HashMap<String, Box<RawValue>>>(&body)
-            .ok()
-            .and_then(|mut envelope| envelope.remove(key))
-        else {
-            return Ok(Response::from_parts(status, headers, body));
-        };
-        headers.remove(super::header::CONTENT_LENGTH);
-        Ok(Response::from_parts(
-            status,
-            headers,
-            inner.get().as_bytes().to_vec(),
-        ))
+        match crate::envelope::peel_envelope(&body, key) {
+            Ok(Some(inner)) => {
+                headers.remove(super::header::CONTENT_LENGTH);
+                Ok(Response::from_parts(status, headers, inner))
+            }
+            Ok(None) => Ok(Response::from_parts(status, headers, body)),
+            Err(too_large) => Err(super::reqwest::Error(too_large.to_string(), None)),
+        }
     }
 }
 

@@ -38,8 +38,6 @@ pub fn generate_all(specs_dir: impl AsRef<Path>, plugin_tag: &str) -> Result<()>
     )
 }
 
-/// Opt-in adaptations for APIs whose wire representation diverges from the
-/// vendored spec. Both default off, so [`generate_all`] is the zero-quirk path.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CodegenOptions<'a> {
     pub envelope_key: Option<&'a str>,
@@ -251,7 +249,7 @@ pub(crate) fn codegen_one(
     }
     let src = rewrite_codegen_paths(&prettyplease::unparse(&ast));
     Ok(match options.envelope_key {
-        Some(key) => inject_exec_unwrapper(src, key, plugin_tag, flavor)?,
+        Some(key) => inject_exec_envelope(src, key, plugin_tag, flavor)?,
         None => src,
     })
 }
@@ -413,7 +411,7 @@ fn has_deserialize_with(attrs: &[syn::Attribute]) -> bool {
     })
 }
 
-fn inject_exec_unwrapper(
+fn inject_exec_envelope(
     src: String,
     envelope_key: &str,
     plugin_tag: &str,
@@ -426,15 +424,15 @@ fn inject_exec_unwrapper(
          request: ::plugin_toolkit::reqwest::Request,\n        \
          _info: &OperationInfo,\n    ) -> \
          ::plugin_toolkit::reqwest::Result<::plugin_toolkit::reqwest::Response> {{\n        \
-         ::plugin_toolkit::api_client::exec_with_unwrapper(self.client(), request, {envelope_key:?}).await\n    }}\n}}"
+         ::plugin_toolkit::api_client::exec_peeling_envelope(self.client(), request, {envelope_key:?}).await\n    }}\n}}"
     );
     if let Some((before, after)) = src.split_once(EMPTY_IMPL) {
         Ok(format!("{before}{override_impl}{after}"))
     } else {
         crate::cargo_out::warning(format_args!(
-            "{plugin_tag}::{flavor}: unwrapper requested but the empty \
+            "{plugin_tag}::{flavor}: envelope_key requested but the empty \
              `impl ClientHooks<()> for &Client {{}}` was not found in generated output; \
-             response bodies will NOT be unwrapped"
+             response bodies will NOT be peeled"
         ))?;
         Ok(src)
     }
@@ -949,18 +947,16 @@ mod tests {
         }
     }
 
-    // --- inject_exec_unwrapper --------------------------------------------
-
     #[test]
-    fn inject_exec_unwrapper_replaces_the_empty_impl() {
+    fn inject_exec_envelope_replaces_the_empty_impl() {
         let src = "before\nimpl ClientHooks<()> for &Client {}\nafter".to_owned();
-        let out = inject_exec_unwrapper(src, "data", "tag", "flav").unwrap();
+        let out = inject_exec_envelope(src, "data", "tag", "flav").unwrap();
         assert!(out.contains("before\n"));
         assert!(out.contains("after"));
         // The empty impl body is gone, replaced by the override wired to the path.
         assert!(!out.contains("impl ClientHooks<()> for &Client {}"));
         assert!(out.contains(
-            "::plugin_toolkit::api_client::exec_with_unwrapper(self.client(), request, \"data\")"
+            "::plugin_toolkit::api_client::exec_peeling_envelope(self.client(), request, \"data\")"
         ));
     }
 
@@ -984,15 +980,14 @@ mod tests {
         );
         // The operationId became a client method.
         assert!(out.contains("ping"), "operation method missing: {out}");
-        // With no unwrapper the empty default impl passes through untouched.
         assert!(
             out.contains("impl ClientHooks<()> for &Client {}"),
-            "empty impl should remain when no unwrapper: {out}"
+            "empty impl should remain when no envelope key: {out}"
         );
     }
 
     #[test]
-    fn codegen_one_with_unwrapper_injects_exec_override() {
+    fn codegen_one_with_envelope_key_injects_exec_override() {
         let opts = CodegenOptions {
             envelope_key: Some("data"),
             ..Default::default()
@@ -1002,7 +997,7 @@ mod tests {
         assert!(!out.contains("impl ClientHooks<()> for &Client {}"));
         assert!(
             out.contains(
-                "::plugin_toolkit::api_client::exec_with_unwrapper(self.client(), request, \"data\")"
+                "::plugin_toolkit::api_client::exec_peeling_envelope(self.client(), request, \"data\")"
             ),
             "exec override missing: {out}"
         );
@@ -1170,9 +1165,9 @@ mod tests {
     }
 
     #[test]
-    fn inject_exec_unwrapper_returns_src_when_impl_absent() {
+    fn inject_exec_envelope_returns_src_when_impl_absent() {
         let src = "no matching impl here".to_owned();
-        let out = inject_exec_unwrapper(src.clone(), "data", "tag", "flav").unwrap();
+        let out = inject_exec_envelope(src.clone(), "data", "tag", "flav").unwrap();
         assert_eq!(out, src);
     }
 }

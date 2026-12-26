@@ -272,8 +272,75 @@ impl ClientBuilder {
     clippy::disallowed_methods,
     reason = "the network seam: the one place an HTTP client is built"
 )]
-pub fn reqwest_builder() -> reqwest::ClientBuilder {
+fn reqwest_builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UpstreamTls {
+    #[default]
+    Verify,
+    AcceptInvalidCerts,
+}
+
+#[derive(Debug)]
+pub struct UpstreamApi {
+    pub headers: reqwest::header::HeaderMap,
+    pub tls: UpstreamTls,
+    pub timeout: Duration,
+    pub cookie_store: bool,
+}
+
+pub fn upstream_api_client(api: UpstreamApi) -> Result<reqwest::Client, HttpError> {
+    tls::ensure_crypto_provider();
+    let UpstreamApi {
+        headers,
+        tls,
+        timeout,
+        cookie_store,
+    } = api;
+    reqwest_builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .default_headers(headers)
+        .danger_accept_invalid_certs(tls == UpstreamTls::AcceptInvalidCerts)
+        .connect_timeout(timeout)
+        .timeout(timeout)
+        .cookie_store(cookie_store)
+        .retry(upstream_retry_policy())
+        .build()
+        .map_err(HttpError::from)
+}
+
+struct AnyHost;
+
+impl PartialEq<&str> for AnyHost {
+    fn eq(&self, _: &&str) -> bool {
+        true
+    }
+}
+
+fn upstream_retry_policy() -> reqwest::retry::Builder {
+    reqwest::retry::for_host(AnyHost)
+        .max_retries_per_request(2)
+        .classify_fn(|rr| {
+            let idempotent = matches!(
+                *rr.method(),
+                reqwest::Method::GET
+                    | reqwest::Method::HEAD
+                    | reqwest::Method::PUT
+                    | reqwest::Method::DELETE
+                    | reqwest::Method::OPTIONS
+            );
+            let transient = rr.status().map_or_else(
+                || rr.error().is_some(),
+                |s| matches!(s.as_u16(), 429 | 502 | 503 | 504),
+            );
+            if idempotent && transient {
+                rr.retryable()
+            } else {
+                rr.success()
+            }
+        })
 }
 
 pub fn shared() -> &'static Client {

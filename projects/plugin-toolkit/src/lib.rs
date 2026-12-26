@@ -11,6 +11,8 @@ pub mod client;
 pub mod core_tables;
 #[cfg(feature = "descriptor")]
 pub mod descriptor;
+#[cfg(any(feature = "http", feature = "delegated-http"))]
+pub mod envelope;
 pub mod host_paths;
 pub mod instrument;
 pub mod io;

@@ -1,11 +1,10 @@
+use crate::envelope::{EnvelopeTooLarge, MAX_ENVELOPE_BYTES, peel_envelope};
 use crate::logging::Redacted;
 use anyhow::{Context, Result, bail};
 use reqwest::{
     Client, Url,
     header::{HeaderMap, HeaderName, HeaderValue},
 };
-use serde_json::value::RawValue;
-use std::collections::HashMap;
 use std::fmt;
 use std::time::Duration;
 
@@ -107,74 +106,33 @@ impl ApiClientBuilder {
         self
     }
 
-    /// Materialise the `reqwest::Client`.
     pub fn build(self) -> Result<Client> {
-        // reqwest links `rustls-no-provider`, so a process-default rustls
-        // `CryptoProvider` must be installed before the first `Client::build`
-        // or reqwest panics (non-unwinding → aborts the host process). orca
-        // core installs one at startup, but a plugin cdylib carries its own
-        // copy of rustls' statics: the host's install never reaches the
-        // plugin's provider slot. Install one here, idempotently, so every
-        // plugin building a client through this toolkit is self-sufficient.
-        tls::ensure_crypto_provider();
         let Self {
             headers,
             insecure,
             timeout,
             cookie_store,
         } = self;
-        net::http::reqwest_builder()
-            .default_headers(headers)
-            .danger_accept_invalid_certs(insecure)
-            .connect_timeout(timeout)
-            .timeout(timeout)
-            .cookie_store(cookie_store)
-            .retry(retry_policy())
-            .build()
-            .context("build reqwest client")
-    }
-}
-
-struct AnyHost;
-
-impl PartialEq<&str> for AnyHost {
-    fn eq(&self, _: &&str) -> bool {
-        true
-    }
-}
-
-fn retry_policy() -> reqwest::retry::Builder {
-    reqwest::retry::for_host(AnyHost)
-        .max_retries_per_request(2)
-        .classify_fn(|rr| {
-            let idempotent = matches!(
-                *rr.method(),
-                reqwest::Method::GET
-                    | reqwest::Method::HEAD
-                    | reqwest::Method::PUT
-                    | reqwest::Method::DELETE
-                    | reqwest::Method::OPTIONS
-            );
-            let transient = rr.status().map_or_else(
-                || rr.error().is_some(),
-                |s| matches!(s.as_u16(), 429 | 502 | 503 | 504),
-            );
-            if idempotent && transient {
-                rr.retryable()
+        net::http::upstream_api_client(net::http::UpstreamApi {
+            headers,
+            tls: if insecure {
+                net::http::UpstreamTls::AcceptInvalidCerts
             } else {
-                rr.success()
-            }
+                net::http::UpstreamTls::Verify
+            },
+            timeout,
+            cookie_store,
         })
+        .context("build reqwest client")
+    }
 }
 
-// ── Response envelope unwrapping ─────────────────────────────────────────────
-
-pub async fn exec_with_unwrapper(
+pub async fn exec_peeling_envelope(
     client: &Client,
     request: reqwest::Request,
     key: &str,
 ) -> reqwest::Result<reqwest::Response> {
-    let resp = client
+    let mut resp = client
         .execute(request)
         .await
         .map_err(reqwest::Error::without_url)?;
@@ -190,22 +148,36 @@ pub async fn exec_with_unwrapper(
 
     let status = resp.status();
     let mut headers = resp.headers().clone();
-    let body = resp.bytes().await.map_err(reqwest::Error::without_url)?;
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(reqwest::Error::without_url)? {
+        if body.len() + chunk.len() > MAX_ENVELOPE_BYTES {
+            return Ok(too_large(status, headers));
+        }
+        body.extend_from_slice(&chunk);
+    }
 
-    let Some(inner) = serde_json::from_slice::<HashMap<String, Box<RawValue>>>(&body)
-        .ok()
-        .and_then(|mut envelope| envelope.remove(key))
-    else {
-        return Ok(rebuild(status, headers, body.to_vec()));
-    };
-    headers.remove(reqwest::header::CONTENT_LENGTH);
-    Ok(rebuild(status, headers, inner.get().as_bytes().to_vec()))
+    match peel_envelope(&body, key) {
+        Ok(Some(inner)) => {
+            headers.remove(reqwest::header::CONTENT_LENGTH);
+            Ok(rebuild(status, headers, inner.into()))
+        }
+        Ok(None) => Ok(rebuild(status, headers, body.into())),
+        Err(EnvelopeTooLarge) => Ok(too_large(status, headers)),
+    }
 }
 
-/// Reassemble a `reqwest::Response` from parts + an owned body. Used only by
-/// [`exec_with_unwrapper`]; the progenitor client reads status, headers, and
-/// bytes, so dropping the original URL/extensions is immaterial.
-fn rebuild(status: reqwest::StatusCode, headers: HeaderMap, body: Vec<u8>) -> reqwest::Response {
+fn too_large(status: reqwest::StatusCode, mut headers: HeaderMap) -> reqwest::Response {
+    headers.remove(reqwest::header::CONTENT_LENGTH);
+    let failing =
+        futures_util::stream::once(std::future::ready(Err::<Vec<u8>, _>(EnvelopeTooLarge)));
+    rebuild(status, headers, reqwest::Body::wrap_stream(failing))
+}
+
+fn rebuild(
+    status: reqwest::StatusCode,
+    headers: HeaderMap,
+    body: reqwest::Body,
+) -> reqwest::Response {
     let mut resp = http::Response::new(body);
     *resp.status_mut() = status;
     *resp.headers_mut() = headers;
@@ -387,7 +359,7 @@ mod tests {
             .await;
         let client = ApiClientBuilder::new().build().unwrap();
         let req = client.get(format!("{}/v", server.uri())).build().unwrap();
-        let resp = exec_with_unwrapper(&client, req, "data").await.unwrap();
+        let resp = exec_peeling_envelope(&client, req, "data").await.unwrap();
         assert_eq!(resp.text().await.unwrap(), r#"{"version":"9.1.9"}"#);
     }
 
@@ -407,7 +379,7 @@ mod tests {
             .get(format!("{}/list", server.uri()))
             .build()
             .unwrap();
-        let resp = exec_with_unwrapper(&client, req, "data").await.unwrap();
+        let resp = exec_peeling_envelope(&client, req, "data").await.unwrap();
         assert_eq!(resp.text().await.unwrap(), "[1,2,3]");
     }
 
@@ -424,7 +396,7 @@ mod tests {
             .await;
         let client = ApiClientBuilder::new().build().unwrap();
         let req = client.get(format!("{}/raw", server.uri())).build().unwrap();
-        let resp = exec_with_unwrapper(&client, req, "data").await.unwrap();
+        let resp = exec_peeling_envelope(&client, req, "data").await.unwrap();
         assert_eq!(resp.text().await.unwrap(), r#"{"version":"1.0"}"#);
     }
 
@@ -441,7 +413,7 @@ mod tests {
             .await;
         let client = ApiClientBuilder::new().build().unwrap();
         let req = client.get(format!("{}/err", server.uri())).build().unwrap();
-        let resp = exec_with_unwrapper(&client, req, "data").await.unwrap();
+        let resp = exec_peeling_envelope(&client, req, "data").await.unwrap();
         assert_eq!(resp.status(), 500);
         assert_eq!(resp.text().await.unwrap(), r#"{"data":"ignored"}"#);
     }

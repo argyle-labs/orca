@@ -103,8 +103,6 @@ tikv-jemallocator = { workspace = true, optional = true }
 # a subprocess plugin drives its serial-dispatch futures on a bare executor with
 # no tokio. On the `in-process` profile the loop uses tokio's current-thread
 # runtime; both drive to completion on the socket-owning thread.
-# The light `utils` core (default-features off → no contract/dispatch/tokio/glob)
-# is re-exported to plugins as `plugin_toolkit::{hash,id,url}`.
 derive = { workspace = true }
 derive-resource = { workspace = true, optional = true }
 derive-tool = { workspace = true, optional = true }
