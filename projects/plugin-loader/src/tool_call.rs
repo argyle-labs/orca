@@ -368,23 +368,10 @@ mod tests {
         json!({ "tool": tool, "args": args })
     }
 
-    #[derive(Clone, Default)]
-    struct Sink(Arc<Mutex<Vec<u8>>>);
-
-    impl std::io::Write for Sink {
-        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(b);
-            Ok(b.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
     /// The refusal text, or for an authorization refusal its audit-log detail
     /// after asserting the caller-facing text is generic.
     fn audited(f: impl FnOnce() -> Result<(String, JsonRpcValue, ToolCtx)>) -> String {
-        let sink = Sink::default();
+        let sink = utils::shared_buffer::SharedBuffer::default();
         let writer = sink.clone();
         let subscriber = tracing_subscriber::fmt()
             .with_writer(move || writer.clone())
@@ -409,7 +396,7 @@ mod tests {
                 "caller-facing refusal leaks '{leak}': {msg}"
             );
         }
-        String::from_utf8(sink.0.lock().unwrap().clone()).unwrap()
+        sink.contents()
     }
 
     macro_rules! refusal {

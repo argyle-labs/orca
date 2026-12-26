@@ -168,28 +168,9 @@ pub async fn register(
     route: &Route,
     target: &RealizeTarget,
 ) -> Result<Vec<RealizeOutcome>, RouteError> {
-    let chosen: Vec<Arc<dyn RouteRealizer>> = realizers()
-        .into_iter()
-        .filter(|r| r.handles(route))
-        .collect();
-    if chosen.is_empty() {
-        return Err(RouteError::Unavailable(route.kind.clone()));
-    }
-    let mut out = Vec::with_capacity(chosen.len());
-    for r in chosen {
-        let outcome = match r.realize(route, target).await {
-            Ok(()) => RealizeOutcome {
-                provider: r.provider().to_owned(),
-                ok: true,
-                detail: String::new(),
-            },
-            Err(e) => RealizeOutcome {
-                provider: r.provider().to_owned(),
-                ok: false,
-                detail: e.to_string(),
-            },
-        };
-        out.push(outcome);
+    let mut out = Vec::new();
+    for r in realizers_handling(route)? {
+        out.push(outcome_of(r.as_ref(), r.realize(route, target).await));
     }
     Ok(out)
 }
@@ -197,6 +178,14 @@ pub async fn register(
 /// Withdraw `route` across every realizer that handles it — inverse of
 /// [`register`], same one-pass fan-out and same honest-availability refusal.
 pub async fn withdraw(route: &Route) -> Result<Vec<RealizeOutcome>, RouteError> {
+    let mut out = Vec::new();
+    for r in realizers_handling(route)? {
+        out.push(outcome_of(r.as_ref(), r.withdraw(route).await));
+    }
+    Ok(out)
+}
+
+fn realizers_handling(route: &Route) -> Result<Vec<Arc<dyn RouteRealizer>>, RouteError> {
     let chosen: Vec<Arc<dyn RouteRealizer>> = realizers()
         .into_iter()
         .filter(|r| r.handles(route))
@@ -204,23 +193,18 @@ pub async fn withdraw(route: &Route) -> Result<Vec<RealizeOutcome>, RouteError> 
     if chosen.is_empty() {
         return Err(RouteError::Unavailable(route.kind.clone()));
     }
-    let mut out = Vec::with_capacity(chosen.len());
-    for r in chosen {
-        let outcome = match r.withdraw(route).await {
-            Ok(()) => RealizeOutcome {
-                provider: r.provider().to_owned(),
-                ok: true,
-                detail: String::new(),
-            },
-            Err(e) => RealizeOutcome {
-                provider: r.provider().to_owned(),
-                ok: false,
-                detail: e.to_string(),
-            },
-        };
-        out.push(outcome);
+    Ok(chosen)
+}
+
+fn outcome_of<E: std::fmt::Display>(
+    realizer: &dyn RouteRealizer,
+    result: Result<(), E>,
+) -> RealizeOutcome {
+    RealizeOutcome {
+        provider: realizer.provider().to_owned(),
+        ok: result.is_ok(),
+        detail: result.err().map(|e| e.to_string()).unwrap_or_default(),
     }
-    Ok(out)
 }
 
 #[cfg(test)]

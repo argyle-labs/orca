@@ -396,19 +396,7 @@ async fn storage_share_list(
     }
     let mut entries: Vec<crate::shares::EndpointEntry> = crate::shares::endpoint_db::list()?
         .into_iter()
-        .map(|row| crate::shares::EndpointEntry {
-            name: row.name.clone(),
-            id: row.id.clone(),
-            backend: row.backend.clone(),
-            fstype: row.fstype.clone(),
-            options: row.options.clone(),
-            has_credential: row.credential.is_some(),
-            replication: row.replication.clone(),
-            sync_targets: row.sync_targets.clone(),
-            fleet_export: row.fleet_export,
-            routes: row.routes.clone(),
-            enabled: row.enabled,
-        })
+        .map(|row| share_entry(&row))
         .collect();
     entries.sort_by(|a, b| a.name.cmp(&b.name));
     let params = contract::paging::PageParams {
@@ -4159,25 +4147,7 @@ mod tests {
     // throwaway Config suffices — all state flows through the thread-local db.
 
     fn test_ctx() -> contract::ToolCtx {
-        use contract::config::{Config, Model};
-        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("orca-st-ctx-{}-{}", std::process::id(), n));
-        contract::ToolCtx::new(std::sync::Arc::new(Config {
-            anthropic_api_key: None,
-            lmstudio_url: String::new(),
-            ollama_url: String::new(),
-            default_model: Model::LMStudio {
-                id: String::new(),
-                url: String::new(),
-            },
-            app_dir: dir.clone(),
-            memory_root: dir.clone(),
-            db_path: dir.join("storage-test.db"),
-            ports: contract::config::Ports::default(),
-            env: contract::config::OrcaEnv::default(),
-            dev_mode: contract::config::DevMode::Off,
-        }))
+        contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::isolated()))
     }
 
     /// A current-thread runtime so `block_on` runs the async tool body on THIS

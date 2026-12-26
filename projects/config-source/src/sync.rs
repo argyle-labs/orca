@@ -102,6 +102,18 @@ pub fn pull(git: &Git<'_>, repo: &ConfigRepo, actor: &str) -> Result<String> {
     Ok(head)
 }
 
+fn request<'a>(local: &'a str, head: &'a str, repo: &ConfigRepo, sync: Sync<'a>) -> RunRequest<'a> {
+    RunRequest {
+        local,
+        head,
+        approver: sync.approver,
+        reviewed: sync.reviewed,
+        actor: sync.actor,
+        dry_run: sync.dry_run,
+        require_signed: repo.require_signed,
+    }
+}
+
 pub fn run_head(
     conn: &Connection,
     git: &Git<'_>,
@@ -110,21 +122,25 @@ pub fn run_head(
     sync: Sync<'_>,
 ) -> Result<RunReport> {
     let local = local_system(conn)?;
-    let applied = store::applied_commit(conn)?;
-    pipeline::run(
-        conn,
-        git,
-        &RunRequest {
-            local: &local,
-            head,
-            applied: applied.as_deref(),
-            approver: sync.approver,
-            reviewed: sync.reviewed,
-            actor: sync.actor,
-            dry_run: sync.dry_run,
-            require_signed: repo.require_signed,
-        },
-    )
+    pipeline::run(conn, git, &request(&local, head, repo, sync))
+}
+
+pub fn run_pooled(
+    git: &Git<'_>,
+    repo: &ConfigRepo,
+    head: &str,
+    sync: Sync<'_>,
+) -> Result<RunReport> {
+    let db = db::pool::Db::process();
+    let local = db.read(local_system)?;
+    let req = request(&local, head, repo, sync);
+    for _ in 0..pipeline::PLAN_ATTEMPTS {
+        let prepared = db.read(|conn| pipeline::prepare(conn, git, &req))?;
+        if let Some(report) = db.write(|conn| pipeline::finish(conn, &prepared, &req))? {
+            return Ok(report);
+        }
+    }
+    Err(pipeline::PlanMoved.into())
 }
 
 pub fn settled(conn: &Connection, head: &str) -> Result<bool> {
@@ -134,6 +150,9 @@ pub fn settled(conn: &Connection, head: &str) -> Result<bool> {
 }
 
 pub fn settle_failure(conn: &Connection, head: &str, actor: &str, e: &anyhow::Error) -> Result<()> {
+    if pipeline::transient(e) {
+        return Ok(());
+    }
     if store::refused_commit(conn)?.as_deref() != Some(head) {
         store::set_refused(conn, head)?;
         store::record(conn, head, PipelineStep::Fail, actor, &format!("{e:#}"))?;
@@ -143,36 +162,33 @@ pub fn settle_failure(conn: &Connection, head: &str, actor: &str, e: &anyhow::Er
 
 pub fn sync(actor: &str, env: &OrcaEnv) -> Result<SyncReport> {
     serialized(|| {
-        let repo = db::pool::Db::process().read(configured)?;
+        let db = db::pool::Db::process();
+        let repo = db.read(configured)?;
         let git = open_git(&repo, env)?;
         let head = pull(&git, &repo, actor)?;
-        db::pool::Db::process().write(|conn| {
-            let previous = store::applied_commit(conn)?;
-            let run = (!settled(conn, &head)?)
-                .then(|| {
-                    run_head(
-                        conn,
-                        &git,
-                        &repo,
-                        &head,
-                        Sync {
-                            actor,
-                            approver: None,
-                            reviewed: None,
-                            dry_run: false,
-                        },
-                    )
-                    .or_else(|e| {
-                        settle_failure(conn, &head, actor, &e)?;
-                        Err(e)
-                    })
-                })
-                .transpose()?;
-            Ok(SyncReport {
-                previous,
-                head: head.clone(),
-                run,
-            })
+        let (previous, settled) =
+            db.read(|conn| Ok((store::applied_commit(conn)?, settled(conn, &head)?)))?;
+        let run = if settled {
+            None
+        } else {
+            let sync = Sync {
+                actor,
+                approver: None,
+                reviewed: None,
+                dry_run: false,
+            };
+            match run_pooled(&git, &repo, &head, sync) {
+                Ok(report) => Some(report),
+                Err(e) => {
+                    db.write(|conn| settle_failure(conn, &head, actor, &e))?;
+                    return Err(e);
+                }
+            }
+        };
+        Ok(SyncReport {
+            previous,
+            head,
+            run,
         })
     })
 }

@@ -72,7 +72,7 @@ pub struct PullOutput {
 pub struct ApplyArgs {
     #[arg(long)]
     #[orca(
-        description = "The commit that was reviewed. Refused unless the checkout is at exactly this commit."
+        description = "The commit that was reviewed. Required unless `dryRun`; refused unless the checkout is at exactly this commit."
     )]
     pub commit: Option<String>,
 }
@@ -319,33 +319,37 @@ fn config_source_apply(args: ApplyArgs, ctx: &contract::ToolCtx) -> anyhow::Resu
     let ApplyArgs { commit } = args;
     sync::serialized(|| {
         let head = git.head()?;
-        if let Some(reviewed) = commit.as_deref()
-            && reviewed != head
-        {
-            anyhow::bail!(
-                "the checkout is at {head}, not the reviewed {reviewed}; review it again"
-            );
-        }
-        let report = db::pool::Db::process().write(|conn| {
-            sync::run_head(
-                conn,
-                &git,
-                &repo,
-                &head,
-                Sync {
-                    actor: &actor(ctx),
-                    approver,
-                    reviewed: commit.as_deref(),
-                    dry_run: ctx.dry_run(),
-                },
-            )
-        })?;
+        reviewed_head(&head, commit.as_deref(), ctx.dry_run())?;
+        let report = sync::run_pooled(
+            &git,
+            &repo,
+            &head,
+            Sync {
+                actor: &actor(ctx),
+                approver,
+                reviewed: commit.as_deref(),
+                dry_run: ctx.dry_run(),
+            },
+        )?;
         Ok(if ctx.dry_run() {
             ApplyOutput::Plan(execution_plan(inputs, &report))
         } else {
             ApplyOutput::Report(report)
         })
     })
+}
+
+fn reviewed_head(head: &str, commit: Option<&str>, dry_run: bool) -> anyhow::Result<()> {
+    match commit {
+        Some(reviewed) if reviewed != head => {
+            anyhow::bail!("the checkout is at {head}, not the reviewed {reviewed}; review it again")
+        }
+        Some(_) => Ok(()),
+        None if dry_run => Ok(()),
+        None => anyhow::bail!(
+            "applying needs `commit` set to the reviewed head {head}; review it with `dryRun` first"
+        ),
+    }
 }
 
 fn execution_plan(inputs: utils::json::ConfigJson, report: &RunReport) -> ExecutionPlan {
@@ -545,6 +549,14 @@ mod tests {
             identities: Vec::new(),
             approver: None,
         }
+    }
+
+    #[test]
+    fn an_apply_needs_the_reviewed_commit() {
+        assert!(reviewed_head("c-1", None, false).is_err());
+        assert!(reviewed_head("c-1", Some("c-2"), false).is_err());
+        assert!(reviewed_head("c-1", Some("c-1"), false).is_ok());
+        assert!(reviewed_head("c-1", None, true).is_ok());
     }
 
     #[test]

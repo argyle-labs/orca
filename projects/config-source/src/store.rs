@@ -47,8 +47,17 @@ const OBJECTS_SQL: &str = "CREATE TABLE IF NOT EXISTS config_source_objects (
     PRIMARY KEY (host_owner, noun, name)
 )";
 
+const MOVES_SQL: &str = "CREATE TABLE IF NOT EXISTS config_source_moves (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    commit_sha TEXT NOT NULL,
+    count INTEGER NOT NULL
+)";
+
 inventory::submit! {
     macro_runtime::SchemaFragment { name: "config_source_state", sql: STATE_SQL }
+}
+inventory::submit! {
+    macro_runtime::SchemaFragment { name: "config_source_moves", sql: MOVES_SQL }
 }
 inventory::submit! {
     macro_runtime::SchemaFragment { name: "config_source_events", sql: EVENTS_SQL }
@@ -202,6 +211,9 @@ pub fn approve(
     approver: &crate::authority::Approver,
     level: RequiredAuthority,
 ) -> Result<()> {
+    if approved_level(conn, commit)?.is_some_and(|existing| existing >= level) {
+        return Ok(());
+    }
     conn.execute(
         "INSERT INTO config_source_grants (commit_sha, user_id, username, authority, approved_at_ms)
          VALUES (?1, ?2, ?3, ?4, ?5)
@@ -241,8 +253,29 @@ pub fn forget_repository(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "DELETE FROM config_source_state;
          DELETE FROM config_source_grants;
+         DELETE FROM config_source_moves;
          DELETE FROM config_source_objects;",
     )?;
+    Ok(())
+}
+
+pub fn plan_moved(conn: &Connection, commit: &str) -> Result<u32> {
+    conn.execute(
+        "INSERT INTO config_source_moves (id, commit_sha, count) VALUES (1, ?1, 1)
+         ON CONFLICT(id) DO UPDATE SET
+             count = CASE WHEN commit_sha = excluded.commit_sha THEN count + 1 ELSE 1 END,
+             commit_sha = excluded.commit_sha",
+        params![commit],
+    )?;
+    Ok(conn.query_row(
+        "SELECT count FROM config_source_moves WHERE id = 1",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+pub fn clear_moves(conn: &Connection) -> Result<()> {
+    conn.execute("DELETE FROM config_source_moves", [])?;
     Ok(())
 }
 
@@ -408,5 +441,26 @@ mod tests {
             .unwrap();
         assert_eq!(legacy, 0);
         assert_eq!(approved_level(&conn, "c-1").unwrap(), None);
+    }
+
+    #[test]
+    fn a_grant_is_never_downgraded() {
+        let conn = db::testing::test_conn().unwrap();
+        let approver = crate::authority::Approver {
+            user_id: "u".to_owned(),
+            username: "user-1".to_owned(),
+            role: "super-admin".to_owned(),
+        };
+        approve(&conn, "c-1", &approver, RequiredAuthority::Elevated).unwrap();
+        approve(&conn, "c-1", &approver, RequiredAuthority::Admin).unwrap();
+        assert_eq!(
+            approved_level(&conn, "c-1").unwrap(),
+            Some(RequiredAuthority::Elevated)
+        );
+        approve(&conn, "c-1", &approver, RequiredAuthority::Billable).unwrap();
+        assert_eq!(
+            approved_level(&conn, "c-1").unwrap(),
+            Some(RequiredAuthority::Billable)
+        );
     }
 }

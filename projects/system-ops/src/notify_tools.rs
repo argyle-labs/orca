@@ -616,28 +616,7 @@ mod tests {
     // these exercise real code paths without a live DB. A unique per-invocation
     // temp dir mirrors the crate's `empty_ctx()` pattern.
     fn empty_ctx() -> contract::ToolCtx {
-        use contract::config::{Config, Model};
-        use std::sync::Arc;
-        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir =
-            std::env::temp_dir().join(format!("orca-notify-test-{}-{}", std::process::id(), n));
-        std::fs::create_dir_all(&dir).expect("create temp ctx dir");
-        contract::ToolCtx::new(Arc::new(Config {
-            anthropic_api_key: None,
-            lmstudio_url: String::new(),
-            ollama_url: String::new(),
-            default_model: Model::LMStudio {
-                id: String::new(),
-                url: String::new(),
-            },
-            app_dir: dir.clone(),
-            memory_root: dir.clone(),
-            db_path: dir.join("notify-test.db"),
-            ports: contract::config::Ports::default(),
-            env: contract::config::OrcaEnv::default(),
-            dev_mode: contract::config::DevMode::Off,
-        }))
+        contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::isolated()))
     }
 
     // ── FixView full round-trip (all fields Some) ─────────────────────────────

@@ -1289,6 +1289,33 @@ for line in sys.stdin:
     }
 
     #[cfg(unix)]
+    fn write_tools_server(tools_list_result: &str) -> std::path::PathBuf {
+        let head = r#"
+import sys, json
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if mid is None:
+        continue
+    if method == "initialize":
+        send({"jsonrpc":"2.0","id":mid,"result":{"protocolVersion":"2024-11-05","capabilities":{}}})
+    elif method == "tools/list":
+        send({"jsonrpc":"2.0","id":mid,"result":"#;
+        let tail = r#"})
+    else:
+        send({"jsonrpc":"2.0","id":mid,"result":{}})
+"#;
+        write_script(&[head, tools_list_result, tail].concat())
+    }
+
+    #[cfg(unix)]
     fn cfg_for(script: &std::path::Path) -> McpServerConfig {
         McpServerConfig {
             command: "python3".to_owned(),
@@ -1444,31 +1471,12 @@ for line in sys.stdin:
     #[cfg(unix)]
     #[tokio::test]
     async fn handshake_defaults_missing_tool_fields() {
-        let body = r#"
-import sys, json
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + "\n")
-    sys.stdout.flush()
-for line in sys.stdin:
-    line = line.strip()
-    if not line:
-        continue
-    msg = json.loads(line)
-    mid = msg.get("id")
-    method = msg.get("method")
-    if mid is None:
-        continue
-    if method == "initialize":
-        send({"jsonrpc":"2.0","id":mid,"result":{"protocolVersion":"2024-11-05","capabilities":{}}})
-    elif method == "tools/list":
-        send({"jsonrpc":"2.0","id":mid,"result":{"tools":[
+        let script = write_tools_server(
+            r#"{"tools":[
             {"name":"only-name"},
             {"description":"no name here","inputSchema":{"type":"object"}}
-        ]}})
-    else:
-        send({"jsonrpc":"2.0","id":mid,"result":{}})
-"#;
-        let script = write_script(body);
+        ]}"#,
+        );
         let client = McpClient::connect(&cfg_for(&script), &Launch::default())
             .await
             .expect("connect");
@@ -1498,29 +1506,7 @@ for line in sys.stdin:
     #[cfg(unix)]
     #[tokio::test]
     async fn handshake_missing_tools_key_yields_no_tools() {
-        let body = r#"
-import sys, json
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + "\n")
-    sys.stdout.flush()
-for line in sys.stdin:
-    line = line.strip()
-    if not line:
-        continue
-    msg = json.loads(line)
-    mid = msg.get("id")
-    method = msg.get("method")
-    if mid is None:
-        continue
-    if method == "initialize":
-        send({"jsonrpc":"2.0","id":mid,"result":{"protocolVersion":"2024-11-05","capabilities":{}}})
-    elif method == "tools/list":
-        # No `tools` key at all.
-        send({"jsonrpc":"2.0","id":mid,"result":{}})
-    else:
-        send({"jsonrpc":"2.0","id":mid,"result":{}})
-"#;
-        let script = write_script(body);
+        let script = write_tools_server("{}");
         let client = McpClient::connect(&cfg_for(&script), &Launch::default())
             .await
             .expect("connect");
@@ -1538,29 +1524,7 @@ for line in sys.stdin:
     #[cfg(unix)]
     #[tokio::test]
     async fn pool_get_or_connect_returns_cached_then_evicts() {
-        let script = write_script(
-            r#"
-import sys, json
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + "\n")
-    sys.stdout.flush()
-for line in sys.stdin:
-    line = line.strip()
-    if not line:
-        continue
-    msg = json.loads(line)
-    mid = msg.get("id")
-    method = msg.get("method")
-    if mid is None:
-        continue
-    if method == "initialize":
-        send({"jsonrpc":"2.0","id":mid,"result":{"protocolVersion":"2024-11-05","capabilities":{}}})
-    elif method == "tools/list":
-        send({"jsonrpc":"2.0","id":mid,"result":{"tools":[]}})
-    else:
-        send({"jsonrpc":"2.0","id":mid,"result":{}})
-"#,
-        );
+        let script = write_tools_server(r#"{"tools":[]}"#);
         let client = Arc::new(
             McpClient::connect(&cfg_for(&script), &Launch::default())
                 .await
@@ -1877,32 +1841,12 @@ for line in sys.stdin:
 
     #[cfg(unix)]
     fn write_prefixed_tools_server() -> std::path::PathBuf {
-        write_script(
-            r#"
-import sys, json
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + "\n")
-    sys.stdout.flush()
-for line in sys.stdin:
-    line = line.strip()
-    if not line:
-        continue
-    msg = json.loads(line)
-    mid = msg.get("id")
-    method = msg.get("method")
-    if mid is None:
-        continue
-    if method == "initialize":
-        send({"jsonrpc":"2.0","id":mid,"result":{"protocolVersion":"2024-11-05","capabilities":{}}})
-    elif method == "tools/list":
-        send({"jsonrpc":"2.0","id":mid,"result":{"tools":[
+        write_tools_server(
+            r#"{"tools":[
             {"name":"echo","description":"echo tool","inputSchema":{"type":"object"}},
             {"name":"fedp_run","description":"prefixed tool","inputSchema":{"type":"object"}},
             {"name":"plain","description":"plain tool","inputSchema":{"type":"object"}}
-        ]}})
-    else:
-        send({"jsonrpc":"2.0","id":mid,"result":{}})
-"#,
+        ]}"#,
         )
     }
 

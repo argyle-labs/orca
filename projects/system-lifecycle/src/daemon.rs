@@ -841,10 +841,7 @@ fn install_system_service(binary: &str, port: u16, user: &str, home: &str) -> Re
 }
 
 #[cfg(target_os = "linux")]
-fn install_systemd_system(binary: &str, port: u16, user: &str, home: &str) -> Result<()> {
-    let home = canonical_path(home);
-    let binary = stable_binary(binary, &home);
-    let path = format!("{SYSTEM_UNIT_DIR}/{APP_SYSTEMD_SERVICE}.service");
+fn owned_daemon_log(user: &str, home: &str) -> Result<String> {
     let logs_dir = format!("{home}/{APP_STATE_DIR}/{APP_LOGS_SUBDIR}");
     std::fs::create_dir_all(&logs_dir)?;
     let chown = utils::privileged::host_command_sync("chown")?
@@ -854,9 +851,15 @@ fn install_systemd_system(binary: &str, port: u16, user: &str, home: &str) -> Re
     if !chown.success() {
         anyhow::bail!("chown {user}:{user} {logs_dir} failed with status {chown}");
     }
-    // Supervisor capture only — the structured log is the subscriber's
-    // rotated tee (`daemon.jsonl`). See APP_DAEMON_STDERR_FILE.
-    let daemon_log = format!("{logs_dir}/{APP_DAEMON_STDERR_FILE}");
+    Ok(format!("{logs_dir}/{APP_DAEMON_STDERR_FILE}"))
+}
+
+#[cfg(target_os = "linux")]
+fn install_systemd_system(binary: &str, port: u16, user: &str, home: &str) -> Result<()> {
+    let home = canonical_path(home);
+    let binary = stable_binary(binary, &home);
+    let path = format!("{SYSTEM_UNIT_DIR}/{APP_SYSTEMD_SERVICE}.service");
+    let daemon_log = owned_daemon_log(user, &home)?;
     let unit = render_system_unit(&binary, port, user, &home, &daemon_log);
     std::fs::write(&path, &unit)?;
     crate::console::say!("{} wrote {}", "✓".green(), path);
@@ -874,18 +877,7 @@ fn install_openrc(binary: &str, port: u16, user: &str, home: &str) -> Result<()>
     use std::os::unix::fs::PermissionsExt;
 
     let path = format!("/etc/init.d/{APP_NAME}");
-    let logs_dir = format!("{home}/{APP_STATE_DIR}/{APP_LOGS_SUBDIR}");
-    std::fs::create_dir_all(&logs_dir)?;
-    let chown = utils::privileged::host_command_sync("chown")?
-        .args(["-R", &format!("{user}:{user}"), &logs_dir])
-        .status()
-        .with_context(|| format!("invoking chown on {logs_dir}"))?;
-    if !chown.success() {
-        anyhow::bail!("chown {user}:{user} {logs_dir} failed with status {chown}");
-    }
-    // Supervisor capture only — the structured log is the subscriber's
-    // rotated tee (`daemon.jsonl`). See APP_DAEMON_STDERR_FILE.
-    let daemon_log = format!("{logs_dir}/{APP_DAEMON_STDERR_FILE}");
+    let daemon_log = owned_daemon_log(user, home)?;
     // OpenRC init script. supervise-daemon handles restart-on-crash without
     // requiring start-stop-daemon/pidfile bookkeeping. `command_user` drops
     // privs to the orca user. output_log/error_log keep daemon stdout+stderr
