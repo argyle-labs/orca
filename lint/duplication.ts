@@ -29,10 +29,12 @@ const SCANNED_EXTENSIONS = [".rs", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".svelt
 
 function rulesPath(argv: string[]): string {
   let path = join(RULES_DIR, "jscpd.json");
-  for (let index = 0; index < argv.length; index += 1) {
-    const flag = argv[index];
-    if (flag === "--rules") path = argv[++index];
-    else throw new Error(`unknown argument: ${flag}`);
+  const args = argv.values();
+  for (const flag of args) {
+    const value = args.next();
+    if (flag !== "--rules") throw new Error(`unknown argument: ${flag}`);
+    if (value.done) throw new Error(`${flag} needs a value`);
+    path = value.value;
   }
   return path;
 }

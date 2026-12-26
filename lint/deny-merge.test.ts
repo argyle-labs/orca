@@ -11,7 +11,7 @@ function parse(toml: string): unknown {
 
 const POLICY = readFileSync(join(import.meta.dirname, "rules", "deny.toml"), "utf8");
 
-test("merge appends baseline ignores and skips to the shared policy", () => {
+await test("merge appends baseline ignores and skips to the shared policy", () => {
   const merged = parse(
     merge(
       POLICY,
@@ -28,7 +28,7 @@ test("merge appends baseline ignores and skips to the shared policy", () => {
   assert.equal(merged.advisories.yanked, "deny");
 });
 
-test("merge passes an empty baseline through", () => {
+await test("merge passes an empty baseline through", () => {
   assert.deepEqual(parse(merge(POLICY, "")), parse(POLICY));
 });
 
@@ -56,29 +56,29 @@ const INJECTIONS: Record<string, string> = {
 };
 
 for (const [name, baseline] of Object.entries(INJECTIONS)) {
-  test(`merge rejects ${name}`, () => {
+  await test(`merge rejects ${name}`, () => {
     assert.throws(() => merge(POLICY, baseline), /may not set/);
   });
 }
 
-test("merge rejects entries with extra keys", () => {
+await test("merge rejects entries with extra keys", () => {
   assert.throws(
     () => merge(POLICY, '[advisories]\nignore = [{ id = "RUSTSEC-2025-0001", reason = "#1", extra = 1 }]'),
     /exactly the keys id and reason/,
   );
 });
 
-test("merge rejects bare string entries", () => {
+await test("merge rejects bare string entries", () => {
   assert.throws(() => merge(POLICY, '[bans]\nskip = ["syn@1.0.109"]'), /must be a \{ crate, reason \} table/);
 });
 
-test("merge rejects reasons without an issue reference", () => {
+await test("merge rejects reasons without an issue reference", () => {
   assert.throws(
     () => merge(POLICY, '[advisories]\nignore = [{ id = "RUSTSEC-2025-0001", reason = "fine" }]'),
     /must reference an issue/,
   );
 });
 
-test("merge rejects malformed TOML", () => {
+await test("merge rejects malformed TOML", () => {
   assert.throws(() => merge(POLICY, "[advisories]\nignore = [ # ]\n"));
 });

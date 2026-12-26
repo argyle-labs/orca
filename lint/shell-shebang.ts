@@ -12,8 +12,7 @@ function basename(path: string | undefined): string {
 
 function afterEnv(words: string[]): string[] {
   const rest = words.slice(1);
-  while (rest.length > 0) {
-    const word = rest[0];
+  for (let word = rest[0]; word !== undefined; word = rest[0]) {
     if (ENV_SPLIT_STRING.has(word)) rest.shift();
     else if (word.startsWith("--split-string=")) rest[0] = word.slice("--split-string=".length);
     else if (word.startsWith("-S")) rest[0] = word.slice(2);

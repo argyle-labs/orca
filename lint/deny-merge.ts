@@ -25,7 +25,7 @@ function validEntry(entry: unknown, { table, key, idKey }: MergedArray, index: n
     throw new Error(`${where} must have exactly the keys ${idKey} and reason`);
   }
   const id = entry[idKey];
-  const reason = entry.reason;
+  const reason = entry["reason"];
   if (typeof id !== "string" || id.trim().length === 0) throw new Error(`${where}.${idKey} must be a non-empty string`);
   if (typeof reason !== "string" || !ISSUE_REFERENCE.test(reason)) {
     throw new Error(`${where}.reason must reference an issue (#<number>)`);

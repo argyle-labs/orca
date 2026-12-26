@@ -28,7 +28,7 @@ function withoutAttributes(code: string): string {
       else if (code[i] === "]") depth--;
       continue;
     }
-    out += code[i];
+    out += code.charAt(i);
   }
   return out;
 }
@@ -62,7 +62,7 @@ export function docCommentDescriptionLines(source: string): number[] {
   const code = rustCode(source);
   const lines = new Set<number>();
   for (const match of code.matchAll(DESCRIBED_DERIVE)) {
-    if (!derivesDescribedTrait(match[1])) continue;
+    if (!derivesDescribedTrait(match[1] ?? "")) continue;
     const start = itemStart(code, match.index);
     const end = itemEnd(code, match.index + match[0].length);
     if (end === undefined) continue;

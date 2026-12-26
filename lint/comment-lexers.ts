@@ -101,7 +101,7 @@ class Scanner {
   found = new Set<number>();
 
   constructor(src: string) {
-    this.chars = [...src];
+    this.chars = Array.from(src);
   }
 
   at(offset = 0): string | undefined {
@@ -138,8 +138,10 @@ class Scanner {
     while (!this.done()) {
       const c = this.at();
       if (c === "\\") this.advance(2);
-      else if (c === quote) return this.advance();
-      else if (c === "\n" && !multiline) return;
+      else if (c === quote) {
+        this.advance();
+        return;
+      } else if (c === "\n" && !multiline) return;
       else this.advance();
     }
   }
@@ -190,7 +192,10 @@ function rustQuoteOpener(s: Scanner): number | undefined {
 function rustRaw(s: Scanner, hashes: number): void {
   const closing = '"' + "#".repeat(hashes);
   while (!s.done()) {
-    if (s.startsWith(closing)) return s.advance(closing.length);
+    if (s.startsWith(closing)) {
+      s.advance(closing.length);
+      return;
+    }
     s.advance();
   }
 }
@@ -209,7 +214,10 @@ function rustCharOrLifetime(s: Scanner): void {
 
 function rustPrefixed(s: Scanner, word: string): void {
   const next = s.at();
-  if ((word === "b" || word === "c") && next === '"') return s.quoted('"', true);
+  if ((word === "b" || word === "c") && next === '"') {
+    s.quoted('"', true);
+    return;
+  }
   if (!["r", "br", "cr"].includes(word) || (next !== '"' && next !== "#")) return;
   let hashes = 0;
   while (s.at(hashes) === "#") hashes++;
@@ -273,7 +281,7 @@ interface Heredoc {
 }
 
 export interface ShellState {
-  quote?: "'" | '"' | "$'";
+  quote?: "'" | '"' | "$'" | undefined;
   arith: number;
   pending: Heredoc[];
 }
@@ -286,10 +294,10 @@ function readHeredoc(chars: string[], start: number, pending: Heredoc[]): number
   const quoted = chars[i] === "'" || chars[i] === '"';
   if (quoted) i++;
   const from = i;
-  while (chars[i] !== undefined && /[\p{L}\p{N}_]/u.test(chars[i])) i++;
+  while (/[\p{L}\p{N}_]/u.test(chars[i] ?? "")) i++;
   const delimiter = chars.slice(from, i).join("");
   if (quoted) i++;
-  if (delimiter.length > 0 && !/[0-9]/.test(delimiter[0])) pending.push({ delimiter, stripTabs });
+  if (delimiter.length > 0 && !/^[0-9]/.test(delimiter)) pending.push({ delimiter, stripTabs });
   return i;
 }
 
@@ -305,7 +313,7 @@ function shellQuoted(state: ShellState, chars: string[], i: number): number {
 }
 
 export function shellLine(text: string, state: ShellState): boolean {
-  const chars = [...text];
+  const chars = Array.from(text);
   let prev: string | undefined;
   let i = 0;
   while (i < chars.length) {
@@ -376,15 +384,23 @@ function tomlString(s: Scanner, quote: string): void {
     const closing = quote.repeat(3);
     while (!s.done()) {
       if (quote === '"' && s.at() === "\\") s.advance(2);
-      else if (s.startsWith(closing)) return s.advance(3);
-      else s.advance();
+      else if (s.startsWith(closing)) {
+        s.advance(3);
+        return;
+      } else s.advance();
     }
     return;
   }
-  if (quote === '"') return s.quoted('"', false);
+  if (quote === '"') {
+    s.quoted('"', false);
+    return;
+  }
   s.advance();
   while (!s.done() && s.at() !== "\n") {
-    if (s.at() === quote) return s.advance();
+    if (s.at() === quote) {
+      s.advance();
+      return;
+    }
     s.advance();
   }
 }
@@ -511,15 +527,16 @@ function js(src: string): Set<number> {
       s.advance();
       continue;
     }
-    if (c === "{" && templates.length > 0) templates[templates.length - 1]++;
-    if (c === "}" && templates.length > 0) {
-      if (templates[templates.length - 1] === 0) {
+    const depth = templates.at(-1);
+    if (c === "{" && depth !== undefined) templates[templates.length - 1] = depth + 1;
+    if (c === "}" && depth !== undefined) {
+      if (depth === 0) {
         templates.pop();
         inTemplate = true;
         s.advance();
         continue;
       }
-      templates[templates.length - 1]--;
+      templates[templates.length - 1] = depth - 1;
     }
     if (isIdent(c)) {
       const start = s.i;
@@ -551,12 +568,15 @@ function css(src: string): Set<number> {
 function findCaseInsensitive(chars: string[], text: string, from: number): number {
   const haystack = chars.slice(from).join("").toLowerCase();
   const at = haystack.indexOf(text);
-  return at === -1 ? -1 : from + [...haystack.slice(0, at)].length;
+  return at === -1 ? -1 : from + Array.from(haystack.slice(0, at)).length;
 }
 
 function embedded(s: Scanner, tag: string, lexer: (src: string) => Set<number>): void {
   const open = findCaseInsensitive(s.chars, ">", s.i);
-  if (open === -1) return s.advance(s.chars.length);
+  if (open === -1) {
+    s.advance(s.chars.length);
+    return;
+  }
   s.advance(open + 1 - s.i);
   const close = findCaseInsensitive(s.chars, `</${tag}`, s.i);
   const end = close === -1 ? s.chars.length : close;
@@ -619,8 +639,10 @@ function pythonString(s: Scanner, quote: string): void {
     const closing = quote.repeat(3);
     while (!s.done()) {
       if (s.at() === "\\") s.advance(2);
-      else if (s.startsWith(closing)) return s.advance(3);
-      else s.advance();
+      else if (s.startsWith(closing)) {
+        s.advance(3);
+        return;
+      } else s.advance();
     }
     return;
   }
@@ -647,8 +669,10 @@ function nixIndented(s: Scanner): void {
   s.advance(2);
   while (!s.done()) {
     if (s.startsWith("'''") || s.startsWith("''$") || s.startsWith("''\\")) s.advance(3);
-    else if (s.startsWith("''")) return s.advance(2);
-    else s.advance();
+    else if (s.startsWith("''")) {
+      s.advance(2);
+      return;
+    } else s.advance();
   }
 }
 
