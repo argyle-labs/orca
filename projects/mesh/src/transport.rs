@@ -3,12 +3,6 @@
     reason = "replication bundles carry heterogeneous per-entity rows as JSON"
 )]
 
-//! Mesh-mesh implementation of `db::replicate_engine::ReplicationTransport`.
-//!
-//! Engine in `db` decides what + when; this transport implements the wire
-//! shape: bootstrap-key signing, mTLS dial, pinned-fp verification. Register
-//! at daemon boot before the engine spawns.
-
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -108,10 +102,6 @@ impl ReplicationTransport for MeshTransport {
     }
 }
 
-/// Ordered dial targets for a replication peer: every known address (LAN v4/v6,
-/// Tailscale, fqdn) with the legacy `peer_addr` last, so replication reaches a
-/// dual-homed peer even when its primary interface is momentarily down. Falls
-/// back to the single legacy addr if the DB is unreachable.
 fn dial_targets(peer: &TransportPeer) -> Vec<String> {
     db::pool::with_pooled_or_open(|conn| {
         Ok(
@@ -124,15 +114,12 @@ fn dial_targets(peer: &TransportPeer) -> Vec<String> {
 
 pub const BUNDLE_TTL_SECS: i64 = 120;
 
-/// Sign `entities` with this host's bootstrap key, bound to `method`,
-/// `receiver` and `nonce`. Shared by push (transport) and the
-/// `mesh/replicate-export` handler.
 pub fn sign_bundle(
     entities: BTreeMap<String, Value>,
     method: &str,
     receiver: &str,
     nonce: &str,
-) -> Result<utils::pki::SignedEnvelope> {
+) -> Result<pki::SignedEnvelope> {
     let sender = system::host_identity::machine_id().to_owned();
     let now = utils::time::now().unix_seconds();
     let body = ReplicateBundle {
@@ -140,11 +127,11 @@ pub fn sign_bundle(
         issued_at: now,
         entities,
     };
-    let signing = utils::pki::load_or_init_bootstrap_key(&pki_dir())?;
-    utils::pki::sign_bound_envelope(
+    let signing = pki::load_or_init_bootstrap_key(&pki_dir())?;
+    pki::sign_bound_envelope(
         &signing,
         &body,
-        utils::pki::EnvelopeRoute {
+        pki::EnvelopeRoute {
             method,
             sender: &sender,
             receiver,
@@ -164,21 +151,20 @@ pub struct BundleRoute<'a> {
 }
 
 pub fn verify_bundle<'a>(
-    envelope: &'a utils::pki::SignedEnvelope,
+    envelope: &'a pki::SignedEnvelope,
     pinned_fp: &str,
     route: BundleRoute<'_>,
-) -> Result<(BTreeMap<String, Value>, &'a utils::pki::BoundEnvelope)> {
+) -> Result<(BTreeMap<String, Value>, &'a pki::BoundEnvelope)> {
     let BundleRoute {
         method,
         sender,
         receiver,
         now,
     } = route;
-    let (bundle, verifying, binding) = utils::pki::verify_bound_envelope::<ReplicateBundle>(
-        envelope, method, sender, receiver, now,
-    )
-    .context("verify bundle envelope")?;
-    let signer_fp = utils::pki::bootstrap_pubkey_fingerprint(&verifying);
+    let (bundle, verifying, binding) =
+        pki::verify_bound_envelope::<ReplicateBundle>(envelope, method, sender, receiver, now)
+            .context("verify bundle envelope")?;
+    let signer_fp = pki::bootstrap_pubkey_fingerprint(&verifying);
     anyhow::ensure!(
         signer_fp == pinned_fp,
         "replicate bundle signer fp {signer_fp} does not match pinned peer fp {pinned_fp}"
@@ -186,14 +172,13 @@ pub fn verify_bundle<'a>(
     Ok((bundle.entities, binding))
 }
 
-/// Verify an unbound bundle from a peer that predates bound envelopes.
 pub fn verify_legacy_bundle(
-    envelope: &utils::pki::SignedEnvelope,
+    envelope: &pki::SignedEnvelope,
     pinned_fp: &str,
 ) -> Result<BTreeMap<String, Value>> {
-    let (bundle, verifying) = utils::pki::verify_envelope::<ReplicateBundle>(envelope)
-        .context("verify bundle envelope")?;
-    let signer_fp = utils::pki::bootstrap_pubkey_fingerprint(&verifying);
+    let (bundle, verifying) =
+        pki::verify_envelope::<ReplicateBundle>(envelope).context("verify bundle envelope")?;
+    let signer_fp = pki::bootstrap_pubkey_fingerprint(&verifying);
     anyhow::ensure!(
         signer_fp == pinned_fp,
         "replicate bundle signer fp {signer_fp} does not match pinned peer fp {pinned_fp}"
@@ -201,11 +186,8 @@ pub fn verify_legacy_bundle(
     Ok(bundle.entities)
 }
 
-/// Verify an exported bundle answers this host's own request `nonce`. The
-/// exporter's clock is accepted: the requester's fresh nonce already proves
-/// the answer is not a replay.
 pub fn verify_export(
-    envelope: &utils::pki::SignedEnvelope,
+    envelope: &pki::SignedEnvelope,
     pinned_fp: &str,
     sender: &str,
     receiver: &str,
@@ -244,16 +226,16 @@ mod tests {
         m
     }
 
-    fn bound(signing: &ed25519_dalek::SigningKey) -> utils::pki::SignedEnvelope {
+    fn bound(signing: &ed25519_dalek::SigningKey) -> pki::SignedEnvelope {
         let body = ReplicateBundle {
             peer_id: "a".into(),
             issued_at: 0,
             entities: empty_entities(),
         };
-        utils::pki::sign_bound_envelope(
+        pki::sign_bound_envelope(
             signing,
             &body,
-            utils::pki::EnvelopeRoute {
+            pki::EnvelopeRoute {
                 method: crate::MESH_REPLICATE_PUSH_METHOD,
                 sender: "a",
                 receiver: "b",
@@ -267,8 +249,8 @@ mod tests {
     #[test]
     fn sign_then_verify_bundle_roundtrip() {
         let tmp = tempfile::tempdir().unwrap();
-        let signing = utils::pki::load_or_init_bootstrap_key(tmp.path()).unwrap();
-        let fp = utils::pki::bootstrap_pubkey_fingerprint(&signing.verifying_key());
+        let signing = pki::load_or_init_bootstrap_key(tmp.path()).unwrap();
+        let fp = pki::bootstrap_pubkey_fingerprint(&signing.verifying_key());
         let envelope = bound(&signing);
         let (entities, _) = verify_bundle(
             &envelope,
@@ -287,7 +269,7 @@ mod tests {
     #[test]
     fn verify_bundle_rejects_wrong_fp() {
         let tmp = tempfile::tempdir().unwrap();
-        let signing = utils::pki::load_or_init_bootstrap_key(tmp.path()).unwrap();
+        let signing = pki::load_or_init_bootstrap_key(tmp.path()).unwrap();
         let err = verify_bundle(
             &bound(&signing),
             "not-the-actual-fp",

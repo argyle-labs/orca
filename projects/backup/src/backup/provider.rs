@@ -1,79 +1,30 @@
-//! Backup provider trait + process-global registry.
-//!
-//! A [`BackupProvider`] is the "how" for one backup domain: it knows what a
-//! `host` / `sonarr` / `nfs` backup captures and how to put it back. The generic
-//! `backup.*` tool surface is the "what" — it owns dating, listing, selection,
-//! and retention via [`super::store::BackupStore`] and drives whatever providers
-//! are registered here. This mirrors the `service::ServiceBackend` registry
-//! ([[always-hunt-abstractions-reuse-seams]]); plugins and core domains register
-//! against it so `orca backup` fans out over every registered provider.
-//!
-//! No `async_trait` macro ([[no-async-trait-macro]]): async methods return the
-//! hand-desugared [`contract::BoxFuture`], exactly as `ServiceBackend` does.
-
 use std::path::Path;
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 use anyhow::Result;
 use contract::{BoxFuture, ToolCtx};
 
-/// Provider-supplied metadata about a completed backup, folded into the
-/// [`BackupRecord`](contract::backup::BackupRecord) the store writes.
-///
-/// The type lives in `contract` so an out-of-process plugin can name and return
-/// it across the JSON-proxy boundary (see [`super::proxy`]); re-exported here
-/// for the in-crate provider API.
 pub use contract::backup::BackupOutcome;
 
 pub trait BackupProvider: Send + Sync {
-    /// Kind name (`"host"`, `"service"`, `"nfs"`). Unique across the registry;
-    /// it is the `--kind` selector and the store path segment.
     fn kind(&self) -> &str;
 
-    /// Human-facing title for listings. Defaults to the kind.
     fn title(&self) -> &str {
         self.kind()
     }
 
-    /// Instances this provider can back up. Single-instance kinds keep the
-    /// default `["default"]`; a multi-instance kind (several sonarr endpoints,
-    /// or every VM on a proxmox node) overrides this.
-    ///
-    /// Returns `Result` so a FAILED enumeration surfaces as an error rather than
-    /// masquerading as one bogus `["default"]` instance — for a multi-instance
-    /// kind that would silently back up nothing real while reporting success
-    /// (a data-loss footgun). The `["default"]` singleton is the deliberate
-    /// value of a single-instance kind, never an error fallback.
     fn instances(&self) -> Result<Vec<String>> {
         Ok(vec!["default".to_owned()])
     }
 
-    /// The labeled layout segments this instance's backups are filed under,
-    /// beneath a target's root — the `<category>/<class>/<name>` taxonomy that
-    /// makes backups self-organizing and navigable on any backing (a host on
-    /// `["containers","docker","sonarr"]`). The store treats the result as an
-    /// opaque relative path; the manifest still carries the true `kind`/`instance`
-    /// identity, so listing/selection are unaffected by the layout.
-    ///
-    /// Default: `[kind, instance]` — the flat, backward-compatible layout. A
-    /// provider overrides this to declare its taxonomy. Segments are sanitized by
-    /// the store, so a provider need not escape path separators itself.
     fn layout(&self, instance: &str) -> Vec<String> {
         vec![self.kind().to_owned(), instance.to_owned()]
     }
 
-    /// Whether `backup.sync` may run this kind: restore the newest backup
-    /// another host wrote to a shared pool, then back up. Off by default; a
-    /// kind opts in only when overwriting its live state from another host's
-    /// backup is the intent (game saves), never for host or service state.
     fn syncable(&self) -> bool {
         false
     }
 
-    /// Capture `instance`'s state into `payload_dir` (already created, empty).
-    /// The provider writes files under it and returns metadata. Returning `Err`
-    /// makes the tool layer abort the slot, leaving no partial backup; an
-    /// outcome marked `unchanged` discards the slot without committing it.
     fn backup<'a>(
         &'a self,
         payload_dir: &'a Path,
@@ -81,7 +32,6 @@ pub trait BackupProvider: Send + Sync {
         ctx: &'a ToolCtx,
     ) -> BoxFuture<'a, Result<BackupOutcome>>;
 
-    /// Restore `instance` from a previously produced `payload_dir`.
     fn restore<'a>(
         &'a self,
         payload_dir: &'a Path,
@@ -89,8 +39,6 @@ pub trait BackupProvider: Send + Sync {
         ctx: &'a ToolCtx,
     ) -> BoxFuture<'a, Result<()>>;
 }
-
-// ── Registry ─────────────────────────────────────────────────────────────────
 
 static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn BackupProvider>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
@@ -105,7 +53,6 @@ pub fn register_provider(provider: Arc<dyn BackupProvider>) {
     }
 }
 
-/// Every registered provider.
 pub fn providers() -> Vec<Arc<dyn BackupProvider>> {
     GLOBAL
         .read()
@@ -113,7 +60,6 @@ pub fn providers() -> Vec<Arc<dyn BackupProvider>> {
         .clone()
 }
 
-/// The provider for `kind`, if one is registered.
 pub fn provider(kind: &str) -> Option<Arc<dyn BackupProvider>> {
     GLOBAL
         .read()
@@ -123,8 +69,6 @@ pub fn provider(kind: &str) -> Option<Arc<dyn BackupProvider>> {
         .cloned()
 }
 
-/// Remove the provider for `kind`, so the surfaces stop offering it. Returns true
-/// if one was removed.
 pub fn deregister_provider(kind: &str) -> bool {
     let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
@@ -185,7 +129,6 @@ mod tests {
         assert_eq!(p.instances().unwrap(), vec!["a".to_owned(), "b".to_owned()]);
         assert_eq!(p.title(), kind, "title defaults to kind");
 
-        // Re-register replaces, does not duplicate.
         let before = providers().iter().filter(|p| p.kind() == kind).count();
         register_provider(Arc::new(Fake { kind: kind.into() }));
         let after = providers().iter().filter(|p| p.kind() == kind).count();

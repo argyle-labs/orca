@@ -11,23 +11,17 @@ path = "src/lib.rs"
 
 [features]
 default = ["http", "config"]
-http = ["dep:reqwest", "utils/http"]
+http = ["dep:reqwest", "dep:net"]
 config = ["dep:toml"]
-# Exposes `db::testing::test_conn` (an in-memory schema+migrations connection)
-# to downstream crates' test binaries. Enabled by domain crates that own query
-# helpers moved out of `db` (auth/model/files/mcp) via a `[dev-dependencies]`
-# entry, so it never enters a production build.
 test-util = []
 
 [dependencies]
 macro-runtime = { workspace = true, features = ["replication"] }
 replicate = { workspace = true }
 plugin-abi = { workspace = true }
-# `rt` (for `utils::shutdown`) and `pki` (mesh registry); the rest of what this crate uses —
-# hash/id/path/reachability/route/time/url — is ungated. `utils`' `full` default
-# pulled yaml/toml/xml/git/http, and feature unification pushed that onto every
-# thin plugin through `contract`, undoing #606. Measured on proxmox at v0.2.1-rc.3.
-utils = { workspace = true, features = ["rt", "pki", "state"] }
+utils = { workspace = true, features = ["rt"] }
+pki = { workspace = true }
+net = { workspace = true, optional = true }
 contract = { workspace = true, default-features = true }
 derive = { workspace = true }
 derive-resource = { workspace = true }
@@ -48,27 +42,20 @@ async-trait = { workspace = true }
 inventory = { workspace = true }
 reqwest = { workspace = true, optional = true }
 
-# In-memory cache for hot reads (host_status latest, runtime spec). Sits
-# above the connection pool — sub-µs hit, falls through to SQLite on miss.
-# TTL + max_capacity bounded so it cannot grow unbounded.
 moka = { workspace = true }
 
-# Used only for `task_local!` — the right primitive for scoping a DB path
-# override across `.await` points and worker threads. Cheap: `rt` feature
-# alone, no runtime is constructed in this crate.
-tokio = { workspace = true, features = ["rt"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 
 [target.'cfg(target_env = "musl")'.dependencies]
 libsqlite3-sys = { workspace = true, features = ["bundled-sqlcipher-vendored-openssl"] }
 
 [dev-dependencies]
+tls = { workspace = true }
 tempfile = { workspace = true }
 utils = { workspace = true, features = ["test-scope"] }
 wiremock = { workspace = true }
-tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
+tokio = { workspace = true, features = ["rt-multi-thread"] }
 
-# `cargo run --release --example db_bench` to run the perf microbench. See
-# the file header for baseline-vs-current measurement methodology.
 [[example]]
 name = "db_bench"
 path = "examples/db_bench.rs"

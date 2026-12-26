@@ -3,14 +3,14 @@ App: orca-dev orca-system-ops
 ApplyOutcome: orca-contract orca-system-plugins orca-system-storage
 Auth: orca-openapi orca-plugin-toolkit-build
 BoxFuture: orca-model orca-utils
-Capability: orca-contract orca-media orca-storage orca-utils
+Capability: orca-contract orca-media orca-pki orca-storage
 CatalogEntry: orca-contract orca-system-plugins
-Client: orca-graphql orca-plugin-toolkit orca-utils
-ClientBuilder: orca-plugin-toolkit orca-utils
+Client: orca-graphql orca-net orca-plugin-toolkit
+ClientBuilder: orca-net orca-plugin-toolkit
 Command: orca-plugin-toolkit orca-server
 CredentialRow: orca-db orca-plugin-toolkit
 Dispatcher: orca-notifications orca-plugin-toolkit
-Entry: orca-deploy-target orca-plugin-toolkit orca-utils
+Entry: orca-contract orca-deploy-target orca-plugin-toolkit
 EnvVar: orca-contract orca-deploy-target
 Event: orca-notifications orca-plugin-toolkit
 ExecOutput: orca-container-runtime orca-contract
@@ -20,17 +20,16 @@ Frame: orca-plugin-proto orca-system-storage
 Health: orca-contract orca-server orca-storage
 IdArg: orca-container-runtime orca-storage
 Incoming: orca-dev orca-plugin-toolkit
-Inner: orca-plugin-toolkit orca-utils
+Inner: orca-net orca-plugin-toolkit
 InvokeThunk: orca-agents orca-containers orca-contract orca-deploy-target orca-media orca-notifications orca-service orca-storage
 ListFilter: orca-container-runtime orca-notifications
 LxcExecResult: orca-plugin-toolkit orca-system-lifecycle
 LxcPushResult: orca-plugin-toolkit orca-system-lifecycle
 MappingRow: orca-db orca-plugin-toolkit
-Message: orca-model orca-utils
+Message: orca-model orca-wire
 Model: orca-contract orca-db
-MountKind: orca-deploy-target orca-utils
-MountSpec: orca-storage orca-utils
-Notification: orca-notifications orca-utils
+MountKind: orca-deploy-target orca-storage
+Notification: orca-notifications orca-wire
 OpenApiSpecRow: orca-db orca-plugin-toolkit
 Page: orca-contract orca-db
 Param: orca-openapi orca-plugin-toolkit-build
@@ -49,14 +48,14 @@ Provider: orca-media orca-model orca-storage
 PruneReport: orca-backup orca-container-runtime
 RecoverOutcome: orca-storage orca-system-storage
 Registry: orca-plugin-loader orca-spec
-Request: orca-plugin-toolkit orca-utils orca-wol
-RequestBuilder: orca-plugin-toolkit orca-utils
-Response: orca-plugin-toolkit orca-utils
+Request: orca-plugin-toolkit orca-wire orca-wol
+RequestBuilder: orca-net orca-plugin-toolkit
+Response: orca-net orca-plugin-toolkit
 Retention: orca-contract orca-system-ops
-Risk: orca-contract orca-utils
+Risk: orca-contract orca-storage
 Route: orca-db orca-mesh orca-notifications orca-utils
-Sample: orca-db orca-utils
-Scope: orca-media orca-system orca-utils
+Sample: orca-db orca-storage
+Scope: orca-media orca-scrub orca-system
 SecretFile: orca-storage orca-system-storage
 ServerRow: orca-mcp orca-plugin-toolkit
 Session: orca-auth orca-contract orca-conversation orca-plugin-loader

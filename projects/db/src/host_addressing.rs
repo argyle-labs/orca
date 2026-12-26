@@ -17,12 +17,8 @@ impl From<&HostAddressingRow> for Route {
 
 pub use utils::route::{Route, Routes};
 
-/// The source of rows read from the host's own interfaces.
 pub const SOURCE_AUTODETECT: &str = "autodetect";
 
-/// The rows of `routes` the host reported from its own interfaces. Manual
-/// and proxy-learned rows are never pruned, so they cannot prove a host still
-/// holds an address.
 #[must_use]
 pub fn autodetected(routes: &Routes) -> Routes {
     routes
@@ -106,13 +102,6 @@ pub fn upsert_peer_address(
     Ok(())
 }
 
-/// Atomically replace the set of `mesh_peer_addresses` rows for
-/// `(peer_id, source)` with `entries` (`(kind, value)` pairs).
-///
-/// Used by the ping-driven refresh path: every successful `mesh/ping` carries
-/// the peer's full addressing snapshot from one source (`autodetect`), and we
-/// want stale rows (addresses the peer no longer reports) to disappear. Other
-/// sources (e.g. `manual`, `caddy:*`) are untouched.
 pub fn replace_peer_addresses_from_source(
     conn: &mut Connection,
     peer_id: &str,
@@ -189,19 +178,16 @@ mod tests {
         upsert_host_addressing(&conn, "lan_v4", "10.0.0.5", "autodetect").unwrap();
         let rows = list_host_addressing(&conn).unwrap();
         assert_eq!(rows.len(), 2);
-        // set_ replaces a single-valued channel in place.
         set_host_addressing(&conn, "display_name", "host-i-2", "manual").unwrap();
         let rows = list_host_addressing(&conn).unwrap();
         let dn: Vec<_> = rows.iter().filter(|r| r.kind == "display_name").collect();
         assert_eq!(dn.len(), 1);
         assert_eq!(dn[0].value, "host-i-2");
 
-        // A dual-homed host stores every LAN IPv4 as an equal row.
         upsert_host_addressing(&conn, "lan_v4", "192.0.2.6", "autodetect").unwrap();
         let rows = list_host_addressing(&conn).unwrap();
         assert_eq!(rows.iter().filter(|r| r.kind == "lan_v4").count(), 2);
 
-        // Clear by source drops both autodetect lan_v4 rows.
         let n = clear_host_addressing_by_source(&conn, "autodetect").unwrap();
         assert_eq!(n, 2);
         let rows = list_host_addressing(&conn).unwrap();
@@ -211,7 +197,6 @@ mod tests {
     #[test]
     fn peer_addresses_roundtrip() {
         let conn = test_conn().unwrap();
-        // mesh_peer_addresses has FK to mesh_peers; insert a peer row first.
         conn.execute(
             "INSERT INTO mesh_peers (peer_id, peer_hostname, peer_port,
                                     ca_cert_pem, first_seen_at, last_seen_at)
@@ -221,7 +206,6 @@ mod tests {
         .unwrap();
         upsert_peer_address(&conn, "p1", "lan_v4", "192.0.2.6", "autodetect").unwrap();
         upsert_peer_address(&conn, "p1", "tailscale_v4", "100.64.0.1", "autodetect").unwrap();
-        // Idempotent on same (peer,kind,value) — refresh source/last_seen_at.
         upsert_peer_address(&conn, "p1", "lan_v4", "192.0.2.6", "manual").unwrap();
 
         let rows = list_peer_addresses(&conn, "p1").unwrap();
@@ -241,12 +225,10 @@ mod tests {
         )
         .unwrap();
 
-        // Seed: 2 autodetect rows + 1 manual row.
         upsert_peer_address(&conn, "p1", "lan_v4", "192.0.2.6", "autodetect").unwrap();
         upsert_peer_address(&conn, "p1", "lan_v4", "10.0.0.7", "autodetect").unwrap();
         upsert_peer_address(&conn, "p1", "fqdn", "host-g.lan", "manual").unwrap();
 
-        // Replace autodetect rows with a single fresh entry; manual row must survive.
         replace_peer_addresses_from_source(
             &mut conn,
             "p1",
@@ -257,7 +239,6 @@ mod tests {
 
         let rows = list_peer_addresses(&conn, "p1").unwrap();
         assert_eq!(rows.len(), 3);
-        // Manual row preserved
         assert!(
             rows.iter()
                 .any(|r| r.kind == "fqdn" && r.source.as_deref() == Some("manual"))
@@ -267,7 +248,6 @@ mod tests {
                 .iter()
                 .any(|r| r.source.as_deref() == Some("autodetect") && r.value == "192.0.2.6")
         );
-        // New autodetect rows present
         assert!(rows.iter().any(|r| r.value == "10.0.0.8"));
         assert!(rows.iter().any(|r| r.value == "100.64.0.1"));
     }

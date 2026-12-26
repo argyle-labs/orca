@@ -1,21 +1,14 @@
-//! The exact privileges workstation power needs, granted to the service user
-//! by `orca identity privilege repair` (root). The daemon itself never runs as
-//! root.
-
 pub const POLKIT_RULE_PATH: &str = "/etc/polkit-1/rules.d/50-orca-power.rules";
 
 pub const WOL_HELPER_PATH: &str = "/usr/local/libexec/orca-wol";
 pub const SEAT0_PATH: &str = "/run/systemd/seats/seat0";
 pub const WORKSTATION_CLASS: &str = "workstation";
-/// Root-owned, one class per line: a member is a workstation only when root
-/// declared it here, so no service-user write can earn it the power grants.
 pub const MEMBER_CLASSES_PATH: &str = "/etc/orca/member-classes";
 
 const CAP_NET_ADMIN: u32 = 12;
 const VFS_CAP_REVISION_2: u32 = 0x0200_0000;
 const VFS_CAP_FLAGS_EFFECTIVE: u32 = 0x1;
 
-/// The `security.capability` xattr for `cap_net_admin+ep`.
 #[must_use]
 pub fn net_admin_file_capability() -> [u8; 20] {
     let mut v = [0u8; 20];
@@ -24,8 +17,6 @@ pub fn net_admin_file_capability() -> [u8; 20] {
     v
 }
 
-/// A member whose logind seat drives a display is a workstation: someone sits
-/// at it, and it is the kind of machine that sleeps.
 #[must_use]
 pub fn seat_is_graphical(seat0: &str) -> bool {
     seat0.lines().any(|l| l.trim() == "CAN_GRAPHICAL=1")
@@ -56,7 +47,6 @@ pub fn this_is_a_workstation() -> bool {
     false
 }
 
-/// Removes whichever of `paths` exist, naming each one removed.
 pub fn remove_grants(paths: &[&std::path::Path]) -> anyhow::Result<Vec<String>> {
     let mut removed = Vec::new();
     for path in paths {
@@ -71,8 +61,6 @@ pub fn remove_grants(paths: &[&std::path::Path]) -> anyhow::Result<Vec<String>> 
     Ok(removed)
 }
 
-/// polkit actions the daemon uses: suspending, and holding block/delay sleep
-/// inhibitors.
 pub const POLKIT_ACTIONS: &[&str] = &[
     "org.freedesktop.login1.suspend",
     "org.freedesktop.login1.suspend-multiple-sessions",
@@ -80,8 +68,6 @@ pub const POLKIT_ACTIONS: &[&str] = &[
     "org.freedesktop.login1.inhibit-delay-sleep",
 ];
 
-/// `user` must already be a validated service-user name: it is embedded in
-/// JavaScript.
 #[must_use]
 pub fn polkit_rule(user: &str) -> String {
     let cases = POLKIT_ACTIONS
@@ -108,9 +94,6 @@ pub fn polkit_rule(user: &str) -> String {
 pub const WOL_HELPER_ABSENT: &str =
     "orca-wol not installed: wake-on-LAN must be armed manually (ethtool -s <iface> wol g)";
 
-/// The helper is root's to place: orca only uses one that already exists at
-/// [`WOL_HELPER_PATH`] with root owning it and every directory above it, and
-/// nobody else able to write any of them.
 pub fn wol_helper_ready(path: &std::path::Path) -> anyhow::Result<()> {
     if std::fs::symlink_metadata(path).is_err() {
         anyhow::bail!("{WOL_HELPER_ABSENT}");
@@ -125,8 +108,6 @@ pub struct Grants {
     pub not_granted: Vec<String>,
 }
 
-/// Grants go only to workstations; every other member has them removed. The
-/// sudoers line follows the same test when sudoers is rendered.
 #[cfg(target_os = "linux")]
 pub fn install(user: &str) -> anyhow::Result<Grants> {
     use anyhow::Context;
@@ -164,14 +145,13 @@ pub fn install(user: &str) -> anyhow::Result<Grants> {
     Ok(grants)
 }
 
-/// The capability goes on last because a chown clears it.
 #[cfg(target_os = "linux")]
 fn grant_wol_helper(user: &str) -> anyhow::Result<()> {
     use anyhow::Context;
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
 
-    let gid = utils::user::primary_gid_for_name(user)?
+    let gid = system::user::primary_gid_for_name(user)?
         .with_context(|| format!("service user '{user}' does not exist"))?;
     let target = Path::new(WOL_HELPER_PATH);
     std::os::unix::fs::chown(target, Some(0), Some(gid)).context("chown orca-wol")?;

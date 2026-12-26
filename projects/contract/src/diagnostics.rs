@@ -1,18 +1,3 @@
-//! Cross-crate diagnostics/repair types and provider registry.
-//!
-//! A diagnostics provider (raccoon for gaming, later bazzite/cachyos/beaver for
-//! OS state) inspects a subsystem and emits typed [`Finding`]s, each optionally
-//! carrying a [`RepairSpec`] describing how to remediate. The surface layer
-//! (`dispatch::diagnostics_surface`) fans `diagnose` across every provider and
-//! routes `repair` to the owning one, so the surface stays plugin-agnostic — the
-//! same shape the `topology` and `storage` domains use.
-//!
-//! ## Provider registry
-//!
-//! A provider registers into a process-global registry — either in-process or,
-//! for an external subprocess plugin, via the [`register_from_def`] JSON proxy the
-//! plugin-loader installs for `domain = "diagnostics"`.
-
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 use utils::json::JsonRpcValue;
 use utils::op_wire::{decode_args, encode_reply, op_error, op_failed};
@@ -143,28 +128,17 @@ pub struct RepairArgs {
     pub confirm: bool,
 }
 
-// ── Provider registry ───────────────────────────────────────────────────────
-
-/// A diagnostics/repair source — one per provider (raccoon, bazzite, …).
-/// Registered into the process-global registry so the surface layer can fan out
-/// across providers plugin-agnostically.
 pub trait DiagnosticsProvider: Send + Sync {
-    /// Provider/registry name (e.g. `"raccoon"`). Registry key; used to
-    /// replace-in-place on re-register and to deregister on plugin unload.
     fn name(&self) -> &str;
 
-    /// Inspect this provider's subsystem and return typed findings.
     fn diagnose(&self, args: DiagnoseArgs) -> BoxFuture<'_, Result<Vec<Finding>>>;
 
-    /// Run one repair by its `RepairSpec.id`.
     fn repair(&self, args: RepairArgs) -> BoxFuture<'_, Result<RepairOutcome>>;
 }
 
 static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn DiagnosticsProvider>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
-/// Register a diagnostics provider. Re-registering the same `name()` replaces
-/// the existing entry so a dev rebuild / plugin reload doesn't duplicate it.
 pub fn register_provider(provider: Arc<dyn DiagnosticsProvider>) {
     let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let name = provider.name().to_owned();
@@ -175,7 +149,6 @@ pub fn register_provider(provider: Arc<dyn DiagnosticsProvider>) {
     }
 }
 
-/// Snapshot of every registered provider.
 pub fn providers() -> Vec<Arc<dyn DiagnosticsProvider>> {
     GLOBAL
         .read()
@@ -183,15 +156,12 @@ pub fn providers() -> Vec<Arc<dyn DiagnosticsProvider>> {
         .clone()
 }
 
-/// Deregister the provider named `name`, if present. Returns `true` if removed.
 pub fn deregister_provider(name: &str) -> bool {
     let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
     g.retain(|p| p.name() != name);
     before != g.len()
 }
-
-// ── Surface entry points (used by dispatch::diagnostics_surface) ─────────────
 
 pub async fn diagnose(args: DiagnoseArgs) -> Vec<Finding> {
     let mut out = Vec::new();
@@ -225,34 +195,15 @@ pub async fn find_repair_spec(provider: &str, repair_id: &str) -> Option<RepairS
     .find_map(|f| f.repair.filter(|r| r.id == repair_id))
 }
 
-/// Route one repair to the provider that owns it.
-///
-/// Most repairs are executed in place by the diagnosing provider's own
-/// [`DiagnosticsProvider::repair`]. When the resolved [`RepairSpec`] carries a
-/// [`RepairSpec::delegate`], the repair is instead fulfilled by dispatching a
-/// managed-unit action on another capability (see [`DelegatedRepair`]):
-///
-/// 1. **Confirm gate** — a non-`automatic` delegated repair requires
-///    `args.confirm == true`; without it, a plan-only [`RepairOutcome`]
-///    (`ok == false`) describing the pending action is returned, nothing runs.
-/// 2. **Dispatch** — the delegate's `Verb::Update` action is routed to whichever
-///    unit provider owns [`DelegatedRepair::unit`] via [`crate::unit::dispatch`].
-/// 3. **Re-diagnose** — the provider is re-diagnosed; `ok` reflects whether the
-///    finding cleared. (Admin authorization for the delegated, runtime-mutating
-///    path is enforced at the tool boundary, where `diagnostics.repair` is an
-///    admin + data-mutation op.)
 pub async fn repair(args: RepairArgs) -> Result<RepairOutcome> {
     let provider = providers()
         .into_iter()
         .find(|p| p.name() == args.provider)
         .ok_or_else(|| anyhow::anyhow!("no diagnostics provider named '{}'", args.provider))?;
 
-    // Resolve the spec to see whether this repair delegates to a unit action.
     if let Some(spec) = find_repair_spec(&args.provider, &args.repair_id).await
         && let Some(delegate) = spec.delegate
     {
-        // Confirm gate: a non-automatic delegated repair must be explicitly
-        // confirmed. Return the plan rather than executing.
         if !spec.automatic && !args.confirm {
             return Ok(RepairOutcome {
                 id: args.repair_id,
@@ -266,7 +217,6 @@ pub async fn repair(args: RepairArgs) -> Result<RepairOutcome> {
             });
         }
 
-        // Dispatch the managed-unit action to whichever provider owns the unit.
         let outcome =
             crate::unit::dispatch(crate::unit::VerbArgs::Update(crate::unit::UpdateArgs {
                 caller: None,
@@ -284,7 +234,6 @@ pub async fn repair(args: RepairArgs) -> Result<RepairOutcome> {
                 )
             })?;
 
-        // Re-diagnose: if the finding is gone, the delegate resolved it.
         let cleared = find_repair_spec(&args.provider, &args.repair_id)
             .await
             .is_none();
@@ -302,13 +251,9 @@ pub async fn repair(args: RepairArgs) -> Result<RepairOutcome> {
         });
     }
 
-    // No delegate — the provider repairs it in place.
     provider.repair(args).await
 }
 
-/// A short human summary of a unit [`crate::unit::VerbOutcome`] for a repair
-/// message — delegated repairs use `Verb::Update` actions, which return an
-/// [`crate::unit::ActionOutcome`].
 fn unit_outcome_summary(outcome: &crate::unit::VerbOutcome) -> String {
     match outcome {
         crate::unit::VerbOutcome::Action(a) => {
@@ -318,8 +263,6 @@ fn unit_outcome_summary(outcome: &crate::unit::VerbOutcome) -> String {
         crate::unit::VerbOutcome::Items(_) => "items returned".to_owned(),
     }
 }
-
-// ── Host-side loaded-plugin proxy ─────────────────────────────────────────────
 
 #[cfg(feature = "in-process")]
 pub type InvokeThunk = Arc<
@@ -333,8 +276,6 @@ pub type InvokeThunk = Arc<
         + 'static,
 >;
 
-/// Operation names the [`DiagnosticsProxy`] invokes across the FFI boundary. The
-/// plugin exposes tools `"{invoke_prefix}.{DIAGNOSE_OP|REPAIR_OP}"`.
 pub const DIAGNOSE_OP: &str = "diagnose";
 pub const REPAIR_OP: &str = "repair";
 
@@ -362,22 +303,12 @@ pub async fn dispatch_op(
     }
 }
 
-/// Build and register a [`DiagnosticsProvider`] from a plugin backend descriptor
-/// plus an [`InvokeThunk`]. The plugin-loader calls this from its domain
-/// dispatch table for `domain = "diagnostics"`.
-///
-/// Host-side loaded-plugin proxy — in-process only; a thin build links no tokio.
 #[cfg(feature = "in-process")]
 pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
     register_provider(Arc::new(DiagnosticsProxy { name, invoke }));
     Ok(())
 }
 
-/// A [`DiagnosticsProvider`] backed by a subprocess plugin reached over the
-/// JSON-proxy FFI boundary. Each op offloads the synchronous [`InvokeThunk`]
-/// onto `spawn_blocking` and (de)serializes JSON at the seam.
-///
-/// Host-side loaded-plugin proxy — in-process only; a thin build links no tokio.
 #[cfg(feature = "in-process")]
 struct DiagnosticsProxy {
     name: String,
@@ -435,8 +366,6 @@ mod tests {
 
     #[test]
     fn repair_without_delegate_omits_it_in_json() {
-        // An ordinary in-place repair: delegate is absent and must not serialize,
-        // so existing findings round-trip byte-for-byte.
         let spec = RepairSpec {
             id: "clear-stale-scratch".into(),
             description: "Remove orphaned transcode scratch".into(),
@@ -455,8 +384,6 @@ mod tests {
 
     #[test]
     fn delegated_repair_targets_a_units_set_resources() {
-        // A service provider proposes a fix its runtime must apply: grow the RAM
-        // of the unit running it. confirm (!automatic) + admin (privileged).
         let payload = SetResourcesPayload {
             memory_mib: Some(8192),
             ..Default::default()
@@ -477,7 +404,6 @@ mod tests {
                 payload: Some(serde_json::to_string(&payload).unwrap()),
             }),
         };
-        // A confirm+admin suggested action carrying a cross-provider unit call.
         assert!(!spec.automatic);
         assert!(spec.privileged);
         let round: RepairSpec =
@@ -489,7 +415,6 @@ mod tests {
         assert_eq!(got.memory_mib, Some(8192));
     }
 
-    // End-to-end delegate dispatch needs the tokio reactor + the unit registry.
     #[cfg(feature = "in-process")]
     mod flow {
         use super::*;
@@ -559,7 +484,6 @@ mod tests {
                 Box::pin(async move { Ok(delegated_findings(name, mgr, &resolved)) })
             }
             fn repair(&self, args: RepairArgs) -> BoxFuture<'_, Result<RepairOutcome>> {
-                // The in-place path must never run for a delegated repair.
                 let name = self.name.clone();
                 Box::pin(async move {
                     Ok(RepairOutcome {
@@ -621,7 +545,6 @@ mod tests {
                 resolved: std::sync::Arc::clone(&resolved),
             }));
 
-            // No confirm on a non-automatic delegated repair → plan only.
             let out = repair(RepairArgs {
                 provider: "diag-gate".into(),
                 repair_id: "grow-ram".into(),
@@ -663,13 +586,10 @@ mod tests {
             .await
             .unwrap();
 
-            // The unit action was dispatched with the delegate's payload,
-            // routed by manager_base to the recording unit provider.
             let seen = seen.lock().unwrap().clone();
             assert_eq!(seen.len(), 1, "exactly one unit action dispatched");
             assert!(seen[0].starts_with(ACTION_SET_RESOURCES));
             assert!(seen[0].contains("memory_mib"));
-            // Re-diagnose saw the finding cleared → ok.
             assert!(
                 out.ok,
                 "cleared finding must report success: {}",

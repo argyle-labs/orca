@@ -1,9 +1,3 @@
-//! Browser cookie sessions for the web UI.
-//!
-//! Cookie carries `session.id` (32 random bytes, hex). Lookup joins to `users`.
-//! Sliding 30-day expiry: every authenticated request calls `touch` which
-//! refreshes `last_used_at` AND `expires_at = now + 30d`.
-
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -24,8 +18,6 @@ pub struct SessionWithUser {
     pub username: String,
     pub role: String,
     pub expires_at: String,
-    /// Data-mutation opt-in for this browser session (mirror of
-    /// `api_tokens.can_mutate`). Default false.
     pub can_mutate: bool,
 }
 
@@ -73,7 +65,6 @@ pub fn find_active(conn: &Connection, id: &str) -> Result<Option<SessionWithUser
     Ok(r)
 }
 
-/// Refresh both `last_used_at` and `expires_at` (sliding expiry).
 pub fn touch(conn: &Connection, id: &str, now: &str, new_expires_at: &str) -> Result<()> {
     conn.execute(
         "UPDATE sessions SET last_used_at = ?2, expires_at = ?3
@@ -91,8 +82,6 @@ pub fn revoke(conn: &Connection, id: &str, now: &str) -> Result<bool> {
     Ok(n > 0)
 }
 
-/// Revoke every active session for a user — used by `auth reset_password
-/// --revoke-sessions` and by self-initiated "sign out everywhere".
 pub fn revoke_all_for_user(conn: &Connection, user_id: &str, now: &str) -> Result<usize> {
     let n = conn.execute(
         "UPDATE sessions SET revoked_at = ?2
@@ -102,7 +91,6 @@ pub fn revoke_all_for_user(conn: &Connection, user_id: &str, now: &str) -> Resul
     Ok(n)
 }
 
-/// Hard-delete revoked or long-expired rows. Cheap maintenance, optional.
 pub fn prune(conn: &Connection, cutoff: &str) -> Result<usize> {
     let n = conn.execute(
         "DELETE FROM sessions WHERE expires_at < ?1 OR revoked_at IS NOT NULL",
@@ -141,7 +129,6 @@ mod tests {
         assert_eq!(hit.user_id, uid);
         assert_eq!(hit.username, "alice");
 
-        // Sliding refresh.
         touch(&conn, "s1", "t1", "t31").unwrap();
         let after = find_active(&conn, "s1").unwrap().unwrap();
         assert_eq!(after.expires_at, "t31");
@@ -159,7 +146,6 @@ mod tests {
         insert(&conn, "s3", &uid, "t0", "t30").unwrap();
         assert_eq!(revoke_all_for_user(&conn, &uid, "t1").unwrap(), 3);
         assert!(find_active(&conn, "s1").unwrap().is_none());
-        // Idempotent — second call revokes zero.
         assert_eq!(revoke_all_for_user(&conn, &uid, "t2").unwrap(), 0);
     }
 }

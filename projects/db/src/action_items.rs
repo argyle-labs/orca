@@ -1,6 +1,3 @@
-//! Pending operator actions. Raising the same `dedup_key` while one is open
-//! (pending or running) refreshes that item and keeps its id and state.
-
 use anyhow::{Result, anyhow};
 use contract::{ActionItem, ActionState, ManualSteps};
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -35,8 +32,6 @@ fn from_row(r: &Row<'_>) -> rusqlite::Result<ActionItem> {
     })
 }
 
-/// Insert a pending item, or refresh the pending one with the same key.
-/// Returns the stored item.
 #[derive(Debug, Clone, Copy)]
 pub struct Raise<'a> {
     pub dedup_key: &'a str,
@@ -44,7 +39,6 @@ pub struct Raise<'a> {
     pub code: Option<&'a str>,
     pub detail: &'a str,
     pub steps: &'a ManualSteps,
-    /// The caller of the blocked call and their role.
     pub caller: Option<(&'a str, &'a str)>,
 }
 
@@ -95,7 +89,6 @@ pub fn get(conn: &Connection, id: &str) -> Result<Option<ActionItem>> {
         .optional()?)
 }
 
-/// Items in `state`, or every item when `None`, newest first.
 pub fn list(conn: &Connection, state: Option<ActionState>) -> Result<Vec<ActionItem>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {COLUMNS} FROM action_items WHERE ?1 IS NULL OR state = ?1 ORDER BY updated_at DESC"
@@ -104,8 +97,6 @@ pub fn list(conn: &Connection, state: Option<ActionState>) -> Result<Vec<ActionI
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
-/// Move an item from `from` to `to`. Returns false when it was not in `from`,
-/// so of two concurrent callers exactly one wins.
 pub fn transition(
     conn: &Connection,
     id: &str,

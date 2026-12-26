@@ -9,29 +9,21 @@ license.workspace = true
 name = "route"
 path = "src/lib.rs"
 
-# ── Feature surface ─────────────────────────────────────────────────────
-# `in-process` carries the tokio reactor and the host-side loaded-plugin JSON
-# proxy (`register_from_def`) that drives a *loaded* realizer plugin over the FFI
-# boundary via `spawn_blocking`. A thin (out-of-process) realizer links no tokio
-# and reaches the host as a round-trip. Mirrors the `service` crate's profiles.
 [features]
 default = ["full"]
 full = ["in-process"]
 in-process = ["dep:tokio"]
 
 [dependencies]
-# The first-class `Route`/`Routes` primitive a realizer acts on. `route` is a
-# dependency-free leaf module of utils, so default-features off keeps this thin.
 utils = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 schemars = { workspace = true }
-# In-process only: the loaded-plugin JSON proxy's `spawn_blocking`.
 tokio = { workspace = true, optional = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync"] }
 
 [lints]
 workspace = true

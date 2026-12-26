@@ -1,9 +1,3 @@
-//! Role tier order shared by core dispatch and plugins, so both authorize with
-//! one implementation.
-
-/// Rank of a role in the tier order `read-only` < `user` < `admin` <
-/// `super-admin`. `read` is `read-only` and `member` is `user`; `any` and
-/// unknown roles rank lowest.
 #[must_use]
 pub fn role_rank(role: &str) -> u8 {
     match role {
@@ -21,8 +15,6 @@ pub fn satisfies(caller_role: &str, required: &str) -> bool {
     (need > 0 || required == "any") && role_rank(caller_role) >= need
 }
 
-/// The lower-ranked of a user's current role and the role of the token they
-/// presented, so a token never outranks its user.
 #[must_use]
 pub fn effective_role<'a>(user_role: &'a str, token_role: &'a str) -> &'a str {
     if role_rank(token_role) < role_rank(user_role) {

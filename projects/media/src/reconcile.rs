@@ -1,23 +1,3 @@
-//! Completeness reconcile — the first slice of the epic #494 brain (#496).
-//!
-//! Given a canonical *expected* set for a series/work (the reading order) and
-//! the *owned* library state read from a [`LibraryServer`], compute the missing
-//! volumes and emit want-requests to a [`Requester`]. This replaces the manual
-//! metadata.db-vs-canonical diffing we hand-drove and is GENERIC across every
-//! requester + library backend — it dispatches over the two seams (#495), never
-//! over a backend API.
-//!
-//! Split in two so the decision logic is pure and unit-testable:
-//! - [`compute_gaps`] — pure identity diff (expected − owned). No I/O.
-//! - [`reconcile_series`] — the async driver: reads owned state over the
-//!   `LibraryServer` seam, diffs, and (unless `dry_run`) adds each gap over the
-//!   `Requester` seam.
-//!
-//! Performance (standing directive): [`compute_gaps`] indexes owned state ONCE
-//! into hash sets, so matching is ~O(expected) lookups, not O(expected×owned).
-//! The driver reads only the requested [`Scope`] — a series-scoped read, not a
-//! full-library rescan.
-
 use crate::identity;
 use crate::seam::{AddRequest, LibraryServer, QualityPolicy, Requester, Scope};
 use crate::search_driver::Budget;
@@ -25,12 +5,6 @@ use crate::{MediaError, MediaIdentity, MediaType, RequestStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
-// ── Identity matching ─────────────────────────────────────────────────────────
-
-/// Normalized match keys for one identity: canonical external ids, a
-/// series (name, sequence) key, and a (title, year) fallback. Two identities
-/// are "the same work" if ANY key coincides — external id is strongest, series
-/// position next, title/year last. Building keys once lets the diff index them.
 struct MatchKeys {
     ext: Vec<(String, String)>,
     series: Option<(String, String)>,
@@ -61,8 +35,6 @@ impl MatchKeys {
     }
 }
 
-/// An index over the OWNED identities, so each expected identity is matched with
-/// a few hash lookups instead of a linear scan.
 struct OwnedIndex {
     ext: HashSet<(String, String)>,
     series: HashSet<(String, String)>,
@@ -89,7 +61,6 @@ impl OwnedIndex {
         }
     }
 
-    /// Is this expected identity satisfied by something owned?
     fn contains(&self, expected: &MediaIdentity) -> bool {
         let k = MatchKeys::of(expected);
         if k.ext.iter().any(|e| self.ext.contains(e)) {
@@ -114,31 +85,21 @@ pub fn compute_gaps(expected: &[MediaIdentity], owned: &[MediaIdentity]) -> Vec<
         .collect()
 }
 
-// ── Report + driver ───────────────────────────────────────────────────────────
-
-/// Why a gap was not requested this run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SkipReason {
     BudgetExhausted,
-    /// The requester reported it cannot request this gap; `error` says why.
     Unrequestable,
-    /// The run's deadline passed before this gap was requested.
     DeadlineReached,
 }
 
-/// What one gap-add attempt did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GapAction {
     pub identity: MediaIdentity,
-    /// Whether the want-request was issued; false on a dry run or when skipped.
     #[serde(default)]
     pub sent: bool,
-    /// Present when we actually issued a want-request (not a dry run).
     #[serde(default)]
     pub status: Option<RequestStatus>,
-    /// Present when the add failed (adapter error), for surfacing without
-    /// aborting the whole reconcile.
     #[serde(default)]
     pub error: Option<String>,
     #[serde(default)]
@@ -157,8 +118,6 @@ impl GapAction {
     }
 }
 
-/// The outcome of a series reconcile: the counts, the computed gaps, and what
-/// each want-request did (or would do, on a dry run).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReconcileOutcome {
     pub media_type: MediaType,
@@ -166,15 +125,11 @@ pub struct ReconcileOutcome {
     pub requester: String,
     pub expected: usize,
     pub owned: usize,
-    /// Missing volumes (expected − owned), in expected order.
     pub gaps: Vec<MediaIdentity>,
-    /// One entry per gap; on a dry run nothing is `sent`.
     #[serde(default)]
     pub actions: Vec<GapAction>,
-    /// Gaps the run's [`Budget`] covered (requested, or would be on a dry run).
     #[serde(default)]
     pub selected: usize,
-    /// Requestable gaps left for a later run once the budget ran out.
     #[serde(default)]
     pub remaining: usize,
     pub dry_run: bool,
@@ -342,8 +297,6 @@ mod tests {
 
     #[test]
     fn gap_by_external_id_ignores_id_format_and_title_casing() {
-        // Owned carries hyphenated ISBN-13; expected the bare form — canonicalize
-        // makes them match, so it is NOT a gap.
         let expected = vec![
             isbn("Dune", "9780441172719"),
             isbn("Dune Messiah", "9780593098233"),
@@ -356,8 +309,6 @@ mod tests {
 
     #[test]
     fn gap_by_series_sequence_when_no_external_id() {
-        // A canonical reading order often has series+sequence but no ISBN; the
-        // library has the sequence too. Match on that, don't false-gap.
         let expected = vec![
             seq("Stormlight", "The Way of Kings", "1"),
             seq("Stormlight", "Words of Radiance", "2"),
@@ -382,7 +333,6 @@ mod tests {
         assert_eq!(compute_gaps(&[], &expected).len(), 0);
     }
 
-    // Fakes exercising the driver over the two seams.
     struct Srv {
         owned: Vec<MediaIdentity>,
     }

@@ -1,20 +1,3 @@
-//! Orca-owned HTTP client seam — the plugin-facing surface for host-delegated
-//! HTTP.
-//!
-//! A thin subprocess plugin makes HTTP requests through orca's runtime instead
-//! of linking reqwest/rustls/hyper (the single largest source of plugin size).
-//! This module gives the plugin author orca's OWN request/response/stream types
-//! — [`Request`], [`Response`], [`ByteStream`], [`EventStream`] — and a
-//! [`Client`] seam with buffered ([`Client::send`]) and streaming
-//! ([`Client::stream`]) verbs. The plugin never names reqwest, `bytes_stream`,
-//! or `futures`'s `StreamExt`: those are internal, driven host-side over the
-//! `http.request` / `http.stream` capabilities and reached here through
-//! [`crate::capsink`]. See [[plugins-stay-thin]].
-//!
-//! The [`crate::abi`] `HttpRequest`/`HttpStreamChunk` wire types are an internal
-//! detail — a plugin builds a [`Request`] and reads a [`Response`], and the
-//! conversion to/from the wire shape happens inside this module.
-
 use std::collections::VecDeque;
 
 use anyhow::{Result, anyhow, bail};
@@ -35,7 +18,6 @@ pub struct Request {
 }
 
 impl Request {
-    /// A request with an uppercase `method` (`GET`, `POST`, …) to `url`.
     pub fn new(method: impl Into<String>, url: impl Into<String>) -> Self {
         Self {
             method: method.into(),
@@ -49,21 +31,18 @@ impl Request {
         }
     }
 
-    /// Add one header (repeats preserved, in insertion order).
     #[must_use]
     pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.headers.push((name.into(), value.into()));
         self
     }
 
-    /// Set the raw request body. The caller's own `Content-Type` header applies.
     #[must_use]
     pub fn body(mut self, body: impl Into<Vec<u8>>) -> Self {
         self.body = body.into();
         self
     }
 
-    /// Serialize `value` as JSON into the body and set `Content-Type: application/json`.
     pub fn json<T: serde::Serialize>(mut self, value: &T) -> Result<Self> {
         self.body = serde_json::to_vec(value)?;
         self.headers
@@ -71,7 +50,6 @@ impl Request {
         Ok(self)
     }
 
-    /// Per-request timeout in milliseconds. `None` (the default) uses core's.
     #[must_use]
     pub const fn timeout_ms(mut self, ms: u64) -> Self {
         self.timeout_ms = Some(ms);
@@ -90,7 +68,6 @@ impl Request {
         self
     }
 
-    /// Skip TLS verification (self-signed upstreams).
     #[must_use]
     pub const fn insecure(mut self, on: bool) -> Self {
         self.insecure = on;
@@ -126,8 +103,6 @@ impl Request {
     }
 }
 
-/// A buffered HTTP response. Carries the response for ANY status — core does not
-/// treat 4xx/5xx as an error, so the plugin applies its own status semantics.
 #[derive(Debug, Clone)]
 pub struct Response {
     pub status: u16,
@@ -136,19 +111,16 @@ pub struct Response {
 }
 
 impl Response {
-    /// True for a 2xx status.
     #[must_use]
     pub fn is_success(&self) -> bool {
         (200..300).contains(&self.status)
     }
 
-    /// The body as UTF-8 (lossy).
     #[must_use]
     pub fn text(&self) -> String {
         String::from_utf8_lossy(&self.body).into_owned()
     }
 
-    /// Deserialize the body as JSON into `T`.
     pub fn json<T: serde::de::DeserializeOwned>(&self) -> Result<T> {
         Ok(serde_json::from_slice(&self.body)?)
     }
@@ -170,34 +142,26 @@ pub struct ByteStream {
 }
 
 impl ByteStream {
-    /// The response status (available before any body chunk).
     #[must_use]
     pub const fn status(&self) -> u16 {
         self.status
     }
 
-    /// The response headers (available before any body chunk).
     #[must_use]
     pub fn headers(&self) -> &[(String, String)] {
         &self.headers
     }
 
-    /// True for a 2xx status.
     #[must_use]
     pub fn is_success(&self) -> bool {
         (200..300).contains(&self.status)
     }
 
-    /// The next body byte-slice in wire order, or `None` once the body ends.
-    /// The orca-owned equivalent of draining reqwest's `bytes_stream()`.
     pub fn next_chunk(&mut self) -> Option<Vec<u8>> {
         self.chunks.pop_front()
     }
 }
 
-/// One Server-Sent Event parsed from an [`EventStream`]: its `event` type (the
-/// SSE `event:` field, empty if unset) and `data` payload (concatenated `data:`
-/// lines).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event {
     pub event: String,
@@ -211,14 +175,11 @@ pub struct EventStream {
 }
 
 impl EventStream {
-    /// The response status (available before any event).
     #[must_use]
     pub const fn status(&self) -> u16 {
         self.inner.status()
     }
 
-    /// The next parsed SSE event, or `None` once the stream ends. Accumulates
-    /// byte chunks until a complete `\n\n`-terminated record is available.
     pub fn next_event(&mut self) -> Option<Event> {
         loop {
             if let Some(evt) = parse_one_event(&mut self.buf) {
@@ -238,16 +199,12 @@ impl EventStream {
     }
 }
 
-/// Split one complete `\n\n`-terminated record off the front of `buf` and parse
-/// it, or `None` if no complete record is buffered yet.
 fn parse_one_event(buf: &mut String) -> Option<Event> {
     let sep = buf.find("\n\n")?;
     let record: String = buf.drain(..sep + 2).collect();
     parse_record(&record)
 }
 
-/// Parse one SSE record (a run of `field: value` lines) into an [`Event`].
-/// Returns `None` for a comment-only / empty record.
 fn parse_record(record: &str) -> Option<Event> {
     let mut event = String::new();
     let mut data_lines: Vec<&str> = Vec::new();
@@ -278,18 +235,15 @@ fn parse_record(record: &str) -> Option<Event> {
 pub struct Client;
 
 impl Client {
-    /// A client seam. Cheap — holds no state.
     #[must_use]
     pub const fn new() -> Self {
         Self
     }
 
-    /// Convenience: a buffered `GET`.
     pub fn get(&self, url: impl Into<String>) -> Result<Response> {
         self.send(&Request::new("GET", url))
     }
 
-    /// Convenience: a buffered `POST` with a JSON body.
     pub fn post_json<T: serde::Serialize>(
         &self,
         url: impl Into<String>,
@@ -298,18 +252,11 @@ impl Client {
         self.send(&Request::new("POST", url).json(body)?)
     }
 
-    /// Send a request and buffer the whole response. Routes over the
-    /// `http.request` capability; errors if no capability sink is installed
-    /// (i.e. not running as an orca subprocess).
     pub fn send(&self, req: &Request) -> Result<Response> {
         let wire = capsink::http_request(&req.to_wire())?;
         Ok(Response::from_wire(wire))
     }
 
-    /// Send a request and return an orca-owned [`ByteStream`] over the response
-    /// body — the body is NOT buffered host-side. Routes over the `http.stream`
-    /// capability. Use for large downloads and long-lived feeds. Errors if no
-    /// streaming capability sink is installed.
     pub fn stream(&self, req: &Request) -> Result<ByteStream> {
         let op = serde_json::to_string(&req.to_stream_wire())?;
         let mut status: u16 = 0;
@@ -348,8 +295,6 @@ impl Client {
         })
     }
 
-    /// Send a request and return an orca-owned [`EventStream`] that parses the
-    /// response body as Server-Sent Events. Layered over [`stream`](Client::stream).
     pub fn events(&self, req: &Request) -> Result<EventStream> {
         Ok(EventStream {
             inner: self.stream(req)?,
@@ -404,7 +349,6 @@ mod tests {
 
     #[test]
     fn event_stream_parses_across_chunk_boundaries() {
-        // A record split across two body chunks must still parse.
         let inner = ByteStream {
             status: 200,
             headers: vec![],
@@ -536,7 +480,6 @@ mod tests {
             headers: vec![],
             body: vec![0xff, 0xfe],
         };
-        // Invalid UTF-8 becomes replacement chars rather than panicking.
         assert!(!r.text().is_empty());
     }
 
@@ -593,9 +536,7 @@ mod tests {
 
     #[test]
     fn parse_record_ignores_comments_and_unknown_fields() {
-        // A comment-only record yields nothing.
         assert!(parse_record(": just a comment\n").is_none());
-        // Unknown fields are skipped; a lone `event` still parses.
         let evt = parse_record("id: 9\nevent: ping\n").unwrap();
         assert_eq!(evt.event, "ping");
         assert_eq!(evt.data, "");
@@ -603,10 +544,7 @@ mod tests {
 
     #[test]
     fn parse_record_field_with_no_colon() {
-        // A bare line with no colon is treated as field name with empty value;
-        // an unknown field name yields an empty record.
         assert!(parse_record("retry\n").is_none());
-        // `data` with no colon is still a data field with an empty value.
         let evt = parse_record("data\n").unwrap();
         assert_eq!(evt.data, "");
     }
@@ -639,7 +577,6 @@ mod tests {
 
     #[test]
     fn send_without_sink_errors() {
-        // No sink installed on this thread: the delegated path is unavailable.
         let err = Client::new().get("http://h/").unwrap_err().to_string();
         assert!(
             err.contains("not running as an orca subprocess"),

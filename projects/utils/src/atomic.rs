@@ -3,8 +3,6 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-/// Suffix of the checksum sidecar [`write_sidecar`] places next to an
-/// artifact.
 pub const SIDECAR_SUFFIX: &str = ".sha256";
 
 pub fn write(path: &Path, contents: &[u8]) -> Result<()> {
@@ -15,7 +13,6 @@ pub fn write(path: &Path, contents: &[u8]) -> Result<()> {
     replace_via_temp(path, contents, Some(0o600))
 }
 
-/// Like [`write`], creating any missing parent directories first.
 pub fn write_mkdir(path: &Path, contents: &[u8]) -> Result<()> {
     mkdir_parent(path)?;
     write(path, contents)
@@ -26,8 +23,6 @@ pub fn write_mode(path: &Path, contents: &[u8], mode: u32) -> Result<()> {
     replace_via_temp(path, contents, Some(mode))
 }
 
-/// Persist a directory's entries: a rename is only durable once its directory
-/// has been fsynced.
 pub fn fsync_dir(dir: &Path) -> Result<()> {
     File::open(dir)
         .and_then(|d| d.sync_all())
@@ -58,9 +53,6 @@ pub fn open_new(path: &Path, mode: Option<u32>) -> Result<File> {
     Ok(f)
 }
 
-/// A fresh exclusively-created `{prefix}<uuid>` in `dir`. The random name plus
-/// `O_EXCL` means a temp path someone else planted (file or symlink) is never
-/// reused.
 pub fn create_temp(dir: &Path, prefix: &str, mode: Option<u32>) -> Result<(PathBuf, File)> {
     const ATTEMPTS: usize = 8;
     let mut last = None;
@@ -80,22 +72,12 @@ pub fn create_temp(dir: &Path, prefix: &str, mode: Option<u32>) -> Result<(PathB
     Err(last.unwrap_or_else(|| anyhow!("no temp name available in {}", dir.display())))
 }
 
-/// Write a checksum sidecar for `artifact`, atomically, at
-/// `<artifact>.sha256`. The body is `<hex>  <basename>\n`, so
-/// `sha256sum -c <sidecar>` verifies the artifact too. Returns the sidecar
-/// path.
-///
-/// Trust model: the sidecar detects corruption and truncation (bit rot, a
-/// short copy, a full disk). It does not authenticate: anyone who can rewrite
-/// the artifact can rewrite the sidecar beside it.
 pub fn write_sidecar(artifact: &Path, sha256_hex: &str) -> Result<PathBuf> {
     require_sha256_hex(sha256_hex)?;
     let name = artifact
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or_else(|| anyhow!("{} has no UTF-8 file name", artifact.display()))?;
-    // A control character in the basename (a `\n` above all) would plant extra
-    // lines in the sidecar that `sha256sum -c` reads as further checksums.
     if name.chars().any(char::is_control) {
         bail!("{name:?}: control characters in an artifact name");
     }
@@ -106,9 +88,6 @@ pub fn write_sidecar(artifact: &Path, sha256_hex: &str) -> Result<PathBuf> {
     Ok(sidecar)
 }
 
-/// A verified copy of a file in a fresh 0700 temp directory, removed on drop.
-/// Callers hash/extract/parse THIS copy, so the bytes checked are the bytes
-/// used even if the original is replaced in between.
 #[derive(Debug)]
 pub struct PrivateCopy {
     dir: PathBuf,
@@ -149,9 +128,6 @@ pub fn verify_copy_private(src: &Path, expected_sha256: &str) -> Result<PrivateC
     Ok(copy)
 }
 
-/// Read `path`, which must be a regular file of at most `cap` bytes. A symlink
-/// at `path` is refused rather than followed, as is any non-regular file (a
-/// FIFO, a device, a directory).
 pub fn read_regular_capped(path: &Path, cap: u64) -> Result<Vec<u8>> {
     let f = open_regular(path)?;
     let mut bytes = Vec::new();
@@ -164,12 +140,6 @@ pub fn read_regular_capped(path: &Path, cap: u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Open `path` only if it is a regular file reached without following a
-/// symlink. On unix the open itself carries `O_NOFOLLOW` (a symlink at `path`
-/// fails rather than being followed) and `O_NONBLOCK` (a FIFO swapped in
-/// cannot block the open; the flag is inert on a regular file's reads), and a
-/// dev/ino comparison against the pre-open lstat proves the handle is the
-/// file that was checked.
 fn open_regular(path: &Path) -> Result<File> {
     let before = fs::symlink_metadata(path).with_context(|| format!("stat {}", path.display()))?;
     if !before.is_file() {

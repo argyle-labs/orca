@@ -9,29 +9,11 @@ license.workspace = true
 name = "dispatch"
 path = "src/lib.rs"
 
-# Runtime for the OrcaTool surface: walks the `inventory` slice populated by
-# `#[orca_tool]` annotations to drive MCP + REST + CLI + OpenAPI spec
-# emission. The metadata contract (OrcaToolDef, OrcaTool/ToolCtx/RemoteExec
-# anchors, OrcaError, JsonAny) lives in `orca-contract`.
 
 [features]
-# The REST surface (`axum_router` + `http_dispatch`). Enabled ONLY by the orca
-# daemon binary (`server` crate). Plugins link `dispatch` for the
-# `register_op!` / `OrcaTool` metadata surface but never enable this, so they
-# pull no axum/tower. Plugin tools still reach REST — via the daemon, which
-# loads them over the UDS capability channel. Keeping the HTTP client (reqwest)
-# out entirely: the CLI→daemon round-trip goes through the `DaemonClient` trait,
-# whose concrete reqwest impl lives in `server`. See [[plugins-stay-thin]].
 default = ["full"]
 full = ["in-process"]
-# Parity with the other domain crates: dispatch links NO runtime tokio (its only
-# tokio use is `#[tokio::test]`, a dev-dependency; async futures ride the
-# `futures` crate's `BoxFuture`, not a tokio reactor). `in-process` therefore only
-# needs to keep the profiles coherent — it propagates `contract`'s `in-process`
-# so a toolkit built with `in-process` OFF pulls a fully tokio-free dispatch, and
-# folds into `full`/default so in-daemon builds are unchanged. It also pulls the
-# tokio the host's bounded plugin-invoke pool needs.
-in-process = ["contract/in-process", "dep:tokio"]
+in-process = ["contract/in-process", "tokio/full"]
 core = ["in-process"]
 server = ["dep:axum", "dep:tower"]
 
@@ -41,6 +23,7 @@ tool-registry = { workspace = true }
 plugin-abi = { workspace = true }
 verb-shape = { workspace = true }
 utils = { workspace = true }
+scrub = { workspace = true }
 anyhow = { workspace = true }
 axum = { workspace = true, optional = true }
 futures = { workspace = true }
@@ -50,7 +33,7 @@ schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
-tokio = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["sync", "time"] }
 clap = { workspace = true }
 
 [dev-dependencies]

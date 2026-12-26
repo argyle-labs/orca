@@ -1,15 +1,10 @@
 use crate::managed_mounts::ManagedMount;
 use plugin_toolkit::storage::{MountOutcome, MountStyle, StorageCapability, backend};
 
-/// Outcome of a userspace-process reconcile pass, surfaced by `storage.mount`.
 #[derive(Debug, Clone, Default)]
 pub struct UserspaceOutcome {
-    /// Targets brought up (or confirmed up) this pass.
     pub mounted: Vec<String>,
-    /// Targets torn down this pass (removed/disabled mounts).
     pub unmounted: Vec<String>,
-    /// Non-fatal errors — collected, not thrown, so one bad mount doesn't abort
-    /// the whole pass.
     pub errors: Vec<String>,
 }
 
@@ -18,9 +13,6 @@ pub fn is_userspace_mount(m: &ManagedMount) -> bool {
     backend(&m.backend).is_some_and(|b| b.mount_style() == MountStyle::UserspaceProcess)
 }
 
-/// The share id core hands the backend's [`StorageBackend::mount`]. The declared
-/// `source` string (`s3://bucket/prefix`, …) is what the backend understands as
-/// the share to bring up — the same string it returns from `list_shares`.
 fn share_id(m: &ManagedMount) -> &str {
     &m.source
 }
@@ -37,9 +29,6 @@ pub async fn reconcile(mounts: &[ManagedMount]) -> UserspaceOutcome {
     out
 }
 
-/// Bring one enabled userspace mount up, resolving its credential first. A mount
-/// already reported mounted by its backend is a no-op (idempotent); a declared-up
-/// mount the backend reports dead is re-mounted (crash recovery).
 async fn reconcile_up(m: &ManagedMount, out: &mut UserspaceOutcome) {
     let Some(b) = backend(&m.backend) else {
         out.errors.push(format!(
@@ -56,19 +45,9 @@ async fn reconcile_up(m: &ManagedMount, out: &mut UserspaceOutcome) {
         return;
     }
 
-    // Resolve the credential SecretRef to plaintext immediately before mount. The
-    // value is handed to the backend proxy and never logged. A resolve failure
-    // fails the mount closed rather than spawning the helper without credentials.
     if let Some(secret_name) = m.credential.as_deref().filter(|c| !c.is_empty()) {
         match plugin_toolkit::secrets::get_required(secret_name) {
-            Ok(_resolved) => {
-                // The resolved value is bound into the backend's own credential
-                // channel by the secrets domain; it is intentionally NOT threaded
-                // through the `mount(id, target)` signature (which would put a
-                // secret on the proxy wire as a plain arg). The backend resolves
-                // the same ref on its side. We resolve here only to fail closed on
-                // a missing/broken secret before spawning the helper.
-            }
+            Ok(_resolved) => {}
             Err(e) => {
                 tracing::warn!(
                     target = %m.target,
@@ -90,9 +69,6 @@ async fn reconcile_up(m: &ManagedMount, out: &mut UserspaceOutcome) {
     }
 }
 
-/// Tear one disabled userspace mount down: kill its helper via the backend's
-/// [`StorageBackend::unmount`]. A backend that doesn't advertise unmount is
-/// skipped (nothing core can do), not an error.
 async fn reconcile_down(m: &ManagedMount, out: &mut UserspaceOutcome) {
     let Some(b) = backend(&m.backend) else {
         return;
@@ -151,9 +127,6 @@ mod tests {
         }
     }
 
-    /// Fake object backend: records mount/unmount calls and the ids/targets it
-    /// saw. Its `mount()` is idempotent (always reports mounted), matching the
-    /// backend contract the applier relies on. Never touches the real filesystem.
     #[derive(Default)]
     struct FakeObject {
         name: String,
@@ -223,9 +196,6 @@ mod tests {
         }
     }
 
-    /// A kernel-mount backend — the regression guard. If the userspace applier
-    /// ever touched this, `mount_calls` would advance; the test asserts it never
-    /// does (autofs owns it).
     #[derive(Default)]
     struct FakeNas {
         name: String,
@@ -284,9 +254,7 @@ mod tests {
             mount_calls: Arc::clone(&calls),
         }));
         let m = mount("k1", "nas-guard", "network_share", None);
-        // The classifier keeps it out of the userspace path...
         assert!(!is_userspace_mount(&m));
-        // ...and a reconcile over it dispatches nothing to the backend.
         let out = reconcile(&[m]).await;
         assert_eq!(calls.load(Ordering::SeqCst), 0, "autofs owns kernel mounts");
         assert!(out.mounted.is_empty());
@@ -329,16 +297,12 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial(storage_registry)]
     async fn credential_is_resolved_before_mount_and_never_logged() {
-        // A userspace mount carrying a SecretRef that does NOT resolve must fail
-        // closed: no mount() call, and the error string carries no secret name or
-        // value — only the target.
         let calls = Arc::new(AtomicUsize::new(0));
         let _reg = Registered::new(Arc::new(FakeObject {
             name: "obj-cred".into(),
             mount_calls: Arc::clone(&calls),
             ..Default::default()
         }));
-        // `no-such-secret` is not registered, so get_required errors → fail closed.
         let m = mount("c1", "obj-cred", "object", Some("no-such-secret"));
         let out = reconcile(&[m]).await;
         assert_eq!(

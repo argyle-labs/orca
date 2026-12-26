@@ -5,19 +5,11 @@ use anyhow::{Result, bail};
 
 const COMPONENTS_PREFIX: &str = "#/components/";
 
-/// A reachable component, identified by its section and name
-/// (e.g. `("schemas", "MediaContainer")` or `("parameters", "accepts")`).
 type CompRef = (String, String);
 
-/// Prune `spec` to only `keep_paths` and the components they transitively
-/// reference. `keep_paths` are exact path keys (e.g. `"/System/Info"`).
-///
-/// Returns the sorted list of retained `schemas` names, for build-log
-/// visibility (the schemas are what progenitor turns into Rust types).
 pub fn to_paths(spec: &mut OpenApiDoc, keep_paths: &[&str]) -> Result<Vec<String>> {
     let keep: BTreeSet<&str> = keep_paths.iter().copied().collect();
 
-    // --- 1. trim paths ---
     let Some(paths) = spec.get_mut("paths").and_then(OpenApiDoc::as_object_mut) else {
         bail!("openapi prune: document has no `paths` object");
     };
@@ -29,15 +21,11 @@ pub fn to_paths(spec: &mut OpenApiDoc, keep_paths: &[&str]) -> Result<Vec<String
     }
     paths.retain(|k, _| keep.contains(k.as_str()));
 
-    // --- 2+3. every component transitively $ref'd from the kept paths ---
     let reachable = closure(
         spec.get("paths").unwrap_or(&OpenApiDoc::Null),
         spec.get("components").unwrap_or(&OpenApiDoc::Null),
     )?;
 
-    // --- 4. delete unreachable members of every referenced section ---
-    // Only sections that appear in a $ref are pruned; sections never reached
-    // (securitySchemes, …) pass through untouched.
     let referenced_sections: BTreeSet<&str> = reachable
         .iter()
         .map(|(section, _)| section.as_str())
@@ -64,8 +52,6 @@ pub fn to_paths(spec: &mut OpenApiDoc, keep_paths: &[&str]) -> Result<Vec<String
         .collect())
 }
 
-/// Every `(section, name)` component transitively `$ref`'d from `root`,
-/// resolved against `components`.
 pub(crate) fn closure(root: &OpenApiDoc, components: &OpenApiDoc) -> Result<BTreeSet<CompRef>> {
     let mut reachable: BTreeSet<CompRef> = BTreeSet::new();
     let mut frontier: Vec<CompRef> = Vec::new();
@@ -84,18 +70,12 @@ pub(crate) fn closure(root: &OpenApiDoc, components: &OpenApiDoc) -> Result<BTre
     Ok(reachable)
 }
 
-/// Walk `value` and push every `#/components/<section>/<name>` `$ref` into
-/// `out` as a `(section, name)` pair. `$ref`s not under `#/components/`
-/// (external or document-local) are ignored — the supported specs don't use
-/// them.
 fn collect_refs(value: &OpenApiDoc, out: &mut Vec<CompRef>) -> Result<()> {
     match value {
         OpenApiDoc::Object(map) => {
             if let Some(OpenApiDoc::String(r)) = map.get("$ref")
                 && let Some(rest) = r.strip_prefix(COMPONENTS_PREFIX)
             {
-                // `<section>/<name>` — section is the first segment, name the
-                // remainder (component names are flat, so this is one segment).
                 if let Some((section, name)) = rest.split_once('/') {
                     out.push((section.to_owned(), name.to_owned()));
                 } else {
@@ -199,8 +179,6 @@ mod tests {
 
     #[test]
     fn follows_parameter_refs_and_their_schemas() {
-        // A kept path references a shared parameter, which itself references a
-        // schema. Both must be retained; an unreferenced parameter is dropped.
         let mut v = json!({
             "paths": {
                 "/x": {
@@ -236,7 +214,6 @@ mod tests {
 
     #[test]
     fn leaves_unreferenced_sections_untouched() {
-        // securitySchemes is never reached by a $ref — it must survive pruning.
         let mut v = json!({
             "paths": { "/x": { "get": { "responses": { "200": { "description": "ok" } } } } },
             "components": {

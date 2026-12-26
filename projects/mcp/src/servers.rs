@@ -1,5 +1,3 @@
-//! MCP server registry — child stdio MCP servers spawned by orca's MCP bridge.
-
 use anyhow::Result;
 use rusqlite::Connection;
 use std::collections::HashMap;

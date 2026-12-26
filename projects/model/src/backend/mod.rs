@@ -1,12 +1,3 @@
-//! Model backend abstraction for the orca binary.
-//!
-//! `ModelBackend` is the core trait all LLM clients implement.
-//! `build_backend()` is the factory — everything else in the codebase interacts
-//! only with `Box<dyn ModelBackend>`, never with concrete backend types.
-//!
-//! `OutputSink` is the streaming output target: stdout for interactive sessions,
-//! a memory buffer (`buffer_sink`) for background jobs.
-
 use crate::types::{BackendResponse, Message};
 use anyhow::{Context, Result};
 use contract::ToolDef;
@@ -17,9 +8,6 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
 
-/// Boxed, `Send` future — the hand-desugared return type for async trait
-/// methods (the `async_trait` macro is banned workspace-wide). Mirrors the
-/// `service` crate's `BoxFuture`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 pub mod claude;
@@ -33,8 +21,6 @@ pub use claude::ClaudeBackend;
 pub use lmstudio::LMStudioBackend;
 pub use ollama::OllamaBackend;
 
-/// A thread-safe write target for streaming output.
-/// Foreground sessions pass stdout; background jobs pass a `Vec<u8>` buffer.
 pub type OutputSink = Arc<Mutex<Box<dyn Write + Send>>>;
 
 #[must_use]
@@ -49,7 +35,6 @@ pub fn buffer_sink() -> (OutputSink, Arc<Mutex<Vec<u8>>>) {
     (Arc::new(Mutex::new(Box::new(writer))), buf)
 }
 
-/// Write adapter that forwards into a shared `Vec<u8>`.
 struct BufferWriter(Arc<Mutex<Vec<u8>>>);
 
 impl Write for BufferWriter {
@@ -65,7 +50,6 @@ impl Write for BufferWriter {
     }
 }
 
-/// Helper: write formatted output to a sink (replaces print!/println! for redirectable output).
 pub fn sink_write(sink: &OutputSink, data: &str) {
     if let Ok(mut w) = sink.lock() {
         drop(w.write_all(data.as_bytes()));
@@ -73,7 +57,6 @@ pub fn sink_write(sink: &OutputSink, data: &str) {
     }
 }
 
-/// Helper: write formatted output to a sink with trailing newline.
 pub fn sink_writeln(sink: &OutputSink, data: &str) {
     if let Ok(mut w) = sink.lock() {
         drop(w.write_all(data.as_bytes()));
@@ -90,9 +73,6 @@ pub struct Prompt<'a> {
 }
 
 pub trait ModelBackend: Send + Sync {
-    /// Send messages to the model, streaming tokens to the provided output sink.
-    /// Returns the complete response once the stream ends.
-    /// If cancel is triggered, streaming stops and partial response is returned.
     fn chat<'a>(
         &'a self,
         prompt: Prompt<'a>,
@@ -100,27 +80,19 @@ pub trait ModelBackend: Send + Sync {
         output: &'a OutputSink,
     ) -> BoxFuture<'a, Result<BackendResponse>>;
 
-    /// Human-readable name for display.
     fn name(&self) -> &str;
 
-    /// Model identifier for API calls.
     fn model_id(&self) -> &str;
 
-    /// Whether this backend supports tool/function calling.
-    /// Local models that don't reliably handle tool schemas should return false.
     fn supports_tools(&self) -> bool {
         true
     }
 
-    /// Whether this is a local model backend (LM Studio, Ollama).
-    /// Cloud backends (Claude) return false, which enables the full Wolf persona prompt.
-    /// Local backends get a stripped-down prompt — no Otter narration, no agent routing.
     fn is_local(&self) -> bool {
         true
     }
 }
 
-/// Construct the correct backend from config and model selection.
 pub fn build_backend(config: &Config, model: &Model) -> Result<Box<dyn ModelBackend>> {
     match model {
         Model::Claude(id) => {

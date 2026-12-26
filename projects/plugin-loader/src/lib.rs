@@ -1,25 +1,3 @@
-//! Runtime loader for out-of-process (subprocess) plugins.
-//!
-//! ## What this crate does
-//!
-//! 1. Spawns a plugin executable as a capability-delegated subprocess and
-//!    completes the `plugin_proto` wire handshake (see [`supervisor`]), which
-//!    negotiates a wire-protocol major match and reads the plugin's manifest,
-//!    backends, and declared schema. An incompatible plugin is refused cleanly.
-//! 2. Registers each tool the plugin advertises into a process-global runtime
-//!    registry, and registers each domain backend it declares against its
-//!    domain registry (routing ops back to the subprocess).
-//! 3. Exposes [`dispatch`] — the same `(name, args, ctx) -> Result<Value>` shape
-//!    as `dispatch::dispatch` — which tries the runtime plugin registry first
-//!    and falls back to the statically-linked inventory registry.
-//!
-//! ## Why a parallel registry
-//!
-//! orca's built-in tool registry is a frozen `OnceLock<ToolCache>` populated
-//! once from `inventory::iter` (link-time). It has no runtime insertion path,
-//! by design. Dynamically-loaded plugins therefore live in *this* registry,
-//! and [`dispatch`] fronts both so callers see one tool namespace.
-
 pub mod capability;
 #[cfg(unix)]
 pub mod privileged;
@@ -41,35 +19,16 @@ use anyhow::{Context, Result, anyhow, bail};
 use contract::ToolCtx;
 use contract::config::OrcaEnv;
 use plugin_toolkit::abi::{BackendDef, SchemaDecl, ToolDef, ToolFlag, ToolRole};
-// `Value` is the JSON dispatch protocol across the type-erased tool boundary —
-// the same opaque layer `dispatch::ErasedTool::run_json` uses. Aliased so the
-// payload type is named once, here, at the designated opaque seam.
 use serde_json as sj;
 
-/// A single dynamically-loaded plugin, kept alive for the process lifetime.
 struct LoadedPlugin {
-    /// `target_software` reported by the plugin handshake, e.g. `"jellyfin"`.
     software: String,
-    /// The plugin's own semver.
     semver: String,
-    /// Free-form target-software compat range, e.g. `"10.8-10.10"`.
     target_compat: String,
-    /// The orca-version semver range the plugin declared.
     orca_compat: String,
-    /// How this plugin is invoked — an out-of-process subprocess over the wire
-    /// protocol.
     backing: Backing,
-    /// Tool defs parsed from the plugin's manifest at load time, keyed by tool
-    /// name.
     tools: HashMap<String, ToolDef>,
-    /// `(domain, backend_name)` pairs this plugin registered with domain
-    /// registries (storage, …). Recorded so [`unload_plugin`] can reverse each
-    /// registration — the deregistration path a reload/unload needs so a
-    /// dropped plugin doesn't leave stale backends pointing at a dead invoke
-    /// thunk.
     domain_backends: Vec<(String, String)>,
-    /// The backend descriptors behind `domain_backends`, kept so a failed reload
-    /// can re-register them.
     backend_defs: Vec<BackendDef>,
     deploy_target_ids: DeployTargetIds,
     surfaces: Vec<openapi::surface::ApiSurface>,
@@ -90,11 +49,6 @@ impl LoadedPlugin {
     }
 }
 
-/// How a loaded plugin's tools are invoked: an out-of-process subprocess spoken
-/// to over the `plugin_proto` wire protocol ([`supervisor::PluginProcess`];
-/// crash-isolated, libc/ABI-independent). Exposes a `(tool, args) -> result`
-/// contract carrying `serde_json::Value` (the wire's own type — no String hop),
-/// so the registry, `dispatch`, and `unload` treat every plugin uniformly.
 #[derive(Clone)]
 enum Backing {
     #[cfg(unix)]
@@ -102,8 +56,6 @@ enum Backing {
 }
 
 impl Backing {
-    /// Invoke `tool` with `args`. A tool's own failure is a
-    /// [`supervisor::ToolFailed`] carrying the kind the plugin reported.
     #[cfg(unix)]
     fn invoke(
         &self,
@@ -116,8 +68,6 @@ impl Backing {
         }
     }
 
-    /// On non-unix there is no subprocess backing, so `Backing` is uninhabited
-    /// and this can never be called; the empty match makes that explicit.
     #[cfg(not(unix))]
     fn invoke(
         &self,
@@ -143,26 +93,11 @@ pub type BackendInvoke = Arc<
         + Sync,
 >;
 
-/// Domains contributed at runtime by crates downstream of the loader (which the
-/// hardcoded [`domain_register`] match cannot name without a cycle). The backup
-/// KIND/TARGET registries live in the `system` crate — downstream of this
-/// loader — so `system` injects their constructors here at daemon startup,
-/// before any plugin loads, via [`register_domain_constructor`]. Consulted as
-/// the fallthrough of both [`domain_register`] and [`domain_deregister`], so an
-/// injected domain loads and unloads exactly like a built-in one.
 type ExtraDomain = (DomainRegister, DomainDeregister, NameScope);
 
 static EXTRA_DOMAINS: std::sync::LazyLock<RwLock<HashMap<String, ExtraDomain>>> =
     std::sync::LazyLock::new(|| RwLock::new(HashMap::new()));
 
-/// Contribute a plugin-backend domain from a crate downstream of the loader.
-///
-/// Must be called at daemon startup *before* plugins load (alongside the
-/// built-in provider registration). Re-registering the same `domain` replaces
-/// its constructors in place. This is the dependency-inversion seam that lets
-/// `system` own the backup KIND/TARGET registries while the loader — upstream of
-/// `system` — still drives their out-of-process registration. `scope` binds the
-/// domain's backend names to the registering plugin.
 pub fn register_domain_constructor(
     domain: &str,
     register: DomainRegister,
@@ -195,7 +130,6 @@ impl DomainConstructor {
     }
 }
 
-/// Domain dispatch table: `domain` → constructor. Domain-agnostic loader seam.
 fn domain_register(domain: &str) -> Option<DomainConstructor> {
     let plain: DomainRegister = match domain {
         DEPLOY_TARGET_DOMAIN => return Some(DomainConstructor::DeployTarget),
@@ -231,8 +165,6 @@ fn domain_register(domain: &str) -> Option<DomainConstructor> {
         "replication" => register_replication_backend,
         "template_kind" => register_template_kind_backend,
         "account" => register_account_backend,
-        // Fall through to domains injected by downstream crates (backup KIND /
-        // TARGET, contributed by `system` at startup).
         other => EXTRA_DOMAINS
             .read()
             .unwrap_or_else(|e| e.into_inner())
@@ -242,11 +174,6 @@ fn domain_register(domain: &str) -> Option<DomainConstructor> {
     Some(DomainConstructor::Plain(plain))
 }
 
-/// Subprocess-env entry: register a plugin-backed
-/// [`contract::subprocess_env::EnvProvider`]. The plugin exposes env (e.g. the
-/// docker plugin's `DOCKER_HOST`) that orca merges into spawned subprocesses
-/// (MCP servers). The invoke thunk is the loader's [`BackendInvoke`] shape, so
-/// it passes through unwrapped.
 fn register_subprocess_env_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
     contract::subprocess_env::register_from_def(def.name.clone(), invoke)
         .map_err(|e| anyhow!("register subprocess_env backend '{}': {e}", def.name))
@@ -267,12 +194,6 @@ fn invoke_with_string_payload<E>(
     }
 }
 
-/// Replication-domain entry: register a `ReplicationStatusProxy` that routes the
-/// `status` op back through `invoke`, feeding the mount-converge failover-safety
-/// gate an observed sync health for each replication relationship (the syncthing
-/// plugin). Wraps the loader's `Value` [`BackendInvoke`] into the storage crate's
-/// `StorageError`-returning [`plugin_toolkit::storage::InvokeThunk`] — same bridge
-/// as the storage/service domains (no wire change; the wire still carries `Value`).
 fn register_replication_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
     use plugin_toolkit::storage::{self, StorageError, replication_status};
     let thunk: storage::InvokeThunk = Arc::new(move |op: &str, args_json: String, call| {
@@ -282,30 +203,17 @@ fn register_replication_backend(def: &BackendDef, invoke: BackendInvoke) -> Resu
         .map_err(|e| anyhow!("register replication backend '{}': {e}", def.name))
 }
 
-/// Unit-domain entry: register a plugin-backed [`contract::unit::UnitProvider`]
-/// (the universal lifecycle surface — see `docs/MANAGED-UNIT.md`). The provider
-/// enumerates many units of many kinds and performs canonical verbs; its
-/// declarations/units/invoke ops route back through `invoke`. The unit registry
-/// thunk is `(op, args) -> Result<String, String>` — identical to the loader's
-/// [`BackendInvoke`] — so it passes through unwrapped.
 fn register_unit_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
     contract::unit::register_from_def(def.name.clone(), invoke)
         .map_err(|e| anyhow!("register unit backend '{}': {e}", def.name))
 }
 
-/// Web-domain entry: register a plugin-backed [`contract::web::WebProvider`]
-/// that serves an HTTP surface (the frontend SPA, a viewer, static assets).
-/// Per the "route rides the existing `BackendDef`" decision, the `WebRoute` is
-/// read off the descriptor's shared axes — `endpoint` carries the route prefix
-/// and `capabilities` carries the `spa_fallback` flag — so no ABI/proto field
-/// was added. Renders route back through `invoke` as `"{invoke_prefix}.render"`.
 fn register_web_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
     let route = contract::web::WebRoute::from_def_axes(&def.endpoint, &def.capabilities);
     contract::web::register_from_def(def.name.clone(), route, invoke)
         .map_err(|e| anyhow!("register web backend '{}': {e}", def.name))
 }
 
-/// The exact path a web backend mounts at; an empty `endpoint` is `/`.
 fn web_path(def: &BackendDef) -> String {
     if def.endpoint.is_empty() {
         "/".to_owned()
@@ -314,101 +222,55 @@ fn web_path(def: &BackendDef) -> String {
     }
 }
 
-/// Container-runtime-domain entry: register a plugin-backed
-/// [`plugin_toolkit::containers::RuntimeAdapter`] that routes list/inspect/
-/// start/stop/logs/exec/… back through `invoke`. The containers registry's
-/// thunk is `(op, args) -> Result<String, String>` — identical to the loader's
-/// [`BackendInvoke`] — so it passes through unwrapped. `def.kind` carries the
-/// [`RuntimeKind`] string (docker/lxc/…); `def.capabilities` may include
-/// `wedge_recover`. This is how docker (bollard) / proxmox (PVE API) contribute
-/// a runtime adapter without any concrete client static-linked into orca.
 fn register_container_runtime_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
     containers::register_from_def(def.name.clone(), &def.kind, &def.capabilities, invoke)
         .map_err(|e| anyhow!("register container_runtime backend '{}': {e}", def.name))
 }
 
-/// Agents-domain entry: register a plugin-backed [`agents::AgentProvider`] that
-/// routes `agents`/`hooks`/`skills`/`commands`/`prompt_fragments` back through
-/// `invoke`. The agents registry's thunk is `(op, args) -> Result<String,
-/// String>` — identical to the loader's [`BackendInvoke`] — so it passes
-/// through unwrapped. This is how an external plugin contributes composed Claude
-/// artifacts, exactly like a storage or service backend registers its domain.
 fn register_agent_provider_backend(def: &BackendDef, invoke: BackendInvoke) {
     agents::register_from_def(def.name.clone(), invoke);
 }
 
-/// Cluster-roster-domain entry: register a roster provider that routes
-/// `list_clusters` back through `invoke`. The contract registry's `InvokeThunk`
-/// is `(op, args) -> Result<String, String>` — identical to the loader's
-/// [`BackendInvoke`] — so the thunk passes through unwrapped.
 fn register_cluster_roster_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
     contract::cluster_roster::register_from_def(def.name.clone(), invoke)
         .map_err(|e| anyhow!("register cluster_roster backend '{}': {e}", def.name))
 }
 
-/// Topology-domain entry: register a collector that routes `collect_claims`
-/// back through `invoke`. Same string-error thunk shape as the loader's
-/// [`BackendInvoke`], so it passes through unwrapped.
 fn register_topology_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
     contract::topology::register_from_def(def.name.clone(), invoke)
         .map_err(|e| anyhow!("register topology backend '{}': {e}", def.name))
 }
 
-/// Host-facts-domain entry: register a provider that routes `get_facts` back
-/// through `invoke`. Same string-error thunk shape as the loader's
-/// [`BackendInvoke`], so it passes through unwrapped.
 fn register_host_facts_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
     contract::host_facts::register_from_def(def.name.clone(), invoke)
         .map_err(|e| anyhow!("register host_facts backend '{}': {e}", def.name))
 }
 
-/// Secrets-backend-domain entry: register a backend that routes `resolve` back
-/// through `invoke`. Same string-error thunk shape as the loader's
-/// [`BackendInvoke`], so it passes through unwrapped.
 fn register_secrets_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
     contract::secrets_backend::register_from_def(def.name.clone(), invoke)
         .map_err(|e| anyhow!("register secrets_backend backend '{}': {e}", def.name))
 }
 
-/// Service-identity-domain entry: register a provider that routes
-/// `list_registrations` back through `invoke`. Same string-error thunk shape as
-/// the loader's [`BackendInvoke`], so it passes through unwrapped.
 fn register_service_identity_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
     contract::service_identity::register_from_def(def.name.clone(), invoke)
         .map_err(|e| anyhow!("register service_identity backend '{}': {e}", def.name))
 }
 
-/// Diagnostics-domain entry: register a provider that routes `diagnose`/`repair`
-/// back through `invoke`. Same string-error thunk shape as the loader's
-/// [`BackendInvoke`], so it passes through unwrapped. This is how a plugin
-/// (raccoon, later bazzite/cachyos) contributes typed findings + repairs.
 fn register_diagnostics_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
     contract::diagnostics::register_from_def(def.name.clone(), invoke)
         .map_err(|e| anyhow!("register diagnostics backend '{}': {e}", def.name))
 }
 
-/// Permissions-domain entry: register a plugin-backed
-/// [`contract::permissions::PermissionsProvider`] that routes `read`/
-/// `reference_peers` back through `invoke`. This is how a filesystem plugin
-/// (unraid, …) exposes permission introspection for the shares it serves, so the
-/// write-denied repair can detect a candidate mode from what sibling shares use.
 fn register_permissions_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
     contract::permissions::register_from_def(def.name.clone(), invoke)
         .map_err(|e| anyhow!("register permissions backend '{}': {e}", def.name))
 }
 
-/// Notification-source entry: register a plugin-backed
-/// [`contract::notification_source::NotificationSource`] (unraid, …) that routes
-/// `poll`/`dismiss_at_source` back through `invoke`. Same JSON-proxy shape as
-/// diagnostics. This is how a plugin feeds external notifications into orca's
-/// stateful notification plane and dismisses them at the source.
 fn register_notification_source_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
     contract::notification_source::register_from_def(def.name.clone(), invoke)
         .map_err(|e| anyhow!("register notification_source backend '{}': {e}", def.name))
 }
 
-/// UPS entry: register a plugin-backed [`contract::ups::UpsProvider`] (nut,
-/// unraid, …). Same JSON-proxy shape as diagnostics.
 fn register_ups_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
     contract::ups::register_from_def(def.name.clone(), invoke)
         .map_err(|e| anyhow!("register ups backend '{}': {e}", def.name))
@@ -439,23 +301,13 @@ fn register_account_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<(
         .map_err(|e| anyhow!("register account backend '{}': {e}", def.name))
 }
 
-/// Guest-exec entry: register a plugin-backed [`contract::guest_exec::GuestExec`]
-/// (proxmox VM over the QEMU guest agent, later docker/ssh). Same JSON-proxy
-/// shape as diagnostics/ups.
 fn register_guest_exec_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
     contract::guest_exec::register_from_def(def.name.clone(), invoke)
         .map_err(|e| anyhow!("register guest_exec backend '{}': {e}", def.name))
 }
 
-/// Storage-domain entry in the dispatch table: parse the descriptor's
-/// kind/capabilities and register a `StorageProxy` that routes operations back
-/// through `invoke`. Wraps the loader's string-error thunk into the storage
-/// crate's `StorageError`-returning [`plugin_toolkit::storage::InvokeThunk`].
 fn register_storage_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
     use plugin_toolkit::storage::{self, InvokeThunk, StorageError};
-    // This domain keeps a `String`-payload thunk with a typed `StorageError`, so
-    // bridge it to the loader's `Value` [`BackendInvoke`]: parse args in, render
-    // result/error out. (No wire change — the wire still carries `Value`.)
     let thunk: InvokeThunk = Arc::new(move |op: &str, args_json: String, call| {
         invoke_with_string_payload(&invoke, StorageError::Transport, op, &args_json, call)
     });
@@ -474,11 +326,6 @@ fn register_storage_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<(
     .map_err(|e| anyhow!("register storage backend '{}': {e}", def.name))
 }
 
-/// Media-domain entry: register a plugin-backed [`plugin_toolkit::media::MediaBackend`]
-/// keyed by media type (`def.kind`) × role (in `def.capabilities`). Bridges the
-/// loader's `Value`-payload [`BackendInvoke`] into the media crate's
-/// `String`-payload [`plugin_toolkit::media::InvokeThunk`] (typed `MediaError`),
-/// same shape as the storage/replication domains — no wire change.
 fn register_media_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
     use plugin_toolkit::media::{self, InvokeThunk, MediaError};
     let thunk: InvokeThunk = Arc::new(move |op: &str, args_json: String, call| {
@@ -494,11 +341,6 @@ fn register_media_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()>
     .map_err(|e| anyhow!("register media backend '{}': {e}", def.name))
 }
 
-/// Guest-mount-domain entry: register a plugin-backed
-/// [`plugin_toolkit::storage::GuestMountApplier`] — a runtime plugin (proxmox)
-/// that realizes a mount INSIDE a guest (`lxc.mount.entry` / cloud-init). Bridges
-/// the loader's `Value` [`BackendInvoke`] to the storage crate's `String`-payload
-/// [`InvokeThunk`], same as [`register_storage_backend`].
 fn register_guest_mount_applier(def: &BackendDef, invoke: BackendInvoke) {
     use plugin_toolkit::storage::{self, InvokeThunk, StorageError};
     let thunk: InvokeThunk = Arc::new(move |op: &str, args_json: String, call| {
@@ -507,20 +349,11 @@ fn register_guest_mount_applier(def: &BackendDef, invoke: BackendInvoke) {
     storage::register_guest_applier_from_def(def.name.clone(), thunk);
 }
 
-/// Service-domain entry in the dispatch table: register a `ServiceProxy` that
-/// routes lifecycle ops (deploy/backup/restore/configure/status) back through
-/// `invoke`. The descriptor reuses `BackendDef`'s generic axes — `kind` carries
-/// the default port, `runtime` the supported-modality CSV. Wraps the loader's
-/// string-error thunk into the service crate's `ServiceError`-returning
-/// [`plugin_toolkit::service::InvokeThunk`].
 fn register_service_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
     use plugin_toolkit::service::{self, InvokeThunk, ServiceError};
-    // Bridge the domain's `String`/`ServiceError` thunk to the loader's `Value`
-    // [`BackendInvoke`] (no wire change — the wire still carries `Value`).
     let thunk: InvokeThunk = Arc::new(move |op: &str, args_json: String, call| {
         invoke_with_string_payload(&invoke, ServiceError::Transport, op, &args_json, call)
     });
-    // None (not Some(empty)) opts the proxy out of the generic fallback entirely.
     let backup_spec = (!def.backup_include.is_empty()).then(|| contract::backup::BackupSpec {
         include: def.backup_include.clone(),
         exclude: def.backup_exclude.clone(),
@@ -540,17 +373,6 @@ fn register_service_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<(
     .map_err(|e| anyhow!("register service backend '{}': {e}", def.name))
 }
 
-/// Deploy-target-domain entry in the dispatch table: parse the descriptor's
-/// discrete `(host, runtime, kind)` identity axes plus capabilities and register
-/// a `DeployProxy` that routes operations back through `invoke`. Wraps the
-/// loader's string-error thunk into the deploy-target crate's
-/// `DeployError`-returning [`plugin_toolkit::deploy_target::InvokeThunk`]. This
-/// is how a plugin (docker/dockge/unraid/proxmox) advertises itself as a place
-/// orca can run a workload: one `BackendDef` per concrete `(host, runtime,
-/// kind)` target. The `name` field carries the host axis; `runtime` and `kind`
-/// are their own fields so the same host/runtime can be managed several ways
-/// (e.g. a Docker engine driven via both Dockge and the plain CLI) without
-/// collapsing into one hardcoded identifier.
 fn changes_workloads(op: &str) -> bool {
     op != plugin_toolkit::deploy_target::OP_STATUS
 }
@@ -637,16 +459,8 @@ fn register_deploy_target_backend(
         .map_err(|e| anyhow!("register deploy-target backend '{}': {e}", def.name))
 }
 
-/// Notifications-domain entry in the dispatch table: register a `NotifyProxy`
-/// that routes `emit` back through `invoke`. A backend plugin (ntfy, slack, …)
-/// advertises one `BackendDef` per enabled endpoint; each becomes a named
-/// notification backend routing rules can target. Wraps the loader's
-/// string-error thunk into the notify crate's `BackendError`-returning
-/// [`plugin_toolkit::notify::InvokeThunk`].
 fn register_notify_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
     use plugin_toolkit::notify::{self, BackendError, InvokeThunk};
-    // Bridge the domain's `String`/`BackendError` thunk to the loader's `Value`
-    // [`BackendInvoke`] (no wire change — the wire still carries `Value`).
     let thunk: InvokeThunk = Arc::new(move |op: &str, args_json: String, call| {
         invoke_with_string_payload(&invoke, BackendError::Transport, op, &args_json, call)
     });
@@ -703,8 +517,6 @@ fn domain_deregister(domain: &str, name: &str) {
     }
 }
 
-/// Reverse a set of `(domain, name)` registrations — used both to roll back a
-/// partially-registered plugin on load failure and to clean up on unload.
 fn rollback_domain_backends(software: &str, pairs: &[(String, String)]) {
     for (domain, name) in pairs {
         domain_deregister(domain, name);
@@ -712,9 +524,6 @@ fn rollback_domain_backends(software: &str, pairs: &[(String, String)]) {
     }
 }
 
-/// Why a plugin handshake failed, as a fixed set safe to show any caller. It
-/// rides as the root of the loader's error so callers can name the cause
-/// without echoing free text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HandshakeReason {
     BackendNameRefused,
@@ -739,25 +548,17 @@ impl std::fmt::Display for HandshakeReason {
 impl std::error::Error for HandshakeReason {}
 
 impl HandshakeReason {
-    /// Tag `e` with this reason, keeping its text as the top message.
     #[must_use]
     pub fn tag(self, e: &anyhow::Error) -> anyhow::Error {
         anyhow::Error::new(self).context(format!("{e:#}"))
     }
 }
 
-/// How a domain's backend `name` is bound to the plugin registering it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NameScope {
-    /// The name is the provider identity: it must equal the plugin id.
     Own,
-    /// `agents`: the plugin id, or `<owner>/<id>`.
     Agent,
-    /// One plugin registers several backends: the plugin id, or `<id>/<item>`.
     Namespaced,
-    /// The name is a domain key (notify endpoint, deploy host, backup kind)
-    /// that legitimately differs from the plugin id; the first plugin to
-    /// register it owns it until unload.
     Claimed,
 }
 
@@ -775,8 +576,6 @@ fn name_scope(domain: &str) -> NameScope {
     }
 }
 
-/// Every domain [`domain_register`] resolves without consulting
-/// [`EXTRA_DOMAINS`].
 const BUILTIN_BACKEND_DOMAINS: &[&str] = &[
     "storage",
     "media",
@@ -807,13 +606,11 @@ const BUILTIN_BACKEND_DOMAINS: &[&str] = &[
     "account",
 ];
 
-/// `(domain, name)` → plugin id for [`NameScope::Claimed`] registrations.
 type BackendClaims = HashMap<(String, String), String>;
 
 static BACKEND_CLAIMS: std::sync::LazyLock<RwLock<BackendClaims>> =
     std::sync::LazyLock::new(|| RwLock::new(HashMap::new()));
 
-/// Refuse a backend whose name `software` may not register under.
 fn check_backend_owner(software: &str, def: &BackendDef) -> Result<()> {
     let (domain, name) = (def.domain.as_str(), def.name.as_str());
     let canonical = claim_key(domain, name).1;
@@ -902,10 +699,6 @@ fn release_backend_claim(software: &str, domain: &str, name: &str) {
     }
 }
 
-/// Build the invoke thunk for one backend: closes over the plugin's [`Backing`]
-/// (cheap to clone — an `Arc` process handle) and its `invoke_prefix`, so each
-/// proxied `op` becomes a `"{prefix}.{op}"` call routed through the same
-/// subprocess socket the plugin's tools use.
 fn make_backend_invoke(
     backing: Backing,
     invoke_prefix: String,
@@ -916,8 +709,6 @@ fn make_backend_invoke(
         let tool = format!("{invoke_prefix}.{op}");
         let inv =
             with_declared_tool_calls(backend_invocation(call.as_ref(), &reaches), &tool_calls);
-        // Domain registries call this thunk directly, often from async code, so
-        // this layer keeps it off the async worker itself.
         utils::reactor::off_async_worker(|| backing.invoke(&tool, args, inv.as_ref()))
             .map_err(|e| contract::invoke_error_value(&e))
     })
@@ -945,14 +736,6 @@ fn backend_invocation(
     ))
 }
 
-/// Register every backend a plugin declares into its domain registry, routing
-/// each through `backing`. On any failure (unknown domain, constructor error)
-/// the already-registered backends for this plugin are rolled back so a partial
-/// load never leaves orphans. Returns the `(domain, name)` pairs registered, for
-/// the caller to record on the `LoadedPlugin` (so unload can reverse them).
-///
-/// Used by the subprocess ([`spawn_plugin`]) load path via the [`Backing`]
-/// behind the invoke thunk.
 fn register_backends(
     backing: &Backing,
     software: &str,
@@ -999,7 +782,6 @@ fn register_backends_with(
     Ok(registered)
 }
 
-/// Process-global registry of loaded plugins, keyed by tool name → plugin index.
 struct Registry {
     plugins: Vec<LoadedPlugin>,
     by_tool: HashMap<String, usize>,
@@ -1007,11 +789,6 @@ struct Registry {
 
 static REGISTRY: OnceLock<RwLock<Registry>> = OnceLock::new();
 
-// Lock acquisitions on this registry (and EXTRA_DOMAINS) recover a poisoned
-// guard with `unwrap_or_else(|e| e.into_inner())` rather than `expect`: the
-// registry is in-memory data that survives a panicking thread intact, and this
-// is a long-lived daemon — one transient panic elsewhere must not crash the
-// process or permanently break every subsequent plugin operation.
 fn registry() -> &'static RwLock<Registry> {
     REGISTRY.get_or_init(|| {
         RwLock::new(Registry {
@@ -1021,14 +798,10 @@ fn registry() -> &'static RwLock<Registry> {
     })
 }
 
-/// Outcome of a successful load — what got registered, for the caller to log.
 #[derive(Debug, Clone)]
 pub struct LoadReport {
-    /// `target_software` from the plugin header.
     pub software: String,
-    /// The plugin's own semver.
     pub semver: String,
-    /// Names of the tools registered from this plugin.
     pub tools: Vec<String>,
     pub declared_schema: Option<SchemaDecl>,
     pub tool_calls: ToolCallPins,
@@ -1650,7 +1423,6 @@ fn sync_tool_catalog(plugin_id: &str, tools: &HashMap<String, ToolDef>, derived:
     }
 }
 
-/// The wire form of a request's verified identity.
 fn wire_caller(c: &contract::CallerIdentity) -> plugin_proto::VerifiedCaller {
     plugin_proto::VerifiedCaller {
         user_id: c.user_id.clone(),
@@ -1697,22 +1469,14 @@ pub fn loaded_tool_defs() -> Vec<JsonRpcValue> {
 
 #[derive(Debug, Clone)]
 pub struct LoadedPluginInfo {
-    /// `target_software` from the header, e.g. `"jellyfin"`.
     pub software: String,
-    /// The plugin's own semver.
     pub semver: String,
-    /// Free-form target-software compat range.
     pub target_compat: String,
-    /// The orca-version semver range the plugin declared.
     pub orca_compat: String,
-    /// Sorted names of the tools this plugin registered.
     pub tools: Vec<String>,
-    /// Tool name -> committed id, for the tools that declare one.
     pub tool_ids: HashMap<String, String>,
 }
 
-/// Summaries of every currently-loaded plugin, in load order. Drives
-/// `plugin.list`'s "loaded" column.
 #[must_use]
 pub fn loaded_plugins() -> Vec<LoadedPluginInfo> {
     let reg = registry()
@@ -1742,16 +1506,12 @@ pub fn loaded_plugins() -> Vec<LoadedPluginInfo> {
 
 pub use contract::plugin::{RESERVED_PLUGIN_IDS, is_reserved_plugin_id, is_valid_plugin_id};
 
-/// Declared id + semver of a plugin binary, read via a capability-less
-/// handshake ([`supervisor::probe`]). Registers nothing.
 #[cfg(unix)]
 pub fn probe_plugin(exe: &Path, env: &OrcaEnv) -> Result<(String, String)> {
     let hs = supervisor::probe(exe, env)?;
     Ok((hs.software, hs.semver))
 }
 
-/// Whether a plugin reporting `software` as its `target_software` is currently
-/// loaded in the runtime registry.
 #[must_use]
 pub fn is_loaded(software: &str) -> bool {
     let reg = registry()
@@ -1760,13 +1520,6 @@ pub fn is_loaded(software: &str) -> bool {
     reg.plugins.iter().any(|p| p.software == software)
 }
 
-/// Unregister every loaded plugin whose `target_software` matches `software`,
-/// dropping its tool-name routes so the names free up again.
-///
-/// This removes the plugin from the *routing* registry and drops its
-/// [`Backing`]; dropping the last `Arc<PluginProcess>` tears down the child
-/// process. A reinstall under the same name re-registers cleanly. Returns the
-/// number of plugins removed.
 pub fn unload_plugin(software: &str) -> usize {
     let mut reg = registry()
         .write()
@@ -1779,8 +1532,6 @@ pub fn unload_plugin(software: &str) -> usize {
     detached
 }
 
-/// Unload `software` only if it is still served by the process at `proc_addr`,
-/// so a stale process never unloads the plugin that replaced it.
 #[cfg(unix)]
 pub(crate) fn unload_if_backed_by(software: &str, proc_addr: usize) -> bool {
     let mut reg = registry()
@@ -1802,9 +1553,6 @@ pub(crate) fn unload_if_backed_by(software: &str, proc_addr: usize) -> bool {
     detached
 }
 
-/// Remove every plugin loaded as `software` from the registry, reversing its
-/// domain-backend registrations, claims, and tool policies. The detached
-/// plugins are returned so the caller decides when their processes drop.
 fn detach_plugins(reg: &mut Registry, software: &str) -> Vec<LoadedPlugin> {
     let (detached, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut reg.plugins)
         .into_iter()
@@ -1822,7 +1570,6 @@ fn detach_plugins(reg: &mut Registry, software: &str) -> Vec<LoadedPlugin> {
     detached
 }
 
-/// `by_tool` points into `plugins` by position; rebuild it after the list changes.
 fn rebuild_tool_index(reg: &mut Registry) {
     reg.by_tool = reg
         .plugins
@@ -1832,8 +1579,6 @@ fn rebuild_tool_index(reg: &mut Registry) {
         .collect();
 }
 
-/// Refuse tool-name collisions, then register `defs`' backends. Nothing is left
-/// registered on error.
 fn attach_checked(
     reg: &Registry,
     software: &str,
@@ -1869,9 +1614,6 @@ fn attach_plugin(reg: &mut Registry, plugin: LoadedPlugin) {
     reg.plugins.push(plugin);
 }
 
-/// Put a detached plugin back after a failed reload. Its tool names and backend
-/// claims were freed under the same lock and nothing new took them, so this
-/// re-registers what it had.
 fn restore_plugin(reg: &mut Registry, mut plugin: LoadedPlugin) {
     match register_backends(
         &plugin.backing,
@@ -1891,10 +1633,6 @@ fn restore_plugin(reg: &mut Registry, mut plugin: LoadedPlugin) {
     attach_plugin(reg, plugin);
 }
 
-/// The cloned backing + owning plugin name for a tool, or `None` if no loaded
-/// plugin owns it. Clones the (cheap) [`Backing`] and releases the registry lock
-/// before returning, so a slow plugin invoke — a subprocess socket round-trip —
-/// never holds the lock or blocks other dispatch.
 fn backing_for(name: &str) -> Option<(Backing, String)> {
     let reg = registry()
         .read()
@@ -2023,12 +1761,6 @@ fn surface_value(outcome: spec::surfaces::Outcome) -> Result<JsonRpcValue> {
     }
 }
 
-/// Marshal an invoke result into the caller's `Result<Value>`. The value is
-/// already parsed (it rode the wire as `Value`), so success passes through with
-/// no reparse; a structured `OrcaError` passes through intact, any other error
-/// is rendered to text with a plugin-named context. A plugin's failure keeps the
-/// [`contract::ErrorKind`] it reported, so a refusal like invalid args reaches
-/// REST as its own status rather than a 500.
 fn parse_invoke_result(
     result: Result<JsonRpcValue>,
     name: &str,
@@ -2047,7 +1779,7 @@ fn parse_invoke_result(
         #[cfg(unix)]
         if let Some(failed) = e.downcast_ref::<supervisor::ToolFailed>() {
             let kind = failed.kind.unwrap_or(contract::ErrorKind::Internal);
-            return contract::OrcaError::new(kind, utils::scrub::scrub_line(&msg)).into();
+            return contract::OrcaError::new(kind, scrub::scrub_line(&msg)).into();
         }
         anyhow!(msg)
     })
@@ -2098,7 +1830,6 @@ pub fn invoke_plugin(
     ))
 }
 
-/// Serializes tests that load the shared `loaderfakeplugin` id.
 #[cfg(test)]
 static FAKE_PLUGIN_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -2713,7 +2444,6 @@ mod extra_domain_tests {
     #[test]
     fn injected_domain_dispatches_register_and_deregister() {
         let domain = "test-extra-domain-xyz";
-        // Unknown before injection.
         assert!(domain_register(domain).is_none());
 
         register_domain_constructor(
@@ -2726,7 +2456,6 @@ mod extra_domain_tests {
             NameScope::Own,
         );
 
-        // domain_register now resolves the injected constructor.
         let ctor = domain_register(domain).expect("injected domain resolves");
         let invoke: BackendInvoke =
             Arc::new(|_op: &str, _args: JsonRpcValue, _call| Ok(sj::json!({})));
@@ -2738,7 +2467,6 @@ mod extra_domain_tests {
             .unwrap();
         assert_eq!(REGISTERED.load(Ordering::SeqCst), 1);
 
-        // domain_deregister routes through the injected deregister.
         domain_deregister(domain, "some-name");
         assert_eq!(DEREGISTERED.load(Ordering::SeqCst), 1);
     }
@@ -2748,9 +2476,6 @@ mod extra_domain_tests {
 mod loader_tests {
     use super::*;
 
-    /// A no-op invoke thunk: every proxied op just echoes an empty object. Enough
-    /// to drive backend registration (which only *constructs* the thunk — it runs
-    /// lazily on invoke).
     fn noop_invoke() -> BackendInvoke {
         Arc::new(|_op: &str, _args: JsonRpcValue, _call| Ok(sj::json!({})))
     }
@@ -2773,9 +2498,6 @@ mod loader_tests {
         assert!(domain_register("").is_none());
     }
 
-    /// Registering then deregistering every builtin domain exercises each
-    /// `register_*_backend` body (thunk construction + `register_from_def`) and
-    /// the matching `domain_deregister` match arm end-to-end.
     #[test]
     fn each_builtin_domain_registers_and_deregisters() {
         for domain in BUILTIN_DOMAINS {
@@ -2787,10 +2509,7 @@ mod loader_tests {
                 invoke_prefix: name.clone(),
                 ..Default::default()
             };
-            // Registration must not panic; most domains accept a minimal def.
-            // (Any domain that rejects a minimal def still exercises its body.)
             let _outcome = ctor.register(&def, noop_invoke(), &DeployTargetIds::new());
-            // Deregister must be a safe no-op / reverse and never panic.
             domain_deregister(domain, &name);
         }
     }
@@ -2881,13 +2600,11 @@ mod loader_tests {
 
     #[test]
     fn domain_deregister_unknown_domain_is_ignored() {
-        // Must not panic on a domain with no registered constructor.
         domain_deregister("totally-unknown-domain", "whatever");
     }
 
     #[test]
     fn web_backend_parses_route_from_descriptor() {
-        // Empty endpoint → root prefix; capabilities carry spa_fallback + dev_upstream.
         let def = BackendDef {
             domain: "web".to_owned(),
             name: "loader-web-root".to_owned(),
@@ -2901,7 +2618,6 @@ mod loader_tests {
         };
         register_web_backend(&def, noop_invoke()).expect("web registers");
 
-        // Non-empty endpoint → explicit prefix, no spa fallback.
         let def2 = BackendDef {
             domain: "web".to_owned(),
             name: "loader-web-app".to_owned(),
@@ -2978,7 +2694,6 @@ mod loader_tests {
 
     #[test]
     fn rollback_domain_backends_reverses_every_pair() {
-        // Register two backends, then roll them both back. No panic, safe reverse.
         let pairs = vec![
             ("agents".to_owned(), "loader-rollback-agents".to_owned()),
             ("topology".to_owned(), "loader-rollback-topo".to_owned()),
@@ -3237,7 +2952,6 @@ mod loader_tests {
         .expect_err("second plugin refused")
         .to_string();
         assert!(err.contains("claim-a") && err.contains("claim-b"), "{err}");
-        // Re-registering its own claim (reload) is allowed.
         register_backends_with(
             "claim-b",
             &[def(domain, "claim-endpoint")],
@@ -3245,7 +2959,6 @@ mod loader_tests {
             |_| noop_invoke(),
         )
         .expect("owner may re-register");
-        // A's rollback of B's pair releases nothing it does not own.
         release_backend_claim("claim-a", domain, "claim-endpoint");
         assert!(
             register_backends_with(
@@ -3287,8 +3000,6 @@ mod loader_tests {
 
     #[test]
     fn make_backend_invoke_prefixes_op() {
-        // No `Backing` is constructible without a real subprocess, so verify the
-        // prefixing contract via the same `format!` the thunk uses.
         let prefix = "nfs";
         let op = "recover_stale";
         assert_eq!(format!("{prefix}.{op}"), "nfs.recover_stale");
@@ -3379,7 +3090,6 @@ mod loader_tests {
 
     #[test]
     fn registry_queries_are_safe_when_software_absent() {
-        // A software that was never loaded: not loaded, no tools, unload removes 0.
         let sw = "loader-test-never-loaded-xyz";
         assert!(!is_loaded(sw));
         assert_eq!(unload_plugin(sw), 0);
@@ -3396,8 +3106,6 @@ mod loader_tests {
 
     #[test]
     fn registry_accessors_do_not_panic() {
-        // These read the process-global registry; they may see plugins loaded by
-        // other tests but must always return without panicking.
         std::hint::black_box(loaded_tool_defs());
         std::hint::black_box(loaded_plugins());
     }
@@ -3466,20 +3174,12 @@ mod loader_tests {
 
     #[tokio::test]
     async fn dispatch_falls_through_to_builtin_for_unowned_tool() {
-        // No loaded plugin owns this name → async `dispatch` delegates to the
-        // statically linked `dispatch::dispatch`, which rejects an unknown tool
-        // with an error (never a panic, never a fabricated success). This drives
-        // the fallback arm past the plugin-registry miss.
         let cfg = Arc::new(contract::config::Config::sandboxed());
         let ctx = ToolCtx::new(cfg);
         let res = dispatch("loader-test-unowned-builtin-xyz", sj::json!({}), &ctx).await;
         assert!(res.is_err(), "unknown tool must error, got: {res:?}");
     }
 
-    /// Driving a registered notify backend through `notifications::emit` runs
-    /// the loader's bridge thunk (`register_notify_backend`) end to end: it
-    /// parses the JSON args, calls the loader `BackendInvoke`, and renders the
-    /// success result back into a `MessageRef`.
     #[tokio::test]
     async fn notify_backend_thunk_routes_success() {
         use plugin_toolkit::notify::{self, Event, EventClass, Severity};
@@ -3511,9 +3211,6 @@ mod loader_tests {
         domain_deregister("notifications", name);
     }
 
-    /// The error arm of the notify bridge thunk: a `BackendInvoke` that returns
-    /// an error `Value` must surface as a transport error carrying the rendered
-    /// message, never a panic or a fabricated success.
     #[tokio::test]
     async fn notify_backend_thunk_surfaces_error() {
         use plugin_toolkit::notify::{self, Event, EventClass, Severity};
@@ -3541,16 +3238,12 @@ mod loader_tests {
         domain_deregister("notifications", name);
     }
 
-    /// Driving a registered storage backend through `dispatch_op` runs the
-    /// loader's storage bridge thunk: it encodes args to a JSON string, invokes
-    /// the `BackendInvoke`, and decodes the result string back to a `Value`.
     #[tokio::test]
     async fn storage_backend_thunk_routes_success() {
         use plugin_toolkit::storage;
         let name = "loader-storage-ok";
         let invoke: BackendInvoke = Arc::new(|op: &str, _args: JsonRpcValue, _call| {
             assert_eq!(op, "list_shares");
-            // list_shares decodes into Vec<Share>; an empty list is valid.
             Ok(sj::json!([]))
         });
         let def = BackendDef {
@@ -3572,9 +3265,6 @@ mod loader_tests {
         assert!(storage::backend(name).is_none(), "deregister removed it");
     }
 
-    /// The error arm of the storage bridge thunk: an error `Value` from the
-    /// `BackendInvoke` becomes a `StorageError::Transport` that `dispatch_op`
-    /// surfaces as an error `Value` carrying the rendered message.
     #[tokio::test]
     async fn storage_backend_thunk_surfaces_error() {
         use plugin_toolkit::storage;
@@ -3603,9 +3293,6 @@ mod loader_tests {
         domain_deregister("storage", name);
     }
 
-    /// Registering a secrets backend via the loader entry then resolving through
-    /// the contract registry drives `register_secrets_backend` and proves the
-    /// loader `BackendInvoke` is what the proxy calls.
     #[tokio::test]
     async fn secrets_backend_resolves_through_loader_entry() {
         let kind = "loader-secrets-ok";
@@ -3628,13 +3315,10 @@ mod loader_tests {
         assert_eq!(value, "resolved-secret");
 
         domain_deregister("secrets_backend", kind);
-        // After deregister the backend kind is unknown → resolve errors.
         let miss = contract::secrets_backend::resolve(kind, "op://vault/item").await;
         assert!(miss.is_err(), "deregistered backend no longer resolves");
     }
 
-    /// The error arm of a secrets resolve: an error `Value` from the invoke
-    /// surfaces as an anyhow error carrying the rendered message.
     #[tokio::test]
     async fn secrets_backend_surfaces_invoke_error() {
         let kind = "loader-secrets-err";
@@ -3660,10 +3344,6 @@ mod loader_tests {
         domain_deregister("secrets_backend", kind);
     }
 
-    /// Driving a registered service backend through `ServiceBackend::status`
-    /// runs the loader's service bridge thunk end to end: it encodes the op
-    /// args to a JSON string, invokes the `BackendInvoke`, and decodes the
-    /// result string back into a typed `ServiceStatus`.
     #[tokio::test]
     async fn service_backend_thunk_routes_success() {
         use plugin_toolkit::service::Routes;
@@ -3676,8 +3356,6 @@ mod loader_tests {
         let def = BackendDef {
             domain: "service".to_owned(),
             name: name.to_owned(),
-            // `kind` is the default port; `runtime` is the modality CSV. Both
-            // must parse for registration to succeed and build the proxy.
             kind: "8080".to_owned(),
             runtime: "docker".to_owned(),
             invoke_prefix: name.to_owned(),
@@ -3700,8 +3378,6 @@ mod loader_tests {
         assert!(service::backend(name).is_none(), "deregister removed it");
     }
 
-    /// The error arm of the service bridge thunk: an error `Value` from the
-    /// `BackendInvoke` becomes a `ServiceError` carrying the rendered message.
     #[tokio::test]
     async fn service_backend_thunk_surfaces_error() {
         use plugin_toolkit::service::Routes;
@@ -3733,9 +3409,6 @@ mod loader_tests {
         service::deregister_backend(name);
     }
 
-    /// A bad `kind` (unparseable default port) makes `register_service_backend`
-    /// return the loader's contextualized error rather than register a broken
-    /// backend.
     #[test]
     fn service_backend_rejects_bad_default_port() {
         let def = BackendDef {
@@ -4013,8 +3686,6 @@ mod loader_tests {
         assert!(changes_workloads("stop"));
     }
 
-    /// The error arm of the deploy-target bridge thunk: an error `Value` from
-    /// the `BackendInvoke` surfaces as a `DeployError` carrying the message.
     #[tokio::test]
     async fn deploy_target_backend_thunk_surfaces_error() {
         let host = "loader-deploy-err";
@@ -4034,8 +3705,6 @@ mod loader_tests {
         domain_deregister("deploy_target", host);
     }
 
-    /// An unknown runtime string makes `register_deploy_target_backend` return
-    /// the loader's contextualized error rather than register a broken target.
     #[test]
     fn deploy_target_backend_rejects_unknown_runtime() {
         let def = BackendDef {
@@ -4159,14 +3828,6 @@ mod loader_tests {
         ));
     }
 
-    /// End-to-end load path: spawn a real subprocess plugin (this test binary
-    /// re-exec'd — see [`plugin_child_serve_entrypoint`]), complete the handshake,
-    /// register its tool + backend, route a call to it both async ([`dispatch`])
-    /// and sync ([`invoke_plugin`]), then unload it and prove the routes and
-    /// backends are gone. Drives `spawn_plugin`, `register_backends`,
-    /// `make_backend_invoke`, `backing_for`, `Backing::invoke`, the loaded-plugin
-    /// accessors, and `unload_plugin` — the whole live-plugin surface.
-    /// One-shot loopback HTTP server answering `200 OK`; returns its URL.
     fn oneshot_http_ok() -> String {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -4184,14 +3845,9 @@ mod loader_tests {
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn spawn_plugin_loads_serves_and_unloads() {
-        // When this test runs *inside* the spawned child, the socket env is set;
-        // act only as the plugin (via `plugin_child_serve_entrypoint`), never
-        // re-spawn — that would recurse.
         if fake_plugin_socket().is_some() {
             return;
         }
-        // attach_plugin/detach_plugins now sync into orca.db's plugin_tools
-        // table — isolate against an ephemeral file, never the live DB.
         let dir = tempfile::tempdir().unwrap();
         db::with_db_path(
             dir.path().join("orca.db"),
@@ -4329,8 +3985,6 @@ mod loader_tests {
         if fake_plugin_socket().is_some() {
             return;
         }
-        // attach_plugin/detach_plugins now sync into orca.db's plugin_tools
-        // table — isolate against an ephemeral file, never the live DB.
         let dir = tempfile::tempdir().unwrap();
         db::with_thread_db_path(
             &dir.path().join("orca.db"),
@@ -4345,8 +3999,6 @@ mod loader_tests {
         let exe = std::env::current_exe().expect("test binary path");
         spawn_plugin(&exe, "loaderfakeplugin", &OrcaEnv::default()).expect("first load");
 
-        // Another plugin owning one of its tool names makes the reload fail
-        // after the previous load was detached.
         {
             let mut reg = registry()
                 .write()
@@ -4403,8 +4055,6 @@ mod loader_tests {
         if fake_plugin_socket().is_some() {
             return;
         }
-        // attach_plugin/detach_plugins now sync into orca.db's plugin_tools
-        // table — isolate against an ephemeral file, never the live DB.
         let dir = tempfile::tempdir().unwrap();
         db::with_thread_db_path(
             &dir.path().join("orca.db"),

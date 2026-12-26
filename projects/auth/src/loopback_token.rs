@@ -1,16 +1,3 @@
-//! Process-local loopback bearer token.
-//!
-//! Generated fresh on every daemon boot and written to
-//! `~/.orca/secrets/loopback.token` (mode 0600). The auth middleware
-//! recognises it via a constant-time prefix check before falling through to
-//! the DB-backed `api_tokens` lookup, so in-process callers that loop back
-//! over `https://127.0.0.1:12000` can authenticate without a real token row.
-//!
-//! Why a token instead of a loopback-bypass: any process on the box can
-//! connect to 127.0.0.1, but only processes running as the orca user can
-//! read the secret file. The token model keeps the trust boundary at file
-//! permissions, not network namespace.
-
 use anyhow::{Context, Result};
 use rand::Rng;
 use std::path::{Path, PathBuf};
@@ -45,11 +32,6 @@ pub fn install_at_startup() -> Result<()> {
     rand::rng().fill_bytes(&mut buf);
     let plaintext = format!("orca_loopback_{}", utils::hash::hex_encode(&buf));
 
-    // Claim memory FIRST. If a prior call already claimed it (test harness
-    // reuses the static across many `tokio::test` cases in one binary),
-    // return early WITHOUT touching disk — that's the load-bearing guarantee:
-    // disk and memory never diverge because disk is only written by the
-    // caller that won the OnceLock race.
     if TOKEN.set(plaintext.clone()).is_err() {
         return Ok(());
     }
@@ -64,12 +46,11 @@ pub fn install_at_startup() -> Result<()> {
     Ok(())
 }
 
-/// Active loopback token, if `install_at_startup` has run.
 pub fn get() -> Option<&'static str> {
     TOKEN.get().map(String::as_str)
 }
 
-pub fn loopback_only_request(method: &str, url: &str) -> Result<utils::http::RequestBuilder> {
+pub fn loopback_only_request(method: &str, url: &str) -> Result<net::http::RequestBuilder> {
     let after_scheme = url
         .trim_start_matches("https://")
         .trim_start_matches("http://");
@@ -84,10 +65,9 @@ pub fn loopback_only_request(method: &str, url: &str) -> Result<utils::http::Req
         "loopback_only_request called with non-loopback URL '{url}' — \
          disabled cert verification is only safe on the loopback interface"
     );
-    Ok(utils::http::shared()
+    Ok(net::http::shared()
         .request_str(method, url)?
         .insecure(true)
-        // A redirect would carry the loopback bearer and body off-box.
         .follow_redirects(false))
 }
 
@@ -133,16 +113,12 @@ mod tests {
 
     #[test]
     fn get_returns_none_before_install() {
-        // TOKEN may be set by other tests; this test exercises the get() path.
-        // We can't guarantee TOKEN state, but we can call get() and verify the return type.
-        let _ = get(); // must not panic
+        let _ = get();
     }
 
     #[test]
     fn set_for_tests_then_get() {
-        // If TOKEN is not yet set, set_for_tests populates it.
         set_for_tests("test_loopback_token_abc".to_owned());
-        // get() must return Some value (either ours or a prior call's value)
         assert!(get().is_some());
     }
 
@@ -200,7 +176,6 @@ mod tests {
     fn chmod_dir_owner_only_succeeds_on_existing_dir() {
         let dir = tempfile::tempdir().unwrap();
         chmod_dir_owner_only(dir.path()).unwrap();
-        // On Unix, verify the mode is 0700
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;

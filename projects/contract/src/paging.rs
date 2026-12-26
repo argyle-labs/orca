@@ -1,25 +1,7 @@
-//! Shared pagination primitive for every `*.list` verb on the orca surface.
-//!
-//! The hard rule: `list` is thin + fast + paginated; `detail` carries the heavy
-//! per-record data. Every list verb embeds [`PageParams`] in its args and returns
-//! a [`Page<T>`] of thin rows — never an unbounded `Vec`. Clients page by passing
-//! the previous page's `next_cursor` back in.
-//!
-//! The cursor is an **opaque token**: clients must treat it as a blob and only
-//! ever echo it back. Today it encodes a simple offset (uniform for the many
-//! in-memory computed lists); DB-backed hot paths may switch to a keyset cursor
-//! over the record's uuidv7 id later WITHOUT changing this type — that is the
-//! whole point of keeping it opaque.
-//!
-//! Types live here (dep-free: serde + schemars only). clap CLI flags for `limit`
-//! / `cursor` stay in each domain's args struct and map into [`PageParams`].
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Default page size when the caller does not specify `limit`.
 pub const DEFAULT_LIMIT: u32 = 50;
-/// Hard upper bound on page size; larger `limit` values are clamped to this.
 pub const MAX_LIMIT: u32 = 200;
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Default, PartialEq, Eq)]
@@ -41,17 +23,12 @@ pub struct PageParams {
 }
 
 impl PageParams {
-    /// Effective page size: caller's `limit` clamped to `[1, MAX_LIMIT]`, or
-    /// [`DEFAULT_LIMIT`].
     #[must_use]
     pub fn effective_limit(&self) -> usize {
         usize::try_from(self.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT))
             .unwrap_or(usize::MAX)
     }
 
-    /// Decode the opaque cursor into a start offset. An absent or unparseable
-    /// cursor starts at 0 (fail-soft: a garbage cursor yields the first page
-    /// rather than an error, so a stale client never hard-fails a list).
     pub fn start_offset(&self) -> usize {
         self.cursor
             .as_deref()
@@ -81,12 +58,6 @@ pub struct Page<T> {
 }
 
 impl<T> Page<T> {
-    /// Paginate an already-materialised, stably-ordered slice of rows in memory.
-    /// Use for computed lists (catalog joins, loaded-plugin rosters, etc.). For
-    /// large DB-backed tables prefer a keyset query and [`Page::keyset`].
-    ///
-    /// Caller MUST pass rows in a stable, deterministic order so offsets are
-    /// consistent across pages.
     #[must_use]
     pub fn from_slice(all: Vec<T>, params: &PageParams) -> Self {
         let total = u64::try_from(all.len()).unwrap_or(u64::MAX);
@@ -102,10 +73,6 @@ impl<T> Page<T> {
         }
     }
 
-    /// Build a page from rows a caller already fetched via a keyset/limit query.
-    /// `next_cursor` should be the opaque token for the row AFTER the last one
-    /// returned (or `None` if the source is exhausted). `total` is `None` unless
-    /// the source can count cheaply.
     #[must_use]
     pub const fn keyset(items: Vec<T>, next_cursor: Option<String>, total: Option<u64>) -> Self {
         Self {
@@ -116,15 +83,11 @@ impl<T> Page<T> {
     }
 }
 
-/// Encode an offset as an opaque cursor. Base64url of `off:<n>` so the wire form
-/// is not an obviously-mutable integer clients might hand-craft.
 #[must_use]
 pub fn encode_offset_cursor(offset: usize) -> String {
     utils::encoding::base64url_encode(format!("off:{offset}").as_bytes())
 }
 
-/// Decode an opaque offset cursor produced by [`encode_offset_cursor`]. Returns
-/// `None` for anything that does not parse (caller treats that as offset 0).
 #[must_use]
 pub fn decode_offset_cursor(cursor: &str) -> Option<usize> {
     let raw = utils::encoding::base64url_decode(cursor).ok()?;

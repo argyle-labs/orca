@@ -9,15 +9,11 @@ license.workspace = true
 name = "identities"
 path = "src/lib.rs"
 
-# The `identities` domain: WHO exists — user/account storage (mesh-replicated)
-# and the claim-identity mint (stable UUIDv7 per claimed child). Low domain:
-# depends only on db (pool + replication engine) + the derive/replication
-# machinery. Schema (CREATE TABLE) stays in db::apply_schema.
 [dependencies]
 db = { workspace = true, default-features = true }
 derive-resource = { workspace = true }
 macro-runtime = { workspace = true }
-utils = { workspace = true, default-features = true }
+utils = { workspace = true }
 
 anyhow = { workspace = true }
 rusqlite = { workspace = true }
@@ -26,7 +22,7 @@ orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
 contract = { workspace = true }
-db = { workspace = true, default-features = true, features = ["test-util"] }
+db = { workspace = true, features = ["test-util"] }
 replicate = { workspace = true }
 
 [lints]

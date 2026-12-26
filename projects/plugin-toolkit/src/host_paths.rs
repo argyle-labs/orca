@@ -1,15 +1,5 @@
-//! Host directory roots a plugin may manage, and paths kept inside them.
-//!
-//! A root is accepted only when it is absolute, has no `.` or `..`, is an
-//! existing directory whose canonical path is the path as given (no symlinked
-//! component can redirect it later), and sits strictly inside one of the
-//! allowed parents: [`DEFAULT_ALLOWED_PARENTS`] or the plugin's own list.
-//! Stored roots are re-checked on read with [`valid_roots`], which drops and
-//! reports any that no longer pass.
-
 use std::path::{Component, Path, PathBuf};
 
-/// Parents a managed root may sit inside by default.
 pub const DEFAULT_ALLOWED_PARENTS: &[&str] = &["/opt", "/srv", "/mnt", "/home", "/data", "/media"];
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -41,9 +31,6 @@ fn lexically_clean(path: &Path, raw: &str) -> bool {
         && !raw.split('/').any(|seg| seg == "." || seg == "..")
 }
 
-/// `root`, canonical, when it is a directory strictly inside one of
-/// `allowed` (each canonicalized; missing ones are skipped) and reached
-/// through no symlink. `kind` names the setting in errors.
 pub fn validate_root(kind: &str, root: &str, allowed: &[&Path]) -> Result<PathBuf, RootError> {
     let e = || (kind.to_owned(), root.to_owned());
     let path = Path::new(root);
@@ -93,7 +80,6 @@ pub fn validate_root(kind: &str, root: &str, allowed: &[&Path]) -> Result<PathBu
     Ok(canonical)
 }
 
-/// [`DEFAULT_ALLOWED_PARENTS`] followed by `extra`.
 pub fn allowed_parents(extra: &[PathBuf]) -> Vec<PathBuf> {
     DEFAULT_ALLOWED_PARENTS
         .iter()
@@ -102,8 +88,6 @@ pub fn allowed_parents(extra: &[PathBuf]) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The roots among `roots` that pass [`validate_root`], with the errors of
-/// those that do not.
 #[must_use]
 pub fn valid_roots(
     kind: &str,
@@ -121,8 +105,6 @@ pub fn valid_roots(
     (ok, bad)
 }
 
-/// `dir`, canonical, when it is an absolute directory without `..` strictly
-/// inside one of `roots` (each canonicalized).
 #[must_use]
 pub fn canonical_in_roots(dir: &str, roots: &[String]) -> Option<PathBuf> {
     let path = Path::new(dir);

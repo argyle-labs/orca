@@ -1,9 +1,3 @@
-//! GraphQL SDL + operations document scanner. Parses `.graphql` files into
-//! a structured [`GraphQlInfo`].
-//!
-//! These types describe the parsed schema shape and are not persisted —
-//! they're returned directly to namespace.spec.graphql.detail callers.
-
 use anyhow::Result;
 use graphql_parser::query::Type as GqlType;
 use schemars::JsonSchema;
@@ -105,8 +99,6 @@ fn map_operation(f: &graphql_parser::schema::Field<'_, String>) -> GraphQlOperat
     }
 }
 
-/// Parse a GraphQL **operations document** (named queries/mutations/subscriptions with selection
-/// sets) into `GraphQlInfo`. Used for client operation files like `acme-shopify-client.graphql`.
 pub fn parse_graphql_operations(repo: &str, src: &str) -> Result<GraphQlInfo> {
     use graphql_parser::query::{Definition, OperationDefinition, parse_query};
 
@@ -185,9 +177,6 @@ pub fn parse_graphql_operations(repo: &str, src: &str) -> Result<GraphQlInfo> {
     })
 }
 
-/// Parse a GraphQL SDL string into a structured `GraphQlInfo`.
-/// Auto-detects format: schema SDL vs operation document. Falls back to
-/// operation parsing if SDL parse fails or has no type defs.
 pub fn parse_graphql_sdl(repo: &str, sdl: &str) -> Result<GraphQlInfo> {
     use graphql_parser::schema::{Definition, TypeDefinition, parse_schema};
 
@@ -315,7 +304,6 @@ mod tests {
         assert!(single_user.args[0].required);
 
         let user_list = info.queries.iter().find(|o| o.name == "users").unwrap();
-        // NonNull list of NonNull strings: outer type renders as "[User]" (NonNull peels into list).
         assert_eq!(user_list.returns, "[User]");
 
         let mutation = &info.mutations[0];
@@ -389,7 +377,6 @@ mod tests {
 
     #[test]
     fn parse_graphql_sdl_falls_back_to_operations_when_schema_parse_fails() {
-        // Operations-only document — schema parser typically rejects this.
         let src = "query Foo { x }";
         let info = parse_graphql_sdl("r", src).unwrap();
         assert_eq!(info.queries.len(), 1);

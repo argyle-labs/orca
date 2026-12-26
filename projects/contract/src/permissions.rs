@@ -1,18 +1,3 @@
-//! Cross-crate share-permission introspection types and provider registry.
-//!
-//! A permissions provider exposes how to read a filesystem path's permissions
-//! and enumerate its reference peers (sibling shares) — the raw material the
-//! write-denied share repair uses to *detect what comparable shares are doing*
-//! and present a candidate mode to confirm, rather than ever guessing.
-//!
-//! Introspection is a plugin-exposable capability: a filesystem plugin (unraid,
-//! and later others) registers a [`PermissionsProvider`] so the host that serves
-//! a share owns the answer for its own filesystem. Core ships a default POSIX
-//! provider (registered natively by the daemon) so the capability works before
-//! any plugin loads. Providers register either in-process or, for a subprocess
-//! plugin, via the [`register_from_def`] JSON proxy the plugin-loader installs
-//! for `domain = "permissions"` — the same shape the `diagnostics` domain uses.
-
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 use utils::json::JsonRpcValue;
 use utils::op_wire::{encode_reply, op_error};
@@ -49,22 +34,14 @@ pub struct PermCandidate {
 }
 
 pub trait PermissionsProvider: Send + Sync {
-    /// Registry name (e.g. `"posix"`, `"unraid"`). The default fallback is named
-    /// `"posix"` and is always tried last.
     fn name(&self) -> &str;
-    /// Read `path`'s current permissions, or `None` if this provider does not own
-    /// / cannot read it.
     fn read(&self, path: &str) -> BoxFuture<'_, Option<PermInfo>>;
-    /// Enumerate the reference peers of `path` (its sibling shares) with their
-    /// permissions — the raw material for candidate detection.
     fn reference_peers(&self, path: &str) -> BoxFuture<'_, Vec<(String, PermInfo)>>;
 }
 
 static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn PermissionsProvider>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
-/// Register a permissions provider (replace-in-place by name, mirroring the
-/// storage/diagnostics registries so a plugin reload doesn't duplicate it).
 pub fn register_provider(provider: Arc<dyn PermissionsProvider>) {
     let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let name = provider.name().to_owned();
@@ -75,7 +52,6 @@ pub fn register_provider(provider: Arc<dyn PermissionsProvider>) {
     }
 }
 
-/// Snapshot of every registered provider.
 pub fn providers() -> Vec<Arc<dyn PermissionsProvider>> {
     GLOBAL
         .read()
@@ -83,8 +59,6 @@ pub fn providers() -> Vec<Arc<dyn PermissionsProvider>> {
         .clone()
 }
 
-/// Deregister the provider named `name` (on plugin unload). Returns whether one
-/// was removed.
 pub fn deregister_provider(name: &str) -> bool {
     let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
@@ -92,10 +66,6 @@ pub fn deregister_provider(name: &str) -> bool {
     before != g.len()
 }
 
-/// Resolve the provider that owns `path` and its current perms: try every
-/// registered provider except the `"posix"` fallback first (a specific plugin,
-/// e.g. unraid, owns its filesystem), then the fallback. The first whose `read`
-/// returns `Some` owns the path.
 async fn resolve(path: &str) -> Option<(Arc<dyn PermissionsProvider>, PermInfo)> {
     let all = providers();
     for specific in all.iter().filter(|p| p.name() != "posix") {
@@ -111,7 +81,6 @@ async fn resolve(path: &str) -> Option<(Arc<dyn PermissionsProvider>, PermInfo)>
     None
 }
 
-/// Read a path's current permissions via its owning provider.
 pub async fn read(path: &str) -> Option<PermInfo> {
     resolve(path).await.map(|(_, info)| info)
 }
@@ -133,7 +102,7 @@ pub fn rank_candidates(
     let mut by_mode: BTreeMap<u32, Vec<String>> = BTreeMap::new();
     for (peer_path, info) in peers {
         if Some(info.mode) == current_mode {
-            continue; // a peer that already matches the target is not a suggestion
+            continue;
         }
         by_mode.entry(info.mode).or_default().push(peer_path);
     }
@@ -142,7 +111,7 @@ pub fn rank_candidates(
         .map(|(mode, mut paths)| {
             paths.sort();
             let count = paths.len();
-            paths.truncate(3); // a few examples for auditability
+            paths.truncate(3);
             PermCandidate {
                 mode,
                 count,
@@ -171,8 +140,6 @@ pub struct OwnerCandidate {
     pub sample_paths: Vec<String>,
 }
 
-/// Owner candidates for `path`, ranked by evidence. Empty when the path cannot
-/// be read or every peer already agrees with it.
 pub async fn detect_owner_candidates(path: &str) -> Vec<OwnerCandidate> {
     let Some((provider, current)) = resolve(path).await else {
         return Vec::new();
@@ -181,8 +148,6 @@ pub async fn detect_owner_candidates(path: &str) -> Vec<OwnerCandidate> {
     rank_owner_candidates(peers, Some((current.uid, current.gid)))
 }
 
-/// Pure ranking core for owners — the [`rank_candidates`] shape, keyed on
-/// `(uid, gid)`. Split out so it is unit-testable without a filesystem.
 #[must_use]
 pub fn rank_owner_candidates(
     peers: Vec<(String, PermInfo)>,
@@ -192,7 +157,7 @@ pub fn rank_owner_candidates(
     let mut by_owner: BTreeMap<(u32, u32), Vec<String>> = BTreeMap::new();
     for (peer_path, info) in peers {
         if Some((info.uid, info.gid)) == current_owner {
-            continue; // a peer that already matches the target is not a suggestion
+            continue;
         }
         by_owner
             .entry((info.uid, info.gid))
@@ -221,15 +186,9 @@ pub fn rank_owner_candidates(
     candidates
 }
 
-// ── plugin proxy boundary (mirrors `diagnostics`) ─────────────────────────────
-
-/// Operation names the [`PermissionsProxy`] invokes across the FFI boundary. The
-/// plugin exposes tools `"{invoke_prefix}.{READ_OP|REFERENCE_PEERS_OP}"`.
 pub const READ_OP: &str = "read";
 pub const REFERENCE_PEERS_OP: &str = "reference_peers";
 
-/// Plugin-side dispatch: answer a proxied permissions op by calling the typed
-/// [`PermissionsProvider`]. Both ops take the target path as a bare JSON string.
 pub async fn dispatch_op(
     provider: &dyn PermissionsProvider,
     op: &str,
@@ -250,10 +209,6 @@ pub async fn dispatch_op(
     }
 }
 
-/// The erased-invoke thunk a loaded plugin exposes; args/results carried as
-/// `serde_json::Value`, keeping `contract` free of any ABI/loader dependency.
-///
-/// Host-side loaded-plugin proxy — in-process only; a thin build links no tokio.
 #[cfg(feature = "in-process")]
 pub type InvokeThunk = Arc<
     dyn Fn(
@@ -266,18 +221,12 @@ pub type InvokeThunk = Arc<
         + 'static,
 >;
 
-/// Build and register a [`PermissionsProvider`] from a plugin backend descriptor
-/// plus an [`InvokeThunk`]. The plugin-loader calls this for `domain =
-/// "permissions"`.
 #[cfg(feature = "in-process")]
 pub fn register_from_def(name: String, invoke: InvokeThunk) -> anyhow::Result<()> {
     register_provider(Arc::new(PermissionsProxy { name, invoke }));
     Ok(())
 }
 
-/// A [`PermissionsProvider`] backed by a subprocess plugin reached over the
-/// JSON-proxy FFI boundary. Each op offloads the synchronous [`InvokeThunk`] onto
-/// `spawn_blocking` and (de)serializes JSON at the seam.
 #[cfg(feature = "in-process")]
 struct PermissionsProxy {
     name: String,
@@ -349,7 +298,7 @@ mod tests {
             peer("/mnt/user/media", 0o777),
             peer("/mnt/user/downloads", 0o777),
             peer("/mnt/user/appdata", 0o770),
-            peer("/mnt/user/isos", 0o775), // == current: dropped
+            peer("/mnt/user/isos", 0o775),
         ];
         let got = rank_candidates(peers, Some(0o775));
         assert_eq!(got.len(), 2);
@@ -377,29 +326,22 @@ mod tests {
         assert_eq!(got[0].sample_paths, vec!["/a", "/b", "/c"]);
     }
 
-    // ── owner candidates (#620) ────────────────────────────────────────────
-
     fn pi(mode: u32, uid: u32, gid: u32) -> PermInfo {
         PermInfo { mode, uid, gid }
     }
 
     #[test]
     fn owner_drift_is_detected_even_when_every_mode_is_correct() {
-        // The measured shape of #620: modes agree everywhere, one path's owner
-        // does not, and that alone made prune fail on all 107 snapshots.
         let peers = vec![
             ("/mnt/user/pbs/ct/101".to_owned(), pi(0o755, 34, 34)),
             ("/mnt/user/pbs/ct/102".to_owned(), pi(0o755, 34, 34)),
             ("/mnt/user/pbs/vm/103".to_owned(), pi(0o755, 34, 34)),
         ];
-        // Target: same mode, wrong owner.
         let out = rank_owner_candidates(peers.clone(), Some((99, 100)));
         assert_eq!(out.len(), 1);
         assert_eq!((out[0].uid, out[0].gid), (34, 34));
         assert_eq!(out[0].count, 3);
 
-        // Mode-based detection sees nothing wrong here — which is precisely why
-        // ownership needs its own signal.
         assert!(rank_candidates(peers, Some(0o755)).is_empty());
     }
 
@@ -427,8 +369,6 @@ mod tests {
 
     #[test]
     fn uid_and_gid_are_ranked_as_one_owner_not_two_axes() {
-        // 34:34 and 34:100 are different owners; collapsing on uid alone would
-        // suggest a gid the peers never actually use.
         let peers = vec![
             ("/a".to_owned(), pi(0o755, 34, 34)),
             ("/b".to_owned(), pi(0o755, 34, 100)),

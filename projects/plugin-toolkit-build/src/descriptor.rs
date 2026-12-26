@@ -7,7 +7,6 @@ use anyhow::{Context, Result};
 const SPEC_SUFFIXES: &[&str] = &[".openapi.json", ".openapi.yaml", ".openapi.yml"];
 const METHODS: &[&str] = &["get", "post", "put", "delete", "patch"];
 
-/// One emitted operation, pre-rendered to Rust-source-ready strings.
 struct Descriptor {
     name: String,
     description: String,
@@ -22,11 +21,10 @@ struct Descriptor {
 
 struct Param {
     name: String,
-    loc: &'static str, // "Path" | "Query" | "Body" | "Header"
+    loc: &'static str,
     required: bool,
 }
 
-/// Generate `<out_dir>/<flavor>_descriptors.rs` from `<specs_dir>/<flavor>.openapi.*`.
 pub fn generate(specs_dir: &Path, out_dir: &Path, flavor: &str) -> Result<()> {
     crate::cargo_out::rerun_if_changed(specs_dir)?;
     let spec_path = find_spec(specs_dir, flavor)
@@ -37,7 +35,7 @@ pub fn generate(specs_dir: &Path, out_dir: &Path, flavor: &str) -> Result<()> {
     let spec: OpenApiDoc = if raw.trim_start().starts_with('{') {
         serde_json::from_str(&raw).with_context(|| format!("parse {flavor} as JSON"))?
     } else {
-        utils::yaml::from_str(&raw).with_context(|| format!("parse {flavor} as YAML"))?
+        wire::yaml::from_str(&raw).with_context(|| format!("parse {flavor} as YAML"))?
     };
 
     let defs = spec
@@ -65,7 +63,6 @@ fn find_spec(specs_dir: &Path, flavor: &str) -> Option<std::path::PathBuf> {
         .find(|p| p.exists())
 }
 
-/// Walk every path/method operation into a [`Descriptor`].
 fn collect(spec: &OpenApiDoc, flavor: &str) -> Vec<Descriptor> {
     let mut out = Vec::new();
     let Some(paths) = spec.get("paths").and_then(OpenApiDoc::as_object) else {
@@ -76,7 +73,6 @@ fn collect(spec: &OpenApiDoc, flavor: &str) -> Vec<Descriptor> {
         let Some(item) = item.as_object() else {
             continue;
         };
-        // Path-level params apply to every method on the path.
         let shared_params = item.get("parameters").cloned().unwrap_or(OpenApiDoc::Null);
         for &method in METHODS {
             let Some(op) = item.get(method) else { continue };
@@ -246,7 +242,6 @@ fn with_description(mut schema: OpenApiDoc, desc: Option<&OpenApiDoc>) -> OpenAp
     schema
 }
 
-/// The `application/json` schema of an operation's request body, if any.
 fn request_body_schema(op: &OpenApiDoc) -> Option<&OpenApiDoc> {
     op.get("requestBody")?
         .get("content")?
@@ -254,8 +249,6 @@ fn request_body_schema(op: &OpenApiDoc) -> Option<&OpenApiDoc> {
         .get("schema")
 }
 
-/// The `application/json` schema of the first successful (2xx) or `default`
-/// response, if any.
 fn response_schema(op: &OpenApiDoc) -> Option<OpenApiDoc> {
     let responses = op.get("responses")?.as_object()?;
     let pick = responses
@@ -269,7 +262,6 @@ fn response_schema(op: &OpenApiDoc) -> Option<OpenApiDoc> {
         .cloned()
 }
 
-/// `{flavor}.{operation_id}` — deduped, sanitized to a valid tool-name tail.
 fn tool_name(
     flavor: &str,
     method: &str,
@@ -292,8 +284,6 @@ fn tool_name(
     name
 }
 
-/// Derive a name from method + path when there is no operationId:
-/// `GET /nodes/{node}/status` → `get_nodes_node_status`.
 fn derive_name(method: &str, path: &str) -> String {
     let mut s = method.to_ascii_lowercase();
     for seg in path.split('/').filter(|s| !s.is_empty()) {
@@ -318,9 +308,6 @@ fn sanitize(s: &str) -> String {
     out.trim_matches('_').to_owned()
 }
 
-/// Render the descriptor table to Rust source. Schemas are embedded as
-/// Rust-escaped string literals (via `{:?}`) so any JSON — quotes, backslashes,
-/// unicode — round-trips without a raw-string-fence collision.
 fn emit(descriptors: &[Descriptor], defs: &OpenApiDoc, flavor: &str) -> Result<String> {
     let module = flavor.to_ascii_uppercase();
     let mut s = String::new();
@@ -357,7 +344,6 @@ fn emit(descriptors: &[Descriptor], defs: &OpenApiDoc, flavor: &str) -> Result<S
     }
     s.push_str("];\n\n");
 
-    // Shared component-schema pool, compact JSON in one string literal.
     let defs_json = serde_json::to_string(defs)?;
     writeln!(s, "pub static {module}_DEFS: &str = {defs_json:?};\n")?;
     writeln!(
@@ -433,7 +419,6 @@ mod tests {
                 .any(|p| p.name == "node" && p.loc == "Path" && p.required)
         );
         assert!(get.output_schema.contains("$ref"));
-        // Input schema always carries `endpoint`.
         assert!(get.input_schema.contains("endpoint"));
     }
 

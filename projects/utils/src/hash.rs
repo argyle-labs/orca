@@ -6,8 +6,6 @@ use std::path::Path;
 
 const READ_BUF: usize = 64 * 1024;
 
-/// Raw 32-byte SHA-256 digest of `bytes`. Use when downstream code needs
-/// the digest bytes themselves (signing, comparing against an array).
 #[must_use]
 pub fn sha256(bytes: &[u8]) -> [u8; 32] {
     let mut h = Sha256::new();
@@ -15,15 +13,11 @@ pub fn sha256(bytes: &[u8]) -> [u8; 32] {
     h.finalize().into()
 }
 
-/// Lowercase-hex SHA-256 of `bytes` (64 chars). The default for storing in
-/// the DB, comparing against external checksums, or printing.
 #[must_use]
 pub fn sha256_hex(bytes: &[u8]) -> String {
     hex_encode(&sha256(bytes))
 }
 
-/// Lowercase-hex SHA-256 of the file at `path`, streamed through a 64 KiB
-/// buffer — safe for arbitrarily large files.
 pub fn sha256_file(path: &Path) -> Result<String> {
     let mut h = Sha256::new();
     let f = File::open(path).with_context(|| format!("open {}", path.display()))?;
@@ -75,8 +69,6 @@ pub fn hmac_sha256_hex_matches(key: &[u8], message: &[u8], expected_hex: &str) -
         ))
 }
 
-/// Lowercase-hex encode a byte slice. Exposed so callers needing only the
-/// hex step (e.g. random-token serialization) don't reinvent it.
 #[must_use]
 pub fn hex_encode(b: &[u8]) -> String {
     b.iter()
@@ -90,7 +82,6 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
-    // sha256("hello") = 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
     const HELLO_SHA256_HEX: &str =
         "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
 

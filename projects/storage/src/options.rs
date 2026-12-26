@@ -1,17 +1,3 @@
-//! Generic mount-option **mechanics** — zero fstype grammar.
-//!
-//! Every network-share backend (nfs, smb, …) tokenizes a comma-separated option
-//! string, threads unknown-but-legal options through untouched, and joins a token
-//! list back into an option string. Those are the same three mechanical moves for
-//! every backend; only the *values* (which keys are known, which defaults form a
-//! safety floor) are grammar the owning plugin holds. This module supplies the
-//! mechanics so each backend stops hand-rolling its own copy — the backend still
-//! owns every fstype-specific value it passes in.
-//!
-//! Nothing here names `nfs`, `cifs`, a version, a port, or an option key: a
-//! caller supplies its own keys/defaults. Kept free of any reactor/transport
-//! dependency so a thin plugin links it.
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MountOpt<'a> {
     pub key: &'a str,
@@ -41,18 +27,6 @@ pub fn option_present(parts: &[String], key: &str) -> bool {
         .any(|p| p == key || p.split('=').next() == Some(key))
 }
 
-/// Apply a **safety floor** to an already-rendered option token list, in place.
-///
-/// Mechanism only — the *values* are the caller's grammar:
-/// - If **any** key in `skip_if_present` is already in `parts`, do nothing (an
-///   explicit opt-out was declared, so the floor must not fight it).
-/// - Otherwise, for each `(key, token)` in `defaults`, push `token` when `key`
-///   is absent from `parts`. Idempotent: a default the operator already declared
-///   is never duplicated.
-///
-/// `defaults` are `(bare-key, full-token)` pairs — e.g. `("timeo", "timeo=50")`
-/// so presence is tested by the bare key while the full token is what gets
-/// pushed. `parts` order is preserved and pushed defaults keep the given order.
 pub fn apply_option_floor(
     parts: &mut Vec<String>,
     defaults: &[(&str, &str)],
@@ -74,14 +48,11 @@ pub struct OptionBuilder {
 }
 
 impl OptionBuilder {
-    /// A new, empty builder.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Append an option: a `key=value` pair when `v` is `Some`, or a bare `key`
-    /// flag when `v` is `None`.
     pub fn opt(&mut self, k: &str, v: Option<&str>) -> &mut Self {
         match v {
             Some(v) => self.parts.push(format!("{k}={v}")),
@@ -90,7 +61,6 @@ impl OptionBuilder {
         self
     }
 
-    /// Append a bare flag `name` only when `on` is true.
     pub fn flag(&mut self, name: &str, on: bool) -> &mut Self {
         if on {
             self.parts.push(name.to_owned());
@@ -98,14 +68,11 @@ impl OptionBuilder {
         self
     }
 
-    /// Append passthrough tokens verbatim, in order (unknown-but-legal options a
-    /// backend preserved during parsing).
     pub fn extra(&mut self, items: Vec<String>) -> &mut Self {
         self.parts.extend(items);
         self
     }
 
-    /// Consume the builder and join its tokens with `,`.
     #[must_use]
     pub fn finish(self) -> String {
         self.parts.join(",")
@@ -179,7 +146,6 @@ mod tests {
             &[("soft", "soft"), ("timeo", "timeo=50")],
             &["hard"],
         );
-        // `hard` present → floor is a no-op.
         assert_eq!(parts, vec!["vers=4.2".to_owned(), "hard".to_owned()]);
     }
 
@@ -196,7 +162,6 @@ mod tests {
             ],
             &["hard"],
         );
-        // `timeo` already declared → not re-added; the rest are appended in order.
         assert_eq!(
             parts,
             vec![

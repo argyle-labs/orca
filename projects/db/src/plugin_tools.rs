@@ -1,5 +1,3 @@
-//! Plugin-declared tool registry — what the MCP layer surfaces to LLMs as plugin-owned tools.
-
 use anyhow::{Result, anyhow};
 use rusqlite::{Connection, OptionalExtension};
 
@@ -10,15 +8,12 @@ pub struct PluginToolRow {
     pub name: String,
     pub fq_name: String,
     pub description: String,
-    /// Raw JSON Schema text describing the tool's input arguments.
     pub input_schema: String,
-    /// "general" | "sensitive"
     pub sensitivity: String,
     pub declared_at: String,
     pub tool_id: Option<String>,
 }
 
-/// `(fq_name, description, input_schema, sensitivity, tool_id)` as declared by a plugin manifest.
 pub type PluginToolDecl = (String, String, String, String, Option<String>);
 
 #[must_use]
@@ -140,9 +135,6 @@ pub fn replace(conn: &mut Connection, plugin_id: &str, tools: &[PluginToolDecl])
     Ok(())
 }
 
-/// Returns the `plugin_id` that currently owns `fq_name` if it's owned by
-/// someone other than `self_plugin_id`. We just deleted self's rows in
-/// `replace`, so any survivor is by definition a different plugin.
 fn collision_owner(
     conn: &Connection,
     fq_name: &str,
@@ -159,7 +151,6 @@ fn collision_owner(
     Ok(owner)
 }
 
-/// List all tools declared by a single plugin.
 pub fn list(conn: &Connection, plugin_id: &str) -> Result<Vec<PluginToolRow>> {
     let mut stmt = conn.prepare(
         "SELECT plugin_id, plugin_namespace, name, fq_name, description, input_schema, sensitivity, declared_at, tool_id
@@ -169,8 +160,6 @@ pub fn list(conn: &Connection, plugin_id: &str) -> Result<Vec<PluginToolRow>> {
     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
 }
 
-/// List every tool across every plugin — what the MCP registry needs to
-/// surface plugin tools to LLMs.
 pub fn list_all(conn: &Connection) -> Result<Vec<PluginToolRow>> {
     let mut stmt = conn.prepare(
         "SELECT plugin_id, plugin_namespace, name, fq_name, description, input_schema, sensitivity, declared_at, tool_id
@@ -180,7 +169,6 @@ pub fn list_all(conn: &Connection) -> Result<Vec<PluginToolRow>> {
     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
 }
 
-/// Look up a single tool by its fully-qualified name (`<plugin_namespace>.<name>`).
 pub fn get(conn: &Connection, fq_name: &str) -> Result<Option<PluginToolRow>> {
     let mut stmt = conn.prepare(
         "SELECT plugin_id, plugin_namespace, name, fq_name, description, input_schema, sensitivity, declared_at, tool_id
@@ -263,10 +251,8 @@ mod tests {
         let (fq, owner) = is_namespace_collision(&err).expect("typed collision");
         assert_eq!(fq, "arr.list");
         assert_eq!(owner, "sonarr-alpha");
-        // Original owner's row is preserved.
         let row = get(&conn, "arr.list").unwrap().unwrap();
         assert_eq!(row.plugin_id, "sonarr-alpha");
-        // Loser's other rows weren't half-written.
         assert!(list(&conn, "sonarr-echo").unwrap().is_empty());
     }
 

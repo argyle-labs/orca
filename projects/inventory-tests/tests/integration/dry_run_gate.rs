@@ -1,16 +1,5 @@
-//! Conformance tests for the dry-run gate — execute by default, `dryRun`
-//! opt-in (orca#636, #877).
-//!
-//! These live here, not in `dispatch`, for a reason worth stating: `dispatch`'s
-//! own test binary links no buckets, so `execute_gated_names()` is EMPTY there
-//! and any assertion iterating it passes vacuously. This crate links every
-//! bucket, so the assertions below run against the real registry.
-
 use dispatch::ToolRegistration;
 
-/// The gate is useless if nothing is gated. This guards against the exact
-/// failure mode that made the dispatch-level tests meaningless: a conformance
-/// suite that iterates an empty set and reports success.
 #[test]
 fn the_gated_set_is_not_empty() {
     let gated = dispatch::execute_gated_names();
@@ -22,9 +11,6 @@ fn the_gated_set_is_not_empty() {
     );
 }
 
-/// The destructive backup verbs must be gated. `backup.restore` overwrites live
-/// app data in place, `backup.run` writes to datastores — neither should ever
-/// apply on an un-opted-in call.
 #[test]
 fn destructive_backup_verbs_are_gated() {
     let gated = dispatch::execute_gated_names();
@@ -53,8 +39,6 @@ fn profile_is_a_gated_admin_write_and_privilege_audit_is_a_read() {
     );
 }
 
-/// The fleet publish audit only reads container ports, but the list maps the
-/// fleet's exposed surface, so it requires `read` and is never gated.
 #[test]
 fn publish_audit_is_an_ungated_read() {
     let tool = "container.publish.audit";
@@ -63,8 +47,6 @@ fn publish_audit_is_an_ungated_read() {
     assert_eq!(dispatch::required_role(tool), Some("read"));
 }
 
-/// The loopback-upstream audit reads the same instance routes as
-/// `service.instance.list` and `detail`, so it requires the same role.
 #[test]
 fn service_instance_audit_is_an_ungated_read() {
     let tool = "service.instance.audit";
@@ -103,8 +85,6 @@ fn cron_verbs_are_admin_and_only_update_is_gated() {
     assert!(!gated.contains(&"system.cron.diff"));
 }
 
-/// `model.backends_check` only probes reachability, so it is a read; it needs
-/// the `read` role because it lists every configured backend endpoint.
 #[test]
 fn model_backends_check_is_an_ungated_read() {
     assert!(!dispatch::execute_gated_names().contains(&"model.backends_check"));
@@ -115,8 +95,6 @@ fn model_backends_check_is_an_ungated_read() {
     );
 }
 
-/// Core verbs a non-admin `can_mutate` caller may invoke. `data_mutation` is
-/// opt-in, so anything else that writes stays admin-only.
 const ALLOWED_DATA_MUTATIONS: &[&str] = &[
     "backup.check",
     "backup.restore",
@@ -125,8 +103,6 @@ const ALLOWED_DATA_MUTATIONS: &[&str] = &[
     "storage.share.repair-permissions",
 ];
 
-/// A verb that applies changes must be restricted in WHO may call it — its
-/// default execute and its dry run alike.
 #[test]
 fn every_gated_verb_is_at_least_admin() {
     for name in dispatch::execute_gated_names() {
@@ -164,19 +140,6 @@ fn only_allowed_verbs_are_data_mutations() {
     }
 }
 
-/// The gate injects `dryRun` and the deprecated `execute` into a gated verb's
-/// advertised schema and strips both before typed deserialization. A verb
-/// declaring its OWN field of either name would have it silently swallowed, so
-/// fail loudly at test time instead.
-///
-/// `system.update`, `plugin.update` and `storage.share.repair-permissions` are
-/// deliberately NOT `execute_gated`: each already implements dry-run by default
-/// and returns a richer answer than `ExecutionPlan::generic` could, so gating
-/// them would replace a real plan with an empty one. They still spell the
-/// opt-in `execute`. `plugin.create` gates only `action=install` itself, since
-/// `invoke` reaches plugin reads and plugins that gate their own verbs. `storage.mount.create`'s `force` is NOT a dry-run gate at
-/// all — it overrides the multi-mount collision guard, a different concept that
-/// must not be folded into this one.
 #[test]
 fn no_gated_verb_declares_its_own_gate_field() {
     let gated = dispatch::execute_gated_names();
@@ -199,8 +162,6 @@ fn no_gated_verb_declares_its_own_gate_field() {
     }
 }
 
-/// Every gated verb advertises `dryRun`, so callers can discover it from the
-/// schema rather than from documentation or source.
 #[test]
 fn every_gated_verb_advertises_the_opt_in() {
     let gated = dispatch::execute_gated_names();
@@ -218,19 +179,11 @@ fn every_gated_verb_advertises_the_opt_in() {
     }
 }
 
-/// A gated verb invoked with `dryRun: true` must change nothing and say what
-/// it would have done.
-///
-/// The schema assertions above prove the gate is advertised; only this proves
-/// it is enforced. They are different claims, and the first passing while the
-/// second failed is precisely how a gate becomes decorative.
 #[tokio::test]
 async fn a_gated_verb_called_with_dry_run_returns_a_plan_and_applies_nothing() {
     let cfg = std::sync::Arc::new(contract::config::Config::sandboxed());
     let ctx = contract::ToolCtx::new(cfg);
 
-    // `config.delete` is representative: write-shaped, no bespoke dry-run, and
-    // harmless to plan against a row that does not exist.
     let out = dispatch::dispatch(
         "config.delete",
         serde_json::json!({ "noun": "orca-gate-probe", "name": "no-such-row", "dryRun": true }),
@@ -249,8 +202,6 @@ async fn a_gated_verb_called_with_dry_run_returns_a_plan_and_applies_nothing() {
         out.get("removed").is_none(),
         "the verb body must not have run: {out}"
     );
-    // Honest about what it does NOT know: an empty change list is not a claim
-    // that nothing would change.
     assert_eq!(out["detailed"], serde_json::json!(false));
     assert!(
         out["howToExecute"]
@@ -261,8 +212,6 @@ async fn a_gated_verb_called_with_dry_run_returns_a_plan_and_applies_nothing() {
     );
 }
 
-/// Every gated verb on the CLI offers `--dry-run` to plan, applies on a bare
-/// call, and still accepts `--execute` as a hidden no-op.
 #[test]
 fn every_gated_verb_offers_dry_run_on_the_cli() {
     let root = dispatch::cli::build_root(clap::Command::new("orca"));
@@ -270,7 +219,6 @@ fn every_gated_verb_offers_dry_run_on_the_cli() {
     let mut checked = 0usize;
     for name in dispatch::execute_gated_names() {
         let Some(cmd) = find_leaf(&root, name) else {
-            // Not every tool is on the CLI tree (plugin verbs, aliases).
             continue;
         };
         let dry_run = cmd
@@ -288,8 +236,6 @@ fn every_gated_verb_offers_dry_run_on_the_cli() {
     assert!(checked > 0, "no gated verbs were reachable on the CLI tree");
 }
 
-/// The flag the CLI run path reads: `--dry-run` plans, a bare call or
-/// `--execute` applies.
 #[test]
 fn the_dry_run_flag_selects_the_plan_and_execute_does_not() {
     let root = dispatch::cli::build_root(clap::Command::new("orca"));
@@ -349,7 +295,6 @@ fn every_dry_run_aware_verb_offers_dry_run_on_the_cli() {
     }
 }
 
-/// Walk `domain.sub.verb` down the command tree.
 fn find_leaf<'a>(root: &'a clap::Command, tool: &str) -> Option<&'a clap::Command> {
     let mut cur = root;
     for seg in tool.split('.') {
@@ -397,9 +342,6 @@ fn the_plugin_manifest_carries_each_tools_policy() {
     }
 }
 
-/// Dry-run-aware tools that forward no apply opt-in a pre-`dryRun` peer could
-/// act on, so they need no `dry_run_neutralize` hook. Adding a name here is a
-/// claim that a peer ignoring `dryRun` still changes nothing.
 const AWARE_WITHOUT_NEUTRALIZE: &[&str] = &[
     "config.source.apply",
     "rollout.control",
@@ -410,8 +352,6 @@ const AWARE_WITHOUT_NEUTRALIZE: &[&str] = &[
     "storage.quota.enforce",
 ];
 
-/// A dry-run-aware tool runs its own body under a dry run, so a peer that
-/// predates `dryRun` would apply unless the forwarded args are neutralized.
 #[test]
 fn every_dry_run_aware_tool_neutralizes_its_forwarded_args() {
     let aware = dispatch::dry_run_aware_names();

@@ -1,10 +1,3 @@
-//! Owner of each locally saved schedule row, bound to the row's exact payload.
-//!
-//! LOCAL ONLY — never register this table for replication. A schedule row that
-//! arrives over the mesh or a restore has no matching entry here (or a digest
-//! that no longer matches), so the scheduler refuses it until it is re-saved
-//! locally by a verified caller.
-
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 

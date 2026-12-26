@@ -8,8 +8,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use dispatch::openapi::OpenApiToolRegistration;
 use serde_json::Value;
 
-/// Every schema in the surface, paired with a human-readable origin so a
-/// failure names the tool and side (args/output) that carries the offender.
 fn all_schemas() -> Vec<(String, Value)> {
     let mut out = Vec::new();
     for entry in inventory::iter::<OpenApiToolRegistration> {
@@ -19,7 +17,6 @@ fn all_schemas() -> Vec<(String, Value)> {
     out
 }
 
-/// Walk every `properties` map in a schema tree, invoking `f(property_name)`.
 fn walk_properties(v: &Value, f: &mut impl FnMut(&str)) {
     match v {
         Value::Object(map) => {
@@ -124,8 +121,6 @@ const SNAKE_CASE_ORIGINS: &[(&str, &str)] = &[
     ),
 ];
 
-/// An allowlist entry that names no schema is stale and would silently excuse
-/// a future tool that reuses the name.
 #[test]
 fn every_snake_case_origin_names_a_real_schema() {
     let origins: Vec<String> = all_schemas().into_iter().map(|(o, _)| o).collect();
@@ -137,10 +132,6 @@ fn every_snake_case_origin_names_a_real_schema() {
     }
 }
 
-/// The whole tool surface is camelCase on the wire. A property name holding an
-/// underscore means some type on the path lost its
-/// `#[serde(rename_all = "camelCase")]`, which silently splits the API's
-/// naming contract in two.
 #[test]
 fn no_snake_case_property_names_on_the_tool_surface() {
     let mut offenders: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -183,9 +174,6 @@ fn the_openapi_surface_is_not_empty() {
     );
 }
 
-/// Two Rust types with the same ident collapse onto one `$defs` key, and the
-/// spec can carry only one body — so the other type would be published with the
-/// wrong schema. Every schema name must belong to exactly one type body.
 #[test]
 fn no_duplicate_schema_names_in_the_spec() {
     let collisions = dispatch::openapi::colliding_schema_names();
@@ -246,9 +234,6 @@ fn the_spec_has_no_boolean_schemas() {
     assert!(found.is_empty(), "boolean schemas in the spec: {found:?}");
 }
 
-/// A tool type must not share a schema name with a utoipa-registered
-/// component: the merge keeps the utoipa body, so the tool would be published
-/// with the other type's schema.
 #[test]
 fn no_tool_schema_name_clashes_with_a_registered_component() {
     let spec = orca::serve::openapi::orca_spec_json();
@@ -328,10 +313,6 @@ fn renamed_since_rc11(
     Ok(renamed)
 }
 
-/// `wire_compat::RENAMED_ARGS` gates forwarding to peers that predate the
-/// camelCase wire. It must name exactly the args renamed since rc.11: a
-/// missing entry lets an old peer silently drop a field; an extra one refuses
-/// calls that were already camelCase there.
 #[test]
 fn wire_compat_renamed_args_match_the_rc11_schema() {
     let expected = renamed_since_rc11("args", |e| (e.args_schema)()).unwrap();
@@ -361,9 +342,6 @@ fn wire_compat_renamed_args_match_the_rc11_schema() {
     );
 }
 
-/// Outputs an rc.11 daemon decodes from an upgraded peer on its own, with no
-/// operator involved. Each must keep every rc.11 property name, or the old
-/// daemon misreads its peers.
 const RC11_DECODED_OUTPUTS: &[(&str, &str)] = &[
     (
         "system.list",
@@ -387,10 +365,6 @@ const RC11_DECODED_OUTPUTS: &[(&str, &str)] = &[
     ),
 ];
 
-/// Outputs renamed since rc.11 that only an operator's `--id` call from an
-/// rc.11 CLI decodes. That old controller drops the renamed keys, and fails
-/// outright where one is required; the remedy is to run the CLI from an
-/// upgraded host. Listed so a new rename is a decision, not an accident.
 const RC11_CONTROLLER_LIMITS: &[&str] = &[
     "auth.login",
     "auth.token.list",
@@ -472,8 +446,6 @@ fn every_output_renamed_since_rc11_is_an_accepted_controller_limit() {
     );
 }
 
-/// Every tool that honours `dryRun` documents the `?dryRun=` query opt-in, and
-/// no other tool advertises one it would refuse.
 #[test]
 fn dry_run_query_parameter_is_documented_exactly_where_it_is_honoured() {
     let mut spec = serde_json::json!({});

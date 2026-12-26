@@ -1,17 +1,7 @@
-//! Update channel state + version pin: path helpers, readers, writers,
-//! and the `is_newer_full` semver comparator used to decide pin vetoes
-//! and GitHub release ordering.
-//!
-//! Moved from `server::commands::update` (slices A1 + B2a).
-
 use anyhow::{Context, Result};
 use std::path::Path;
 use std::path::PathBuf;
 
-// ── Version pin ───────────────────────────────────────────────────────────────
-
-/// Path to the version pin file (`$ORCA_HOME/version-pin`, default `~/.orca/version-pin`).
-/// Returns None only if both `ORCA_HOME` and `HOME` are unset (CI sandboxes).
 #[must_use]
 pub fn pin_path() -> Option<PathBuf> {
     pin_path_for(&utils::home::HomeEnv::from_process())
@@ -37,8 +27,6 @@ pub fn clear_version_pin_at(path: &Path) -> Result<()> {
     }
     Ok(())
 }
-
-// ── Channel ───────────────────────────────────────────────────────────────────
 
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
@@ -71,19 +59,11 @@ impl Channel {
         }
     }
 
-    /// Every selectable update channel, stable first. Backs the
-    /// `system.update` response's `channels` list so callers can render a
-    /// channel picker without hard-coding the set.
     #[must_use]
     pub const fn all() -> [Self; 2] {
         [Self::Stable, Self::Beta]
     }
 
-    /// Infer the channel implied by a version string. `0.0.6-rc.9` → Beta,
-    /// `0.0.6` → Stable. Used to choose the effective channel when the stored
-    /// pref disagrees with the running binary — e.g. a host installed via an
-    /// rc.9 release artifact with no channel marker would otherwise report
-    /// itself as stable and trigger a phantom "downgrade available" badge.
     #[must_use]
     pub fn from_version(v: &str) -> Self {
         let s = v.trim_start_matches('v');
@@ -97,16 +77,12 @@ impl Channel {
     #[must_use]
     pub fn accepts(&self, tag: &str) -> bool {
         match self {
-            // stable: only tags with no pre-release suffix
             Self::Stable => !tag.contains('-'),
-            // beta: stable + prerelease tags (tag scheme is still `-rc.N`)
             Self::Beta => !tag.contains('-') || tag.contains("-rc.") || tag.contains("-beta."),
         }
     }
 }
 
-/// Path to the channel marker file (`$ORCA_HOME/channel`, default `~/.orca/channel`).
-/// Returns None only if both `ORCA_HOME` and `HOME` are unset (CI sandboxes).
 #[must_use]
 pub fn channel_marker_path() -> Option<PathBuf> {
     channel_marker_path_for(&utils::home::HomeEnv::from_process())
@@ -122,8 +98,6 @@ pub fn channel_marker_path_in(home: &Path) -> PathBuf {
     home.join("channel")
 }
 
-/// Read the channel marker written by `install.sh` (or a prior `orca update`).
-/// Returns None if the file doesn't exist or can't be read; callers fall back to Stable.
 #[must_use]
 pub fn read_channel_marker() -> Option<Channel> {
     read_channel_marker_at(&channel_marker_path()?)
@@ -139,8 +113,6 @@ pub fn read_channel_marker_at(path: &Path) -> Option<Channel> {
     Channel::parse(trimmed)
 }
 
-/// Write the channel marker. Best-effort: errors are returned but callers
-/// typically log-and-continue (marker drift is recoverable on next install).
 pub fn write_channel_marker(ch: &Channel) -> Result<()> {
     write_channel_marker_at(
         &channel_marker_path().context("no ORCA_HOME or HOME set")?,
@@ -155,16 +127,12 @@ pub fn write_channel_marker_at(path: &Path, ch: &Channel) -> Result<()> {
     }
     let content = format!("{}\n", ch.as_marker());
     if path.exists() && std::fs::read_to_string(path).ok().as_deref() == Some(content.as_str()) {
-        return Ok(()); // already up to date — no-op
+        return Ok(());
     }
     std::fs::write(path, content).with_context(|| format!("write {}", path.display()))?;
     Ok(())
 }
 
-/// Resolve the channel to use for an `orca update` invocation:
-/// 1. Non-empty explicit input → parse that.
-/// 2. Empty input → read the channel marker.
-/// 3. No marker → Stable.
 pub fn resolve_channel(explicit: &str) -> Result<Channel, String> {
     resolve_channel_at(channel_marker_path().as_deref(), explicit)
 }
@@ -190,11 +158,6 @@ pub fn prerelease_for_this_host(flag: bool) -> bool {
     resolve_prerelease(flag, read_channel_marker().unwrap_or(Channel::Stable))
 }
 
-// ── Semver comparator ─────────────────────────────────────────────────────────
-
-/// Full semver comparison that handles pre-release suffixes (rc).
-/// Returns true if `a` is strictly newer than `b`.
-/// Pre-release ordering within same core: any unknown < rc < stable.
 #[must_use]
 pub fn is_newer_full(a: &str, b: &str) -> bool {
     fn split_pre(s: &str) -> (&str, &str) {
@@ -221,9 +184,6 @@ pub fn is_newer_full(a: &str, b: &str) -> bool {
         return ac > bc;
     }
 
-    // Only two pre-release kinds exist in this project: stable (empty suffix)
-    // and rc. No alpha/beta — anything unrecognized is treated as older than
-    // rc so it can never out-rank a real release.
     let pre_kind = |s: &str| -> u64 {
         if s.is_empty() {
             2
@@ -277,8 +237,6 @@ mod tests {
         channel_marker_path_in(dir.path())
     }
 
-    // ── Channel::parse ────────────────────────────────────────────────────────
-
     #[test]
     fn channel_from_str_known() {
         assert_eq!(Channel::parse("stable"), Some(Channel::Stable));
@@ -294,8 +252,6 @@ mod tests {
 
     #[test]
     fn channel_parses_legacy_markers_as_beta() {
-        // Legacy "rc" / "prerelease" markers map to the renamed beta channel;
-        // a legacy "dev" marker degrades to stable (dev channel removed).
         assert_eq!(Channel::parse("prerelease"), Some(Channel::Beta));
         assert_eq!(Channel::parse("rc"), Some(Channel::Beta));
         assert_eq!(Channel::parse("dev"), Some(Channel::Stable));
@@ -316,8 +272,6 @@ mod tests {
         assert_eq!(markers, ["stable", "beta"]);
     }
 
-    // ── Channel::accepts ──────────────────────────────────────────────────────
-
     #[test]
     fn stable_accepts_only_clean_tags() {
         assert!(Channel::Stable.accepts("v1.0.0"));
@@ -326,14 +280,11 @@ mod tests {
 
     #[test]
     fn beta_accepts_stable_and_prerelease() {
-        // Tag scheme stays `-rc.N`; beta also tolerates a future `-beta.N`.
         assert!(Channel::Beta.accepts("v1.0.0"));
         assert!(Channel::Beta.accepts("v1.0.0-rc.1"));
         assert!(Channel::Beta.accepts("v1.0.0-rc.99"));
         assert!(Channel::Beta.accepts("v1.0.0-beta.1"));
     }
-
-    // ── channel marker readers ────────────────────────────────────────────────
 
     #[test]
     fn read_channel_marker_returns_none_when_missing() {
@@ -368,8 +319,6 @@ mod tests {
         );
     }
 
-    // ── path helpers ──────────────────────────────────────────────────────────
-
     #[test]
     fn pin_path_uses_orca_home() {
         let dir = isolated_orca_home();
@@ -400,8 +349,6 @@ mod tests {
         );
     }
 
-    // ── is_newer_full ─────────────────────────────────────────────────────────
-
     #[test]
     fn is_newer_full_stable_vs_stable() {
         assert!(is_newer_full("1.0.1", "1.0.0"));
@@ -430,7 +377,6 @@ mod tests {
 
     #[test]
     fn is_update_available_dirty_current_matches_clean_latest() {
-        // <pkg>-dev+g<sha>, plus `.dirty` from older peers — same release as v0.0.14
         assert!(!is_update_available("0.0.14-dev+g9409864.dirty", "v0.0.14"));
         assert!(!is_update_available("0.0.14-dev+local", "v0.0.14"));
         assert!(!is_update_available("0.0.14-dev+g9409864", "0.0.14"));
@@ -464,8 +410,6 @@ mod tests {
         assert!(is_newer_full("v0.0.4-rc.3", "v0.0.4-rc.1"));
         assert!(!is_newer_full("v0.0.4-rc.1", "v0.0.4-rc.1"));
     }
-
-    // ── writers + veto (native feature only — they use anyhow) ────────────────
 
     mod native_tests {
         use super::*;
@@ -531,8 +475,6 @@ mod tests {
 
         #[test]
         fn clear_version_pin_removes_stale_file() {
-            // Migration path: a leftover pin file from an older build is
-            // cleared at startup so the host resumes latest-tracking.
             let dir = isolated_orca_home();
             let pin = dir.path().join("version-pin");
             std::fs::write(&pin, "v0.0.4-rc.1\n").unwrap();

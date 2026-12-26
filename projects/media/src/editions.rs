@@ -4,23 +4,15 @@ use crate::seam::LibraryEntry;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-/// The set of editions to maintain per work. Order is preserved in gap reports
-/// (best-first is a sensible convention but not required by the logic).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EditionPolicy {
-    /// Editions to hold simultaneously (`["2160p", "1080p"]`, `["epub", "m4b"]`).
     pub desired: Vec<String>,
 }
 
-/// For one expected work: which desired editions are not yet held.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EditionGap {
     pub identity: MediaIdentity,
-    /// Missing desired editions, in policy order, original casing preserved.
     pub missing: Vec<String>,
-    /// True when the work is entirely absent (every desired edition missing),
-    /// vs a partially-held work missing only some editions. Lets the caller
-    /// route a wholly-absent work through the #496 work-level path if it prefers.
     pub work_absent: bool,
 }
 
@@ -28,8 +20,6 @@ fn norm(s: &str) -> String {
     s.trim().to_lowercase()
 }
 
-/// Match keys for an identity, mirroring the reconcile matcher: canonical
-/// external ids, series (name, sequence), and (title, year) fallback.
 struct Keys {
     ext: Vec<(String, String)>,
     series: Option<(String, String)>,
@@ -56,7 +46,6 @@ fn keys(id: &MediaIdentity) -> Keys {
     }
 }
 
-/// Index owned entries by every match key → the editions held (lowercased).
 struct OwnedEditions {
     ext_ids: HashMap<(String, String), Vec<String>>,
     series: HashMap<(String, String), Vec<String>>,
@@ -86,8 +75,6 @@ impl OwnedEditions {
         }
     }
 
-    /// The editions held for an expected identity (union across every key it
-    /// matches), or `None` if the work is not present at all.
     fn held(&self, expected: &MediaIdentity) -> Option<Vec<String>> {
         let k = keys(expected);
         let mut found = false;
@@ -112,9 +99,6 @@ impl OwnedEditions {
     }
 }
 
-/// For each expected work, compute which desired editions are missing. A work
-/// with no missing editions produces no gap. Absent works report every desired
-/// edition missing with `work_absent = true`.
 #[must_use]
 pub fn compute_edition_gaps(
     expected: &[MediaIdentity],
@@ -218,7 +202,6 @@ mod tests {
 
     #[test]
     fn book_epub_plus_m4b_matched_by_series_sequence() {
-        // No external id; matched by series+sequence, one format held.
         let expected = vec![MediaIdentity {
             title: "Words of Radiance".into(),
             year: None,

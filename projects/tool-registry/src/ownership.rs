@@ -22,7 +22,7 @@ pub(crate) fn owner_of(scope: &str, target: &str) -> Result<Option<String>> {
 }
 
 pub(crate) fn not_owner(scope: &str, tool: &str) -> anyhow::Error {
-    contract::OrcaError::forbidden(utils::refusal::deny(
+    contract::OrcaError::forbidden(contract::refusal::deny(
         tool,
         "only its owner, signed in themselves, may act on it",
     ))

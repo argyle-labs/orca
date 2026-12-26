@@ -1,17 +1,4 @@
-//! Endpoint reachability resolution over the shared [`Route`] type.
-//!
-//! The [`Route`] type itself lives in `utils` (the dependency-free leaf) so the
-//! mesh and every plugin share ONE type. This module re-exports it and adds the
-//! plugin-facing bits: the `--route` clap parser and the reachability resolver
-//! with last-good caching.
-//!
-//! An endpoint may be reachable by several independent paths (LAN `IP:port`,
-//! IPv6, Tailscale, an FQDN via reverse proxy). **No machine is assumed to have
-//! any particular path.** The resolver tries each enabled [`Route`] in registered
-//! order and uses whichever answers first. This is the single connection-fallback
-//! primitive every `endpoint_resource!` plugin inherits — `routes` is a built-in
-//! column on every endpoint. See [[feedback-self-healing-is-mandatory]].
-
+pub use ::deploy_target::publish::RoutesPublish;
 pub use ::utils::route::{Route, Routes};
 
 #[cfg(any(feature = "http", feature = "delegated-http"))]
@@ -41,14 +28,6 @@ pub fn parse_route(s: &str) -> Result<Route, String> {
     })
 }
 
-/// Split `scheme://value[:port][/export]` into its parts. Bare-IPv6 authorities
-/// must be bracketed (`http://[fd00::1]:80`). Returns `None` if there is no
-/// `scheme://`. The export path (the `/…` after the authority) is captured as a
-/// first-class [`Route::path`] — for an NFS/SMB source it IS the export
-/// (`nfs://host:2049/mnt/user/data` → `path = "/mnt/user/data"`), which
-/// [`crate::route`]'s `source_of_route` renders back to `host:/export`. Any
-/// `?query`/`#fragment` is dropped. [`Route::base_url`] stays path-free — its
-/// callers append their own suffix.
 struct UrlParts {
     scheme: String,
     host: String,
@@ -61,24 +40,18 @@ fn split_url(url: &str) -> Option<UrlParts> {
     if scheme.is_empty() || rest.is_empty() {
         return None;
     }
-    // Split the authority from the export path, dropping any query/fragment.
     let (authority, tail) = rest
         .find(['/', '?', '#'])
         .map_or((rest, ""), |i| rest.split_at(i));
-    // The export path is the leading-`/` portion before any `?`/`#`; a bare
-    // authority (no `/…`) has no path.
     let path = tail.strip_prefix('/').map(|_| {
         let p = tail.split(['?', '#']).next().unwrap_or(tail);
         p.to_owned()
     });
     let (host, port) = if let Some(stripped) = authority.strip_prefix('[') {
-        // Bracketed IPv6: `[fd00::1]` or `[fd00::1]:80`.
         let (h, tail) = stripped.split_once(']')?;
         let port = tail.strip_prefix(':').and_then(|p| p.parse().ok());
         (h.to_owned(), port)
     } else if let Some((h, p)) = authority.rsplit_once(':') {
-        // Only treat trailing `:NNNN` as a port when it parses; otherwise the
-        // colon belongs to a bare (unbracketed) IPv6 literal.
         p.parse::<u16>().map_or_else(
             |_| (authority.to_owned(), None),
             |port| (h.to_owned(), Some(port)),
@@ -96,7 +69,7 @@ fn split_url(url: &str) -> Option<UrlParts> {
 
 #[cfg(feature = "http")]
 async fn probe(url: &str, insecure: bool) -> bool {
-    ::utils::route::probe_http(url, insecure).await
+    ::net::route_probe::probe_http(url, insecure).await
 }
 
 #[cfg(all(feature = "delegated-http", not(feature = "http")))]
@@ -188,13 +161,10 @@ mod tests {
 
     #[test]
     fn parse_shorthand_captures_nfs_export_path() {
-        // A structured/shorthand NFS route must NOT lose its export path — it is
-        // first-class for a mount source (source_of_route renders host:/export).
         let r = parse_route("lan_v4=nfs://10.0.0.10:2049/mnt/user/data").unwrap();
         assert_eq!(r.value, "10.0.0.10");
         assert_eq!(r.port, Some(2049));
         assert_eq!(r.path.as_deref(), Some("/mnt/user/data"));
-        // base_url stays path-free — callers append their own suffix.
         assert_eq!(r.base_url().as_deref(), Some("nfs://10.0.0.10:2049"));
     }
 
@@ -202,7 +172,6 @@ mod tests {
     fn parse_shorthand_no_path_leaves_path_none() {
         let r = parse_route("lan_v4=nfs://10.0.0.10:2049").unwrap();
         assert_eq!(r.path, None);
-        // A trailing bare slash is an empty export, not a path.
         let root = parse_route("lan_v4=nfs://10.0.0.10:2049/").unwrap();
         assert_eq!(root.path.as_deref(), Some("/"));
     }

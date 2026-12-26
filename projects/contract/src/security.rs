@@ -165,16 +165,7 @@ pub fn deregister_scanner(name: &str) -> bool {
 }
 
 #[cfg(feature = "in-process")]
-pub type InvokeThunk = Arc<
-    dyn Fn(
-            &str,
-            JsonRpcValue,
-            Option<crate::invocation_scope::BackendCall>,
-        ) -> std::result::Result<JsonRpcValue, JsonRpcValue>
-        + Send
-        + Sync
-        + 'static,
->;
+pub use crate::backend_thunk::InvokeThunk;
 
 pub const SCAN_OP: &str = "scan";
 

@@ -5,14 +5,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// Resolve a bare command name to an absolute path.
-///
-/// Launchd and other minimal environments strip PATH down to system directories,
-/// so `node`, `npx`, etc. won't be found even when they're installed. Try `which`
-/// first (works in interactive shells), then probe well-known install locations.
-/// Build a PATH that includes all well-known tool install directories so that
-/// processes spawned by orca (MCP servers and their children) can find CLIs
-/// like `node`, `npx`, etc. even in minimal daemon environments.
 #[derive(Debug, Clone, Default)]
 pub struct Launch {
     pub home: Option<String>,
@@ -50,8 +42,6 @@ fn augmented_path(launch: &Launch) -> String {
         "/usr/local/bin".to_owned(),
     ];
 
-    // Add bin dirs for ALL installed nvm node versions. This avoids having to
-    // resolve the alias chain (e.g. "24" → "v24.15.0") which nvm handles lazily.
     let nvm_versions = format!("{home}/.nvm/versions/node");
     if let Ok(entries) = std::fs::read_dir(&nvm_versions) {
         for entry in entries.flatten() {
@@ -75,21 +65,18 @@ fn resolve_command(command: &str, launch: &Launch) -> String {
     if command.starts_with('/') {
         return command.to_owned();
     }
-    // which works when PATH is rich (interactive shell, dev mode)
     if let Some(resolved) = utils::path::which_in(command, launch.path.as_deref())
         && std::path::Path::new(&resolved).exists()
     {
         return resolved;
     }
-    // Probe known install paths — covers launchd/systemd daemon environments
     let mut candidates: Vec<String> = vec![
-        format!("/opt/homebrew/bin/{command}"), // Apple Silicon Homebrew
-        format!("/usr/local/bin/{command}"),    // Intel Homebrew + manual installs
+        format!("/opt/homebrew/bin/{command}"),
+        format!("/usr/local/bin/{command}"),
         format!("/usr/bin/{command}"),
         format!("/bin/{command}"),
     ];
     if let Some(home) = &launch.home {
-        // nvm: read the default alias to find the active version
         let nvm_default = format!("{home}/.nvm/alias/default");
         if let Ok(ver) = std::fs::read_to_string(&nvm_default) {
             let ver = ver.trim().to_owned();
@@ -99,8 +86,8 @@ fn resolve_command(command: &str, launch: &Launch) -> String {
             }
         }
         candidates.push(format!("{home}/.local/bin/{command}"));
-        candidates.push(format!("{home}/.volta/bin/{command}")); // Volta
-        candidates.push(format!("{home}/.fnm/current/bin/{command}")); // fnm
+        candidates.push(format!("{home}/.volta/bin/{command}"));
+        candidates.push(format!("{home}/.fnm/current/bin/{command}"));
     }
     for path in &candidates {
         if std::path::Path::new(path).exists() {
@@ -143,8 +130,6 @@ impl std::fmt::Debug for McpServerConfig {
     }
 }
 
-// ── Transport backends ────────────────────────────────────────────────────────
-
 #[derive(Debug)]
 enum Transport {
     Stdio {
@@ -152,25 +137,23 @@ enum Transport {
         stdout: Mutex<BufReader<ChildStdout>>,
         _child: Box<Child>,
     },
-    /// HTTP/SSE transport (MCP over Server-Sent Events).
-    /// Each request opens a fresh /sse connection, gets a session endpoint, POSTs
-    /// the JSON-RPC message, then reads the response from that same SSE stream.
-    /// This is stateless per-request and matches the MCP /sse + /message model.
-    Sse { base_url: String, http: SseHttp },
+    Sse {
+        base_url: String,
+        http: SseHttp,
+    },
 }
 
 const SSE_HTTP_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(1);
 
 #[derive(Debug)]
 struct SseHttp {
-    client: utils::http::Client,
+    client: net::http::Client,
     token: Option<String>,
     open_timeout: std::time::Duration,
 }
 
 impl SseHttp {
-    fn prepare(&self, req: utils::http::RequestBuilder) -> utils::http::RequestBuilder {
-        // A 307 would replay the JSON-RPC body to wherever the server points.
+    fn prepare(&self, req: net::http::RequestBuilder) -> net::http::RequestBuilder {
         let req = req.follow_redirects(false).timeout(SSE_HTTP_TIMEOUT);
         match &self.token {
             Some(t) => req.bearer(t),
@@ -178,15 +161,15 @@ impl SseHttp {
         }
     }
 
-    fn get(&self, url: impl Into<String>) -> utils::http::RequestBuilder {
+    fn get(&self, url: impl Into<String>) -> net::http::RequestBuilder {
         self.prepare(self.client.get(url))
     }
 
-    fn post(&self, url: impl Into<String>) -> utils::http::RequestBuilder {
+    fn post(&self, url: impl Into<String>) -> net::http::RequestBuilder {
         self.prepare(self.client.post(url))
     }
 
-    async fn open_sse(&self, base_url: &str) -> Result<utils::http::StreamResponse> {
+    async fn open_sse(&self, base_url: &str) -> Result<net::http::StreamResponse> {
         let req = self
             .get(utils::url::join(base_url, "sse"))
             .header("Accept", "text/event-stream");
@@ -210,13 +193,12 @@ pub struct McpTool {
     pub name: String,
     pub description: String,
     #[serde(rename = "inputSchema")]
-    pub input_schema: utils::json_schema::JsonSchemaNode,
+    pub input_schema: wire::json_schema::JsonSchemaNode,
 }
 
 impl McpClient {
     pub async fn connect(cfg: &McpServerConfig, launch: &Launch) -> Result<Self> {
         if cfg.command.starts_with("http://") || cfg.command.starts_with("https://") {
-            // Try each URL in priority order, returning the first that succeeds.
             let all_urls = std::iter::once(cfg.command.as_str())
                 .chain(cfg.fallback_urls.iter().map(String::as_str));
             let mut last_err = anyhow::anyhow!("no URLs configured");
@@ -245,21 +227,10 @@ impl McpClient {
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
-            // Reap the federated child when the client (and its boxed
-            // handle) drops. Without this, a dropped `McpClient` leaks the
-            // stdio subprocess — it lingers until the parent exits, holding
-            // its own RSS and any sockets/files it opened.
             .kill_on_drop(true);
 
-        // Augment PATH so MCP server subprocesses can find tools (node, npx, etc.)
-        // that live in nvm/volta/fnm/homebrew paths stripped by launchd/systemd daemons.
         cmd.env("PATH", augmented_path(launch));
 
-        // Plugin-exposed environment (the generic `subprocess_env` seam): any
-        // loaded plugin can expose env to spawned subprocesses without core
-        // knowing it exists — e.g. the docker plugin contributes DOCKER_HOST for
-        // whichever runtime is registered + active. Applied BEFORE cfg.env so
-        // an operator's explicit per-server value always wins.
         for (k, v) in contract::subprocess_env::collect() {
             cmd.env(k, v);
         }
@@ -298,14 +269,13 @@ impl McpClient {
         let base_url = cfg.command.trim_end_matches('/').to_owned();
 
         let http = SseHttp {
-            client: utils::http::Client::builder()
+            client: net::http::Client::builder()
                 .connect_timeout(std::time::Duration::from_secs(2))
                 .build(),
             token: cfg.token.clone().filter(|t| !t.is_empty()),
             open_timeout: SSE_HTTP_TIMEOUT,
         };
 
-        // Probe with a health check before attempting handshake.
         let health = http
             .get(utils::url::join(&base_url, "health"))
             .send_raw()
@@ -391,7 +361,7 @@ impl McpClient {
         match &self.transport {
             Transport::Stdio { stdin, stdout, .. } => {
                 let line = serde_json::to_string(&msg)? + "\n";
-                utils::framing::write_flush_locked(stdin, line.as_bytes()).await?;
+                wire::framing::write_flush_locked(stdin, line.as_bytes()).await?;
                 tokio::time::timeout(timeout, read_stdio_response(stdout, id))
                     .await
                     .map_err(|_| anyhow::anyhow!("MCP server timed out"))?
@@ -425,7 +395,7 @@ impl McpClient {
         match &self.transport {
             Transport::Stdio { stdin, .. } => {
                 let line = serde_json::to_string(&msg)? + "\n";
-                utils::framing::write_flush_locked(stdin, line.as_bytes()).await?;
+                wire::framing::write_flush_locked(stdin, line.as_bytes()).await?;
             }
             Transport::Sse { base_url, http } => {
                 if let Ok(sse_resp) = http.open_sse(base_url).await
@@ -470,7 +440,7 @@ impl McpClient {
             .request_timeout(
                 "tools/call",
                 json!({ "name": name, "arguments": arguments }),
-                300, // 5 minutes — agent runs can take much longer than 30s
+                300,
             )
             .await?;
 
@@ -606,10 +576,6 @@ fn plugin_server_config(
     ))
 }
 
-/// Per-server hard deadline for federating one MCP server's tool list. A server
-/// that can't connect + hand back its tools within this window is silently
-/// dropped from the federation set so one unreachable server can't block the
-/// whole `tools/list` call.
 const DEFAULT_FEDERATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
 #[derive(Debug)]
@@ -767,20 +733,10 @@ impl McpPool {
         result
     }
 
-    /// Like `all_tools` but skips named servers entirely — avoids connecting to them.
-    ///
-    /// Naming logic per tool (in priority order):
-    /// 1. Explicit override in plugin's `command_map` (universal → internal).
-    /// 2. Auto-strip: if tool name starts with `{plugin_id}_`, strip that prefix.
-    /// 3. Pass-through: expose tool under its original name.
-    ///
-    /// The `alias` field carries the internal tool name when a rename occurred,
-    /// used by the federation router to call the right name on the remote server.
     pub async fn all_tools_filtered(&self, skip: &[&str]) -> Vec<Value> {
-        // Per plugin: inverse command_map (internal_name → universal_name) + id prefix
         struct PluginMeta {
-            prefix: String,                   // "{id}_" — stripped from tool names automatically
-            inverse: HashMap<String, String>, // internal_name → explicit universal_name
+            prefix: String,
+            inverse: HashMap<String, String>,
         }
 
         let plugin_meta: HashMap<String, PluginMeta> = self
@@ -800,10 +756,6 @@ impl McpPool {
 
         let configs = self.read_configs();
 
-        // Federate in parallel with a per-server hard deadline so that a single
-        // unreachable server (e.g. an off-LAN homelab plugin) cannot block the
-        // entire tools/list call. Servers that error or time out are silently
-        // dropped — they simply don't appear in the federation set this call.
         let attempts = configs
             .keys()
             .filter(|n| !skip.contains(&n.as_str()))
@@ -862,11 +814,8 @@ impl McpPool {
 mod tests {
     use super::*;
 
-    // ── resolve_command ───────────────────────────────────────────────────────
-
     #[test]
     fn resolve_command_absolute_path_returned_unchanged() {
-        // Absolute paths bypass all resolution logic.
         assert_eq!(
             resolve_command("/usr/bin/env", &Launch::default()),
             "/usr/bin/env"
@@ -879,13 +828,11 @@ mod tests {
 
     #[test]
     fn resolve_command_known_binary_returns_nonempty() {
-        // "bash" exists on every CI/dev machine — we just need it to resolve to something.
         let resolved = resolve_command("bash", &Launch::default());
         assert!(
             !resolved.is_empty(),
             "resolve_command('bash') should return non-empty"
         );
-        // Should be an absolute path or the bare name unchanged
         assert!(
             resolved == "bash" || resolved.starts_with('/'),
             "got: {resolved}"
@@ -894,17 +841,13 @@ mod tests {
 
     #[test]
     fn resolve_command_unknown_returns_input_unchanged() {
-        // A completely made-up command falls through all probes and returns as-is.
         let result = resolve_command("zzz_no_such_binary_xyz_999", &Launch::default());
         assert_eq!(result, "zzz_no_such_binary_xyz_999");
     }
 
-    // ── augmented_path ────────────────────────────────────────────────────────
-
     #[test]
     fn augmented_path_contains_homebrew_bin() {
         let path = augmented_path(&Launch::default());
-        // On macOS the output should include at least one of the standard dirs
         assert!(
             path.contains("/opt/homebrew/bin")
                 || path.contains("/usr/local/bin")
@@ -923,7 +866,6 @@ mod tests {
 
     #[test]
     fn augmented_path_does_not_add_duplicate_extra_dirs() {
-        // The extras we inject should not appear twice.
         let path = augmented_path(&Launch::default());
         let mut seen = std::collections::HashSet::new();
         for candidate in ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin"] {
@@ -936,8 +878,6 @@ mod tests {
         }
     }
 
-    // ── kill_on_drop reaps the federated child ────────────────────────────────
-
     #[cfg(unix)]
     fn pid_is_gone(pid: u32) -> bool {
         !utils::command::new("kill")
@@ -947,15 +887,9 @@ mod tests {
             .is_ok_and(|s| s.success())
     }
 
-    /// Dropping an `McpClient` whose stdio child was spawned with
-    /// `kill_on_drop(true)` must reap that child rather than leaking it.
     #[cfg(unix)]
     #[tokio::test]
     async fn dropping_stdio_client_kills_child() {
-        // Spawn a trivial long-lived stdio child via the SAME builder path
-        // `connect_stdio` uses (incl. `kill_on_drop(true)`). `cat` with a
-        // piped stdin blocks forever waiting for input, so it can only exit
-        // by being killed.
         let mut cmd = tokio::process::Command::from(utils::command::new("cat"));
         cmd.stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -980,7 +914,6 @@ mod tests {
         assert!(!pid_is_gone(pid), "precondition: child live before drop");
         drop(client);
 
-        // kill_on_drop sends SIGKILL on drop; reaping is async. Poll briefly.
         for _ in 0..100 {
             if pid_is_gone(pid) {
                 return;
@@ -990,11 +923,8 @@ mod tests {
         panic!("child pid {pid} still alive after client drop");
     }
 
-    // ── McpServerConfig deserialization ───────────────────────────────────────
-
     #[test]
     fn server_config_deserializes_with_defaults() {
-        // Only `command` + `args` supplied — env/token/fallback_urls default.
         let cfg: McpServerConfig = serde_json::from_value(json!({
             "command": "node",
             "args": ["server.js", "--flag"],
@@ -1028,8 +958,6 @@ mod tests {
         assert_eq!(cfg.fallback_urls, vec!["https://backup.example.com"]);
     }
 
-    // ── McpTool serde ─────────────────────────────────────────────────────────
-
     #[test]
     fn mcp_tool_round_trips_with_input_schema_rename() {
         let tool = McpTool {
@@ -1043,7 +971,6 @@ mod tests {
         };
 
         let v = serde_json::to_value(&tool).expect("serialize tool");
-        // The struct field `input_schema` must serialize as `inputSchema`.
         assert!(
             v.get("inputSchema").is_some(),
             "expected camelCase `inputSchema` key, got: {v}"
@@ -1059,19 +986,14 @@ mod tests {
         assert_eq!(back.description, "echoes input");
     }
 
-    // ── McpPool constructors & simple accessors ───────────────────────────────
-
     #[tokio::test]
     async fn pool_new_is_empty_and_evict_is_noop() {
         let pool = McpPool::new(&contract::config::OrcaEnv::default());
-        // Evicting from an empty pool must not panic.
         pool.evict("does-not-exist").await;
     }
 
     #[tokio::test]
     async fn pool_get_or_connect_unknown_server_errors() {
-        // A pool with an isolated (non-existent) db path won't see any DB servers,
-        // so a nonsense server name must resolve to an error, not a hang.
         let pool = McpPool::new_with_db(
             std::path::PathBuf::from("/nonexistent/orca-test-db-xyz/orca.db"),
             &contract::config::OrcaEnv::default(),
@@ -1088,12 +1010,6 @@ mod tests {
         );
     }
 
-    // ── End-to-end stdio transport against a fake MCP server ──────────────────
-
-    /// A minimal, protocol-correct MCP server over stdio, in Python. Responds to
-    /// `initialize`, ignores notifications, returns two tools from `tools/list`,
-    /// echoes `tools/call` arguments back, and returns a JSON-RPC error for the
-    /// tool named `boom`. This exercises the full stdio request/response framing.
     #[cfg(unix)]
     fn write_fake_server() -> std::path::PathBuf {
         let script = r#"
@@ -1163,12 +1079,10 @@ for line in sys.stdin:
             fallback_urls: vec![],
         };
 
-        // connect() → connect_stdio() → handshake() (initialize + notify + tools/list).
         let client = McpClient::connect(&cfg, &Launch::default())
             .await
             .expect("connect to fake MCP");
 
-        // handshake must have parsed both advertised tools.
         assert_eq!(client.tools.len(), 2, "expected two tools");
         assert!(client.tools.iter().any(|t| t.name == "echo"));
         assert!(
@@ -1182,17 +1096,14 @@ for line in sys.stdin:
             .expect("echo tool");
         assert_eq!(echo.description, "echo tool");
 
-        // A successful tool call returns the `result` object verbatim.
         let result = client
             .call_tool("echo", json!({ "msg": "hi there" }), "corr-1")
             .await
             .expect("echo call should succeed");
         let text = result["content"][0]["text"].as_str().expect("text content");
-        // The fake server echoes the arguments back as JSON text.
         let echoed: Value = serde_json::from_str(text).expect("parse echoed args");
         assert_eq!(echoed["msg"], "hi there");
 
-        // A second call must use a fresh request id and still match its response.
         let result2 = client
             .call_tool("echo", json!({ "msg": "again" }), "corr-2")
             .await
@@ -1201,7 +1112,6 @@ for line in sys.stdin:
         let echoed2: Value = serde_json::from_str(text2).expect("parse");
         assert_eq!(echoed2["msg"], "again");
 
-        // A JSON-RPC error response surfaces as an Err from call_tool.
         let err = client
             .call_tool("boom", json!({}), "corr-3")
             .await
@@ -1218,8 +1128,6 @@ for line in sys.stdin:
     #[cfg(unix)]
     #[tokio::test]
     async fn next_id_is_monotonic() {
-        // Build a client directly around the fake server so we can probe next_id
-        // without going through a full request cycle.
         let script = write_fake_server();
         let cfg = McpServerConfig {
             command: "python3".to_owned(),
@@ -1232,8 +1140,6 @@ for line in sys.stdin:
             .await
             .expect("connect");
 
-        // handshake already consumed ids 0 (initialize) and 1 (tools/list); the
-        // exact starting value is an implementation detail, so assert monotonicity.
         let a = client.next_id().await;
         let b = client.next_id().await;
         let c = client.next_id().await;
@@ -1247,8 +1153,6 @@ for line in sys.stdin:
     #[cfg(unix)]
     #[tokio::test]
     async fn connect_falls_through_stdio_for_non_url_command() {
-        // A command that is not an http(s) URL routes to the stdio transport.
-        // Point it at the fake server and confirm a working client comes back.
         let script = write_fake_server();
         let cfg = McpServerConfig {
             command: "python3".to_owned(),
@@ -1265,10 +1169,6 @@ for line in sys.stdin:
         drop(std::fs::remove_file(&script));
     }
 
-    // ── Additional stdio fixtures ─────────────────────────────────────────────
-
-    /// Write an arbitrary Python script to a uniquely-named temp file. Reuses the
-    /// pid + nanos + counter naming to avoid collisions between parallel tests.
     #[cfg(unix)]
     fn write_script(body: &str) -> std::path::PathBuf {
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -1326,8 +1226,6 @@ for line in sys.stdin:
         }
     }
 
-    // Handshake body shared by fixtures that need a working `initialize` +
-    // `notifications/initialized` sink before diverging on later methods.
     #[cfg(unix)]
     const HANDSHAKE_PREAMBLE: &str = r#"
 import sys, json
@@ -1344,8 +1242,6 @@ def handshake(msg, mid, method):
     return False
 "#;
 
-    /// A request whose response never arrives must surface a timeout error, not
-    /// hang. Exercises the `tokio::time::timeout` Err arm of the stdio branch.
     #[cfg(unix)]
     #[tokio::test]
     async fn stdio_request_times_out_when_server_silent() {
@@ -1368,7 +1264,6 @@ for line in sys.stdin:
         let client = McpClient::connect(&cfg_for(&script), &Launch::default())
             .await
             .expect("connect");
-        // Private helper: 1s timeout keeps the test fast.
         let err = client
             .request_timeout("tools/call", json!({ "name": "x", "arguments": {} }), 1)
             .await
@@ -1381,8 +1276,6 @@ for line in sys.stdin:
         drop(std::fs::remove_file(&script));
     }
 
-    /// When the server closes its stdout mid-session, `read_line` returns 0 and
-    /// the client reports the connection closed. Exercises the `n == 0` arm.
     #[cfg(unix)]
     #[tokio::test]
     async fn stdio_request_errors_when_server_closes_stdout() {
@@ -1420,9 +1313,6 @@ for line in sys.stdin:
         drop(std::fs::remove_file(&script));
     }
 
-    /// The response-matching loop must skip blank lines and messages whose `id`
-    /// doesn't match the pending request, then return the correct one. Exercises
-    /// both `continue` arms (empty buffer + id mismatch) before the match.
     #[cfg(unix)]
     #[tokio::test]
     async fn stdio_request_skips_noise_and_mismatched_ids() {
@@ -1456,7 +1346,6 @@ for line in sys.stdin:
             .call_tool("echo", json!({}), "corr-noise")
             .await
             .expect("call should skip noise and succeed");
-        // Assert on the serialized result rather than a Value index.
         assert_eq!(
             serde_json::to_string(&result).expect("serialize result"),
             r#"{"ok":true}"#
@@ -1465,9 +1354,6 @@ for line in sys.stdin:
         drop(std::fs::remove_file(&script));
     }
 
-    /// `handshake` must tolerate tool entries missing `description`/`inputSchema`
-    /// (defaulting each) and a tool missing `name` (empty string). Exercises the
-    /// `unwrap_or`/`unwrap_or_default` arms of the tools/list mapping.
     #[cfg(unix)]
     #[tokio::test]
     async fn handshake_defaults_missing_tool_fields() {
@@ -1487,7 +1373,6 @@ for line in sys.stdin:
             .find(|t| t.name == "only-name")
             .expect("only-name tool");
         assert_eq!(only.description, "", "missing description defaults empty");
-        // Default schema serializes without error and carries no properties.
         let schema = serde_json::to_string(&only.input_schema).expect("serialize schema");
         assert!(
             !schema.contains("properties"),
@@ -1501,8 +1386,6 @@ for line in sys.stdin:
         drop(std::fs::remove_file(&script));
     }
 
-    /// A tools/list result with no `tools` array leaves the client with an empty
-    /// tool set. Exercises the `as_array().unwrap_or(&vec![])` arm.
     #[cfg(unix)]
     #[tokio::test]
     async fn handshake_missing_tools_key_yields_no_tools() {
@@ -1515,12 +1398,6 @@ for line in sys.stdin:
         drop(std::fs::remove_file(&script));
     }
 
-    // ── McpPool cache hit + eviction ──────────────────────────────────────────
-
-    /// `get_or_connect` returns a cached client without reconnecting, and
-    /// `evict` removes it from the pool. Exercises the cache-hit early return
-    /// and the populated-map eviction path (the empty-map case is covered
-    /// elsewhere).
     #[cfg(unix)]
     #[tokio::test]
     async fn pool_get_or_connect_returns_cached_then_evicts() {
@@ -1537,7 +1414,6 @@ for line in sys.stdin:
             .await
             .insert("cached".to_owned(), Arc::clone(&client));
 
-        // Cache hit: same Arc back, no reconnection (no config lookup needed).
         let got = pool.get_or_connect("cached").await.expect("cached client");
         assert!(
             Arc::ptr_eq(&got, &client),
@@ -1555,8 +1431,6 @@ for line in sys.stdin:
         drop(std::fs::remove_file(&script));
     }
 
-    /// A uniquely-named temp dir (no `tempfile` dep in this crate). Reuses the
-    /// pid + nanos + counter naming scheme the stdio fixtures already rely on.
     fn unique_tmpdir() -> std::path::PathBuf {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -1593,7 +1467,6 @@ for line in sys.stdin:
         let srv = configs.get("srv").expect("srv parsed");
         assert_eq!(srv.command, "node");
         assert_eq!(srv.args, vec!["s.js", "--x"]);
-        // Only string env values are kept; the non-string `NUM` is dropped.
         assert_eq!(srv.env.get("K").map(String::as_str), Some("V"));
         assert!(!srv.env.contains_key("NUM"), "non-string env dropped");
         assert!(srv.token.is_none());
@@ -1602,7 +1475,6 @@ for line in sys.stdin:
 
     #[test]
     fn read_claude_configs_missing_file_yields_empty() {
-        // A fresh temp dir with no .claude.json written.
         let dir = unique_tmpdir();
         let configs = configs_with_home(&dir);
         drop(std::fs::remove_dir_all(&dir));
@@ -1621,19 +1493,12 @@ for line in sys.stdin:
     #[test]
     fn read_claude_configs_missing_mcpservers_key_yields_empty() {
         let dir = unique_tmpdir();
-        // Valid JSON, but no `mcpServers` object.
         std::fs::write(dir.join(".claude.json"), r#"{"other":1}"#).unwrap();
         let configs = configs_with_home(&dir);
         drop(std::fs::remove_dir_all(&dir));
         assert!(configs.is_empty(), "no mcpServers key → empty map");
     }
 
-    // ── find_ctx7_server + all_tools over a live fake stdio server ────────────
-
-    /// `find_ctx7_server` returns the server whose tool set includes
-    /// `resolve-library-id`; `all_tools` aggregates every tool with its server
-    /// name. Both drive `get_or_connect`/`read_configs` end to end by seeding the
-    /// pool's client map directly (no DB, no ~/.claude.json needed).
     #[cfg(unix)]
     #[tokio::test]
     async fn find_ctx7_and_all_tools_over_seeded_pool() {
@@ -1643,9 +1508,6 @@ for line in sys.stdin:
                 .await
                 .expect("connect"),
         );
-        // Isolated (nonexistent) db path so read_configs finds no DB/plugin rows;
-        // the only configs come from whatever HOME's ~/.claude.json holds, which
-        // find_ctx7_server/all_tools skip because they iterate read_configs keys.
         let pool = McpPool::new_with_db(
             std::path::PathBuf::from("/nonexistent/orca-ctx7-test/orca.db"),
             &contract::config::OrcaEnv::default(),
@@ -1655,18 +1517,12 @@ for line in sys.stdin:
             .await
             .insert("fake".to_owned(), Arc::clone(&client));
 
-        // The fake server advertises `resolve-library-id`, but find_ctx7_server
-        // iterates read_configs() keys (which won't include the manually-seeded
-        // "fake" entry), so it connects only to configured servers. With an
-        // isolated db and no matching config it must return None deterministically.
         let found = pool.find_ctx7_server().await;
         assert!(
             found.is_none(),
             "no configured server advertises ctx7 in isolation"
         );
 
-        // The seeded client itself exposes the ctx7 probe tool — assert on the
-        // client's own tool set, which find_ctx7_server keys off of.
         assert!(
             client.tools.iter().any(|t| t.name == "resolve-library-id"),
             "fake server should advertise the ctx7 probe tool"
@@ -1676,11 +1532,8 @@ for line in sys.stdin:
         drop(std::fs::remove_file(&script));
     }
 
-    // ── read_configs DB branch (mcp_servers rows) ─────────────────────────────
-
     #[test]
     fn read_configs_merges_db_servers_over_claude_json() {
-        // A ~/.claude.json with a "shared" (collides with DB) + "claudeonly".
         let home = unique_tmpdir();
         std::fs::write(
             home.join(".claude.json"),
@@ -1693,7 +1546,6 @@ for line in sys.stdin:
 
         let db_dir = unique_tmpdir();
         let db_path = db_dir.join("orca.db");
-        // A DB with a "shared" row (must win) + a "dbonly" row.
         {
             let conn = db::open(&db_path).expect("open db file");
             crate::servers::upsert(
@@ -1726,12 +1578,10 @@ for line in sys.stdin:
         drop(std::fs::remove_dir_all(&home));
         drop(std::fs::remove_dir_all(&db_dir));
 
-        // DB row wins the name collision.
         let shared = configs.get("shared").expect("shared present");
         assert_eq!(shared.command, "db-cmd");
         assert_eq!(shared.args, vec!["srv.js"]);
         assert_eq!(shared.env.get("K").map(String::as_str), Some("V"));
-        // DB-only and claude-only both survive the merge.
         assert_eq!(
             configs.get("dbonly").map(|c| c.command.as_str()),
             Some("db-only")
@@ -1742,17 +1592,11 @@ for line in sys.stdin:
         );
     }
 
-    /// End-to-end over a DB-configured stdio server: `read_configs` yields the
-    /// row, `all_tools`/`get_or_connect` spawn + handshake it, and the aggregated
-    /// tool list carries the server name. `find_ctx7_server` finds it via the
-    /// `resolve-library-id` probe. Drives the config→connect→federate path that
-    /// the manually-seeded pool tests skip.
     #[cfg(unix)]
     #[tokio::test]
     async fn all_tools_and_find_ctx7_over_db_configured_server() {
         let script = write_fake_server();
 
-        // Empty HOME so ~/.claude.json contributes no (unreachable) servers.
         let home = unique_tmpdir();
         let db_dir = unique_tmpdir();
         let db_path = db_dir.join("orca.db");
@@ -1764,7 +1608,6 @@ for line in sys.stdin:
         let tools = pool.all_tools().await;
         let ctx7 = pool.find_ctx7_server().await;
 
-        // The fake server's two tools appear, tagged with the DB server name.
         assert!(
             tools
                 .iter()
@@ -1777,15 +1620,12 @@ for line in sys.stdin:
                 .any(|t| t["server"] == "fakedb" && t["name"] == "resolve-library-id"),
             "ctx7 probe tool missing from federation: {tools:?}"
         );
-        // find_ctx7_server locates the server advertising resolve-library-id.
         assert_eq!(ctx7.as_deref(), Some("fakedb"));
 
         drop(std::fs::remove_dir_all(&home));
         drop(std::fs::remove_dir_all(&db_dir));
         drop(std::fs::remove_file(&script));
     }
-
-    // ── all_tools_filtered federation + skip ──────────────────────────────────
 
     #[cfg(unix)]
     fn register_fake_server(db_path: &std::path::Path, name: &str, script: &std::path::Path) {
@@ -1803,11 +1643,6 @@ for line in sys.stdin:
         .unwrap();
     }
 
-    /// `all_tools_filtered` connects to configured servers, tags every tool with
-    /// its server name, and (with no matching plugin row) passes tool names
-    /// through unchanged — so no `alias` field is emitted. Exercises the parallel
-    /// federation path and the `meta == None` pass-through branch that the seeded
-    /// pool tests skip.
     #[cfg(unix)]
     #[tokio::test]
     async fn all_tools_filtered_federates_and_passes_names_through() {
@@ -1850,11 +1685,6 @@ for line in sys.stdin:
         )
     }
 
-    /// With a matching enabled plugin row, `all_tools_filtered` renames tools:
-    /// an explicit `command_map` entry wins (`echo` → `aliased_echo`), a tool
-    /// whose name starts with `{plugin_id}_` is auto-stripped (`fedp_run` →
-    /// `run`), and an unmatched name passes through (`plain`). Renamed tools
-    /// carry an `alias` back to the internal name; pass-through tools do not.
     #[cfg(unix)]
     #[tokio::test]
     async fn all_tools_filtered_applies_plugin_command_map_and_prefix_strip() {
@@ -1864,8 +1694,6 @@ for line in sys.stdin:
         let db_path = db_dir.join("orca.db");
         {
             let conn = db::open(&db_path).expect("open db file");
-            // The mcp_servers row supplies the transport config under the same
-            // name as the plugin id, so plugin_meta keys onto it.
             crate::servers::upsert(
                 &conn,
                 &crate::servers::ServerRow {
@@ -1877,10 +1705,6 @@ for line in sys.stdin:
                 },
             )
             .unwrap();
-            // Plugin row: id "fedp" (drives the "fedp_" auto-strip prefix) with an
-            // explicit command_map universal→internal mapping (aliased_echo→echo).
-            // manifest_path is bogus so read_configs' plugin branch skips it and
-            // the mcp_servers row remains the config source.
             db::plugins::upsert(
                 &conn,
                 &db::plugins::PluginRow {
@@ -1903,7 +1727,6 @@ for line in sys.stdin:
             .with_fed_timeout(std::time::Duration::from_secs(30));
         let all = pool.all_tools_filtered(&[]).await;
 
-        // Explicit override: echo → aliased_echo, alias points back to "echo".
         let aliased = all
             .iter()
             .find(|t| t["server"] == "fedp" && t["name"] == "aliased_echo")
@@ -1911,14 +1734,12 @@ for line in sys.stdin:
         assert_eq!(aliased["alias"], "echo");
         assert_eq!(aliased["description"], "echo tool");
 
-        // Auto-strip: fedp_run → run, alias points back to "fedp_run".
         let stripped = all
             .iter()
             .find(|t| t["server"] == "fedp" && t["name"] == "run")
             .expect("prefix-stripped tool missing");
         assert_eq!(stripped["alias"], "fedp_run");
 
-        // Pass-through: plain has no override and no prefix → unchanged, no alias.
         let plain = all
             .iter()
             .find(|t| t["server"] == "fedp" && t["name"] == "plain")
@@ -1933,7 +1754,6 @@ for line in sys.stdin:
         drop(std::fs::remove_file(&script));
     }
 
-    /// Skipping a server by name excludes it from federation entirely.
     #[cfg(unix)]
     #[tokio::test]
     async fn all_tools_filtered_honors_skip_list() {
@@ -1954,17 +1774,6 @@ for line in sys.stdin:
         drop(std::fs::remove_file(&script));
     }
 
-    // ── SSE transport (connect_sse / request SSE branch / notify SSE branch) ──
-
-    // A minimal, protocol-correct MCP-over-SSE server on a raw tokio TCP listener
-    // (no extra HTTP-server dep). It handles exactly the surface the SSE transport
-    // drives: GET /health (200, or 500 when unhealthy), GET /sse (text/event-stream
-    // emitting a `data: /message?sessionId=…` endpoint event then relaying pushed
-    // responses as `data: {json}` frames), and POST /message?sessionId=… (parses the
-    // JSON-RPC body, computes an initialize/tools-list/tools-call-echo/boom-error
-    // response, routes it to the matching SSE stream; notifications get no response).
-    // Every response carries `Connection: close` so the client never pools a finished
-    // socket.
     #[tokio::test]
     async fn sse_open_times_out_when_peer_never_answers() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1975,7 +1784,7 @@ for line in sys.stdin:
             drop(sock);
         });
         let http = SseHttp {
-            client: utils::http::Client::new(),
+            client: net::http::Client::new(),
             token: None,
             open_timeout: std::time::Duration::from_millis(200),
         };
@@ -2139,15 +1948,10 @@ for line in sys.stdin:
         Some(serde_json::to_string(&reply).unwrap_or_default())
     }
 
-    /// Full SSE round trip: `connect` routes an `http://` command to `connect_sse`,
-    /// the health probe passes, the handshake (initialize + notifications/initialized
-    /// + tools/list) completes over per-request SSE sessions, and `call_tool`
-    /// echoes arguments back. This drives the entire `Transport::Sse` request arm
-    /// plus the `notify` SSE arm — the largest untested block in the file.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sse_connect_handshake_and_call_tool() {
-        utils::tls::ensure_crypto_provider();
+        tls::ensure_crypto_provider();
         let (base, handle) = spawn_sse_server(true).await;
         let cfg = McpServerConfig {
             command: base.clone(),
@@ -2161,26 +1965,22 @@ for line in sys.stdin:
             .await
             .expect("connect over SSE");
 
-        // handshake parsed both advertised tools.
         assert_eq!(client.tools.len(), 2, "expected two tools");
         assert!(client.tools.iter().any(|t| t.name == "echo"));
         assert!(client.tools.iter().any(|t| t.name == "resolve-library-id"));
 
-        // A successful tools/call returns the result verbatim.
         let result = client
             .call_tool("echo", json!({ "msg": "hello sse" }), "corr-sse")
             .await
             .expect("echo over SSE");
         assert_eq!(result["args"]["msg"], "hello sse");
 
-        // A second call opens a fresh SSE session and still matches its response.
         let result2 = client
             .call_tool("echo", json!({ "msg": "again" }), "corr-sse-2")
             .await
             .expect("second echo over SSE");
         assert_eq!(result2["args"]["msg"], "again");
 
-        // A JSON-RPC error surfaces as an Err from call_tool.
         let err = client
             .call_tool("boom", json!({}), "corr-sse-3")
             .await
@@ -2191,12 +1991,10 @@ for line in sys.stdin:
         handle.abort();
     }
 
-    /// `connect_sse` bails when the health probe returns a non-2xx status, and the
-    /// error names the failing HTTP status. Exercises the health-check guard.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sse_connect_fails_on_unhealthy_server() {
-        utils::tls::ensure_crypto_provider();
+        tls::ensure_crypto_provider();
         let (base, handle) = spawn_sse_server(false).await;
         let cfg = McpServerConfig {
             command: base,
@@ -2215,15 +2013,11 @@ for line in sys.stdin:
         handle.abort();
     }
 
-    /// When the primary URL is unreachable, `connect` walks `fallback_urls` in
-    /// order and returns the first that connects. Exercises the URL-loop error
-    /// arm followed by a fallback success in `connect`.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn connect_uses_fallback_url_when_primary_unreachable() {
-        utils::tls::ensure_crypto_provider();
+        tls::ensure_crypto_provider();
         let (good, handle) = spawn_sse_server(true).await;
-        // A port we never bind — connection refused, so the primary candidate errors.
         let cfg = McpServerConfig {
             command: "http://127.0.0.1:1".to_owned(),
             args: vec![],
@@ -2239,12 +2033,10 @@ for line in sys.stdin:
         handle.abort();
     }
 
-    /// All configured URLs failing yields the last error rather than a hang.
-    /// Exercises the URL-loop terminal `Err(last_err)` return in `connect`.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn connect_returns_last_error_when_all_urls_fail() {
-        utils::tls::ensure_crypto_provider();
+        tls::ensure_crypto_provider();
         let cfg = McpServerConfig {
             command: "http://127.0.0.1:1".to_owned(),
             args: vec![],
@@ -2255,7 +2047,6 @@ for line in sys.stdin:
         let Err(err) = McpClient::connect(&cfg, &Launch::default()).await else {
             panic!("all URLs unreachable must error")
         };
-        // Both candidates refuse; connect surfaces the final connection error.
         assert!(!err.to_string().is_empty(), "error should be non-empty");
     }
 }

@@ -1,49 +1,16 @@
-//! Canonical orca state-dir + path resolution.
-//!
-//! One source of truth for "where does this orca instance keep its state".
-//! Every crate that needs the state dir, DB path, PKI dir, memory root, etc.
-//! MUST resolve through here so a single `$ORCA_HOME` (or `$ORCA_DB_PATH`)
-//! moves the whole instance, and two instances under different `$ORCA_HOME`
-//! are fully independent.
-//!
-//! Historically this was split-brained: `files::ops::orca_home()` honored
-//! `$ORCA_HOME` while `Config::load()` / PKI / db / state all hard-coded
-//! `dirs::home_dir().join(".orca")` and silently ignored it — so `$ORCA_HOME`
-//! isolated the loopback token but not the DB. This module unifies them;
-//! `files::ops::orca_home()` now delegates here.
-//!
-//! Precedence:
-//!   - state dir: `$ORCA_HOME` if set, else a per-process sandbox under
-//!     `cargo test`, else `$HOME/.orca`.
-//!   - db path:   `$ORCA_DB_PATH` if set (absolute override), else
-//!     `<state_dir>/orca.db`.
-//!
-//! The test sandbox exists because opening the state dir MIGRATES the database.
-//! On 2026-09-26 a suite run with no `$ORCA_HOME` applied an in-development
-//! migration to a live `~/.orca/orca.db`; that host's daemon predated the
-//! migration and then failed every write to an existing config row. A test
-//! binary therefore never resolves a real home.
-//!
-//! A test that SPAWNS the orca binary must still set `$ORCA_HOME` on the child —
-//! the child is a real binary, so the sandbox does not cover it.
-
 use anyhow::{Context, Result};
 use std::path::PathBuf;
 
 use super::consts;
 
-/// When set, overrides `$HOME/.orca` for EVERY path this module resolves.
 pub use utils::home::ENV_ORCA_HOME;
 
-/// Environment variable naming an explicit DB file path, overriding the
-/// `<state_dir>/orca.db` default. Used for test isolation and unusual layouts.
 pub const ENV_ORCA_DB_PATH: &str = "ORCA_DB_PATH";
 
 #[cfg(test)]
 use utils::home::test_sandbox_home;
 pub use utils::home::{HomeEnv, home_state_dir, orca_home};
 
-/// Like [`orca_home`] but errors (with context) when no home can be resolved.
 pub fn state_dir() -> Result<PathBuf> {
     state_dir_for(&HomeEnv::from_process())
 }
@@ -62,7 +29,6 @@ pub fn state_dir_for(home: &HomeEnv) -> Result<PathBuf> {
         .context("no $ORCA_HOME and no $HOME to resolve orca state dir")
 }
 
-/// The orca DB file path: `$ORCA_DB_PATH` if set, else `<state_dir>/orca.db`.
 pub fn db_path() -> Result<PathBuf> {
     db_path_from(
         utils::env::var_os(ENV_ORCA_DB_PATH).map(PathBuf::from),
@@ -80,7 +46,6 @@ pub fn db_path_from(explicit: Option<PathBuf>, home: &HomeEnv) -> Result<PathBuf
     Ok(state_dir_for(home)?.join(consts::APP_DB_FILE))
 }
 
-/// PKI material dir: `<state_dir>/pki`.
 pub fn pki_dir() -> Result<PathBuf> {
     pki_dir_for(&HomeEnv::from_process())
 }
@@ -89,12 +54,10 @@ pub fn pki_dir_for(home: &HomeEnv) -> Result<PathBuf> {
     Ok(state_dir_for(home)?.join(consts::APP_PKI_DIR))
 }
 
-/// Memory root: `<state_dir>/memory`.
 pub fn memory_root() -> Result<PathBuf> {
     Ok(state_dir()?.join("memory"))
 }
 
-/// Per-profile content root: `<state_dir>/profiles`.
 pub fn profiles_dir() -> Result<PathBuf> {
     Ok(state_dir()?.join(consts::APP_PROFILES_DIR))
 }

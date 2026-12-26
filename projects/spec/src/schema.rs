@@ -1,6 +1,3 @@
-//! `schema.*` + `schema.view.*` tools. Schema databases (MySQL/Postgres/SQLite)
-//! are first-class objects registered in orca.db that assign to a namespace.
-
 use derive_tool::orca_tool;
 
 use db_remote::types::{

@@ -1,5 +1,3 @@
-//! Symlink-refusing create-or-refresh of a file under a trusted root.
-
 use std::ffi::{CStr, CString, OsStr};
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
@@ -11,20 +9,12 @@ use rustix::fs::{
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 
-/// Outcome of [`touch_nofollow`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Touched {
     Created,
     Refreshed,
 }
 
-/// Create `root/rel` (mode 0600 (before umask)) or set an existing regular file's timestamps to now. Unix-only.
-///
-/// No symlink is followed at the last component of `root`, any component of `rel`, or the
-/// final name; ancestors of `root` are trusted. `rel` must be plain relative components and
-/// its directories must exist (ENOENT otherwise; none are created). An existing file is never
-/// opened or deleted, and refresh errors (e.g. caller not owner) propagate. Hard links at the
-/// final name are not detected.
 pub fn touch_nofollow(root: &Path, rel: &Path) -> io::Result<Touched> {
     let parts = rel
         .components()

@@ -72,8 +72,6 @@ impl MeshPolicyEntry {
     }
 }
 
-/// A mesh CA this host trusts: the current CA (rank 1) or the previous one
-/// still inside its rotation overlap (rank 0).
 #[derive(Debug)]
 pub struct MeshCa {
     pub fp: String,
@@ -89,8 +87,8 @@ pub fn ca_fp(cert_pem: &str) -> String {
 #[must_use]
 pub fn known_cas(pki: &Path) -> Vec<MeshCa> {
     [
-        (utils::pki::mesh_ca_previous_cert_path(pki), 0),
-        (utils::pki::mesh_ca_cert_path(pki), 1),
+        (pki::mesh_ca_previous_cert_path(pki), 0),
+        (pki::mesh_ca_cert_path(pki), 1),
     ]
     .into_iter()
     .filter_map(|(path, rank)| {
@@ -104,7 +102,6 @@ pub fn known_cas(pki: &Path) -> Vec<MeshCa> {
     .collect()
 }
 
-/// Rank of the trusted CA named by `ca_fp` when it signed `fields`.
 pub fn verified_rank(
     cas: &[MeshCa],
     ca_fp: &str,
@@ -114,7 +111,7 @@ pub fn verified_rank(
     let fields: Vec<&str> = fields.iter().map(String::as_str).collect();
     cas.iter()
         .find(|ca| ca.fp == ca_fp)
-        .filter(|ca| utils::pki::verify_ca_record(&ca.cert, &fields, signature).is_ok())
+        .filter(|ca| pki::verify_ca_record(&ca.cert, &fields, signature).is_ok())
         .map(|ca| ca.rank)
 }
 
@@ -190,8 +187,6 @@ pub fn policy_entries(conn: &Connection) -> Result<Vec<MeshPolicyEntry>> {
         .map_err(Into::into)
 }
 
-/// Record that `peer_id` advertised bound-envelope support. Never cleared, so
-/// a member that once advertised support can never be downgraded to unbound.
 pub fn mark_bound_envelopes(conn: &Connection, peer_id: &str) -> Result<()> {
     conn.execute(
         "UPDATE mesh_peers SET bound_envelopes = 1 WHERE peer_id = ?1",
@@ -211,7 +206,6 @@ pub fn advertises_bound_envelopes(conn: &Connection, peer_id: &str) -> Result<bo
         .is_some_and(|v| v != 0))
 }
 
-/// Active members that have not advertised bound-envelope support.
 pub fn members_without_bound_envelopes(conn: &Connection) -> Result<Vec<String>> {
     conn.prepare(
         "SELECT peer_id FROM mesh_peers WHERE departed_at IS NULL AND bound_envelopes = 0",

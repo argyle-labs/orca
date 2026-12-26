@@ -1,36 +1,20 @@
 use ::model::backend::{LMStudioBackend, ModelBackend, buffer_sink};
 use ::model::{Message, StopReason};
-/// LM Studio smoke tests — validate end-to-end communication with local models.
-///
-/// Each test owns the model lifecycle: unload everything, load its model, run,
-/// unload everything again.  Tests are `#[ignore]` so they never run in CI;
-/// invoke individually:
-///
-///   cargo test -p orca-server lmstudio_ -- --ignored --nocapture
-///
-/// Requirements: LM Studio running on localhost:1234, `lms` CLI on PATH,
-/// and the models referenced below available on disk.
 use contract::config::{DevMode, Ports};
 use contract::{ToolDef, ToolResult};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
-// Serialize all live tests within a single test-binary run — prevents concurrent
-// load/unload calls when multiple test names are matched by a broad filter.
 static LMS_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 async fn acquire_lms() -> tokio::sync::MutexGuard<'static, ()> {
     LMS_LOCK.lock().await
 }
 
-// ── Model identifiers ─────────────────────────────────────────────────────────
-
 const FAST_MODEL: &str = "google/gemma-4-e4b";
 const TOOL_MODEL: &str = "qwen/qwen3.5-9b";
 const THINK_MODEL: &str = "deepseek/deepseek-r1-0528-qwen3-8b";
 const LMS_URL: &str = "http://localhost:1234";
-
-// ── Lifecycle helpers ─────────────────────────────────────────────────────────
 
 fn unload_all() {
     let unloaded = utils::command::new("lms")
@@ -58,9 +42,6 @@ fn teardown() {
     unload_all();
 }
 
-// ── Tests ─────────────────────────────────────────────────────────────────────
-
-/// Basic round-trip: send a simple question, expect a non-empty text response.
 #[tokio::test]
 #[ignore = "needs a local LM Studio with the `lms` CLI"]
 async fn lmstudio_basic_chat() {
@@ -94,11 +75,9 @@ async fn lmstudio_basic_chat() {
         StopReason::EndTurn,
         "expected EndTurn stop reason"
     );
-    // Streamed text should have landed in the sink too
     assert!(!output.is_empty(), "nothing was written to output sink");
 }
 
-/// Multi-turn: second message should reference context from the first.
 #[tokio::test]
 #[ignore = "needs a local LM Studio with the `lms` CLI"]
 async fn lmstudio_multi_turn_context() {
@@ -190,8 +169,6 @@ async fn lmstudio_tool_call() {
     assert_eq!(response.stop_reason, StopReason::ToolUse);
 }
 
-/// Tool call + result → follow-up: model receives tool result and produces a
-/// final text answer without requesting more tools.
 #[tokio::test]
 #[ignore = "needs a local LM Studio with the `lms` CLI"]
 async fn lmstudio_tool_call_then_answer() {
@@ -211,7 +188,6 @@ async fn lmstudio_tool_call_then_answer() {
         }),
     }];
 
-    // Round 1: model calls tool
     let round1_messages = vec![Message::user(
         "What is the capital of France? Use the lookup_capital tool.",
     )];
@@ -231,7 +207,6 @@ async fn lmstudio_tool_call_then_answer() {
     assert!(!r1.tool_calls.is_empty(), "expected tool call in round 1");
     let tc = &r1.tool_calls[0];
 
-    // Round 2: provide tool result, expect final text answer
     let round2_messages = vec![
         Message::user("What is the capital of France? Use the lookup_capital tool."),
         Message::Assistant {
@@ -307,13 +282,10 @@ async fn lmstudio_thinking_model() {
         "expected '56' in answer; got: {text:?}"
     );
 
-    // Sink output may include dimmed thinking content — just verify something arrived
     let output = String::from_utf8_lossy(&buf.lock().unwrap()).into_owned();
     assert!(!output.is_empty(), "nothing written to output sink");
 }
 
-/// Cancellation: cancel the token mid-stream; should return partial (possibly
-/// empty) result without error, and the interrupt marker should appear in output.
 #[tokio::test]
 #[ignore = "needs a local LM Studio with the `lms` CLI"]
 async fn lmstudio_cancellation() {
@@ -330,7 +302,6 @@ async fn lmstudio_cancellation() {
         cancel_clone.cancel();
     });
 
-    // Should not error — partial result is returned
     let result = backend
         .chat(
             ::model::Prompt {
@@ -345,8 +316,6 @@ async fn lmstudio_cancellation() {
 
     teardown();
 
-    // The stream might have been empty if cancel fired before the first chunk.
-    // Either way: no panic, no error, and the interrupt marker appears in sink.
     match result {
         Ok(_) => {}
         Err(e) => panic!("cancellation should not propagate as error; got: {e}"),
@@ -377,7 +346,6 @@ fn serialize_tool_call_content_is_null() {
     let arr = serialized.as_array().expect("expected array");
     let msg = &arr[0];
 
-    // content must be null, not ""
     assert!(
         msg["content"].is_null(),
         "expected null content alongside tool_calls; got: {:?}",
@@ -405,7 +373,6 @@ fn serialize_tool_call_with_text_keeps_content() {
     assert_eq!(msg["content"], "Thinking…");
 }
 
-/// Serialize: system prompt appears as first message when non-empty.
 #[test]
 fn serialize_system_prompt_prepended() {
     use ::model::backend::serialize::openai_messages;
@@ -421,7 +388,6 @@ fn serialize_system_prompt_prepended() {
     assert_eq!(arr[1]["role"], "user");
 }
 
-/// Serialize: empty system prompt is NOT prepended.
 #[test]
 fn serialize_empty_system_prompt_omitted() {
     use ::model::backend::serialize::openai_messages;
@@ -477,7 +443,6 @@ fn serialize_assistant_empty_is_empty_string() {
     assert_eq!(arr[0]["content"], "");
 }
 
-/// Serialize: full conversation round-trip order is preserved.
 #[test]
 fn serialize_conversation_order() {
     use ::model::backend::serialize::openai_messages;
@@ -508,7 +473,6 @@ fn serialize_conversation_order() {
 
     let serialized = openai_messages(&messages, "sys");
     let arr = serialized.as_array().unwrap();
-    // system, user, assistant(tool_call), tool, assistant(text)
     assert_eq!(arr.len(), 5);
     assert_eq!(arr[0]["role"], "system");
     assert_eq!(arr[1]["role"], "user");
@@ -519,9 +483,6 @@ fn serialize_conversation_order() {
     assert_eq!(arr[4]["content"], "final answer");
 }
 
-// ── Edge case live tests ──────────────────────────────────────────────────────
-
-/// System prompt is respected: model should follow the constraint in the system prompt.
 #[tokio::test]
 #[ignore = "needs a local LM Studio with the `lms` CLI"]
 async fn lmstudio_system_prompt_respected() {
@@ -572,7 +533,6 @@ async fn lmstudio_tool_error_handled() {
         }),
     }];
 
-    // Round 1: get a tool call
     let r1_messages = vec![Message::user(
         "Fetch data from http://example.com and tell me what it says.",
     )];
@@ -589,7 +549,6 @@ async fn lmstudio_tool_error_handled() {
         .await
         .expect("round 1 failed");
 
-    // If model didn't call the tool, skip the error-handling part
     if r1.tool_calls.is_empty() {
         teardown();
         return;
@@ -597,7 +556,6 @@ async fn lmstudio_tool_error_handled() {
 
     let tc = &r1.tool_calls[0];
 
-    // Round 2: return an error result
     let (sink2, _buf2) = buffer_sink();
     let r2_messages = vec![
         Message::user("Fetch data from http://example.com and tell me what it says."),
@@ -631,7 +589,6 @@ async fn lmstudio_tool_error_handled() {
 
     teardown();
 
-    // Model should produce a text response acknowledging the error
     assert!(
         !r2.text.is_empty(),
         "expected model to respond to tool error; got empty text"
@@ -650,8 +607,6 @@ async fn lmstudio_mcp_run_agent_offload() {
     unload_all();
     load_model(FAST_MODEL);
 
-    // Build a Config that points at LM Studio and has no Anthropic key — ensures
-    // build_backend can only produce an LMStudioBackend.
     let home = contract::config::OrcaEnv::load(contract::config::EntryPoint::Tool)
         .expect("test environment")
         .home
@@ -679,7 +634,6 @@ async fn lmstudio_mcp_run_agent_offload() {
         .await
         .expect("failed to create session");
 
-    // Run a one-shot task through the full session pipeline
     session
         .one_shot("Reply with exactly the number 42 and nothing else.".to_owned())
         .await
@@ -699,8 +653,6 @@ async fn lmstudio_mcp_run_agent_offload() {
     );
 }
 
-/// Concurrent context windows: two independent backends hitting the same model
-/// should each return correct, independent responses.
 #[tokio::test]
 #[ignore = "needs a local LM Studio with the `lms` CLI"]
 async fn lmstudio_independent_contexts() {
@@ -747,7 +699,6 @@ async fn lmstudio_independent_contexts() {
         text_b.contains("beta"),
         "B should contain BETA; got: {text_b:?}"
     );
-    // Cross-contamination check
     assert!(
         !text_a.contains("beta"),
         "A should NOT contain BETA; got: {text_a:?}"

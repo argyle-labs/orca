@@ -1,37 +1,9 @@
-//! Stable per-machine identity.
-//!
-//! Two facts about a host that callers in the mesh-mesh code need:
-//!
-//!   * **`hostname()`** — a *display* label for humans. macOS rewrites the
-//!     OS hostname on mDNS conflicts (`host-i` → `host-i-2` → `host-i-10`), and
-//!     some Linux distros mutate it on DHCP renewal. We capture it once at
-//!     daemon startup and strip the `-<digits>` suffix so log lines and
-//!     mDNS TXT records stay coherent across the process lifetime.
-//!
-//!   * **`machine_id()`** — a stable opaque UUID generated on first run
-//!     and persisted at `<app_dir>/machine_id`. Unlike hostname this
-//!     never changes, so anywhere we *key* on identity (cert CNs, peer
-//!     ids, future federation routing) should prefer this. The bootstrap
-//!     ed25519 key fingerprint is also stable, but rotates on key
-//!     regeneration; `machine_id` survives key rotation.
-//!
-//! `init(app_dir)` must run once at daemon startup before any caller
-//! invokes `hostname()` / `machine_id()`. Callers panic if the cache is
-//! uninitialized — this is intentional so a missing init shows up loudly
-//! during development rather than silently using a fallback.
-
 use anyhow::{Context, Result};
 use db::host_addressing::{self, HostAddressingRow};
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
 
-/// Identity caches. `RwLock`, not `OnceLock`, for a specific reason: the
-/// accessors below self-heal on a miss, and with a `OnceLock` a lazy fill would
-/// permanently win over a later `init()` (whose `set()` silently no-ops). That
-/// made `init()` non-authoritative and let one caller's lazily-derived value
-/// leak into everything that ran afterwards. Values are leaked once so the
-/// accessors can keep returning `&'static str`.
 static HOSTNAME: RwLock<Option<&'static str>> = RwLock::new(None);
 static MACHINE_ID: OnceLock<String> = OnceLock::new();
 static APP_DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -42,8 +14,6 @@ fn leak(s: String) -> &'static str {
 
 pub fn init(app_dir: &Path) -> Result<()> {
     APP_DIR.set(app_dir.to_path_buf()).ok();
-    // init() is AUTHORITATIVE: it overwrites whatever an earlier self-healing
-    // read may have derived, so an explicit init always wins.
     *HOSTNAME
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(leak(capture_hostname()));
@@ -67,8 +37,6 @@ pub fn hostname() -> &'static str {
     w.get_or_insert(derived)
 }
 
-/// Alias of [`hostname`] using the slice-7 vocabulary (`display_hostname`
-/// distinguishes the human label from the `machine_id` identity key).
 #[must_use]
 pub fn display_hostname() -> &'static str {
     hostname()
@@ -86,36 +54,15 @@ pub fn machine_id() -> &'static str {
         .as_str()
 }
 
-/// [`machine_id`] when `init()` has run, else `None` — for callers that can
-/// degrade (e.g. stamping a backup's writer from a CLI process).
 pub fn try_machine_id() -> Option<&'static str> {
     MACHINE_ID.get().map(String::as_str)
 }
 
-/// Hostname for standalone CLI flows (e.g. `orca install`) where `init()` may
-/// not have run.
-///
-/// Retained for its existing call sites, but no longer a separate safe path:
-/// `hostname()` is now self-healing, so this just delegates. Prefer
-/// `hostname()` in new code.
 #[must_use]
 pub fn cli_hostname_or_fallback() -> String {
     hostname().to_owned()
 }
 
-/// Read the hostname from the OS **without spawning a subprocess**.
-///
-/// This used to shell out to `hostname`. That deadlocked the test suite: the
-/// `hook` tests `libc::fork()` and the child is only allowed async-signal-safe
-/// calls, but `Command::output()` forks again and touches the libc malloc and
-/// environ locks it inherited held — the child wedged and the parent sat in
-/// `wait4` forever. Making `hostname()` self-healing put that spawn on the
-/// cache-miss path, which is how a latent hazard became a hang.
-///
-/// A spawn was never the right mechanism anyway: it depends on `PATH` (which
-/// tests legitimately clear), costs a process, and cannot be used from a
-/// post-fork child or a signal handler. `gethostname(2)` is the actual source
-/// the `hostname` binary itself reads.
 fn capture_hostname() -> String {
     let raw = sysinfo::System::host_name()
         .map(|s| s.trim().to_owned())
@@ -124,10 +71,6 @@ fn capture_hostname() -> String {
     strip_macos_suffix(&raw)
 }
 
-/// macOS appends `-2`, `-3`, ... when it detects an mDNS name conflict.
-/// Strip a trailing `-<digits>` so the display name stays stable across
-/// flaps. `-` is illegal in hostnames at position 0, so the leading `-`
-/// is the marker.
 fn strip_macos_suffix(name: &str) -> String {
     let trimmed = name.trim_end_matches('.');
     if let Some(idx) = trimmed.rfind('-') {
@@ -152,7 +95,6 @@ fn retired_path(app_dir: &Path) -> PathBuf {
     app_dir.join("machine_id.retired")
 }
 
-/// Read a newline-delimited id ledger, trimming blanks. Missing file → empty.
 fn read_id_lines(path: &Path) -> Vec<String> {
     std::fs::read_to_string(path)
         .ok()
@@ -165,9 +107,6 @@ fn read_id_lines(path: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Append `id` to a newline-delimited ledger, de-duplicating. Best-effort:
-/// identity retirement is a convergence aid, never a hard dependency, so a
-/// write failure is swallowed (logged) rather than propagated.
 fn append_id_line(path: &Path, id: &str) {
     let mut ids = read_id_lines(path);
     if ids.iter().any(|x| x == id) {
@@ -208,8 +147,6 @@ pub fn superseded_machine_ids() -> Vec<String> {
         .collect()
 }
 
-/// Mark a shed identity as retired so the boot pass never re-forgets it.
-/// Call after a successful mesh-wide `system.mesh.delete` of `old_id`.
 pub fn mark_identity_retired(old_id: &str) {
     if let Some(dir) = APP_DIR.get() {
         append_id_line(&retired_path(dir), old_id);
@@ -224,21 +161,7 @@ fn load_or_generate_machine_id(app_dir: &Path) -> Result<String> {
             if utils::id::is_uuidv7(trimmed) {
                 return Ok(trimmed.to_owned());
             }
-            // Migration for hosts provisioned by an older build that anchored
-            // identity to the OS machine-id (`/etc/machine-id` / `IOPlatformUUID`,
-            // a bare 32-hex string) or otherwise persisted a non-UUIDv7 id. Those
-            // parse as valid UUIDs but are not time-ordered, and left the fleet
-            // split between UUIDv7 and bare-hex identities — breaking id-based
-            // peer targeting. Re-mint a canonical UUIDv7 and overwrite the file so
-            // the host self-heals on next boot. The PKI keypair (a separate file)
-            // is untouched, so the host keeps its stable pubkey fingerprint and
-            // peers re-associate it under the corrected id; the stale bare-hex
-            // peer row is then a dead reference to be reaped.
             let replacement = utils::id::new();
-            // Preserve the id we're shedding BEFORE overwriting it, so the boot
-            // retire pass can fan a `system.mesh.delete` for it mesh-wide. Without this
-            // the old identity is lost the instant we rewrite the file and
-            // lingers forever in every peer's roster as an orphan row.
             record_superseded_id(app_dir, trimmed);
             std::fs::write(&path, format!("{replacement}\n"))
                 .with_context(|| format!("rewrite {}", path.display()))?;
@@ -250,22 +173,12 @@ fn load_or_generate_machine_id(app_dir: &Path) -> Result<String> {
             return Ok(replacement);
         }
     }
-    // Always mint a fresh UUIDv7 and persist it. The persisted
-    // `<app_dir>/machine_id` file is the single source of truth — once
-    // written it never changes, so identity is stable across restarts,
-    // service-user pivots, and key rotation. We deliberately do NOT anchor
-    // to the OS machine-id (`/etc/machine-id`, IOPlatformUUID): those are
-    // bare-hex, non-UUIDv7, and produced an inconsistent fleet (some hosts
-    // UUIDv7, some bare-hex) that broke id-based targeting. Hard rule: every
-    // id is a full UUIDv7, no truncation, no prefixes.
     let id = utils::id::new();
     std::fs::create_dir_all(app_dir).with_context(|| format!("create {}", app_dir.display()))?;
     std::fs::write(&path, format!("{id}\n"))
         .with_context(|| format!("write {}", path.display()))?;
     Ok(id)
 }
-
-// ── Multi-channel addressing detection (slice 2) ─────────────────────────────
 
 const KEY_DISPLAY_NAME: &str = "display_name";
 const KEY_FQDN: &str = "fqdn";
@@ -277,8 +190,6 @@ const KEY_TAILSCALE_V6: &str = "tailscale_v6";
 const SOURCE_MANUAL: &str = "manual";
 use db::host_addressing::SOURCE_AUTODETECT;
 
-/// Names commonly applied to virtual/container interfaces we want to skip
-/// when picking LAN addresses. Substring match.
 const VIRTUAL_IFACE_MARKERS: &[&str] = &["docker", "br-", "veth", "tailscale", "utun"];
 
 use utils::time::now_secs_since_epoch as now_secs;
@@ -295,14 +206,12 @@ fn make_row(kind: &str, value: String, source: &str) -> HostAddressingRow {
 pub fn detect_all(conn: &Connection) -> Vec<HostAddressingRow> {
     let mut out = Vec::new();
 
-    // display_name: setting wins; OS hostname fallback.
     let (display_value, display_source) = match db::settings::get(conn, "host.display_name") {
         Ok(Some(v)) if !v.trim().is_empty() => (v, SOURCE_MANUAL),
         _ => (hostname().to_owned(), SOURCE_AUTODETECT),
     };
     out.push(make_row(KEY_DISPLAY_NAME, display_value, display_source));
 
-    // fqdn: manual-only at this slice (Caddy autodetect = slice 4b).
     if let Ok(Some(v)) = db::settings::get(conn, "host.fqdn") {
         let v = v.trim().to_owned();
         if !v.is_empty() {
@@ -310,11 +219,6 @@ pub fn detect_all(conn: &Connection) -> Vec<HostAddressingRow> {
         }
     }
 
-    // LAN: enumerate interfaces, skip loopback + virtual. A dual-homed host
-    // (e.g. both a wired and a wireless NIC on the LAN) has more than one valid
-    // address per family — capture ALL of them as equal rows, not just the
-    // first. host_addressing PK = (kind, value) lets them coexist; the dialer
-    // then tries every one. De-dup preserves enumeration order.
     if let Ok(ifs) = if_addrs::get_if_addrs() {
         let mut v4: Vec<String> = Vec::new();
         let mut v6: Vec<String> = Vec::new();
@@ -350,8 +254,6 @@ pub fn detect_all(conn: &Connection) -> Vec<HostAddressingRow> {
         }
     }
 
-    // Tailscale: ask `tailscale status --self --json`. Missing binary or
-    // nonzero exit = silently skip (host isn't on Tailscale).
     if let Some((v4, v6)) = detect_tailscale_ips() {
         if let Some(v) = v4 {
             out.push(make_row(KEY_TAILSCALE_V4, v, SOURCE_AUTODETECT));
@@ -364,8 +266,6 @@ pub fn detect_all(conn: &Connection) -> Vec<HostAddressingRow> {
     out
 }
 
-/// Minimal subset of `tailscale status --self --json` we actually consume.
-/// The real schema has many more fields; serde will ignore them by default.
 #[derive(serde::Deserialize)]
 struct TailscaleStatus {
     #[serde(rename = "Self")]
@@ -390,9 +290,6 @@ fn detect_tailscale_ips() -> Option<(Option<String>, Option<String>)> {
     Some(pick_tailscale_ips(parsed.self_.tailscale_ips))
 }
 
-/// From Tailscale's `TailscaleIPs` list pick the first IPv4 (no `:`) and the
-/// first IPv6 (contains `:`). Pure; the subprocess/JSON boundary lives in the
-/// caller.
 fn pick_tailscale_ips(ips: Vec<String>) -> (Option<String>, Option<String>) {
     let mut v4: Option<String> = None;
     let mut v6: Option<String> = None;
@@ -412,9 +309,6 @@ pub fn refresh_and_persist(conn: &Connection) -> Result<()> {
     let rows = detect_all(conn);
     host_addressing::clear_host_addressing_by_source(conn, SOURCE_AUTODETECT)?;
     for r in rows {
-        // display_name / fqdn are single-valued — replace by key so a changed
-        // value doesn't leave the old (manual-source, un-cleared) row behind.
-        // LAN / Tailscale channels are multi-valued — add a row per address.
         if r.kind == KEY_DISPLAY_NAME || r.kind == KEY_FQDN {
             host_addressing::set_host_addressing(conn, &r.kind, &r.value, &r.source)?;
         } else {
@@ -424,9 +318,6 @@ pub fn refresh_and_persist(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// Adapter implementing the `HostRefreshHook` trait from
-/// `fleet::host` so `host.refresh` can drive the real detect path
-/// without the domain crate depending on the server's process-level statics.
 #[derive(Clone, Copy, Debug)]
 pub struct ServerHostRefreshHook;
 impl crate::host::HostRefreshHook for ServerHostRefreshHook {
@@ -464,9 +355,7 @@ mod tests {
         assert_eq!(strip_macos_suffix("host-i-10"), "host-i");
         assert_eq!(strip_macos_suffix("host-i"), "host-i");
         assert_eq!(strip_macos_suffix("host-i.local"), "host-i.local");
-        // -alpha is not a conflict suffix
         assert_eq!(strip_macos_suffix("host-i-alpha"), "host-i-alpha");
-        // Hostname with legitimate hyphens but no trailing digits
         assert_eq!(strip_macos_suffix("home-server"), "home-server");
     }
 
@@ -475,20 +364,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let a = load_or_generate_machine_id(dir.path()).unwrap();
         let b = load_or_generate_machine_id(dir.path()).unwrap();
-        // Two invariants: (1) persistence — a second load returns the same id;
-        // (2) the minted id is a canonical UUIDv7 (hard rule). The daemon never
-        // anchors to the OS machine-id, so this holds identically on macOS dev
-        // and Linux CI.
         assert_eq!(a, b);
         assert!(utils::id::is_uuidv7(&a), "minted id must be UUIDv7: {a}");
     }
 
     #[test]
     fn migrates_bare_hex_machine_id_to_uuidv7() {
-        // A host provisioned by an older build persisted its OS machine-id
-        // (bare 32-hex — parses as a valid non-v7 UUID). On next load the daemon
-        // must re-mint a canonical UUIDv7, overwrite the file, and return the new
-        // id stably thereafter.
         let dir = tempfile::tempdir().unwrap();
         let legacy = "dd7a73cda6222ddfaae8fbff692f27f6";
         std::fs::write(machine_id_path(dir.path()), format!("{legacy}\n")).unwrap();
@@ -499,7 +380,6 @@ mod tests {
             utils::id::is_uuidv7(&migrated),
             "migrated id must be UUIDv7: {migrated}"
         );
-        // Overwrite is durable: the next load returns the migrated id, not a new one.
         let again = load_or_generate_machine_id(dir.path()).unwrap();
         assert_eq!(migrated, again);
     }
@@ -514,10 +394,6 @@ mod tests {
 
     #[test]
     fn migration_records_superseded_id_for_retirement() {
-        // The id we shed on migration must be preserved in the superseded
-        // ledger BEFORE the file is overwritten, so the boot retire pass can
-        // fan a `system.mesh.delete` for it. Losing it would strand an orphan row in
-        // every peer's roster — the identity-churn residue we're eliminating.
         let dir = tempfile::tempdir().unwrap();
         let legacy = "dd7a73cda6222ddfaae8fbff692f27f6";
         std::fs::write(machine_id_path(dir.path()), format!("{legacy}\n")).unwrap();
@@ -527,7 +403,6 @@ mod tests {
         assert_eq!(shed, vec![legacy.to_owned()], "old id must be recorded");
         assert!(!shed.contains(&migrated), "current id is never superseded");
 
-        // Idempotent: a second migration of the SAME shed id doesn't duplicate.
         std::fs::write(machine_id_path(dir.path()), format!("{legacy}\n")).unwrap();
         load_or_generate_machine_id(dir.path()).unwrap();
         assert_eq!(read_id_lines(&superseded_path(dir.path())).len(), 1);
@@ -540,8 +415,6 @@ mod tests {
 
     #[test]
     fn strips_trailing_dot_before_matching() {
-        // A trailing `.` (mDNS FQDN form) is trimmed first, then the numeric
-        // conflict suffix is stripped.
         assert_eq!(strip_macos_suffix("host-i-2."), "host-i");
     }
 
@@ -552,7 +425,6 @@ mod tests {
 
     #[test]
     fn keeps_bare_trailing_hyphen() {
-        // Trailing `-` with no digits after it is not a conflict suffix.
         assert_eq!(strip_macos_suffix("host-"), "host-");
     }
 
@@ -569,8 +441,6 @@ mod tests {
 
     #[test]
     fn machine_id_generate_creates_missing_dir() {
-        // app_dir does not exist yet; load_or_generate must create it and
-        // persist the file.
         let tmp = tempfile::tempdir().unwrap();
         let nested = tmp.path().join("a").join("b");
         let id = load_or_generate_machine_id(&nested).unwrap();
@@ -580,7 +450,6 @@ mod tests {
 
     #[test]
     fn machine_id_ignores_blank_file() {
-        // A whitespace-only existing file is treated as absent → regenerated.
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(machine_id_path(tmp.path()), "   \n").unwrap();
         let id = load_or_generate_machine_id(tmp.path()).unwrap();
@@ -589,8 +458,6 @@ mod tests {
 
     #[test]
     fn machine_id_trims_existing_file() {
-        // Surrounding whitespace/newlines around a valid persisted UUIDv7 are
-        // trimmed and the id returned as-is (no re-mint).
         let tmp = tempfile::tempdir().unwrap();
         let existing = "019f9c51-e95f-7603-9af1-ea2af8704fa8";
         std::fs::write(machine_id_path(tmp.path()), format!("  {existing}  \n")).unwrap();
@@ -675,7 +542,6 @@ mod tests {
         let p = tmp.path().join("ledger");
         append_id_line(&p, "id-1");
         append_id_line(&p, "id-2");
-        // Duplicate is a no-op — ledger stays two lines.
         append_id_line(&p, "id-1");
         assert_eq!(
             read_id_lines(&p),
@@ -705,12 +571,8 @@ mod tests {
 
     #[test]
     fn cli_hostname_or_fallback_returns_nonempty() {
-        // In a fresh nextest process HOSTNAME is unset, so this exercises the
-        // capture_hostname fallback branch. The value is always non-empty
-        // (capture_hostname substitutes "unknown" if the command yields nothing).
         let h = cli_hostname_or_fallback();
         assert!(!h.is_empty());
-        // Idempotent shape: a second call returns the same value.
         assert_eq!(cli_hostname_or_fallback(), h);
     }
 
@@ -718,8 +580,6 @@ mod tests {
     fn capture_hostname_is_nonempty_and_stripped() {
         let h = capture_hostname();
         assert!(!h.is_empty());
-        // capture_hostname applies strip_macos_suffix, so the result never ends
-        // in a `-<digits>` conflict suffix.
         if let Some((_, tail)) = h.rsplit_once('-') {
             assert!(
                 tail.is_empty() || !tail.chars().all(|c| c.is_ascii_digit()),
@@ -752,8 +612,6 @@ mod tests {
 
     #[test]
     fn detect_all_blank_display_name_setting_falls_back_to_autodetect() {
-        // A whitespace-only setting is ignored and the OS hostname is used with
-        // autodetect source. init() populates HOSTNAME so hostname() is safe.
         let tmp = tempfile::tempdir().unwrap();
         init(tmp.path()).unwrap();
         let conn = db::testing::test_conn().unwrap();
@@ -766,7 +624,6 @@ mod tests {
             .expect("display_name row present");
         assert_eq!(disp.source, SOURCE_AUTODETECT);
         assert_eq!(disp.value, hostname());
-        // Blank fqdn setting produces no fqdn row.
         db::settings::set(&conn, "host.fqdn", "  ").unwrap();
         let rows = detect_all(&conn);
         assert!(rows.iter().all(|r| r.kind != KEY_FQDN));

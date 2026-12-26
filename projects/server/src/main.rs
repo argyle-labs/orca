@@ -338,11 +338,6 @@ enum AdminAction {
     },
 }
 
-/// Persistent tee path for the daemon's structured JSON log:
-/// `<state_dir>/logs/daemon.jsonl` (`$ORCA_HOME`/`$HOME/.orca`). Creates the
-/// `logs` dir if it can; returns `None` when no state dir resolves or the dir
-/// can't be created, in which case logging falls back to stderr-only. Never a
-/// /tmp path — /tmp is RAM-backed on some hosts and grew unbounded on others.
 fn daemon_log_path() -> Option<String> {
     daemon_log_path_under(&contract::config::paths::orca_home()?)
 }
@@ -420,7 +415,7 @@ fn prompt(text: &str) -> Result<()> {
 }
 
 fn main() -> Result<std::process::ExitCode> {
-    utils::tls::ensure_crypto_provider();
+    tls::ensure_crypto_provider();
     utils::capabilities::clear_inherited_ambient();
     match run() {
         Ok(()) => Ok(std::process::ExitCode::SUCCESS),
@@ -553,26 +548,15 @@ async fn run() -> Result<()> {
 
     let cli = Cli::parse();
 
-    // Dispatch hook commands before load_config() — hooks run in a subprocess context
-    // where Keychain access (called inside Config::load) can hang and trigger a SIGKILL timeout.
-    // Hook implementations are lightweight (regex, stdin, filesystem) and don't need Config.
     if let Some(Command::Hook { action }) = cli.command {
         return hook_cmd::cmd_hook(action, &env);
     }
 
     let config =
         db::startup::install_shared_config(db::startup::load_config(env)?.with_dev_mode(dev_mode));
-    // Capture hostname + load/generate machine_id once at startup so all
-    // downstream code (mDNS, mesh scheduler, cert rotation) sees a stable
-    // identity regardless of OS hostname churn.
     system::host_identity::init(&config.app_dir)?;
-    // Run TOML → DB migrations and auto-registration of detected runtimes.
     db::startup::init(&config);
     stamp_system_id_and_reconcile_config(&config);
-    // Ensure a default profile exists for the implicit local user. v1 is
-    // single-user; this becomes per-real-user once auth lands. Failures are
-    // logged but non-fatal so commands that don't need a profile (e.g. setup
-    // flows) still work.
     if let Err(e) = bootstrap_default_profile(&config) {
         tracing::warn!("profile bootstrap failed: {e}");
     }
@@ -586,7 +570,6 @@ async fn run() -> Result<()> {
             serve::install_panic_hook();
             mcp::serve(&config).await
         }
-        // Unset `--port` resolves per-instance (env > persisted DB port > const).
         Some(Command::Serve { dev, port }) => {
             let port = port.unwrap_or_else(db::ports::http_port);
             serve::run(dev, port, std::sync::Arc::clone(&config)).await?;
@@ -658,8 +641,8 @@ async fn cmd_mesh(action: MeshAction, env: &OrcaEnv) -> Result<()> {
 fn cmd_mesh_init() -> Result<()> {
     let pki = mesh::pki_dir();
     let host = system::host_identity::machine_id().to_owned();
-    utils::pki::init_mesh_ca(&pki, &host)?;
-    utils::pki::load_or_init_bootstrap_cert(&pki)?;
+    pki::init_mesh_ca(&pki, &host)?;
+    pki::load_or_init_bootstrap_cert(&pki)?;
     let conn = db::open_default()?;
     db::mesh::set_secure(&conn, true)?;
     let mesh_id = utils::id::new();
@@ -753,12 +736,6 @@ fn validate_manifest_tool(tool: &plugin_toolkit::abi::ToolDef) -> Result<()> {
     Ok(())
 }
 
-/// Publish this host's system id where the `db` crate can read it, then put any
-/// config rows recorded under an older identity back under it.
-///
-/// `db` sits below `system`, so ownership checks there read the id from a setting
-/// rather than calling `host_identity`. Idempotent: a host whose rows already
-/// carry its id changes none.
 fn stamp_system_id_and_reconcile_config(config: &Config) {
     let Ok(conn) = db::open(&config.db_path) else {
         return;
@@ -775,8 +752,6 @@ fn stamp_system_id_and_reconcile_config(config: &Config) {
     }
 }
 
-/// Ensure the implicit local user has a `default` profile on first run.
-/// Idempotent on subsequent invocations.
 fn bootstrap_default_profile(config: &Config) -> Result<()> {
     let conn = db::open(&config.db_path)?;
     let mgr = namespace::NamespaceManager::from_config(config);
@@ -919,27 +894,17 @@ fn cmd_dev_sync(env: &OrcaEnv) -> Result<()> {
     }
 }
 
-/// Park the stable daemon (if running), start dev server, reclaim on exit.
 async fn cmd_dev(port: u16, config: &Config) -> Result<()> {
     use utils::state::DaemonMode;
 
-    // The Vite dev server is no longer spawned here — the frontend lives in the
-    // out-of-process `peacock` plugin, which owns its own `npm run dev`. `orca
-    // dev` starts the daemon in dev mode (route-driven dev proxy forwards `/` to
-    // whichever web provider declared a `dev_upstream`); run peacock's dev
-    // server alongside from the peacock repo.
-
-    // Park daemon if it's running
     let (daemon_pid, daemon_binary) = match utils::state::read()? {
         Some(s) if s.mode == DaemonMode::Daemon => {
-            // Capture binary now — state file may be gone by the time we need it
             let binary = s.binary.clone();
             let pid = s.daemon_pid;
             utils::command::new("kill")
                 .args(["-USR1", &pid.to_string()])
                 .status()?;
             if let Err(e) = utils::state::wait_for_mode(DaemonMode::Parked, 5).await {
-                // Parking timed out — reclaim immediately so daemon isn't stuck parked
                 drop(
                     utils::command::new("kill")
                         .args(["-USR2", &pid.to_string()])
@@ -955,17 +920,14 @@ async fn cmd_dev(port: u16, config: &Config) -> Result<()> {
         _ => (None, None),
     };
 
-    // Mark ourselves as the active dev process
     if let Some(mut s) = utils::state::read()? {
         s.mode = DaemonMode::Dev;
         s.active_pid = std::process::id();
         drop(utils::state::write(&s));
     }
 
-    // Run dev server (Ctrl-C will exit)
     let result = serve::run(true, port, std::sync::Arc::new(config.clone())).await;
 
-    // Reclaim: read current state (daemon may have been restarted by launchd with a new PID)
     if daemon_pid.is_some() {
         let current_pid = utils::state::read()
             .ok()
@@ -987,7 +949,6 @@ async fn cmd_dev(port: u16, config: &Config) -> Result<()> {
         if reclaimed {
             say(format_args!("[orca] daemon reclaimed port {port}"))?;
         } else {
-            // Daemon is not alive and was not restarted by launchd — spawn fresh
             let binary = utils::state::read()
                 .ok()
                 .flatten()
@@ -1007,10 +968,6 @@ async fn cmd_dev(port: u16, config: &Config) -> Result<()> {
     result
 }
 
-/// Every `orca <domain>` command: the static op tree, the managed-unit kinds,
-/// the fixed diagnostics/ups/tunnel/vpn surfaces and the loaded-plugin verbs.
-/// Static commands win a name collision. Also returns the unit routes and the
-/// plugin domains the dispatchers claim.
 fn command_tree(
     unit_ops: Vec<dispatch::unit_surface::UnitOp>,
     plugin_ops: Vec<dispatch::cli::PluginVerbOp>,
@@ -1039,9 +996,6 @@ fn command_tree(
     (root, unit_routes, plugin_domains)
 }
 
-/// Parse `orca <domain> …` against `tree`. A first word that names no domain
-/// is an unknown command; anything else is clap's to judge, so a bad verb
-/// lists the domain's real verbs.
 fn parse_op(
     tree: clap::Command,
     argv: &[String],
@@ -1056,7 +1010,6 @@ fn parse_op(
     Ok(tree.try_get_matches_from(full))
 }
 
-/// Dispatch `orca <domain> <verb> [args]` through the live command tree.
 async fn dispatch_op(argv: Vec<String>, config: std::sync::Arc<Config>) -> Result<()> {
     use dispatch::cli as op_cli;
     use std::sync::Arc;
@@ -1080,16 +1033,11 @@ async fn dispatch_op(argv: Vec<String>, config: std::sync::Arc<Config>) -> Resul
     let (tree, unit_routes, plugin_domains) = command_tree(unit_ops, plugin_ops);
     let matches = parse_op(tree, &argv)?.unwrap_or_else(|e| e.exit());
 
-    // Reuse the MCP path's ToolCtx builder so every service trait (Docker,
-    // Plugins, McpRegistry, etc.) is registered exactly once. Dispatch goes
-    // through `OrcaTool::run` directly, not the inventory walk.
     contract::swr::set_first_fill_budget(contract::fanout::SYSTEM_DEADLINE);
     let mut ctx = mcp::build_local_tool_ctx(config);
     ctx.set_owner_cli(true);
     let ctx = Arc::new(ctx);
 
-    // The managed-unit kinds route through the daemon's REST path, not the CliOp
-    // inventory, so try them first (only claims `<kind>.<op>` names in `unit_routes`).
     if let Some(r) = op_cli::dispatch_unit(
         &matches,
         Arc::clone(&ctx),
@@ -1109,8 +1057,6 @@ async fn dispatch_op(argv: Vec<String>, config: std::sync::Arc<Config>) -> Resul
     if let Some(r) = op_cli::dispatch_tunnel(&matches, Arc::clone(&ctx)).await {
         return r;
     }
-    // Live plugin verbs (`orca <domain> <verb>`) route through the daemon's REST
-    // path, like unit ops; only claims top-level names in `plugin_domains`.
     if let Some(r) = op_cli::dispatch_plugin_verb(
         &matches,
         Arc::clone(&ctx),
@@ -1166,9 +1112,6 @@ async fn run_with_root_deadline(
 }
 
 async fn run_admin_action(action: AdminAction, config: &Config) -> Result<()> {
-    // Every op the daemon reaches through `utils::privileged::run` (never the
-    // CLI-only admin commands below), so `run_child` on the other end of the
-    // `sudo` pipe can tell a genuine finish from a kill mid-flight (N1).
     let is_privileged_op = matches!(
         action,
         AdminAction::StorageApply
@@ -1286,11 +1229,6 @@ fn cmd_admin_set_role(id: &str, role: &str) -> Result<()> {
     Ok(())
 }
 
-/// Read a `PrivilegedOp` (JSON) from stdin, execute it as root, and print the
-/// `PrivilegedResult` (JSON) to stdout. The daemon (as the `orca` user) invokes
-/// this via `sudo -n orca admin storage-apply`; the sudoers grant is scoped to
-/// exactly this command. All decision-making happened daemon-side — this just
-/// validates paths and executes.
 async fn cmd_admin_storage_apply() -> Result<()> {
     use std::io::Read;
     let mut buf = String::new();
@@ -1307,11 +1245,6 @@ async fn cmd_admin_storage_apply() -> Result<()> {
     Ok(())
 }
 
-/// Read an `LxcExecOp` (JSON) from stdin, run it as root via `pct exec`, and
-/// print the `LxcExecResult` (JSON) to stdout. The daemon (as the `orca` user)
-/// invokes this via `sudo -n orca admin lxc-exec`; the sudoers grant is scoped
-/// to exactly this command and only installed on Proxmox hosts. Command
-/// allowlisting happens in the executor — this just marshals stdin/stdout.
 async fn cmd_admin_lxc_exec() -> Result<()> {
     use std::io::Read;
     let mut buf = String::new();
@@ -1328,12 +1261,6 @@ async fn cmd_admin_lxc_exec() -> Result<()> {
     Ok(())
 }
 
-/// Read an `LxcPushOp` (JSON) from stdin, push the file into the container as
-/// root via `pct push`, and print the `LxcPushResult` (JSON) to stdout. The
-/// daemon (as the `orca` user) invokes this via `sudo -n orca admin lxc-push`;
-/// the sudoers grant is scoped to exactly this command and only installed on
-/// Proxmox hosts. The host staging path is chosen root-side — this just marshals
-/// stdin/stdout.
 async fn cmd_admin_lxc_push() -> Result<()> {
     use std::io::Read;
     let mut buf = String::new();
@@ -1350,12 +1277,6 @@ async fn cmd_admin_lxc_push() -> Result<()> {
     Ok(())
 }
 
-/// Read an `LxcDevPassthroughOp` (JSON) from stdin, bind the device into the
-/// container as root via `pct set`, and print the `LxcDevPassthroughResult`
-/// (JSON) to stdout. The daemon (as the `orca` user) invokes this via
-/// `sudo -n orca admin lxc-dev-passthrough`; the sudoers grant is scoped to
-/// exactly this command and only installed on Proxmox hosts. Device
-/// allowlisting happens in the executor — this just marshals stdin/stdout.
 async fn cmd_admin_lxc_dev_passthrough() -> Result<()> {
     use std::io::Read;
     let mut buf = String::new();
@@ -1372,11 +1293,6 @@ async fn cmd_admin_lxc_dev_passthrough() -> Result<()> {
     Ok(())
 }
 
-/// Read a `CronOp` (JSON) from stdin, run it as root via `crontab`, and print
-/// the `CronOpResult` (JSON) to stdout. The daemon invokes this via
-/// `sudo -n orca admin cron-apply`; target authorization (allow-list, never
-/// uid 0) happens in the executor. Every invocation is audited (caller uid, op,
-/// target user, outcome); crontab text never is.
 async fn cmd_admin_cron_apply(sudo_uid: Option<u32>) -> Result<()> {
     use std::io::Read;
     use system_lifecycle::cron::{CRON_OP_MAX_BYTES, CronOp, CronOpResult};
@@ -1427,10 +1343,6 @@ async fn cmd_admin_cron_apply(sudo_uid: Option<u32>) -> Result<()> {
     Ok(())
 }
 
-/// `orca admin plugin-apply`: see [`system::plugin_apply`]. A refusal prints a
-/// `{ok:false, error}` line and exits 1, the same shape a plugin's own refusal
-/// takes. Every invocation is audited (plugin, op, caller uid, outcome); the
-/// payload never is.
 async fn cmd_admin_plugin_apply(config: &Config) -> Result<()> {
     use std::io::Read;
     use system_plugins::plugin_apply::{self, SeamReply};
@@ -1471,8 +1383,6 @@ async fn cmd_admin_plugin_apply(config: &Config) -> Result<()> {
             Err(ExitWith(out.exit_code).into())
         }
         Err(e) => {
-            // The raw request may carry the payload, so only its validated
-            // identity fields are logged, and only when they parse.
             let (plugin, op) = plugin_apply::parse_request(&buf)
                 .map_or_else(|_| ("?".into(), "?".into()), |r| (r.plugin, r.op));
             tracing::warn!(
@@ -1542,10 +1452,6 @@ fn cmd_admin_reset_password(username: &str, revoke_sessions: bool) -> Result<()>
         .context("lookup user")?
         .ok_or_else(|| anyhow::anyhow!("no such user: {username}"))?;
 
-    // Read new password from stdin. If stdin is a TTY, prompt + hide echo.
-    // Otherwise read a line (lets `echo newpw | orca admin reset-password u`
-    // work in scripts, with the obvious caveat that argv-history isn't where
-    // the secret lives in that flow).
     let mut new_pw = String::new();
     if std::io::stdin().is_terminal() {
         prompt(&format!("New password for {}: ", row.username))?;
@@ -1811,7 +1717,6 @@ mod tests {
                     .contains("refusing to delete the last admin"),
                 "got: {err}"
             );
-            // Still present — the refusal must not have deleted anything.
             let conn = db::open_default().unwrap();
             assert!(
                 identities::users::find_by_id(&conn, &admin_id)
@@ -1846,7 +1751,6 @@ mod tests {
         let db_path = dir.path().join("orca.db");
         db::with_thread_db_path(&db_path, || {
             let conn = db::open_default().unwrap();
-            // Keep an admin around so the last-admin guard is irrelevant.
             seed_user(&conn, "keep-admin", "admin");
             let user_id = seed_user(&conn, "regular-user", "member");
             drop(conn);
@@ -1858,7 +1762,6 @@ mod tests {
                     .unwrap()
                     .is_none()
             );
-            // The admin is untouched.
             assert_eq!(identities::users::count_admins(&conn).unwrap(), 1);
         });
     }
@@ -1874,7 +1777,6 @@ mod tests {
             let rows = identities::users::list_full(&conn).unwrap();
             drop(conn);
             assert_eq!(rows.len(), 2);
-            // The command itself must succeed against the seeded DB.
             cmd_admin_list_users().unwrap();
         });
     }
@@ -1884,7 +1786,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("orca.db");
         db::with_thread_db_path(&db_path, || {
-            // No such user → errors before ever touching stdin.
             let err = cmd_admin_reset_password("ghost", true).unwrap_err();
             assert!(err.to_string().contains("no such user"), "got: {err}");
         });
@@ -1892,17 +1793,12 @@ mod tests {
 
     #[test]
     fn bootstrap_default_profile_creates_profile_for_local_user() {
-        // On first run the implicit local user must get a `default` profile
-        // materialized in the db; a second call is idempotent and resolves the
-        // same profile id.
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("orca.db");
         drop(db::open(&db_path).unwrap());
         let cfg = test_config(db_path, dir.path().to_path_buf());
         bootstrap_default_profile(&cfg).expect("first bootstrap must succeed");
-        // Idempotent: a second bootstrap must not error or duplicate.
         bootstrap_default_profile(&cfg).expect("second bootstrap must be idempotent");
-        // Behavioral check: the local user now resolves a default profile.
         let conn = db::open(&cfg.db_path).unwrap();
         let mgr = namespace::NamespaceManager::from_config(&cfg);
         let p = mgr

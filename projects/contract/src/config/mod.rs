@@ -1,8 +1,3 @@
-//! Runtime configuration for the orca binary.
-//!
-//! `Config::load()` reads paths and env vars only — no DB access.
-//! DB startup (migrations, API key loading) is handled by `db::startup`.
-
 mod consts;
 pub mod docs;
 pub mod paths;
@@ -14,51 +9,24 @@ use anyhow::Result;
 pub use environment::{ChildEnv, EntryPoint, EnvReport, OrcaEnv};
 use std::path::{Path, PathBuf};
 
-/// All runtime configuration for the orca binary.
-///
-/// Static config (API keys, LLM endpoints) lives here.
-/// Dynamic registries (MCP servers, Docker runtimes, etc.) live in `orca.db` — see the db crate.
-///
-/// Field naming note: `app_dir` is the legacy name for the app-dir
-/// (`~/.orca/`). The "vault" concept (`~/orca/`) is dead — see
-/// `project_kill_vault.md`. The field name is kept for now to avoid a
-/// repo-wide rename in this commit; treat it as `app_dir`. The standalone
-/// `vault_root` field (was `~/orca/`) has been removed.
 #[derive(Debug, Clone)]
 pub struct Config {
     pub anthropic_api_key: Option<String>,
     pub lmstudio_url: String,
     pub ollama_url: String,
     pub default_model: Model,
-    /// App state/config dir: `~/.orca/` (db, logs, memory, config, profiles).
     pub app_dir: PathBuf,
     pub memory_root: PathBuf,
     pub db_path: PathBuf,
-    /// All listening ports for this daemon. Defaults from
-    /// `consts::APP_REST_HTTP_PORT` / `APP_REST_HTTPS_PORT` / `APP_PLUGIN_PORT`;
-    /// each is overridable via env var (`ORCA_HTTP_PORT`, `ORCA_HTTPS_PORT`,
-    /// `ORCA_MESH_PORT`). Daemon code reads from here, never from the raw
-    /// consts, so a single override flows through to bind, loopback URLs,
-    /// mesh dial targets, etc.
     pub ports: Ports,
     pub env: OrcaEnv,
     pub dev_mode: DevMode,
 }
 
-/// Network port assignments for the orca daemon. All three protocols listen
-/// concurrently on distinct ports; nothing collapses them.
-///
-/// `Ports` is a value type — resolution (DB settings + env override) lives
-/// in `db::ports` because `orca-utils` cannot depend on the DB crate.
-/// Server code should call `db::ports::current()` instead of
-/// constructing `Ports` directly.
 #[derive(Debug, Clone, Copy)]
 pub struct Ports {
-    /// Plain HTTP REST + UI (homelab-friendly default, no cert needed).
     pub http: u16,
-    /// HTTPS REST + UI (mesh CA server cert; Caddy front later).
     pub https: u16,
-    /// Mesh mTLS — peer-to-peer plugin RPC.
     pub mesh: u16,
 }
 
@@ -83,25 +51,14 @@ impl Ports {
     }
 }
 
-/// Which model backend and model ID to use for a session.
-///
-/// Defaults to `LMStudio` (local-first). Claude is escalation-only.
-/// The `url` field on LMStudio/Ollama is empty when loaded from env/config —
-/// `build_backend` then falls back to the global config URL. When populated
-/// from discovery it carries the specific endpoint that answered.
 #[derive(Debug, Clone)]
 pub enum Model {
-    /// Anthropic Claude API — requires `ANTHROPIC_API_KEY` or a DB secret entry.
     Claude(String),
-    /// LM Studio (OpenAI-compatible local server) — no API key needed.
     LMStudio { id: String, url: String },
-    /// Ollama (OpenAI-compatible local/network server) — no API key needed.
     Ollama { id: String, url: String },
 }
 
 impl Model {
-    /// Parse a /model <spec> argument.
-    /// Accepts: "claude-sonnet-4-6", "claude:claude-sonnet-4-6", "lmstudio:model-id", "ollama:model-id"
     #[must_use]
     pub fn parse(s: &str) -> Self {
         let lmstudio = |id: &str| Self::LMStudio {

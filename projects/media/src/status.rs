@@ -15,8 +15,6 @@ pub(crate) const fn rank(state: RequestState) -> u8 {
     }
 }
 
-/// The best state across a set of sibling rows: the max by [`rank`]. Empty → the
-/// caller decides; here an empty slice yields `Unknown`.
 pub fn best_state(states: impl IntoIterator<Item = RequestState>) -> RequestState {
     states
         .into_iter()
@@ -24,11 +22,8 @@ pub fn best_state(states: impl IntoIterator<Item = RequestState>) -> RequestStat
         .unwrap_or(RequestState::Unknown)
 }
 
-/// One raw status row as read from the requester backend, before normalization.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawStatusRow {
-    /// The "same work" grouping key the adapter produced (normalized title or a
-    /// canonical identity key). Sibling editions share this key.
     pub key: String,
     pub state: RequestState,
 }
@@ -61,8 +56,6 @@ mod tests {
 
     #[test]
     fn sibling_snatched_beats_canonical_skipped() {
-        // The exact trap: canonical row reads Skipped, a sibling edition is
-        // Snatched. Must report Snatched for the work.
         let rows = vec![
             row("dark tower vii", RequestState::Skipped),
             row("dark tower vii", RequestState::Snatched),

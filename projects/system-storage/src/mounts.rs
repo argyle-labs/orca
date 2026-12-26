@@ -1,15 +1,7 @@
 use plugin_toolkit::storage::{MountHealth, RemountPolicy};
 
-/// Table name — the mesh-replicated mount-placement store.
 pub const TABLE: &str = "mounts";
 
-/// Columns carried over mesh replication — CONFIG only, in CREATE TABLE order
-/// (PK first, `updated_at` LWW clock last). The per-tick runtime columns
-/// `health` and `active_route` are deliberately absent: they are host-LOCAL
-/// (each host's convergence loop measures its own), so replicating them would
-/// let a peer's echo clobber this host's freshly-probed liveness
-/// ([[data-classification-config-syncs-history-local]]). They live in
-/// [`LOCAL_ONLY_COLS`] and are preserved across a merge instead of overwritten.
 const REPLICATED_COLS: &[&str] = &[
     "id",
     "name",
@@ -23,15 +15,6 @@ const REPLICATED_COLS: &[&str] = &[
     "updated_at",
 ];
 
-/// Host-LOCAL runtime columns — never exported, never merged. `merge_table_natural`
-/// reads them off the local row before its DELETE+INSERT and re-applies them, so a
-/// peer's merge updates config without disturbing this host's liveness.
-/// `active_options` (the comma-joined live `-o` option tokens the kernel reports)
-/// and `drift` (whether those diverge from the share's rendered options) are
-/// per-host measurements too — a peer must never echo them back over this host's
-/// freshly-observed reality — so they join `health`/`active_route` here.
-/// `multi_mounted` (the tick observed >1 mount stacked at this target) is the same
-/// kind of per-host reality and joins them.
 const LOCAL_ONLY_COLS: &[&str] = &[
     "health",
     "active_route",
@@ -40,9 +23,6 @@ const LOCAL_ONLY_COLS: &[&str] = &[
     "multi_mounted",
 ];
 
-/// Own-table schema. `id` is the uuidv7 PK; `UNIQUE(host, name)` makes `name` a
-/// per-host label. `updated_at` is the macro-style unix-millis LWW clock
-/// ([[time-values-in-milliseconds]]) stamped on every write.
 const CREATE_TABLE_SQL: &str = "CREATE TABLE IF NOT EXISTS mounts (\n    \
     id TEXT PRIMARY KEY,\n    \
     name TEXT NOT NULL,\n    \
@@ -108,68 +88,29 @@ impl OptionsDrift {
     }
 }
 
-/// A desired mount placement row.
 #[derive(Debug, Clone)]
 pub struct EndpointRow {
-    /// Minted uuidv7 identity — the primary key.
     pub id: String,
-    /// Human label, unique per `host` (`data` / `backups` / `downloads`).
     pub name: String,
-    /// The share this placement mounts, by its uuidv7 `shares.id`.
     pub share_id: String,
-    /// The system id of the host this placement targets. A host's convergence
-    /// loop acts only on rows whose `host` equals its own system id.
     pub host: String,
-    /// Absolute mountpoint on `host`.
     pub target: String,
-    /// Typed remount policy (per-placement host behaviour). `None` ⇒ the engine
-    /// applies [`RemountPolicy::default`].
     pub remount_policy: Option<RemountPolicy>,
-    /// Last-known liveness, written by the convergence tick each pass. Host-LOCAL:
-    /// meaningful only on the owning host, and never replicated (see
-    /// [`LOCAL_ONLY_COLS`]). A read verb serves this stored value for the owner's
-    /// own placements without a live probe; for a placement owned by another host
-    /// it reads that owner's value live over the mesh, and reports `Unknown` when
-    /// the owner can't be reached — a non-owner's copy of this column is not truth.
     pub health: MountHealth,
-    /// The source (`host:/export`) the convergence tick last mounted this
-    /// placement from, when known. `None` before the first successful mount.
     pub active_route: Option<String>,
-    /// Comma-joined live `-o` option tokens the kernel reports for this mount,
-    /// written by the convergence tick each pass. `None` when nothing is mounted
-    /// at the target. Host-LOCAL runtime state — never replicated.
     pub active_options: Option<String>,
-    /// Whether the live mount options diverge from the share's rendered options
-    /// (an operator changed e.g. `hard`→`soft` and this host has not yet
-    /// remounted). Host-LOCAL runtime state — never replicated.
     pub drift: OptionsDrift,
-    /// Whether the convergence tick observed more than one mount stacked at this
-    /// placement's target (an anomaly the write path blocks but a reconcile must
-    /// still tolerate + surface). Host-LOCAL runtime state — never replicated.
     pub multi_mounted: bool,
-    /// Whether this placement is materialized by the convergence loop.
     pub enabled: bool,
-    /// When set, the placement is applied INSIDE this guest (an LXC vmid or VM
-    /// name) on `host` — the host's convergence loop hands it to a
-    /// [`GuestMountApplier`] (e.g. the proxmox plugin renders an `lxc.mount.entry`
-    /// so an unprivileged guest gets the share's mount, lifecycle-tied to the
-    /// guest) instead of mounting it on the host filesystem. `None` ⇒ an ordinary
-    /// host mount at `target`. Replicated config (any node may author it).
     pub guest: Option<String>,
 }
 
-/// Hand-written DB layer, keyed by the uuidv7 `id`. Every op runs through core's
-/// single pooled connection via `runtime::db_op` (typed [`DbOp`]) — the plugin
-/// never opens its own connection.
 pub mod endpoint_db {
     use super::{EndpointRow, TABLE};
     use plugin_toolkit::abi::{DbOp, DbRow, DbValue};
     use plugin_toolkit::anyhow::Result;
     use plugin_toolkit::runtime::{ToDbValue, db_op, field_from_row};
 
-    /// Build the DB row, stamping the `updated_at` LWW clock. `created_at` is
-    /// omitted so its column default applies on insert and it is left untouched
-    /// on update.
     fn to_dbrow(ep: &EndpointRow) -> DbRow {
         let mut m = DbRow::new();
         m.insert("id".to_owned(), DbValue::Text(ep.id.clone()));

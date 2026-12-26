@@ -1,40 +1,12 @@
-//! Plugin-facing helper for privileged in-container exec on Proxmox LXC.
-//!
-//! A plugin that manages an LXC deployment (Jellyfin, Kavita, …) needs to run a
-//! command *inside* the container — `apt-get install --only-upgrade <pkg>`,
-//! `systemctl restart <svc>`. That is `pct exec`, which needs root the non-root
-//! orca daemon lacks. This helper routes the request through orca's scoped
-//! privileged seam instead of shelling `pct` directly:
-//!
-//! * **With orca (normal):** the daemon set `ORCA_BIN` when it spawned the
-//!   plugin, so the helper invokes `sudo -n <orca> admin lxc-exec` and pipes the
-//!   op as JSON on stdin. The orca binary validates the command against a fixed
-//!   allowlist and runs `pct exec` as root. The sudoers grant is scoped to that
-//!   one subcommand — no raw `pct` rule.
-//! * **Without orca (standalone):** run directly on a Proxmox host outside a
-//!   daemon (`ORCA_BIN` unset), the helper falls back to `sudo -n pct exec` so
-//!   the plugin's run-without-orca path keeps working.
-//!
-//! The wire shape (`{vmid, argv}` in, [`LxcExecResult`] out) mirrors
-//! `system::lxc_exec` on the orca side; keep the two in sync.
-
-/// Env var (set by the plugin supervisor) naming the orca binary that launched
-/// this plugin. Mirrors `plugin_loader::supervisor::ORCA_BIN_ENV`.
 pub const ORCA_BIN_ENV: &str = "ORCA_BIN";
 
-/// Outcome of an in-container exec. Mirrors `system::lxc_exec::LxcExecResult`.
 #[derive(Debug, Clone, Default, crate::serde::Serialize, crate::serde::Deserialize)]
 #[serde(crate = "crate::serde")]
 pub struct LxcExecResult {
-    /// True when the command ran and exited zero.
     pub success: bool,
-    /// Process exit code; `None` if it never ran or was killed by signal/timeout.
     pub exit_code: Option<i32>,
-    /// Captured stdout, lossily decoded; exact bytes via [`LxcExecResult::stdout_bytes`].
     pub stdout: String,
-    /// Captured stderr, lossily decoded; exact bytes via [`LxcExecResult::stderr_bytes`].
     pub stderr: String,
-    /// Set when the op was refused or could not run; empty on a clean run.
     pub error: String,
     pub stdout_b64: String,
     pub stderr_b64: String,
@@ -75,8 +47,6 @@ pub async fn lxc_exec(vmid: u32, argv: &[&str]) -> anyhow::Result<LxcExecResult>
     }
 }
 
-/// Normal path: `sudo -n <orca> admin lxc-exec`, op piped on stdin, result JSON
-/// parsed from stdout.
 async fn via_orca(orca_bin: &str, payload: &str) -> anyhow::Result<LxcExecResult> {
     let out = utils::privileged::run(utils::privileged::PrivilegedCall::new(
         [orca_bin, "admin", "lxc-exec"],
@@ -100,8 +70,6 @@ fn helper_result(
     stderr: &str,
 ) -> anyhow::Result<LxcExecResult> {
     if !success {
-        // Non-zero from the helper itself (e.g. sudo denied) — distinct from the
-        // container command failing, which comes back as a parsed result.
         anyhow::bail!(
             "lxc-exec privileged helper failed (exit {}): {}. Is the `orca admin \
              lxc-exec` sudoers grant installed on this Proxmox host? (run `system \
@@ -118,7 +86,6 @@ fn helper_result(
     })
 }
 
-/// Fallback for run-without-orca: `sudo -n pct exec <vmid> -- <argv>` directly.
 async fn via_direct_pct(vmid: u32, argv: &[&str]) -> anyhow::Result<LxcExecResult> {
     let vmid = vmid.to_string();
     let out = utils::privileged::run(utils::privileged::PrivilegedCall::new(

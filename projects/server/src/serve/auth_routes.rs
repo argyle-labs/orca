@@ -16,9 +16,6 @@ const fn same_site() -> &'static str {
     "Lax"
 }
 
-/// No Secure attribute: the daemon's TLS cert is self-signed and several
-/// browsers silently refuse to store Secure cookies from untrusted issuers.
-/// The server only speaks TLS so the cookie can never be sent over HTTP anyway.
 const fn secure_attr() -> &'static str {
     ""
 }
@@ -26,11 +23,8 @@ const fn secure_attr() -> &'static str {
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct SignupRequest {
     pub username: String,
-    /// Required without `invite`; refused with one, since invitees get no
-    /// orca-local password.
     #[serde(default)]
     pub password: Option<String>,
-    /// Token from an invite link. Allows sign-up while public sign-up is closed.
     #[serde(default)]
     pub invite: Option<String>,
 }
@@ -61,17 +55,11 @@ pub struct SessionOk {
     pub provisioning: Option<InviteProvisioning>,
 }
 
-/// What accepting an invite set up beyond the orca account.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct InviteProvisioning {
-    /// Sign-in identity at the identity provider: `not_available`,
-    /// `provisioned` or `failed`.
     pub identity: String,
-    /// One-time passkey-setup link, when `identity` is `provisioned`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub passkey_setup_url: Option<String>,
-    /// Present when the invite carried device access; `not_available` until
-    /// network access can be provisioned.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device_access: Option<String>,
 }
@@ -96,18 +84,15 @@ impl InviteProvisioning {
 pub struct SignupStatus {
     pub allowed: bool,
     pub reason: String,
-    /// Who sent the invite, when `reason` is `invite`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inviter: Option<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct InviteStatusRequest {
-    /// Token from the invite link's `#invite=` fragment.
     pub invite: String,
 }
 
-/// The one refusal for an unknown, expired, used-up or revoked invite.
 const INVITE_REFUSED: &str = "this invite cannot be used; ask the person who sent it for a new one";
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -139,7 +124,6 @@ fn new_session_id() -> String {
     new_id()
 }
 
-/// Build the `Set-Cookie` header value for a freshly minted session.
 fn session_cookie_value(session_id: &str) -> String {
     format!(
         "{name}={sid}; Path=/; Max-Age={ttl}; HttpOnly;{sec} SameSite={ss}",
@@ -151,9 +135,6 @@ fn session_cookie_value(session_id: &str) -> String {
     )
 }
 
-/// `Set-Cookie` value that immediately expires the session cookie. Used by
-/// `/signout` so the browser drops the cookie even if the server-side row
-/// is somehow already gone.
 fn clear_cookie_value() -> String {
     format!(
         "{SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly;{sec} SameSite={ss}",
@@ -216,7 +197,6 @@ pub async fn signup_status() -> Response {
     .into_response()
 }
 
-/// Throttle key for the request's client; see `auth::client_addr::client_key`.
 fn client_key(conn: &db::Conn, peer: &SocketAddr, headers: &HeaderMap) -> String {
     auth::client_addr::client_key(
         peer.ip(),
@@ -228,8 +208,6 @@ fn client_key(conn: &db::Conn, peer: &SocketAddr, headers: &HeaderMap) -> String
     )
 }
 
-/// Count a failed invite lookup. `Some(429)` once this client or the whole
-/// server is over its limit. Never called for a token that resolved.
 fn invite_failure(throttle: &InviteThrottle, key: &str) -> Option<Response> {
     match throttle.failure(key) {
         auth::throttle::CheckOutcome::Throttled { retry_after_secs } => {
@@ -242,7 +220,7 @@ fn invite_failure(throttle: &InviteThrottle, key: &str) -> Option<Response> {
 fn internal(subject: &str, e: impl std::fmt::Display) -> Response {
     err(
         StatusCode::INTERNAL_SERVER_ERROR,
-        &utils::refusal::internal_error(subject, &format!("{e:#}")),
+        &contract::refusal::internal_error(subject, &format!("{e:#}")),
     )
 }
 
@@ -395,9 +373,6 @@ pub async fn signup(
     )
 }
 
-/// Accept an invite: the account and the consumed use commit together, then
-/// the session is issued at once. Never mirrored to the CLI session file, so a
-/// loopback invitee cannot take over the host operator's CLI session.
 async fn signup_with_invite(
     peer: SocketAddr,
     headers: &HeaderMap,
@@ -561,10 +536,6 @@ fn issue_session(
     {
         return internal("auth.session", e);
     }
-    // Mirror the session to `$ORCA_HOME/session` on loopback so the CLI on
-    // the same host picks it up without a second sign-in. Same single-session
-    // contract as `auth.login`: revoke any prior CLI sid first. Remote
-    // browsers never touch the on-disk slot.
     if from_loopback {
         if let Err(e) = persist_cli_session(conn, &sid) {
             tracing::warn!(error = %e, "cli session mirror failed (continuing)");
@@ -580,8 +551,6 @@ fn issue_session(
     });
     let mut resp = body.into_response();
     let cookie_str = session_cookie_value(&sid);
-    // Temporary: log exact Set-Cookie value so we can diagnose Firefox rejecting
-    // it. Masks the session id but leaves attrs intact.
     let masked = cookie_str.replacen(&sid, "<sid>", 1);
     tracing::info!(set_cookie = %masked, "issuing session cookie");
     match cookie_str.parse() {
@@ -603,7 +572,6 @@ fn issue_session(
     tag = "auth"
 )]
 pub async fn signout(req: Request) -> Response {
-    // If the request had a valid session, revoke the row server-side.
     if let Some(ident) = req.extensions().get::<AuthIdentity>()
         && let AuthKind::Session { session_id, .. } = &ident.kind
         && let Ok(conn) = db::open_default()
@@ -702,8 +670,6 @@ pub async fn me(req: Request) -> Response {
     req.extensions().get::<AuthIdentity>().map_or_else(
         || err(StatusCode::UNAUTHORIZED, "not signed in"),
         |ident| {
-            // Pull username out of the identity kind. For non-session auth,
-            // there's no "username" — return the token name or "loopback".
             let (user_id, username) = match &ident.kind {
                 AuthKind::Session {
                     user_id, username, ..
@@ -733,8 +699,6 @@ mod tests {
     #[test]
     fn new_id_is_valid() {
         let id = new_id();
-        // Canonical form: 36 chars, 8-4-4-4-12 hyphenated hex. The
-        // time-ordering guarantee is covered by `utils::id`'s own tests.
         assert_eq!(id.len(), 36, "id={id}");
         assert!(utils::id::is_valid(&id), "must be a valid id: {id}");
     }
@@ -809,8 +773,6 @@ mod tests {
         db::feature_flags::set(&conn, "auth.public_signup_enabled", false).unwrap();
         assert!(!public_signup_enabled(&conn));
     }
-
-    // ---- serde shapes -----------------------------------------------------
 
     #[test]
     fn signup_request_deserializes_from_json() {
@@ -905,7 +867,25 @@ mod tests {
         assert_eq!(serde_json::to_string(&e).unwrap(), r#"{"error":"nope"}"#);
     }
 
-    // ---- err() + cookie helpers -------------------------------------------
+    async fn assert_session_issued(resp: Response, username: &str, role: &str) {
+        assert_eq!(resp.status(), StatusCode::OK);
+        let set_cookie = resp
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_owned();
+        assert!(
+            set_cookie.starts_with(&format!("{SESSION_COOKIE}=")),
+            "cookie missing: {set_cookie}"
+        );
+        let body = body_string(resp).await;
+        assert!(
+            body.contains(&format!(r#""username":"{username}""#)),
+            "body={body}"
+        );
+        assert!(body.contains(&format!(r#""role":"{role}""#)), "body={body}");
+    }
 
     async fn body_string(resp: Response) -> String {
         let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
@@ -934,7 +914,6 @@ mod tests {
 
     #[test]
     fn throttled_response_body_and_zero_retry() {
-        // retry_after_secs = 0 still parses to a valid header value.
         let resp = throttled_response(0);
         assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(
@@ -959,8 +938,6 @@ mod tests {
 
     #[test]
     fn cookie_values_parse_as_header_values() {
-        // Both cookie strings must be valid ASCII header values (the handlers
-        // `.expect()` on this — guard against a regression in the format).
         session_cookie_value("abc")
             .parse::<header::HeaderValue>()
             .expect("session cookie parses");
@@ -968,8 +945,6 @@ mod tests {
             .parse::<header::HeaderValue>()
             .expect("clear cookie parses");
     }
-
-    // ---- handler pre-IO guard branches ------------------------------------
 
     fn loopback() -> ConnectInfo<SocketAddr> {
         ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 12345)))
@@ -1166,8 +1141,6 @@ mod tests {
 
     #[tokio::test]
     async fn signout_without_identity_clears_cookie_and_returns_ok() {
-        // No AuthIdentity extension => skips server-side revoke (no DB) and
-        // still emits the clear-cookie header with a 200.
         let req = Request::new(axum::body::Body::empty());
         let resp = signout(req).await;
         assert_eq!(resp.status(), StatusCode::OK);
@@ -1183,15 +1156,6 @@ mod tests {
         );
     }
 
-    // ---- DB-backed handler flows ------------------------------------------
-    // These drive the full handler bodies (db::open_default → users/sessions
-    // tables) under an ephemeral task-local DB. `with_db_path` materializes a
-    // fresh encrypted-default-free schema so counts/inserts are deterministic.
-    // A non-loopback peer is used for the success paths so `issue_session`
-    // skips the `$ORCA_HOME/session` disk mirror (that branch is process-global
-    // and would race parallel tests); the loopback mirror is exercised
-    // separately with an isolated ORCA_HOME.
-
     fn scratch_db_path(tag: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!(
             "orca-authroutes-{tag}-{}-{:?}.db",
@@ -1204,7 +1168,6 @@ mod tests {
     }
 
     fn remote() -> ConnectInfo<SocketAddr> {
-        // Documentation-range address (RFC 5737) — never loopback.
         ConnectInfo(SocketAddr::from(([203, 0, 113, 9], 40000)))
     }
 
@@ -1295,21 +1258,7 @@ mod tests {
             .await
         })
         .await;
-        assert_eq!(resp.status(), StatusCode::OK);
-        // First account is minted admin; a session cookie is issued.
-        let set_cookie = resp
-            .headers()
-            .get(header::SET_COOKIE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_owned();
-        assert!(
-            set_cookie.starts_with(&format!("{SESSION_COOKIE}=")),
-            "cookie missing: {set_cookie}"
-        );
-        let body = body_string(resp).await;
-        assert!(body.contains(r#""username":"alice""#), "body={body}");
-        assert!(body.contains(r#""role":"admin""#), "body={body}");
+        assert_session_issued(resp, "alice", "admin").await;
         std::fs::remove_file(cleanup).ok();
     }
 
@@ -1321,8 +1270,6 @@ mod tests {
         let resp = db::with_db_path(db_path, async move {
             let conn = db::open_default().unwrap();
             seed_user(&conn, "alice", "password1", "admin");
-            // Public signup must be on, else a second user is rejected as 403
-            // before the conflict check is reached.
             db::feature_flags::set(&conn, "auth.public_signup_enabled", true).unwrap();
             drop(conn);
             signup(
@@ -1415,20 +1362,7 @@ mod tests {
             .await
         })
         .await;
-        assert_eq!(resp.status(), StatusCode::OK);
-        let set_cookie = resp
-            .headers()
-            .get(header::SET_COOKIE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_owned();
-        assert!(
-            set_cookie.starts_with(&format!("{SESSION_COOKIE}=")),
-            "cookie missing: {set_cookie}"
-        );
-        let body = body_string(resp).await;
-        assert!(body.contains(r#""username":"carol""#), "body={body}");
-        assert!(body.contains(r#""role":"member""#), "body={body}");
+        assert_session_issued(resp, "carol", "member").await;
         std::fs::remove_file(cleanup).ok();
     }
 
@@ -1485,7 +1419,6 @@ mod tests {
     async fn change_password_rejects_unknown_user() {
         let db_path = scratch_db_path("chpw-nouser");
         let cleanup = db_path.clone();
-        // Session identity references a user id that was never inserted.
         let resp = db::with_db_path(db_path, async move {
             change_password(
                 Extension(session_ident("does-not-exist", "ghost", "member")),
@@ -1507,8 +1440,6 @@ mod tests {
 
     #[tokio::test]
     async fn issue_session_inserts_row_and_sets_cookie() {
-        // Drive issue_session directly (non-loopback → no disk mirror). The
-        // returned cookie's session id must correspond to a live row.
         let db_path = scratch_db_path("issue-session");
         let cleanup = db_path.clone();
         let resp = db::with_db_path(db_path, async move {
@@ -1524,7 +1455,6 @@ mod tests {
                 false,
                 None,
             );
-            // Extract the session id from the Set-Cookie and confirm it's active.
             let cookie = resp
                 .headers()
                 .get(header::SET_COOKIE)
@@ -1549,8 +1479,6 @@ mod tests {
 
     #[tokio::test]
     async fn signout_with_session_identity_revokes_row() {
-        // The revoke branch requires an AuthIdentity::Session extension AND a
-        // reachable DB. Seed a session, then confirm signout revokes it.
         let db_path = scratch_db_path("signout-revoke");
         let cleanup = db_path.clone();
         let still_active = db::with_db_path(db_path, async move {
@@ -1579,8 +1507,6 @@ mod tests {
         assert!(!still_active, "signout must revoke the session row");
         std::fs::remove_file(cleanup).ok();
     }
-
-    // ---- invites ----------------------------------------------------------
 
     fn seed_invite(conn: &db::Conn, token: &str, max_uses: u32, expires_at_ms: i64) -> String {
         let id = new_id();

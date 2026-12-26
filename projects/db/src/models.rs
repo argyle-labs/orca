@@ -63,8 +63,6 @@ pub fn default(conn: &Connection) -> Result<Option<Model>> {
     .map_err(Into::into)
 }
 
-/// Insert a new model row. Errors if `id` exists. Honours `is_default` —
-/// if true, clears any existing default first.
 pub fn insert(conn: &mut Connection, m: &Model) -> Result<()> {
     let tx = conn.transaction()?;
     if m.is_default {
@@ -86,8 +84,6 @@ pub fn insert(conn: &mut Connection, m: &Model) -> Result<()> {
     Ok(())
 }
 
-/// Update an existing model row. Errors if `id` is unknown. `is_default
-/// = true` clears any other default.
 pub fn update(conn: &mut Connection, m: &Model) -> Result<()> {
     let tx = conn.transaction()?;
     if m.is_default {
@@ -149,13 +145,12 @@ mod tests {
 
         insert(&mut conn, &row("a", false)).unwrap();
         assert!(exists(&conn, "a").unwrap());
-        assert!(insert(&mut conn, &row("a", false)).is_err()); // duplicate
+        assert!(insert(&mut conn, &row("a", false)).is_err());
 
         insert(&mut conn, &row("b", true)).unwrap();
         let d = default(&conn).unwrap().unwrap();
         assert_eq!(d.id, "b");
 
-        // promote a to default — clears b
         let mut a = row("a", true);
         a.model_name = "llama3:70b".into();
         update(&mut conn, &a).unwrap();
@@ -166,6 +161,6 @@ mod tests {
 
         assert!(remove(&conn, "a").unwrap());
         assert!(!exists(&conn, "a").unwrap());
-        assert!(update(&mut conn, &row("a", false)).is_err()); // missing
+        assert!(update(&mut conn, &row("a", false)).is_err());
     }
 }

@@ -1,24 +1,3 @@
-//! Typed accessors for a fixed set of orca CORE tables, for thin/subprocess
-//! plugins (the MCP client is the first caller).
-//!
-//! Unlike a plugin's own namespaced tables, these are core-owned. Access routes
-//! over the SAME capability sink as everything else — [`crate::runtime::db_op`]
-//! — but with an EMPTY namespace (`""`) and a literal core table name. Core
-//! resolves an empty namespace to the bare table, so a plugin reaches
-//! `mcp_servers`, `plugins`, etc. through the identical FFI/cap path it already
-//! uses for its own data. No rusqlite, no `db` crate: this module compiles under
-//! the LIGHT `db` feature (`dep:macro-runtime` only), NOT `db-incore`.
-//!
-//! ## Why filtering and sorting happen in Rust
-//!
-//! The [`crate::abi::DbOp`] surface is intentionally tiny: `List` returns ALL
-//! rows and `Get` returns a single row by `key_col == key`. It carries no
-//! `WHERE`, no `ORDER BY`. The original db-crate helpers baked
-//! `WHERE enabled = 1`, `WHERE mcp_name = ?`, and `ORDER BY <col>` into their
-//! SQL. To preserve identical behaviour without expanding the ABI, every such
-//! clause is replicated here in Rust: we `List`/`Get`, decode the rows, then
-//! filter and sort the decoded `Vec` before returning.
-
 use std::collections::{BTreeMap, HashMap};
 
 use anyhow::{Result, bail};
@@ -26,10 +5,6 @@ use anyhow::{Result, bail};
 use crate::abi::{DbOp, DbRow, DbValue};
 use crate::runtime::db_op;
 
-// ── Column accessors ─────────────────────────────────────────────────────────
-
-/// Read a required TEXT column, erroring (with the column name) on any other
-/// storage class.
 fn text(row: &DbRow, col: &str) -> Result<String> {
     match row.get(col) {
         Some(DbValue::Text(s)) => Ok(s.clone()),
@@ -37,7 +12,6 @@ fn text(row: &DbRow, col: &str) -> Result<String> {
     }
 }
 
-/// Read an optional TEXT column: `Text` → `Some`, `Null`/absent → `None`.
 fn opt_text(row: &DbRow, col: &str) -> Option<String> {
     match row.get(col) {
         Some(DbValue::Text(s)) => Some(s.clone()),
@@ -53,8 +27,6 @@ fn bool_col(row: &DbRow, col: &str) -> bool {
     }
 }
 
-/// Read an optional REAL column: `Real` → `Some`, `Int` → `Some(as f64)`,
-/// `Null`/absent → `None`.
 fn opt_real(row: &DbRow, col: &str) -> Option<f64> {
     match row.get(col) {
         Some(DbValue::Real(f)) => Some(*f),
@@ -63,13 +35,10 @@ fn opt_real(row: &DbRow, col: &str) -> Option<f64> {
     }
 }
 
-/// Decode a JSON TEXT column into `T`, treating `Null`/absent/parse-failure as
-/// `T::default()`.
 fn json_col<T: serde::de::DeserializeOwned + Default>(row: &DbRow, col: &str) -> T {
     opt_text(row, col).map_or_else(T::default, |s| serde_json::from_str(&s).unwrap_or_default())
 }
 
-/// Build an empty-namespace `List` op for a core table.
 fn list_op(table: &str) -> DbOp {
     DbOp::List {
         namespace: String::new(),
@@ -77,7 +46,6 @@ fn list_op(table: &str) -> DbOp {
     }
 }
 
-/// Build an empty-namespace `Get` op for a core table.
 fn get_op(table: &str, key_col: &str, key: &str) -> DbOp {
     DbOp::Get {
         namespace: String::new(),
@@ -87,7 +55,6 @@ fn get_op(table: &str, key_col: &str, key: &str) -> DbOp {
     }
 }
 
-/// Build an empty-namespace `Upsert` op for a core table.
 fn upsert_op(table: &str, row: DbRow) -> DbOp {
     DbOp::Upsert {
         namespace: String::new(),
@@ -96,7 +63,6 @@ fn upsert_op(table: &str, row: DbRow) -> DbOp {
     }
 }
 
-/// Build an empty-namespace `Delete` op for a core table.
 fn delete_op(table: &str, key_col: &str, key: &str) -> DbOp {
     DbOp::Delete {
         namespace: String::new(),
@@ -106,9 +72,6 @@ fn delete_op(table: &str, key_col: &str, key: &str) -> DbOp {
     }
 }
 
-// ── mcp_servers ───────────────────────────────────────────────────────────────
-
-/// Configured MCP servers. Original SQL keyed on `name`; `args`/`env` are JSON.
 pub mod mcp_servers {
     use super::{
         BTreeMap, DbRow, DbValue, HashMap, Result, bool_col, db_op, delete_op, json_col, list_op,
@@ -134,7 +97,6 @@ pub mod mcp_servers {
         })
     }
 
-    /// Original: `WHERE enabled = 1 ORDER BY name`.
     pub fn list() -> Result<Vec<ServerRow>> {
         let reply = db_op(&list_op("mcp_servers"))?;
         let mut out: Vec<ServerRow> = reply
@@ -172,9 +134,6 @@ pub mod mcp_servers {
     }
 }
 
-// ── mcp_tool_mappings ──────────────────────────────────────────────────────────
-
-/// Orca-tool → external-tool mappings per MCP server.
 pub mod tool_mappings {
     use super::{
         BTreeMap, DbRow, DbValue, Result, bool_col, db_op, delete_op, get_op, list_op, opt_real,
@@ -202,7 +161,6 @@ pub mod tool_mappings {
         })
     }
 
-    /// Original: `WHERE mcp_name = ? ORDER BY orca_tool` (no enabled filter).
     pub fn list(mcp_name: &str) -> Result<Vec<MappingRow>> {
         let reply = db_op(&list_op("mcp_tool_mappings"))?;
         let mut out: Vec<MappingRow> = reply
@@ -217,7 +175,6 @@ pub mod tool_mappings {
         Ok(out)
     }
 
-    /// Original: `WHERE enabled = 1 ORDER BY orca_tool`.
     pub fn all() -> Result<Vec<MappingRow>> {
         let reply = db_op(&list_op("mcp_tool_mappings"))?;
         let mut out: Vec<MappingRow> = reply
@@ -232,7 +189,6 @@ pub mod tool_mappings {
         Ok(out)
     }
 
-    /// Original: `WHERE orca_tool = ? AND enabled = 1`.
     pub fn lookup(orca_tool: &str) -> Result<Option<MappingRow>> {
         let reply = db_op(&get_op("mcp_tool_mappings", "orca_tool", orca_tool))?;
         if let Some(row) = reply.rows.first() {
@@ -271,8 +227,6 @@ pub mod tool_mappings {
     }
 }
 
-// ── openapi_specs ──────────────────────────────────────────────────────────────
-
 pub mod openapi_specs {
     use super::{
         BTreeMap, DbRow, DbValue, Result, bool_col, db_op, get_op, list_op, opt_text, text,
@@ -300,7 +254,6 @@ pub mod openapi_specs {
         })
     }
 
-    /// Original `get`: no enabled filter.
     pub fn get(name: &str) -> Result<Option<OpenApiSpecRow>> {
         let reply = db_op(&get_op("openapi_specs", "name", name))?;
         match reply.rows.first() {
@@ -334,10 +287,6 @@ pub mod openapi_specs {
     }
 }
 
-// ── plugins ────────────────────────────────────────────────────────────────────
-
-/// Registered plugins. `command_map` is a JSON object; `context_injection` and
-/// `specs_dir` may be NULL.
 pub mod plugins {
     use super::{DbRow, HashMap, Result, bool_col, db_op, json_col, list_op, opt_text, text};
 
@@ -364,7 +313,6 @@ pub mod plugins {
         })
     }
 
-    /// Original: `ORDER BY id` (no enabled filter — callers filter themselves).
     pub fn list() -> Result<Vec<PluginRow>> {
         let reply = db_op(&list_op("plugins"))?;
         let mut out: Vec<PluginRow> = reply.rows.iter().map(decode).collect::<Result<Vec<_>>>()?;
@@ -373,9 +321,6 @@ pub mod plugins {
     }
 }
 
-// ── plugin_credentials ─────────────────────────────────────────────────────────
-
-/// Per-plugin credentials.
 pub mod plugin_creds {
     use super::{DbRow, Result, db_op, list_op, opt_text, text};
 
@@ -398,7 +343,6 @@ pub mod plugin_creds {
         })
     }
 
-    /// Original: `WHERE plugin_id = ? ORDER BY key`.
     pub fn list(plugin_id: &str) -> Result<Vec<CredentialRow>> {
         let reply = db_op(&list_op("plugin_credentials"))?;
         let mut out: Vec<CredentialRow> = reply
@@ -423,19 +367,14 @@ mod tests {
     use crate::abi::DbReply;
     use crate::capsink::with_cap_sink;
 
-    // ── test fixtures ────────────────────────────────────────────────────────
-
-    /// Build a `DbRow` from `(col, value)` pairs.
     fn row(pairs: Vec<(&str, DbValue)>) -> DbRow {
         pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()
     }
 
-    /// Serialize a `DbReply` carrying `rows` (used as the sink's canned reply).
     fn rows_reply(rows: Vec<DbRow>) -> String {
         serde_json::to_string(&DbReply { rows, affected: 0 }).unwrap()
     }
 
-    /// Serialize a write reply reporting `affected` changed rows.
     fn affected_reply(affected: u64) -> String {
         serde_json::to_string(&DbReply {
             rows: Vec::new(),
@@ -444,13 +383,10 @@ mod tests {
         .unwrap()
     }
 
-    /// Install a sink that always returns `reply_json`, run `body` under it.
     fn with_reply<R>(reply_json: String, body: impl FnOnce() -> R) -> R {
         with_cap_sink(Box::new(move |_cap, _op| Ok(reply_json.clone())), body)
     }
 
-    /// Install a sink that records the op JSON it receives and replies with
-    /// `reply_json`; returns `(result, captured_op_json)`.
     fn capture<R>(reply_json: String, body: impl FnOnce() -> R) -> (R, String) {
         let seen = Rc::new(RefCell::new(String::new()));
         let sink_seen = Rc::clone(&seen);
@@ -464,8 +400,6 @@ mod tests {
         let captured = seen.borrow().clone();
         (out, captured)
     }
-
-    // ── column accessors ─────────────────────────────────────────────────────
 
     #[test]
     fn text_reads_text_and_errors_otherwise() -> Result<()> {
@@ -539,8 +473,6 @@ mod tests {
         assert!(null.is_empty());
     }
 
-    // ── op builders ──────────────────────────────────────────────────────────
-
     #[test]
     fn op_builders_use_empty_namespace() {
         let op = list_op("t");
@@ -591,8 +523,6 @@ mod tests {
         assert_eq!(key, "v");
     }
 
-    // ── mcp_servers ──────────────────────────────────────────────────────────
-
     fn server_row(name: &str, enabled: bool) -> DbRow {
         row(vec![
             ("name", DbValue::Text(name.into())),
@@ -620,7 +550,6 @@ mod tests {
 
     #[test]
     fn mcp_servers_list_propagates_decode_error() {
-        // `name` as Int makes `text()` fail, so the whole list errors.
         let bad = row(vec![
             ("name", DbValue::Int(1)),
             ("command", DbValue::Text("c".into())),
@@ -643,7 +572,6 @@ mod tests {
         assert!(op.contains(r#""op":"upsert""#), "got: {op}");
         assert!(op.contains("mcp_servers"), "got: {op}");
         assert!(op.contains(r#""srv""#), "got: {op}");
-        // args is stored as a JSON string.
         assert!(op.contains(r#"[\"a\"]"#), "got: {op}");
     }
 
@@ -655,8 +583,6 @@ mod tests {
         assert!(!miss);
         Ok(())
     }
-
-    // ── tool_mappings ────────────────────────────────────────────────────────
 
     fn mapping_row(orca_tool: &str, mcp_name: &str, enabled: bool, conf: Option<f64>) -> DbRow {
         row(vec![
@@ -678,7 +604,7 @@ mod tests {
         ]);
         let out = with_reply(reply, || tool_mappings::list("srvA"))?;
         let tools: Vec<_> = out.iter().map(|m| m.orca_tool.as_str()).collect();
-        assert_eq!(tools, vec!["a", "z"]); // both srvA, sorted, no enabled filter
+        assert_eq!(tools, vec!["a", "z"]);
         assert_eq!(out[1].confidence, Some(0.9));
         Ok(())
     }
@@ -747,8 +673,6 @@ mod tests {
         Ok(())
     }
 
-    // ── openapi_specs ────────────────────────────────────────────────────────
-
     fn spec_row(name: &str, url: Option<&str>) -> DbRow {
         row(vec![
             ("name", DbValue::Text(name.into())),
@@ -804,8 +728,6 @@ mod tests {
         assert!(op.contains(r#""t":"null""#), "got: {op}");
     }
 
-    // ── plugins ──────────────────────────────────────────────────────────────
-
     #[test]
     fn plugins_list_decodes_defaults_and_sorts() -> Result<()> {
         let full = row(vec![
@@ -817,7 +739,6 @@ mod tests {
             ("command_map", DbValue::Text(r#"{"a":"b"}"#.into())),
             ("specs_dir", DbValue::Text("/specs".into())),
         ]);
-        // Missing/NULL tier + context_injection exercise unwrap_or_default.
         let sparse = row(vec![
             ("id", DbValue::Text("alpha".into())),
             ("manifest_path", DbValue::Text("/a".into())),
@@ -837,8 +758,6 @@ mod tests {
         assert_eq!(out[1].specs_dir, Some("/specs".to_owned()));
         Ok(())
     }
-
-    // ── plugin_creds ─────────────────────────────────────────────────────────
 
     fn cred_row(plugin_id: &str, key: &str, synced: Option<&str>) -> DbRow {
         row(vec![

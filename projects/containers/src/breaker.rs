@@ -8,58 +8,33 @@ use utils::time::Timestamp;
 
 use crate::{Container, ContainerState, HostObservation, RuntimeKind};
 
-// ── Constants ──────────────────────────────────────────────────────────────
-
-/// Sliding window the breaker uses for restart-count / transition / journal
-/// classification. 5 minutes.
 pub const OBSERVATION_WINDOW: Duration = Duration::from_mins(5);
 
-/// Restart-count threshold for docker `RestartStormIn5Min`.
 pub const DOCKER_RESTART_THRESHOLD: u64 = 3;
 
-/// Window for "fast re-exit after orca-issued start" classification.
 pub const FAST_REEXIT_WITHIN: Duration = Duration::from_mins(1);
 
-/// LXC transition threshold for `LxcFlappingIn5Min`.
 pub const LXC_TRANSITION_THRESHOLD: u32 = 3;
 
-/// LXC journalctl failure-line threshold for `LxcJournalFailuresIn5Min`.
 pub const LXC_JOURNAL_FAILURE_THRESHOLD: u32 = 3;
 
-// ── Public types ───────────────────────────────────────────────────────────
-
-/// Persisted breaker state keyed by `(host, runtime, container_id)`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BreakerRecord {
     pub host: String,
     pub runtime: RuntimeKind,
     pub container_id: String,
-    /// Timestamp of the last orca-initiated start. Used by the
-    /// "fast re-exit" docker classifier.
     pub last_orca_start_at: Option<Timestamp>,
-    /// docker `RestartCount` baseline captured at last reconcile. The
-    /// classifier compares the current `Container.restart_count` against
-    /// this to detect a runaway restart loop driven by docker itself
-    /// (not by orca).
     pub restart_count_snapshot: Option<u64>,
-    /// Sliding-window timestamps. For docker: starts the reconciler took
-    /// + observed non-zero exits. For lxc: state-transition timestamps.
-    ///
-    /// Entries older than [`OBSERVATION_WINDOW`] are dropped on every touch.
     pub recent_starts: Vec<Timestamp>,
     pub status: BreakerStatus,
     pub held_reason: Option<HoldReason>,
     pub held_since: Option<Timestamp>,
-    /// Suppress repeat `containers.held` notifications while a single
-    /// hold is active. Reset by [`unhold`].
     pub notified_at: Option<Timestamp>,
     #[serde(default)]
     pub last_observed_state: Option<ContainerState>,
 }
 
 impl BreakerRecord {
-    /// Fresh record for a never-seen container. Status = Watching, no
-    /// hold history.
     #[must_use]
     pub fn fresh(host: &str, runtime: RuntimeKind, container_id: &str) -> Self {
         Self {
@@ -77,36 +52,20 @@ impl BreakerRecord {
         }
     }
 
-    /// Drop entries from `recent_starts` older than the observation
-    /// window relative to `now`.
     pub fn prune_window(&mut self, now: Timestamp) {
         let cutoff = now.minus(OBSERVATION_WINDOW);
         self.recent_starts.retain(|t| *t >= cutoff);
     }
 }
 
-/// Closed lifecycle of a breaker record. No `Other(String)` escape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BreakerStatus {
-    /// Default — observing, not blocking starts.
     Watching,
-    /// Crossed an early signal but not the hard threshold. C4 does not
-    /// surface a separate trip for this; it's a forward-compatible slot
-    /// for §2.1 escalation policy and is currently only set externally
-    /// by callers that want to mark a container under heightened
-    /// scrutiny without blocking the start.
     TentativeHold,
-    /// Crashloop tripped. Reconciler short-circuits to no-op on every
-    /// subsequent tick until `containers.unhold` clears the record.
     Held,
 }
 
-/// Closed enum of trip reasons. Each variant carries the numeric context
-/// the operator needs to understand the trip without re-running the
-/// observation. No `Other(String)` escape hatch.
-// Persisted snake_case in `breaker_state.json` so a v0.2.1-rc.11 daemon can
-// still decode the file after a downgrade.
 #[derive::camel_aliases]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Copy)]
 #[serde(
@@ -115,44 +74,33 @@ pub enum BreakerStatus {
     rename_all_fields = "snake_case"
 )]
 pub enum HoldReason {
-    /// docker `RestartCount` jumped by >3 inside the 5-minute window —
-    /// the runtime itself is throwing the container into a loop.
-    RestartStormIn5Min { count: u32, window_start: Timestamp },
-    /// docker container exited non-zero within 60s of an orca-initiated
-    /// start — we started it, it died fast, we're not starting it again
-    /// until an operator looks.
-    FastReexitAfterOrcaStart { within_secs: u32, exit_code: i32 },
-    /// LXC state flapped between stopped↔running more than 3 times in
-    /// the 5-minute window.
+    RestartStormIn5Min {
+        count: u32,
+        window_start: Timestamp,
+    },
+    FastReexitAfterOrcaStart {
+        within_secs: u32,
+        exit_code: i32,
+    },
     LxcFlappingIn5Min {
         transitions: u32,
         window_start: Timestamp,
     },
-    /// `pve-container@<vmid>.service` logged >3 failure lines in 5min.
-    LxcJournalFailuresIn5Min { count: u32, window_start: Timestamp },
+    LxcJournalFailuresIn5Min {
+        count: u32,
+        window_start: Timestamp,
+    },
 }
 
-/// What the reconciler should do with a flagged-tentative start request.
-///
-/// Closed enum. C4 changes `Hold` to carry the trip reason so the call
-/// site can stamp the same reason into the persisted record without
-/// re-classifying.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BreakerDecision {
     Proceed,
     Hold {
         reason: HoldReason,
-        /// `Some(_)` when a prior tick already notified for this sticky
-        /// hold; `None` on a fresh trip. Lets callers suppress repeat
-        /// notifications without a second `store.load()` after arm.
         notified_at: Option<Timestamp>,
     },
 }
 
-// ── Storage trait ──────────────────────────────────────────────────────────
-
-/// Persistence boundary. Lets tests inject a [`MemoryStore`] without
-/// touching the filesystem.
 pub trait BreakerStore: Send + Sync {
     fn load(
         &self,
@@ -163,41 +111,18 @@ pub trait BreakerStore: Send + Sync {
 
     fn save(&self, record: &BreakerRecord) -> Result<(), BreakerError>;
 
-    /// Return every record currently in the store. Used by
-    /// `containers.pending`.
     fn list(&self) -> Result<Vec<BreakerRecord>, BreakerError>;
 
-    /// Garbage-collect records whose container is no longer live, so the
-    /// store's cardinality stays bounded by the fleet rather than by every
-    /// container that ever flapped.
-    ///
-    /// `live_keys` is the set of `(host, runtime, container_id)` the
-    /// reconciler observed this pass. A record is evicted only when BOTH:
-    ///   * its key is absent from `live_keys` (container gone), AND
-    ///   * it is NOT operator-actionable.
-    ///
-    /// `Held` records are operator-actionable — they surface in
-    /// `containers.pending` and clear only via `containers.unhold` — so they
-    /// are retained even when the container has disappeared (a crashlooped
-    /// container that the runtime finally removed must still show its hold
-    /// until an operator acknowledges it). Everything else (`Watching`,
-    /// `TentativeHold`) is pure observation state and is safe to drop.
     fn retain_active(
         &self,
         live_keys: &std::collections::HashSet<(String, RuntimeKind, String)>,
     ) -> Result<(), BreakerError>;
 }
 
-/// Whether a breaker record must survive eviction regardless of whether its
-/// container is still live. `Held` records are operator-actionable (listed in
-/// `containers.pending`, cleared only by `containers.unhold`); dropping one
-/// because the runtime GC'd the crashlooped container would silently erase a
-/// hold the operator never acknowledged.
 fn breaker_record_is_actionable(record: &BreakerRecord) -> bool {
     record.status == BreakerStatus::Held
 }
 
-/// Errors the breaker surface returns. Closed.
 #[derive(Debug, thiserror::Error)]
 pub enum BreakerError {
     #[error("breaker store I/O: {0}")]
@@ -214,10 +139,6 @@ pub enum BreakerError {
     NotHeld { current: BreakerStatus },
 }
 
-// ── File-backed store ──────────────────────────────────────────────────────
-
-/// JSON-file store at `<root>/breaker_state.json`. Writes go to a sibling
-/// `.tmp` file and rename atomically.
 #[derive(Debug)]
 pub struct FileStore {
     path: PathBuf,
@@ -225,8 +146,6 @@ pub struct FileStore {
     loaded: Mutex<bool>,
 }
 
-/// Composite key used by [`FileStore`] internally. Kept private because
-/// it's an implementation detail of the JSON-file layout.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct RecordKey {
     host: String,
@@ -244,16 +163,12 @@ impl RecordKey {
     }
 }
 
-/// On-disk JSON layout. Stored as a list rather than a map because the
-/// composite key doesn't round-trip through JSON object keys cleanly.
 #[derive(Debug, Serialize, Deserialize, Default)]
 struct FileLayout {
     records: Vec<BreakerRecord>,
 }
 
 impl FileStore {
-    /// Construct a store rooted at `dir`. The directory is created on
-    /// first save if it doesn't exist; load is lazy.
     #[must_use]
     pub fn new(dir: &Path) -> Self {
         let path = dir.join("breaker_state.json");
@@ -264,9 +179,6 @@ impl FileStore {
         }
     }
 
-    /// Default location: `<orca_home>/containers/breaker_state.json`.
-    /// Resolution mirrors `files::ops::orca_home` (inlined to avoid
-    /// pulling the `files` crate into containers).
     #[must_use]
     pub fn default_path() -> Option<PathBuf> {
         utils::home::orca_home().map(|home| home.join("containers"))
@@ -381,10 +293,6 @@ impl BreakerStore for FileStore {
     }
 }
 
-// ── In-memory store (tests / first-boot before any persistence path) ──────
-
-/// Thread-safe in-memory store. Used in tests and as a safe default
-/// when no on-disk state dir is resolvable.
 #[derive(Debug)]
 pub struct MemoryStore {
     inner: Mutex<HashMap<RecordKey, BreakerRecord>>,
@@ -460,24 +368,11 @@ impl BreakerStore for MemoryStore {
     }
 }
 
-// ── Arming entry point ────────────────────────────────────────────────────
-
-/// Inputs to [`arm`]. Carries everything the breaker needs to make a
-/// decision plus persist the result.
 pub struct ArmRequest<'a> {
     pub container: &'a Container,
     pub observation: &'a HostObservation,
     pub now: Timestamp,
     pub store: &'a dyn BreakerStore,
-    /// `true` when the reconciler is about to call `adapter.start()` on a
-    /// `Proceed` decision — the breaker stamps `last_orca_start_at` and,
-    /// for runtimes where the fold doesn't own start counting (see
-    /// `fold_owns_start_count`), pushes `recent_starts`. `false` means
-    /// observe-only: fold the observation, classify, persist
-    /// `last_observed_state`, but don't mint a start event. LXC arms
-    /// every tick in observe mode (see `arm_on_every_start`); its
-    /// `recent_starts` count comes from `fold_lxc`'s next-tick
-    /// transition detection, not from arm itself.
     pub initiating_start: bool,
 }
 
@@ -498,16 +393,9 @@ pub fn arm(req: &ArmRequest<'_>) -> Result<BreakerDecision, BreakerError> {
         .load(&container.host, container.runtime, &container.id)?
         .unwrap_or_else(|| BreakerRecord::fresh(&container.host, container.runtime, &container.id));
 
-    // If we already tripped on a previous tick, short-circuit: the
-    // reconciler's job is to no-op until unhold clears us. The hold is
-    // sticky on purpose.
     if record.status == BreakerStatus::Held
         && let Some(reason) = record.held_reason
     {
-        // Keep `last_observed_state` fresh even on the Held short-circuit
-        // so that after `unhold()` clears, the next tick's prev-state
-        // lookup reflects reality instead of whatever was observed at
-        // trip-time. Persist before returning.
         let notified_at = record.notified_at;
         record.last_observed_state = Some(container.state);
         req.store.save(&record)?;
@@ -519,12 +407,6 @@ pub fn arm(req: &ArmRequest<'_>) -> Result<BreakerDecision, BreakerError> {
 
     record.prune_window(req.now);
 
-    // Overlay the caller's observation with the cross-tick state we
-    // own. `lxc_previous_state` is authoritatively the state observed
-    // at the end of the *previous* arm() call — callers cannot supply
-    // it accurately (they don't see prior ticks). When the caller
-    // passes Some(...), it's an explicit override (tests, planned
-    // probe-driven recovery paths); otherwise we inject from the record.
     let observation_owned;
     let observation: &HostObservation = if req.observation.lxc_previous_state.is_some() {
         req.observation
@@ -536,11 +418,8 @@ pub fn arm(req: &ArmRequest<'_>) -> Result<BreakerDecision, BreakerError> {
         &observation_owned
     };
 
-    // Fold the current observation into the sliding window, runtime-
-    // aware.
     fold_observation(&mut record, container, observation, req.now);
 
-    // Classify against the updated record.
     let decision = if let Some(reason) = classify(&record, container, observation, req.now) {
         record.status = BreakerStatus::Held;
         record.held_reason = Some(reason);
@@ -560,18 +439,12 @@ pub fn arm(req: &ArmRequest<'_>) -> Result<BreakerDecision, BreakerError> {
         BreakerDecision::Proceed
     };
 
-    // Stamp the current state for the next tick's prev-state lookup.
-    // Done unconditionally — both Hold and Proceed branches need it, and
-    // the Held short-circuit at the top of this function reads only
-    // `status`/`held_reason`, so we never overwrite a sticky state.
     record.last_observed_state = Some(container.state);
 
     req.store.save(&record)?;
     Ok(decision)
 }
 
-/// Mark that the `containers.held` notification has been dispatched for
-/// the current hold so the next tick can suppress a repeat. Idempotent.
 pub fn mark_notified(
     store: &dyn BreakerStore,
     host: &str,
@@ -590,8 +463,6 @@ pub fn mark_notified(
     store.save(&record)
 }
 
-/// Operator-driven recovery. Loads the record, requires `Held`, clears
-/// the hold state, persists, and returns the cleared record.
 pub fn unhold(
     store: &dyn BreakerStore,
     host: &str,
@@ -615,59 +486,19 @@ pub fn unhold(
     record.held_since = None;
     record.notified_at = None;
     record.recent_starts.clear();
-    // Leave `restart_count_snapshot` and `last_orca_start_at` as
-    // historical breadcrumbs. The next `arm()` will refresh them on the
-    // first start.
     store.save(&record)?;
     Ok(record)
 }
 
-// ── Per-runtime arming policy ─────────────────────────────────────────────
-//
-// Two questions collapse into one predicate each:
-//
-// * `arm_on_every_start` — should `run_start_pipeline` arm regardless of
-//   the docker-style `Exited && exit_code != 0` tentative gate? True
-//   for runtimes whose adapters don't surface `exit_code` (LXC). Also
-//   used in the reconcile dispatch loop's NoOp branch to enable per-
-//   tick observation while a container is running — the only way the
-//   cross-tick `last_observed_state` and journalctl tail stay current.
-//
-// * `fold_owns_start_count` — does the runtime's `fold_*` derive
-//   `recent_starts` from observed state (so `arm()` must NOT push on
-//   `initiating_start`), or does it rely on the reconciler to inject
-//   the start intent (so `arm()` must push)? True for LXC (`fold_lxc`
-//   counts observed Exited→Running transitions); false for docker
-//   (`fold_docker` only catches docker-initiated restarts via the
-//   restart_count delta, so orca-initiated starts must be stamped by
-//   `arm()` directly).
-//
-// Adding a new runtime classifier — say podman with its own
-// restart_count semantics, or nspawn with a different observation
-// signal — means editing these two predicates, plus adding the
-// `fold_*` and `classify_*` arms below. The adapter trait stays
-// breaker-agnostic.
-
-/// Whether `arm()` should fire on every tick this runtime presents
-/// for arming, not just on the docker-style tentative gate. See module
-/// comment above this function.
 #[must_use]
 pub const fn arm_on_every_start(runtime: RuntimeKind) -> bool {
     matches!(runtime, RuntimeKind::Lxc)
 }
 
-/// Whether the runtime's fold derives `recent_starts` from observed
-/// state. If true, `arm()` must not push on `initiating_start` (the
-/// next tick's fold will catch the transition). See module comment.
 const fn fold_owns_start_count(runtime: RuntimeKind) -> bool {
     matches!(runtime, RuntimeKind::Lxc)
 }
 
-// ── Window-folding ────────────────────────────────────────────────────────
-
-/// Update sliding-window state with the current observation. Runtime-
-/// specific signals (docker restart-count deltas, lxc transition
-/// detection) fold here, before classification.
 fn fold_observation(
     record: &mut BreakerRecord,
     container: &Container,
@@ -677,30 +508,19 @@ fn fold_observation(
     match container.runtime {
         RuntimeKind::Docker => fold_docker(record, container, now),
         RuntimeKind::Lxc => fold_lxc(record, container, observation, now),
-        RuntimeKind::Podman | RuntimeKind::Nspawn => {
-            // No runtime-specific fold yet — the docker model is a
-            // reasonable approximation for podman; nspawn has no
-            // restart-count signal. Both fall through to the
-            // exit-code path only.
-        }
+        RuntimeKind::Podman | RuntimeKind::Nspawn => {}
     }
 }
 
 fn fold_docker(record: &mut BreakerRecord, container: &Container, now: Timestamp) {
     let current = u64::from(container.restart_count);
-    // First contact — establish the baseline without minting fake
-    // history.
     if record.restart_count_snapshot.is_none() {
         record.restart_count_snapshot = Some(current);
         return;
     }
     let baseline = record.restart_count_snapshot.unwrap_or(0);
     if current > baseline {
-        // Each unit of increase is one "start" the runtime performed
-        // without our knowledge. We don't know the precise timestamps,
-        // so we stamp them all at `now` — same observation window,
-        // identical answer.
-        let delta = (current - baseline).min(1024); // sanity clamp
+        let delta = (current - baseline).min(1024);
         for _ in 0..delta {
             record.recent_starts.push(now);
         }
@@ -714,7 +534,6 @@ fn fold_lxc(
     observation: &HostObservation,
     now: Timestamp,
 ) {
-    // Stopped → running transition = one "start" event.
     if let Some(prev) = observation.lxc_previous_state {
         let started_now = matches!(container.state, ContainerState::Running);
         let was_stopped = matches!(
@@ -727,28 +546,6 @@ fn fold_lxc(
     }
 }
 
-// ── Classifier ────────────────────────────────────────────────────────────
-
-/// Pure classifier. Returns the trip reason if the breaker should open,
-/// or `None` if the start is safe to proceed.
-///
-/// Trip conditions:
-///
-/// **docker**
-/// - `Container.restart_count` increased by more than
-///   [`DOCKER_RESTART_THRESHOLD`] inside [`OBSERVATION_WINDOW`].
-/// - OR `Container.state == Exited` with `exit_code != 0` observed
-///   within [`FAST_REEXIT_WITHIN`] of `last_orca_start_at`.
-///
-/// **lxc**
-/// - More than [`LXC_TRANSITION_THRESHOLD`] state transitions tracked in
-///   `recent_starts` inside [`OBSERVATION_WINDOW`].
-/// - OR more than [`LXC_JOURNAL_FAILURE_THRESHOLD`] lines in
-///   `observation.lxc_journal_tail` matching (case-insensitive)
-///   `failed to start` or `exited with status`. The exact filter is the
-///   five-minute tail of `journalctl -u
-///   pve-container@<vmid>.service --since "5 min ago" --no-pager -o
-///   cat`.
 #[must_use]
 pub fn classify(
     record: &BreakerRecord,
@@ -772,7 +569,6 @@ fn classify_docker(
     container: &Container,
     now: Timestamp,
 ) -> Option<HoldReason> {
-    // Restart-storm path.
     if u64::from(start_count(record)) > DOCKER_RESTART_THRESHOLD {
         let window_start = record
             .recent_starts
@@ -786,8 +582,6 @@ fn classify_docker(
         });
     }
 
-    // Fast-reexit path. Requires (a) we issued a start, (b) container
-    // currently exited non-zero, (c) the gap is under FAST_REEXIT_WITHIN.
     if let Some(last_start) = record.last_orca_start_at
         && matches!(container.state, ContainerState::Exited)
         && let Some(code) = container.exit_code
@@ -812,7 +606,6 @@ fn classify_lxc(
     observation: &HostObservation,
     now: Timestamp,
 ) -> Option<HoldReason> {
-    // Flapping path: transitions tracked in recent_starts.
     if start_count(record) > LXC_TRANSITION_THRESHOLD {
         let window_start = record
             .recent_starts
@@ -826,8 +619,6 @@ fn classify_lxc(
         });
     }
 
-    // Journal path. Count case-insensitive matches against the two
-    // filter substrings.
     if let Some(tail) = &observation.lxc_journal_tail {
         let mut count: u32 = 0;
         for line in tail.lines() {
@@ -847,8 +638,6 @@ fn classify_lxc(
     None
 }
 
-// ── Tests ─────────────────────────────────────────────────────────────────
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -858,8 +647,6 @@ mod tests {
 
     #[test]
     fn a_breaker_record_persisted_with_snake_hold_reason_still_decodes() {
-        // A decode failure here makes the reconciler treat the container as
-        // Proceed, which silently disables the crash-loop breaker.
         let json = r#"{"host":"h","runtime":"docker","container_id":"c",
             "last_orca_start_at":null,"restart_count_snapshot":null,"recent_starts":[],
             "status":"held",
@@ -911,8 +698,6 @@ mod tests {
         assert_eq!(serde_json::from_value::<HoldReason>(v).unwrap(), storm);
     }
 
-    // ── Fixtures ──────────────────────────────────────────────────
-
     fn mk_docker(state: ContainerState, exit_code: Option<i32>, restart_count: u32) -> Container {
         Container {
             id: "id-docker-1".into(),
@@ -956,18 +741,13 @@ mod tests {
     }
 
     fn now() -> Timestamp {
-        // Deterministic anchor; wall-clock `now()` is non-deterministic
-        // and we want repeatable window math.
         Timestamp::parse_rfc3339("2026-06-12T18:30:00Z").expect("rfc3339")
     }
-
-    // ── Trip path 1: docker RestartStormIn5Min ───────────────────
 
     #[test]
     fn classify_docker_restart_storm_trips() {
         let now = now();
         let mut record = BreakerRecord::fresh("charlie", RuntimeKind::Docker, "id-docker-1");
-        // Simulate 4 starts inside the window (threshold = 3, so 4 trips).
         record.recent_starts = vec![
             now.minus(Duration::from_mins(2)),
             now.minus(Duration::from_secs(90)),
@@ -987,7 +767,6 @@ mod tests {
     fn classify_docker_under_threshold_no_trip() {
         let now = now();
         let mut record = BreakerRecord::fresh("charlie", RuntimeKind::Docker, "id-docker-1");
-        // 3 starts == threshold; > is the trip condition, so 3 must not.
         record.recent_starts = vec![
             now.minus(Duration::from_mins(2)),
             now.minus(Duration::from_mins(1)),
@@ -997,8 +776,6 @@ mod tests {
         let obs = HostObservation::default();
         assert!(classify(&record, &container, &obs, now).is_none());
     }
-
-    // ── Trip path 2: docker FastReexitAfterOrcaStart ─────────────
 
     #[test]
     fn classify_docker_fast_reexit_trips() {
@@ -1023,7 +800,6 @@ mod tests {
     fn classify_docker_reexit_outside_window_no_trip() {
         let now = now();
         let mut record = BreakerRecord::fresh("charlie", RuntimeKind::Docker, "id-docker-1");
-        // 90s ago — well outside the 60s fast-reexit window.
         record.last_orca_start_at = Some(now.minus(Duration::from_secs(90)));
         let container = mk_docker(ContainerState::Exited, Some(137), 1);
         let obs = HostObservation::default();
@@ -1039,8 +815,6 @@ mod tests {
         let obs = HostObservation::default();
         assert!(classify(&record, &container, &obs, now).is_none());
     }
-
-    // ── Trip path 3: LxcFlappingIn5Min ───────────────────────────
 
     #[test]
     fn classify_lxc_flapping_trips() {
@@ -1060,8 +834,6 @@ mod tests {
         };
         assert_eq!(transitions, 4);
     }
-
-    // ── Trip path 4: LxcJournalFailuresIn5Min ────────────────────
 
     #[test]
     fn classify_lxc_journal_failures_trips() {
@@ -1089,7 +861,6 @@ unrelated line
     #[test]
     fn classify_lxc_journal_under_threshold_no_trip() {
         let record = BreakerRecord::fresh("media-a", RuntimeKind::Lxc, "200");
-        // Threshold is > 3; exactly 3 failure lines must not trip.
         let tail = "\
 Failed to start unit
 exited with status 1
@@ -1104,8 +875,6 @@ unrelated chatter
         assert!(classify(&record, &container, &obs, now()).is_none());
     }
 
-    // ── Steady-state no-trip ─────────────────────────────────────
-
     #[test]
     fn classify_no_signals_no_trip() {
         let record = BreakerRecord::fresh("charlie", RuntimeKind::Docker, "id-docker-1");
@@ -1113,8 +882,6 @@ unrelated chatter
         let obs = HostObservation::default();
         assert!(classify(&record, &container, &obs, now()).is_none());
     }
-
-    // ── Window pruning ───────────────────────────────────────────
 
     #[test]
     fn prune_window_drops_entries_older_than_5_min() {
@@ -1129,8 +896,6 @@ unrelated chatter
         record.prune_window(now);
         assert_eq!(record.recent_starts.len(), 2);
     }
-
-    // ── arm() integration paths ─────────────────────────────────
 
     #[test]
     fn arm_first_contact_proceeds_and_persists_baseline() {
@@ -1160,7 +925,6 @@ unrelated chatter
         let store = MemoryStore::new();
         let obs = HostObservation::default();
         let mut t = now();
-        // Seed baseline at restart_count=0.
         arm(&ArmRequest {
             container: &mk_docker(ContainerState::Created, None, 0),
             observation: &obs,
@@ -1170,10 +934,6 @@ unrelated chatter
         })
         .expect("seed");
 
-        // Docker churns: each subsequent tick observes restart_count
-        // jump by 1 — but the threshold is > 3 so it takes 4 deltas
-        // (delta 4 trips because the seed start also lives in
-        // recent_starts).
         for delta in 1..=4u32 {
             t = t.plus(Duration::from_secs(30));
             let _ = arm(&ArmRequest {
@@ -1201,7 +961,6 @@ unrelated chatter
     fn arm_held_is_sticky_across_ticks() {
         let store = MemoryStore::new();
         let obs = HostObservation::default();
-        // Manually seed a Held record.
         let mut seed = BreakerRecord::fresh("charlie", RuntimeKind::Docker, "id-docker-1");
         seed.status = BreakerStatus::Held;
         seed.held_reason = Some(HoldReason::FastReexitAfterOrcaStart {
@@ -1284,13 +1043,10 @@ unrelated chatter
         assert!(r.notified_at.is_some());
     }
 
-    // ── Persistence: FileStore round-trip ───────────────────────
-
     #[test]
     fn file_store_persists_across_instances() {
         let tmp = TempDir::new().expect("tempdir");
         let path: PathBuf = tmp.path().to_path_buf();
-        // Instance A: arm a container, trip the breaker via direct save.
         let a = FileStore::new(&path);
         let mut record = BreakerRecord::fresh("charlie", RuntimeKind::Docker, "id-docker-1");
         record.status = BreakerStatus::Held;
@@ -1302,7 +1058,6 @@ unrelated chatter
         a.save(&record).expect("save");
         drop(a);
 
-        // Instance B: load the same path, expect the held record.
         let b = FileStore::new(&path);
         let loaded = b
             .load("charlie", RuntimeKind::Docker, "id-docker-1")
@@ -1311,7 +1066,6 @@ unrelated chatter
         assert_eq!(loaded.status, BreakerStatus::Held);
         assert_eq!(loaded.held_reason, record.held_reason);
 
-        // arm() against the persisted Held record short-circuits to Hold.
         let container = mk_docker(ContainerState::Created, None, 0);
         let obs = HostObservation::default();
         let decision = arm(&ArmRequest {
@@ -1324,8 +1078,6 @@ unrelated chatter
         .expect("arm");
         assert!(matches!(decision, BreakerDecision::Hold { .. }));
     }
-
-    // ── Cross-tick last_observed_state ───────────────────────────
 
     #[test]
     fn arm_persists_current_state_for_next_tick() {
@@ -1350,13 +1102,6 @@ unrelated chatter
 
     #[test]
     fn arm_injects_persisted_prev_state_into_lxc_fold() {
-        // Compare two stores side-by-side at the same tick: one with
-        // a persisted prev=Exited (should trip the fold's
-        // stopped→running detection), one fresh (no prev, no
-        // transition detected). The fresh-store row isolates arm()'s
-        // unconditional Proceed-time push from the fold's overlay-
-        // driven push, so the difference between the two row sizes
-        // proves the overlay was applied.
         let running = mk_lxc(ContainerState::Running);
 
         let fresh_store = MemoryStore::new();
@@ -1403,12 +1148,6 @@ unrelated chatter
 
     #[test]
     fn arm_respects_caller_supplied_prev_state_when_set() {
-        // Pre-seed the persisted record with prev=Running so an
-        // overlay would produce running→running (no transition). The
-        // caller forces prev=Exited; this must drive the fold even
-        // though the persisted state disagrees. We sanity-check by
-        // running the same scenario without the override and asserting
-        // the fold did *not* fire.
         let running = mk_lxc(ContainerState::Running);
         let seed_with = || {
             let s = MemoryStore::new();
@@ -1482,8 +1221,6 @@ unrelated chatter
         assert_eq!(all[2].container_id, "b");
     }
 
-    // ── retain_active GC ─────────────────────────────────────────
-
     fn live_set(
         keys: &[(&str, RuntimeKind, &str)],
     ) -> std::collections::HashSet<(String, RuntimeKind, String)> {
@@ -1495,8 +1232,6 @@ unrelated chatter
     #[test]
     fn retain_active_evicts_absent_watching_record() {
         let store = MemoryStore::new();
-        // A plain observation record (Watching) for a container that is no
-        // longer live.
         store
             .save(&BreakerRecord::fresh(
                 "charlie",
@@ -1504,7 +1239,6 @@ unrelated chatter
                 "gone",
             ))
             .expect("seed");
-        // A live container's record.
         store
             .save(&BreakerRecord::fresh(
                 "charlie",
@@ -1538,7 +1272,6 @@ unrelated chatter
         held.held_since = Some(now());
         store.save(&held).expect("seed");
 
-        // Container absent from the live set entirely.
         let live = live_set(&[]);
         store.retain_active(&live).expect("retain");
 
@@ -1563,7 +1296,6 @@ unrelated chatter
                 .expect("seed");
             store.retain_active(&live_set(&[])).expect("retain");
         }
-        // Re-open: the eviction must have been flushed.
         let reopened = FileStore::new(&path);
         assert!(reopened.list().expect("list").is_empty());
     }

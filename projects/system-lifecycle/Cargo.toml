@@ -26,7 +26,10 @@ schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
-utils = { workspace = true, default-features = true }
+utils = { workspace = true, features = ["reactor"] }
+net = { workspace = true }
+pki = { workspace = true }
+scrub = { workspace = true }
 files = { workspace = true }
 agents = { workspace = true }
 db = { workspace = true, default-features = true }
@@ -37,7 +40,7 @@ rusqlite = { workspace = true }
 uuid = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "time", "io-util", "process"] }
 tracing = { workspace = true }
 clap = { workspace = true }
 sysinfo = { workspace = true }
@@ -56,9 +59,8 @@ spec = { workspace = true }
 plugin-loader = { workspace = true, features = ["testing"] }
 utils = { workspace = true, features = ["test-scope"] }
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
 serial_test = { workspace = true }
-db = { workspace = true, default-features = true, features = ["test-util"] }
+db = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

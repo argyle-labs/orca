@@ -3,15 +3,8 @@ use num_traits::ToPrimitive;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Tail length matching `SystemInfoReport.history` (≈1h @ 5s cadence). Keeps
-/// the detail view bounded regardless of how big the on-disk ring grew.
 pub(crate) const DEFAULT_POINTS: usize = 720;
 
-/// If two consecutive samples are this far apart (seconds), the renderer
-/// breaks the path between them. Picked at 4× the 2s refresh cadence so a
-/// single dropped tick is still a connected segment but a multi-second
-/// stall reads as a gap. Mirrors the implicit threshold the old TS path
-/// had when samples were sparse.
 const GAP_THRESHOLD_SECS: i64 = 8;
 
 #[derive(Copy, Serialize, Deserialize, JsonSchema, Clone, Debug)]
@@ -69,8 +62,6 @@ pub struct SystemChartsView {
     pub window_secs: i64,
 }
 
-/// Project the local history ring into chart-ready SVG-space series. Called by
-/// `system.detail` when the caller supplies `chartWidth`/`chartHeight`.
 pub(crate) fn build_view(
     history: &[SystemHistoryPoint],
     width: u32,
@@ -159,11 +150,6 @@ const fn empty_series() -> ChartSeries {
     }
 }
 
-/// Project `(timestamp, value)` pairs into SVG-space points. The x-axis is
-/// scaled across the full history window (earliest→latest sample timestamp)
-/// rather than the pairs' own span, so metrics that started reporting late
-/// land at the correct horizontal position instead of being stretched to
-/// fill the chart.
 fn series_from_pairs(
     pairs: &[(i64, f32)],
     history: &[SystemHistoryPoint],
@@ -220,9 +206,6 @@ fn series_from_pairs(
     }
 }
 
-/// Produce 3 evenly-spaced relative-time labels (`"-5m"`, `"-2m"`, `"now"`)
-/// against the latest sample in `history`. Matches the old TS `relTime`
-/// + `xAxisLabels` pair.
 fn x_axis_labels(history: &[SystemHistoryPoint]) -> Vec<String> {
     let (Some(first), Some(mid), Some(now)) = (
         history.first().map(|p| p.ts),
@@ -314,7 +297,6 @@ mod tests {
     fn vmax_derives_from_series_with_floor() {
         let history = vec![pt(0, Some(5.0)), pt(2, Some(15.0))];
         let view = build_view(&history, 100, 100);
-        // Values <= 100 keep the 100.0 floor.
         assert!((view.cpu.vmax - 100.0).abs() < 0.01);
 
         let history = vec![pt(0, Some(150.0)), pt(2, Some(200.0))];

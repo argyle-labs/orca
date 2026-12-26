@@ -4,24 +4,18 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use contract::{JsonAny, ToolCtx};
 use serde::Deserialize;
+use system::schedule::Schedule;
 use tracing::{info, warn};
-use utils::schedule::Schedule;
 use utils::time::{self, Timestamp};
 
 use system::periodic;
 
-/// How often the scheduler wakes to check what's due. Cron expressions
-/// in the config store have minute resolution, so 60s is the right
-/// cadence.
 const TICK_INTERVAL: Duration = Duration::from_mins(1);
 
-/// The schedule row payload, as stored in `config_rows.json`.
 #[derive(Debug, Clone, Deserialize)]
 struct ScheduleRow {
-    /// Canonical tool name to invoke, e.g. `"host.backup.run"`.
     job: String,
     cron: String,
-    /// Optional input to the tool. If omitted, dispatches with `{}`.
     #[serde(default)]
     args: Option<JsonAny>,
 }
@@ -109,8 +103,6 @@ async fn dispatch_as_owner(
     Ok(())
 }
 
-/// Spawn the scheduler. Returns the periodic-loop handle; daemon should
-/// drop it ("leak it") for the lifetime of the process.
 #[must_use]
 pub fn spawn(ctx: Arc<ToolCtx>) -> tokio::task::JoinHandle<()> {
     let daemon_start = time::now();
@@ -135,8 +127,6 @@ async fn tick(ctx: &ToolCtx, daemon_start: Timestamp) -> Result<()> {
     let now = time::now();
 
     for row in rows {
-        // Replicas are read-only mirrors of another host's schedules —
-        // the owning host runs them.
         if row.is_replica {
             continue;
         }
@@ -162,9 +152,6 @@ async fn tick(ctx: &ToolCtx, daemon_start: Timestamp) -> Result<()> {
             continue;
         }
 
-        // Dispatch. The periodic primitive records *this* tick's outcome
-        // under `scheduler.run`; the dispatched job records its own row
-        // under its canonical name so `schedule status` can show both.
         let args = parsed
             .args
             .unwrap_or_else(|| JsonAny(serde_json::json!({})));
@@ -183,9 +170,6 @@ async fn tick(ctx: &ToolCtx, daemon_start: Timestamp) -> Result<()> {
             info!("[scheduler] {job_name}: ok");
         }
 
-        // Best-effort: record the dispatched job's run so `schedule status`
-        // shows last-run/outcome under the job's canonical name (not the
-        // scheduler's own loop).
         if let Ok(conn) = db::open_default() {
             drop(db::scheduler_runs::record(
                 &conn,
@@ -203,14 +187,6 @@ async fn tick(ctx: &ToolCtx, daemon_start: Timestamp) -> Result<()> {
     Ok(())
 }
 
-/// Has `schedule` been due at least once since the later of (a) the job's
-/// last completed run and (b) the daemon start?
-///
-/// This is only the orca-specific wiring: read the job's last run from the db
-/// and compute the baseline. The firing decision itself is the reusable
-/// [`utils::schedule::Schedule::is_due`]. "Daemon start" is the cutoff so a
-/// long downtime doesn't trigger a backfill storm. v1 explicitly does not
-/// replay missed runs.
 fn is_due(
     schedule: &Schedule,
     job_name: &str,
@@ -237,16 +213,12 @@ mod tests {
 
     #[test]
     fn cron_parser_accepts_five_field_expression() {
-        // Standard Unix cron — 5 fields, no seconds. The normalization lives in
-        // `utils::schedule`; here we just confirm the scheduler consumes it.
         let s = Schedule::parse("0 * * * *").unwrap();
         assert!(s.next_from_now().is_some());
     }
 
     #[test]
     fn is_due_returns_false_for_recently_run_job() {
-        // Schedule math (no DB): a job that fires hourly, with baseline = now,
-        // should not be due within the same minute.
         let schedule = Schedule::parse("@hourly").unwrap();
         let now = time::now();
         assert!(!schedule.is_due(now, now));

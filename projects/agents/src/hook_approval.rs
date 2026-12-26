@@ -1,11 +1,3 @@
-//! Operator approval gate for plugin-contributed hooks.
-//!
-//! A hook is a shell command Claude Code runs in the operator's session, so a
-//! plugin's hook is withheld from [`crate::compose_hooks`] until the operator
-//! approves its exact `(origin, hash)` pair. The hash covers event, matcher and
-//! command, so any change to a hook re-requires approval. Approvals persist in
-//! `<orca_home>/agents/hook-approvals.json`.
-
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
@@ -19,8 +11,6 @@ use crate::registry::HookDef;
 
 pub type Approvals = BTreeSet<(String, String)>;
 
-/// Content hash of a hook: sha256 over event, matcher and command, each
-/// length-prefixed (u64 LE) so no field boundary can be shifted into another.
 #[must_use]
 pub fn hook_hash(hook: &HookDef) -> String {
     let event = serde_json::to_string(&hook.event).unwrap_or_default();
@@ -36,8 +26,6 @@ fn store_path() -> Option<PathBuf> {
     contract::config::orca_home().map(|h| h.join("agents").join("hook-approvals.json"))
 }
 
-/// Load persisted approvals. A missing or unreadable file means nothing is
-/// approved — the gate fails closed.
 #[must_use]
 pub fn load() -> Approvals {
     store_path()
@@ -51,15 +39,11 @@ pub fn is_approved(approvals: &Approvals, hook: &HookDef) -> bool {
     approvals.contains(&(hook.origin.clone(), hook_hash(hook)))
 }
 
-/// Persist approval of `(origin, hash)`.
 pub fn approve(origin: &str, hash: &str) -> anyhow::Result<()> {
     let path = store_path().ok_or_else(|| anyhow!("cannot resolve orca home"))?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     }
-    // Read-modify-write under an exclusive lock on a sidecar file: the CLI, the
-    // daemon and concurrent callers each hold their own fd, and an in-process
-    // mutex would let one process's write drop another's approval.
     let lock_path = path.with_extension("lock");
     let lock = std::fs::OpenOptions::new()
         .create(true)
@@ -76,9 +60,6 @@ pub fn approve(origin: &str, hash: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Atomically replace `path`: write a uniquely named 0600 temp file in the same
-/// directory (`tempfile` creates it with `O_EXCL`), fsync it, rename it over
-/// `path`, then fsync the directory so the rename itself is durable.
 fn write_private_synced(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let dir = path.parent().unwrap_or_else(|| std::path::Path::new("."));
@@ -91,8 +72,6 @@ fn write_private_synced(path: &std::path::Path, bytes: &[u8]) -> std::io::Result
     tmp.persist(path).map_err(|e| e.error)?;
     std::fs::File::open(dir)?.sync_all()
 }
-
-// ── Tools ───────────────────────────────────────────────────────────────────
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -311,8 +290,6 @@ mod tests {
 
     #[test]
     fn approved_hook_is_composed_and_change_reverts_approval() {
-        // The test home is keyed by pid and outlives the process, so a reused
-        // pid can inherit an earlier run's approvals; a fresh origin can't match.
         let origin = format!("hook-approved-{}", uuid::Uuid::now_v7().simple());
         register(&origin, "echo approved");
         let hook = compose_unapproved_hooks()

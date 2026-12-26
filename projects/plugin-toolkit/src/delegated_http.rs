@@ -1,34 +1,15 @@
-//! Cap-backed HTTP transport for **delegated** (subprocess) plugins.
-//!
-//! A progenitor-generated client normally links `reqwest` (+ rustls + hyper) —
-//! the single largest source of plugin bloat. But the codegen
-//! (`plugin_toolkit_build::openapi`) rewrites every emitted path to
-//! `::plugin_toolkit::{reqwest, progenitor_client, api_client}`, so we own what
-//! those names resolve to. Under the `delegated-http` feature they resolve to
-//! the **minimal, cap-backed contract** in this module instead of the real
-//! crates: the generated client keeps compiling unchanged, but every request
-//! executes through the `http.request` capability
-//! ([`crate::runtime::http_request`]) — orca's one HTTP/TLS stack — so the
-//! plugin links none of it.
-//!
-//! This is *not* a reqwest clone. It implements only the surface our generated
-//! code actually uses (Client/RequestBuilder/Request/Response + a `header`
-//! module; ResponseValue/Error/ClientHooks/… on the progenitor side). We define
-//! the contract; the generated code follows it.
-
-/// The `::plugin_toolkit::reqwest` surface a generated client needs.
 pub mod reqwest {
     pub use super::header;
     use super::header::{HeaderMap, HeaderValue};
 
-    /// Transport error. The generated code only formats it; callers branch on
-    /// [`Error::is_timeout`] / [`Error::is_connect`].
     #[derive(Debug)]
     pub struct Error(pub String, pub(crate) Option<TransportKind>);
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) enum TransportKind {
         Timeout,
         Connect,
+        BodyTooLarge,
+        EnvelopeTooLarge,
     }
     impl Error {
         pub fn new(message: impl Into<String>) -> Self {
@@ -52,6 +33,8 @@ pub mod reqwest {
                         Some(TransportKind::Timeout)
                     } else if t.is_connect() {
                         Some(TransportKind::Connect)
+                    } else if t.is_body_too_large() {
+                        Some(TransportKind::BodyTooLarge)
                     } else {
                         None
                     }
@@ -64,12 +47,18 @@ pub mod reqwest {
             write!(f, "{}", self.0)
         }
     }
-    impl std::error::Error for Error {}
+    impl std::error::Error for Error {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            match self.1 {
+                Some(TransportKind::BodyTooLarge) => Some(&crate::envelope::BodyTooLarge),
+                Some(TransportKind::EnvelopeTooLarge) => Some(&crate::envelope::EnvelopeTooLarge),
+                _ => None,
+            }
+        }
+    }
 
-    /// `reqwest::Result` alias used in generated signatures.
     pub type Result<T> = std::result::Result<T, Error>;
 
-    /// HTTP status code. Only the ops the generated code + progenitor shim call.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct StatusCode(pub u16);
     impl StatusCode {
@@ -84,9 +73,6 @@ pub mod reqwest {
         }
     }
 
-    /// A built request: method + url + headers + body, ready to hand to the
-    /// capability. Opaque to the generated code (it only `build()`s and passes
-    /// it to `exec`).
     #[derive(Debug, Clone)]
     pub struct Request {
         pub(crate) method: String,
@@ -98,9 +84,6 @@ pub mod reqwest {
         pub(crate) timeout: Option<::std::time::Duration>,
     }
 
-    /// A response the generated code inspects (`status()`, `headers()`) and the
-    /// progenitor shim consumes (`bytes()`/`text()`/`json()`). Fully buffered —
-    /// the capability returns the whole body.
     #[derive(Debug, Clone)]
     pub struct Response {
         pub(crate) status: StatusCode,
@@ -122,17 +105,13 @@ pub mod reqwest {
         pub fn text(self) -> impl ::std::future::Future<Output = Result<String>> {
             ::std::future::ready(Ok(String::from_utf8_lossy(&self.body).into_owned()))
         }
-        /// Consume the whole body without erroring (used by the progenitor shim
-        /// to buffer before deserialize).
         pub(crate) fn into_parts(self) -> (StatusCode, HeaderMap, Vec<u8>) {
             (self.status, self.headers, self.body)
         }
-        /// Same, public for the `api_client` submodule's envelope rewrite.
         #[must_use]
         pub fn into_parts_pub(self) -> (StatusCode, HeaderMap, Vec<u8>) {
             (self.status, self.headers, self.body)
         }
-        /// Rebuild a response from parts (envelope rewrite in `api_client`).
         #[must_use]
         pub const fn from_parts(status: StatusCode, headers: HeaderMap, body: Vec<u8>) -> Self {
             Self {
@@ -143,8 +122,6 @@ pub mod reqwest {
         }
     }
 
-    /// The client. Carries per-connection defaults (insecure TLS) that the
-    /// capability honors; the actual transport is orca's.
     #[derive(Debug, Clone, Default)]
     pub struct Client {
         pub(crate) insecure: bool,
@@ -194,9 +171,6 @@ pub mod reqwest {
                 error: None,
             }
         }
-        /// Execute a built request over the `http.request` capability. This is
-        /// the single point where a delegated plugin performs I/O — through
-        /// orca, never a local socket.
         pub fn execute(
             &self,
             request: Request,
@@ -240,7 +214,6 @@ pub mod reqwest {
         }
     }
 
-    /// `ClientBuilder::new().build()` — used by the generated `Client::new`.
     #[derive(Debug, Default)]
     pub struct ClientBuilder {
         insecure: bool,
@@ -258,7 +231,6 @@ pub mod reqwest {
             self.insecure = on;
             self
         }
-        /// Default headers sent on every request built from this client.
         #[must_use]
         pub fn default_headers(mut self, headers: HeaderMap) -> Self {
             self.default_headers = headers;
@@ -285,9 +257,6 @@ pub mod reqwest {
         }
     }
 
-    /// Fluent request builder — the subset progenitor emits (`header`,
-    /// `headers`, `query`, `json`, `body`, `build`). Errors are deferred to
-    /// `build()` (matching reqwest's fallible-builder ergonomics).
     #[derive(Debug)]
     pub struct RequestBuilder {
         insecure: bool,
@@ -357,7 +326,6 @@ pub mod reqwest {
             self.follow_redirects = on;
             self
         }
-        /// Set a form-urlencoded body (progenitor's `RequestBuilderExt::form`).
         #[must_use]
         pub fn form_urlencoded<T: super::serialize::ToQuery>(mut self, form: &T) -> Self {
             match form.to_query_string() {
@@ -389,11 +357,6 @@ pub mod reqwest {
         pub const fn insecure(&self) -> bool {
             self.insecure
         }
-        /// Build + execute over the `http.request` capability. Mirrors reqwest's
-        /// `RequestBuilder::send` so hand-written plugin code (e.g. proxmox's
-        /// service-liveness probes) that calls `client.get(url).send()` compiles
-        /// and routes through orca unchanged. Reuses [`Client::execute`], carrying
-        /// this builder's `insecure` flag.
         pub fn send(self) -> impl ::std::future::Future<Output = Result<Response>> {
             ::std::future::ready(self.perform())
         }
@@ -411,8 +374,6 @@ pub mod reqwest {
         }
     }
 
-    /// Header names accepted by [`RequestBuilder::header`] — a `HeaderName` or a
-    /// `&str`/`String`, so both generated call shapes compile.
     pub trait IntoHeaderName {
         fn into_header_name(self) -> String;
     }
@@ -433,10 +394,7 @@ pub mod reqwest {
     }
 }
 
-/// A minimal `reqwest::header` surface (`HeaderMap`/`HeaderName`/`HeaderValue`
-/// + the well-known names the generated code references).
 pub mod header {
-    /// Ordered header list — repeats preserved, case-insensitive lookup.
     #[derive(Debug, Clone, Default)]
     pub struct HeaderMap(Vec<(String, HeaderValue)>);
     impl IntoIterator for HeaderMap {
@@ -485,7 +443,6 @@ pub mod header {
         }
     }
 
-    /// A header name. Only the constructors the generated code uses.
     #[derive(Debug, Clone)]
     pub struct HeaderName(pub(crate) String);
     impl HeaderName {
@@ -493,8 +450,6 @@ pub mod header {
         pub fn from_static(s: &'static str) -> Self {
             Self(s.to_ascii_lowercase())
         }
-        /// Construct from runtime bytes (used by `ApiClientBuilder::header`).
-        /// Rejects non-UTF-8; header-name grammar is enforced upstream.
         pub fn from_bytes(b: &[u8]) -> Result<Self, InvalidHeaderValue> {
             let s = std::str::from_utf8(b).map_err(|_| InvalidHeaderValue)?;
             Ok(Self(s.to_ascii_lowercase()))
@@ -505,8 +460,6 @@ pub mod header {
         }
     }
 
-    /// A header value. `to_str` is fallible in reqwest; here values are always
-    /// valid UTF-8 (we build them from strings), so it never errors.
     #[derive(Clone)]
     pub struct HeaderValue(pub(crate) String, pub(crate) bool);
     impl HeaderValue {
@@ -550,10 +503,9 @@ pub mod header {
     ];
 
     fn is_sensitive_name(name: &str) -> bool {
-        SENSITIVE_NAMES.contains(&name) || ::utils::scrub::is_sensitive_key(name)
+        SENSITIVE_NAMES.contains(&name) || ::scrub::is_sensitive_key(name)
     }
 
-    /// Placeholder error type for the fallible header constructors.
     #[derive(Debug, Clone, Copy)]
     pub struct InvalidHeaderValue;
     impl std::fmt::Display for InvalidHeaderValue {
@@ -563,30 +515,22 @@ pub mod header {
     }
     impl std::error::Error for InvalidHeaderValue {}
 
-    /// Well-known header names the generated code references by constant.
     pub const ACCEPT: &str = "accept";
     pub const CONTENT_TYPE: &str = "content-type";
     pub const CONTENT_LENGTH: &str = "content-length";
 }
 
-/// Query/form serialization helper — turns progenitor's `QueryParam`s (single,
-/// slice, or array) and form structs into a urlencoded string via serde_urlencoded-free manual join.
 pub mod serialize {
-    /// Anything the shim can render into a `k=v&…` string. Implemented for the
-    /// single `QueryParam`s and the slices/arrays progenitor passes to `.query`.
     pub trait ToQuery {
         fn to_query_string(&self) -> Result<String, String>;
     }
 }
 
-/// The `::plugin_toolkit::progenitor_client` surface a generated client needs.
 pub mod progenitor_client {
     use super::header::HeaderMap;
     use super::reqwest::{Error as ReqError, Request, Response, StatusCode};
     use utils::json::UpstreamJson;
 
-    /// Buffered body stream stand-in (generated byte endpoints). Holds the whole
-    /// body — the capability already buffered it.
     #[derive(Debug)]
     pub struct ByteStream(pub Vec<u8>);
     impl ByteStream {
@@ -596,14 +540,11 @@ pub mod progenitor_client {
         }
     }
 
-    /// Operation metadata passed to the hooks (id only — we don't use it).
     #[derive(Debug, Clone, Copy)]
     pub struct OperationInfo {
         pub operation_id: &'static str,
     }
 
-    /// A `k=v` query parameter as progenitor emits it: `QueryParam::new(name,
-    /// &value)`. Rendered by [`super::serialize::ToQuery`] on the slice.
     #[derive(Debug)]
     pub struct QueryParam<'a> {
         name: &'a str,
@@ -684,7 +625,6 @@ pub mod progenitor_client {
         crate::url::encode(s)
     }
 
-    /// Client identity hooks progenitor generates an impl of.
     pub trait ClientInfo<Inner> {
         #[must_use]
         fn api_version() -> &'static str {
@@ -695,11 +635,6 @@ pub mod progenitor_client {
         fn inner(&self) -> &Inner;
     }
 
-    /// progenitor emits `impl ClientHooks for &Client`, whose supertrait bound is
-    /// `&Client: ClientInfo`, but only generates `impl ClientInfo for Client`.
-    /// Real `progenitor-client` closes that gap with this blanket forward for
-    /// shared references, so mirror it here or the generated `exec` override
-    /// fails to resolve `ClientInfo` on `&Client`.
     impl<Inner, T: ClientInfo<Inner>> ClientInfo<Inner> for &T {
         fn api_version() -> &'static str {
             T::api_version()
@@ -715,9 +650,6 @@ pub mod progenitor_client {
         }
     }
 
-    /// Execution hooks. The generated `exec` override calls
-    /// `api_client::exec_with_unwrapper`; the default here just executes over the
-    /// capability. `pre`/`post` default to no-ops.
     pub trait ClientHooks<Inner = ()>: ClientInfo<Inner> {
         fn pre<E>(
             &self,
@@ -742,8 +674,6 @@ pub mod progenitor_client {
         }
     }
 
-    /// A typed, status-and-header-bearing response wrapper — progenitor's
-    /// `ResponseValue<T>`. `from_response` buffers + deserializes.
     #[derive(Debug)]
     pub struct ResponseValue<T> {
         inner: T,
@@ -810,13 +740,9 @@ pub mod progenitor_client {
     }
 
     pub enum Error<E = ()> {
-        /// A request could not be executed (capability/transport failure).
         CommunicationError(ReqError),
-        /// The body did not match the expected schema.
         InvalidResponsePayload(Vec<u8>, String),
-        /// A status with no matching generated arm; carries the raw response.
         UnexpectedResponse(Response),
-        /// A typed error response the generated code decoded.
         ErrorResponse(ResponseValue<E>),
     }
     impl<E> Error<E> {
@@ -850,13 +776,11 @@ pub mod progenitor_client {
     }
     impl<E> std::error::Error for Error<E> {}
 
-    /// Percent-encode a path segment (progenitor's `encode_path`).
     #[must_use]
     pub fn encode_path(pc: &str) -> String {
         crate::url::encode(pc)
     }
 
-    /// Progenitor's form extension on the request builder.
     pub trait RequestBuilderExt {
         fn form_urlencoded<T: ::serde::Serialize>(
             self,
@@ -865,13 +789,10 @@ pub mod progenitor_client {
     }
 }
 
-/// The `::plugin_toolkit::api_client` surface — the client builder plugins use
-/// and the `exec_with_unwrapper` execution chokepoint, both cap-backed.
 pub mod api_client {
     use super::header::{HeaderMap, HeaderName, HeaderValue};
     use super::reqwest::{Client, Request, Response, Result};
     use ::anyhow::{Context, Result as AnyResult};
-    use utils::json::UpstreamJson;
 
     #[derive(Debug, Default)]
     pub struct ApiClientBuilder {
@@ -886,9 +807,6 @@ pub mod api_client {
             Self::default()
         }
 
-        /// Add a default header sent on every request. Returns `Err` on bytes
-        /// invalid in an HTTP header — the final wire guard, matching the real
-        /// builder.
         pub fn header(mut self, name: &str, value: impl AsRef<str>) -> AnyResult<Self> {
             let name = HeaderName::from_bytes(name.as_bytes())
                 .with_context(|| format!("invalid HTTP header name: {name:?}"))?;
@@ -901,7 +819,6 @@ pub mod api_client {
             Ok(self)
         }
 
-        /// `Authorization: Bearer <token>` shorthand.
         pub fn bearer(self, token: impl AsRef<str>) -> AnyResult<Self> {
             self.header("authorization", format!("Bearer {}", token.as_ref()))
         }
@@ -911,21 +828,10 @@ pub mod api_client {
             user: impl AsRef<str>,
             password: &::utils::secret::Secret<String>,
         ) -> AnyResult<Self> {
-            let user = user.as_ref();
-            if user.contains(':') {
-                ::anyhow::bail!("basic auth user-id must not contain ':'");
-            }
-            let creds =
-                ::utils::secret::Secret::new(format!("{user}:{}", password.expose_secret()));
-            let value = ::utils::secret::Secret::new(format!(
-                "Basic {}",
-                ::utils::encoding::base64_encode(creds.expose_secret().as_bytes())
-            ));
+            let value = crate::basic_auth::header_value(user.as_ref(), password)?;
             self.header("authorization", value.expose_secret())
         }
 
-        /// Skip TLS verification (self-signed homelab endpoints). Forwarded to
-        /// the capability's `insecure` flag so orca's client honors it.
         #[must_use]
         pub const fn insecure(mut self, on: bool) -> Self {
             self.insecure = on;
@@ -938,14 +844,11 @@ pub mod api_client {
             self
         }
 
-        /// Accepted for parity; no-op (orca's client owns the cookie jar).
         #[must_use]
         pub const fn cookie_store(self, _on: bool) -> Self {
             self
         }
 
-        /// Materialise the cap-backed [`Client`] with default headers + insecure
-        /// pre-attached. No crypto-provider install needed — no local TLS stack.
         pub fn build(self) -> AnyResult<Client> {
             let mut b = super::reqwest::ClientBuilder::new()
                 .default_headers(self.headers)
@@ -958,25 +861,30 @@ pub mod api_client {
         }
     }
 
-    /// Execute a request, optionally peeling a JSON envelope (`{"data": …}`),
-    /// over the capability. The delegated counterpart of the real
-    /// `exec_with_unwrapper`: same signature, but the transport is orca's.
-    pub fn exec_with_unwrapper<F>(
+    pub fn exec_peeling_envelope(
         client: &Client,
         request: Request,
-        unwrap: F,
-    ) -> impl ::std::future::Future<Output = Result<Response>>
-    where
-        F: FnOnce(UpstreamJson) -> Option<UpstreamJson>,
-    {
-        ::std::future::ready(exec_unwrapped(client, request, unwrap))
+        key: &str,
+    ) -> impl ::std::future::Future<Output = Result<Response>> {
+        ::std::future::ready(exec_peeled(client, request, key))
     }
 
-    fn exec_unwrapped<F>(client: &Client, request: Request, unwrap: F) -> Result<Response>
-    where
-        F: FnOnce(UpstreamJson) -> Option<UpstreamJson>,
-    {
-        let resp = client.perform(request)?;
+    pub(super) fn exec_peeled(
+        client: &Client,
+        mut request: Request,
+        key: &str,
+    ) -> Result<Response> {
+        request.max_body_bytes = u64::try_from(crate::envelope::MAX_ENVELOPE_BYTES).ok();
+        let resp = client.perform(request).map_err(|e| {
+            if e.1 == Some(super::reqwest::TransportKind::BodyTooLarge) {
+                super::reqwest::Error(
+                    crate::envelope::EnvelopeTooLarge.to_string(),
+                    Some(super::reqwest::TransportKind::EnvelopeTooLarge),
+                )
+            } else {
+                e
+            }
+        })?;
         let (status, mut headers, body) = resp.into_parts_pub();
         let is_json = headers
             .get(super::header::CONTENT_TYPE)
@@ -985,14 +893,10 @@ pub mod api_client {
         if !status.is_success() || !is_json {
             return Ok(Response::from_parts(status, headers, body));
         }
-        let unwrapped = ::serde_json::from_slice::<UpstreamJson>(&body)
-            .ok()
-            .and_then(unwrap)
-            .and_then(|inner| ::serde_json::to_vec(&inner).ok());
-        match unwrapped {
-            Some(b) => {
+        match crate::envelope::peel_envelope(&body, key) {
+            Some(inner) => {
                 headers.remove(super::header::CONTENT_LENGTH);
-                Ok(Response::from_parts(status, headers, b))
+                Ok(Response::from_parts(status, headers, inner))
             }
             None => Ok(Response::from_parts(status, headers, body)),
         }
@@ -1044,6 +948,49 @@ mod tests {
         assert!(!req.follow_redirects);
         assert!(client.get("http://x/").build()?.follow_redirects);
         Ok(())
+    }
+
+    fn over_cap_error(
+        expected_cap: Option<u64>,
+        exec: impl FnOnce() -> super::reqwest::Result<super::reqwest::Response>,
+    ) -> super::reqwest::Error {
+        crate::capsink::with_cap_sink(
+            Box::new(move |_: &str, json: &str| {
+                let sent: crate::abi::HttpRequest = serde_json::from_str(json).unwrap();
+                assert_eq!(sent.max_body_bytes, expected_cap);
+                let marker = crate::capsink::ERROR_KIND_MARKER;
+                Err(format!(
+                    "{marker}{}{marker}response body exceeded",
+                    plugin_proto::HTTP_BODY_TOO_LARGE
+                ))
+            }),
+            exec,
+        )
+        .unwrap_err()
+    }
+
+    fn source_is<T: std::error::Error + 'static>(err: &super::reqwest::Error) -> bool {
+        std::error::Error::source(err).is_some_and(<dyn std::error::Error>::is::<T>)
+    }
+
+    #[test]
+    fn envelope_exec_caps_the_body_and_types_the_overflow() {
+        let client = super::reqwest::Client::new();
+        let req = client.get("http://x/").build().unwrap();
+        let err = over_cap_error(
+            u64::try_from(crate::envelope::MAX_ENVELOPE_BYTES).ok(),
+            || super::api_client::exec_peeled(&client, req, "data"),
+        );
+        assert!(source_is::<crate::envelope::EnvelopeTooLarge>(&err));
+    }
+
+    #[test]
+    fn plain_body_cap_overflow_is_not_an_envelope_overflow() {
+        let client = super::reqwest::Client::new();
+        let req = client.get("http://x/").max_body(8).build().unwrap();
+        let err = over_cap_error(Some(8), || client.perform(req));
+        assert!(!source_is::<crate::envelope::EnvelopeTooLarge>(&err));
+        assert!(source_is::<crate::envelope::BodyTooLarge>(&err));
     }
 
     #[test]

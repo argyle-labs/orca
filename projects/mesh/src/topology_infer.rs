@@ -1,14 +1,7 @@
 use crate::MeshPeerDto;
 use std::collections::HashMap;
 
-/// Walk `peers` and fill in `system.parent_peer_id` + `parent_kind` for
-/// every peer that any other peer claims via a matching MAC. Idempotent —
-/// re-running on the same slice produces the same result.
 pub fn infer(peers: &mut [MeshPeerDto]) {
-    // MAC → peer_id index from every peer's reported MACs. Skip zero/empty
-    // MACs (sysinfo on alpine LXC returns those; the sysfs fallback fills real
-    // ones but old snapshots may still leak through). Lowercased so the claim
-    // side can match without normalizing.
     let mut mac_owner: HashMap<String, String> = HashMap::new();
     for p in peers.iter() {
         let Some(sys) = &p.system else { continue };
@@ -21,10 +14,6 @@ pub fn infer(peers: &mut [MeshPeerDto]) {
         }
     }
 
-    // For each emitter peer, walk its claims; any claim whose MAC matches
-    // a child peer's interface MAC pins that child's parent_peer_id to the
-    // emitter. First match wins — multiple emitters claiming the same MAC
-    // is a misconfiguration; the loop is deterministic over slice order.
     let mut assignments: Vec<(usize, String, String)> = Vec::new();
     for emitter in peers.iter() {
         let Some(sys) = &emitter.system else {

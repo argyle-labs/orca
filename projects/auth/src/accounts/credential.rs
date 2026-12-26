@@ -115,14 +115,14 @@ pub fn owned_by(accounts: Vec<Account>, user_id: &str) -> Vec<OwnedCredential> {
 }
 
 fn for_caller(reason: &str, ctx: &contract::ToolCtx) -> String {
-    let scrubbed = utils::scrub::redact_values(reason, &[]);
+    let scrubbed = scrub::redact_values(reason, &[]);
     if ctx
         .relay_caller()
         .is_some_and(|c| contract::roles::satisfies(&c.role, "admin"))
     {
         scrubbed
     } else {
-        utils::scrub::without_locations(&scrubbed)
+        scrub::without_locations(&scrubbed)
     }
 }
 

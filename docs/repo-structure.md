@@ -36,6 +36,8 @@ pointer:
   daemon, host status, topology).
 - **Mesh + identity** — `system/mesh/`, `auth/` (CA, mTLS, secrets store).
 - **Macros + dispatch** — `derive/`, `dispatch/`, `contract/`.
+- **Foundation** — `utils/` (dependency-free primitives) and the
+  leaf crates split from it: `scrub/`, `wire/`, `pki/`, `net/`.
 - **Storage + sync** — `db/` (SQLite layer + migrations + sync
   primitive), `files/` (fs primitives).
 - **Plugins** — the plugin host `runtime/` (package

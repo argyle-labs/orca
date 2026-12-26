@@ -1,13 +1,16 @@
 pub mod capability;
 pub mod capability_tools;
+pub mod config_parse_log;
 pub mod fleet;
 pub mod host;
 pub mod host_identity;
+pub mod mesh_status;
 pub mod owner;
 pub mod periodic;
 pub mod policy_scope;
 pub mod remediation;
 pub mod root_owned;
+pub mod schedule;
 pub mod supervisor;
 pub mod system_detail_view;
 pub mod system_id;
@@ -24,3 +27,5 @@ pub mod update;
 pub mod update_state;
 pub use periodic::init;
 pub mod journal_tools;
+#[cfg(unix)]
+pub mod user;

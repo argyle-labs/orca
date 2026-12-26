@@ -10,7 +10,6 @@ pub fn agent_search_dirs(config: &Config) -> Vec<PathBuf> {
     dirs
 }
 
-/// Load an agent prompt using the profile-aware search path.
 #[must_use]
 pub fn load_agent_prompt(name: &str, config: &Config) -> Option<String> {
     let dirs = agent_search_dirs(config);

@@ -1,5 +1,3 @@
-//! Every UUID-typed id argument refuses a non-id at dispatch (#783).
-
 #![expect(
     clippy::disallowed_types,
     reason = "walks the registry's own dynamic JSON schemas"
@@ -8,7 +6,6 @@
 use inventory_tests::{is_id_name, is_uuid_typed};
 use serde_json::Value;
 
-/// Top-level UUID-typed id properties of every registered tool.
 fn uuid_id_props() -> Vec<(String, String)> {
     let mut out = Vec::new();
     for tool in dispatch::mcp_definitions() {
@@ -48,9 +45,6 @@ async fn non_ids_accepted(tool: &str, prop: &str, ctx: &contract::ToolCtx) -> Ve
     accepted
 }
 
-/// A hostname, or a blank that could pass for "omitted", sent as an id must be
-/// refused by every tool before its body runs — dry-run gate included — on the
-/// same dispatch path REST and MCP take, with the error naming the argument.
 #[tokio::test]
 async fn a_hostname_or_blank_sent_as_an_id_is_refused() {
     let home = tempfile::tempdir().expect("tempdir");

@@ -1,28 +1,7 @@
-//! External notification-source contract + registry.
-//!
-//! A `NotificationSource` lets a plugin feed notifications from an external
-//! system (unraid, a NAS, a router, …) into orca's stateful notification plane
-//! (`notifications::dismissable`, driven by the `system` crate's ingestion
-//! reconcile) and — where the source supports it — dismiss them back **at the
-//! source** when the user dismisses them in orca.
-//!
-//! Shape mirrors [`crate::diagnostics`]: a provider registers into a
-//! process-global registry, either in-process or, for a subprocess plugin, via
-//! the [`register_from_def`] JSON proxy the plugin-loader installs for
-//! `domain = "notification_source"`.
-//!
-//! Severity/fix here are contract-local types (this crate must not depend on
-//! `db`); the ingestion reconcile in `system` maps them onto the store's own
-//! `Severity`/`Fix`, the same way the diagnostics→notification bridge maps
-//! `diagnostics::Severity`.
-
-use std::sync::{Arc, LazyLock, PoisonError, RwLock};
-#[cfg(feature = "in-process")]
-use utils::json::JsonRpcValue;
-
 use anyhow::Result;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 use crate::BoxFuture;
 
@@ -87,26 +66,14 @@ pub struct Ingested {
 }
 
 pub trait NotificationSource: Send + Sync {
-    /// Registry name / notification `source` (e.g. `unraid@<host>`). Used to key
-    /// stored rows to this source, to replace-in-place on re-register, and to
-    /// route a dismiss back to the right source.
     fn name(&self) -> &str;
 
-    /// Fetch the source's current active notifications. The reconcile raises
-    /// each and auto-dismisses locally any previously-seen ref absent from this
-    /// result. A poll error leaves this source's rows untouched (no false
-    /// clears).
     fn poll(&self) -> BoxFuture<'_, Result<Vec<Ingested>>>;
 
-    /// Dismiss / acknowledge a notification back at the source. Called when the
-    /// user dismisses an orca notification that carries a `source_ref` for this
-    /// source. Default: a no-op success for sources that cannot dismiss remotely.
     fn dismiss_at_source(&self, _source_ref: &str) -> BoxFuture<'_, Result<()>> {
         Box::pin(async { Ok(()) })
     }
 
-    /// Whether this source can dismiss at the source. When `false`, orca dismisses
-    /// locally only and never calls [`dismiss_at_source`](Self::dismiss_at_source).
     fn supports_dismiss_at_source(&self) -> bool {
         true
     }
@@ -115,8 +82,6 @@ pub trait NotificationSource: Send + Sync {
 static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn NotificationSource>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
-/// Register a notification source. Re-registering the same `name()` replaces the
-/// existing entry so a dev rebuild / plugin reload doesn't duplicate it.
 pub fn register_source(source: Arc<dyn NotificationSource>) {
     let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let name = source.name().to_owned();
@@ -127,7 +92,6 @@ pub fn register_source(source: Arc<dyn NotificationSource>) {
     }
 }
 
-/// Snapshot of every registered source.
 pub fn sources() -> Vec<Arc<dyn NotificationSource>> {
     GLOBAL
         .read()
@@ -135,13 +99,11 @@ pub fn sources() -> Vec<Arc<dyn NotificationSource>> {
         .clone()
 }
 
-/// Look up one source by name.
 #[must_use]
 pub fn source(name: &str) -> Option<Arc<dyn NotificationSource>> {
     sources().into_iter().find(|s| s.name() == name)
 }
 
-/// Deregister the source named `name`, if present. Returns `true` if removed.
 pub fn deregister_source(name: &str) -> bool {
     let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
@@ -149,41 +111,18 @@ pub fn deregister_source(name: &str) -> bool {
     before != g.len()
 }
 
-// ── Host-side loaded-plugin proxy ─────────────────────────────────────────────
-
 #[cfg(feature = "in-process")]
-pub type InvokeThunk = Arc<
-    dyn Fn(
-            &str,
-            JsonRpcValue,
-            Option<crate::invocation_scope::BackendCall>,
-        ) -> std::result::Result<JsonRpcValue, JsonRpcValue>
-        + Send
-        + Sync
-        + 'static,
->;
+pub use crate::backend_thunk::InvokeThunk;
 
-/// Operation names the [`SourceProxy`] invokes across the FFI boundary. The
-/// plugin exposes tools `"{invoke_prefix}.{POLL_OP|DISMISS_OP}"`.
 pub const POLL_OP: &str = "poll";
 pub const DISMISS_OP: &str = "dismiss_at_source";
 
-/// Build and register a [`NotificationSource`] from a plugin backend name plus an
-/// [`InvokeThunk`]. The plugin-loader calls this from its domain dispatch table
-/// for `domain = "notification_source"`.
-///
-/// Host-side loaded-plugin proxy — in-process only; a thin build links no tokio.
 #[cfg(feature = "in-process")]
 pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
     register_source(Arc::new(SourceProxy { name, invoke }));
     Ok(())
 }
 
-/// A [`NotificationSource`] backed by a subprocess plugin reached over the
-/// JSON-proxy FFI boundary. Each op offloads the synchronous [`InvokeThunk`] onto
-/// `spawn_blocking` and (de)serializes JSON at the seam.
-///
-/// Host-side loaded-plugin proxy — in-process only; a thin build links no tokio.
 #[cfg(feature = "in-process")]
 struct SourceProxy {
     name: String,
@@ -277,7 +216,7 @@ mod tests {
             }
         }
         register_source(Arc::new(S("src-a@test")));
-        register_source(Arc::new(S("src-a@test"))); // same name → replace
+        register_source(Arc::new(S("src-a@test")));
         assert_eq!(
             sources()
                 .iter()

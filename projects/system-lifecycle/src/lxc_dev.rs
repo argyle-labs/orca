@@ -1,44 +1,22 @@
-//! Privileged LXC device passthrough — binds a host device node into a
-//! Proxmox LXC guest's `devN` config slot.
-//!
-//! Proxmox hardcodes `devN` device-passthrough config edits to `root@pam`
-//! (`PVE::LXC.pm` raises its permission exception unconditionally, with no
-//! permission-system check at all), so orca's own automation token can never
-//! satisfy this via a role grant. This mirrors the [`crate::lxc_exec`]
-//! push/exec seam: a narrowly-scoped, allowlist-validated root-side helper
-//! rather than a raw `pct` grant in sudoers.
-
 use anyhow::{Result, bail};
 use contract::ToolCtx;
 use derive_tool::orca_tool;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-/// A config set is fast; this is generous.
 const DEV_PASSTHROUGH_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub const DEV_PASSTHROUGH_ALLOWLIST: &[&str] = &["/dev/net/tun"];
 
-/// A single privileged device passthrough: bind `dev_path` into LXC `vmid`'s
-/// `dev0` slot. Supplied by the daemon; the root executor validates before
-/// acting.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LxcDevPassthroughOp {
-    /// Target Proxmox LXC vmid.
     pub vmid: u32,
-    /// Host device path to bind. Must be on [`DEV_PASSTHROUGH_ALLOWLIST`]
-    /// exactly.
     pub dev_path: String,
 }
 
-/// Outcome of an [`LxcDevPassthroughOp`]. Mirrors [`crate::lxc_exec::LxcPushResult`]'s
-/// shape: errors are collected into the payload, not thrown across the `sudo`
-/// boundary.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct LxcDevPassthroughResult {
-    /// True when the device was bound into the container config.
     pub ok: bool,
-    /// Set when the op was refused or `pct set` failed; empty on success.
     pub error: String,
 }
 
@@ -68,7 +46,7 @@ pub fn validate(op: &LxcDevPassthroughOp) -> Result<(), String> {
         ));
     }
     if !DEV_PASSTHROUGH_ALLOWLIST.contains(&op.dev_path.as_str()) {
-        return Err(utils::refusal::deny(
+        return Err(contract::refusal::deny(
             "lxc-dev",
             &format!(
                 "dev_path '{}' is not on the device-passthrough allowlist ({})",
@@ -150,8 +128,6 @@ pub async fn execute_privileged_dev_passthrough(
         )),
     }
 }
-
-// ── Tool surface ──────────────────────────────────────────────────────────────
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
@@ -238,8 +214,6 @@ mod tests {
 
     #[test]
     fn allowlist_rejects_trailing_space() {
-        // Exact-match only: no trimming, so a trailing space is a different
-        // string and is refused rather than silently normalized.
         let err = validate(&op("/dev/net/tun ")).unwrap_err();
         assert!(err.contains("permission denied (ref "), "{err}");
     }

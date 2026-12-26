@@ -1,18 +1,3 @@
-//! Out-of-process plugin entrypoint: the loop a plugin's `main()` runs.
-//!
-//! A subprocess plugin connects the socket orca handed it (`$ORCA_PLUGIN_SOCKET`),
-//! declares its surface with a [`Frame::Hello`], then serves `Invoke → dispatch →
-//! Result` until orca sends `Shutdown` (or closes). Tools reach orca's DB/secret
-//! services through the capability sink ([`crate::runtime::with_cap_sink`]) — HTTP
-//! stays in-process for now (see the reqwest-shedding follow-up).
-//!
-//! ## Socket-owning thread
-//!
-//! The loop drives each tool future to completion with the shared reactor's
-//! `block_on` on the thread that owns the socket, so a tool's
-//! `db_op`/`secret_op` (which read the thread-local cap sink) run on that thread. Combined with orca's serial-dispatch contract
-//! (one `Invoke` in flight per plugin), the socket needs no locking beyond the
-//! `RefCell` that lets the loop and the cap round-trip share it.
 #![cfg(all(feature = "tools", feature = "endpoints"))]
 
 use std::cell::{Cell, RefCell};
@@ -34,29 +19,14 @@ use crate::contract::config::{EntryPoint, OrcaEnv};
 use crate::contract::{CallerIdentity, ToolCtx};
 use crate::tool_manifest::{manifest_for_prefixes, minimal_ctx};
 
-/// What a plugin declares about itself when it starts serving. The tool manifest
-/// is derived from the linked `#[orca_tool]` inventory filtered to `prefixes`.
 #[non_exhaustive]
 pub struct PluginSpec {
-    /// Plugin name (== `target_software`).
     pub name: String,
-    /// Plugin's own semantic version.
     pub version: String,
-    /// Tool namespaces this plugin owns, each trailing-dot included
-    /// (e.g. `["proxmox."]`, or `["sonarr.", "radarr."]` for a multi-app plugin).
     pub prefixes: Vec<String>,
     pub backends_json: String,
-    /// The plugin's `schemas()` JSON (declared SQL). Empty-decl is fine.
     pub schema_json: String,
-    /// Optional hybrid backend dispatch — the subprocess counterpart to the
-    /// cdylib hybrid `invoke`'s first arm. Given `(tool, args)` as
-    /// `serde_json::Value`, returns `Some(result)` if this call is a bespoke
-    /// backend op (e.g. proxmox's `proxmox.__unit.*`), or `None` to fall through
-    /// to the `#[orca_tool]` dispatch surface. `None` here means a pure tool
-    /// plugin. Same signature as `export_tool_plugin!`'s `backend_dispatch`.
     pub backend_dispatch: Option<BackendDispatch>,
-    /// Embedded `orca.api-surface/v1` documents, `(name, body)`, advertised in
-    /// the Hello and served on `SurfaceGet`.
     pub api_surfaces: Vec<(String, &'static [u8])>,
     pub dispatcher: &'static tool_registry::ToolDispatcher,
 }
@@ -76,16 +46,9 @@ impl std::fmt::Debug for PluginSpec {
     }
 }
 
-/// Hybrid backend dispatch: `(tool, args) -> Option<Result<result, error>>`,
-/// carrying `serde_json::Value` (the wire's own type — no String hop). A boxed
-/// closure so a multi-facet plugin (see [`crate::plugin::Plugin`]) can compose
-/// several domains' dispatchers — each capturing its own backend instance — into
-/// one. A capture-free `fn` still coerces via `Box::new`, so the single-facet
-/// `serve_*_plugin!` macros pass their nested `fn __dispatch` unchanged.
 pub(crate) type BackendDispatch =
     Box<dyn Fn(&str, JsonRpcValue) -> Option<std::result::Result<JsonRpcValue, JsonRpcValue>>>;
 
-/// Environment variable orca's supervisor sets to the per-plugin socket path.
 pub const SOCKET_ENV: &str = "ORCA_PLUGIN_SOCKET";
 
 fn derive_manifest(spec: &PluginSpec) -> Result<Vec<ToolDef>> {
@@ -94,8 +57,6 @@ fn derive_manifest(spec: &PluginSpec) -> Result<Vec<ToolDef>> {
         .context("parse tool manifest")
 }
 
-/// Linked `#[orca_tool]`s that none of the plugin's declared prefixes cover.
-/// Serving would silently advertise fewer tools than the binary carries.
 #[derive(Debug, thiserror::Error)]
 #[error("plugin '{plugin}' links tools no declared prefix {prefixes:?} covers: {tools:?}")]
 pub struct UncoveredTools {
@@ -152,11 +113,6 @@ fn check_tool_coverage(
     })
 }
 
-/// The plugin's declared surface, as a release gate needs to see it: identity,
-/// tools, and the backends whose `capabilities` the daemon must implement.
-///
-/// Built from exactly the same `spec` the handshake sends, so what CI inspects
-/// is what a host will be asked to accept — the check is worthless otherwise.
 fn declared_surface(spec: &PluginSpec) -> Result<JsonRpcValue> {
     let backends: Vec<JsonRpcValue> =
         serde_json::from_str(&spec.backends_json).context("parse backends json")?;
@@ -278,8 +234,6 @@ fn shared_provider_mismatches<'a>(
     Ok(())
 }
 
-/// How often a running tool tells orca it is alive, well inside orca's
-/// default idle timeout.
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(30);
 
 fn serve_session<S: Read + Write + 'static>(
@@ -458,8 +412,6 @@ fn value_text(v: &JsonRpcValue) -> String {
     v.as_str().map_or_else(|| v.to_string(), str::to_owned)
 }
 
-/// A failed backend op as the error the reply frame carries: a classified
-/// [`contract::OrcaError`] keeps its kind, anything else becomes text.
 fn backend_error(tool: &str, e: &JsonRpcValue) -> anyhow::Error {
     if let Some(oe) = contract::invoke_error_kind(e) {
         return oe.into();
@@ -467,15 +419,11 @@ fn backend_error(tool: &str, e: &JsonRpcValue) -> anyhow::Error {
     anyhow::anyhow!("backend '{tool}' failed: {}", value_text(e))
 }
 
-/// The wire `error_kind` of a failed invoke: the [`contract::OrcaError`] kind,
-/// when the tool raised one.
 fn error_kind(e: &anyhow::Error) -> Option<String> {
     e.downcast_ref::<contract::OrcaError>()
         .map(|oe| oe.kind.as_str().to_owned())
 }
 
-/// The `OrcaError` behind `e`, serialized so the host can rebuild it with its
-/// kind, code, and remediation; `Null` for an unclassified error.
 fn structured_error(e: &anyhow::Error) -> JsonRpcValue {
     e.chain()
         .find_map(|c| c.downcast_ref::<contract::OrcaError>())
@@ -483,9 +431,6 @@ fn structured_error(e: &anyhow::Error) -> JsonRpcValue {
         .unwrap_or(JsonRpcValue::Null)
 }
 
-/// Buffers each frame and writes it whole under `lock`, so heartbeat frames
-/// from another thread never interleave with it. Relies on `write_frame`
-/// flushing once per frame.
 struct FrameWriter<S> {
     inner: S,
     pending: Vec<u8>,
@@ -515,14 +460,12 @@ impl<S: Write> Write for FrameWriter<S> {
     }
 }
 
-/// Sends a heartbeat frame every `every` while a tool runs.
 struct Heartbeat {
     busy: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
-/// Marks a tool as running until dropped.
 struct Busy(Arc<AtomicBool>);
 
 impl Drop for Busy {
@@ -575,8 +518,6 @@ impl Drop for Heartbeat {
     }
 }
 
-/// The ctx one `Invoke` runs under: the stub base plus the identity the daemon
-/// verified for this request, so `ctx.caller()` answers for the real caller.
 fn invoke_ctx(base: &ToolCtx, caller: Option<VerifiedCaller>, call_chain: Vec<String>) -> ToolCtx {
     let caller = caller.map(|c| CallerIdentity {
         user_id: c.user_id,
@@ -591,11 +532,9 @@ fn invoke_ctx(base: &ToolCtx, caller: Option<VerifiedCaller>, call_chain: Vec<St
     ctx
 }
 
-/// The invoke a capability sink serves.
 #[derive(Clone)]
 struct CapScope {
     invoke: u64,
-    /// Cleared before the invoke's `Result` is written.
     live: Rc<Cell<bool>>,
     desync: Rc<Cell<bool>>,
 }
@@ -612,8 +551,6 @@ impl CapScope {
         }
     }
 
-    /// The reader consumed a frame meant for the serve loop, so the session can
-    /// no longer be trusted.
     fn desynced(&self, cap: &str, frame: &Frame) -> String {
         self.desync.set(true);
         format!("capability {cap}: protocol error: unexpected {frame:?} mid-capability")
@@ -645,9 +582,6 @@ fn send_cap<S: Write>(
     Ok(id)
 }
 
-/// Build the capability sink for one `Invoke`: a closure that performs a
-/// `Cap → CapResult` round-trip on the shared socket. `db_op`/`secret_op` reach
-/// it through the thread-local installed by [`with_cap_sink`].
 fn cap_sink<S: Read + Write + 'static>(
     stream: &Rc<RefCell<S>>,
     cap_id: &Rc<Cell<u64>>,
@@ -687,7 +621,6 @@ fn cap_sink<S: Read + Write + 'static>(
                         Err(error.unwrap_or_else(|| format!("capability {cap} failed")))
                     };
                 }
-                // Leftovers of an earlier, abandoned stream are capability traffic.
                 Some(
                     Frame::Log { .. }
                     | Frame::CapResult { .. }
@@ -701,10 +634,6 @@ fn cap_sink<S: Read + Write + 'static>(
     })
 }
 
-/// Build the STREAMING capability sink for one `Invoke`: a `Cap → (CapStreamChunk
-/// …) → CapStreamEnd` round-trip on the shared socket, delivering each chunk to
-/// `on_chunk`. Shares the same `cap_id` counter as [`cap_sink`] so streaming and
-/// one-shot capability ids never collide.
 fn cap_stream_sink<S: Read + Write + 'static>(
     stream: &Rc<RefCell<S>>,
     cap_id: &Rc<Cell<u64>>,
@@ -733,7 +662,6 @@ fn cap_stream_sink<S: Read + Write + 'static>(
                             Err(error.unwrap_or_else(|| format!("capability {cap} stream failed")))
                         };
                     }
-                    // Leftovers of an earlier, abandoned stream are capability traffic.
                     Some(
                         Frame::Log { .. }
                         | Frame::CapResult { .. }
@@ -864,8 +792,6 @@ mod tests {
         }
     }
 
-    /// A hybrid backend dispatch that owns `test.__be.*` and declines the rest,
-    /// mirroring how a real plugin routes its `__unit.*` backend ops.
     fn be_dispatch(
         tool: &str,
         args: JsonRpcValue,
@@ -895,7 +821,6 @@ mod tests {
                 capabilities: required_caps(),
             },
         )?;
-        // A backend op → handled by backend_dispatch, not tool dispatch.
         write_frame(
             &mut orca,
             &Frame::Invoke {
@@ -937,7 +862,6 @@ mod tests {
         let plugin = thread::spawn(move || serve_on(plugin_end, spec()));
 
         let mut orca = orca_end;
-        // 1. Hello arrives with our declared identity.
         let frame = read_frame(&mut orca)?.context("peer closed")?;
         let Frame::Hello {
             plugin: hello_plugin,
@@ -949,7 +873,6 @@ mod tests {
         };
         assert_eq!(hello_plugin, "test");
         assert_eq!(protocol, PROTOCOL_VERSION);
-        // 2. Welcome.
         write_frame(
             &mut orca,
             &Frame::Welcome {
@@ -957,7 +880,6 @@ mod tests {
                 capabilities: required_caps(),
             },
         )?;
-        // 3. Invoke an unregistered tool → dispatch errors → Result{ok:false}.
         write_frame(
             &mut orca,
             &Frame::Invoke {
@@ -975,7 +897,6 @@ mod tests {
         assert_eq!(id, 7);
         assert!(!ok);
         assert!(error.is_some());
-        // 4. Shutdown ends the loop cleanly.
         write_frame(&mut orca, &Frame::Shutdown)?;
         plugin
             .join()
@@ -983,8 +904,6 @@ mod tests {
         Ok(())
     }
 
-    /// A backend dispatch that always fails, to exercise the error-mapping arm
-    /// in the serve loop (`backend '{tool}' failed: {msg}`).
     fn be_dispatch_fails(
         tool: &str,
         _args: JsonRpcValue,
@@ -1036,11 +955,6 @@ mod tests {
         Ok(())
     }
 
-    // (plus: stray_frame_before_shutdown_is_ignored, clean_eof_ends_loop_ok,
-    //  unexpected_frame_instead_of_welcome_errors, eof_before_welcome_errors,
-    //  bad_backends_json_fails_before_handshake, bad_schema_json_fails_before_handshake,
-    //  cap_sink_success/error/bad_op_json/shutdown/closed_connection/mismatched_id,
-    //  cap_stream_sink_delivers_chunks/error_end/on_chunk_error/shutdown/bad_op_json)
     #[test]
     fn invoke_ctx_carries_the_frame_caller_and_nothing_else() {
         let base = minimal_ctx(OrcaEnv::default());
@@ -1116,9 +1030,6 @@ mod tests {
         Ok(())
     }
 
-    // #605: a plugin release could declare a capability no released daemon
-    // implements, and nothing off-orca could see that before publishing —
-    // unraid rc.9 declared `export_write` and was unloadable fleet-wide.
     #[test]
     fn the_declared_surface_exposes_capabilities_for_a_release_gate() {
         let spec = PluginSpec {
@@ -1141,8 +1052,6 @@ mod tests {
             Some(&serde_json::json!("0.1.1-rc.9"))
         );
 
-        // The capabilities are the whole point: a gate must be able to read
-        // them without running a daemon.
         let caps = surface
             .pointer("/backends/0/capabilities")
             .and_then(JsonRpcValue::as_array)

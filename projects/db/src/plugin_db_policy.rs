@@ -1,20 +1,14 @@
 use anyhow::{Result, anyhow};
 use plugin_abi::{DbOp, DbReply, DbRow, DbValue};
 
-/// Access a plugin has to a core table addressed with the empty namespace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CoreTableAccess {
-    /// Shared by all plugins; rows are confined to `provider == principal`.
     SharedByProvider,
     ReadWrite,
     ReadOnly,
-    /// Read-only; rows confined to enabled, non-reserved installed plugins.
     InstalledPluginCredentials,
 }
 
-/// Default-deny policy for `db.op` with namespace "": a core table is reachable
-/// only if listed here, by its owner (`None` = every plugin). Everything else
-/// (settings, secrets, tokens, mesh, users, …) is refused.
 const CORE_TABLE_POLICY: &[(&str, Option<&str>, CoreTableAccess)] = &[
     ("endpoints", None, CoreTableAccess::SharedByProvider),
     ("ntfy_endpoints", Some("ntfy"), CoreTableAccess::ReadWrite),
@@ -39,7 +33,7 @@ fn core_table_access(table: &str, principal: &str) -> Option<CoreTableAccess> {
 fn deny(principal: &str, op: &DbOp, table: &str, why: &str) -> anyhow::Error {
     anyhow!(
         "{}",
-        utils::refusal::deny(
+        contract::refusal::deny(
             &format!("db.op/{}", op.kind()),
             &format!(
                 "plugin '{principal}' on '{table}' (namespace '{}'): {why}",
@@ -64,8 +58,6 @@ fn row_provider_is(row: &DbRow, principal: &str) -> bool {
     matches!(row.get("provider"), Some(DbValue::Text(p)) if p == principal)
 }
 
-/// Every existing row in `table` whose `key_col` equals `key` must belong to
-/// `principal` — guards Update/Delete/Upsert from touching a foreign row.
 fn existing_rows_owned(
     conn: &crate::Conn,
     table: &str,
@@ -85,8 +77,6 @@ fn existing_rows_owned(
     Ok(existing.rows.iter().all(|r| row_provider_is(r, principal)))
 }
 
-/// The key value as a string; `Ok(None)` only when absent. Other types are
-/// rejected rather than treated as absent, which would skip the ownership check.
 fn key_text(v: Option<&DbValue>) -> Result<Option<String>> {
     match v {
         None => Ok(None),
@@ -104,8 +94,6 @@ fn enabled_plugin_ids(conn: &crate::Conn) -> Result<std::collections::HashSet<St
     Ok(ids)
 }
 
-/// Run `op` for `principal` under the namespace policy: its own `plug__`
-/// namespace freely, core tables only per [`core_table_access`], nothing else.
 pub fn exec_db_op_policed(conn: &crate::Conn, op: &DbOp, principal: &str) -> Result<DbReply> {
     let table = op_table(op);
     if crate::plugin_tables::validate_principal(principal).is_err() {
@@ -144,9 +132,6 @@ pub fn exec_db_op_policed(conn: &crate::Conn, op: &DbOp, principal: &str) -> Res
             Ok(reply)
         }
         CoreTableAccess::SharedByProvider => {
-            // IMMEDIATE so no other writer can reassign the row between the
-            // ownership check and the write. Dropping `tx` (error or panic)
-            // rolls back.
             let tx = rusqlite::Transaction::new_unchecked(
                 conn,
                 rusqlite::TransactionBehavior::Immediate,
@@ -158,8 +143,6 @@ pub fn exec_db_op_policed(conn: &crate::Conn, op: &DbOp, principal: &str) -> Res
     }
 }
 
-/// A write to a provider-shared table. A foreign row yields `affected: 0`,
-/// indistinguishable from a missing one.
 fn exec_shared_write(
     conn: &crate::Conn,
     op: &DbOp,
@@ -536,7 +519,6 @@ mod tests {
             )
             .unwrap();
         assert_eq!(cols, 0);
-        // A missing core table is not created either.
         let ins = DbOp::Insert {
             namespace: String::new(),
             table: "mcp_tool_mappings".into(),

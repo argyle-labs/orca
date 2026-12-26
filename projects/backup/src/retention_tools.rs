@@ -62,15 +62,11 @@ fn in_units(value: i64, unit: i32) -> f64 {
     f64::from(whole) + f64::from(part) / f64::from(unit)
 }
 
-// ── set (folded into `system.update{action=set_retention}`) ──────────
-
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 #[derive(Debug)]
 pub struct RetentionSetArgs {
     #[arg(long = "retention-peer")]
-    // An absent key, not `null`: REST strips and validates every body `peer`
-    // as a mesh selector, and refuses a non-string one.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[orca(
         description = "Peer id to scope this knob to. Omit to write the global default. The CLI long is `--retention-peer` to avoid colliding with the global `--peer` mesh-dispatch flag (#455); the serde/MCP field stays `peer`."
@@ -108,15 +104,9 @@ pub struct RetentionSetOutput {
     pub effective: RetentionView,
 }
 
-/// Set one or more retention knobs for a peer (or the global default) and
-/// return the resolved policy after the write. Backs
-/// `system.update{action=set_retention}`.
 pub fn apply_retention_set(args: &RetentionSetArgs) -> anyhow::Result<RetentionSetOutput> {
     let local_host = system::host_identity::machine_id().to_owned();
 
-    // Instance-global knobs are only meaningful for the whole instance, not a
-    // single peer — reject them when scoped to a peer rather than silently
-    // writing an instance-wide value under a per-peer intent.
     if args.peer.is_some()
         && (args.scheduler_runs_per_job.is_some() || args.session_events_days.is_some())
     {
@@ -139,12 +129,9 @@ pub fn apply_retention_set(args: &RetentionSetArgs) -> anyhow::Result<RetentionS
 
     db::pool::with_pooled_or_open(|conn| {
         if args.unset {
-            // host_status knobs are single-host global; the `peer` arg (if any)
-            // is ignored — there is no per-peer override to clear anymore.
             hosts::host_status::set_retention_days(conn, &local_host, None)?;
             hosts::host_status::set_retention_max_mb(conn, &local_host, None)?;
             hosts::host_status::set_retention_max_rows(conn, &local_host, None)?;
-            // Instance-global knobs only reset on the global view.
             if args.peer.is_none() {
                 db::settings::delete(conn, db::scheduler_runs::RETAIN_SETTING)?;
                 db::settings::delete(conn, db::maintenance::SESSION_EVENTS_RETENTION_SETTING)?;
@@ -178,8 +165,6 @@ pub fn apply_retention_set(args: &RetentionSetArgs) -> anyhow::Result<RetentionS
     Ok(RetentionSetOutput { effective })
 }
 
-// ── list (folded into `system.detail{view=retention}`) ──────────────
-
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct RetentionListOutput {
@@ -189,14 +174,8 @@ pub struct RetentionListOutput {
     pub rows: Vec<RetentionView>,
 }
 
-/// Resolved retention policy for this host, as surfaced by
-/// `system.detail{view=retention}`. UI uses this to render the retention
-/// controls.
 pub fn retention_list_view() -> anyhow::Result<RetentionListOutput> {
-    let rows = db::pool::with_pooled_or_open(|conn| {
-        // Single global row (carries the instance-global knobs).
-        Ok(vec![build_view(conn, None)])
-    })?;
+    let rows = db::pool::with_pooled_or_open(|conn| Ok(vec![build_view(conn, None)]))?;
     Ok(RetentionListOutput { rows })
 }
 
@@ -239,8 +218,6 @@ mod tests {
 
     #[test]
     fn per_peer_view_omits_instance_knobs_and_null_max_mb() {
-        // `skip_serializing_if = Option::is_none` drops the instance-global knobs
-        // for a per-peer row, but `max_mb` (no skip) stays present as null.
         let v = serde_json::to_value(peer_view()).unwrap();
         assert_eq!(v["peerId"], "peer-a");
         assert!(v.get("schedulerRunsPerJob").is_none());

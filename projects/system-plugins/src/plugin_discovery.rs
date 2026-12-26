@@ -191,7 +191,7 @@ pub fn dedupe_entries(entries: Vec<CatalogEntry>) -> Vec<CatalogEntry> {
 }
 
 async fn repo_entries(
-    req: utils::http::RequestBuilder,
+    req: net::http::RequestBuilder,
     repo: OrgRepo,
     triple: String,
     previous: Vec<CatalogEntry>,
@@ -243,7 +243,7 @@ pub async fn discover_from(
     triple: &str,
     previous: &[CatalogEntry],
 ) -> Result<Discovery> {
-    let client = utils::http::shared();
+    let client = net::http::shared();
     let ua = format!("orca/{}", utils::build_info::version());
     let get = |url: String| {
         let mut r = client

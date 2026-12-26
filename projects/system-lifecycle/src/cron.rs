@@ -1,32 +1,3 @@
-//! `system.cron.*` — read and edit a user's crontab on this host.
-//!
-//! Every target must be an existing user with a non-zero uid, checked before
-//! either path is chosen. The daemon's own crontab is read and installed with
-//! plain `crontab -l` / `crontab -` (refused if the daemon itself runs as
-//! root). Any other user's crontab needs root, so it rides the scoped
-//! `sudo -n <orca> admin cron-apply` helper with a JSON [`CronOp`] on stdin — the
-//! [`crate::lxc_exec`] model. The root side:
-//!
-//! - only runs `crontab -u <user> -l` or `crontab -u <user> -`, never touching
-//!   the spool directly;
-//! - serves only users named in the root-owned allow-list [`CRON_USERS_ALLOWLIST`]
-//!   (one login per line, `#` comments), opened without following symlinks
-//!   and trusted only when it, `/etc/orca` and `/etc` are root-owned and not
-//!   group/world-writable; uid 0 is refused even when listed;
-//! - re-checks the expected hash, installs, reads back, and reinstalls the
-//!   previous text if the read-back differs — all in one invocation under one
-//!   40s deadline. `crontab` takes no lock, so a concurrent `crontab -e` by the
-//!   user can still land between the compare and the write; this only narrows
-//!   that window;
-//! - refuses a crontab that is not UTF-8.
-//!
-//! The sudoers grant for the helper is only installed when the allow-list
-//! exists (see `sysadmin::install_autofs_sudoers`).
-//!
-//! `system.cron.diff` plans an edit and returns the before/after diff plus the
-//! hash it planned against; `system.cron.update` applies it (`dryRun` plans
-//! instead). All three verbs are admin-only: crontabs routinely carry secrets.
-
 use derive_tool::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -35,23 +6,15 @@ use std::time::Duration;
 use system::root_owned::load_root_owned_list;
 use tokio::process::{Child, Command};
 
-/// Root-owned list of users other than the daemon's own whose crontab the
-/// helper may read or install.
 pub const CRON_USERS_ALLOWLIST: &str = "/etc/orca/cron-users";
 
-/// Per `crontab` invocation.
 const CRONTAB_TIMEOUT: Duration = Duration::from_secs(30);
-/// One budget for a whole op (read, install, read-back, rollback), shorter
-/// than [`HELPER_TIMEOUT`] so the helper always answers before the bridge
-/// gives up on it.
 const OP_DEADLINE: Duration = utils::privileged::ROOT_CRON_APPLY_TIMEOUT;
 const HELPER_TIMEOUT: Duration = utils::privileged::CRON_APPLY_TIMEOUT;
-/// Raw `crontab`/helper stderr kept in an error.
 const STDERR_SNIPPET_BYTES: usize = 512;
 const TERM_GRACE: Duration = Duration::from_secs(3);
 
 pub const CRONTAB_MAX_BYTES: usize = 256 * 1024;
-/// Cap on the helper's stdin: the crontab plus JSON framing.
 pub const CRON_OP_MAX_BYTES: usize = CRONTAB_MAX_BYTES + 4096;
 
 const SCHEDULE_KEYWORDS: &[&str] = &[
@@ -65,15 +28,12 @@ const SCHEDULE_KEYWORDS: &[&str] = &[
     "@hourly",
 ];
 
-// ── privileged seam ──────────────────────────────────────────────────────────
-
-/// One crontab operation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum CronOp {
-    /// Read the crontab.
-    Read { user: String },
-    /// Install `text` if the live crontab still hashes to `expected_sha`.
+    Read {
+        user: String,
+    },
     Write {
         user: String,
         text: String,
@@ -98,12 +58,9 @@ impl CronOp {
     }
 }
 
-/// Outcome of a [`CronOp`]; failures land in `error`, never thrown across
-/// `sudo`. Errors carry hashes and lengths, never crontab text.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CronOpResult {
     pub success: bool,
-    /// The crontab text for `read` (empty when the user has none).
     pub text: String,
     pub error: String,
 }
@@ -126,8 +83,6 @@ impl CronOpResult {
     }
 }
 
-/// POSIX-portable login name: no whitespace, quoting, path or option characters
-/// can reach `crontab -u`.
 pub fn validate_user(user: &str) -> Result<(), String> {
     let mut chars = user.chars();
     let ok_first = chars
@@ -146,12 +101,10 @@ pub fn validate_user(user: &str) -> Result<(), String> {
     }
 }
 
-/// The uid of a target `user`, which must exist and must not be root. Both the
-/// direct and the sudo path call this before doing anything else.
 pub fn target_uid(user: &str, uid: Option<u32>) -> Result<u32, String> {
     match uid {
         None => Err(format!("no such user '{user}'")),
-        Some(0) => Err(utils::refusal::deny(
+        Some(0) => Err(contract::refusal::deny(
             "cron",
             &format!("refusing '{user}': uid 0 crontabs are never managed"),
         )),
@@ -159,11 +112,9 @@ pub fn target_uid(user: &str, uid: Option<u32>) -> Result<u32, String> {
     }
 }
 
-/// The direct (no-sudo) path is for an unprivileged daemon's own crontab; a
-/// daemon running as root goes nowhere near it.
 #[cfg(unix)]
 fn resolve_target_uid(user: &str) -> Result<u32, String> {
-    let uid = utils::user::uid_for_name(user).map_err(|e| e.to_string())?;
+    let uid = system::user::uid_for_name(user).map_err(|e| e.to_string())?;
     target_uid(user, uid)
 }
 
@@ -178,17 +129,16 @@ pub fn direct_path_allowed(euid: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether the root helper may touch `user`'s crontab.
 pub fn authorize_target(user: &str, uid: u32, allowlist: &[String]) -> Result<(), String> {
     if uid == 0 {
-        return Err(utils::refusal::deny(
+        return Err(contract::refusal::deny(
             "cron",
             &format!("refusing '{user}': uid 0 crontabs are never managed"),
         ));
     }
     if !allowlist.iter().any(|u| u == user) {
         let kind = if uid < 1000 { "system account" } else { "user" };
-        return Err(utils::refusal::deny(
+        return Err(contract::refusal::deny(
             "cron",
             &format!("refusing {kind} '{user}' (uid {uid}): not listed in {CRON_USERS_ALLOWLIST}"),
         ));
@@ -205,7 +155,6 @@ fn stderr_snippet(stderr: &[u8]) -> String {
     out
 }
 
-/// Time left before `deadline`, capped at one `crontab` call's budget.
 fn step_limit(deadline: tokio::time::Instant) -> Result<Duration, String> {
     let left = deadline.saturating_duration_since(tokio::time::Instant::now());
     if left.is_zero() {
@@ -217,8 +166,6 @@ fn step_limit(deadline: tokio::time::Instant) -> Result<Duration, String> {
     Ok(left.min(CRONTAB_TIMEOUT))
 }
 
-/// Wait for `child`, sending SIGTERM at `limit` (which sudo relays to its
-/// child) and SIGKILL after a short grace.
 async fn wait_bounded(child: Child, limit: Duration) -> Result<std::process::Output, String> {
     let pid = child.id();
     let mut task = tokio::spawn(child.wait_with_output());
@@ -236,14 +183,11 @@ async fn wait_bounded(child: Child, limit: Duration) -> Result<std::process::Out
         tracing::debug!(error = %e, "SIGTERM to timed-out cron helper failed");
     }
     if tokio::time::timeout(TERM_GRACE, &mut task).await.is_err() {
-        // Dropping the child inside the aborted task SIGKILLs it (kill_on_drop).
         task.abort();
     }
     Err(format!("timed out after {}s", limit.as_secs()))
 }
 
-/// Daemon entry point: the daemon's own crontab directly, anyone else's through
-/// the root helper.
 pub async fn run_cron(op: &CronOp) -> CronOpResult {
     if let Err(e) = validate_user(op.user()) {
         return CronOpResult::refused(e);
@@ -254,7 +198,7 @@ pub async fn run_cron(op: &CronOp) -> CronOpResult {
             return CronOpResult::refused(e);
         }
         let euid = rustix::process::geteuid().as_raw();
-        let me = match utils::user::name_for_uid(euid) {
+        let me = match system::user::name_for_uid(euid) {
             Ok(me) => me,
             Err(e) => return CronOpResult::refused(e.to_string()),
         };
@@ -268,7 +212,6 @@ pub async fn run_cron(op: &CronOp) -> CronOpResult {
     run_privileged_cron(op).await
 }
 
-/// Spawn `sudo -n <self> admin cron-apply` with `op` on stdin.
 async fn run_privileged_cron(op: &CronOp) -> CronOpResult {
     let payload = match serde_json::to_vec(op) {
         Ok(v) => v,
@@ -292,7 +235,6 @@ async fn run_privileged_cron(op: &CronOp) -> CronOpResult {
     }
 }
 
-/// Root side of `orca admin cron-apply`. Re-validates everything the daemon sent.
 pub async fn execute_privileged_cron(op: CronOp) -> CronOpResult {
     let user = op.user().to_owned();
     if let Err(e) = validate_user(&user) {
@@ -315,8 +257,6 @@ pub async fn execute_privileged_cron(op: CronOp) -> CronOpResult {
     apply_op(Some(&user), &op).await
 }
 
-/// Run `op` against `target`'s crontab (`-u target`), or the caller's own when
-/// `None`.
 async fn apply_op(target: Option<&str>, op: &CronOp) -> CronOpResult {
     let deadline = tokio::time::Instant::now() + OP_DEADLINE;
     match op {
@@ -422,7 +362,6 @@ async fn crontab_read(
             )
         });
     }
-    // cron implementations exit 1 with "no crontab for <user>" when none exists.
     if String::from_utf8_lossy(&out.stderr).contains("no crontab for") {
         return Ok(String::new());
     }
@@ -478,8 +417,6 @@ async fn read_crontab(user: &str) -> anyhow::Result<String> {
     Ok(r.text)
 }
 
-// ── parsing ──────────────────────────────────────────────────────────────────
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(description = "One job line, enabled or commented out.")]
@@ -494,8 +431,6 @@ pub struct CronEntry {
     pub raw: String,
 }
 
-/// Splits `s` into its first `n` whitespace-delimited tokens and the remainder
-/// (with its internal spacing preserved).
 fn split_fields(s: &str, n: usize) -> Option<(Vec<&str>, &str)> {
     let mut fields = Vec::with_capacity(n);
     let mut rest = s.trim_start();
@@ -514,9 +449,6 @@ fn is_time_field(f: &str, numeric_lead: bool) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '*' | ',' | '/' | '-'))
 }
 
-/// `(schedule, command)` for a job body, or `None` if it is not one. Minute,
-/// hour and day-of-month must lead with a digit or `*`, so commented prose
-/// (including the stock `# m h dom mon dow command` header) is not a job.
 fn parse_job(body: &str) -> Option<(String, String)> {
     let body = body.trim();
     if body.starts_with('@') {
@@ -574,8 +506,6 @@ pub fn content_hash(text: &str) -> String {
     utils::hash::sha256_hex(text.as_bytes())
 }
 
-// ── editing ──────────────────────────────────────────────────────────────────
-
 #[derive::orca_struct(args)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -590,7 +520,6 @@ pub enum CronAction {
     Remove,
 }
 
-/// A fully-specified edit, built from the verb args by [`CronEditArgs::edit`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CronEdit {
     Enable(Selector),
@@ -618,7 +547,6 @@ fn reject_newlines(label: &str, s: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// cron turns an unescaped `%` into a newline and feeds the rest to stdin.
 fn has_bare_percent(command: &str) -> bool {
     let mut chars = command.chars();
     while let Some(c) = chars.next() {
@@ -652,8 +580,6 @@ fn select(entries: &[CronEntry], sel: &Selector) -> anyhow::Result<CronEntry> {
     }
 }
 
-/// Apply `edit` to `current`, returning the new crontab text. A no-op edit
-/// (enabling an enabled job, adding an existing one) returns `current` as-is.
 pub fn apply_edit(current: &str, edit: &CronEdit) -> anyhow::Result<String> {
     let entries = parse_entries(current);
     let mut lines: Vec<String> = current.lines().map(str::to_owned).collect();
@@ -705,7 +631,6 @@ pub fn apply_edit(current: &str, edit: &CronEdit) -> anyhow::Result<String> {
     if lines.is_empty() {
         return Ok(String::new());
     }
-    // cron ignores a final line without a trailing newline.
     Ok(lines.join("\n") + "\n")
 }
 
@@ -781,8 +706,6 @@ pub fn line_diff(before: &str, after: &str) -> Vec<String> {
     }
     out
 }
-
-// ── tools ────────────────────────────────────────────────────────────────────
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
@@ -944,9 +867,6 @@ fn required_expected(args: &CronEditArgs) -> anyhow::Result<&str> {
         })
 }
 
-/// [`plan`], refused when `before` is not the crontab `expected` was taken from.
-/// The helper repeats this check atomically with the write; this one fails
-/// fast and keeps a stale plan from reaching it.
 fn plan_against(
     user: &str,
     before: String,
@@ -982,8 +902,6 @@ async fn system_cron_diff(
     plan(&args.user, before, &edit)
 }
 
-// Control-plane write: `data_mutation = false` keeps the `can_mutate` opt-in
-// from reaching it, so only a real admin can rewrite a crontab.
 #[orca_tool(
     id = "69416f00-5531-7c45-b138-b98e0a83da0e",
     domain = "system.cron",

@@ -8,9 +8,7 @@ pub struct PluginTypeRow {
     pub type_name: String,
     pub fq_type_id: String,
     pub schema_version: String,
-    /// Raw JSON Schema text, exactly as the plugin submitted it.
     pub schema_json: String,
-    /// "general" | "sensitive"
     pub sensitivity: String,
     pub declared_at: String,
 }
@@ -33,8 +31,6 @@ impl std::fmt::Display for NamespaceCollision {
 
 impl std::error::Error for NamespaceCollision {}
 
-/// If `err` is a namespace-collision error from [`upsert`], returns the
-/// `(fq_type_id, owner_plugin_id)` so callers can surface a clean message.
 #[must_use]
 pub fn is_namespace_collision(err: &anyhow::Error) -> Option<(String, String)> {
     err.downcast_ref::<NamespaceCollision>()
@@ -106,7 +102,6 @@ pub fn upsert(
     Ok(())
 }
 
-/// List all types declared by a single plugin.
 pub fn list(conn: &Connection, plugin_id: &str) -> Result<Vec<PluginTypeRow>> {
     let mut stmt = conn.prepare(
         "SELECT plugin_id, plugin_namespace, type_name, fq_type_id, schema_version, schema_json, sensitivity, declared_at
@@ -116,7 +111,6 @@ pub fn list(conn: &Connection, plugin_id: &str) -> Result<Vec<PluginTypeRow>> {
     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
 }
 
-/// Look up a single type by its fully-qualified id (`<plugin_namespace>.<type_name>`).
 pub fn get(conn: &Connection, fq_type_id: &str) -> Result<Option<PluginTypeRow>> {
     let mut stmt = conn.prepare(
         "SELECT plugin_id, plugin_namespace, type_name, fq_type_id, schema_version, schema_json, sensitivity, declared_at

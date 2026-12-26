@@ -152,9 +152,6 @@ mod tests {
     use contract::ToolCall;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    /// A deterministic in-memory backend that plays a fixed script of responses,
-    /// one per `chat` round. Once the script is exhausted it returns a terminal
-    /// text-only response (no tool calls) so the loop always ends.
     struct ScriptedBackend {
         rounds: Vec<BackendResponse>,
         calls: AtomicUsize,
@@ -215,8 +212,6 @@ mod tests {
         }
     }
 
-    // ── A single text-only response terminates immediately ────────────────────
-
     #[tokio::test]
     async fn chat_text_only_response_records_turn_and_terminates() {
         let (mut s, buf, _tmp) = test_session().await;
@@ -230,22 +225,17 @@ mod tests {
 
         s.chat("hi there".to_owned()).await.unwrap();
 
-        // user turn + one assistant turn, nothing more (no tool round).
         assert_eq!(s.messages.len(), 2);
         assert!(matches!(&s.messages[0], Message::User { .. }));
         assert!(matches!(
             &s.messages[1],
             Message::Assistant { text: Some(t), tool_calls } if t == "hello back" && tool_calls.is_empty()
         ));
-        // Ledger recorded exactly one backend call with the reported tokens.
         assert_eq!(s.ledger.total_calls, 1);
         assert_eq!(s.ledger.session_input, 12);
         assert_eq!(s.ledger.session_output, 7);
-        // The token ledger footer is emitted on the terminal (no-tools) path.
         assert!(session_output(&buf).contains("calls: 1"));
     }
-
-    // ── A tool round then a terminal response drives the full loop ────────────
 
     #[tokio::test]
     async fn chat_tool_round_executes_then_terminates() {
@@ -269,7 +259,6 @@ mod tests {
 
         s.chat("do the thing".to_owned()).await.unwrap();
 
-        // user, assistant(w/ tool call), tool results, assistant(final).
         assert_eq!(s.messages.len(), 4);
         assert!(matches!(&s.messages[0], Message::User { .. }));
         assert!(matches!(
@@ -282,7 +271,6 @@ mod tests {
             Message::Assistant { text: Some(t), tool_calls } if t == "all set" && tool_calls.is_empty()
         ));
 
-        // The confirm tool result carries the originating tool_use id.
         if let Message::ToolResults(r) = &s.messages[2] {
             assert_eq!(r[0].tool_use_id, "tc1");
             assert_eq!(r[0].content, "yes");
@@ -291,7 +279,6 @@ mod tests {
             panic!("expected tool results");
         }
 
-        // Both rounds recorded; confirm question surfaced to output.
         assert_eq!(s.ledger.total_calls, 2);
         assert_eq!(s.ledger.session_input, 15);
         let text = session_output(&buf);
@@ -300,8 +287,6 @@ mod tests {
             "confirm output missing: {text}"
         );
     }
-
-    // ── Empty-text assistant response stores None, not Some("") ───────────────
 
     #[tokio::test]
     async fn chat_empty_text_response_stores_none_text() {
@@ -322,8 +307,6 @@ mod tests {
         ));
     }
 
-    // ── When logging is active, user + assistant turns are appended to the log ─
-
     #[tokio::test]
     async fn chat_with_active_log_appends_user_and_assistant_turns() {
         let (mut s, _buf, tmp) = test_session().await;
@@ -339,15 +322,12 @@ mod tests {
 
         s.chat("logged input".to_owned()).await.unwrap();
 
-        // The turns landed in messages regardless of the log branch executing.
         assert_eq!(s.messages.len(), 2);
         assert!(matches!(
             &s.messages[1],
             Message::Assistant { text: Some(t), .. } if t == "logged reply"
         ));
     }
-
-    // ── round-counter banner appears once the loop enters a second tool round ──
 
     #[tokio::test]
     async fn chat_multiple_tool_rounds_emit_round_banner() {
@@ -378,9 +358,7 @@ mod tests {
 
         s.chat("go".to_owned()).await.unwrap();
 
-        // Three backend calls: two tool rounds + one terminal.
         assert_eq!(s.ledger.total_calls, 3);
-        // The "[round 2/30]" banner only prints for round index > 0.
         assert!(
             session_output(&buf).contains("round 2/30"),
             "expected second-round banner: {}",

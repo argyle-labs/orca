@@ -1,6 +1,3 @@
-//! Who a web request came from, for throttling and audit, and the
-//! `web.trusted_proxies` setting that decides when `X-Forwarded-For` counts.
-
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use anyhow::{Result, bail};
@@ -32,13 +29,9 @@ const fn v6_mask(prefix: u8) -> u128 {
     }
 }
 
-/// Shortest prefixes accepted: anything wider trusts a large share of the
-/// internet to name its own client address.
 const MIN_V4_PREFIX: u8 = 8;
 const MIN_V6_PREFIX: u8 = 32;
 
-/// Loopback, RFC 1918, CGNAT and link-local IPv4; loopback, ULA and
-/// link-local IPv6. Ranges outside these need the explicit public opt-in.
 const PRIVATE_V4: &[(u32, u8)] = &[
     (0x7f00_0000, 8),
     (0x0a00_0000, 8),
@@ -50,8 +43,6 @@ const PRIVATE_V4: &[(u32, u8)] = &[
 const PRIVATE_V6: &[(u128, u8)] = &[(1, 128), (0xfc00 << 112, 7), (0xfe80 << 112, 10)];
 
 impl ProxyEntry {
-    /// An address or CIDR range. An IPv4-mapped IPv6 entry must be /96 or
-    /// longer and is stored as the IPv4 range it covers.
     fn parse(raw: &str) -> Result<Self> {
         let raw = raw.trim();
         let (addr, prefix) = match raw.split_once('/') {
@@ -133,8 +124,6 @@ impl ProxyEntry {
 pub struct TrustedProxies(Vec<ProxyEntry>);
 
 impl TrustedProxies {
-    /// Comma-separated addresses and CIDR ranges. One bad entry refuses the
-    /// whole value.
     pub fn parse(value: &str) -> Result<Self> {
         value
             .split(',')
@@ -145,7 +134,6 @@ impl TrustedProxies {
             .map(TrustedProxies)
     }
 
-    /// The stored setting. A value that no longer parses trusts nothing.
     pub fn load(conn: &db::Conn) -> Self {
         let raw = db::settings::get(conn, TRUSTED_PROXIES_SETTING)
             .ok()
@@ -157,7 +145,6 @@ impl TrustedProxies {
         })
     }
 
-    /// Whether any entry reaches outside private, loopback or link-local space.
     #[must_use]
     pub fn covers_public_space(&self) -> bool {
         self.0.iter().any(|e| !e.is_private())
@@ -169,8 +156,6 @@ impl TrustedProxies {
     }
 }
 
-/// The throttle bucket for one client: an IPv4 address, or the /64 an IPv6
-/// client sits in, since one host commonly holds a whole /64.
 #[must_use]
 pub fn throttle_key(ip: IpAddr) -> String {
     match ip.to_canonical() {
@@ -179,7 +164,6 @@ pub fn throttle_key(ip: IpAddr) -> String {
     }
 }
 
-/// A hop as a proxy writes it: bare, `addr:port`, `[v6]` or `[v6]:port`.
 fn parse_hop(hop: &str) -> Option<IpAddr> {
     let hop = hop.trim();
     hop.parse::<IpAddr>()
@@ -213,8 +197,6 @@ pub fn client_key<'a>(
     }
     throttle_key(peer)
 }
-
-// ── Verbs ───────────────────────────────────────────────────────────────────
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug, Clone, Copy)]
 pub struct TrustedProxiesDetailArgs {}

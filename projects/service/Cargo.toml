@@ -9,22 +9,6 @@ license.workspace = true
 name = "service"
 path = "src/lib.rs"
 
-# ── Feature surface ─────────────────────────────────────────────────────
-#
-# `in-process` carries the tokio reactor and TWO reactor-bound surfaces:
-#   1. the host-side loaded-plugin proxy (`ServiceProxy`/`register_from_def`/
-#      `InvokeThunk`) that drives a *loaded* plugin over the FFI boundary via
-#      `spawn_blocking` — a daemon/host concern; and
-#   2. the subprocess backup machinery (`tokio::process::Command`, the `tar`/
-#      `pbs` `BackupMethod`s, `select_method`, `register_method`, …). Running a
-#      subprocess is a CAPABILITY, exactly like `http`/`db`: a thin
-#      (out-of-process) plugin reaches it as a host round-trip, never by linking
-#      `tokio::process`. So on the thin profile it is a COMPILE-TIME ABSENCE, not
-#      a runtime panic — the trait's default `backup`/`restore` fall back to
-#      `unimplemented` there (the same idiom `workload_spec`/`configure` use).
-#
-# `in-process` folds into `full`/default so every in-daemon build is unchanged.
-# It propagates to `contract`/`deploy-target` so the profiles stay coherent.
 [features]
 default = ["full"]
 full = ["in-process"]
@@ -36,36 +20,19 @@ in-process = [
 ]
 
 [dependencies]
-# service COMPOSES deploy-target: a backend produces a runtime-agnostic
-# `WorkloadSpec` for a `Runtime`, and the generic `service.deploy` tool hands it
-# to a registered deploy target's `launch`. service never drives pct/docker
-# itself — placement mechanics live once, in deploy-target.
 deploy-target = { workspace = true }
-# Shared canonical BoxFuture (async-desugar) alias lives in contract.
 contract = { workspace = true }
-# The first-class `Route`/`Routes` reachability primitive on `Endpoint`
-# (no scalar base_url). `route` is a dependency-free leaf module of utils, so
-# default-features off keeps the thin profile from pulling http/git/tokio.
-utils = { workspace = true }
+utils = { workspace = true, features = ["reactor"] }
 serde = { workspace = true }
 derive = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 schemars = { workspace = true }
-# In-process only: the loaded-plugin JSON proxy's `spawn_blocking` AND the
-# `tokio::process` subprocess backup machinery. A thin subprocess plugin links no
-# tokio — subprocess is a capability, reached via a host round-trip.
-tokio = { workspace = true, optional = true }
-# In-process only: a quiesced container restore unpacks the tarball host-side
-# (the extract cannot run inside a stopped container) and the staging dir must
-# be removed on every path, including the failures.
+tokio = { workspace = true, features = ["rt", "process"], optional = true }
 tempfile = { workspace = true, optional = true }
 
 [dev-dependencies]
-# The test suite (gated to `in-process`) drives async via `#[tokio::test]`.
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
-# A throwaway dir used as a controlled PATH, so these tests do not depend on
-# what happens to be installed on the machine running them.
+tokio = { workspace = true, features = ["macros"] }
 tempfile = { workspace = true }
 
 [lints]

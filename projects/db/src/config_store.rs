@@ -12,7 +12,6 @@ pub struct ConfigRow {
     pub host_owner: String,
     pub noun: String,
     pub name: String,
-    /// JSON payload as stored. Always a valid JSON document.
     pub json: String,
     pub is_replica: bool,
     pub updated_at: String,
@@ -23,8 +22,6 @@ pub struct ConfigRow {
 pub struct ConfigSchema {
     pub noun: String,
     pub schema_json: String,
-    /// JSON array of dotted field paths considered sensitive — never
-    /// serialized to git, never replicated over the mesh.
     pub sensitive_fields: String,
     pub registered_at: String,
 }
@@ -37,8 +34,6 @@ pub struct ConfigHistoryEntry {
     pub changed_at: String,
     pub changed_by: String,
 }
-
-// ── Schema registry ──────────────────────────────────────────────────────────
 
 pub fn register_schema(
     conn: &Connection,
@@ -140,9 +135,6 @@ pub fn list_schemas(conn: &Connection) -> Result<Vec<ConfigSchema>> {
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
-// ── Row CRUD ─────────────────────────────────────────────────────────────────
-
-/// List rows, optionally filtered by `noun` and/or `host_owner`.
 pub fn list(
     conn: &Connection,
     noun: Option<&str>,
@@ -173,11 +165,8 @@ pub fn count(conn: &Connection) -> Result<usize> {
     Ok(usize::try_from(n).unwrap_or(0))
 }
 
-/// Setting holding this host's system id — the value that owns its config rows.
-/// Stamped at daemon startup, where the id is loaded.
 pub const LOCAL_SYSTEM_ID_SETTING: &str = "host.system_id";
 
-/// This host's system id, or empty when startup has not stamped it yet.
 pub fn local_system_id(conn: &Connection) -> String {
     crate::settings::get(conn, LOCAL_SYSTEM_ID_SETTING)
         .ok()
@@ -185,15 +174,6 @@ pub fn local_system_id(conn: &Connection) -> String {
         .unwrap_or_default()
 }
 
-/// Put config rows this system owns back under its current id, and drop replicas
-/// whose owner no longer exists. Returns how many rows changed.
-///
-/// A row is owned by a system id. Rows written under anything else — an earlier
-/// identity, or a display name from before ownership was an id — are locally
-/// owned (`is_replica = 0`) yet unwritable, since `set` and `delete` compare
-/// `host_owner` against the caller's own id while `get` reads them regardless: a
-/// value no writer can reach is the one the host enforces. Replicas of a system
-/// the roster no longer carries are dropped; a live owner re-gossips its own.
 pub fn reconcile_ownership(conn: &Connection, local_id: &str) -> Result<usize> {
     let mut changed = 0usize;
 
@@ -207,7 +187,6 @@ pub fn reconcile_ownership(conn: &Connection, local_id: &str) -> Result<usize> {
     drop(stmt);
 
     for row in strays {
-        // A row already held under this id is authoritative, so a stray gives way.
         if get_owned(conn, local_id, &row.noun, &row.name)?.is_some() {
             conn.execute("DELETE FROM config_rows WHERE id = ?1", params![row.id])?;
         } else {
@@ -232,8 +211,6 @@ pub fn reconcile_ownership(conn: &Connection, local_id: &str) -> Result<usize> {
     Ok(changed)
 }
 
-/// The row for one owner, addressed by the natural key the schema enforces
-/// (`UNIQUE (noun, name, host_owner)`).
 pub fn get_owned(
     conn: &Connection,
     host_owner: &str,
@@ -251,11 +228,6 @@ pub fn get_owned(
     Ok(r)
 }
 
-/// One row for `(noun, name)`, whoever owns it.
-///
-/// `UNIQUE (noun, name, host_owner)` allows one row per owner, so several can
-/// match. The row this system owns wins over a replica, newest first, so every
-/// caller on a host resolves the same one.
 pub fn get(conn: &Connection, noun: &str, name: &str) -> Result<Option<ConfigRow>> {
     let r = conn
         .query_row(
@@ -270,11 +242,6 @@ pub fn get(conn: &Connection, noun: &str, name: &str) -> Result<Option<ConfigRow
     Ok(r)
 }
 
-/// The row for `(noun, name)` that THIS system owns, never a replica.
-///
-/// For per-host settings (where this host backs up to, what it captures) a
-/// replica is another machine's choice and must not apply here. `is_replica`
-/// is recomputed from ownership on every merge, so `0` means owned locally.
 pub fn get_local(conn: &Connection, noun: &str, name: &str) -> Result<Option<ConfigRow>> {
     let r = conn
         .query_row(
@@ -346,8 +313,6 @@ pub fn set_unannounced(
     if let Some(p) = &prior {
         record_history(conn, &p.id, &p.json, updated_by)?;
     }
-    // A row keeps the id it already has; a new one is minted here so the
-    // returned id is known without a second read.
     let row_id = prior.as_ref().map_or_else(utils::id::new, |p| p.id.clone());
 
     conn.execute(
@@ -360,8 +325,6 @@ pub fn set_unannounced(
              updated_by = excluded.updated_by",
         params![row_id, host_owner, noun, name, payload_json, updated_by],
     )?;
-    // Re-creating a previously-deleted key: supersede any delete op so the
-    // resurrected row is not removed again on the next sync (no-op otherwise).
     crate::replication_ops::note_write(
         conn,
         "config_rows",
@@ -371,21 +334,6 @@ pub fn set_unannounced(
     )?;
     Ok(prior.is_none())
 }
-
-// ── Mesh replication ────────────────────────────────────────────────────────
-//
-// config_rows replicates across the mesh so EVERY node holds a copy of
-// every node's config — data resiliency: any peer can restore a machine's
-// config. Custom registration (not `#[derive(Replicated)]`) because config has
-// an ownership model the generic derive doesn't capture:
-//   - export ALL rows (owned + replicas) so the fleet gossips every node's
-//     config to every node, and a reinstalled host can pull its OWN rows back
-//     from any peer to restore itself.
-//   - merge recomputes `is_replica` on the RECEIVER from ownership (owned when
-//     host_owner == this host — the restore path — else a replica), preserves
-//     the ORIGIN `updated_at`, and applies last-write-wins.
-// Secrets never appear here — they live in the separate `secrets` table, which
-// is not registered for replication.
 
 pub fn upsert_mesh_row(
     conn: &Connection,
@@ -414,8 +362,6 @@ pub fn upsert_mesh_row(
         );
         return Ok(false);
     }
-    // An id the owner sent wins; otherwise the row keeps the one it has, and a
-    // genuinely new row gets a fresh one.
     let row_id = if uuidv7.is_empty() {
         get_owned(conn, host_owner, noun, name)?.map_or_else(utils::id::new, |p| p.id)
     } else {
@@ -432,9 +378,6 @@ pub fn upsert_mesh_row(
         .as_deref()
         .is_none_or(|l| ::replicate::replicate_table::lww_str_is_newer(updated_at, l));
     let rep = i64::from(is_replica);
-    // Insert carries the incoming uuidv7 (NULL when empty → the AFTER INSERT
-    // trigger mints one for a brand-new row). The LWW gate governs the mutable
-    // payload columns only.
     let n = if newer {
         conn.execute(
             "INSERT INTO config_rows (id, host_owner, noun, name, json, is_replica, updated_at, updated_by, uuidv7)
@@ -449,11 +392,6 @@ pub fn upsert_mesh_row(
     } else {
         0
     };
-    // Converge the id independently of the payload LWW gate. All peers adopt
-    // MIN(local, incoming): a deterministic, order-independent selection so the
-    // fleet settles on ONE id per logical row even where each minted its own
-    // (during backfill `updated_at` never changes and LWW is a no-op). The natural
-    // key addresses the row here, since the id is the value being converged.
     let converged = if !uuidv7.is_empty()
         && let Some(local) = get_owned(conn, host_owner, noun, name)?
         && uuidv7 < local.id.as_str()
@@ -486,8 +424,6 @@ fn replicate_export(conn: &Connection) -> Result<ReplicaJson> {
                 "json":       r.get::<_, String>(3)?,
                 "updated_at": r.get::<_, String>(4)?,
                 "updated_by": r.get::<_, String>(5)?,
-                // Passenger v7 id. Carried so peers converge on ONE value per
-                // logical row via MIN-selection in replicate_merge.
                 "uuidv7":     r.get::<_, Option<String>>(6)?.unwrap_or_default(),
             }))
         })?
@@ -496,11 +432,6 @@ fn replicate_export(conn: &Connection) -> Result<ReplicaJson> {
 }
 
 fn replicate_merge(conn: &Connection, rows: ReplicaJson) -> Result<usize> {
-    // Ownership decides is_replica on the RECEIVER: a row whose host_owner is
-    // THIS system is applied as OWNED (is_replica=0) — that's the restore path,
-    // where a reinstalled node re-owns its config pulled from a peer. Everything
-    // else lands as a replica. An unresolvable local id treats all as replicas
-    // (safe; restore needs the id stamped).
     let local = local_system_id(conn);
     let arr: Vec<ReplicaJson> = serde_json::from_value(rows).unwrap_or_default();
     let mut merged = 0usize;
@@ -626,8 +557,6 @@ pub fn delete_unannounced(
     record_history(conn, &row_id, &row.json, deleted_by)?;
     let n = conn.execute("DELETE FROM config_rows WHERE id = ?1", params![row_id])?;
     if n > 0 {
-        // Command-log the removal so it replicates and cannot be resurrected by
-        // a peer that still holds the row (see replication_ops).
         crate::replication_ops::note_delete(
             conn,
             "config_rows",
@@ -638,8 +567,6 @@ pub fn delete_unannounced(
     }
     Ok(n > 0)
 }
-
-// ── History ──────────────────────────────────────────────────────────────────
 
 pub fn history(conn: &Connection, row_id: &str) -> Result<Vec<ConfigHistoryEntry>> {
     let mut stmt = conn.prepare(
@@ -672,7 +599,6 @@ fn record_history(
     Ok(())
 }
 
-/// The row with this id.
 pub fn get_by_id(conn: &Connection, row_id: &str) -> Result<Option<ConfigRow>> {
     let r = conn
         .query_row(
@@ -816,7 +742,6 @@ mod tests {
         assert!(removed);
         assert!(get(&conn, "schedule", "host.backup").unwrap().is_none());
 
-        // History is addressed by the row's id.
         let h = history(&conn, &row_id).unwrap();
         assert_eq!(h.len(), 1);
     }
@@ -849,9 +774,6 @@ mod tests {
 
     #[test]
     fn a_recreated_row_survives_the_earlier_tombstone() {
-        // Each row instance carries its own id, so a re-created row and the
-        // tombstone for the deleted one address different rows: the pending delete
-        // sweeps what it named and leaves the new row standing.
         let conn = test_conn().unwrap();
         set_local(&conn, "service", "plex", r#"{"v":1}"#).unwrap();
         let gone = get(&conn, "service", "plex").unwrap().unwrap().id;
@@ -906,8 +828,6 @@ mod tests {
 
     #[test]
     fn an_id_outlives_a_restatement_of_its_owner() {
-        // The id stops moving when ownership is restated, which is what let a
-        // machine_id owner leave a row no writer could reach.
         let conn = test_conn().unwrap();
         set_local(&conn, "host_status", "retention_days", "2").unwrap();
         let before = get(&conn, "host_status", "retention_days")
@@ -923,8 +843,6 @@ mod tests {
         assert_eq!(after.json, "3");
     }
 
-    /// Insert a locally-owned row under some other owner, bypassing `set`'s owner
-    /// check, to reproduce what an earlier identity left behind.
     fn stray_owned_row(conn: &Connection, owner: &str, noun: &str, name: &str, json: &str) {
         conn.execute(
             "INSERT INTO config_rows (id, host_owner, noun, name, json, is_replica, updated_at, updated_by, uuidv7)
@@ -936,7 +854,6 @@ mod tests {
 
     #[test]
     fn a_row_owned_by_a_dead_identity_comes_back_under_this_system() {
-        // locally owned yet refused by `set`.
         let conn = test_conn().unwrap();
         stray_owned_row(
             &conn,
@@ -952,7 +869,6 @@ mod tests {
             .unwrap();
         assert_eq!(row.host_owner, LOCAL);
         assert_eq!(row.json, "25", "the value carries over");
-        // Writable again through the ordinary path.
         set_local(&conn, "host_status", "retention_max_mb", "50").unwrap();
         assert_eq!(
             get(&conn, "host_status", "retention_max_mb")
@@ -1007,7 +923,6 @@ mod tests {
             "2026-07-05T10:00:00Z",
         );
 
-        // The absent system's replica goes; a live system's stays for it to own.
         assert_eq!(reconcile_ownership(&conn, LOCAL).unwrap(), 1);
         assert!(get(&conn, "graphics", "prefs").unwrap().is_some());
         assert!(get(&conn, "display", "target").unwrap().is_none());
@@ -1023,8 +938,6 @@ mod tests {
 
     #[test]
     fn get_prefers_the_row_this_system_owns_over_a_replica() {
-        // Two rows for one (noun, name) — one owned, one a replica. Without an
-        // order the winner is whichever the query happens to return first.
         let conn = test_conn().unwrap();
         merge_remote(
             &conn,
@@ -1135,7 +1048,6 @@ mod tests {
         );
     }
 
-    // A remote-owned row arriving via mesh → stored as a replica, origin ts kept.
     fn merge_remote(conn: &Connection, key: RowKey<'_>, json: &str, ts: &str) -> bool {
         upsert_mesh_row(
             conn,
@@ -1153,13 +1065,8 @@ mod tests {
 
     #[test]
     fn uuidv7_converges_to_min_across_peers() {
-        // Two peers independently hold the same logical row with DIFFERENT
-        // backfilled uuidv7s (the pre-existing-row case, where updated_at is
-        // unchanged so payload LWW is a no-op). After exchanging exports in EITHER
-        // order, both must settle on MIN — a deterministic, order-independent id.
         let conn = test_conn().unwrap();
         let ts = "2026-07-05T10:00:00Z";
-        // Local row with the LARGER id; a smaller id arrives from a peer.
         upsert_mesh_row(
             &conn,
             RowKey {
@@ -1200,8 +1107,6 @@ mod tests {
             .unwrap()
             .id;
         assert_eq!(got, "0000", "peer converges DOWN to the smaller id");
-        // A LARGER incoming id must NOT displace the settled minimum, regardless
-        // of arrival order → convergence is stable.
         assert!(
             !upsert_mesh_row(
                 &conn,
@@ -1394,7 +1299,7 @@ mod tests {
     #[test]
     fn replicate_export_includes_owned_and_replicas() {
         let conn = test_conn().unwrap();
-        set_local(&conn, "display", "target", r#"{"mine":true}"#).unwrap(); // owned
+        set_local(&conn, "display", "target", r#"{"mine":true}"#).unwrap();
         merge_remote(
             &conn,
             RowKey {
@@ -1404,9 +1309,8 @@ mod tests {
             },
             r#"{"theirs":true}"#,
             "2026-07-05T10:00:00Z",
-        ); // replica
+        );
         let arr = replicate_export(&conn).unwrap();
-        // Full export so the fleet gossips everything + restore works.
         assert_eq!(
             arr.as_array().unwrap().len(),
             2,

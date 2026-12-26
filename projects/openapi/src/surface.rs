@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use utils::json_wire::{bool_ish, number_ish, push_query, wire_string};
+use wire::json_wire::{bool_ish, number_ish, push_query, wire_string};
 
 pub use plugin_abi::ToolRole;
 pub use plugin_proto::API_SURFACE_FORMAT as FORMAT;
@@ -377,8 +377,8 @@ impl ApiSurface {
 
     pub fn auth_columns(&self) -> Result<Vec<&str>> {
         if let Some(col) = self.endpoint.columns.iter().find(|c| {
-            !NON_SECRET_COLUMNS.contains(&utils::scrub::normalize_key(c).as_str())
-                && utils::scrub::is_sensitive_key(c)
+            !NON_SECRET_COLUMNS.contains(&scrub::normalize_key(c).as_str())
+                && scrub::is_sensitive_key(c)
         }) {
             bail!(
                 "api-surface: endpoint column `{col}` is secret-bearing; secrets come from the vault"
@@ -482,7 +482,7 @@ impl ApiSurface {
 
     pub fn validate_args(&self, op: &ApiOp, args: &Value) -> Result<()> {
         let defs = Value::Object(self.defs.clone());
-        utils::json_validate::validate(args, &op.input_schema(), &defs)
+        wire::json_validate::validate(args, &op.input_schema(), &defs)
             .map_err(|errs| anyhow!("{}: invalid arguments: {}", op.tool, errs.join("; ")))
     }
 
@@ -1121,7 +1121,7 @@ mod tests {
     #[test]
     fn non_secret_columns_are_normalized() {
         for entry in NON_SECRET_COLUMNS {
-            assert_eq!(*entry, utils::scrub::normalize_key(entry), "{entry}");
+            assert_eq!(*entry, scrub::normalize_key(entry), "{entry}");
         }
     }
 

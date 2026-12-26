@@ -10,8 +10,6 @@ fn tier_update_is_local_only_and_grant_delivery_is_not() {
 
 #[tokio::test]
 async fn super_admin_without_a_second_factor_passes_the_gate() {
-    // Doesn't opt into `second_factor = true` — no 2FA enrollment yet, so
-    // requiring it would lock every super-admin out.
     let out = dispatch::dispatch(
         TOOL,
         serde_json::json!({ "action": "demote", "dryRun": true }),

@@ -1,10 +1,4 @@
-//! `files` — unified filesystem primitives + `files.*` `#[orca_tool]` surface.
-//!
-//! Consolidated from `utils::{fs,embedded,tree,fs_native,fs_tools}` and
-//! `namespace::file_roots` (slice: fs consolidation, 2026-05-29). Renamed
-//! from `fs` to `files` to free up `std::fs` collision and reflect the
-//! domain (typed file/root operations) rather than a primitive.
-
+pub mod config_format;
 pub mod confine;
 pub mod docs;
 pub mod embedded;
@@ -65,16 +59,12 @@ fn resolve_absolute(path: &str) -> Result<PathBuf> {
     Ok(pb)
 }
 
-/// A path opened inside a registered root.
 struct Confined {
     file: std::fs::File,
     path: PathBuf,
     root: roots::FileRoot,
 }
 
-/// Open `path` (relative to `root`, or absolute and beneath some registered
-/// root) through `confine::open_beneath`, refusing anything that resolves
-/// outside every root or into key material.
 fn open_confined(
     config: &Config,
     scope: RootScope,
@@ -96,7 +86,6 @@ fn open_confined(
             .ok_or_else(|| confine::outside_roots(&abs))?
     };
     let full = r.path.join(&rel);
-    // A root may contain a key dir (e.g. a root at `~`).
     r.deny_key_material(&full, config)?;
     let file = confine::open_beneath(&r.path, &rel)?;
     Ok(Confined {
@@ -234,8 +223,6 @@ pub fn read(
             .and_then(apply);
     }
 
-    // Docs are addressed without their extension. Only not-found falls
-    // through, so an escape is never masked as "not found".
     if root.is_some() {
         for ext in [".md", ".mdx"] {
             match open_confined(config, scope, root, &format!("{path}{ext}")) {
@@ -252,8 +239,6 @@ pub fn read(
     apply(read_text(c.file)?)
 }
 
-/// Case-insensitive line search across one or all registered roots. Hits-only —
-/// LLM summary surface dropped 2026-05-29 (callers can format hits themselves).
 pub fn search(
     config: &Config,
     scope: RootScope,
@@ -276,7 +261,6 @@ pub fn search(
             roots::collect_all_doc_files(&roots::build_doc_tree(&r.path, &r.path, &r.ignored));
         for file in files {
             let rel = file.path;
-            // A root that contains a key dir (e.g. `~`) must not search into it.
             if r.deny_key_material(&r.path.join(&rel), config).is_err() {
                 continue;
             }
@@ -370,8 +354,6 @@ pub fn stat(
     })
 }
 
-/// Display path for a not-found `stat`; containment was already checked by
-/// the `open_confined` that reported not-found.
 fn resolve_unguarded_path(
     config: &Config,
     scope: RootScope,
@@ -399,8 +381,6 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
 
-    // ── helpers ────────────────────────────────────────────────────────────
-
     fn cfg() -> Config {
         Config {
             anthropic_api_key: None,
@@ -419,7 +399,6 @@ mod tests {
         }
     }
 
-    /// Create a unique temp directory under the system temp dir and return it.
     fn scratch(tag: &str) -> PathBuf {
         let mut base = std::env::temp_dir();
         let nanos = std::time::SystemTime::now()
@@ -446,8 +425,6 @@ mod tests {
         )
         .unwrap();
     }
-
-    // ── to_kind / tree_node_to_fs ──────────────────────────────────────────
 
     #[test]
     fn to_kind_maps_both_variants() {
@@ -481,8 +458,6 @@ mod tests {
         assert!(kids[0].children.is_none());
     }
 
-    // ── resolve_absolute ───────────────────────────────────────────────────
-
     #[test]
     fn resolve_absolute_accepts_absolute() {
         let p = resolve_absolute("/etc/hosts").unwrap();
@@ -501,8 +476,6 @@ mod tests {
         assert!(p.is_absolute(), "tilde should expand to absolute: {p:?}");
         assert!(!p.to_string_lossy().starts_with('~'));
     }
-
-    // ── confinement ────────────────────────────────────────────────────────
 
     fn assert_forbidden<T>(res: Result<T>) {
         let Err(err) = res else {
@@ -652,8 +625,6 @@ mod tests {
         fs::remove_dir_all(&dir).ok();
     }
 
-    // ── list ───────────────────────────────────────────────────────────────
-
     #[test]
     fn list_absolute_dir_sorted_with_sizes() {
         let dir = scratch("list");
@@ -663,11 +634,9 @@ mod tests {
 
         let entries = list(&cfg(), RootScope::Standard, None, &dir.to_string_lossy()).unwrap();
         assert_eq!(entries.len(), 3);
-        // sorted by name
         assert_eq!(entries[0].name, "a.txt");
         assert_eq!(entries[1].name, "b.txt");
         assert_eq!(entries[2].name, "sub");
-        // file sizes populated, dir size absent
         assert_eq!(entries[0].size, Some(2));
         assert_eq!(entries[1].size, Some(5));
         assert!(matches!(entries[2].kind, FsNodeKind::Dir));
@@ -693,8 +662,6 @@ mod tests {
         assert!(!entries.is_empty());
     }
 
-    // ── tree ───────────────────────────────────────────────────────────────
-
     #[test]
     fn tree_absolute_raw_lists_files() {
         let dir = scratch("tree");
@@ -711,7 +678,6 @@ mod tests {
         )
         .unwrap();
         assert!(!raw.is_empty());
-        // raw preserves the nested directory node
         let names: Vec<&str> = raw.iter().map(|n| n.name.as_str()).collect();
         assert!(names.contains(&"nested") || names.contains(&"top.md"));
         fs::remove_dir_all(&dir).ok();
@@ -731,7 +697,6 @@ mod tests {
             false,
         )
         .unwrap();
-        // A directory containing exactly one file collapses to that file node.
         assert_eq!(compact.len(), 1);
         assert!(matches!(compact[0].kind, FsNodeKind::File));
         fs::remove_dir_all(&dir).ok();
@@ -742,8 +707,6 @@ mod tests {
         let nodes = tree(&cfg(), RootScope::Standard, Some(EMBEDDED_ROOT), "", false).unwrap();
         assert!(!nodes.is_empty());
     }
-
-    // ── read ───────────────────────────────────────────────────────────────
 
     #[test]
     fn read_absolute_file_returns_contents() {
@@ -783,9 +746,7 @@ mod tests {
             true,
         )
         .unwrap();
-        // llm formatting should still contain the body text
         assert!(llm.contains("plain body"));
-        // and should differ from raw (heading markup normalised) or at least be valid
         assert!(!llm.is_empty());
         assert!(raw.contains('#'));
         fs::remove_dir_all(&dir).ok();
@@ -834,8 +795,6 @@ mod tests {
         let err = res.unwrap_err();
         assert!(err.to_string().contains("not found"), "got: {err}");
     }
-
-    // ── stat ───────────────────────────────────────────────────────────────
 
     #[test]
     fn stat_absolute_file() {
@@ -894,8 +853,6 @@ mod tests {
         assert!(!absent.exists);
     }
 
-    // ── roots_list / search (db-backed; tolerate empty db) ───────────────────
-
     #[test]
     fn roots_list_always_includes_embedded() {
         let roots = roots_list(&cfg(), RootScope::Standard).unwrap();
@@ -929,8 +886,6 @@ mod tests {
         .unwrap();
         assert!(hits.is_empty());
     }
-
-    // ── serde shapes (assert on serialized strings, no Value) ─────────────────
 
     #[test]
     fn fs_entry_serialization_shape() {

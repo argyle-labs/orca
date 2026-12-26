@@ -145,7 +145,7 @@ impl Scrub {
 
     pub fn text(&self, text: &str) -> String {
         let values: Vec<&str> = self.0.iter().map(String::as_str).collect();
-        utils::scrub::redact_values(text, &values)
+        scrub::redact_values(text, &values)
     }
 
     #[must_use]

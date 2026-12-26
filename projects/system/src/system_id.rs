@@ -1,12 +1,3 @@
-//! `SystemId` — the typed argument for every tool field that names a system.
-//!
-//! A system's id is the UUID persisted to `<app_dir>/machine_id`. Hostnames,
-//! display names and addresses are rejected at parse time, on every surface
-//! (clap for the CLI, serde for REST/MCP), so no verb ever resolves a name where
-//! an id was asked for. Parsing never reads the roster; [`SystemIdHint`], which a
-//! host registers on its `ToolCtx`, extends a refusal with the id of the one
-//! system the rejected text names, or every candidate when it names several.
-
 use utils::id::Id;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize)]
@@ -20,11 +11,8 @@ impl SystemId {
     }
 }
 
-/// Leads every [`InvalidSystemId`] message, followed by the rejected input in
-/// backticks. [`SystemIdHint`] finds the input by it.
 const INVALID_PREFIX: &str = "expected a system id (UUIDv7), got `";
 
-/// A non-UUID passed where a system id was required.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InvalidSystemId {
     input: String,
@@ -42,7 +30,6 @@ impl std::fmt::Display for InvalidSystemId {
 
 impl std::error::Error for InvalidSystemId {}
 
-/// What the rejected text names among the known systems.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Hint {
     One { kind: &'static str, id: String },
@@ -88,18 +75,10 @@ const ADDRESS: &str = "an address";
 #[derive(Debug)]
 struct KnownSystem {
     id: String,
-    /// `(kind, value)`, in the order a match is reported.
     labels: Vec<(&'static str, String)>,
-    /// `None` for this system.
     last_seen_at: Option<i64>,
 }
 
-/// Every system this host knows of: itself plus its non-departed mesh peers.
-/// The roster is read only through an already-open process pool: without one,
-/// `Db::process()` would open and migrate a database from inside a failed
-/// parse, so such a process matches only this system's hostname. A roster that
-/// cannot be read just means no hint. Rows whose id is not a UUID are skipped:
-/// naming one in a hint would point at an id the caller cannot pass.
 fn known_systems() -> Vec<KnownSystem> {
     if db::pool::Db::is_process_initialized()
         && let Ok(known) = db::pool::Db::process().read(|c| Ok(known_systems_in(Some(c))))
@@ -154,13 +133,10 @@ fn known_systems_in(conn: Option<&rusqlite::Connection>) -> Vec<KnownSystem> {
     known
 }
 
-/// The id of the one known system `name` is, or names by hostname, display
-/// name or address. `None` when it names no known system or several.
 pub fn resolve(conn: &rusqlite::Connection, name: &str) -> Option<SystemId> {
     KnownSystems::load(conn).resolve(name)
 }
 
-/// The known systems read once, for resolving many names against one roster.
 #[derive(Debug)]
 pub struct KnownSystems(Vec<KnownSystem>);
 
@@ -169,7 +145,6 @@ impl KnownSystems {
         Self(known_systems_in(Some(conn)))
     }
 
-    /// See [`resolve`].
     #[must_use]
     pub fn resolve(&self, name: &str) -> Option<SystemId> {
         let name = name.trim();
@@ -183,8 +158,6 @@ impl KnownSystems {
     }
 }
 
-/// The system(s) `input` names by hostname, display name or address. Several
-/// rows for one system (same id) count as one.
 fn name_match(input: &str, known: &[KnownSystem]) -> Option<Hint> {
     let mut matches: Vec<(&'static str, &KnownSystem)> = known
         .iter()
@@ -220,7 +193,6 @@ fn name_match(input: &str, known: &[KnownSystem]) -> Option<Hint> {
     }
 }
 
-/// The input an [`InvalidSystemId`] rejected, found in a refusal message.
 fn rejected_input(message: &str) -> Option<&str> {
     let (_, rest) = message.split_once(INVALID_PREFIX)?;
     rest.split_once('`').map(|(input, _)| input)
@@ -378,8 +350,6 @@ mod tests {
                 ],
                 Some(10),
             ),
-            // A second row for the same system (re-keyed / multi-homed) is
-            // still one system.
             system(
                 NODE_12,
                 &[(HOSTNAME, "node-12"), (ADDRESS, "10.0.0.16")],

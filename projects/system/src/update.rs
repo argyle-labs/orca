@@ -1,17 +1,3 @@
-//! Update binary swap + GitHub release scanning + sha256 verification.
-//!
-//! Moved from `server::commands::update` (slice B2b). Owns the
-//! high-risk binary-swap codepath: download a release asset from
-//! GitHub, verify its checksum, atomically replace the running binary,
-//! and schedule a supervisor restart. Channel/pin state is in
-//! [`super::update_state`]; dev-mode supervisor + dev-source HTTP
-//! fetcher remain in `server::commands::update` (B2c).
-//!
-//! Also owns [`resolve_github_token`] — the single canonical GitHub PAT
-//! resolver shared by the production update path, the dev-source fetcher,
-//! and the high-level lifecycle tools. Prefers the `orca.github_token` secret in
-//! orca.db; falls back to `$GITHUB_TOKEN` for bootstrap / CI.
-
 use anyhow::{Context, Result, bail};
 use contract::config::{APP_NAME, APP_REPO_API_URL};
 use serde::Deserialize;
@@ -42,9 +28,6 @@ fn resolve_github_token_from(env_token: Option<String>) -> String {
 
 pub const RELEASE_SOURCE_API_KEY: &str = "release_source_api";
 
-/// The release-source API base: the `release_source_api` setting when set, else
-/// the compiled-in GitHub default [`APP_REPO_API_URL`]. Trailing slash trimmed
-/// so `{base}/releases…` concatenation is clean.
 #[must_use]
 pub fn release_api_base() -> String {
     let from_db =
@@ -62,8 +45,6 @@ pub fn release_host_api_base() -> String {
     host_root_of(&release_api_base())
 }
 
-/// Pure derivation for [`release_host_api_base`]: trim a trailing
-/// `/repos/<owner>/<repo>` from a repo API base to get the host API root.
 fn host_root_of(base: &str) -> String {
     match base.split_once("/repos/") {
         Some((host, _)) => host.trim_end_matches('/').to_owned(),
@@ -76,8 +57,6 @@ pub fn source_is_github() -> bool {
     release_api_base().starts_with("https://api.github.com/")
 }
 
-/// Split an absolute URL into `(origin, path_and_rest)` at the first `/` after
-/// `scheme://authority`. `None` if it isn't `scheme://authority/…` shaped.
 fn split_origin(url: &str) -> Option<(&str, &str)> {
     let (scheme, rest) = url.split_once("://")?;
     let slash = rest.find('/')?;
@@ -89,7 +68,6 @@ pub fn localize_asset_url(browser: &str) -> String {
     localize_against(browser, source_is_github(), &release_host_api_base())
 }
 
-/// Pure core of [`localize_asset_url`] (globals lifted to args for testing).
 fn localize_against(browser: &str, source_is_github: bool, release_host_api_base: &str) -> String {
     if source_is_github {
         return browser.to_owned();
@@ -100,10 +78,6 @@ fn localize_against(browser: &str, source_is_github: bool, release_host_api_base
     }
 }
 
-/// The token to actually send for the active source: the caller's GitHub token
-/// for a GitHub source, else empty. Both origins serve orca's public release
-/// assets unauthenticated, so a non-GitHub source never needs (and must not be
-/// sent) the GitHub PAT.
 fn effective_token(token: &str) -> &str {
     if source_is_github() { token } else { "" }
 }
@@ -133,26 +107,18 @@ const BUILD_TARGET: &str = "aarch64-unknown-linux-musl";
 )))]
 const BUILD_TARGET: &str = "unknown-target";
 
-/// Rust target triple this binary was compiled for. Exposed for the
-/// delegate-on-miss flow: a peer that lacks `github_token` asks a paired
-/// peer to fetch the release asset matching this target.
 #[must_use]
 pub const fn build_target() -> &'static str {
     BUILD_TARGET
 }
-// Current stable as of 2026-05 — check https://docs.github.com/en/rest/about-the-rest-api/api-versions
 const GITHUB_API_VERSION: &str = "2022-11-28";
 
-/// Send a GitHub API GET, retrying UNAUTHENTICATED if an authenticated request
-/// is rejected with 401/403. orca's release repo is public, so a stale/expired
-/// token must never blank update discovery (a bad token is worse than none).
-/// The caller keeps its own 404 / JSON handling on the returned Response.
 async fn github_get(
-    client: &utils::http::Client,
+    client: &net::http::Client,
     url: String,
     token: &str,
     user_agent: &str,
-) -> Result<utils::http::Response, utils::http::HttpError> {
+) -> Result<net::http::Response, net::http::HttpError> {
     let build = |use_token: bool, url: String| {
         let req = client
             .get(url)
@@ -166,7 +132,7 @@ async fn github_get(
         }
     };
     match build(true, url.clone()).send().await {
-        Err(utils::http::HttpError::Status { status, .. })
+        Err(net::http::HttpError::Status { status, .. })
             if (status == 401 || status == 403) && !token.is_empty() =>
         {
             build(false, url).send().await
@@ -191,46 +157,24 @@ pub struct Release {
 #[derive(Deserialize, Debug)]
 pub struct Asset {
     pub name: String,
-    // The absolute, provider-correct download URL from the release JSON. Both
-    // GitHub and Gitea emit `browser_download_url` (a public direct download);
-    // using it — rather than the GitHub-only API asset `url` — makes the
-    // download path work unchanged against either origin.
     #[serde(rename = "browser_download_url")]
     pub url: String,
 }
 
 pub async fn check_for_update(channel: Channel, token: &str) -> Result<Option<UpdateInfo>> {
-    // A token is NOT required: orca's release repo is public, so the GitHub
-    // REST API and asset downloads answer unauthenticated (rate-limited to
-    // 60 req/hr per IP — ample for update checks). When a token IS present we
-    // send it (higher rate limit / private-repo readiness). Empty token →
-    // unauthenticated request, not an error.
-    let client = utils::http::shared();
+    let client = net::http::shared();
     let user_agent = format!("{APP_NAME}/{}", utils::build_info::version());
-    // Release source is configurable (default GitHub). A GitHub PAT is only
-    // valid against GitHub, so drop it for any other origin (Gitea reads public).
     let token = effective_token(token);
     let api = release_api_base();
 
-    // For stable we can use /releases/latest (always returns stable).
-    // For pre-release channels we need BOTH endpoints unioned:
-    //   * /releases (paginated, includes rc tags) — provides newer rc candidates.
-    //   * /releases/latest (always-current stable) — guarantees we never miss
-    //     the newest stable even if 100 rc tags have shipped between stables.
-    //     Without this, an Rc-channel host that's gone many rcs past the last
-    //     stable would silently miss a newer stable upgrade — stable falls
-    //     outside the per_page window. `Channel::Beta::accepts` allows stable,
-    //     so the candidate just needs to be IN the response set.
     let releases: Vec<Release> = if channel == Channel::Stable {
         let url = format!("{api}/releases/latest");
         match github_get(client, url, token, &user_agent).await {
             Ok(resp) => vec![resp.json().context("failed to parse release JSON")?],
-            Err(utils::http::HttpError::Status { status: 404, .. }) => return Ok(None),
+            Err(net::http::HttpError::Status { status: 404, .. }) => return Ok(None),
             Err(e) => return Err(anyhow::Error::from(e).context("release API request failed")),
         }
     } else {
-        // `per_page` (GitHub) and `limit` (Gitea) — each origin honours its own
-        // and ignores the other, so one URL lists ≥100 releases on both.
         let list_url = format!("{api}/releases?per_page=100&limit=100");
         let mut all: Vec<Release> = github_get(client, list_url, token, &user_agent)
             .await
@@ -238,10 +182,6 @@ pub async fn check_for_update(channel: Channel, token: &str) -> Result<Option<Up
             .json()
             .context("failed to parse releases JSON")?;
 
-        // Always also fetch /releases/latest so a stale stable far past the
-        // pagination window is still considered. 404 = repo has never had a
-        // stable release, OR the origin (Gitea) has no /releases/latest route —
-        // fine either way, the paginated list is sufficient.
         let latest_url = format!("{api}/releases/latest");
         match github_get(client, latest_url, token, &user_agent).await {
             Ok(resp) => {
@@ -250,7 +190,7 @@ pub async fn check_for_update(channel: Channel, token: &str) -> Result<Option<Up
                     all.push(stable);
                 }
             }
-            Err(utils::http::HttpError::Status { status: 404, .. }) => {}
+            Err(net::http::HttpError::Status { status: 404, .. }) => {}
             Err(e) => {
                 return Err(anyhow::Error::from(e).context("GitHub latest-release request failed"));
             }
@@ -258,9 +198,6 @@ pub async fn check_for_update(channel: Channel, token: &str) -> Result<Option<Up
         all
     };
 
-    // Find the best matching release for this channel. Use full semver
-    // ordering (handles -rc/-beta/-alpha suffixes) so an rc.15 tag doesn't
-    // get out-ranked by a stale stable v0.0.2.
     let Some(release) = pick_best_release(releases, channel) else {
         return Ok(None);
     };
@@ -317,10 +254,6 @@ struct ReleaseMeta {
     published_at: Option<String>,
 }
 
-/// TTL for the per-channel version-list cache. Short enough that a freshly cut
-/// release appears on the picker within minutes; long enough that a burst of
-/// `system.update {}` probes (fleet roster refresh, UI polling, paging through
-/// the list) collapses to a single GitHub round-trip instead of one per call.
 const VERSIONS_CACHE_TTL_SECS: u64 = 300;
 
 fn versions_cache_path(home: &std::path::Path, channel: Channel) -> PathBuf {
@@ -329,9 +262,6 @@ fn versions_cache_path(home: &std::path::Path, channel: Channel) -> PathBuf {
         .join(format!("{}.json", channel.as_marker()))
 }
 
-/// Return the cached version list for `channel` when it exists and is within
-/// TTL. Best-effort — any read/parse/stat error yields `None` (cache miss),
-/// never an error, so a corrupt cache just triggers a fresh fetch.
 fn read_cached_versions(home: &std::path::Path, channel: Channel) -> Option<Vec<VersionEntry>> {
     let path = versions_cache_path(home, channel);
     let modified = std::fs::metadata(&path).ok()?.modified().ok()?;
@@ -345,10 +275,6 @@ fn read_cached_versions(home: &std::path::Path, channel: Channel) -> Option<Vec<
     serde_json::from_slice(&std::fs::read(&path).ok()?).ok()
 }
 
-/// True when a cache file last modified at `modified` is still within `ttl_secs`
-/// as of `now`. A future `modified` (clock skew, a touch into the future) has
-/// its skew treated as age, so a genuinely stale cache is refetched rather than
-/// trusted forever.
 fn within_ttl(modified: std::time::SystemTime, now: std::time::SystemTime, ttl_secs: u64) -> bool {
     let age = now
         .duration_since(modified)
@@ -356,8 +282,6 @@ fn within_ttl(modified: std::time::SystemTime, now: std::time::SystemTime, ttl_s
     age.as_secs() <= ttl_secs
 }
 
-/// Persist the version list for `channel`. Best-effort — write failures are
-/// swallowed (the caller still returns the freshly fetched list).
 fn write_cached_versions(home: &std::path::Path, channel: Channel, entries: &[VersionEntry]) {
     let path = versions_cache_path(home, channel);
     if let Some(parent) = path.parent()
@@ -380,9 +304,7 @@ pub async fn list_versions(channel: Channel, token: &str) -> Result<Vec<VersionE
         return Ok(cached);
     }
 
-    // Public repo → unauthenticated listing works; send the token only when we
-    // have one. See the note in `check_for_update`.
-    let client = utils::http::shared();
+    let client = net::http::shared();
     let user_agent = format!("{APP_NAME}/{}", utils::build_info::version());
     let url = format!("{APP_REPO_API_URL}/releases?per_page=100");
     let releases: Vec<ReleaseMeta> = github_get(client, url, token, &user_agent)
@@ -403,7 +325,7 @@ pub async fn list_versions(channel: Channel, token: &str) -> Result<Vec<VersionE
 
     entries.sort_by(|a, b| {
         if is_newer_full(&a.tag, &b.tag) {
-            std::cmp::Ordering::Less // newer first
+            std::cmp::Ordering::Less
         } else if is_newer_full(&b.tag, &a.tag) {
             std::cmp::Ordering::Greater
         } else {
@@ -416,8 +338,6 @@ pub async fn list_versions(channel: Channel, token: &str) -> Result<Vec<VersionE
     Ok(entries)
 }
 
-/// Download the new binary, verify its checksum, and atomically replace the
-/// current binary. Token must be the same one used for `check_for_update`.
 pub async fn apply_update(
     info: &UpdateInfo,
     token: &str,
@@ -432,23 +352,16 @@ pub async fn apply_update_pinned(
     env: &contract::config::OrcaEnv,
     pinned: &[AssetDigest],
 ) -> Result<()> {
-    // Public-repo assets download unauthenticated; token is optional (sent when
-    // present for the higher rate limit). See `check_for_update`. A GitHub PAT
-    // is invalid against a non-GitHub origin, so drop it there.
     let token = effective_token(token);
-    let client = utils::http::shared();
+    let client = net::http::shared();
 
     require_checksum_url(&info.version, &info.checksum_url)?;
 
-    // Rewrite the asset origins to the reachable release source before fetching:
-    // Gitea stamps browser_download_url with the public vanity host, which a host
-    // that fronts that ingress can't hairpin to (#452). Mirrors plugin_fetch.
     let checksum_url = localize_asset_url(&info.checksum_url);
     let asset_url = localize_asset_url(&info.asset_url);
 
     let cs_bytes = download_asset(client, &checksum_url, token).await?;
     let cs_str = String::from_utf8_lossy(&cs_bytes);
-    // Format: "<hash>  <filename>"
     let expected = cs_str
         .split_whitespace()
         .next()
@@ -627,35 +540,15 @@ pub fn apply_binary(bytes: &[u8], version: &str, env: &contract::config::OrcaEnv
         sign,
     )?;
 
-    // Unraid: mirror the new binary to appdata so it survives the RAM-rootfs
-    // wipe on reboot. /mnt/user/appdata/orca/bin/ is a real ext4/xfs path owned
-    // by the orca user — no sudo, no staging, no vfat permission dance.
-    // `rc.orca` restores from this path on boot. See
-    // [[project-unraid-persistence-via-appdata]] for the contract.
     #[cfg(target_os = "linux")]
     if is_unraid() {
         let persist_dir = std::path::Path::new("/mnt/user/appdata/orca/bin");
         let persist_bin = persist_dir.join("orca");
-        // When the live rc.orca already runs the daemon directly out of
-        // appdata, `current_binary_path()` IS `persist_bin` — and the primary
-        // atomic rename above has already updated it. Skip the mirror in that
-        // case. Detect it by (device, inode), NOT by comparing canonicalized
-        // paths: on Unraid the same file is reachable via BOTH
-        // /mnt/cache/appdata (direct) and /mnt/user/appdata (shfs FUSE overlay),
-        // and canonicalize keeps those two mount views distinct — so the old
-        // path comparison missed the self-copy and `std::fs::copy` opened the
-        // running binary with O_TRUNC → ETXTBSY (or, pre-rename, a 0-byte
         if same_file(&current, &persist_bin) {
             tracing::info!("[orca] running from appdata already — skipping persist mirror");
         } else {
             std::fs::create_dir_all(persist_dir)
                 .with_context(|| format!("create unraid appdata dir {}", persist_dir.display()))?;
-            // Mirror via atomic tmp-write + rename, mirroring the primary swap.
-            // `std::fs::copy` truncates the destination first, so if the guard
-            // above is ever wrong (e.g. shfs reports divergent dev/ino for the
-            // same underlying file) a copy onto the running binary bricks the
-            // host. `rename` only swings the directory entry — the busy
-            // executable keeps its inode — so it is safe unconditionally.
             let mtmp = persist_dir.join("orca.tmp");
             std::fs::write(&mtmp, bytes)
                 .with_context(|| format!("write unraid appdata tmp {}", mtmp.display()))?;
@@ -675,10 +568,6 @@ pub fn apply_binary(bytes: &[u8], version: &str, env: &contract::config::OrcaEnv
                     e.raw_os_error(),
                 )
             })?;
-            // FUSE shfs on /mnt/user/appdata has been observed to leave a 0-byte
-            // file behind while reporting success. Verify the mirror matches the
-            // bytes we just installed; bail loudly if not so the host doesn't
-            // come back from reboot to a broken binary.
             verify_on_disk(&persist_bin, bytes, version)
                 .context("unraid appdata mirror verification failed")?;
             tracing::info!(
@@ -729,11 +618,6 @@ pub fn is_unraid() -> bool {
         .is_ok_and(|s| s.contains("ID=unraid-os") || s.contains("ID=\"unraid-os\""))
 }
 
-/// True when both paths resolve to the same underlying file, compared by
-/// (device, inode). More robust than comparing `canonicalize()`d paths: on
-/// Unraid one file is reachable via /mnt/cache/appdata (direct) and
-/// /mnt/user/appdata (shfs FUSE), which canonicalize keeps distinct. A missing
-/// or unreadable path is treated as "not the same file".
 #[cfg(all(unix, target_os = "linux"))]
 fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
     use std::os::unix::fs::MetadataExt;
@@ -743,21 +627,6 @@ fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
     }
 }
 
-/// Detach a 2s delayed restart of whichever supervisor owns this daemon
-/// (launchd on macOS, systemd-user / systemd-system on Linux). The supervisor
-/// then respawns with the freshly-written binary.
-///
-/// **The 2s window is sized for a HOST-scope update**, where the RPC returns
-/// immediately and the delay is comfortably enough for the response to land
-/// before SIGTERM. It is NOT a general guarantee: under a fleet roll the caller
-/// is still mid-fan-out when the window expires, which is why the fan-out
-/// applies locally only after every other phase and flushes a durable run
-/// record first (#649, #625). Read this as "enough for the local RPC", never as
-/// "enough for whatever the caller is doing".
-///
-/// Falls back to a plain SIGTERM-to-self for daemons not under a supervisor
-/// (e.g. nohup'd dev runs) — they have to be restarted manually, but at
-/// least we don't keep serving a deleted-inode old binary.
 pub const RESTART_SPAWN_FAILED: &str = "spawn-failed";
 
 #[must_use]
@@ -785,36 +654,12 @@ pub fn schedule_self_restart() -> &'static str {
     method
 }
 
-/// Build the `(method_label, shell_command)` used to restart the daemon after
-/// an in-place binary swap. Pure (no side effects) so the platform choice is
-/// unit-testable; [`schedule_self_restart`] spawns the returned command.
-///
-/// On Linux under a system-mode systemd unit, `systemctl restart` requires
-/// polkit auth that an unprivileged `User=orca` daemon does NOT have — the call
-/// returns "Access denied" and the daemon keeps running the stale binary.
-/// Self-SIGTERM is privilege-free and, paired with `Restart=always` in the
-/// unit, gets the same outcome.
 fn restart_command(my_pid: u32) -> (&'static str, String) {
     let method: &'static str;
     let cmd: String;
 
     #[cfg(target_os = "macos")]
     {
-        // Restart the daemon's launchd job WITHOUT `kickstart -k`. The `-k`
-        // flag SIGKILLs a process set broader than the daemon itself — it
-        // reaps sibling `orca` processes in the same GUI login session,
-        // including the Claude-spawned `orca mcp-serve` stdio bridge. That is
-        // why the orca-local MCP connection dropped on EVERY self-update on
-        // saw its stdio server die and marked it disconnected until a manual
-        // reconnect. Verified empirically: `kickstart -k` kills a standalone
-        // mcp-serve; `launchctl kill TERM <service>` does not.
-        //
-        // Instead: `launchctl kill TERM` sends a graceful SIGTERM scoped to
-        // ONLY the daemon job (siblings survive), then `launchctl kickstart`
-        // (no `-k`) forces an immediate respawn that bypasses the plist's
-        // `ThrottleInterval` (30s) — otherwise KeepAlive alone could leave the
-        // daemon down for up to that interval. The daemon exits gracefully on
-        // TERM, so the in-flight update RPC still returns before it goes.
         method = "launchctl-kill-term-then-kickstart-or-self-sigterm";
         cmd = format!(
             "sleep 2; if launchctl list 2>/dev/null | grep -q com.orca.daemon; then \
@@ -827,22 +672,8 @@ fn restart_command(my_pid: u32) -> (&'static str, String) {
     }
     #[cfg(target_os = "linux")]
     {
-        // Detect supervisor for reporting; the action itself is always self-
-        // SIGTERM (works regardless of user/system mode, and respawn is
-        // owned by the supervisor's `Restart=always`).
         let supervised = std::path::Path::new("/run/systemd/system").exists();
         if is_unraid() {
-            // Unraid: the .plg install script wraps the daemon launch in a
-            // respawn loop (see `render_plg_install_script` in package.rs).
-            // Self-SIGTERM kills the inner `orca daemon`; the wrapper's `while`
-            // re-execs APPDATA/bin/orca, picking up the just-swapped binary.
-            // The wrapper runs that daemon under `setsid --wait`, so this
-            // self-SIGTERM is confined to the daemon's own session and cannot
-            // take the wrapper down with it (the failure mode that twice left
-            // Unraid hosts dead until a manual `setsid run.sh`).
-            // Retired the `/etc/rc.d/rc.orca restart` path 2026-06-06 along
-            // with the rc.orca script itself — see
-            // [[project-unraid-rc-orca-stale-pid-race]].
             method = "unraid-plg-respawn";
         } else if supervised {
             method = "systemd-self-sigterm";
@@ -860,14 +691,6 @@ fn restart_command(my_pid: u32) -> (&'static str, String) {
     (method, cmd)
 }
 
-/// Read the pending-restart marker written by [`apply_update`]. Returns
-/// `(target_version, age_seconds)` if present, else `None`.
-///
-/// Callers in the tool response use this to surface "applied but daemon
-/// did not actually restart" — a class of failure that was previously
-/// silent (apply returns OK, in-process binary swap succeeds, but the
-/// supervisor never relaunches so `current_version` keeps reporting the
-/// stale compile-time constant).
 #[must_use]
 pub fn read_pending_restart() -> Option<(String, u64)> {
     read_pending_restart_in(&files::ops::orca_home()?)
@@ -885,8 +708,6 @@ fn read_pending_restart_in(home: &std::path::Path) -> Option<(String, u64)> {
     Some((target, age))
 }
 
-/// Best-effort: clear the pending-restart marker. Called on daemon startup
-/// once the running version matches the target — i.e., the restart took.
 pub fn clear_pending_restart() {
     if let Some(home) = files::ops::orca_home() {
         clear_pending_restart_in(&home);
@@ -897,17 +718,6 @@ fn clear_pending_restart_in(home: &std::path::Path) {
     remove_quietly(&home.join("pending_restart"));
 }
 
-/// Resolve a release tag + target triple to a verified binary blob.
-///
-/// Looks up the GitHub release for `v_tag` (with or without `v` prefix),
-/// finds the asset named `orca-<version>-<target>` (or legacy
-/// `orca-<target>`), downloads the asset + `.sha256` checksum, and verifies
-/// the asset against the checksum. Returns `(bytes, sha256_hex, version)`.
-///
-/// `target` is an explicit Rust target triple (`x86_64-unknown-linux-gnu`,
-/// `aarch64-apple-darwin`, etc.) — the caller may be on a different arch
-/// from the host that holds the GitHub token. This is the engine for the
-/// peer-dispatched `system.fetch_release_asset` tool (delegate-on-miss).
 pub async fn fetch_release_asset(
     v_tag: &str,
     target: &str,
@@ -916,24 +726,19 @@ pub async fn fetch_release_asset(
     fetch_named_release_asset(v_tag, APP_NAME, target, token).await
 }
 
-/// `orca-wol` and any other binary that ships in the same release as orca,
-/// fetched and checksum-verified the same way.
 pub async fn fetch_named_release_asset(
     v_tag: &str,
     binary: &str,
     target: &str,
     token: &str,
 ) -> Result<(Vec<u8>, String, String)> {
-    // Public repo: works unauthenticated; token optional (raises rate limit).
     let v_tag = if v_tag.starts_with('v') {
         v_tag.to_owned()
     } else {
         format!("v{v_tag}")
     };
-    let client = utils::http::shared();
+    let client = net::http::shared();
     let user_agent = format!("{APP_NAME}/{}", utils::build_info::version());
-    // Configurable release source (default GitHub); drop a GitHub-only PAT for
-    // any other origin. `/releases/tags/{tag}` is served by both GitHub and Gitea.
     let token = effective_token(token);
     let api = release_api_base();
     let url = format!("{api}/releases/tags/{v_tag}");
@@ -976,12 +781,7 @@ pub async fn fetch_named_release_asset(
     Ok((bytes, expected, stripped))
 }
 
-pub async fn download_asset(
-    client: &utils::http::Client,
-    url: &str,
-    token: &str,
-) -> Result<Vec<u8>> {
-    // Release binaries are ~30 MiB; the default 8 MiB http cap rejects them.
+pub async fn download_asset(client: &net::http::Client, url: &str, token: &str) -> Result<Vec<u8>> {
     const MAX_ASSET_BYTES: usize = 128 * 1024 * 1024;
     let req = client
         .get(url)
@@ -1009,9 +809,6 @@ pub fn current_binary_path() -> Result<PathBuf> {
     std::env::current_exe().context("cannot determine current binary path")
 }
 
-// ── release / asset selection (pure) ───────────────────────────────────────────
-
-/// Versioned asset name: `orca-<version>-<target>` (current pipeline, v0.0.4+).
 fn versioned_asset_name(version: &str, target: &str) -> String {
     versioned_asset_name_of(APP_NAME, version, target)
 }
@@ -1020,14 +817,10 @@ fn versioned_asset_name_of(binary: &str, version: &str, target: &str) -> String 
     format!("{binary}-{version}-{target}")
 }
 
-/// Legacy asset name: `orca-<target>` (pipeline ≤ v0.0.3).
 fn legacy_asset_name(target: &str) -> String {
     format!("{APP_NAME}-{target}")
 }
 
-/// Pick the newest release accepted by `channel` using full semver ordering
-/// (handles `-rc` suffixes) so an rc.15 tag doesn't get out-ranked by a stale
-/// stable v0.0.2. Returns None when no release passes the channel filter.
 fn pick_best_release(releases: Vec<Release>, channel: Channel) -> Option<Release> {
     releases
         .into_iter()
@@ -1043,10 +836,6 @@ fn pick_best_release(releases: Vec<Release>, channel: Channel) -> Option<Release
         })
 }
 
-/// Choose the release asset for `version`/`target`, preferring the versioned
-/// name over the legacy name so a re-issued release carrying both resolves to
-/// the canonical one. Returns `(asset_name, asset_url)`.
-/// Only orca itself has a legacy unversioned asset.
 fn select_asset(
     assets: &[Asset],
     binary: &str,
@@ -1065,7 +854,6 @@ fn select_asset(
         .map(|a| (a.name.clone(), a.url.clone()))
 }
 
-/// Find the checksum asset URL by exact name (`<asset>.sha256`).
 fn select_checksum_url(assets: &[Asset], checksum_name: &str) -> Option<String> {
     assets
         .iter()
@@ -1073,16 +861,6 @@ fn select_checksum_url(assets: &[Asset], checksum_name: &str) -> Option<String> 
         .map(|a| a.url.clone())
 }
 
-// ── sha256 helpers ────────────────────────────────────────────────────────────
-
-/// Verify a freshly-written binary on disk:
-///   1. file size matches the expected byte count
-///   2. sha256 of the file contents matches the expected hash
-///   3. exec'ing `<path> --version` prints the expected version string
-///
-/// Fails closed — any check that can't run is treated as a verification
-/// failure so a silent filesystem fault (FUSE truncation, partial write,
-/// permission flip) cannot masquerade as a successful update.
 pub fn verify_on_disk(path: &std::path::Path, expected_bytes: &[u8], version: &str) -> Result<()> {
     let on_disk = std::fs::read(path)
         .with_context(|| format!("read back {} for verification", path.display()))?;
@@ -1163,7 +941,6 @@ pub fn decode_verified_asset(asset_b64: &str, expected_sha256: &str) -> Result<V
     Ok(bytes)
 }
 
-/// Guard: bail if `checksum_url` is empty (refuse unverifiable install).
 pub fn require_checksum_url(version: &str, checksum_url: &str) -> Result<()> {
     if checksum_url.is_empty() {
         bail!("update refused: no checksum URL on release v{version}");
@@ -1171,7 +948,6 @@ pub fn require_checksum_url(version: &str, checksum_url: &str) -> Result<()> {
     Ok(())
 }
 
-/// Guard: bail if `sha256` is empty (refuse unverifiable dev install).
 pub fn require_sha256_nonempty(sha256: &str) -> Result<()> {
     if sha256.is_empty() {
         bail!("dev-source returned empty sha256 — refusing unverifiable install");
@@ -1179,28 +955,12 @@ pub fn require_sha256_nonempty(sha256: &str) -> Result<()> {
     Ok(())
 }
 
-// ── sha256 cache for `--check` ───────────────────────────────────────────────
-//
-// `orca update --check` is a cheap preview: it resolves the target version
-// and pre-fetches the `.sha256` blob so a subsequent `orca update` (or an
-// out-of-band download via install.sh) can verify against the cached hash
-// without round-tripping to GitHub a second time.
-//
-// Cache shape:   $ORCA_HOME/cache/sha256/<version>.sha256
-// TTL:           14 days (CHECK_CACHE_TTL_SECS) — large enough that nightly
-//                CI smoke runs reuse a single hash; small enough that stale
-//                entries from abandoned RC trains don't linger forever.
-// Pruning:       lazy. Every `--check` walks the cache dir once and removes
-//                anything past TTL. Cheap (≤ N files, single stat each).
-
 const CHECK_CACHE_TTL_SECS: u64 = 14 * 24 * 3600;
 
 fn check_cache_dir(home: &std::path::Path) -> PathBuf {
     home.join("cache").join("sha256")
 }
 
-/// Drop any cached sha256 files older than `CHECK_CACHE_TTL_SECS`. Best-effort
-/// — read/stat failures are skipped, never propagated.
 pub fn prune_check_cache() {
     if let Some(home) = files::ops::orca_home() {
         prune_check_cache_in(&home);
@@ -1217,10 +977,6 @@ fn prune_check_cache_in(home: &std::path::Path) {
         let Ok(modified) = meta.modified() else {
             continue;
         };
-        // A file with a future mtime (clock skew, a touch into the future)
-        // makes `duration_since` return Err; treat its age as the absolute
-        // skew so a genuinely stale entry past the TTL is still pruned
-        // rather than living forever.
         let age = now
             .duration_since(modified)
             .unwrap_or_else(|e| e.duration());
@@ -1230,14 +986,10 @@ fn prune_check_cache_in(home: &std::path::Path) {
     }
 }
 
-/// Path where a given version's sha256 is cached.
 fn cached_sha256_path(home: &std::path::Path, version: &str) -> PathBuf {
     check_cache_dir(home).join(format!("{version}.sha256"))
 }
 
-/// Write a checksum blob to the cache. Touches mtime so TTL is from "last
-/// observed" rather than "first written" — a long-lived RC that keeps
-/// re-validating stays warm.
 pub fn write_cached_sha256(version: &str, body: &[u8]) -> Result<PathBuf> {
     let home = files::ops::orca_home().context("no ORCA_HOME or HOME set")?;
     write_cached_sha256_in(&home, version, body)
@@ -1338,11 +1090,6 @@ mod tests {
         assert!(codesign_attempts(Some(""), true).is_err());
     }
 
-    // Guards the MCP-drops-on-every-update regression: `launchctl kickstart -k`
-    // SIGKILLs sibling `orca` processes in the GUI session (the Claude-spawned
-    // `orca mcp-serve` bridge), so the macOS restart must never use `-k`. It
-    // must send a scoped graceful TERM and force an immediate throttle-bypassing
-    // respawn instead.
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_restart_does_not_reap_siblings_with_kickstart_k() {
@@ -1360,8 +1107,6 @@ mod tests {
 
     #[test]
     fn localize_asset_rewrites_gitea_origin_to_reachable_source() {
-        // A host fronting the ingress lists via the internal origin but the
-        // asset URL carries the public vanity host it can't hairpin to (#452).
         assert_eq!(
             localize_against(
                 "https://gitea.example.com/argyle-labs/orca/releases/download/v1/orca",
@@ -1370,7 +1115,6 @@ mod tests {
             ),
             "http://10.0.0.20:3000/argyle-labs/orca/releases/download/v1/orca"
         );
-        // GitHub source: never rewritten (browser host differs from api host).
         assert_eq!(
             localize_against(
                 "https://github.com/argyle-labs/orca/releases/download/v1/orca",
@@ -1379,7 +1123,6 @@ mod tests {
             ),
             "https://github.com/argyle-labs/orca/releases/download/v1/orca"
         );
-        // Already the same origin (vanity == reachable) → unchanged.
         assert_eq!(
             localize_against(
                 "http://10.0.0.20:3000/argyle-labs/orca/releases/download/v1/orca",
@@ -1392,22 +1135,18 @@ mod tests {
 
     #[test]
     fn host_root_of_trims_repo_segment() {
-        // GitHub default repo base → github host root.
         assert_eq!(
             host_root_of("https://api.github.com/repos/argyle-labs/orca"),
             "https://api.github.com"
         );
-        // Gitea repo base → gitea host api root (plugins append their own repo).
         assert_eq!(
             host_root_of("http://10.0.0.20:3000/api/v1/repos/argyle-labs/orca"),
             "http://10.0.0.20:3000/api/v1"
         );
-        // Trailing slash after the segment is trimmed.
         assert_eq!(
             host_root_of("https://api.github.com/repos/argyle-labs/orca/"),
             "https://api.github.com"
         );
-        // No `/repos/` segment → returned verbatim (already a host root).
         assert_eq!(
             host_root_of("http://10.0.0.20:3000/api/v1"),
             "http://10.0.0.20:3000/api/v1"
@@ -1461,8 +1200,6 @@ mod tests {
         assert!(err.to_string().contains("empty sha256"));
     }
 
-    // ── asset-name construction ───────────────────────────────────────────────
-
     #[test]
     fn versioned_asset_name_shape() {
         assert_eq!(
@@ -1479,8 +1216,6 @@ mod tests {
         );
     }
 
-    // ── select_asset ──────────────────────────────────────────────────────────
-
     fn asset(name: &str, url: &str) -> Asset {
         Asset {
             name: name.to_owned(),
@@ -1488,13 +1223,8 @@ mod tests {
         }
     }
 
-    // A release JSON asset carries the download URL under `browser_download_url`
-    // on BOTH GitHub and Gitea; the API-only `url` field (which Gitea serves at a
-    // 404-ing path) must be ignored. This guards the `#[serde(rename)]` so a
-    // future edit can't silently revert to the GitHub-only field.
     #[test]
     fn asset_deserializes_browser_download_url_for_both_origins() {
-        // GitHub: has both `url` (API) and `browser_download_url` (public).
         let gh: Release = serde_json::from_str(
             r#"{"tag_name":"v0.1.9-rc.25","assets":[
                 {"name":"orca-x86_64-unknown-linux-gnu",
@@ -1508,7 +1238,6 @@ mod tests {
             "must bind browser_download_url, not the API url"
         );
 
-        // Gitea: same field name, web download path.
         let gitea: Release = serde_json::from_str(
             r#"{"tag_name":"v0.1.9-rc.25","assets":[
                 {"name":"orca-x86_64-unknown-linux-gnu",
@@ -1580,8 +1309,6 @@ mod tests {
         assert!(select_asset(&[], APP_NAME, "0.0.4", "x86_64-unknown-linux-gnu").is_none());
     }
 
-    // ── select_checksum_url ───────────────────────────────────────────────────
-
     #[test]
     fn select_checksum_url_matches_exact_name() {
         let assets = vec![
@@ -1601,8 +1328,6 @@ mod tests {
             select_checksum_url(&assets, "orca-0.0.4-x86_64-unknown-linux-gnu.sha256").is_none()
         );
     }
-
-    // ── pick_best_release ─────────────────────────────────────────────────────
 
     #[test]
     fn pick_best_release_rc_beats_stale_stable_on_rc_channel() {
@@ -1630,7 +1355,6 @@ mod tests {
 
     #[test]
     fn pick_best_release_stable_outranks_matching_rc() {
-        // Full semver: stable core beats rc of same core.
         let releases = vec![release("v0.0.4-rc.9", vec![]), release("v0.0.4", vec![])];
         let best = pick_best_release(releases, Channel::Beta).expect("some release");
         assert_eq!(best.tag_name, "v0.0.4");
@@ -1640,8 +1364,6 @@ mod tests {
     fn pick_best_release_empty_input() {
         assert!(pick_best_release(vec![], Channel::Beta).is_none());
     }
-
-    // ── Release / ReleaseMeta JSON parsing ────────────────────────────────────
 
     #[test]
     fn release_deserializes_from_github_json() {
@@ -1663,21 +1385,17 @@ mod tests {
         )
         .expect("asset");
         assert_eq!(name, "orca-0.0.4-rc.3-x86_64-unknown-linux-gnu");
-        // The public download URL, not the API asset url.
         assert_eq!(url, "https://dl/asset/1");
     }
 
     #[test]
     fn release_meta_defaults_fill_missing_fields() {
-        // published_at + prerelease absent → serde defaults apply.
         let json = r#"{"tag_name": "v0.0.4"}"#;
         let m: ReleaseMeta = serde_json::from_str(json).expect("parse");
         assert_eq!(m.tag_name, "v0.0.4");
         assert!(!m.prerelease);
         assert!(m.published_at.is_none());
     }
-
-    // ── pending-restart marker round-trip ─────────────────────────────────────
 
     #[test]
     fn pending_restart_marker_round_trips() {
@@ -1699,19 +1417,15 @@ mod tests {
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let home = tmp.path();
 
-        // Single line — missing timestamp line → parse fails → None.
         std::fs::write(tmp.path().join("pending_restart"), "0.0.42\n").expect("write");
         assert!(read_pending_restart_in(home).is_none());
     }
-
-    // ── versions cache ────────────────────────────────────────────────────────
 
     #[test]
     fn versions_cache_round_trips_within_ttl() {
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let home = tmp.path();
 
-        // Cold: nothing cached yet.
         assert!(read_cached_versions(home, Channel::Beta).is_none());
 
         let entries = vec![
@@ -1732,7 +1446,6 @@ mod tests {
         assert_eq!(back[0].tag, "v0.0.5-rc.1");
         assert!(back[0].prerelease);
 
-        // Per-channel isolation: the stable cache is a separate file, untouched.
         assert!(read_cached_versions(home, Channel::Stable).is_none());
     }
 
@@ -1740,33 +1453,27 @@ mod tests {
     fn within_ttl_fresh_stale_and_future_skew() {
         use std::time::{Duration, SystemTime};
         let now = SystemTime::now();
-        // Fresh: modified 10s ago, TTL 300s.
         assert!(within_ttl(
             now - Duration::from_secs(10),
             now,
             VERSIONS_CACHE_TTL_SECS
         ));
-        // Stale: modified past the TTL.
         assert!(!within_ttl(
             now - Duration::from_secs(VERSIONS_CACHE_TTL_SECS + 1),
             now,
             VERSIONS_CACHE_TTL_SECS
         ));
-        // Boundary: exactly at TTL still counts as fresh (<=).
         assert!(within_ttl(
             now - Duration::from_secs(VERSIONS_CACHE_TTL_SECS),
             now,
             VERSIONS_CACHE_TTL_SECS
         ));
-        // Future mtime (clock skew) beyond TTL → treated as stale, not trusted.
         assert!(!within_ttl(
             now + Duration::from_secs(VERSIONS_CACHE_TTL_SECS + 1),
             now,
             VERSIONS_CACHE_TTL_SECS
         ));
     }
-
-    // ── cached sha256 write + path ────────────────────────────────────────────
 
     #[test]
     fn write_cached_sha256_creates_file_at_expected_path() {
@@ -1778,8 +1485,6 @@ mod tests {
         assert_eq!(path, expected);
         assert_eq!(std::fs::read(&path).unwrap(), b"deadbeef  orca\n");
     }
-
-    // ── verify_on_disk size guard (no exec needed) ────────────────────────────
 
     #[test]
     fn verify_on_disk_size_mismatch_bails() {
@@ -1800,8 +1505,6 @@ mod tests {
 
     #[test]
     fn verify_on_disk_hash_mismatch_bails() {
-        // Same length as expected bytes so we get past the size check and hit
-        // the sha256 comparison.
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let path = tmp.path().join("blob");
         std::fs::write(&path, b"AAAAA").expect("write");
@@ -1809,15 +1512,11 @@ mod tests {
         assert!(err.to_string().contains("sha256 mismatch"), "{err}");
     }
 
-    // ── build_target accessor ─────────────────────────────────────────────────
-
     #[test]
     fn build_target_is_nonempty() {
         assert!(!build_target().is_empty());
         assert_eq!(build_target(), BUILD_TARGET);
     }
-
-    // ── asset-name construction (more targets) ────────────────────────────────
 
     #[test]
     fn versioned_asset_name_embeds_version_and_target() {
@@ -1836,8 +1535,6 @@ mod tests {
         );
     }
 
-    // ── select_asset: versioned present, legacy absent ────────────────────────
-
     #[test]
     fn select_asset_versioned_only_resolves() {
         let t = "aarch64-apple-darwin";
@@ -1850,12 +1547,9 @@ mod tests {
     #[test]
     fn select_asset_ignores_wrong_version_versioned_name() {
         let t = "x86_64-unknown-linux-gnu";
-        // Only a differently-versioned asset present, no legacy → no match.
         let assets = vec![asset(&versioned_asset_name("0.0.3", t), "u")];
         assert!(select_asset(&assets, APP_NAME, "0.0.4", t).is_none());
     }
-
-    // ── VersionEntry serde/default ────────────────────────────────────────────
 
     #[test]
     fn version_entry_default_is_empty() {
@@ -1876,21 +1570,16 @@ mod tests {
         let back: VersionEntry = serde_json::from_str(&s).unwrap();
         assert_eq!(back.tag, "v0.0.4");
         assert_eq!(back.published_at.as_deref(), Some("2026-01-01T00:00:00Z"));
-        // is_current is gone from the wire — callers compare tag to
-        // current_version themselves.
         assert!(!s.contains("is_current"));
     }
 
     #[test]
     fn version_entry_fills_defaults_from_partial_json() {
-        // #[serde(default)] on the struct means absent fields default.
         let e: VersionEntry = serde_json::from_str(r#"{"tag":"v1.0.0"}"#).unwrap();
         assert_eq!(e.tag, "v1.0.0");
         assert!(!e.prerelease);
         assert!(e.published_at.is_none());
     }
-
-    // ── ReleaseMeta prerelease parsing ────────────────────────────────────────
 
     #[test]
     fn release_meta_parses_prerelease_true() {
@@ -1902,8 +1591,6 @@ mod tests {
         assert_eq!(m.published_at.as_deref(), Some("2026-02-02T00:00:00Z"));
     }
 
-    // ── pick_best_release: equal tags, single element ─────────────────────────
-
     #[test]
     fn pick_best_release_single_accepted_release() {
         let releases = vec![release("v0.0.4", vec![])];
@@ -1913,7 +1600,6 @@ mod tests {
 
     #[test]
     fn pick_best_release_handles_v_prefix_and_bare_equally() {
-        // Both accepted on Rc; newest wins regardless of `v` prefix presence.
         let releases = vec![
             release("0.0.4-rc.1", vec![]),
             release("v0.0.4-rc.2", vec![]),
@@ -1921,8 +1607,6 @@ mod tests {
         let best = pick_best_release(releases, Channel::Beta).expect("some");
         assert_eq!(best.tag_name, "v0.0.4-rc.2");
     }
-
-    // ── read_pending_restart edge cases ───────────────────────────────────────
 
     #[test]
     fn read_pending_restart_none_when_marker_absent() {
@@ -1966,11 +1650,8 @@ mod tests {
         let body = std::fs::read_to_string(tmp.path().join("pending_restart")).unwrap();
         let mut lines = body.lines();
         assert_eq!(lines.next(), Some("9.9.9"));
-        // Second line parses as a plausible unix timestamp.
         assert!(lines.next().unwrap().parse::<u64>().unwrap() > 1_600_000_000);
     }
-
-    // ── prune_check_cache: keeps fresh, drops stale ───────────────────────────
 
     #[test]
     fn prune_check_cache_keeps_fresh_and_drops_stale() {
@@ -2003,11 +1684,8 @@ mod tests {
     fn prune_check_cache_no_dir_is_noop() {
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let home = tmp.path();
-        // Cache dir never created — prune must not panic.
         prune_check_cache_in(home);
     }
-
-    // ── cached_sha256_path naming ─────────────────────────────────────────────
 
     #[test]
     fn cached_sha256_path_uses_version_filename() {
@@ -2020,11 +1698,6 @@ mod tests {
         );
     }
 
-    /// A cached sha256 whose mtime is in the future by more than the TTL
-    /// (clock skew, a stray `touch -d` into the future) used to be skipped
-    /// forever because `duration_since` returned Err and the loop did
-    /// `continue`. The future-mtime fix treats the skew as the file's age,
-    /// so an entry beyond the TTL is pruned regardless of clock direction.
     #[test]
     fn prune_check_cache_removes_future_mtime_past_ttl() {
         let tmp = tempfile::TempDir::new().expect("tempdir");
@@ -2035,7 +1708,6 @@ mod tests {
         let target = dir.join("0.0.99.sha256");
         std::fs::write(&target, b"deadbeef").expect("write cache file");
 
-        // Push the mtime well past the TTL into the future.
         let future = std::time::SystemTime::now()
             + std::time::Duration::from_secs(CHECK_CACHE_TTL_SECS + 86_400);
         std::fs::File::options()
@@ -2053,14 +1725,6 @@ mod tests {
             "future-mtime entry past TTL should be pruned"
         );
     }
-
-    // ── verify_on_disk: full success + exec-branch failures ───────────────────
-    //
-    // These drive the exec (`<path> --version`) branch that the size/hash-only
-    // tests above never reach. On unix we can write a tiny shell script whose
-    // bytes ARE the "installed binary" — size + sha256 match trivially, and the
-    // script stands in for the real `--version` output. Guarded to unix because
-    // the shebang + exec-bit mechanism is POSIX-only.
 
     #[cfg(unix)]
     fn write_exec(dir: &std::path::Path, name: &str, body: &[u8]) -> PathBuf {
@@ -2160,8 +1824,6 @@ mod tests {
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let script = b"#!/bin/sh\necho 'orca 0.0.1'\n";
         let path = write_exec(tmp.path(), "orca-fake", script);
-        // Same bytes on disk and expected → size + sha256 pass; script prints a
-        // string containing the version → exec check passes.
         verify_on_disk(&path, script, "0.0.1").expect("verify should pass");
     }
 
@@ -2185,8 +1847,6 @@ mod tests {
         assert!(err.to_string().contains("expected to contain"), "{err}");
     }
 
-    // ── current_binary_path ───────────────────────────────────────────────────
-
     #[test]
     fn current_binary_path_resolves_to_existing_file() {
         let p = current_binary_path().expect("current exe resolvable in test");
@@ -2196,8 +1856,6 @@ mod tests {
             p.display()
         );
     }
-
-    // ── same_file (linux dev/CI only) ─────────────────────────────────────────
 
     #[cfg(all(unix, target_os = "linux"))]
     #[test]
@@ -2222,26 +1880,19 @@ mod tests {
         let b = tmp.path().join("b");
         std::fs::write(&a, b"x").expect("write a");
         std::fs::write(&b, b"x").expect("write b");
-        // Same contents, different inodes → not the same file.
         assert!(!same_file(&a, &b));
     }
-
-    // ── restart_command shape (platform-agnostic invariants) ──────────────────
 
     #[test]
     fn restart_command_returns_nonempty_method_and_command() {
         let (method, cmd) = restart_command(12_345);
         assert!(!method.is_empty(), "method label must be set");
         assert!(!cmd.is_empty(), "restart command must be set");
-        // Every platform's fallback path (and linux/other) targets this pid via
-        // a self-SIGTERM; macOS embeds it in the `else` branch of its script.
         assert!(
             cmd.contains("12345"),
             "restart command should reference the pid: {cmd}"
         );
     }
-
-    // ── restart_command: distinct pids produce distinct commands ──────────────
 
     #[test]
     fn restart_command_embeds_the_given_pid() {
@@ -2265,8 +1916,6 @@ mod tests {
         );
     }
 
-    // ── verify_sha256 additional branches ─────────────────────────────────────
-
     #[test]
     fn verify_sha256_empty_expected_is_mismatch() {
         let err = verify_sha256(b"data", "").unwrap_err();
@@ -2275,7 +1924,6 @@ mod tests {
 
     #[test]
     fn verify_sha256_matches_empty_input_hash() {
-        // sha256 of the empty byte string.
         verify_sha256(
             b"",
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
@@ -2283,15 +1931,11 @@ mod tests {
         .unwrap();
     }
 
-    // ── require_checksum_url message embeds the version ────────────────────────
-
     #[test]
     fn require_checksum_url_error_names_the_version() {
         let err = require_checksum_url("1.2.3", "").unwrap_err();
         assert!(err.to_string().contains("v1.2.3"), "{err}");
     }
-
-    // ── pick_best_release: Beta channel accepts a lone stable ──────────────────
 
     #[test]
     fn pick_best_release_beta_accepts_lone_stable() {
@@ -2299,8 +1943,6 @@ mod tests {
         let best = pick_best_release(releases, Channel::Beta).expect("stable accepted on beta");
         assert_eq!(best.tag_name, "v0.0.9");
     }
-
-    // ── select_checksum_url picks the exact match among several ────────────────
 
     #[test]
     fn select_checksum_url_selects_exact_among_many() {
@@ -2315,8 +1957,6 @@ mod tests {
         );
     }
 
-    // ── write_cached_sha256 overwrites an existing entry ──────────────────────
-
     #[test]
     fn write_cached_sha256_overwrites_existing_entry() {
         let tmp = tempfile::TempDir::new().expect("tempdir");
@@ -2326,8 +1966,6 @@ mod tests {
         assert_eq!(p1, p2, "same version → same path");
         assert_eq!(std::fs::read(&p2).unwrap(), b"bbbb  orca\n");
     }
-
-    // ── read_pending_restart ignores trailing lines beyond the two it needs ───
 
     #[test]
     fn read_pending_restart_ignores_extra_trailing_lines() {
@@ -2346,8 +1984,6 @@ mod tests {
         assert_eq!(target, "0.0.77");
     }
 
-    // ── UpdateInfo is a plain data carrier ────────────────────────────────────
-
     #[test]
     fn update_info_holds_its_fields() {
         let info = UpdateInfo {
@@ -2358,17 +1994,8 @@ mod tests {
         assert_eq!(info.version, "0.0.4");
         assert_eq!(info.asset_url, "https://api/asset");
         assert_eq!(info.checksum_url, "https://api/asset.sha256");
-        // The require-guard passes for its (non-empty) checksum URL.
         require_checksum_url(&info.version, &info.checksum_url).unwrap();
     }
-
-    // ── resolve_github_token: db secret vs env fallback ───────────────────────
-    //
-    // `resolve_github_token` prefers the inline `github_token` secret in the
-    // canonical db and falls back to `$GITHUB_TOKEN`. Point the canonical store
-    // at a fresh temp db via `$ORCA_DB_PATH` (open_default honors it) so the
-    // three branches — secret present, env fallback, neither — are exercised
-    // against a real (unencrypted) db with no ambient secret.
 
     #[test]
     fn resolve_github_token_prefers_db_secret_over_env() {
@@ -2401,7 +2028,6 @@ mod tests {
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let dbp = tmp.path().join("orca.db");
         db::with_thread_db_path(&dbp, || {
-            // Materialize an empty schema (no github_token secret row).
             db::open_default().expect("open temp canonical db");
             assert_eq!(
                 resolve_github_token_from(Some("env-only-token".to_owned())),
@@ -2427,8 +2053,6 @@ mod tests {
 
     #[test]
     fn resolve_github_token_ignores_empty_db_secret_and_uses_env() {
-        // An inline secret row whose value is the empty string must NOT satisfy
-        // the `!v.is_empty()` guard — the resolver falls through to the env var.
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let dbp = tmp.path().join("orca.db");
         db::with_thread_db_path(&dbp, || {
@@ -2453,31 +2077,20 @@ mod tests {
         });
     }
 
-    // ── is_unraid: reads /etc/os-release, false on ordinary hosts ──────────────
-
     #[cfg(target_os = "linux")]
     #[test]
     fn is_unraid_false_on_non_unraid_host() {
-        // CI/dev linux hosts are not Unraid — /etc/os-release lacks the
-        // `ID=unraid-os` marker (or the file is absent), so the guard is false.
         assert!(
             !is_unraid(),
             "non-unraid host must report is_unraid()==false"
         );
     }
 
-    // ── github_get / download_asset (mocked HTTP) ─────────────────────────────
     mod http {
         use super::*;
         use wiremock::matchers::{header, header_exists, method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
-        /// `apply_update` localizes asset origins against the process DB's
-        /// release-source setting (#452). Pin a fresh empty DB so it resolves the
-        /// compiled-in GitHub default — a no-op localize — and leaves these
-        /// mock-server URLs intact regardless of the developer's ambient orca
-        /// config (a daemon pointed at a Gitea source would otherwise rewrite the
-        /// mock origin and break these hermetic HTTP tests).
         async fn apply_update_isolated(info: &UpdateInfo) -> Result<()> {
             let tmp = tempfile::tempdir().expect("tempdir");
             db::with_db_path(
@@ -2496,7 +2109,7 @@ mod tests {
                 .respond_with(ResponseTemplate::new(200).set_body_string("{\"ok\":true}"))
                 .mount(&server)
                 .await;
-            let client = utils::http::Client::new();
+            let client = net::http::Client::new();
             let resp = github_get(
                 &client,
                 format!("{}/releases/latest", server.uri()),
@@ -2522,7 +2135,7 @@ mod tests {
                 .respond_with(ResponseTemplate::new(401).set_body_string("bad creds"))
                 .mount(&server)
                 .await;
-            let client = utils::http::Client::new();
+            let client = net::http::Client::new();
             let resp = github_get(
                 &client,
                 format!("{}/releases/latest", server.uri()),
@@ -2536,16 +2149,13 @@ mod tests {
 
         #[tokio::test]
         async fn github_get_does_not_retry_when_no_token() {
-            // With an empty token the request goes out unauthenticated; a 403
-            // must surface as a hard error (there is no token to drop for a
-            // retry), NOT be swallowed into a second anonymous attempt.
             let server = MockServer::start().await;
             Mock::given(method("GET"))
                 .and(path("/releases/latest"))
                 .respond_with(ResponseTemplate::new(403).set_body_string("rate limited"))
                 .mount(&server)
                 .await;
-            let client = utils::http::Client::new();
+            let client = net::http::Client::new();
             let err = github_get(
                 &client,
                 format!("{}/releases/latest", server.uri()),
@@ -2555,21 +2165,20 @@ mod tests {
             .await
             .expect_err("403 with no token is a hard error");
             assert!(
-                matches!(err, utils::http::HttpError::Status { status: 403, .. }),
+                matches!(err, net::http::HttpError::Status { status: 403, .. }),
                 "expected Status(403), got {err:?}"
             );
         }
 
         #[tokio::test]
         async fn github_get_propagates_non_auth_status_error() {
-            // A 404 is not an auth failure → returned verbatim, no retry.
             let server = MockServer::start().await;
             Mock::given(method("GET"))
                 .and(path("/releases/latest"))
                 .respond_with(ResponseTemplate::new(404).set_body_string("not found"))
                 .mount(&server)
                 .await;
-            let client = utils::http::Client::new();
+            let client = net::http::Client::new();
             let err = github_get(
                 &client,
                 format!("{}/releases/latest", server.uri()),
@@ -2579,7 +2188,7 @@ mod tests {
             .await
             .expect_err("404 must propagate as an error");
             assert!(
-                matches!(err, utils::http::HttpError::Status { status: 404, .. }),
+                matches!(err, net::http::HttpError::Status { status: 404, .. }),
                 "expected Status(404), got {err:?}"
             );
         }
@@ -2594,7 +2203,7 @@ mod tests {
                 .respond_with(ResponseTemplate::new(200).set_body_bytes(b"BINARYBYTES".to_vec()))
                 .mount(&server)
                 .await;
-            let client = utils::http::Client::new();
+            let client = net::http::Client::new();
             let body = download_asset(&client, &format!("{}/asset/1", server.uri()), "tok")
                 .await
                 .expect("authed download should return the bytes");
@@ -2603,15 +2212,13 @@ mod tests {
 
         #[tokio::test]
         async fn download_asset_works_without_token() {
-            // No token → no Authorization header, but the anonymous download
-            // still returns the asset bytes (public-repo path).
             let server = MockServer::start().await;
             Mock::given(method("GET"))
                 .and(path("/asset/anon"))
                 .respond_with(ResponseTemplate::new(200).set_body_bytes(b"ANON".to_vec()))
                 .mount(&server)
                 .await;
-            let client = utils::http::Client::new();
+            let client = net::http::Client::new();
             let body = download_asset(&client, &format!("{}/asset/anon", server.uri()), "")
                 .await
                 .expect("anonymous download should return the bytes");
@@ -2620,8 +2227,6 @@ mod tests {
 
         #[tokio::test]
         async fn apply_update_refuses_empty_checksum_url() {
-            // No network at all: the empty checksum URL trips the
-            // require_checksum_url guard before any download is attempted.
             let info = UpdateInfo {
                 version: "0.0.9".into(),
                 asset_url: "http://127.0.0.1:1/asset".into(),
@@ -2638,9 +2243,6 @@ mod tests {
 
         #[tokio::test]
         async fn apply_update_bails_on_empty_checksum_file() {
-            // The checksum asset downloads but its body is whitespace-only, so
-            // the first token is absent → "checksum file empty" before the
-            // binary is ever fetched or swapped.
             let server = MockServer::start().await;
             Mock::given(method("GET"))
                 .and(path("/cs"))
@@ -2663,10 +2265,6 @@ mod tests {
 
         #[tokio::test]
         async fn apply_update_bails_on_checksum_mismatch_before_swap() {
-            // Both assets download, but the binary's sha256 does not match the
-            // advertised hash → verify_sha256 fails and apply_update returns an
-            // error WITHOUT reaching apply_binary (which would swap the running
-            // test binary). This exercises the download+verify orchestration.
             let server = MockServer::start().await;
             Mock::given(method("GET"))
                 .and(path("/cs"))
@@ -2698,8 +2296,6 @@ mod tests {
 
         #[tokio::test]
         async fn apply_update_propagates_checksum_download_failure() {
-            // The checksum asset URL 500s → the download error surfaces and the
-            // update aborts (nothing is swapped).
             let server = MockServer::start().await;
             Mock::given(method("GET"))
                 .and(path("/cs"))
@@ -2722,12 +2318,6 @@ mod tests {
 
         #[tokio::test]
         async fn apply_update_propagates_binary_download_failure_after_valid_checksum() {
-            // The checksum asset downloads cleanly and yields a non-empty token,
-            // so we get PAST the empty-checksum guard — but the binary asset URL
-            // 500s. The binary-download error surfaces and the update aborts
-            // before any verify/swap. Exercises the second `download_asset` call
-            // in `apply_update`'s orchestration (the checksum-first branch tests
-            // never reach it).
             let server = MockServer::start().await;
             Mock::given(method("GET"))
                 .and(path("/cs"))
@@ -2763,7 +2353,7 @@ mod tests {
                 .respond_with(ResponseTemplate::new(500).set_body_string("boom"))
                 .mount(&server)
                 .await;
-            let client = utils::http::Client::new();
+            let client = net::http::Client::new();
             let err = download_asset(&client, &format!("{}/asset/broken", server.uri()), "tok")
                 .await
                 .expect_err("a 500 must surface as a download error");
@@ -2774,9 +2364,6 @@ mod tests {
         }
     }
 
-    // Regression for #489: a Gitea-shaped release body emits asset download URLs
-    // only under `browser_download_url` (no bare `url`), so the release struct
-    // must map it via serde rename — not a GitHub-only `url` field.
     #[test]
     fn deserializes_gitea_release_asset_browser_download_url() {
         let body = r#"{"tag_name":"v0.2.1-rc.1","assets":[{"name":"orca-x86_64-unknown-linux-musl","browser_download_url":"http://10.0.0.20:3000/argyle-labs/orca/releases/download/v0.2.1-rc.1/orca-x86_64-unknown-linux-musl"}]}"#;
@@ -2788,8 +2375,6 @@ mod tests {
         );
     }
 
-    // A GitHub body carries BOTH the API `url` and `browser_download_url`; the
-    // struct must pick the direct-download `browser_download_url`.
     #[test]
     fn deserializes_github_release_prefers_browser_download_url() {
         let body = r#"{"tag_name":"v0.2.1-rc.1","assets":[{"name":"orca-x86_64-apple-darwin","url":"https://api.example.com/repos/argyle-labs/orca/releases/assets/1","browser_download_url":"https://github.example.com/argyle-labs/orca/releases/download/v0.2.1-rc.1/orca-x86_64-apple-darwin"}]}"#;

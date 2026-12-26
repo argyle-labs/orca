@@ -1,0 +1,19 @@
+[package]
+name = "orca-scrub"
+version.workspace = true
+publish = ["gitea"]
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "scrub"
+path = "src/lib.rs"
+
+[dependencies]
+utils = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+regex-lite = { workspace = true }
+
+[lints]
+workspace = true

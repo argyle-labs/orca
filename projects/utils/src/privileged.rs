@@ -24,23 +24,14 @@ pub trait PrivilegedExec: Send + Sync {
     fn exec(&self, call: PrivilegedCall) -> PrivilegedFuture;
 }
 
-/// Bounded so a hung `pct exec` never piles up in D-state and starves the host watchdog.
 pub const LXC_EXEC_TIMEOUT: Duration = Duration::from_mins(5);
 pub const LXC_EXEC_HELPER_GRACE: Duration = Duration::from_secs(30);
 pub const LXC_EXEC_HELPER_TIMEOUT: Duration =
     Duration::from_secs(LXC_EXEC_TIMEOUT.as_secs() + LXC_EXEC_HELPER_GRACE.as_secs());
 pub const PLUGIN_OP_TIMEOUT: Duration = Duration::from_mins(30);
-/// Outlasts the root side's [`PLUGIN_OP_TIMEOUT`] so the caller never kills a run root still allows.
 pub const PLUGIN_APPLY_TIMEOUT: Duration = Duration::from_secs(PLUGIN_OP_TIMEOUT.as_secs() + 60);
 pub const PLUGIN_HELPER_TIMEOUT: Duration = Duration::from_mins(5);
 
-/// Declares a (root-side, caller-side) timeout pair in one place and folds it
-/// into [`TIMEOUT_PAIRS`] at the same time, so a new pair can never be added
-/// to one without the other — unlike `LXC_EXEC_HELPER_TIMEOUT`/`PLUGIN_APPLY_TIMEOUT`
-/// above, whose root<caller relationship is enforced structurally by their own
-/// definitions, every pair declared here is two independently chosen numbers
-/// that only a test can police. See `every_root_timeout_is_declared_through_the_macro`
-/// and `caller_timeouts_outlast_the_root_side_limits`.
 macro_rules! privileged_timeouts {
     ($( $root:ident / $caller:ident => $op:literal, root = $root_v:expr, caller = $caller_v:expr; )+) => {
         $(
@@ -68,21 +59,10 @@ privileged_timeouts! {
         "unit-migrate", root = Duration::from_secs(100), caller = Duration::from_mins(2);
 }
 
-/// How long a timed-out helper gets after SIGTERM (which sudo relays) before SIGKILL.
 pub const TERM_GRACE: Duration = Duration::from_secs(10);
 
-/// Last byte a privileged helper writes to stdout, right after it has
-/// produced its real result and before the process begins teardown. Lets the
-/// caller (`run_child`) tell "the op genuinely finished right at the deadline"
-/// apart from "the op was still working when we killed it" — a distinction a
-/// bare process exit status can't make, since SIGTERM and natural completion
-/// can race at the same instant. Stripped from `PrivilegedOutput::stdout`
-/// before it ever reaches a caller, so the wire format callers parse
-/// (`serde_json::from_slice`) never sees it.
 const DONE_MARKER: u8 = 0x04;
 
-/// Called by every `orca admin <op>` handler right after it has produced its
-/// result, so [`run_child`] can tell a genuine finish from a kill mid-flight.
 pub fn mark_done() -> std::io::Result<()> {
     use std::io::Write;
     let mut out = std::io::stdout();
@@ -378,26 +358,12 @@ async fn run_child(
 
     let status = match tokio::time::timeout(timeout, child.wait()).await {
         Ok(status) => status?,
-        // The timer and the child's real exit can become ready in the same
-        // instant — `tokio::time::timeout` then picks a branch essentially at
-        // random, so `Err` here does NOT mean the child is still running.
-        // `try_wait` catches the case where it had, in fact, already exited.
         Err(_) => {
             if let Some(status) = child.try_wait()? {
                 status
             } else {
-                // Reaps the child one way or another (SIGTERM, then SIGKILL
-                // after TERM_GRACE) — its exit status is ignored for the
-                // marker case below: a process killed by a signal always
-                // reports `success() == false`, even when it had already
-                // written its real result and marker and was merely slow to
-                // actually exit.
                 let _reaped = terminate(&mut child, TERM_GRACE).await?;
                 let mut out_so_far = stdout.await.unwrap_or_default();
-                // The helper writes `DONE_MARKER` only after producing its
-                // real result, so finding it means the op genuinely finished
-                // right at the deadline and was killed only on its way out —
-                // not mid-operation. Report that as success, not a timeout.
                 if out_so_far.last() == Some(&DONE_MARKER) {
                     out_so_far.pop();
                     return Ok(PrivilegedOutput {
@@ -722,11 +688,6 @@ mod tests {
 
     #[test]
     fn every_root_timeout_is_declared_through_the_macro_not_bare() {
-        // `privileged_timeouts!` is the only place a `ROOT_*_TIMEOUT` may be
-        // declared — it folds every pair into `TIMEOUT_PAIRS` by construction,
-        // so `caller_timeouts_outlast_the_root_side_limits` can't miss one. A
-        // bare `pub const ROOT_...` added outside the macro would skip that
-        // check silently; this scan catches it.
         let src = include_str!("privileged.rs");
         for line in src.lines() {
             let line = line.trim();
@@ -788,12 +749,6 @@ mod tests {
         assert_eq!(out.stdout, b"ok");
     }
 
-    /// The exact race N1 guards against: the op finishes and writes its
-    /// `DONE_MARKER` right as the caller's deadline elapses, then the process
-    /// is slow to actually exit afterward. Deterministic (no timing margin to
-    /// get unlucky on): the marker arrives well before the timeout fires, and
-    /// the process is only reaped afterward, by `terminate`, exercising the
-    /// exact path the fix adds — checking the marker even after a kill.
     #[tokio::test]
     async fn a_child_that_wrote_its_done_marker_before_being_terminated_is_success() {
         let script = format!("printf ok; printf '\\{DONE_MARKER:03o}'; sleep 5");

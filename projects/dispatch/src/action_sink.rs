@@ -2,23 +2,18 @@
     clippy::disallowed_types,
     reason = "the action sink rewrites a dispatched tool's raw JSON output"
 )]
-//! Where a call's manual steps go to become pending action items. Core installs
-//! one sink at startup; until then calls pass through untouched.
 
 use std::sync::OnceLock;
 
 use serde_json::Value;
 
 pub trait ActionSink: Send + Sync {
-    /// A call failed with manual steps: persist them and stamp `action_id`.
     fn blocked(
         &self,
         tool: &str,
         caller: Option<&contract::CallerIdentity>,
         err: &mut contract::OrcaError,
     );
-    /// A call succeeded with follow-up steps under
-    /// [`contract::ACTION_REQUIRED_FIELD`]: persist them and stamp `actionId`.
     fn follow_up(&self, tool: &str, caller: Option<&contract::CallerIdentity>, out: &mut Value);
 }
 

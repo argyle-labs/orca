@@ -1,10 +1,3 @@
-//! Host-brokered WebSocket sessions behind the `ws.*` capabilities.
-//!
-//! The daemon owns the socket and TLS; a plugin holds only a session id. Each
-//! session is a task on the capability runtime that relays outbound commands
-//! and queues inbound messages for `ws.recv`. Sessions are keyed by the owning
-//! plugin's principal, so a plugin can never reach another plugin's session.
-
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -12,6 +5,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
+use net::http::redact_url;
 use plugin_toolkit::abi::{WsChunk, WsClose, WsOpen, WsPayload, WsRecv, WsSend};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
@@ -23,16 +17,13 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::protocol::{CloseFrame, WebSocketConfig};
 use tokio_tungstenite::tungstenite::{Bytes, Message};
 use tokio_tungstenite::{WebSocketStream, client_async_with_config};
-use utils::http::redact_url;
 
 use crate::capability::{cap_runtime, run_on_cap_runtime};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Longest one `ws.*` call may block the plugin's invoke thread.
 const MAX_WAIT: Duration = Duration::from_secs(30);
 
-/// A peer that stops reading for this long ends the session.
 #[cfg(not(test))]
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 #[cfg(test)]
@@ -45,22 +36,14 @@ const INSECURE_RECHECK: Duration = Duration::from_secs(2);
 #[cfg(test)]
 const INSECURE_RECHECK: Duration = Duration::from_millis(50);
 
-/// Inbound messages / bytes a plugin may leave unread before its session is
-/// dropped, bounding host memory without ever stalling the socket pump. The
-/// byte bound grows to two max-size messages for sessions that raise the cap.
 const MAX_BACKLOG: usize = 1024;
 const MAX_BACKLOG_BYTES: usize = 8 << 20;
 
-/// Largest inbound message (and frame: some peers, e.g. Home Assistant, send
-/// multi-MiB replies as one unfragmented frame) unless the plugin asks for more.
 const DEFAULT_MESSAGE: usize = 1 << 20;
 const MAX_MESSAGE: usize = 16 << 20;
 
 const MAX_SESSIONS: usize = 16;
 
-/// Unread bytes one plugin's sessions may hold together, and all plugins'
-/// sessions daemon-wide. A session whose message would overrun either is
-/// dropped; an open that cannot fit two max-size messages is refused.
 #[cfg(not(test))]
 const PLUGIN_BUDGET: usize = 64 << 20;
 #[cfg(test)]
@@ -69,14 +52,10 @@ const DAEMON_BUDGET: usize = 256 << 20;
 
 static DAEMON_USED: AtomicUsize = AtomicUsize::new(0);
 
-/// Close codes a plugin may send (RFC 6455 §7.4; 1004-1006 and 1015 are
-/// reserved for the endpoint, never sent on the wire).
 const fn valid_close_code(code: u16) -> bool {
     matches!(code, 1000..=1003 | 1007..=1014 | 3000..=4999)
 }
 
-/// Handshake headers the host owns: the WebSocket upgrade itself and
-/// hop-by-hop headers.
 const RESERVED_HEADERS: &[&str] = &[
     "host",
     "upgrade",
@@ -121,8 +100,6 @@ impl Backlog {
         }
     }
 
-    /// Account one queued message; false once any bound is exceeded. Bytes
-    /// stay charged until popped or the backlog drops.
     fn push(&self, len: usize) -> bool {
         let count = self.count.fetch_add(1, Ordering::Relaxed) + 1;
         let bytes = self.bytes.fetch_add(len, Ordering::Relaxed) + len;
@@ -177,8 +154,6 @@ struct Session {
     insecure_url: Option<String>,
 }
 
-/// One plugin's sessions. Ids are per plugin, so an id names nothing outside
-/// its owner.
 #[derive(Default)]
 struct Owned {
     next: u64,
@@ -208,8 +183,6 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// Run `f` with `ws.*` waits on this thread capped at `deadline`, the
-/// enclosing invoke's ceiling.
 pub(crate) fn with_invoke_deadline<R>(deadline: Instant, f: impl FnOnce() -> R) -> R {
     struct Restore(Option<Instant>);
     impl Drop for Restore {
@@ -221,7 +194,6 @@ pub(crate) fn with_invoke_deadline<R>(deadline: Instant, f: impl FnOnce() -> R) 
     f()
 }
 
-/// The enclosing invoke's ceiling on this thread, if one is running.
 pub(crate) fn invoke_deadline() -> Option<Instant> {
     INVOKE_DEADLINE.get()
 }
@@ -245,7 +217,6 @@ fn session_limit(principal: &str) -> anyhow::Error {
     anyhow!("ws.open: plugin '{principal}' already holds {MAX_SESSIONS} sessions; close one first")
 }
 
-/// Open a WebSocket for `principal` and register its session.
 pub(crate) fn open(mut req: WsOpen, principal: &str) -> Result<WsChunk> {
     req.insecure = crate::tls_policy::effective_insecure(principal, &req.url, req.insecure)?;
     let max_message = message_limit(req.max_message_bytes);
@@ -343,8 +314,6 @@ async fn revoke_when_unmarked(
     }
 }
 
-/// Next inbound message; `None` once the peer closed cleanly. A dropped
-/// connection is an error. Either ends the session.
 pub(crate) fn recv(req: WsRecv, principal: &str) -> Result<Option<WsChunk>> {
     recheck_insecure(principal, req.session, "ws.recv")?;
     let (inbound, backlog) = with_session(principal, req.session, "ws.recv", |s| {
@@ -395,7 +364,6 @@ pub(crate) fn send(req: WsSend, principal: &str) -> Result<()> {
         Ok(Err(_)) => Err(closed()),
         Ok(Ok(result)) => result,
     };
-    // The pump closes its command queue when the send ended the session.
     if result.is_err() && cmds.is_closed() {
         remove(principal, req.session);
     }
@@ -421,15 +389,12 @@ pub(crate) fn close(req: WsClose, principal: &str) -> Result<()> {
     Ok(())
 }
 
-/// Drop every session `principal` holds; called when its process exits.
 pub(crate) fn drop_sessions(principal: &str) {
     let Some(owned) = table().remove(principal) else {
         return;
     };
     for (_, session) in owned.sessions {
         let Session { cmds, mut pump, .. } = session;
-        // A dropped command queue makes the pump send a close frame; abort it
-        // if that does not finish in time.
         drop(cmds);
         match cap_runtime() {
             Ok(rt) => {
@@ -465,7 +430,6 @@ impl IdleSession {
     }
 }
 
-/// Register a session with no socket behind it.
 #[cfg(test)]
 pub(crate) fn insert_idle_session(principal: &str) -> IdleSession {
     let (cmds, cmd_rx) = mpsc::unbounded_channel();
@@ -570,11 +534,9 @@ async fn connect(req: WsOpen, max_message: usize) -> Result<WebSocketStream<Box<
     Ok(ws)
 }
 
-/// The same trust policy as `utils::http`: platform roots, or no verification
-/// when the plugin asked for `insecure`.
 fn tls_config(insecure: bool) -> Result<Arc<rustls::ClientConfig>> {
     use rustls_platform_verifier::BuilderVerifierExt;
-    let builder = utils::tls::client_config(utils::tls::TlsVersions::Tls12And13)
+    let builder = tls::client_config(tls::TlsVersions::Tls12And13)
         .map_err(|e| anyhow!("ws.open: TLS versions: {e}"))?;
     let config = if insecure {
         builder
@@ -629,7 +591,7 @@ impl rustls::client::danger::ServerCertVerifier for AcceptAnyCert {
 }
 
 fn signature_algorithms() -> rustls::crypto::WebPkiSupportedAlgorithms {
-    utils::tls::crypto_provider().signature_verification_algorithms
+    tls::crypto_provider().signature_verification_algorithms
 }
 
 enum Flow {
@@ -738,20 +700,13 @@ mod tests {
 
     #[derive(Clone, Copy)]
     enum Peer {
-        /// Echo text/binary; report the close code the client sends.
         Echo,
-        /// Drop the TCP connection without a close handshake on first message.
         Vanish,
-        /// Send one text message, then a clean close.
         GreetThenClose,
-        /// Send `count` binary messages of `size` bytes, then idle.
         Flood { count: usize, size: usize },
-        /// Complete the handshake, then never read.
         Stall,
     }
 
-    /// WebSocket server on loopback accepting any number of connections. The
-    /// receiver yields the close code each client sent, if any.
     fn serve(peer: Peer, tls: bool) -> (String, std::sync::mpsc::Receiver<Option<u16>>) {
         serve_with(peer, tls.then(|| tls_acceptor(false)))
     }
@@ -818,21 +773,21 @@ mod tests {
     }
 
     fn tls_acceptor(impostor: bool) -> tokio_rustls::TlsAcceptor {
-        utils::tls::ensure_crypto_provider();
-        let (cert, cert_key) = utils::pki::self_signed_cert(vec!["localhost".into()]).unwrap();
+        tls::ensure_crypto_provider();
+        let (cert, cert_key) = pki::self_signed_cert(vec!["localhost".into()]).unwrap();
         let signing_key = if impostor {
-            utils::pki::KeyPair::generate_p256().unwrap()
+            pki::KeyPair::generate_p256().unwrap()
         } else {
             cert_key
         };
         let key = rustls::pki_types::PrivateKeyDer::try_from(signing_key.serialize_der().to_vec())
             .unwrap();
-        let signer = utils::tls::crypto_provider()
+        let signer = tls::crypto_provider()
             .key_provider
             .load_private_key(key)
             .unwrap();
         let ck = rustls::sign::CertifiedKey::new(vec![cert], signer);
-        let config = utils::tls::server_config(utils::tls::TlsVersions::Tls12And13)
+        let config = tls::server_config(tls::TlsVersions::Tls12And13)
             .unwrap()
             .with_no_client_auth()
             .with_cert_resolver(Arc::new(FixedCert(Arc::new(ck))));
@@ -999,7 +954,6 @@ mod tests {
         let kept = open(&url_b, "ws-staying");
         drop_sessions("ws-exiting");
         assert_eq!(session_count("ws-exiting"), 0);
-        // Dropping the session closes its socket.
         assert!(closed_a.recv_timeout(Duration::from_secs(5)).is_ok());
         handle_cap_full(
             "ws.send",
@@ -1035,7 +989,6 @@ mod tests {
         .unwrap_or(false)
     }
 
-    /// Receive until the session errors; panics if it never does.
     fn recv_until_error(session: u64, principal: &str) -> String {
         for _ in 0..=MAX_BACKLOG + 1 {
             if let Err(e) = recv(session, principal) {
@@ -1124,7 +1077,6 @@ mod tests {
             .map_or(0, |o| o.budget.load(Ordering::Relaxed))
     }
 
-    /// Open a flood session and wait until all `count` messages are queued.
     fn open_flooded(count: usize, size: usize, principal: &str) -> u64 {
         let (url, _closed) = server(Peer::Flood { count, size });
         let before = budget_used(principal);
@@ -1263,8 +1215,6 @@ mod tests {
             ]}),
             "ws-headers",
         );
-        // The echo server negotiates no subprotocol, so only a handshake
-        // error (not a header refusal) is acceptable.
         if let Err(e) = reply {
             assert!(!e.to_string().contains("set by the host"), "got: {e}");
         }

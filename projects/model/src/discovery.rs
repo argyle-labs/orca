@@ -1,14 +1,3 @@
-//! Dynamic model discovery and task-aware selection.
-//!
-//! At any point in time, the set of available models is whatever is actually
-//! reachable right now — LM Studio models currently loaded, Claude if a key
-//! is configured, Ollama if it's running. This module queries all configured
-//! backends, classifies each model's capabilities from its ID heuristics, and
-//! selects the best model for a given task kind.
-//!
-//! No model is hardcoded as "the" model. Selection is always driven by what's
-//! literally available at call time.
-
 use crate::backend::{ClaudeBackend, LMStudioBackend, OllamaBackend};
 use contract::config::Config;
 use futures_util::future::join_all;
@@ -16,21 +5,12 @@ use std::time::Duration;
 
 const PROBE_DEADLINE: Duration = Duration::from_secs(5);
 
-// ── Task classification ───────────────────────────────────────────────────────
-
-/// The kind of work being requested. Drives model selection when multiple
-/// models are available.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TaskKind {
-    /// Write, edit, explain, or review code.
     Coding,
-    /// Multi-step reasoning, math, logic, planning.
     Reasoning,
-    /// Call external tools / functions. Requires reliable JSON output.
     ToolUse,
-    /// Summarize, compare, or analyze text.
     Analysis,
-    /// General conversation / question answering.
     Chat,
 }
 
@@ -59,24 +39,12 @@ impl TaskKind {
     }
 }
 
-// ── Model capabilities ────────────────────────────────────────────────────────
-
-/// Capabilities inferred from a model's ID and backend.
-///
-/// These are heuristics — real metadata would come from model cards or
-/// provider APIs. The heuristics are conservative: when in doubt, mark as
-/// not supported rather than assuming.
 #[derive(Debug, Clone)]
 pub struct ModelCapabilities {
-    /// Whether the model reliably produces valid JSON for tool arguments.
     pub supports_tools: bool,
-    /// Whether this is a chain-of-thought / thinking model (slower, better at math).
     pub is_reasoning: bool,
-    /// Estimated context window in tokens.
     pub context_window: usize,
-    /// Tasks this model is best suited for, in priority order.
     pub preferred_tasks: Vec<TaskKind>,
-    /// Selection rank when multiple models match equally — lower wins.
     pub rank: u8,
 }
 
@@ -207,28 +175,14 @@ fn rank_for(traits: &[Trait]) -> u8 {
     }
 }
 
-// ── Discovered model ──────────────────────────────────────────────────────────
-
-/// A model that is actually available right now on some backend.
 #[derive(Debug, Clone)]
 pub struct DiscoveredModel {
-    /// The model identifier as returned by the backend (e.g. "qwen/qwen3-8b").
     pub id: String,
-    /// Which backend serves this model: "lmstudio", "claude", "ollama".
     pub backend: String,
-    /// The base URL of the backend that serves this model. Empty for Claude.
     pub url: String,
-    /// Inferred capabilities.
     pub capabilities: ModelCapabilities,
 }
 
-// ── Discovery ─────────────────────────────────────────────────────────────────
-
-/// Query all configured backends and return every model that is actually
-/// available right now. Backends that are unreachable are silently skipped —
-/// availability is dynamic, not an error condition.
-///
-/// Embedding models are excluded (they can't handle chat completions).
 pub async fn discover_all(config: &Config) -> Vec<DiscoveredModel> {
     let mut found: Vec<DiscoveredModel> = probe_endpoints(config)
         .await
@@ -339,34 +293,27 @@ pub fn claude_models(config: &Config) -> Vec<DiscoveredModel> {
         .collect()
 }
 
-// ── Selection ─────────────────────────────────────────────────────────────────
-
 #[must_use]
 pub fn select_for_task(models: &[DiscoveredModel], task: TaskKind) -> Option<&DiscoveredModel> {
     if models.is_empty() {
         return None;
     }
     models.iter().min_by_key(|m| {
-        // Hard penalty: don't use a tool-incapable model for ToolUse.
         let tools_penalty: u16 = if task == TaskKind::ToolUse && !m.capabilities.supports_tools {
             1000
         } else {
             0
         };
-        // Primary: does this model prefer this task?
         let task_match: u16 = if m.capabilities.preferred_tasks.contains(&task) {
             0
         } else {
             100
         };
-        // Tiebreaker: family/hardware rank.
         let rank: u16 = u16::from(m.capabilities.rank);
 
         tools_penalty + task_match + rank
     })
 }
-
-// ── Build a Model from a DiscoveredModel ─────────────────────────────────────
 
 #[must_use]
 pub fn to_config_model(discovered: &DiscoveredModel) -> contract::config::Model {
@@ -383,8 +330,6 @@ pub fn to_config_model(discovered: &DiscoveredModel) -> contract::config::Model 
     }
 }
 
-// ── Tests ─────────────────────────────────────────────────────────────────────
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -400,8 +345,6 @@ mod tests {
         ));
         drop(listener);
     }
-
-    // ── classify_model ────────────────────────────────────────────────────────
 
     #[test]
     fn claude_model_full_capabilities() {
@@ -478,8 +421,6 @@ mod tests {
         assert_eq!(caps.context_window, 131_072);
     }
 
-    // ── select_for_task ───────────────────────────────────────────────────────
-
     fn make_model(id: &str, backend: &str) -> DiscoveredModel {
         DiscoveredModel {
             id: id.to_owned(),
@@ -503,8 +444,8 @@ mod tests {
     #[test]
     fn tool_use_prefers_tool_capable_model() {
         let models = vec![
-            make_model("deepseek-r1-14b", "lmstudio"), // reasoning, no tools
-            make_model("qwen/qwen3-8b", "lmstudio"),   // chat qwen, tools ok
+            make_model("deepseek-r1-14b", "lmstudio"),
+            make_model("qwen/qwen3-8b", "lmstudio"),
         ];
         let selected = select_for_task(&models, TaskKind::ToolUse).unwrap();
         assert_eq!(
@@ -559,12 +500,9 @@ mod tests {
     #[test]
     fn reasoning_model_still_selected_when_only_option() {
         let models = vec![make_model("deepseek-r1-14b", "lmstudio")];
-        // Even for ToolUse — no other choice.
         let selected = select_for_task(&models, TaskKind::ToolUse).unwrap();
         assert_eq!(selected.id, "deepseek-r1-14b");
     }
-
-    // ── TaskKind round-trip ───────────────────────────────────────────────────
 
     #[test]
     fn task_kind_parse_round_trip() {
@@ -583,8 +521,6 @@ mod tests {
     fn task_kind_parse_unknown_returns_none() {
         assert_eq!(TaskKind::parse("unknown_task"), None);
     }
-
-    // ── to_config_model ───────────────────────────────────────────────────────
 
     #[test]
     fn claude_backend_maps_to_claude_model() {

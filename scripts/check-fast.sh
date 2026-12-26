@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# Fast inner-loop check: fmt + clippy + tests, scoped to crates changed since
-# the base ref (default origin/main). Walks reverse-deps one level so a touched
-# API gets all direct consumers retested. Skips the full `cargo llvm-cov` gate
-# — CI runs that.
-#
-# Usage:
-#   ./scripts/check-fast.sh            # diff against origin/main
-#   ./scripts/check-fast.sh main       # diff against local main
-#   ./scripts/check-fast.sh HEAD~3     # last 3 commits
 set -euo pipefail
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
@@ -23,7 +14,6 @@ command -v cargo-nextest >/dev/null 2>&1 || {
 RUSTC_WORKSPACE_WRAPPER="${RUSTC_WORKSPACE_WRAPPER:-$(rustup which clippy-driver 2>/dev/null || command -v clippy-driver)}"
 export RUSTC_WORKSPACE_WRAPPER
 
-# Files that touch the Rust build graph: any .rs source + Cargo.toml manifests
 changed_files=$(
   git diff --name-only "$BASE"...HEAD -- '*.rs' Cargo.toml '**/Cargo.toml' 2>/dev/null || true
 )
@@ -33,7 +23,6 @@ if [ -z "$changed_files" ]; then
   exit 0
 fi
 
-# Map each changed file to its nearest Cargo.toml, then to that crate's name.
 direct_crates=$(
   echo "$changed_files" | while read -r f; do
     [ -z "$f" ] && continue
@@ -52,8 +41,6 @@ if [ -z "$direct_crates" ]; then
   exit 0
 fi
 
-# Expand to direct reverse-deps: anyone who consumes a changed crate gets
-# retested. `cargo tree --invert` lists `<consumer> <version>` per line.
 expanded=$(
   for c in $direct_crates; do
     echo "$c"
@@ -66,7 +53,6 @@ expanded=$(
 echo "==> changed crates: $(echo "$direct_crates" | tr '\n' ' ')"
 echo "==> testing (with direct rdeps): $(echo "$expanded" | tr '\n' ' ')"
 
-# Build -p args
 p_args=()
 for c in $expanded; do
   p_args+=(-p "$c")

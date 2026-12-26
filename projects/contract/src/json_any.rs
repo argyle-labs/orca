@@ -21,8 +21,6 @@ impl Default for JsonAny {
     }
 }
 
-/// Parse a JSON literal — used by clap so CLI flags like
-/// `--args '{"name":"foo"}'` deserialize into a `JsonAny`.
 impl std::str::FromStr for JsonAny {
     type Err = serde_json::Error;
     fn from_str(s: &str) -> Result<Self, Self::Err> {

@@ -6,8 +6,6 @@ use crate::types::Message;
 use contract::ToolDef;
 use serde_json::{Value, json};
 
-// ── Anthropic wire format ─────────────────────────────────────────────────────
-
 #[must_use]
 pub fn anthropic_messages(messages: &[Message]) -> Value {
     let mut out = vec![];
@@ -68,8 +66,6 @@ pub fn anthropic_tools(tools: &[ToolDef]) -> Value {
         .collect()
 }
 
-// ── OpenAI-compatible wire format ─────────────────────────────────────────────
-
 #[must_use]
 pub fn openai_messages(messages: &[Message], system: &str) -> Value {
     let mut out = vec![];
@@ -104,8 +100,6 @@ pub fn openai_messages(messages: &[Message], system: &str) -> Value {
                             })
                         })
                         .collect();
-                    // OpenAI spec: content must be null (not "") when tool_calls is present.
-                    // Sending "" breaks some backends (Ollama, several llama.cpp derivatives).
                     let content: Option<&str> = text.as_deref().filter(|t| !t.is_empty());
                     out.push(json!({
                         "role": "assistant",
@@ -181,8 +175,6 @@ mod tests {
         }])
     }
 
-    // ── anthropic_messages ────────────────────────────────────────────────────
-
     #[test]
     fn anthropic_empty_messages_returns_empty_array() {
         let v = anthropic_messages(&[]);
@@ -220,7 +212,6 @@ mod tests {
             tool_calls: vec![],
         };
         let v = anthropic_messages(&[msg]);
-        // Empty text should not appear as a content block — no assistant entry at all.
         assert_eq!(v, json!([]));
     }
 
@@ -251,10 +242,8 @@ mod tests {
         assert_eq!(v.as_array().unwrap().len(), 3);
         assert_eq!(v[0]["role"], "user");
         assert_eq!(v[1]["role"], "assistant");
-        assert_eq!(v[2]["role"], "user"); // tool result → user role
+        assert_eq!(v[2]["role"], "user");
     }
-
-    // ── openai_messages ───────────────────────────────────────────────────────
 
     #[test]
     fn openai_empty_no_system() {
@@ -280,7 +269,6 @@ mod tests {
     #[test]
     fn openai_assistant_with_tools_content_is_null() {
         let v = openai_messages(&[assistant_with_tool(None, "tc1", "bash")], "");
-        // OpenAI spec: content must be null when tool_calls present
         assert!(
             v[0]["content"].is_null(),
             "content should be null with tool_calls, got: {:?}",
@@ -295,7 +283,6 @@ mod tests {
         let args = v[0]["tool_calls"][0]["function"]["arguments"]
             .as_str()
             .unwrap();
-        // Must be a JSON string, not an object
         let parsed: Value = serde_json::from_str(args).unwrap();
         assert_eq!(parsed["arg"], "val");
     }
@@ -334,8 +321,6 @@ mod tests {
         assert_eq!(v.as_array().unwrap().len(), 1);
         assert_eq!(v[0]["role"], "user");
     }
-
-    // ── anthropic_tools / openai_tools ────────────────────────────────────────
 
     fn make_tool(name: &str) -> ToolDef {
         ToolDef {

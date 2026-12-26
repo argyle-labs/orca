@@ -1,0 +1,35 @@
+[package]
+name = "orca-net"
+version.workspace = true
+publish = ["gitea"]
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "net"
+path = "src/lib.rs"
+
+[dependencies]
+utils = { workspace = true }
+scrub = { workspace = true }
+tls = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+url = { workspace = true }
+rand = { workspace = true }
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+reqwest = { workspace = true, features = ["cookies"] }
+futures-util = { workspace = true }
+hyper = { workspace = true }
+rustls = { workspace = true }
+tokio-rustls = { workspace = true }
+
+[dev-dependencies]
+pki = { workspace = true }
+tokio = { workspace = true, features = ["macros", "io-util", "net", "test-util"] }
+wiremock = { workspace = true }
+
+[lints]
+workspace = true

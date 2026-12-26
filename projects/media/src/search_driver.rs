@@ -2,17 +2,11 @@ use crate::{MediaError, MediaIdentity};
 use serde::{Deserialize, Serialize};
 use utils::time::Deadline;
 
-/// Central pacing policy — owned by orca, not hand-managed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Copy)]
 pub struct SearchPolicy {
-    /// Minimum seconds between search bursts (global pacing between runs).
     pub min_interval_secs: u64,
-    /// Cooldown to wait after a provider 429 before searching again
-    /// (Prowlarr `/4/api` blocks ~30s → default a hair above that).
     pub cooldown_secs: u64,
-    /// Prefer ONE global search over per-title storms when the backend can.
     pub prefer_global: bool,
-    /// Minimum milliseconds between individual requests within one run.
     #[serde(default = "default_request_pace_ms")]
     pub request_pace_ms: u64,
 }
@@ -24,24 +18,20 @@ const fn default_request_pace_ms() -> u64 {
 impl Default for SearchPolicy {
     fn default() -> Self {
         Self {
-            min_interval_secs: 300, // 5 min between bursts
-            cooldown_secs: 45,      // > Prowlarr's ~30s auto-block
+            min_interval_secs: 300,
+            cooldown_secs: 45,
             prefer_global: true,
             request_pace_ms: default_request_pace_ms(),
         }
     }
 }
 
-/// Floor on [`SearchPolicy::request_pace_ms`]: each request is an indexer
-/// search, and unpaced runs trip indexer rate limits.
 pub const MIN_REQUEST_PACE: std::time::Duration = std::time::Duration::from_millis(500);
 
 fn request_pace(policy: &SearchPolicy) -> std::time::Duration {
     std::time::Duration::from_millis(policy.request_pace_ms).max(MIN_REQUEST_PACE)
 }
 
-/// Per-run request budget: caps how many requests one run issues and paces
-/// consecutive requests. One budget spans every series a run reconciles.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Budget {
     limit: usize,
@@ -76,7 +66,6 @@ impl Budget {
         }
     }
 
-    /// Stops the run from issuing requests once `within` has elapsed from now.
     #[must_use]
     pub fn with_deadline(mut self, within: std::time::Duration) -> Self {
         self.deadline = Some(Deadline::after(within));
@@ -102,7 +91,6 @@ impl Budget {
         self.limit.saturating_sub(self.used)
     }
 
-    /// How many of `wanted` this budget still covers.
     #[must_use]
     pub fn take(&self, wanted: usize) -> usize {
         wanted.min(self.left())
@@ -112,8 +100,6 @@ impl Budget {
         self.used += n;
     }
 
-    /// Waits out the pace before a request; never before the run's first.
-    /// Never sleeps past the deadline.
     pub(crate) async fn pace(&self) {
         if self.used == 0 {
             return;
@@ -125,21 +111,15 @@ impl Budget {
     }
 }
 
-/// Persisted pacing state for one requester/provider. Epoch seconds; the caller
-/// stamps `now` and stores this between runs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RateState {
-    /// When the last search burst fired.
     #[serde(default)]
     pub last_search_at: Option<u64>,
-    /// When a 429-triggered cooldown expires; searching is blocked until then.
     #[serde(default)]
     pub cooldown_until: Option<u64>,
 }
 
 impl RateState {
-    /// Record that a provider returned 429 at `now`: set a cooldown window.
-    /// Returns the updated state (never mutates in place, so it composes).
     #[must_use]
     pub const fn after_429(&self, now: u64, policy: &SearchPolicy) -> Self {
         Self {
@@ -148,7 +128,6 @@ impl RateState {
         }
     }
 
-    /// Record that a search burst fired at `now`.
     #[must_use]
     pub const fn after_search(&self, now: u64) -> Self {
         Self {
@@ -158,30 +137,25 @@ impl RateState {
     }
 }
 
-/// Why a search must wait.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WaitReason {
-    /// Inside a 429 cooldown window.
     Throttled,
-    /// Inside the minimum inter-burst interval.
     MinInterval,
 }
 
-/// The planner's decision.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "action")]
 pub enum SearchDecision {
-    /// Nothing is wanted — no search needed.
     Idle,
-    /// Search now. `global` = one batched search vs per-title; `items` are the
-    /// Wanted identities to cover.
     Search {
         global: bool,
         items: Vec<MediaIdentity>,
     },
-    /// Hold off; retry in `wait_secs`.
-    Wait { wait_secs: u64, reason: WaitReason },
+    Wait {
+        wait_secs: u64,
+        reason: WaitReason,
+    },
 }
 
 #[must_use]
@@ -194,7 +168,6 @@ pub fn plan_search(
     if wanted.is_empty() {
         return SearchDecision::Idle;
     }
-    // 429 cooldown wins.
     if let Some(until) = state.cooldown_until
         && now < until
     {
@@ -203,7 +176,6 @@ pub fn plan_search(
             reason: WaitReason::Throttled,
         };
     }
-    // Minimum inter-burst interval.
     if let Some(last) = state.last_search_at {
         let elapsed = now.saturating_sub(last);
         if elapsed < policy.min_interval_secs {
@@ -259,7 +231,6 @@ mod tests {
     fn cooldown_after_429_blocks_and_reports_remaining() {
         let policy = SearchPolicy::default();
         let state = RateState::default().after_429(1000, &policy);
-        // 10s into a 45s cooldown → wait 35s, throttled.
         assert_eq!(
             plan_search(1010, &[id("A")], &state, &policy),
             SearchDecision::Wait {
@@ -271,9 +242,8 @@ mod tests {
 
     #[test]
     fn min_interval_gate_between_bursts() {
-        let policy = SearchPolicy::default(); // 300s
+        let policy = SearchPolicy::default();
         let state = RateState::default().after_search(1000);
-        // 100s later → still gated, wait 200s.
         assert_eq!(
             plan_search(1100, &[id("A")], &state, &policy),
             SearchDecision::Wait {
@@ -281,7 +251,6 @@ mod tests {
                 reason: WaitReason::MinInterval
             }
         );
-        // 300s later → allowed.
         assert!(matches!(
             plan_search(1300, &[id("A")], &state, &policy),
             SearchDecision::Search { .. }
@@ -291,7 +260,6 @@ mod tests {
     #[test]
     fn cooldown_takes_precedence_over_min_interval() {
         let policy = SearchPolicy::default();
-        // Both a recent search AND an active cooldown → cooldown reason wins.
         let state = RateState {
             last_search_at: Some(1000),
             cooldown_until: Some(1030),

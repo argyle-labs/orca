@@ -41,7 +41,7 @@ fn audit_failure<T>(
     result: Result<T>,
 ) -> Result<T> {
     if let Err(e) = &result {
-        let error = utils::scrub::redact_values(&format!("{e:#}"), &[]);
+        let error = scrub::redact_values(&format!("{e:#}"), &[]);
         tracing::warn!(target: "audit", caller = %caller_name(ctx), id = %id, error = %error, "{action} failed");
     }
     result

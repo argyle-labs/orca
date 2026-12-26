@@ -15,7 +15,10 @@ contract = { workspace = true, default-features = true }
 derive = { workspace = true }
 derive-tool = { workspace = true }
 
-utils = { workspace = true, default-features = true }
+utils = { workspace = true }
+net = { workspace = true }
+tls = { workspace = true }
+glob = { workspace = true }
 files = { workspace = true }
 db = { workspace = true, default-features = true }
 
@@ -27,12 +30,13 @@ futures-util = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["macros", "time", "io-util", "process"] }
 tokio-util = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
-db = { workspace = true, default-features = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["rt", "net"] }
+db = { workspace = true, features = ["test-util"] }
 tempfile = { workspace = true }
 
 [lints]

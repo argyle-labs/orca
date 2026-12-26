@@ -1,17 +1,7 @@
-//! Mesh replication for the shared, core-migrated `endpoints` table.
-//!
-//! Thin `endpoint_resource!` plugins (proxmox, docker, ntfy, …) all write
-//! PROVIDER-TAGGED rows into the ONE `endpoints` table. Because the table is
-//! shared, its replication is registered ONCE here in core — not per plugin —
-//! keyed by the minted `id` PK with last-write-wins on `updated_at`. This uses
-//! the same generic column-list replicator (`macro_runtime::replicate_table`)
-//! the per-plugin `endpoint_resource!(… lww = …)` tables use.
-
 use anyhow::Result;
 use rusqlite::Connection;
 use utils::json::ReplicaJson;
 
-/// Column list mirrors the `endpoints` schema (see `apply_schema`) exactly.
 const COLUMNS: &[&str] = &[
     "id",
     "provider",

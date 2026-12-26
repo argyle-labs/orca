@@ -1,14 +1,3 @@
-//! Plugin-facing agents facade — the push-direction registration seam.
-//!
-//! A subprocess plugin contributes agents/hooks/skills/commands/prompt-fragments
-//! into core's `agents` domain by building an [`AgentRegistration`] (each vec
-//! pre-serialized to a JSON array string) and pushing it over the
-//! `agents.register` capability. Core's loader parses the arrays back into the
-//! `agents` crate's registry defs and registers a provider under the given name.
-//!
-//! This mirrors how [`crate::secrets`] delegates `secret.op` to the host: the
-//! plugin links no agents machinery, only the wire struct.
-
 use anyhow::{Result, bail};
 
 use crate::abi::AgentRegistration;

@@ -164,7 +164,7 @@ an `http(s)` URL with a host and no userinfo. Titles are clipped to 300
 characters and snippets to 2000.
 
 The backend is self-hosted SearXNG, called at
-`GET <baseUrl>/search?format=json&q=…` through `utils::http`. Its address is the
+`GET <baseUrl>/search?format=json&q=…` through `net::http`. Its address is the
 config row `web_search`/`searxng`:
 
 ```json

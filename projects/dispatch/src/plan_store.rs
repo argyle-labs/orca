@@ -59,7 +59,7 @@ fn redact_secret_args(tool: &str, inputs: &mut Value) {
     };
     for field in VerbMeta::secret_args_of(tool) {
         if let Some(v) = obj.get_mut(&field).filter(|v| !v.is_null()) {
-            *v = Value::String(utils::scrub::REDACTED.to_owned());
+            *v = Value::String(scrub::REDACTED.to_owned());
         }
     }
 }

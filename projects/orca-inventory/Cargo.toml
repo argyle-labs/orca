@@ -9,14 +9,6 @@ license.workspace = true
 name = "orca_inventory"
 path = "src/lib.rs"
 
-# Server-side topology aggregator. Unifies mesh members, (future)
-# containers, (future) vms, and (future) network edges into the typed shapes
-# the systems UI renders directly. This crate hosts `system.topology` (the mesh
-# topology tree) and the future `network.topology_view` slice.
-#
-# Crate is named `orca-inventory` because the `inventory` package name on
-# crates.io belongs to the linker-collection crate every `#[orca_tool]` site
-# depends on (workspace dep `inventory = "0.3"`). Lib name is `orca_inventory`.
 
 [dependencies]
 macro-runtime = { workspace = true }
@@ -27,6 +19,7 @@ derive-tool = { workspace = true }
 
 system = { workspace = true }
 utils = { workspace = true }
+scrub = { workspace = true }
 
 schemars = { workspace = true }
 serde = { workspace = true }

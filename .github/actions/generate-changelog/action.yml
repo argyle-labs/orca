@@ -40,8 +40,7 @@ runs:
       run: |
         set -euo pipefail
         source scripts/release-lib.sh
-        # shellcheck disable=SC2206
-        targets=( ${{ inputs.targets }} )
+        read -ra targets <<< "${{ inputs.targets }}"
         generate_changelog \
           "${{ inputs.previous-stable }}" \
           "${{ inputs.new-tag }}" \

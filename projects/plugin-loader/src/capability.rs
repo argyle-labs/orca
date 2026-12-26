@@ -1,18 +1,3 @@
-//! Daemon-side capability host — the counterpart to a subprocess plugin's
-//! capability sink (`plugin_toolkit::serve`).
-//!
-//! When the supervisor reads a [`Cap`](plugin_proto::Frame::Cap) frame from a
-//! plugin, it calls [`handle_cap`] to execute the request against orca's own
-//! services and returns the result as a
-//! [`CapResult`](plugin_proto::Frame::CapResult). A plugin thus delegates DB /
-//! secret access (and, later, HTTP / transport) instead of linking its own —
-//! the whole point of the thin-plugin model.
-//!
-//! These route to the SAME pooled executors the in-process toolkit falls back
-//! to (`db::plugin_tables::exec_db_op_pooled` / `secrets::exec_secret_op_pooled`),
-//! so a tool behaves identically whether its plugin is loaded in-process or run
-//! as a subprocess.
-
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use utils::json::JsonRpcValue;
@@ -45,18 +30,11 @@ pub const CAPABILITIES: &[&str] = &[
 
 pub const API_CALL: &str = "api.call";
 
-/// Whether `cap` is a STREAMING capability — one the supervisor drives through
-/// [`handle_cap_stream`] (emitting `CapStreamChunk`/`CapStreamEnd`) rather than
-/// the one-shot [`handle_cap`] (`CapResult`).
 #[must_use]
 pub fn is_streaming_cap(cap: &str) -> bool {
     cap == "http.stream"
 }
 
-/// A small dedicated runtime for capability I/O (`http.request`), keeping
-/// capability HTTP off the main scheduler. `handle_cap` is synchronous and runs
-/// on the supervisor's blocking invoke thread; work reaches this runtime only
-/// through [`run_on_cap_runtime`] / `spawn`, never `block_on`.
 pub(crate) fn cap_runtime() -> Result<&'static tokio::runtime::Runtime> {
     static RT: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
     RT.get_or_init(|| {
@@ -70,9 +48,6 @@ pub(crate) fn cap_runtime() -> Result<&'static tokio::runtime::Runtime> {
     .map_err(|e| anyhow!("{e}"))
 }
 
-/// Run `fut` on [`cap_runtime`] and wait for it on a std channel. Unlike
-/// `block_on`, this is sound from inside another runtime's context: a stray
-/// call from an async worker blocks that worker instead of panicking (#798).
 pub(crate) fn run_on_cap_runtime<F>(fut: F) -> Result<F::Output>
 where
     F: Future + Send + 'static,
@@ -89,9 +64,6 @@ where
         .map_err(|_| anyhow!("capability I/O task panicked"))
 }
 
-/// An agents provider name belongs to `principal` when it is the plugin id or its
-/// owner-qualified form (`argyle-labs/agents` for plugin `agents`). Provider
-/// names key the registry, so this stops one plugin replacing another's roster.
 pub(crate) fn agent_provider_owned(name: &str, principal: &str) -> bool {
     name == principal
         || name
@@ -141,22 +113,22 @@ impl std::fmt::Display for PlannedCall {
 
 impl std::error::Error for PlannedCall {}
 
-/// An `http.request` transport failure, carrying the kind the supervisor relays
-/// as `CapResult.error_kind` so plugins can tell a timeout from a refusal.
 #[derive(Debug)]
 pub struct HttpCapError {
     pub kind: Option<&'static str>,
     message: String,
 }
 
-impl From<utils::http::HttpError> for HttpCapError {
-    fn from(e: utils::http::HttpError) -> Self {
+impl From<net::http::HttpError> for HttpCapError {
+    fn from(e: net::http::HttpError) -> Self {
         let kind = if e.is_pin_mismatch() {
             Some(plugin_proto::HTTP_PIN_MISMATCH)
         } else if e.is_timeout() {
             Some(plugin_proto::HTTP_TIMEOUT)
         } else if e.is_connect() {
             Some(plugin_proto::HTTP_CONNECT)
+        } else if e.is_response_too_large() {
+            Some(plugin_proto::HTTP_BODY_TOO_LARGE)
         } else {
             None
         };
@@ -292,11 +264,11 @@ fn cap_secret_op(args: JsonRpcValue, principal: &str) -> Result<JsonRpcValue> {
     Ok(serde_json::to_value(reply)?)
 }
 
-fn request_pin(req: &HttpRequest) -> Result<Option<utils::tls_pin::Fingerprint>> {
+fn request_pin(req: &HttpRequest) -> Result<Option<net::tls_pin::Fingerprint>> {
     let pin = req
         .pin_sha256
         .as_deref()
-        .map(utils::tls_pin::Fingerprint::parse)
+        .map(net::tls_pin::Fingerprint::parse)
         .transpose()
         .map_err(|e| anyhow!("http.request: {e}"))?;
     if pin.is_some() {
@@ -320,12 +292,12 @@ fn cap_http_request(args: JsonRpcValue, principal: &str) -> Result<JsonRpcValue>
     let req: HttpRequest = serde_json::from_value(args)
         .map_err(|e| anyhow!("http.request: bad request payload: {e}"))?;
     let max_body = req.max_body_bytes.map(clamp_max_body);
-    let reserve = max_body.unwrap_or(utils::http::MAX_RESPONSE_BYTES);
+    let reserve = max_body.unwrap_or(net::http::MAX_RESPONSE_BYTES);
     let share = plugin_body_share(principal);
     let pin = request_pin(&req)?;
     let insecure = crate::tls_policy::effective_insecure(principal, &req.url, req.insecure)?;
-    let mut builder = utils::http::shared()
-        .raw_request(utils::http::RawRequest {
+    let mut builder = net::http::shared()
+        .raw_request(net::http::RawRequest {
             method: req.method,
             url: req.url,
             headers: req.headers,
@@ -395,10 +367,6 @@ pub fn handle_cap_stream(
     }
 }
 
-/// Drive an [`HttpStreamRequest`] on the daemon's HTTP stack, relaying the
-/// status and headers as `seq == 0` ([`HttpStreamChunk::Head`]) and each body
-/// byte-slice as `seq >= 1` ([`HttpStreamChunk::Body`]). Never buffers the
-/// whole body.
 fn exec_http_stream(
     req: HttpStreamRequest,
     principal: &str,
@@ -406,8 +374,8 @@ fn exec_http_stream(
     on_chunk: &mut dyn FnMut(u64, JsonRpcValue) -> Result<()>,
 ) -> Result<()> {
     let insecure = crate::tls_policy::effective_insecure(principal, &req.url, req.insecure)?;
-    let builder = utils::http::shared()
-        .raw_request(utils::http::RawRequest {
+    let builder = net::http::shared()
+        .raw_request(net::http::RawRequest {
             method: req.method,
             url: req.url,
             headers: req.headers,
@@ -419,11 +387,6 @@ fn exec_http_stream(
         .map_err(|e| anyhow!("http.stream: {e}"))?
         .follow_redirects(req.follow_redirects && !insecure);
 
-    // `on_chunk` is borrowed and not `Send`, so the stream is driven on the cap
-    // runtime and each chunk is relayed back to run `on_chunk` on this thread.
-    // The bounded channel gives backpressure; a consumer that stalls past the
-    // plugin idle timeout, or drops the receiver, ends the task. The invoke
-    // ceiling bounds the task too, since no socket op runs while waiting on `rx`.
     let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<JsonRpcValue>>(16);
     let deadline = crate::ws::invoke_deadline();
     cap_runtime()?.spawn(
@@ -437,7 +400,6 @@ fn exec_http_stream(
                         return;
                     }
                 };
-                // seq 0: the head (status + headers), before any body byte.
                 let head = HttpStreamChunk::Head {
                     status: resp.status(),
                     headers: resp
@@ -475,7 +437,6 @@ fn exec_http_stream(
         }
         .instrument(tracing::Span::current()),
     );
-    // `futures` block_on needs no reactor, so this is sound on any thread.
     let mut seq = 0u64;
     while let Some(chunk) = futures::executor::block_on(rx.recv()) {
         on_chunk(seq, chunk?)?;
@@ -484,8 +445,6 @@ fn exec_http_stream(
     Ok(())
 }
 
-/// Send `item`, giving up after `timeout`. `false` means the consumer is gone
-/// or stalled and the producer should stop.
 async fn send_within(
     tx: &tokio::sync::mpsc::Sender<Result<JsonRpcValue>>,
     item: Result<JsonRpcValue>,
@@ -727,8 +686,6 @@ mod tests {
 
     #[test]
     fn http_request_rejects_malformed_payload() {
-        // Missing required `url`/`method` fails at deserialization — pure
-        // routing/validation, no network.
         let err = handle_cap_full("http.request", json!({"method": "GET"}), "p")
             .unwrap_err()
             .to_string();
@@ -740,8 +697,6 @@ mod tests {
 
     #[test]
     fn malformed_op_payload_errors_before_execution() {
-        // A db.op whose payload isn't a valid DbOp fails at deserialization —
-        // no db needed, so this is a pure routing/validation check.
         let err = handle_cap_full("db.op", json!({"not": "a valid op"}), "p")
             .unwrap_err()
             .to_string();
@@ -791,8 +746,6 @@ mod tests {
 
     #[test]
     fn secret_op_rejects_malformed_payload() {
-        // A secret.op whose payload isn't a valid SecretOp fails at
-        // deserialization before any secret store is touched — pure routing.
         let err = handle_cap_full("secret.op", json!({"not": "a valid op"}), "p")
             .unwrap_err()
             .to_string();
@@ -801,8 +754,6 @@ mod tests {
 
     #[test]
     fn agents_register_rejects_malformed_payload() {
-        // A wrongly-typed field fails at deserialization before anything is
-        // registered — pure routing/validation.
         let err = handle_cap_full("agents.register", json!({"name": 123}), "p")
             .unwrap_err()
             .to_string();
@@ -818,11 +769,6 @@ mod tests {
         assert!(err.contains("unknown streaming capability"), "got: {err}");
     }
 
-    /// Spawn a one-shot HTTP/1.1 server on an ephemeral loopback port that
-    /// replies to the first connection with `response` (raw bytes, including
-    /// status line + headers + body) and then closes. Returns the bound
-    /// `http://127.0.0.1:PORT/` base URL. The server thread self-terminates
-    /// after serving one request.
     fn oneshot_http(response: &'static [u8]) -> String {
         use std::io::{Read, Write};
         use std::net::TcpListener;
@@ -830,14 +776,11 @@ mod tests {
         let addr = listener.local_addr().expect("local addr");
         std::thread::spawn(move || {
             if let Ok((mut sock, _)) = listener.accept() {
-                // Drain the request line/headers so the client's write completes.
                 let mut buf = [0u8; 1024];
                 if sock.read(&mut buf).is_ok()
                     && sock.write_all(response).is_ok()
                     && sock.flush().is_ok()
-                {
-                    // served
-                }
+                {}
             }
         });
         format!("http://{addr}/")
@@ -969,8 +912,6 @@ mod tests {
 
     #[test]
     fn http_request_relays_error_status_verbatim() {
-        // A 4xx is returned as a normal response, not an Err — a delegating
-        // plugin sees the status verbatim.
         let url = oneshot_http(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
         let reply = handle_cap_full("http.request", json!({"method": "GET", "url": url}), "p")
             .expect("request succeeds even for 4xx");
@@ -987,11 +928,15 @@ mod tests {
     #[test]
     fn http_request_over_default_cap_fails() {
         let url = oneshot_http(oversized_response(9 * 1024 * 1024));
-        let err = handle_cap_full("http.request", json!({"method": "GET", "url": url}), "p")
-            .unwrap_err()
-            .to_string();
+        let err =
+            handle_cap_full("http.request", json!({"method": "GET", "url": url}), "p").unwrap_err();
+        let http = err
+            .downcast_ref::<HttpCapError>()
+            .expect("typed http error");
+        assert_eq!(http.kind, Some(plugin_proto::HTTP_BODY_TOO_LARGE));
         assert!(
-            err.contains(&format!("exceeded {} bytes", 8 * 1024 * 1024)),
+            err.to_string()
+                .contains(&format!("exceeded {} bytes", 8 * 1024 * 1024)),
             "got: {err}"
         );
     }
@@ -1220,7 +1165,7 @@ mod tests {
 
     #[test]
     fn pin_mismatch_maps_to_its_own_kind() {
-        let err = HttpCapError::from(utils::http::HttpError::PinMismatch("x".into()));
+        let err = HttpCapError::from(net::http::HttpError::PinMismatch("x".into()));
         assert_eq!(err.kind, Some(plugin_proto::HTTP_PIN_MISMATCH));
     }
 
@@ -1239,8 +1184,6 @@ mod tests {
 
     #[test]
     fn http_request_bad_url_errors() {
-        // A syntactically invalid URL fails when the client builds the request,
-        // surfacing an "http.request:" prefixed error — no network reached.
         let err = handle_cap_full(
             "http.request",
             json!({"method": "GET", "url": "not a valid url"}),
@@ -1253,7 +1196,6 @@ mod tests {
 
     #[test]
     fn http_request_connection_refused_errors() {
-        // Port 1 on loopback refuses; the send fails and the error is surfaced.
         let err = handle_cap_full(
             "http.request",
             json!({"method": "GET", "url": "http://127.0.0.1:1/", "timeout_ms": 2000}),
@@ -1288,7 +1230,6 @@ mod tests {
             )
             .expect("stream succeeds");
         }
-        // seq 0 is always the head; body chunks follow with seq >= 1.
         assert_eq!(seqs.first().copied(), Some(0));
         assert_eq!(status, Some(200));
         assert_eq!(body, b"world");
@@ -1297,8 +1238,6 @@ mod tests {
 
     #[test]
     fn http_stream_propagates_sink_error() {
-        // If the on_chunk sink returns Err (e.g. the plugin aborted), consumption
-        // stops and that error propagates out of handle_cap_stream.
         let url = oneshot_http(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc");
         let mut sink = |_seq: u64, _v: JsonRpcValue| -> Result<()> { Err(anyhow!("sink boom")) };
         let err = handle_cap_stream_full(
@@ -1328,8 +1267,6 @@ mod tests {
 
     #[test]
     fn stream_rejects_malformed_payload() {
-        // http.stream with a payload missing method/url fails at deserialization
-        // before any network I/O — the on_chunk sink is never invoked.
         let mut called = false;
         let mut sink = |_seq: u64, _v: JsonRpcValue| {
             called = true;

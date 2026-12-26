@@ -1,20 +1,3 @@
-//! Typed model of Claude Code's `~/.claude/settings.json`.
-//!
-//! The hooks composition sink writes composed [`HookDef`]s into `settings.json`
-//! without opaque JSON: every field is a typed struct/enum (no
-//! `serde_json::Value`, no catch-all map). Per the capability-registry design
-//! (see `docs/CAPABILITY-REGISTRIES.md`), orca **owns** the file's `hooks`
-//! subtree — when it writes, it round-trips through [`ClaudeSettings`], so any
-//! settings key orca does not model is intentionally dropped. Callers therefore
-//! only write when there is at least one hook to materialize, leaving a
-//! hand-managed settings file untouched in the common (no-hook) case.
-//!
-//! `settings.json` shape for hooks:
-//! ```json
-//! { "hooks": { "PreToolUse": [ { "matcher": "Write|Edit",
-//!     "hooks": [ { "type": "command", "command": "…" } ] } ] } }
-//! ```
-
 use crate::registry::{HookDef, HookEvent};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -145,7 +128,6 @@ pub fn hooks_to_settings_tree(hooks: &[HookDef]) -> BTreeMap<HookEvent, Vec<Hook
             command: hook.command.clone(),
             timeout: None,
         };
-        // Merge into an existing group with the same matcher, else start one.
         match groups.iter_mut().find(|g| g.matcher == hook.matcher) {
             Some(group) => group.hooks.push(command),
             None => groups.push(HookMatcherGroup {
@@ -156,10 +138,6 @@ pub fn hooks_to_settings_tree(hooks: &[HookDef]) -> BTreeMap<HookEvent, Vec<Hook
     }
     by_event
 }
-
-// HookEvent is used as a JSON object key. serde_json requires string keys;
-// HookEvent's unit variants serialize to their PascalCase names, which works
-// directly as a map key — no manual key handling needed.
 
 #[cfg(test)]
 mod tests {
@@ -202,7 +180,6 @@ mod tests {
             ..Default::default()
         };
         let json = serde_json::to_string(&settings).unwrap();
-        // Only the hooks subtree is present; no null/empty keys leak.
         assert_eq!(
             json,
             r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"guard.sh"}]}]}}"#

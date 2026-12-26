@@ -1,26 +1,11 @@
-//! Per-user, shareable profiles.
-//!
-//! A profile owns filesystem content (`~/.orca/profiles/<id>/`) and metadata in
-//! the encrypted DB (`orca.db`). One user has many profiles; profiles can be
-//! shared with other users in `viewer` or `collaborator` roles.
-//!
-//! v1 is single-machine. The data model is federation-ready (UUID ids,
-//! set-shaped ACLs, file-granular content) so the mesh sync layer can
-//! replicate without re-shaping.
-//!
-//! See `project_profile_path.md` for the design.
-
 use anyhow::{Result, anyhow};
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
-/// Permission a non-owner user has on a profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
-    /// Read-only consumer.
     Viewer,
-    /// Can edit content. Cannot change ownership or sharing.
     Collaborator,
 }
 
@@ -43,7 +28,6 @@ impl Role {
     }
 }
 
-/// Effective access a user has on a profile (owner, role, or none).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Access {
     Owner,
@@ -53,17 +37,14 @@ pub enum Access {
 }
 
 impl Access {
-    /// Is read access permitted?
     #[must_use]
     pub const fn can_read(self) -> bool {
         !matches!(self, Self::None)
     }
-    /// Is write access permitted?
     #[must_use]
     pub const fn can_write(self) -> bool {
         matches!(self, Self::Owner | Self::Collaborator)
     }
-    /// Is admin (delete, share-management, ownership) permitted?
     #[must_use]
     pub const fn can_admin(self) -> bool {
         matches!(self, Self::Owner)
@@ -84,7 +65,6 @@ pub enum NamespaceError {
     Other(#[from] anyhow::Error),
 }
 
-/// A profile's identity + metadata.
 #[derive(Debug, Clone)]
 pub struct Namespace {
     pub id: String,
@@ -127,7 +107,6 @@ impl Namespace {
         }
     }
 
-    /// Create the on-disk directory layout for this profile (idempotent).
     pub fn ensure_dirs(&self) -> Result<()> {
         std::fs::create_dir_all(self.agents_dir())?;
         std::fs::create_dir_all(self.contexts_dir())?;
@@ -163,10 +142,6 @@ impl std::fmt::Debug for Credential<'_> {
     }
 }
 
-/// Manager for profile lifecycle, ACL checks, and active-profile resolution.
-///
-/// Holds the filesystem root for profile content. Callers pass a DB connection
-/// per call so the manager doesn't own connection lifetime.
 #[derive(Debug)]
 pub struct NamespaceManager {
     namespaces_root: PathBuf,
@@ -195,8 +170,6 @@ impl NamespaceManager {
         &self.namespaces_root
     }
 
-    /// Create a new profile owned by `owner_user_id`. Returns the new profile.
-    /// Errors with `NamespaceError::NameTaken` if (owner, name) already exists.
     pub fn create(
         &self,
         conn: &Connection,
@@ -218,8 +191,6 @@ impl NamespaceManager {
         Ok(profile)
     }
 
-    /// Get a profile by id. ACL-checked: errors with `PermissionDenied` if
-    /// `requesting_user_id` has no access.
     pub fn get(
         &self,
         conn: &Connection,
@@ -239,9 +210,6 @@ impl NamespaceManager {
         Ok(Namespace::from_row(row, &self.namespaces_root))
     }
 
-    /// Resolve a profile by name owned by `owner_user_id`. Skips ACL — the
-    /// caller is the owner. For looking up someone else's shared profile by
-    /// name, callers should use the returned id with `get()`.
     pub fn get_by_owner_and_name(
         &self,
         conn: &Connection,
@@ -253,7 +221,6 @@ impl NamespaceManager {
         Ok(row.map(|r| Namespace::from_row(r, &self.namespaces_root)))
     }
 
-    /// All profiles a user can access (owned + shared in any role).
     pub fn list_for_user(
         &self,
         conn: &Connection,
@@ -266,7 +233,6 @@ impl NamespaceManager {
             .collect())
     }
 
-    /// Effective access for a user on a profile.
     pub fn access(
         &self,
         conn: &Connection,
@@ -283,7 +249,6 @@ impl NamespaceManager {
         })
     }
 
-    /// Update name/description. Requires admin (owner) access.
     pub fn update(
         &self,
         conn: &Connection,
@@ -306,7 +271,6 @@ impl NamespaceManager {
         Ok(())
     }
 
-    /// Delete a profile (DB rows + filesystem content). Requires admin.
     pub fn delete(
         &self,
         conn: &Connection,
@@ -330,7 +294,6 @@ impl NamespaceManager {
         Ok(())
     }
 
-    /// Share a profile with another user. Requires admin (owner).
     pub fn share(
         &self,
         conn: &Connection,
@@ -355,7 +318,6 @@ impl NamespaceManager {
         Ok(())
     }
 
-    /// Remove a share. Requires admin (owner).
     pub fn unshare(
         &self,
         conn: &Connection,
@@ -373,7 +335,6 @@ impl NamespaceManager {
         crate::profiles::unshare(conn, namespace_id, with_user_id).map_err(NamespaceError::Other)
     }
 
-    /// List sharees and their roles. Requires admin (owner).
     pub fn list_shares(
         &self,
         conn: &Connection,
@@ -398,7 +359,6 @@ impl NamespaceManager {
         Ok(out)
     }
 
-    /// Set the active profile for a user. Caller must already have read access.
     pub fn set_active(
         &self,
         conn: &Connection,
@@ -426,38 +386,27 @@ impl NamespaceManager {
         {
             return Ok(Some(p));
         }
-        // 2. Persisted active selection
         if let Some(id) =
             crate::profiles::get_active(conn, user_id).map_err(NamespaceError::Other)?
+            && let Ok(p) = self.get(conn, &id, user_id)
         {
-            // ACL-check; if access lapsed, fall through.
-            if let Ok(p) = self.get(conn, &id, user_id) {
-                return Ok(Some(p));
-            }
+            return Ok(Some(p));
         }
-        // 3. First accessible profile
         Ok(self.list_for_user(conn, user_id)?.into_iter().next())
     }
 
-    /// Resolve a profile by id-or-name spec. Tries id first, then `name` owned
-    /// by the requesting user. Returns None if nothing matches.
     pub fn resolve_spec(
         &self,
         conn: &Connection,
         requesting_user_id: &str,
         spec: &str,
     ) -> Result<Option<Namespace>, NamespaceError> {
-        // Try as id (with ACL check)
         if let Ok(p) = self.get(conn, spec, requesting_user_id) {
             return Ok(Some(p));
         }
-        // Try as name owned by requesting user
         self.get_by_owner_and_name(conn, requesting_user_id, spec)
     }
 
-    /// First-run bootstrap: ensure `owner_user_id` has at least one profile.
-    /// Creates a `default` profile if none exists. Returns the active or
-    /// newly-created profile.
     pub fn ensure_default_for(
         &self,
         conn: &Connection,
@@ -476,8 +425,6 @@ impl NamespaceManager {
         Ok(p)
     }
 
-    /// Set a credential on a profile. Stored in the encrypted DB (Tier 2).
-    /// Requires write access.
     pub fn set_credential(
         &self,
         conn: &Connection,
@@ -497,7 +444,6 @@ impl NamespaceManager {
         Ok(())
     }
 
-    /// Read a credential. Requires read access.
     pub fn get_credential(
         &self,
         conn: &Connection,
@@ -520,9 +466,6 @@ impl NamespaceManager {
 mod tests {
     use super::*;
 
-    /// Open a fresh DB with full schema applied. Uses an unencrypted on-disk
-    /// file in a tempdir because `db::open_unencrypted` is the public entry
-    /// point that runs both `apply_schema` and pending migrations.
     fn test_conn() -> (Connection, tempfile::TempDir) {
         let tmp = tempfile::TempDir::new().unwrap();
         let path = tmp.path().join("test.db");
@@ -729,7 +672,6 @@ mod tests {
         )
         .unwrap();
 
-        // Owner can write
         mgr.set_credential(
             &conn,
             &p.id,
@@ -746,14 +688,12 @@ mod tests {
             Some("abc".to_owned())
         );
 
-        // Viewer can read
         assert_eq!(
             mgr.get_credential(&conn, &p.id, "bob", "api_token")
                 .unwrap(),
             Some("abc".to_owned())
         );
 
-        // Viewer cannot write
         assert!(matches!(
             mgr.set_credential(
                 &conn,

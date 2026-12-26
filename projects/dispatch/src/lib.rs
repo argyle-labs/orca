@@ -1,7 +1,3 @@
-/// Serializes every test that mutates or enumerates the process-global
-/// `contract::unit` provider registry; a concurrent register/deregister makes
-/// catalog reads (`mcp_definitions`, `unit_ops`) see transient providers.
-/// Sync tests take it with `blocking_lock`, async tests with `.lock().await`.
 #[cfg(test)]
 pub(crate) static UNIT_REGISTRY_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -33,7 +29,6 @@ pub static DISPATCHER: tool_registry::ToolDispatcher = tool_registry::ToolDispat
     tool_manifest_json,
 };
 
-#[cfg(feature = "in-process")]
 pub use registry::init;
 #[cfg(feature = "core")]
 pub use registry::run_on_system;

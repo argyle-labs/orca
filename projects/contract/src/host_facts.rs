@@ -1,19 +1,3 @@
-//! Host-self-facts: a plugin reporting facts about the host it runs on.
-//!
-//! Some host-level attributes are only knowable through a platform-specific
-//! API that a plugin owns — e.g. a Proxmox node's cluster membership, which
-//! the proxmox plugin reads from the PVE API (`/cluster/status`). Core must
-//! not embed that platform knowledge (it stays generic), yet the fact needs
-//! to land in the host's mesh-propagated `system` snapshot so any vantage —
-//! including a laptop with no proxmox plugin loaded — can consume it.
-//!
-//! A colocated provider contributes facts through a [`HostFactsProvider`]
-//! registered into a process-global registry — either in-process or, for an
-//! external subprocess plugin, a [`register_from_def`] JSON proxy the
-//! plugin-loader installs for `domain = "host_facts"`. The `system` crate's
-//! snapshot refresher walks [`providers`] and folds the results into the
-//! snapshot, the same way the `topology` domain already works.
-
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 use utils::json::JsonRpcValue;
 use utils::op_wire::{encode_reply, op_error, op_failed};
@@ -35,7 +19,6 @@ pub struct HostFacts {
 }
 
 impl HostFacts {
-    /// Fold `other` into `self`, keeping the first non-empty value per field.
     pub fn merge(&mut self, other: Self) {
         if self.cluster.is_none() {
             self.cluster = other.cluster;
@@ -43,12 +26,8 @@ impl HostFacts {
     }
 }
 
-// ── Provider registry ────────────────────────────────────────────────────────
-
 #[async_trait::async_trait]
 pub trait HostFactsProvider: Send + Sync {
-    /// Provider/registry name (e.g. `"proxmox"`). Registry key; used to
-    /// replace-in-place on re-register and to deregister on plugin unload.
     fn name(&self) -> &str;
 
     async fn get_facts(&self) -> Result<HostFacts>;
@@ -57,9 +36,6 @@ pub trait HostFactsProvider: Send + Sync {
 static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn HostFactsProvider>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
-/// Register a host-facts provider with the process-global registry.
-/// Re-registering the same `name()` replaces the existing entry so a dev
-/// rebuild / plugin reload doesn't duplicate providers.
 pub fn register_provider(provider: Arc<dyn HostFactsProvider>) {
     let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let name = provider.name().to_owned();
@@ -70,7 +46,6 @@ pub fn register_provider(provider: Arc<dyn HostFactsProvider>) {
     }
 }
 
-/// Snapshot of every registered provider.
 pub fn providers() -> Vec<Arc<dyn HostFactsProvider>> {
     GLOBAL
         .read()
@@ -78,8 +53,6 @@ pub fn providers() -> Vec<Arc<dyn HostFactsProvider>> {
         .clone()
 }
 
-/// Deregister the provider named `name`, if present. The reversal path a
-/// plugin unload needs. Returns `true` if a provider was removed.
 pub fn deregister_provider(name: &str) -> bool {
     let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
@@ -102,8 +75,6 @@ pub async fn collect() -> HostFacts {
     out
 }
 
-// ── Host-side proxy for loaded plugins ────────────────────────────────────────
-
 #[cfg(feature = "in-process")]
 pub type InvokeThunk = Arc<
     dyn Fn(
@@ -116,13 +87,8 @@ pub type InvokeThunk = Arc<
         + 'static,
 >;
 
-/// Operation name the [`HostFactsProxy`] invokes across the FFI boundary.
-/// The plugin exposes a tool `"{invoke_prefix}.{FACTS_OP}"` returning a JSON
-/// [`HostFacts`].
 pub const FACTS_OP: &str = "get_facts";
 
-/// Plugin-side dispatch: answer the proxied `get_facts` op by calling the typed
-/// [`HostFactsProvider`]. Symmetric with the host-side proxy.
 pub async fn dispatch_op(
     provider: &dyn HostFactsProvider,
     op: &str,
@@ -137,22 +103,12 @@ pub async fn dispatch_op(
     }
 }
 
-/// Build and register a [`HostFactsProvider`] from a plugin backend descriptor
-/// plus an [`InvokeThunk`]. The plugin-loader calls this from its domain
-/// dispatch table for `domain = "host_facts"`.
-///
-/// Host-side loaded-plugin proxy — in-process only; a thin build links no tokio.
 #[cfg(feature = "in-process")]
 pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
     register_provider(Arc::new(HostFactsProxy { name, invoke }));
     Ok(())
 }
 
-/// A [`HostFactsProvider`] backed by a subprocess plugin reached over the JSON-proxy
-/// FFI boundary. `get_facts()` offloads the synchronous [`InvokeThunk`] onto
-/// `spawn_blocking` and deserializes the JSON result.
-///
-/// Host-side loaded-plugin proxy — in-process only; a thin build links no tokio.
 #[cfg(feature = "in-process")]
 struct HostFactsProxy {
     name: String,

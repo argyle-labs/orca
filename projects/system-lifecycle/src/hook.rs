@@ -43,8 +43,6 @@ pub fn cmd_hook(action: HookAction, env: &contract::config::OrcaEnv) -> Result<(
     }
 }
 
-// ── Helpers ───────────────────────────────────────────────────────────────────
-
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct HookInput {
@@ -224,10 +222,8 @@ pub fn blocked_message(err: &anyhow::Error) -> Option<&str> {
     err.downcast_ref::<HookBlocked>().map(|b| b.0.as_str())
 }
 
-// ── BashGuard ─────────────────────────────────────────────────────────────────
-
 const DESTRUCTIVE_PATTERNS: &[&str] = &[
-    r"rm\s+-[a-zA-Z]*r[a-zA-Z]*f", // rm -rf, rm -fr, etc.
+    r"rm\s+-[a-zA-Z]*r[a-zA-Z]*f",
     r"rm\s+-[a-zA-Z]*f[a-zA-Z]*r",
     r"qm\s+destroy",
     r"pct\s+destroy",
@@ -260,12 +256,6 @@ fn bash_guard() -> Result<()> {
     Ok(())
 }
 
-// ── OpnsenseGuard ─────────────────────────────────────────────────────────────
-
-// Named-host patterns are safe to ship — "opnsense" is a public product name.
-// The router's IP is deployment-private, so it is NOT hardcoded here: set
-// `ORCA_ROUTER_GUARD_IP` (e.g. in your .envrc) to also guard commands that
-// target the router by address. When unset, only the named patterns apply.
 const OPNSENSE_PATTERNS: &[&str] = &[
     r"ssh.*opnsense",
     r"opnsense-update",
@@ -273,9 +263,6 @@ const OPNSENSE_PATTERNS: &[&str] = &[
     r"wget.*opnsense",
 ];
 
-/// Build the active guard patterns: the static named-host ones plus, when an
-/// `ip` is given, a pattern matching exactly that IP (not a longer one sharing
-/// it as a prefix).
 fn opnsense_patterns_with(ip: Option<&str>) -> Vec<String> {
     let mut pats: Vec<String> = OPNSENSE_PATTERNS.iter().map(ToString::to_string).collect();
     if let Some(ip) = ip.filter(|s| !s.is_empty()) {
@@ -307,8 +294,6 @@ fn opnsense_guard(router_ip: Option<std::net::IpAddr>) -> Result<()> {
     }
     Ok(())
 }
-
-// ── Session logging ───────────────────────────────────────────────────────────
 
 fn session_start(home: Option<&Path>) -> Result<()> {
     let input = read_stdin();
@@ -443,8 +428,6 @@ fn extract_last_assistant_text(transcript_path: &str) -> String {
     last_texts.join(" ").trim().to_owned()
 }
 
-// ── PII scanner ───────────────────────────────────────────────────────────────
-
 const PII_PATTERNS: &[(&str, &str)] = &[
     (
         r"\+?1[-.\s]?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}",
@@ -469,7 +452,6 @@ fn pii_scan() -> Result<()> {
         return Ok(());
     }
 
-    // Excluded paths
     if PII_SCAN_EXCLUDES.iter().any(|ex| file_path.contains(ex)) {
         return Ok(());
     }
@@ -634,13 +616,10 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 2);
     }
 
-    // ── BashGuard pattern matching ────────────────────────────────────────────
-
     #[test]
     fn destructive_blocks_rm_rf() {
         assert!(matches_destructive("rm -rf /tmp/foo"));
         assert!(matches_destructive("rm -fr /tmp/foo"));
-        // Patterns match lowercase r/f only — uppercase variants are not in scope
         assert!(!matches_destructive("rm -Rf /etc"));
     }
 
@@ -674,10 +653,6 @@ mod tests {
         assert!(!matches_destructive("echo hello"));
     }
 
-    // ── OpnsenseGuard pattern matching ────────────────────────────────────────
-
-    // The configured router IP is supplied explicitly (as `ORCA_ROUTER_GUARD_IP`
-    // would at runtime); a documentation-range IP stands in for the real one.
     const TEST_ROUTER_IP: Option<&str> = Some("192.0.2.1");
 
     #[test]
@@ -692,14 +667,12 @@ mod tests {
 
     #[test]
     fn opnsense_does_not_block_similar_ips() {
-        // 192.0.2.10 has an extra digit — should NOT match 192.0.2.1 as a prefix
         assert!(!matches_opnsense("ping 192.0.2.10", TEST_ROUTER_IP));
         assert!(!matches_opnsense("ssh user@192.0.2.100", TEST_ROUTER_IP));
     }
 
     #[test]
     fn opnsense_ip_pattern_inert_when_unconfigured() {
-        // With no configured IP, only named-host patterns apply.
         assert!(!matches_opnsense("ssh admin@192.0.2.1", None));
     }
 
@@ -721,8 +694,6 @@ mod tests {
         ));
     }
 
-    // ── extract_last_assistant_text ───────────────────────────────────────────
-
     #[test]
     fn extract_last_assistant_text_returns_empty_for_missing_file() {
         let result = extract_last_assistant_text("/tmp/__no_such_transcript_file__.jsonl");
@@ -732,7 +703,6 @@ mod tests {
     #[test]
     fn extract_last_assistant_text_parses_transcript() {
         let mut f = tempfile::NamedTempFile::new().unwrap();
-        // One assistant turn with text content
         let entry = serde_json::json!({
             "type": "assistant",
             "message": {
@@ -750,7 +720,6 @@ mod tests {
     #[test]
     fn extract_last_assistant_text_uses_last_turn() {
         let mut f = tempfile::NamedTempFile::new().unwrap();
-        // Two assistant turns — should return only the last one
         for text in ["First response.", "Second response."] {
             let entry = serde_json::json!({
                 "type": "assistant",
@@ -804,8 +773,6 @@ mod tests {
         assert_eq!(result, "");
     }
 
-    // ── pii patterns compile without panic ────────────────────────────────────
-
     #[test]
     fn pii_patterns_all_compile() {
         for (pattern, _label) in PII_PATTERNS {
@@ -815,8 +782,6 @@ mod tests {
             );
         }
     }
-
-    // ── get_command ───────────────────────────────────────────────────────────
 
     #[test]
     fn get_command_extracts_nested_command() {
@@ -839,7 +804,6 @@ mod tests {
             )),
             ""
         );
-        // Wrong type (number, not string) also yields empty.
         assert_eq!(
             get_command(&parse_hook_input(
                 &serde_json::json!({"tool_input": {"command": 42}}).to_string()
@@ -869,8 +833,6 @@ mod tests {
         }
     }
 
-    // ── opnsense_patterns_with ────────────────────────────────────────────────
-
     #[test]
     fn opnsense_patterns_named_only_without_ip() {
         let pats = opnsense_patterns_with(None);
@@ -879,7 +841,6 @@ mod tests {
 
     #[test]
     fn opnsense_patterns_empty_ip_is_ignored() {
-        // An empty string is filtered out; no IP pattern is appended.
         let pats = opnsense_patterns_with(Some(""));
         assert_eq!(pats.len(), OPNSENSE_PATTERNS.len());
     }
@@ -888,26 +849,20 @@ mod tests {
     fn opnsense_patterns_appends_escaped_ip() {
         let pats = opnsense_patterns_with(Some("192.0.2.1"));
         assert_eq!(pats.len(), OPNSENSE_PATTERNS.len() + 1);
-        // The dots must be regex-escaped so they match literally, not "any char".
         let ip_pat = pats.last().unwrap();
         assert!(ip_pat.contains(r"192\.0\.2\.1"));
     }
 
     #[test]
     fn opnsense_ip_matches_at_end_of_string() {
-        // The IP followed by end-of-string (no trailing chars) still matches.
         assert!(matches_opnsense("connect 192.0.2.1", TEST_ROUTER_IP));
     }
-
-    // ── session_file / log_dir rendering ──────────────────────────────────────
 
     #[test]
     fn session_file_is_under_log_dir_with_expected_shape() {
         let path = session_file(None, "abc12345", "myproject");
-        // Lives directly under the sessions log dir.
         assert_eq!(path.parent().unwrap(), log_dir(None).as_path());
         let name = path.file_name().unwrap().to_str().unwrap();
-        // date_session_project.jsonl
         assert!(name.ends_with("_abc12345_myproject.jsonl"));
     }
 
@@ -918,12 +873,9 @@ mod tests {
         assert!(dir.to_str().unwrap().contains(".orca"));
     }
 
-    // ── append_jsonl ──────────────────────────────────────────────────────────
-
     #[test]
     fn append_jsonl_creates_dirs_and_appends_lines() {
         let tmp = tempfile::tempdir().unwrap();
-        // Nested path exercises the create_dir_all branch.
         let path = tmp.path().join("nested").join("log.jsonl");
         let r1 = serde_json::json!({"n": 1});
         let r2 = serde_json::json!({"n": 2});
@@ -936,8 +888,6 @@ mod tests {
         assert_eq!(lines[0], r#"{"n":1}"#);
         assert_eq!(lines[1], r#"{"n":2}"#);
     }
-
-    // ── extract_last_assistant_text edge cases ────────────────────────────────
 
     #[test]
     fn extract_last_assistant_text_empty_content_array() {
@@ -952,7 +902,6 @@ mod tests {
 
     #[test]
     fn extract_last_assistant_text_skips_wrong_inner_role() {
-        // type=assistant but message.role != assistant is skipped.
         let mut f = tempfile::NamedTempFile::new().unwrap();
         let entry = serde_json::json!({
             "type": "assistant",
@@ -981,8 +930,6 @@ mod tests {
 
     #[test]
     fn extract_last_assistant_text_earlier_turn_kept_when_last_has_no_text() {
-        // A later assistant turn with only tool_use (no text) must NOT clobber
-        // the earlier text turn, since last_texts only updates when non-empty.
         let mut f = tempfile::NamedTempFile::new().unwrap();
         let with_text = serde_json::json!({
             "type": "assistant",
@@ -1002,9 +949,6 @@ mod tests {
         );
     }
 
-    // ── PII pattern behaviour ─────────────────────────────────────────────────
-
-    // Locate the label paired with a given regex source in PII_PATTERNS.
     fn pii_label(pattern_src: &str) -> &'static str {
         PII_PATTERNS
             .iter()
@@ -1018,7 +962,6 @@ mod tests {
         let (pat, label) = PII_PATTERNS[0];
         assert_eq!(label, "US phone number");
         let re = regex::Regex::new(pat).unwrap();
-        // Pattern requires a leading US country-code digit.
         assert!(re.is_match("call 1-415-555-0132"));
         assert!(re.is_match("+1 (415) 555-0132"));
     }
@@ -1057,15 +1000,11 @@ mod tests {
 
     #[test]
     fn pii_excludes_list_is_empty() {
-        // Guard: the exclude list is currently empty, so nothing is skipped.
         assert!(PII_SCAN_EXCLUDES.is_empty());
     }
 
-    // ── extra destructive edge cases ──────────────────────────────────────────
-
     #[test]
     fn destructive_matches_combined_flags() {
-        // Interleaved flags: rm -vrf and rm -rfv both trip the r-before-f rule.
         assert!(matches_destructive("rm -vrf /data"));
         assert!(matches_destructive("rm -rfv /data"));
     }
@@ -1073,13 +1012,11 @@ mod tests {
     #[test]
     fn destructive_dd_requires_if_argument() {
         assert!(matches_destructive("dd if=/dev/sda of=out.img"));
-        // dd without an if= source is not flagged by the pattern.
         assert!(!matches_destructive("dd of=out.img bs=1M"));
     }
 
     #[test]
     fn pii_patterns_detect_known_secrets() {
-        // Split across concat so no single literal matches the PII scanner patterns.
         let stripe_key = ["sk", "_live_", "abcdefghijklmnop"].concat();
         let bearer = ["Bearer ", "eyJhbGciOiJSUzI1NiIsInR5cCI6Ikp"].concat();
         let re_key = ["re_", "AbCdEfGhIjKlMnOpQrStUvWxYz"].concat();
@@ -1093,8 +1030,6 @@ mod tests {
         let re_re = regex::Regex::new(r"re_[A-Za-z0-9]{20,}").unwrap();
         assert!(re_re.is_match(&re_key));
     }
-
-    // ── pattern-set compile guards ────────────────────────────────────────────
 
     #[test]
     fn destructive_patterns_all_compile() {
@@ -1112,66 +1047,52 @@ mod tests {
 
     #[test]
     fn destructive_pattern_count_is_stable() {
-        // Guard against accidental additions/removals to the destructive set.
         assert_eq!(DESTRUCTIVE_PATTERNS.len(), 10);
     }
 
-    // ── additional destructive edge cases ─────────────────────────────────────
-
     #[test]
     fn destructive_split_flags_do_not_match() {
-        // Flags separated by a space break the contiguous `-...r...f` requirement.
         assert!(!matches_destructive("rm -r -f /data"));
         assert!(!matches_destructive("rm -f -r /data"));
     }
 
     #[test]
     fn destructive_only_r_or_only_f_does_not_match() {
-        // A single flag alone (just -r or just -f) is not destructive by pattern.
         assert!(!matches_destructive("rm -r somedir"));
         assert!(!matches_destructive("rm -r"));
     }
 
     #[test]
     fn destructive_mkfs_variants_match() {
-        // The `mkfs\.` pattern matches any filesystem-specific mkfs invocation.
         assert!(matches_destructive("mkfs.xfs /dev/sdb1"));
         assert!(matches_destructive("mkfs.btrfs /dev/sdc"));
-        // Bare `mkfs` with no dot is not matched by the `mkfs\.` pattern.
         assert!(!matches_destructive("mkfs /dev/sda"));
     }
 
     #[test]
     fn destructive_shred_requires_trailing_space() {
-        // Pattern is `shred\s+`, so "shred" must be followed by whitespace+arg.
         assert!(matches_destructive("shred -u file"));
         assert!(!matches_destructive("shredder"));
     }
 
     #[test]
     fn destructive_pvesm_and_qm_need_the_subcommand() {
-        // Only the destroy/remove subcommands trip the guard.
         assert!(!matches_destructive("qm list"));
         assert!(!matches_destructive("pct list"));
         assert!(!matches_destructive("pvesm status"));
     }
 
-    // ── additional opnsense edge cases ────────────────────────────────────────
-
     #[test]
     fn opnsense_ip_matches_before_non_digit_boundary() {
-        // A port suffix (colon) is a non-digit boundary, so the IP still matches.
         assert!(matches_opnsense(
             "curl http://192.0.2.1:443/api",
             TEST_ROUTER_IP
         ));
-        // A slash boundary too.
         assert!(matches_opnsense("http://192.0.2.1/status", TEST_ROUTER_IP));
     }
 
     #[test]
     fn opnsense_named_patterns_need_surrounding_context() {
-        // ssh/curl/wget patterns require the "opnsense" token to appear.
         assert!(!matches_opnsense("ssh admin@otherhost", None));
         assert!(!matches_opnsense("curl http://example.com", None));
     }
@@ -1181,7 +1102,6 @@ mod tests {
         let pats = opnsense_patterns_with(Some("192.0.2.87"));
         let ip_pat = pats.last().unwrap();
         assert!(ip_pat.contains(r"192\.0\.2\.87"));
-        // Every named pattern is still present ahead of the IP pattern.
         for named in OPNSENSE_PATTERNS {
             assert!(pats.iter().any(|p| p == named));
         }
@@ -1189,15 +1109,11 @@ mod tests {
 
     #[test]
     fn opnsense_escapes_regex_metacharacters_in_ip() {
-        // regex::escape ensures characters like dots are literal, not wildcards.
         let pats = opnsense_patterns_with(Some("192.0.2.1"));
         let ip_pat = pats.last().unwrap();
         let re = regex::Regex::new(ip_pat).unwrap();
-        // A string that would match if dots were wildcards but shares no literal.
         assert!(!re.is_match("19200201x"));
     }
-
-    // ── get_command additional shapes ─────────────────────────────────────────
 
     #[test]
     fn get_command_ignores_sibling_fields() {
@@ -1213,18 +1129,14 @@ mod tests {
 
     #[test]
     fn get_command_array_command_is_empty() {
-        // A command supplied as an array (not a string) yields empty.
         let input = serde_json::json!({"tool_input": {"command": ["ls", "-la"]}});
         assert_eq!(get_command(&parse_hook_input(&input.to_string())), "");
     }
-
-    // ── session_file / log_dir details ────────────────────────────────────────
 
     #[test]
     fn session_file_name_starts_with_date_and_has_jsonl_ext() {
         let path = session_file(None, "deadbeef", "orca");
         let name = path.file_name().unwrap().to_str().unwrap();
-        // Format: YYYY-MM-DD_session_project.jsonl
         assert!(
             Path::new(name)
                 .extension()
@@ -1234,7 +1146,6 @@ mod tests {
         assert_eq!(parts.len(), 3);
         assert_eq!(parts[1], "deadbeef");
         assert_eq!(parts[2], "orca");
-        // Date part looks like a dashed date.
         assert_eq!(parts[0].matches('-').count(), 2);
     }
 
@@ -1254,14 +1165,11 @@ mod tests {
         assert!(s.ends_with("sessions"));
     }
 
-    // ── append_jsonl additional behaviour ─────────────────────────────────────
-
     #[test]
     fn append_jsonl_preserves_existing_content_on_reopen() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("log.jsonl");
         append_jsonl(&path, &serde_json::json!({"first": true})).unwrap();
-        // A separate call re-opens in append mode; the first line survives.
         append_jsonl(&path, &serde_json::json!({"second": true})).unwrap();
         let contents = std::fs::read_to_string(&path).unwrap();
         let lines: Vec<&str> = contents.lines().collect();
@@ -1280,14 +1188,11 @@ mod tests {
         });
         append_jsonl(&path, &record).unwrap();
         let contents = std::fs::read_to_string(&path).unwrap();
-        // Single line, compact (no pretty whitespace), ends with newline.
         assert!(contents.ends_with('\n'));
         assert_eq!(contents.lines().count(), 1);
         assert!(contents.contains(r#""tags":["a","b"]"#));
         assert!(contents.contains(r#""meta":{"n":3}"#));
     }
-
-    // ── extract_last_assistant_text additional edges ──────────────────────────
 
     #[test]
     fn extract_last_assistant_text_empty_file_returns_empty() {
@@ -1297,7 +1202,6 @@ mod tests {
 
     #[test]
     fn extract_last_assistant_text_missing_message_field() {
-        // type=assistant but no message object at all is skipped safely.
         let mut f = tempfile::NamedTempFile::new().unwrap();
         writeln!(
             f,
@@ -1316,7 +1220,6 @@ mod tests {
             "message": {"role": "assistant", "content": [{"type": "text", "text": "  padded  "}]}
         });
         writeln!(f, "{}", serde_json::to_string(&entry).unwrap()).unwrap();
-        // The join+trim collapses leading/trailing whitespace around the text.
         assert_eq!(
             extract_last_assistant_text(f.path().to_str().unwrap()),
             "padded"
@@ -1341,7 +1244,6 @@ mod tests {
 
     #[test]
     fn extract_last_assistant_text_text_block_missing_text_field() {
-        // A text-typed block without a "text" string yields nothing for that block.
         let mut f = tempfile::NamedTempFile::new().unwrap();
         let entry = serde_json::json!({
             "type": "assistant",
@@ -1351,21 +1253,17 @@ mod tests {
         assert_eq!(extract_last_assistant_text(f.path().to_str().unwrap()), "");
     }
 
-    // ── additional PII pattern behaviour ──────────────────────────────────────
-
     #[test]
     fn pii_detects_stripe_public_key() {
         assert_eq!(pii_label(r"pk_live_[A-Za-z0-9]+"), "Stripe public key");
         let re = regex::Regex::new(r"pk_live_[A-Za-z0-9]+").unwrap();
         assert!(re.is_match(&["pk", "_live_", "abc123XYZ"].concat()));
-        // The test-mode prefix must not match the live-key pattern.
         assert!(!re.is_match("pk_test_abc123"));
     }
 
     #[test]
     fn pii_detects_resend_key_requires_min_length() {
         let re = regex::Regex::new(r"re_[A-Za-z0-9]{20,}").unwrap();
-        // Fewer than 20 trailing chars does not match.
         assert!(!re.is_match(&["re_", "shorttoken"].concat()));
         assert!(re.is_match(&["re_", &"a".repeat(20)].concat()));
     }
@@ -1380,7 +1278,6 @@ mod tests {
     #[test]
     fn pii_hex_secret_boundary_exactly_32() {
         let re = regex::Regex::new(r"0x[A-Fa-f0-9]{32,}").unwrap();
-        // Exactly 32 hex digits after 0x matches; 31 does not.
         assert!(re.is_match(&["0x", &"a".repeat(32)].concat()));
         assert!(!re.is_match(&["0x", &"a".repeat(31)].concat()));
     }
@@ -1388,14 +1285,12 @@ mod tests {
     #[test]
     fn pii_ssn_word_boundaries_enforced() {
         let re = regex::Regex::new(r"\b\d{3}-\d{2}-\d{4}\b").unwrap();
-        // Embedded in a longer digit run — word boundary fails.
         assert!(!re.is_match("123-45-67890"));
         assert!(re.is_match("123-45-6789"));
     }
 
     #[test]
     fn pii_pattern_label_pairs_are_unique_sources() {
-        // No duplicate regex sources in the PII set.
         let mut seen = std::collections::HashSet::new();
         for (pattern, _label) in PII_PATTERNS {
             assert!(seen.insert(*pattern), "duplicate PII pattern: {pattern}");
@@ -1404,7 +1299,6 @@ mod tests {
 
     #[test]
     fn pii_find_iter_caps_matches_at_three() {
-        // pii_scan takes at most 3 matches per pattern; confirm the cap logic.
         let re = regex::Regex::new(r"\b\d{3}-\d{2}-\d{4}\b").unwrap();
         let content = "111-11-1111 222-22-2222 333-33-3333 444-44-4444";
         let matches: Vec<&str> = re.find_iter(content).take(3).map(|m| m.as_str()).collect();
@@ -1412,11 +1306,8 @@ mod tests {
         assert_eq!(matches[0], "111-11-1111");
     }
 
-    // ── cmd_hook dispatch (no-op glob cache arms) ─────────────────────────────
-
     #[test]
     fn cmd_hook_glob_cache_read_is_noop_ok() {
-        // The cache is not yet ported, so both glob arms are pure no-ops.
         assert!(cmd_hook(HookAction::GlobCacheRead, &test_env()).is_ok());
     }
 
@@ -1425,18 +1316,13 @@ mod tests {
         assert!(cmd_hook(HookAction::GlobCacheWrite, &test_env()).is_ok());
     }
 
-    // ── read_stdin ────────────────────────────────────────────────────────────
-
     #[test]
     fn get_command_from_empty_object_input_is_empty() {
         assert_eq!(get_command(&HookInput::default()), "");
     }
 
-    // ── PII scanner label coverage (remaining pairs) ──────────────────────────
-
     #[test]
     fn pii_label_covers_every_pattern() {
-        // Every pattern source resolves to its declared label via the lookup.
         for (pattern, label) in PII_PATTERNS {
             assert_eq!(pii_label(pattern), *label);
         }
@@ -1452,7 +1338,6 @@ mod tests {
         );
     }
 
-    // ── Full-body coverage via a re-exec'd child with redirected stdin ─────────
     const HOOK_CHILD_ENV: &str = "ORCA_HOOK_TEST_CHILD";
 
     macro_rules! run_hook {
@@ -1527,7 +1412,6 @@ mod tests {
 
     #[test]
     fn session_start_empty_stdin_is_ok() {
-        // Empty session_id -> early return before any file is written.
         run_hook!(session_start_empty_stdin_is_ok, "", |_| {}, || assert!(
             session_start(test_env().home.as_deref()).is_ok()
         ),);
@@ -1535,7 +1419,6 @@ mod tests {
 
     #[test]
     fn session_stop_empty_stdin_is_ok() {
-        // Empty session_id/transcript_path -> early return.
         run_hook!(session_stop_empty_stdin_is_ok, "", |_| {}, || assert!(
             session_stop(test_env().home.as_deref()).is_ok()
         ),);
@@ -1543,7 +1426,6 @@ mod tests {
 
     #[test]
     fn pii_scan_empty_stdin_is_ok() {
-        // Empty file_path -> early return before any read.
         run_hook!(pii_scan_empty_stdin_is_ok, "", |_| {}, || assert!(
             pii_scan().is_ok()
         ),);
@@ -1551,7 +1433,6 @@ mod tests {
 
     #[test]
     fn secrets_scan_empty_stdin_is_ok() {
-        // Command lacks "git"/"commit" -> early return, no scanner invoked.
         run_hook!(secrets_scan_empty_stdin_is_ok, "", |_| {}, || assert!(
             secrets_scan().is_ok()
         ),);
@@ -1728,7 +1609,6 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let hp = home.path().to_owned();
         let mut transcript = tempfile::NamedTempFile::new().unwrap();
-        // Only a user turn -> extract yields empty -> early return, no file.
         let entry = serde_json::json!({
             "type": "user",
             "message": {"role": "user", "content": [{"type": "text", "text": "hi"}]}
@@ -1856,9 +1736,6 @@ mod tests {
 
     #[test]
     fn secrets_scan_git_commit_command_runs_and_returns_ok() {
-        // A git-commit command enters the scanning path; running it in a fresh
-        // non-repo dir keeps the outcome deterministic (no secrets to find) and
-        // returns Ok whether gitleaks is present or the git-diff fallback runs.
         let dir = tempfile::tempdir().unwrap();
         let dp = dir.path().to_owned();
         let input = serde_json::json!({

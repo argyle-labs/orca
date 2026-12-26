@@ -1,12 +1,3 @@
-//! Secrets — host-level secret metadata with pluggable backends.
-//!
-//! The `secrets` table records `{name, backend, ref_path, description}`. For
-//! the `inline` backend, the actual value lives in `settings` under the
-//! `secrets.{name}` prefix (so existing `settings::secret_*` helpers and the
-//! `auth.login` path stay interoperable). For external backends (op, bw,
-//! keychain, …) the value is fetched on demand and `ref_path` is the vendor-
-//! specific address.
-
 pub mod plugin_columns;
 
 use anyhow::Result;
@@ -139,7 +130,6 @@ fn manifest_plugin_enabled(conn: &Connection, plugin: &str) -> Result<bool> {
         .is_some())
 }
 
-/// Upsert a metadata row. Returns true if the row was created, false on update.
 pub fn upsert(
     conn: &Connection,
     name: &str,
@@ -172,10 +162,8 @@ pub fn upsert(
     Ok(!existed)
 }
 
-/// Delete the metadata row and (for inline) any stored value. Returns true if anything was removed.
 pub fn delete(conn: &Connection, name: &str) -> Result<bool> {
     ensure_write_allowed(conn, name)?;
-    // Look up the record first so we know whether to also clean the inline value.
     let record = get(conn, name)?;
     let mut removed = false;
     if let Some(r) = &record {
@@ -189,8 +177,6 @@ pub fn delete(conn: &Connection, name: &str) -> Result<bool> {
             rusqlite::params![name],
         )?;
         if r.backend == "inline" {
-            // Best-effort: ignore "not present" since the metadata is the
-            // source of truth for whether the secret existed.
             let _ = settings::secret_delete(conn, name)?;
         }
         clear_restore_state(conn, name)?;
@@ -198,14 +184,10 @@ pub fn delete(conn: &Connection, name: &str) -> Result<bool> {
     Ok(removed)
 }
 
-/// Read the inline-stored value for `name`. Returns `None` if no value is stored
-/// (caller should check that the record's `backend` is `inline` before invoking).
 pub fn read_inline_value(conn: &Connection, name: &str) -> Result<Option<String>> {
     settings::secret_get(conn, name)
 }
 
-/// Store the inline value for `name`. The metadata row should already exist
-/// (caller `upsert`s first).
 pub fn write_inline_value(conn: &Connection, name: &str, value: &str) -> Result<()> {
     ensure_write_allowed(conn, name)?;
     settings::secret_set(conn, name, value)
@@ -305,16 +287,6 @@ pub fn list_provider_instances(conn: &Connection, provider: &str) -> Result<Vec<
     Ok(out.into_iter().collect())
 }
 
-// ── Host secrets service: run a plugin's SecretOp on core's pooled connection ──
-//
-// Invoked by the loader's `secret.op` capability handler when a subprocess
-// plugin sends a `SecretOp` over `plugin-proto`. `plugin_toolkit::secrets`
-// otherwise opens its OWN connection to run this same SQL, racing the daemon's
-// on the WAL/shm index (SHMOPEN 5898). Core owns the crypto + the tables, so the
-// whole op runs here.
-
-/// The inline backend tag — a secret whose value lives in orca's own encrypted
-/// store (mirrors `plugin_toolkit::secrets::BACKEND_INLINE`).
 pub(crate) const BACKEND_INLINE: &str = "inline";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -332,7 +304,7 @@ pub struct SecretAccessDenied {
 
 impl std::fmt::Display for SecretAccessDenied {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&utils::refusal::deny(
+        f.write_str(&contract::refusal::deny(
             &format!("secret.op/{}", self.op),
             &format!(
                 "plugin '{}' may not touch '{}': outside its namespace and not granted",
@@ -1024,7 +996,6 @@ mod tests {
         assert_eq!(r.backend, "inline");
         assert_eq!(r.description.as_deref(), Some("PAT for releases"));
 
-        // Update — created should be false now.
         let created = upsert(&conn, "github_token", "inline", "", Some("rotated")).unwrap();
         assert!(!created);
         let r = get(&conn, "github_token").unwrap().unwrap();
@@ -1085,7 +1056,6 @@ mod tests {
     #[test]
     fn list_provider_instances_skips_flat_legacy_keys() {
         let conn = test_conn().unwrap();
-        // `github_token` (no dots) must not be misread as a github instance.
         upsert(&conn, "github_token", "inline", "", None).unwrap();
         write_inline_value(&conn, "github_token", "tok").unwrap();
         assert_eq!(

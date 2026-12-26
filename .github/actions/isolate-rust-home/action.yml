@@ -24,8 +24,4 @@ runs:
         mkdir -p "${root}/cargo/bin" "${root}/rustup"
         echo "CARGO_HOME=${root}/cargo"   >> "$GITHUB_ENV"
         echo "RUSTUP_HOME=${root}/rustup" >> "$GITHUB_ENV"
-        # Prepend the isolated cargo bin so this job's rustup proxies (cargo,
-        # rustc, ...) and taiki-e/install-action tools resolve here first. The
-        # runner's pre-installed system rustup stays reachable via the inherited
-        # PATH, so dtolnay/rust-toolchain still finds `rustup` to drive installs.
         echo "${root}/cargo/bin" >> "$GITHUB_PATH"

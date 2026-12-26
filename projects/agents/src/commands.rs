@@ -3,7 +3,6 @@ pub const fn embedded_command_names() -> &'static [&'static str] {
     &[]
 }
 
-/// List embedded slash commands as `/name` strings.
 #[must_use]
 pub fn list_embedded_commands() -> Vec<String> {
     embedded_command_names()
@@ -18,8 +17,6 @@ mod tests {
 
     #[test]
     fn list_embedded_commands_prefixes_slash() {
-        // Every entry must start with "/" and contain no whitespace —
-        // the build script materializes these directly into a CLI surface.
         for cmd in list_embedded_commands() {
             assert!(cmd.starts_with('/'), "missing slash: {cmd}");
             assert!(!cmd.contains(' '), "whitespace in command: {cmd}");

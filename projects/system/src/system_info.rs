@@ -1,13 +1,3 @@
-//! Background-refreshed cross-platform system snapshot powering
-//! `system.runtime-spec.system` (and therefore `system.list[].system`).
-//!
-//! Collection runs every 30s in a background task spawned at server start.
-//! `current()` returns the most recent snapshot — fast (<1µs lock-free read),
-//! never blocks on sysinfo. Bootstrapping callers that race the first refresh
-//! get `None`; the first snapshot lands ~immediately after `spawn_refresher`.
-//!
-//! Relocated from `server::system_info` in slice A3.
-
 pub mod history;
 pub mod labels;
 pub mod metrics;
@@ -21,29 +11,14 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use sysinfo::{Disks, Networks, Pid, ProcessRefreshKind, RefreshKind, System};
 
-/// In-memory cache refresh interval. Tight enough that mount-state and
-/// other LAN-visible changes reflect within the ≤2s bar set by
-/// [[project-polling-rate-too-slow]] — LAN bandwidth is not the constraint
-/// and a ~50-150ms scan at this cadence is <8% steady CPU. DB persistence
-/// runs on its own cadence — see `server::host_status_writer`.
 const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 
 const CLAIMS_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
 
-/// Default ceiling (MiB) for this process's own RSS. A breach is logged at
-/// `warn` when RSS first crosses above the ceiling, then at most once per
-/// [`RSS_WARN_INTERVAL`] while it stays above — never per tick — so a slow leak
-/// in orca surfaces in the daemon log before it OOMs the box without burying
-/// signal. Overridable via `ORCA_RSS_CEILING_MB`; set to `0` to disable.
 const DEFAULT_RSS_CEILING_MB: u64 = 1024;
 
-/// Re-warn cadence while RSS remains above the ceiling. The first crossing is
-/// edge-triggered (immediate); subsequent warns are throttled to this interval.
 const RSS_WARN_INTERVAL: Duration = Duration::from_mins(5);
 
-/// Edge state for the RSS-ceiling warning: `true` while RSS is above the
-/// ceiling. Flips false (with one INFO) when it drops back below, so the next
-/// crossing warns immediately again.
 static RSS_ABOVE_CEILING: AtomicBool = AtomicBool::new(false);
 
 fn rss_ceiling_mb(configured: Option<u64>) -> Option<u64> {
@@ -51,24 +26,15 @@ fn rss_ceiling_mb(configured: Option<u64>) -> Option<u64> {
     (limit > 0).then_some(limit)
 }
 
-/// Pure predicate: does the report's `process_rss_mb` exceed `limit`? Returns
-/// `false` when RSS is unknown (no false alarm on a missing reading) — only a
-/// concrete reading strictly above the limit trips it.
 const fn rss_exceeds(report: &SystemInfoReport, limit: u64) -> bool {
     matches!(report.process_rss_mb, Some(rss) if rss > limit)
 }
 
-/// Edge-triggered + throttled RSS-ceiling logging. Emits one WARN when RSS
-/// first crosses above `limit`, then at most once per [`RSS_WARN_INTERVAL`]
-/// while it stays above, and one INFO when it drops back below — never per
-/// tick. `rss_mb` is the current reading (for the log fields), `above` whether
-/// it currently exceeds `limit`. Returns whether a WARN was emitted (for tests).
 fn rss_ceiling_watch(rss_mb: Option<u64>, above: bool, limit: u64) -> bool {
     const KEY: &str = "system:rss-ceiling";
     let was_above = RSS_ABOVE_CEILING.swap(above, Ordering::Relaxed);
     match (above, was_above) {
         (true, false) => {
-            // Edge: prime the throttle timer, then warn immediately.
             plugin_toolkit::logging::should_warn_throttled(KEY, RSS_WARN_INTERVAL);
             tracing::warn!(
                 rss_mb,
@@ -107,7 +73,6 @@ fn cache() -> &'static Mutex<Option<Arc<SystemInfoReport>>> {
     CACHE.get_or_init(|| Mutex::new(None))
 }
 
-/// Most-recent snapshot. `None` only before the first refresh completes.
 #[must_use]
 pub fn current() -> Option<Arc<SystemInfoReport>> {
     cache().lock().ok().and_then(|g| g.clone())
@@ -125,10 +90,6 @@ pub fn current_or_collect() -> Arc<SystemInfoReport> {
     snap
 }
 
-/// Spawn the background refresher. Idempotent: subsequent calls do nothing.
-///
-/// Keeps a single `sysinfo::System` alive between ticks so CPU usage is
-/// measured as a delta between refreshes rather than always returning 0 %.
 pub fn spawn_refresher(rss_ceiling: Option<u64>) {
     static SPAWNED: OnceLock<()> = OnceLock::new();
     let Some(key) = crate::periodic::daemon_key() else {
@@ -144,19 +105,12 @@ pub fn spawn_refresher(rss_ceiling: Option<u64>) {
                 .with_cpu(sysinfo::CpuRefreshKind::everything())
                 .with_processes(ProcessRefreshKind::everything()),
         );
-        // Prime first tick — CPU usage will be 0 on this pass.
         sys.refresh_memory();
         sys.refresh_cpu_all();
         sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
 
         let shutdown = crate::periodic::shutdown_token();
-        // Claim collection involves remote proxmox API calls; cache between
-        // ticks and only refresh on its own slower cadence. Tracked as a
-        // tokio Instant so the first iteration always populates.
         let mut cached_claims: Vec<contract::TopologyClaim> = Vec::new();
-        // Host-facts (e.g. proxmox cluster membership) come from plugin
-        // providers over their platform API — same cost profile as claims, so
-        // refreshed on the same slower cadence and cached between ticks.
         let mut cached_facts = contract::HostFacts::default();
         let mut cached_amd_gids: Vec<u32> = Vec::new();
         let mut claims_last_refresh: Option<tokio::time::Instant> = None;
@@ -196,8 +150,6 @@ pub fn spawn_refresher(rss_ceiling: Option<u64>) {
     }));
 }
 
-/// Synchronously collect a fresh snapshot (no prior `System` state — CPU
-/// usage will be 0). Used by tests and by `current_or_collect` for CLI paths.
 #[must_use]
 pub fn collect_blocking() -> SystemInfoReport {
     let mut sys = System::new_with_specifics(
@@ -212,8 +164,6 @@ pub fn collect_blocking() -> SystemInfoReport {
     snapshot_from_sys(&sys, vec![])
 }
 
-/// Build a `SystemInfoReport` from a live (already-refreshed) `System`.
-/// `gpus` is pre-collected by the async caller so this stays sync.
 fn snapshot_from_sys(sys: &System, gpus: Vec<GpuInfo>) -> SystemInfoReport {
     let (virt, dmi_vendor, dmi_product) = detect_virtualization();
     let mut report = SystemInfoReport {
@@ -412,12 +362,10 @@ fn fill_mesh(report: &mut SystemInfoReport) {
     {
         report.secure = Some(v);
     }
-    report.mesh_listening = Some(utils::mesh_status::is_listening());
+    report.mesh_listening = Some(crate::mesh_status::is_listening());
     report.mesh_port = Some(db::ports::mesh_port());
 }
 
-/// Detect GPUs — NVIDIA via `nvidia-smi`, AMD via sysfs, Intel via sysfs.
-/// Collects from all sources and merges results.
 async fn collect_gpus() -> Vec<GpuInfo> {
     let mut gpus = Vec::new();
     if let Ok(nvidia) = collect_nvidia_gpus().await {
@@ -470,9 +418,6 @@ async fn collect_nvidia_gpus() -> anyhow::Result<Vec<GpuInfo>> {
     Ok(parse_nvidia_smi_csv(&text))
 }
 
-/// Parse the CSV output of `nvidia-smi --query-gpu=...
-/// --format=csv,noheader,nounits`. One `GpuInfo` per well-formed line
-/// (`name,mem.total,mem.used,util,temp`); malformed lines are skipped.
 fn parse_nvidia_smi_csv(text: &str) -> Vec<GpuInfo> {
     text.lines()
         .filter_map(|line| {
@@ -527,7 +472,6 @@ fn drm_card_display_name(dev: &Path, vendor_label: &str, card: &str) -> String {
     }
 }
 
-/// Read AMD GPU info from sysfs under `/sys/class/drm/card*/device/`.
 #[cfg(not(target_os = "linux"))]
 const fn collect_amd_gpus() -> Vec<GpuInfo> {
     Vec::new()
@@ -558,9 +502,6 @@ fn collect_amd_gpus() -> Vec<GpuInfo> {
         .collect()
 }
 
-/// Read Intel GPU info from sysfs under `/sys/class/drm/card*/device/`.
-/// iGPUs and Intel Arc discrete GPUs both use vendor `0x8086`. Utilization
-/// is not available via stable sysfs — we report the name only.
 #[cfg(not(target_os = "linux"))]
 const fn collect_intel_gpus() -> Vec<GpuInfo> {
     Vec::new()
@@ -638,11 +579,6 @@ fn orca_dir() -> Option<PathBuf> {
     files::ops::orca_home()
 }
 
-/// Returns `(virtualization, dmi_vendor, dmi_product)`.
-///
-/// Linux: reads `/sys/class/dmi/id/sys_vendor` + `product_name` (KVM/QEMU
-/// guests under Proxmox/libvirt show `QEMU` + a generic PC product), plus the
-/// container signals [`classify_virtualization`] weighs. macOS: all `None`.
 #[cfg(not(target_os = "linux"))]
 const fn detect_virtualization() -> (Option<String>, Option<String>, Option<String>) {
     (None, None, None)
@@ -667,13 +603,9 @@ fn detect_virtualization() -> (Option<String>, Option<String>, Option<String>) {
     (virt, vendor, product)
 }
 
-/// Raw evidence for [`classify_virtualization`], kept separate from the reads
-/// so the classification is testable.
 #[cfg(any(target_os = "linux", test))]
 struct ContainerSignals<'a> {
-    /// `/proc/1/environ`: NUL-separated; LXC and most runtimes set `container=`.
     init_environ: &'a str,
-    /// `/run/systemd/container`, written by systemd inside a container.
     systemd_container: &'a str,
     cgroup: &'a str,
     mountinfo: &'a str,
@@ -777,8 +709,6 @@ mod tests {
 
     #[test]
     fn an_alpine_lxc_on_cgroup_v2_is_lxc_not_bare_metal() {
-        // Proxmox LXC, cgroup v2, OpenRC, unprivileged read of /proc/1/environ:
-        // the lxcfs mounts are the only evidence, and DMI names the host.
         let s = ContainerSignals {
             mountinfo: "120 98 0:52 /proc/meminfo /proc/meminfo rw,nosuid shared:40 - fuse.lxcfs lxcfs rw\n",
             ..signals()
@@ -839,13 +769,9 @@ mod tests {
         let snap = collect_blocking();
         assert!(snap.cpu_logical.is_some_and(|c| c > 0));
         assert!(snap.mem_total_mb.is_some_and(|m| m > 0));
-        // Integer-divided to MB — under memory pressure this may round to 0;
-        // assert presence, not magnitude.
         assert!(snap.mem_available_mb.is_some());
-        // mem_used = total - available; must be non-negative
         let total = snap.mem_total_mb.unwrap();
         let used = snap.mem_used_mb.unwrap();
-        // Integer division means used may differ from (total - avail) by 1 MiB.
         assert!(
             used <= total + 1,
             "mem_used_mb ({used}) > mem_total_mb ({total})"
@@ -873,9 +799,6 @@ mod tests {
 
     #[test]
     fn collect_blocking_cpu_usage_reasonable() {
-        // First call on a fresh System: most platforms return 0 (no delta) so
-        // the field is None. macOS may return a non-zero value immediately.
-        // Either way, when present the value must be in [0, 100].
         let snap = collect_blocking();
         if let Some(pct) = snap.cpu_usage_percent {
             assert!(
@@ -934,7 +857,6 @@ mod tests {
 
     #[test]
     fn parse_nvidia_smi_csv_skips_short_lines() {
-        // Fewer than 5 fields → skipped.
         let text = "only, three, fields\nGPU B, 4096, 50, 5, 35\n";
         let gpus = parse_nvidia_smi_csv(text);
         assert_eq!(gpus.len(), 1);
@@ -943,8 +865,6 @@ mod tests {
 
     #[test]
     fn parse_nvidia_smi_csv_unparseable_numbers_are_none() {
-        // `[N/A]` (nvidia-smi's sentinel) → None on the numeric fields, but the
-        // GPU still appears with its name.
         let text = "GPU X, [N/A], [N/A], [N/A], [N/A]\n";
         let gpus = parse_nvidia_smi_csv(text);
         assert_eq!(gpus.len(), 1);
@@ -962,11 +882,9 @@ mod tests {
     fn rss_exceeds_only_trips_above_limit() {
         let mut report = SystemInfoReport::default();
 
-        // Unknown RSS never trips — no false alarm on a missing reading.
         assert!(!rss_exceeds(&report, 100));
 
         report.process_rss_mb = Some(100);
-        // Equal to the limit is not over it (strict `>`).
         assert!(!rss_exceeds(&report, 100));
 
         report.process_rss_mb = Some(101);
@@ -975,31 +893,24 @@ mod tests {
 
     #[test]
     fn rss_ceiling_watch_is_edge_triggered_and_throttled() {
-        // Start from a known below-ceiling state so the first crossing edges.
         RSS_ABOVE_CEILING.store(false, Ordering::Relaxed);
 
-        // First crossing above → edge WARN.
         assert!(rss_ceiling_watch(Some(2000), true, 1024));
         assert!(RSS_ABOVE_CEILING.load(Ordering::Relaxed));
 
-        // Still above within the throttle interval → suppressed.
         assert!(!rss_ceiling_watch(Some(2100), true, 1024));
         assert!(!rss_ceiling_watch(Some(2200), true, 1024));
 
-        // Drops back below → INFO, no WARN, edge state clears.
         assert!(!rss_ceiling_watch(Some(500), false, 1024));
         assert!(!RSS_ABOVE_CEILING.load(Ordering::Relaxed));
 
-        // Below stays quiet.
         assert!(!rss_ceiling_watch(Some(400), false, 1024));
 
-        // A fresh crossing edges (WARNs) again.
         assert!(rss_ceiling_watch(Some(3000), true, 1024));
     }
 
     #[test]
     fn parse_nvidia_smi_csv_ignores_blank_lines_between_gpus() {
-        // Blank lines split to a single empty field → skipped; real rows survive.
         let text = "GPU A, 8192, 100, 10, 40\n\n\nGPU B, 4096, 50, 5, 35\n";
         let gpus = parse_nvidia_smi_csv(text);
         assert_eq!(gpus.len(), 2);

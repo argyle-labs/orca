@@ -9,11 +9,6 @@ license.workspace = true
 name = "plugin_abi"
 path = "src/lib.rs"
 
-# The plain-serde plugin capability contract (ToolDef / BackendDef / DbOp /
-# SecretOp / Http* / …), isolated to its own crate so it carries ONLY its two
-# irreducible deps: serde for the JSON payloads and schemars for the tool
-# input/output schema type. A plugin that needs nothing but the wire types links
-# these two crates and nothing of orca core.
 [dependencies]
 schemars = { workspace = true }
 serde = { workspace = true }

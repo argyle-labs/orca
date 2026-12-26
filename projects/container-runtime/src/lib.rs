@@ -7,8 +7,6 @@ use std::sync::LazyLock;
 use thiserror::Error;
 use utils::json::JsonRpcValue;
 
-// ── Runtime kinds ──────────────────────────────────────────────────────────
-
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq, Hash)]
 #[serde(rename_all = "lowercase")]
 #[schemars(
@@ -26,7 +24,6 @@ pub enum RuntimeKind {
 }
 
 impl RuntimeKind {
-    /// Stable short string used in tool output, log lines, and route matchers.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -49,8 +46,6 @@ impl RuntimeKind {
     }
 }
 
-// ── Container model ────────────────────────────────────────────────────────
-
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 #[schemars(
@@ -68,8 +63,6 @@ pub enum RestartPolicy {
 }
 
 impl RestartPolicy {
-    /// True when the operator has declared "this should be running" via the
-    /// runtime's own policy field — the primary source of truth for §2.1.
     #[must_use]
     pub const fn desires_running(self) -> bool {
         matches!(self, Self::UnlessStopped | Self::Always)
@@ -161,7 +154,6 @@ pub struct StartupOrdering {
 }
 
 impl StartupOrdering {
-    /// True when none of the ordering hints are populated.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.order.is_none() && self.up_delay_secs.is_none() && self.down_delay_secs.is_none()
@@ -206,16 +198,6 @@ pub struct Container {
 }
 
 impl Container {
-    /// The §2.1 question: would the reconciler auto-start this container if
-    /// it found it in a non-running state right now?
-    ///
-    /// - `RestartPolicy::UnlessStopped` / `Always` → yes.
-    /// - `orca.skip=true` label → no (operator escape hatch).
-    ///
-    /// `orca.heal=manual` is intentionally **not** checked here: that label
-    /// gates the action, not the desire. The reconciler still treats the
-    /// container as desired-running for alerting purposes, it just won't
-    /// auto-restart.
     #[must_use]
     pub fn desires_running(&self) -> bool {
         if self.has_label("orca.skip", "true") {
@@ -224,13 +206,11 @@ impl Container {
         self.restart_policy.desires_running()
     }
 
-    /// True when `key` is present with value `value`.
     #[must_use]
     pub fn has_label(&self, key: &str, value: &str) -> bool {
         self.labels.iter().any(|(k, v)| k == key && v == value)
     }
 
-    /// Lookup label value by key.
     #[must_use]
     pub fn label(&self, key: &str) -> Option<&str> {
         self.labels
@@ -240,35 +220,16 @@ impl Container {
     }
 }
 
-// ── Adapter trait ──────────────────────────────────────────────────────────
-
-/// Per-runtime errors surfaced by [`RuntimeAdapter`].
-///
-/// Variants intentionally narrow: every concrete failure stuffs the raw
-/// message into the matching variant. Adapters don't get to invent new
-/// variants — they classify into these so the reconciler can match on
-/// `NotFound` vs `Transport` etc. without runtime-specific knowledge.
 #[derive(Debug, Error, Serialize, Deserialize)]
 pub enum AdapterError {
-    /// The runtime's binary / socket / API endpoint was reachable but
-    /// returned no container with the requested id.
     #[error("container `{0}` not found")]
     NotFound(String),
-    /// The runtime is unreachable (binary missing, socket down, API
-    /// timeout). Distinguishes "operator killed docker" from "container
-    /// missing".
     #[error("runtime unavailable: {0}")]
     Unavailable(String),
-    /// The runtime reported a structural / parse error (unexpected JSON
-    /// shape, unknown state string we couldn't classify even as
-    /// [`ContainerState::Unknown`]).
     #[error("runtime returned malformed data: {0}")]
     Malformed(String),
-    /// Catch-all transport / IO failure.
     #[error("transport error: {0}")]
     Transport(String),
-    /// Runtime explicitly refused the operation (permission denied,
-    /// container locked by another writer, etc.).
     #[error("operation refused: {0}")]
     Refused(String),
 }
@@ -326,50 +287,24 @@ pub struct PruneReport {
     pub items: Vec<String>,
 }
 
-/// Previous name of [`ContainerExecOutput`], kept until every out-of-tree plugin
-/// has been rebuilt against the new name.
 pub type ExecOutput = ContainerExecOutput;
 
-/// The surface every runtime adapter implements. Methods are intentionally
-/// the minimum set §2.1 and §2.2 need.
-///
-/// `kind()` exists so the reconciler can stamp [`Container::runtime`]
-/// correctly when it stitches adapter results into the unified view, and so
-/// log lines / notifications can name the responsible runtime without a
-/// downcast.
 #[orca_async]
 pub trait RuntimeAdapter: Send + Sync {
-    /// Which runtime this adapter speaks for.
     fn kind(&self) -> RuntimeKind;
 
-    /// Return every container the runtime knows about, subject to `filter`.
     async fn list(&self, filter: &ListFilter) -> Result<Vec<Container>, AdapterError>;
 
-    /// Fetch a single container by its runtime-native id.
     async fn inspect(&self, id: &str) -> Result<Container, AdapterError>;
 
-    /// Start a stopped container. Idempotent against `Running` (return Ok).
     async fn start(&self, id: &str) -> Result<(), AdapterError>;
 
-    /// Stop a running container. Idempotent against `Exited` / `Dead`.
     async fn stop(&self, id: &str) -> Result<(), AdapterError>;
 
-    /// Restart in place. Adapters MAY implement this as `stop` then `start`
-    /// when the runtime has no native restart primitive.
     async fn restart(&self, id: &str) -> Result<(), AdapterError>;
 
-    /// Return up to `tail.0` recent log lines for `id`. Adapters that
-    /// can't honor `tail` cheaply (e.g. lxc) MAY return more, but never less
-    /// than requested when more are available.
     async fn logs(&self, id: &str, tail: LogTail) -> Result<String, AdapterError>;
 
-    /// Run `cmd` inside the container/CT once and return its captured output.
-    /// `stdin`, when `Some`, is fed to the process's standard input. This is a
-    /// one-shot exec (no TTY, no interactive session) — the building block for
-    /// `containers.exec` and, later, the migration engine's in-guest steps.
-    ///
-    /// Default returns [`AdapterError::Refused`] so a runtime without an exec
-    /// path (or one not yet wired) fails loudly rather than silently no-oping.
     async fn exec(
         &self,
         _id: &str,
@@ -381,13 +316,10 @@ pub trait RuntimeAdapter: Send + Sync {
         ))
     }
 
-    /// True when [`RuntimeAdapter::prune_build_cache`] is implemented.
     fn supports_build_cache_prune(&self) -> bool {
         false
     }
 
-    /// Shrink the runtime's image build cache to at most `keep_bytes`. With
-    /// `dry_run`, report what would be removed and remove nothing.
     async fn prune_build_cache(
         &self,
         _keep_bytes: u64,
@@ -398,52 +330,24 @@ pub trait RuntimeAdapter: Send + Sync {
         ))
     }
 
-    /// True when [`RuntimeAdapter::prune_dangling_images`] is implemented.
     fn supports_dangling_image_prune(&self) -> bool {
         false
     }
 
-    /// Remove dangling (untagged, unreferenced) images. Must never remove
-    /// tagged images, images used by any container (running or stopped), or
-    /// volumes. With `dry_run`, report what would be removed and remove nothing.
     async fn prune_dangling_images(&self, _dry_run: bool) -> Result<PruneReport, AdapterError> {
         Err(AdapterError::Refused(
             "dangling-image prune not supported by this runtime adapter".into(),
         ))
     }
 
-    /// Gather a per-container [`HostObservation`] for the breaker. The
-    /// default returns an empty observation — only adapters whose
-    /// runtime carries breaker-relevant out-of-band signals
-    /// (currently lxc's `journalctl` tail) override it. `lxc_previous_state`
-    /// is *not* the adapter's concern: the breaker owns cross-tick state
-    /// in `containers::breaker::BreakerRecord::last_observed_state` and
-    /// injects it inside `containers::breaker::arm`. Errors gathering the
-    /// observation are intentionally swallowed in the override (logged
-    /// via `tracing`) — a missing journal tail must not block a start.
     async fn observe(&self, _container: &Container) -> HostObservation {
         HostObservation::default()
     }
 
-    /// Probe whether the container's userspace is responsive. Default
-    /// returns [`Liveness::NotApplicable`] — only adapters with a way
-    /// to reach inside the container override it. Implementations must
-    /// respect a tight budget (≤5s) because the reconciler can call
-    /// this every tick on every running container.
-    ///
-    /// The distinction this enables: `ContainerState::Running` is
-    /// "runtime thinks it's up"; `Liveness::Live` is "userspace
-    /// answered". A `Running` + `Wedged` container (PID 1 hung, ffprobe
-    /// chewing CPU, no service ports responding) is the failure mode
-    /// that motivated this surface — see [[feedback-api-first-liveness-exception]].
     async fn probe_liveness(&self, _container: &Container) -> Liveness {
         Liveness::NotApplicable
     }
 
-    /// Hook returning a [`WedgeRecoverer`] for adapters that can attempt
-    /// in-place recovery from a wedged container. Default: not
-    /// supported (the reconciler will escalate straight to
-    /// `containers.wedged_unrecoverable` after K detections).
     fn wedge_recoverer(&self) -> Option<&dyn WedgeRecoverer> {
         None
     }
@@ -471,9 +375,6 @@ pub enum Liveness {
 }
 
 impl Liveness {
-    /// Stable short string used in tool output, log lines, and route
-    /// matchers. Mirrors [`RuntimeKind::as_str`] / [`ContainerState`]
-    /// shape.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -485,24 +386,10 @@ impl Liveness {
     }
 }
 
-/// In-place recovery from a wedged container. Implementations live on
-/// the same adapter (returned via [`RuntimeAdapter::wedge_recoverer`])
-/// so a single instance answers both "is it wedged?" and "fix it."
-///
-/// `attempt_unwedge` returns `Ok` only when the implementation
-/// believes recovery has been attempted to completion — the caller
-/// re-probes liveness to decide whether the container actually came
-/// back. The split keeps "I tried" separate from "it worked" so the
-/// state machine can distinguish failed RPCs from successful RPCs
-/// that didn't unstick the container.
 #[orca_async]
 pub trait WedgeRecoverer: Send + Sync {
-    /// Attempt to bring `container` back to a live state. Idempotent
-    /// against an already-live container (return `Ok(())`).
     async fn attempt_unwedge(&self, container: &Container) -> Result<(), AdapterError>;
 }
-
-// ── Hostname capture ───────────────────────────────────────────────────────
 
 pub fn local_hostname() -> &'static str {
     static HOSTNAME: LazyLock<String> = LazyLock::new(|| {
@@ -534,33 +421,15 @@ fn strip_mdns_collision_suffix(name: &str) -> &str {
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct HostObservation {
-    /// Raw output of `journalctl -u pve-container@<vmid>.service
-    /// --since "5 min ago" --no-pager -o cat`. Populated by the LXC
-    /// arming path only.
-    ///
-    /// Filter (case-insensitive, matched per line):
-    /// - contains `failed to start`
-    /// - OR contains `exited with status`
     pub lxc_journal_tail: Option<String>,
-    /// Previous observed state of the LXC, if known. The reconciler
-    /// passes this in so the classifier can detect a stopped→running
-    /// transition without owning a separate persistent state field.
     pub lxc_previous_state: Option<ContainerState>,
 }
 
-/// Capability string a `container_runtime` backend sets in its `BackendDef` to
-/// declare it can attempt in-place wedge recovery.
 pub const CAP_WEDGE_RECOVER: &str = "wedge_recover";
 
-/// Capability string a `container_runtime` backend sets in its `BackendDef` to
-/// declare it implements the `prune_build_cache` op.
 pub const CAP_BUILD_CACHE_PRUNE: &str = "build_cache_prune";
 
-/// Capability string a `container_runtime` backend sets in its `BackendDef` to
-/// declare it implements the `prune_dangling_images` op.
 pub const CAP_DANGLING_IMAGE_PRUNE: &str = "dangling_image_prune";
-
-// ── Wire arg shapes (the designated FFI dispatch seam) ───────────────────────
 
 #[derive(Serialize, Deserialize, Debug)]
 pub struct IdArg {
@@ -590,8 +459,6 @@ pub struct PruneBuildCacheArg {
 pub struct PruneDanglingImagesArg {
     pub dry_run: bool,
 }
-
-// ── Plugin-side dispatch ──────────────────────────────────────────────────────
 
 pub async fn dispatch_op(
     adapter: &dyn RuntimeAdapter,

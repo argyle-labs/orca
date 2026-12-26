@@ -5,79 +5,31 @@ use notifications::{Event, EventClass, Severity};
 use system::periodic::{self, PeriodicSpec};
 use system::remediation;
 
-/// Cadence for the retention sweep. Hourly — these accretions grow over days.
 const SWEEP_INTERVAL: Duration = Duration::from_hours(1);
-/// Cadence for the db-size guard. Every 10 min: the cheap reclaim/checkpoint
-/// work is light, and we want the file kept small (and warnings surfaced)
-/// promptly, not once an hour.
 const DB_SIZE_INTERVAL: Duration = Duration::from_mins(10);
-/// Cadence for the local disk-usage alert check. Every 10 min: a filling
-/// filesystem (the gitea/actcache silent-fill class) should be surfaced well
-/// before it wedges, and the sysinfo probe is cheap.
 const DISK_CHECK_INTERVAL: Duration = Duration::from_mins(10);
-/// Cadence for the baseline-plugin reconcile. Every 15 min: the check is a
-/// cheap in-memory/on-disk lookup when the plugin is present (the steady state),
-/// and a still-absent host naturally retries on the next tick.
 const BASELINE_PLUGIN_INTERVAL: Duration = Duration::from_mins(15);
 
-/// The one plugin that must be present on every daemon: the orca web UI. If it
-/// is absent, the baseline reconcile installs it from the catalog.
 const BASELINE_PLUGIN_NAME: &str = "peacock";
 
-/// Percent-full at which a filesystem earns a `Warn` alert (default 85).
-/// Overridable via the `settings` key `disk.alert.warn_pct`.
 const DEFAULT_DISK_WARN_PCT: i64 = 85;
-/// Percent-full at which a filesystem earns a `Critical` alert (default 95).
-/// Overridable via the `settings` key `disk.alert.crit_pct`.
 const DEFAULT_DISK_CRIT_PCT: i64 = 95;
-/// Persisted-state key prefix: the last-alerted level for a given mount point,
-/// e.g. `disk_alert_level:/`. Absent = `Ok`. Used to rate-limit so a steady
-/// near-full mount alerts once on the way up, not every tick.
 const DISK_ALERT_LEVEL_PREFIX: &str = "disk_alert_level:";
 
-// ── Runner-wedge detection (opt-in, policy-gated) ────────────────────────────
-//
-// Detect a gitea-actions job container that has been Up past a wall-clock
-// ceiling while making ~0 CPU progress (the frozen-rustup-holding-a-runner-slot
-// signature) and remediate under the host RemediationPolicy: notify by default,
-// `docker kill` only when the policy `acts()`. Kill is confined to containers
-// whose NAME starts with the configured prefix — the safety boundary.
-
-/// Default container-name prefix for gitea-actions job containers. A candidate
-/// is considered ONLY if its name starts with this (or the override). An
-/// empty/whitespace prefix matches NOTHING, never everything.
 const DEFAULT_WEDGE_PREFIX: &str = "GITEA-ACTIONS-TASK-";
-/// Default wall-clock age (minutes) a candidate must exceed to be wedge-eligible.
 const DEFAULT_WEDGE_MAX_AGE_MIN: i64 = 30;
-/// Default consecutive low-CPU ticks required before a candidate is wedged.
-/// 2 ticks at the 600s interval ≈ ~20 min of no progress — past a normal step gap.
 const DEFAULT_WEDGE_STALL_TICKS: i64 = 2;
-/// Default CPU-percent floor: a reading strictly below this counts as "no progress".
 const DEFAULT_WEDGE_MIN_CPU_PCT: i64 = 1;
-/// State-key prefix: per-container low-CPU streak, e.g. `wedge:<id>` → `u32` TEXT.
 const WEDGE_STREAK_PREFIX: &str = "wedge:";
-/// State-key prefix: per-container once-per-wedge dedup marker, e.g.
-/// `wedge_alerted:<id>`. Set on act/notify, cleared when the container is gone.
 const WEDGE_ALERTED_PREFIX: &str = "wedge_alerted:";
 
-/// Pages to reclaim per incremental-vacuum pass. 4096 pages ≈ 16 MB at the
-/// 4 KiB page size — plenty to keep pace with normal churn without a long lock.
 const INCREMENTAL_VACUUM_PAGES: u32 = 4096;
 
-// ── Size thresholds (bytes). Defaults tuned for "keep it VERY small"; each
-// is overridable at runtime via the `settings` table (see `threshold`). ──
-
-/// Emit a loud warning above this size (default 100 MiB). A healthy orca.db is
-/// a few MB — 100 MB means something is retaining or not flushing.
 const DEFAULT_WARN_BYTES: i64 = 100 * 1024 * 1024;
-/// Force a full VACUUM above this size (default 250 MiB) regardless of ratio.
 const DEFAULT_MAX_BYTES: i64 = 250 * 1024 * 1024;
-/// Below this size, never bother with a full VACUUM even if the free ratio is
-/// high — the reclaim isn't worth the write lock on a small file (default 20 MiB).
 const DEFAULT_MIN_VACUUM_BYTES: i64 = 20 * 1024 * 1024;
 const FREE_RATIO_TRIGGER: f64 = 0.25;
 
-/// Register both maintenance loops on the periodic scheduler. Idempotent.
 pub fn spawn_periodic() {
     use std::sync::OnceLock;
     static SPAWNED: OnceLock<()> = OnceLock::new();
@@ -87,7 +39,6 @@ pub fn spawn_periodic() {
     drop(periodic::spawn(
         PeriodicSpec {
             name: "system.maintenance.sweep",
-            // Stagger off the startup burst; the first sweep can wait a minute.
             initial_delay: Duration::from_mins(1),
             interval: SWEEP_INTERVAL,
         },
@@ -112,8 +63,6 @@ pub fn spawn_periodic() {
     drop(periodic::spawn(
         PeriodicSpec {
             name: "system.maintenance.guest_disk",
-            // Stagger 180s after the 120s host disk tick so the two checks don't
-            // collide on startup; a silent no-op on non-proxmox hosts anyway.
             initial_delay: Duration::from_mins(3),
             interval: DISK_CHECK_INTERVAL,
         },
@@ -122,8 +71,6 @@ pub fn spawn_periodic() {
     drop(periodic::spawn(
         PeriodicSpec {
             name: "system.maintenance.runner_wedge",
-            // Stagger 300s after the guest disk tick so the docker probes don't
-            // collide on startup; a silent no-op unless `ci.runner.wedge.enabled`.
             initial_delay: Duration::from_mins(5),
             interval: DISK_CHECK_INTERVAL,
         },
@@ -132,8 +79,6 @@ pub fn spawn_periodic() {
     drop(periodic::spawn(
         PeriodicSpec {
             name: "system.maintenance.baseline_plugin",
-            // Run shortly after startup so a fresh host converges quickly, but
-            // after the startup burst and the plugin startup-scan have settled.
             initial_delay: Duration::from_secs(150),
             interval: BASELINE_PLUGIN_INTERVAL,
         },
@@ -141,17 +86,10 @@ pub fn spawn_periodic() {
     ));
 }
 
-/// Decide whether the baseline reconcile should install the plugin this tick.
-/// Pure seam over the "is it already present?" probe: present → no-op, absent →
-/// install. Kept separate so the decision is unit-testable without touching the
-/// real catalog/network install path.
 const fn should_install_baseline(present: bool) -> bool {
     !present
 }
 
-/// Is the baseline plugin already present — either live-loaded or on disk (so a
-/// host that has it installed-but-not-yet-loaded still counts)? Cheap: an
-/// in-memory registry scan plus a directory read, no network.
 fn baseline_plugin_present(name: &str, app_dir: &std::path::Path) -> bool {
     plugin_loader::loaded_plugins()
         .iter()
@@ -161,11 +99,6 @@ fn baseline_plugin_present(name: &str, app_dir: &std::path::Path) -> bool {
             .any(|s| s == name)
 }
 
-/// Ensure the baseline web-UI plugin is installed. Install-if-absent only:
-/// keeping it at channel-latest is handled by the update paths, not here.
-/// Best-effort — any failure (config load, unreachable catalog, fetch error) is
-/// logged and swallowed so the maintenance loop never wedges; the next tick
-/// retries while the plugin is still absent.
 async fn baseline_plugin_tick() -> anyhow::Result<()> {
     let cfg = match db::startup::shared_config() {
         Ok(cfg) => cfg,
@@ -203,7 +136,6 @@ async fn baseline_plugin_tick() -> anyhow::Result<()> {
 }
 
 async fn sweep_tick() -> anyhow::Result<()> {
-    // Filesystem + DB work — run off the async reactor.
     tokio::task::spawn_blocking(|| {
         system::update::prune_check_cache();
         let r = db::pool::with_pooled_or_open(|conn| {
@@ -218,10 +150,6 @@ async fn sweep_tick() -> anyhow::Result<()> {
                 Ok(_) => {}
                 Err(e) => tracing::debug!("[maintenance] sweep_expired_mesh_offers: {e:#}"),
             }
-            // Compact the delete command-log: ops past the anti-entropy horizon
-            // have propagated to every online peer (a longer-offline host
-            // re-bootstraps from a snapshot), so the death record is no longer
-            // load-bearing. Keeps "delete means delete" true for the log itself.
             let now_ms = utils::time::now_millis_since_epoch();
             match db::replication_ops::reap(conn, now_ms, db::replication_ops::DEFAULT_TTL_MS) {
                 Ok(n) if n > 0 => tracing::info!("[maintenance] reaped {n} replication op(s)"),
@@ -238,8 +166,6 @@ async fn sweep_tick() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Outcome of one db-size pass, carried out of the blocking closure so the
-/// async layer can emit notifications (which `emit` requires an await for).
 #[derive(Default)]
 struct DbSizePass {
     warnings: Vec<Event>,
@@ -248,8 +174,6 @@ struct DbSizePass {
 async fn db_size_tick() -> anyhow::Result<()> {
     let pass = tokio::task::spawn_blocking(db_size_pass).await?;
     for ev in &pass.warnings {
-        // Fan out to whatever notification backends are configured; a host
-        // with none still gets the tracing::warn emitted in `db_size_pass`.
         drop(notifications::emit(ev).await);
     }
     Ok(())
@@ -354,8 +278,6 @@ fn wal_blocked_warning() -> Event {
     )
 }
 
-/// Resolve an integer size threshold: `settings` override if present and
-/// parseable, else the compiled default.
 fn threshold(conn: &rusqlite::Connection, key: &str, default: i64) -> i64 {
     match db::settings::get(conn, key) {
         Ok(Some(v)) => v.trim().parse::<i64>().unwrap_or(default),
@@ -363,14 +285,6 @@ fn threshold(conn: &rusqlite::Connection, key: &str, default: i64) -> i64 {
     }
 }
 
-// ── Local disk-usage alerting ────────────────────────────────────────────────
-//
-// Each daemon watches its OWN local filesystems and emits a threshold alert
-// through the notification dispatcher when a mount crosses `warn`/`crit`. This
-// covers orca *host* self-monitoring only; managed guests that don't run orca
-// (LXC/VM) are a documented follow-up (probed via the managing host).
-
-/// Threshold band a filesystem's used-percent falls into.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DiskLevel {
     Ok,
@@ -379,7 +293,6 @@ enum DiskLevel {
 }
 
 impl DiskLevel {
-    /// Persisted-state token (mirror of `parse`).
     const fn as_token(self) -> &'static str {
         match self {
             Self::Ok => "ok",
@@ -388,7 +301,6 @@ impl DiskLevel {
         }
     }
 
-    /// Parse a stored token; unknown/absent values read as `Ok`.
     fn parse(s: &str) -> Self {
         match s.trim() {
             "warn" => Self::Warn,
@@ -397,7 +309,6 @@ impl DiskLevel {
         }
     }
 
-    /// Ordering rank so increases/decreases are comparable.
     const fn rank(self) -> u8 {
         match self {
             Self::Ok => 0,
@@ -407,7 +318,6 @@ impl DiskLevel {
     }
 }
 
-/// Map a used-percent to a level given the `warn`/`crit` thresholds.
 const fn level_for(used_pct: i64, warn: i64, crit: i64) -> DiskLevel {
     if used_pct >= crit {
         DiskLevel::Critical
@@ -449,9 +359,6 @@ fn disk_pressure(u: FilesystemUsage, warn: i64, crit: i64) -> crate::system::Dis
     }
 }
 
-/// Rate-limit rule: emit only when the level increases (Ok→Warn, Warn→Crit,
-/// Ok→Crit) or when it fully recovers to Ok (a one-shot recovery notice).
-/// Never emit while unchanged, and never on a partial drop (Crit→Warn).
 fn should_emit(prev: DiskLevel, new: DiskLevel) -> bool {
     if new == prev {
         return false;
@@ -459,7 +366,6 @@ fn should_emit(prev: DiskLevel, new: DiskLevel) -> bool {
     new.rank() > prev.rank() || new == DiskLevel::Ok
 }
 
-/// One filesystem's measured state, carried out of the blocking probe.
 struct FilesystemUsage {
     mount: String,
     used_pct: i64,
@@ -467,7 +373,6 @@ struct FilesystemUsage {
     total_gb: u64,
 }
 
-/// A notification to emit plus the mount + level to persist once emitted.
 struct DiskAlert {
     mount: String,
     level: DiskLevel,
@@ -477,8 +382,6 @@ struct DiskAlert {
 async fn disk_tick() -> anyhow::Result<()> {
     let alerts = tokio::task::spawn_blocking(disk_pass).await?;
     for a in &alerts {
-        // Best-effort fan-out: a host with no backends configured gets an empty
-        // vec (harmless no-op); the persist below still records the new level.
         drop(notifications::emit(&a.event).await);
         let key = format!("{DISK_ALERT_LEVEL_PREFIX}{}", a.mount);
         let r = db::pool::with_pooled_or_open(|conn| {
@@ -496,9 +399,6 @@ async fn disk_tick() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Enumerate local real filesystems, compute their level, and build the alerts
-/// that must be emitted this pass (level increased, or recovered to Ok). Never
-/// errors — a probe hiccup must not kill the loop; problems are logged.
 fn disk_pass() -> Vec<DiskAlert> {
     let host = sysinfo::System::host_name().unwrap_or_else(|| "this host".to_owned());
     let (warn, crit) = disk_thresholds();
@@ -549,8 +449,6 @@ fn disk_pass() -> Vec<DiskAlert> {
     alerts
 }
 
-/// Probe local, non-removable filesystems via sysinfo. Skips removable media
-/// and zero-total pseudo filesystems; deduplicates by mount point.
 fn probe_local_disks() -> Vec<FilesystemUsage> {
     let disks = sysinfo::Disks::new_with_refreshed_list();
     let mut seen = std::collections::HashSet::new();
@@ -579,22 +477,7 @@ fn probe_local_disks() -> Vec<FilesystemUsage> {
     out
 }
 
-// ── Guest disk-usage alerting (proxmox-managed LXC) ──────────────────────────
-//
-// A proxmox host also watches the rootfs of each LXC guest it hosts — the guests
-// that don't run orca and so can't self-monitor (the silent-fill class that
-// wedged a non-orca guest). It polls `df` inside each guest over the allowlisted
-// `guest.exec` seam and alerts on the SAME warn/crit thresholds as the host path.
-// Strictly additive/observational: any guest probe failure is logged and skipped,
-// never propagated — orca must never be able to wedge a host it manages.
-
-/// Parse `df -P /` output into the rootfs usage. `df -P` guarantees one data row
-/// with columns `Filesystem 1024-blocks Used Available Capacity Mounted-on`; we
-/// take used-percent from `Capacity` (trailing `%` stripped) and total/avail from
-/// the 1024-block counts (KiB → GiB, saturating). Defensive: any shape mismatch
-/// (no data line, too few columns, unparseable numbers) yields `None`.
 fn parse_df_root(stdout: &str) -> Option<FilesystemUsage> {
-    // Skip the header line; take the first non-empty data row.
     let row = stdout.lines().skip(1).find(|l| !l.trim().is_empty())?;
     let cols: Vec<&str> = row.split_whitespace().collect();
     let [_, total, _, avail, capacity, mount, ..] = cols.as_slice() else {
@@ -611,8 +494,6 @@ fn parse_df_root(stdout: &str) -> Option<FilesystemUsage> {
     })
 }
 
-/// Per-guest state-key for the last-alerted level. A distinct `guest:<vmid>:`
-/// namespace under the shared prefix so it never collides with a host mount key.
 fn guest_disk_key(vmid: &str, mount: &str) -> String {
     format!("{DISK_ALERT_LEVEL_PREFIX}guest:{vmid}:{mount}")
 }
@@ -728,10 +609,6 @@ fn guest_disk_event(vmid: &str, name: &str, usage: &FilesystemUsage, new: DiskLe
     ))
 }
 
-// ── Runner-wedge pure detection helpers (unit-tested; no I/O) ────────────────
-
-/// Whether `value` reads as truthy (opt-in gate). Anything else — including
-/// None handled by the caller — is false.
 fn is_truthy(value: &str) -> bool {
     matches!(
         value.trim().to_ascii_lowercase().as_str(),
@@ -739,9 +616,6 @@ fn is_truthy(value: &str) -> bool {
     )
 }
 
-/// Does `name` identify a gitea-actions job container under `prefix`?
-/// Startswith semantics, but an empty/whitespace prefix matches NOTHING — a
-/// blank prefix (misconfig) must never select every container.
 fn matches_runner_prefix(name: &str, prefix: &str) -> bool {
     if prefix.trim().is_empty() {
         return false;
@@ -749,13 +623,10 @@ fn matches_runner_prefix(name: &str, prefix: &str) -> bool {
     name.starts_with(prefix)
 }
 
-/// Parse a `docker stats` CPU field like `"0.00%"` / `"12.50%"` into a percent.
-/// Junk (missing `%`, non-numeric) → None.
 fn parse_cpu_pct(field: &str) -> Option<f64> {
     field.trim().strip_suffix('%')?.trim().parse::<f64>().ok()
 }
 
-/// Next low-CPU streak: below the floor extends the streak, at/above resets it.
 fn tick_count(value: i64) -> u32 {
     u32::try_from(value.max(0)).unwrap_or(u32::MAX)
 }
@@ -781,26 +652,19 @@ fn next_streak(prev: u32, cpu_pct: f64, min_cpu_pct: f64) -> u32 {
     }
 }
 
-/// Wedged verdict: old enough AND stalled long enough. `age > max` (equal is not
-/// wedged) and `streak >= stall`.
 const fn is_wedged(age_secs: i64, max_age_secs: i64, streak: u32, stall_ticks: u32) -> bool {
     age_secs > max_age_secs && streak >= stall_ticks
 }
 
-/// Age in seconds from a container start time, saturating at 0 (never negative).
 fn age_secs(started_unix: i64, now_unix: i64) -> i64 {
     (now_unix - started_unix).max(0)
 }
 
-/// Parse a container start time into unix seconds, trying the RFC3339
-/// `docker inspect .State.StartedAt` form first, then the looser
-/// `docker ps .CreatedAt` form (`YYYY-MM-DD HH:MM:SS ±HHMM TZ`). None on failure.
 fn parse_container_start(raw: &str) -> Option<i64> {
     let raw = raw.trim();
     if let Ok(ts) = utils::time::Timestamp::parse_rfc3339(raw) {
         return Some(ts.unix_seconds());
     }
-    // docker ps CreatedAt: "2026-09-14 12:34:56 -0700 PDT" → RFC3339.
     let mut it = raw.split_whitespace();
     let date = it.next()?;
     let time = it.next()?;
@@ -816,9 +680,6 @@ fn parse_container_start(raw: &str) -> Option<i64> {
         .map(|ts| ts.unix_seconds())
 }
 
-// ── Runner-wedge tick ────────────────────────────────────────────────────────
-
-/// Config resolved once per tick.
 struct WedgeConfig {
     enabled: bool,
     prefix: String,
@@ -827,7 +688,6 @@ struct WedgeConfig {
     min_cpu_pct: f64,
 }
 
-/// A prefix-matched candidate container observed this tick.
 struct WedgeObserved {
     id: String,
     name: String,
@@ -835,7 +695,6 @@ struct WedgeObserved {
     cpu_pct: Option<f64>,
 }
 
-/// A wedged container that needs remediation this tick (not yet alerted).
 struct WedgeAction {
     id: String,
     name: String,
@@ -984,11 +843,7 @@ async fn remediate_wedge(action: &WedgeAction, policy: &remediation::Remediation
     }
 }
 
-/// Enumerate prefix-matched candidate containers and attach an age + CPU reading
-/// to each. All docker calls are bounded; failures degrade to empty/None.
 async fn observe_wedge_candidates(cfg: &WedgeConfig) -> Vec<WedgeObserved> {
-    // `docker ps` — id, name, created-at. `--filter name=` is substring, so we
-    // STILL re-check the anchored prefix in code below.
     let ps = docker_output(&[
         "ps",
         "--no-trunc",
@@ -1016,8 +871,6 @@ async fn observe_wedge_candidates(cfg: &WedgeConfig) -> Vec<WedgeObserved> {
         return Vec::new();
     }
 
-    // One CPU snapshot across all containers; match rows to candidates by
-    // name equality or short-id prefix of the full id.
     let stats = docker_output(&[
         "stats",
         "--no-stream",
@@ -1037,7 +890,6 @@ async fn observe_wedge_candidates(cfg: &WedgeConfig) -> Vec<WedgeObserved> {
 
     let mut observed = Vec::new();
     for (id, name, created) in candidates {
-        // Age: prefer inspect StartedAt (RFC3339), fall back to ps CreatedAt.
         let started_raw =
             docker_output(&["inspect", "--format", "{{.State.StartedAt}}", &id]).await;
         let started_unix =
@@ -1056,8 +908,6 @@ async fn observe_wedge_candidates(cfg: &WedgeConfig) -> Vec<WedgeObserved> {
     observed
 }
 
-/// Run a bounded, unprivileged `docker` command, returning stdout (empty on any
-/// failure/timeout). Never panics.
 async fn docker_output(args: &[&str]) -> String {
     let fut = async {
         utils::privileged::host_command("docker")?
@@ -1087,7 +937,6 @@ async fn docker_output(args: &[&str]) -> String {
     }
 }
 
-/// `docker kill <id>` (bounded). Returns whether the kill succeeded.
 async fn docker_kill(id: &str) -> bool {
     let fut = async {
         utils::privileged::host_command("docker")?
@@ -1119,7 +968,6 @@ async fn docker_kill(id: &str) -> bool {
     }
 }
 
-/// Emit the wedge evidence event (best-effort fan-out).
 async fn emit_wedge_event(action: &WedgeAction, killed: bool) {
     let host = sysinfo::System::host_name().unwrap_or_else(|| "this host".to_owned());
     let verb = if killed { "killed" } else { "flagged" };
@@ -1231,7 +1079,6 @@ mod tests {
 
     #[test]
     fn level_for_boundaries() {
-        // Default bands: <85 Ok, [85,95) Warn, >=95 Critical.
         assert_eq!(level_for(0, 85, 95), DiskLevel::Ok);
         assert_eq!(level_for(84, 85, 95), DiskLevel::Ok);
         assert_eq!(level_for(85, 85, 95), DiskLevel::Warn);
@@ -1262,8 +1109,6 @@ mod tests {
 
     #[test]
     fn should_not_emit_on_partial_drop() {
-        // Crit→Warn is still an alerting state; don't re-notify until it either
-        // climbs back to Crit or fully recovers to Ok.
         assert!(!should_emit(DiskLevel::Critical, DiskLevel::Warn));
     }
 
@@ -1278,14 +1123,13 @@ mod tests {
 
     #[test]
     fn parse_df_root_reads_capacity_and_avail() {
-        // Realistic `df -P /` output: header + one rootfs data row at 60%.
         let out = "Filesystem     1024-blocks     Used Available Capacity Mounted on\n\
                    /dev/rootfs       10485760  6291456   4194304      60% /\n";
         let u = parse_df_root(out).expect("should parse");
         assert_eq!(u.used_pct, 60);
         assert_eq!(u.mount, "/");
-        assert_eq!(u.total_gb, 10); // 10485760 KiB = 10 GiB
-        assert_eq!(u.avail_gb, 4); // 4194304 KiB = 4 GiB
+        assert_eq!(u.total_gb, 10);
+        assert_eq!(u.avail_gb, 4);
     }
 
     #[test]
@@ -1324,10 +1168,6 @@ mod tests {
         assert!(pass.warnings.is_empty());
     }
 
-    // ── End-to-end passes over a real (unencrypted, temp) database. ──
-    //
-
-    /// Point `ORCA_DB_PATH` at a fresh temp db and run `f`.
     fn with_temp_db<R>(f: impl FnOnce() -> R) -> R {
         let dir = tempfile::tempdir().unwrap();
         db::with_thread_db_path(&dir.path().join("orca.db"), f)
@@ -1335,8 +1175,6 @@ mod tests {
 
     #[test]
     fn db_size_pass_on_fresh_db_stays_under_warn_threshold() {
-        // A freshly-migrated database is a few pages — well under the 100 MiB
-        // default warn threshold, so the pass completes with no warnings.
         let pass = with_temp_db(db_size_pass);
         assert!(
             pass.warnings.is_empty(),
@@ -1347,9 +1185,6 @@ mod tests {
 
     #[test]
     fn db_size_pass_warns_when_over_configured_warn_bytes() {
-        // Drop the warn threshold to 1 byte via the settings override so the
-        // (small, non-empty) fresh db trips the size warning. Exercises the
-        // warn-Event construction path.
         let pass = with_temp_db(|| {
             db::pool::with_pooled_or_open(|conn| {
                 db::settings::set(conn, "db.maintenance.warn_bytes", "1").unwrap();
@@ -1369,7 +1204,6 @@ mod tests {
         assert!(matches!(ev.severity, Severity::Warn));
     }
 
-    /// Async variant of [`with_temp_db`].
     async fn with_temp_db_async<F, Fut, R>(f: F) -> R
     where
         F: FnOnce() -> Fut,
@@ -1381,17 +1215,12 @@ mod tests {
 
     #[tokio::test]
     async fn sweep_tick_completes_on_migrated_db() {
-        // Drives the full retention sweep (session events, mesh offers,
-        // replication-op reap) against a real migrated db; every table exists,
-        // so the pass must complete without error.
         let res = with_temp_db_async(sweep_tick).await;
         assert!(res.is_ok(), "sweep_tick failed: {res:?}");
     }
 
     #[tokio::test]
     async fn db_size_tick_completes_on_migrated_db() {
-        // Lower the warn threshold first so the tick also walks the
-        // notification fan-out branch, then confirm the tick returns Ok.
         let res = with_temp_db_async(|| async {
             db::pool::with_pooled_or_open(|conn| {
                 db::settings::set(conn, "db.maintenance.warn_bytes", "1").unwrap();
@@ -1404,35 +1233,29 @@ mod tests {
         assert!(res.is_ok(), "db_size_tick failed: {res:?}");
     }
 
-    // ── Runner-wedge pure detection ──────────────────────────────────────────
-
     #[test]
     fn parse_cpu_pct_parses_and_rejects() {
         assert_eq!(parse_cpu_pct("0.00%"), Some(0.0));
         assert_eq!(parse_cpu_pct("12.50%"), Some(12.5));
         assert_eq!(parse_cpu_pct("  3.00% "), Some(3.0));
         assert_eq!(parse_cpu_pct("nan-percent"), None);
-        assert_eq!(parse_cpu_pct("12.5"), None); // no % suffix
+        assert_eq!(parse_cpu_pct("12.5"), None);
         assert_eq!(parse_cpu_pct(""), None);
     }
 
     #[test]
     fn next_streak_extends_below_and_resets_at_or_above() {
-        assert_eq!(next_streak(2, 0.0, 1.0), 3); // below floor → +1
+        assert_eq!(next_streak(2, 0.0, 1.0), 3);
         assert_eq!(next_streak(2, 0.5, 1.0), 3);
-        assert_eq!(next_streak(2, 1.0, 1.0), 0); // at floor → reset
-        assert_eq!(next_streak(5, 9.0, 1.0), 0); // above floor → reset
+        assert_eq!(next_streak(2, 1.0, 1.0), 0);
+        assert_eq!(next_streak(5, 9.0, 1.0), 0);
     }
 
     #[test]
     fn is_wedged_requires_age_and_streak() {
-        // both satisfied
         assert!(is_wedged(1801, 1800, 2, 2));
-        // age boundary: equal is NOT wedged
         assert!(!is_wedged(1800, 1800, 5, 2));
-        // streak boundary: stall-1 is NOT wedged
         assert!(!is_wedged(3600, 1800, 1, 2));
-        // streak exactly at stall is wedged
         assert!(is_wedged(3600, 1800, 2, 2));
     }
 
@@ -1444,7 +1267,6 @@ mod tests {
             p
         ));
         assert!(!matches_runner_prefix("some-other-container", p));
-        // Blank / whitespace prefix must match NOTHING (never everything).
         assert!(!matches_runner_prefix("GITEA-ACTIONS-TASK-1", ""));
         assert!(!matches_runner_prefix("anything", "   "));
     }
@@ -1452,15 +1274,13 @@ mod tests {
     #[test]
     fn age_secs_saturates_non_negative() {
         assert_eq!(age_secs(1000, 2800), 1800);
-        assert_eq!(age_secs(2800, 1000), 0); // clock skew → never negative
+        assert_eq!(age_secs(2800, 1000), 0);
         assert_eq!(age_secs(1000, 1000), 0);
     }
 
     #[test]
     fn parse_container_start_handles_rfc3339_and_created_at() {
-        // RFC3339 (docker inspect .State.StartedAt)
         let a = parse_container_start("2026-09-14T12:00:00Z").unwrap();
-        // docker ps .CreatedAt form
         let b = parse_container_start("2026-09-14 12:00:00 +0000 UTC").unwrap();
         assert_eq!(a, b);
         assert_eq!(parse_container_start("not-a-time"), None);

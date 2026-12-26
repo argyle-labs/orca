@@ -145,8 +145,8 @@ fn into_response(query: &str, max: usize, body: SearxngResponse) -> WebSearchRes
     }
 }
 
-fn explain(err: utils::http::HttpError) -> anyhow::Error {
-    if matches!(err, utils::http::HttpError::Status { status: 403, .. }) {
+fn explain(err: net::http::HttpError) -> anyhow::Error {
+    if matches!(err, net::http::HttpError::Status { status: 403, .. }) {
         return anyhow::anyhow!(
             "SearXNG refused format=json (403); enable `json` under `search.formats` in its settings.yml"
         );
@@ -156,7 +156,7 @@ fn explain(err: utils::http::HttpError) -> anyhow::Error {
 
 impl WebSearchBackend for SearxngBackend {
     async fn search(&self, request: &WebSearchRequest) -> Result<WebSearchResponse> {
-        let mut call = utils::http::shared()
+        let mut call = net::http::shared()
             .get(self.config.search_url())
             .query("q", request.query.as_str())
             .query("format", "json");

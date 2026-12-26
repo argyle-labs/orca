@@ -9,15 +9,9 @@ license.workspace = true
 name = "hosts"
 path = "src/lib.rs"
 
-# The `hosts` domain: the reachable/capable/healthy view of any addressable
-# endpoint (machine, docker/vm/lxc service, or exposed API) — addressing,
-# capabilities, and status. Owns the CRUD; schema (CREATE TABLE) stays in db.
-# NOTE: host_status reads retention knobs via db::config_store; when config_store
-# moves to the `configs` crate, invert that (pass the value in) to avoid an
-# upward hosts->configs dependency.
 [dependencies]
 db = { workspace = true, default-features = true }
-utils = { workspace = true, default-features = true }
+utils = { workspace = true }
 
 anyhow = { workspace = true }
 rusqlite = { workspace = true }
@@ -25,7 +19,7 @@ serde = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
-db = { workspace = true, default-features = true, features = ["test-util"] }
+db = { workspace = true, features = ["test-util"] }
 serde_json = { workspace = true }
 
 [lints]

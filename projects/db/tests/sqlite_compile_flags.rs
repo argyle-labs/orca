@@ -8,7 +8,6 @@ fn bundled_sqlite_has_configured_compile_flags() {
         .collect::<Result<_, _>>()
         .unwrap();
 
-    // `PRAGMA compile_options` reports names without the `SQLITE_` prefix.
     let expected = [
         "DEFAULT_MEMSTATUS=0",
         "DQS=0",

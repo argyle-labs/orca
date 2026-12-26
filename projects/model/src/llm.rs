@@ -1,5 +1,3 @@
-//! LLM provider registry — local/remote inference endpoints (LM Studio, Ollama, etc.).
-
 use anyhow::Result;
 use rusqlite::Connection;
 
@@ -70,7 +68,6 @@ mod tests {
         assert_eq!(rows[0].name, "local");
         assert!(rows[0].enabled);
 
-        // Upsert updates URL
         upsert(&conn, "local", "http://localhost:5678", "lmstudio").unwrap();
         let rows2 = list(&conn).unwrap();
         assert_eq!(rows2[0].url, "http://localhost:5678");

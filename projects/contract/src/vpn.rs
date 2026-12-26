@@ -1,14 +1,3 @@
-//! Cross-crate VPN provider capability types and provider registry.
-//!
-//! A VPN provider *issues* tunnel settings: it opens a session with a VPN
-//! service for a client public key and, optionally, a forwarded port. The
-//! firewall side ([`crate::tunnel`]) applies them. Provider credentials stay
-//! inside the provider (read via orca secrets) and never cross this seam.
-//!
-//! The surface layer (`dispatch::vpn_surface`) routes each op to the
-//! named provider. A subprocess plugin registers through [`register_from_def`]
-//! for `domain = "vpn"`.
-
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 use utils::json::JsonRpcValue;
 use utils::op_wire::{decode_args, encode_reply, op_error, op_failed};
@@ -80,12 +69,7 @@ pub struct PortForwardArgs {
     pub port_forward: PortForwardReq,
 }
 
-// ── Provider registry ───────────────────────────────────────────────────────
-
-/// A VPN-side settings issuer — one per provider.
 pub trait VpnProvider: Send + Sync {
-    /// Provider/registry name. Registry key; used to replace-in-place on
-    /// re-register and to deregister on plugin unload.
     fn name(&self) -> &str;
 
     fn session(&self, req: SessionReq) -> BoxFuture<'_, Result<Session>>;
@@ -96,7 +80,6 @@ pub trait VpnProvider: Send + Sync {
 static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn VpnProvider>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
-/// Register a provider. Re-registering the same `name()` replaces the entry.
 pub fn register_provider(provider: Arc<dyn VpnProvider>) {
     let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let name = provider.name().to_owned();
@@ -107,7 +90,6 @@ pub fn register_provider(provider: Arc<dyn VpnProvider>) {
     }
 }
 
-/// Snapshot of every registered provider.
 pub fn providers() -> Vec<Arc<dyn VpnProvider>> {
     GLOBAL
         .read()
@@ -115,7 +97,6 @@ pub fn providers() -> Vec<Arc<dyn VpnProvider>> {
         .clone()
 }
 
-/// Deregister the provider named `name`, if present. Returns `true` if removed.
 pub fn deregister_provider(name: &str) -> bool {
     let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
@@ -130,8 +111,6 @@ pub fn provider_named(name: &str) -> Result<Arc<dyn VpnProvider>> {
         .ok_or_else(|| anyhow::anyhow!("no vpn named '{name}'"))
 }
 
-// ── Surface entry points (used by dispatch::vpn_surface) ─────────
-
 pub async fn session(args: SessionArgs) -> Result<Session> {
     provider_named(&args.provider)?.session(args.session).await
 }
@@ -142,9 +121,6 @@ pub async fn port_forward(args: PortForwardArgs) -> Result<PortForward> {
         .await
 }
 
-// ── Host-side loaded-plugin proxy ─────────────────────────────────────────────
-
-/// `(op, args) -> Result<result, error>`, all as `serde_json::Value`.
 #[cfg(feature = "in-process")]
 pub type InvokeThunk = Arc<
     dyn Fn(
@@ -157,12 +133,9 @@ pub type InvokeThunk = Arc<
         + 'static,
 >;
 
-/// Operation names invoked across the FFI boundary as
-/// `"{invoke_prefix}.{SESSION_OP|PORT_FORWARD_OP}"`.
 pub const SESSION_OP: &str = "session";
 pub const PORT_FORWARD_OP: &str = "port_forward";
 
-/// Plugin-side dispatch: answer a proxied op by calling the typed provider.
 pub async fn dispatch_op(
     provider: &dyn VpnProvider,
     op: &str,
@@ -187,8 +160,6 @@ pub async fn dispatch_op(
     }
 }
 
-/// Build and register a provider from a plugin backend descriptor plus an
-/// [`InvokeThunk`]. The plugin-loader calls this for `domain = "vpn"`.
 #[cfg(feature = "in-process")]
 pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
     register_provider(Arc::new(VpnProxy { name, invoke }));

@@ -1,17 +1,3 @@
-//! The `host` backup provider — orca's own host configuration.
-//!
-//! "Host config" is declarative and config-driven ([[orca-must-be-declarative-config-driven]]):
-//! the include/exclude path set comes from a `backup`/`host` config row so a
-//! the Claude memory dir). With no row, a conservative default captures orca's
-//! own config under the state dir — orca.toml, PKI, profiles, memory — but NOT
-//! the DB or logs, which are local history, not portable config
-//! ([[data-classification-config-syncs-history-local]]).
-//!
-//! Payload layout is a reversible mirror: an absolute source path `/a/b/c` is
-//! copied to `<payload>/a/b/c`, so restore is "walk the payload, copy each file
-//! back to `/` + its relative path". No manifest of sources needed — the tree
-//! IS the manifest.
-
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -20,21 +6,14 @@ use serde::{Deserialize, Serialize};
 
 use super::provider::{BackupOutcome, BackupProvider};
 
-/// The `backup`/`host` config row shape. All fields optional so a partial row is
-/// valid and an absent row yields defaults.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct HostBackupConfig {
-    /// Absolute paths to capture. Empty → [`default_includes`].
     #[serde(default)]
     pub include: Vec<String>,
-    /// Absolute path prefixes to skip within the includes.
     #[serde(default)]
     pub exclude: Vec<String>,
-    /// Reserved: commit the backup target to git for off-host recovery. Not yet
-    /// honored — TODO wire git-commit once the store target is git-backed.
     #[serde(default)]
     pub git_commit: bool,
-    /// Reserved: an explicit backup store target path override. Not yet honored.
     #[serde(default)]
     pub target: Option<String>,
 }
@@ -42,9 +21,6 @@ pub struct HostBackupConfig {
 const NOUN: &str = "backup";
 const NAME: &str = "host";
 
-/// orca's own config paths under the state dir, filtered to those that exist.
-/// Deliberately excludes `orca.db` and `logs/` (local history, not portable
-/// config).
 #[must_use]
 pub fn default_includes() -> Vec<PathBuf> {
     contract::config::state_dir().map_or_else(|_| Vec::new(), |state| default_includes_in(&state))
@@ -66,14 +42,13 @@ pub fn default_excludes() -> Vec<PathBuf> {
 fn default_excludes_in(state: &Path) -> Vec<PathBuf> {
     let pki = state.join("pki");
     vec![
-        utils::pki::mesh_server_cert_path(&pki),
-        utils::pki::mesh_server_key_path(&pki),
-        utils::pki::mesh_client_cert_path(&pki),
-        utils::pki::mesh_client_key_path(&pki),
+        pki::mesh_server_cert_path(&pki),
+        pki::mesh_server_key_path(&pki),
+        pki::mesh_client_cert_path(&pki),
+        pki::mesh_client_key_path(&pki),
     ]
 }
 
-/// The `host` provider.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct HostBackupProvider;
 
@@ -93,12 +68,6 @@ impl BackupProvider for HostBackupProvider {
         "Host configuration"
     }
 
-    /// `hosts/[<placement-label>/]<hostname>` — a host backup files under the
-    /// generic `hosts` category, self-namespaced by hostname (which keeps fleet
-    /// host backups from colliding). If a plugin has tagged this host with a
-    /// placement label (e.g. the Proxmox plugin writing `"proxmox"`), it is
-    /// inserted as a grouping class; with no label the layout is `hosts/<hostname>`.
-    /// Core assigns NO placement label itself ([[orca-core-generic-plugins-expose-functionality]]).
     fn layout(&self, _instance: &str) -> Vec<String> {
         let mut segs = vec!["hosts".to_owned()];
         if let Some(class) = super::target::placement().labels.into_iter().next() {
@@ -121,8 +90,6 @@ impl BackupProvider for HostBackupProvider {
             } else {
                 cfg.include.iter().map(PathBuf::from).collect()
             };
-            // Config excludes plus the always-skip derived paths (mesh leaf
-            // certs) — the latter must never be captured regardless of config.
             let mut excludes: Vec<PathBuf> = cfg.exclude.iter().map(PathBuf::from).collect();
             excludes.extend(default_excludes());
             do_backup(&includes, &excludes, payload_dir)
@@ -139,8 +106,6 @@ impl BackupProvider for HostBackupProvider {
     }
 }
 
-/// Load the `backup`/`host` config row, falling back to defaults on any DB or
-/// parse error so a host backup never fails just because config is unavailable.
 fn load_config() -> HostBackupConfig {
     let read = db::pool::with_pooled_or_open(|conn| db::config_store::get_local(conn, NOUN, NAME));
     match read {
@@ -159,8 +124,6 @@ fn load_config() -> HostBackupConfig {
     }
 }
 
-/// Copy every include (minus excludes) into `payload_dir`, mirroring absolute
-/// paths. Returns the captured note.
 fn do_backup(
     includes: &[PathBuf],
     excludes: &[PathBuf],
@@ -186,8 +149,6 @@ fn do_backup(
     })
 }
 
-/// Restore: walk the payload mirror and copy each file back to `/` + its path
-/// relative to the payload root.
 fn do_restore(payload_dir: &Path) -> Result<()> {
     let mut stack = vec![payload_dir.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -216,8 +177,6 @@ fn do_restore(payload_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The mirror destination under `payload_dir` for an absolute `src`
-/// (`/a/b` → `<payload>/a/b`). Errors on a non-absolute source.
 fn mirror_dest(payload_dir: &Path, src: &Path) -> Result<PathBuf> {
     let rel = src
         .strip_prefix("/")
@@ -225,13 +184,10 @@ fn mirror_dest(payload_dir: &Path, src: &Path) -> Result<PathBuf> {
     Ok(payload_dir.join(rel))
 }
 
-/// True if `path` is at or under any exclude prefix.
 fn is_excluded(path: &Path, excludes: &[PathBuf]) -> bool {
     excludes.iter().any(|ex| path.starts_with(ex))
 }
 
-/// Recursively copy `src` to `dest`, skipping excluded paths. `src` may be a
-/// file or a directory.
 fn copy_path(src: &Path, dest: &Path, excludes: &[PathBuf]) -> Result<()> {
     if is_excluded(src, excludes) {
         return Ok(());
@@ -248,8 +204,6 @@ fn copy_path(src: &Path, dest: &Path, excludes: &[PathBuf]) -> Result<()> {
             copy_path(&child, &dest.join(entry.file_name()), excludes)?;
         }
     } else {
-        // Regular file (symlinks are copied by content — a host config backup
-        // wants the pointed-at data, not a dangling link).
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("mkdir {}", parent.display()))?;
@@ -268,7 +222,6 @@ mod tests {
     #[test]
     fn backup_mirrors_absolute_paths_and_honors_excludes() {
         let tmp = tempfile::tempdir().unwrap();
-        // A source tree with a file to keep and a subdir to exclude.
         let src_root = tmp.path().join("src").join("cfg");
         fs::create_dir_all(src_root.join("keep")).unwrap();
         fs::create_dir_all(src_root.join("skip")).unwrap();
@@ -283,7 +236,6 @@ mod tests {
         let outcome = do_backup(std::slice::from_ref(&src_root), &excludes, &payload).unwrap();
         assert!(outcome.note.is_some(), "note present");
 
-        // Mirror = payload + absolute(src) with leading '/' stripped.
         let mirrored = payload.join(src_root.strip_prefix("/").unwrap());
         assert!(mirrored.join("orca.toml").exists());
         assert!(mirrored.join("keep").join("k.txt").exists());
@@ -296,17 +248,13 @@ mod tests {
         let payload = tmp.path().join("payload");
         fs::create_dir_all(&payload).unwrap();
         let missing = tmp.path().join("does-not-exist");
-        // Should succeed, capturing nothing.
         let out = do_backup(&[missing], &[], &payload).unwrap();
         assert_eq!(out.note.as_deref(), Some("host paths: "));
     }
 
     #[test]
     fn backup_then_restore_round_trips() {
-        // Round-trip through the mirror: back up a tree, wipe it, restore.
         let tmp = tempfile::tempdir().unwrap();
-        // Use a source under the tempdir so restore (which writes to '/'+rel)
-        // lands back exactly where it came from.
         let src = tmp.path().join("data");
         fs::create_dir_all(src.join("sub")).unwrap();
         fs::write(src.join("top.txt"), "top").unwrap();
@@ -316,12 +264,9 @@ mod tests {
         fs::create_dir_all(&payload).unwrap();
         do_backup(std::slice::from_ref(&src), &[], &payload).unwrap();
 
-        // Wipe the originals.
         fs::remove_dir_all(&src).unwrap();
         assert!(!src.exists());
 
-        // Restore copies each payload file back to '/' + its relative path,
-        // which reconstructs the absolute tempdir paths.
         do_restore(&payload).unwrap();
         assert_eq!(fs::read_to_string(src.join("top.txt")).unwrap(), "top");
         assert_eq!(
@@ -346,7 +291,6 @@ mod tests {
         let state = tmp.path();
         fs::create_dir_all(state.join("pki")).unwrap();
         fs::write(state.join("orca.toml"), "x=1").unwrap();
-        // no profiles/, no memory/, no orca.db
 
         let inc = default_includes_in(state);
 
@@ -381,9 +325,7 @@ mod tests {
         do_backup(std::slice::from_ref(&pki), &excludes, &payload).unwrap();
 
         let mirrored = payload.join(pki.strip_prefix("/").unwrap());
-        // CA is kept — the root of trust is portable config.
         assert!(mirrored.join("mesh/ca.cert.pem").exists(), "CA captured");
-        // Leaf certs/keys are derived identity — never captured.
         assert!(!mirrored.join("mesh/server/node.cert.pem").exists());
         assert!(!mirrored.join("mesh/server/node.key.pem").exists());
         assert!(!mirrored.join("mesh/client/node.cert.pem").exists());
@@ -402,7 +344,6 @@ mod tests {
             r#"{"include":["/a"],"exclude":["/a/skip"],"gitCommit":true,"target":"/mnt/b"}"#,
         )
         .unwrap();
-        // camelCase not enforced here (serde default snake); accept snake in row.
         assert_eq!(cfg.include, vec!["/a".to_owned()]);
     }
 }

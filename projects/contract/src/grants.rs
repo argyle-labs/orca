@@ -1,22 +1,12 @@
-//! The grant catalog: every grant an invite may carry. A grant not listed here
-//! is refused, never widened to something nearby.
-//!
-//! Core can enforce only role tiers today, so only role grants are listed.
-//! Service and device grants join the catalog once the seam that enforces them
-//! exists.
-
 use serde::Serialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct GrantDef {
     pub id: &'static str,
-    /// What the holder can do, in words an inviter reads before sending.
     pub preview: &'static str,
     pub role: &'static str,
 }
 
-/// `super-admin` is absent: it is assigned only by `orca admin set-role` on the
-/// host itself.
 pub const CATALOG: &[GrantDef] = &[
     GrantDef {
         id: "role:read-only",

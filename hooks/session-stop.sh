@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Stop hook — reads the last assistant message from the Claude transcript
-# and appends it to the orca session JSONL.
-# Fires after every Claude response.
 
 set -euo pipefail
 

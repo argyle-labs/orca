@@ -1,21 +1,3 @@
-//! External-source ingestion reconcile for the stateful notification plane.
-//!
-//! Companion to `notify_bridge` (which ingests orca's own diagnostics). This
-//! pulls notifications from registered
-//! [`NotificationSource`](contract::notification_source::NotificationSource)s
-//! (unraid, …) and reconciles them into `notifications::dismissable`:
-//!
-//! * Each source is polled. Every returned [`Ingested`] is raised under the key
-//!   `<source>:<source_ref>` (idempotent upsert), with `source_ref` retained so
-//!   a later dismiss can be pushed back to the source.
-//! * A previously-raised row from a source whose ref is **absent** from a
-//!   *successful* poll is auto-dismissed — the source cleared it. A poll error
-//!   leaves that source's rows untouched (no false clears). User
-//!   `dismissed`/`suppressed` rows are left alone.
-//!
-//! Contract severity/fix are mapped onto the store's own types here — `contract`
-//! must not depend on `db`.
-
 use anyhow::Result;
 use contract::notification_source::{self, FixLink, Ingested, Severity as SourceSeverity};
 use notifications::dismissable::{
@@ -44,7 +26,6 @@ fn map_fix(f: FixLink) -> Fix {
     }
 }
 
-/// Stable key for an ingested notification: `<source>:<source_ref>`.
 fn ingest_key(source: &str, source_ref: &str) -> String {
     format!("{source}:{source_ref}")
 }
@@ -83,9 +64,6 @@ pub struct IngestReport {
     pub sources: Vec<SourceIngestReport>,
 }
 
-/// Poll every registered source and reconcile its notifications into the store.
-/// Sources are independent: one that errors does not affect the others and does
-/// not clear its own rows.
 pub async fn ingest_all() -> Result<IngestReport> {
     let mut report = IngestReport::default();
     for src in notification_source::sources() {
@@ -96,8 +74,6 @@ pub async fn ingest_all() -> Result<IngestReport> {
     Ok(report)
 }
 
-/// Reconcile one source's poll result. Split from the polling so tests drive it
-/// without the process-global registry.
 fn ingest_one(source: &str, polled: Result<Vec<Ingested>>) -> Result<SourceIngestReport> {
     let mut out = SourceIngestReport {
         source: source.to_owned(),
@@ -107,8 +83,6 @@ fn ingest_one(source: &str, polled: Result<Vec<Ingested>>) -> Result<SourceInges
     let items = match polled {
         Ok(items) => items,
         Err(e) => {
-            // Leave this source's rows untouched — a transient poll failure must
-            // not look like every notification cleared.
             out.error = Some(e.to_string());
             return Ok(out);
         }
@@ -123,9 +97,6 @@ fn ingest_one(source: &str, polled: Result<Vec<Ingested>>) -> Result<SourceInges
         out.raised.push(key);
     }
 
-    // Auto-dismiss this source's still-active rows that the source no longer
-    // reports. Scope strictly to `source` so we never touch another source's
-    // rows; leave user dismissed/suppressed rows alone.
     let active = store::list(store::ListFilter {
         state: Some(State::Active),
         audience: None,
@@ -145,9 +116,6 @@ fn ingest_one(source: &str, polled: Result<Vec<Ingested>>) -> Result<SourceInges
     Ok(out)
 }
 
-// `ingest_all` above backs `notify.create{action=ingest}` (tool in
-// `notify_tools`).
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,9 +131,6 @@ mod tests {
         }
     }
 
-    /// Bind a temp DB on this thread and drive an async closure to completion on
-    /// a current-thread runtime *inside* the sync scope, so the thread-local DB
-    /// path stays bound across every store access the future makes.
     fn with_db_block<Fut, T>(f: impl FnOnce() -> Fut) -> T
     where
         Fut: Future<Output = T>,
@@ -216,7 +181,6 @@ mod tests {
                 ]),
             )
             .unwrap();
-            // Second poll drops ref "2" → it must auto-dismiss.
             let second = ingest_one("s@h", Ok(vec![ing("1", SourceSeverity::Error)])).unwrap();
             let one = store::get("s@h:1").unwrap().unwrap();
             let two = store::get("s@h:2").unwrap().unwrap();
@@ -232,9 +196,7 @@ mod tests {
     #[test]
     fn does_not_clear_other_sources_rows() {
         let (report, other_state) = with_db_block(|| async {
-            // A row owned by a different source.
             store::raise(&raise_input_for("other@h", ing("9", SourceSeverity::Error))).unwrap();
-            // Reconcile s@h with an empty poll — must not touch other@h.
             let report = ingest_one("s@h", Ok(vec![])).unwrap();
             let other = store::get("other@h:9").unwrap().unwrap();
             (report, other.state)

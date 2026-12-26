@@ -1,20 +1,9 @@
 #!/usr/bin/env bash
-# orca-managed: Claude attribution guard.
-#
-# Materialized by `orca install` to ~/.claude/hooks/block-coauthor.sh and wired
-# as a PreToolUse:Bash|Write|Edit hook in ~/.claude/settings.json. Blocks any
-# tool call whose payload carries assistant self-attribution in ANY form --
-# trailers, "Generated with Claude Code" credit lines, the 🤖 signature
-# glyph, or attribution links -- in commits, PR bodies (`gh pr create/edit`),
-# and files alike. Hard rule from the operator: this attribution must NEVER
-# reach a commit, PR, or file. Do not remove or weaken it.
-# Exit 2 = blocking error; stderr is shown to the assistant.
 set -euo pipefail
+: "orca-managed: Claude attribution guard"
 
 payload=$(cat)
 
-# Bash: tool_input.command (covers `git commit`, `gh pr create/edit`, heredocs).
-# Write/Edit: tool_input.content, .new_string, .old_string.
 haystack=$(printf '%s' "$payload" | jq -r '
   [
     .tool_input.command // empty,
@@ -24,7 +13,6 @@ haystack=$(printf '%s' "$payload" | jq -r '
   ] | join("\n")
 ')
 
-# Each pattern is a distinct attribution form. Case-insensitive.
 patterns=(
   'co[-_ ]?authored?[- _]?by'
   'co[-_ ]?authored?'

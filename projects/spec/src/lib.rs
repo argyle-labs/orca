@@ -15,8 +15,6 @@ use graphql::introspection::{
 };
 use graphql::shopify_proxy::GraphqlProxyResult;
 
-// ── Tool args / outputs ───────────────────────────────────────────────────
-
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
 #[derive(Debug)]
@@ -200,10 +198,6 @@ mod mcp_sync {
     }
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Tools
-// ═══════════════════════════════════════════════════════════════════════════
-
 #[orca_tool(
     id = "d287de48-fbed-7f58-b650-0b436a27f27d",
     domain = "spec",
@@ -271,8 +265,6 @@ fn validate_repo(repo: &str) -> bool {
             .all(|c| c.is_alphanumeric() || c == '-' || c == '_' || c == '.')
 }
 
-/// Parse a local `<repo>.graphql` SDL into a structured
-/// types/queries/mutations view. Backs `spec.detail{format=graphql}`.
 pub fn graphql_detail(specs_dir: &SpecsDir, repo: &str) -> Result<GraphQlInfoData> {
     if !validate_repo(repo) {
         return Err(anyhow!("invalid repo name"));
@@ -283,8 +275,6 @@ pub fn graphql_detail(specs_dir: &SpecsDir, repo: &str) -> Result<GraphQlInfoDat
     let info = graphql::introspection::parse_graphql_sdl(repo, &sdl)?;
     Ok(map_info(info))
 }
-
-// ── spec.update{format,action} ────────────────────────────────────────────
 
 #[derive::orca_struct(args)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -454,8 +444,6 @@ mod tests {
     use super::*;
     use graphql::introspection::{GraphQlField, GraphQlOperation};
 
-    // ── validate_repo ──────────────────────────────────────────────────────
-
     #[test]
     fn validate_repo_accepts_typical_names() {
         assert!(validate_repo("shopify"));
@@ -478,8 +466,6 @@ mod tests {
         assert!(!validate_repo("a:b"));
         assert!(!validate_repo("a$b"));
     }
-
-    // ── map_info ───────────────────────────────────────────────────────────
 
     fn sample_op(name: &str) -> GqlOp {
         GraphQlOperation {
@@ -552,8 +538,6 @@ mod tests {
         assert!(out.mutations.is_empty());
     }
 
-    // ── ListSpecsArgs / ListSpecsOutput serde ──────────────────────────────
-
     #[test]
     fn list_specs_args_default_is_empty() {
         let args = ListSpecsArgs::default();
@@ -599,8 +583,6 @@ mod tests {
         assert!(s.contains(r#""total":7"#));
     }
 
-    // ── RegisterSpecArgs / UnregisterSpecArgs / Output ─────────────────────
-
     #[test]
     fn register_spec_args_roundtrip() {
         let args: RegisterSpecArgs =
@@ -625,8 +607,6 @@ mod tests {
         let s = serde_json::to_string(&UnregisterSpecOutput { removed: false }).expect("serialize");
         assert_eq!(s, r#"{"removed":false}"#);
     }
-
-    // ── SpecFormat / SpecUpdateAction enums ────────────────────────────────
 
     #[test]
     fn spec_format_defaults_to_openapi() {
@@ -669,8 +649,6 @@ mod tests {
         assert_eq!(a, SpecUpdateAction::SyncMcp);
     }
 
-    // ── SpecUpdateArgs serde ───────────────────────────────────────────────
-
     #[test]
     fn spec_update_args_default_is_openapi_with_no_action() {
         let args = SpecUpdateArgs::default();
@@ -711,8 +689,6 @@ mod tests {
         assert_eq!(args.operation_name.as_deref(), Some("Op"));
     }
 
-    // ── SpecUpdateOutput untagged serialization ────────────────────────────
-
     #[test]
     fn spec_update_output_registry_variant_is_untagged() {
         let out = SpecUpdateOutput::Registry(RegisterSpecResult {
@@ -724,7 +700,6 @@ mod tests {
             enabled: true,
         });
         let s = serde_json::to_string(&out).expect("serialize");
-        // Untagged: no "Registry" wrapper key.
         assert!(!s.contains("Registry"));
         assert!(s.contains(r#""name":"pets""#));
         assert!(s.contains(r#""enabled":true"#));
@@ -743,8 +718,6 @@ mod tests {
         assert!(s.contains(r#""synced":4"#));
         assert!(s.contains(r#""boom""#));
     }
-
-    // ── spec_update early-bail branches (fail before DB / network) ──────────────
 
     fn test_ctx() -> contract::ToolCtx {
         use contract::config::Config;
@@ -817,7 +790,6 @@ mod tests {
 
     #[test]
     fn spec_update_graphql_requires_shop_then_token_then_query() {
-        // repo present → next missing is shop.
         let err = run_update_err(SpecUpdateArgs {
             format: SpecFormat::Graphql,
             repo: Some("shopify".into()),
@@ -828,7 +800,6 @@ mod tests {
             "{err}"
         );
 
-        // repo+shop present → next missing is token.
         let err = run_update_err(SpecUpdateArgs {
             format: SpecFormat::Graphql,
             repo: Some("shopify".into()),
@@ -840,7 +811,6 @@ mod tests {
             "{err}"
         );
 
-        // repo+shop+token present → next missing is query.
         let err = run_update_err(SpecUpdateArgs {
             format: SpecFormat::Graphql,
             repo: Some("shopify".into()),
@@ -853,8 +823,6 @@ mod tests {
             "{err}"
         );
     }
-
-    // ── graphql_detail rejects invalid repo before touching the filesystem ──────
 
     #[test]
     fn graphql_detail_rejects_invalid_repo() {
@@ -930,7 +898,6 @@ enum Color { RED GREEN }
         assert_eq!(info.queries[0].name, "shop");
         assert_eq!(info.mutations.len(), 1);
         assert_eq!(info.mutations[0].name, "setName");
-        // Shop object is a plain type; Query/Mutation are peeled off.
         assert!(
             info.types.iter().any(|t| t.name == "Shop"),
             "{:?}",
@@ -950,7 +917,6 @@ enum Color { RED GREEN }
             .expect("list should succeed on empty dir");
         assert!(out.specs.is_empty(), "{:?}", out.specs.len());
         assert!(out.next_cursor.is_none());
-        // Page::from_slice reports the total row count even when zero.
         assert_eq!(out.total, Some(0));
     }
 
@@ -960,7 +926,6 @@ enum Color { RED GREEN }
         let dir = temp_specs_dir("list-graphql");
         let _db = ThreadDb::at(&temp_db("list-graphql"));
         let ctx = ctx_with_specs(&dir);
-        // Two on-disk specs; list_specs sorts by repo so `alpha` precedes `zeta`.
         std::fs::write(dir.join("zeta.graphql"), "type Query { a: String }").unwrap();
         std::fs::write(dir.join("alpha.graphql"), "type Query { b: String }").unwrap();
         let out =
@@ -1010,7 +975,6 @@ enum Color { RED GREEN }
         let _db = ThreadDb::at(&temp_db("delete"));
         let ctx = ctx_with_specs(&dir);
 
-        // Deleting a spec that was never registered removes nothing.
         let out = block_on(SpecDelete::run(
             UnregisterSpecArgs {
                 name: "ghost".into(),
@@ -1020,7 +984,6 @@ enum Color { RED GREEN }
         .expect("delete of unknown should succeed");
         assert!(!out.removed);
 
-        // Insert a row directly, then the tool should delete it.
         let conn = db::open_default().expect("open temp db");
         db::openapi_specs::upsert(
             &conn,
@@ -1066,8 +1029,6 @@ enum Color { RED GREEN }
     #[test]
     fn spec_create_tool_rejects_empty_name_and_url() {
         use contract::OrcaTool;
-        // Bails on the required-fields check before any network fetch, so no
-        // env setup is needed.
         let err = block_on(SpecCreate::run(
             RegisterSpecArgs {
                 name: String::new(),
@@ -1079,11 +1040,6 @@ enum Color { RED GREEN }
         .to_string();
         assert!(err.contains("name and url are required"), "{err}");
     }
-
-    // ── spec_update refresh arm reaches through the registry (temp DB) ──────
-    // These drive the Openapi→Refresh branch of SpecUpdate::run all the way
-    // into registry::refresh_spec, covering its validation/lookup error paths
-    // without any network fetch.
 
     fn run_update_refresh_err(name: &str) -> String {
         use contract::OrcaTool;
@@ -1116,7 +1072,6 @@ enum Color { RED GREEN }
     #[test]
     fn spec_update_refresh_spec_without_url_errors() {
         let _db = ThreadDb::at(&temp_db("refresh-nourl"));
-        // A spec with no stored URL cannot be refreshed.
         let conn = db::open_default().expect("open temp db");
         db::openapi_specs::upsert(
             &conn,

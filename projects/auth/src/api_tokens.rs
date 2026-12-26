@@ -1,9 +1,3 @@
-//! REST/MCP API bearer token storage.
-//!
-//! Rows store `sha256(plaintext)` only — the raw token is returned exactly
-//! once from `auth.token_create` and is unrecoverable from the DB. Lookups
-//! by hash are O(1) via `idx_api_tokens_hash`.
-
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -17,9 +11,6 @@ pub struct ApiToken {
     pub last_used_at: Option<String>,
     pub expires_at: Option<String>,
     pub user_id: Option<String>,
-    /// Data-mutation opt-in. When true, this (typically `read`-role) token may
-    /// invoke `DATA_MUTATION` tools that would otherwise require admin. Never
-    /// unlocks control-plane admin tools. Default false.
     pub can_mutate: bool,
 }
 
@@ -73,7 +64,6 @@ pub fn insert(conn: &Connection, token: &NewApiToken<'_>) -> Result<ApiToken> {
     })
 }
 
-/// All tokens, newest first. Excludes `token_hash`.
 pub fn list(conn: &Connection) -> Result<Vec<ApiToken>> {
     let mut stmt = conn.prepare(
         "SELECT id, name, role, created_at, last_used_at, expires_at, user_id, can_mutate
@@ -83,7 +73,6 @@ pub fn list(conn: &Connection) -> Result<Vec<ApiToken>> {
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
-/// Resolve a token hash to its identity row, or `None` if no match.
 pub fn find_by_hash(conn: &Connection, token_hash: &str) -> Result<Option<ApiTokenLookup>> {
     let r = conn
         .query_row(
@@ -106,7 +95,6 @@ pub fn find_by_hash(conn: &Connection, token_hash: &str) -> Result<Option<ApiTok
     Ok(r)
 }
 
-/// Stamp `last_used_at`. Cheap — best-effort, ignore failure at the caller.
 pub fn touch(conn: &Connection, id: &str, now: &str) -> Result<()> {
     conn.execute(
         "UPDATE api_tokens SET last_used_at = ?2 WHERE id = ?1",
@@ -115,14 +103,11 @@ pub fn touch(conn: &Connection, id: &str, now: &str) -> Result<()> {
     Ok(())
 }
 
-/// Revoke a token by id. Returns true if a row was deleted.
 pub fn revoke(conn: &Connection, id: &str) -> Result<bool> {
     let n = conn.execute("DELETE FROM api_tokens WHERE id = ?1", params![id])?;
     Ok(n > 0)
 }
 
-/// Total token count. Used by the localhost-bootstrap gate: if zero tokens
-/// exist, `/api/auth.token_create` from 127.0.0.1 is allowed without auth.
 pub fn count(conn: &Connection) -> Result<i64> {
     let n: i64 = conn.query_row("SELECT COUNT(*) FROM api_tokens", [], |r| r.get(0))?;
     Ok(n)

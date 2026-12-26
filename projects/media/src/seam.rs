@@ -5,8 +5,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
-// ── Shared request/response types (identical across every adapter) ────────────
-
 #[derive::snake_aliases]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -153,8 +151,6 @@ pub struct SearchHit {
     #[schemars(description = "Usenet age in seconds, when applicable.")]
     pub age_secs: Option<u64>,
 }
-
-// ── LibraryServer shared types ────────────────────────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", tag = "kind", content = "value")]
@@ -477,34 +473,21 @@ pub fn series_audit_from_units(
         .collect()
 }
 
-// ── Seam 1: Requester (WHAT to get) ──────────────────────────────────────────
-
 #[orca_async]
 pub trait Requester: Send + Sync {
     fn name(&self) -> &str;
-    /// The media type this registration requests.
     fn media_type(&self) -> MediaType;
 
-    /// Add/monitor an item by identity under a quality/format policy. Returns
-    /// the normalized status after the add (typically `Wanted`/`Searching`).
     async fn add(&self, req: &AddRequest) -> Result<RequestStatus, MediaError>;
 
-    /// Why this identity cannot be requested at all (e.g. the backend lacks an
-    /// id it needs), or `None` when it can. Checked before any budget is spent.
     fn unrequestable(&self, _identity: &MediaIdentity) -> Option<String> {
         None
     }
 
-    /// Want + search: mark a known identity wanted and run a search now,
-    /// returning candidate hits. (The brain, not the adapter, decides to grab.)
     async fn search(&self, identity: &MediaIdentity) -> Result<Vec<SearchHit>, MediaError>;
 
-    /// Edition/state-normalized status for an identity, aggregated across ALL
-    /// editions/rows the backend holds (this is where #497 lives).
     async fn status(&self, identity: &MediaIdentity) -> Result<RequestStatus, MediaError>;
 
-    /// Blocklist a bad release so it is never re-grabbed, then re-search.
-    /// Breaks retry-storms (#501): duplicate-NZB loops, dead torrents.
     async fn blocklist(
         &self,
         identity: &MediaIdentity,
@@ -514,43 +497,29 @@ pub trait Requester: Send + Sync {
     async fn import_trigger(&self, identity: &MediaIdentity) -> Result<MediaMutation, MediaError>;
 }
 
-// ── Seam 2: LibraryServer (serve / organize) ─────────────────────────────────
-
 #[orca_async]
 pub trait LibraryServer: Send + Sync {
     fn name(&self) -> &str;
-    /// The media type this registration serves.
     fn media_type(&self) -> MediaType;
 
-    /// Scan/refresh the given scope (whole library, section, item, or a path).
     async fn scan(&self, scope: &Scope) -> Result<MediaMutation, MediaError>;
 
-    /// Read a collection/series/readlist by backend-local id.
     async fn collection_get(&self, id: &str) -> Result<Collection, MediaError>;
 
-    /// Create or update a collection/series/readlist (membership + order).
-    /// Empty `Collection::id` = create; the returned mutation carries the new id.
     async fn collection_set(&self, collection: &Collection) -> Result<MediaMutation, MediaError>;
 
-    /// Read metadata for an item by identity.
     async fn metadata_get(&self, identity: &MediaIdentity) -> Result<Metadata, MediaError>;
 
-    /// Set metadata for an item.
     async fn metadata_set(&self, metadata: &Metadata) -> Result<MediaMutation, MediaError>;
 
-    /// Read library state (count + entries) for a scope.
     async fn library_state(&self, scope: &Scope) -> Result<LibraryState, MediaError>;
 }
-
-// ── Process-global registries (one per seam) ─────────────────────────────────
 
 static REQUESTERS: LazyLock<RwLock<Vec<Arc<dyn Requester>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 static SERVERS: LazyLock<RwLock<Vec<Arc<dyn LibraryServer>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
-/// Register a requester. Re-registering the same `(name, media_type)` replaces
-/// the entry so a plugin reload doesn't duplicate providers.
 pub fn register_requester(r: Arc<dyn Requester>) {
     let mut g = REQUESTERS.write().unwrap_or_else(PoisonError::into_inner);
     let (name, ty) = (r.name().to_owned(), r.media_type());
@@ -564,7 +533,6 @@ pub fn register_requester(r: Arc<dyn Requester>) {
     }
 }
 
-/// Register a library server. Re-registering `(name, media_type)` replaces.
 pub fn register_server(s: Arc<dyn LibraryServer>) {
     let mut g = SERVERS.write().unwrap_or_else(PoisonError::into_inner);
     let (name, ty) = (s.name().to_owned(), s.media_type());
@@ -588,7 +556,6 @@ pub fn requesters_for(media_type: MediaType) -> Vec<Arc<dyn Requester>> {
         .collect()
 }
 
-/// Every registered library server for a media type.
 pub fn servers_for(media_type: MediaType) -> Vec<Arc<dyn LibraryServer>> {
     SERVERS
         .read()
@@ -599,7 +566,6 @@ pub fn servers_for(media_type: MediaType) -> Vec<Arc<dyn LibraryServer>> {
         .collect()
 }
 
-/// Look up one requester by `(name, media_type)`.
 pub fn requester(name: &str, media_type: MediaType) -> Option<Arc<dyn Requester>> {
     REQUESTERS
         .read()
@@ -609,7 +575,6 @@ pub fn requester(name: &str, media_type: MediaType) -> Option<Arc<dyn Requester>
         .cloned()
 }
 
-/// Look up one library server by `(name, media_type)`.
 pub fn server(name: &str, media_type: MediaType) -> Option<Arc<dyn LibraryServer>> {
     SERVERS
         .read()
@@ -619,9 +584,6 @@ pub fn server(name: &str, media_type: MediaType) -> Option<Arc<dyn LibraryServer
         .cloned()
 }
 
-/// Deregister every requester + server registered under `name` (all media
-/// types) — the unload path a plugin's domain-registration needs. Returns the
-/// total count removed across both registries.
 pub fn deregister(name: &str) -> usize {
     let mut removed = 0;
     {
@@ -638,8 +600,6 @@ pub fn deregister(name: &str) -> usize {
     }
     removed
 }
-
-// ── Conformance checklist ─────────────────────────────────────────────────────
 
 pub const CONFORMANCE: &str = "\
 The checklist every adapter PR (#498, #504–#509, …) must satisfy. Kept in
@@ -696,8 +656,6 @@ mod tests {
         }
     }
 
-    // A minimal conforming requester, proving the trait is object-safe and
-    // implementable with the uniform verb set only.
     struct FakeReq;
     #[orca_async]
     impl Requester for FakeReq {
@@ -801,7 +759,7 @@ mod tests {
     #[tokio::test]
     async fn registries_dedupe_and_lookup_by_identity() {
         register_requester(Arc::new(FakeReq));
-        register_requester(Arc::new(FakeReq)); // same (name, type) → replace
+        register_requester(Arc::new(FakeReq));
         register_server(Arc::new(FakeSrv));
 
         assert_eq!(requesters_for(MediaType::Ebooks).len(), 1);
@@ -810,7 +768,6 @@ mod tests {
         assert!(server("fake-srv", MediaType::Ebooks).is_some());
         assert!(requester("fake", MediaType::Comics).is_none());
 
-        // The uniform verbs are callable over the trait object.
         let r = requester("fake", MediaType::Ebooks).unwrap();
         let st = r.status(&id("Dune", "9780441172719")).await.unwrap();
         assert_eq!(st.state, RequestState::Imported);

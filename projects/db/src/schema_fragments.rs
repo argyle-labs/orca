@@ -1,35 +1,7 @@
-//! Inventory-collected schema fragments.
-//!
-//! Hand-written tables live in [`crate::apply_schema`]'s big
-//! `execute_batch`. Toolkit-generated tables (`endpoint_resource!` and
-//! friends) register a [`SchemaFragment`] via `inventory::submit!` so
-//! they're picked up automatically at db-open time without anyone having
-//! to edit `apply_schema`. See
-//! [[feedback-plugin-toolkit-max-power-min-boilerplate]].
-
 use anyhow::Result;
 use macro_runtime::SchemaFragment;
 use rusqlite::{Connection, OptionalExtension};
 
-/// Apply every registered fragment. Idempotent — each fragment uses
-/// `IF NOT EXISTS`. Errors surface with the fragment name so a typo in
-/// the macro-emitted SQL points back at the offending plugin.
-///
-/// After (re)creating tables, reconcile additive columns onto endpoint tables
-/// that predate them: `CREATE TABLE IF NOT EXISTS` never alters an existing
-/// table, so a table created before a column was added to its model would
-/// otherwise be missing that column and every generated SELECT (which lists it)
-/// would fail. Each reconciled column is keyed off a marker substring in the
-/// fragment SQL that uniquely identifies the tables carrying it: `routes`
-/// (built-in on every endpoint — JSON array, NOT NULL default; a pre-WS2 table
-/// carries the legacy `addresses` name, or the legacy `sources` name on
-/// `shares`, and is renamed then any leftover `sources` is dropped) and
-/// `failover_sources` (nullable ordered secondaries on `managed_mounts`). The
-/// hand-written `mounts` table additionally reconciles the `health`,
-/// `active_route`, and `remount_policy` columns added in #252.
-/// When adding a new nullable field to an existing `endpoint_resource!` model,
-/// add a matching reconcile line here or existing fleet DBs will 500 on the
-/// next SELECT.
 pub fn apply_fragments(conn: &Connection) -> Result<()> {
     for f in inventory::iter::<SchemaFragment> {
         reconcile_fragment(conn, f)?;
@@ -213,25 +185,13 @@ fn warn_legacy_secret_names(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// Rekey a pre-existing `mounts` table from a `name` primary key to a minted
-/// as the PK; the model now keys by `id`, makes `name` a per-host label
-/// (`UNIQUE(host, name)`), and de-prefixes the legacy `<host>-<role>` names to
-/// the table is rebuilt. No-op once the table already carries an `id` column
-/// (fresh DBs and already-migrated ones), so it is safe on every db open.
 fn migrate_mounts_to_id_pk(conn: &Connection, create_sql: &str) -> Result<()> {
-    // A legacy `mounts` row: (name, share_id, host, target, remount_policy, enabled).
-    // The legacy table also had a `routes` column, but it is retired (no-dead-columns)
-    // and never carried forward — a placement references its share for routes.
     type LegacyMount = (String, String, String, String, Option<String>, i64);
 
-    // The fragment's `CREATE TABLE IF NOT EXISTS` already ran: a fresh DB has the
-    // new schema (with `id`); a legacy DB kept its old `name`-PK table untouched.
     if !table_exists(conn, "mounts")? || column_exists(conn, "mounts", "id")? {
         return Ok(());
     }
 
-    // Read every legacy row, then rebuild into the new-schema table. `routes` is
-    // deliberately not selected — it is dead and dropped.
     let legacy: Vec<LegacyMount> = {
         let mut stmt = conn
             .prepare("SELECT name, share_id, host, target, remount_policy, enabled FROM mounts")?;
@@ -270,9 +230,6 @@ fn migrate_mounts_to_id_pk(conn: &Connection, create_sql: &str) -> Result<()> {
     Ok(())
 }
 
-/// Strip a legacy `<host>-` prefix off a mount name when the remainder is a
-/// returned unchanged. After de-prefixing, `UNIQUE(host, name)` holds because
-/// each host declares at most one placement per role.
 fn deprefix_mount_name(name: &str) -> String {
     for role in ["data", "backups", "downloads"] {
         if let Some(prefix) = name.strip_suffix(role)
@@ -285,7 +242,6 @@ fn deprefix_mount_name(name: &str) -> String {
     name.to_owned()
 }
 
-/// True when a table named `table` exists.
 fn table_exists(conn: &Connection, table: &str) -> Result<bool> {
     let found: bool = conn
         .query_row(
@@ -298,8 +254,6 @@ fn table_exists(conn: &Connection, table: &str) -> Result<bool> {
     Ok(found)
 }
 
-/// Add `column` to `table` if absent. No-op when the column already exists,
-/// so it is safe to run on every db open.
 fn ensure_column(conn: &Connection, table: &str, column: &str, decl: &str) -> Result<()> {
     if column_exists(conn, table, column)? {
         return Ok(());
@@ -308,9 +262,6 @@ fn ensure_column(conn: &Connection, table: &str, column: &str, decl: &str) -> Re
     Ok(())
 }
 
-/// Rename `from` → `to` on `table`, but only when `from` still exists and `to`
-/// does not — so it is a safe no-op on a table already migrated (or freshly
-/// created with the new name). Data + PK are preserved by `RENAME COLUMN`.
 fn rename_column_if_present(conn: &Connection, table: &str, from: &str, to: &str) -> Result<()> {
     if column_exists(conn, table, from)? && !column_exists(conn, table, to)? {
         conn.execute_batch(&format!(
@@ -320,8 +271,6 @@ fn rename_column_if_present(conn: &Connection, table: &str, from: &str, to: &str
     Ok(())
 }
 
-/// `options_rendered` was the string fed to `mount -o`, so it wins over `options`
-/// whenever non-empty; mount behavior is unchanged across the drop.
 fn retire_shares_options_rendered(conn: &Connection) -> Result<()> {
     if !column_exists(conn, "shares", "options_rendered")? {
         return Ok(());
@@ -342,7 +291,6 @@ fn drop_column_if_present(conn: &Connection, table: &str, column: &str) -> Resul
     Ok(())
 }
 
-/// True when `table` has a column named `column`.
 pub(crate) fn column_exists(conn: &Connection, table: &str, column: &str) -> Result<bool> {
     let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
     let found = stmt
@@ -371,10 +319,8 @@ mod tests {
         assert_eq!(deprefix_mount_name("node-11-data"), "data");
         assert_eq!(deprefix_mount_name("node-12-downloads"), "downloads");
         assert_eq!(deprefix_mount_name("node-11-backups"), "backups");
-        // Already-bare roles are untouched.
         assert_eq!(deprefix_mount_name("data"), "data");
         assert_eq!(deprefix_mount_name("backups"), "backups");
-        // Unrecognised remainder → returned verbatim (no accidental collapse).
         assert_eq!(deprefix_mount_name("node-11-media"), "node-11-media");
         assert_eq!(deprefix_mount_name("-data"), "-data");
     }
@@ -382,7 +328,6 @@ mod tests {
     #[test]
     fn mounts_id_pk_migration_rebuilds_and_deprefixes() {
         let conn = Connection::open_in_memory().unwrap();
-        // Legacy `name`-PK table with a host-prefixed name.
         conn.execute_batch(
             "CREATE TABLE mounts (\
                 name TEXT PRIMARY KEY, share_id TEXT NOT NULL, host TEXT NOT NULL, \
@@ -413,22 +358,12 @@ mod tests {
             .unwrap();
         assert!(id_len > 0, "id minted");
         assert_eq!(name, "data", "de-prefixed");
-        // Idempotent: a second run is a no-op (id column already present).
         migrate_mounts_to_id_pk(&conn, new_sql).unwrap();
     }
 
-    #[test]
-    fn apply_fragments_reconciles_mounts_columns_even_when_fragment_not_iterated() {
-        // A mounts table created at #250 (id PK) but before #252 added the
-        // health/active_route columns, WITH an existing row. The `mounts`
-        // SchemaFragment is a hand-written `inventory::submit!` that can be
-        // dead-stripped from the binary — and it is NOT registered in this db-crate
-        // test's inventory at all, exactly mirroring the stripped-daemon case. So
-        // the in-loop reconcile never runs; only the UNCONDITIONAL post-loop block
-        // can add the columns. Without it, `SELECT *` reads the missing NOT-NULL
-        // `health` as Null → every `mount.list` 500s ("expected text, got Null").
+    fn legacy_mounts_db() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
-        crate::register_sql_functions(&conn).unwrap(); // uuidv7() for the id backfill
+        crate::register_sql_functions(&conn).unwrap();
         conn.execute_batch(
             "CREATE TABLE mounts (\
                 id TEXT PRIMARY KEY, name TEXT NOT NULL, share_id TEXT NOT NULL, host TEXT NOT NULL, \
@@ -438,6 +373,12 @@ mod tests {
                 updated_at INTEGER NOT NULL DEFAULT 0, UNIQUE(host, name));",
         )
         .unwrap();
+        conn
+    }
+
+    #[test]
+    fn apply_fragments_reconciles_mounts_columns_even_when_fragment_not_iterated() {
+        let conn = legacy_mounts_db();
         conn.execute(
             "INSERT INTO mounts (id, name, share_id, host, target, routes, enabled, updated_at) \
              VALUES ('id-existing','data','s1','node-11','/mnt/data','[]',1,100)",
@@ -446,15 +387,12 @@ mod tests {
         .unwrap();
         assert!(!cols(&conn, "mounts").contains(&"health".to_owned()));
 
-        // The real entry point — NOT the in-loop branch — must land the columns.
         apply_fragments(&conn).unwrap();
 
         let after = cols(&conn, "mounts");
         assert!(after.contains(&"health".to_owned()));
         assert!(after.contains(&"active_route".to_owned()));
         assert!(after.contains(&"remount_policy".to_owned()));
-        // The pre-existing row now reads a concrete health (ADD COLUMN backfill),
-        // so `mount.list`'s `SELECT *` no longer faults.
         let health: String = conn
             .query_row(
                 "SELECT health FROM mounts WHERE id='id-existing'",
@@ -467,21 +405,7 @@ mod tests {
 
     #[test]
     fn apply_fragments_retires_dead_mounts_routes_and_adds_multi_mounted() {
-        // A legacy mounts table carrying the now-dead `routes` column (a per-mount
-        // copy that duplicated the share's canonical routes). apply_fragments must
-        // drop it (no-dead-columns) and add the `multi_mounted` runtime column —
-        // via the UNCONDITIONAL post-loop block, since the fragment is not iterated.
-        let conn = Connection::open_in_memory().unwrap();
-        crate::register_sql_functions(&conn).unwrap();
-        conn.execute_batch(
-            "CREATE TABLE mounts (\
-                id TEXT PRIMARY KEY, name TEXT NOT NULL, share_id TEXT NOT NULL, host TEXT NOT NULL, \
-                target TEXT NOT NULL, remount_policy TEXT, routes TEXT NOT NULL DEFAULT '[]', \
-                enabled INTEGER NOT NULL DEFAULT 1, \
-                created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')), \
-                updated_at INTEGER NOT NULL DEFAULT 0, UNIQUE(host, name));",
-        )
-        .unwrap();
+        let conn = legacy_mounts_db();
         conn.execute(
             "INSERT INTO mounts (id, name, share_id, host, target, routes, enabled, updated_at) \
              VALUES ('id-1','data','s1','node-11','/mnt/data','[{\"kind\":\"lan_v4\",\"value\":\"10.0.0.1\"}]',1,100)",
@@ -498,7 +422,6 @@ mod tests {
             "dead `routes` column must be dropped"
         );
         assert!(after.contains(&"multi_mounted".to_owned()));
-        // The row survives the drop (only the column is gone).
         let n: i64 = conn
             .query_row("SELECT COUNT(*) FROM mounts", [], |r| r.get(0))
             .unwrap();
@@ -507,12 +430,8 @@ mod tests {
 
     #[test]
     fn apply_fragments_backfills_nullable_health_left_by_an_earlier_path() {
-        // A `mounts` table where `health` exists but is NULLABLE and holds Null
-        // (e.g. added by a merge/export path, not the NOT-NULL reconcile).
-        // `ensure_column` sees the column present and skips it, so only the
-        // explicit backfill repairs the Null → 'missing'.
         let conn = Connection::open_in_memory().unwrap();
-        crate::register_sql_functions(&conn).unwrap(); // uuidv7() for the id backfill
+        crate::register_sql_functions(&conn).unwrap();
         conn.execute_batch(
             "CREATE TABLE mounts (\
                 id TEXT PRIMARY KEY, name TEXT NOT NULL, share_id TEXT NOT NULL, host TEXT NOT NULL, \
@@ -540,11 +459,6 @@ mod tests {
 
     #[test]
     fn apply_fragments_mints_ids_for_null_id_mount_rows() {
-        // The mounts replication merge (`merge_table_natural`) inserts the incoming
-        // row's `id` verbatim and never mints one, so a Null-`id` row on any peer
-        // propagates fleet-wide. `from_dbrow` reads `id` as a required TEXT, so a
-        // Null makes every `storage.mount.list` 500 ("expected text, got Null").
-        // apply_fragments must mint an id for such rows via `uuidv7()`.
         let conn = Connection::open_in_memory().unwrap();
         crate::register_sql_functions(&conn).unwrap();
         conn.execute_batch(
@@ -555,7 +469,6 @@ mod tests {
                 updated_at INTEGER NOT NULL DEFAULT 0, UNIQUE(host, name));",
         )
         .unwrap();
-        // A Null-id row and an empty-string-id row — both must be repaired.
         conn.execute(
             "INSERT INTO mounts (id, name, share_id, host, target, routes, enabled, updated_at) \
              VALUES (NULL,'data','s1','node-13','/mnt/data','[]',1,100)",
@@ -580,7 +493,6 @@ mod tests {
 
         apply_fragments(&conn).unwrap();
 
-        // No row is left without a usable id, and each got a distinct valid one.
         let bad: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM mounts WHERE id IS NULL OR id=''",
@@ -638,9 +550,6 @@ mod tests {
 
     #[test]
     fn legacy_shares_sources_only_is_renamed_to_routes_preserving_column() {
-        // The never-upgraded case: `sources` present, `routes` absent → rename
-        // folds it onto `routes` (data preserved, format read as an empty typed
-        // set until re-authored).
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("CREATE TABLE shares (name TEXT PRIMARY KEY, sources TEXT NOT NULL);")
             .unwrap();
@@ -653,19 +562,10 @@ mod tests {
 
     #[test]
     fn apply_fragments_retires_shares_sources_even_when_fragment_not_iterated() {
-        // The live controller→peer bug: the `shares` SchemaFragment is macro-emitted
-        // via `inventory::submit!` and can be dead-stripped from the daemon binary —
-        // and it is NOT registered in this db-crate test's inventory at all, exactly
-        // mirroring the stripped-daemon case. So the in-loop `routes TEXT` reconcile
-        // that drops `sources` never runs; only the UNCONDITIONAL post-loop block
-        // can retire it. Without it, the replication merge INSERT (which omits
-        // `sources`) faults `NOT NULL constraint failed: shares.sources` (Error 1299)
-        // and share config never propagates.
         let conn = Connection::open_in_memory().unwrap();
         create_shares_with_stranded_sources(&conn);
         assert!(cols(&conn, "shares").contains(&"sources".to_owned()));
 
-        // The real entry point — NOT the in-loop branch — must retire `sources`.
         apply_fragments(&conn).unwrap();
 
         assert_sources_retired_and_routes_replicate(&conn);
@@ -673,12 +573,6 @@ mod tests {
 
     #[test]
     fn legacy_shares_missing_model_columns_are_backfilled_for_export() {
-        // The live controller→peer bug: a `shares` table created before the
-        // `Share` model gained `id`/`fstype`/`options` never
-        // gains them (`CREATE TABLE IF NOT EXISTS` no-ops on an existing table),
-        // so the generic replication export `SELECT … fstype … FROM shares`
-        // faults `no such column: fstype` and ALL share replication from that
-        // host dies. `apply_fragments` must backfill every model column.
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE shares (\
@@ -687,7 +581,6 @@ mod tests {
                 created_at TEXT, updated_at INTEGER NOT NULL DEFAULT 0);",
         )
         .unwrap();
-        // A pre-existing legacy row with none of the newer columns.
         conn.execute(
             "INSERT INTO shares (name, backend, routes, enabled, updated_at) \
              VALUES ('data','nfs','[]',1,100)",
@@ -702,8 +595,6 @@ mod tests {
             assert!(after.contains(&c.to_owned()), "missing model column {c}");
         }
 
-        // The exact export the replication engine runs must now prepare + read;
-        // the non-null String columns backfilled to '' on the legacy row.
         let (fstype, options): (String, String) = conn
             .query_row(
                 "SELECT name, id, backend, fstype, options, \
@@ -720,7 +611,6 @@ mod tests {
         assert_eq!(fstype, "");
         assert_eq!(options, "");
 
-        // Idempotent: a second pass is a clean no-op.
         apply_fragments(&conn).unwrap();
     }
 
@@ -752,7 +642,6 @@ mod tests {
 
     #[test]
     fn ensure_column_adds_missing_column_then_is_idempotent() {
-        // A table created before a nullable field was added to its model.
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE managed_mounts (name TEXT PRIMARY KEY, updated_at INTEGER);",
@@ -765,11 +654,9 @@ mod tests {
         .unwrap();
         assert!(!cols(&conn, "managed_mounts").contains(&"failover_sources".to_owned()));
 
-        // Reconcile adds the column; existing row backfills to the default (NULL).
         ensure_column(&conn, "managed_mounts", "failover_sources", "TEXT").unwrap();
         assert!(cols(&conn, "managed_mounts").contains(&"failover_sources".to_owned()));
 
-        // Idempotent: a second run is a no-op, never errors.
         ensure_column(&conn, "managed_mounts", "failover_sources", "TEXT").unwrap();
         assert_eq!(
             cols(&conn, "managed_mounts")

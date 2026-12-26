@@ -9,10 +9,10 @@ const SERVICE_TYPE: &str = "_orca._tcp.local.";
 #[derive(Debug, Clone)]
 pub struct Advertisement {
     pub peer_id: String,
-    pub state: String, // "unclaimed" | "mesh:<mesh_id>"
+    pub state: String,
     pub can_invite: bool,
     pub pubkey_fp: String,
-    pub hostname: String, // bare hostname, no .local
+    pub hostname: String,
     pub port: u16,
 }
 
@@ -29,9 +29,6 @@ impl Advertisement {
         props.insert("pubkey_fp".into(), self.pubkey_fp.clone());
         props.insert("port".into(), self.port.to_string());
 
-        // We deliberately bind addresses via "" — mdns-sd auto-detects local
-        // interfaces. The instance name is the pubkey fp so two orcas on the
-        // same hostname don't collide (e.g. mid-rename, dual-boot).
         let instance = format!(
             "orca-{}",
             self.pubkey_fp.get(..8).unwrap_or(&self.pubkey_fp)
@@ -40,7 +37,7 @@ impl Advertisement {
             SERVICE_TYPE,
             &instance,
             &host_fqdn,
-            "", // auto-detect IPs
+            "",
             self.port,
             Some(props),
         )
@@ -49,7 +46,6 @@ impl Advertisement {
     }
 }
 
-/// Per-host mDNS state. Drop to stop advertising and browsing.
 pub struct Mdns {
     instance_fullname: String,
     _daemon: ServiceDaemon,
@@ -79,10 +75,6 @@ fn log_daemon_event(ev: DaemonEvent) {
 impl Mdns {
     pub fn start(ad: Advertisement) -> Result<Self> {
         let daemon = ServiceDaemon::new().context("create mDNS daemon")?;
-        // Accept gratuitous announces from peer register() calls. Without
-        // this, the browser silently drops every response that didn't match
-        // a query WE sent — which on a quiet LAN means we only ever see our
-        // own loopback announce. See mdns-sd ServiceDaemon::accept_unsolicited.
         if let Err(e) = daemon.accept_unsolicited(true) {
             warn!("[mdns] accept_unsolicited(true) failed: {e}");
         }
@@ -143,7 +135,7 @@ fn handle_event(event: ServiceEvent, our_instance: &str) {
         _ => return,
     };
     if info.get_fullname() == our_instance {
-        return; // don't self-discover
+        return;
     }
 
     let props = info.get_properties();
@@ -201,12 +193,11 @@ fn handle_event(event: ServiceEvent, our_instance: &str) {
 }
 
 pub fn build_advertisement(pki_dir: &Path, port: u16) -> Result<Advertisement> {
-    let signing = utils::pki::load_or_init_bootstrap_key(pki_dir)?;
-    let pubkey_fp = utils::pki::bootstrap_pubkey_fingerprint(&signing.verifying_key());
+    let signing = pki::load_or_init_bootstrap_key(pki_dir)?;
+    let pubkey_fp = pki::bootstrap_pubkey_fingerprint(&signing.verifying_key());
 
     let hostname = system::host_identity::hostname().to_owned();
-    let can_invite = utils::pki::has_mesh_ca_key(pki_dir);
-    // mesh_id + secure from DB; failures non-fatal (we just advertise unclaimed).
+    let can_invite = pki::has_mesh_ca_key(pki_dir);
     let (mesh_id, secure) = db::pool::with_pooled_or_open(|conn| {
         Ok((
             db::mesh::get_mesh_id(conn).unwrap_or(None),
@@ -224,10 +215,6 @@ pub fn build_advertisement(pki_dir: &Path, port: u16) -> Result<Advertisement> {
     })
 }
 
-/// Rank addresses so an offer push dials a routable one.
-/// Lower score = better. Prefer routable IPv4, then routable IPv6, then
-/// link-local IPv4, then link-local IPv6 (last resort — won't route between
-/// hosts without scope id).
 const fn addr_score(ip: &std::net::IpAddr) -> u8 {
     match ip {
         std::net::IpAddr::V4(v4) => {

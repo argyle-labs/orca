@@ -1,5 +1,3 @@
-//! Wake-on-LAN through the kernel's ethtool generic-netlink family.
-
 use anyhow::{Context, Result};
 
 const NLMSG_HDR_LEN: usize = 16;
@@ -40,7 +38,6 @@ pub struct WolModes {
     pub supported: u32,
 }
 
-/// ethtool's letters: `g` is magic packet; an empty string is `d`, disabled.
 #[must_use]
 pub fn letters(bits: u32) -> String {
     let s: String = WAKE_LETTERS

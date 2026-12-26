@@ -10,9 +10,6 @@ use crate::surface::common::{
     push_jsonschema_anchor, tool_policy,
 };
 
-/// GraphQL scalar type aliases `graphql_client` emits inside every operation
-/// module (`type Boolean = bool;` …). They are **not** `pub`, so a `Variables`
-/// field typed as one must render to its primitive, not to a module path.
 fn scalar_primitive(ident: &str) -> Option<&'static str> {
     Some(match ident {
         "Boolean" => "bool",
@@ -25,20 +22,14 @@ fn scalar_primitive(ident: &str) -> Option<&'static str> {
 
 const VERSION_SCALARS: &[&str] = &["BigInt", "DateTime", "JSON", "Port", "PrefixedID", "URL"];
 
-/// Rust primitives a `Variables` field can already be, rendered as-is.
 const PRIMITIVES: &[&str] = &[
     "bool", "String", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
 ];
 
-/// One surfaceable GraphQL operation.
 struct Op {
-    /// Snake-case module name (`add_plugin`) — also the tool verb.
     module: String,
     marker: String,
-    /// `true` for `mutation` operations → `role = "admin"`.
     is_mutation: bool,
-    /// `Variables` fields as `(name, rendered_type)`. Empty ⇒ unit `Variables`
-    /// (no arguments).
     var_fields: Vec<(String, String)>,
 }
 
@@ -50,8 +41,6 @@ pub fn generate(out_dir: &Path, queries_dir: &Path, plugin_name: &str) -> Result
 
     let markers = operation_markers(queries_dir)?;
 
-    // Newest committed version module (`v7_3_1`); ties break to the max ident,
-    // matching the toolkit codegen's sort + `ApiVersion::newest`.
     let version =
         newest_version(&file).context("no `v<version>` module in generated modules.rs")?;
     let qualifier = format!("crate::generated::{version}");
@@ -214,7 +203,6 @@ fn file_markers(text: &str) -> Result<Markers> {
     Ok(m)
 }
 
-/// The lexicographically-greatest `v*` module ident (newest version).
 fn newest_version(file: &syn::File) -> Option<String> {
     file.items
         .iter()
@@ -228,7 +216,6 @@ fn newest_version(file: &syn::File) -> Option<String> {
         .max()
 }
 
-/// Mutable access to the items inside `<version>::generated { ... }`.
 fn generated_items_mut<'a>(
     file: &'a mut syn::File,
     version: &str,
@@ -252,10 +239,6 @@ fn module_items<'a>(item: &'a mut syn::Item, name: &str) -> Option<&'a mut Vec<s
     m.content.as_mut().map(|(_, i)| i)
 }
 
-/// Read an operation module's `OPERATION_NAME` (marker struct) and classify it
-/// as query vs mutation from the parsed `QUERY` document. `Ok(None)` when the
-/// module isn't an operation module (no `OPERATION_NAME` const); `Err` when the
-/// kind can't be determined unambiguously.
 fn op_meta(items: &[syn::Item]) -> Result<Option<(String, bool)>> {
     let Some(marker) = const_str_value(items, "OPERATION_NAME") else {
         return Ok(None);
@@ -301,7 +284,6 @@ const fn op_name<'a>(o: &OperationDefinition<'a, &'a str>) -> Option<&'a str> {
     }
 }
 
-/// Value of a `pub const <name>: &str = "...";` item.
 fn const_str_value(items: &[syn::Item], name: &str) -> Option<String> {
     items.iter().find_map(|it| {
         if let syn::Item::Const(c) = it
@@ -318,10 +300,6 @@ fn const_str_value(items: &[syn::Item], name: &str) -> Option<String> {
     })
 }
 
-/// Collect the `Variables` struct's fields as `(name, rendered_type)`. Returns
-/// `Some(vec![])` for a unit `Variables` (no args), and `None` if any field type
-/// can't be confidently rendered (⇒ skip surfacing that op rather than emit
-/// broken code).
 fn variables_fields(
     items: &[syn::Item],
     version_qualifier: &str,
@@ -351,11 +329,6 @@ fn variables_fields(
     }
 }
 
-/// Render a `Variables` field type into a path usable from the emitted surface
-/// module. Rust primitives pass through; GraphQL scalar aliases map to their
-/// primitive; a custom scalar qualifies to the version module; a bare local
-/// ident (an input object) qualifies to its module path. Anything else
-/// (generics, references) ⇒ `None`.
 fn render_type(ty: &syn::Type, version_qualifier: &str, mod_qualifier: &str) -> Option<String> {
     let syn::Type::Path(p) = ty else { return None };
     if p.qself.is_some() || p.path.segments.len() != 1 {
@@ -375,18 +348,9 @@ fn render_type(ty: &syn::Type, version_qualifier: &str, mod_qualifier: &str) -> 
     if VERSION_SCALARS.contains(&ident.as_str()) {
         return Some(format!("{version_qualifier}::{ident}"));
     }
-    // A locally-defined input object — reachable at the module path once we
-    // anchor Deserialize/JsonSchema on it.
     Some(format!("{mod_qualifier}::{ident}"))
 }
 
-/// Make every struct/enum in an operation module a full tool type: derive
-/// `Serialize + Deserialize + JsonSchema`. `graphql_client` emits only one serde
-/// direction per type (variables side = `Serialize`, response side =
-/// `Deserialize`), but `#[orca_tool]` needs args to *deserialize* and outputs to
-/// *serialize*, and both need `JsonSchema`. `#[serde(crate = ...)]` is already
-/// present on every derive-based generated type, so the added impls resolve
-/// serde correctly. Returns the count touched.
 fn anchor_module(items: &mut [syn::Item]) -> usize {
     let mut n = 0;
     for it in items.iter_mut() {
@@ -402,13 +366,6 @@ fn anchor_module(items: &mut [syn::Item]) -> usize {
         if !has("JsonSchema") {
             push_jsonschema_anchor(attrs);
         }
-        // Only *derive-based* serde types (which carry `#[serde(crate = ...)]`)
-        // may gain a missing serde derive — it honors that crate anchor.
-        // GraphQL enums instead ship hand-written `Serialize` + `Deserialize`
-        // impls (both directions) and carry no `#[serde(crate)]`; adding a serde
-        // derive there emits a bare `serde` reference (E0463) and collides with
-        // the manual impl. They already round-trip, so JsonSchema is all they
-        // need.
         if has_serde_crate_attr(attrs) {
             if !has("Serialize") {
                 attrs.push(syn::parse_quote!(
@@ -593,19 +550,16 @@ mod tests {
 
     #[test]
     fn render_type_primitive_scalar_and_input_object() {
-        // Rust primitive passes through.
         assert_eq!(render_type(&ty("i64"), "v", "q::m").as_deref(), Some("i64"));
         assert_eq!(
             render_type(&ty("bool"), "v", "q::m").as_deref(),
             Some("bool")
         );
-        // GraphQL scalar alias → primitive.
         assert_eq!(render_type(&ty("Int"), "v", "q::m").as_deref(), Some("i64"));
         assert_eq!(
             render_type(&ty("ID"), "v", "q::m").as_deref(),
             Some("String")
         );
-        // Local input object → qualified module path.
         assert_eq!(
             render_type(&ty("AddPluginInput"), "v", "q::m").as_deref(),
             Some("q::m::AddPluginInput")
@@ -703,12 +657,10 @@ mod tests {
 
     #[test]
     fn variables_fields_unit_named_and_unrenderable() {
-        // Unit Variables ⇒ Some(empty).
         assert_eq!(
             variables_fields(&items("pub struct Variables;"), "v", "q::m"),
             Some(vec![])
         );
-        // Named fields render.
         let named =
             items("pub struct Variables { pub id: String, pub count: Int, pub input: MyInput }");
         assert_eq!(
@@ -719,7 +671,6 @@ mod tests {
                 ("input".into(), "q::m::MyInput".into()),
             ])
         );
-        // A field we cannot render ⇒ None (skip whole op).
         assert_eq!(
             variables_fields(
                 &items("pub struct Variables { pub x: Option<String> }"),
@@ -728,12 +679,10 @@ mod tests {
             ),
             None
         );
-        // Tuple struct Variables ⇒ None.
         assert_eq!(
             variables_fields(&items("pub struct Variables(String);"), "v", "q::m"),
             None
         );
-        // No Variables struct ⇒ None.
         assert_eq!(
             variables_fields(&items("pub struct Other;"), "v", "q::m"),
             None
@@ -758,15 +707,12 @@ mod tests {
         assert!(got.is_some());
         assert_eq!(got.unwrap().len(), 1);
 
-        // Version module without a `generated` child ⇒ None.
         let mut f2: syn::File = syn::parse_str("mod v1_0_0 { mod other { struct A; } }").unwrap();
         assert!(generated_items_mut(&mut f2, "v1_0_0").is_none());
     }
 
     #[test]
     fn anchor_module_adds_missing_derives() {
-        // A derive-based serde type (carries `#[serde(crate = ...)]`) missing
-        // JsonSchema + one serde direction gains both.
         let mut its = items(
             "#[derive(::plugin_toolkit::serde::Serialize)]\n#[serde(crate = \"x\")]\npub struct V { pub a: String }",
         );
@@ -781,7 +727,6 @@ mod tests {
         assert!(derives.iter().any(|d| d == "Deserialize"));
         assert!(derives.iter().any(|d| d == "Serialize"));
 
-        // A hand-serde type (no `#[serde(crate)]`) gains only JsonSchema.
         let mut hand = items("pub enum E { A, B }");
         anchor_module(&mut hand);
         let Some(syn::Item::Enum(first_enum)) = hand.first() else {
@@ -812,7 +757,6 @@ mod tests {
         assert!(out.contains("verb = \"array_status\""));
         assert!(!out.contains("data_mutation = true"));
         assert!(!out.contains("role ="));
-        // Unit Variables ⇒ bare `Variables` expr.
         assert!(out.contains("crate::generated::v1::array_status::Variables;"));
         assert!(out.contains("Auto-generated from the `ArrayStatus` GraphQL query"));
     }
@@ -829,7 +773,6 @@ mod tests {
         assert!(!out.contains("data_mutation"));
         assert!(out.contains("role = \"admin\""));
         assert!(out.contains("pub force: bool,"));
-        // Named vars ⇒ struct init from args.
         assert!(out.contains("Variables { force: args.force }"));
     }
 

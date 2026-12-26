@@ -6,17 +6,6 @@ use std::io::{self, Write};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-// ── Redaction newtype ──────────────────────────────────────────────────────
-
-/// Wraps a secret-bearing value so `Debug`/`Display` never reveal it.
-/// Memory is zeroed on drop.
-///
-/// ```
-/// # use plugin_toolkit::logging::Redacted;
-/// # let api_key = String::from("secret");
-/// tracing::info!(token = ?Redacted::new(api_key), "calling upstream");
-/// // emits: token=Redacted(***)
-/// ```
 pub struct Redacted<T: Zeroize>(T);
 
 impl<T: Zeroize> Redacted<T> {
@@ -24,7 +13,6 @@ impl<T: Zeroize> Redacted<T> {
         Self(value)
     }
 
-    /// Plaintext access. Use sparingly and only at the wire layer.
     pub const fn expose(&self) -> &T {
         &self.0
     }
@@ -48,8 +36,6 @@ impl<T: Zeroize> Drop for Redacted<T> {
     }
 }
 
-/// In-crate `Zeroize` to avoid pulling the upstream crate just for
-/// `String`. Overwrites the buffer with zero bytes before drop.
 pub trait Zeroize {
     fn zeroize(&mut self);
 }
@@ -62,24 +48,11 @@ impl Zeroize for String {
     }
 }
 
-// ── Sink-side scrub ────────────────────────────────────────────────────────
-
-/// Scrub a single line, rewriting any matched secret to `***`. Returns
-/// `Cow::Borrowed` when nothing matched so the hot path stays
-/// allocation-free.
-///
-/// Thin delegation to [`utils::scrub::scrub_line`]. The patterns and the
-/// sensitive-keyword list live in `utils` so `contract::plan`'s structured
-/// redactor and this log sink decide "is this a secret?" from ONE list — a
-/// second copy here is how one of them ends up missing a field.
 #[must_use]
 pub fn scrub(line: &str) -> Cow<'_, str> {
-    utils::scrub::scrub_line(line)
+    scrub::scrub_line(line)
 }
 
-/// `std::io::Write` wrapper that scrubs each full line before forwarding
-/// it to `inner`. Buffers partial lines so a `tracing-subscriber` event
-/// split across multiple `write` calls still gets scrubbed atomically.
 pub(crate) struct ScrubWriter<W: Write> {
     inner: W,
     buf: Vec<u8>,
@@ -123,18 +96,6 @@ impl<W: Write> Drop for ScrubWriter<W> {
     }
 }
 
-// ── Log dedupe / throttle gates ──────────────────────────────────────────────
-//
-// Per-tick reconcile / topology / capability paths re-emit the *same* WARN
-// every ~2s while a condition holds (missing runtime socket, cross-namespace
-// access, RSS over ceiling). On a host where the condition is persistent that
-// buries all signal — a live rc.4 host filled 145 MB of dev log at ~99% noise.
-// These gates let a call site decide whether to actually emit, keyed by a
-// caller-chosen string, without each site reinventing its own atomics.
-
-/// One throttle record: when the key last fired and the interval it fired
-/// under. The interval is stored per entry so the self-pruning sweep can decide
-/// expiry correctly even when different call sites use different intervals.
 #[derive(Clone, Copy)]
 struct ThrottleEntry {
     last: Instant,
@@ -173,9 +134,6 @@ pub fn throttle_key_count() -> usize {
         .len()
 }
 
-/// Returns `true` only the first time `key` is seen for the life of the
-/// process, `false` on every later call. Intended to surface a distinct event
-/// exactly once: `if should_warn_once(key) { warn!(...) }`.
 pub fn should_warn_once(key: &str) -> bool {
     let mut set = ONCE_STATE
         .lock()
@@ -183,40 +141,19 @@ pub fn should_warn_once(key: &str) -> bool {
     set.insert(key.to_owned())
 }
 
-// ── Unified init ───────────────────────────────────────────────────────────
-
-/// Logging setup options for binary entry points.
 #[derive(Debug)]
 pub struct LogInit<'a> {
     pub filter: Option<&'a str>,
     pub default_filter: &'a str,
-    /// Optional path for a tee'd append-mode log file. `None` =
-    /// stderr-only.
     pub tee_path: Option<&'a str>,
-    /// Rotate the tee once it passes this many bytes. `None` = the default
-    /// [`DEFAULT_TEE_MAX_BYTES`].
-    ///
-    /// twin to 123 MB, neither ever pruned (#563). A daemon that fills a disk
-    /// with its own logs is an outage it caused itself.
     pub tee_max_bytes: Option<u64>,
-    /// How many rotated generations to keep (`daemon.jsonl.1` ..). `None` =
-    /// the default [`DEFAULT_TEE_KEEP`].
     pub tee_keep: Option<u8>,
 }
 
-/// Rotate the tee at 32 MiB. Large enough to hold a long incident in one
-/// file, small enough that `keep` generations stay bounded well under a GB.
 pub const DEFAULT_TEE_MAX_BYTES: u64 = 32 * 1024 * 1024;
 
-/// Keep 5 rotated generations — matching the fleet's "keep last N" habit and
-/// capping the tee's worst case at roughly 6 x 32 MiB.
 pub const DEFAULT_TEE_KEEP: u8 = 5;
 
-/// The rename sequence a rotation performs, oldest first, as
-/// `(from, to)` pairs. `<path>.<keep>` is dropped rather than renamed.
-///
-/// Pure so the ordering is testable: performed newest-first would clobber,
-/// so the pairs MUST be applied in the order returned (oldest first).
 #[must_use]
 pub fn rotation_plan(
     path: &std::path::Path,
@@ -231,7 +168,6 @@ pub fn rotation_plan(
         s.push(format!(".{n}"));
         std::path::PathBuf::from(s)
     };
-    // .4 -> .5, .3 -> .4, ... .1 -> .2, then the live file -> .1
     for n in (1..keep).rev() {
         plan.push((nth(n), nth(n + 1)));
     }
@@ -239,7 +175,6 @@ pub fn rotation_plan(
     plan
 }
 
-/// Oldest generation, removed before the shuffle so `keep` is a hard cap.
 #[must_use]
 pub fn oldest_generation(path: &std::path::Path, keep: u8) -> Option<std::path::PathBuf> {
     if keep == 0 {
@@ -250,9 +185,6 @@ pub fn oldest_generation(path: &std::path::Path, keep: u8) -> Option<std::path::
     Some(std::path::PathBuf::from(s))
 }
 
-/// Perform the rotation: drop the oldest, shuffle the rest up, and return a
-/// freshly created live file. Best-effort on each rename — a rotation that
-/// cannot complete must not take logging down with it.
 fn rotate(path: &std::path::Path, keep: u8) -> io::Result<std::fs::File> {
     if let Some(oldest) = oldest_generation(path, keep) {
         std::fs::remove_file(&oldest).ok();
@@ -266,16 +198,6 @@ fn rotate(path: &std::path::Path, keep: u8) -> io::Result<std::fs::File> {
         .open(path)
 }
 
-/// Should the subscriber ALSO write to stderr, given a tee is active?
-///
-/// No, when the process is supervised: the supervisor captures stderr to a
-/// file, so every line would be stored twice — 123 MB + 36 MB of identical
-/// because the supervisor holds that fd.
-///
-/// Yes, when stderr is a terminal: someone is running `orca daemon` in a shell
-/// and watching it. Silencing that would be a worse bug than the duplication.
-///
-/// Pure in its input so the rule is testable without a tty.
 #[must_use]
 pub const fn stderr_wanted(tee_active: bool, stderr: StderrKind) -> bool {
     !tee_active || matches!(stderr, StderrKind::Terminal)
@@ -313,12 +235,6 @@ pub fn init(opts: &LogInit<'_>) -> Result<()> {
         None => EnvFilter::new(opts.default_filter),
     };
 
-    // Open the tee file ONCE, not per log event. `make_writer` is a
-    // `MakeWriter` that tracing invokes on every event; opening the file in
-    // there ran a create/open syscall (and leaked the churn the fleet leak
-    // watch flagged) for every log line. Open here and share an append-mode
-    // handle — O_APPEND keeps concurrent writes atomically positioned, and the
-    // Mutex serialises the interleave.
     let tee_max = opts.tee_max_bytes.unwrap_or(DEFAULT_TEE_MAX_BYTES);
     let tee_keep = opts.tee_keep.unwrap_or(DEFAULT_TEE_KEEP);
     let tee_file: Option<Arc<Mutex<RotatingFile>>> = opts.tee_path.and_then(|path| {
@@ -326,17 +242,13 @@ pub fn init(opts: &LogInit<'_>) -> Result<()> {
             .ok()
             .map(|f| Arc::new(Mutex::new(f)))
     });
-    // Decided ONCE, not per event: whether stderr also gets the stream.
     let want_stderr = stderr_wanted(tee_file.is_some(), StderrKind::of_process());
     let make_writer = move || -> ScrubWriter<Box<dyn Write + Send>> {
         let writer: Box<dyn Write + Send> = match (&tee_file, want_stderr) {
-            // Supervised with a tee: the tee is the only structured sink, and
-            // the supervisor's stderr file stays small enough to be useful.
             (Some(file), false) => Box::new(SharedFile(Arc::clone(file))),
             (Some(file), true) => {
                 Box::new(Tee(Box::new(io::stderr()), SharedFile(Arc::clone(file))))
             }
-            // No tee — stderr is the only sink there is, terminal or not.
             (None, _) => Box::new(io::stderr()),
         };
         ScrubWriter::new(writer)
@@ -352,18 +264,10 @@ pub fn init(opts: &LogInit<'_>) -> Result<()> {
         .with_writer(make_writer)
         .try_init();
 
-    // try_init returns Err if a subscriber is already set — that's the
-    // idempotent path, not a real failure.
     result.ok();
     Ok(())
 }
 
-/// An append-mode log file that rotates once it passes `max_bytes`.
-///
-/// Size is tracked in-process and seeded from the file's length at open, so
-/// the steady state costs no syscall per line — only the write itself. A
-/// `stat` per event is what made the previous open-per-line implementation
-/// expensive, and this must not reintroduce it.
 struct RotatingFile {
     path: std::path::PathBuf,
     file: std::fs::File,
@@ -378,8 +282,6 @@ impl RotatingFile {
             .create(true)
             .append(true)
             .open(&path)?;
-        // Seed from the existing length: a daemon restarting onto an already
-        // oversized file must rotate on its first write, not append forever.
         let written = file.metadata().map_or(0, |m| m.len());
         Ok(Self {
             path,
@@ -390,8 +292,6 @@ impl RotatingFile {
         })
     }
 
-    /// True once the live file has passed the cap. `max_bytes == 0` disables
-    /// rotation entirely, for callers that manage the file themselves.
     const fn should_rotate(&self) -> bool {
         self.max_bytes > 0 && self.written >= self.max_bytes
     }
@@ -416,15 +316,10 @@ impl Write for RotatingFile {
     }
 }
 
-/// A shared append-mode file handle for the tee side. Cloned per
-/// `make_writer` call but backed by a single open file — the write lock
-/// serialises interleaved log lines from concurrent tasks.
 struct SharedFile(Arc<Mutex<RotatingFile>>);
 
 impl Write for SharedFile {
     fn write(&mut self, b: &[u8]) -> io::Result<usize> {
-        // A poisoned lock still holds a valid file; recover the guard so a
-        // panicking logger elsewhere doesn't silence the tee.
         let mut f = self
             .0
             .lock()
@@ -444,8 +339,6 @@ struct Tee<A: Write, B: Write>(A, B);
 
 impl<A: Write, B: Write> Write for Tee<A, B> {
     fn write(&mut self, b: &[u8]) -> io::Result<usize> {
-        // Best-effort on the tee side: a failed file write doesn't
-        // sink the primary stderr write.
         self.1.write_all(b).ok();
         self.0.write(b)
     }
@@ -457,19 +350,14 @@ impl<A: Write, B: Write> Write for Tee<A, B> {
 
 #[cfg(test)]
 mod tests {
-    // ── #563: the daemon must not fill the disk with its own logs ───────
 
     #[test]
     fn a_supervised_daemon_does_not_also_write_to_stderr() {
-        // The duplication itself: supervisor captures stderr to a file AND
-        // the tee writes the same JSON. 123 MB + 36 MB of identical content.
         assert!(!stderr_wanted(true, StderrKind::Redirected));
     }
 
     #[test]
     fn someone_watching_in_a_terminal_still_sees_the_log() {
-        // Silencing an operator running `orca daemon` in a shell would be a
-        // worse bug than the duplication this fixes.
         assert!(stderr_wanted(true, StderrKind::Terminal));
     }
 
@@ -487,8 +375,6 @@ mod tests {
             .iter()
             .map(|(a, b)| (a.display().to_string(), b.display().to_string()))
             .collect();
-        // Applied in THIS order: .2->.3 before .1->.2 before live->.1.
-        // Reversed, each rename would overwrite the generation not yet moved.
         assert_eq!(
             as_str,
             vec![
@@ -517,13 +403,8 @@ mod tests {
 
     #[test]
     fn nothing_is_lost_across_a_rotation_boundary() -> Result<()> {
-        // The contract is NOT "no line is ever lost" — `keep` exists precisely
-        // to discard old data (see the next test). What must hold is that a
-        // rotation itself loses nothing: everything written stays readable
-        // across the boundary while it is still within the retained window.
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("daemon.jsonl");
-        // Cap sized so 20 lines span ~2 rotations, well inside keep=5.
         let mut f = RotatingFile::open(path.clone(), 400, 5)?;
         for i in 0..20 {
             writeln!(f, "line {i:03} padded out to make this line long enough")?;
@@ -551,9 +432,6 @@ mod tests {
 
     #[test]
     fn keep_discards_the_oldest_data_on_purpose() -> Result<()> {
-        // The complement of the test above, and the reason the cap works at
-        // all: once `keep` generations are full, the oldest lines GO. A
-        // rotation scheme that kept everything would not bound anything.
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("d.jsonl");
         let mut f = RotatingFile::open(path.clone(), 50, 2)?;
@@ -585,8 +463,6 @@ mod tests {
             writeln!(f, "a fairly long line number {i} to force many rotations")?;
         }
         f.flush()?;
-        // .3 must never exist with keep=2 — otherwise "keep" is advisory and
-        // the disk still fills, just more slowly.
         assert!(!dir.path().join("d.jsonl.3").exists());
         assert!(!dir.path().join("d.jsonl.4").exists());
         Ok(())
@@ -594,8 +470,6 @@ mod tests {
 
     #[test]
     fn an_already_oversized_file_rotates_on_the_first_write() -> Result<()> {
-        // A daemon restarting onto the 36 MB file we actually have must not
-        // append to it forever; size is seeded from the file at open.
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("d.jsonl");
         std::fs::write(&path, "x".repeat(5000))?;
@@ -614,7 +488,6 @@ mod tests {
 
     #[test]
     fn a_zero_cap_disables_rotation() -> Result<()> {
-        // Escape hatch for a caller managing the file itself (logrotate, etc).
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("d.jsonl");
         let mut f = RotatingFile::open(path, 0, 3)?;
@@ -691,7 +564,6 @@ mod tests {
         assert!(!out.contains(pw));
         assert!(!out.contains(&sec));
         assert!(!out.contains(ak));
-        // 3 distinct field replacements
         assert_eq!(out.matches("\"***\"").count(), 3);
     }
 
@@ -732,26 +604,16 @@ mod tests {
     #[test]
     fn should_warn_throttled_suppresses_within_interval_and_allows_after() {
         let key = "test:throttle:within";
-        // First call for a key always fires.
         assert!(should_warn_throttled(key, Duration::from_mins(5)));
-        // Immediate repeat within the interval is suppressed.
         assert!(!should_warn_throttled(key, Duration::from_mins(5)));
-        // A zero interval always re-allows (the elapsed time is never < 0).
         assert!(should_warn_throttled(key, Duration::from_secs(0)));
     }
 
     #[test]
     fn should_warn_throttled_is_self_bounding_under_varying_keys() {
-        // Regression for the fleet RSS leak: a caller that keys by a VARYING
-        // string (e.g. one embedding a changing error message) must NOT grow the
-        // throttle map without bound. Each of these unique keys is inserted with
-        // a zero interval, so it is already expired by the next call and the
-        // self-pruning sweep drops it. After N inserts the live key count stays
-        // tiny instead of retaining all N forever.
         for i in 0..2000 {
             let _ = should_warn_throttled(&format!("leak:regression:{i}"), Duration::from_secs(0));
         }
-        // One more call sweeps the last expired zero-interval entry.
         let _ = should_warn_throttled("leak:regression:final", Duration::from_mins(5));
         let live = throttle_key_count();
         assert!(
@@ -766,7 +628,6 @@ mod tests {
         assert!(should_warn_once(key));
         assert!(!should_warn_once(key));
         assert!(!should_warn_once(key));
-        // A distinct key is independent.
         assert!(should_warn_once("test:once:second"));
     }
 
@@ -776,9 +637,6 @@ mod tests {
         {
             let mut w = ScrubWriter::new(&mut sink);
             w.write_all(br#"{"event":"x","token":"abc"#)?;
-            // No newline yet — buffer holds the partial line; nothing
-            // hits the inner writer until we close the line. Drop+inspect
-            // happens after the block to satisfy the borrow checker.
             w.write_all(b"\"}\n")?;
         }
         let out = String::from_utf8(sink)?;

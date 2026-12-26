@@ -9,16 +9,8 @@ license.workspace = true
 name = "plugin_loader"
 path = "src/lib.rs"
 
-# Runtime loader for out-of-process (subprocess) plugins.
-#
-# Deliberately NOT folded into `dispatch`: dispatch is depended on by `derive`,
-# `macro-runtime`, and every plugin via the toolkit, and is `inventory`-only by
-# design (link-time tool registration). The loader instead sits ABOVE dispatch —
-# it owns a parallel runtime registry of dynamically-loaded plugin tools (spawned
-# subprocesses spoken to over `plugin-proto`) and falls back to
-# `dispatch::dispatch` for the statically-linked ones. The server depends on
-# plugin-loader, not the reverse.
 [dependencies]
+tls = { workspace = true }
 agents = { workspace = true, default-features = true }
 anyhow = { workspace = true }
 containers = { workspace = true }
@@ -35,14 +27,13 @@ plugin-toolkit = { workspace = true, features = ["tools", "endpoints", "in-proce
 rusqlite = { workspace = true }
 url = { workspace = true }
 serde_json = { workspace = true }
-tokio = { workspace = true }
-# The daemon's single HTTP/TLS stack. Plugins delegate HTTP through the
-# `http.request` capability instead of linking their own reqwest — the capability
-# host executes it here on orca's one client. (`utils::http` = the ONE HTTP home.)
-utils = { workspace = true, default-features = true }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time", "net"] }
+utils = { workspace = true, features = ["reactor"] }
+net = { workspace = true }
+pki = { workspace = true }
+wire = { workspace = true }
+scrub = { workspace = true }
 verb-shape = { workspace = true }
-# Host side of the `ws.*` capabilities, on the same rustls + platform-verifier
-# trust stack `utils::http` uses.
 tokio-tungstenite = { workspace = true }
 tokio-rustls = { workspace = true }
 rustls = { workspace = true }
@@ -56,10 +47,10 @@ testing = []
 
 [dev-dependencies]
 async-trait = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["io-util"] }
 tempfile = { workspace = true }
-db = { workspace = true, default-features = true, features = ["test-util"] }
-utils = { workspace = true, default-features = true, features = ["test-scope"] }
+db = { workspace = true, features = ["test-util"] }
+utils = { workspace = true, features = ["test-scope"] }
 wiremock = { workspace = true }
 tracing-subscriber = { workspace = true }
 

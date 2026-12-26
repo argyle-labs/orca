@@ -1,10 +1,3 @@
-//! `system.journal.read`: a typed, filtered read of the host's systemd journal.
-//!
-//! Every filter becomes one `--flag=value` argument to `journalctl -o json`,
-//! run through the core process runner with no shell, so no filter can name a
-//! path or smuggle another option. Messages pass through the logging redactor
-//! before they leave the host.
-
 use derive_tool::orca_tool;
 use plugin_toolkit::process::{Command, Output};
 use schemars::JsonSchema;
@@ -241,7 +234,7 @@ pub fn parse_export(stdout: &[u8], cap: usize) -> Vec<JournalEntry> {
             priority: record.priority.as_deref().and_then(Priority::from_level),
             unit: record.unit,
             identifier: record.identifier,
-            message: utils::scrub::redact_text(&truncate_message(message_text(record.message))),
+            message: scrub::redact_text(&truncate_message(message_text(record.message))),
         })
         .collect();
     let over = entries.len().saturating_sub(cap);
@@ -268,7 +261,7 @@ fn into_output(output: &Output, cap: usize) -> anyhow::Result<JournalReadOutput>
     let notice = stderr
         .lines()
         .find(|line| line.starts_with("Hint:"))
-        .map(|hint| utils::scrub::redact_text(&truncate_message(hint.to_owned())));
+        .map(|hint| scrub::redact_text(&truncate_message(hint.to_owned())));
     Ok(JournalReadOutput { entries, notice })
 }
 

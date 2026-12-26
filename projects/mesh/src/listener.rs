@@ -6,13 +6,13 @@
 use super::refusal::{PeerRefusal, denial, deny_unless, peer_facing_error, refuse, refuse_unless};
 use anyhow::{Context, Result};
 use dev::mode::{cmd_dev_disable, cmd_dev_enable, cmd_dev_sync};
+use pki::PeerRole;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio_rustls::server::TlsStream;
 use tracing::warn;
-use utils::framing::{read_frame, write_frame};
-use utils::jsonrpc::{ErrorObject, Message, Request, Response};
-use utils::pki::PeerRole;
+use wire::framing::{read_frame, write_frame};
+use wire::jsonrpc::{ErrorObject, Message, Request, RpcResponse};
 use zeroize::Zeroizing;
 
 use super::{
@@ -96,7 +96,7 @@ impl From<PushCaKeyWire> for PushCaKeyParams {
 struct RefreshCertParams {
     joiner_hostname: String,
     #[serde(default)]
-    envelope: Option<utils::pki::SignedEnvelope>,
+    envelope: Option<pki::SignedEnvelope>,
     #[serde(default)]
     csr_client_pem: Option<String>,
     #[serde(default)]
@@ -126,7 +126,6 @@ pub(crate) struct CaStatePayload {
     pub(crate) current_key_pem: Zeroizing<String>,
     pub(crate) previous_cert_pem: Option<String>,
     pub(crate) previous_key_pem: Option<Zeroizing<String>>,
-    /// Unix timestamp at which the previous slot should be dropped.
     pub(crate) previous_expires_at: Option<i64>,
 }
 
@@ -197,7 +196,7 @@ struct CaPushFrame<P> {
 
 type CaPushHandler = fn(&str, &[u8]) -> Result<()>;
 
-fn ca_push_response(frame: &[u8], peer_cn: &str) -> Option<Response> {
+fn ca_push_response(frame: &[u8], peer_cn: &str) -> Option<RpcResponse> {
     let head: FrameHead = serde_json::from_slice(frame).ok()?;
     let (Some(id), Some(method)) = (head.id, head.method) else {
         return None;
@@ -208,7 +207,7 @@ fn ca_push_response(frame: &[u8], peer_cn: &str) -> Option<Response> {
         _ => return None,
     };
     Some(match refuse_inbound(&method, None, peer_cn) {
-        Some(refusal) => Response::err(id, refusal),
+        Some(refusal) => RpcResponse::err(id, refusal),
         None => respond(id, &method, handle(peer_cn, frame)),
     })
 }
@@ -235,9 +234,6 @@ pub async fn handle_mesh_connection(
         }
     };
 
-    // mesh/subscribe takes over the stream for the rest of the connection:
-    // one request → ack → streamed events until close. The normal one-shot
-    // request/response path below is bypassed.
     if request.method == crate::subscribe_wire::METHOD {
         let own_peer_id = system::host_identity::machine_id().to_owned();
         return crate::subscribe_wire::serve_session_with_request(tls, request, &own_peer_id).await;
@@ -272,14 +268,14 @@ fn refuse_departed(peer_cn: &str) -> Option<ErrorObject> {
     })
 }
 
-fn respond<T: Serialize>(id: Value, method: &str, result: Result<T>) -> Response {
+fn respond<T: Serialize>(id: Value, method: &str, result: Result<T>) -> RpcResponse {
     match result {
         Ok(r) => value_response(id, &r),
-        Err(e) => Response::err(id, peer_facing_error(method, &e)),
+        Err(e) => RpcResponse::err(id, peer_facing_error(method, &e)),
     }
 }
 
-fn has_ca_key_response(id: Value, method: &str, request: &Request) -> Response {
+fn has_ca_key_response(id: Value, method: &str, request: &Request) -> RpcResponse {
     let pki = pki_dir();
     let nonce = request
         .params
@@ -288,12 +284,12 @@ fn has_ca_key_response(id: Value, method: &str, request: &Request) -> Response {
         .and_then(|v| v.as_str())
         .unwrap_or_default();
     if !nonce.is_empty() && !valid_ca_holder_nonce(nonce) {
-        return Response::err(
+        return RpcResponse::err(
             id,
             peer_facing_error(method, &anyhow::anyhow!("invalid nonce")),
         );
     }
-    let has_key = utils::pki::has_mesh_ca_key(&pki);
+    let has_key = pki::has_mesh_ca_key(&pki);
     let proof = (has_key && !nonce.is_empty())
         .then(|| crate::exec::ca_holder_proof(&pki, system::host_identity::machine_id(), nonce))
         .flatten();
@@ -324,12 +320,12 @@ fn refuse_inbound(method: &str, params: Option<&Value>, peer_cn: &str) -> Option
     None
 }
 
-async fn dispatch(request: Request, peer_cn: &str) -> Response {
+async fn dispatch(request: Request, peer_cn: &str) -> RpcResponse {
     let method = request.method.clone();
     let id = request.id.clone();
 
     if let Some(refusal) = refuse_inbound(&method, request.params.as_ref(), peer_cn) {
-        return Response::err(id, refusal);
+        return RpcResponse::err(id, refusal);
     }
 
     let m = method.as_str();
@@ -340,7 +336,7 @@ async fn dispatch(request: Request, peer_cn: &str) -> Response {
         MESH_DEV_DISABLE_METHOD => respond(id, m, handle_dev_disable().await),
         MESH_EXEC_METHOD => match handle_exec(request, peer_cn).await {
             Ok(r) => value_response(id, &r),
-            Err(e) => Response::err(id, exec_error_object(&e)),
+            Err(e) => RpcResponse::err(id, exec_error_object(&e)),
         },
         MESH_REPLICATE_EXPORT_METHOD => respond(id, m, handle_replicate_export(peer_cn, request)),
         MESH_REPLICATE_PUSH_METHOD => respond(id, m, handle_replicate_push(peer_cn, request)),
@@ -355,7 +351,7 @@ async fn dispatch(request: Request, peer_cn: &str) -> Response {
         MESH_PEER_LEAVING_METHOD => respond(id, m, handle_peer_leaving(peer_cn)),
         MESH_PEER_REMOVED_METHOD => {
             tracing::info!("[mesh] peer {peer_cn} removed us from their mesh");
-            Response::ok(id, Value::Null)
+            RpcResponse::ok(id, Value::Null)
         }
         MESH_PEER_FORGET_METHOD => respond(
             id,
@@ -364,7 +360,7 @@ async fn dispatch(request: Request, peer_cn: &str) -> Response {
                 .map(|removed| serde_json::json!({ "rows_removed": removed })),
         ),
         MESH_REFRESH_CERT_METHOD => respond(id, m, handle_refresh_cert(peer_cn, request)),
-        other => Response::err(
+        other => RpcResponse::err(
             id,
             ErrorObject::method_not_found(&format!("mesh method '{other}' not supported")),
         ),
@@ -393,7 +389,7 @@ fn handle_push_ca_key(peer_cn: &str, frame: &[u8]) -> Result<()> {
         );
         Ok(())
     })?;
-    utils::pki::import_mesh_ca_keypair(&pki, &params.payload.cert_pem, &params.payload.key_pem)
+    pki::import_mesh_ca_keypair(&pki, &params.payload.cert_pem, &params.payload.key_pem)
         .context(PeerRefusal("mesh/push-ca-key refused".into()))?;
     drop_ca_keys_if_demoted(
         &pki,
@@ -420,10 +416,10 @@ fn admit_ca_push<T: Serialize>(
     );
     let now = utils::time::now().unix_seconds();
     let auth = crate::exec::verify_ca_push(pki, push, auth, now).map_err(|e| {
-        PeerRefusal(utils::pki::with_receiver_time(
+        PeerRefusal(pki::with_receiver_time(
             &format!(
                 "{method} refused: {}",
-                utils::refusal::deny("ca-possession proof", &format!("{e:#}"))
+                contract::refusal::deny("ca-possession proof", &format!("{e:#}"))
             ),
             now,
         ))
@@ -446,13 +442,12 @@ fn admit_ca_push<T: Serialize>(
 
 fn drop_ca_keys_if_demoted(pki: &std::path::Path, secure: bool, method: &str) -> Result<()> {
     if !secure {
-        utils::pki::remove_mesh_ca_keys(pki)?;
+        pki::remove_mesh_ca_keys(pki)?;
         refuse!("{method} refused: this member was demoted while the CA key arrived");
     }
     Ok(())
 }
 
-/// Handle `mesh/power-state`: the calling peer announcing its own sleep or wake.
 fn handle_power_state(peer_cn: &str, request: Request) -> Result<()> {
     let params: crate::power_state::PowerStateParams = match request.params {
         Some(v) => serde_json::from_value(v).context("parse mesh/power-state params")?,
@@ -475,9 +470,6 @@ fn handle_peer_leaving(peer_cn: &str) -> Result<()> {
     Ok(())
 }
 
-/// Handle `mesh/peer-forget`: a peer retiring its own identity from our roster.
-/// Forgetting any other peer is a local admin action; a remote peer may only
-/// name itself, and never this host.
 fn handle_peer_forget(peer_cn: &str, request: Request) -> Result<u32> {
     #[derive(serde::Deserialize)]
     struct ForgetParams {
@@ -551,8 +543,6 @@ fn daemon_env() -> contract::config::OrcaEnv {
         .unwrap_or_default()
 }
 
-/// Handle `mesh/dev-enable`: flip the peer into dev mode (clone repo if
-/// missing, park production daemon, spawn cargo-watch).
 async fn handle_dev_enable() -> Result<MeshDevEnableResult> {
     let token = system::update::resolve_github_token(&daemon_env());
     match tokio::task::spawn_blocking(move || cmd_dev_enable(&daemon_env(), &token)).await {
@@ -580,8 +570,6 @@ async fn handle_dev_enable() -> Result<MeshDevEnableResult> {
     }
 }
 
-/// Handle `mesh/dev-disable`: stop cargo-watch and let the production daemon
-/// reclaim the port.
 async fn handle_dev_disable() -> Result<MeshDevDisableResult> {
     match tokio::task::spawn_blocking(|| cmd_dev_disable(&daemon_env())).await {
         Ok(Ok(r)) => Ok(MeshDevDisableResult {
@@ -607,19 +595,11 @@ async fn handle_dev_disable() -> Result<MeshDevDisableResult> {
 
 fn remote_ok_gate(tool: &str, remote_ok: bool, required_role: &str) -> Result<bool> {
     deny_unless!(remote_ok, tool, "local_only on this peer");
-    // "any" tools are authorized by mesh membership alone (the mTLS chain already
-    // proved a paired peer). Role-gated tools additionally require a verified
-    // caller token bound to a user whose replicated role satisfies the gate.
     Ok(required_role != "any")
 }
 
-/// `role = "any"` tools that still change state, so no unauthenticated peer
-/// may drive them.
 const MESH_ANY_ROLE_DENY: &[&str] = &["auth.login"];
 
-/// Peers poll every member in the background (ping, liveness reads, roster,
-/// replication, power state). Only a call that changes something is work that
-/// should hold off idle sleep, as does a peer asking it to stay awake.
 fn inbound_is_work(method: &str, params: Option<&Value>) -> bool {
     method == crate::power::keep_awake::MESH_KEEP_AWAKE_METHOD
         || method == MESH_EXEC_METHOD
@@ -637,9 +617,6 @@ fn is_mutating_tool(tool: &str) -> bool {
         || dispatch::execute_gated_names().contains(&tool)
 }
 
-/// Deny-by-default role resolution for `mesh/exec`: an unroutable tool is
-/// refused, and an `any`-role tool runs without a caller only when it is a
-/// read.
 fn remote_role_gate(
     tool: &str,
     known_role: Option<&'static str>,
@@ -655,12 +632,6 @@ fn remote_role_gate(
     Ok(role)
 }
 
-/// Per-action local-only guard for `mesh/exec`. `system.mesh.update` and `system.mesh.delete`
-/// are remote-dispatchable as a whole, but two of their actions repair or exit
-/// THIS host's own membership (formerly the `local_only` `mesh.recover` /
-/// `mesh.leave` verbs) and must never be driven by a remote peer. The mTLS chain
-/// proving a paired peer is not enough — these act on local identity, so they
-/// stay local-origin only. Pure over `(tool, args)` so it's unit-testable.
 fn reject_remote_local_only_action(tool: &str, args: &Value) -> Result<()> {
     let action = args.get("action").and_then(|v| v.as_str());
     let demote = args.get("secure") == Some(&Value::Bool(false));
@@ -676,8 +647,6 @@ fn reject_remote_local_only_action(tool: &str, args: &Value) -> Result<()> {
         "action '{}' is local-only and cannot be invoked by a remote peer",
         action.unwrap_or_default()
     );
-    // `plugin.create action=invoke` names a plugin verb in its args; without
-    // this a local-only plugin verb is reachable through the remote-OK seam.
     if tool == "plugin.create" && action == Some("invoke") {
         let inner = args
             .get("tool")
@@ -706,7 +675,7 @@ fn reject_insecure_secret_source(tool: &str, secure: impl FnOnce() -> Result<boo
 
 #[derive(Clone, Copy, Default)]
 struct Presented<'a> {
-    caller_token: Option<&'a utils::pki::SignedEnvelope>,
+    caller_token: Option<&'a pki::SignedEnvelope>,
     ca_proof: Option<&'a str>,
 }
 
@@ -751,9 +720,8 @@ fn authorize_role_gated(
         crate::trust_registry::unbound_allowed(conn, &pki_dir(), peer_cn),
     )
     .map_err(|e| {
-        // The receiver's clock rides along so a skewed sender can retry.
-        PeerRefusal(utils::pki::with_receiver_time(
-            &utils::refusal::deny(tool, &format!("caller token verification failed: {e:#}")),
+        PeerRefusal(pki::with_receiver_time(
+            &contract::refusal::deny(tool, &format!("caller token verification failed: {e:#}")),
             now,
         ))
     })?;
@@ -802,7 +770,6 @@ fn authorize_role_gated(
         user_id: user.id,
         username: user.username,
         role,
-        // A caller token carries no capability grant; unknown means no.
         can_mutate: false,
     })
 }
@@ -822,12 +789,7 @@ fn role_satisfies(role: &str, required: &str) -> bool {
     dispatch::tool_roles::satisfies(role, required)
 }
 
-/// A relayed tool's failure as a JSON-RPC error. A classified `OrcaError`
-/// keeps its kind and code in `data`, so the caller re-raises it with the same
-/// kind, and so the same HTTP status, rather than as a generic internal error.
 fn exec_error_object(e: &anyhow::Error) -> ErrorObject {
-    // `downcast_ref` sees through anyhow context layers; the chain walk finds
-    // one held as a std `source()`.
     let Some(oe) = e.downcast_ref::<contract::OrcaError>().or_else(|| {
         e.chain()
             .find_map(|c| c.downcast_ref::<contract::OrcaError>())
@@ -846,7 +808,7 @@ fn exec_error_object(e: &anyhow::Error) -> ErrorObject {
         } else {
             -32603
         },
-        message: utils::scrub::scrub_line(&oe.message).into_owned(),
+        message: scrub::scrub_line(&oe.message).into_owned(),
         data: Some(serde_json::json!({ "kind": oe.kind, "code": oe.code })),
     }
 }
@@ -893,10 +855,6 @@ async fn handle_exec(request: Request, peer_cn: &str) -> Result<MeshExecResult> 
         None => refuse!("mesh/exec requires params"),
     };
 
-    // Reachability is default-allow: every tool — core, plugin, unit — is
-    // callable cross-host unless it opted out via `local_only`. `is_allowed` is
-    // the denylist check; `required_role` is the orthogonal auth-tightening axis,
-    // covering plugin tools through the roles their manifests declared.
     reject_remote_local_only_action(&params.tool, &params.args)?;
     reject_insecure_secret_source(&params.tool, || {
         db::pool::with_pooled_or_open(db::mesh::get_secure)
@@ -950,15 +908,6 @@ async fn handle_exec(request: Request, peer_cn: &str) -> Result<MeshExecResult> 
     })
 }
 
-/// Handle `mesh/replicate-export`: return this host's full view of every shared
-/// entity registered via `#[derive(Replicated)]`, signed with the host
-/// bootstrap key. The mTLS chain already authenticated the requesting peer; the
-/// signature lets the puller bind the payload to this host's pinned bootstrap
-/// fp before merging.
-/// Handle `mesh/replicate-roots`: return this host's per-entity content roots.
-/// No signature needed — roots are opaque hashes; the engine only uses them
-/// to short-circuit identical-state bundle fetches. mTLS already authenticated
-/// the caller as a paired peer.
 fn handle_replicate_roots() -> Result<ReplicateRootsResult> {
     let roots = db::pool::with_pooled_or_open(db::replicate::roots)?;
     Ok(ReplicateRootsResult { roots })
@@ -969,7 +918,7 @@ struct ReplicateExportParams {
     nonce: String,
 }
 
-fn handle_replicate_export(peer_cn: &str, request: Request) -> Result<utils::pki::SignedEnvelope> {
+fn handle_replicate_export(peer_cn: &str, request: Request) -> Result<pki::SignedEnvelope> {
     let params: ReplicateExportParams = match request.params {
         Some(v) => serde_json::from_value(v).context("parse mesh/replicate-export params")?,
         None => refuse!("mesh/replicate-export requires a request nonce"),
@@ -987,12 +936,8 @@ fn handle_replicate_export(peer_cn: &str, request: Request) -> Result<utils::pki
     )
 }
 
-/// Handle `mesh/replicate-push`: caller (the writer) sent us a signed bundle.
-/// Verify against the caller's pinned bootstrap fp, then hand off to the db
-/// engine to merge. Trust model mirrors `mesh/replicate-export` (mTLS proves
-/// transport, signature proves bundle origin).
 fn handle_replicate_push(peer_cn: &str, request: Request) -> Result<ReplicatePushResult> {
-    let envelope: utils::pki::SignedEnvelope = match request.params {
+    let envelope: pki::SignedEnvelope = match request.params {
         Some(v) => serde_json::from_value(v).context("parse mesh/replicate-push params")?,
         None => refuse!("mesh/replicate-push requires params"),
     };
@@ -1038,21 +983,20 @@ fn handle_push_ca_state(peer_cn: &str, frame: &[u8]) -> Result<()> {
             payload: &params.payload,
         };
         admit_ca_push(conn, &pki_d, &push, params.auth.as_ref())?;
-        let local_current = std::fs::read_to_string(utils::pki::mesh_ca_cert_path(&pki_d))
+        let local_current = std::fs::read_to_string(pki::mesh_ca_cert_path(&pki_d))
             .context("mesh/push-ca-state: read local mesh CA cert")?;
-        let local_previous =
-            std::fs::read_to_string(utils::pki::mesh_ca_previous_cert_path(&pki_d)).ok();
+        let local_previous = std::fs::read_to_string(pki::mesh_ca_previous_cert_path(&pki_d)).ok();
         let params = &params.payload;
         check_ca_rotation(
             params,
             &local_current,
             local_previous.as_deref(),
-            &utils::pki::retired_mesh_ca_fingerprints(&pki_d).context(PeerRefusal(
+            &pki::retired_mesh_ca_fingerprints(&pki_d).context(PeerRefusal(
                 "mesh/push-ca-state refused: retired CA history is unreadable".into(),
             ))?,
             utils::time::now().unix_seconds(),
         )?;
-        utils::pki::import_mesh_ca_state(
+        pki::import_mesh_ca_state(
             &pki_d,
             &params.current_cert_pem,
             &params.current_key_pem,
@@ -1070,11 +1014,6 @@ fn handle_push_ca_state(peer_cn: &str, frame: &[u8]) -> Result<()> {
 
 const MAX_CA_OVERLAP_SECS: i64 = 90 * 86_400;
 
-/// A pushed CA state is accepted only as a forward rotation of the CA this host
-/// pins now: the pushed `previous` slot must be our current CA cert, and its key
-/// must be that cert's private key, which proves the sender holds the current
-/// CA. Any other change of CA identity, a rollback to our previous CA or to any
-/// CA in this host's retired history, or an unbounded overlap window is refused.
 fn check_ca_rotation(
     params: &CaStatePayload,
     local_current: &str,
@@ -1092,7 +1031,7 @@ fn check_ca_rotation(
         prev_cert.trim() == local_current.trim(),
         "mesh/push-ca-state refused: rotation does not chain from this host's current mesh CA"
     );
-    utils::pki::ensure_key_matches_cert(local_current, prev_key).context(PeerRefusal(
+    pki::ensure_key_matches_cert(local_current, prev_key).context(PeerRefusal(
         "mesh/push-ca-state refused: sender did not prove possession of the current CA key".into(),
     ))?;
     let new_current = params.current_cert_pem.trim();
@@ -1104,14 +1043,14 @@ fn check_ca_rotation(
         local_previous.is_none_or(|p| p.trim() != new_current),
         "mesh/push-ca-state refused: pushed CA is this host's previous CA (downgrade)"
     );
-    let new_fp = utils::pki::cert_fingerprint(new_current).context(PeerRefusal(
+    let new_fp = pki::cert_fingerprint(new_current).context(PeerRefusal(
         "mesh/push-ca-state refused: pushed current cert is unreadable".into(),
     ))?;
     refuse_unless!(
         !retired.contains(&new_fp),
         "mesh/push-ca-state refused: pushed CA was previously retired by this host (downgrade)"
     );
-    utils::pki::ensure_valid_ca_cert(new_current, now).context(PeerRefusal(
+    pki::ensure_valid_ca_cert(new_current, now).context(PeerRefusal(
         "mesh/push-ca-state refused: pushed current cert is not a valid CA".into(),
     ))?;
     let Some(exp) = params.previous_expires_at else {
@@ -1124,15 +1063,9 @@ fn check_ca_rotation(
     Ok(())
 }
 
-/// Sign refreshed CSRs for a peer that doesn't hold the mesh CA key itself
-/// (non-secure joiner that needs rotation before its 30-day cert expires).
-/// The mTLS handshake authenticates the CN; the caller must also have a
-/// non-departed `mesh_peers` row, as the bootstrap refresh requires, and no
-/// forget-tombstone. The dispatch gate only rejects rows marked departed, so
-/// it lets an unknown CN (forgotten, or never paired with this host) through.
 fn handle_refresh_cert(peer_cn: &str, request: Request) -> Result<RefreshCertResult> {
     anyhow::ensure!(
-        utils::pki::has_mesh_ca_key(&pki_dir()),
+        pki::has_mesh_ca_key(&pki_dir()),
         "this host does not have the mesh CA key — cannot refresh peer certs"
     );
     let params: RefreshCertParams = match request.params {
@@ -1140,9 +1073,6 @@ fn handle_refresh_cert(peer_cn: &str, request: Request) -> Result<RefreshCertRes
         None => refuse!("mesh/refresh-cert requires params"),
     };
 
-    // Enforce that the joiner identifier matches the authenticated CN. CN is
-    // `<machine_id_short>`; the param is named `joiner_hostname` for wire
-    // compat but now carries the stable machine_id, not the OS hostname.
     let expected_cn = params.joiner_hostname.clone();
     refuse_unless!(
         peer_cn == expected_cn,
@@ -1190,13 +1120,13 @@ fn handle_refresh_cert(peer_cn: &str, request: Request) -> Result<RefreshCertRes
     );
 
     let pki_d = pki_dir();
-    let (client_cert_pem, ca_cert_pem) = utils::pki::sign_peer_csr(
+    let (client_cert_pem, ca_cert_pem) = pki::sign_peer_csr(
         &pki_d,
         &csrs.csr_client_pem,
         &csrs.joiner_hostname,
         PeerRole::Client,
     )?;
-    let (server_cert_pem, _) = utils::pki::sign_peer_csr(
+    let (server_cert_pem, _) = pki::sign_peer_csr(
         &pki_d,
         &csrs.csr_server_pem,
         &csrs.joiner_hostname,
@@ -1209,16 +1139,14 @@ fn handle_refresh_cert(peer_cn: &str, request: Request) -> Result<RefreshCertRes
     })
 }
 
-/// Verify `envelope` is bound from `peer_cn` to this host for `method`, signed
-/// by `peer_cn`'s pinned bootstrap key, and record its nonce.
 fn admit_bound_from_member<T: serde::de::DeserializeOwned>(
     conn: &rusqlite::Connection,
-    envelope: &utils::pki::SignedEnvelope,
+    envelope: &pki::SignedEnvelope,
     method: &str,
     peer_cn: &str,
     now: i64,
 ) -> Result<T> {
-    let (body, verifying, binding) = utils::pki::verify_bound_envelope::<T>(
+    let (body, verifying, binding) = pki::verify_bound_envelope::<T>(
         envelope,
         method,
         peer_cn,
@@ -1226,17 +1154,17 @@ fn admit_bound_from_member<T: serde::de::DeserializeOwned>(
         now,
     )
     .map_err(|e| {
-        PeerRefusal(utils::pki::with_receiver_time(
+        PeerRefusal(pki::with_receiver_time(
             &format!(
                 "{method} refused: {}",
-                utils::refusal::deny("bound envelope", &format!("{e:#}"))
+                contract::refusal::deny("bound envelope", &format!("{e:#}"))
             ),
             now,
         ))
     })?;
     let pinned = pdb::pinned_pubkey_fp(conn, peer_cn)?;
     refuse_unless!(
-        pinned.as_deref() == Some(utils::pki::bootstrap_pubkey_fingerprint(&verifying).as_str()),
+        pinned.as_deref() == Some(pki::bootstrap_pubkey_fingerprint(&verifying).as_str()),
         "{method} refused: envelope is not signed by {peer_cn}'s pinned bootstrap key"
     );
     refuse_unless!(
@@ -1256,17 +1184,13 @@ fn admit_bound_from_member<T: serde::de::DeserializeOwned>(
     Ok(body)
 }
 
-fn value_response<T: Serialize>(id: Value, v: &T) -> Response {
+fn value_response<T: Serialize>(id: Value, v: &T) -> RpcResponse {
     match serde_json::to_value(v) {
-        Ok(val) => Response::ok(id, val),
-        Err(e) => Response::err(id, ErrorObject::internal(&format!("{e:#}"))),
+        Ok(val) => RpcResponse::ok(id, val),
+        Err(e) => RpcResponse::err(id, ErrorObject::internal(&format!("{e:#}"))),
     }
 }
 
-/// Read the local host's addressing rows and shape them for the
-/// `mesh/ping` wire. Returns `None` if the DB is unreachable or empty —
-/// callers fall back to the legacy single-address path on the receiver
-/// side (Slice 4b will start consuming this snapshot).
 fn build_addressing_snapshot() -> Option<HostAddressingSnapshot> {
     let rows = db::pool::with_pooled_or_open(db::host_addressing::list_host_addressing).ok()?;
     if rows.is_empty() {
@@ -1313,7 +1237,6 @@ mod tests {
         assert_eq!(oe.kind, contract::ErrorKind::Invalid);
         assert_eq!(oe.message, "invalid args for t: id: bad");
         assert!(back.downcast_ref::<crate::PeerAnswered>().is_some());
-        // A relay that re-raises it keeps the kind for the next hop.
         let relayed = back.context("dispatch mesh-relayed tool 't'");
         assert_eq!(exec_error_object(&relayed).code, -32602);
 
@@ -1415,7 +1338,6 @@ mod tests {
 
     #[test]
     fn remote_ok_gate_refuses_local_only() {
-        // Only a local_only tool (remote_ok=false at the gate) is refused.
         let err = remote_ok_gate("system.dev_enable", false, "any").unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains(DENIED), "got: {msg}");
@@ -1423,13 +1345,11 @@ mod tests {
 
     #[test]
     fn remote_ok_gate_any_role_needs_no_auth() {
-        // Reachable + "any" → mesh membership is sufficient, no token needed.
         assert!(!remote_ok_gate("fs.search", true, "any").unwrap());
     }
 
     #[test]
     fn remote_ok_gate_admin_role_needs_auth() {
-        // Reachable + role-gated → a verified caller token is required.
         assert!(remote_ok_gate("test.gate.probe", true, "admin").unwrap());
     }
 
@@ -1449,7 +1369,6 @@ mod tests {
             x: u32,
         }
         let resp = value_response(Value::Number(1.into()), &Simple { x: 42 });
-        // The response must contain the field we serialized
         let text = serde_json::to_string(&resp).unwrap();
         assert!(text.contains("42"), "serialized: {text}");
     }
@@ -1457,14 +1376,11 @@ mod tests {
     #[test]
     fn value_response_serialization_error_becomes_err_response() {
         use std::collections::HashMap;
-        // serde_json cannot serialize a map with non-string keys → to_value
-        // returns Err, which value_response must turn into an error Response.
         let mut bad: HashMap<Vec<i32>, i32> = HashMap::new();
         bad.insert(vec![1, 2], 3);
         let resp = value_response(Value::Number(7.into()), &bad);
         let text = serde_json::to_string(&resp).unwrap();
         assert!(text.contains("\"error\""), "expected error resp: {text}");
-        // The id must be echoed back on the error response.
         assert!(text.contains('7'), "expected id echoed: {text}");
     }
 
@@ -1507,14 +1423,10 @@ mod tests {
 
     #[test]
     fn reject_remote_local_only_action_allows_other_actions() {
-        // A remote-dispatchable action on the same tool is permitted.
         let args = serde_json::json!({ "action": "list" });
         assert!(reject_remote_local_only_action("system.mesh.update", &args).is_ok());
-        // A wholly different tool with the "recover" action is not gated —
-        // the guard keys on the (tool, action) pair, not the action alone.
         let recover = serde_json::json!({ "action": "recover" });
         assert!(reject_remote_local_only_action("other.tool", &recover).is_ok());
-        // Missing action field must not panic and must be allowed.
         let empty = serde_json::json!({});
         assert!(reject_remote_local_only_action("system.mesh.delete", &empty).is_ok());
     }
@@ -1623,7 +1535,6 @@ mod tests {
 
     #[test]
     fn peer_forget_with_malformed_params_errors() {
-        // ForgetParams requires a `peer_id` string.
         let err = handle_peer_forget(
             "peer-a",
             req_with_params(MESH_PEER_FORGET_METHOD, serde_json::json!({ "wrong": 1 })),
@@ -1651,8 +1562,6 @@ mod tests {
 
     #[test]
     fn push_ca_key_with_malformed_params_errors() {
-        // PushCaKeyParams needs both cert_pem and key_pem; omitting key_pem
-        // fails deserialization in the Some(v) parse arm before any DB/PKI access.
         let err = handle_push_ca_key(
             "peer-a",
             &frame(&req_with_params(
@@ -1669,7 +1578,6 @@ mod tests {
 
     #[test]
     fn push_ca_state_with_malformed_params_errors() {
-        // PushCaStateParams requires current_cert_pem + current_key_pem.
         let err = handle_push_ca_state(
             "peer-a",
             &frame(&req_with_params(
@@ -1686,8 +1594,6 @@ mod tests {
 
     #[test]
     fn replicate_push_with_malformed_params_errors() {
-        // A SignedEnvelope needs payload/signer_pubkey_b64/signature_b64; an
-        // unrelated object fails to deserialize in the Some(v) parse arm.
         let err = handle_replicate_push(
             "peer-a",
             req_with_params(MESH_REPLICATE_PUSH_METHOD, serde_json::json!({ "foo": 1 })),
@@ -1701,13 +1607,10 @@ mod tests {
 
     #[test]
     fn authorize_role_gated_with_bogus_token_fails_verification() {
-        // A token that is present but structurally invalid fails at
-        // caller_token::verify (base64/signature decode) before the pinned-key
-        // lookup, so an empty in-memory DB is sufficient.
         let home = tempfile::tempdir().unwrap();
         system::host_identity::init(home.path()).ok();
         let conn = rusqlite::Connection::open_in_memory().unwrap();
-        let env = utils::pki::SignedEnvelope {
+        let env = pki::SignedEnvelope {
             payload: "not-canonical-json".into(),
             signer_pubkey_b64: "!!!not-base64!!!".into(),
             signature_b64: "!!!not-base64!!!".into(),
@@ -1737,22 +1640,18 @@ mod tests {
 
     #[test]
     fn effective_role_is_capped_by_the_token_scope() {
-        // An admin's read-scoped token must not act as admin on a peer.
         assert_eq!(effective_role("admin", "member"), "member");
         assert!(!role_satisfies(effective_role("admin", "member"), "admin"));
         assert!(!role_satisfies(effective_role("admin", "read"), "member"));
         assert_eq!(effective_role("super-admin", "admin"), "admin");
-        // A token cannot claim more than the replicated user holds.
         assert_eq!(effective_role("member", "admin"), "member");
         assert_eq!(effective_role("admin", "admin"), "admin");
     }
 
     #[test]
     fn role_satisfies_admin_meets_all_and_unknown_meets_any_only() {
-        // admin satisfies member and user-tier requirements.
         assert!(role_satisfies("admin", "member"));
         assert!(role_satisfies("admin", "user"));
-        // an unknown role ranks as "any" — meets only an "any" requirement.
         assert!(role_satisfies("ghost", "any"));
         assert!(!role_satisfies("ghost", "member"));
         assert!(!role_satisfies("ghost", "phantom"));
@@ -1761,8 +1660,6 @@ mod tests {
 
     #[test]
     fn remote_ok_gate_local_only_takes_priority_over_role() {
-        // Even a role-gated tool is refused outright when it is local_only —
-        // the reachability check runs before the auth-axis decision.
         let err = remote_ok_gate("mesh.internal", false, "admin").unwrap_err();
         assert!(err.to_string().contains(DENIED), "got: {err}");
     }
@@ -1797,8 +1694,6 @@ mod tests {
 
     #[tokio::test]
     async fn exec_with_malformed_params_errors() {
-        // MeshExecParams requires a `tool` string; an object without it fails
-        // deserialization in the Some(v) parse arm before any DB/PKI access.
         let err = handle_exec(
             req_with_params(MESH_EXEC_METHOD, serde_json::json!({ "args": {} })),
             "peer-a",
@@ -1813,8 +1708,6 @@ mod tests {
 
     #[tokio::test]
     async fn exec_rejects_remote_local_only_action() {
-        // system.mesh.update/recover is a local-only action; handle_exec must reject it
-        // at the per-action guard, which runs before any DB or dispatch access.
         let params = serde_json::json!({
             "tool": "system.mesh.update",
             "args": { "action": "recover" }
@@ -1830,13 +1723,10 @@ mod tests {
     const PLUGIN_ANY_TOOL: &str = "listener_test_plugin.status";
     const PLUGIN_LOCAL_TOOL: &str = "listener_test_plugin.engine_update";
 
-    /// Callers the fake plugin saw, by username (`None` = no caller).
     static SEEN_CALLERS: std::sync::Mutex<Vec<Option<String>>> = std::sync::Mutex::new(Vec::new());
     static SEEN_TRANSPORT: std::sync::Mutex<Vec<(bool, bool)>> = std::sync::Mutex::new(Vec::new());
     static SEEN_PROOFS: std::sync::Mutex<Vec<bool>> = std::sync::Mutex::new(Vec::new());
 
-    /// Load a fake plugin owning two tools whose manifest declared `admin` and
-    /// `any`, recording the caller each invoke carries.
     fn install_fake_plugin() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
@@ -1934,8 +1824,6 @@ mod tests {
 
     #[test]
     fn exec_refuses_an_admin_plugin_tool_without_a_caller_token() {
-        // An ephemeral DB, so the role check never opens the shared default db
-        // other tests are migrating.
         with_db(async {
             install_fake_plugin();
             let params = serde_json::json!({ "tool": PLUGIN_ADMIN_TOOL, "args": {} });
@@ -1953,7 +1841,6 @@ mod tests {
         let _g = crate::dispatcher::test_guard().await;
         install_fake_plugin();
         crate::dispatcher::reset_for_tests();
-        // The shared ctx carries the host operator; a peer must never inherit it.
         let mut host =
             (*crate::dispatcher::tests::make_ctx())
                 .clone()
@@ -1981,10 +1868,6 @@ mod tests {
 
     #[test]
     fn refresh_cert_cn_mismatch_or_no_ca_key_errors() {
-        // Without the mesh CA key present, handle_refresh_cert fails fast on the
-        // CA-key ensure. If a key does happen to exist in this host's pki_dir,
-        // the params still fail to parse (no params) — either way it errors and
-        // never signs a cert. This exercises the early guard path.
         let err =
             handle_refresh_cert("peer-a", req_no_params(MESH_REFRESH_CERT_METHOD)).unwrap_err();
         let msg = err.to_string();
@@ -1997,21 +1880,21 @@ mod tests {
     #[test]
     fn two_tier_ca_key_written_after_a_demotion_is_deleted() {
         let pki = tempfile::tempdir().unwrap();
-        utils::pki::init_mesh_ca(pki.path(), "founder").unwrap();
+        pki::init_mesh_ca(pki.path(), "founder").unwrap();
         drop_ca_keys_if_demoted(pki.path(), true, MESH_PUSH_CA_KEY_METHOD).unwrap();
-        assert!(utils::pki::has_mesh_ca_key(pki.path()));
+        assert!(pki::has_mesh_ca_key(pki.path()));
         let err = drop_ca_keys_if_demoted(pki.path(), false, MESH_PUSH_CA_KEY_METHOD).unwrap_err();
         assert!(err.to_string().contains("demoted"), "got: {err}");
-        assert!(!utils::pki::has_mesh_ca_key(pki.path()));
+        assert!(!pki::has_mesh_ca_key(pki.path()));
     }
 
     const ROLE_PEER: &str = "019e7105-0000-7000-8000-0000000abc0f";
 
     fn seed_role_peer_and_root(conn: &rusqlite::Connection, role: &str) -> tempfile::TempDir {
-        utils::pki::init_mesh_ca(&pki_dir(), "founder").unwrap();
+        pki::init_mesh_ca(&pki_dir(), "founder").unwrap();
         let signer = tempfile::tempdir().unwrap();
-        let key = utils::pki::load_or_init_bootstrap_key(signer.path()).unwrap();
-        let fp = utils::pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
+        let key = pki::load_or_init_bootstrap_key(signer.path()).unwrap();
+        let fp = pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
         pdb::upsert_peer(
             conn,
             pdb::PeerEndpoint {
@@ -2042,8 +1925,8 @@ mod tests {
         user_role: &'static str,
         body: impl FnOnce(
             &rusqlite::Connection,
-            &dyn Fn(&str) -> utils::pki::SignedEnvelope,
-            &dyn Fn(&utils::pki::SignedEnvelope) -> String,
+            &dyn Fn(&str) -> pki::SignedEnvelope,
+            &dyn Fn(&pki::SignedEnvelope) -> String,
         ) + Send
         + 'static,
     ) {
@@ -2076,9 +1959,9 @@ mod tests {
                 )
                 .unwrap()
             };
-            let proof_for = |env: &utils::pki::SignedEnvelope| {
+            let proof_for = |env: &pki::SignedEnvelope| {
                 let nonce = env.binding.as_ref().unwrap().nonce.clone();
-                utils::pki::sign_with_mesh_ca(
+                pki::sign_with_mesh_ca(
                     &pki_dir(),
                     &crate::exec::ca_holder_message(ROLE_PEER, &nonce),
                 )
@@ -2166,7 +2049,7 @@ mod tests {
         conn: &rusqlite::Connection,
         tool: &str,
         required: &str,
-        env: &utils::pki::SignedEnvelope,
+        env: &pki::SignedEnvelope,
         proof: Option<&str>,
     ) -> Result<contract::CallerIdentity> {
         authorize_role_gated(
@@ -2218,7 +2101,7 @@ mod tests {
             };
             refused(None, "no proof");
             refused(Some("bogus"), "bad proof");
-            let other = utils::pki::sign_with_mesh_ca(
+            let other = pki::sign_with_mesh_ca(
                 &pki_dir(),
                 &crate::exec::ca_holder_message("someone-else", "n"),
             )
@@ -2393,7 +2276,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home = system::test_env::fresh_home();
         system::host_identity::init(home.path()).ok();
-        utils::pki::init_mesh_ca(&pki_dir(), "founder").unwrap();
+        pki::init_mesh_ca(&pki_dir(), "founder").unwrap();
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -2428,9 +2311,9 @@ mod tests {
         with_db(async {
             let conn = db::open_default().unwrap();
             let pki = pki_dir();
-            utils::pki::init_mesh_ca(&pki, "founder").unwrap();
-            let key = utils::pki::load_or_init_bootstrap_key(&pki).unwrap();
-            let fp = utils::pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
+            pki::init_mesh_ca(&pki, "founder").unwrap();
+            let key = pki::load_or_init_bootstrap_key(&pki).unwrap();
+            let fp = pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
             let me = system::host_identity::machine_id();
             pdb::upsert_peer(
                 &conn,
@@ -2486,7 +2369,7 @@ mod tests {
                 let proof = crate::exec::ca_holder_proof(&pki, me, &nonce);
                 (token, proof)
             };
-            let authorize = |token: &utils::pki::SignedEnvelope, proof: Option<&str>| {
+            let authorize = |token: &pki::SignedEnvelope, proof: Option<&str>| {
                 authorize_role_gated(
                     &conn,
                     me,
@@ -2507,7 +2390,7 @@ mod tests {
             assert!(proof.is_some());
             assert_eq!(authorize(&token, proof.as_deref()).unwrap().role, "admin");
 
-            utils::pki::remove_mesh_ca_keys(&pki).unwrap();
+            pki::remove_mesh_ca_keys(&pki).unwrap();
             let (token, proof) = params();
             assert!(proof.is_none());
             let err = authorize(&token, proof.as_deref()).unwrap_err();
@@ -2520,7 +2403,7 @@ mod tests {
     fn two_tier_has_ca_key_without_a_valid_proof_does_not_prove_a_holder() {
         let _home = system::test_env::fresh_home();
         let pki = pki_dir();
-        utils::pki::init_mesh_ca(&pki, "founder").unwrap();
+        pki::init_mesh_ca(&pki, "founder").unwrap();
         let peer = "019e7105-0000-7000-8000-0000000abc11";
         let nonce = "n-1";
         let ok = |reply: Value| {
@@ -2531,28 +2414,22 @@ mod tests {
         assert!(!ok(
             serde_json::json!({ "has_key": true, "proof": "bogus" })
         ));
-        let other_peer = utils::pki::sign_with_mesh_ca(
-            &pki,
-            &crate::exec::ca_holder_message("someone-else", nonce),
-        )
-        .unwrap();
+        let other_peer =
+            pki::sign_with_mesh_ca(&pki, &crate::exec::ca_holder_message("someone-else", nonce))
+                .unwrap();
         assert!(!ok(
             serde_json::json!({ "has_key": true, "proof": other_peer })
         ));
         let stale =
-            utils::pki::sign_with_mesh_ca(&pki, &crate::exec::ca_holder_message(peer, "old"))
-                .unwrap();
+            pki::sign_with_mesh_ca(&pki, &crate::exec::ca_holder_message(peer, "old")).unwrap();
         assert!(!ok(serde_json::json!({ "has_key": true, "proof": stale })));
         let good =
-            utils::pki::sign_with_mesh_ca(&pki, &crate::exec::ca_holder_message(peer, nonce))
-                .unwrap();
+            pki::sign_with_mesh_ca(&pki, &crate::exec::ca_holder_message(peer, nonce)).unwrap();
         assert!(ok(serde_json::json!({ "has_key": true, "proof": good })));
     }
 
     #[test]
     fn authorize_role_gated_without_token_refuses() {
-        // The no-token branch returns before touching the connection, so an
-        // empty in-memory DB is sufficient to exercise it.
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         let err = authorize_role_gated(
             &conn,
@@ -2571,11 +2448,6 @@ mod tests {
         assert!(msg.contains("test.gate.probe"), "got: {msg}");
     }
 
-    // Drive `body` on a current-thread runtime with an ephemeral DB pointed at a
-    // temp file. `db::with_db_path` installs a task-local override that
-    // `with_pooled_or_open` / `open_default` honor on the single-threaded
-    // executor, so both the sync handlers under test and our seed/assert queries
-    // share one throwaway database.
     fn with_db<T>(body: impl Future<Output = T>) -> T {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("listener-test.db");
@@ -2667,9 +2539,7 @@ mod tests {
     #[test]
     fn replicate_push_refused_without_pinned_fp() {
         with_db(async {
-            // A structurally-valid envelope parses, but with no pinned bootstrap
-            // fp for the peer the merge is refused before touching the engine.
-            let env = utils::pki::SignedEnvelope {
+            let env = pki::SignedEnvelope {
                 payload: "{}".into(),
                 signer_pubkey_b64: "AA==".into(),
                 signature_b64: "AA==".into(),
@@ -2693,8 +2563,6 @@ mod tests {
     #[test]
     fn replicate_roots_on_empty_db_returns_roots_map() {
         with_db(async {
-            // A fresh DB still yields a roots map (one entry per replicated
-            // entity kind); the call must succeed and return that structure.
             let r = handle_replicate_roots().unwrap();
             let v = serde_json::to_value(&r).unwrap();
             assert!(v.get("roots").is_some(), "missing roots: {v}");
@@ -2720,8 +2588,6 @@ mod tests {
 
             let snap = build_addressing_snapshot().expect("snapshot present");
             assert_eq!(snap.display_name, "nas-11");
-            // The display_name row is folded into display_name, not a channel;
-            // only the lan_v4 row becomes a channel.
             assert_eq!(snap.channels.len(), 1);
             assert_eq!(snap.channels[0].kind, "lan_v4");
             assert_eq!(snap.channels[0].value, "10.0.0.9");
@@ -2734,8 +2600,6 @@ mod tests {
         system::host_identity::init(iddir.path()).unwrap();
         with_db(async {
             let conn = db::open_default().unwrap();
-            // Only a channel row, no display_name → display_name falls back to
-            // the host identity's display hostname (non-empty).
             db::host_addressing::upsert_host_addressing(&conn, "lan_v4", "10.0.0.10", "test")
                 .unwrap();
             drop(conn);
@@ -2781,8 +2645,6 @@ mod tests {
             pdb::mark_peer_departed(&conn, &cn).unwrap();
             drop(conn);
 
-            // A departed peer hitting any method other than mesh/peer-leaving is
-            // rejected at the gate with a re-pair message.
             let resp = dispatch(req_no_params(MESH_HAS_CA_KEY_METHOD), &cn).await;
             let text = serde_json::to_string(&resp).unwrap();
             assert!(text.contains("has departed this mesh"), "got: {text}");
@@ -2826,8 +2688,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("dispatch-hasca.db");
         db::with_db_path(db_path, async {
-            // Non-departed peer, no CA key on this host → has_key: false, and the
-            // departed gate lets the call through to the handler.
             let resp = dispatch(req_no_params(MESH_HAS_CA_KEY_METHOD), "peer-ok").await;
             let text = serde_json::to_string(&resp).unwrap();
             assert!(text.contains("has_key"), "got: {text}");
@@ -2860,8 +2720,6 @@ mod tests {
             let resp = dispatch(req_no_params(MESH_PEER_REMOVED_METHOD), &cn).await;
             let text = serde_json::to_string(&resp).unwrap();
             assert!(!text.contains("\"error\""), "unexpected error: {text}");
-            // mesh/peer-removed must NOT mark the caller departed (that's the
-            // 2026-05-28 regression this method guards against).
             let conn = db::open_default().unwrap();
             assert!(!pdb::is_peer_departed(&conn, &cn).unwrap());
         })
@@ -2871,12 +2729,9 @@ mod tests {
     #[serial_test::serial(env)]
     #[test]
     fn refresh_cert_cn_mismatch_rejected_with_ca_key_present() {
-        // With the mesh CA key present but the joiner_hostname param not matching
-        // the authenticated CN, the handler must refuse on the CN check rather
-        // than sign anything.
         let _guard = system::test_env::fresh_home();
         let pki = pki_dir();
-        utils::pki::init_mesh_ca(&pki, "24647a14a251e863cdf8dcee692f2915").unwrap();
+        pki::init_mesh_ca(&pki, "24647a14a251e863cdf8dcee692f2915").unwrap();
         let params = serde_json::json!({
             "joiner_hostname": "someone-else",
             "csr_client_pem": "x",
@@ -2891,11 +2746,11 @@ mod tests {
     }
 
     fn refresh_params(cn: &str) -> Value {
-        let utils::pki::RefreshCsrPems {
+        let pki::RefreshCsrPems {
             client_csr: csr_client_pem,
             server_csr: csr_server_pem,
             ..
-        } = utils::pki::build_refresh_csrs(cn).unwrap();
+        } = pki::build_refresh_csrs(cn).unwrap();
         serde_json::json!({
             "joiner_hostname": cn,
             "csr_client_pem": csr_client_pem,
@@ -2909,7 +2764,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let _guard = system::test_env::fresh_home();
         db::with_thread_db_path(&dir.path().join("refresh-ok.db"), || {
-            utils::pki::init_mesh_ca(&pki_dir(), "24647a14a251e863cdf8dcee692f2915").unwrap();
+            pki::init_mesh_ca(&pki_dir(), "24647a14a251e863cdf8dcee692f2915").unwrap();
             let cn = utils::id::new();
             system::host_identity::init(&pki_dir()).ok();
             let key = member_key(&cn);
@@ -2921,9 +2776,9 @@ mod tests {
             );
             let res = handle_refresh_cert(&cn, req_with_params(MESH_REFRESH_CERT_METHOD, params))
                 .unwrap();
-            assert_eq!(utils::pki::cert_summary(&res.client).unwrap().cn, cn);
+            assert_eq!(pki::cert_summary(&res.client).unwrap().cn, cn);
             assert_eq!(
-                utils::pki::cert_summary(&res.server).unwrap().cn,
+                pki::cert_summary(&res.server).unwrap().cn,
                 "orca-mesh-server"
             );
         });
@@ -2935,7 +2790,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let _guard = system::test_env::fresh_home();
         db::with_thread_db_path(&dir.path().join("refresh-refused.db"), || {
-            utils::pki::init_mesh_ca(&pki_dir(), "24647a14a251e863cdf8dcee692f2915").unwrap();
+            pki::init_mesh_ca(&pki_dir(), "24647a14a251e863cdf8dcee692f2915").unwrap();
             let departed = utils::id::new();
             let conn = db::open_default().unwrap();
             pdb::upsert_peer(
@@ -2977,7 +2832,7 @@ mod tests {
             .build()
             .unwrap();
         rt.block_on(db::with_db_path(dir.path().join("forgotten.db"), async {
-            utils::pki::init_mesh_ca(&pki_dir(), "24647a14a251e863cdf8dcee692f2915").unwrap();
+            pki::init_mesh_ca(&pki_dir(), "24647a14a251e863cdf8dcee692f2915").unwrap();
             let cn = utils::id::new();
             let conn = db::open_default().unwrap();
             pdb::upsert_peer(
@@ -3016,10 +2871,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let _guard = system::test_env::fresh_home();
         db::with_thread_db_path(&dir.path().join("refresh-tombstoned.db"), || {
-            utils::pki::init_mesh_ca(&pki_dir(), "24647a14a251e863cdf8dcee692f2915").unwrap();
+            pki::init_mesh_ca(&pki_dir(), "24647a14a251e863cdf8dcee692f2915").unwrap();
             let cn = utils::id::new();
             let conn = db::open_default().unwrap();
-            // A row resurrected by any path other than join-confirm keeps the tombstone.
             pdb::upsert_peer(
                 &conn,
                 pdb::PeerEndpoint {
@@ -3107,10 +2961,10 @@ mod tests {
 
     fn ca_fixture() -> CaFixture {
         let dir = tempfile::tempdir().unwrap();
-        utils::pki::init_mesh_ca(dir.path(), "24647a14a251e863cdf8dcee692f2915").unwrap();
-        let (old_cert, old_key) = utils::pki::export_mesh_ca_keypair(dir.path()).unwrap();
-        utils::pki::rotate_mesh_ca(dir.path()).unwrap();
-        let (new_cert, new_key) = utils::pki::export_mesh_ca_keypair(dir.path()).unwrap();
+        pki::init_mesh_ca(dir.path(), "24647a14a251e863cdf8dcee692f2915").unwrap();
+        let (old_cert, old_key) = pki::export_mesh_ca_keypair(dir.path()).unwrap();
+        pki::rotate_mesh_ca(dir.path()).unwrap();
+        let (new_cert, new_key) = pki::export_mesh_ca_keypair(dir.path()).unwrap();
         CaFixture {
             old_cert,
             old_key,
@@ -3190,7 +3044,7 @@ mod tests {
         let p = rotation(&f, &f.old_key, Some(NOW + 7 * 86_400));
         let retired = vec![
             "00:11".to_owned(),
-            utils::pki::cert_fingerprint(&f.new_cert).unwrap(),
+            pki::cert_fingerprint(&f.new_cert).unwrap(),
         ];
         let err = check_ca_rotation(&p, &f.old_cert, None, &retired, NOW).unwrap_err();
         assert!(err.to_string().contains("previously retired"), "got: {err}");
@@ -3235,7 +3089,7 @@ mod tests {
     #[test]
     fn ca_rotation_to_a_non_ca_cert_is_refused() {
         let f = ca_fixture();
-        let (leaf, leaf_key) = utils::pki::load_or_init_bootstrap_cert(f.dir.path()).unwrap();
+        let (leaf, leaf_key) = pki::load_or_init_bootstrap_cert(f.dir.path()).unwrap();
         let mut p = rotation(&f, &f.old_key, Some(NOW + 86_400));
         p.current_cert_pem = leaf;
         p.current_key_pem = leaf_key;
@@ -3295,7 +3149,7 @@ mod tests {
             let mut p = key_payload(&f.new_cert, &f.new_key);
             p.grant_nonce = utils::id::new();
             let params = with_auth(&p, &key_auth(&cn, &p, &f.new_key));
-            utils::pki::remove_mesh_ca_keys(&pki).unwrap();
+            pki::remove_mesh_ca_keys(&pki).unwrap();
             let err = handle_push_ca_key(
                 &cn,
                 &frame(&req_with_params(MESH_PUSH_CA_KEY_METHOD, params)),
@@ -3305,7 +3159,7 @@ mod tests {
                 format!("{err:#}").contains("promotion grant"),
                 "got: {err:#}"
             );
-            assert!(!utils::pki::has_mesh_ca_key(&pki));
+            assert!(!pki::has_mesh_ca_key(&pki));
         });
     }
 
@@ -3393,13 +3247,13 @@ mod tests {
 
     fn pin_ca(cert: &str) -> std::path::PathBuf {
         let pki = pki_dir();
-        std::fs::create_dir_all(utils::pki::mesh_dir(&pki)).unwrap();
-        std::fs::write(utils::pki::mesh_ca_cert_path(&pki), cert).unwrap();
+        std::fs::create_dir_all(pki::mesh_dir(&pki)).unwrap();
+        std::fs::write(pki::mesh_ca_cert_path(&pki), cert).unwrap();
         pki
     }
 
     fn pinned_ca(pki: &std::path::Path) -> String {
-        std::fs::read_to_string(utils::pki::mesh_ca_cert_path(pki)).unwrap()
+        std::fs::read_to_string(pki::mesh_ca_cert_path(pki)).unwrap()
     }
 
     #[serial_test::serial(env)]
@@ -3417,7 +3271,7 @@ mod tests {
             )
             .unwrap_err();
             assert!(format!("{err:#}").contains(DENIED), "got: {err:#}");
-            assert!(!utils::pki::has_mesh_ca_key(&pki));
+            assert!(!pki::has_mesh_ca_key(&pki));
         });
     }
 
@@ -3460,7 +3314,7 @@ mod tests {
             )
             .unwrap_err();
             assert!(format!("{err:#}").contains(DENIED), "got: {err:#}");
-            assert!(!utils::pki::has_mesh_ca_key(&pki));
+            assert!(!pki::has_mesh_ca_key(&pki));
         });
     }
 
@@ -3503,14 +3357,14 @@ mod tests {
                 &frame(&req_with_params(MESH_PUSH_CA_KEY_METHOD, params.clone())),
             )
             .unwrap();
-            utils::pki::remove_mesh_ca_keys(&pki).unwrap();
+            pki::remove_mesh_ca_keys(&pki).unwrap();
             let err = handle_push_ca_key(
                 &cn,
                 &frame(&req_with_params(MESH_PUSH_CA_KEY_METHOD, params)),
             )
             .unwrap_err();
             assert!(format!("{err:#}").contains("replay"), "got: {err:#}");
-            assert!(!utils::pki::has_mesh_ca_key(&pki));
+            assert!(!pki::has_mesh_ca_key(&pki));
         });
     }
 
@@ -3528,7 +3382,7 @@ mod tests {
                 &frame(&req_with_params(MESH_PUSH_CA_STATE_METHOD, params.clone())),
             )
             .unwrap();
-            std::fs::write(utils::pki::mesh_ca_cert_path(&pki), &f.old_cert).unwrap();
+            std::fs::write(pki::mesh_ca_cert_path(&pki), &f.old_cert).unwrap();
             let err = handle_push_ca_state(
                 &cn,
                 &frame(&req_with_params(MESH_PUSH_CA_STATE_METHOD, params)),
@@ -3554,7 +3408,7 @@ mod tests {
             )
             .unwrap_err();
             assert!(format!("{err:#}").contains("insecure"), "got: {err:#}");
-            assert!(!utils::pki::has_mesh_ca_key(&pki));
+            assert!(!pki::has_mesh_ca_key(&pki));
         });
     }
 
@@ -3609,13 +3463,13 @@ mod tests {
                 format!("{err:#}").contains("not a verified member"),
                 "got: {err:#}"
             );
-            assert!(!utils::pki::has_mesh_ca_key(&pki));
+            assert!(!pki::has_mesh_ca_key(&pki));
         });
     }
 
     fn member_key(cn: &str) -> ed25519_dalek::SigningKey {
         let key = ed25519_dalek::SigningKey::from_bytes(&utils::hash::sha256(cn.as_bytes()));
-        let fp = utils::pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
+        let fp = pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
         let conn = db::open_default().unwrap();
         pdb::upsert_peer(
             &conn,
@@ -3637,7 +3491,7 @@ mod tests {
         sender: &str,
         receiver: &str,
         now: i64,
-    ) -> utils::pki::SignedEnvelope {
+    ) -> pki::SignedEnvelope {
         bound_bundle_with(
             key,
             sender,
@@ -3653,16 +3507,16 @@ mod tests {
         receiver: &str,
         now: i64,
         entities: std::collections::BTreeMap<String, Value>,
-    ) -> utils::pki::SignedEnvelope {
+    ) -> pki::SignedEnvelope {
         let body = super::super::ReplicateBundle {
             peer_id: sender.to_owned(),
             issued_at: now,
             entities,
         };
-        utils::pki::sign_bound_envelope(
+        pki::sign_bound_envelope(
             key,
             &body,
-            utils::pki::EnvelopeRoute {
+            pki::EnvelopeRoute {
                 method: MESH_REPLICATE_PUSH_METHOD,
                 sender,
                 receiver,
@@ -3673,7 +3527,7 @@ mod tests {
         .unwrap()
     }
 
-    fn push_bundle(cn: &str, env: &utils::pki::SignedEnvelope) -> String {
+    fn push_bundle(cn: &str, env: &pki::SignedEnvelope) -> String {
         match handle_replicate_push(
             cn,
             req_with_params(
@@ -3713,7 +3567,7 @@ mod tests {
             let other = push_bundle(&cn, &bound_bundle(&key, &cn, &utils::id::new(), now));
             assert!(other.contains(DENIED), "{other}");
             assert!(!other.contains("another receiver"), "{other}");
-            assert!(utils::pki::receiver_time_in(&other).is_some(), "{other}");
+            assert!(pki::receiver_time_in(&other).is_some(), "{other}");
             let expired = push_bundle(&cn, &bound_bundle(&key, &cn, me, now - 3_600));
             assert!(expired.contains(DENIED), "{expired}");
             let mut tampered = bound_bundle(&key, &cn, me, now);
@@ -3733,7 +3587,7 @@ mod tests {
     fn a_revocation_arriving_by_replicate_push_purges_the_key_without_a_restart() {
         in_ca_home("revoked-by-push.db", || {
             let pki = pki_dir();
-            utils::pki::init_mesh_ca(&pki, "holder").unwrap();
+            pki::init_mesh_ca(&pki, "holder").unwrap();
             system::host_identity::init(&pki).ok();
             let me = system::host_identity::machine_id();
             let conn = db::open_default().unwrap();
@@ -3753,7 +3607,7 @@ mod tests {
                 [("mesh_secure_registry".to_owned(), rows)].into(),
             );
             assert_eq!(push_bundle(&cn, &env), "accepted");
-            assert!(!utils::pki::has_mesh_ca_key(&pki));
+            assert!(!pki::has_mesh_ca_key(&pki));
             assert!(!pdb::get_secure(&conn).unwrap());
         });
     }
@@ -3814,8 +3668,8 @@ mod tests {
             )
             .unwrap();
             let me = system::host_identity::machine_id().to_owned();
-            let fp = utils::pki::bootstrap_pubkey_fingerprint(
-                &utils::pki::load_or_init_bootstrap_key(&pki_dir())
+            let fp = pki::bootstrap_pubkey_fingerprint(
+                &pki::load_or_init_bootstrap_key(&pki_dir())
                     .unwrap()
                     .verifying_key(),
             );
@@ -3837,10 +3691,10 @@ mod tests {
 
     fn bound_refresh(cn: &str, key: &ed25519_dalek::SigningKey, receiver: &str, now: i64) -> Value {
         let body = refresh_params(cn);
-        let env = utils::pki::sign_bound_envelope(
+        let env = pki::sign_bound_envelope(
             key,
             &body,
-            utils::pki::EnvelopeRoute {
+            pki::EnvelopeRoute {
                 method: MESH_REFRESH_CERT_METHOD,
                 sender: cn,
                 receiver,
@@ -3865,7 +3719,7 @@ mod tests {
     #[test]
     fn a_bound_refresh_cert_is_signed_once() {
         in_ca_home("bound-refresh.db", || {
-            utils::pki::init_mesh_ca(&pki_dir(), "24647a14a251e863cdf8dcee692f2915").unwrap();
+            pki::init_mesh_ca(&pki_dir(), "24647a14a251e863cdf8dcee692f2915").unwrap();
             system::host_identity::init(&pki_dir()).ok();
             let cn = utils::id::new();
             let key = member_key(&cn);
@@ -3885,7 +3739,7 @@ mod tests {
     #[test]
     fn a_refresh_cert_for_another_receiver_expired_tampered_or_unbound_is_refused() {
         in_ca_home("bound-refresh-refused.db", || {
-            utils::pki::init_mesh_ca(&pki_dir(), "24647a14a251e863cdf8dcee692f2915").unwrap();
+            pki::init_mesh_ca(&pki_dir(), "24647a14a251e863cdf8dcee692f2915").unwrap();
             system::host_identity::init(&pki_dir()).ok();
             let cn = utils::id::new();
             let key = member_key(&cn);
@@ -3894,7 +3748,7 @@ mod tests {
             let other = refresh(&cn, bound_refresh(&cn, &key, &utils::id::new(), now));
             assert!(other.contains(DENIED), "{other}");
             assert!(!other.contains("another receiver"), "{other}");
-            assert!(utils::pki::receiver_time_in(&other).is_some(), "{other}");
+            assert!(pki::receiver_time_in(&other).is_some(), "{other}");
             let expired = refresh(&cn, bound_refresh(&cn, &key, me, now - 3_600));
             assert!(expired.contains(DENIED), "{expired}");
             let mut tampered = bound_refresh(&cn, &key, me, now);
@@ -3914,7 +3768,7 @@ mod tests {
     #[test]
     fn unbound_refresh_follows_the_require_bound_switch() {
         in_ca_home("legacy-refresh.db", || {
-            utils::pki::init_mesh_ca(&pki_dir(), "24647a14a251e863cdf8dcee692f2915").unwrap();
+            pki::init_mesh_ca(&pki_dir(), "24647a14a251e863cdf8dcee692f2915").unwrap();
             system::host_identity::init(&pki_dir()).ok();
             let cn = utils::id::new();
             member_key(&cn);
@@ -3966,10 +3820,10 @@ mod tests {
                 "got: {err:#}"
             );
             assert!(
-                utils::pki::receiver_time_in(&format!("{err:#}")).is_some(),
+                pki::receiver_time_in(&format!("{err:#}")).is_some(),
                 "got: {err:#}"
             );
-            assert!(!utils::pki::has_mesh_ca_key(&pki));
+            assert!(!pki::has_mesh_ca_key(&pki));
         });
     }
 
@@ -4025,7 +3879,7 @@ mod tests {
             )
             .unwrap_err();
             assert!(format!("{err:#}").contains(DENIED), "got: {err:#}");
-            assert!(!utils::pki::has_mesh_ca_key(&pki));
+            assert!(!pki::has_mesh_ca_key(&pki));
         });
     }
 
@@ -4054,8 +3908,8 @@ mod tests {
             .unwrap_err();
             let err = format!("{err:#}");
             assert!(err.contains(DENIED), "got: {err}");
-            assert!(utils::pki::receiver_time_in(&err).is_some(), "got: {err}");
-            assert!(!utils::pki::has_mesh_ca_key(&pki));
+            assert!(pki::receiver_time_in(&err).is_some(), "got: {err}");
+            assert!(!pki::has_mesh_ca_key(&pki));
         });
     }
 
@@ -4078,7 +3932,7 @@ mod tests {
                 format!("{err:#}").contains("not a verified member"),
                 "got: {err:#}"
             );
-            assert!(!utils::pki::has_mesh_ca_key(&pki));
+            assert!(!pki::has_mesh_ca_key(&pki));
         });
     }
 
@@ -4107,7 +3961,7 @@ mod tests {
             )
             .unwrap_err();
             assert!(format!("{err:#}").contains(DENIED), "got: {err:#}");
-            assert!(!utils::pki::has_mesh_ca_key(&pki));
+            assert!(!pki::has_mesh_ca_key(&pki));
         });
     }
 
@@ -4119,8 +3973,8 @@ mod tests {
         db::with_thread_db_path(&dir.path().join("ca-state-ok.db"), || {
             let f = ca_fixture();
             let pki = pki_dir();
-            std::fs::create_dir_all(utils::pki::mesh_dir(&pki)).unwrap();
-            std::fs::write(utils::pki::mesh_ca_cert_path(&pki), &f.old_cert).unwrap();
+            std::fs::create_dir_all(pki::mesh_dir(&pki)).unwrap();
+            std::fs::write(pki::mesh_ca_cert_path(&pki), &f.old_cert).unwrap();
             let cn = utils::id::new();
             member_peer(&cn);
 
@@ -4131,7 +3985,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(
-                std::fs::read_to_string(utils::pki::mesh_ca_cert_path(&pki)).unwrap(),
+                std::fs::read_to_string(pki::mesh_ca_cert_path(&pki)).unwrap(),
                 f.new_cert
             );
         });
@@ -4146,8 +4000,8 @@ mod tests {
             let ours = ca_fixture();
             let attacker = ca_fixture();
             let pki = pki_dir();
-            std::fs::create_dir_all(utils::pki::mesh_dir(&pki)).unwrap();
-            std::fs::write(utils::pki::mesh_ca_cert_path(&pki), &ours.old_cert).unwrap();
+            std::fs::create_dir_all(pki::mesh_dir(&pki)).unwrap();
+            std::fs::write(pki::mesh_ca_cert_path(&pki), &ours.old_cert).unwrap();
             let cn = utils::id::new();
             member_peer(&cn);
 
@@ -4159,7 +4013,7 @@ mod tests {
             .unwrap_err();
             assert!(format!("{err:#}").contains(DENIED), "got: {err:#}");
             assert_eq!(
-                std::fs::read_to_string(utils::pki::mesh_ca_cert_path(&pki)).unwrap(),
+                std::fs::read_to_string(pki::mesh_ca_cert_path(&pki)).unwrap(),
                 ours.old_cert
             );
         });
@@ -4173,8 +4027,8 @@ mod tests {
         db::with_thread_db_path(&dir.path().join("ca-key-ok.db"), || {
             let f = ca_fixture();
             let pki = pki_dir();
-            std::fs::create_dir_all(utils::pki::mesh_dir(&pki)).unwrap();
-            std::fs::write(utils::pki::mesh_ca_cert_path(&pki), &f.new_cert).unwrap();
+            std::fs::create_dir_all(pki::mesh_dir(&pki)).unwrap();
+            std::fs::write(pki::mesh_ca_cert_path(&pki), &f.new_cert).unwrap();
             let cn = utils::id::new();
             member_peer(&cn);
 
@@ -4184,7 +4038,7 @@ mod tests {
                 &frame(&req_with_params(MESH_PUSH_CA_KEY_METHOD, params)),
             )
             .unwrap();
-            assert!(utils::pki::has_mesh_ca_key(&pki));
+            assert!(pki::has_mesh_ca_key(&pki));
             let params = signed_key_push(&cn, &f.new_cert, &f.new_key);
             let err = handle_push_ca_key(
                 &cn,
@@ -4202,8 +4056,8 @@ mod tests {
         let _guard = system::test_env::fresh_home();
         db::with_thread_db_path(&dir.path().join("ca-key-held.db"), || {
             let pki = pki_dir();
-            utils::pki::init_mesh_ca(&pki, "24647a14a251e863cdf8dcee692f2915").unwrap();
-            let (cert, key) = utils::pki::export_mesh_ca_keypair(&pki).unwrap();
+            pki::init_mesh_ca(&pki, "24647a14a251e863cdf8dcee692f2915").unwrap();
+            let (cert, key) = pki::export_mesh_ca_keypair(&pki).unwrap();
             let cn = utils::id::new();
             member_peer(&cn);
 
@@ -4215,7 +4069,7 @@ mod tests {
             .unwrap_err();
             assert!(format!("{err:#}").contains("already holds"), "got: {err:#}");
             assert_eq!(
-                std::fs::read_to_string(utils::pki::mesh_ca_key_path(&pki)).unwrap(),
+                std::fs::read_to_string(pki::mesh_ca_key_path(&pki)).unwrap(),
                 *key
             );
         });
@@ -4391,8 +4245,8 @@ mod tests {
         db::with_thread_db_path(&dir.path().join("ca-state-unreadable.db"), || {
             let f = ca_fixture();
             let pki = pki_dir();
-            std::fs::create_dir_all(utils::pki::mesh_ca_retired_path(&pki)).unwrap();
-            std::fs::write(utils::pki::mesh_ca_cert_path(&pki), &f.old_cert).unwrap();
+            std::fs::create_dir_all(pki::mesh_ca_retired_path(&pki)).unwrap();
+            std::fs::write(pki::mesh_ca_cert_path(&pki), &f.old_cert).unwrap();
             let cn = utils::id::new();
             member_peer(&cn);
 
@@ -4404,10 +4258,10 @@ mod tests {
             .unwrap_err();
             assert!(format!("{err:#}").contains("unreadable"), "got: {err:#}");
             assert_eq!(
-                std::fs::read_to_string(utils::pki::mesh_ca_cert_path(&pki)).unwrap(),
+                std::fs::read_to_string(pki::mesh_ca_cert_path(&pki)).unwrap(),
                 f.old_cert
             );
-            assert!(utils::pki::mesh_ca_retired_path(&pki).is_dir());
+            assert!(pki::mesh_ca_retired_path(&pki).is_dir());
         });
     }
 
@@ -4419,10 +4273,10 @@ mod tests {
         db::with_thread_db_path(&dir.path().join("ca-key-retired.db"), || {
             let f = ca_fixture();
             let pki = pki_dir();
-            std::fs::create_dir_all(utils::pki::mesh_dir(&pki)).unwrap();
-            std::fs::write(utils::pki::mesh_ca_cert_path(&pki), &f.old_cert).unwrap();
-            let fp = utils::pki::cert_fingerprint(&f.old_cert).unwrap();
-            std::fs::write(utils::pki::mesh_ca_retired_path(&pki), format!("{fp}\n")).unwrap();
+            std::fs::create_dir_all(pki::mesh_dir(&pki)).unwrap();
+            std::fs::write(pki::mesh_ca_cert_path(&pki), &f.old_cert).unwrap();
+            let fp = pki::cert_fingerprint(&f.old_cert).unwrap();
+            std::fs::write(pki::mesh_ca_retired_path(&pki), format!("{fp}\n")).unwrap();
             let cn = utils::id::new();
             member_peer(&cn);
 
@@ -4433,7 +4287,7 @@ mod tests {
             )
             .unwrap_err();
             assert!(format!("{err:#}").contains("retired"), "got: {err:#}");
-            assert!(!utils::pki::has_mesh_ca_key(&pki));
+            assert!(!pki::has_mesh_ca_key(&pki));
         });
     }
 }

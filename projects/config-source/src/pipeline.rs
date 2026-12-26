@@ -209,8 +209,8 @@ fn string_problems(key: &str, value: &ConfigJson, found: &mut Vec<String>) {
 }
 
 fn string_problem(key: &str, s: &str) -> Option<String> {
-    let is_ref = utils::secret::SecretRef::parse(s).is_ok() && !utils::scrub::is_secret_value(s);
-    if !s.is_empty() && !is_ref && utils::scrub::is_secret(key, s) {
+    let is_ref = utils::secret::SecretRef::parse(s).is_ok() && !scrub::is_secret_value(s);
+    if !s.is_empty() && !is_ref && scrub::is_secret(key, s) {
         return Some(format!(
             "`{key}` holds a secret value; declare a secret ref (a secret name) instead"
         ));

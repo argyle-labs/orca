@@ -1,6 +1,3 @@
-//! `system.refusal_detail` — the admin-only switch for whether authorization
-//! refusals carry their reason to the caller.
-
 use derive_tool::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -34,13 +31,13 @@ fn system_refusal_detail(
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<RefusalDetailOutput> {
     if let Some(enabled) = args.enabled {
-        if enabled && !utils::refusal::development_build() {
+        if enabled && !contract::refusal::development_build() {
             anyhow::bail!("refusal detail is only available in development builds");
         }
-        utils::refusal::set_detail(enabled)?;
+        contract::refusal::set_detail(enabled)?;
     }
     Ok(RefusalDetailOutput {
-        enabled: utils::refusal::detail_enabled(),
+        enabled: contract::refusal::detail_enabled(),
     })
 }
 

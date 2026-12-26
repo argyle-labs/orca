@@ -14,8 +14,6 @@ fn env_lock() -> MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// An isolated environment: holds the env lock and a fresh tempdir for the
-/// whole test. Drop releases the lock (and removes the tempdir).
 pub(crate) struct IsolatedEnv {
     _guard: MutexGuard<'static, ()>,
     _dir: tempfile::TempDir,
@@ -65,15 +63,10 @@ pub(crate) fn with_isolated_env() -> anyhow::Result<IsolatedEnv> {
     })
 }
 
-/// Mint a real bearer token of the given role directly in the isolated DB and
-/// return its plaintext. The stored row is `sha256(plaintext)` exactly as the
-/// `auth.token.create` tool would write — so the bearer auth path
-/// (`try_token_auth` → `find_by_hash`) is genuinely exercised.
 pub(crate) fn mint_token(env: &IsolatedEnv, role: &str) -> anyhow::Result<String> {
     mint_token_with(env, role, false)
 }
 
-/// [`mint_token`] with the `can_mutate` opt-in set as given.
 pub(crate) fn mint_token_with(
     env: &IsolatedEnv,
     role: &str,
@@ -85,8 +78,6 @@ pub(crate) fn mint_token_with(
     );
     let conn = db::with_thread_db_path(&env.db_path, db::open_default)?;
     let mut raw = [0u8; 16];
-    // Deterministic-enough uniqueness without pulling `rand`: derive from a
-    // fresh uuid so parallel mints never collide.
     let unique = utils::id::new();
     let seed = unique.as_bytes();
     for (i, b) in raw.iter_mut().enumerate() {
@@ -96,8 +87,6 @@ pub(crate) fn mint_token_with(
     let hash = utils::hash::sha256_hex(plaintext.as_bytes());
     let id = utils::id::new();
     let now = utils::time::now_rfc3339();
-    // An unbound token is refused every role-gated tool, so bind it to a user
-    // whose role does not cap the token's.
     let user_id = utils::id::new();
     identities::users::insert(
         &conn,
@@ -125,7 +114,6 @@ pub(crate) fn mint_token_with(
     Ok(plaintext)
 }
 
-/// Admin-role token convenience wrapper.
 pub(crate) fn mint_admin_token(env: &IsolatedEnv) -> anyhow::Result<String> {
     mint_token(env, "admin")
 }

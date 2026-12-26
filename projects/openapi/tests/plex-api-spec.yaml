@@ -11104,10 +11104,7 @@ paths:
           description: MPD file (see ISO/IEC 23009-1:2022), m3u8 file (see RFC 8216), or binary http stream
           content:
             application/vnd.apple.mpegurl:
-              example: |
-                #EXTM3U
-                #EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=3538000,RESOLUTION=1280x720,FRAME-RATE=60.000000
-                session/32635662-0d05-4acd-8f72-512cc64396d4/base/index.m3u8
+              example: "#EXTM3U\n#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=3538000,RESOLUTION=1280x720,FRAME-RATE=60.000000\nsession/32635662-0d05-4acd-8f72-512cc64396d4/base/index.m3u8\n"
             text/html:
               example: |
                 <?xml version="1.0" encoding="utf-8"?>

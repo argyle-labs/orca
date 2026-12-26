@@ -1,31 +1,3 @@
-//! `identity.privilege.audit` — who can escalate on this host, and how.
-//!
-//! Answers the question nothing in orca could answer before: *"who can become
-//! root here, via what, and would removing a rule lock the operator out?"*
-//!
-//! Filed as orca#681 after a retired `halvor` footprint was removed from
-//! surfaced, none of which were visible from any orca surface:
-//!
-//! - **dangling grants** — `svc` held `NOPASSWD` on three absolute paths, two of
-//!   which existed on no host at all. A `NOPASSWD` rule naming a non-existent
-//!   path is a standing escalation: whoever can create that path gets root.
-//! - **sole grants** — `skey ALL=(ALL) NOPASSWD: ALL` lived *only* inside the
-//!   retired file, and no group rule (`%sudo`/`%wheel`) granted it anywhere, so
-//!   deleting that file would have locked the operator out of four hosts. That
-//!   had to be found by reading the file by hand.
-//! - **two privilege systems** — Debian hosts use `sudoers.d`, Alpine hosts also
-//!   carry `doas.conf`. Both had to be audited separately.
-//!
-//! Read-only and side-effect free: pure filesystem parsing, no DB, no writes, so
-//! it is safe to run anywhere at any time. Peer-dispatchable, so
-//! `orca identity privilege audit --peer <host>` reports that host's own state
-//! (the handler runs there).
-//!
-//! **Coverage is honest about privilege.** `/etc/sudoers*` is typically
-//! `0440 root:root` and the daemon does not necessarily run as root, so files it
-//! cannot read are reported in `unreadable` rather than silently skipped — a
-//! partial audit must never read as a clean one.
-
 use derive_tool::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -104,19 +76,15 @@ pub struct IdentityPrivilegeAuditArgs {
     pub root: Option<String>,
 }
 
-/// Strip a trailing comment and surrounding whitespace.
 fn strip_comment(line: &str) -> &str {
     line.split('#').next().unwrap_or("").trim()
 }
 
-/// Parse one sudoers rule line. Returns `None` for anything that is not a
-/// user/group specification (`Defaults`, `#includedir`, aliases, blanks).
 fn parse_sudoers_line(raw: &str) -> Option<(String, bool, bool, Vec<String>)> {
     let line = strip_comment(raw);
     if line.is_empty() || line.starts_with("Defaults") || line.starts_with('@') {
         return None;
     }
-    // Alias definitions (`User_Alias FOO = ...`) are not grants.
     for alias in ["User_Alias", "Runas_Alias", "Host_Alias", "Cmnd_Alias"] {
         if line.starts_with(alias) {
             return None;
@@ -129,7 +97,6 @@ fn parse_sudoers_line(raw: &str) -> Option<(String, bool, bool, Vec<String>)> {
     }
     let is_group = principal.starts_with('%') || principal.starts_with('+');
 
-    // Drop a leading `(runas)` spec, then any tags, leaving the command list.
     let mut rest = right.trim();
     if rest.starts_with('(') {
         rest = rest.split_once(')')?.1.trim();
@@ -168,8 +135,6 @@ fn parse_sudoers_line(raw: &str) -> Option<(String, bool, bool, Vec<String>)> {
     Some((principal, is_group, nopasswd, commands))
 }
 
-/// Parse one `doas.conf` rule: `permit|deny [nopass|persist|keepenv] <ident>
-/// [as <user>] [cmd <command> [args ...]]`.
 fn parse_doas_line(raw: &str) -> Option<(String, bool, bool, Vec<String>)> {
     let line = strip_comment(raw);
     if line.is_empty() {
@@ -178,7 +143,7 @@ fn parse_doas_line(raw: &str) -> Option<(String, bool, bool, Vec<String>)> {
     let mut it = line.split_whitespace();
     let action = it.next()?;
     if action != "permit" {
-        return None; // `deny` grants nothing.
+        return None;
     }
     let mut nopasswd = false;
     let mut principal: Option<String> = None;
@@ -204,7 +169,6 @@ fn parse_doas_line(raw: &str) -> Option<(String, bool, bool, Vec<String>)> {
     Some((principal, is_group, nopasswd, commands))
 }
 
-/// Collect the sudoers/doas files to inspect, in a stable order.
 fn candidate_files(root: &Path) -> Vec<PathBuf> {
     let mut out = vec![root.join("etc/sudoers")];
     let dir = root.join("etc/sudoers.d");
@@ -214,7 +178,6 @@ fn candidate_files(root: &Path) -> Vec<PathBuf> {
             .map(|e| e.path())
             .filter(|p| p.is_file())
             .filter(|p| {
-                // sudo itself ignores backup/temp names.
                 p.file_name()
                     .and_then(|n| n.to_str())
                     .is_some_and(|n| !n.ends_with('~') && !n.contains(".bak") && !n.contains('.'))
@@ -227,14 +190,13 @@ fn candidate_files(root: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Does a granted command refer to an absolute path that is absent?
 fn is_dangling(root: &Path, cmd: &str) -> bool {
     let bare = cmd.split_whitespace().next().unwrap_or(cmd);
     if !bare.starts_with('/') {
-        return false; // `ALL`, aliases and relative forms are not path claims.
+        return false;
     }
     if bare.contains('*') || bare.contains('?') {
-        return false; // globs may legitimately match nothing right now.
+        return false;
     }
     let joined = root.join(bare.trim_start_matches('/'));
     !joined.exists()
@@ -528,7 +490,6 @@ mod tests {
         assert!(parse_doas_line("deny svc").is_none());
     }
 
-    /// file holding the operator's ONLY grant plus dangling `svc` rules.
     #[test]
     fn reproduces_the_halvor_finding() {
         let tmp = std::env::temp_dir().join(format!("orca-priv-audit-{}", std::process::id()));
@@ -548,10 +509,8 @@ mod tests {
 
         let audit = audit_root(&tmp, "fixture".into());
 
-        // 4 grants parsed; the `Defaults:` line is not one.
         assert_eq!(audit.rules.len(), 4);
 
-        // Both absent paths flagged high; the present `pct` is not flagged.
         let dangling: Vec<_> = audit
             .findings
             .iter()
@@ -568,7 +527,6 @@ mod tests {
             "an existing target must not be reported as dangling"
         );
 
-        // skey's single rule is the lockout tripwire; svc has 3 rules, so it is not.
         let sole: Vec<_> = audit
             .findings
             .iter()
@@ -577,15 +535,12 @@ mod tests {
         assert_eq!(sole.len(), 1);
         assert_eq!(sole[0].principal, "skey");
 
-        // No %sudo/%wheel rule here, which is what made skey's rule load-bearing.
         assert!(audit.findings.iter().any(|f| f.kind == "no_group_grant"));
         assert!(audit.complete);
 
         std::fs::remove_dir_all(&tmp).ok();
     }
 
-    /// `root ALL=(ALL:ALL) ALL` in /etc/sudoers must not produce a sole-grant
-    /// finding — root cannot be locked out of its own privilege. Caught when the
     #[test]
     fn root_is_never_a_sole_grant_finding() {
         let tmp = std::env::temp_dir().join(format!("orca-priv-root-{}", std::process::id()));

@@ -51,8 +51,6 @@ pub fn work() -> Vec<String> {
         .collect()
 }
 
-/// Brief orca activity, such as a peer's call, that restarts the idle clock
-/// without holding an inhibitor.
 pub fn touch() {
     LAST_ACTIVITY_UNIX.fetch_max(utils::time::now().unix_seconds(), Ordering::Relaxed);
 }
@@ -72,18 +70,12 @@ pub fn inhibitor_reason(work: &[String]) -> Option<String> {
 }
 
 pub const MESH_KEEP_AWAKE_METHOD: &str = "mesh/keep-awake";
-/// A lease the holder stops renewing lapses after this, so a crashed caller
-/// cannot keep the member awake forever.
 pub const LEASE_TTL: Duration = Duration::from_mins(2);
-/// A peer keeps this member awake for one kind of work at most this long in a
-/// stretch, however many leases it takes in turn.
 pub const LEASE_MAX_LIFETIME: Duration = Duration::from_hours(6);
 pub const LEASE_COOLDOWN: Duration = Duration::from_mins(30);
 const MAX_LEASES_PER_PEER: usize = 32;
 pub const MAX_LEASE_ID_LEN: usize = 64;
 
-/// A peer's request to keep this member awake while it works here, renewed
-/// before [`LEASE_TTL`] and released when the work ends.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LeaseParams {
@@ -122,8 +114,6 @@ fn leases() -> &'static LeaseTable {
     LEASES.get_or_init(LeaseTable::default)
 }
 
-/// Take, renew or release a peer's lease. Only work this member's own
-/// `wakeFor` policy names can hold it awake.
 pub fn apply_lease(peer_id: &str, params: &LeaseParams, wake_for: &[String]) -> anyhow::Result<()> {
     leases().apply(peer_id, params, wake_for)
 }
@@ -207,8 +197,6 @@ impl LeaseTable {
     }
 }
 
-/// One task per member drops leases past their deadline and exits once none
-/// are held.
 async fn sweep_lapsed_leases(leases: LeaseTable) {
     loop {
         let next = {
@@ -238,8 +226,6 @@ pub struct Held {
     _inhibitor: Inhibitor,
 }
 
-/// Bring the held inhibitor in line with the current work. A new one is taken
-/// before the old one drops, so the machine is never briefly free to sleep.
 pub async fn reconcile(
     provider: &dyn PowerProvider,
     held: Option<Held>,

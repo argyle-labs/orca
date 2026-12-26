@@ -26,8 +26,6 @@ fn namespace(tool: &str) -> &str {
     tool.split('.').next().unwrap_or(tool)
 }
 
-/// Whether `steps` may be kept for `tool`: the retry is `tool` itself, and the
-/// check and every saved value belong to `tool`'s plugin.
 #[must_use]
 pub fn admissible(tool: &str, steps: &ManualSteps) -> bool {
     let Some(c) = &steps.completion else {
@@ -51,7 +49,6 @@ pub fn admissible(tool: &str, steps: &ManualSteps) -> bool {
             .all(|i| i.arg.is_none() || c.retry.is_some())
 }
 
-/// A check only reads: it is neither a data mutation nor execute-gated.
 fn read_only(tool: &str) -> bool {
     !dispatch::tool_roles::is_data_mutation(tool)
         && !dispatch::tool_roles::plugin_execute_gated(tool)
@@ -95,8 +92,6 @@ fn raise(
     }
 }
 
-/// Keep `steps` for `tool` and stamp the id, or strip a completion that
-/// reaches outside the tool so nobody acts on it.
 fn keep(
     tool: &str,
     caller: Option<&CallerIdentity>,
@@ -142,9 +137,6 @@ impl dispatch::ActionSink for DbActionSink {
     }
 }
 
-/// Persist follow-up steps found under `actionRequired` and stamp their id.
-/// A unit item carries them inside its JSON `payload` string. For an
-/// api-surface op (`core_only`) only steps core built count.
 fn stamp_follow_up(
     tool: &str,
     caller: Option<&CallerIdentity>,
@@ -171,8 +163,6 @@ fn stamp_follow_up(
 pub fn install_sink() {
     dispatch::set_action_sink(Box::new(DbActionSink));
 }
-
-// ── action.list ──────────────────────────────────────────────────────────────
 
 #[derive::orca_struct(args)]
 #[serde(rename_all = "camelCase", default)]
@@ -212,8 +202,6 @@ fn action_list(args: ActionListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result
         items: db::action_items::list(&conn, state)?,
     })
 }
-
-// ── action.complete ──────────────────────────────────────────────────────────
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -271,8 +259,6 @@ fn path_present(v: &JsonRpcValue, path: &str) -> bool {
         .is_some()
 }
 
-/// The values the item asks for, each from the plain or secret set its input
-/// names. Errors on a missing value or one passed in the wrong set.
 pub fn collect_values(
     steps: &ManualSteps,
     plain: &Map<String, JsonRpcValue>,
@@ -308,9 +294,6 @@ pub fn collect_values(
         .collect()
 }
 
-/// The retry arguments: the stored call plus every passed-back value bound to
-/// an argument. A value may only fill an argument the stored call left out,
-/// and never one that routes the call.
 pub fn retry_args(
     steps: &ManualSteps,
     values: &Map<String, JsonRpcValue>,
@@ -362,11 +345,8 @@ fn save_values(
     Ok(())
 }
 
-/// Plain values shorter than this are not redacted from text: they would
-/// mangle ordinary words without hiding anything. Secrets are always redacted.
 const MIN_REDACTED_LEN: usize = 4;
 
-/// RFC 3986 percent-encoding: everything but unreserved characters.
 fn rfc3986(v: &str) -> String {
     v.bytes()
         .map(|b| match b {
@@ -378,7 +358,6 @@ fn rfc3986(v: &str) -> String {
         .collect()
 }
 
-/// `text` with every match of `needle` replaced by `***`, ASCII case ignored.
 fn replace_ci(text: &str, needle: &str) -> String {
     if needle.is_empty() {
         return text.to_owned();
@@ -409,8 +388,6 @@ fn written_forms(v: &str) -> Vec<(String, bool)> {
     ]
 }
 
-/// `text` with every passed-back value replaced by `***`, as written, JSON
-/// escaped or percent-encoded (form or RFC 3986, hex digits in any case).
 pub fn redact(
     text: &str,
     plain: &Map<String, JsonRpcValue>,
@@ -434,8 +411,6 @@ pub fn redact(
         })
 }
 
-/// Who may complete an item: the caller who made the blocked call, or an
-/// owner-level (super-admin) caller.
 fn authorize_completer(item: &ActionItem, caller: Option<&CallerIdentity>) -> anyhow::Result<()> {
     let Some(caller) = caller else {
         return Err(OrcaError::forbidden("completing an action item needs a caller").into());
@@ -451,8 +426,6 @@ fn authorize_completer(item: &ActionItem, caller: Option<&CallerIdentity>) -> an
     .into())
 }
 
-/// The completing caller holds at least the role of whoever made the blocked
-/// call, and that role is enough for the retried tool.
 fn authorize_retry(item: &ActionItem, caller: Option<&CallerIdentity>) -> anyhow::Result<()> {
     let Some(retry) = item
         .steps
@@ -580,8 +553,6 @@ async fn action_complete(
     }
 }
 
-/// Return a claimed item to pending with `outcome`; a failure here is logged,
-/// and `action.dismiss` still clears a stuck claim.
 fn release(conn: &db::Conn, id: &str, outcome: &str) {
     if let Err(e) = db::action_items::transition(
         conn,
@@ -593,8 +564,6 @@ fn release(conn: &db::Conn, id: &str, outcome: &str) {
         tracing::error!(id, error = %e, "could not release action item claim");
     }
 }
-
-// ── action.dismiss ───────────────────────────────────────────────────────────
 
 #[derive(Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

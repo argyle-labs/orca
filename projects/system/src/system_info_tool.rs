@@ -1,17 +1,3 @@
-//! On-demand host-facts endpoints split out of `system.detail`.
-//!
-//! `system.detail` is the LEAN install/state/config snapshot (plus lean
-//! topology facts) that the mesh roster and topology views fetch and keep warm.
-//! The FAT host snapshot — hardware, per-process CPU, network interfaces, GPUs,
-//! filesystem capacity, and the metrics history ring — lives here on
-//! `system.info.detail`, fetched on demand and peer-dispatchable, so it is
-//! never embedded in the mesh-traversed roster and never dialed on a read path.
-//!
-//! The one growing list on the fat report — `claims` (VMs/containers a host
-//! runs) — is paginated on its own `system.info.claims.list` verb, mirroring
-//! `system.list` / `containers.list`. Bounded lists (`top_processes`,
-//! `interfaces`, `gpus`) stay inline. Time-series stays on `system.history`.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

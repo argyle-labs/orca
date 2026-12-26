@@ -1,6 +1,3 @@
-//! Auth domain — credentials, PKI, secrets. Each module contains the tool
-//! defs + the service trait its bodies dispatch through.
-
 pub mod accounts;
 pub mod api_tokens;
 pub mod auth;

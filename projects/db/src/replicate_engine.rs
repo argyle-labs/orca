@@ -14,33 +14,23 @@ pub struct TransportPeer {
     pub peer_id: String,
     pub hostname: String,
     pub addr: String,
-    /// `None` means the engine will skip this peer (no way to authenticate).
     pub pinned_fp: Option<String>,
 }
 
 #[async_trait]
 pub trait ReplicationTransport: Send + Sync + 'static {
-    /// All paired non-departed peers (excluding self).
     async fn list_peers(&self) -> Result<Vec<TransportPeer>>;
-    /// Push our local bundle to a peer; returns rows merged remotely. The
-    /// transport signs internally before sending.
     async fn push(
         &self,
         peer: &TransportPeer,
         bundle: &BTreeMap<String, ReplicaJson>,
     ) -> Result<usize>;
-    /// Fetch and verify a peer's bundle. Engine just merges the result.
     async fn fetch(&self, peer: &TransportPeer) -> Result<BTreeMap<String, ReplicaJson>>;
-    /// Fetch a peer's per-entity content roots (cheap divergence check).
-    /// Returns `entity_name -> hex sha256 of canonical row serialization`.
     async fn fetch_roots(&self, peer: &TransportPeer) -> Result<BTreeMap<String, String>>;
 }
 
 static TRANSPORT: OnceLock<Arc<dyn ReplicationTransport>> = OnceLock::new();
 
-/// Install the transport. Called once at daemon boot, before [`spawn`]. Late
-/// callers are ignored (returns Err) — the first registration wins so tests
-/// can't accidentally clobber a real transport.
 pub fn register(transport: Arc<dyn ReplicationTransport>) -> Result<()> {
     TRANSPORT
         .set(transport)
@@ -73,19 +63,12 @@ const PULL_INTERVAL: Duration = Duration::from_secs(30);
 const INITIAL_DELAY: Duration = Duration::from_secs(3);
 const PUSH_COALESCE_WINDOW: Duration = Duration::from_millis(50);
 
-/// Divergence backoff bounds (poison-row storms). Arms when a peer we *can* reach
-/// keeps failing to converge after a fetch+merge (a poison row — a UNIQUE clash,
-/// a key mismatch — keeps an entity's root mismatched), so we don't re-fetch its
-/// whole bundle every tick. Reachability (connect/transport failure) is a
-/// separate concern — the shared `utils::reachability` gate in [`sync_now`].
 const STUCK_BACKOFF_BASE: Duration = Duration::from_secs(30);
 const STUCK_BACKOFF_MAX: Duration = Duration::from_mins(10);
 
 #[derive(Clone, Copy)]
 struct BackoffState {
-    /// Skip pulling from this peer until this instant.
     until: Instant,
-    /// Consecutive failed attempts (drives exponential growth).
     streak: u32,
 }
 
@@ -95,7 +78,6 @@ fn peer_backoff() -> &'static std::sync::Mutex<std::collections::HashMap<String,
     BACKOFF.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
-/// Clear a peer's divergence backoff — it converged, so resume normal cadence.
 fn clear_backoff(peer_id: &str) {
     peer_backoff()
         .lock()
@@ -103,10 +85,6 @@ fn clear_backoff(peer_id: &str) {
         .remove(peer_id);
 }
 
-/// Record a failed convergence attempt and return `(delay applied,
-/// is_first_failure)`. The `is_first_failure` flag lets the caller log the state
-/// transition once (warn) and stay quiet (debug) for the repeats, instead of one
-/// warn per tick.
 fn bump_backoff(peer_id: &str, now: Instant) -> (Duration, bool) {
     let mut map = peer_backoff()
         .lock()
@@ -125,7 +103,6 @@ fn bump_backoff(peer_id: &str, now: Instant) -> (Duration, bool) {
     (delay, first)
 }
 
-/// Remaining divergence backoff for a peer, if a window is still in effect.
 fn backoff_remaining(peer_id: &str, now: Instant) -> Option<Duration> {
     let map = peer_backoff()
         .lock()
@@ -135,9 +112,6 @@ fn backoff_remaining(peer_id: &str, now: Instant) -> Option<Duration> {
         .map(|s| s.until - now)
 }
 
-/// Spawn background tasks: push-on-write listener, periodic pull tick, and a
-/// one-shot boot push (anti-entropy — peer state propagates as soon as we
-/// come back online). No-op if no transport is registered.
 #[derive(Debug)]
 pub struct EngineTasks {
     pub pull: tokio::task::JoinHandle<()>,
@@ -157,9 +131,6 @@ pub fn spawn() -> Option<EngineTasks> {
     Some(EngineTasks { pull, push, boot })
 }
 
-/// Send our current state to every paired peer once at boot. Covers the
-/// "this host was offline and now it's back" case — peers learn our latest
-/// rows without waiting for the next origin write.
 async fn boot_anti_entropy() {
     let shutdown = utils::shutdown::token();
     tokio::select! {
@@ -290,8 +261,8 @@ fn gate_skip_reason(p: &TransportPeer, forced: bool, started: Instant) -> Option
     if p.pinned_fp.is_none() {
         return Some("no pinned bootstrap pubkey_fp".into());
     }
-    if !forced && !utils::reachability::should_dial(&p.peer_id, started) {
-        let retry = utils::reachability::reachability(&p.peer_id).map_or("unreachable", |s| {
+    if !forced && !crate::reachability::should_dial(&p.peer_id, started) {
+        let retry = crate::reachability::reachability(&p.peer_id).map_or("unreachable", |s| {
             if s.dormant() {
                 "dormant"
             } else {
@@ -315,8 +286,8 @@ fn unreachable_outcome(
     if forced {
         return SyncOutcome::Failed(format!("fetch_roots: {e:#}"));
     }
-    let _outcome = utils::reachability::record_probe(&p.peer_id, false, started);
-    let fails = utils::reachability::reachability(&p.peer_id).map_or(1, |s| s.consecutive_failures);
+    let _outcome = crate::reachability::record_probe(&p.peer_id, false, started);
+    let fails = crate::reachability::reachability(&p.peer_id).map_or(1, |s| s.consecutive_failures);
     if fails <= 1 {
         warn!(
             "[replicate.pull] {} unreachable ({e:#}) — backing off",
@@ -362,8 +333,8 @@ async fn sync_peer(
         Ok(r) => r,
         Err(e) => return Ok(unreachable_outcome(p, forced, started, &e)),
     };
-    if utils::reachability::record_probe(&p.peer_id, true, started).became_reachable {
-        utils::reachability::notify_reachable(&p.peer_id);
+    if crate::reachability::record_probe(&p.peer_id, true, started).became_reachable {
+        crate::reachability::notify_reachable(&p.peer_id);
     }
     if *local_roots == remote_roots {
         clear_backoff(&p.peer_id);
@@ -405,11 +376,8 @@ fn note_divergence(p: &TransportPeer, started: Instant) {
     }
 }
 
-/// Push the current local bundle to every paired peer in parallel.
 pub async fn push_now() -> Result<()> {
     let Some(t) = transport() else { return Ok(()) };
-    // Share one bundle across all peer pushes instead of cloning the whole
-    // export per peer — the export can be large on write-heavy hosts.
     let bundle = Arc::new(crate::pool::with_pooled_or_open(
         crate::replicate::export_all,
     )?);
@@ -420,21 +388,12 @@ pub async fn push_now() -> Result<()> {
         if p.pinned_fp.is_none() {
             continue;
         }
-        // Reachability gate (shared authority, mirrors sync_now). Without it the
-        // automatic push fans out to every peer on each local write — including a
-        // permanently-offline one (e.g. a sleeping edge node) — rebuilding TLS
-        // state per failed dial. That busy-retry is the #386 churn / RSS climb.
-        // A recovered peer is caught up by the periodic sync_now mutual-push.
-        if !utils::reachability::should_dial(&p.peer_id, now) {
+        if !crate::reachability::should_dial(&p.peer_id, now) {
             continue;
         }
         let t = Arc::clone(&t);
         let bundle = Arc::clone(&bundle);
         handles.push(tokio::spawn(async move {
-            // Record the push outcome in the shared reachability table so a
-            // push-only peer (one we never pull/sync from) still accrues its
-            // failure streak. Without this, should_dial's gate above never fires
-            // for such a peer and every local write re-dials the dead node (#490).
             let ok = match t.push(&p, bundle.as_ref()).await {
                 Ok(n) => {
                     debug!("[replicate.push] {} accepted {n} row(s)", p.hostname);
@@ -445,7 +404,7 @@ pub async fn push_now() -> Result<()> {
                     false
                 }
             };
-            let _outcome = utils::reachability::record_probe(&p.peer_id, ok, now);
+            let _outcome = crate::reachability::record_probe(&p.peer_id, ok, now);
         }));
     }
     for h in handles {
@@ -467,8 +426,6 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
-    /// In-memory transport stand-in. Mutable inner state so each test can
-    /// reconfigure between calls without re-installing the global slot.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum FakeOp {
         FetchRoots,
@@ -548,10 +505,6 @@ mod tests {
         }
     }
 
-    // Engine reads transport via a process-global OnceLock. Tests install a
-    // forwarding shim once; each test swaps the active FakeTransport into a
-    // Mutex slot that the shim reads from. The shim is registered on first
-    // use and stays for the process lifetime — clean enough for unit tests.
     fn current_slot() -> &'static Mutex<Option<Arc<FakeTransport>>> {
         static SLOT: OnceLock<Mutex<Option<Arc<FakeTransport>>>> = OnceLock::new();
         SLOT.get_or_init(|| Mutex::new(None))
@@ -607,10 +560,6 @@ mod tests {
         }
     }
 
-    /// Register the test Shim engine exactly once. `register` errors when an
-    /// engine is already installed; that's the expected path on the 2nd+
-    /// engine test in this module. Guarding with `Once` ensures the first
-    /// register panics on real failures and later calls are no-ops.
     fn install_shim_once() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
@@ -618,13 +567,6 @@ mod tests {
         });
     }
 
-    /// Process-wide serializer for engine tests. The `Shim` reads transport
-    /// state through a single global slot, so two tests running in parallel
-    /// would trample each other (one sets `Some(fake_a)` mid-await while the
-    /// other expects `Some(fake_b)`). Each engine test acquires this for the
-    /// duration of its body. `tokio::sync::Mutex` lets us hold it across
-    /// `.await` points; poison recovery isn't needed since panics simply
-    /// drop the guard.
     fn engine_test_lock() -> &'static tokio::sync::Mutex<()> {
         static L: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
         L.get_or_init(|| tokio::sync::Mutex::new(()))
@@ -637,15 +579,11 @@ mod tests {
     {
         let _guard = engine_test_lock().lock().await;
         install_shim_once();
-        // Backoff state is process-global and keyed by peer_id, which tests
-        // reuse ("alpha", …). Clear it so each test starts from a clean slate:
-        // the local divergence backoff and the shared reachability table both.
         peer_backoff()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clear();
-        utils::reachability::retain_only(&std::collections::HashSet::new());
-        // Recover from any prior-test panic that left the slot Mutex poisoned.
+        crate::reachability::retain_only(&std::collections::HashSet::new());
         let slot = current_slot();
         {
             let mut g = slot
@@ -711,8 +649,6 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn sync_now_merges_and_mutual_pushes_on_divergence() {
-        // Remote has a row our local doesn't — roots differ, we fetch, merge,
-        // then push back.
         let donor = crate::testing::test_conn().unwrap();
         crate::testing::fx_insert(&donor, "u1", "scott", "h", "2026-01-01T00:00:00Z");
         let remote_bundle = crate::replicate::export_all(&donor).unwrap();
@@ -764,15 +700,11 @@ mod tests {
             ..Default::default()
         });
         with_engine(fake, |f| async move {
-            // An operator force-refresh (`orca system mesh update --action sync --peer alpha`) surfaces the error.
             let forced = sync_now(Some("alpha")).await.unwrap();
             assert_eq!(forced.len(), 1);
             assert_eq!(forced[0].status, "error");
             assert!(forced[0].error.as_ref().unwrap().contains("fetch_roots"));
 
-            // The background tick (no filter) does NOT re-error every tick: it
-            // arms the reachability backoff and reports a skip so a dead peer
-            // stops being re-dialed. (The forced call above didn't arm backoff.)
             let first = sync_now(None).await.unwrap();
             assert_eq!(first.len(), 1);
             assert_eq!(first[0].status, "skipped");
@@ -785,8 +717,6 @@ mod tests {
                     .contains("unreachable")
             );
 
-            // The very next tick is now inside the backoff window → still skipped,
-            // short-circuited before any dial (fetch_roots not called again).
             let second = sync_now(None).await.unwrap();
             assert_eq!(second[0].status, "skipped");
             assert!(
@@ -797,8 +727,6 @@ mod tests {
                     .contains("unreachable")
             );
             f.snapshot(|i| {
-                // forced call + first background tick each dialed once; the
-                // in-backoff second tick short-circuits without dialing.
                 assert_eq!(
                     i.fetch_roots_calls, 2,
                     "the in-backoff tick must not re-dial fetch_roots"
@@ -833,7 +761,7 @@ mod tests {
         let fake = FakeTransport::with(FakeInner {
             peers: vec![
                 peer("alpha", Some("fp")),
-                peer("beta", None), // no fp -> skipped
+                peer("beta", None),
                 peer("gamma", Some("fp")),
             ],
             ..Default::default()
@@ -849,26 +777,17 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn push_now_skips_peer_in_reachability_backoff() {
-        // A peer that just failed a probe is in Backoff (retry window in the
-        // future), so should_dial() is false and the automatic push must skip it
-        // — the #386 fix (an offline edge peer no longer gets a push, and a TLS
-        // dial, on every local write). A never-probed peer stays pushable.
-        // nextest runs each test in its own process, so the global reachability
-        // table is isolated here.
         let fake = FakeTransport::with(FakeInner {
             peers: vec![peer("alive", Some("fp")), peer("dead", Some("fp"))],
             ..Default::default()
         });
         with_engine(fake, |f| async move {
-            // Drive the state INSIDE the body — with_engine clears the shared
-            // reachability table at setup. Five failures graduate "dead" to
-            // Dormant (unambiguously not dial-eligible); "alive" stays untouched.
             let now = Instant::now();
             for _ in 0..5 {
-                let _outcome = utils::reachability::record_probe("dead", false, now);
+                let _outcome = crate::reachability::record_probe("dead", false, now);
             }
             assert!(
-                !utils::reachability::should_dial("dead", now),
+                !crate::reachability::should_dial("dead", now),
                 "precondition: dormant peer must not be dial-eligible"
             );
             push_now().await.unwrap();
@@ -884,41 +803,27 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn push_now_records_failure_and_stops_dialing_push_only_peer() {
-        // A push-only peer (we never pull/sync from it) that fails must still
-        // accrue its reachability streak from push_now alone, so the should_dial
-        // gate suppresses it instead of re-dialing on every local write (#490).
-        // Pre-fix, push_now only logged the error and never called record_probe,
-        // so a fresh push-only peer stayed forever dial-eligible. push_err makes
-        // every push fail. (Driving to Dormant needs time to advance past the
-        // backoff window, which push_now can't do with real Instants, so we
-        // assert the recorded transition — the load-bearing invariant.)
         let fake = FakeTransport::with(FakeInner {
             peers: vec![peer("edge", Some("fp"))],
             failing: vec![FakeOp::Push],
             ..Default::default()
         });
         with_engine(fake, |f| async move {
-            // Seed INSIDE the body — with_engine clears the shared table at setup.
-            // A fresh, never-probed peer is dial-eligible.
             assert!(
-                utils::reachability::should_dial("edge", Instant::now()),
+                crate::reachability::should_dial("edge", Instant::now()),
                 "precondition: a fresh push-only peer is dialable"
             );
-            // One failing push_now must attempt the peer once and record the miss.
             push_now().await.unwrap();
             assert_eq!(
                 f.snapshot(|i| i.push_log.clone()),
                 vec!["edge".to_owned()],
                 "the failing push must have attempted the peer"
             );
-            // The recorded failure armed Backoff, so within its window the gate
-            // now suppresses the peer — proving push_now called record_probe.
             let later = Instant::now() + Duration::from_secs(1);
             assert!(
-                !utils::reachability::should_dial("edge", later),
+                !crate::reachability::should_dial("edge", later),
                 "push_now must record the failure so the reachability gate fires"
             );
-            // A subsequent push_now inside the backoff window skips the peer.
             push_now().await.unwrap();
             assert_eq!(
                 f.snapshot(|i| i.push_log.len()),
@@ -968,23 +873,19 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn sync_now_backs_off_peer_that_never_converges() {
-        // Peer advertises a root we can't reach (its bundle is empty, so our
-        // merge lands nothing and we stay diverged) — the poison-row shape.
         let mut diverged = BTreeMap::new();
         diverged.insert("replica_fixture".to_owned(), "deadbeef".to_owned());
         let fake = FakeTransport::with(FakeInner {
             peers: vec![peer("stuck-peer", Some("fp"))],
             remote_roots: diverged.clone(),
-            remote_bundle: BTreeMap::new(), // merges 0 rows → never converges
+            remote_bundle: BTreeMap::new(),
             ..Default::default()
         });
         with_engine(fake, |f| async move {
-            // First tick: fetch_roots + fetch + merge(0), still diverged → backoff.
             let r1 = sync_now(None).await.unwrap();
             assert_eq!(r1[0].status, "in_sync", "empty bundle merges 0 rows");
             f.snapshot(|i| assert_eq!(i.fetch_roots_calls, 1));
 
-            // Second tick: peer is backed off → skipped BEFORE any round-trip.
             let r2 = sync_now(None).await.unwrap();
             assert_eq!(r2[0].status, "skipped");
             assert!(r2[0].skip_reason.as_ref().unwrap().contains("diverging"));
@@ -993,7 +894,6 @@ mod tests {
                 assert_eq!(i.fetch_calls, 1, "no second bundle fetch while backed off");
             });
 
-            // Force-refresh (explicit peer filter) bypasses the backoff window.
             let r3 = sync_now(Some("stuck-peer")).await.unwrap();
             assert_ne!(r3[0].status, "skipped", "forced sync ignores backoff");
             f.snapshot(|i| assert_eq!(i.fetch_roots_calls, 2, "forced sync re-fetches"));
@@ -1009,9 +909,6 @@ mod tests {
             crate::testing::fx_insert(&conn, "u1", "scott", "h", "2026-01-01T00:00:00Z");
             let r1 = crate::replicate::roots(&conn).unwrap();
 
-            // Mutate rows behind the cache's back (no notify_write). The memo
-            // must still return the cached root — this is why every origin write
-            // MUST route through notify_write to stay correct.
             conn.execute("DELETE FROM replica_fixture", []).unwrap();
             let r2 = crate::replicate::roots(&conn).unwrap();
             assert_eq!(
@@ -1020,7 +917,6 @@ mod tests {
                 "served from memo"
             );
 
-            // Explicit invalidation forces a recompute reflecting the delete.
             crate::replicate::invalidate_root("replica_fixture");
             let r3 = crate::replicate::roots(&conn).unwrap();
             assert_ne!(

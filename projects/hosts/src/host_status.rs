@@ -1,45 +1,18 @@
-//! This host's own system-snapshot timeseries + age-based retention.
-//!
-//! See `migrations/20260731000000__host_status_single_host.up.sql` for the
-//! schema. `host_status` holds only THIS host's own rows — telemetry is
-//! local-only and fetched on demand (`system::mesh::peer_info`); it is never mirrored
-//! across the mesh. The local persistence task writes one row per cadence tick.
-//!
-//! Retention: age-based by default (24 h). Configurable via the `config_store`
-//! key `("host_status", "retention_days")`. A hard row-count cap guards against
-//! unbounded growth if the retention setting is misconfigured.
-
 use anyhow::Result;
 use rusqlite::{Connection, params};
 
 pub const MAX_ROWS: i64 = 2880;
 
-/// Default retention when no explicit config entry exists: 24 hours.
 const DEFAULT_RETENTION_SECS: i64 = 86_400;
 
-/// Default maximum total payload bytes. A size cap MUST exist by default:
-/// without one, a large per-row payload (the snapshot embeds a history ring)
-/// multiplied by the row cap balloons the DB to multiple GB (observed:
-/// 3.7 GB/host, one `host_status` table). 25 MiB is generous for the slim
-/// persisted rows yet bounds the worst case. Operators override via
-/// `system.retention.set max_mb=…`.
 const DEFAULT_MAX_BYTES: Option<i64> = Some(25 * 1024 * 1024);
 
-/// Default maximum row count. Falls back to the safety guard when no
-/// operator-set override exists.
 const DEFAULT_MAX_ROWS: i64 = MAX_ROWS;
 
-/// Retention policy resolved from `config_store` with global override →
-/// built-in default precedence. Returned by `retention_for` so the sweeper
-/// can enforce all three caps in a single pass.
 #[derive(Debug, Clone, Copy)]
 pub struct RetentionPolicy {
-    /// Age cap in seconds. Rows older than `now - age_secs` are deleted.
     pub age_secs: i64,
-    /// Optional size cap. When set, oldest rows are deleted until the
-    /// sum of `length(payload_json)` is at or below this value.
     pub max_bytes: Option<i64>,
-    /// Hard row-count cap. Rows beyond the newest `max_rows` are deleted.
     pub max_rows: i64,
 }
 
@@ -104,34 +77,24 @@ pub struct HostStatusRow {
     pub received_at_unix: i64,
 }
 
-/// Parse a `retention_days` config row into a clamped seconds window.
-/// 0 = "no history"; negative is invalid and yields `None` (fall through).
 fn parse_retention_days(json: &str) -> Option<i64> {
     parse_non_negative(json).map(|days| scale_saturating(days, 86_400))
 }
 
-/// Read the retention window in seconds. Resolution order:
-///   1. Global override: config key `("host_status", "retention_days")`
-///   2. [`DEFAULT_RETENTION_SECS`]
 pub fn retention_seconds(conn: &Connection) -> i64 {
     resolve_global(conn, "host_status", "retention_days", parse_retention_days)
         .unwrap_or(DEFAULT_RETENTION_SECS)
 }
 
-/// Maximum total `payload_json` bytes. `None` = no size cap.
-/// Set via `system.retention.set max_mb=<n>`.
 pub fn retention_max_bytes(conn: &Connection) -> Option<i64> {
     resolve_global(conn, "host_status", "retention_max_mb", parse_mb_to_bytes).or(DEFAULT_MAX_BYTES)
 }
 
-/// Maximum row count. Falls back to the built-in safety cap.
 pub fn retention_max_rows(conn: &Connection) -> i64 {
     resolve_global(conn, "host_status", "retention_max_rows", parse_i64_json)
         .unwrap_or(DEFAULT_MAX_ROWS)
 }
 
-/// Resolve all three caps in one shot. The sweeper uses this so enforcement
-/// happens against a consistent snapshot of the policy.
 pub fn retention_for(conn: &Connection) -> RetentionPolicy {
     RetentionPolicy {
         age_secs: retention_seconds(conn),
@@ -140,15 +103,6 @@ pub fn retention_for(conn: &Connection) -> RetentionPolicy {
     }
 }
 
-/// Insert one snapshot, then prune this host's history:
-///   1. Age-based: remove rows older than `age_secs` (the configured retention
-///      window, resolved from orca.db config by the caller).
-///   2. Count cap: keep at most [`MAX_ROWS`] newest rows as a safety guard
-///      against misconfigured retention.
-///
-/// `conn` is the encrypted `metrics.db` connection — this timeseries lives there,
-/// not in orca.db (config only). Idempotent on `snapshot_at_unix` — re-inserting
-/// the same row is a no-op (INSERT OR IGNORE).
 pub fn insert_status(
     conn: &Connection,
     snapshot_at_unix: i64,
@@ -165,13 +119,11 @@ pub fn insert_status(
     if inserted == 0 {
         return Ok(false);
     }
-    // Age-based prune.
     let cutoff = utils::time::now().unix_seconds() - age_secs;
     conn.execute(
         "DELETE FROM host_status WHERE snapshot_at_unix < ?1",
         params![cutoff],
     )?;
-    // Count-cap safety: keep at most MAX_ROWS newest rows.
     conn.execute(
         "DELETE FROM host_status
          WHERE snapshot_at_unix < (
@@ -186,8 +138,6 @@ pub fn insert_status(
     Ok(true)
 }
 
-/// Rows deleted by a single sweep pass. Returned so the caller can log
-/// + emit a structured event.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SweepReport {
     pub deleted_by_age: u64,
@@ -202,16 +152,9 @@ impl SweepReport {
     }
 }
 
-/// Enforce retention caps in one pass: age → size → count. Returns the number of
-/// rows deleted by each policy axis.
-///
-/// `conn` is the `metrics.db` connection (where the timeseries lives); `policy`
-/// is resolved from orca.db config by the caller ([`retention_for`]). `now_unix`
-/// is a parameter so tests can pin time.
 pub fn sweep(conn: &Connection, policy: RetentionPolicy, now_unix: i64) -> Result<SweepReport> {
     let mut report = SweepReport::default();
 
-    // 1. Age cap.
     let cutoff = now_unix - policy.age_secs;
     let n = conn.execute(
         "DELETE FROM host_status WHERE snapshot_at_unix < ?1",
@@ -219,9 +162,6 @@ pub fn sweep(conn: &Connection, policy: RetentionPolicy, now_unix: i64) -> Resul
     )?;
     report.deleted_by_age = u64::try_from(n)?;
 
-    // 2. Size cap (optional). Walk newest→oldest, accumulate payload bytes,
-    // delete everything past the cap. Done in SQL so the entire row set
-    // isn't materialized in process memory.
     if let Some(max_bytes) = policy.max_bytes {
         let n = conn.execute(
             "DELETE FROM host_status
@@ -240,7 +180,6 @@ pub fn sweep(conn: &Connection, policy: RetentionPolicy, now_unix: i64) -> Resul
         report.deleted_by_size = u64::try_from(n)?;
     }
 
-    // 3. Row-count cap.
     let n = conn.execute(
         "DELETE FROM host_status
          WHERE snapshot_at_unix < (
@@ -257,8 +196,6 @@ pub fn sweep(conn: &Connection, policy: RetentionPolicy, now_unix: i64) -> Resul
     Ok(report)
 }
 
-/// Operator-facing knobs persisted via `config_store`. Setting a knob to
-/// `None` clears the override (falling back to the built-in default).
 pub fn set_retention_days(conn: &Connection, local_host: &str, days: Option<f64>) -> Result<()> {
     write_retention_knob(
         conn,
@@ -330,8 +267,6 @@ fn write_retention_knob(
     Ok(())
 }
 
-/// The single newest row, or `None` if the table is empty. Used by `system.list`
-/// to enrich this host's member row with its latest `system` snapshot.
 pub fn latest(conn: &Connection) -> Result<Option<HostStatusRow>> {
     let opt = conn
         .query_row(
@@ -384,18 +319,12 @@ mod tests {
         utils::time::now().unix_seconds()
     }
 
-    /// A throwaway `metrics.db`-shaped connection carrying the `host_status`
-    /// table — where the timeseries lives. Data ops (`insert_status`, `sweep`,
-    /// `latest`, `rows_since`) run against this; retention config resolution
-    /// (`retention_for` and friends) runs against an orca.db [`test_db`].
     fn metrics_db() -> Connection {
         let conn = Connection::open_in_memory().expect("open_in_memory");
         db::metrics::init_schema(&conn).expect("init metrics schema");
         conn
     }
 
-    /// A generous per-insert age window so a row survives `insert_status`'s own
-    /// age-prune; sweep tests then apply a tighter explicit policy.
     const KEEP_ALL_AGE: i64 = 1000 * 86_400;
 
     fn count(conn: &Connection) -> i64 {
@@ -431,13 +360,10 @@ mod tests {
     fn prune_removes_rows_older_than_retention() {
         let conn = metrics_db();
         let t = now();
-        // Two recent rows survive a 24 h window.
         insert_status(&conn, t - 100, "{}", t, 86_400).unwrap();
         insert_status(&conn, t - 50, "{}", t, 86_400).unwrap();
-        // Row older than 24 h gets pruned on the next insert.
         insert_status(&conn, t - 90_001, "{}", t, 86_400).unwrap();
         insert_status(&conn, t - 10, "{}", t, 86_400).unwrap();
-        // 3 recent rows remain; the old one was pruned.
         assert_eq!(count(&conn), 3);
     }
 
@@ -503,7 +429,6 @@ mod tests {
         let conn = test_db().unwrap();
         set_retention_days(&conn, "host", Some(7.0)).unwrap();
         assert_eq!(retention_seconds(&conn), 7 * 86_400);
-        // Clearing the override falls back to the built-in default.
         set_retention_days(&conn, "host", None).unwrap();
         assert_eq!(retention_seconds(&conn), DEFAULT_RETENTION_SECS);
     }
@@ -542,8 +467,6 @@ mod tests {
     #[test]
     fn sweep_age_cap() {
         let conn = metrics_db();
-        // Insert under a generous window so the old row survives insert_status's
-        // own age-prune; then sweep with a 1-day policy.
         let t = now();
         insert_status(&conn, t - 10, "{}", t, KEEP_ALL_AGE).unwrap();
         insert_status(&conn, t - 200_000, "{}", t, KEEP_ALL_AGE).unwrap();
@@ -577,7 +500,6 @@ mod tests {
     #[test]
     fn sweep_size_cap() {
         let conn = metrics_db();
-        // Each payload is 10 bytes; cap at ~15 bytes keeps only the newest.
         let t = now();
         insert_status(&conn, t - 20, "0123456789", t, KEEP_ALL_AGE).unwrap();
         insert_status(&conn, t - 10, "0123456789", t, KEEP_ALL_AGE).unwrap();

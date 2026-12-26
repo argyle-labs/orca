@@ -1,17 +1,4 @@
-//! Generic deploy-target domain. One model, one adapter trait, one registry —
-//! many targets (Proxmox VM/LXC, Docker, Dockge, Podman, a raw compose file).
-//!
-//! orca does not care *what kind* of runtime a target is; it cares that it can
-//! place a workload somewhere and observe it. A plugin contributes a target
-//! ("I can run workloads as LXC on this Proxmox node") plus the capabilities it
-//! supports (launch/stop/logs/shell/migrate/…). Consumers (the `deploy.*`
-//! tools, the future cross-runtime migration engine) iterate the registered
-//! targets rather than reaching for `proxmox`/`docker`/`dockge` by name.
-//!
-//! Follows the same plug-in shape as `storage` and `notifications`: a
-//! [`DeployTarget`] trait + a process-global registry every adapter registers
-//! itself against at bootstrap, plus a JSON-proxy [`register_from_def`] path so
-//! a subprocess plugin can contribute a target over the wire `invoke` boundary.
+pub mod publish;
 
 use async_trait::async_trait;
 use schemars::JsonSchema;
@@ -22,44 +9,14 @@ use thiserror::Error;
 use utils::id::Id;
 use utils::op_wire::{decode_args, encode_reply, op_failed};
 
-/// Typed, per-runtime provisioning profile a deploy target carries — the
-/// placement + sizing "where/how", orthogonal to a [`WorkloadSpec`]'s "what".
-/// The shape is core-owned and lives on the frozen wire contract so the same
-/// value crosses the loader boundary on [`BackendDef`](plugin_abi::BackendDef)
-/// and lands on the registered target unchanged; this crate re-exports it so a
-/// consumer names one type, not two.
 pub use plugin_abi::{ProvisioningConfig, ProxmoxProvisioning};
-
-// ── Model ───────────────────────────────────────────────────────────────────
-//
-// A deploy target's identity is the COMPOSITE of three INDEPENDENT axes:
-// `host` × `runtime` × `kind`. They are never flattened into a single
-// hyphenated identifier — doing so would hardcode the combination and stop the
-// same workload from being addressed as "this runtime, that host, the other
-// management surface" independently. The registry keys on the discrete triple.
-//
-//   host    = the machine the workload runs on (a free-form name: `host-a`,
-//             `host-b`, `host-e`, …; orca does not enumerate hosts).
-//   runtime = what actually executes the workload (Docker/Podman/Lxc/Vm).
-//   kind    = how orca provisions/manages it on that runtime (Dockge, a raw
-//             compose file, Proxmox pct/qm, a podman quadlet, a plain CLI).
-//
-// So `host-a`+`docker`+`dockge` and `host-a`+`docker`+`cli` are two distinct
-// targets that share a host and a runtime but differ in management kind.
 
 pub const OP_LAUNCH: &str = "launch";
 pub const OP_STOP: &str = "stop";
 pub const OP_RESTART: &str = "restart";
 pub const OP_PROVISION: &str = "provision";
-/// Tear the instance down (`pct destroy` / `qm destroy` / `docker rm`). The
-/// retire-half of the transfer engine, run against the *source* once the
-/// destination is verified healthy.
 pub const OP_DESTROY: &str = "destroy";
-/// Bring an existing, orca-unmanaged instance (a hand-built VM/LXC/container —
-/// adopting an already-managed instance is a no-op that returns its state.
 pub const OP_ADOPT: &str = "adopt";
-/// Report the instance's current lifecycle state (`exists` + `running`/`stopped`)
-/// without mutating it. The verify-half of the transfer engine polls this.
 pub const OP_STATUS: &str = "status";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -79,8 +36,6 @@ pub enum Runtime {
 }
 
 impl Runtime {
-    /// Wire string for the descriptor's `runtime` axis — the inverse of
-    /// `parse_runtime`. Kept next to the enum so the mapping has one source.
     #[must_use]
     pub const fn as_str(&self) -> &'static str {
         match self {
@@ -115,8 +70,6 @@ pub enum TargetKind {
 }
 
 impl TargetKind {
-    /// Wire string for the descriptor's `kind` axis — the inverse of
-    /// `parse_kind`. Kept next to the enum so the mapping has one source.
     #[must_use]
     pub const fn as_str(&self) -> &'static str {
         match self {
@@ -170,8 +123,6 @@ pub enum DeployCapability {
 }
 
 impl DeployCapability {
-    /// Wire string for the descriptor's `capabilities` axis — the inverse of
-    /// `parse_capability`. Kept next to the enum so the mapping has one source.
     #[must_use]
     pub const fn as_str(&self) -> &'static str {
         match self {
@@ -253,7 +204,7 @@ pub struct WorkloadSpec {
     pub mounts: Vec<Mount>,
     #[serde(default)]
     #[schemars(
-        description = "Published ports (`ip:host_port:container_port[/proto]`). The bind address is mandatory; see [`utils::publish::check_publish`]."
+        description = "Published ports (`ip:host_port:container_port[/proto]`). The bind address is mandatory; see [`crate::publish::check_publish`]."
     )]
     pub ports: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -443,7 +394,6 @@ pub struct Mount {
 }
 
 impl Mount {
-    /// Bind `source` into the workload at `target`.
     pub fn bind(source: impl Into<String>, target: impl Into<String>) -> Self {
         Self {
             kind: MountKind::Bind,
@@ -464,7 +414,6 @@ impl Mount {
         }
     }
 
-    /// Mount a tmpfs at `target`.
     pub fn tmpfs(target: impl Into<String>) -> Self {
         Self {
             kind: MountKind::Tmpfs,
@@ -487,12 +436,6 @@ impl Mount {
         self
     }
 
-    /// Why this mount cannot be applied, if it cannot.
-    ///
-    /// Checked by the caller before handing a spec to an adapter, so a
-    /// contradiction is a clear error at the seam rather than each adapter
-    /// improvising — the failure this exists to prevent is the SILENT one,
-    /// so it must not be swapped for a silently ignored field.
     #[must_use]
     pub fn validation_error(&self) -> Option<String> {
         if self.target.trim().is_empty() {
@@ -1057,13 +1000,11 @@ impl WorkloadSpec {
         }
     }
 
-    /// Every port must name a safe bind address; a bare `host:container`
-    /// would publish on every host interface.
     #[must_use]
     pub fn publish_errors(&self) -> Vec<String> {
         self.ports
             .iter()
-            .filter_map(|p| utils::publish::check_publish(p).err())
+            .filter_map(|p| publish::check_publish(p).err())
             .map(|e| e.to_string())
             .collect()
     }
@@ -1177,20 +1118,13 @@ pub enum DeployError {
     IdTaken { uuid: Id, bound_to: String },
 }
 
-// ── Target trait ──────────────────────────────────────────────────────────
-
 #[async_trait]
 pub trait DeployTarget: Send + Sync {
-    /// The machine this target runs workloads on.
     fn host(&self) -> &str;
-    /// What executes the workload (Docker/Podman/Lxc/Vm).
     fn runtime(&self) -> Runtime;
-    /// How orca provisions/manages it on that runtime (Dockge/Compose/…).
     fn kind(&self) -> TargetKind;
     fn capabilities(&self) -> Vec<DeployCapability>;
 
-    /// Composite identity — the `(host, runtime, kind)` triple. This is the
-    /// registry key; it is compared field-by-field, never flattened to a string.
     fn id(&self) -> TargetId {
         TargetId {
             host: self.host().to_owned(),
@@ -1199,13 +1133,8 @@ pub trait DeployTarget: Send + Sync {
         }
     }
 
-    /// Non-secret endpoint string for display.
     fn endpoint(&self) -> String;
 
-    /// The typed placement + sizing profile this target provisions against, if
-    /// any. The impl *is* the target, so it holds (and returns) its own config;
-    /// [`launch`](DeployTarget::launch) reads it alongside the [`WorkloadSpec`].
-    /// A container target that needs no sizing leaves this `None` (the default).
     fn provisioning(&self) -> Option<ProvisioningConfig> {
         None
     }
@@ -1239,9 +1168,6 @@ pub trait DeployTarget: Send + Sync {
         ))
     }
 
-    /// Materialize a new instance from `spec` + this target's
-    /// [`provisioning`](DeployTarget::provisioning) profile. The create-half of a
-    /// cross-target transfer.
     async fn provision(&self, _spec: &WorkloadSpec) -> Result<DeployOutcome, DeployError> {
         Err(DeployError::Unsupported(
             self.id().describe(),
@@ -1249,8 +1175,6 @@ pub trait DeployTarget: Send + Sync {
         ))
     }
 
-    /// Tear the named workload's instance down. The retire-half of a transfer,
-    /// run against the source once the destination verifies healthy.
     async fn destroy(&self, _workload: &str) -> Result<DeployOutcome, DeployError> {
         Err(DeployError::Unsupported(
             self.id().describe(),
@@ -1258,8 +1182,6 @@ pub trait DeployTarget: Send + Sync {
         ))
     }
 
-    /// Bring an existing, unmanaged instance under management per `req`, without
-    /// recreating it. Idempotent for an already-managed instance.
     async fn adopt(&self, _req: &AdoptRequest) -> Result<DeployOutcome, DeployError> {
         Err(DeployError::Unsupported(
             self.id().describe(),
@@ -1267,7 +1189,6 @@ pub trait DeployTarget: Send + Sync {
         ))
     }
 
-    /// Observe the named workload's lifecycle state without mutating it.
     async fn status(&self, _workload: &str) -> Result<TargetStatus, DeployError> {
         Err(DeployError::Unsupported(
             self.id().describe(),
@@ -1288,9 +1209,6 @@ impl TargetId {
         format!("{host}/{}/{}", self.runtime.as_str(), self.kind.as_str())
     }
 
-    /// A human-readable rendering of the triple for logs/errors ONLY. This is a
-    /// display string, never an identifier — code matches on the discrete
-    /// `host`/`runtime`/`kind` fields, never by parsing this back.
     #[must_use]
     pub fn describe(&self) -> String {
         format!(
@@ -1299,8 +1217,6 @@ impl TargetId {
         )
     }
 }
-
-// ── Process-global registry ─────────────────────────────────────────────────
 
 struct Entry {
     uuid: Id,
@@ -1341,8 +1257,6 @@ pub fn register_target(uuid: Id, target: Arc<dyn DeployTarget>) -> Result<(), De
     Ok(())
 }
 
-/// Snapshot of every registered target. Consumers iterate this rather than
-/// naming specific runtime kinds.
 pub fn targets() -> Vec<Arc<dyn DeployTarget>> {
     GLOBAL
         .read()
@@ -1370,7 +1284,6 @@ pub fn target(uuid: &Id) -> Option<Arc<dyn DeployTarget>> {
         .map(|e| Arc::clone(&e.target))
 }
 
-/// Look up a single target by its composite identity.
 pub fn target_by_triple(id: &TargetId) -> Option<Arc<dyn DeployTarget>> {
     let key = id.canonical_key();
     GLOBAL
@@ -1386,7 +1299,6 @@ pub fn target_key(id: &TargetId) -> String {
     format!("{}/{:?}/{:?}", id.host, id.runtime, id.kind)
 }
 
-/// Descriptor rows for every registered target — the `deploy.list` view.
 #[must_use]
 pub fn descriptors() -> Vec<Target> {
     entries()
@@ -1485,9 +1397,6 @@ pub fn register_from_def(
     )
 }
 
-// Parse helpers exist only to validate a loaded plugin's `BackendDef` strings in
-// `register_from_def`, so they gate with the proxy. Thin plugins declare their
-// axes in Rust, not as loader strings.
 #[cfg(feature = "in-process")]
 fn parse_runtime(s: &str) -> Result<Runtime, DeployError> {
     match s {
@@ -1540,10 +1449,6 @@ fn parse_capability(s: &str) -> Result<DeployCapability, DeployError> {
     }
 }
 
-/// A [`DeployTarget`] backed by a subprocess plugin reached over the JSON-proxy
-/// wire. Each async trait method serializes its args to JSON, offloads the
-/// synchronous [`InvokeThunk`] onto `spawn_blocking` (so a slow/wedged plugin
-/// never blocks the async runtime), and deserializes the JSON result.
 #[cfg(feature = "in-process")]
 struct DeployProxy {
     host: String,
@@ -1562,9 +1467,6 @@ impl DeployProxy {
         target_key(&DeployTarget::id(self))
     }
 
-    /// Run one proxied op on the blocking pool and deserialize its JSON result.
-    /// `op` is the bare operation name (the loader's thunk prepends the plugin's
-    /// invoke prefix); `args` is the op's typed args object.
     async fn call<A, R>(&self, op: &'static str, args: A) -> Result<R, DeployError>
     where
         A: Serialize,
@@ -1664,12 +1566,6 @@ impl DeployTarget for DeployProxy {
         .await
     }
 }
-
-// ── Proxy wire-args ───────────────────────────────────────────────────────
-// Typed args objects each proxied op serializes across the FFI invoke boundary.
-// Defined (not `json!`'d) so the wire contract is explicit and both halves —
-// the host `DeployProxy` (encode) and the plugin-side `dispatch_op` (decode) —
-// share one shape, no opaque `Value`. Un-gated: `dispatch_op` compiles on thin.
 
 #[derive(Serialize, Deserialize)]
 struct LaunchArgs {
@@ -1805,7 +1701,6 @@ mod tests {
         assert_eq!(row.id.runtime, Runtime::Lxc);
         assert_eq!(row.endpoint, "proxmox:pve/lxc");
 
-        // Re-register same triple replaces rather than duplicates.
         register_target(
             Id::mint(),
             Arc::new(FakeProxmox {
@@ -1931,9 +1826,6 @@ mod tests {
 
     #[test]
     fn same_host_runtime_different_kind_are_distinct() {
-        // host-a + docker + dockge  vs  host-a + docker + cli: same host and
-        // runtime, different management kind → two separate targets. This is
-        // exactly why identity can't be a single flattened name.
         let dockge = TargetId {
             host: "host-a".into(),
             runtime: Runtime::Docker,
@@ -1950,7 +1842,6 @@ mod tests {
     #[test]
     fn unsupported_op_fails_fast() {
         let t = FakeProxmox { host: "x".into() };
-        // restart not in capabilities → default trait impl refuses.
         let err = futures_block(t.restart("foo"));
         assert!(matches!(
             err,
@@ -1995,7 +1886,6 @@ mod tests {
     #[test]
     fn dispatch_op_routes_launch_stop_restart_and_rejects_unknown() {
         let t = FakeLifecycle;
-        // launch decodes LaunchArgs { spec } and re-encodes the DeployOutcome.
         let out = futures_block(dispatch_op(
             &t,
             OP_LAUNCH,
@@ -2005,7 +1895,6 @@ mod tests {
         assert_eq!(out["workload"], serde_json::json!("web"));
         assert_eq!(out["state"], serde_json::json!("running"));
 
-        // stop / restart decode WorkloadArg { workload }.
         let stopped = futures_block(dispatch_op(
             &t,
             OP_STOP,
@@ -2021,12 +1910,9 @@ mod tests {
         .expect("restart");
         assert_eq!(restarted["state"], serde_json::json!("running"));
 
-        // Unknown op is a clean error, never a panic.
         assert!(futures_block(dispatch_op(&t, "teleport", serde_json::json!({}))).is_err());
     }
 
-    // A target that advertises the lifecycle primitives — the shape a Proxmox
-    // Vm/Lxc adapter will take (provision/destroy/adopt/status).
     struct FakeLifecycleFull;
 
     #[async_trait]
@@ -2082,7 +1968,6 @@ mod tests {
     fn dispatch_op_routes_lifecycle_primitives() {
         let t = FakeLifecycleFull;
 
-        // provision decodes ProvisionArgs { spec } and re-encodes the outcome.
         let out = futures_block(dispatch_op(
             &t,
             OP_PROVISION,
@@ -2092,7 +1977,6 @@ mod tests {
         assert_eq!(out["workload"], serde_json::json!("runner"));
         assert_eq!(out["id"], serde_json::json!("201"));
 
-        // adopt decodes AdoptArgs { req }.
         let adopted = futures_block(dispatch_op(
             &t,
             OP_ADOPT,
@@ -2102,7 +1986,6 @@ mod tests {
         assert_eq!(adopted["workload"], serde_json::json!("node-12"));
         assert_eq!(adopted["id"], serde_json::json!("105"));
 
-        // status decodes WorkloadArg { workload } and returns a TargetStatus.
         let st = futures_block(dispatch_op(
             &t,
             OP_STATUS,
@@ -2112,7 +1995,6 @@ mod tests {
         assert_eq!(st["exists"], serde_json::json!(true));
         assert_eq!(st["state"], serde_json::json!("running"));
 
-        // destroy decodes WorkloadArg { workload }.
         let gone = futures_block(dispatch_op(
             &t,
             OP_DESTROY,
@@ -2124,8 +2006,6 @@ mod tests {
 
     #[test]
     fn lifecycle_primitives_default_to_unsupported() {
-        // FakeProxmox advertises only Launch/Stop, so every lifecycle primitive
-        // falls through to the default trait impl and refuses by capability.
         let t = FakeProxmox { host: "x".into() };
         let spec = WorkloadSpec {
             name: "w".into(),
@@ -2158,7 +2038,6 @@ mod tests {
         assert_eq!(Runtime::Lxc.as_str(), "lxc");
         assert_eq!(TargetKind::Dockge.as_str(), "dockge");
         assert_eq!(DeployCapability::Migrate.as_str(), "migrate");
-        // Lifecycle primitives round-trip on the same wire seam.
         assert_eq!(DeployCapability::Provision.as_str(), "provision");
         assert_eq!(DeployCapability::Destroy.as_str(), "destroy");
         assert_eq!(DeployCapability::Adopt.as_str(), "adopt");
@@ -2174,7 +2053,6 @@ mod tests {
         assert!(parse_runtime("lxc").is_ok());
         assert!(parse_kind("dockge").is_ok());
         assert!(parse_capability("migrate").is_ok());
-        // New lifecycle capabilities parse back from their wire strings.
         assert!(parse_capability("provision").is_ok());
         assert!(parse_capability("destroy").is_ok());
         assert!(parse_capability("adopt").is_ok());
@@ -2192,12 +2070,8 @@ mod tests {
         }
     }
 
-    // ── tmpfs mounts (#603) ────────────────────────────────────────────────
-
     #[test]
     fn a_spec_written_before_tmpfs_existed_still_deserializes() {
-        // The whole point of defaulting `kind`: every WorkloadSpec already in a
-        // plugin repo predates this field and must keep working untouched.
         let m: Mount =
             serde_json::from_str(r#"{"source":"/srv/data","target":"/data","read_only":true}"#)
                 .expect("legacy mount json");
@@ -2221,17 +2095,13 @@ mod tests {
 
     #[test]
     fn a_tmpfs_serializes_as_a_named_kind_not_a_bare_flag() {
-        // Adapters key off this string; `"tmpfs"` is the wire contract.
         let json = serde_json::to_string(&Mount::tmpfs("/run")).unwrap();
         assert!(json.contains(r#""kind":"tmpfs""#), "{json}");
-        // An unsized tmpfs must not emit a null the adapter has to special-case.
         assert!(!json.contains("size"), "{json}");
     }
 
     #[test]
     fn a_contradictory_mount_is_rejected_rather_than_half_applied() {
-        // Each of these would otherwise be silently ignored by some adapter and
-        // honoured by another — the exact silent-degradation class in #603.
         let sourced_tmpfs = Mount {
             kind: MountKind::Tmpfs,
             source: "/srv/x".into(),
