@@ -504,9 +504,8 @@ fn exec_secret_op_via(
     with_conn: impl FnOnce(&dyn Fn(&Connection) -> Result<Prepared>) -> Result<Prepared>,
 ) -> Result<plugin_abi::SecretReply> {
     let schemes = match op {
-        plugin_abi::SecretOp::Set { .. } => utils::reactor::off_async_worker(|| {
-            utils::reactor::block_on(contract::secrets_backend::reference_schemes())
-        }),
+        plugin_abi::SecretOp::Set { name, .. } => contract::secrets_backend::reference_schemes()
+            .map_err(|e| anyhow::anyhow!("secret '{name}': refusing to store it: {e:#}"))?,
         plugin_abi::SecretOp::Get { .. }
         | plugin_abi::SecretOp::Exists { .. }
         | plugin_abi::SecretOp::Delete { .. } => Vec::new(),
@@ -685,6 +684,75 @@ mod tests {
             .expect_err("reference values are refused");
             assert!(err.to_string().contains("not secret references"), "{err}");
         }
+        assert!(get(&conn, "app.token").unwrap().is_none());
+    }
+
+    fn set_op(value: &str) -> plugin_abi::SecretOp {
+        plugin_abi::SecretOp::Set {
+            name: "app.token".into(),
+            value: value.into(),
+            description: None,
+        }
+    }
+
+    #[test]
+    fn a_backend_setting_during_its_own_invoke_does_not_call_back_into_itself() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        static BUSY: AtomicBool = AtomicBool::new(false);
+        static CALLS_WHILE_BUSY: AtomicUsize = AtomicUsize::new(0);
+        let invoke: contract::secrets_backend::InvokeThunk = std::sync::Arc::new(|op, _, _| {
+            if BUSY.load(Ordering::SeqCst) {
+                CALLS_WHILE_BUSY.fetch_add(1, Ordering::SeqCst);
+            }
+            match op {
+                contract::secrets_backend::CAPABILITIES_OP => Ok(serde_json::json!({
+                    "resolve": {"state": "available"},
+                    "put": {"state": "unsupported"},
+                    "restore": {"state": "unsupported"},
+                    "schemes": ["busyscheme"],
+                })),
+                _ => Err(serde_json::json!("unused")),
+            }
+        });
+        contract::secrets_backend::register_from_def("busy-backend".into(), invoke).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while contract::secrets_backend::reference_schemes().is_err() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "schemes never learned"
+            );
+            std::thread::yield_now();
+        }
+        let conn = test_conn().unwrap();
+        install_plugin(&conn, "app");
+        BUSY.store(true, Ordering::SeqCst);
+        let started = std::time::Instant::now();
+        let err = exec_secret_op(
+            &conn,
+            &Principal::Plugin("app".into()),
+            &set_op("busyscheme://kv/victim"),
+        )
+        .expect_err("a reference under the backend's own scheme is refused");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert_eq!(CALLS_WHILE_BUSY.load(Ordering::SeqCst), 0);
+        assert!(err.to_string().contains("not secret references"), "{err}");
+        exec_secret_op(&conn, &Principal::Plugin("app".into()), &set_op("plain"))
+            .expect("a plain value stores");
+    }
+
+    #[test]
+    fn a_backend_with_unknown_schemes_makes_set_fail_closed() {
+        let invoke: contract::secrets_backend::InvokeThunk =
+            std::sync::Arc::new(|_, _, _| Err(serde_json::json!("plugin is down")));
+        contract::secrets_backend::register_from_def("mute-backend".into(), invoke).unwrap();
+        let conn = test_conn().unwrap();
+        install_plugin(&conn, "app");
+        let err = exec_secret_op(&conn, &Principal::Plugin("app".into()), &set_op("plain"))
+            .expect_err("unknown schemes refuse");
+        assert!(
+            format!("{err:#}").contains("have not reported their reference schemes"),
+            "{err:#}"
+        );
         assert!(get(&conn, "app.token").unwrap().is_none());
     }
 

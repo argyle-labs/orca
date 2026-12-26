@@ -34,6 +34,10 @@ pub trait SecretsBackend: Send + Sync {
         self.capabilities().await.schemes
     }
 
+    async fn declared_schemes(&self) -> Result<Vec<String>> {
+        Ok(self.schemes().await)
+    }
+
     async fn ref_scope(&self, _ref_path: &str) -> Result<Vec<String>> {
         anyhow::bail!(
             "secrets backend '{}' does not declare reference scopes",
@@ -105,18 +109,69 @@ impl BackendCapabilities {
     }
 }
 
-type Registered = (Arc<dyn SecretsBackend>, String);
+struct Registered {
+    provider: Arc<dyn SecretsBackend>,
+    epoch: String,
+    schemes: Option<Vec<String>>,
+}
 
 static GLOBAL: LazyLock<RwLock<Vec<Registered>>> = LazyLock::new(|| RwLock::new(Vec::new()));
 
-pub fn register_provider(provider: Arc<dyn SecretsBackend>) -> Result<()> {
+fn insert_provider(provider: &Arc<dyn SecretsBackend>) -> Result<String> {
     let name = provider.name().to_owned();
     let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
-    if g.iter().any(|(p, _)| p.name() == name) {
+    if g.iter().any(|r| r.provider.name() == name) {
         anyhow::bail!("secrets backend '{name}' is already registered");
     }
-    g.push((provider, utils::id::new()));
+    let epoch = utils::id::new();
+    g.push(Registered {
+        provider: Arc::clone(provider),
+        epoch: epoch.clone(),
+        schemes: None,
+    });
     drop(g);
+    Ok(epoch)
+}
+
+fn record_schemes(epoch: &str, schemes: Result<Vec<String>>) {
+    match schemes {
+        Ok(schemes) => {
+            let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+            if let Some(r) = g.iter_mut().find(|r| r.epoch == epoch) {
+                r.schemes = Some(schemes);
+            }
+        }
+        Err(e) => tracing::warn!(epoch, "secrets backend reference schemes unknown: {e:#}"),
+    }
+}
+
+#[cfg(feature = "in-process")]
+fn learn_schemes(provider: Arc<dyn SecretsBackend>, epoch: String, wait: bool) {
+    let learn = move || {
+        let schemes = utils::reactor::block_on(provider.declared_schemes());
+        record_schemes(&epoch, schemes);
+    };
+    if wait {
+        std::thread::scope(|scope| {
+            scope.spawn(learn);
+        });
+    } else {
+        std::thread::spawn(learn);
+    }
+}
+
+#[cfg(not(feature = "in-process"))]
+fn learn_schemes(provider: Arc<dyn SecretsBackend>, epoch: String, _wait: bool) {
+    drop(provider);
+    record_schemes(
+        &epoch,
+        Err(anyhow::anyhow!("schemes are learned only in-process")),
+    );
+}
+
+pub fn register_provider(provider: Arc<dyn SecretsBackend>) -> Result<()> {
+    let epoch = insert_provider(&provider)?;
+    learn_schemes(provider, epoch, true);
     Ok(())
 }
 
@@ -125,7 +180,7 @@ pub fn providers() -> Vec<Arc<dyn SecretsBackend>> {
         .read()
         .unwrap_or_else(PoisonError::into_inner)
         .iter()
-        .map(|(p, _)| Arc::clone(p))
+        .map(|r| Arc::clone(&r.provider))
         .collect()
 }
 
@@ -134,14 +189,14 @@ pub fn provider_epoch(name: &str) -> Option<String> {
         .read()
         .unwrap_or_else(PoisonError::into_inner)
         .iter()
-        .find(|(p, _)| p.name() == name)
-        .map(|(_, e)| e.clone())
+        .find(|r| r.provider.name() == name)
+        .map(|r| r.epoch.clone())
 }
 
 pub fn deregister_provider(name: &str) -> bool {
     let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
-    g.retain(|(p, _)| p.name() != name);
+    g.retain(|r| r.provider.name() != name);
     before != g.len()
 }
 
@@ -222,23 +277,42 @@ fn validate_scheme(scheme: &str) -> Result<()> {
 pub async fn registered_schemes() -> Vec<(String, String)> {
     let mut out = Vec::new();
     for provider in providers() {
-        for scheme in provider.schemes().await {
-            match validate_scheme(&scheme) {
-                Ok(()) => out.push((scheme, provider.name().to_owned())),
-                Err(e) => tracing::warn!(backend = %provider.name(), "{e:#}"),
-            }
-        }
+        let name = provider.name().to_owned();
+        out.extend(valid_schemes(&name, provider.schemes().await).map(|s| (s, name.clone())));
     }
     out
 }
 
-pub async fn reference_schemes() -> Vec<String> {
-    registered_schemes()
-        .await
+fn valid_schemes(backend: &str, schemes: Vec<String>) -> impl Iterator<Item = String> {
+    schemes
         .into_iter()
-        .map(|(scheme, _)| scheme)
+        .filter(move |scheme| match validate_scheme(scheme) {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!(backend, "{e:#}");
+                false
+            }
+        })
+}
+
+pub fn reference_schemes() -> Result<Vec<String>> {
+    let g = GLOBAL.read().unwrap_or_else(PoisonError::into_inner);
+    let unknown: Vec<&str> = g
+        .iter()
+        .filter(|r| r.schemes.is_none())
+        .map(|r| r.provider.name())
+        .collect();
+    if !unknown.is_empty() {
+        anyhow::bail!(
+            "secrets backend(s) {} have not reported their reference schemes, so a secret \
+             reference cannot be ruled out",
+            unknown.join(", ")
+        );
+    }
+    Ok(g.iter()
+        .flat_map(|r| valid_schemes(r.provider.name(), r.schemes.clone().unwrap_or_default()))
         .chain(std::iter::once("op".to_owned()))
-        .collect()
+        .collect())
 }
 
 pub async fn find_by_scheme(scheme: &str) -> Result<Arc<dyn SecretsBackend>> {
@@ -370,7 +444,10 @@ fn str_arg<'a>(args: &'a JsonRpcValue, field: &str) -> Option<&'a str> {
 
 #[cfg(feature = "in-process")]
 pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
-    register_provider(Arc::new(SecretsBackendProxy { name, invoke }))
+    let provider: Arc<dyn SecretsBackend> = Arc::new(SecretsBackendProxy { name, invoke });
+    let epoch = insert_provider(&provider)?;
+    learn_schemes(provider, epoch, false);
+    Ok(())
 }
 
 #[cfg(feature = "in-process")]
@@ -393,6 +470,17 @@ impl SecretsBackend for SecretsBackendProxy {
         serde_json::from_value(out).map_err(|e| {
             anyhow::anyhow!("secrets_backend '{}' returned invalid JSON: {e}", self.name)
         })
+    }
+
+    async fn declared_schemes(&self) -> Result<Vec<String>> {
+        let out = self.call(CAPABILITIES_OP, serde_json::json!({})).await?;
+        let caps: BackendCapabilities = serde_json::from_value(out).map_err(|e| {
+            anyhow::anyhow!(
+                "secrets_backend '{}' returned invalid capabilities: {e}",
+                self.name
+            )
+        })?;
+        Ok(caps.schemes)
     }
 
     async fn capabilities(&self) -> BackendCapabilities {

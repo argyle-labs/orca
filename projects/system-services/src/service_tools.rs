@@ -354,7 +354,7 @@ pub enum ServiceCreateOutput {
 }
 
 async fn seal_for_launch(spec: &WorkloadSpec, owner: &str) -> anyhow::Result<SealedWorkload> {
-    let schemes = contract::secrets_backend::reference_schemes().await;
+    let schemes = contract::secrets_backend::reference_schemes()?;
     let ref_errors = spec.secret_ref_errors(&schemes);
     if !ref_errors.is_empty() {
         anyhow::bail!("refusing workload {}: {}", spec.name, ref_errors.join("; "));
