@@ -155,7 +155,10 @@ reports the release. A local release-profile build reports `<pkg>-dev+g<sha>`,
 even at a tag, and rebuilds on HEAD/ref changes. A non-release build reports
 `<pkg>-dev+local` and does not watch git, so commits never rebuild it.
 `orca openapi emit` writes the version without the `-dev+g<sha>` suffix so the
-committed spec does not change per commit. `orca package build` normalises the
+committed spec does not change per commit. It sorts every object key, so the output is byte-stable
+across builds. `make openapi` writes it to `openapi.json` at the repo root, and
+the `orca-server` integration test `the_committed_root_spec_matches_emit` fails
+when the committed file drifts. `orca package build` normalises the
 version per format (deb `0.2.1~rc.21`, rpm release `0.rc.21`, apk `0.2.1_rc21`,
 pkgbuild `0.2.1rc21`).
 
