@@ -1,7 +1,13 @@
 use std::path::{Path, PathBuf};
 
+use anyhow::{Context, Result};
+use rusqlite::Connection;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+use crate::authority::{self, RequiredAuthority};
+use crate::git::Git;
+use crate::store;
 
 pub const FLEET_DIR: &str = "_fleet";
 
@@ -16,6 +22,53 @@ inventory::collect!(FleetDocument);
 #[must_use]
 pub fn fleet_document_path(repo_root: &Path, file: &str) -> PathBuf {
     repo_root.join("config").join(FLEET_DIR).join(file)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppliedDocument {
+    pub text: String,
+    pub path: PathBuf,
+    pub commit: String,
+    pub introduced_by: String,
+}
+
+pub fn applied_document(
+    conn: &Connection,
+    git: &Git<'_>,
+    require_signed: bool,
+    file: &str,
+) -> Result<AppliedDocument> {
+    let commit = store::applied_commit(conn)?.context(
+        "this system has applied no config repo commit yet; fleet documents are read from the applied commit",
+    )?;
+    let path = fleet_document_path(Path::new(""), file);
+    let shown = path.display().to_string();
+    let tree = git.tree(&commit, crate::pipeline::CONFIG_DIR)?;
+    if let Some(problem) = tree.problems.iter().find(|p| Path::new(&p.path) == path) {
+        anyhow::bail!("{}: {}", problem.path, problem.message);
+    }
+    let text = tree
+        .files
+        .into_iter()
+        .find(|f| f.path == path)
+        .with_context(|| format!("the applied commit {commit} has no {shown}"))?
+        .text;
+    let introduced_by = git
+        .last_change(&commit, &shown)?
+        .with_context(|| format!("no commit in the history of {commit} changed {shown}"))?;
+    let identity = authority::identify(conn, &git.commit(&introduced_by)?, require_signed)?;
+    anyhow::ensure!(
+        identity
+            .authorizes
+            .is_some_and(|a| a >= RequiredAuthority::Admin),
+        "{shown} was last changed by {introduced_by}, which carries no `admin` authority; change it in a commit signed by a bound signer"
+    );
+    Ok(AppliedDocument {
+        text,
+        path,
+        commit,
+        introduced_by,
+    })
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]

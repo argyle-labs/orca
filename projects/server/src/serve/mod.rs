@@ -1057,9 +1057,21 @@ async fn config_source_webhook_handler(
     let signature = header("x-gitea-signature").or_else(|| header("x-hub-signature-256"));
     let event = header("x-gitea-event").or_else(|| header("x-github-event"));
     let delivery = header("x-gitea-delivery").or_else(|| header("x-github-delivery"));
+    let forwarded_for: Vec<String> = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .filter_map(|v| v.to_str().ok().map(str::to_owned))
+        .collect();
     let verdict = tokio::task::spawn_blocking(move || {
+        let trusted = db::pool::Db::process()
+            .read(|conn| Ok(auth::client_addr::TrustedProxies::load(conn)))?;
+        let client = auth::client_addr::client_key(
+            peer.ip(),
+            forwarded_for.iter().map(String::as_str),
+            &trusted,
+        );
         config_source::watcher::receive(
-            Some(peer.ip()),
+            &client,
             WebhookDelivery {
                 signature: signature.as_deref(),
                 event: event.as_deref(),
