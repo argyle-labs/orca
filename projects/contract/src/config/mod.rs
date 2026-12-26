@@ -173,6 +173,19 @@ impl Config {
         }
     }
 
+    #[doc(hidden)]
+    #[must_use]
+    pub fn isolated() -> Self {
+        let app_dir = utils::home::test_sandbox_home().join(utils::id::new());
+        if let Err(e) = std::fs::create_dir_all(&app_dir) {
+            tracing::warn!(
+                "could not create isolated config dir {}: {e}",
+                app_dir.display()
+            );
+        }
+        Self::under(&app_dir)
+    }
+
     #[must_use]
     pub fn under(app_dir: &Path) -> Self {
         Self {

@@ -90,6 +90,24 @@ pub fn with_cap_sink<R>(sink: CapSink, body: impl FnOnce() -> R) -> R {
     body()
 }
 
+#[cfg(test)]
+pub(crate) fn record_cap_call<R>(
+    reply: &'static str,
+    body: impl FnOnce() -> R,
+) -> (R, String, String) {
+    let sent = std::rc::Rc::new(std::cell::RefCell::new((String::new(), String::new())));
+    let seen = std::rc::Rc::clone(&sent);
+    let out = with_cap_sink(
+        Box::new(move |cap: &str, json: &str| {
+            *seen.borrow_mut() = (cap.to_owned(), json.to_owned());
+            Ok(reply.to_owned())
+        }),
+        body,
+    );
+    let (cap, json) = sent.take();
+    (out, cap, json)
+}
+
 /// Route one op through the installed capability sink. `Some(_)` in subprocess
 /// mode; `None` when no sink is installed (fall through to FFI / in-core).
 pub(crate) fn cap_route(cap: &str, op_json: &str) -> Option<Result<String>> {

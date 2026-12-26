@@ -222,12 +222,9 @@ async fn parse_lmstudio_stream(
 mod tests {
     use super::*;
     use crate::backend::ModelBackend;
-    use crate::backend::openai_compat::fixtures;
-    use crate::backend::serialize;
+    use crate::backend::openai_compat::fixtures::{self, spawn_server, sse};
     use crate::types::Message;
     use crate::types::StopReason;
-    use contract::ToolDef;
-    use serde_json::json;
 
     // ── construction / accessors ──────────────────────────────────────────────
 
@@ -272,46 +269,6 @@ mod tests {
     }
 
     #[test]
-    fn chat_body_without_tools_omits_tool_fields() {
-        let messages = [user_msg("hello")];
-        let oai_messages = serialize::openai_messages(&messages, "sys");
-        let body = json!({
-            "model": "qwen3-8b",
-            "messages": oai_messages,
-            "stream": true,
-            "temperature": 0.7,
-            "max_tokens": 8192,
-        });
-        let s = serde_json::to_string(&body).unwrap();
-        assert!(s.contains("\"model\":\"qwen3-8b\""));
-        assert!(s.contains("\"stream\":true"));
-        assert!(s.contains("\"temperature\":0.7"));
-        assert!(s.contains("\"max_tokens\":8192"));
-        assert!(s.contains("\"role\":\"system\""));
-        assert!(s.contains("\"content\":\"sys\""));
-        assert!(!s.contains("\"tools\""));
-        assert!(!s.contains("\"tool_choice\""));
-    }
-
-    #[test]
-    fn chat_body_with_tools_adds_tools_and_auto_choice() {
-        let tools = [ToolDef {
-            name: "bash".to_owned(),
-            description: "run a command".to_owned(),
-            input_schema: json!({ "type": "object", "properties": {}, "required": [] }),
-        }];
-        let mut body = json!({ "model": "m" });
-        if !tools.is_empty() {
-            body["tools"] = serialize::openai_tools(&tools);
-            body["tool_choice"] = json!("auto");
-        }
-        let s = serde_json::to_string(&body).unwrap();
-        assert!(s.contains("\"tool_choice\":\"auto\""));
-        assert!(s.contains("\"type\":\"function\""));
-        assert!(s.contains("\"name\":\"bash\""));
-    }
-
-    #[test]
     fn chat_url_is_openai_compat_completions() {
         let url = utils::url::join("http://localhost:1234", "v1/chat/completions");
         assert!(url.ends_with("/v1/chat/completions"));
@@ -327,58 +284,6 @@ mod tests {
     }
 
     // ── end-to-end over a local mock HTTP server ──────────────────────────────
-
-    use std::sync::Arc;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
-
-    fn http_response(status: u16, body: &str) -> String {
-        let reason = if status == 200 { "OK" } else { "ERR" };
-        format!(
-            "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        )
-    }
-
-    async fn spawn_server<F>(handler: F) -> String
-    where
-        F: Fn(&str) -> (u16, String) + Send + Sync + 'static,
-    {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let handler = Arc::new(handler);
-        tokio::spawn(async move {
-            loop {
-                let Ok((mut sock, _)) = listener.accept().await else {
-                    break;
-                };
-                let handler = Arc::clone(&handler);
-                tokio::spawn(async move {
-                    let mut buf = vec![0u8; 8192];
-                    let n = sock.read(&mut buf).await.unwrap_or(0);
-                    let req = String::from_utf8_lossy(&buf[..n]);
-                    let path = req.lines().next().unwrap_or("").to_owned();
-                    let (status, body) = handler(&path);
-                    sock.write_all(http_response(status, &body).as_bytes())
-                        .await
-                        .ok();
-                    sock.flush().await.ok();
-                });
-            }
-        });
-        format!("http://{addr}")
-    }
-
-    fn sse(events: &[&str]) -> String {
-        let mut s = String::new();
-        for e in events {
-            s.push_str("data: ");
-            s.push_str(e);
-            s.push('\n');
-        }
-        s.push_str("data: [DONE]\n");
-        s
-    }
 
     #[tokio::test]
     async fn list_models_reads_data_ids() {
@@ -402,15 +307,17 @@ mod tests {
         assert!(models.is_empty());
     }
 
+    fn chat_reply(status: u16, body: String) -> Result<BackendResponse> {
+        fixtures::chat_reply(|url| LMStudioBackend::new(url, "m"), status, body)
+    }
+
     fn run_chat(url: String) -> Result<BackendResponse> {
         fixtures::run_chat(&LMStudioBackend::new(url, "m"), user_msg("hi"))
     }
 
     #[test]
     fn chat_collects_streamed_text_and_usage() {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let url = rt.block_on(spawn_server(|_p| (200, sse(fixtures::TEXT_AND_USAGE))));
-        fixtures::assert_text_and_usage(&run_chat(url).unwrap());
+        fixtures::assert_text_and_usage(&chat_reply(200, sse(fixtures::TEXT_AND_USAGE)).unwrap());
     }
 
     #[test]
@@ -461,22 +368,7 @@ mod tests {
 
     #[test]
     fn chat_accumulates_tool_calls() {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let url = rt.block_on(spawn_server(|_p| {
-            let body = sse(&[
-                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"bash","arguments":"{\"cmd\":"}}]},"finish_reason":null}]}"#,
-                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"ls\"}"}}]},"finish_reason":null}]}"#,
-                r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
-            ]);
-            (200, body)
-        }));
-        let resp = run_chat(url).unwrap();
-        assert_eq!(resp.stop_reason, StopReason::ToolUse);
-        assert_eq!(resp.tool_calls.len(), 1);
-        let tc = &resp.tool_calls[0];
-        assert_eq!(tc.id, "call_1");
-        assert_eq!(tc.name, "bash");
-        assert_eq!(tc.input["cmd"], json!("ls"));
+        fixtures::assert_split_tool_call(&chat_reply(200, sse(fixtures::SPLIT_TOOL_CALL)).unwrap());
     }
 
     #[test]
@@ -496,25 +388,13 @@ mod tests {
 
     #[test]
     fn chat_length_finish_maps_to_max_tokens() {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let url = rt.block_on(spawn_server(|_p| {
-            let body =
-                sse(&[r#"{"choices":[{"delta":{"content":"cut"},"finish_reason":"length"}]}"#]);
-            (200, body)
-        }));
-        let resp = run_chat(url).unwrap();
-        assert_eq!(resp.text, "cut");
-        assert_eq!(resp.stop_reason, StopReason::MaxTokens);
+        fixtures::assert_length_finish(&chat_reply(200, sse(fixtures::LENGTH_FINISH)).unwrap());
     }
 
     #[test]
     fn chat_errors_on_non_success_status() {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let url = rt.block_on(spawn_server(|_p| (500, "boom".to_owned())));
-        let err = run_chat(url).unwrap_err();
-        let msg = format!("{err}");
-        assert!(msg.contains("LM Studio error 500"), "got: {msg}");
-        assert!(msg.contains("boom"), "got: {msg}");
+        let err = chat_reply(500, "boom".to_owned()).unwrap_err();
+        fixtures::assert_status_error(&err, "LM Studio", "boom");
     }
 
     #[test]

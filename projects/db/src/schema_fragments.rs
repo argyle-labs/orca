@@ -595,13 +595,7 @@ mod tests {
         assert_eq!(distinct, 2, "minted ids are distinct per row");
     }
 
-    #[test]
-    fn legacy_shares_sources_column_is_retired_so_merge_insert_lands() {
-        // A `shares` table that already gained a fresh empty `routes` but still
-        // carries the stranded legacy `sources NOT NULL` column. The replication
-        // merge INSERT omits `sources`, so without retiring it the controller's
-        // share row (with its routes) faults the NOT-NULL constraint on the peer.
-        let conn = Connection::open_in_memory().unwrap();
+    fn create_shares_with_stranded_sources(conn: &Connection) {
         conn.execute_batch(
             "CREATE TABLE shares (\
                 name TEXT PRIMARY KEY, id TEXT, backend TEXT, fstype TEXT, options TEXT, \
@@ -610,17 +604,15 @@ mod tests {
                 created_at TEXT, updated_at INTEGER NOT NULL DEFAULT 0);",
         )
         .unwrap();
-        // Both the rename (routes present → no-op) and the drop must run.
-        rename_column_if_present(&conn, "shares", "sources", "routes").unwrap();
-        drop_column_if_present(&conn, "shares", "sources").unwrap();
-        let after = cols(&conn, "shares");
+    }
+
+    fn assert_sources_retired_and_routes_replicate(conn: &Connection) {
+        let after = cols(conn, "shares");
         assert!(
             !after.contains(&"sources".to_owned()),
             "legacy sources retired"
         );
         assert!(after.contains(&"routes".to_owned()));
-
-        // A merge-shaped INSERT (no `sources`) now lands with the peer's routes.
         conn.execute(
             "INSERT INTO shares (name, id, backend, fstype, routes, enabled, updated_at) \
              VALUES ('data','s1','nfs','nfs4','[{\"kind\":\"lan_v4\",\"value\":\"10.0.0.10\"}]',1,200)",
@@ -633,6 +625,15 @@ mod tests {
             })
             .unwrap();
         assert!(routes.contains("10.0.0.10"), "authored routes replicated");
+    }
+
+    #[test]
+    fn legacy_shares_sources_column_is_retired_so_merge_insert_lands() {
+        let conn = Connection::open_in_memory().unwrap();
+        create_shares_with_stranded_sources(&conn);
+        rename_column_if_present(&conn, "shares", "sources", "routes").unwrap();
+        drop_column_if_present(&conn, "shares", "sources").unwrap();
+        assert_sources_retired_and_routes_replicate(&conn);
     }
 
     #[test]
@@ -661,39 +662,13 @@ mod tests {
         // `sources`) faults `NOT NULL constraint failed: shares.sources` (Error 1299)
         // and share config never propagates.
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE shares (\
-                name TEXT PRIMARY KEY, id TEXT, backend TEXT, fstype TEXT, options TEXT, \
-                options_rendered TEXT, credential TEXT, sources TEXT NOT NULL, \
-                routes TEXT NOT NULL DEFAULT '[]', enabled INTEGER NOT NULL DEFAULT 1, \
-                created_at TEXT, updated_at INTEGER NOT NULL DEFAULT 0);",
-        )
-        .unwrap();
+        create_shares_with_stranded_sources(&conn);
         assert!(cols(&conn, "shares").contains(&"sources".to_owned()));
 
         // The real entry point — NOT the in-loop branch — must retire `sources`.
         apply_fragments(&conn).unwrap();
 
-        let after = cols(&conn, "shares");
-        assert!(
-            !after.contains(&"sources".to_owned()),
-            "legacy sources retired"
-        );
-        assert!(after.contains(&"routes".to_owned()));
-
-        // A merge-shaped INSERT (no `sources`) now lands with the peer's routes.
-        conn.execute(
-            "INSERT INTO shares (name, id, backend, fstype, routes, enabled, updated_at) \
-             VALUES ('data','s1','nfs','nfs4','[{\"kind\":\"lan_v4\",\"value\":\"10.0.0.10\"}]',1,200)",
-            [],
-        )
-        .unwrap();
-        let routes: String = conn
-            .query_row("SELECT routes FROM shares WHERE name='data'", [], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        assert!(routes.contains("10.0.0.10"), "authored routes replicated");
+        assert_sources_retired_and_routes_replicate(&conn);
     }
 
     #[test]

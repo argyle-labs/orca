@@ -18,21 +18,7 @@ pub(super) async fn open_chat_stream(
     temperature: Option<f32>,
 ) -> anyhow::Result<utils::http::StreamResponse> {
     use anyhow::Context;
-    let super::Prompt {
-        messages,
-        tools,
-        system,
-    } = prompt;
-    let has_tools = !tools.is_empty();
-    let body = ChatRequest {
-        model: endpoint.model,
-        messages: super::serialize::openai_messages(messages, system),
-        stream: true,
-        temperature,
-        max_tokens: 8192,
-        tools: has_tools.then(|| super::serialize::openai_tools(tools)),
-        tool_choice: has_tools.then_some("auto"),
-    };
+    let body = chat_request(endpoint.model, prompt, temperature);
     let url = utils::url::join(endpoint.base_url, "v1/chat/completions");
     endpoint
         .client
@@ -42,6 +28,28 @@ pub(super) async fn open_chat_stream(
         .send_stream()
         .await
         .with_context(|| format!("failed to connect to {}", endpoint.label))
+}
+
+fn chat_request<'a>(
+    model: &'a str,
+    prompt: super::Prompt<'_>,
+    temperature: Option<f32>,
+) -> ChatRequest<'a, impl Serialize, impl Serialize> {
+    let super::Prompt {
+        messages,
+        tools,
+        system,
+    } = prompt;
+    let has_tools = !tools.is_empty();
+    ChatRequest {
+        model,
+        messages: super::serialize::openai_messages(messages, system),
+        stream: true,
+        temperature,
+        max_tokens: 8192,
+        tools: has_tools.then(|| super::serialize::openai_tools(tools)),
+        tool_choice: has_tools.then_some("auto"),
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -298,8 +306,135 @@ impl ToolAccumulator {
 }
 
 #[cfg(test)]
+mod tests {
+    use super::chat_request;
+    use crate::backend::Prompt;
+    use crate::types::Message;
+    use contract::ToolDef;
+
+    fn body(tools: &[ToolDef], temperature: Option<f32>) -> String {
+        let messages = [Message::User {
+            content: "hello".to_owned(),
+        }];
+        let prompt = Prompt {
+            messages: &messages,
+            tools,
+            system: "sys",
+        };
+        serde_json::to_string(&chat_request("qwen3-8b", prompt, temperature)).unwrap()
+    }
+
+    #[test]
+    fn chat_body_without_tools_omits_tool_fields() {
+        let s = body(&[], Some(0.5));
+        assert!(s.contains("\"model\":\"qwen3-8b\""));
+        assert!(s.contains("\"stream\":true"));
+        assert!(s.contains("\"temperature\":0.5"));
+        assert!(s.contains("\"max_tokens\":8192"));
+        assert!(s.contains("\"role\":\"system\""));
+        assert!(s.contains("\"content\":\"sys\""));
+        assert!(!s.contains("\"tools\""));
+        assert!(!s.contains("\"tool_choice\""));
+    }
+
+    #[test]
+    fn chat_body_with_tools_adds_tools_and_auto_choice() {
+        let tools = [ToolDef {
+            name: "bash".to_owned(),
+            description: "run a command".to_owned(),
+            input_schema: serde_json::json!({ "type": "object", "properties": {}, "required": [] }),
+        }];
+        let s = body(&tools, None);
+        assert!(!s.contains("\"temperature\""));
+        assert!(s.contains("\"tool_choice\":\"auto\""));
+        assert!(s.contains("\"type\":\"function\""));
+        assert!(s.contains("\"name\":\"bash\""));
+    }
+}
+
+#[cfg(test)]
 pub(super) mod fixtures {
     use crate::types::{BackendResponse, StopReason};
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    fn http_response(status: u16, body: &str) -> String {
+        let reason = if status == 200 { "OK" } else { "ERR" };
+        format!(
+            "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    pub(in crate::backend) async fn spawn_server<F>(handler: F) -> String
+    where
+        F: Fn(&str) -> (u16, String) + Send + Sync + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handler = Arc::new(handler);
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let handler = Arc::clone(&handler);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let path = req.lines().next().unwrap_or("").to_owned();
+                    let (status, body) = handler(&path);
+                    sock.write_all(http_response(status, &body).as_bytes())
+                        .await
+                        .ok();
+                    sock.flush().await.ok();
+                });
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    pub(in crate::backend) fn sse(events: &[&str]) -> String {
+        let mut s = String::new();
+        for e in events {
+            s.push_str("data: ");
+            s.push_str(e);
+            s.push('\n');
+        }
+        s.push_str("data: [DONE]\n");
+        s
+    }
+
+    pub(in crate::backend) const SPLIT_TOOL_CALL: &[&str] = &[
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"bash","arguments":"{\"cmd\":"}}]},"finish_reason":null}]}"#,
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"ls\"}"}}]},"finish_reason":null}]}"#,
+        r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+    ];
+
+    pub(in crate::backend) fn assert_split_tool_call(resp: &BackendResponse) {
+        assert_eq!(resp.stop_reason, StopReason::ToolUse);
+        assert_eq!(resp.tool_calls.len(), 1);
+        let tc = &resp.tool_calls[0];
+        assert_eq!(tc.id, "call_1");
+        assert_eq!(tc.name, "bash");
+        assert_eq!(tc.input["cmd"], serde_json::json!("ls"));
+    }
+
+    pub(in crate::backend) const LENGTH_FINISH: &[&str] =
+        &[r#"{"choices":[{"delta":{"content":"cut"},"finish_reason":"length"}]}"#];
+
+    pub(in crate::backend) fn assert_length_finish(resp: &BackendResponse) {
+        assert_eq!(resp.text, "cut");
+        assert_eq!(resp.stop_reason, StopReason::MaxTokens);
+    }
+
+    pub(in crate::backend) fn assert_status_error(err: &anyhow::Error, label: &str, body: &str) {
+        let msg = format!("{err}");
+        assert!(msg.contains(&format!("{label} error 500")), "got: {msg}");
+        assert!(msg.contains(body), "got: {msg}");
+    }
 
     pub(in crate::backend) const TEXT_AND_USAGE: &[&str] = &[
         r#"{"choices":[{"delta":{"content":"Hello "},"finish_reason":null}]}"#,
@@ -327,6 +462,21 @@ pub(super) mod fixtures {
                 )
                 .await
         })
+    }
+
+    pub(in crate::backend) fn chat_reply<B: crate::backend::ModelBackend>(
+        backend: impl FnOnce(String) -> B,
+        status: u16,
+        body: String,
+    ) -> anyhow::Result<BackendResponse> {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let url = rt.block_on(spawn_server(move |_p| (status, body.clone())));
+        run_chat(
+            &backend(url),
+            crate::types::Message::User {
+                content: "hi".to_owned(),
+            },
+        )
     }
 
     pub(in crate::backend) fn assert_text_and_usage(resp: &BackendResponse) {

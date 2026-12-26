@@ -260,19 +260,6 @@ mod tests {
         assert!(msg.contains(DETAIL) && msg.contains("(ref "), "{msg}");
     }
 
-    #[derive(Clone, Default)]
-    struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-
-    impl std::io::Write for Sink {
-        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(b);
-            Ok(b.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
     #[test]
     fn internal_error_hides_the_detail() {
         let text = internal_error("auth.invite.redeem", "db: disk I/O error at /secret/path");
@@ -285,7 +272,7 @@ mod tests {
 
     #[test]
     fn audit_log_gets_detail_and_correlation_id() {
-        let sink = Sink::default();
+        let sink = crate::shared_buffer::SharedBuffer::default();
         let writer = sink.clone();
         let subscriber = tracing_subscriber::fmt()
             .with_writer(move || writer.clone())
@@ -296,7 +283,7 @@ mod tests {
             tracing::callsite::rebuild_interest_cache();
             render(false, "t", DETAIL)
         });
-        let log = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
+        let log = sink.contents();
         let id = msg.rsplit("(ref ").next().unwrap().trim_end_matches(')');
         assert!(log.contains("audit") && log.contains(id), "{log}");
         assert!(log.contains("requires role 'admin'"), "{log}");

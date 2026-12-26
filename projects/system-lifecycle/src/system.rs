@@ -985,36 +985,18 @@ fn dir_size_recursive(root: &std::path::Path) -> u64 {
 mod tests {
     use super::*;
     use contract::ToolCtx;
-    use contract::config::{Config, Model};
+    use contract::config::Config;
     use std::sync::Arc;
 
     fn empty_ctx() -> ToolCtx {
-        // Unique per-invocation db_path under a fresh temp dir. A fixed shared
-        // path (previously /tmp/orca-tools-system-test.db) persisted a stale
-        // schema across runs, so a later migration (e.g. routes_column_cleanup)
-        // would fail against the leftover DB — and concurrent in-process tests
-        // sharing it would race. Uniqueness eliminates both.
-        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("orca-sys-test-{}-{}", std::process::id(), n));
-        std::fs::create_dir_all(&dir).expect("create temp ctx dir");
+        let config = Config::isolated();
+        let home = config.app_dir.join("home");
         ToolCtx::new(Arc::new(Config {
-            anthropic_api_key: None,
-            lmstudio_url: String::new(),
-            ollama_url: String::new(),
-            default_model: Model::LMStudio {
-                id: String::new(),
-                url: String::new(),
-            },
-            app_dir: dir.clone(),
-            memory_root: dir.clone(),
-            db_path: dir.join("system-test.db"),
-            ports: contract::config::Ports::default(),
             env: contract::config::OrcaEnv {
-                home: Some(dir.join("home")),
+                home: Some(home),
                 ..Default::default()
             },
-            dev_mode: contract::config::DevMode::Off,
+            ..config
         }))
     }
 

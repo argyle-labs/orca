@@ -361,35 +361,51 @@ pub(crate) fn test_config(dir: &std::path::Path) -> Config {
 }
 
 #[cfg(test)]
+pub(crate) async fn test_session() -> (
+    Session,
+    std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    tempfile::TempDir,
+) {
+    colored::control::set_override(false);
+    let tmp = tempfile::tempdir().unwrap();
+    let config = test_config(tmp.path());
+    let ctx = ProjectContext::default();
+    let (sink, buf) = ::model::buffer_sink();
+    let model = Model::LMStudio {
+        id: "test-model".into(),
+        url: String::new(),
+    };
+    let mut session = Session::new_with_output_and_model(config, ctx, sink, Some(model))
+        .await
+        .unwrap();
+    session.log = None;
+    (session, buf, tmp)
+}
+
+#[cfg(test)]
+pub(crate) fn session_output(buf: &std::sync::Arc<std::sync::Mutex<Vec<u8>>>) -> String {
+    String::from_utf8(buf.lock().unwrap().clone()).unwrap()
+}
+
+#[cfg(test)]
+pub(crate) fn seed_agent_file(config: &Config, name: &str, contents: &str) {
+    let conn = db::open(&config.db_path).unwrap();
+    let mgr = namespace::NamespaceManager::from_config(config);
+    let profile = mgr
+        .create(&conn, contract::config::LOCAL_USER, "test-profile", None)
+        .unwrap();
+    mgr.set_active(&conn, contract::config::LOCAL_USER, &profile.id)
+        .unwrap();
+    let agents_dir = profile.agents_dir();
+    std::fs::create_dir_all(&agents_dir).unwrap();
+    std::fs::write(agents_dir.join(format!("{name}.md")), contents).unwrap();
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::sessions::context::ProjectContext;
     use ::model::buffer_sink;
-    use std::sync::{Arc, Mutex};
-
-    /// A Session wired to an in-memory buffer with a forced local model (no
-    /// network, no API key). `log` is forced to `None` for a deterministic
-    /// "logging inactive" baseline, matching the sibling `commands.rs` harness.
-    async fn test_session() -> (Session, Arc<Mutex<Vec<u8>>>, tempfile::TempDir) {
-        colored::control::set_override(false);
-        let tmp = tempfile::tempdir().unwrap();
-        let config = test_config(tmp.path());
-        let ctx = ProjectContext::default();
-        let (sink, buf) = buffer_sink();
-        let model = Model::LMStudio {
-            id: "test-model".into(),
-            url: String::new(),
-        };
-        let mut session = Session::new_with_output_and_model(config, ctx, sink, Some(model))
-            .await
-            .unwrap();
-        session.log = None;
-        (session, buf, tmp)
-    }
-
-    fn output(buf: &Arc<Mutex<Vec<u8>>>) -> String {
-        String::from_utf8(buf.lock().unwrap().clone()).unwrap()
-    }
 
     // ── Construction with a forced model ─────────────────────────────────────
 
@@ -467,7 +483,7 @@ mod tests {
         let (s, buf, _tmp) = test_session().await;
         s.out("line-one");
         s.out_raw("raw-no-newline");
-        let text = output(&buf);
+        let text = session_output(&buf);
         assert!(
             text.contains("line-one\n"),
             "out must append newline: {text:?}"
@@ -483,7 +499,7 @@ mod tests {
     async fn out_fmt_renders_display_with_newline() {
         let (s, buf, _tmp) = test_session().await;
         s.out_fmt(42);
-        assert_eq!(output(&buf), "42\n");
+        assert_eq!(session_output(&buf), "42\n");
     }
 
     // ── set_output rewires both the session and tool sinks ───────────────────
@@ -496,11 +512,11 @@ mod tests {
 
         s.out("after-redirect");
         // The new buffer receives the write; the original does not.
-        assert!(output(&new_buf).contains("after-redirect"));
-        assert!(!output(&first_buf).contains("after-redirect"));
+        assert!(session_output(&new_buf).contains("after-redirect"));
+        assert!(!session_output(&first_buf).contains("after-redirect"));
         // The tool registry's sink was rewired to the same target.
         ::model::sink_writeln(&s.tools.output, "tool-line");
-        assert!(output(&new_buf).contains("tool-line"));
+        assert!(session_output(&new_buf).contains("tool-line"));
     }
 
     // ── enable_tui_mode flips auto-approve on the permission gate ─────────────
@@ -527,7 +543,7 @@ mod tests {
         let res = tokio::time::timeout(std::time::Duration::from_secs(5), s.run()).await;
         let ret = res.expect("run() must not hang on a non-interactive stdin");
         assert!(ret.is_ok(), "run() should exit cleanly on EOF: {ret:?}");
-        let text = output(&buf);
+        let text = session_output(&buf);
         // The banner names the active agent; the EOF branch prints a "bye." line.
         assert!(
             text.contains("orca") || text.contains("bye"),
@@ -556,20 +572,7 @@ mod tests {
     /// `set_agent` resolves a prompt and swaps the system prompt (the `Some`
     /// arm of `load_agent_prompt`, uncovered by the no-roster path above).
     fn seed_agent(config: &Config, name: &str, body: &str) {
-        let conn = db::open(&config.db_path).unwrap();
-        let mgr = namespace::NamespaceManager::from_config(config);
-        let profile = mgr
-            .create(&conn, contract::config::LOCAL_USER, "test-profile", None)
-            .unwrap();
-        mgr.set_active(&conn, contract::config::LOCAL_USER, &profile.id)
-            .unwrap();
-        let agents_dir = profile.agents_dir();
-        std::fs::create_dir_all(&agents_dir).unwrap();
-        std::fs::write(
-            agents_dir.join(format!("{name}.md")),
-            format!("---\n---\n{body}\n"),
-        )
-        .unwrap();
+        seed_agent_file(config, name, &format!("---\n---\n{body}\n"));
     }
 
     #[tokio::test]

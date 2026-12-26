@@ -16,8 +16,8 @@ use system::capability_tools::CapabilityRow;
 use system::fleet::{PendingRestart, SystemUpdateOutput};
 use system::update::{
     UpdateInfo, apply_binary, apply_update, build_target, check_for_update, current_binary_path,
-    fetch_release_asset, list_versions, no_peer_message, prune_check_cache, resolve_github_token,
-    verify_sha256,
+    decode_verified_asset, fetch_release_asset, list_versions, no_peer_message, prune_check_cache,
+    resolve_github_token,
 };
 use system::update_state::{Channel, read_channel_marker, write_channel_marker};
 
@@ -1400,17 +1400,13 @@ async fn delegate_fetch_and_apply(
                 continue;
             }
         };
-        let bytes = match utils::encoding::base64_decode(&out.asset_b64) {
+        let bytes = match decode_verified_asset(&out.asset_b64, &out.sha256) {
             Ok(b) => b,
             Err(e) => {
-                errs.push(format!("{}: base64 decode: {e}", peer.peer_hostname));
+                errs.push(format!("{}: {e:#}", peer.peer_hostname));
                 continue;
             }
         };
-        if let Err(e) = verify_sha256(&bytes, &out.sha256) {
-            errs.push(format!("{}: sha256 verify: {e}", peer.peer_hostname));
-            continue;
-        }
         if let Some(want) = pinned.as_deref()
             && normalise_version(&out.version) != want
         {
@@ -2687,27 +2683,7 @@ mod tests {
     // ── system_serve_release fast path (on-disk self-serve, no network) ──────
 
     fn serve_ctx() -> contract::ToolCtx {
-        use contract::config::{Config, Model};
-        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir =
-            std::env::temp_dir().join(format!("orca-serve-test-{}-{}", std::process::id(), n));
-        std::fs::create_dir_all(&dir).expect("create temp ctx dir");
-        contract::ToolCtx::new(Arc::new(Config {
-            anthropic_api_key: None,
-            lmstudio_url: String::new(),
-            ollama_url: String::new(),
-            default_model: Model::LMStudio {
-                id: String::new(),
-                url: String::new(),
-            },
-            app_dir: dir.clone(),
-            memory_root: dir.clone(),
-            db_path: dir.join("serve-test.db"),
-            ports: contract::config::Ports::default(),
-            env: contract::config::OrcaEnv::default(),
-            dev_mode: contract::config::DevMode::Off,
-        }))
+        contract::ToolCtx::new(Arc::new(contract::config::Config::isolated()))
     }
 
     #[tokio::test]

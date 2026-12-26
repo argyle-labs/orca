@@ -90,13 +90,8 @@ mod tests {
 
     #[test]
     fn lxc_push_runs_over_the_cap() {
-        let sent = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
-        let seen = std::rc::Rc::clone(&sent);
-        let out = crate::capsink::with_cap_sink(
-            Box::new(move |cap: &str, json: &str| {
-                *seen.borrow_mut() = format!("{cap} {json}");
-                Ok(r#"{"success":true,"code":0,"stdout":"{\"ok\":true,\"error\":\"\"}","stderr":""}"#.into())
-            }),
+        let (out, cap, json) = crate::capsink::record_cap_call(
+            r#"{"success":true,"code":0,"stdout":"{\"ok\":true,\"error\":\"\"}","stderr":""}"#,
             || {
                 crate::reactor::block_on(lxc_push(
                     7,
@@ -108,10 +103,8 @@ mod tests {
             },
         );
         assert!(out.unwrap().ok);
-        let sent = sent.borrow();
-        let (cap, json) = sent.split_once(' ').unwrap();
         assert_eq!(cap, crate::abi::LXC_PUSH);
-        let op: PushOp = serde_json::from_str(json).unwrap();
+        let op: PushOp = serde_json::from_str(&json).unwrap();
         assert_eq!(op.vmid, 7);
         assert_eq!(op.path, "/etc/x");
         assert_eq!(op.contents, b"hi");
