@@ -279,11 +279,16 @@ pub struct FsDeleteOutput {
 fn fs_list(args: FsListArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsListOutput> {
     let mut out = FsListOutput::default();
     if args.root.is_none() && args.path.is_empty() {
-        out.roots = crate::roots_list(&ctx.config)?;
+        out.roots = crate::roots_list(&ctx.config, crate::RootScope::for_ctx(ctx))?;
         let conn = db::open_default()?;
         out.ignore_patterns = crate::docs::list_ignore_patterns(&conn)?;
     } else {
-        let mut entries = crate::list(&ctx.config, args.root.as_deref(), &args.path)?;
+        let mut entries = crate::list(
+            &ctx.config,
+            crate::RootScope::for_ctx(ctx),
+            args.root.as_deref(),
+            &args.path,
+        )?;
         entries.sort_by(|a, b| a.path.cmp(&b.path));
         let params = contract::paging::PageParams {
             limit: args.limit,
@@ -308,7 +313,13 @@ fn fs_list(args: FsListArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsListOu
 fn fs_tree(args: FsTreeArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsTreeOutput> {
     let FsTreeArgs { root, path, raw } = args;
     Ok(FsTreeOutput {
-        nodes: crate::tree(&ctx.config, root.as_deref(), &path, raw.unwrap_or(false))?,
+        nodes: crate::tree(
+            &ctx.config,
+            crate::RootScope::for_ctx(ctx),
+            root.as_deref(),
+            &path,
+            raw.unwrap_or(false),
+        )?,
     })
 }
 
@@ -321,7 +332,13 @@ fn fs_tree(args: FsTreeArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsTreeOu
 )]
 fn fs_read(args: FsReadArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsReadOutput> {
     let llm = args.format.as_deref() == Some("llm");
-    let content = crate::read(&ctx.config, args.root.as_deref(), &args.path, llm)?;
+    let content = crate::read(
+        &ctx.config,
+        crate::RootScope::for_ctx(ctx),
+        args.root.as_deref(),
+        &args.path,
+        llm,
+    )?;
     Ok(FsReadOutput {
         root: args.root,
         path: args.path,
@@ -338,7 +355,12 @@ fn fs_read(args: FsReadArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsReadOu
 )]
 fn fs_search(args: FsSearchArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsSearchOutput> {
     let filter = args.root.as_deref().unwrap_or("all");
-    let hits = crate::search(&ctx.config, &args.query, filter)?;
+    let hits = crate::search(
+        &ctx.config,
+        crate::RootScope::for_ctx(ctx),
+        &args.query,
+        filter,
+    )?;
     Ok(FsSearchOutput {
         query: args.query,
         hits,
@@ -355,7 +377,12 @@ fn fs_search(args: FsSearchArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsSe
 )]
 fn fs_stat(args: FsStatArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsStatOutput> {
     let FsStatArgs { root, path } = args;
-    crate::stat(&ctx.config, root.as_deref(), &path)
+    crate::stat(
+        &ctx.config,
+        crate::RootScope::for_ctx(ctx),
+        root.as_deref(),
+        &path,
+    )
 }
 
 #[orca_tool(

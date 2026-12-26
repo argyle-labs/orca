@@ -886,6 +886,7 @@ mod tests {
             }
         });
         register_from_def(
+            ::utils::id::Id::mint(),
             deploy_target::BackendSpec {
                 host: def.name.clone(),
                 runtime: &def.runtime,

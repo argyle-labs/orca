@@ -271,11 +271,8 @@ system.update
 system.update.status
 topology.node
 topology.view
-unit.identity.create
-unit.identity.delete
 unit.identity.detail
 unit.identity.list
-unit.identity.update
 web.update
 workload.overview
 workload.view

@@ -9,6 +9,7 @@ pub mod action_sink;
 pub mod cli;
 pub mod diagnostics_surface;
 pub mod openapi;
+pub mod peer_tools;
 pub mod plan_store;
 mod registry;
 pub mod remote_ok;

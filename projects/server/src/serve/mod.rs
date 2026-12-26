@@ -891,16 +891,6 @@ fn render_scalar(spec_url: &str, title: &str) -> axum::response::Response {
         .into_response()
 }
 
-fn install_target_id_resolver() {
-    plugin_toolkit::deploy_target::set_target_id_resolver(Arc::new(|key: &str| {
-        db::pool::with_pooled_or_open(|conn| {
-            identities::claim_identity::resolve_or_mint(conn, "orca", "local", "deploy-target", key)
-        })
-        .ok()
-        .and_then(|id| id.parse().ok())
-    }));
-}
-
 async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     // Convert the on-disk db out of WAL to a rollback journal FIRST — before
     // the pool or any background task opens a connection. SQLCipher + WAL +
@@ -923,7 +913,6 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     if let Err(e) = db::pool::DbPool::init_or_get() {
         tracing::warn!("db pool init failed at startup, falling back to per-call opens: {e:#}");
     }
-    install_target_id_resolver();
     if let Err(e) = auth::loopback_token::install_at_startup() {
         tracing::warn!("loopback token install failed: {e:#}");
     }
@@ -1251,14 +1240,17 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path, env: &contract::config::O
 /// directly. Best-effort: a config-load failure disables the scheduler but
 /// does not abort the daemon.
 fn spawn_scheduler_runtime() {
-    // Install the canonical unit-identity resolver: map a unit's dedup key to a
-    // stable uuidv7, minted once and persisted in the `unit_identity` registry.
-    // Unconditional — identity resolution must work regardless of scheduler cfg.
     contract::unit::set_canonical_resolver(Arc::new(|key: &str| {
-        system::unit_identity::resolve_or_mint(key)
-            .ok()
-            .map(|id| id.to_string())
+        match system::unit_identity::lookup_or_queue(key) {
+            Ok(found) => found.map(|id| id.to_string()),
+            Err(e) => {
+                tracing::warn!(key, error = %format!("{e:#}"), "unit identity lookup failed");
+                None
+            }
+        }
     }));
+    drop(system::unit_identity::spawn_mint_task());
+    drop(system_lifecycle::system::spawn_id_scan_task());
     match db::startup::shared_config() {
         Ok(cfg) => {
             let ctx = Arc::new(crate::mcp::build_tool_ctx(cfg));

@@ -99,6 +99,7 @@ mod tests {
             asleep: false,
             system: Some(sys),
             pubkey_fp: None,
+            plugin_tools: Vec::new(),
         }
     }
 

@@ -355,13 +355,10 @@ async fn take_system_target(name: &str, args: &mut Value, ctx: &ToolCtx) -> Resu
         .as_object_mut()
         .and_then(|o| o.remove(SYSTEM_ID_KEY))
         .unwrap_or(Value::Null);
-    let Some(sel) = raw
-        .as_str()
-        .map(str::trim)
-        .filter(|s| utils::id::is_uuidv7(s))
-    else {
-        anyhow::bail!("{SYSTEM_ID_KEY}: must be a system UUID; omit it to run here, got {raw}");
+    let Some(id) = raw.as_str().and_then(|s| s.parse::<utils::id::Id>().ok()) else {
+        anyhow::bail!("{SYSTEM_ID_KEY}: must be a system UUIDv7; omit it to run here, got {raw}");
     };
+    let sel = id.as_str();
     let svc = ctx
         .service::<Arc<dyn contract::RemoteExec>>()
         .map_err(|_| anyhow::anyhow!("unknown system `{sel}`: no mesh transport to resolve it"))?;
@@ -377,6 +374,7 @@ async fn take_system_target(name: &str, args: &mut Value, ctx: &ToolCtx) -> Resu
 pub fn dispatchable(name: &str, args: &Value) -> bool {
     find(name).is_some()
         || dynamic_owns(name)
+        || !crate::peer_tools::owners(name).is_empty()
         || crate::unit_surface::unit_owns(name)
         || crate::diagnostics_surface::diagnostics_owns(name)
         || crate::ups_surface::ups_owns(name)
@@ -419,6 +417,7 @@ pub fn mcp_definitions() -> Vec<Value> {
             d.get("id").and_then(Value::as_str),
         ));
     }
+    defs.extend(peer_tool_defs(&defs));
     // Merge the live, plugin-driven unit surface (unit.<kind>.<verb|action>),
     // built from the current provider catalog — already in MCP `inputSchema` shape.
     defs.extend(crate::unit_surface::unit_mcp_defs());
@@ -429,6 +428,29 @@ pub fn mcp_definitions() -> Vec<Value> {
     defs.extend(crate::tunnel_surface::tunnel_mcp_defs());
     defs.extend(crate::vpn_surface::vpn_mcp_defs());
     defs
+}
+
+fn peer_tool_defs(local: &[Value]) -> Vec<Value> {
+    let local: std::collections::HashSet<&str> = local
+        .iter()
+        .filter_map(|d| d.get("name").and_then(Value::as_str))
+        .collect();
+    crate::peer_tools::peer_tools()
+        .into_iter()
+        .filter(|p| !local.contains(p.tool.name.as_str()))
+        .map(|p| {
+            with_id(
+                json!({
+                    "name": p.tool.name,
+                    "description": p.tool.description,
+                    "inputSchema": advertise_system(p.tool.input_schema),
+                    "annotations": {},
+                    "systemIds": p.system_ids,
+                }),
+                p.tool.id.as_deref(),
+            )
+        })
+        .collect()
 }
 
 #[must_use]
@@ -718,10 +740,21 @@ fn authorize_fallback_role(name: &str, ctx: &ToolCtx) -> Result<()> {
 /// genuine unknown-tool error. Strips the ambient `peer` key from the forwarded
 /// args so the recipient runs the tool LOCALLY instead of bouncing it onward.
 async fn forward_unknown_to_peer(name: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
-    let Some(peer) = ctx.peer().map(str::to_owned) else {
+    let Some(peer) = ctx
+        .peer()
+        .map(str::to_owned)
+        .or_else(|| peer_owner(name, ctx))
+    else {
         anyhow::bail!("unknown tool: {name}");
     };
     forward_to_peer(&peer, name, args, ctx).await
+}
+
+fn peer_owner(name: &str, ctx: &ToolCtx) -> Option<String> {
+    if ctx.relayed() {
+        return None;
+    }
+    crate::peer_tools::owners(name).into_iter().next()
 }
 
 /// Runs `verb` on system `system_id` over the mesh as the current caller. For
@@ -1564,6 +1597,45 @@ mod tests {
         let exec: Arc<dyn contract::RemoteExec> = Arc::new(RosterExec);
         ctx.register_service(exec);
         ctx
+    }
+
+    #[tokio::test]
+    async fn a_tool_loaded_only_on_a_peer_is_listed_and_routed_there() {
+        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
+        let name = "peeronly.repo_list";
+        let tool_id = "0190a1b2-0000-7000-8000-0000000000aa";
+        crate::peer_tools::record(
+            REMOTE_ID,
+            vec![crate::peer_tools::PeerPluginTool {
+                id: Some(tool_id.into()),
+                name: name.into(),
+                description: "list repos".into(),
+                input_schema: serde_json::json!({ "type": "object" }),
+                role: plugin_abi::ToolRole::Read,
+            }],
+        );
+        let def = mcp_definitions()
+            .into_iter()
+            .find(|d| d["name"] == name)
+            .expect("peer tool listed");
+        assert_eq!(def["systemIds"], serde_json::json!([REMOTE_ID]));
+        assert_eq!(def["id"], tool_id);
+        assert!(dispatchable(name, &serde_json::json!({})));
+        assert_eq!(crate::tool_roles::known_role(name), Some("read"));
+
+        let out = dispatch(name, serde_json::json!({ "owner": "x" }), &roster_ctx())
+            .await
+            .unwrap();
+        assert_eq!(out["peer"], REMOTE_ID);
+        assert_eq!(out["tool"], name);
+        assert_eq!(out["args"], serde_json::json!({ "owner": "x" }));
+
+        crate::peer_tools::forget(REMOTE_ID);
+        assert!(!mcp_definitions().iter().any(|d| d["name"] == name));
+        let err = dispatch(name, serde_json::json!({}), &roster_ctx())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("unknown tool"), "{err}");
     }
 
     #[tokio::test]

@@ -184,3 +184,10 @@ pub(crate) fn system_ref(roster: &[Member], id_or_name: &str) -> Option<Ref> {
 pub(crate) fn is_local(m: &Member) -> bool {
     m.role == "local"
 }
+
+pub(crate) fn claim_key(claim: &orca_inventory::ClaimNode) -> &str {
+    claim
+        .identity
+        .id()
+        .map_or(claim.label.as_str(), |id| id.as_str())
+}

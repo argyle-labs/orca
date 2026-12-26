@@ -116,7 +116,7 @@ async fn system_health_by_id_returns_one_bare_report() -> anyhow::Result<()> {
     .unwrap();
     assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body}");
     assert!(
-        body.to_string().contains("expected a system id (UUID)"),
+        body.to_string().contains("expected a system id (UUIDv7)"),
         "body: {body}"
     );
     drop(env);

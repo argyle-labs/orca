@@ -83,7 +83,7 @@ async fn names_a_service_or_workload(id: uuid::Uuid, ctx: &ToolCtx) -> anyhow::R
     Ok(instances.iter().any(|s| v7(&s.id) == Some(id))
         || crate::topology::claims(&topology)
             .iter()
-            .any(|(c, _)| v7(&c.id) == Some(id)))
+            .any(|(c, _)| v7(crate::source::claim_key(c)) == Some(id)))
 }
 
 #[orca_tool(

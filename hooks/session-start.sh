@@ -22,16 +22,18 @@ export HOOK_DATE
 export HOOK_SHORT="${HOOK_SESSION_ID:0:8}"
 export HOOK_LOG_DIR="$HOME/orca/ai/claude/logs/sessions"
 mkdir -p "$HOOK_LOG_DIR"
+HOOK_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+export HOOK_DIR
 
 python3 - <<'PYEOF'
-import json, uuid, os, secrets, time
-
-def uuid7():
-    b = bytearray((time.time_ns() // 1_000_000).to_bytes(6, "big") + secrets.token_bytes(10))
-    b[6] = (b[6] & 0x0F) | 0x70
-    b[8] = (b[8] & 0x3F) | 0x80
-    return str(uuid.UUID(bytes=bytes(b)))
+import json
+import os
+import sys
 from datetime import datetime, timezone
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.environ["HOOK_DIR"])
+from orca_uuid7 import uuid7
 
 session_short = os.environ["HOOK_SHORT"]
 project       = os.environ["HOOK_PROJECT"]

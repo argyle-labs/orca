@@ -338,7 +338,7 @@ pub fn begin_rotation(conn: &Connection, account: &Account, now: i64) -> Result<
         );
     }
     let rotation = Rotation {
-        id: utils::id::new().parse()?,
+        id: Id::mint(),
         account_id: account.id.clone(),
         secret_ref: account.secret_ref.clone(),
         step: JournalStep::Started,

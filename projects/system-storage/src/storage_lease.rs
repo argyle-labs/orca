@@ -14,7 +14,7 @@ const LEASES_LOCK_FILE: &str = "storage_leases.lock";
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Lease {
-    pub id: uuid::Uuid,
+    pub id: utils::id::Id,
     pub path: String,
     pub holder: String,
     pub expires_unix: u64,
@@ -163,7 +163,7 @@ impl LeaseStore {
         let path = std::fs::canonicalize(path)
             .map_err(|e| anyhow::anyhow!("cannot lease {}: {e}", path.display()))?;
         let lease = Lease {
-            id: uuid::Uuid::now_v7(),
+            id: utils::id::Id::mint(),
             path: path.display().to_string(),
             holder: holder.trim().to_owned(),
             expires_unix: now_unix()?.saturating_add(ttl_secs),
@@ -189,16 +189,16 @@ impl LeaseStore {
         let file = self.dir.join(LEASES_FILE);
         let aside = self
             .dir
-            .join(format!("{LEASES_FILE}.{}.corrupt", uuid::Uuid::now_v7()));
+            .join(format!("{LEASES_FILE}.{}.corrupt", utils::id::new()));
         std::fs::rename(&file, &aside)?;
         Ok(aside)
     }
 
-    pub(crate) fn release(&self, id: uuid::Uuid) -> anyhow::Result<Lease> {
+    pub(crate) fn release(&self, id: &utils::id::Id) -> anyhow::Result<Lease> {
         self.update(|leases| {
             let i = leases
                 .iter()
-                .position(|l| l.id == id)
+                .position(|l| l.id == *id)
                 .ok_or_else(|| anyhow::anyhow!("no lease `{id}`"))?;
             Ok(leases.remove(i))
         })
@@ -331,12 +331,13 @@ async fn storage_lock(args: StorageLockArgs, ctx: &contract::ToolCtx) -> anyhow:
     .await?
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Clone, Copy, Debug)]
+#[derive::orca_struct(args, no_default)]
+#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug)]
 pub struct StorageUnlockArgs {
     #[arg(long)]
-    pub id: uuid::Uuid,
+    #[orca(description = "The lease id, from `storage lock`.")]
+    pub id: utils::id::Id,
 }
 
 #[orca_tool(
@@ -350,7 +351,7 @@ async fn storage_unlock(
     args: StorageUnlockArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<Lease> {
-    tokio::task::spawn_blocking(move || LeaseStore::local()?.release(args.id)).await?
+    tokio::task::spawn_blocking(move || LeaseStore::local()?.release(&args.id)).await?
 }
 
 #[derive::orca_struct(args)]
@@ -465,7 +466,7 @@ mod tests {
         assert!(store.is_leased(&leased.join("debug")));
         assert!(store.is_leased(leased.parent().unwrap()));
         assert!(!store.is_leased(&leased.with_file_name("other")));
-        store.release(lease.id).unwrap();
+        store.release(&lease.id).unwrap();
         assert!(!store.is_leased(&leased));
     }
 
@@ -484,7 +485,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = std::fs::canonicalize(dir.path()).unwrap();
         let lease = Lease {
-            id: uuid::Uuid::now_v7(),
+            id: utils::id::Id::mint(),
             path: path.display().to_string(),
             holder: "job".into(),
             expires_unix: now_unix().unwrap() - 1,
@@ -511,7 +512,10 @@ mod tests {
         assert!(store.grant(dir.path(), "job", 60, 60).is_err());
         assert!(store.remove_expired().is_err());
         assert!(store.expired().is_err());
-        let named = store.release(uuid::Uuid::now_v7()).unwrap_err().to_string();
+        let named = store
+            .release(&utils::id::Id::mint())
+            .unwrap_err()
+            .to_string();
         assert!(named.contains(&file.display().to_string()), "{named}");
         assert!(store.hold_unleased(dir.path(), &[]).is_err());
         assert_eq!(std::fs::read(&file).unwrap(), b"not json");
@@ -532,7 +536,7 @@ mod tests {
         writer.unlock().unwrap();
         let lease = store.grant(&path, "job", 60, 60).unwrap();
         assert!(matches!(store.hold_unleased(&path, &[]), Ok(Hold::LeasedBy(h)) if h == "job"));
-        store.release(lease.id).unwrap();
+        store.release(&lease.id).unwrap();
     }
 
     #[test]
@@ -562,7 +566,7 @@ mod tests {
     fn a_lease_covering_a_root_shields_nothing_and_is_listed() {
         let root = PathBuf::from("/srv/ci");
         let lease = |path: &str| Lease {
-            id: uuid::Uuid::now_v7(),
+            id: utils::id::Id::mint(),
             path: path.into(),
             holder: "job".into(),
             expires_unix: 100,
@@ -587,5 +591,19 @@ mod tests {
         assert!(refuse_covering(&base, &roots).is_err());
         assert!(refuse_covering(&root, &roots).is_err());
         assert!(refuse_covering(&root.join("unit"), &roots).is_ok());
+    }
+
+    #[test]
+    fn unlock_takes_only_a_v7_lease_id() {
+        let v7 = utils::id::new();
+        let args: StorageUnlockArgs =
+            serde_json::from_str(&format!("{{\"id\":\"{v7}\"}}")).unwrap();
+        assert_eq!(args.id.as_str(), v7);
+        assert!(
+            serde_json::from_str::<StorageUnlockArgs>(
+                "{\"id\":\"f47ac10b-58cc-4372-a567-0e02b2c3d479\"}"
+            )
+            .is_err()
+        );
     }
 }

@@ -66,9 +66,13 @@ fn peer_ref(peer: &Member) -> Option<Ref> {
 }
 
 fn claim_ref(claim: &ClaimNode) -> Option<Ref> {
-    claim
-        .workload_kind()
-        .and_then(|_| subject(RefKind::Workload, &claim.id, &claim.label))
+    claim.workload_kind().and_then(|_| {
+        subject(
+            RefKind::Workload,
+            crate::source::claim_key(claim),
+            &claim.label,
+        )
+    })
 }
 
 fn tree_node(node: &InventoryNode) -> TopologyNode {
@@ -98,7 +102,7 @@ fn tree_node(node: &InventoryNode) -> TopologyNode {
             }
         }
         NodeSource::Claim(c) => TopologyNode {
-            key: ItemKey::of(&[&c.id]),
+            key: ItemKey::of(&[crate::source::claim_key(c)]),
             subject: claim_ref(c),
             name: c.label.clone(),
             kind_label: kind_label(c),
@@ -332,7 +336,7 @@ fn workload_row(claim: &ClaimNode) -> crate::model::Row {
     let r = claim_ref(claim);
     let detail = image_of(claim).map_or_else(String::new, |i| format!(" · {i}"));
     row(
-        ItemKey::of(&[&claim.id]),
+        ItemKey::of(&[crate::source::claim_key(claim)]),
         vec![crate::build::named(r.as_ref(), &claim.label)],
         txt(&format!("{}{detail}", kind_label(claim))),
         RowParts {
@@ -407,7 +411,7 @@ pub(crate) fn workloads(topology: &MeshTopologyOutput, scope: Option<Uuid>) -> S
 pub(crate) fn workload(topology: &MeshTopologyOutput, id: Uuid) -> Option<SeamPage> {
     let (claim, host) = claims(topology)
         .into_iter()
-        .find(|(c, _)| crate::source::v7(&c.id) == Some(id))?;
+        .find(|(c, _)| crate::source::v7(crate::source::claim_key(c)) == Some(id))?;
     let r = claim_ref(claim)?;
     let host_ref = host.and_then(peer_ref);
     let mut details: Vec<Fact> = vec![];

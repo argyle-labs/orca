@@ -109,9 +109,14 @@ pub struct TopologyClaim {
     pub service_role: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
-        description = "Host-scoped compose-stack correlation key. A DESCRIPTIVE ATTRIBUTE that groups the containers of one logical service/stack together — NOT an id (respects the pure-uuidv7 identity rule; the stack node's identity is a uuidv7 minted via `unit_identity::resolve_or_mint`, keyed BY this string).\n\nCanonical form is produced by [`TopologyClaim::normalize_service_identity`] so docker and dockge — which see the same stack from different angles — emit byte-identical keys and dedup onto one stack node. Preferred source is the compose working-directory path (`/opt/stacks/<project>`); the fallback is the bare compose project name. Both are host-scoped by prefixing the host so the same stack name on two hosts stays distinct. `None` = the provider can't attribute the workload to a stack."
+        description = "Host-scoped compose-stack correlation key. A DESCRIPTIVE ATTRIBUTE that groups the containers of one logical service/stack together — NOT an id (respects the pure-uuidv7 identity rule; the stack node's identity is `stack_uuid`, a uuidv7 minted at claim collection, keyed BY this string).\n\nCanonical form is produced by [`TopologyClaim::normalize_service_identity`] so docker and dockge — which see the same stack from different angles — emit byte-identical keys and dedup onto one stack node. Preferred source is the compose working-directory path (`/opt/stacks/<project>`); the fallback is the bare compose project name. Both are host-scoped by prefixing the host so the same stack name on two hosts stays distinct. `None` = the provider can't attribute the workload to a stack."
     )]
     pub service_identity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Stable orca UUIDv7 of the compose stack named by `service_identity`, minted once by the source peer at claim collection and persisted in the `unit_identities` registry keyed by that `service_identity`. The inventory layer uses it as the stack node's id. `None` when the claim has no `service_identity` or the id has not been minted yet."
+    )]
+    pub stack_uuid: Option<utils::id::Id>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
         description = "Normalized runtime run-state, when the provider can observe it. Cross- provider vocabulary — providers map their native status onto it: `\"running\"` (docker `running`, PVE `running`), `\"stopped\"` (docker `exited`/`created`/`dead`, PVE `stopped`), `\"paused\"` (docker `paused`, PVE `paused`/`suspended`). `None` = the provider can't tell (e.g. the pmxcfs conf-reader sees config, not runtime), which the inventory layer renders as `Unknown` rather than assuming down."
@@ -119,7 +124,17 @@ pub struct TopologyClaim {
     pub state: Option<String>,
 }
 
+#[must_use]
+pub fn stack_key<'a>(kind: &str, service_identity: Option<&'a str>) -> Option<&'a str> {
+    service_identity.filter(|sid| kind == "container" && !sid.is_empty())
+}
+
 impl TopologyClaim {
+    #[must_use]
+    pub fn stack_key(&self) -> Option<&str> {
+        stack_key(&self.kind, self.service_identity.as_deref())
+    }
+
     /// Build the canonical, host-scoped `service_identity` correlation key from
     /// the raw inputs a compose-aware provider (docker, dockge) can see.
     ///
