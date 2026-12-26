@@ -3,16 +3,12 @@ name: CI
 
 on:
   pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       force:
         description: 'Ignore the pass cache'
         type: boolean
         default: false
-  schedule:
-    - cron: "17 9 * * *"
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -45,46 +41,36 @@ jobs:
       - name: Force
         id: force
         env:
-          EVENT: ${{ github.event_name }}
           DISPATCH_FORCE: ${{ inputs.force == true }}
         run: |
           force=false
           [ "$DISPATCH_FORCE" = true ] && force=true
-          [ "$EVENT" = schedule ] && [ "$(date -u +%u)" = 7 ] && force=true
           echo "force=$force" | tee -a "$GITHUB_OUTPUT"
       - name: Comment base
         id: base
         env:
           EVENT: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
-          BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
           sha=""
           if [ "$EVENT" = pull_request ]; then
             sha=$(git ls-remote origin "refs/heads/$BASE_REF" | cut -f1)
-          elif [ "$EVENT" = push ]; then
-            sha=$BEFORE
           fi
           echo "sha=$sha" | tee -a "$GITHUB_OUTPUT"
       - name: Forbidden IP patterns hash
         id: ip
         run: echo "sha=$(printf '%s' "$ORCA_FORBIDDEN_IP_PATTERNS" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-      - name: Identical PR head
-        id: producer
-        if: ${{ github.event_name == 'push' }}
-        run: |
-          set -euo pipefail
-          if git rev-parse -q --verify 'HEAD^2' >/dev/null \
-            && [ "$(git rev-parse 'HEAD^{tree}')" = "$(git rev-parse 'HEAD^2^{tree}')" ]; then
-            echo "sha=$(git rev-parse 'HEAD^2')" | tee -a "$GITHUB_OUTPUT"
-          fi
       - name: Input hash
         id: inputs
         uses: argyle-labs/.github/.github/actions/source-hash@main
         with:
           image: "ci-rust:1.95.0 base=${{ steps.base.outputs.sha }} ip=${{ steps.ip.outputs.sha }}"
           workflow-file: .github/workflows/ci.yml
+          actions: >-
+            actionlint cargo-fmt cargo-hakari-check cargo-lock-check ci-pass-cache crate-hashes
+            job-lint-deny job-lint-no-compile job-lint-yaml job-rust-build job-rust-test
+            plugin-deps-policy rust-setup source-hash
           paths: .
       - name: Pass cache
         id: pass
@@ -94,15 +80,13 @@ jobs:
           job: tree
           hash: ${{ steps.inputs.outputs.hash }}
           force: ${{ steps.force.outputs.force }}
-          wait-seconds: ${{ steps.producer.outputs.sha && '600' || '0' }}
-          wait-sha: ${{ steps.producer.outputs.sha }}
           token: ${{ github.token }}
           endpoint: ${{ vars.SCCACHE_ENDPOINT }}
           access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
 
   build:
-    if: ${{ needs.gate.outputs.hit != 'true' && (github.event_name == 'pull_request' || github.event_name == 'push') }}
+    if: ${{ needs.gate.outputs.hit != 'true' && github.event_name == 'pull_request' }}
     needs: gate
     runs-on: ci-large
     container:
@@ -243,7 +227,7 @@ jobs:
 
   package:
     needs: gate
-    if: ${{ needs.gate.outputs.hit != 'true' && (github.event_name == 'pull_request' || github.event_name == 'push') }}
+    if: ${{ needs.gate.outputs.hit != 'true' && github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     container:
       image: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/ci-rust:1.95.0
@@ -314,7 +298,7 @@ jobs:
 
   feature-checks:
     needs: gate
-    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: ci-large
     timeout-minutes: 45
     container:
@@ -376,7 +360,7 @@ jobs:
 
   coverage-build:
     needs: gate
-    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: ci-large
     container:
       image: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/ci-rust:1.95.0
@@ -872,9 +856,10 @@ jobs:
           access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
 
-  test:
+  merge-gate:
+    name: merge gate
     needs: [gate, build, nextest, package, lint-quick, lint-fmt, lint-deny]
-    if: ${{ always() && needs.gate.outputs.hit != 'true' && contains('pull_request push', github.event_name) }}
+    if: ${{ always() && needs.gate.outputs.hit != 'true' && github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     steps:
       - name: Job results

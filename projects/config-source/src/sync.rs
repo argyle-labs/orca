@@ -150,8 +150,11 @@ pub fn settled(conn: &Connection, head: &str) -> Result<bool> {
 }
 
 pub fn settle_failure(conn: &Connection, head: &str, actor: &str, e: &anyhow::Error) -> Result<()> {
-    if pipeline::transient(e) {
+    if e.is::<pipeline::PlanMoved>() {
         return Ok(());
+    }
+    if pipeline::transient(e) {
+        return pipeline::retry_or_refuse(conn, head, actor, e);
     }
     if store::refused_commit(conn)?.as_deref() != Some(head) {
         store::set_refused(conn, head)?;

@@ -47,9 +47,10 @@ const OBJECTS_SQL: &str = "CREATE TABLE IF NOT EXISTS config_source_objects (
     PRIMARY KEY (host_owner, noun, name)
 )";
 
-const MOVES_SQL: &str = "CREATE TABLE IF NOT EXISTS config_source_moves (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
-    commit_sha TEXT NOT NULL,
+const RETRIES_SQL: &str = "DROP TABLE IF EXISTS config_source_moves;
+CREATE TABLE IF NOT EXISTS config_source_retries (
+    id TEXT PRIMARY KEY,
+    commit_sha TEXT NOT NULL UNIQUE,
     count INTEGER NOT NULL
 )";
 
@@ -57,7 +58,7 @@ inventory::submit! {
     macro_runtime::SchemaFragment { name: "config_source_state", sql: STATE_SQL }
 }
 inventory::submit! {
-    macro_runtime::SchemaFragment { name: "config_source_moves", sql: MOVES_SQL }
+    macro_runtime::SchemaFragment { name: "config_source_retries", sql: RETRIES_SQL }
 }
 inventory::submit! {
     macro_runtime::SchemaFragment { name: "config_source_events", sql: EVENTS_SQL }
@@ -205,6 +206,17 @@ pub fn first_delivery(conn: &Connection, id: &str) -> Result<bool> {
     )? > 0)
 }
 
+pub fn delivery_seen(conn: &Connection, id: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM config_source_deliveries WHERE id = ?1 AND at_ms >= ?2)",
+        params![
+            id,
+            utils::time::now_millis_since_epoch() - DELIVERY_RETENTION_MS
+        ],
+        |r| r.get(0),
+    )?)
+}
+
 pub fn approve(
     conn: &Connection,
     commit: &str,
@@ -253,29 +265,31 @@ pub fn forget_repository(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "DELETE FROM config_source_state;
          DELETE FROM config_source_grants;
-         DELETE FROM config_source_moves;
+         DELETE FROM config_source_retries;
          DELETE FROM config_source_objects;",
     )?;
     Ok(())
 }
 
-pub fn plan_moved(conn: &Connection, commit: &str) -> Result<u32> {
+pub fn retried(conn: &Connection, commit: &str) -> Result<u32> {
     conn.execute(
-        "INSERT INTO config_source_moves (id, commit_sha, count) VALUES (1, ?1, 1)
-         ON CONFLICT(id) DO UPDATE SET
-             count = CASE WHEN commit_sha = excluded.commit_sha THEN count + 1 ELSE 1 END,
-             commit_sha = excluded.commit_sha",
+        "DELETE FROM config_source_retries WHERE commit_sha <> ?1",
         params![commit],
     )?;
+    conn.execute(
+        "INSERT INTO config_source_retries (id, commit_sha, count) VALUES (?1, ?2, 1)
+         ON CONFLICT(commit_sha) DO UPDATE SET count = count + 1",
+        params![utils::id::new(), commit],
+    )?;
     Ok(conn.query_row(
-        "SELECT count FROM config_source_moves WHERE id = 1",
-        [],
+        "SELECT count FROM config_source_retries WHERE commit_sha = ?1",
+        params![commit],
         |r| r.get(0),
     )?)
 }
 
-pub fn clear_moves(conn: &Connection) -> Result<()> {
-    conn.execute("DELETE FROM config_source_moves", [])?;
+pub fn clear_retries(conn: &Connection) -> Result<()> {
+    conn.execute("DELETE FROM config_source_retries", [])?;
     Ok(())
 }
 
@@ -441,6 +455,23 @@ mod tests {
             .unwrap();
         assert_eq!(legacy, 0);
         assert_eq!(approved_level(&conn, "c-1").unwrap(), None);
+    }
+
+    #[test]
+    fn retries_are_keyed_by_a_uuidv7_and_counted_per_head() {
+        let conn = db::testing::test_conn().unwrap();
+        assert_eq!(retried(&conn, "c-1").unwrap(), 1);
+        assert_eq!(retried(&conn, "c-1").unwrap(), 2);
+        assert_eq!(retried(&conn, "c-2").unwrap(), 1);
+        let ids: Vec<String> = conn
+            .prepare("SELECT id FROM config_source_retries")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(ids.len(), 1);
+        assert!(ids.iter().all(|id| utils::id::is_uuidv7(id)), "{ids:?}");
     }
 
     #[test]

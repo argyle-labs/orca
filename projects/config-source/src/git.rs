@@ -72,21 +72,26 @@ impl std::fmt::Display for GitExhausted {
 
 impl std::error::Error for GitExhausted {}
 
-const EXHAUSTION: [&str; 7] = [
-    "unable to fork",
-    "cannot fork",
-    "resource temporarily unavailable",
-    "too many open files",
-    "cannot allocate memory",
-    "out of memory",
-    "broken pipe",
+const EXHAUSTION: [&str; 6] = [
+    "fatal: unable to fork",
+    "fatal: cannot fork",
+    "fatal: out of memory",
+    "fatal: unable to create thread",
+    "fatal: cannot create thread",
+    "fatal: too many open files",
 ];
+
+fn exhausted(stderr: &str) -> bool {
+    stderr.lines().any(|line| {
+        let line = line.to_ascii_lowercase();
+        EXHAUSTION.iter().any(|prefix| line.starts_with(prefix))
+    })
+}
 
 #[must_use]
 pub fn failed(verb: &str, status: std::process::ExitStatus, stderr: &str) -> anyhow::Error {
     let message = format!("git {verb} failed: {}", stderr.trim());
-    let lower = stderr.to_ascii_lowercase();
-    if status.code().is_none() || EXHAUSTION.iter().any(|m| lower.contains(m)) {
+    if status.code().is_none() || exhausted(stderr) {
         anyhow::Error::new(GitExhausted(message))
     } else {
         anyhow::anyhow!(message)
@@ -677,6 +682,29 @@ mod tests {
         assert!(crate::pipeline::transient(&exhausted), "{exhausted:#}");
         let content = failed("ls-tree", status, "fatal: not a tree object");
         assert!(!crate::pipeline::transient(&content), "{content:#}");
+    }
+
+    #[test]
+    fn only_a_fixed_fatal_prefix_from_git_itself_is_exhaustion() {
+        let status = utils::command::new("/bin/sh")
+            .args(["-c", "exit 128"])
+            .status()
+            .unwrap();
+        for stderr in [
+            "error: failed to push: broken pipe",
+            "remote: fatal: unable to fork",
+            "fatal: could not read config/unable to fork.toml",
+            "warning: resource temporarily unavailable",
+        ] {
+            let e = failed("fetch", status, stderr);
+            assert!(!crate::pipeline::transient(&e), "{stderr}");
+        }
+        let e = failed(
+            "fetch",
+            status,
+            "error: x\nfatal: Out of memory, malloc failed",
+        );
+        assert!(crate::pipeline::transient(&e), "{e:#}");
     }
 
     #[test]

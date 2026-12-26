@@ -95,6 +95,7 @@ pub fn spawn() -> tokio::task::JoinHandle<()> {
 #[derive(Debug, Default)]
 pub struct Throttle {
     windows: HashMap<String, (Instant, u32)>,
+    overflow: Option<(Instant, u32)>,
     global: Option<(Instant, u32)>,
 }
 
@@ -106,49 +107,70 @@ fn counted(window: &mut (Instant, u32), now: Instant, limit: u32) -> bool {
     window.1 <= limit
 }
 
+const TOO_MANY_FAILED: &str = "too many failed deliveries from this address";
+
 impl Throttle {
-    pub fn admit(&mut self, client: &str, now: Instant) -> bool {
-        if !self.windows.contains_key(client) && self.windows.len() >= TRACKED_ADDRESSES {
+    fn window(&mut self, client: &str, now: Instant) -> &mut (Instant, u32) {
+        let untracked = !self.windows.contains_key(client);
+        let overflow_expired = self
+            .overflow
+            .is_none_or(|(start, _)| now.saturating_duration_since(start) >= THROTTLE_WINDOW);
+        if untracked && overflow_expired && self.windows.len() >= TRACKED_ADDRESSES {
             self.windows
                 .retain(|_, (start, _)| now.saturating_duration_since(*start) < THROTTLE_WINDOW);
-            let oldest = self
-                .windows
-                .iter()
-                .min_by_key(|(_, (start, _))| *start)
-                .map(|(address, _)| address.clone());
-            if let Some(oldest) = oldest.filter(|_| self.windows.len() >= TRACKED_ADDRESSES) {
-                self.windows.remove(&oldest);
-            }
         }
-        let window = self.windows.entry(client.to_owned()).or_insert((now, 0));
-        counted(window, now, DELIVERIES_PER_WINDOW)
+        if untracked && self.windows.len() >= TRACKED_ADDRESSES {
+            return self.overflow.get_or_insert((now, 0));
+        }
+        self.windows.entry(client.to_owned()).or_insert((now, 0))
+    }
+
+    pub fn admit(&mut self, client: &str, now: Instant) -> bool {
+        counted(self.window(client, now), now, DELIVERIES_PER_WINDOW)
+    }
+
+    pub fn refund(&mut self, client: &str, now: Instant) {
+        let window = self.window(client, now);
+        window.1 = window.1.saturating_sub(1);
     }
 
     pub fn admit_authentic(&mut self, now: Instant) -> bool {
         let global = self.global.get_or_insert((now, 0));
         counted(global, now, GLOBAL_DELIVERIES_PER_WINDOW)
     }
+}
 
-    pub fn screen(
-        &mut self,
-        client: &str,
-        verdict: WebhookVerdict,
-        now: Instant,
-    ) -> WebhookVerdict {
-        let failed = matches!(verdict, WebhookVerdict::Refused(_));
-        let admitted = if failed {
-            self.admit(client, now)
-        } else {
-            self.admit_authentic(now)
-        };
-        if admitted {
-            verdict
-        } else if failed {
-            WebhookVerdict::Refused("too many failed deliveries from this address".to_owned())
-        } else {
-            WebhookVerdict::Refused("too many deliveries to the webhook".to_owned())
-        }
+fn locked(throttle: &Mutex<Throttle>) -> std::sync::MutexGuard<'_, Throttle> {
+    throttle.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub fn screened(
+    throttle: &Mutex<Throttle>,
+    client: &str,
+    now: Instant,
+    check: impl FnOnce() -> Result<WebhookVerdict>,
+    seen: impl FnOnce(&AcceptedPush) -> Result<bool>,
+) -> Result<WebhookVerdict> {
+    if !locked(throttle).admit(client, now) {
+        return Ok(WebhookVerdict::Refused(TOO_MANY_FAILED.to_owned()));
     }
+    let verdict = check()?;
+    if matches!(verdict, WebhookVerdict::Refused(_)) {
+        return Ok(verdict);
+    }
+    locked(throttle).refund(client, now);
+    let WebhookVerdict::Accepted(push) = &verdict else {
+        return Ok(verdict);
+    };
+    if seen(push)? {
+        return Ok(WebhookVerdict::Ignored("a repeated delivery".to_owned()));
+    }
+    if !locked(throttle).admit_authentic(now) {
+        return Ok(WebhookVerdict::Refused(
+            "too many deliveries to the webhook".to_owned(),
+        ));
+    }
+    Ok(verdict)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -190,10 +212,10 @@ struct PushEvent {
     repository: Option<PushRepository>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct WebhookKey {
     secret: SecretRef,
-    key: Secret<String>,
+    key: Option<Secret<String>>,
     at: Instant,
 }
 
@@ -261,36 +283,38 @@ pub fn record_delivery(conn: &Connection, push: &AcceptedPush) -> Result<bool> {
     Ok(true)
 }
 
-fn cached_key(secret: &SecretRef) -> Option<Secret<String>> {
+fn cached_key(secret: &SecretRef) -> Option<WebhookKey> {
     KEY.lock()
         .unwrap_or_else(PoisonError::into_inner)
         .as_ref()
         .filter(|c| &c.secret == secret && c.at.elapsed() < KEY_TTL)
-        .map(|c| c.key.clone())
+        .cloned()
 }
 
-fn webhook_key(conn: &Connection, secret: &SecretRef) -> Result<Option<Secret<String>>> {
-    if let Some(key) = cached_key(secret) {
-        return Ok(Some(key));
+pub type SecretFetch<'a> = &'a dyn Fn(&plugin_abi::SecretOp) -> Result<plugin_abi::SecretReply>;
+
+pub fn webhook_key(secret: &SecretRef, fetch: SecretFetch<'_>) -> Result<Option<Secret<String>>> {
+    if let Some(cached) = cached_key(secret) {
+        return Ok(cached.key);
     }
-    let reply = secrets::exec_secret_op(
-        conn,
-        &secrets::Principal::Core,
-        &plugin_abi::SecretOp::Get {
-            name: secret.as_str().to_owned(),
-        },
-    )?;
+    let reply = fetch(&plugin_abi::SecretOp::Get {
+        name: secret.as_str().to_owned(),
+    })?;
     let key = reply.value.filter(|v| !v.is_empty()).map(Secret::new);
-    *KEY.lock().unwrap_or_else(PoisonError::into_inner) = key.as_ref().map(|k| WebhookKey {
+    *KEY.lock().unwrap_or_else(PoisonError::into_inner) = Some(WebhookKey {
         secret: secret.clone(),
-        key: k.clone(),
+        key: key.clone(),
         at: Instant::now(),
     });
     Ok(key)
 }
 
-pub fn check(conn: &Connection, d: WebhookDelivery<'_>) -> Result<WebhookVerdict> {
-    let Some(repo) = repo::load(conn)? else {
+fn judged(
+    repo: Option<&ConfigRepo>,
+    fetch: SecretFetch<'_>,
+    d: WebhookDelivery<'_>,
+) -> Result<WebhookVerdict> {
+    let Some(repo) = repo else {
         return Ok(WebhookVerdict::Refused(
             "no config repo is configured".to_owned(),
         ));
@@ -300,26 +324,42 @@ pub fn check(conn: &Connection, d: WebhookDelivery<'_>) -> Result<WebhookVerdict
             "the config repo has no webhook secret".to_owned(),
         ));
     };
-    let Some(key) = webhook_key(conn, secret)? else {
+    let Some(key) = webhook_key(secret, fetch)? else {
         return Ok(WebhookVerdict::Refused(
             "the webhook secret has no value".to_owned(),
         ));
     };
-    Ok(verify(&repo, key.expose_secret().as_bytes(), d))
+    Ok(verify(repo, key.expose_secret().as_bytes(), d))
 }
 
-fn throttle() -> std::sync::MutexGuard<'static, Throttle> {
-    THROTTLE.lock().unwrap_or_else(PoisonError::into_inner)
+pub fn check(conn: &Connection, d: WebhookDelivery<'_>) -> Result<WebhookVerdict> {
+    judged(
+        repo::load(conn)?.as_ref(),
+        &|op| secrets::exec_secret_op(conn, &secrets::Principal::Core, op),
+        d,
+    )
 }
 
 pub fn receive(client: &str, d: WebhookDelivery<'_>) -> Result<WebhookVerdict> {
-    let verdict = db::pool::Db::process().read(|conn| check(conn, d))?;
-    let verdict = throttle().screen(client, verdict, Instant::now());
+    let db = db::pool::Db::process();
+    let verdict = screened(
+        &THROTTLE,
+        client,
+        Instant::now(),
+        || {
+            let repo = db.read(repo::load)?;
+            judged(
+                repo.as_ref(),
+                &|op| secrets::exec_secret_op_pooled(&secrets::Principal::Core, op),
+                d,
+            )
+        },
+        |push| db.read(|conn| store::delivery_seen(conn, &push.delivery)),
+    )?;
     let WebhookVerdict::Accepted(push) = &verdict else {
         return Ok(verdict);
     };
-    let first = db::pool::Db::process().write(|conn| record_delivery(conn, push))?;
-    if !first {
+    if !db.write(|conn| record_delivery(conn, push))? {
         return Ok(WebhookVerdict::Ignored("a repeated delivery".to_owned()));
     }
     nudge();
@@ -331,7 +371,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_throttle_tracks_a_bounded_number_of_addresses() {
+    fn a_full_throttle_sends_every_unknown_address_to_one_shared_bucket() {
         let mut throttle = Throttle::default();
         let now = Instant::now();
         for i in 0..TRACKED_ADDRESSES {
@@ -340,14 +380,15 @@ mod tests {
                 .insert(format!("10.0.{}.{}", i / 256, i % 256), (now, 1));
         }
         let later = now.checked_add(Duration::from_secs(1)).unwrap();
-        throttle.windows.insert("10.0.0.0".to_owned(), (later, 1));
-        let newcomer = "192.0.2.1";
-        assert!(
-            throttle.admit(newcomer, later),
-            "a full map evicts its oldest entry rather than refuse a newcomer"
+        let admitted = (0..DELIVERIES_PER_WINDOW * 2)
+            .filter(|i| throttle.admit(&format!("192.0.{}.{}", i / 256, i % 256), later))
+            .count();
+        assert_eq!(
+            admitted,
+            usize::try_from(DELIVERIES_PER_WINDOW).unwrap(),
+            "cycling addresses never earns a fresh budget"
         );
         assert_eq!(throttle.windows.len(), TRACKED_ADDRESSES);
-        assert!(throttle.windows.contains_key(newcomer));
         assert!(throttle.windows.contains_key("10.0.0.0"));
         let expired = later.checked_add(THROTTLE_WINDOW).unwrap();
         assert!(
@@ -355,6 +396,98 @@ mod tests {
             "expired windows make room"
         );
         assert_eq!(throttle.windows.len(), 1);
+    }
+
+    fn push(delivery: &str) -> WebhookVerdict {
+        WebhookVerdict::Accepted(AcceptedPush {
+            delivery: delivery.to_owned(),
+            reference: "refs/heads/main".to_owned(),
+            commit: "1".to_owned(),
+        })
+    }
+
+    #[test]
+    fn an_address_over_its_budget_is_refused_before_any_check_runs() {
+        let throttle = Mutex::new(Throttle::default());
+        let now = Instant::now();
+        let checks = std::cell::Cell::new(0);
+        let junk = || {
+            checks.set(checks.get() + 1);
+            Ok(WebhookVerdict::Refused(
+                "the delivery signature does not match".to_owned(),
+            ))
+        };
+        for _ in 0..DELIVERIES_PER_WINDOW * 2 {
+            screened(&throttle, "192.0.2.80", now, junk, |_| Ok(false)).unwrap();
+        }
+        assert_eq!(checks.get(), DELIVERIES_PER_WINDOW);
+    }
+
+    #[test]
+    fn authentic_deliveries_never_spend_their_address_budget() {
+        let throttle = Mutex::new(Throttle::default());
+        let now = Instant::now();
+        for i in 0..DELIVERIES_PER_WINDOW * 2 {
+            let id = format!("d-{i}");
+            let verdict = screened(
+                &throttle,
+                "192.0.2.80",
+                now,
+                || Ok(push(&id)),
+                |_| Ok(false),
+            )
+            .unwrap();
+            assert_eq!(verdict, push(&id));
+        }
+    }
+
+    #[test]
+    fn replays_and_ignored_events_never_spend_the_global_budget() {
+        let throttle = Mutex::new(Throttle::default());
+        let now = Instant::now();
+        for _ in 0..GLOBAL_DELIVERIES_PER_WINDOW {
+            let replay = screened(
+                &throttle,
+                "192.0.2.81",
+                now,
+                || Ok(push("d-1")),
+                |_| Ok(true),
+            )
+            .unwrap();
+            assert!(matches!(replay, WebhookVerdict::Ignored(_)));
+            let ignored = screened(
+                &throttle,
+                "192.0.2.81",
+                now,
+                || Ok(WebhookVerdict::Ignored("not a push event".to_owned())),
+                |_| Ok(false),
+            )
+            .unwrap();
+            assert!(matches!(ignored, WebhookVerdict::Ignored(_)));
+        }
+        let fresh = screened(
+            &throttle,
+            "192.0.2.81",
+            now,
+            || Ok(push("d-2")),
+            |_| Ok(false),
+        )
+        .unwrap();
+        assert_eq!(fresh, push("d-2"));
+    }
+
+    #[test]
+    fn a_missing_webhook_key_is_cached_for_its_ttl() {
+        let secret = SecretRef::parse("config-repo.webhook").unwrap();
+        let fetches = std::cell::Cell::new(0);
+        let fetch = |_: &plugin_abi::SecretOp| {
+            fetches.set(fetches.get() + 1);
+            Ok(plugin_abi::SecretReply::default())
+        };
+        for _ in 0..5 {
+            assert!(webhook_key(&secret, &fetch).unwrap().is_none());
+        }
+        assert_eq!(fetches.get(), 1);
     }
 
     #[test]
