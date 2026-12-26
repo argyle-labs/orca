@@ -392,15 +392,6 @@ fn mount_execution(elected: &str, desired: &[String], active: Option<&str>) -> M
 
 type Ledger = BTreeMap<String, String>;
 
-fn norm_target(t: &str) -> String {
-    let trimmed = t.trim_end_matches('/');
-    if trimmed.is_empty() && t.starts_with('/') {
-        "/".to_owned()
-    } else {
-        trimmed.to_owned()
-    }
-}
-
 fn converge_state_dir(home: &utils::home::HomeEnv) -> Option<PathBuf> {
     home.orca_home()
 }
@@ -414,7 +405,11 @@ fn load_ledger_at(path: &Path) -> Ledger {
         return Ledger::new();
     };
     serde_json::from_slice::<Ledger>(&bytes)
-        .map(|l| l.into_iter().map(|(t, s)| (norm_target(&t), s)).collect())
+        .map(|l| {
+            l.into_iter()
+                .map(|(t, s)| (mount_guard::norm_path(&t), s))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -454,7 +449,7 @@ fn adopt_desired_owned(
     fstype_by_norm: &HashMap<String, String>,
 ) {
     for d in desired {
-        let nt = norm_target(&d.target);
+        let nt = mount_guard::norm_path(&d.target);
         if ledger.contains_key(&nt) {
             continue;
         }
@@ -482,7 +477,7 @@ fn stale_unowned_resolved(
     desired
         .iter()
         .filter(|d| {
-            ledger.contains_key(&norm_target(&d.target))
+            ledger.contains_key(&mount_guard::norm_path(&d.target))
                 || health_by_target.get(&d.target) == Some(&MountHealth::Ok)
         })
         .map(|d| stale_unowned_key(&d.target))
@@ -491,7 +486,7 @@ fn stale_unowned_resolved(
 
 fn mounted_sources(reqs: &[MountReq]) -> HashMap<String, String> {
     reqs.iter()
-        .map(|r| (norm_target(&r.target), r.source.clone()))
+        .map(|r| (mount_guard::norm_path(&r.target), r.source.clone()))
         .collect()
 }
 
@@ -501,7 +496,7 @@ fn record_mounted_sources(
     changed: &[String],
 ) {
     for t in changed {
-        let t = norm_target(t);
+        let t = mount_guard::norm_path(t);
         if let Some(src) = source_by_target.get(&t) {
             ledger.insert(t, src.clone());
         }
@@ -509,7 +504,10 @@ fn record_mounted_sources(
 }
 
 fn orphan_targets(ledger: &Ledger, desired_targets: &HashSet<String>) -> Vec<String> {
-    let desired: HashSet<String> = desired_targets.iter().map(|t| norm_target(t)).collect();
+    let desired: HashSet<String> = desired_targets
+        .iter()
+        .map(|t| mount_guard::norm_path(t))
+        .collect();
     ledger
         .keys()
         .filter(|t| !desired.contains(*t))
@@ -536,7 +534,7 @@ fn retain_owned_unmounts(actions: Vec<Action>, ledger: &Ledger) -> Vec<Action> {
     actions
         .into_iter()
         .filter(|a| match a {
-            Action::Unmount { target } => ledger.contains_key(&norm_target(target)),
+            Action::Unmount { target } => ledger.contains_key(&mount_guard::norm_path(target)),
             Action::Mount { .. } => true,
         })
         .collect()
@@ -554,7 +552,9 @@ pub fn mount_req(
         fstype: d.fstype.clone(),
         options: d.options.clone(),
         secret_file,
+        plan: None,
     }
+    .planned(HostPlatform::current())
 }
 
 async fn resolve_secret_file(d: &DesiredMount) -> Option<crate::mount_exec::SecretFile> {
@@ -767,7 +767,11 @@ fn backoff_ticks(failures: u32, jitter: u64) -> u32 {
     base + u32::try_from(jitter % spread).unwrap_or(0)
 }
 
-fn tick_mountfail_backoff(c: &mut HashMap<String, u32>, desired: &[DesiredMount]) {
+fn tick_mountfail_backoff(
+    c: &mut HashMap<String, u32>,
+    desired: &[DesiredMount],
+    held: &HashSet<String>,
+) {
     c.retain(|k, n| {
         let (rest, ticking) = match (k.strip_prefix("mountfail:"), k.strip_prefix("mountfails:")) {
             (Some(rest), _) => (rest, true),
@@ -775,6 +779,9 @@ fn tick_mountfail_backoff(c: &mut HashMap<String, u32>, desired: &[DesiredMount]
             (None, None) => return true,
         };
         let target = rest.split_once('|').map_or(rest, |(t, _)| t);
+        if held.contains(target) {
+            return true;
+        }
         if !desired.iter().any(|d| d.target == target) {
             return false;
         }
@@ -863,7 +870,7 @@ impl TableView {
         }
         let fstype_by_norm = mount_table
             .iter()
-            .map(|e| (norm_target(&e.mountpoint), e.fstype.clone()))
+            .map(|e| (mount_guard::norm_path(&e.mountpoint), e.fstype.clone()))
             .collect();
         let active_by_target = mount_table
             .iter()
@@ -884,7 +891,7 @@ impl TableView {
     fn active_by_norm(&self) -> HashMap<String, &str> {
         self.active_by_target
             .iter()
-            .map(|(t, s)| (norm_target(t), s.as_str()))
+            .map(|(t, s)| (mount_guard::norm_path(t), s.as_str()))
             .collect()
     }
 
@@ -898,7 +905,7 @@ impl TableView {
 
 fn warn_stacked_owned(count_by_target: &HashMap<String, usize>, ledger: &Ledger) {
     for (t, n) in count_by_target {
-        let t = norm_target(t);
+        let t = mount_guard::norm_path(t);
         if *n > 1 && ledger.contains_key(&t) {
             warn!(
                 "[converge] {t} is owned by orca but {n} mounts are stacked there; \
@@ -1001,9 +1008,10 @@ fn tick_stale_counters(
 fn backoff_by_target(
     counters: &Counters,
     desired: &[DesiredMount],
+    held: &HashSet<String>,
 ) -> anyhow::Result<HashMap<String, HashSet<String>>> {
     let mut c = lock_counters(counters)?;
-    tick_mountfail_backoff(&mut c, desired);
+    tick_mountfail_backoff(&mut c, desired, held);
     Ok(desired
         .iter()
         .map(|d| (d.target.clone(), backed_off_sources(&c, d)))
@@ -1279,7 +1287,7 @@ fn adopt_or_refuse(
         .map(String::as_str);
     match mount_execution(src, &d.sources, active) {
         MountExec::Adopt => {
-            let nt = norm_target(target);
+            let nt = mount_guard::norm_path(target);
             if let Some(active) = planning.active_by_norm.get(&nt).copied()
                 && !ledger.contains_key(&nt)
                 && adopt_owns(
@@ -1369,7 +1377,7 @@ async fn run_unmounts(unmounts: &[String], orphan_unmounts: &[String], ledger: &
     }
     for t in &r.changed {
         if orphan_set.contains(t.as_str()) {
-            ledger.remove(&norm_target(t));
+            ledger.remove(&mount_guard::norm_path(t));
             info!("[converge] unmounted removed placement {t}");
         } else {
             info!("[converge] released {t} (remounting)");
@@ -1397,6 +1405,7 @@ async fn run_mounts(
     })
     .await;
     record_mounted_sources(ledger, &source_by_target, &r.changed);
+    let attempted = earned_attempts(attempted, &r.deferred);
     let mut outcomes = lock_counters(counters)?;
     record_mount_outcomes(&mut outcomes, &attempted, &r.changed, backoff_jitter());
     drop(outcomes);
@@ -1406,7 +1415,17 @@ async fn run_mounts(
     for e in &r.errors {
         warn!("[converge] mount error: {e}");
     }
+    for t in &r.deferred {
+        debug!("[converge] mount of {t} deferred to the next tick");
+    }
     Ok(())
+}
+
+fn earned_attempts(attempted: Vec<(String, String)>, deferred: &[String]) -> Vec<(String, String)> {
+    attempted
+        .into_iter()
+        .filter(|(target, _)| !deferred.contains(target))
+        .collect()
 }
 
 fn surface_unowned_stale(
@@ -1415,7 +1434,7 @@ fn surface_unowned_stale(
     active_by_norm: &HashMap<String, &str>,
 ) {
     for t in confirmed_stale {
-        let nt = norm_target(t);
+        let nt = mount_guard::norm_path(t);
         if ledger.contains_key(&nt) {
             continue;
         }
@@ -1437,15 +1456,23 @@ fn surface_unowned_stale(
     }
 }
 
+fn sweepable<'a>(desired: &'a [DesiredMount], guard: &GuardView) -> Vec<&'a DesiredMount> {
+    desired
+        .iter()
+        .filter(|d| guard.admits(&d.target).is_ok())
+        .collect()
+}
+
 async fn backend_recovery_sweep(desired: &[DesiredMount], timeout: Duration) {
     let policy = remediation_policy();
     if !policy.acts() {
         debug!("[converge] remediation disabled; skipping backend consumer recovery sweep");
         return;
     }
+    let guard = mount_guard::host_view(&mount_guard::host_ledger_path(), mount_guard::unix_now());
     let merged = crate::storage_tools::recover_backends_only(
-        desired
-            .iter()
+        sweepable(desired, &guard)
+            .into_iter()
             .map(|d| (d.backend.as_str(), d.target.as_str())),
         timeout,
     )
@@ -1543,6 +1570,12 @@ impl Holds {
     fn holds(&self, target: &str) -> bool {
         self.guard.paused() || self.guard.is_wedged(target) || self.foreign.contains_key(target)
     }
+
+    fn split(&self, declared: Vec<DesiredMount>) -> (HashSet<String>, Vec<DesiredMount>) {
+        let (held, free): (Vec<DesiredMount>, Vec<DesiredMount>) =
+            declared.into_iter().partition(|d| self.holds(&d.target));
+        (held.into_iter().map(|d| d.target).collect(), free)
+    }
 }
 
 fn foreign_targets(
@@ -1593,7 +1626,7 @@ fn hold_problems(holds: &Holds, desired_targets: &HashSet<String>) -> Vec<HoldPr
             remedy: holds
                 .guard
                 .wedged
-                .get(t.trim_end_matches('/'))
+                .get(&mount_guard::norm_path(t))
                 .map(|stuck| mount_guard::wedged_remedy(t, stuck, holds.platform)),
         });
         out.push(HoldProblem {
@@ -1608,18 +1641,41 @@ fn hold_problems(holds: &Holds, desired_targets: &HashSet<String>) -> Vec<HoldPr
     out
 }
 
+fn raised_keys() -> HashSet<String> {
+    notifications::dismissable::list(notifications::dismissable::ListFilter {
+        state: Some(State::Active),
+        audience: None,
+    })
+    .map_or_else(
+        |e| {
+            warn!("[converge] notify: list: {e}");
+            HashSet::new()
+        },
+        |raised| raised.into_iter().map(|n| n.key).collect(),
+    )
+}
+
+fn cleared<'a>(problems: &'a [HoldProblem], raised: &HashSet<String>) -> Vec<&'a str> {
+    problems
+        .iter()
+        .filter(|p| p.remedy.is_none() && raised.contains(&p.key))
+        .map(|p| p.key.as_str())
+        .collect()
+}
+
 fn report_holds(holds: &Holds, desired_targets: &HashSet<String>) {
-    for problem in hold_problems(holds, desired_targets) {
-        match problem.remedy {
-            Some(remedy) => {
-                warn!(
-                    "[converge] {}: {}",
-                    remedy.title,
-                    remedy.cause.as_deref().unwrap_or_default()
-                );
-                raise_remedy(problem.key, problem.severity, &remedy);
-            }
-            None => resolve_notification(&problem.key),
+    let problems = hold_problems(holds, desired_targets);
+    for key in cleared(&problems, &raised_keys()) {
+        resolve_notification(key);
+    }
+    for problem in problems {
+        if let Some(remedy) = problem.remedy {
+            warn!(
+                "[converge] {}: {}",
+                remedy.title,
+                remedy.cause.as_deref().unwrap_or_default()
+            );
+            raise_remedy(problem.key, problem.severity, &remedy);
         }
     }
 }
@@ -1652,10 +1708,7 @@ async fn tick(counters: &Counters, state_dir: Option<&Path>) -> anyhow::Result<(
     if holds.guard.paused() {
         return Ok(());
     }
-    let desired: Vec<DesiredMount> = declared
-        .into_iter()
-        .filter(|d| !holds.holds(&d.target))
-        .collect();
+    let (held, desired) = holds.split(declared);
     let secret_files = resolve_secret_files(&desired).await;
     let secret_keep = secret_file_keep(&desired, &secret_files);
     let timeout = Duration::from_secs(PROBE_TIMEOUT_SECS);
@@ -1668,7 +1721,12 @@ async fn tick(counters: &Counters, state_dir: Option<&Path>) -> anyhow::Result<(
 
     let (presence, confirmed_stale) = probe_confirmed_presence(counters, &desired, timeout).await?;
 
-    let elections = Elections::run(&desired, backoff_by_target(counters, &desired)?, timeout).await;
+    let elections = Elections::run(
+        &desired,
+        backoff_by_target(counters, &desired, &held)?,
+        timeout,
+    )
+    .await;
     let (failover, drift) =
         failover_and_drift(counters, &desired, &presence, &elections, &table).await?;
 
@@ -1721,6 +1779,7 @@ async fn tick(counters: &Counters, state_dir: Option<&Path>) -> anyhow::Result<(
             active_options: &table.active_options_by_target(),
             drift: &drift.by_target,
             mount_count: &table.count_by_target,
+            held: &held,
         },
     );
     Ok(())
@@ -1915,6 +1974,7 @@ struct MountObservations<'a> {
     active_options: &'a HashMap<String, String>,
     drift: &'a HashMap<String, bool>,
     mount_count: &'a HashMap<String, usize>,
+    held: &'a HashSet<String>,
 }
 
 fn persist_mount_state(this_host: &str, seen: &MountObservations<'_>) {
@@ -1924,6 +1984,7 @@ fn persist_mount_state(this_host: &str, seen: &MountObservations<'_>) {
         active_options: active_options_by_target,
         drift: drift_by_target,
         mount_count: mount_count_by_target,
+        held,
     } = seen;
     let rows = match mounts::endpoint_db::list() {
         Ok(rows) => rows,
@@ -1933,7 +1994,7 @@ fn persist_mount_state(this_host: &str, seen: &MountObservations<'_>) {
         }
     };
     for mut row in rows {
-        if row.host != this_host {
+        if row.host != this_host || held.contains(&row.target) {
             continue;
         }
         let health = health_by_target
@@ -2064,8 +2125,8 @@ mod tests {
             .iter()
             .map(|t| {
                 (
-                    norm_target(t),
-                    format!("nas:/{}", norm_target(t).trim_start_matches('/')),
+                    mount_guard::norm_path(t),
+                    format!("nas:/{}", mount_guard::norm_path(t).trim_start_matches('/')),
                 )
             })
             .collect()
@@ -2494,7 +2555,7 @@ mod tests {
             MountExec::Adopt
         );
         assert!(adopt_owns(active, "nfs4", &desired.sources));
-        ledger.insert(norm_target("/mnt/data/"), active.to_owned());
+        ledger.insert(mount_guard::norm_path("/mnt/data/"), active.to_owned());
         assert_eq!(
             retain_owned_unmounts(stale_plan(), &ledger),
             vec![
@@ -2582,6 +2643,7 @@ mod tests {
             fstype: "nfs4".into(),
             options: String::new(),
             secret_file: None,
+            plan: None,
         };
         let reqs = vec![req("/mnt/a/", "nas:/a"), req("/mnt/b", "nas:/b")];
         let mut ledger = Ledger::new();
@@ -2629,11 +2691,11 @@ mod tests {
     }
 
     #[test]
-    fn norm_target_trims_trailing_slashes_but_keeps_root() {
-        assert_eq!(norm_target("/mnt/data/"), "/mnt/data");
-        assert_eq!(norm_target("/mnt/data//"), "/mnt/data");
-        assert_eq!(norm_target("/mnt/data"), "/mnt/data");
-        assert_eq!(norm_target("/"), "/");
+    fn targets_trim_trailing_slashes_but_keep_root() {
+        assert_eq!(mount_guard::norm_path("/mnt/data/"), "/mnt/data");
+        assert_eq!(mount_guard::norm_path("/mnt/data//"), "/mnt/data");
+        assert_eq!(mount_guard::norm_path("/mnt/data"), "/mnt/data");
+        assert_eq!(mount_guard::norm_path("/"), "/");
     }
 
     #[test]
@@ -3544,6 +3606,7 @@ mod tests {
                     active_options: &map1("/mnt/data", "soft,vers=4.2".to_owned()),
                     drift: &map1("/mnt/data", true),
                     mount_count: &map1("/mnt/data", 2usize),
+                    held: &HashSet::new(),
                 },
             );
             let row = mounts::endpoint_db::get_by_id("m-1").unwrap().unwrap();
@@ -3568,6 +3631,7 @@ mod tests {
                     active_options: &HashMap::new(),
                     drift: &HashMap::new(),
                     mount_count: &HashMap::new(),
+                    held: &HashSet::new(),
                 },
             );
             let row = mounts::endpoint_db::get_by_id("m-1").unwrap().unwrap();
@@ -3575,6 +3639,31 @@ mod tests {
             assert!(row.active_route.is_none());
             assert!(!row.drift.is_drifted());
             assert!(!row.multi_mounted);
+        });
+    }
+
+    #[test]
+    fn persist_mount_state_leaves_held_rows_untouched() {
+        with_db("persist_held.db", || {
+            insert_share("sh-1", ShareSeed::Live);
+            insert_mount("m-1", "sh-1", "h1", "/mnt/data", true);
+            persist_mount_state(
+                "h1",
+                &MountObservations {
+                    health: &HashMap::new(),
+                    active_route: &HashMap::new(),
+                    active_options: &HashMap::new(),
+                    drift: &HashMap::new(),
+                    mount_count: &HashMap::new(),
+                    held: &set(&["/mnt/data"]),
+                },
+            );
+            let row = mounts::endpoint_db::get_by_id("m-1").unwrap().unwrap();
+            assert_eq!(
+                row.health,
+                MountHealth::Ok,
+                "a held target is never marked missing"
+            );
         });
     }
 
@@ -3591,6 +3680,7 @@ mod tests {
                     active_options: &map1("/mnt/data", "soft".to_owned()),
                     drift: &map1("/mnt/data", true),
                     mount_count: &map1("/mnt/data", 2usize),
+                    held: &HashSet::new(),
                 },
             );
             let row = mounts::endpoint_db::get_by_id("m-1").unwrap().unwrap();
@@ -4180,10 +4270,10 @@ mod tests {
         let mut c = HashMap::new();
         record_mount_outcomes(&mut c, &[("/mnt/data".into(), "a:/x".into())], &[], 0);
         for _ in 0..MOUNTFAIL_BACKOFF_TICKS - 1 {
-            tick_mountfail_backoff(&mut c, std::slice::from_ref(&dm));
+            tick_mountfail_backoff(&mut c, std::slice::from_ref(&dm), &HashSet::new());
             assert!(!backed_off_sources(&c, &dm).is_empty());
         }
-        tick_mountfail_backoff(&mut c, std::slice::from_ref(&dm));
+        tick_mountfail_backoff(&mut c, std::slice::from_ref(&dm), &HashSet::new());
         assert!(backed_off_sources(&c, &dm).is_empty());
         assert_eq!(candidate_order(&dm.sources, &HashSet::new())[0].1, "a:/x");
 
@@ -4208,8 +4298,8 @@ mod tests {
     fn holds_with(wedged: &[&str], foreign: &[&str]) -> Holds {
         Holds {
             guard: GuardView {
-                running: BTreeMap::new(),
                 wedged: wedged.iter().map(|t| ((*t).to_owned(), stuck(9))).collect(),
+                ..GuardView::default()
             },
             foreign: foreign
                 .iter()
@@ -4304,10 +4394,10 @@ mod tests {
         assert_eq!(backoff_ticks(1, 1), 6);
         assert!((0..1000).all(|j| (60..=75).contains(&backoff_ticks(9, j))));
         for _ in 0..59 {
-            tick_mountfail_backoff(&mut c, std::slice::from_ref(&dm));
+            tick_mountfail_backoff(&mut c, std::slice::from_ref(&dm), &HashSet::new());
         }
         assert!(!backed_off_sources(&c, &dm).is_empty());
-        tick_mountfail_backoff(&mut c, std::slice::from_ref(&dm));
+        tick_mountfail_backoff(&mut c, std::slice::from_ref(&dm), &HashSet::new());
         assert!(backed_off_sources(&c, &dm).is_empty());
         record_mount_outcomes(&mut c, &[("/mnt/data".into(), "a:/x".into())], &[], 0);
         assert_eq!(c[&mountfail_key("/mnt/data", "a:/x")], 60);
@@ -4339,10 +4429,70 @@ mod tests {
     }
 
     #[test]
+    fn held_target_keeps_its_backoff_without_ticking_it_down() {
+        let dm = DesiredMount {
+            sources: vec!["a:/x".into()],
+            ..d("/mnt/data")
+        };
+        let mut c = HashMap::new();
+        record_mount_outcomes(&mut c, &[("/mnt/data".into(), "a:/x".into())], &[], 0);
+        let before = c.clone();
+        for _ in 0..MOUNTFAIL_BACKOFF_TICKS * 2 {
+            tick_mountfail_backoff(&mut c, &[], &set(&["/mnt/data"]));
+        }
+        assert_eq!(c, before);
+        tick_mountfail_backoff(&mut c, std::slice::from_ref(&dm), &HashSet::new());
+        assert_eq!(
+            c[&mountfail_key("/mnt/data", "a:/x")],
+            MOUNTFAIL_BACKOFF_TICKS - 1
+        );
+    }
+
+    #[test]
+    fn deferred_mounts_earn_no_backoff() {
+        let attempted = vec![
+            ("/mnt/a".to_owned(), "a:/x".to_owned()),
+            ("/mnt/b".to_owned(), "b:/x".to_owned()),
+        ];
+        assert_eq!(
+            earned_attempts(attempted, &["/mnt/b".to_owned()]),
+            [("/mnt/a".to_owned(), "a:/x".to_owned())]
+        );
+    }
+
+    #[test]
+    fn backend_sweep_skips_targets_the_guard_holds() {
+        let desired = [d("/mnt/backups"), d("/mnt/media")];
+        let guard = holds_with(&["/mnt/backups"], &[]).guard;
+        let swept: Vec<&str> = sweepable(&desired, &guard)
+            .iter()
+            .map(|d| d.target.as_str())
+            .collect();
+        assert_eq!(swept, ["/mnt/media"]);
+        let paused = holds_with(&["/mnt/a", "/mnt/b", "/mnt/c"], &[]).guard;
+        assert!(sweepable(&desired, &paused).is_empty());
+    }
+
+    #[test]
+    fn only_raised_hold_notifications_are_resolved() {
+        let targets = set(&["/mnt/backups", "/mnt/media"]);
+        let problems = hold_problems(&holds_with(&["/mnt/backups"], &[]), &targets);
+        let raised = set(&[
+            "remediation:converge:wedged:/mnt/backups",
+            "remediation:converge:other-manager:/mnt/media",
+        ]);
+        assert_eq!(
+            cleared(&problems, &raised),
+            ["remediation:converge:other-manager:/mnt/media"]
+        );
+        assert!(cleared(&problems, &HashSet::new()).is_empty());
+    }
+
+    #[test]
     fn mountfail_backoff_is_dropped_for_a_removed_target() {
         let mut c = HashMap::new();
         record_mount_outcomes(&mut c, &[("/mnt/gone".into(), "a:/x".into())], &[], 0);
-        tick_mountfail_backoff(&mut c, &[]);
+        tick_mountfail_backoff(&mut c, &[], &HashSet::new());
         assert!(c.is_empty());
     }
 
@@ -4573,6 +4723,7 @@ mod tests {
                     active_options: &HashMap::new(),
                     drift: &HashMap::new(),
                     mount_count: &HashMap::new(),
+                    held: &HashSet::new(),
                 },
             );
             let row = mounts::endpoint_db::get_by_id("m-1").unwrap().unwrap();

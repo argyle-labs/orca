@@ -1,11 +1,12 @@
 use contract::{ManualSteps, Remedy};
+pub use plugin_toolkit::storage::HostPlatform;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use utils::procs::Process;
 
-pub const MAX_STUCK_CHILDREN: usize = 3;
+pub const MAX_STUCK_ATTEMPTS: usize = 3;
 
 #[cfg(target_os = "macos")]
 const RUN_DIR: &str = "/var/run/orca";
@@ -22,6 +23,39 @@ pub fn host_ledger_path() -> PathBuf {
 pub enum AttemptOp {
     Mount,
     Unmount,
+    Daemon,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Leader {
+    pub pgid: u32,
+    pub start_time: Option<u64>,
+    pub boot_id: String,
+    pub helpers: Vec<String>,
+}
+
+impl Leader {
+    #[must_use]
+    pub fn on_host(pgid: u32, boot_id: &str, helpers: &[String]) -> Self {
+        Self {
+            pgid,
+            start_time: utils::procs::get(pgid)
+                .ok()
+                .flatten()
+                .and_then(|p| p.start_time),
+            boot_id: boot_id.to_owned(),
+            helpers: helpers.to_vec(),
+        }
+    }
+
+    #[must_use]
+    pub fn owns(&self, boot_id: &str, members: &[Process]) -> bool {
+        self.boot_id == boot_id
+            && members
+                .iter()
+                .filter(|p| p.pid == self.pgid)
+                .all(|leader| leader.start_time == self.start_time)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,22 +63,50 @@ pub struct Attempt {
     pub id: uuid::Uuid,
     pub target: String,
     pub op: AttemptOp,
-    pub pgid: u32,
+    pub leader: Leader,
     pub deadline: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttemptLedger {
     pub attempts: Vec<Attempt>,
+    #[serde(skip)]
+    pub corrupt: Option<PathBuf>,
+}
+
+fn corrupt_path(path: &Path) -> PathBuf {
+    path.with_extension("json.corrupt")
 }
 
 impl AttemptLedger {
     #[must_use]
     pub fn load(path: &Path) -> Self {
-        std::fs::read(path)
-            .ok()
-            .and_then(|raw| serde_json::from_slice(&raw).ok())
-            .unwrap_or_default()
+        let aside = corrupt_path(path);
+        let mut ledger = std::fs::read(path).map_or_else(
+            |_| Self::default(),
+            |raw| {
+                serde_json::from_slice(&raw).unwrap_or_else(|e| Self::set_aside(path, &aside, &e))
+            },
+        );
+        if aside.exists() {
+            ledger.corrupt = Some(aside);
+        }
+        ledger
+    }
+
+    fn set_aside(path: &Path, aside: &Path, why: &serde_json::Error) -> Self {
+        tracing::warn!(
+            ledger = %path.display(),
+            error = %why,
+            "mount attempt ledger is unreadable; moving it aside and pausing mount convergence"
+        );
+        if let Err(e) = std::fs::rename(path, aside) {
+            tracing::warn!(error = %e, "could not move the unreadable mount attempt ledger aside");
+        }
+        Self {
+            attempts: Vec::new(),
+            corrupt: Some(aside.to_path_buf()),
+        }
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
@@ -60,13 +122,19 @@ impl AttemptLedger {
         std::fs::rename(staged, path)
     }
 
-    pub fn record(&mut self, target: &str, op: AttemptOp, pgid: u32, deadline: u64) -> uuid::Uuid {
+    pub fn record(
+        &mut self,
+        target: &str,
+        op: AttemptOp,
+        leader: Leader,
+        deadline: u64,
+    ) -> uuid::Uuid {
         let id = uuid::Uuid::now_v7();
         self.attempts.push(Attempt {
             id,
-            target: norm(target),
+            target: norm_path(target),
             op,
-            pgid,
+            leader,
             deadline,
         });
         id
@@ -88,11 +156,35 @@ const fn world_readable(_: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn norm(target: &str) -> String {
-    match target.trim_end_matches('/') {
-        "" => "/".to_owned(),
-        t => t.to_owned(),
+#[must_use]
+pub fn norm_path(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            p => parts.push(p),
+        }
     }
+    if path.starts_with('/') {
+        format!("/{}", parts.join("/"))
+    } else {
+        parts.join("/")
+    }
+}
+
+#[must_use]
+pub fn same_path(a: &str, b: &str) -> bool {
+    norm_path(a) == norm_path(b)
+}
+
+#[must_use]
+pub fn is_mount_helper_group(members: &[Process], helpers: &[String]) -> bool {
+    members
+        .iter()
+        .any(|p| !p.has_exited() && helpers.contains(&p.name))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,10 +229,13 @@ pub fn attempt_status(attempt: &Attempt, now: u64, members: &[Process]) -> Attem
 pub struct GuardView {
     pub running: BTreeMap<String, Vec<u32>>,
     pub wedged: BTreeMap<String, Vec<StuckChild>>,
+    pub supervised: BTreeMap<String, Vec<u32>>,
+    pub corrupt: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AttemptRefusal {
+    Corrupt(PathBuf),
     Paused { stuck: usize },
     Wedged(Vec<StuckChild>),
     InFlight(Vec<u32>),
@@ -149,9 +244,14 @@ pub enum AttemptRefusal {
 impl fmt::Display for AttemptRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Corrupt(aside) => write!(
+                f,
+                "mount convergence paused: the mount attempt ledger was unreadable and is kept at {} until inspected",
+                aside.display()
+            ),
             Self::Paused { stuck } => write!(
                 f,
-                "mount convergence paused: {stuck} of our mount processes are stuck (ceiling {MAX_STUCK_CHILDREN})"
+                "mount convergence paused: {stuck} of our mount attempts are stuck (ceiling {MAX_STUCK_ATTEMPTS})"
             ),
             Self::Wedged(stuck) => write!(f, "wedged: {}", join(stuck)),
             Self::InFlight(groups) => {
@@ -174,27 +274,30 @@ fn join(stuck: &[StuckChild]) -> String {
 
 impl GuardView {
     #[must_use]
-    pub fn stuck_total(&self) -> usize {
-        self.wedged.values().map(Vec::len).sum()
+    pub fn stuck_attempts(&self) -> usize {
+        self.wedged.len()
     }
 
     #[must_use]
     pub fn paused(&self) -> bool {
-        self.stuck_total() >= MAX_STUCK_CHILDREN
+        self.corrupt.is_some() || self.stuck_attempts() >= MAX_STUCK_ATTEMPTS
     }
 
     #[must_use]
     pub fn is_wedged(&self, target: &str) -> bool {
-        self.wedged.contains_key(&norm(target))
+        self.wedged.contains_key(&norm_path(target))
     }
 
     pub fn admits(&self, target: &str) -> Result<(), AttemptRefusal> {
+        if let Some(aside) = &self.corrupt {
+            return Err(AttemptRefusal::Corrupt(aside.clone()));
+        }
         if self.paused() {
             return Err(AttemptRefusal::Paused {
-                stuck: self.stuck_total(),
+                stuck: self.stuck_attempts(),
             });
         }
-        let target = norm(target);
+        let target = norm_path(target);
         if let Some(stuck) = self.wedged.get(&target) {
             return Err(AttemptRefusal::Wedged(stuck.clone()));
         }
@@ -207,18 +310,32 @@ impl GuardView {
 pub fn observe(
     ledger: &mut AttemptLedger,
     now: u64,
+    boot_id: &str,
     mut members: impl FnMut(&Attempt) -> Vec<Process>,
 ) -> GuardView {
-    let mut view = GuardView::default();
-    ledger
-        .attempts
-        .retain(|a| match attempt_status(a, now, &members(a)) {
+    let mut view = GuardView {
+        corrupt: ledger.corrupt.clone(),
+        ..GuardView::default()
+    };
+    ledger.attempts.retain(|a| {
+        let group = members(a);
+        if !a.leader.owns(boot_id, &group) {
+            return false;
+        }
+        match attempt_status(a, now, &group) {
             AttemptStatus::Exited => false,
+            _ if a.op == AttemptOp::Daemon => {
+                view.supervised
+                    .entry(a.target.clone())
+                    .or_default()
+                    .push(a.leader.pgid);
+                true
+            }
             AttemptStatus::Running => {
                 view.running
                     .entry(a.target.clone())
                     .or_default()
-                    .push(a.pgid);
+                    .push(a.leader.pgid);
                 true
             }
             AttemptStatus::Stuck(stuck) => {
@@ -228,18 +345,37 @@ pub fn observe(
                     .extend(stuck);
                 true
             }
-        });
+        }
+    });
     view
 }
 
 #[must_use]
 pub fn group_of(attempt: &Attempt) -> Vec<Process> {
-    utils::procs::group(attempt.pgid).unwrap_or_default()
+    utils::procs::group(attempt.leader.pgid).unwrap_or_default()
 }
 
 #[must_use]
 pub fn host_view(ledger_path: &Path, now: u64) -> GuardView {
-    observe(&mut AttemptLedger::load(ledger_path), now, group_of)
+    view_and_prune(ledger_path, now, &utils::procs::boot_id(), group_of)
+}
+
+pub fn view_and_prune(
+    ledger_path: &Path,
+    now: u64,
+    boot_id: &str,
+    members: impl FnMut(&Attempt) -> Vec<Process>,
+) -> GuardView {
+    let mut ledger = AttemptLedger::load(ledger_path);
+    let recorded = ledger.attempts.len();
+    let view = observe(&mut ledger, now, boot_id, members);
+    if ledger.corrupt.is_none()
+        && ledger.attempts.len() < recorded
+        && let Err(e) = ledger.save(ledger_path)
+    {
+        tracing::debug!(error = %e, "prune exited mount attempts");
+    }
+    view
 }
 
 #[must_use]
@@ -247,31 +383,6 @@ pub fn unix_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HostPlatform {
-    Linux,
-    Macos,
-}
-
-impl HostPlatform {
-    #[must_use]
-    pub const fn current() -> Self {
-        if cfg!(target_os = "macos") {
-            Self::Macos
-        } else {
-            Self::Linux
-        }
-    }
-
-    #[must_use]
-    pub fn lazy_unmount_command(self, target: &str) -> String {
-        match self {
-            Self::Linux => format!("umount -l -- {target}"),
-            Self::Macos => format!("umount -f {target}"),
-        }
-    }
 }
 
 #[must_use]
@@ -291,41 +402,75 @@ pub fn wedged_remedy(target: &str, stuck: &[StuckChild], platform: HostPlatform)
 
 #[must_use]
 pub fn paused_remedy(view: &GuardView, platform: HostPlatform) -> Remedy {
+    if let Some(aside) = &view.corrupt {
+        return Remedy::new(
+            "storage.mount.converge_paused",
+            "Mount convergence is paused",
+        )
+        .cause(format!(
+            "orca's mount attempt ledger was unreadable, so orca cannot tell which mount processes are \
+             still running; it kept the file at {} and pauses all mount work until it is inspected.",
+            aside.display()
+        ))
+        .action(
+            ManualSteps::new("the mount attempt ledger could not be parsed")
+                .step(
+                    "Inspect the unreadable ledger",
+                    "Check for mount or umount processes it lists that are still running.",
+                )
+                .file(aside.display().to_string())
+                .step(
+                    "Delete the unreadable ledger",
+                    "orca resumes mount convergence once the file is gone.",
+                )
+                .command(format!("rm -- {}", aside.display()))
+                .verify("orca stops reporting this problem once the file is removed")
+                .warning("orca never applies this plan on its own"),
+        );
+    }
     let targets: Vec<&str> = view.wedged.keys().map(String::as_str).collect();
     let mut steps = ManualSteps::new(format!(
-        "{} orca mount processes are stuck in the kernel (ceiling {MAX_STUCK_CHILDREN})",
-        view.stuck_total()
+        "{} orca mount attempts are stuck in the kernel (ceiling {MAX_STUCK_ATTEMPTS})",
+        view.stuck_attempts()
     ));
     for target in &targets {
-        steps = steps
-            .step(
-                format!("Lazy-unmount {target}"),
-                "Detach the mount so new I/O stops queueing on the unreachable server.",
-            )
-            .command(platform.lazy_unmount_command(target));
+        steps = unmount_step(steps, target, platform);
     }
     Remedy::new(
         "storage.mount.converge_paused",
         "Mount convergence is paused",
     )
     .cause(format!(
-        "{} of orca's mount processes are stuck past their timeout on {}; orca pauses all mount \
+        "{} of orca's mount attempts are stuck past their timeout on {}; orca pauses all mount \
          work until they exit so it cannot pile up more.",
-        view.stuck_total(),
+        view.stuck_attempts(),
         targets.join(", ")
     ))
     .action(reboot_window(steps))
 }
 
+fn unmount_step(steps: ManualSteps, target: &str, platform: HostPlatform) -> ManualSteps {
+    let detail = match platform {
+        HostPlatform::Linux => {
+            "Detach the mount so new I/O stops queueing on the unreachable server."
+        }
+        HostPlatform::Macos => {
+            "Detach the mount so new I/O stops queueing on the unreachable server. A forced \
+             unmount on macOS can itself block while the server is unreachable; run it in a \
+             terminal you can abandon."
+        }
+    };
+    steps
+        .step(format!("Lazy-unmount {target}"), detail)
+        .command(plugin_toolkit::storage::kernel_lazy_unmount(target, platform).shown())
+}
+
 fn lazy_unmount_then_reboot(target: &str, platform: HostPlatform) -> ManualSteps {
-    reboot_window(
-        ManualSteps::new("processes in uninterruptible sleep cannot be killed")
-            .step(
-                format!("Lazy-unmount {target}"),
-                "Detach the mount so new I/O stops queueing on the unreachable server.",
-            )
-            .command(platform.lazy_unmount_command(target)),
-    )
+    reboot_window(unmount_step(
+        ManualSteps::new("processes in uninterruptible sleep cannot be killed"),
+        target,
+        platform,
+    ))
 }
 
 fn reboot_window(steps: ManualSteps) -> ManualSteps {
@@ -351,13 +496,30 @@ mod tests {
             args: Vec::new(),
             cpu_time: None,
             state: Some(state),
+            start_time: None,
         }
     }
+
+    fn leader(pgid: u32) -> Leader {
+        Leader {
+            pgid,
+            start_time: None,
+            boot_id: BOOT.to_owned(),
+            helpers: Vec::new(),
+        }
+    }
+
+    const BOOT: &str = "boot-a";
 
     fn ledger_with(targets: &[&str]) -> AttemptLedger {
         let mut ledger = AttemptLedger::default();
         for (i, t) in targets.iter().enumerate() {
-            ledger.record(t, AttemptOp::Mount, 100 + u32::try_from(i).unwrap(), 50);
+            ledger.record(
+                t,
+                AttemptOp::Mount,
+                leader(100 + u32::try_from(i).unwrap()),
+                50,
+            );
         }
         ledger
     }
@@ -365,7 +527,7 @@ mod tests {
     #[test]
     fn exited_attempts_are_dropped_and_admit() {
         let mut ledger = ledger_with(&["/mnt/data"]);
-        let view = observe(&mut ledger, 10, |_| vec![proc_in(7, 'Z')]);
+        let view = observe(&mut ledger, 10, BOOT, |_| vec![proc_in(7, 'Z')]);
         assert!(ledger.attempts.is_empty());
         assert_eq!(view.admits("/mnt/data"), Ok(()));
     }
@@ -373,7 +535,7 @@ mod tests {
     #[test]
     fn live_attempt_before_deadline_is_in_flight() {
         let mut ledger = ledger_with(&["/mnt/data/"]);
-        let view = observe(&mut ledger, 10, |_| vec![proc_in(7, 'S')]);
+        let view = observe(&mut ledger, 10, BOOT, |_| vec![proc_in(7, 'S')]);
         assert_eq!(
             view.admits("/mnt/data"),
             Err(AttemptRefusal::InFlight(vec![100]))
@@ -384,7 +546,7 @@ mod tests {
     #[test]
     fn live_attempt_past_deadline_wedges_its_target() {
         let mut ledger = ledger_with(&["/mnt/backups"]);
-        let view = observe(&mut ledger, 60, |_| vec![proc_in(9, 'D')]);
+        let view = observe(&mut ledger, 60, BOOT, |_| vec![proc_in(9, 'D')]);
         assert!(view.is_wedged("/mnt/backups"));
         assert_eq!(
             view.admits("/mnt/backups"),
@@ -399,7 +561,7 @@ mod tests {
     #[test]
     fn ceiling_pauses_every_target() {
         let mut ledger = ledger_with(&["/mnt/a", "/mnt/b", "/mnt/c"]);
-        let view = observe(&mut ledger, 60, |a| vec![proc_in(a.pgid, 'D')]);
+        let view = observe(&mut ledger, 60, BOOT, |a| vec![proc_in(a.leader.pgid, 'D')]);
         assert!(view.paused());
         assert_eq!(
             view.admits("/mnt/other"),
@@ -408,9 +570,122 @@ mod tests {
     }
 
     #[test]
+    fn a_live_daemon_is_supervised_not_wedged_or_in_flight() {
+        let mut ledger = AttemptLedger::default();
+        ledger.record("/mnt/s3", AttemptOp::Daemon, leader(100), 0);
+        let view = observe(&mut ledger, 60, BOOT, |_| vec![proc_in(7, 'S')]);
+        assert_eq!(view.supervised.get("/mnt/s3"), Some(&vec![100]));
+        assert!(view.wedged.is_empty() && view.running.is_empty());
+        assert_eq!(view.admits("/mnt/s3"), Ok(()));
+        let gone = observe(&mut ledger, 60, BOOT, |_| Vec::new());
+        assert!(gone.supervised.is_empty() && ledger.attempts.is_empty());
+    }
+
+    #[test]
+    fn ceiling_counts_attempts_not_processes() {
+        let mut ledger = ledger_with(&["/mnt/a", "/mnt/b"]);
+        let view = observe(&mut ledger, 60, BOOT, |a| {
+            vec![
+                proc_in(a.leader.pgid, 'D'),
+                proc_in(a.leader.pgid + 50, 'D'),
+            ]
+        });
+        assert_eq!(view.stuck_attempts(), 2);
+        assert!(!view.paused());
+    }
+
+    #[test]
+    fn entry_from_another_boot_or_a_reused_pid_is_not_ours() {
+        let mut ledger = ledger_with(&["/mnt/a"]);
+        let view = observe(&mut ledger, 60, "boot-b", |a| {
+            vec![proc_in(a.leader.pgid, 'D')]
+        });
+        assert!(ledger.attempts.is_empty());
+        assert_eq!(view.admits("/mnt/a"), Ok(()));
+
+        let mut ledger = ledger_with(&["/mnt/a"]);
+        let view = observe(&mut ledger, 60, BOOT, |a| {
+            vec![Process {
+                start_time: Some(42),
+                ..proc_in(a.leader.pgid, 'D')
+            }]
+        });
+        assert!(ledger.attempts.is_empty());
+        assert_eq!(view.admits("/mnt/a"), Ok(()));
+    }
+
+    #[test]
+    fn only_live_mount_helpers_are_killable() {
+        let helpers = ["mount.cifs".to_owned()];
+        assert!(is_mount_helper_group(&[proc_in(1, 'D')], &helpers));
+        let sleeper = Process {
+            name: "sleep".to_owned(),
+            ..proc_in(1, 'S')
+        };
+        assert!(!is_mount_helper_group(&[sleeper], &helpers));
+        assert!(!is_mount_helper_group(&[proc_in(1, 'Z')], &helpers));
+        assert!(!is_mount_helper_group(&[proc_in(1, 'D')], &[]));
+    }
+
+    #[test]
+    fn corrupt_ledger_is_moved_aside_and_pauses_until_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mount-attempts.json");
+        std::fs::write(&path, b"{not json").unwrap();
+        let mut ledger = AttemptLedger::load(&path);
+        let aside = dir.path().join("mount-attempts.json.corrupt");
+        assert_eq!(ledger.corrupt.as_deref(), Some(aside.as_path()));
+        assert!(!path.exists() && aside.exists());
+        let view = observe(&mut ledger, 10, BOOT, |_| Vec::new());
+        assert!(view.paused());
+        assert_eq!(
+            view.admits("/mnt/a"),
+            Err(AttemptRefusal::Corrupt(aside.clone()))
+        );
+        assert!(AttemptLedger::load(&path).corrupt.is_some());
+        let remedy = paused_remedy(&view, HostPlatform::Linux);
+        assert!(
+            remedy
+                .cause
+                .unwrap()
+                .contains("mount-attempts.json.corrupt")
+        );
+        std::fs::remove_file(&aside).unwrap();
+        assert!(AttemptLedger::load(&path).corrupt.is_none());
+    }
+
+    #[test]
+    fn host_view_prunes_exited_entries_from_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mount-attempts.json");
+        ledger_with(&["/mnt/a", "/mnt/b"]).save(&path).unwrap();
+        let view = view_and_prune(&path, 10, BOOT, |a| {
+            if a.target == "/mnt/a" {
+                vec![proc_in(7, 'S')]
+            } else {
+                Vec::new()
+            }
+        });
+        assert_eq!(view.running.keys().collect::<Vec<_>>(), ["/mnt/a"]);
+        let saved = AttemptLedger::load(&path);
+        assert_eq!(saved.attempts.len(), 1);
+        assert_eq!(saved.attempts[0].target, "/mnt/a");
+    }
+
+    #[test]
+    fn paths_normalise_lexically() {
+        assert_eq!(norm_path("/mnt//data/./x/"), "/mnt/data/x");
+        assert_eq!(norm_path("/mnt/a/../b"), "/mnt/b");
+        assert_eq!(norm_path("/"), "/");
+        assert_eq!(norm_path("///"), "/");
+        assert_eq!(norm_path("media/"), "media");
+        assert!(same_path("/etc/auto.orca", "/etc//./auto.orca"));
+    }
+
+    #[test]
     fn below_ceiling_other_targets_proceed() {
         let mut ledger = ledger_with(&["/mnt/a", "/mnt/b"]);
-        let view = observe(&mut ledger, 60, |a| vec![proc_in(a.pgid, 'D')]);
+        let view = observe(&mut ledger, 60, BOOT, |a| vec![proc_in(a.leader.pgid, 'D')]);
         assert!(!view.paused());
         assert_eq!(view.admits("/mnt/other"), Ok(()));
     }
@@ -447,17 +722,22 @@ mod tests {
     }
 
     #[test]
-    fn macos_remedy_force_unmounts() {
+    fn macos_remedy_force_unmounts_with_a_blocking_warning() {
+        let remedy = wedged_remedy("/Volumes/data", &[], HostPlatform::Macos);
+        let [contract::Remediation::Manual(steps)] = remedy.actions.as_slice() else {
+            panic!("expected one manual plan");
+        };
+        assert!(steps.steps[0].detail.contains("can itself block"));
         assert_eq!(
-            HostPlatform::Macos.lazy_unmount_command("/Volumes/data"),
-            "umount -f /Volumes/data"
+            steps.steps[0].command.as_deref(),
+            Some("/usr/sbin/diskutil unmount force /Volumes/data")
         );
     }
 
     #[test]
     fn paused_remedy_lists_every_wedged_target() {
         let mut ledger = ledger_with(&["/mnt/a", "/mnt/b", "/mnt/c"]);
-        let view = observe(&mut ledger, 60, |a| vec![proc_in(a.pgid, 'D')]);
+        let view = observe(&mut ledger, 60, BOOT, |a| vec![proc_in(a.leader.pgid, 'D')]);
         let remedy = paused_remedy(&view, HostPlatform::Linux);
         let [contract::Remediation::Manual(steps)] = remedy.actions.as_slice() else {
             panic!("expected one manual plan");

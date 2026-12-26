@@ -85,6 +85,8 @@ pub struct PrivilegedResult {
     pub changed: Vec<String>,
     pub restarted: bool,
     pub errors: Vec<String>,
+    #[serde(default)]
+    pub deferred: Vec<String>,
 }
 
 pub fn render_map(mounts: &[ManagedMount]) -> String {
@@ -445,11 +447,19 @@ pub async fn run_privileged(op: &PrivilegedOp) -> PrivilegedResult {
 pub async fn execute_privileged(op: PrivilegedOp) -> PrivilegedResult {
     match op {
         PrivilegedOp::Apply { writes, init, .. } => apply_writes(&writes, init).await,
-        PrivilegedOp::Unmount { targets } => release_mounts(&targets).await,
+        PrivilegedOp::Unmount { targets } => {
+            crate::mount_exec::adopt_orphaned_descendants();
+            release_mounts(&targets).await
+        }
         PrivilegedOp::Mount {
             mounts,
             keep_secret_files,
-        } => mount_all(&mounts, &keep_secret_files).await,
+        } => {
+            crate::mount_exec::adopt_orphaned_descendants();
+            let mut res = mount_all(&host_runner(), &mounts, MOUNT_BUDGET).await;
+            reap_orphan_secret_files(&keep_secret_files, &mut res).await;
+            res
+        }
         PrivilegedOp::Reload { init } => {
             let mut res = PrivilegedResult::default();
             match restart_autofs(init).await {
@@ -498,6 +508,12 @@ async fn apply_writes(writes: &[FileWrite], init: AutofsInit) -> PrivilegedResul
     res
 }
 
+const MOUNT_BUDGET: Duration = Duration::from_secs(
+    utils::privileged::ROOT_STORAGE_APPLY_TIMEOUT
+        .as_secs()
+        .saturating_sub(15),
+);
+
 fn host_runner() -> Result<crate::mount_exec::MountRunner, String> {
     crate::mount_exec::MountRunner::host().map_err(|e| e.to_string())
 }
@@ -507,7 +523,7 @@ async fn release_mounts(targets: &[String]) -> PrivilegedResult {
     let runner = host_runner();
     for t in targets {
         let released = match &runner {
-            Ok(r) => r.umount(t).await,
+            Ok(r) => r.umount(t).await.map_err(|e| e.to_string()),
             Err(e) => Err(e.clone()),
         };
         match released {
@@ -515,30 +531,50 @@ async fn release_mounts(targets: &[String]) -> PrivilegedResult {
             Err(e) => res.errors.push(format!("release {t}: {e}")),
         }
     }
-    crate::mount_exec::reap_exited_children();
+    if let Ok(r) = &runner {
+        r.reap_exited_children();
+    }
     res
 }
 
+fn refused_mount(
+    m: &crate::mount_exec::MountReq,
+    why: &str,
+) -> Result<(), crate::mount_exec::MountError> {
+    m.check_secret_file()?;
+    Err(crate::mount_exec::MountError::Failed(why.to_owned()))
+}
+
 async fn mount_all(
+    runner: &Result<crate::mount_exec::MountRunner, String>,
     mounts: &[crate::mount_exec::MountReq],
-    keep_secret_files: &[String],
+    budget: Duration,
 ) -> PrivilegedResult {
+    use crate::mount_exec::MountError;
+    let started = std::time::Instant::now();
     let mut res = PrivilegedResult::default();
-    let runner = host_runner();
     for m in mounts {
-        let mounted = match &runner {
+        let mounted = match runner {
+            Ok(r) if started.elapsed() + r.worst_case_mount() > budget => Err(MountError::Busy(
+                "deferred: this apply ran out of time".to_owned(),
+            )),
             Ok(r) => r.mount(m).await,
-            Err(e) => m.check_secret_file().and_then(|()| Err(e.clone())),
+            Err(e) => refused_mount(m, e),
         };
         match mounted {
             Ok(()) => res.changed.push(m.target.clone()),
-            Err(e) => res
+            Err(MountError::Busy(why)) => {
+                tracing::debug!(target = %m.target, "{why}");
+                res.deferred.push(m.target.clone());
+            }
+            Err(MountError::Failed(e)) => res
                 .errors
                 .push(format!("mount {} from {}: {e}", m.target, m.source)),
         }
     }
-    crate::mount_exec::reap_exited_children();
-    reap_orphan_secret_files(keep_secret_files, &mut res).await;
+    if let Ok(r) = runner {
+        r.reap_exited_children();
+    }
     res
 }
 
@@ -787,21 +823,6 @@ async fn restart_autofs(init: AutofsInit) -> Result<(), String> {
     }
 }
 
-pub async fn trigger(targets: &[String]) -> Vec<String> {
-    let mut errors = Vec::new();
-    for t in targets {
-        if let Err(e) = Command::from(utils::command::new("stat"))
-            .arg("--")
-            .arg(t)
-            .output()
-            .await
-        {
-            errors.push(format!("trigger {t}: {e}"));
-        }
-    }
-    errors
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct RecoverOutcome {
     pub recovered: Vec<String>,
@@ -833,11 +854,10 @@ pub async fn probe_stale(targets: &[String], health_timeout: Duration) -> Vec<St
     stale
 }
 
-fn target_absent_from_table(table: &[MountEntry], target: &str) -> bool {
-    let t = target.trim_end_matches('/');
+pub(crate) fn target_absent_from_table(table: &[MountEntry], target: &str) -> bool {
     !table
         .iter()
-        .any(|e| e.mountpoint.trim_end_matches('/') == t)
+        .any(|e| crate::mount_guard::same_path(&e.mountpoint, target))
 }
 
 pub async fn target_has_no_mount(target: &str) -> bool {
@@ -921,15 +941,20 @@ pub async fn reconcile_source(
     (trans, errors)
 }
 
-async fn remount_to_elected(target: &str, _probe_timeout: Duration) -> Vec<String> {
-    let mut errors = Vec::new();
+pub async fn kick(targets: &[String], probe_timeout: Duration) {
+    for t in targets {
+        let _health = probe(t, probe_timeout).await;
+    }
+}
+
+async fn remount_to_elected(target: &str, probe_timeout: Duration) -> Vec<String> {
+    let targets = vec![target.to_owned()];
     let r = run_privileged(&PrivilegedOp::Unmount {
-        targets: vec![target.to_owned()],
+        targets: targets.clone(),
     })
     .await;
-    errors.extend(r.errors);
-    errors.extend(trigger(std::slice::from_ref(&target.to_owned())).await);
-    errors
+    kick(&targets, probe_timeout).await;
+    r.errors
 }
 
 async fn force_remount_to_elected(target: &str, probe_timeout: Duration) -> Vec<String> {
@@ -944,7 +969,7 @@ pub async fn force_reload() -> Vec<String> {
     .errors
 }
 
-pub async fn force_and_retrigger(
+async fn force_and_retrigger(
     target: &str,
     allow_reload: bool,
     health_timeout: Duration,
@@ -956,7 +981,6 @@ pub async fn force_and_retrigger(
         || target_has_no_mount(target).await;
     if allow_reload && missing_or_no_entry {
         errors.extend(force_reload().await);
-        errors.extend(trigger(&one(target)).await);
         if matches!(probe(target, health_timeout).await, MountHealth::Ok)
             && !target_has_no_mount(target).await
         {
@@ -969,23 +993,38 @@ pub async fn force_and_retrigger(
     })
     .await;
     errors.extend(r.errors);
-    errors.extend(trigger(&one(target)).await);
     if matches!(probe(target, health_timeout).await, MountHealth::Ok) {
         return (true, errors);
     }
 
     if allow_reload {
         errors.extend(force_reload().await);
-        errors.extend(trigger(&one(target)).await);
     }
     let recovered = matches!(probe(target, health_timeout).await, MountHealth::Ok);
     (recovered, errors)
 }
 
 pub async fn recover(targets: &[String], health_timeout: Duration) -> RecoverOutcome {
+    let guard = crate::mount_guard::host_view(
+        &crate::mount_guard::host_ledger_path(),
+        crate::mount_guard::unix_now(),
+    );
+    recover_unless_held(&guard, targets, health_timeout).await
+}
+
+async fn recover_unless_held(
+    guard: &crate::mount_guard::GuardView,
+    targets: &[String],
+    health_timeout: Duration,
+) -> RecoverOutcome {
     let mut out = RecoverOutcome::default();
 
     for target in targets {
+        if let Err(held) = guard.admits(target) {
+            out.errors
+                .push(format!("recover {target}: held, left untouched: {held}"));
+            continue;
+        }
         match probe(target, health_timeout).await.recovery_action() {
             RecoveryAction::Leave => out.healthy.push(target.clone()),
             RecoveryAction::Indeterminate => out.errors.push(format!(
@@ -1915,6 +1954,7 @@ mod tests {
                 fstype: "nfs4".into(),
                 options: "vers=4.2,hard".into(),
                 secret_file: None,
+                plan: None,
             }],
             keep_secret_files: Vec::new(),
         };
@@ -1956,6 +1996,7 @@ mod tests {
             changed: vec!["/mnt/a".into(), "/mnt/b".into()],
             restarted: true,
             errors: vec!["mount /mnt/c: boom".into()],
+            deferred: vec!["/mnt/d".into()],
         };
         let s = serde_json::to_string(&r).unwrap();
         assert!(s.contains("\"restarted\":true"));
@@ -1963,7 +2004,11 @@ mod tests {
         let back: PrivilegedResult = serde_json::from_str(&s).unwrap();
         assert_eq!(back.changed, r.changed);
         assert_eq!(back.errors, r.errors);
+        assert_eq!(back.deferred, r.deferred);
         assert!(back.restarted);
+        let older: PrivilegedResult =
+            serde_json::from_str(r#"{"changed":[],"restarted":false,"errors":[]}"#).unwrap();
+        assert!(older.deferred.is_empty());
     }
 
     #[test]
@@ -1978,6 +2023,7 @@ mod tests {
                     path: "/etc/orca/secret-files/mnt_media.secret".into(),
                     contents: "username=svc\npassword=p\n".into(),
                 }),
+                plan: None,
             }],
             keep_secret_files: vec!["/etc/orca/secret-files/mnt_media.secret".into()],
         };
@@ -2010,13 +2056,75 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn trigger_succeeds_on_existing_path() {
+    async fn held_targets_are_never_recovered() {
         let tmp = tempfile::tempdir().unwrap();
-        let target = tmp.path().to_str().unwrap().to_owned();
-        let errors = trigger(std::slice::from_ref(&target)).await;
-        assert!(
-            errors.is_empty(),
-            "existing path triggers cleanly: {errors:?}"
+        let wedged = tmp.path().join("wedged").to_str().unwrap().to_owned();
+        let healthy = tmp.path().to_str().unwrap().to_owned();
+        let guard = crate::mount_guard::GuardView {
+            wedged: [(
+                crate::mount_guard::norm_path(&wedged),
+                vec![crate::mount_guard::StuckChild {
+                    pid: 9,
+                    state: Some('D'),
+                }],
+            )]
+            .into(),
+            ..crate::mount_guard::GuardView::default()
+        };
+        let out = recover_unless_held(
+            &guard,
+            &[wedged.clone(), healthy.clone()],
+            Duration::from_secs(1),
+        )
+        .await;
+        assert_eq!(out.healthy, [healthy]);
+        assert!(out.recovered.is_empty() && out.still_stale.is_empty());
+        assert_eq!(out.errors.len(), 1, "{:?}", out.errors);
+        assert!(out.errors[0].contains("held, left untouched: wedged"));
+    }
+
+    fn mount_req(target: &str) -> crate::mount_exec::MountReq {
+        crate::mount_exec::MountReq {
+            source: "//host/share".into(),
+            target: target.to_owned(),
+            fstype: "cifs".into(),
+            options: String::new(),
+            secret_file: None,
+            plan: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn mounts_past_the_apply_budget_are_deferred_not_failed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let runner = crate::mount_exec::MountRunner {
+            platform: crate::mount_guard::HostPlatform::current(),
+            bin_dir: Some(tmp.path().join("bin")),
+            timeout: Duration::from_secs(1),
+            kill_grace: Duration::from_millis(100),
+            ledger_path: tmp.path().join("mount-attempts.json"),
+            boot_id: "b".to_owned(),
+            members: crate::mount_guard::group_of,
+            mount_table,
+        };
+        let res = mount_all(
+            &Ok(runner),
+            &[mount_req("/mnt/a"), mount_req("/mnt/b")],
+            Duration::ZERO,
+        )
+        .await;
+        assert_eq!(res.deferred, ["/mnt/a", "/mnt/b"]);
+        assert!(res.errors.is_empty() && res.changed.is_empty());
+        let refused = mount_all(
+            &Err("no runner".to_owned()),
+            &[mount_req("/mnt/a")],
+            MOUNT_BUDGET,
+        )
+        .await;
+        assert!(refused.deferred.is_empty());
+        assert_eq!(
+            refused.errors,
+            ["mount /mnt/a from //host/share: no runner"]
         );
     }
 
@@ -2105,6 +2213,7 @@ mod tests {
                     path: "/etc/orca/secret-files/../../shadow".into(),
                     contents: "username=x\npassword=y\n".into(),
                 }),
+                plan: None,
             }],
             keep_secret_files: Vec::new(),
         };

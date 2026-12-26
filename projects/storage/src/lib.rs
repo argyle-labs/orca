@@ -8,6 +8,7 @@ pub mod capacity_trend;
 pub mod export_policy;
 
 pub mod mount_audit;
+pub mod mount_protocol;
 pub mod mount_table;
 
 pub mod options;
@@ -17,6 +18,12 @@ pub mod remount_policy;
 pub mod replication_status;
 
 pub use export_policy::ExportPolicy;
+pub use mount_protocol::{
+    CifsDriver, CredentialDelivery, HostPlatform, MountCapabilities, MountDriver, MountFeature,
+    MountInvocation, MountPlan, MountProgram, MountRequest, MountTarget, NfsDriver, ProgramCall,
+    RcloneS3Driver, StorageLocation, TargetContext, kernel_lazy_unmount, kernel_not_mounted,
+    kernel_unmount, mount_driver, mount_helper_names, register_mount_driver, validate_invocation,
+};
 pub use mount_table::{
     MountEntry, MountHealth, RecoveryAction, mount_table, mount_table_of, probe_health,
     probe_health_rw, probe_source, probe_source_nfs, probe_writable, source_endpoint,
