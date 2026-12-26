@@ -488,6 +488,8 @@ struct Declared {
     desired: Vec<DeclaredObject>,
     other_systems: usize,
     problems: Vec<FormatProblem>,
+    fleet: Vec<ObjectChange>,
+    fleet_hashes: BodyHashes,
 }
 
 impl Declared {
@@ -499,8 +501,62 @@ impl Declared {
             desired,
             other_systems: others.len(),
             problems,
+            fleet: Vec::new(),
+            fleet_hashes: BodyHashes::new(),
         }
     }
+}
+
+const FLEET_NOUN: &str = crate::fleet_docs::FLEET_DIR;
+
+fn is_fleet(key: &ObjectKey) -> bool {
+    key.noun == FLEET_NOUN
+}
+
+fn fleet_hashes(tree: &Tree, local: &str) -> BTreeMap<ObjectKey, (String, String)> {
+    let dir = Path::new(CONFIG_DIR).join(crate::fleet_docs::FLEET_DIR);
+    tree.files
+        .iter()
+        .filter_map(|f| {
+            let name = f.path.strip_prefix(&dir).ok()?.to_str()?.to_owned();
+            let key = ObjectKey {
+                host_owner: local.to_owned(),
+                noun: FLEET_NOUN.to_owned(),
+                name,
+            };
+            let hash = utils::hash::sha256_hex(f.text.as_bytes());
+            Some((key, (f.path.display().to_string(), hash)))
+        })
+        .collect()
+}
+
+fn fleet_changes(
+    base: &BTreeMap<ObjectKey, (String, String)>,
+    head: &BTreeMap<ObjectKey, (String, String)>,
+) -> Vec<ObjectChange> {
+    let keys: BTreeSet<&ObjectKey> = base.keys().chain(head.keys()).collect();
+    keys.into_iter()
+        .filter_map(|key| {
+            let (action, path) = match (base.get(key), head.get(key)) {
+                (None, Some((path, _))) => (ChangeAction::Create, path),
+                (Some((path, _)), None) => (ChangeAction::Delete, path),
+                (Some((_, before)), Some((path, after))) if before != after => {
+                    (ChangeAction::Update, path)
+                }
+                (Some(_) | None, Some(_) | None) => return None,
+            };
+            Some(ObjectChange {
+                key: key.clone(),
+                action,
+                authority: RequiredAuthority::Admin,
+                path: path.clone(),
+                introduced_by: String::new(),
+                attributed: false,
+                authorized: false,
+                live_before: None,
+            })
+        })
+        .collect()
 }
 
 fn plan(
@@ -512,7 +568,8 @@ fn plan(
 ) -> Result<SourcePlan> {
     let desired = declared.desired.clone();
     let live = live(conn, local)?;
-    let changes = diff(registry, &desired, &live);
+    let mut changes = diff(registry, &desired, &live);
+    changes.extend(declared.fleet.iter().cloned());
     let declared_keys: BTreeSet<&ObjectKey> = desired.iter().map(|o| &o.key).collect();
     let unmanaged = live
         .rows
@@ -535,9 +592,9 @@ fn plan(
 
 type BodyHashes = BTreeMap<ObjectKey, String>;
 
-struct Snapshots<'g, 'r, 'v> {
+struct Snapshots<'g, 'r> {
     git: &'g Git<'r>,
-    validation: &'v Validation<'v>,
+    local: &'g str,
     wanted: BTreeSet<ObjectKey>,
     by_commit: BTreeMap<String, String>,
     by_tree: BTreeMap<String, CommitConfig>,
@@ -545,18 +602,29 @@ struct Snapshots<'g, 'r, 'v> {
 }
 
 enum CommitConfig {
-    Declared(BodyHashes),
+    Declared {
+        hashes: BodyHashes,
+        unreadable: BTreeSet<ObjectKey>,
+    },
     Unreadable,
     OverLimit,
 }
 
 impl CommitConfig {
     fn holds(&self, key: &ObjectKey, target: Option<&String>) -> bool {
-        matches!(self, Self::Declared(hashes) if hashes.get(key) == target)
+        matches!(self, Self::Declared { hashes, .. } if hashes.get(key) == target)
+    }
+
+    fn unreadable(&self, key: &ObjectKey) -> bool {
+        match self {
+            Self::Declared { unreadable, .. } => unreadable.contains(key),
+            Self::Unreadable => true,
+            Self::OverLimit => false,
+        }
     }
 }
 
-impl Snapshots<'_, '_, '_> {
+impl Snapshots<'_, '_> {
     fn tree_oid(&mut self, commit: &str) -> Result<String> {
         if let Some(oid) = self.by_commit.get(commit) {
             return Ok(oid.clone());
@@ -579,24 +647,41 @@ impl Snapshots<'_, '_, '_> {
 
     fn read(&mut self, commit: &str, tree_oid: &str) -> Result<CommitConfig> {
         if tree_oid.is_empty() {
-            return Ok(CommitConfig::Declared(BodyHashes::new()));
+            return Ok(CommitConfig::Declared {
+                hashes: BodyHashes::new(),
+                unreadable: BTreeSet::new(),
+            });
         }
         let tree = self.git.tree(commit, CONFIG_DIR)?;
         self.bytes = self.bytes.saturating_add(tree.bytes);
         if self.bytes > crate::git::MAX_RANGE_BYTES {
             return Ok(CommitConfig::OverLimit);
         }
-        let read = self.validation.read(&tree)?;
-        if !read.problems.is_empty() {
-            return Ok(CommitConfig::Unreadable);
+        let read = declared(&tree);
+        let mut unreadable = BTreeSet::new();
+        for problem in read.problems {
+            let Some(key) = problem.object else {
+                return Ok(CommitConfig::Unreadable);
+            };
+            unreadable.insert(key);
         }
-        Ok(CommitConfig::Declared(
-            read.objects
+        let mut seen = BTreeSet::new();
+        let mut hashes = BodyHashes::new();
+        for object in read.objects {
+            if !seen.insert(object.key.clone()) {
+                unreadable.insert(object.key.clone());
+            }
+            if self.wanted.contains(&object.key) {
+                hashes.insert(object.key, body_hash(&object.body));
+            }
+        }
+        hashes.extend(
+            fleet_hashes(&tree, self.local)
                 .into_iter()
-                .filter(|o| self.wanted.contains(&o.key))
-                .map(|o| (o.key, body_hash(&o.body)))
-                .collect(),
-        ))
+                .filter(|(key, _)| self.wanted.contains(key))
+                .map(|(key, (_, hash))| (key, hash)),
+        );
+        Ok(CommitConfig::Declared { hashes, unreadable })
     }
 }
 
@@ -613,7 +698,7 @@ enum ChangeBlame {
 }
 
 fn introducer(
-    snapshots: &mut Snapshots<'_, '_, '_>,
+    snapshots: &mut Snapshots<'_, '_>,
     chain: &[String],
     base: Option<&str>,
     key: &ObjectKey,
@@ -623,9 +708,9 @@ fn introducer(
     for commit in chain {
         match snapshots.at(commit)? {
             CommitConfig::OverLimit => return Ok(ChangeBlame::TooLarge),
-            CommitConfig::Unreadable => return Ok(ChangeBlame::Unattributable),
+            snapshot if snapshot.unreadable(key) => return Ok(ChangeBlame::Unattributable),
             snapshot if !snapshot.holds(key, target) => break,
-            CommitConfig::Declared(_) => found = Some(commit),
+            CommitConfig::Declared { .. } | CommitConfig::Unreadable => found = Some(commit),
         }
     }
     let Some(found) = found else {
@@ -642,9 +727,11 @@ fn introducer(
     };
     Ok(match snapshots.at(parent)? {
         CommitConfig::OverLimit => ChangeBlame::TooLarge,
-        CommitConfig::Unreadable => ChangeBlame::Unattributable,
+        before if before.unreadable(key) => ChangeBlame::Unattributable,
         before if before.holds(key, target) => ChangeBlame::AlreadyApplied,
-        CommitConfig::Declared(_) => ChangeBlame::By(found.to_owned()),
+        CommitConfig::Declared { .. } | CommitConfig::Unreadable => {
+            ChangeBlame::By(found.to_owned())
+        }
     })
 }
 
@@ -669,9 +756,10 @@ fn unattribute(plan: &mut SourcePlan, why: String) {
 
 fn attribution(
     git: &Git<'_>,
-    validation: &Validation<'_>,
+    local: &str,
     base: Option<&str>,
     plan: &SourcePlan,
+    fleet: &BodyHashes,
 ) -> Result<RangeBlame> {
     let Some(base) = base else {
         return Ok(RangeBlame::Unattributable(
@@ -682,14 +770,15 @@ fn attribution(
         crate::git::Range::Attributable(chain) => chain,
         crate::git::Range::Unattributable(why) => return Ok(RangeBlame::Unattributable(why)),
     };
-    let head: BodyHashes = plan
+    let mut head: BodyHashes = plan
         .desired
         .iter()
         .map(|o| (o.key.clone(), body_hash(&o.body)))
         .collect();
+    head.extend(fleet.iter().map(|(k, v)| (k.clone(), v.clone())));
     let mut snapshots = Snapshots {
         git,
-        validation,
+        local,
         wanted: plan.changes.iter().map(|c| c.key.clone()).collect(),
         by_commit: BTreeMap::new(),
         by_tree: BTreeMap::new(),
@@ -902,6 +991,7 @@ fn approve_held(conn: &Connection, plan: &mut SourcePlan, req: &RunRequest<'_>) 
 
 pub const PLAN_ATTEMPTS: usize = 3;
 pub const STARVED_AFTER: u32 = 5;
+pub const REFUSED_AFTER: u32 = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlanMoved;
@@ -933,6 +1023,8 @@ pub fn transient(e: &anyhow::Error) -> bool {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Trust {
+    url: String,
+    branch: String,
     require_signed: bool,
     allowed_signers: PathBuf,
     allowed_signers_hash: Option<String>,
@@ -949,33 +1041,27 @@ fn file_hash(path: &Path) -> Result<Option<String>> {
 }
 
 impl Trust {
-    fn read(
-        require_signed: bool,
-        allowed_signers: &Path,
-        revocation_file: Option<&Path>,
-    ) -> Result<Self> {
+    fn read(repo: &crate::repo::ConfigRepo, require_signed: bool) -> Result<Self> {
         Ok(Self {
+            url: repo.url.clone(),
+            branch: repo.branch.clone(),
             require_signed,
-            allowed_signers: allowed_signers.to_path_buf(),
-            allowed_signers_hash: file_hash(allowed_signers)?,
-            revocation_file: revocation_file.map(Path::to_path_buf),
-            revocation_hash: revocation_file.map(file_hash).transpose()?.flatten(),
+            allowed_signers: repo.allowed_signers.clone(),
+            allowed_signers_hash: file_hash(&repo.allowed_signers)?,
+            revocation_file: repo.revocation_file.clone(),
+            revocation_hash: repo
+                .revocation_file
+                .as_deref()
+                .map(file_hash)
+                .transpose()?
+                .flatten(),
         })
     }
 
-    fn now(conn: &Connection, prepared: &Self) -> Result<Self> {
-        match crate::repo::load(conn)? {
-            Some(repo) => Self::read(
-                repo.require_signed,
-                &repo.allowed_signers,
-                repo.revocation_file.as_deref(),
-            ),
-            None => Self::read(
-                prepared.require_signed,
-                &prepared.allowed_signers,
-                prepared.revocation_file.as_deref(),
-            ),
-        }
+    fn now(conn: &Connection) -> Result<Option<Self>> {
+        crate::repo::load(conn)?
+            .map(|repo| Self::read(&repo, repo.require_signed))
+            .transpose()
     }
 }
 
@@ -984,7 +1070,7 @@ pub struct PreparedRun {
     applied: Option<String>,
     registry: Arc<NounRegistry>,
     secrets: BTreeMap<String, bool>,
-    trust: Trust,
+    trust: Option<Trust>,
     declared: Declared,
     attribution: Option<RangeBlame>,
     commits: BTreeMap<String, CommitMeta>,
@@ -992,19 +1078,33 @@ pub struct PreparedRun {
 
 pub fn prepare(conn: &Connection, git: &Git<'_>, req: &RunRequest<'_>) -> Result<PreparedRun> {
     let applied = store::applied_commit(conn)?;
-    let configured = git.repo();
-    let trust = Trust::read(
-        req.require_signed,
-        &configured.allowed_signers,
-        configured.revocation_file.as_deref(),
-    )?;
+    let trust = Trust::read(git.repo(), req.require_signed)?;
     let tree = git.tree(req.head, CONFIG_DIR)?;
     let registry = NounRegistry::load(conn)?;
     let validation = Validation::new(conn, &registry);
-    let declared = Declared::split(validation.read(&tree)?, req.local);
+    let mut declared = Declared::split(validation.read(&tree)?, req.local);
+    let head_fleet = fleet_hashes(&tree, req.local);
+    let fleet_dir = format!("{CONFIG_DIR}/{}", crate::fleet_docs::FLEET_DIR);
+    let base_fleet = match applied.as_deref() {
+        Some(base) if git.subtree(base, &fleet_dir)?.is_some() => {
+            fleet_hashes(&git.tree(base, &fleet_dir)?, req.local)
+        }
+        Some(_) | None => BTreeMap::new(),
+    };
+    declared.fleet = fleet_changes(&base_fleet, &head_fleet);
+    declared.fleet_hashes = head_fleet
+        .into_iter()
+        .map(|(key, (_, hash))| (key, hash))
+        .collect();
     let mut plan = plan(conn, req.local, req.head, &registry, &declared)?;
     let (attribution, commits) = if plan.problems.is_empty() {
-        let attribution = attribution(git, &validation, applied.as_deref(), &plan)?;
+        let attribution = attribution(
+            git,
+            req.local,
+            applied.as_deref(),
+            &plan,
+            &declared.fleet_hashes,
+        )?;
         attribute(&mut plan, &attribution);
         let commits = introducers(&plan)
             .into_iter()
@@ -1014,12 +1114,13 @@ pub fn prepare(conn: &Connection, git: &Git<'_>, req: &RunRequest<'_>) -> Result
     } else {
         (None, BTreeMap::new())
     };
+    let verified = Trust::read(git.repo(), req.require_signed)?;
     let secrets = validation.secrets.into_inner();
     Ok(PreparedRun {
         applied,
         registry,
         secrets,
-        trust,
+        trust: (verified == trust).then_some(trust),
         declared,
         attribution,
         commits,
@@ -1039,7 +1140,7 @@ fn unmoved(conn: &Connection, prepared: &PreparedRun) -> Result<bool> {
             return Ok(false);
         }
     }
-    Ok(Trust::now(conn, &prepared.trust)? == prepared.trust)
+    Ok(prepared.trust.is_some() && Trust::now(conn)? == prepared.trust)
 }
 
 pub fn finish(
@@ -1052,23 +1153,41 @@ pub fn finish(
         return result;
     }
     match &result {
-        Ok(Some(_)) => store::clear_moves(conn)?,
-        Ok(None) => starving(conn, req)?,
-        Err(e) if e.is::<PlanMoved>() => starving(conn, req)?,
+        Ok(Some(_)) => store::clear_retries(conn)?,
+        Ok(None) => retry_or_refuse(conn, req.head, req.actor, &PlanMoved)?,
+        Err(e) if e.is::<PlanMoved>() => retry_or_refuse(conn, req.head, req.actor, e)?,
         Err(_) => {}
     }
     result
 }
 
-fn starving(conn: &Connection, req: &RunRequest<'_>) -> Result<()> {
-    if store::plan_moved(conn, req.head)? == STARVED_AFTER {
+pub fn retry_or_refuse(
+    conn: &Connection,
+    head: &str,
+    actor: &str,
+    why: &dyn std::fmt::Display,
+) -> Result<()> {
+    let count = store::retried(conn, head)?;
+    if count == STARVED_AFTER {
         store::record(
             conn,
-            req.head,
+            head,
             PipelineStep::Fail,
-            req.actor,
+            actor,
             &format!(
-                "{STARVED_AFTER} plans in a row moved before they could finish; the commit is retried, not refused"
+                "{STARVED_AFTER} attempts in a row could not finish; the commit is retried until {REFUSED_AFTER}: {why:#}"
+            ),
+        )?;
+    }
+    if count >= REFUSED_AFTER && store::refused_commit(conn)?.as_deref() != Some(head) {
+        store::set_refused(conn, head)?;
+        store::record(
+            conn,
+            head,
+            PipelineStep::Fail,
+            actor,
+            &format!(
+                "{REFUSED_AFTER} attempts in a row could not finish; the commit is refused: {why:#}"
             ),
         )?;
     }
@@ -1263,7 +1382,7 @@ fn apply(
     approver: Option<&Approver>,
 ) -> Result<()> {
     let tx = conn.unchecked_transaction()?;
-    for change in &plan.changes {
+    for change in plan.changes.iter().filter(|c| !is_fleet(&c.key)) {
         unchanged_since_plan(&tx, change)?;
     }
     if let Some(approver) = approver {
@@ -1295,7 +1414,7 @@ fn apply(
     for c in plan
         .changes
         .iter()
-        .filter(|c| c.action == ChangeAction::Delete)
+        .filter(|c| c.action == ChangeAction::Delete && !is_fleet(&c.key))
     {
         db::config_store::delete_unannounced(&tx, local, row_key(&c.key), &updated_by)?;
     }
