@@ -1045,23 +1045,10 @@ mod tests {
         assert!(may_resolve(&relayed).is_ok());
     }
 
-    #[derive(Clone, Default)]
-    struct Captured(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-
-    impl std::io::Write for Captured {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
     #[tokio::test]
     async fn every_resolution_attempt_is_audited() {
         use contract::SecretRefResolver as _;
-        let captured = Captured::default();
+        let captured = utils::shared_buffer::SharedBuffer::default();
         let writer = captured.clone();
         let subscriber = tracing_subscriber::fmt()
             .with_writer(move || writer.clone())
@@ -1072,7 +1059,7 @@ mod tests {
         let mut reader = refs_ctx();
         reader.set_verified_caller(Some(identity("read")));
         assert!(SecretRefs.resolve(&secret, &reader).await.is_err());
-        let log = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+        let log = captured.contents();
         assert!(log.contains("secret ref resolve"), "{log}");
         assert!(log.contains("audit.probe.key"), "{log}");
         assert!(log.contains("permitted=false"), "{log}");

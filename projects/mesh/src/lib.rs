@@ -593,120 +593,107 @@ fn classify_snapshot(members: Vec<MeshMember>, now_secs: i64) -> SnapshotParts {
     parts
 }
 
+struct ClusterIndex {
+    by_ip: std::collections::HashMap<String, String>,
+    by_host: std::collections::HashMap<String, String>,
+}
+
+impl ClusterIndex {
+    fn new(clusters: &[contract::ClusterEntry]) -> Self {
+        let mut index = Self {
+            by_ip: std::collections::HashMap::new(),
+            by_host: std::collections::HashMap::new(),
+        };
+        for entry in clusters {
+            let Some(cname) = entry.name.as_deref() else {
+                continue;
+            };
+            for n in &entry.nodes {
+                if let Some(ip) = n.ip.as_deref() {
+                    index
+                        .by_ip
+                        .entry(ip.to_owned())
+                        .or_insert_with(|| cname.to_owned());
+                }
+                if !n.name.is_empty() {
+                    index
+                        .by_host
+                        .entry(n.name.to_lowercase())
+                        .or_insert_with(|| cname.to_owned());
+                }
+            }
+        }
+        index
+    }
+
+    fn cluster_of<'a>(
+        &self,
+        mut addresses: impl Iterator<Item = &'a str>,
+        system: Option<&system::system_info_types::TopologyFacts>,
+        fallback_host: &str,
+    ) -> Option<&String> {
+        if let Some(hit) = addresses.find_map(|a| self.by_ip.get(a)) {
+            return Some(hit);
+        }
+        if let Some(hit) = system
+            .and_then(|sys| sys.primary_ipv4.as_deref())
+            .and_then(|ip| self.by_ip.get(ip))
+        {
+            return Some(hit);
+        }
+        let host = system
+            .and_then(|s| s.hostname.as_deref())
+            .unwrap_or(fallback_host)
+            .to_lowercase();
+        if host.is_empty() {
+            None
+        } else {
+            self.by_host.get(&host)
+        }
+    }
+}
+
 #[must_use]
 pub fn match_clusters_instances(
     instances: &[MeshInstance],
     clusters: &[contract::ClusterEntry],
 ) -> std::collections::BTreeMap<String, String> {
-    let mut by_ip: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-    let mut by_host: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-    for entry in clusters {
-        let Some(cname) = entry.name.as_deref() else {
-            continue;
-        };
-        for n in &entry.nodes {
-            if let Some(ip) = n.ip.as_deref() {
-                by_ip
-                    .entry(ip.to_owned())
-                    .or_insert_with(|| cname.to_owned());
-            }
-            if !n.name.is_empty() {
-                by_host
-                    .entry(n.name.to_lowercase())
-                    .or_insert_with(|| cname.to_owned());
-            }
-        }
-    }
-
-    let mut out: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
-    for inst in instances {
-        let mut matched: Option<&String> = None;
-        for a in &inst.addresses {
-            if let Some(hit) = by_ip.get(&a.value) {
-                matched = Some(hit);
-                break;
-            }
-        }
-        if matched.is_none()
-            && let Some(sys) = inst.system.as_ref()
-            && let Some(ip) = sys.primary_ipv4.as_deref()
-        {
-            matched = by_ip.get(ip);
-        }
-        if matched.is_none() {
-            let host = inst
-                .system
-                .as_ref()
-                .and_then(|s| s.hostname.as_deref())
-                .unwrap_or(inst.label.as_str())
-                .to_lowercase();
-            if !host.is_empty() {
-                matched = by_host.get(&host);
-            }
-        }
-        if let Some(cname) = matched {
-            out.insert(inst.peer_id.clone(), cname.clone());
-        }
-    }
-    out
+    let index = ClusterIndex::new(clusters);
+    instances
+        .iter()
+        .filter_map(|inst| {
+            index
+                .cluster_of(
+                    inst.addresses.iter().map(|a| a.value.as_str()),
+                    inst.system.as_ref(),
+                    &inst.label,
+                )
+                .map(|cname| (inst.peer_id.clone(), cname.clone()))
+        })
+        .collect()
 }
 
 fn match_clusters(
     members: &[MeshMember],
     clusters: &[contract::ClusterEntry],
 ) -> std::collections::BTreeMap<String, String> {
-    let mut by_ip: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-    let mut by_host: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-    for entry in clusters {
-        let Some(cname) = entry.name.as_deref() else {
-            continue;
-        };
-        for n in &entry.nodes {
-            if let Some(ip) = n.ip.as_deref() {
-                by_ip
-                    .entry(ip.to_owned())
-                    .or_insert_with(|| cname.to_owned());
-            }
-            if !n.name.is_empty() {
-                by_host
-                    .entry(n.name.to_lowercase())
-                    .or_insert_with(|| cname.to_owned());
-            }
-        }
-    }
-
-    let mut out: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
-    for m in members {
-        let MeshMember::Joined(p) = m else { continue };
-        let mut matched: Option<&String> = None;
-        for a in &p.routes {
-            if let Some(hit) = by_ip.get(&a.value) {
-                matched = Some(hit);
-                break;
-            }
-        }
-        if matched.is_none()
-            && let Some(sys) = p.system.as_ref()
-            && let Some(ip) = sys.primary_ipv4.as_deref()
-        {
-            matched = by_ip.get(ip);
-        }
-        if matched.is_none() {
-            let host = p
-                .system
-                .as_ref()
-                .and_then(|s| s.hostname.as_deref())
-                .unwrap_or(p.hostname.as_str())
-                .to_lowercase();
-            if !host.is_empty() {
-                matched = by_host.get(&host);
-            }
-        }
-        if let Some(cname) = matched {
-            out.insert(p.peer_id.clone(), cname.clone());
-        }
-    }
-    out
+    let index = ClusterIndex::new(clusters);
+    members
+        .iter()
+        .filter_map(|m| match m {
+            MeshMember::Joined(p) => Some(p),
+            MeshMember::Handshaking(_) | MeshMember::Discovered(_) => None,
+        })
+        .filter_map(|p| {
+            index
+                .cluster_of(
+                    p.routes.iter().map(|a| a.value.as_str()),
+                    p.system.as_ref(),
+                    &p.hostname,
+                )
+                .map(|cname| (p.peer_id.clone(), cname.clone()))
+        })
+        .collect()
 }
 
 // ── system.list --instances — fully-shaped DTO for the systems UI ─────────────────────

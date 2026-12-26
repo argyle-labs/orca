@@ -511,6 +511,20 @@ mod tests {
         serde_json::from_value(json).expect("valid openapi fixture")
     }
 
+    fn get_a_200_media_types(s: &OpenAPI) -> Vec<&str> {
+        let Some(ReferenceOr::Item(item)) = s.paths.paths.get("/a") else {
+            panic!("/a is an inline path item")
+        };
+        let Some(ReferenceOr::Item(resp)) = item
+            .get
+            .as_ref()
+            .and_then(|op| op.responses.responses.get(&StatusCode::Code(200)))
+        else {
+            panic!("GET /a has an inline 200 response")
+        };
+        resp.content.keys().map(String::as_str).collect()
+    }
+
     fn base(paths: &serde_json::Value) -> serde_json::Value {
         serde_json::json!({
             "openapi": "3.0.0",
@@ -650,23 +664,8 @@ mod tests {
         // All dropped types are json-equivalent → no entry surfaced.
         assert!(r.collapsed_responses.is_empty());
 
-        let a = s.paths.paths.get("/a").unwrap();
-        let ReferenceOr::Item(item) = a else { panic!() };
-        let resp = item
-            .get
-            .as_ref()
-            .unwrap()
-            .responses
-            .responses
-            .get(&StatusCode::Code(200))
-            .unwrap();
-        let ReferenceOr::Item(resp) = resp else {
-            panic!()
-        };
-        assert_eq!(
-            resp.content.keys().collect::<Vec<_>>(),
-            vec!["application/json"]
-        );
+        let kept = get_a_200_media_types(&s);
+        assert_eq!(kept, vec!["application/json"]);
     }
 
     #[test]
@@ -724,23 +723,8 @@ mod tests {
         })));
         let mut r = NormalizeReport::default();
         collapse_response_media_types(&mut s, &mut r);
-        let a = s.paths.paths.get("/a").unwrap();
-        let ReferenceOr::Item(item) = a else { panic!() };
-        let resp = item
-            .get
-            .as_ref()
-            .unwrap()
-            .responses
-            .responses
-            .get(&StatusCode::Code(200))
-            .unwrap();
-        let ReferenceOr::Item(resp) = resp else {
-            panic!()
-        };
-        assert_eq!(
-            resp.content.keys().collect::<Vec<_>>(),
-            vec!["application/vnd.api+json"]
-        );
+        let kept = get_a_200_media_types(&s);
+        assert_eq!(kept, vec!["application/vnd.api+json"]);
     }
 
     #[test]
@@ -763,21 +747,9 @@ mod tests {
         let mut r = NormalizeReport::default();
         collapse_response_media_types(&mut s, &mut r);
         assert!(r.collapsed_responses.is_empty());
-        let a = s.paths.paths.get("/a").unwrap();
-        let ReferenceOr::Item(item) = a else { panic!() };
-        let resp = item
-            .get
-            .as_ref()
-            .unwrap()
-            .responses
-            .responses
-            .get(&StatusCode::Code(200))
-            .unwrap();
-        let ReferenceOr::Item(resp) = resp else {
-            panic!()
-        };
+        let kept = get_a_200_media_types(&s);
         // Both kept — no JSON key to anchor on.
-        assert_eq!(resp.content.len(), 2);
+        assert_eq!(kept.len(), 2);
     }
 
     #[test]

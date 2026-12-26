@@ -6,6 +6,7 @@
 use anyhow::Result;
 use serde_json::{Value, json};
 
+use crate::verb_meta::schema_value;
 use contract::ups::{self, UpsConfigSetArgs, UpsQueryArgs};
 
 /// Canonical MCP/REST tool names. The CLI exposes these as `orca ups state` /
@@ -13,16 +14,6 @@ use contract::ups::{self, UpsConfigSetArgs, UpsQueryArgs};
 pub const STATE_TOOL: &str = "ups.state";
 pub const CONFIG_TOOL: &str = "ups.config";
 pub const CONFIGURE_TOOL: &str = "ups.configure";
-
-fn schema_value<T: schemars::JsonSchema>() -> Value {
-    let mut v: Value = serde_json::to_value(schemars::schema_for!(T))
-        .unwrap_or_else(|_| json!({ "type": "object" }));
-    if let Some(m) = v.as_object_mut() {
-        m.remove("$schema");
-        m.remove("title");
-    }
-    v
-}
 
 /// True iff `name` is one of the fixed UPS ops.
 #[must_use]

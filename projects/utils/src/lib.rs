@@ -23,6 +23,7 @@ pub mod jsonrpc;
 pub mod marker;
 pub mod mesh_compat;
 pub mod mesh_status;
+pub mod op_wire;
 pub mod path;
 /// Where a workload's published ports may bind.
 pub mod publish;
@@ -33,6 +34,7 @@ pub mod route;
 /// Secret scrubbing — the one keyword list the whole stack redacts against.
 pub mod scrub;
 pub mod secret;
+pub mod shared_buffer;
 /// Shell argument quoting.
 pub mod shell;
 pub mod slug;

@@ -830,28 +830,13 @@ mod tests {
             "dockge://host-d:5001".into()
         }
         async fn launch(&self, spec: &WorkloadSpec) -> Result<DeployOutcome, DeployError> {
-            Ok(DeployOutcome {
-                workload: spec.name.clone(),
-                id: Some("42".into()),
-                state: Some("running".into()),
-                detail: None,
-            })
+            Ok(DeployOutcome::in_state(&spec.name, "running").with_id("42"))
         }
         async fn stop(&self, workload: &str) -> Result<DeployOutcome, DeployError> {
-            Ok(DeployOutcome {
-                workload: workload.to_owned(),
-                id: None,
-                state: Some("stopped".into()),
-                detail: None,
-            })
+            Ok(DeployOutcome::in_state(workload, "stopped"))
         }
         async fn restart(&self, workload: &str) -> Result<DeployOutcome, DeployError> {
-            Ok(DeployOutcome {
-                workload: workload.to_owned(),
-                id: None,
-                state: Some("running".into()),
-                detail: None,
-            })
+            Ok(DeployOutcome::in_state(workload, "running"))
         }
     }
 
@@ -982,12 +967,9 @@ mod tests {
             let crate::deploy_target::ProvisioningConfig::Proxmox(p) = self
                 .provisioning()
                 .ok_or_else(|| DeployError::Other("proxmox target missing provisioning".into()))?;
-            Ok(DeployOutcome {
-                workload: spec.name.clone(),
-                id: Some("101".into()),
-                state: Some("running".into()),
-                detail: Some(format!("node={} cores={}", p.node, p.cores)),
-            })
+            Ok(DeployOutcome::in_state(&spec.name, "running")
+                .with_id("101")
+                .with_detail(format!("node={} cores={}", p.node, p.cores)))
         }
     }
 

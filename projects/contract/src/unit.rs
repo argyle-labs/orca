@@ -12,9 +12,9 @@
 //! trait methods are hand-desugared to [`BoxFuture`] (no `async_trait` macro).
 //! Everything on the surface is fully typed — no opaque `serde_json::Value`.
 
-use crate::op_wire::{encode_reply, op_error, op_failed};
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 use utils::json::JsonRpcValue;
+use utils::op_wire::{encode_reply, op_error, op_failed};
 
 use anyhow::Result;
 use schemars::{JsonSchema, Schema};
@@ -1736,32 +1736,26 @@ mod tests {
         assert!(cheapest_source(&[], |_| true, |_| None).is_none());
     }
 
-    #[test]
-    fn merge_emits_sources_cheapest_first() {
-        // Same unit reported over a tailscale path first, then LAN — merged
-        // sources must come out LAN (cheaper) first.
+    fn merge_tailscale_then_lan() -> Vec<ItemOutcome> {
         let mut a = ItemOutcome::new(uid("proxmox@host-d", "lxc", "100"), "{}".into())
             .with_canonical("c/lxc/100");
         a.sources = vec![src("proxmox@host-d", Some("tailscale"))];
         let mut b = ItemOutcome::new(uid("proxmox@host-b", "lxc", "100"), "{}".into())
             .with_canonical("c/lxc/100");
         b.sources = vec![src("proxmox@host-b", Some("lan"))];
-        let merged = merge_by_canonical(vec![a, b]);
+        merge_by_canonical(vec![a, b])
+    }
+
+    #[test]
+    fn merge_emits_sources_cheapest_first() {
+        let merged = merge_tailscale_then_lan();
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].sources[0].locality.as_deref(), Some("lan"));
     }
 
     #[test]
     fn merge_repoints_id_manager_to_cheapest_source() {
-        // Same unit first seen via a tailscale manager, then a LAN one. The
-        // deduped id must route over the LAN manager (cheapest).
-        let mut a = ItemOutcome::new(uid("proxmox@host-d", "lxc", "100"), "{}".into())
-            .with_canonical("c/lxc/100");
-        a.sources = vec![src("proxmox@host-d", Some("tailscale"))];
-        let mut b = ItemOutcome::new(uid("proxmox@host-b", "lxc", "100"), "{}".into())
-            .with_canonical("c/lxc/100");
-        b.sources = vec![src("proxmox@host-b", Some("lan"))];
-        let merged = merge_by_canonical(vec![a, b]);
+        let merged = merge_tailscale_then_lan();
         assert_eq!(merged[0].id.manager, "proxmox@host-b");
     }
 

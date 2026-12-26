@@ -1,5 +1,5 @@
 use anyhow::Result;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 #[derive(Debug, Clone)]
 pub struct Model {
@@ -12,45 +12,36 @@ pub struct Model {
     pub created_at: String,
 }
 
+const SELECT_MODEL: &str =
+    "SELECT id, provider, endpoint, model_name, is_default, enabled, created_at FROM models";
+
+fn model_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Model> {
+    Ok(Model {
+        id: row.get(0)?,
+        provider: row.get(1)?,
+        endpoint: row.get(2)?,
+        model_name: row.get(3)?,
+        is_default: row.get(4)?,
+        enabled: row.get(5)?,
+        created_at: row.get(6)?,
+    })
+}
+
 pub fn list(conn: &Connection) -> Result<Vec<Model>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, provider, endpoint, model_name, is_default, enabled, created_at
-           FROM models ORDER BY created_at",
-    )?;
-    let rows = stmt.query_map([], |row| {
-        Ok(Model {
-            id: row.get(0)?,
-            provider: row.get(1)?,
-            endpoint: row.get(2)?,
-            model_name: row.get(3)?,
-            is_default: row.get(4)?,
-            enabled: row.get(5)?,
-            created_at: row.get(6)?,
-        })
-    })?;
+    let mut stmt = conn.prepare(&format!("{SELECT_MODEL} ORDER BY created_at"))?;
+    let rows = stmt.query_map([], model_from_row)?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .map_err(Into::into)
 }
 
 pub fn get(conn: &Connection, id: &str) -> Result<Option<Model>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, provider, endpoint, model_name, is_default, enabled, created_at
-           FROM models WHERE id = ?1",
-    )?;
-    let mut rows = stmt.query(rusqlite::params![id])?;
-    if let Some(row) = rows.next()? {
-        Ok(Some(Model {
-            id: row.get(0)?,
-            provider: row.get(1)?,
-            endpoint: row.get(2)?,
-            model_name: row.get(3)?,
-            is_default: row.get(4)?,
-            enabled: row.get(5)?,
-            created_at: row.get(6)?,
-        }))
-    } else {
-        Ok(None)
-    }
+    conn.query_row(
+        &format!("{SELECT_MODEL} WHERE id = ?1"),
+        rusqlite::params![id],
+        model_from_row,
+    )
+    .optional()
+    .map_err(Into::into)
 }
 
 pub fn exists(conn: &Connection, id: &str) -> Result<bool> {
@@ -63,24 +54,13 @@ pub fn exists(conn: &Connection, id: &str) -> Result<bool> {
 }
 
 pub fn default(conn: &Connection) -> Result<Option<Model>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, provider, endpoint, model_name, is_default, enabled, created_at
-           FROM models WHERE is_default = 1 LIMIT 1",
-    )?;
-    let mut rows = stmt.query([])?;
-    if let Some(row) = rows.next()? {
-        Ok(Some(Model {
-            id: row.get(0)?,
-            provider: row.get(1)?,
-            endpoint: row.get(2)?,
-            model_name: row.get(3)?,
-            is_default: row.get(4)?,
-            enabled: row.get(5)?,
-            created_at: row.get(6)?,
-        }))
-    } else {
-        Ok(None)
-    }
+    conn.query_row(
+        &format!("{SELECT_MODEL} WHERE is_default = 1 LIMIT 1"),
+        [],
+        model_from_row,
+    )
+    .optional()
+    .map_err(Into::into)
 }
 
 /// Insert a new model row. Errors if `id` exists. Honours `is_default` —

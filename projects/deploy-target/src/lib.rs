@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 use thiserror::Error;
 use utils::id::Id;
+use utils::op_wire::{decode_args, encode_reply, op_failed};
 
 /// Typed, per-runtime provisioning profile a deploy target carries — the
 /// placement + sizing "where/how", orthogonal to a [`WorkloadSpec`]'s "what".
@@ -1091,6 +1092,29 @@ pub struct DeployOutcome {
     pub detail: Option<String>,
 }
 
+impl DeployOutcome {
+    #[must_use]
+    pub fn in_state(workload: impl Into<String>, state: impl Into<String>) -> Self {
+        Self {
+            workload: workload.into(),
+            state: Some(state.into()),
+            ..Self::default()
+        }
+    }
+
+    #[must_use]
+    pub fn with_id(mut self, id: impl Into<String>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
+    #[must_use]
+    pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[schemars(
     description = "What to adopt: an existing, orca-unmanaged instance identified by its runtime-native handle (`pct`/`qm` VMID, container id/name). `name` optionally assigns the logical workload name orca will track it under; when absent the adapter derives one from the discovered instance. Runtime-agnostic on purpose — the receiving adapter interprets `native_id` in its own namespace."
@@ -1674,57 +1698,42 @@ pub async fn dispatch_op(
     op: &str,
     args: serde_json::Value,
 ) -> Result<serde_json::Value, serde_json::Value> {
-    fn enc<T: Serialize>(value: &T) -> Result<serde_json::Value, serde_json::Value> {
-        serde_json::to_value(value)
-            .map_err(|e| serde_json::Value::String(format!("failed to encode result: {e}")))
-    }
-    fn dec<T: serde::de::DeserializeOwned>(
-        op: &str,
-        args: serde_json::Value,
-    ) -> Result<T, serde_json::Value> {
-        serde_json::from_value(args)
-            .map_err(|e| serde_json::Value::String(format!("invalid `{op}` args: {e}")))
-    }
-    fn err<E: std::fmt::Display>(e: E) -> serde_json::Value {
-        serde_json::Value::String(e.to_string())
-    }
-
     match op {
         OP_LAUNCH => {
-            let a: LaunchArgs = dec(op, args)?;
+            let a: LaunchArgs = decode_args(op, args)?;
             let spec = a
                 .spec
                 .validate_on_host(&target.data_roots(), utils::home::orca_home().as_deref())
-                .map_err(err)?;
-            enc(&target.launch(&spec).await.map_err(err)?)
+                .map_err(op_failed)?;
+            encode_reply(&target.launch(&spec).await.map_err(op_failed)?)
         }
         OP_STOP => {
-            let a: WorkloadArg = dec(op, args)?;
-            enc(&target.stop(&a.workload).await.map_err(err)?)
+            let a: WorkloadArg = decode_args(op, args)?;
+            encode_reply(&target.stop(&a.workload).await.map_err(op_failed)?)
         }
         OP_RESTART => {
-            let a: WorkloadArg = dec(op, args)?;
-            enc(&target.restart(&a.workload).await.map_err(err)?)
+            let a: WorkloadArg = decode_args(op, args)?;
+            encode_reply(&target.restart(&a.workload).await.map_err(op_failed)?)
         }
         OP_PROVISION => {
-            let a: ProvisionArgs = dec(op, args)?;
+            let a: ProvisionArgs = decode_args(op, args)?;
             let spec = a
                 .spec
                 .validate_on_host(&target.data_roots(), utils::home::orca_home().as_deref())
-                .map_err(err)?;
-            enc(&target.provision(&spec).await.map_err(err)?)
+                .map_err(op_failed)?;
+            encode_reply(&target.provision(&spec).await.map_err(op_failed)?)
         }
         OP_DESTROY => {
-            let a: WorkloadArg = dec(op, args)?;
-            enc(&target.destroy(&a.workload).await.map_err(err)?)
+            let a: WorkloadArg = decode_args(op, args)?;
+            encode_reply(&target.destroy(&a.workload).await.map_err(op_failed)?)
         }
         OP_ADOPT => {
-            let a: AdoptArgs = dec(op, args)?;
-            enc(&target.adopt(&a.req).await.map_err(err)?)
+            let a: AdoptArgs = decode_args(op, args)?;
+            encode_reply(&target.adopt(&a.req).await.map_err(op_failed)?)
         }
         OP_STATUS => {
-            let a: WorkloadArg = dec(op, args)?;
-            enc(&target.status(&a.workload).await.map_err(err)?)
+            let a: WorkloadArg = decode_args(op, args)?;
+            encode_reply(&target.status(&a.workload).await.map_err(op_failed)?)
         }
         other => Err(serde_json::Value::String(format!(
             "deploy target has no operation '{other}'"
@@ -1766,12 +1775,7 @@ mod tests {
             "proxmox:pve/lxc".into()
         }
         async fn launch(&self, spec: &WorkloadSpec) -> Result<DeployOutcome, DeployError> {
-            Ok(DeployOutcome {
-                workload: spec.name.clone(),
-                id: Some("101".into()),
-                state: Some("running".into()),
-                detail: None,
-            })
+            Ok(DeployOutcome::in_state(&spec.name, "running").with_id("101"))
         }
     }
 
@@ -1975,28 +1979,13 @@ mod tests {
             "compose:///srv/stacks".into()
         }
         async fn launch(&self, spec: &WorkloadSpec) -> Result<DeployOutcome, DeployError> {
-            Ok(DeployOutcome {
-                workload: spec.name.clone(),
-                id: Some("cid".into()),
-                state: Some("running".into()),
-                detail: None,
-            })
+            Ok(DeployOutcome::in_state(&spec.name, "running").with_id("cid"))
         }
         async fn stop(&self, workload: &str) -> Result<DeployOutcome, DeployError> {
-            Ok(DeployOutcome {
-                workload: workload.to_owned(),
-                id: None,
-                state: Some("stopped".into()),
-                detail: None,
-            })
+            Ok(DeployOutcome::in_state(workload, "stopped"))
         }
         async fn restart(&self, workload: &str) -> Result<DeployOutcome, DeployError> {
-            Ok(DeployOutcome {
-                workload: workload.to_owned(),
-                id: None,
-                state: Some("running".into()),
-                detail: None,
-            })
+            Ok(DeployOutcome::in_state(workload, "running"))
         }
     }
 
@@ -2060,28 +2049,20 @@ mod tests {
             "proxmox:pve/lxc".into()
         }
         async fn provision(&self, spec: &WorkloadSpec) -> Result<DeployOutcome, DeployError> {
-            Ok(DeployOutcome {
-                workload: spec.name.clone(),
-                id: Some("201".into()),
-                state: Some("stopped".into()),
-                detail: Some("created".into()),
-            })
+            Ok(DeployOutcome::in_state(&spec.name, "stopped")
+                .with_id("201")
+                .with_detail("created"))
         }
         async fn destroy(&self, workload: &str) -> Result<DeployOutcome, DeployError> {
-            Ok(DeployOutcome {
-                workload: workload.to_owned(),
-                id: None,
-                state: Some("destroyed".into()),
-                detail: None,
-            })
+            Ok(DeployOutcome::in_state(workload, "destroyed"))
         }
         async fn adopt(&self, req: &AdoptRequest) -> Result<DeployOutcome, DeployError> {
-            Ok(DeployOutcome {
-                workload: req.name.clone().unwrap_or_else(|| "adopted".into()),
-                id: Some(req.native_id.clone()),
-                state: Some("running".into()),
-                detail: Some("adopted".into()),
-            })
+            Ok(DeployOutcome::in_state(
+                req.name.clone().unwrap_or_else(|| "adopted".into()),
+                "running",
+            )
+            .with_id(req.native_id.clone())
+            .with_detail("adopted"))
         }
         async fn status(&self, workload: &str) -> Result<TargetStatus, DeployError> {
             Ok(TargetStatus {

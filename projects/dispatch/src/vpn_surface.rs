@@ -6,35 +6,14 @@
 use anyhow::Result;
 use serde_json::{Value, json};
 
+use crate::verb_meta::mutation_schema;
 use contract::vpn::{self, PortForwardArgs, SessionArgs};
 
 pub const SESSION_TOOL: &str = "vpn.session";
 pub const PORT_FORWARD_TOOL: &str = "vpn.port_forward";
 
-fn schema_value<T: schemars::JsonSchema>() -> Value {
-    let mut v: Value = serde_json::to_value(schemars::schema_for!(T))
-        .unwrap_or_else(|_| json!({ "type": "object" }));
-    if let Some(m) = v.as_object_mut() {
-        m.remove("$schema");
-        m.remove("title");
-    }
-    v
-}
-
-fn mutation_schema<T: schemars::JsonSchema>() -> Value {
-    let mut v = schema_value::<T>();
-    if let Some(props) = v.get_mut("properties").and_then(Value::as_object_mut) {
-        props.insert(
-            contract::plan::DRY_RUN_FIELD.into(),
-            json!({
-                "type": "boolean",
-                "default": false,
-                "description": "Describe the request without making it: resolves the named provider and does not call it."
-            }),
-        );
-    }
-    v
-}
+const DRY_RUN_DESCRIPTION: &str =
+    "Describe the request without making it: resolves the named provider and does not call it.";
 
 #[must_use]
 pub fn vpn_owns(name: &str) -> bool {
@@ -65,12 +44,12 @@ pub fn vpn_mcp_defs() -> Vec<Value> {
         json!({
             "name": SESSION_TOOL,
             "description": "Open a VPN tunnel session for a client public key via the named provider; returns endpoint, server key and addresses.",
-            "inputSchema": mutation_schema::<SessionArgs>(),
+            "inputSchema": mutation_schema::<SessionArgs>(DRY_RUN_DESCRIPTION),
         }),
         json!({
             "name": PORT_FORWARD_TOOL,
             "description": "Request a forwarded port on a session's server via the named provider.",
-            "inputSchema": mutation_schema::<PortForwardArgs>(),
+            "inputSchema": mutation_schema::<PortForwardArgs>(DRY_RUN_DESCRIPTION),
         }),
     ]
 }

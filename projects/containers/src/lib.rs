@@ -51,6 +51,8 @@ use container_runtime::{
 pub mod ffi;
 pub use ffi::{InvokeThunk, register_from_def};
 pub mod breaker;
+#[cfg(test)]
+mod fake_runtime;
 pub mod owner;
 pub mod reconciler;
 pub mod wedge;
@@ -1079,6 +1081,7 @@ async fn container_create(
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use crate::fake_runtime::FakeRuntime;
     use contract::config::{DevMode, Ports};
     use utils::json::JsonRpcValue;
 
@@ -1546,49 +1549,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// Minimal adapter that records the last `logs`/`exec` call so the routing
-    /// tools can be exercised without a live runtime.
-    struct EchoAdapter {
-        kind: RuntimeKind,
-    }
-
-    #[orca_async]
-    impl RuntimeAdapter for EchoAdapter {
-        fn kind(&self) -> RuntimeKind {
-            self.kind
-        }
-        async fn list(&self, _filter: &ListFilter) -> Result<Vec<Container>, AdapterError> {
-            Ok(Vec::new())
-        }
-        async fn inspect(&self, id: &str) -> Result<Container, AdapterError> {
-            Err(AdapterError::NotFound(id.into()))
-        }
-        async fn start(&self, _id: &str) -> Result<(), AdapterError> {
-            Ok(())
-        }
-        async fn stop(&self, _id: &str) -> Result<(), AdapterError> {
-            Ok(())
-        }
-        async fn restart(&self, _id: &str) -> Result<(), AdapterError> {
-            Ok(())
-        }
-        async fn logs(&self, id: &str, tail: LogTail) -> Result<String, AdapterError> {
-            Ok(format!("{}:{}:{}", self.kind.as_str(), id, tail.0))
-        }
-        async fn exec(
-            &self,
-            id: &str,
-            cmd: &[String],
-            _stdin: Option<String>,
-        ) -> Result<ContainerExecOutput, AdapterError> {
-            Ok(ContainerExecOutput {
-                exit_code: Some(0),
-                stdout: format!("{}:{}:{}", self.kind.as_str(), id, cmd.join(" ")),
-                stderr: String::new(),
-            })
-        }
-    }
-
     #[test]
     #[serial_test::serial]
     fn adapter_for_disambiguates_by_runtime_and_count() {
@@ -1596,15 +1556,11 @@ pub(crate) mod tests {
         // No adapters → explicit error.
         assert!(adapter_for(None).is_err());
 
-        register_adapter(Arc::new(EchoAdapter {
-            kind: RuntimeKind::Docker,
-        }));
+        register_adapter(Arc::new(FakeRuntime::empty(RuntimeKind::Docker)));
         // Single adapter → resolves without a runtime hint.
         assert_eq!(adapter_for(None).unwrap().kind(), RuntimeKind::Docker);
 
-        register_adapter(Arc::new(EchoAdapter {
-            kind: RuntimeKind::Lxc,
-        }));
+        register_adapter(Arc::new(FakeRuntime::empty(RuntimeKind::Lxc)));
         // Two adapters → ambiguous without a hint, precise with one.
         assert!(adapter_for(None).is_err());
         assert_eq!(adapter_for(Some("lxc")).unwrap().kind(), RuntimeKind::Lxc);
@@ -1616,9 +1572,7 @@ pub(crate) mod tests {
     #[serial_test::serial]
     async fn logs_and_exec_route_to_the_named_runtime() {
         reset_registry();
-        register_adapter(Arc::new(EchoAdapter {
-            kind: RuntimeKind::Lxc,
-        }));
+        register_adapter(Arc::new(FakeRuntime::empty(RuntimeKind::Lxc)));
         let adapter = adapter_for(Some("lxc")).unwrap();
         assert_eq!(adapter.logs("101", LogTail(5)).await.unwrap(), "lxc:101:5");
         let out = adapter
@@ -1701,17 +1655,11 @@ pub(crate) mod tests {
     #[serial_test::serial]
     fn register_replaces_one_entry_per_kind() {
         reset_registry();
-        register_adapter(Arc::new(EchoAdapter {
-            kind: RuntimeKind::Docker,
-        }));
-        register_adapter(Arc::new(EchoAdapter {
-            kind: RuntimeKind::Docker,
-        }));
+        register_adapter(Arc::new(FakeRuntime::empty(RuntimeKind::Docker)));
+        register_adapter(Arc::new(FakeRuntime::empty(RuntimeKind::Docker)));
         // Re-registering the same kind replaces rather than stacks.
         assert_eq!(registered_adapters().len(), 1);
-        register_adapter(Arc::new(EchoAdapter {
-            kind: RuntimeKind::Lxc,
-        }));
+        register_adapter(Arc::new(FakeRuntime::empty(RuntimeKind::Lxc)));
         assert_eq!(registered_adapters().len(), 2);
         reset_registry();
         assert!(registered_adapters().is_empty());
@@ -1723,13 +1671,9 @@ pub(crate) mod tests {
         reset_registry();
         register_entry(
             Some("docker-plugin".into()),
-            Arc::new(EchoAdapter {
-                kind: RuntimeKind::Docker,
-            }),
+            Arc::new(FakeRuntime::empty(RuntimeKind::Docker)),
         );
-        register_adapter(Arc::new(EchoAdapter {
-            kind: RuntimeKind::Lxc,
-        }));
+        register_adapter(Arc::new(FakeRuntime::empty(RuntimeKind::Lxc)));
         // Unknown name removes nothing.
         assert!(!deregister_adapter("nope"));
         assert_eq!(registered_adapters().len(), 2);
@@ -1745,16 +1689,10 @@ pub(crate) mod tests {
     #[serial_test::serial]
     fn replace_registry_swaps_the_whole_set() {
         reset_registry();
-        register_adapter(Arc::new(EchoAdapter {
-            kind: RuntimeKind::Docker,
-        }));
+        register_adapter(Arc::new(FakeRuntime::empty(RuntimeKind::Docker)));
         replace_registry(vec![
-            Arc::new(EchoAdapter {
-                kind: RuntimeKind::Lxc,
-            }),
-            Arc::new(EchoAdapter {
-                kind: RuntimeKind::Podman,
-            }),
+            Arc::new(FakeRuntime::empty(RuntimeKind::Lxc)),
+            Arc::new(FakeRuntime::empty(RuntimeKind::Podman)),
         ]);
         let kinds: Vec<_> = registered_adapters().iter().map(|a| a.kind()).collect();
         assert_eq!(kinds, vec![RuntimeKind::Lxc, RuntimeKind::Podman]);
@@ -1846,20 +1784,37 @@ pub(crate) mod tests {
         }
     }
 
+    type SpyCalls = Arc<std::sync::Mutex<Vec<(String, String)>>>;
+
+    fn sonarr_on_node_11() -> std::collections::BTreeMap<String, Vec<Container>> {
+        std::collections::BTreeMap::from([(
+            "mid-node-11".to_owned(),
+            vec![row("sonarr", "node-11", RuntimeKind::Docker)],
+        )])
+    }
+
+    fn node_14_beside_node_11(
+        holdings: std::collections::BTreeMap<String, Vec<Container>>,
+    ) -> (SpyCalls, contract::ToolCtx) {
+        let calls = SpyCalls::default();
+        let ctx = SpyMesh {
+            peers: vec![
+                peer("", "node-14", true),
+                peer("mid-node-11", "node-11", false),
+            ],
+            holdings,
+            calls: Arc::clone(&calls),
+        }
+        .ctx();
+        (calls, ctx)
+    }
+
     fn peer(id: &str, name: &str, is_local: bool) -> contract::PeerRef {
         contract::PeerRef {
             id: id.to_owned(),
             name: name.to_owned(),
             is_local,
         }
-    }
-
-    /// Adapter returning a fixed set of rows, or an error, to drive the
-    /// aggregation tool.
-    struct RowsAdapter {
-        kind: RuntimeKind,
-        rows: Vec<Container>,
-        fail: bool,
     }
 
     fn row(name: &str, host: &str, kind: RuntimeKind) -> Container {
@@ -1883,52 +1838,21 @@ pub(crate) mod tests {
         }
     }
 
-    #[orca_async]
-    impl RuntimeAdapter for RowsAdapter {
-        fn kind(&self) -> RuntimeKind {
-            self.kind
-        }
-        async fn list(&self, _filter: &ListFilter) -> Result<Vec<Container>, AdapterError> {
-            if self.fail {
-                Err(AdapterError::Unavailable("boom".into()))
-            } else {
-                Ok(self.rows.clone())
-            }
-        }
-        async fn inspect(&self, id: &str) -> Result<Container, AdapterError> {
-            Err(AdapterError::NotFound(id.into()))
-        }
-        async fn start(&self, _id: &str) -> Result<(), AdapterError> {
-            Ok(())
-        }
-        async fn stop(&self, _id: &str) -> Result<(), AdapterError> {
-            Ok(())
-        }
-        async fn restart(&self, _id: &str) -> Result<(), AdapterError> {
-            Ok(())
-        }
-        async fn logs(&self, _id: &str, _tail: LogTail) -> Result<String, AdapterError> {
-            Ok(String::new())
-        }
-    }
-
     #[tokio::test]
     #[serial_test::serial]
     async fn containers_list_aggregates_sorts_and_records_errors() {
         reset_registry();
-        register_adapter(Arc::new(RowsAdapter {
-            kind: RuntimeKind::Docker,
-            rows: vec![
+        register_adapter(Arc::new(FakeRuntime::new(
+            RuntimeKind::Docker,
+            vec![
                 row("zeta", "alpha", RuntimeKind::Docker),
                 row("beta", "alpha", RuntimeKind::Docker),
             ],
-            fail: false,
-        }));
-        register_adapter(Arc::new(RowsAdapter {
-            kind: RuntimeKind::Lxc,
-            rows: Vec::new(),
-            fail: true,
-        }));
+        )));
+        register_adapter(Arc::new(FakeRuntime::failing_list(
+            RuntimeKind::Lxc,
+            AdapterError::Unavailable("boom".into()),
+        )));
 
         let out = containers_list(ContainersListArgs::default(), &tool_ctx())
             .await
@@ -1952,19 +1876,17 @@ pub(crate) mod tests {
     #[serial_test::serial]
     async fn containers_list_runtime_filter_and_pagination() {
         reset_registry();
-        register_adapter(Arc::new(RowsAdapter {
-            kind: RuntimeKind::Docker,
-            rows: vec![
+        register_adapter(Arc::new(FakeRuntime::new(
+            RuntimeKind::Docker,
+            vec![
                 row("a", "h", RuntimeKind::Docker),
                 row("b", "h", RuntimeKind::Docker),
             ],
-            fail: false,
-        }));
-        register_adapter(Arc::new(RowsAdapter {
-            kind: RuntimeKind::Lxc,
-            rows: vec![row("c", "h", RuntimeKind::Lxc)],
-            fail: false,
-        }));
+        )));
+        register_adapter(Arc::new(FakeRuntime::new(
+            RuntimeKind::Lxc,
+            vec![row("c", "h", RuntimeKind::Lxc)],
+        )));
 
         // Runtime filter excludes the lxc rows entirely.
         let filtered = containers_list(
@@ -2015,24 +1937,11 @@ pub(crate) mod tests {
     #[serial_test::serial]
     async fn naming_another_system_routes_the_list_to_it() {
         reset_registry();
-        register_adapter(Arc::new(RowsAdapter {
-            kind: RuntimeKind::Docker,
-            rows: vec![row("local-only", "node-14", RuntimeKind::Docker)],
-            fail: false,
-        }));
-        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let ctx = SpyMesh {
-            peers: vec![
-                peer("", "node-14", true),
-                peer("mid-node-11", "node-11", false),
-            ],
-            holdings: std::collections::BTreeMap::from([(
-                "mid-node-11".to_owned(),
-                vec![row("sonarr", "node-11", RuntimeKind::Docker)],
-            )]),
-            calls: Arc::clone(&calls),
-        }
-        .ctx();
+        register_adapter(Arc::new(FakeRuntime::new(
+            RuntimeKind::Docker,
+            vec![row("local-only", "node-14", RuntimeKind::Docker)],
+        )));
+        let (calls, ctx) = node_14_beside_node_11(sonarr_on_node_11());
 
         let out = containers_list(
             ContainersListArgs {
@@ -2097,11 +2006,10 @@ pub(crate) mod tests {
     #[serial_test::serial]
     async fn a_system_id_from_the_wire_routes_the_list_to_it() {
         reset_registry();
-        register_adapter(Arc::new(RowsAdapter {
-            kind: RuntimeKind::Docker,
-            rows: vec![row("local-only", "dev-12", RuntimeKind::Docker)],
-            fail: false,
-        }));
+        register_adapter(Arc::new(FakeRuntime::new(
+            RuntimeKind::Docker,
+            vec![row("local-only", "dev-12", RuntimeKind::Docker)],
+        )));
         let node_14 = "019f9f7b-3333-7e40-9e30-4987d8d12dcb";
         let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
         let ctx = SpyMesh {
@@ -2129,11 +2037,10 @@ pub(crate) mod tests {
     #[serial_test::serial]
     async fn naming_this_system_by_its_own_id_answers_here() {
         reset_registry();
-        register_adapter(Arc::new(RowsAdapter {
-            kind: RuntimeKind::Docker,
-            rows: vec![row("local-only", "dev-12", RuntimeKind::Docker)],
-            fail: false,
-        }));
+        register_adapter(Arc::new(FakeRuntime::new(
+            RuntimeKind::Docker,
+            vec![row("local-only", "dev-12", RuntimeKind::Docker)],
+        )));
         let me = "019f9f7b-1111-7e40-9e30-4987d8d12dcb";
         let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
         let ctx = SpyMesh {
@@ -2166,21 +2073,11 @@ pub(crate) mod tests {
     #[serial_test::serial]
     async fn naming_this_system_answers_here_without_dialing_anyone() {
         reset_registry();
-        register_adapter(Arc::new(RowsAdapter {
-            kind: RuntimeKind::Docker,
-            rows: vec![row("local-only", "node-14", RuntimeKind::Docker)],
-            fail: false,
-        }));
-        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let ctx = SpyMesh {
-            peers: vec![
-                peer("", "node-14", true),
-                peer("mid-node-11", "node-11", false),
-            ],
-            holdings: std::collections::BTreeMap::default(),
-            calls: Arc::clone(&calls),
-        }
-        .ctx();
+        register_adapter(Arc::new(FakeRuntime::new(
+            RuntimeKind::Docker,
+            vec![row("local-only", "node-14", RuntimeKind::Docker)],
+        )));
+        let (calls, ctx) = node_14_beside_node_11(std::collections::BTreeMap::default());
 
         let out = containers_list(
             ContainersListArgs {
@@ -2203,11 +2100,10 @@ pub(crate) mod tests {
     #[serial_test::serial]
     async fn an_unknown_system_is_refused_not_answered_locally() {
         reset_registry();
-        register_adapter(Arc::new(RowsAdapter {
-            kind: RuntimeKind::Docker,
-            rows: vec![row("local-only", "node-14", RuntimeKind::Docker)],
-            fail: false,
-        }));
+        register_adapter(Arc::new(FakeRuntime::new(
+            RuntimeKind::Docker,
+            vec![row("local-only", "node-14", RuntimeKind::Docker)],
+        )));
         let ctx = SpyMesh {
             peers: vec![peer("", "node-14", true)],
             ..Default::default()
@@ -2234,11 +2130,10 @@ pub(crate) mod tests {
     #[serial_test::serial]
     async fn a_fleet_view_names_the_systems_it_could_not_ask() {
         reset_registry();
-        register_adapter(Arc::new(RowsAdapter {
-            kind: RuntimeKind::Docker,
-            rows: vec![row("here", "node-14", RuntimeKind::Docker)],
-            fail: false,
-        }));
+        register_adapter(Arc::new(FakeRuntime::new(
+            RuntimeKind::Docker,
+            vec![row("here", "node-14", RuntimeKind::Docker)],
+        )));
         let ctx = SpyMesh {
             peers: vec![
                 peer("", "node-14", true),
@@ -2300,24 +2195,9 @@ pub(crate) mod tests {
     async fn a_container_only_another_system_has_is_found_without_naming_one() {
         reset_registry();
         // This host's adapter knows nothing about `sonarr`.
-        register_adapter(Arc::new(EchoAdapter {
-            kind: RuntimeKind::Docker,
-        }));
-        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let ctx = SpyMesh {
-            peers: vec![
-                peer("", "node-14", true),
-                peer("mid-node-11", "node-11", false),
-            ],
-            holdings: std::collections::BTreeMap::from([(
-                "mid-node-11".to_owned(),
-                vec![row("sonarr", "node-11", RuntimeKind::Docker)],
-            )]),
-            calls: Arc::clone(&calls),
-        }
-        .ctx();
+        register_adapter(Arc::new(FakeRuntime::empty(RuntimeKind::Docker)));
+        let (calls, ctx) = node_14_beside_node_11(sonarr_on_node_11());
 
-        // EchoAdapter answers any id, so this exercises the ordering: a local
         // hit terminates and nothing is dialed.
         let out = container_detail(
             ContainerDetailArgs {
@@ -2345,19 +2225,7 @@ pub(crate) mod tests {
     async fn a_local_miss_searches_the_mesh_and_routes_to_the_holder() {
         reset_registry();
         // No adapters at all: every local attempt fails, so the search runs.
-        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let ctx = SpyMesh {
-            peers: vec![
-                peer("", "node-14", true),
-                peer("mid-node-11", "node-11", false),
-            ],
-            holdings: std::collections::BTreeMap::from([(
-                "mid-node-11".to_owned(),
-                vec![row("sonarr", "node-11", RuntimeKind::Docker)],
-            )]),
-            calls: Arc::clone(&calls),
-        }
-        .ctx();
+        let (calls, ctx) = node_14_beside_node_11(sonarr_on_node_11());
 
         let out = container_detail(
             ContainerDetailArgs {
@@ -2390,11 +2258,10 @@ pub(crate) mod tests {
     #[serial_test::serial]
     async fn a_standalone_system_with_no_mesh_still_answers_for_itself() {
         reset_registry();
-        register_adapter(Arc::new(RowsAdapter {
-            kind: RuntimeKind::Docker,
-            rows: vec![row("here", "node-14", RuntimeKind::Docker)],
-            fail: false,
-        }));
+        register_adapter(Arc::new(FakeRuntime::new(
+            RuntimeKind::Docker,
+            vec![row("here", "node-14", RuntimeKind::Docker)],
+        )));
         // No transport registered at all — the shape of a non-meshed install.
         // It must keep working, not fail trying to resolve a roster.
         let out = containers_list(
@@ -2415,9 +2282,7 @@ pub(crate) mod tests {
     #[serial_test::serial]
     async fn container_detail_tails_logs_via_adapter() {
         reset_registry();
-        register_adapter(Arc::new(EchoAdapter {
-            kind: RuntimeKind::Docker,
-        }));
+        register_adapter(Arc::new(FakeRuntime::empty(RuntimeKind::Docker)));
         let out = container_detail(
             ContainerDetailArgs {
                 view: ContainerDetailView::Logs,
@@ -2441,9 +2306,7 @@ pub(crate) mod tests {
     #[serial_test::serial]
     async fn container_create_validates_action_and_cmd() {
         reset_registry();
-        register_adapter(Arc::new(EchoAdapter {
-            kind: RuntimeKind::Docker,
-        }));
+        register_adapter(Arc::new(FakeRuntime::empty(RuntimeKind::Docker)));
 
         // Missing action.
         let err = container_create(ContainerCreateArgs::default(), &tool_ctx())
