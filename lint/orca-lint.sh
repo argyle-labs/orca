@@ -97,8 +97,13 @@ shell_checks() {
   check shellcheck env -u SHELLCHECK_OPTS shellcheck --norc ${rc_flags[@]+"${rc_flags[@]}"} "${scripts[@]}"
 }
 
+tree_state() {
+  git status --porcelain -- "$1"
+  git diff HEAD -- "$1" | git hash-object --stdin
+}
+
 ui_checks() {
-  local manifest dir
+  local manifest dir before
   while read -r manifest; do
     dir="$(dirname "$manifest")"
     grep -q '"@argyle-labs/eslint-config"' "$manifest" || {
@@ -107,6 +112,9 @@ ui_checks() {
       continue
     }
     check "npm ci:$dir" npm ci --prefix "$dir"
+    before="$(tree_state "$dir")"
+    check "build:$dir" npm run --if-present --prefix "$dir" build:committed
+    check "build drift:$dir" test "$before" = "$(tree_state "$dir")"
     check "eslint:$dir" npm exec --prefix "$dir" -- eslint --max-warnings 0 "$dir"
     if grep -q '"svelte-check"' "$manifest"; then
       check "svelte-check:$dir" npm exec --prefix "$dir" -- svelte-check --fail-on-warnings --workspace "$dir"

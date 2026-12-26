@@ -4,6 +4,7 @@ import { existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { classify, commentLines, langForPath } from "./comment-lexers.ts";
+import { takeValue } from "./parse.ts";
 
 export { classify, commentLines } from "./comment-lexers.ts";
 
@@ -119,7 +120,10 @@ export class ExceptionBudget {
     return [...this.remaining]
       .filter(([, left]) => left > 0)
       .map(([key, left]) => {
-        const [path = "", hash = ""] = key.split("\t");
+        const [path, hash] = key.split("\t");
+        if (path === undefined || hash === undefined) {
+          throw new Error(`comments: malformed exception key ${key}`);
+        }
         const listed = this.listed.get(key) ?? 0;
         return `${path}: exception ${hash} is listed ${listed} times but used ${listed - left}`;
       });
@@ -519,17 +523,12 @@ function parseArgs(argv: string[]): Args {
   let commandSeen = false;
   const rest = argv.values();
   for (const arg of rest) {
-    const value = (): string => {
-      const next = rest.next();
-      if (next.done) throw new Error(`${arg} needs a value`);
-      return next.value;
-    };
-    if (arg === "--root") args.root = value();
-    else if (arg === "--baseline") args.baseline = value();
-    else if (arg === "--exceptions") args.exceptions = value();
-    else if (arg === "--rev") args.rev = value();
-    else if (arg === "--base") args.base = value();
-    else if (arg === "--head") args.head = value();
+    if (arg === "--root") args.root = takeValue(rest, arg);
+    else if (arg === "--baseline") args.baseline = takeValue(rest, arg);
+    else if (arg === "--exceptions") args.exceptions = takeValue(rest, arg);
+    else if (arg === "--rev") args.rev = takeValue(rest, arg);
+    else if (arg === "--base") args.base = takeValue(rest, arg);
+    else if (arg === "--head") args.head = takeValue(rest, arg);
     else if (arg === "--staged") args.staged = true;
     else if (!commandSeen && !arg.startsWith("-")) {
       args.command = arg;

@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { takeValue } from "./parse.ts";
 
 type DependencyKind = "normal" | "dev" | "build";
 
@@ -57,15 +58,10 @@ function parseOptions(argv: string[]): Options {
     update: false,
   };
   const args = argv.values();
-  const valueOf = (flag: string): string => {
-    const value = args.next();
-    if (value.done) throw new Error(`${flag} needs a value`);
-    return value.value;
-  };
   for (const flag of args) {
     if (flag === "--update") options.update = true;
-    else if (flag === "--rules") options.rulesPath = valueOf(flag);
-    else if (flag === "--baseline") options.baselinePath = valueOf(flag);
+    else if (flag === "--rules") options.rulesPath = takeValue(args, flag);
+    else if (flag === "--baseline") options.baselinePath = takeValue(args, flag);
     else throw new Error(`unknown argument: ${flag}`);
   }
   return options;
@@ -123,6 +119,12 @@ function seamViolations(edges: Edge[], layers: Map<string, number>, seams: Set<s
     .map((edge) => `seam ${edge.from} -> ${edge.to}`);
 }
 
+function tarjanIndex(map: Map<string, number>, key: string): number {
+  const value = map.get(key);
+  if (value === undefined) throw new Error(`missing tarjan index for ${key}`);
+  return value;
+}
+
 function stronglyConnected(graph: Map<string, string[]>, nodes: string[]): string[][] {
   const index = new Map<string, number>();
   const lowLink = new Map<string, number>();
@@ -130,8 +132,8 @@ function stronglyConnected(graph: Map<string, string[]>, nodes: string[]): strin
   const stack: string[] = [];
   const components: string[][] = [];
   let counter = 0;
-  const indexOf = (node: string): number => index.get(node) ?? counter;
-  const lowOf = (node: string): number => lowLink.get(node) ?? counter;
+  const indexOf = (node: string): number => tarjanIndex(index, node);
+  const lowOf = (node: string): number => tarjanIndex(lowLink, node);
   const connect = (node: string): void => {
     index.set(node, counter);
     lowLink.set(node, counter);
@@ -146,12 +148,13 @@ function stronglyConnected(graph: Map<string, string[]>, nodes: string[]): strin
         lowLink.set(node, Math.min(lowOf(node), indexOf(next)));
       }
     }
-    if (lowLink.get(node) !== index.get(node)) return;
+    if (lowOf(node) !== indexOf(node)) return;
     const component: string[] = [];
-    let member: string | undefined;
+    let member: string;
     do {
-      member = stack.pop();
-      if (member === undefined) break;
+      const popped = stack.pop();
+      if (popped === undefined) throw new Error(`tarjan stack emptied before ${node}`);
+      member = popped;
       onStack.delete(member);
       component.push(member);
     } while (member !== node);

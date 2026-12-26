@@ -4,6 +4,7 @@ extends: default
 ignore: |
   projects/openapi/tests/plex-api-spec.yaml
   target/
+  node_modules/
 
 rules:
   line-length:
