@@ -131,18 +131,21 @@ pub struct LegacyIdRow {
     pub table: &'static str,
     pub id: String,
     pub hostname: String,
+    pub departed_at: Option<i64>,
+    pub last_seen_at: i64,
 }
 
 pub fn list_legacy_id_rows(conn: &Connection) -> Result<Vec<LegacyIdRow>> {
     let mut legacy = legacy_id_rows_in(
         conn,
         "mesh_peers",
-        "SELECT peer_id, peer_hostname FROM mesh_peers ORDER BY peer_id",
+        "SELECT peer_id, peer_hostname, departed_at, last_seen_at FROM mesh_peers ORDER BY peer_id",
     )?;
     legacy.extend(legacy_id_rows_in(
         conn,
         "mesh_discovery",
-        "SELECT peer_id, hostname FROM mesh_discovery WHERE peer_id IS NOT NULL ORDER BY peer_id",
+        "SELECT peer_id, hostname, NULL, last_seen_at FROM mesh_discovery
+         WHERE peer_id IS NOT NULL ORDER BY peer_id",
     )?);
     Ok(legacy)
 }
@@ -153,16 +156,20 @@ fn legacy_id_rows_in(
     sql: &str,
 ) -> Result<Vec<LegacyIdRow>> {
     let mut stmt = conn.prepare(sql)?;
-    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    let rows = stmt.query_map([], |r| {
+        Ok(LegacyIdRow {
+            table,
+            id: r.get(0)?,
+            hostname: r.get(1)?,
+            departed_at: r.get(2)?,
+            last_seen_at: r.get(3)?,
+        })
+    })?;
     let mut legacy = Vec::new();
     for row in rows {
-        let (id, hostname) = row?;
-        if utils::id::is_valid(&id) && !utils::id::is_uuidv7(&id) {
-            legacy.push(LegacyIdRow {
-                table,
-                id,
-                hostname,
-            });
+        let row = row?;
+        if utils::id::is_valid(&row.id) && !utils::id::is_uuidv7(&row.id) {
+            legacy.push(row);
         }
     }
     Ok(legacy)
@@ -1451,36 +1458,41 @@ mod tests {
         let v4 = "f47ac10b-58cc-4372-a567-0e02b2c3d479";
         let v5 = "fa3fdf1c-fcf8-5d02-ad1b-b020e71620ac";
         let v7 = utils::id::new();
+        let upper = v7.to_ascii_uppercase();
+        let braced = format!("{{{v4}}}");
         c.execute(
-            "INSERT INTO mesh_peers (peer_id, peer_hostname, ca_cert_pem, first_seen_at, last_seen_at)
-             VALUES (?1, 'old', '', 0, 0), (?2, 'new', '', 0, 0), ('not-a-uuid', 'named', '', 0, 0)",
-            params![v4, v7],
+            "INSERT INTO mesh_peers (peer_id, peer_hostname, ca_cert_pem, first_seen_at, last_seen_at, departed_at)
+             VALUES (?1, 'old', '', 0, 40, 50), (?2, 'new', '', 0, 0, NULL),
+                    ('not-a-uuid', 'named', '', 0, 0, NULL), (?3, 'shouty', '', 0, 7, NULL),
+                    (?4, 'braced', '', 0, 8, NULL)",
+            params![v4, v7, upper, braced],
         )
         .unwrap();
         c.execute(
             "INSERT INTO mesh_discovery
                  (pubkey_fp, candidate_id, peer_id, hostname, addr, port, state, can_invite, first_seen_at, last_seen_at)
-             VALUES ('fp-old', ?1, ?2, 'old-disc', '192.0.2.9', 1, 'unclaimed', 0, 0, 0)",
+             VALUES ('fp-old', ?1, ?2, 'old-disc', '192.0.2.9', 1, 'unclaimed', 0, 0, 9)",
             params![utils::id::new(), v5],
         )
         .unwrap();
-        assert_eq!(
-            list_legacy_id_rows(&c).unwrap(),
-            [
-                LegacyIdRow {
-                    table: "mesh_peers",
-                    id: v4.to_owned(),
-                    hostname: "old".to_owned(),
-                },
-                LegacyIdRow {
-                    table: "mesh_discovery",
-                    id: v5.to_owned(),
-                    hostname: "old-disc".to_owned(),
-                },
-            ]
-        );
-        forget_peer(&c, v4).unwrap();
-        forget_peer(&c, v5).unwrap();
+        let row = |table, id: &str, hostname: &str, departed_at, last_seen_at| LegacyIdRow {
+            table,
+            id: id.to_owned(),
+            hostname: hostname.to_owned(),
+            departed_at,
+            last_seen_at,
+        };
+        let mut expected = vec![
+            row("mesh_peers", &upper, "shouty", None, 7),
+            row("mesh_peers", &braced, "braced", None, 8),
+            row("mesh_peers", v4, "old", Some(50), 40),
+        ];
+        expected.sort_by(|a, b| a.id.cmp(&b.id));
+        expected.push(row("mesh_discovery", v5, "old-disc", None, 9));
+        assert_eq!(list_legacy_id_rows(&c).unwrap(), expected);
+        for id in [v4, v5, upper.as_str(), braced.as_str()] {
+            assert_eq!(forget_peer(&c, id).unwrap(), 1, "{id}");
+        }
         assert!(list_legacy_id_rows(&c).unwrap().is_empty());
     }
 

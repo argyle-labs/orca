@@ -331,11 +331,12 @@ async fn storage_lock(args: StorageLockArgs, ctx: &contract::ToolCtx) -> anyhow:
     .await?
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[derive::orca_struct(args, no_default)]
 #[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug)]
 pub struct StorageUnlockArgs {
-    #[arg(long, help = "The lease id, from `storage lock`.")]
-    #[schemars(description = "The lease id, from `storage lock`.")]
+    #[arg(long)]
+    #[orca(description = "The lease id, from `storage lock`.")]
     pub id: utils::id::Id,
 }
 

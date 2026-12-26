@@ -151,8 +151,14 @@ fn string_problem(key: &str, s: &str) -> Option<String> {
             "`{key}` holds a secret value; declare a secret ref (a secret name) instead"
         ));
     }
-    (s.len() == 36 && utils::id::is_valid(s) && !utils::id::is_uuidv7(s))
-        .then(|| format!("`{key}` is a UUID but not a UUIDv7"))
+    if s.len() != 36 || !utils::id::is_valid(s) || utils::id::is_uuidv7(s) {
+        return None;
+    }
+    Some(if s.parse::<utils::id::Id>().is_ok() {
+        format!("`{key}` is a UUIDv7 but not canonical lowercase")
+    } else {
+        format!("`{key}` is a UUID but not a UUIDv7")
+    })
 }
 
 fn object_problems(
@@ -938,6 +944,19 @@ mod tests {
             noun: "service".to_owned(),
             name: "media-1".to_owned(),
         }
+    }
+
+    #[test]
+    fn a_uuid_string_is_named_for_what_makes_it_not_canonical() {
+        assert_eq!(string_problem("/id", LOCAL), None);
+        assert_eq!(
+            string_problem("/id", &LOCAL.to_ascii_uppercase()).as_deref(),
+            Some("`/id` is a UUIDv7 but not canonical lowercase")
+        );
+        assert_eq!(
+            string_problem("/id", "f47ac10b-58cc-4372-a567-0e02b2c3d479").as_deref(),
+            Some("`/id` is a UUID but not a UUIDv7")
+        );
     }
 
     #[test]

@@ -82,6 +82,9 @@ disallowed-methods = [
     { path = "uuid::NonNilUuid::now_v6", reason = "ids are UUIDv7 only; mint with Uuid::now_v7", allow-invalid = true },
     { path = "uuid::NonNilUuid::new_v8", reason = "ids are UUIDv7 only; mint with Uuid::now_v7", allow-invalid = true },
 ]
+disallowed-macros = [
+    { path = "uuid::uuid", reason = "ids are UUIDv7 only; a compile-time literal can be any version — mint with utils::id::Id::mint or parse with utils::id::Id" },
+]
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true

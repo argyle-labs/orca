@@ -284,8 +284,20 @@ pub async fn ping(peer_id: &str) -> MeshPingOutput {
     }
 }
 
-pub fn discover() -> Result<Vec<MeshDiscoveryRowDto>> {
-    let rows = db::pool::with_read_pooled_or_open(pdb::list_discovery)?;
+#[derive(Debug)]
+pub struct DiscoveryReadError(anyhow::Error);
+
+impl std::fmt::Display for DiscoveryReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "read the discovered mesh candidates: {:#}", self.0)
+    }
+}
+
+impl std::error::Error for DiscoveryReadError {}
+
+pub fn discover() -> std::result::Result<Vec<MeshDiscoveryRowDto>, DiscoveryReadError> {
+    let rows =
+        db::pool::with_read_pooled_or_open(pdb::list_discovery).map_err(DiscoveryReadError)?;
     Ok(rows
         .into_iter()
         .map(|r| MeshDiscoveryRowDto {
@@ -304,7 +316,7 @@ pub fn discover() -> Result<Vec<MeshDiscoveryRowDto>> {
 }
 
 pub fn pending() -> Result<Vec<MeshPendingOfferDto>> {
-    let rows = db::pool::with_pooled_or_open(|conn| pdb::list_pending_offers(conn, "in"))?;
+    let rows = db::pool::with_read_pooled_or_open(|conn| pdb::list_pending_offers(conn, "in"))?;
     let now = utils::time::now_secs_since_epoch();
     Ok(rows
         .into_iter()

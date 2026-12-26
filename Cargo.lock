@@ -4258,6 +4258,7 @@ dependencies = [
  "anyhow",
  "clap",
  "orca-contract",
+ "orca-db",
  "orca-derive",
  "orca-derive-tool",
  "orca-dispatch",
@@ -4268,7 +4269,8 @@ dependencies = [
  "orca-workspace-hack",
  "schemars 1.2.1",
  "serde",
- "tracing",
+ "tempfile",
+ "uuid",
 ]
 
 [[package]]

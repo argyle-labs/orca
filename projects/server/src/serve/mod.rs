@@ -1228,14 +1228,16 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path, env: &contract::config::O
 /// directly. Best-effort: a config-load failure disables the scheduler but
 /// does not abort the daemon.
 fn spawn_scheduler_runtime() {
-    // Install the canonical unit-identity resolver: map a unit's dedup key to a
-    // stable uuidv7, minted once and persisted in the `unit_identity` registry.
-    // Unconditional — identity resolution must work regardless of scheduler cfg.
     contract::unit::set_canonical_resolver(Arc::new(|key: &str| {
-        system::unit_identity::resolve_or_mint(key)
-            .ok()
-            .map(|id| id.to_string())
+        match system::unit_identity::lookup_or_queue(key) {
+            Ok(found) => found.map(|id| id.to_string()),
+            Err(e) => {
+                tracing::warn!(key, error = %format!("{e:#}"), "unit identity lookup failed");
+                None
+            }
+        }
     }));
+    drop(system::unit_identity::spawn_mint_task());
     match db::startup::shared_config() {
         Ok(cfg) => {
             let ctx = Arc::new(crate::mcp::build_tool_ctx(cfg));

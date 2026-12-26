@@ -1269,6 +1269,11 @@ pub struct MeshDeleteArgs {
         description = "(kick/forget) System to remove. Accepts an id of any UUID version so rows from before UUIDv7 can still be removed."
     )]
     pub id: Option<system::system_id::LegacySystemId>,
+    #[arg(long)]
+    #[orca(
+        description = "(forget) A stored id spelled exactly as its row holds it — uppercase, braced, or URN — for a row whose id is not canonical. Use instead of `id`."
+    )]
+    pub stored_id: Option<system::system_id::StoredSystemId>,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -1809,7 +1814,10 @@ fn peer_refs(targets: Vec<fleet_targets::Target>, local_id: &str) -> Vec<contrac
 async fn assemble_members() -> Result<Vec<MeshMember>> {
     let joined = exec::list_enriched().await?;
     let handshaking = exec::pending().unwrap_or_default();
-    let discovered = exec::discover().unwrap_or_default();
+    let discovered = exec::discover().unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "mesh members: discovered candidates omitted");
+        Vec::new()
+    });
 
     let own_key = system::host_identity::machine_id();
     let mut claimed: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -2254,9 +2262,16 @@ async fn mesh_delete(args: MeshDeleteArgs, _ctx: &contract::ToolCtx) -> Result<M
         }
         MeshDeleteAction::Leave => Ok(MeshDeleteOutput::Leave(exec::leave_self().await?)),
         MeshDeleteAction::Forget => {
-            let peer_id = args
-                .id
-                .ok_or_else(|| anyhow::anyhow!("system.mesh.delete action=forget requires `id`"))?;
+            let peer_id = match (args.id, args.stored_id) {
+                (Some(id), None) => id.to_string(),
+                (None, Some(stored)) => stored.to_string(),
+                (Some(_), Some(_)) => anyhow::bail!(
+                    "system.mesh.delete action=forget takes `id` or `storedId`, not both"
+                ),
+                (None, None) => {
+                    anyhow::bail!("system.mesh.delete action=forget requires `id`")
+                }
+            };
             Ok(MeshDeleteOutput::Forget(exec::forget(&peer_id).await?))
         }
     }
@@ -5132,6 +5147,17 @@ mod added_coverage {
             serde_json::from_value(serde_json::json!({ "action": "forget", "id": legacy }))
                 .unwrap();
         assert_eq!(d.id.as_deref(), Some(legacy));
+        let braced = format!("{{{legacy}}}");
+        let d: MeshDeleteArgs =
+            serde_json::from_value(serde_json::json!({ "action": "forget", "storedId": braced }))
+                .unwrap();
+        assert_eq!(d.stored_id.as_deref(), Some(braced.as_str()));
+        assert!(
+            serde_json::from_value::<MeshDeleteArgs>(
+                serde_json::json!({ "action": "forget", "id": braced })
+            )
+            .is_err()
+        );
         assert!(
             serde_json::from_value::<MeshUpdateArgs>(
                 serde_json::json!({ "action": "unpin", "id": legacy })
@@ -6310,6 +6336,7 @@ mod handler_dispatch_tests {
                 MeshDeleteArgs {
                     action: MeshDeleteAction::Forget,
                     id: Some(GHOST.parse().unwrap()),
+                    stored_id: None,
                 },
                 &ctx,
             )
@@ -6321,6 +6348,40 @@ mod handler_dispatch_tests {
             assert_eq!(f.peer_id, GHOST);
             assert_eq!(f.rows_removed, 0);
             assert!(f.notified.is_empty());
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn mesh_delete_forget_removes_a_malformed_row_by_its_stored_spelling() {
+        let tmp = tmp_db();
+        let ctx = empty_ctx();
+        let braced = format!("{{{GHOST}}}");
+        db::with_db_path(tmp.path().to_path_buf(), async move {
+            ::db::pool::with_pooled_or_open(|conn| {
+                conn.execute(
+                    "INSERT INTO mesh_peers (peer_id, peer_hostname, ca_cert_pem, first_seen_at, last_seen_at)
+                     VALUES (?1, 'braced', '', 0, 0)",
+                    [&braced],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+            let out = mesh_delete(
+                MeshDeleteArgs {
+                    action: MeshDeleteAction::Forget,
+                    id: None,
+                    stored_id: Some(braced.parse().unwrap()),
+                },
+                &ctx,
+            )
+            .await
+            .unwrap();
+            let MeshDeleteOutput::Forget(f) = out else {
+                panic!("expected Forget variant");
+            };
+            assert_eq!(f.peer_id, braced);
+            assert_eq!(f.rows_removed, 1);
         })
         .await;
     }
@@ -6440,6 +6501,7 @@ mod handler_dispatch_tests {
                 MeshDeleteArgs {
                     action: MeshDeleteAction::Kick,
                     id: Some(pid.parse().unwrap()),
+                    stored_id: None,
                 },
                 &ctx,
             )
@@ -6467,6 +6529,7 @@ mod handler_dispatch_tests {
                     MeshDeleteArgs {
                         action: MeshDeleteAction::Kick,
                         id: Some(GHOST.parse().unwrap()),
+                        stored_id: None,
                     },
                     &ctx,
                 )

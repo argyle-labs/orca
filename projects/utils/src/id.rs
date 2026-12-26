@@ -28,6 +28,20 @@ pub fn is_v7(u: &uuid::Uuid) -> bool {
     u.get_version_num() == 7 && u.get_variant() == uuid::Variant::RFC4122
 }
 
+#[must_use]
+pub fn parse_canonical(s: &str, accept: fn(&uuid::Uuid) -> bool) -> Option<String> {
+    let trimmed = s.trim();
+    let spelled = match trimmed.len() {
+        36 => true,
+        32 => !trimmed.bytes().any(|b| b.is_ascii_uppercase()),
+        _ => false,
+    };
+    uuid::Uuid::try_parse(trimmed)
+        .ok()
+        .filter(|u| spelled && accept(u))
+        .map(|u| u.hyphenated().to_string())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize)]
 #[serde(transparent)]
 pub struct Id(String);
@@ -64,15 +78,9 @@ impl std::str::FromStr for Id {
     type Err = InvalidId;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let trimmed = s.trim();
-        let parsed = uuid::Uuid::try_parse(trimmed).ok().filter(is_v7);
-        match (parsed, trimmed.len()) {
-            (Some(u), 36) => Ok(Self(u.hyphenated().to_string())),
-            (Some(_), 32) if !trimmed.bytes().any(|b| b.is_ascii_uppercase()) => {
-                Ok(Self(trimmed.to_owned()))
-            }
-            _ => Err(InvalidId(s.to_owned())),
-        }
+        parse_canonical(s, is_v7)
+            .map(Self)
+            .ok_or_else(|| InvalidId(s.to_owned()))
     }
 }
 
@@ -183,7 +191,7 @@ mod tests {
         ] {
             assert!(!is_uuidv7(&spelling), "{spelling}");
         }
-        assert!(is_uuidv7(&minted.replace('-', "")));
+        assert!(!is_uuidv7(&minted.replace('-', "")));
     }
 
     #[test]
@@ -193,7 +201,7 @@ mod tests {
     }
 
     #[test]
-    fn id_parses_uuids_and_keeps_their_text() {
+    fn id_parses_uuids_into_the_hyphenated_spelling() {
         let minted = new();
         assert_eq!(minted.parse::<Id>().unwrap().as_str(), minted);
         assert_eq!(
@@ -201,7 +209,26 @@ mod tests {
             minted
         );
         let bare = minted.replace('-', "");
-        assert_eq!(bare.parse::<Id>().unwrap().as_str(), bare);
+        assert_eq!(bare.parse::<Id>().unwrap().as_str(), minted);
+    }
+
+    #[test]
+    fn parse_canonical_spells_every_accepted_form_hyphenated() {
+        let minted = new();
+        let any = |_: &uuid::Uuid| true;
+        for spelling in [
+            minted.clone(),
+            minted.to_ascii_uppercase(),
+            minted.replace('-', ""),
+            format!(" {minted}\n"),
+        ] {
+            assert_eq!(
+                parse_canonical(&spelling, any).as_deref(),
+                Some(minted.as_str())
+            );
+        }
+        assert_eq!(parse_canonical(&minted, |_| false), None);
+        assert_eq!(parse_canonical(&format!("{{{minted}}}"), any), None);
     }
 
     #[test]

@@ -80,6 +80,11 @@ const NATURAL_KEY_IDS: &[(&str, &str, &str)] = &[
         "storage backend locator (`s3://bucket/prefix`, …)",
     ),
     (
+        "system.mesh.delete",
+        "storedId",
+        "a mesh row's id exactly as stored — uppercase, braced, or URN — so a non-canonical row can be removed",
+    ),
+    (
         "tunnel.apply",
         "tunnel_id",
         "firewall provider's tunnel id, unique only within the `provider` it is addressed with",

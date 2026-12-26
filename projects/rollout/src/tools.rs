@@ -164,10 +164,11 @@ pub struct PolicyApplyOutput {
     pub handover: Vec<HandoverResult>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug, Clone)]
+#[derive::orca_struct(args, no_default)]
+#[derive(Debug, Clone)]
 pub struct PolicyRetireArgs {
-    #[arg(long, help = "The id of the system that is now the controller.")]
-    #[schemars(description = "The id of the system that is now the controller.")]
+    #[arg(long)]
+    #[orca(description = "The id of the system that is now the controller.")]
     pub controller: SystemId,
 }
 
@@ -562,10 +563,10 @@ pub struct RolloutListOutput {
     pub releases: Vec<ReleaseWatch>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug, Clone)]
+#[derive::orca_struct(args, no_default)]
+#[derive(Debug, Clone)]
 pub struct RolloutDetailArgs {
-    #[arg(help = "The plan id, from `rollout list`.")]
-    #[schemars(description = "The plan id, from `rollout list`.")]
+    #[orca(description = "The plan id, from `rollout list`.")]
     pub id: utils::id::Id,
 }
 
@@ -669,21 +670,18 @@ fn rollout_detail(
     })
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug, Clone)]
+#[derive::orca_struct(args, no_default)]
+#[derive(Debug, Clone)]
 pub struct RolloutControlArgs {
-    #[arg(help = "The plan id, from `rollout list`.")]
-    #[schemars(description = "The plan id, from `rollout list`.")]
+    #[orca(description = "The plan id, from `rollout list`.")]
     pub id: utils::id::Id,
-    #[arg(long, value_enum, default_value_t, help = "What to do to the plan.")]
+    #[arg(long, value_enum, default_value_t)]
     #[serde(default)]
-    #[schemars(description = "What to do to the plan.")]
+    #[orca(description = "What to do to the plan.")]
     pub action: ControlAction,
-    #[arg(
-        long,
-        help = "Confirm a `force`. Without it, `force` only describes what it would do and changes nothing."
-    )]
+    #[arg(long)]
     #[serde(default)]
-    #[schemars(
+    #[orca(
         description = "Confirm a `force`. Without it, `force` only describes what it would do and changes nothing."
     )]
     pub confirm: bool,

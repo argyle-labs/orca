@@ -27,17 +27,19 @@ derive-tool = { workspace = true }
 
 system = { workspace = true }
 utils = { workspace = true }
+uuid = { workspace = true }
 
 schemars = { workspace = true }
 serde = { workspace = true }
 
 anyhow = { workspace = true }
 clap = { workspace = true }
-tracing = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
+db = { workspace = true, default-features = true }
 dispatch = { workspace = true }
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

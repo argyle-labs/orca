@@ -8,6 +8,7 @@ use syn::{
 #[derive(Debug)]
 pub struct PluginStructAttr {
     pub args: bool,
+    pub no_default: bool,
     pub crate_path: syn::Path,
 }
 
@@ -15,6 +16,7 @@ impl Default for PluginStructAttr {
     fn default() -> Self {
         Self {
             args: false,
+            no_default: false,
             crate_path: crate::default_crate_path(),
         }
     }
@@ -35,11 +37,14 @@ impl Parse for PluginStructAttr {
                     })?;
                     match id.to_string().as_str() {
                         "args" => out.args = true,
+                        "no_default" => out.no_default = true,
                         "output" => {}
                         other => {
                             return Err(syn::Error::new(
                                 id.span(),
-                                format!("unknown plugin_struct flag '{other}' (want: args|output)"),
+                                format!(
+                                    "unknown plugin_struct flag '{other}' (want: args|output|no_default)"
+                                ),
                             ));
                         }
                     }
@@ -62,7 +67,7 @@ impl Parse for PluginStructAttr {
                 other @ Meta::List(_) => {
                     return Err(syn::Error::new_spanned(
                         other,
-                        "expected `args`, `output`, or `crate = ::path`",
+                        "expected `args`, `output`, `no_default`, or `crate = ::path`",
                     ));
                 }
             }
@@ -300,13 +305,14 @@ pub fn expand(attr: &PluginStructAttr, mut item: DeriveInput) -> TokenStream2 {
             )]
         }
     } else if attr.args {
+        let default = (!attr.no_default).then(|| quote! { ::core::default::Default, });
         quote! {
             #[derive(
                 #crate_path::clap::Args,
                 #crate_path::serde::Serialize,
                 #crate_path::serde::Deserialize,
                 #crate_path::schemars::JsonSchema,
-                ::core::default::Default,
+                #default
             )]
         }
     } else {
@@ -362,6 +368,34 @@ mod tests {
             out.contains("arg (help = \"Short.\" , long_help = \"Short.\\n\\nLonger detail.\")"),
             "{out}"
         );
+    }
+
+    #[test]
+    fn no_default_drops_only_the_default_derive() {
+        let item = quote! {
+            pub struct A {
+                #[orca(description = "Short.")]
+                pub x: u32,
+            }
+        };
+        let with = expand_str(&args(), item.clone());
+        assert!(with.contains(":: core :: default :: Default"), "{with}");
+        let without = expand_str(
+            &PluginStructAttr {
+                no_default: true,
+                ..args()
+            },
+            item,
+        );
+        assert!(!without.contains("Default"), "{without}");
+        assert!(without.contains("clap :: Args"), "{without}");
+        assert!(without.contains("arg (help = \"Short.\""), "{without}");
+    }
+
+    #[test]
+    fn no_default_parses_as_a_flag() {
+        let attr: PluginStructAttr = syn::parse2(quote! { args, no_default }).unwrap();
+        assert!(attr.args && attr.no_default);
     }
 
     #[test]

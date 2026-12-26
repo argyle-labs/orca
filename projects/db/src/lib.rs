@@ -2065,18 +2065,19 @@ mod registry_tests {
     }
 
     #[test]
-    fn candidate_id_migration_backfills_v7_and_drops_minted_candidate_claims() {
+    fn candidate_id_migration_carries_minted_ids_and_requires_one_on_every_row() {
         let conn = test_conn().unwrap();
         revert_through(&conn, "mesh_discovery_candidate_id");
-        conn.execute_batch(
+        let minted = utils::id::new();
+        conn.execute_batch(&format!(
             "INSERT INTO mesh_discovery
                  (pubkey_fp, hostname, addr, port, state, can_invite, first_seen_at, last_seen_at)
              VALUES ('fp-a', 'a', '192.0.2.1', 1, 'unclaimed', 0, 0, 0),
                     ('fp-b', 'b', '192.0.2.2', 1, 'unclaimed', 0, 0, 0);
              INSERT INTO claim_identity (provider, provider_instance, kind, native_id, uuid, minted_at)
-             VALUES ('mesh', 'local', 'candidate', 'fp-a', uuidv7(), 0),
-                    ('orca', 'local', 'deploy-target', 'h/lxc/proxmox', uuidv7(), 0);",
-        )
+             VALUES ('mesh', 'local', 'candidate', 'fp-a', '{minted}', 0),
+                    ('orca', 'local', 'deploy-target', 'h/lxc/proxmox', uuidv7(), 0);"
+        ))
         .unwrap();
         migrate(&conn, MigrateDirection::Up, usize::MAX).unwrap();
         let ids: Vec<String> = conn
@@ -2087,7 +2088,11 @@ mod registry_tests {
             .collect::<rusqlite::Result<_>>()
             .unwrap();
         assert_eq!(ids.len(), 2);
-        assert!(ids.iter().all(|id| utils::id::is_uuidv7(id)), "{ids:?}");
+        assert_eq!(
+            ids[0], minted,
+            "an id already minted for the candidate is kept"
+        );
+        assert!(utils::id::is_uuidv7(&ids[1]), "{ids:?}");
         assert_ne!(ids[0], ids[1]);
         let kinds: Vec<String> = conn
             .prepare("SELECT kind FROM claim_identity")
@@ -2097,6 +2102,25 @@ mod registry_tests {
             .collect::<rusqlite::Result<_>>()
             .unwrap();
         assert_eq!(kinds, ["deploy-target"]);
+        let not_null: bool = conn
+            .query_row(
+                "SELECT \"notnull\" FROM pragma_table_info('mesh_discovery') WHERE name = 'candidate_id'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(not_null);
+        let older_shape = conn.execute(
+            "INSERT INTO mesh_discovery
+                 (pubkey_fp, hostname, addr, port, state, can_invite, first_seen_at, last_seen_at)
+             VALUES ('fp-c', 'c', '192.0.2.3', 1, 'unclaimed', 0, 0, 0)",
+            [],
+        );
+        assert!(
+            older_shape.is_err(),
+            "a row without a candidate id is refused"
+        );
+        assert_eq!(mesh::list_discovery(&conn).unwrap().len(), 2);
     }
 
     #[test]
@@ -2243,7 +2267,14 @@ mod registry_tests {
                  id INTEGER PRIMARY KEY, self_secure INTEGER NOT NULL DEFAULT 0, pod_id TEXT,
                  ca_previous_expires_at INTEGER, set_at INTEGER NOT NULL DEFAULT 0
              );
-             CREATE TABLE pod_discovery (pubkey_fp TEXT PRIMARY KEY);
+             CREATE TABLE pod_discovery (
+                 pubkey_fp TEXT PRIMARY KEY, peer_id TEXT, hostname TEXT NOT NULL,
+                 addr TEXT NOT NULL, port INTEGER NOT NULL, state TEXT NOT NULL,
+                 can_invite INTEGER NOT NULL DEFAULT 0, first_seen_at INTEGER NOT NULL,
+                 last_seen_at INTEGER NOT NULL
+             );
+             INSERT INTO pod_discovery (pubkey_fp, hostname, addr, port, state, first_seen_at, last_seen_at)
+                 VALUES ('fp-node-15', 'node-15', '192.0.2.15', 12000, 'unclaimed', 0, 0);
              CREATE TABLE pod_pending_offers (
                  offer_id       TEXT PRIMARY KEY,
                  pod_id         TEXT,
@@ -2310,6 +2341,15 @@ mod registry_tests {
             .query_row("SELECT mesh_id FROM mesh_self", [], |r| r.get(0))
             .expect("pod_id became mesh_id, carrying its value");
         assert_eq!(mesh_id, "mesh-1");
+
+        let candidate: String = conn
+            .query_row(
+                "SELECT candidate_id FROM mesh_discovery WHERE pubkey_fp = 'fp-node-15'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("the discovered row survives with a minted candidate id");
+        assert!(utils::id::is_uuidv7(&candidate), "{candidate}");
     }
 
     fn legacy_mesh_self(old_flag: i64) -> Connection {

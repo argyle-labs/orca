@@ -1,5 +1,6 @@
 use anyhow::Result;
 use plugin_toolkit::endpoint_resource;
+use rusqlite::OptionalExtension;
 use uuid::Uuid;
 
 /// One `natural_key -> uuidv7` binding. `name` (PK) is the natural key; `uuid`
@@ -14,11 +15,6 @@ pub struct UnitIdentity {
 
 /// Resolve `natural_key` to its canonical uuidv7, minting one (time-ordered) on
 /// first sight and persisting the binding so it is stable forever after.
-///
-/// Concurrency: two callers racing the same unseen key can both mint; the
-/// second `insert` collides on the PK. We treat any insert failure as "someone
-/// else won" and re-read the now-present row, so the registry converges on a
-/// single canonical uuid per key.
 pub fn resolve_or_mint(natural_key: &str) -> Result<Uuid> {
     if let Some(row) = endpoint_db::get(natural_key)?
         && let Ok(existing) = Uuid::parse_str(&row.uuid)
@@ -32,18 +28,89 @@ pub fn resolve_or_mint(natural_key: &str) -> Result<Uuid> {
         routes: plugin_toolkit::route::Routes::default(),
         enabled: true,
     };
-    if endpoint_db::insert(&row).is_ok() {
+    let inserted = endpoint_db::insert(&row);
+    if inserted.is_ok() {
         return Ok(minted);
     }
-    // Lost the mint race (or a transient write error): the winning row is
-    // authoritative. Re-read; only fall back to the local mint if it is truly
-    // absent (a real error we surface).
     match endpoint_db::get(natural_key)? {
         Some(won) => Uuid::parse_str(&won.uuid).map_err(|e| {
             anyhow::anyhow!("unit_identity row for '{natural_key}' has invalid uuid: {e}")
         }),
-        None => Ok(minted),
+        None => inserted
+            .map(|()| minted)
+            .map_err(|e| e.context(format!("persist the unit identity for '{natural_key}'"))),
     }
+}
+
+pub fn lookup(natural_key: &str) -> Result<Option<Uuid>> {
+    let stored: Option<String> = db::pool::with_read_pooled_or_open(|conn| {
+        Ok(conn
+            .query_row(
+                "SELECT uuid FROM unit_identities WHERE name = ?1",
+                [natural_key],
+                |r| r.get(0),
+            )
+            .optional()?)
+    })?;
+    stored
+        .map(|uuid| {
+            Uuid::parse_str(&uuid).map_err(|e| {
+                anyhow::anyhow!("unit_identity row for '{natural_key}' has invalid uuid: {e}")
+            })
+        })
+        .transpose()
+}
+
+static UNMINTED: std::sync::LazyLock<std::sync::Mutex<std::collections::BTreeSet<String>>> =
+    std::sync::LazyLock::new(std::sync::Mutex::default);
+
+pub fn lookup_or_queue(natural_key: &str) -> Result<Option<Uuid>> {
+    let found = lookup(natural_key)?;
+    if found.is_none() {
+        UNMINTED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(natural_key.to_owned());
+    }
+    Ok(found)
+}
+
+pub fn mint_queued() -> Result<usize> {
+    let queued = std::mem::take(
+        &mut *UNMINTED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
+    let mut minted = 0;
+    let mut first_error = None;
+    for key in queued {
+        match resolve_or_mint(&key) {
+            Ok(_) => minted += 1,
+            Err(e) => {
+                UNMINTED
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(key);
+                first_error.get_or_insert(e);
+            }
+        }
+    }
+    first_error.map_or(Ok(minted), Err)
+}
+
+#[must_use]
+pub fn spawn_mint_task() -> tokio::task::JoinHandle<()> {
+    crate::periodic::spawn(
+        crate::periodic::PeriodicSpec {
+            name: "unit.identity.mint.run",
+            initial_delay: std::time::Duration::ZERO,
+            interval: std::time::Duration::from_mins(1),
+        },
+        crate::periodic::boxed(|| async move {
+            mint_queued()?;
+            Ok(())
+        }),
+    )
 }
 
 pub fn exists(uuid: &str) -> Result<bool> {
@@ -79,6 +146,56 @@ mod tests {
             assert_eq!(a, b, "the same natural key must resolve to the same uuid");
             // uuidv7 (version nibble == 7).
             assert_eq!(a.get_version_num(), 7, "identity must be uuidv7");
+        });
+    }
+
+    fn stored(natural_key: &str) -> i64 {
+        db::open_default()
+            .expect("open")
+            .query_row(
+                "SELECT COUNT(*) FROM unit_identities WHERE name = ?1",
+                [natural_key],
+                |r| r.get(0),
+            )
+            .expect("count")
+    }
+
+    #[test]
+    fn lookup_reads_and_never_mints() {
+        with_db(|| {
+            assert_eq!(lookup("cluster:a/lxc/200").expect("lookup"), None);
+            assert_eq!(stored("cluster:a/lxc/200"), 0);
+            let minted = resolve_or_mint("cluster:a/lxc/200").expect("mint");
+            assert_eq!(lookup("cluster:a/lxc/200").expect("lookup"), Some(minted));
+        });
+    }
+
+    #[test]
+    fn a_queued_miss_is_minted_off_the_read_path() {
+        with_db(|| {
+            assert_eq!(lookup_or_queue("cluster:a/lxc/201").expect("lookup"), None);
+            assert_eq!(stored("cluster:a/lxc/201"), 0);
+            assert!(mint_queued().expect("mint queued") >= 1);
+            let minted = lookup("cluster:a/lxc/201")
+                .expect("lookup")
+                .expect("minted");
+            assert_eq!(minted.get_version_num(), 7);
+        });
+    }
+
+    #[test]
+    fn a_failed_persist_is_an_error() {
+        with_db(|| {
+            db::open_default()
+                .expect("open")
+                .execute_batch(
+                    "CREATE TRIGGER refuse_units BEFORE INSERT ON unit_identities
+                     BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+                )
+                .expect("trigger");
+            let err = resolve_or_mint("cluster:a/lxc/202").expect_err("persist refused");
+            assert!(format!("{err:#}").contains("cluster:a/lxc/202"), "{err:#}");
+            assert_eq!(lookup("cluster:a/lxc/202").expect("lookup"), None);
         });
     }
 

@@ -329,17 +329,9 @@ impl std::str::FromStr for LegacySystemId {
     type Err = InvalidLegacySystemId;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let trimmed = s.trim();
-        let parsed = uuid::Uuid::try_parse(trimmed)
-            .ok()
-            .filter(|u| !u.is_nil() && !u.is_max());
-        match (parsed, trimmed.len()) {
-            (Some(u), 36) => Ok(Self(u.hyphenated().to_string())),
-            (Some(_), 32) if !trimmed.bytes().any(|b| b.is_ascii_uppercase()) => {
-                Ok(Self(trimmed.to_owned()))
-            }
-            _ => Err(InvalidLegacySystemId(s.to_owned())),
-        }
+        utils::id::parse_canonical(s, |u| !u.is_nil() && !u.is_max())
+            .map(Self)
+            .ok_or_else(|| InvalidLegacySystemId(s.to_owned()))
     }
 }
 
@@ -378,6 +370,86 @@ impl schemars::JsonSchema for LegacySystemId {
         schema.insert("x-orca-ref".into(), "system".into());
         schema
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize)]
+#[serde(transparent)]
+pub struct StoredSystemId(String);
+
+impl StoredSystemId {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvalidStoredSystemId(String);
+
+impl std::fmt::Display for InvalidStoredSystemId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "expected a stored system id (any UUID spelling), got `{}`",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for InvalidStoredSystemId {}
+
+impl std::str::FromStr for StoredSystemId {
+    type Err = InvalidStoredSystemId;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        if utils::id::is_valid(s) {
+            Ok(Self(s.to_owned()))
+        } else {
+            Err(InvalidStoredSystemId(s.to_owned()))
+        }
+    }
+}
+
+impl std::ops::Deref for StoredSystemId {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for StoredSystemId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for StoredSystemId {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        s.parse().map_err(serde::de::Error::custom)
+    }
+}
+
+impl schemars::JsonSchema for StoredSystemId {
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "StoredSystemId".into()
+    }
+
+    fn json_schema(_g: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({ "type": "string", "x-orca-ref": "system" })
+    }
+}
+
+#[must_use]
+pub fn is_canonical_legacy_id(stored: &str) -> bool {
+    stored
+        .parse::<LegacySystemId>()
+        .is_ok_and(|id| id.as_str() == stored)
 }
 
 #[cfg(test)]
@@ -434,10 +506,16 @@ mod tests {
             DEV_12,
             "f47ac10b-58cc-4372-a567-0e02b2c3d479",
             "fa3fdf1c-fcf8-5d02-ad1b-b020e71620ac",
-            "f47ac10b58cc4372a5670e02b2c3d479",
         ] {
             assert_eq!(ok.parse::<LegacySystemId>().unwrap().as_str(), ok);
         }
+        assert_eq!(
+            "f47ac10b58cc4372a5670e02b2c3d479"
+                .parse::<LegacySystemId>()
+                .unwrap()
+                .as_str(),
+            "f47ac10b-58cc-4372-a567-0e02b2c3d479"
+        );
         for bad in [
             "nope",
             "",
@@ -452,6 +530,21 @@ mod tests {
                 .parse::<SystemId>()
                 .is_err()
         );
+    }
+
+    #[test]
+    fn stored_ids_keep_their_exact_spelling_and_only_canonical_ones_are_legacy() {
+        let v4 = "f47ac10b-58cc-4372-a567-0e02b2c3d479";
+        let upper = DEV_12.to_ascii_uppercase();
+        let braced = format!("{{{v4}}}");
+        for stored in [v4, DEV_12, upper.as_str(), braced.as_str()] {
+            assert_eq!(stored.parse::<StoredSystemId>().unwrap().as_str(), stored);
+        }
+        assert!("dev-12".parse::<StoredSystemId>().is_err());
+        assert!(is_canonical_legacy_id(v4));
+        assert!(!is_canonical_legacy_id(&upper));
+        assert!(!is_canonical_legacy_id(&braced));
+        assert!(!is_canonical_legacy_id("f47ac10b58cc4372a5670e02b2c3d479"));
     }
 
     #[test]
