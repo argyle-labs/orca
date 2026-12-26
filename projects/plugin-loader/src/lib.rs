@@ -163,6 +163,10 @@ fn domain_register(domain: &str) -> Option<DomainConstructor> {
         "web" => register_web_backend,
         "subprocess_env" => register_subprocess_env_backend,
         "replication" => register_replication_backend,
+        "mount_table" => |def, invoke| {
+            register_mount_table_backend(def, invoke);
+            Ok(())
+        },
         "template_kind" => register_template_kind_backend,
         "account" => register_account_backend,
         other => EXTRA_DOMAINS
@@ -201,6 +205,14 @@ fn register_replication_backend(def: &BackendDef, invoke: BackendInvoke) -> Resu
     });
     replication_status::register_from_def(def.name.clone(), thunk)
         .map_err(|e| anyhow!("register replication backend '{}': {e}", def.name))
+}
+
+fn register_mount_table_backend(def: &BackendDef, invoke: BackendInvoke) {
+    use plugin_toolkit::storage::{self, StorageError, mount_table};
+    let thunk: storage::InvokeThunk = Arc::new(move |op: &str, args_json: String, call| {
+        invoke_with_string_payload(&invoke, StorageError::Transport, op, &args_json, call)
+    });
+    mount_table::register_from_def(def.name.clone(), thunk);
 }
 
 fn register_unit_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
@@ -494,6 +506,7 @@ fn deregister_builtin(domain: &str, name: &str) -> Option<bool> {
         "web" => contract::web::deregister_provider(name),
         "subprocess_env" => contract::subprocess_env::deregister_provider(name),
         "replication" => plugin_toolkit::storage::deregister_status_provider(name),
+        "mount_table" => plugin_toolkit::storage::deregister_mount_table_provider(name),
         "template_kind" => contract::template_kind::deregister_provider(name),
         "account" => contract::account::deregister_provider(name),
         _ => return None,
@@ -602,6 +615,7 @@ const BUILTIN_BACKEND_DOMAINS: &[&str] = &[
     "web",
     "subprocess_env",
     "replication",
+    "mount_table",
     "template_kind",
     "account",
 ];

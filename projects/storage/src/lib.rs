@@ -19,14 +19,18 @@ pub mod replication_status;
 
 pub use export_policy::ExportPolicy;
 pub use mount_protocol::{
-    CifsDriver, CredentialDelivery, HostPlatform, MountCapabilities, MountDriver, MountFeature,
-    MountInvocation, MountPlan, MountProgram, MountRequest, MountTarget, NfsDriver, ProgramCall,
-    RcloneS3Driver, StorageLocation, TargetContext, kernel_lazy_unmount, kernel_not_mounted,
-    kernel_unmount, mount_driver, mount_helper_names, register_mount_driver, validate_invocation,
+    CifsDriver, CredentialDelivery, HostPlatform, KERNEL_UNMOUNT_HELPERS, MountCapabilities,
+    MountDriver, MountDrivers, MountFeature, MountInvocation, MountPlan, MountProgram,
+    MountRequest, MountTarget, NfsDriver, ProgramCall, RcloneS3Driver, RootGrants,
+    S3_OWNER_MISSING, ServiceOwner, StorageLocation, TargetContext, UnmountPlan,
+    install_reference_drivers, kernel_lazy_unmount, kernel_not_mounted, kernel_unmount,
+    validate_invocation,
 };
 pub use mount_table::{
-    MountEntry, MountHealth, RecoveryAction, mount_table, mount_table_of, probe_health,
-    probe_health_rw, probe_source, probe_source_nfs, probe_writable, source_endpoint,
+    MountEntry, MountHealth, MountTableProvider, NO_MOUNT_TABLE_PROVIDER, RecoveryAction,
+    deregister_mount_table_provider, mount_table, mount_table_of, mounted_fstype, probe_health,
+    probe_health_rw, probe_source, probe_source_nfs, probe_writable, register_mount_table_provider,
+    source_endpoint,
 };
 pub use options::{
     MountOpt, OptionBuilder, apply_option_floor, option_present, parse_option_string,

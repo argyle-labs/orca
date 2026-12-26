@@ -36,16 +36,14 @@ pub struct Leader {
 
 impl Leader {
     #[must_use]
-    pub fn on_host(pgid: u32, boot_id: &str, helpers: &[String]) -> Self {
-        Self {
+    pub fn on_host(pgid: u32, boot_id: &str, helpers: &[String]) -> Option<Self> {
+        let start_time = start_time_of(pgid)?;
+        Some(Self {
             pgid,
-            start_time: utils::procs::get(pgid)
-                .ok()
-                .flatten()
-                .and_then(|p| p.start_time),
+            start_time: Some(start_time),
             boot_id: boot_id.to_owned(),
             helpers: helpers.to_vec(),
-        }
+        })
     }
 
     #[must_use]
@@ -58,6 +56,11 @@ impl Leader {
     }
 }
 
+#[must_use]
+pub fn start_time_of(pid: u32) -> Option<u64> {
+    utils::procs::get(pid).ok().flatten()?.start_time
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attempt {
     pub id: uuid::Uuid,
@@ -67,9 +70,17 @@ pub struct Attempt {
     pub deadline: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DaemonRestart {
+    pub at: u64,
+    pub count: u32,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttemptLedger {
     pub attempts: Vec<Attempt>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub restarts: BTreeMap<String, DaemonRestart>,
     #[serde(skip)]
     pub corrupt: Option<PathBuf>,
 }
@@ -104,8 +115,8 @@ impl AttemptLedger {
             tracing::warn!(error = %e, "could not move the unreadable mount attempt ledger aside");
         }
         Self {
-            attempts: Vec::new(),
             corrupt: Some(aside.to_path_buf()),
+            ..Self::default()
         }
     }
 
@@ -143,7 +154,39 @@ impl AttemptLedger {
     pub fn forget(&mut self, id: uuid::Uuid) {
         self.attempts.retain(|a| a.id != id);
     }
+
+    fn live_restart(&self, target: &str, now: u64) -> Option<DaemonRestart> {
+        self.restarts
+            .get(&norm_path(target))
+            .copied()
+            .filter(|r| now.saturating_sub(r.at) < DAEMON_RESTART_RESET_SECS)
+    }
+
+    #[must_use]
+    pub fn restart_backoff(&self, target: &str, now: u64) -> Option<u64> {
+        let last = self.live_restart(target, now)?;
+        let delay = DAEMON_RESTART_BACKOFF_SECS
+            .saturating_mul(1 << last.count.saturating_sub(1).min(5))
+            .min(DAEMON_RESTART_MAX_BACKOFF_SECS);
+        let ready = last.at.saturating_add(delay);
+        (now < ready).then(|| ready - now)
+    }
+
+    pub fn note_restart(&mut self, target: &str, now: u64) {
+        let count = self.live_restart(target, now).map_or(0, |r| r.count);
+        self.restarts.insert(
+            norm_path(target),
+            DaemonRestart {
+                at: now,
+                count: count.saturating_add(1),
+            },
+        );
+    }
 }
+
+pub const DAEMON_RESTART_BACKOFF_SECS: u64 = 30;
+pub const DAEMON_RESTART_MAX_BACKOFF_SECS: u64 = 900;
+pub const DAEMON_RESTART_RESET_SECS: u64 = 3600;
 
 #[cfg(unix)]
 fn world_readable(path: &Path) -> std::io::Result<()> {
@@ -231,11 +274,14 @@ pub struct GuardView {
     pub wedged: BTreeMap<String, Vec<StuckChild>>,
     pub supervised: BTreeMap<String, Vec<u32>>,
     pub corrupt: Option<PathBuf>,
+    pub unidentified_boot: Option<String>,
+    pub strangers: BTreeMap<String, Vec<u32>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AttemptRefusal {
     Corrupt(PathBuf),
+    UnidentifiedBoot(String),
     Paused { stuck: usize },
     Wedged(Vec<StuckChild>),
     InFlight(Vec<u32>),
@@ -248,6 +294,10 @@ impl fmt::Display for AttemptRefusal {
                 f,
                 "mount convergence paused: the mount attempt ledger was unreadable and is kept at {} until inspected",
                 aside.display()
+            ),
+            Self::UnidentifiedBoot(why) => write!(
+                f,
+                "mount convergence paused: this boot cannot be identified ({why}), so orca cannot tell its own mount processes from others"
             ),
             Self::Paused { stuck } => write!(
                 f,
@@ -280,7 +330,9 @@ impl GuardView {
 
     #[must_use]
     pub fn paused(&self) -> bool {
-        self.corrupt.is_some() || self.stuck_attempts() >= MAX_STUCK_ATTEMPTS
+        self.corrupt.is_some()
+            || self.unidentified_boot.is_some()
+            || self.stuck_attempts() >= MAX_STUCK_ATTEMPTS
     }
 
     #[must_use]
@@ -291,6 +343,9 @@ impl GuardView {
     pub fn admits(&self, target: &str) -> Result<(), AttemptRefusal> {
         if let Some(aside) = &self.corrupt {
             return Err(AttemptRefusal::Corrupt(aside.clone()));
+        }
+        if let Some(why) = &self.unidentified_boot {
+            return Err(AttemptRefusal::UnidentifiedBoot(why.clone()));
         }
         if self.paused() {
             return Err(AttemptRefusal::Paused {
@@ -318,13 +373,43 @@ pub fn observe(
         ..GuardView::default()
     };
     ledger.attempts.retain(|a| {
-        let group = members(a);
-        if !a.leader.owns(boot_id, &group) {
+        if a.leader.boot_id != boot_id {
             return false;
         }
+        let group = members(a);
+        let ours = a.leader.owns(boot_id, &group);
+        let group: Vec<Process> = if ours {
+            group
+        } else {
+            group
+                .into_iter()
+                .filter(|p| p.start_time.is_some() && p.start_time <= a.leader.start_time)
+                .collect()
+        };
+        if !ours && group.iter().any(|p| !p.has_exited()) {
+            view.strangers
+                .entry(a.target.clone())
+                .or_default()
+                .push(a.leader.pgid);
+        }
+        let blocked: Vec<StuckChild> = group
+            .iter()
+            .filter(|p| p.is_uninterruptible())
+            .map(|p| StuckChild {
+                pid: p.pid,
+                state: p.state,
+            })
+            .collect();
         match attempt_status(a, now, &group) {
             AttemptStatus::Exited => false,
-            _ if a.op == AttemptOp::Daemon => {
+            _ if ours && a.op == AttemptOp::Daemon && !blocked.is_empty() => {
+                view.wedged
+                    .entry(a.target.clone())
+                    .or_default()
+                    .extend(blocked);
+                true
+            }
+            _ if ours && a.op == AttemptOp::Daemon => {
                 view.supervised
                     .entry(a.target.clone())
                     .or_default()
@@ -357,7 +442,13 @@ pub fn group_of(attempt: &Attempt) -> Vec<Process> {
 
 #[must_use]
 pub fn host_view(ledger_path: &Path, now: u64) -> GuardView {
-    view_and_prune(ledger_path, now, &utils::procs::boot_id(), group_of)
+    match utils::procs::boot_id() {
+        Ok(boot_id) => view_and_prune(ledger_path, now, &boot_id, group_of),
+        Err(e) => GuardView {
+            unidentified_boot: Some(e.to_string()),
+            ..GuardView::default()
+        },
+    }
 }
 
 pub fn view_and_prune(
@@ -401,6 +492,39 @@ pub fn wedged_remedy(target: &str, stuck: &[StuckChild], platform: HostPlatform)
 }
 
 #[must_use]
+pub fn stranger_remedy(target: &str, groups: &[u32], ledger_path: &Path) -> Remedy {
+    let listed = groups
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    Remedy::new(
+        "storage.mount.stranger",
+        format!("A mount attempt orca cannot claim holds {target}"),
+    )
+    .cause(format!(
+        "orca's attempt ledger lists process groups {listed} for {target}, but their boot id or \
+         start time no longer matches, so orca will not kill them. It makes no attempt on \
+         {target} until those groups exit."
+    ))
+    .action(
+        ManualSteps::new("orca never kills a process it cannot prove it started")
+            .step(
+                "Check the listed process groups",
+                "Confirm none of them is a mount, umount or rclone you still need.",
+            )
+            .command(format!("ps -o pid,pgid,lstart,command -g {listed}"))
+            .step(
+                "Clear the ledger",
+                "orca rebuilds it on the next attempt; only do this with no mount work running.",
+            )
+            .command(format!("rm -- {}", ledger_path.display()))
+            .verify("orca stops reporting this problem once the entry is gone")
+            .warning("orca never applies this plan on its own"),
+    )
+}
+
+#[must_use]
 pub fn paused_remedy(view: &GuardView, platform: HostPlatform) -> Remedy {
     if let Some(aside) = &view.corrupt {
         return Remedy::new(
@@ -425,6 +549,25 @@ pub fn paused_remedy(view: &GuardView, platform: HostPlatform) -> Remedy {
                 )
                 .command(format!("rm -- {}", aside.display()))
                 .verify("orca stops reporting this problem once the file is removed")
+                .warning("orca never applies this plan on its own"),
+        );
+    }
+    if let Some(why) = &view.unidentified_boot {
+        return Remedy::new(
+            "storage.mount.converge_paused",
+            "Mount convergence is paused",
+        )
+        .cause(format!(
+            "orca could not read this host's boot identity ({why}), so it cannot tell its own mount \
+             processes from processes left by another boot; it pauses all mount work."
+        ))
+        .action(
+            ManualSteps::new("the boot identity is unreadable")
+                .step(
+                    "Check the boot identity source",
+                    "On Linux orca reads /proc/sys/kernel/random/boot_id; on macOS the kern.bootsessionuuid sysctl.",
+                )
+                .verify("orca stops reporting this problem once the boot identity reads")
                 .warning("orca never applies this plan on its own"),
         );
     }
@@ -594,24 +737,127 @@ mod tests {
         assert!(!view.paused());
     }
 
-    #[test]
-    fn entry_from_another_boot_or_a_reused_pid_is_not_ours() {
-        let mut ledger = ledger_with(&["/mnt/a"]);
-        let view = observe(&mut ledger, 60, "boot-b", |a| {
-            vec![proc_in(a.leader.pgid, 'D')]
-        });
-        assert!(ledger.attempts.is_empty());
-        assert_eq!(view.admits("/mnt/a"), Ok(()));
+    fn recorded_at(pgid: u32, start: u64) -> AttemptLedger {
+        let mut ledger = AttemptLedger::default();
+        ledger.record(
+            "/mnt/a",
+            AttemptOp::Mount,
+            Leader {
+                start_time: Some(start),
+                ..leader(pgid)
+            },
+            50,
+        );
+        ledger
+    }
 
-        let mut ledger = ledger_with(&["/mnt/a"]);
-        let view = observe(&mut ledger, 60, BOOT, |a| {
-            vec![Process {
-                start_time: Some(42),
-                ..proc_in(a.leader.pgid, 'D')
-            }]
-        });
+    fn started(pid: u32, start: u64) -> Process {
+        Process {
+            start_time: Some(start),
+            ..proc_in(pid, 'S')
+        }
+    }
+
+    #[test]
+    fn a_stranger_is_kept_while_an_original_member_lives() {
+        let mut ledger = recorded_at(100, 100);
+        let view = observe(&mut ledger, 60, BOOT, |a| vec![started(a.leader.pgid, 90)]);
+        assert_eq!(ledger.attempts.len(), 1);
+        assert_eq!(view.strangers.get("/mnt/a"), Some(&vec![100]));
+        assert!(matches!(
+            view.admits("/mnt/a"),
+            Err(AttemptRefusal::Wedged(_))
+        ));
+        let mut early = recorded_at(100, 100);
+        let view = observe(&mut early, 10, BOOT, |a| vec![started(a.leader.pgid, 90)]);
+        assert!(matches!(
+            view.admits("/mnt/a"),
+            Err(AttemptRefusal::InFlight(_))
+        ));
+    }
+
+    #[test]
+    fn a_stranger_is_dropped_once_only_newer_processes_share_its_group() {
+        let mut ledger = recorded_at(100, 100);
+        let view = observe(&mut ledger, 60, BOOT, |a| vec![started(a.leader.pgid, 500)]);
         assert!(ledger.attempts.is_empty());
+        assert!(view.strangers.is_empty());
         assert_eq!(view.admits("/mnt/a"), Ok(()));
+        let mut ledger = recorded_at(100, 100);
+        observe(&mut ledger, 60, BOOT, |_| Vec::new());
+        assert!(ledger.attempts.is_empty());
+        let mut ledger = recorded_at(100, 100);
+        let view = observe(&mut ledger, 60, "boot-b", |a| {
+            vec![started(a.leader.pgid, 100)]
+        });
+        assert!(ledger.attempts.is_empty() && view.strangers.is_empty());
+    }
+
+    #[test]
+    fn stranger_remedy_lists_the_groups_and_how_to_clear_them() {
+        let remedy = stranger_remedy(
+            "/mnt/a",
+            &[100, 101],
+            Path::new("/run/orca/mount-attempts.json"),
+        );
+        assert!(remedy.cause.as_deref().unwrap().contains("100, 101"));
+        let [contract::Remediation::Manual(steps)] = remedy.actions.as_slice() else {
+            panic!("expected one manual plan");
+        };
+        assert_eq!(
+            steps.steps[1].command.as_deref(),
+            Some("rm -- /run/orca/mount-attempts.json")
+        );
+    }
+
+    #[test]
+    fn a_daemon_blocked_in_the_kernel_is_wedged_and_counts_toward_the_ceiling() {
+        let mut ledger = AttemptLedger::default();
+        for t in ["/mnt/s3a", "/mnt/s3b", "/mnt/s3c"] {
+            ledger.record(t, AttemptOp::Daemon, leader(100), u64::MAX);
+        }
+        let view = observe(&mut ledger, 60, BOOT, |_| vec![proc_in(7, 'D')]);
+        assert!(view.supervised.is_empty());
+        assert!(view.is_wedged("/mnt/s3a"));
+        assert!(view.paused());
+    }
+
+    #[test]
+    fn daemon_restarts_back_off_per_target_and_reset_after_quiet() {
+        let mut ledger = AttemptLedger::default();
+        assert_eq!(ledger.restart_backoff("/mnt/s3", 1000), None);
+        ledger.note_restart("/mnt/s3/", 1000);
+        assert_eq!(ledger.restart_backoff("/mnt/s3", 1010), Some(20));
+        assert_eq!(ledger.restart_backoff("/mnt/other", 1010), None);
+        assert_eq!(ledger.restart_backoff("/mnt/s3", 1030), None);
+        ledger.note_restart("/mnt/s3", 1030);
+        assert_eq!(ledger.restart_backoff("/mnt/s3", 1031), Some(59));
+        for _ in 0..10 {
+            ledger.note_restart("/mnt/s3", 2000);
+        }
+        assert_eq!(
+            ledger.restart_backoff("/mnt/s3", 2000),
+            Some(DAEMON_RESTART_MAX_BACKOFF_SECS)
+        );
+        let quiet = 2000 + DAEMON_RESTART_RESET_SECS;
+        assert_eq!(ledger.restart_backoff("/mnt/s3", quiet), None);
+        ledger.note_restart("/mnt/s3", quiet);
+        assert_eq!(ledger.restarts["/mnt/s3"].count, 1);
+    }
+
+    #[test]
+    fn an_unidentified_boot_pauses_with_a_remedy() {
+        let view = GuardView {
+            unidentified_boot: Some("empty boot id".to_owned()),
+            ..GuardView::default()
+        };
+        assert!(view.paused());
+        assert_eq!(
+            view.admits("/mnt/a"),
+            Err(AttemptRefusal::UnidentifiedBoot("empty boot id".to_owned()))
+        );
+        let remedy = paused_remedy(&view, HostPlatform::Linux);
+        assert!(remedy.cause.unwrap().contains("empty boot id"));
     }
 
     #[test]
@@ -716,7 +962,7 @@ mod tests {
         };
         assert_eq!(
             steps.steps[0].command.as_deref(),
-            Some("umount -l -- /mnt/backups")
+            Some("/usr/bin/umount -l -- /mnt/backups")
         );
         assert_eq!(steps.steps[1].title, "Reboot in a maintenance window");
     }

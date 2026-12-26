@@ -25,8 +25,12 @@ schemars = { workspace = true }
 wire = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["macros", "rt"], optional = true }
 
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+rustix = { workspace = true, features = ["fs"] }
+
 [dev-dependencies]
 tokio = { workspace = true }
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

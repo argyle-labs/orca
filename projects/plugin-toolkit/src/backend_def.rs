@@ -128,6 +128,17 @@ pub fn replication_backend_def(name: &str, invoke_prefix: &str) -> crate::abi::B
     }
 }
 
+#[must_use]
+pub fn mount_table_backend_def(name: &str, invoke_prefix: &str) -> crate::abi::BackendDef {
+    crate::abi::BackendDef {
+        domain: "mount_table".to_owned(),
+        name: name.to_owned(),
+        capabilities: vec![crate::storage::mount_table::MOUNT_TABLE_OP.to_owned()],
+        invoke_prefix: invoke_prefix.to_owned(),
+        ..Default::default()
+    }
+}
+
 const fn verb_capability(verb: contract::unit::Verb) -> &'static str {
     use crate::contract::unit::Verb;
     match verb {
@@ -468,6 +479,15 @@ mod tests {
         assert!(json.starts_with('['));
         assert!(json.contains("\"domain\":\"topology\""));
         assert!(json.contains(&format!("\"{}\"", contract::topology::COLLECT_OP)));
+    }
+
+    #[test]
+    fn mount_table_backend_def_advertises_the_mount_table_op() {
+        let def = mount_table_backend_def("walrus", "mount_table.__backend.walrus");
+        assert_eq!(def.domain, "mount_table");
+        assert_eq!(def.name, "walrus");
+        assert_eq!(def.invoke_prefix, "mount_table.__backend.walrus");
+        assert_eq!(def.capabilities, ["mount_table"]);
     }
 
     #[test]

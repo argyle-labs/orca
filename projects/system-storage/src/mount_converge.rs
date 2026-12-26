@@ -4,12 +4,12 @@ use crate::mount_guard::{self, GuardView, HostPlatform};
 use crate::mount_managers::{self, OtherManager};
 use crate::source_election::{self, Election};
 use crate::{mounts, replication, shares};
-use contract::Remedy;
+use contract::{ManualSteps, Remedy};
 use notifications::dismissable::{RaiseInput, Severity, State};
 use plugin_toolkit::route::Route;
 use plugin_toolkit::storage::{
-    MountHealth, RemountAggression, RemountPolicy, SourceProbe, probe_source, probe_source_nfs,
-    resolve_replication_status,
+    MountHealth, RemountAggression, RemountPolicy, ServiceOwner, SourceProbe, probe_source,
+    probe_source_nfs, resolve_replication_status,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -552,9 +552,7 @@ pub fn mount_req(
         fstype: d.fstype.clone(),
         options: d.options.clone(),
         secret_file,
-        plan: None,
     }
-    .planned(HostPlatform::current())
 }
 
 async fn resolve_secret_file(d: &DesiredMount) -> Option<crate::mount_exec::SecretFile> {
@@ -1550,6 +1548,10 @@ struct Holds {
     guard: GuardView,
     foreign: BTreeMap<String, Vec<OtherManager>>,
     platform: HostPlatform,
+    unreadable_table: Option<String>,
+    untrusted_root: Option<String>,
+    outside_roots: BTreeMap<String, String>,
+    unowned_s3: BTreeMap<String, String>,
 }
 
 impl Holds {
@@ -1564,11 +1566,29 @@ impl Holds {
             ),
             foreign: foreign_targets(desired, &sources),
             platform,
+            unreadable_table: plugin_toolkit::storage::mount_table()
+                .err()
+                .map(|e| e.to_string()),
+            untrusted_root: crate::mount_exec::default_root_problem(),
+            outside_roots: outside_roots(desired, &crate::mount_exec::host_mount_roots()),
+            unowned_s3: unowned_s3(desired, &crate::mount_exec::host_s3_owner()),
         }
     }
 
+    fn paused(&self) -> bool {
+        self.guard.paused() || self.unreadable_table.is_some() || self.untrusted_root.is_some()
+    }
+
     fn holds(&self, target: &str) -> bool {
-        self.guard.paused() || self.guard.is_wedged(target) || self.foreign.contains_key(target)
+        self.paused()
+            || self.guard.is_wedged(target)
+            || self
+                .guard
+                .strangers
+                .contains_key(&mount_guard::norm_path(target))
+            || self.foreign.contains_key(target)
+            || self.outside_roots.contains_key(target)
+            || self.unowned_s3.contains_key(target)
     }
 
     fn split(&self, declared: Vec<DesiredMount>) -> (HashSet<String>, Vec<DesiredMount>) {
@@ -1576,6 +1596,99 @@ impl Holds {
             declared.into_iter().partition(|d| self.holds(&d.target));
         (held.into_iter().map(|d| d.target).collect(), free)
     }
+}
+
+fn outside_roots(
+    desired: &[DesiredMount],
+    roots: &Result<Vec<PathBuf>, String>,
+) -> BTreeMap<String, String> {
+    desired
+        .iter()
+        .filter_map(|d| {
+            let why = match roots {
+                Ok(roots) => crate::mount_exec::root_for(&d.target, roots).err()?,
+                Err(e) => e.clone(),
+            };
+            Some((d.target.clone(), why))
+        })
+        .collect()
+}
+
+fn unowned_s3(
+    desired: &[DesiredMount],
+    owner: &Result<Option<ServiceOwner>, String>,
+) -> BTreeMap<String, String> {
+    let why = match owner {
+        Ok(Some(_)) => return BTreeMap::new(),
+        Ok(None) => plugin_toolkit::storage::S3_OWNER_MISSING.to_owned(),
+        Err(e) => e.clone(),
+    };
+    desired
+        .iter()
+        .filter(|d| d.fstype == "s3")
+        .map(|d| (d.target.clone(), why.clone()))
+        .collect()
+}
+
+fn unowned_s3_remedy(target: &str, why: &str) -> Remedy {
+    let file = crate::mount_exec::S3_OWNER_FILE;
+    Remedy::new(
+        "storage.mount.s3_owner_missing",
+        format!("{target} has no s3 service owner"),
+    )
+    .cause(format!(
+        "root only mounts s3 buckets as a dedicated service user and leaves {target} unmounted ({why})."
+    ))
+    .action(
+        ManualSteps::new("no s3 service owner is configured")
+            .step(
+                "Name the service user",
+                format!(
+                    "Write uid:gid of a dedicated non-root user to {file}; the file and every directory above it must be owned by root and not group- or world-writable."
+                ),
+            )
+            .command(format!(
+                "echo UID:GID | sudo tee {file} && sudo chown 0:0 {file} && sudo chmod 0644 {file}"
+            ))
+            .verify("orca mounts the bucket and clears this problem on its next pass")
+            .warning("orca never applies this plan on its own"),
+    )
+}
+
+fn unowned_s3_key(target: &str) -> String {
+    format!("remediation:converge:s3-owner:{target}")
+}
+
+fn outside_roots_remedy(target: &str, why: &str) -> Remedy {
+    Remedy::new(
+        "storage.mount.outside_roots",
+        format!("{target} is outside orca's mount roots"),
+    )
+    .cause(format!(
+        "orca only mounts below its mount roots and leaves {target} unmounted ({why})."
+    ))
+    .action(
+        ManualSteps::new("the mount target is not under an allowed root")
+            .step(
+                "Move the target under a mount root",
+                format!(
+                    "Change the desired mount's target to a path under {}.",
+                    crate::mount_exec::host_mount_roots()
+                        .ok()
+                        .and_then(|r| r.first().map(|p| p.display().to_string()))
+                        .unwrap_or_default()
+                ),
+            )
+            .step(
+                "Or allow its parent as a mount root",
+                format!(
+                    "Add the parent directory on its own line to {}; the file must be owned by root and not group- or world-writable.",
+                    crate::mount_exec::MOUNT_ROOTS_FILE
+                ),
+            )
+            .verify("orca mounts the target and clears this problem on its next pass")
+            .warning("orca never applies this plan on its own"),
+    )
 }
 
 fn foreign_targets(
@@ -1600,8 +1713,61 @@ struct HoldProblem {
 
 const PAUSED_KEY: &str = "remediation:converge:paused";
 
+const MOUNT_TABLE_KEY: &str = "remediation:converge:mount-table";
+
+fn unreadable_table_remedy(why: &str) -> Remedy {
+    Remedy::new(
+        "storage.mount.table_unreadable",
+        "Mount convergence is paused: the mount table is unreadable",
+    )
+    .cause(format!(
+        "orca cannot read this host's mount table ({why}), so it cannot tell what is mounted and \
+         makes no mount or unmount attempts until it can."
+    ))
+    .action(
+        ManualSteps::new("no mount table provider answered on this host")
+            .step(
+                "Install or update the host plugin",
+                "The plugin for this platform supplies the mount table; on macOS that is walrus.",
+            )
+            .verify("orca stops reporting this problem once a provider answers")
+            .warning("orca never applies this plan on its own"),
+    )
+}
+
+const MOUNT_ROOT_KEY: &str = "remediation:converge:mount-root";
+
+fn untrusted_root_remedy(why: &str) -> Remedy {
+    let root = crate::mount_exec::DEFAULT_MOUNT_ROOT;
+    Remedy::new(
+        "storage.mount.root_untrusted",
+        "Mount convergence is paused: the mount root is not trusted",
+    )
+    .cause(format!(
+        "{why}. orca makes no mount or unmount attempts until the root is fixed."
+    ))
+    .action(
+        ManualSteps::new("the mount root has the wrong owner or mode")
+            .step(
+                "Give the root to root",
+                format!("Make {root} a directory owned by root with mode 0755."),
+            )
+            .command(format!("sudo chown 0:0 {root} && sudo chmod 0755 {root}"))
+            .verify("orca stops reporting this problem on its next pass")
+            .warning("orca never applies this plan on its own"),
+    )
+}
+
 fn wedged_key(target: &str) -> String {
     format!("remediation:converge:wedged:{target}")
+}
+
+fn outside_roots_key(target: &str) -> String {
+    format!("remediation:converge:outside-roots:{target}")
+}
+
+fn stranger_key(target: &str) -> String {
+    format!("remediation:converge:stranger:{target}")
 }
 
 fn other_manager_key(target: &str) -> String {
@@ -1619,6 +1785,19 @@ fn hold_problems(holds: &Holds, desired_targets: &HashSet<String>) -> Vec<HoldPr
             .paused()
             .then(|| mount_guard::paused_remedy(&holds.guard, holds.platform)),
     }];
+    out.push(HoldProblem {
+        key: MOUNT_TABLE_KEY.to_owned(),
+        severity: Severity::Critical,
+        remedy: holds
+            .unreadable_table
+            .as_deref()
+            .map(unreadable_table_remedy),
+    });
+    out.push(HoldProblem {
+        key: MOUNT_ROOT_KEY.to_owned(),
+        severity: Severity::Critical,
+        remedy: holds.untrusted_root.as_deref().map(untrusted_root_remedy),
+    });
     for t in targets {
         out.push(HoldProblem {
             key: wedged_key(t),
@@ -1628,6 +1807,30 @@ fn hold_problems(holds: &Holds, desired_targets: &HashSet<String>) -> Vec<HoldPr
                 .wedged
                 .get(&mount_guard::norm_path(t))
                 .map(|stuck| mount_guard::wedged_remedy(t, stuck, holds.platform)),
+        });
+        out.push(HoldProblem {
+            key: outside_roots_key(t),
+            severity: Severity::Error,
+            remedy: holds
+                .outside_roots
+                .get(t)
+                .map(|why| outside_roots_remedy(t, why)),
+        });
+        out.push(HoldProblem {
+            key: unowned_s3_key(t),
+            severity: Severity::Error,
+            remedy: holds.unowned_s3.get(t).map(|why| unowned_s3_remedy(t, why)),
+        });
+        out.push(HoldProblem {
+            key: stranger_key(t),
+            severity: Severity::Error,
+            remedy: holds
+                .guard
+                .strangers
+                .get(&mount_guard::norm_path(t))
+                .map(|groups| {
+                    mount_guard::stranger_remedy(t, groups, &mount_guard::host_ledger_path())
+                }),
         });
         out.push(HoldProblem {
             key: other_manager_key(t),
@@ -1705,7 +1908,7 @@ async fn tick(counters: &Counters, state_dir: Option<&Path>) -> anyhow::Result<(
     let desired_targets: HashSet<String> = declared.iter().map(|d| d.target.clone()).collect();
     let holds = Holds::observe(&declared);
     report_holds(&holds, &desired_targets);
-    if holds.guard.paused() {
+    if holds.paused() {
         return Ok(());
     }
     let (held, desired) = holds.split(declared);
@@ -2643,7 +2846,6 @@ mod tests {
             fstype: "nfs4".into(),
             options: String::new(),
             secret_file: None,
-            plan: None,
         };
         let reqs = vec![req("/mnt/a/", "nas:/a"), req("/mnt/b", "nas:/b")];
         let mut ledger = Ledger::new();
@@ -4313,7 +4515,111 @@ mod tests {
                 })
                 .collect(),
             platform: HostPlatform::Linux,
+            unreadable_table: None,
+            untrusted_root: None,
+            outside_roots: BTreeMap::new(),
+            unowned_s3: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn targets_outside_the_mount_roots_are_held_with_a_remedy() {
+        let roots = vec![PathBuf::from("/mnt/orca")];
+        let outside = outside_roots(&[d("/mnt/orca/media"), d("/mnt/legacy")], &Ok(roots));
+        assert_eq!(outside.keys().collect::<Vec<_>>(), ["/mnt/legacy"]);
+        let all = outside_roots(&[d("/mnt/orca/media")], &Err("bad file".to_owned()));
+        assert_eq!(all["/mnt/orca/media"], "bad file");
+        let mut holds = holds_with(&[], &[]);
+        holds.outside_roots = outside;
+        assert!(holds.holds("/mnt/legacy") && !holds.holds("/mnt/orca/media"));
+        let targets: HashSet<String> = ["/mnt/legacy".to_owned()].into();
+        let problems = hold_problems(&holds, &targets);
+        assert!(raised(&problems).contains(&(
+            outside_roots_key("/mnt/legacy").as_str(),
+            "storage.mount.outside_roots"
+        )));
+        let body = remedy_body(
+            problems
+                .iter()
+                .find(|p| p.key == outside_roots_key("/mnt/legacy"))
+                .and_then(|p| p.remedy.as_ref())
+                .unwrap(),
+        );
+        assert!(body.contains(crate::mount_exec::MOUNT_ROOTS_FILE), "{body}");
+    }
+
+    #[test]
+    fn an_untrusted_mount_root_pauses_every_target_with_a_remedy() {
+        let mut holds = holds_with(&[], &[]);
+        holds.untrusted_root = Some("refused mount root /mnt/orca".to_owned());
+        assert!(holds.paused() && holds.holds("/mnt/orca/a"));
+        let targets: HashSet<String> = ["/mnt/orca/a".to_owned()].into();
+        let problems = hold_problems(&holds, &targets);
+        assert!(raised(&problems).contains(&(MOUNT_ROOT_KEY, "storage.mount.root_untrusted")));
+        holds.untrusted_root = None;
+        assert!(
+            hold_problems(&holds, &targets)
+                .iter()
+                .any(|p| p.key == MOUNT_ROOT_KEY && p.remedy.is_none())
+        );
+    }
+
+    #[test]
+    fn s3_mounts_without_a_service_owner_are_held_with_a_remedy() {
+        let mut bucket = d("/mnt/orca/bucket");
+        bucket.fstype = "s3".to_owned();
+        let desired = [bucket, d("/mnt/orca/share")];
+        let owner = ServiceOwner { uid: 1, gid: 1 };
+        assert!(unowned_s3(&desired, &Ok(Some(owner))).is_empty());
+        let unowned = unowned_s3(&desired, &Ok(None));
+        assert_eq!(unowned.keys().collect::<Vec<_>>(), ["/mnt/orca/bucket"]);
+        let mut holds = holds_with(&[], &[]);
+        holds.unowned_s3 = unowned;
+        assert!(holds.holds("/mnt/orca/bucket") && !holds.holds("/mnt/orca/share"));
+        let targets: HashSet<String> = ["/mnt/orca/bucket".to_owned()].into();
+        let problems = hold_problems(&holds, &targets);
+        assert!(raised(&problems).contains(&(
+            unowned_s3_key("/mnt/orca/bucket").as_str(),
+            "storage.mount.s3_owner_missing"
+        )));
+    }
+
+    #[test]
+    fn a_stranger_attempt_holds_its_target_with_a_remedy() {
+        let mut holds = holds_with(&[], &[]);
+        holds
+            .guard
+            .strangers
+            .insert("/mnt/orca/a".to_owned(), vec![42]);
+        assert!(holds.holds("/mnt/orca/a/"));
+        let targets: HashSet<String> = ["/mnt/orca/a".to_owned()].into();
+        assert!(raised(&hold_problems(&holds, &targets)).contains(&(
+            stranger_key("/mnt/orca/a").as_str(),
+            "storage.mount.stranger"
+        )));
+    }
+
+    #[test]
+    fn an_unreadable_mount_table_holds_every_target_with_a_remedy() {
+        let targets: HashSet<String> = ["/Volumes/data"].map(str::to_owned).into();
+        let mut holds = holds_with(&[], &[]);
+        assert!(!holds.paused());
+        holds.unreadable_table = Some(plugin_toolkit::storage::NO_MOUNT_TABLE_PROVIDER.to_owned());
+        assert!(holds.paused() && holds.holds("/Volumes/data"));
+        let problems = hold_problems(&holds, &targets);
+        assert!(raised(&problems).contains(&(MOUNT_TABLE_KEY, "storage.mount.table_unreadable")));
+        let remedy = problems
+            .iter()
+            .find(|p| p.key == MOUNT_TABLE_KEY)
+            .and_then(|p| p.remedy.as_ref())
+            .unwrap();
+        assert!(remedy_body(remedy).contains("walrus"));
+        holds.unreadable_table = None;
+        assert!(
+            hold_problems(&holds, &targets)
+                .iter()
+                .any(|p| p.key == MOUNT_TABLE_KEY && p.remedy.is_none())
+        );
     }
 
     fn raised(problems: &[HoldProblem]) -> Vec<(&str, &str)> {
