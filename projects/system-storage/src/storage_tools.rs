@@ -1411,7 +1411,11 @@ async fn mount_apply(trigger: Option<bool>) -> anyhow::Result<StorageMountOutput
             .filter(|m| m.enabled && m.kind == "network_share")
             .map(|m| m.target.clone())
             .collect();
-        errors.extend(crate::autofs::trigger(&targets).await);
+        crate::autofs::kick(
+            &targets,
+            std::time::Duration::from_secs(crate::mount_converge::PROBE_TIMEOUT_SECS),
+        )
+        .await;
         triggered = targets;
     }
 

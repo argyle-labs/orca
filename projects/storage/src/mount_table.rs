@@ -170,12 +170,25 @@ fn unescape_octal(s: &str) -> String {
     out
 }
 
+fn probes_in_flight() -> std::sync::MutexGuard<'static, std::collections::BTreeSet<String>> {
+    static IN_FLIGHT: std::sync::Mutex<std::collections::BTreeSet<String>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    IN_FLIGHT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[must_use]
 pub fn probe_health(mountpoint: &str, timeout: Duration) -> MountHealth {
     let owned = mountpoint.to_owned();
+    if !probes_in_flight().insert(owned.clone()) {
+        return MountHealth::Stale;
+    }
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        drop(tx.send(std::fs::metadata(&owned).map(|_| ())));
+        let answer = std::fs::metadata(&owned).map(|_| ());
+        probes_in_flight().remove(&owned);
+        drop(tx.send(answer));
     });
     match rx.recv_timeout(timeout) {
         Ok(Ok(())) => MountHealth::Ok,
@@ -397,6 +410,19 @@ no parens line
             .filter(|m| ["nfs4", "cifs"].contains(&m.fstype.as_str()))
             .count();
         assert_eq!(net, 2);
+    }
+
+    #[test]
+    fn a_target_with_a_probe_still_outstanding_is_not_probed_again() {
+        let path = std::env::temp_dir().to_str().unwrap().to_owned();
+        probes_in_flight().insert(path.clone());
+        assert_eq!(
+            probe_health(&path, Duration::from_secs(2)),
+            MountHealth::Stale
+        );
+        probes_in_flight().remove(&path);
+        assert_eq!(probe_health(&path, Duration::from_secs(2)), MountHealth::Ok);
+        assert!(!probes_in_flight().contains(&path));
     }
 
     #[test]

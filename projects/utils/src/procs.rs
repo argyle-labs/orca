@@ -11,6 +11,7 @@ pub struct Process {
     pub args: Vec<String>,
     pub cpu_time: Option<Duration>,
     pub state: Option<char>,
+    pub start_time: Option<u64>,
 }
 
 impl Process {
@@ -66,6 +67,11 @@ pub fn get(pid: u32) -> io::Result<Option<Process>> {
 
 pub fn wait_exit(pid: u32, within: Duration) -> io::Result<bool> {
     platform::wait_exit(pid, within)
+}
+
+#[must_use]
+pub fn boot_id() -> String {
+    platform::boot_id()
 }
 
 pub fn group_members(pgid: u32) -> io::Result<Vec<u32>> {
@@ -148,7 +154,12 @@ mod platform {
             args: Vec::new(),
             cpu_time: None,
             state: state_of(p.status()),
+            start_time: Some(p.start_time()),
         })
+    }
+
+    pub(super) fn boot_id() -> String {
+        System::boot_time().to_string()
     }
 
     const fn state_of(status: sysinfo::ProcessStatus) -> Option<char> {
@@ -282,17 +293,24 @@ mod platform {
             return Ok(None);
         }
         let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"))?;
-        let (name, state, parent_pid, ticks) = parse_stat(&stat).ok_or_else(|| bad("stat"))?;
+        let stat = parse_stat(&stat).ok_or_else(|| bad("stat"))?;
         let uid = status_field(&status, "Uid:").ok_or_else(|| bad("status"))?;
         Ok(Some(Process {
             pid,
-            ppid: parent_pid,
+            ppid: stat.ppid,
             uid,
-            name,
+            name: stat.name,
             args: Vec::new(),
-            cpu_time: Some(ticks_to_duration(ticks)),
-            state: Some(state),
+            cpu_time: Some(ticks_to_duration(stat.cpu_ticks)),
+            state: Some(stat.state),
+            start_time: Some(stat.start_ticks),
         }))
+    }
+
+    pub(super) fn boot_id() -> String {
+        std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+            .map(|raw| raw.trim().to_owned())
+            .unwrap_or_default()
     }
 
     pub(super) fn fill(p: &mut Process, _: &mut Scratch) {
@@ -326,16 +344,29 @@ mod platform {
             .ok()
     }
 
-    pub(super) fn parse_stat(stat: &str) -> Option<(String, char, u32, u64)> {
+    #[derive(Debug, PartialEq, Eq)]
+    pub(super) struct Stat {
+        pub(super) name: String,
+        pub(super) state: char,
+        pub(super) ppid: u32,
+        pub(super) cpu_ticks: u64,
+        pub(super) start_ticks: u64,
+    }
+
+    pub(super) fn parse_stat(stat: &str) -> Option<Stat> {
         let open = stat.find('(')?;
         let close = stat.rfind(')')?;
         let name = stat.get(open + 1..close)?.to_owned();
         let fields: Vec<&str> = stat.get(close + 1..)?.split_whitespace().collect();
-        let state = fields.first()?.chars().next()?;
-        let ppid = fields.get(1)?.parse().ok()?;
         let utime: u64 = fields.get(11)?.parse().ok()?;
         let stime: u64 = fields.get(12)?.parse().ok()?;
-        Some((name, state, ppid, utime + stime))
+        Some(Stat {
+            name,
+            state: fields.first()?.chars().next()?,
+            ppid: fields.get(1)?.parse().ok()?,
+            cpu_ticks: utime + stime,
+            start_ticks: fields.get(19)?.parse().ok()?,
+        })
     }
 
     fn ticks_to_duration(ticks: u64) -> Duration {
@@ -474,18 +505,24 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn stat_parses_comm_with_parens() {
-        let stat = "42 (a) b) S 7 0 0 0 0 0 0 0 0 0 30 12 0 0";
+        let stat = "42 (a) b) S 7 0 0 0 0 0 0 0 0 0 30 12 0 0 20 0 1 0 8812";
         assert_eq!(
             platform::parse_stat(stat).unwrap(),
-            ("a) b".into(), 'S', 7, 42)
+            platform::Stat {
+                name: "a) b".into(),
+                state: 'S',
+                ppid: 7,
+                cpu_ticks: 42,
+                start_ticks: 8812,
+            }
         );
     }
 
     #[cfg(target_os = "linux")]
     #[test]
     fn stat_reports_uninterruptible_state() {
-        let stat = "9 (mount.cifs) D 1 0 0 0 0 0 0 0 0 0 0 0 0 0";
-        assert_eq!(platform::parse_stat(stat).unwrap().1, 'D');
+        let stat = "9 (mount.cifs) D 1 0 0 0 0 0 0 0 0 0 0 0 0 0 20 0 1 0 5";
+        assert_eq!(platform::parse_stat(stat).unwrap().state, 'D');
     }
 
     #[test]
@@ -493,5 +530,13 @@ mod tests {
         let p = me();
         assert!(p.state.is_some_and(|s| s != 'Z'), "{:?}", p.state);
         assert!(!p.has_exited());
+    }
+
+    #[test]
+    fn own_process_reports_a_stable_start_time_and_the_host_a_boot_id() {
+        assert!(me().start_time.is_some());
+        assert_eq!(me().start_time, me().start_time);
+        assert!(!boot_id().is_empty());
+        assert_eq!(boot_id(), boot_id());
     }
 }
