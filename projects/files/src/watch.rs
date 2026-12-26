@@ -35,7 +35,7 @@ pub enum WatchEventKind {
 }
 
 #[must_use]
-pub fn to_watch_event(ev: Event) -> WatchEvent {
+fn to_watch_event(ev: Event) -> WatchEvent {
     let kind = match ev.kind {
         EventKind::Create(_) => WatchEventKind::Created,
         EventKind::Modify(notify::event::ModifyKind::Name(_)) => WatchEventKind::Renamed,
@@ -56,6 +56,12 @@ fn to_watch_update(res: notify::Result<Event>) -> WatchUpdate {
     }
 }
 
+fn forward_dropping_events_on_overflow(tx: &mpsc::Sender<WatchUpdate>, update: WatchUpdate) {
+    if let Err(mpsc::error::TrySendError::Full(WatchUpdate::Failed(e))) = tx.try_send(update) {
+        tx.blocking_send(WatchUpdate::Failed(e)).ok();
+    }
+}
+
 pub fn watch(
     path: &Path,
     recursive: bool,
@@ -63,7 +69,7 @@ pub fn watch(
 ) -> Result<(RecommendedWatcher, mpsc::Receiver<WatchUpdate>), WatchError> {
     let (tx, rx) = mpsc::channel(buffer.max(1));
     let mut w = notify::recommended_watcher(move |res: notify::Result<Event>| {
-        tx.try_send(to_watch_update(res)).ok();
+        forward_dropping_events_on_overflow(&tx, to_watch_update(res));
     })?;
     let mode = if recursive {
         RecursiveMode::Recursive
@@ -87,7 +93,9 @@ pub fn watch_anyhow(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use notify::event::{AccessKind, CreateKind, DataChange, ModifyKind, RemoveKind, RenameMode};
+    use notify::event::{
+        AccessKind, CreateKind, DataChange, MetadataKind, ModifyKind, RemoveKind, RenameMode,
+    };
     use std::time::Duration;
     use tempfile::tempdir;
 
@@ -127,23 +135,74 @@ mod tests {
     }
 
     #[test]
+    fn any_maps_to_other() {
+        assert_eq!(mapped(EventKind::Any).kind, WatchEventKind::Other);
+    }
+
+    #[test]
+    fn other_maps_to_other() {
+        assert_eq!(mapped(EventKind::Other).kind, WatchEventKind::Other);
+    }
+
+    #[test]
+    fn metadata_change_maps_to_modified() {
+        let ev = mapped(EventKind::Modify(ModifyKind::Metadata(MetadataKind::Any)));
+        assert_eq!(ev.kind, WatchEventKind::Modified);
+    }
+
+    #[test]
+    fn failure_is_delivered_when_the_channel_is_full() {
+        let (tx, mut rx) = mpsc::channel(1);
+        forward_dropping_events_on_overflow(&tx, WatchUpdate::Event(mapped(EventKind::Any)));
+        let sender = std::thread::spawn(move || {
+            forward_dropping_events_on_overflow(
+                &tx,
+                WatchUpdate::Failed(notify::Error::generic("full").into()),
+            );
+        });
+        assert!(matches!(rx.blocking_recv(), Some(WatchUpdate::Event(_))));
+        assert!(matches!(rx.blocking_recv(), Some(WatchUpdate::Failed(_))));
+        sender.join().unwrap();
+    }
+
+    #[test]
+    fn event_is_dropped_when_the_channel_is_full() {
+        let (tx, mut rx) = mpsc::channel(1);
+        forward_dropping_events_on_overflow(&tx, WatchUpdate::Event(mapped(EventKind::Any)));
+        forward_dropping_events_on_overflow(&tx, WatchUpdate::Event(mapped(EventKind::Other)));
+        drop(tx);
+        assert!(matches!(rx.blocking_recv(), Some(WatchUpdate::Event(_))));
+        assert!(rx.blocking_recv().is_none());
+    }
+
+    #[test]
     fn notify_error_surfaces_as_watch_error() {
         let WatchUpdate::Failed(err) = to_watch_update(Err(notify::Error::generic("boom"))) else {
             panic!("expected Failed");
         };
-        assert!(err.to_string().contains("boom"), "{err}");
+        assert!(
+            matches!(
+                err,
+                WatchError::Notify(notify::Error {
+                    kind: notify::ErrorKind::Generic(ref m),
+                    ..
+                }) if m == "boom"
+            ),
+            "{err}"
+        );
     }
 
-    async fn write_until_observed(
-        file: &Path,
+    async fn create_files_until_observed(
+        root: &Path,
         rx: &mut mpsc::Receiver<WatchUpdate>,
     ) -> Option<WatchUpdate> {
-        loop {
-            std::fs::write(file, "hi").unwrap();
+        for attempt in 0_u32.. {
+            std::fs::write(root.join(format!("{attempt}.txt")), "hi").unwrap();
             if let Ok(ev) = tokio::time::timeout(Duration::from_millis(200), rx.recv()).await {
                 return ev;
             }
         }
+        None
     }
 
     #[tokio::test]
@@ -151,12 +210,16 @@ mod tests {
         let dir = tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let (_w, mut rx) = watch_anyhow(&root, true, 16).unwrap();
-        let file = root.join("a.txt");
-        let WatchUpdate::Event(ev) = write_until_observed(&file, &mut rx)
-            .await
-            .expect("channel closed")
-        else {
-            panic!("watcher reported a failure");
+        let update = tokio::time::timeout(
+            Duration::from_mins(1),
+            create_files_until_observed(&root, &mut rx),
+        )
+        .await
+        .expect("watcher produced no update within a minute")
+        .expect("channel closed");
+        let ev = match update {
+            WatchUpdate::Event(ev) => ev,
+            WatchUpdate::Failed(e) => panic!("watcher failed: {e}"),
         };
         assert!(
             matches!(ev.kind, WatchEventKind::Created | WatchEventKind::Modified),

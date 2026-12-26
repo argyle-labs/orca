@@ -161,7 +161,7 @@ async fn exec_peeling_within(
         .await
         .map_err(reqwest::Error::without_url)?
     else {
-        return envelope_too_large(status, headers).await;
+        return envelope_too_large(status).await;
     };
     match peel_envelope(&body, key) {
         Some(inner) => {
@@ -172,27 +172,16 @@ async fn exec_peeling_within(
     }
 }
 
-async fn envelope_too_large(
-    status: reqwest::StatusCode,
-    mut headers: HeaderMap,
-) -> reqwest::Result<reqwest::Response> {
-    headers.remove(reqwest::header::CONTENT_LENGTH);
-    match rebuild(status, HeaderMap::new(), envelope_too_large_body())
+async fn envelope_too_large(status: reqwest::StatusCode) -> reqwest::Result<reqwest::Response> {
+    rebuild(status, HeaderMap::new(), envelope_too_large_body())
         .bytes()
         .await
-    {
-        Err(e) => Err(e),
-        Ok(_) => Ok(rebuild(status, headers, envelope_too_large_body())),
-    }
+        .map(|_| rebuild(status, HeaderMap::new(), envelope_too_large_body()))
 }
 
 fn envelope_too_large_body() -> reqwest::Body {
-    reqwest::Body::wrap_stream(futures_util::stream::once(std::future::ready(Err::<
-        Vec<u8>,
-        _,
-    >(
-        EnvelopeTooLarge,
-    ))))
+    let chunk: Result<Vec<u8>, EnvelopeTooLarge> = Err(EnvelopeTooLarge);
+    reqwest::Body::wrap_stream(futures_util::stream::once(std::future::ready(chunk)))
 }
 
 fn rebuild(
@@ -479,11 +468,12 @@ mod tests {
         .await;
         let err = exec_within(&server.uri(), 4).await.unwrap_err();
         assert!(is_envelope_too_large(&err), "{err:?}");
+        assert!(err.url().is_none(), "{err:?}");
     }
 
     #[tokio::test]
     async fn envelope_too_large_errors_eagerly() {
-        let err = envelope_too_large(reqwest::StatusCode::OK, HeaderMap::new())
+        let err = envelope_too_large(reqwest::StatusCode::OK)
             .await
             .unwrap_err();
         assert!(is_envelope_too_large(&err), "{err:?}");
