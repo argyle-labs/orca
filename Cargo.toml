@@ -119,6 +119,7 @@ wol = { path = "projects/wol", package = "orca-wol" }
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 rustix = { version = "1", features = ["fs"] }
 nix = { version = "0.31", default-features = false }
+sysctl = "0.7"
 md-5 = "0.11"
 mdns-sd = "0.23"
 tikv-jemallocator = { version = "0.6", features = ["background_threads", "profiling", "stats"] }

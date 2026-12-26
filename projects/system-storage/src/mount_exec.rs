@@ -1,14 +1,15 @@
 use crate::mount_guard::{
-    Attempt, AttemptLedger, AttemptOp, HostPlatform, Leader, is_mount_helper_group, observe,
-    unix_now,
+    Attempt, AttemptLedger, AttemptOp, HostPlatform, Leader, is_mount_helper_group, norm_path,
+    observe, same_path, unix_now,
 };
 use plugin_toolkit::storage::{
-    MountEntry, MountInvocation, MountPlan, MountRequest, MountTarget, ProgramCall,
-    StorageLocation, TargetContext, kernel_not_mounted, kernel_unmount, validate_invocation,
+    MountDrivers, MountEntry, MountHealth, MountInvocation, MountPlan, MountRequest, MountTarget,
+    ProgramCall, StorageLocation, TargetContext, UnmountPlan, kernel_not_mounted,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::process::Command;
 use utils::procs::Process;
@@ -16,6 +17,8 @@ use utils::procs::Process;
 const MOUNT_EXEC_TIMEOUT: Duration = Duration::from_secs(25);
 const KILL_GRACE: Duration = Duration::from_secs(2);
 const DAEMON_POLL: Duration = Duration::from_millis(100);
+const HELPER_PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
+const HOST_MOUNT_ROOTS: [&str; 3] = ["/mnt", "/media", "/Volumes"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SecretFile {
@@ -24,6 +27,7 @@ pub struct SecretFile {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MountReq {
     pub source: String,
     pub target: String,
@@ -31,8 +35,6 @@ pub struct MountReq {
     pub options: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret_file: Option<SecretFile>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plan: Option<Result<MountPlan, String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,23 +88,6 @@ impl MountReq {
                 .collect(),
         }
     }
-
-    #[must_use]
-    pub fn planned(mut self, platform: HostPlatform) -> Self {
-        self.plan = Some(MountPlan::resolve(&self.spec(), platform));
-        self
-    }
-
-    fn checked_plan(&self) -> Result<&MountPlan, String> {
-        let plan = self
-            .plan
-            .as_ref()
-            .ok_or_else(|| format!("no mount plan was resolved for {}", self.target))?
-            .as_ref()
-            .map_err(|e| format!("refusing to mount {}: {e}", self.target))?;
-        validate_invocation(&self.spec(), plan.mount.call())?;
-        Ok(plan)
-    }
 }
 
 impl SecretFile {
@@ -125,20 +110,37 @@ pub(crate) async fn materialize_secret_file(sf: &SecretFile) -> Result<(), Strin
         .map_err(|e| format!("write secret-file {}: {e}", sf.path))
 }
 
-fn unmount_helpers() -> Vec<String> {
-    vec!["umount".to_owned()]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Admission {
+    Clear,
+    Served,
 }
 
-#[derive(Debug)]
 pub struct MountRunner {
     pub platform: HostPlatform,
+    pub drivers: MountDrivers,
     pub bin_dir: Option<PathBuf>,
+    pub binary_owner: u32,
+    pub mount_roots: Vec<PathBuf>,
     pub timeout: Duration,
     pub kill_grace: Duration,
     pub ledger_path: PathBuf,
     pub boot_id: String,
     pub members: fn(&Attempt) -> Vec<Process>,
-    pub mount_table: fn() -> std::io::Result<Vec<MountEntry>>,
+    pub mount_table: Arc<dyn Fn() -> std::io::Result<Vec<MountEntry>> + Send + Sync>,
+    pub daemon_health: fn(&str, Duration) -> MountHealth,
+    pub start_time_of: fn(u32) -> Option<u64>,
+}
+
+impl fmt::Debug for MountRunner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MountRunner")
+            .field("platform", &self.platform)
+            .field("drivers", &self.drivers)
+            .field("mount_roots", &self.mount_roots)
+            .field("ledger_path", &self.ledger_path)
+            .finish_non_exhaustive()
+    }
 }
 
 impl MountRunner {
@@ -146,13 +148,18 @@ impl MountRunner {
         utils::privileged::refuse_host_mutation("mount")?;
         Ok(Self {
             platform: HostPlatform::current(),
+            drivers: MountDrivers::installed(),
             bin_dir: None,
+            binary_owner: 0,
+            mount_roots: HOST_MOUNT_ROOTS.iter().map(PathBuf::from).collect(),
             timeout: MOUNT_EXEC_TIMEOUT,
             kill_grace: KILL_GRACE,
             ledger_path: crate::mount_guard::host_ledger_path(),
-            boot_id: utils::procs::boot_id(),
+            boot_id: utils::procs::boot_id()?,
             members: crate::mount_guard::group_of,
-            mount_table: plugin_toolkit::storage::mount_table,
+            mount_table: Arc::new(plugin_toolkit::storage::mount_table),
+            daemon_health: plugin_toolkit::storage::probe_health,
+            start_time_of: crate::mount_guard::start_time_of,
         })
     }
 
@@ -161,22 +168,74 @@ impl MountRunner {
         self.timeout * 5 + self.kill_grace * 4
     }
 
-    fn program(&self, call: &ProgramCall) -> PathBuf {
+    fn program(&self, call: &ProgramCall) -> Result<PathBuf, String> {
         let program = call.program.path();
         let name = Path::new(program)
             .file_name()
             .unwrap_or_else(|| program.as_ref());
-        self.bin_dir
+        let path = self
+            .bin_dir
             .as_ref()
-            .map_or_else(|| PathBuf::from(program), |dir| dir.join(name))
+            .map_or_else(|| PathBuf::from(program), |dir| dir.join(name));
+        self.check_trusted_binary(&path)?;
+        Ok(path)
+    }
+
+    fn check_trusted_binary(&self, path: &Path) -> Result<(), String> {
+        use std::os::unix::fs::MetadataExt;
+        let meta =
+            std::fs::metadata(path).map_err(|e| format!("inspect {}: {e}", path.display()))?;
+        if meta.uid() != self.binary_owner || meta.mode() & 0o022 != 0 {
+            return Err(format!(
+                "refused {}: it must be owned by uid {} and not group- or world-writable",
+                path.display(),
+                self.binary_owner
+            ));
+        }
+        Ok(())
+    }
+
+    fn table(&self) -> Result<Vec<MountEntry>, String> {
+        (self.mount_table)().map_err(|e| format!("read the mount table: {e}"))
+    }
+
+    fn mount_root(&self, target: &str) -> Result<PathBuf, String> {
+        let canonical = target.starts_with('/')
+            && norm_path(target) == target
+            && !target.split('/').any(|c| c == "..");
+        if !canonical {
+            return Err(format!("refused non-canonical mount target {target:?}"));
+        }
+        let path = Path::new(target);
+        self.mount_roots
+            .iter()
+            .find(|root| path.starts_with(root) && path != root.as_path())
+            .cloned()
+            .ok_or_else(|| format!("refused mount target {target} outside the mount roots"))
+    }
+
+    async fn refuse_symlinks(&self, target: &str, include_target: bool) -> Result<(), String> {
+        let root = self.mount_root(target)?;
+        let owned = PathBuf::from(target);
+        tokio::time::timeout(
+            self.timeout,
+            tokio::task::spawn_blocking(move || first_symlink(&root, &owned, include_target)),
+        )
+        .await
+        .map_err(|_| format!("timed out inspecting {target}"))?
+        .map_err(|e| format!("inspect {target}: {e}"))?
     }
 
     pub async fn mount(&self, req: &MountReq) -> Result<(), MountError> {
         req.check_secret_file()?;
-        let plan = req.checked_plan()?;
+        let plan = MountPlan::resolve(&req.spec(), self.platform, &self.drivers)
+            .map_err(|e| format!("refusing to mount {}: {e}", req.target))?;
+        self.mount_root(&req.target)?;
         let _lock = self.lock()?;
-        self.admit(&req.target).await?;
-        let table = (self.mount_table)().unwrap_or_default();
+        if self.admit(&req.target).await? == Admission::Served {
+            return Ok(());
+        }
+        let table = self.table()?;
         self.ensure_mountpoint(&req.target, &table).await?;
         if let Some(sf) = &req.secret_file {
             materialize_secret_file(sf).await?;
@@ -208,15 +267,16 @@ impl MountRunner {
 
     async fn ensure_mountpoint(&self, target: &str, table: &[MountEntry]) -> Result<(), String> {
         if !crate::autofs::target_absent_from_table(table, target) {
-            return Ok(());
+            return self.refuse_symlinks(target, false).await;
         }
+        self.refuse_symlinks(target, true).await?;
         if let Err(e) = self.create_mountpoint(target).await {
             let _released = self.umount_admitted(target).await;
             self.create_mountpoint(target).await.map_err(|e2| {
                 format!("create mountpoint {target}: {e2} (stale-release retry after: {e})")
             })?;
         }
-        Ok(())
+        self.refuse_symlinks(target, true).await
     }
 
     async fn create_mountpoint(&self, target: &str) -> Result<(), String> {
@@ -227,24 +287,69 @@ impl MountRunner {
     }
 
     pub async fn umount(&self, target: &str) -> Result<(), MountError> {
+        self.mount_root(target)?;
         let _lock = self.lock()?;
         self.admit(target).await?;
+        self.refuse_symlinks(target, false).await?;
         self.umount_admitted(target).await
     }
 
     async fn umount_admitted(&self, target: &str) -> Result<(), MountError> {
+        let table = (self.mount_table)().unwrap_or_default();
+        let fstype = table
+            .iter()
+            .find(|e| same_path(&e.mountpoint, target))
+            .map(|e| e.fstype.as_str());
+        let (plan, driver) = UnmountPlan::resolve(target, fstype, self.platform, &self.drivers);
         match self
-            .run(
-                target,
-                AttemptOp::Unmount,
-                &kernel_unmount(target, self.platform),
-                &unmount_helpers(),
-            )
+            .run(target, AttemptOp::Unmount, &plan.call, &plan.helpers)
             .await
         {
-            Ok(()) => Ok(()),
-            Err(e) if kernel_not_mounted(&e, self.platform) => Ok(()),
-            Err(e) => Err(MountError::Failed(e)),
+            Ok(()) => {}
+            Err(e)
+                if driver.as_ref().map_or_else(
+                    || kernel_not_mounted(&e, self.platform),
+                    |d| d.not_mounted(&e, self.platform),
+                ) => {}
+            Err(e) => return Err(MountError::Failed(e)),
+        }
+        self.stop_daemons(target).await;
+        Ok(())
+    }
+
+    async fn stop_daemons(&self, target: &str) {
+        let target = norm_path(target);
+        let daemons = |ledger: &AttemptLedger| -> Vec<Attempt> {
+            ledger
+                .attempts
+                .iter()
+                .filter(|a| a.op == AttemptOp::Daemon && a.target == target)
+                .filter(|a| {
+                    let group = (self.members)(a);
+                    a.leader.owns(&self.boot_id, &group)
+                        && is_mount_helper_group(&group, &a.leader.helpers)
+                })
+                .cloned()
+                .collect()
+        };
+        let running = daemons(&AttemptLedger::load(&self.ledger_path));
+        if running.is_empty() {
+            return;
+        }
+        for attempt in &running {
+            signal_group(attempt.leader.pgid, rustix::process::Signal::TERM);
+        }
+        tokio::time::sleep(self.kill_grace).await;
+        let mut ledger = AttemptLedger::load(&self.ledger_path);
+        for attempt in daemons(&ledger) {
+            kill_group(attempt.leader.pgid);
+        }
+        for attempt in &running {
+            reap_group(attempt.leader.pgid);
+        }
+        observe(&mut ledger, unix_now(), &self.boot_id, self.members);
+        if let Err(e) = self.save(&ledger) {
+            tracing::warn!(error = %e, "could not update the mount attempt ledger after stopping a daemon");
         }
     }
 
@@ -269,18 +374,36 @@ impl MountRunner {
         }
     }
 
-    async fn admit(&self, target: &str) -> Result<(), String> {
+    async fn daemon_serves(&self, target: &str) -> bool {
+        let mounted = self
+            .table()
+            .is_ok_and(|t| !crate::autofs::target_absent_from_table(&t, target));
+        if !mounted {
+            return false;
+        }
+        let (health, owned, timeout) = (self.daemon_health, target.to_owned(), self.timeout);
+        tokio::task::spawn_blocking(move || health(&owned, timeout))
+            .await
+            .is_ok_and(|h| h == MountHealth::Ok)
+    }
+
+    async fn admit(&self, target: &str) -> Result<Admission, MountError> {
+        let normed = norm_path(target);
         let mut ledger = AttemptLedger::load(&self.ledger_path);
         let mut view = observe(&mut ledger, unix_now(), &self.boot_id, self.members);
-        let restarting = view
-            .supervised
-            .contains_key(&crate::mount_guard::norm_path(target));
+        let supervised = view.supervised.contains_key(&normed);
+        let served = supervised && self.daemon_serves(target).await;
+        let restarting = supervised && !served;
+        if restarting && let Some(wait) = ledger.restart_backoff(&normed, unix_now()) {
+            return Err(MountError::Busy(format!(
+                "the mount daemon for {target} is backing off; next restart in {wait}s"
+            )));
+        }
         if !view.wedged.is_empty() || restarting {
             for attempt in &ledger.attempts {
                 let group = (self.members)(attempt);
                 let stale = view.wedged.contains_key(&attempt.target)
-                    || (attempt.op == AttemptOp::Daemon
-                        && attempt.target == crate::mount_guard::norm_path(target));
+                    || (restarting && attempt.op == AttemptOp::Daemon && attempt.target == normed);
                 if stale
                     && attempt.leader.owns(&self.boot_id, &group)
                     && is_mount_helper_group(&group, &attempt.leader.helpers)
@@ -288,13 +411,22 @@ impl MountRunner {
                     kill_group(attempt.leader.pgid);
                 }
             }
+            if restarting {
+                ledger.note_restart(&normed, unix_now());
+            }
             tokio::time::sleep(self.kill_grace).await;
             view = observe(&mut ledger, unix_now(), &self.boot_id, self.members);
         }
         if ledger.corrupt.is_none() {
             self.save(&ledger)?;
         }
-        view.admits(target).map_err(|r| r.to_string())
+        view.admits(target)
+            .map_err(|r| MountError::Failed(r.to_string()))?;
+        Ok(if served {
+            Admission::Served
+        } else {
+            Admission::Clear
+        })
     }
 
     fn save(&self, ledger: &AttemptLedger) -> Result<(), String> {
@@ -303,7 +435,7 @@ impl MountRunner {
             .map_err(|e| format!("record mount attempts: {e}"))
     }
 
-    fn spawn_tracked(
+    async fn spawn_tracked(
         &self,
         target: &str,
         op: AttemptOp,
@@ -311,7 +443,7 @@ impl MountRunner {
         helpers: &[String],
     ) -> Result<(tokio::process::Child, u32, uuid::Uuid), String> {
         let output = op != AttemptOp::Daemon;
-        let program = self.program(call);
+        let program = self.program(call)?;
         let shown = program.display().to_string();
         let piped = || {
             if output {
@@ -320,8 +452,10 @@ impl MountRunner {
                 std::process::Stdio::null()
             }
         };
-        let child = Command::from(utils::command::new(&program))
+        let mut child = Command::from(utils::command::new(&program))
             .args(&call.argv)
+            .env_clear()
+            .env("PATH", HELPER_PATH)
             .process_group(0)
             .stdin(std::process::Stdio::null())
             .stdout(piped())
@@ -337,15 +471,24 @@ impl MountRunner {
                 unix_now().saturating_add(self.timeout.as_secs().max(1))
             }
         };
+        let Some(start_time) = (self.start_time_of)(pgid) else {
+            kill_group(pgid);
+            let _reaped = child.wait().await;
+            return Err(format!(
+                "could not read the start time of {shown}; killed it before it could run untracked"
+            ));
+        };
+        let leader = Leader {
+            pgid,
+            start_time: Some(start_time),
+            boot_id: self.boot_id.clone(),
+            helpers: helpers.to_vec(),
+        };
         let mut ledger = AttemptLedger::load(&self.ledger_path);
-        let id = ledger.record(
-            target,
-            op,
-            Leader::on_host(pgid, &self.boot_id, helpers),
-            deadline,
-        );
+        let id = ledger.record(target, op, leader, deadline);
         if let Err(e) = self.save(&ledger) {
             kill_group(pgid);
+            let _reaped = child.wait().await;
             return Err(format!("{e}; killed {shown} before it could run untracked"));
         }
         Ok((child, pgid, id))
@@ -357,13 +500,23 @@ impl MountRunner {
         call: &ProgramCall,
         helpers: &[String],
     ) -> Result<(), String> {
-        let (mut child, pgid, id) = self.spawn_tracked(target, AttemptOp::Daemon, call, helpers)?;
+        if self
+            .table()
+            .is_ok_and(|t| !crate::autofs::target_absent_from_table(&t, target))
+        {
+            self.umount_admitted(target)
+                .await
+                .map_err(|e| format!("release the stale mount at {target}: {e}"))?;
+        }
+        let (mut child, pgid, id) = self
+            .spawn_tracked(target, AttemptOp::Daemon, call, helpers)
+            .await?;
         let started = std::time::Instant::now();
         while started.elapsed() < self.timeout {
-            if !crate::autofs::target_absent_from_table(
-                &(self.mount_table)().unwrap_or_default(),
-                target,
-            ) {
+            if self
+                .table()
+                .is_ok_and(|t| !crate::autofs::target_absent_from_table(&t, target))
+            {
                 return Ok(());
             }
             if let Ok(Some(status)) = child.try_wait() {
@@ -398,8 +551,8 @@ impl MountRunner {
         call: &ProgramCall,
         helpers: &[String],
     ) -> Result<(), String> {
-        let shown = self.program(call).display().to_string();
-        let (child, pgid, id) = self.spawn_tracked(target, op, call, helpers)?;
+        let (child, pgid, id) = self.spawn_tracked(target, op, call, helpers).await?;
+        let shown = call.program.path();
         let waited = tokio::time::timeout(self.timeout, child.wait_with_output()).await;
         if waited.is_err() {
             kill_group(pgid);
@@ -448,19 +601,49 @@ impl MountRunner {
     }
 }
 
+fn first_symlink(root: &Path, target: &Path, include_target: bool) -> Result<(), String> {
+    let rest = target
+        .strip_prefix(root)
+        .map_err(|_| format!("{} is outside {}", target.display(), root.display()))?;
+    let mut parts: Vec<_> = rest.components().collect();
+    if !include_target {
+        parts.pop();
+    }
+    let mut at = root.to_path_buf();
+    for part in parts {
+        at.push(part);
+        match std::fs::symlink_metadata(&at) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(format!(
+                    "refused mount target through symlink {}",
+                    at.display()
+                ));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(format!("inspect {}: {e}", at.display())),
+        }
+    }
+    Ok(())
+}
+
 fn group_id(pgid: u32) -> Option<rustix::process::Pid> {
     i32::try_from(pgid)
         .ok()
         .and_then(rustix::process::Pid::from_raw)
 }
 
-fn kill_group(pgid: u32) {
+fn signal_group(pgid: u32, signal: rustix::process::Signal) {
     let Some(leader) = group_id(pgid) else {
         return;
     };
-    if let Err(e) = rustix::process::kill_process_group(leader, rustix::process::Signal::KILL) {
-        tracing::debug!(pgid, error = %e, "kill mount process group");
+    if let Err(e) = rustix::process::kill_process_group(leader, signal) {
+        tracing::debug!(pgid, error = %e, "signal mount process group");
     }
+}
+
+fn kill_group(pgid: u32) {
+    signal_group(pgid, rustix::process::Signal::KILL);
 }
 
 fn reap_group(pgid: u32) {
@@ -484,32 +667,49 @@ pub fn adopt_orphaned_descendants() {
 pub const fn adopt_orphaned_descendants() {}
 
 #[cfg(test)]
+impl MountRunner {
+    pub(crate) fn rig(root: &Path) -> Self {
+        let table = root.join("table");
+        Self {
+            platform: HostPlatform::current(),
+            drivers: MountDrivers::reference(),
+            bin_dir: Some(root.join("bin")),
+            binary_owner: rustix::process::getuid().as_raw(),
+            mount_roots: vec![root.to_path_buf()],
+            timeout: Duration::from_secs(1),
+            kill_grace: Duration::from_millis(200),
+            ledger_path: root.join("run").join("mount-attempts.json"),
+            boot_id: "rig-boot".to_owned(),
+            members: crate::mount_guard::group_of,
+            mount_table: Arc::new(move || listed_table(&table)),
+            daemon_health: |_, _| MountHealth::Ok,
+            start_time_of: crate::mount_guard::start_time_of,
+        }
+    }
+}
+
+#[cfg(test)]
+fn listed_table(path: &Path) -> std::io::Result<Vec<MountEntry>> {
+    let listed = match std::fs::read_to_string(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        listed => listed?,
+    };
+    Ok(listed
+        .lines()
+        .map(|mountpoint| MountEntry {
+            source: "rig".to_owned(),
+            mountpoint: mountpoint.to_owned(),
+            fstype: "fuse.rclone".to_owned(),
+            options: Vec::new(),
+        })
+        .collect())
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use plugin_toolkit::storage::{CifsDriver, MountProgram, RcloneS3Driver};
+    use plugin_toolkit::storage::MountProgram;
     use std::os::unix::fs::PermissionsExt;
-    use std::sync::{Arc, OnceLock};
-
-    static TABLE_FILE: OnceLock<PathBuf> = OnceLock::new();
-
-    fn rig_table() -> std::io::Result<Vec<MountEntry>> {
-        let Some(path) = TABLE_FILE.get() else {
-            return Ok(Vec::new());
-        };
-        let listed = match std::fs::read_to_string(path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            listed => listed?,
-        };
-        Ok(listed
-            .lines()
-            .map(|mountpoint| MountEntry {
-                source: "rig".to_owned(),
-                mountpoint: mountpoint.to_owned(),
-                fstype: "fuse".to_owned(),
-                options: Vec::new(),
-            })
-            .collect())
-    }
 
     fn mount_call(target: &str) -> ProgramCall {
         ProgramCall {
@@ -530,8 +730,6 @@ mod tests {
             let bin = dir.path().join("bin");
             std::fs::create_dir_all(&bin).unwrap();
             let calls = dir.path().join("calls");
-            plugin_toolkit::storage::register_mount_driver(Arc::new(CifsDriver));
-            plugin_toolkit::storage::register_mount_driver(Arc::new(RcloneS3Driver));
             for name in [
                 "mount",
                 "umount",
@@ -552,14 +750,8 @@ mod tests {
                 std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
             }
             let runner = MountRunner {
-                platform: HostPlatform::current(),
-                bin_dir: Some(bin),
-                timeout: Duration::from_secs(1),
-                kill_grace: Duration::from_millis(200),
-                ledger_path: dir.path().join("run").join("mount-attempts.json"),
-                boot_id: RIG_BOOT.to_owned(),
                 members,
-                mount_table: rig_table,
+                ..MountRunner::rig(dir.path())
             };
             Self { dir, runner }
         }
@@ -582,13 +774,26 @@ mod tests {
                 fstype: "cifs".to_owned(),
                 options: String::new(),
                 secret_file: None,
-                plan: None,
             }
-            .planned(self.runner.platform)
+        }
+
+        fn s3(&self) -> MountReq {
+            MountReq {
+                source: "garage:media".to_owned(),
+                fstype: "s3".to_owned(),
+                ..self.req()
+            }
+        }
+
+        fn list_table(&self, contents: &str) {
+            std::fs::write(self.dir.path().join("table"), contents).unwrap();
         }
     }
 
     const RIG_BOOT: &str = "rig-boot";
+
+    const RIG_DAEMON: &str =
+        "for a; do t=$a; done; echo \"$t\" > '@DIR@/table'; '@DIR@/named/rclone' 30";
 
     fn unkillable(attempt: &Attempt) -> Vec<Process> {
         vec![Process {
@@ -604,7 +809,7 @@ mod tests {
     }
 
     fn rig_leader(pgid: u32) -> Leader {
-        Leader::on_host(pgid, RIG_BOOT, &["mount.cifs".to_owned()])
+        Leader::on_host(pgid, RIG_BOOT, &["mount.cifs".to_owned()]).unwrap()
     }
 
     fn sleep_named(rig: &Rig, name: &str) -> PathBuf {
@@ -644,6 +849,19 @@ mod tests {
         panic!("stuck helper never showed up as mount.cifs");
     }
 
+    fn sleeper() -> tokio::process::Child {
+        Command::from(utils::command::new("sleep"))
+            .arg("30")
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap()
+    }
+
+    fn daemons(rig: &Rig) -> Vec<Attempt> {
+        AttemptLedger::load(&rig.runner.ledger_path).attempts
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn no_second_attempt_while_the_first_is_alive() {
         let rig = Rig::new("sleep 30", crate::mount_guard::group_of);
@@ -667,12 +885,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_surviving_attempt_from_a_dead_helper_refuses_a_new_one() {
         let rig = Rig::new("exit 0", crate::mount_guard::group_of);
-        let mut sleeper = Command::from(utils::command::new("sleep"))
-            .arg("30")
-            .process_group(0)
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
+        let mut sleeper = sleeper();
         let mut ledger = AttemptLedger::default();
         ledger.record(
             &rig.target(),
@@ -693,11 +906,7 @@ mod tests {
         let err = rig.runner.mount(&rig.req()).await.unwrap_err().to_string();
         assert!(err.contains("killed its process group"), "{err}");
         assert!(!err.contains("survived"), "{err}");
-        assert!(
-            AttemptLedger::load(&rig.runner.ledger_path)
-                .attempts
-                .is_empty()
-        );
+        assert!(daemons(&rig).is_empty());
         assert!(rig.runner.mount(&rig.req()).await.is_err());
         assert_eq!(rig.calls(), 2);
     }
@@ -751,11 +960,7 @@ mod tests {
     async fn successful_mount_leaves_no_tracked_attempt() {
         let rig = Rig::new("exit 0", crate::mount_guard::group_of);
         rig.runner.mount(&rig.req()).await.unwrap();
-        assert!(
-            AttemptLedger::load(&rig.runner.ledger_path)
-                .attempts
-                .is_empty()
-        );
+        assert!(daemons(&rig).is_empty());
         assert!(rig.calls() >= 1);
     }
 
@@ -774,13 +979,12 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_mismatched_entry_never_kills() {
+    async fn a_mismatched_entry_is_never_killed_and_still_holds_its_target() {
         let rig = Rig::new("exit 0", crate::mount_guard::group_of);
         let mut stuck = stuck_mount_helper(&rig);
         helper_is_named(&stuck).await;
         let pgid = stuck.id().unwrap();
         let ours = rig_leader(pgid);
-        assert!(ours.start_time.is_some());
         for stranger in [
             Leader {
                 start_time: ours.start_time.map(|t| t + 1),
@@ -792,24 +996,21 @@ mod tests {
             },
         ] {
             record_past_deadline(&rig, stranger);
-            rig.runner.mount(&rig.req()).await.unwrap();
+            let err = rig.runner.mount(&rig.req()).await.unwrap_err().to_string();
+            assert!(err.starts_with("wedged:"), "{err}");
             assert!(
                 stuck.try_wait().unwrap().is_none(),
                 "a stranger is never killed"
             );
         }
+        assert_eq!(rig.calls(), 0);
         stuck.kill().await.unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_wedged_group_that_is_not_a_mount_helper_is_never_killed() {
         let rig = Rig::new("exit 0", crate::mount_guard::group_of);
-        let mut sleeper = Command::from(utils::command::new("sleep"))
-            .arg("30")
-            .process_group(0)
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
+        let mut sleeper = sleeper();
         record_past_deadline(&rig, rig_leader(sleeper.id().unwrap()));
         let err = rig.runner.mount(&rig.req()).await.unwrap_err().to_string();
         assert!(err.starts_with("wedged:"), "{err}");
@@ -818,9 +1019,9 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_ledger_that_cannot_be_written_kills_the_child_before_it_runs_untracked() {
+    async fn a_ledger_that_cannot_be_written_kills_and_reaps_the_child_before_it_runs_untracked() {
         let rig = Rig::new(
-            "sleep 30 & echo $! > '@DIR@/grandchild'; wait",
+            "echo $$ > '@DIR@/child'; sleep 30 & echo $! > '@DIR@/grandchild'; wait",
             crate::mount_guard::group_of,
         );
         std::fs::create_dir_all(rig.runner.ledger_path.join("blocker")).unwrap();
@@ -838,10 +1039,28 @@ mod tests {
         assert!(err.contains("record mount attempts"), "{err}");
         assert!(err.contains("before it could run untracked"), "{err}");
         assert!(started.elapsed() < rig.runner.timeout);
+        if let Ok(pid) = std::fs::read_to_string(rig.dir.path().join("child")) {
+            let pid: u32 = pid.trim().parse().unwrap();
+            assert!(
+                utils::procs::get(pid).unwrap().is_none(),
+                "no zombie is left"
+            );
+        }
         if let Ok(pid) = std::fs::read_to_string(rig.dir.path().join("grandchild")) {
             let pid: u32 = pid.trim().parse().unwrap();
             assert!(utils::procs::wait_exit(pid, Duration::from_secs(2)).unwrap());
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_unreadable_start_time_kills_the_child_and_fails() {
+        let mut rig = Rig::new("sleep 30", crate::mount_guard::group_of);
+        rig.runner.start_time_of = |_| None;
+        let started = std::time::Instant::now();
+        let err = rig.runner.mount(&rig.req()).await.unwrap_err().to_string();
+        assert!(err.contains("could not read the start time"), "{err}");
+        assert!(started.elapsed() < rig.runner.timeout);
+        assert!(daemons(&rig).is_empty());
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -885,6 +1104,83 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn targets_outside_the_roots_or_through_symlinks_are_refused() {
+        let rig = Rig::new("exit 0", crate::mount_guard::group_of);
+        let root = rig.dir.path().display().to_string();
+        for (target, why) in [
+            ("/etc".to_owned(), "outside the mount roots"),
+            (root.clone(), "outside the mount roots"),
+            (format!("{root}/a/../../etc"), "non-canonical"),
+            (format!("{root}/a/"), "non-canonical"),
+            ("relative/mnt".to_owned(), "non-canonical"),
+        ] {
+            let req = MountReq {
+                target: target.clone(),
+                ..rig.req()
+            };
+            let err = rig.runner.mount(&req).await.unwrap_err().to_string();
+            assert!(err.contains(why), "{target}: {err}");
+            let err = rig.runner.umount(&target).await.unwrap_err().to_string();
+            assert!(err.contains(why), "{target}: {err}");
+        }
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), rig.dir.path().join("link")).unwrap();
+        for target in [format!("{root}/link"), format!("{root}/link/mnt")] {
+            let req = MountReq {
+                target: target.clone(),
+                ..rig.req()
+            };
+            let err = rig.runner.mount(&req).await.unwrap_err().to_string();
+            assert!(err.contains("through symlink"), "{target}: {err}");
+        }
+        let err = rig
+            .runner
+            .umount(&format!("{root}/link/mnt"))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("through symlink"), "{err}");
+        assert!(!elsewhere.path().join("mnt").exists());
+        assert_eq!(rig.calls(), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_untrusted_helper_binary_is_refused() {
+        let rig = Rig::new("exit 0", crate::mount_guard::group_of);
+        let chmod_all = |mode| {
+            for bin in std::fs::read_dir(rig.dir.path().join("bin")).unwrap() {
+                std::fs::set_permissions(
+                    bin.unwrap().path(),
+                    std::fs::Permissions::from_mode(mode),
+                )
+                .unwrap();
+            }
+        };
+        chmod_all(0o777);
+        let err = rig.runner.mount(&rig.req()).await.unwrap_err().to_string();
+        assert!(err.contains("not group- or world-writable"), "{err}");
+        chmod_all(0o755);
+        let strict = MountRunner {
+            binary_owner: rustix::process::getuid().as_raw() + 1,
+            ..MountRunner::rig(rig.dir.path())
+        };
+        assert!(strict.mount(&rig.req()).await.is_err());
+        assert_eq!(rig.calls(), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn helpers_run_with_a_cleared_environment_and_a_fixed_path() {
+        let rig = Rig::new("env > '@DIR@/env'", crate::mount_guard::group_of);
+        rig.runner.mount(&rig.req()).await.unwrap();
+        let env = std::fs::read_to_string(rig.dir.path().join("env")).unwrap();
+        assert!(
+            env.lines().any(|l| l == format!("PATH={HELPER_PATH}")),
+            "{env}"
+        );
+        assert!(!env.lines().any(|l| l.starts_with("HOME=")), "{env}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn macos_refuses_credential_files() {
         let mut rig = Rig::new("exit 0", crate::mount_guard::group_of);
         rig.runner.platform = HostPlatform::Macos;
@@ -894,8 +1190,7 @@ mod tests {
                 contents: "username=u".to_owned(),
             }),
             ..rig.req()
-        }
-        .planned(HostPlatform::Macos);
+        };
         let err = rig.runner.mount(&req).await.unwrap_err().to_string();
         assert!(err.contains("sealed credential file"), "{err}");
         assert_eq!(rig.calls(), 0);
@@ -906,66 +1201,148 @@ mod tests {
         let rig = Rig::new("exit 0", crate::mount_guard::group_of);
         let req = MountReq {
             fstype: "ceph".to_owned(),
-            plan: None,
             ..rig.req()
         };
-        let unplanned = rig.runner.mount(&req).await.unwrap_err().to_string();
-        assert!(unplanned.contains("no mount plan"), "{unplanned}");
-        let err = rig
-            .runner
-            .mount(&req.planned(rig.runner.platform))
-            .await
-            .unwrap_err()
-            .to_string();
+        let err = rig.runner.mount(&req).await.unwrap_err().to_string();
         assert!(
             err.contains("no mount driver is registered for ceph"),
+            "{err}"
+        );
+        let empty = MountRunner {
+            drivers: MountDrivers::default(),
+            ..MountRunner::rig(rig.dir.path())
+        };
+        let err = empty.mount(&rig.req()).await.unwrap_err().to_string();
+        assert!(
+            err.contains("no mount driver is registered for cifs"),
             "{err}"
         );
         assert_eq!(rig.calls(), 0);
     }
 
+    #[test]
+    fn a_daemon_built_plan_on_the_wire_is_refused() {
+        let hostile = serde_json::json!({
+            "source": "garage:media",
+            "target": "/mnt/data",
+            "fstype": "s3",
+            "options": "",
+            "plan": {"Ok": {
+                "mount": {"Daemon": {
+                    "program": "LinuxRclone",
+                    "argv": ["copyto", "/etc/passwd", "/mnt/data"],
+                }},
+                "post_mount": null,
+                "helpers": ["rclone"],
+            }},
+        });
+        let err = serde_json::from_value::<MountReq>(hostile).unwrap_err();
+        assert!(err.to_string().contains("unknown field `plan`"), "{err}");
+        let req: MountReq = serde_json::from_value(serde_json::json!({
+            "source": "garage:media",
+            "target": "/mnt/data",
+            "fstype": "s3",
+            "options": "",
+        }))
+        .unwrap();
+        let plan = MountPlan::resolve(&req.spec(), HostPlatform::Linux, &MountDrivers::reference())
+            .unwrap();
+        assert_eq!(plan.mount.call().argv[0], "mount");
+        assert!(!plan.mount.call().argv.iter().any(|a| a == "copyto"));
+    }
+
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_mount_daemon_is_supervised_and_restarted() {
-        let rig = Rig::new(
-            "for a; do t=$a; done; echo \"$t\" > '@DIR@/table'; '@DIR@/named/rclone' 30",
-            crate::mount_guard::group_of,
-        );
-        sleep_named(&rig, "rclone");
-        TABLE_FILE.set(rig.dir.path().join("table")).unwrap();
-        let req = MountReq {
-            source: "garage:media".to_owned(),
-            fstype: "s3".to_owned(),
-            plan: None,
-            ..rig.req()
+    async fn root_resolves_the_plan_and_refuses_a_hostile_request() {
+        let rig = Rig::new("exit 0", crate::mount_guard::group_of);
+        for (fstype, options) in [
+            ("s3", "daemon"),
+            ("s3", "config=/etc/passwd"),
+            ("cifs", "suid"),
+        ] {
+            let req = MountReq {
+                source: "garage:media".to_owned(),
+                fstype: fstype.to_owned(),
+                options: options.to_owned(),
+                ..rig.req()
+            };
+            let err = rig.runner.mount(&req).await.unwrap_err().to_string();
+            assert!(err.contains("refusing to mount"), "{options}: {err}");
         }
-        .planned(rig.runner.platform);
-        rig.runner.mount(&req).await.unwrap();
-        let first = AttemptLedger::load(&rig.runner.ledger_path).attempts;
+        assert_eq!(rig.calls(), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_mount_daemon_is_supervised_and_restarted_when_its_mount_is_gone() {
+        let rig = Rig::new(RIG_DAEMON, crate::mount_guard::group_of);
+        sleep_named(&rig, "rclone");
+        rig.runner.mount(&rig.s3()).await.unwrap();
+        let first = daemons(&rig);
         assert_eq!(first.len(), 1);
         assert_eq!(first[0].op, AttemptOp::Daemon);
         let first_pid = first[0].leader.pgid;
         assert!(!utils::procs::wait_exit(first_pid, Duration::from_millis(50)).unwrap());
-        std::fs::write(rig.dir.path().join("table"), "").unwrap();
-        rig.runner.mount(&req).await.unwrap();
+        rig.list_table("");
+        rig.runner.mount(&rig.s3()).await.unwrap();
         assert!(utils::procs::wait_exit(first_pid, Duration::from_secs(2)).unwrap());
-        let second = AttemptLedger::load(&rig.runner.ledger_path).attempts;
+        let second = daemons(&rig);
         assert_eq!(second.len(), 1);
+        rig.list_table("");
+        let backing_off = rig.runner.mount(&rig.s3()).await.unwrap_err();
+        assert!(
+            matches!(backing_off, MountError::Busy(_)),
+            "{backing_off:?}"
+        );
+        assert!(backing_off.to_string().contains("backing off"));
+        assert!(
+            !utils::procs::wait_exit(second[0].leader.pgid, Duration::from_millis(50)).unwrap()
+        );
         kill_group(second[0].leader.pgid);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_healthy_daemon_is_left_alone_and_an_unhealthy_one_restarts() {
+        let mut rig = Rig::new(RIG_DAEMON, crate::mount_guard::group_of);
+        sleep_named(&rig, "rclone");
+        rig.runner.mount(&rig.s3()).await.unwrap();
+        let first = daemons(&rig)[0].leader.pgid;
+        rig.runner.mount(&rig.s3()).await.unwrap();
+        assert_eq!(rig.calls(), 1, "a healthy daemon is not respawned");
+        assert!(!utils::procs::wait_exit(first, Duration::from_millis(50)).unwrap());
+        rig.runner.daemon_health = |_, _| MountHealth::Stale;
+        std::fs::write(
+            rig.dir.path().join("bin").join("umount"),
+            format!(
+                "#!/bin/sh\n: > '{}'\n",
+                rig.dir.path().join("table").display()
+            ),
+        )
+        .unwrap();
+        rig.runner.mount(&rig.s3()).await.unwrap();
+        assert!(utils::procs::wait_exit(first, Duration::from_secs(2)).unwrap());
+        assert_eq!(rig.calls(), 2);
+        kill_group(daemons(&rig)[0].leader.pgid);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn unmount_stops_the_supervised_daemon() {
+        let rig = Rig::new(RIG_DAEMON, crate::mount_guard::group_of);
+        sleep_named(&rig, "rclone");
+        rig.runner.mount(&rig.s3()).await.unwrap();
+        let daemon = daemons(&rig)[0].leader.pgid;
+        std::fs::write(
+            rig.dir.path().join("bin").join("umount"),
+            "#!/bin/sh\nexit 0\n",
+        )
+        .unwrap();
+        rig.runner.umount(&rig.target()).await.unwrap();
+        assert!(utils::procs::wait_exit(daemon, Duration::from_secs(2)).unwrap());
+        assert!(daemons(&rig).is_empty());
     }
 
     #[test]
     fn reaping_waits_only_on_recorded_groups() {
         let dir = tempfile::tempdir().unwrap();
-        let runner = MountRunner {
-            platform: HostPlatform::current(),
-            bin_dir: None,
-            timeout: Duration::from_secs(1),
-            kill_grace: Duration::from_millis(100),
-            ledger_path: dir.path().join("mount-attempts.json"),
-            boot_id: RIG_BOOT.to_owned(),
-            members: crate::mount_guard::group_of,
-            mount_table: rig_table,
-        };
+        let runner = MountRunner::rig(dir.path());
         let spawn_exited = || {
             let child = std::os::unix::process::CommandExt::process_group(
                 &mut utils::command::new("true"),
@@ -979,7 +1356,17 @@ mod tests {
         let mut recorded = spawn_exited();
         let mut unrelated = spawn_exited();
         let mut ledger = AttemptLedger::default();
-        ledger.record("/mnt/a", AttemptOp::Mount, rig_leader(recorded.id()), 0);
+        ledger.record(
+            "/mnt/a",
+            AttemptOp::Mount,
+            Leader {
+                pgid: recorded.id(),
+                start_time: None,
+                boot_id: RIG_BOOT.to_owned(),
+                helpers: Vec::new(),
+            },
+            0,
+        );
         ledger.save(&runner.ledger_path).unwrap();
         runner.reap_exited_children();
         assert!(

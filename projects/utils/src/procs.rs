@@ -69,9 +69,12 @@ pub fn wait_exit(pid: u32, within: Duration) -> io::Result<bool> {
     platform::wait_exit(pid, within)
 }
 
-#[must_use]
-pub fn boot_id() -> String {
-    platform::boot_id()
+pub fn boot_id() -> io::Result<String> {
+    let id = platform::boot_id()?;
+    if id.is_empty() {
+        return Err(io::Error::other("the host reported an empty boot id"));
+    }
+    Ok(id)
 }
 
 pub fn group_members(pgid: u32) -> io::Result<Vec<u32>> {
@@ -158,8 +161,12 @@ mod platform {
         })
     }
 
-    pub(super) fn boot_id() -> String {
-        System::boot_time().to_string()
+    pub(super) fn boot_id() -> io::Result<String> {
+        use sysctl::Sysctl;
+        sysctl::Ctl::new("kern.bootsessionuuid")
+            .and_then(|ctl| ctl.value_string())
+            .map(|id| id.trim().to_owned())
+            .map_err(io::Error::other)
     }
 
     const fn state_of(status: sysinfo::ProcessStatus) -> Option<char> {
@@ -307,10 +314,8 @@ mod platform {
         }))
     }
 
-    pub(super) fn boot_id() -> String {
-        std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
-            .map(|raw| raw.trim().to_owned())
-            .unwrap_or_default()
+    pub(super) fn boot_id() -> io::Result<String> {
+        std::fs::read_to_string("/proc/sys/kernel/random/boot_id").map(|raw| raw.trim().to_owned())
     }
 
     pub(super) fn fill(p: &mut Process, _: &mut Scratch) {
@@ -536,7 +541,8 @@ mod tests {
     fn own_process_reports_a_stable_start_time_and_the_host_a_boot_id() {
         assert!(me().start_time.is_some());
         assert_eq!(me().start_time, me().start_time);
-        assert!(!boot_id().is_empty());
-        assert_eq!(boot_id(), boot_id());
+        let id = boot_id().unwrap();
+        assert!(!id.is_empty());
+        assert_eq!(boot_id().unwrap(), id);
     }
 }

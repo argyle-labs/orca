@@ -445,6 +445,7 @@ pub async fn run_privileged(op: &PrivilegedOp) -> PrivilegedResult {
 }
 
 pub async fn execute_privileged(op: PrivilegedOp) -> PrivilegedResult {
+    plugin_toolkit::storage::install_reference_drivers();
     match op {
         PrivilegedOp::Apply { writes, init, .. } => apply_writes(&writes, init).await,
         PrivilegedOp::Unmount { targets } => {
@@ -1954,7 +1955,6 @@ mod tests {
                 fstype: "nfs4".into(),
                 options: "vers=4.2,hard".into(),
                 secret_file: None,
-                plan: None,
             }],
             keep_secret_files: Vec::new(),
         };
@@ -2023,7 +2023,6 @@ mod tests {
                     path: "/etc/orca/secret-files/mnt_media.secret".into(),
                     contents: "username=svc\npassword=p\n".into(),
                 }),
-                plan: None,
             }],
             keep_secret_files: vec!["/etc/orca/secret-files/mnt_media.secret".into()],
         };
@@ -2090,23 +2089,13 @@ mod tests {
             fstype: "cifs".into(),
             options: String::new(),
             secret_file: None,
-            plan: None,
         }
     }
 
     #[tokio::test]
     async fn mounts_past_the_apply_budget_are_deferred_not_failed() {
         let tmp = tempfile::tempdir().unwrap();
-        let runner = crate::mount_exec::MountRunner {
-            platform: crate::mount_guard::HostPlatform::current(),
-            bin_dir: Some(tmp.path().join("bin")),
-            timeout: Duration::from_secs(1),
-            kill_grace: Duration::from_millis(100),
-            ledger_path: tmp.path().join("mount-attempts.json"),
-            boot_id: "b".to_owned(),
-            members: crate::mount_guard::group_of,
-            mount_table,
-        };
+        let runner = crate::mount_exec::MountRunner::rig(tmp.path());
         let res = mount_all(
             &Ok(runner),
             &[mount_req("/mnt/a"), mount_req("/mnt/b")],
@@ -2213,7 +2202,6 @@ mod tests {
                     path: "/etc/orca/secret-files/../../shadow".into(),
                     contents: "username=x\npassword=y\n".into(),
                 }),
-                plan: None,
             }],
             keep_secret_files: Vec::new(),
         };

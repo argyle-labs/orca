@@ -478,6 +478,7 @@ pub async fn run_daemon(port: u16, config: Arc<contract::config::Config>) -> Res
     install_panic_hook();
     dispatch::init()?;
     system::init()?;
+    plugin_toolkit::storage::install_reference_drivers();
     verify_pending_restart();
 
     let ports = db::ports::current();

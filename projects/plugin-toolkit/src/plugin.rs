@@ -201,6 +201,28 @@ impl Plugin {
     }
 
     #[must_use]
+    pub fn mount_table<P>(mut self, provider: P) -> Self
+    where
+        P: crate::storage::mount_table::MountTableProvider + 'static,
+    {
+        let prefix = format!("mount_table.__backend.{}", provider.name());
+        self.defs.push(crate::backend_def::mount_table_backend_def(
+            provider.name(),
+            &prefix,
+        ));
+        self.dispatchers
+            .push(Box::new(move |tool: &str, args: JsonRpcValue| {
+                let op = tool
+                    .strip_prefix(&prefix)
+                    .and_then(|r| r.strip_prefix('.'))?;
+                Some(crate::storage::mount_table::dispatch_op(
+                    &provider, op, args,
+                ))
+            }));
+        self
+    }
+
+    #[must_use]
     pub fn topology<C>(mut self, collector: C) -> Self
     where
         C: contract::topology::TopologyCollector + 'static,

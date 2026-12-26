@@ -1,3 +1,4 @@
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 use std::time::Duration;
 
 use schemars::JsonSchema;
@@ -67,27 +68,111 @@ impl MountHealth {
     }
 }
 
-pub fn mount_table() -> std::io::Result<Vec<MountEntry>> {
-    #[cfg(target_os = "linux")]
-    {
-        let raw = std::fs::read_to_string("/proc/mounts")?;
-        Ok(parse_linux_proc_mounts(&raw))
+pub trait MountTableProvider: Send + Sync {
+    fn name(&self) -> &str;
+
+    fn mount_table(&self) -> Result<Vec<MountEntry>, String>;
+}
+
+static PROVIDERS: LazyLock<RwLock<Vec<Arc<dyn MountTableProvider>>>> =
+    LazyLock::new(|| RwLock::new(Vec::new()));
+
+pub fn register_mount_table_provider(provider: Arc<dyn MountTableProvider>) {
+    let mut g = PROVIDERS.write().unwrap_or_else(PoisonError::into_inner);
+    let name = provider.name().to_owned();
+    if let Some(slot) = g.iter_mut().find(|p| p.name() == name) {
+        *slot = provider;
+    } else {
+        g.push(provider);
     }
-    #[cfg(target_os = "macos")]
-    {
-        let out = utils::command::new("/sbin/mount").output()?;
-        if !out.status.success() {
-            return Err(std::io::Error::other(format!(
-                "/sbin/mount exited {}: {}",
-                out.status,
-                String::from_utf8_lossy(&out.stderr).trim()
-            )));
+}
+
+pub fn deregister_mount_table_provider(name: &str) -> bool {
+    let mut g = PROVIDERS.write().unwrap_or_else(PoisonError::into_inner);
+    let before = g.len();
+    g.retain(|p| p.name() != name);
+    before != g.len()
+}
+
+fn provided_mount_table() -> std::io::Result<Vec<MountEntry>> {
+    let providers = PROVIDERS
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let mut failures = Vec::new();
+    for provider in providers {
+        match provider.mount_table() {
+            Ok(entries) => return Ok(entries),
+            Err(e) => failures.push(format!("{}: {e}", provider.name())),
         }
-        Ok(parse_macos_mount(&String::from_utf8_lossy(&out.stdout)))
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        Ok(Vec::new())
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        if failures.is_empty() {
+            NO_MOUNT_TABLE_PROVIDER.to_owned()
+        } else {
+            format!("{NO_MOUNT_TABLE_PROVIDER} ({})", failures.join("; "))
+        },
+    ))
+}
+
+pub const NO_MOUNT_TABLE_PROVIDER: &str = "no mount table provider answered on this host";
+
+pub fn mount_table() -> std::io::Result<Vec<MountEntry>> {
+    host_mount_table().or_else(|_| provided_mount_table())
+}
+
+#[cfg(target_os = "linux")]
+fn host_mount_table() -> std::io::Result<Vec<MountEntry>> {
+    let raw = std::fs::read_to_string("/proc/self/mountinfo")?;
+    Ok(parse_linux_mountinfo(&raw))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn host_mount_table() -> std::io::Result<Vec<MountEntry>> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+pub const MOUNT_TABLE_OP: &str = "mount_table";
+
+pub fn dispatch_op(
+    provider: &dyn MountTableProvider,
+    op: &str,
+    _args: utils::json::JsonRpcValue,
+) -> Result<utils::json::JsonRpcValue, utils::json::JsonRpcValue> {
+    match op {
+        MOUNT_TABLE_OP => {
+            let entries = provider.mount_table().map_err(utils::op_wire::op_failed)?;
+            utils::op_wire::encode_reply(&entries)
+        }
+        other => Err(utils::op_wire::op_error(format!(
+            "unknown mount_table op: {other}"
+        ))),
+    }
+}
+
+#[cfg(feature = "in-process")]
+pub fn register_from_def(name: String, invoke: crate::InvokeThunk) {
+    register_mount_table_provider(Arc::new(MountTableProxy { name, invoke }));
+}
+
+#[cfg(feature = "in-process")]
+struct MountTableProxy {
+    name: String,
+    invoke: crate::InvokeThunk,
+}
+
+#[cfg(feature = "in-process")]
+impl MountTableProvider for MountTableProxy {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn mount_table(&self) -> Result<Vec<MountEntry>, String> {
+        let call = utils::invocation_scope::capture("mount_table", &self.name);
+        let out =
+            (self.invoke)(MOUNT_TABLE_OP, "{}".to_owned(), call).map_err(|e| e.to_string())?;
+        serde_json::from_str(&out).map_err(|e| format!("decode `{MOUNT_TABLE_OP}` result: {e}"))
     }
 }
 
@@ -103,38 +188,27 @@ pub fn mount_table_of(fstypes: &[&str]) -> std::io::Result<Vec<MountEntry>> {
 }
 
 #[must_use]
-pub fn parse_linux_proc_mounts(raw: &str) -> Vec<MountEntry> {
+pub fn parse_linux_mountinfo(raw: &str) -> Vec<MountEntry> {
     raw.lines()
         .filter_map(|line| {
-            let mut parts = line.split_whitespace();
-            let source = parts.next()?;
-            let mountpoint = parts.next()?;
-            let fstype = parts.next()?;
-            let opts = parts.next().unwrap_or("");
+            let (head, tail) = line.split_once(" - ")?;
+            let mut head = head.split_whitespace();
+            let mountpoint = head.nth(4)?;
+            let mount_opts = head.next()?;
+            let mut tail = tail.split_whitespace();
+            let fstype = tail.next()?;
+            let source = tail.next()?;
+            let super_opts = tail.next().unwrap_or("");
+            let mut options: Vec<String> = Vec::new();
+            for opt in mount_opts.split(',').chain(super_opts.split(',')) {
+                if !opt.is_empty() && !options.iter().any(|o| o == opt) {
+                    options.push(opt.to_owned());
+                }
+            }
             Some(MountEntry {
                 source: unescape_octal(source),
                 mountpoint: unescape_octal(mountpoint),
                 fstype: fstype.to_owned(),
-                options: opts.split(',').map(ToOwned::to_owned).collect(),
-            })
-        })
-        .collect()
-}
-
-#[must_use]
-pub fn parse_macos_mount(raw: &str) -> Vec<MountEntry> {
-    raw.lines()
-        .filter_map(|line| {
-            let (source, rest) = line.split_once(" on ")?;
-            let (mountpoint, opts) = rest.split_once(" (")?;
-            let opts = opts.trim_end_matches(')');
-            let mut parts = opts.split(',').map(str::trim);
-            let fstype = parts.next()?.to_owned();
-            let options: Vec<String> = parts.map(ToOwned::to_owned).collect();
-            Some(MountEntry {
-                source: source.to_owned(),
-                mountpoint: mountpoint.to_owned(),
-                fstype,
                 options,
             })
         })
@@ -173,9 +247,7 @@ fn unescape_octal(s: &str) -> String {
 fn probes_in_flight() -> std::sync::MutexGuard<'static, std::collections::BTreeSet<String>> {
     static IN_FLIGHT: std::sync::Mutex<std::collections::BTreeSet<String>> =
         std::sync::Mutex::new(std::collections::BTreeSet::new());
-    IN_FLIGHT
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    IN_FLIGHT.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[must_use]
@@ -361,50 +433,76 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_linux_proc_mounts_normalizes_rows() {
+    fn parse_linux_mountinfo_normalizes_rows() {
         let raw = "\
-192.0.2.10:/srv/pool/data /mnt/pool/data nfs4 rw,vers=4.2 0 0
-//srv/public /mnt/public cifs ro,relatime 0 0
-/dev/sda1 / ext4 rw 0 0
+36 25 0:32 / /mnt/pool/data rw,nosuid,relatime shared:1 - nfs4 192.0.2.10:/srv/pool/data rw,vers=4.2
+37 25 0:33 / /mnt/public ro,relatime - cifs //srv/public ro,vers=3.0
+22 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw
+38 25 0:34 / /mnt/has\\040space rw - nfs4 srv:/x rw
 malformed
 ";
-        let m = parse_linux_proc_mounts(raw);
-        assert_eq!(m.len(), 3);
+        let m = parse_linux_mountinfo(raw);
+        assert_eq!(m.len(), 4);
         assert_eq!(m[0].fstype, "nfs4");
         assert_eq!(m[0].mountpoint, "/mnt/pool/data");
-        assert!(m[0].options.contains(&"vers=4.2".to_owned()));
+        assert_eq!(m[0].source, "192.0.2.10:/srv/pool/data");
+        assert_eq!(m[0].options, ["rw", "nosuid", "relatime", "vers=4.2"]);
         assert_eq!(m[1].source, "//srv/public");
+        assert_eq!(m[3].mountpoint, "/mnt/has space");
+    }
+
+    struct Fixed(Result<Vec<MountEntry>, String>);
+
+    impl MountTableProvider for Fixed {
+        fn name(&self) -> &'static str {
+            "fixed"
+        }
+
+        fn mount_table(&self) -> Result<Vec<MountEntry>, String> {
+            self.0.clone()
+        }
+    }
+
+    fn entry(mountpoint: &str) -> MountEntry {
+        MountEntry {
+            source: "//srv/public".to_owned(),
+            mountpoint: mountpoint.to_owned(),
+            fstype: "smbfs".to_owned(),
+            options: vec!["nodev".to_owned()],
+        }
     }
 
     #[test]
-    fn parse_linux_unescapes_spaces() {
-        let raw = "srv:/x /mnt/has\\040space nfs4 rw 0 0\n";
-        let m = parse_linux_proc_mounts(raw);
-        assert_eq!(m[0].mountpoint, "/mnt/has space");
-    }
-
-    #[test]
-    fn parse_macos_mount_normalizes_rows() {
-        let raw = "\
-//user@srv/public on /Volumes/public (smbfs, nodev, nosuid, mounted by user)
-/dev/disk1s1 on / (apfs, local, journaled)
-10.0.0.5:/export on /Volumes/nfs (nfs)
-no parens line
-";
-        let m = parse_macos_mount(raw);
-        assert_eq!(m.len(), 3);
-        assert_eq!(m[0].fstype, "smbfs");
-        assert_eq!(m[0].source, "//user@srv/public");
-        assert_eq!(m[0].mountpoint, "/Volumes/public");
-        assert!(m[0].options.contains(&"nodev".to_owned()));
-        assert_eq!(m[1].fstype, "apfs");
-        assert_eq!(m[2].fstype, "nfs");
+    fn provided_mount_table_fails_closed_until_a_provider_answers() {
+        deregister_mount_table_provider("fixed");
+        let err = provided_mount_table().unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::Unsupported);
+        assert!(err.to_string().contains(NO_MOUNT_TABLE_PROVIDER));
+        register_mount_table_provider(Arc::new(Fixed(Err("getmntinfo failed".to_owned()))));
+        assert!(
+            provided_mount_table()
+                .unwrap_err()
+                .to_string()
+                .contains("fixed: getmntinfo failed")
+        );
+        register_mount_table_provider(Arc::new(Fixed(Ok(vec![entry("/Volumes/public")]))));
+        assert_eq!(provided_mount_table().unwrap(), [entry("/Volumes/public")]);
+        let reply = dispatch_op(
+            &Fixed(Ok(vec![entry("/Volumes/x")])),
+            MOUNT_TABLE_OP,
+            serde_json::json!({}),
+        )
+        .unwrap();
+        let decoded: Vec<MountEntry> = serde_json::from_value(reply).unwrap();
+        assert_eq!(decoded, [entry("/Volumes/x")]);
+        assert!(dispatch_op(&Fixed(Ok(Vec::new())), "other", serde_json::json!({})).is_err());
+        assert!(deregister_mount_table_provider("fixed"));
     }
 
     #[test]
     fn fstype_filter_restricts() {
-        let raw = "a:/x /mnt/x nfs4 rw 0 0\n//b/y /mnt/y cifs rw 0 0\n/dev/z / ext4 rw 0 0\n";
-        let all = parse_linux_proc_mounts(raw);
+        let raw = "1 0 0:1 / /mnt/x rw - nfs4 a:/x rw\n2 0 0:2 / /mnt/y rw - cifs //b/y rw\n3 0 8:1 / / rw - ext4 /dev/z rw\n";
+        let all = parse_linux_mountinfo(raw);
         let net = all
             .into_iter()
             .filter(|m| ["nfs4", "cifs"].contains(&m.fstype.as_str()))

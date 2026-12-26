@@ -4,7 +4,7 @@ use crate::mount_guard::{self, GuardView, HostPlatform};
 use crate::mount_managers::{self, OtherManager};
 use crate::source_election::{self, Election};
 use crate::{mounts, replication, shares};
-use contract::Remedy;
+use contract::{ManualSteps, Remedy};
 use notifications::dismissable::{RaiseInput, Severity, State};
 use plugin_toolkit::route::Route;
 use plugin_toolkit::storage::{
@@ -552,9 +552,7 @@ pub fn mount_req(
         fstype: d.fstype.clone(),
         options: d.options.clone(),
         secret_file,
-        plan: None,
     }
-    .planned(HostPlatform::current())
 }
 
 async fn resolve_secret_file(d: &DesiredMount) -> Option<crate::mount_exec::SecretFile> {
@@ -1550,6 +1548,7 @@ struct Holds {
     guard: GuardView,
     foreign: BTreeMap<String, Vec<OtherManager>>,
     platform: HostPlatform,
+    unreadable_table: Option<String>,
 }
 
 impl Holds {
@@ -1564,11 +1563,18 @@ impl Holds {
             ),
             foreign: foreign_targets(desired, &sources),
             platform,
+            unreadable_table: plugin_toolkit::storage::mount_table()
+                .err()
+                .map(|e| e.to_string()),
         }
     }
 
+    fn paused(&self) -> bool {
+        self.guard.paused() || self.unreadable_table.is_some()
+    }
+
     fn holds(&self, target: &str) -> bool {
-        self.guard.paused() || self.guard.is_wedged(target) || self.foreign.contains_key(target)
+        self.paused() || self.guard.is_wedged(target) || self.foreign.contains_key(target)
     }
 
     fn split(&self, declared: Vec<DesiredMount>) -> (HashSet<String>, Vec<DesiredMount>) {
@@ -1600,6 +1606,28 @@ struct HoldProblem {
 
 const PAUSED_KEY: &str = "remediation:converge:paused";
 
+const MOUNT_TABLE_KEY: &str = "remediation:converge:mount-table";
+
+fn unreadable_table_remedy(why: &str) -> Remedy {
+    Remedy::new(
+        "storage.mount.table_unreadable",
+        "Mount convergence is paused: the mount table is unreadable",
+    )
+    .cause(format!(
+        "orca cannot read this host's mount table ({why}), so it cannot tell what is mounted and \
+         makes no mount or unmount attempts until it can."
+    ))
+    .action(
+        ManualSteps::new("no mount table provider answered on this host")
+            .step(
+                "Install or update the host plugin",
+                "The plugin for this platform supplies the mount table; on macOS that is walrus.",
+            )
+            .verify("orca stops reporting this problem once a provider answers")
+            .warning("orca never applies this plan on its own"),
+    )
+}
+
 fn wedged_key(target: &str) -> String {
     format!("remediation:converge:wedged:{target}")
 }
@@ -1619,6 +1647,14 @@ fn hold_problems(holds: &Holds, desired_targets: &HashSet<String>) -> Vec<HoldPr
             .paused()
             .then(|| mount_guard::paused_remedy(&holds.guard, holds.platform)),
     }];
+    out.push(HoldProblem {
+        key: MOUNT_TABLE_KEY.to_owned(),
+        severity: Severity::Critical,
+        remedy: holds
+            .unreadable_table
+            .as_deref()
+            .map(unreadable_table_remedy),
+    });
     for t in targets {
         out.push(HoldProblem {
             key: wedged_key(t),
@@ -1705,7 +1741,7 @@ async fn tick(counters: &Counters, state_dir: Option<&Path>) -> anyhow::Result<(
     let desired_targets: HashSet<String> = declared.iter().map(|d| d.target.clone()).collect();
     let holds = Holds::observe(&declared);
     report_holds(&holds, &desired_targets);
-    if holds.guard.paused() {
+    if holds.paused() {
         return Ok(());
     }
     let (held, desired) = holds.split(declared);
@@ -2643,7 +2679,6 @@ mod tests {
             fstype: "nfs4".into(),
             options: String::new(),
             secret_file: None,
-            plan: None,
         };
         let reqs = vec![req("/mnt/a/", "nas:/a"), req("/mnt/b", "nas:/b")];
         let mut ledger = Ledger::new();
@@ -4313,7 +4348,31 @@ mod tests {
                 })
                 .collect(),
             platform: HostPlatform::Linux,
+            unreadable_table: None,
         }
+    }
+
+    #[test]
+    fn an_unreadable_mount_table_holds_every_target_with_a_remedy() {
+        let targets: HashSet<String> = ["/Volumes/data"].map(str::to_owned).into();
+        let mut holds = holds_with(&[], &[]);
+        assert!(!holds.paused());
+        holds.unreadable_table = Some(plugin_toolkit::storage::NO_MOUNT_TABLE_PROVIDER.to_owned());
+        assert!(holds.paused() && holds.holds("/Volumes/data"));
+        let problems = hold_problems(&holds, &targets);
+        assert!(raised(&problems).contains(&(MOUNT_TABLE_KEY, "storage.mount.table_unreadable")));
+        let remedy = problems
+            .iter()
+            .find(|p| p.key == MOUNT_TABLE_KEY)
+            .and_then(|p| p.remedy.as_ref())
+            .unwrap();
+        assert!(remedy_body(remedy).contains("walrus"));
+        holds.unreadable_table = None;
+        assert!(
+            hold_problems(&holds, &targets)
+                .iter()
+                .any(|p| p.key == MOUNT_TABLE_KEY && p.remedy.is_none())
+        );
     }
 
     fn raised(problems: &[HoldProblem]) -> Vec<(&str, &str)> {

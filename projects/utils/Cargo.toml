@@ -38,6 +38,7 @@ rustix = { workspace = true, features = ["fs", "process"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 sysinfo = { workspace = true }
 nix = { workspace = true, features = ["event"] }
+sysctl = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { workspace = true, features = ["thread", "param", "event"] }
