@@ -10,6 +10,19 @@ pub struct Process {
     pub name: String,
     pub args: Vec<String>,
     pub cpu_time: Option<Duration>,
+    pub state: Option<char>,
+}
+
+impl Process {
+    #[must_use]
+    pub fn is_uninterruptible(&self) -> bool {
+        self.state == Some('D')
+    }
+
+    #[must_use]
+    pub const fn has_exited(&self) -> bool {
+        matches!(self.state, Some('Z' | 'X'))
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -56,10 +69,13 @@ pub fn wait_exit(pid: u32, within: Duration) -> io::Result<bool> {
 }
 
 pub fn group_members(pgid: u32) -> io::Result<Vec<u32>> {
-    Ok(list(&Filter::default())?
+    Ok(group(pgid)?.into_iter().map(|p| p.pid).collect())
+}
+
+pub fn group(pgid: u32) -> io::Result<Vec<Process>> {
+    Ok(platform::heads()?
         .into_iter()
-        .map(|p| p.pid)
-        .filter(|&pid| pgid_of(pid) == Some(pgid))
+        .filter(|p| pgid_of(p.pid) == Some(pgid))
         .collect())
 }
 
@@ -131,7 +147,24 @@ mod platform {
             name: p.name().to_string_lossy().into_owned(),
             args: Vec::new(),
             cpu_time: None,
+            state: state_of(p.status()),
         })
+    }
+
+    const fn state_of(status: sysinfo::ProcessStatus) -> Option<char> {
+        use sysinfo::ProcessStatus as S;
+        match status {
+            S::Run => Some('R'),
+            S::Sleep => Some('S'),
+            S::Idle => Some('I'),
+            S::Stop | S::Tracing => Some('T'),
+            S::Zombie => Some('Z'),
+            S::Dead => Some('X'),
+            S::UninterruptibleDiskSleep => Some('D'),
+            S::Wakekill | S::Waking | S::Parked | S::LockBlocked | S::Suspended | S::Unknown(_) => {
+                None
+            }
+        }
     }
 
     pub(super) fn fill(p: &mut Process, scratch: &mut Scratch) {
@@ -249,7 +282,7 @@ mod platform {
             return Ok(None);
         }
         let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"))?;
-        let (name, parent_pid, ticks) = parse_stat(&stat).ok_or_else(|| bad("stat"))?;
+        let (name, state, parent_pid, ticks) = parse_stat(&stat).ok_or_else(|| bad("stat"))?;
         let uid = status_field(&status, "Uid:").ok_or_else(|| bad("status"))?;
         Ok(Some(Process {
             pid,
@@ -258,10 +291,14 @@ mod platform {
             name,
             args: Vec::new(),
             cpu_time: Some(ticks_to_duration(ticks)),
+            state: Some(state),
         }))
     }
 
     pub(super) fn fill(p: &mut Process, _: &mut Scratch) {
+        if p.is_uninterruptible() {
+            return;
+        }
         p.args = std::fs::read(format!("/proc/{}/cmdline", p.pid))
             .map(|raw| parse_cmdline(&raw))
             .unwrap_or_default();
@@ -289,15 +326,16 @@ mod platform {
             .ok()
     }
 
-    pub(super) fn parse_stat(stat: &str) -> Option<(String, u32, u64)> {
+    pub(super) fn parse_stat(stat: &str) -> Option<(String, char, u32, u64)> {
         let open = stat.find('(')?;
         let close = stat.rfind(')')?;
         let name = stat.get(open + 1..close)?.to_owned();
         let fields: Vec<&str> = stat.get(close + 1..)?.split_whitespace().collect();
+        let state = fields.first()?.chars().next()?;
         let ppid = fields.get(1)?.parse().ok()?;
         let utime: u64 = fields.get(11)?.parse().ok()?;
         let stime: u64 = fields.get(12)?.parse().ok()?;
-        Some((name, ppid, utime + stime))
+        Some((name, state, ppid, utime + stime))
     }
 
     fn ticks_to_duration(ticks: u64) -> Duration {
@@ -437,6 +475,23 @@ mod tests {
     #[test]
     fn stat_parses_comm_with_parens() {
         let stat = "42 (a) b) S 7 0 0 0 0 0 0 0 0 0 30 12 0 0";
-        assert_eq!(platform::parse_stat(stat).unwrap(), ("a) b".into(), 7, 42));
+        assert_eq!(
+            platform::parse_stat(stat).unwrap(),
+            ("a) b".into(), 'S', 7, 42)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stat_reports_uninterruptible_state() {
+        let stat = "9 (mount.cifs) D 1 0 0 0 0 0 0 0 0 0 0 0 0 0";
+        assert_eq!(platform::parse_stat(stat).unwrap().1, 'D');
+    }
+
+    #[test]
+    fn own_process_reports_a_live_state() {
+        let p = me();
+        assert!(p.state.is_some_and(|s| s != 'Z'), "{:?}", p.state);
+        assert!(!p.has_exited());
     }
 }

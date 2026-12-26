@@ -1,7 +1,10 @@
 use crate::autofs::{self, PrivilegedOp, run_privileged};
 use crate::mount_exec::MountReq;
+use crate::mount_guard::{self, GuardView, HostPlatform};
+use crate::mount_managers::{self, OtherManager};
 use crate::source_election::{self, Election};
 use crate::{mounts, replication, shares};
+use contract::Remedy;
 use notifications::dismissable::{RaiseInput, Severity, State};
 use plugin_toolkit::route::Route;
 use plugin_toolkit::storage::{
@@ -24,6 +27,7 @@ pub const PROBE_TIMEOUT_SECS: u64 = 5;
 pub const CONFIRM_TICKS: u32 = 2;
 
 const MOUNTFAIL_BACKOFF_TICKS: u32 = 5;
+const MOUNTFAIL_BACKOFF_CAP_TICKS: u32 = 60;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DesiredMount {
@@ -228,6 +232,7 @@ fn should_swap(d: &DesiredMount, sig: &FailoverSignal) -> bool {
 fn keep_stale_counter_key(key: &str, desired: &[DesiredMount]) -> bool {
     key.starts_with("failover:")
         || key.starts_with("mountfail:")
+        || key.starts_with("mountfails:")
         || desired.iter().any(|d| d.target == key)
 }
 
@@ -749,16 +754,33 @@ fn backed_off_sources(c: &HashMap<String, u32>, d: &DesiredMount) -> HashSet<Str
         .collect()
 }
 
+fn mountfails_key(target: &str, source: &str) -> String {
+    format!("mountfails:{target}|{source}")
+}
+
+fn backoff_ticks(failures: u32, jitter: u64) -> u32 {
+    let doublings = failures.saturating_sub(1).min(16);
+    let base = MOUNTFAIL_BACKOFF_TICKS
+        .saturating_mul(1 << doublings)
+        .min(MOUNTFAIL_BACKOFF_CAP_TICKS);
+    let spread = u64::from(base / 4 + 1);
+    base + u32::try_from(jitter % spread).unwrap_or(0)
+}
+
 fn tick_mountfail_backoff(c: &mut HashMap<String, u32>, desired: &[DesiredMount]) {
     c.retain(|k, n| {
-        let Some(rest) = k.strip_prefix("mountfail:") else {
-            return true;
+        let (rest, ticking) = match (k.strip_prefix("mountfail:"), k.strip_prefix("mountfails:")) {
+            (Some(rest), _) => (rest, true),
+            (None, Some(rest)) => (rest, false),
+            (None, None) => return true,
         };
         let target = rest.split_once('|').map_or(rest, |(t, _)| t);
         if !desired.iter().any(|d| d.target == target) {
             return false;
         }
-        *n = n.saturating_sub(1);
+        if ticking {
+            *n = n.saturating_sub(1);
+        }
         *n > 0
     });
 }
@@ -767,15 +789,25 @@ fn record_mount_outcomes(
     c: &mut HashMap<String, u32>,
     attempted: &[(String, String)],
     changed: &[String],
+    jitter: u64,
 ) {
     for (target, source) in attempted {
         let key = mountfail_key(target, source);
+        let fails = mountfails_key(target, source);
         if changed.contains(target) {
             c.remove(&key);
+            c.remove(&fails);
         } else {
-            c.insert(key, MOUNTFAIL_BACKOFF_TICKS);
+            let failures = c.get(&fails).copied().unwrap_or(0).saturating_add(1);
+            c.insert(fails, failures);
+            c.insert(key, backoff_ticks(failures, jitter));
         }
     }
+}
+
+fn backoff_jitter() -> u64 {
+    use std::hash::BuildHasher;
+    std::collections::hash_map::RandomState::new().hash_one(std::time::SystemTime::now())
 }
 
 fn elected_source(election: &Election) -> Option<String> {
@@ -1012,6 +1044,12 @@ impl Elections {
             self.timeout,
         )
         .await
+    }
+
+    fn all_backed_off(&self, d: &DesiredMount) -> bool {
+        self.backed_off
+            .get(&d.target)
+            .is_some_and(|off| !d.sources.is_empty() && d.sources.iter().all(|s| off.contains(s)))
     }
 
     async fn source_for(&self, d: &DesiredMount) -> Option<String> {
@@ -1293,6 +1331,10 @@ async fn split_actions(
         let Some(d) = planning.by_target.get(target.as_str()).copied() else {
             continue;
         };
+        if planning.elections.all_backed_off(d) {
+            debug!("[converge] {target}: every source is backing off after failed mounts; holding");
+            continue;
+        }
         let Some(src) = planning.elections.source_for(d).await else {
             warn!(
                 "[converge] {target} has NO live source ({} ordered sources down); leaving unmounted",
@@ -1356,7 +1398,7 @@ async fn run_mounts(
     .await;
     record_mounted_sources(ledger, &source_by_target, &r.changed);
     let mut outcomes = lock_counters(counters)?;
-    record_mount_outcomes(&mut outcomes, &attempted, &r.changed);
+    record_mount_outcomes(&mut outcomes, &attempted, &r.changed, backoff_jitter());
     drop(outcomes);
     for t in &r.changed {
         info!("[converge] mounted {t}");
@@ -1477,10 +1519,143 @@ async fn failover_and_drift(
     Ok((failover, drift))
 }
 
+struct Holds {
+    guard: GuardView,
+    foreign: BTreeMap<String, Vec<OtherManager>>,
+    platform: HostPlatform,
+}
+
+impl Holds {
+    fn observe(desired: &[DesiredMount]) -> Self {
+        let platform = HostPlatform::current();
+        let targets: Vec<&str> = desired.iter().map(|d| d.target.as_str()).collect();
+        let sources = mount_managers::scan_host(&targets, platform);
+        Self {
+            guard: mount_guard::host_view(
+                &mount_guard::host_ledger_path(),
+                mount_guard::unix_now(),
+            ),
+            foreign: foreign_targets(desired, &sources),
+            platform,
+        }
+    }
+
+    fn holds(&self, target: &str) -> bool {
+        self.guard.paused() || self.guard.is_wedged(target) || self.foreign.contains_key(target)
+    }
+}
+
+fn foreign_targets(
+    desired: &[DesiredMount],
+    sources: &mount_managers::ManagerSources,
+) -> BTreeMap<String, Vec<OtherManager>> {
+    desired
+        .iter()
+        .filter_map(|d| {
+            let managers = mount_managers::other_managers(&d.target, sources);
+            (!managers.is_empty()).then(|| (d.target.clone(), managers))
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone)]
+struct HoldProblem {
+    key: String,
+    severity: Severity,
+    remedy: Option<Remedy>,
+}
+
+const PAUSED_KEY: &str = "remediation:converge:paused";
+
+fn wedged_key(target: &str) -> String {
+    format!("remediation:converge:wedged:{target}")
+}
+
+fn other_manager_key(target: &str) -> String {
+    format!("remediation:converge:other-manager:{target}")
+}
+
+fn hold_problems(holds: &Holds, desired_targets: &HashSet<String>) -> Vec<HoldProblem> {
+    let mut targets: Vec<&String> = desired_targets.iter().collect();
+    targets.sort_unstable();
+    let mut out = vec![HoldProblem {
+        key: PAUSED_KEY.to_owned(),
+        severity: Severity::Critical,
+        remedy: holds
+            .guard
+            .paused()
+            .then(|| mount_guard::paused_remedy(&holds.guard, holds.platform)),
+    }];
+    for t in targets {
+        out.push(HoldProblem {
+            key: wedged_key(t),
+            severity: Severity::Critical,
+            remedy: holds
+                .guard
+                .wedged
+                .get(t.trim_end_matches('/'))
+                .map(|stuck| mount_guard::wedged_remedy(t, stuck, holds.platform)),
+        });
+        out.push(HoldProblem {
+            key: other_manager_key(t),
+            severity: Severity::Error,
+            remedy: holds
+                .foreign
+                .get(t)
+                .map(|managers| mount_managers::other_manager_remedy(t, managers)),
+        });
+    }
+    out
+}
+
+fn report_holds(holds: &Holds, desired_targets: &HashSet<String>) {
+    for problem in hold_problems(holds, desired_targets) {
+        match problem.remedy {
+            Some(remedy) => {
+                warn!(
+                    "[converge] {}: {}",
+                    remedy.title,
+                    remedy.cause.as_deref().unwrap_or_default()
+                );
+                raise_remedy(problem.key, problem.severity, &remedy);
+            }
+            None => resolve_notification(&problem.key),
+        }
+    }
+}
+
+fn remedy_body(remedy: &Remedy) -> String {
+    let mut body = remedy.cause.clone().unwrap_or_default();
+    for action in &remedy.actions {
+        body.push_str("\n\n");
+        body.push_str(&action.to_string());
+    }
+    body
+}
+
+fn raise_remedy(key: String, severity: Severity, remedy: &Remedy) {
+    raise_notification(
+        key,
+        severity,
+        true,
+        remedy.title.clone(),
+        remedy_body(remedy),
+    );
+}
+
 async fn tick(counters: &Counters, state_dir: Option<&Path>) -> anyhow::Result<()> {
     let this_host = host_identity::machine_id();
-    let desired = desired_for_host(this_host)?;
-    let desired_targets: HashSet<String> = desired.iter().map(|d| d.target.clone()).collect();
+    let declared = desired_for_host(this_host)?;
+    let desired_targets: HashSet<String> = declared.iter().map(|d| d.target.clone()).collect();
+    let holds = Holds::observe(&declared);
+    report_holds(&holds, &desired_targets);
+    if holds.guard.paused() {
+        return Ok(());
+    }
+    let desired: Vec<DesiredMount> = declared
+        .into_iter()
+        .filter(|d| !holds.holds(&d.target))
+        .collect();
     let secret_files = resolve_secret_files(&desired).await;
     let secret_keep = secret_file_keep(&desired, &secret_files);
     let timeout = Duration::from_secs(PROBE_TIMEOUT_SECS);
@@ -1488,7 +1663,8 @@ async fn tick(counters: &Counters, state_dir: Option<&Path>) -> anyhow::Result<(
     let mut ledger = load_ledger(state_dir);
     let active_by_norm = table.active_by_norm();
     warn_stacked_owned(&table.count_by_target, &ledger);
-    let orphan_unmounts = release_orphans(&mut ledger, &desired_targets, &active_by_norm);
+    let mut orphan_unmounts = release_orphans(&mut ledger, &desired_targets, &active_by_norm);
+    orphan_unmounts.retain(|t| holds.guard.admits(t).is_ok());
 
     let (presence, confirmed_stale) = probe_confirmed_presence(counters, &desired, timeout).await?;
 
@@ -3983,7 +4159,7 @@ mod tests {
             ..d("/mnt/data")
         };
         let mut c = HashMap::new();
-        record_mount_outcomes(&mut c, &[("/mnt/data".into(), "a:/x".into())], &[]);
+        record_mount_outcomes(&mut c, &[("/mnt/data".into(), "a:/x".into())], &[], 0);
         let skip = backed_off_sources(&c, &dm);
         let order: Vec<_> = candidate_order(&dm.sources, &skip)
             .into_iter()
@@ -4002,7 +4178,7 @@ mod tests {
             ..d("/mnt/data")
         };
         let mut c = HashMap::new();
-        record_mount_outcomes(&mut c, &[("/mnt/data".into(), "a:/x".into())], &[]);
+        record_mount_outcomes(&mut c, &[("/mnt/data".into(), "a:/x".into())], &[], 0);
         for _ in 0..MOUNTFAIL_BACKOFF_TICKS - 1 {
             tick_mountfail_backoff(&mut c, std::slice::from_ref(&dm));
             assert!(!backed_off_sources(&c, &dm).is_empty());
@@ -4011,20 +4187,161 @@ mod tests {
         assert!(backed_off_sources(&c, &dm).is_empty());
         assert_eq!(candidate_order(&dm.sources, &HashSet::new())[0].1, "a:/x");
 
-        record_mount_outcomes(&mut c, &[("/mnt/data".into(), "a:/x".into())], &[]);
+        record_mount_outcomes(&mut c, &[("/mnt/data".into(), "a:/x".into())], &[], 0);
         record_mount_outcomes(
             &mut c,
             &[("/mnt/data".into(), "a:/x".into())],
             &["/mnt/data".into()],
+            0,
         );
         assert!(backed_off_sources(&c, &dm).is_empty());
         assert!(keep_stale_counter_key("mountfail:/mnt/data|a:/x", &[]));
     }
 
+    fn stuck(pid: u32) -> Vec<mount_guard::StuckChild> {
+        vec![mount_guard::StuckChild {
+            pid,
+            state: Some('D'),
+        }]
+    }
+
+    fn holds_with(wedged: &[&str], foreign: &[&str]) -> Holds {
+        Holds {
+            guard: GuardView {
+                running: BTreeMap::new(),
+                wedged: wedged.iter().map(|t| ((*t).to_owned(), stuck(9))).collect(),
+            },
+            foreign: foreign
+                .iter()
+                .map(|t| {
+                    (
+                        (*t).to_owned(),
+                        vec![OtherManager::Fstab {
+                            file: "/etc/fstab".to_owned(),
+                        }],
+                    )
+                })
+                .collect(),
+            platform: HostPlatform::Linux,
+        }
+    }
+
+    fn raised(problems: &[HoldProblem]) -> Vec<(&str, &str)> {
+        problems
+            .iter()
+            .filter_map(|p| p.remedy.as_ref().map(|r| (p.key.as_str(), r.id.as_str())))
+            .collect()
+    }
+
+    #[test]
+    fn wedged_and_foreign_targets_raise_problems_and_are_held() {
+        let targets: HashSet<String> = ["/mnt/backups", "/mnt/data", "/mnt/media"]
+            .map(str::to_owned)
+            .into();
+        let holds = holds_with(&["/mnt/backups"], &["/mnt/data"]);
+        let problems = hold_problems(&holds, &targets);
+        assert_eq!(
+            raised(&problems),
+            [
+                (
+                    "remediation:converge:wedged:/mnt/backups",
+                    "storage.mount.wedged"
+                ),
+                (
+                    "remediation:converge:other-manager:/mnt/data",
+                    "storage.mount.other_manager"
+                ),
+            ]
+        );
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.key == PAUSED_KEY && p.remedy.is_none())
+        );
+        assert!(holds.holds("/mnt/backups"));
+        assert!(holds.holds("/mnt/data"));
+        assert!(!holds.holds("/mnt/media"));
+        let body = remedy_body(problems.iter().find_map(|p| p.remedy.as_ref()).unwrap());
+        assert!(body.contains("Manual steps required"), "{body}");
+        assert!(body.contains("umount -l -- /mnt/backups"), "{body}");
+    }
+
+    #[test]
+    fn ceiling_raises_the_paused_problem_and_holds_everything() {
+        let targets: HashSet<String> = ["/mnt/media".to_owned()].into();
+        let holds = holds_with(&["/mnt/a", "/mnt/b", "/mnt/c"], &[]);
+        let problems = hold_problems(&holds, &targets);
+        assert_eq!(
+            raised(&problems),
+            [(PAUSED_KEY, "storage.mount.converge_paused")]
+        );
+        assert!(holds.holds("/mnt/media"));
+    }
+
+    #[test]
+    fn fstab_managed_target_is_refused() {
+        let sources = mount_managers::ManagerSources {
+            fstab: "//10.0.0.10/backups /mnt/backups cifs defaults 0 0\n".to_owned(),
+            ..mount_managers::ManagerSources::default()
+        };
+        let foreign = foreign_targets(&[d("/mnt/backups"), d("/mnt/data")], &sources);
+        assert_eq!(foreign.keys().collect::<Vec<_>>(), ["/mnt/backups"]);
+    }
+
+    #[test]
+    fn mount_backoff_grows_exponentially_with_capped_jitter() {
+        let dm = DesiredMount {
+            sources: vec!["a:/x".into()],
+            ..d("/mnt/data")
+        };
+        let mut c = HashMap::new();
+        let mut holds = Vec::new();
+        for _ in 0..8 {
+            record_mount_outcomes(&mut c, &[("/mnt/data".into(), "a:/x".into())], &[], 0);
+            holds.push(c[&mountfail_key("/mnt/data", "a:/x")]);
+        }
+        assert_eq!(holds, [5, 10, 20, 40, 60, 60, 60, 60]);
+        assert_eq!(backoff_ticks(1, 1), 6);
+        assert!((0..1000).all(|j| (60..=75).contains(&backoff_ticks(9, j))));
+        for _ in 0..59 {
+            tick_mountfail_backoff(&mut c, std::slice::from_ref(&dm));
+        }
+        assert!(!backed_off_sources(&c, &dm).is_empty());
+        tick_mountfail_backoff(&mut c, std::slice::from_ref(&dm));
+        assert!(backed_off_sources(&c, &dm).is_empty());
+        record_mount_outcomes(&mut c, &[("/mnt/data".into(), "a:/x".into())], &[], 0);
+        assert_eq!(c[&mountfail_key("/mnt/data", "a:/x")], 60);
+        record_mount_outcomes(
+            &mut c,
+            &[("/mnt/data".into(), "a:/x".into())],
+            &["/mnt/data".into()],
+            0,
+        );
+        assert!(c.is_empty());
+    }
+
+    #[test]
+    fn target_holds_while_every_source_backs_off() {
+        let dm = DesiredMount {
+            sources: vec!["a:/x".into(), "b:/x".into()],
+            ..d("/mnt/data")
+        };
+        let mut c = HashMap::new();
+        record_mount_outcomes(&mut c, &[("/mnt/data".into(), "a:/x".into())], &[], 0);
+        let elections = |c: &HashMap<String, u32>| Elections {
+            by_target: HashMap::new(),
+            backed_off: HashMap::from([("/mnt/data".to_owned(), backed_off_sources(c, &dm))]),
+            timeout: Duration::from_secs(1),
+        };
+        assert!(!elections(&c).all_backed_off(&dm));
+        record_mount_outcomes(&mut c, &[("/mnt/data".into(), "b:/x".into())], &[], 0);
+        assert!(elections(&c).all_backed_off(&dm));
+    }
+
     #[test]
     fn mountfail_backoff_is_dropped_for_a_removed_target() {
         let mut c = HashMap::new();
-        record_mount_outcomes(&mut c, &[("/mnt/gone".into(), "a:/x".into())], &[]);
+        record_mount_outcomes(&mut c, &[("/mnt/gone".into(), "a:/x".into())], &[], 0);
         tick_mountfail_backoff(&mut c, &[]);
         assert!(c.is_empty());
     }
