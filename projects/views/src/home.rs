@@ -76,7 +76,7 @@ fn step_text(step: &SignInStep, address: &[crate::model::Segment], username: &st
             out.push(word(" in a browser."));
         }
         SignInStep::OpenApp { app } => {
-            out.push(word(&format!("Open the {app} app, or a browser.")))
+            out.push(word(&format!("Open the {app} app, or a browser.")));
         }
         SignInStep::AddServer => {
             out.push(word("Add a server with the address "));
