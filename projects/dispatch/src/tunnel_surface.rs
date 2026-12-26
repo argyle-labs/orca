@@ -6,36 +6,15 @@
 use anyhow::Result;
 use serde_json::{Value, json};
 
+use crate::verb_meta::{mutation_schema, schema_value};
 use contract::tunnel::{self, PortAliasSetArgs, TunnelApply, TunnelQuery};
 
 pub const LIST_TOOL: &str = "tunnel.list";
 pub const APPLY_TOOL: &str = "tunnel.apply";
 pub const PORT_ALIAS_SET_TOOL: &str = "tunnel.port_alias_set";
 
-fn schema_value<T: schemars::JsonSchema>() -> Value {
-    let mut v: Value = serde_json::to_value(schemars::schema_for!(T))
-        .unwrap_or_else(|_| json!({ "type": "object" }));
-    if let Some(m) = v.as_object_mut() {
-        m.remove("$schema");
-        m.remove("title");
-    }
-    v
-}
-
-fn mutation_schema<T: schemars::JsonSchema>() -> Value {
-    let mut v = schema_value::<T>();
-    if let Some(props) = v.get_mut("properties").and_then(Value::as_object_mut) {
-        props.insert(
-            contract::plan::DRY_RUN_FIELD.into(),
-            json!({
-                "type": "boolean",
-                "default": false,
-                "description": "Describe the change without applying it: resolves the owning provider and changes nothing."
-            }),
-        );
-    }
-    v
-}
+const DRY_RUN_DESCRIPTION: &str =
+    "Describe the change without applying it: resolves the owning provider and changes nothing.";
 
 /// True iff `name` is one of the fixed tunnel ops.
 #[must_use]
@@ -71,12 +50,12 @@ pub fn tunnel_mcp_defs() -> Vec<Value> {
         json!({
             "name": APPLY_TOOL,
             "description": "Apply tunnel settings (local address, peer, DNS) to `tunnel_id` on the named provider.",
-            "inputSchema": mutation_schema::<TunnelApply>(),
+            "inputSchema": mutation_schema::<TunnelApply>(DRY_RUN_DESCRIPTION),
         }),
         json!({
             "name": PORT_ALIAS_SET_TOOL,
             "description": "Set a firewall port alias to an exact list of ports via the named provider.",
-            "inputSchema": mutation_schema::<PortAliasSetArgs>(),
+            "inputSchema": mutation_schema::<PortAliasSetArgs>(DRY_RUN_DESCRIPTION),
         }),
     ]
 }

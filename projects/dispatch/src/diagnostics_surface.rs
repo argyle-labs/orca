@@ -6,22 +6,13 @@
 use anyhow::Result;
 use serde_json::{Value, json};
 
+use crate::verb_meta::schema_value;
 use contract::diagnostics::{self, DiagnoseArgs, RepairArgs};
 
 /// Canonical MCP/REST tool names. The CLI exposes these as `orca diagnostics
 /// diagnose` / `orca diagnostics repair`.
 pub const DIAGNOSE_TOOL: &str = "diagnostics.diagnose";
 pub const REPAIR_TOOL: &str = "diagnostics.repair";
-
-fn schema_value<T: schemars::JsonSchema>() -> Value {
-    let mut v: Value = serde_json::to_value(schemars::schema_for!(T))
-        .unwrap_or_else(|_| json!({ "type": "object" }));
-    if let Some(m) = v.as_object_mut() {
-        m.remove("$schema");
-        m.remove("title");
-    }
-    v
-}
 
 /// True iff `name` is one of the fixed diagnostics ops.
 #[must_use]

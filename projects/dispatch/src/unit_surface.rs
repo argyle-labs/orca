@@ -7,6 +7,8 @@ use anyhow::Result;
 use serde_json::{Map, Value, json};
 use std::time::Duration;
 
+use crate::verb_meta::{schema_value, strip_meta};
+
 use contract::unit::{
     self, CreateArgs, DeleteArgs, DetailArgs, ListArgs, QueryArgs, UnitId, UpdateArgs, UpsertArgs,
     Verb, VerbArgs,
@@ -258,20 +260,8 @@ fn providers_for(kind: &str, verb: Verb, action: Option<&str>) -> Vec<String> {
 
 // ── Schema construction ─────────────────────────────────────────────────────────
 
-fn schema_value<T: schemars::JsonSchema>() -> Value {
-    strip_meta(schemars::schema_for!(T).into())
-}
-
 fn schema_to_value(s: &schemars::Schema) -> Value {
     strip_meta(serde_json::to_value(s).unwrap_or_else(|_| json!({ "type": "object" })))
-}
-
-fn strip_meta(mut v: Value) -> Value {
-    if let Some(m) = v.as_object_mut() {
-        m.remove("$schema");
-        m.remove("title");
-    }
-    v
 }
 
 fn target_schema(defs: &mut Map<String, Value>) -> Value {

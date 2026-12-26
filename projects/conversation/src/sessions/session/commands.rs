@@ -464,41 +464,14 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sessions::context::ProjectContext;
     use crate::sessions::log::SessionLog;
-    use crate::sessions::session::test_config;
-    use ::model::buffer_sink;
-    use std::sync::{Arc, Mutex};
-
-    /// Construct a Session wired to an in-memory buffer with a forced local
-    /// model (no network, no API key). `log` is forced to `None` so callers
-    /// start from a deterministic "logging inactive" baseline.
-    async fn test_session() -> (Session, Arc<Mutex<Vec<u8>>>, tempfile::TempDir) {
-        colored::control::set_override(false);
-        let tmp = tempfile::tempdir().unwrap();
-        let config = test_config(tmp.path());
-        let ctx = ProjectContext::default();
-        let (sink, buf) = buffer_sink();
-        let model = Model::LMStudio {
-            id: "test-model".into(),
-            url: String::new(),
-        };
-        let mut session = Session::new_with_output_and_model(config, ctx, sink, Some(model))
-            .await
-            .unwrap();
-        session.log = None;
-        (session, buf, tmp)
-    }
-
-    fn output(buf: &Arc<Mutex<Vec<u8>>>) -> String {
-        String::from_utf8(buf.lock().unwrap().clone()).unwrap()
-    }
+    use crate::sessions::session::{session_output, test_session};
 
     #[tokio::test]
     async fn unknown_command_reports_and_hints_help() {
         let (mut s, buf, _tmp) = test_session().await;
         s.handle_command("/bogus").await.unwrap();
-        let out = output(&buf);
+        let out = session_output(&buf);
         assert!(out.contains("unknown command: /bogus"));
         assert!(out.contains("type /help or help for commands"));
     }
@@ -510,7 +483,7 @@ mod tests {
         s.messages.push(Message::user("there"));
         s.handle_command("/clear").await.unwrap();
         assert!(s.messages.is_empty());
-        assert!(output(&buf).contains("context cleared."));
+        assert!(session_output(&buf).contains("context cleared."));
     }
 
     #[tokio::test]
@@ -518,7 +491,7 @@ mod tests {
         let (mut s, buf, _tmp) = test_session().await;
         s.ledger.record(300, 125);
         s.handle_command("/t").await.unwrap();
-        let out = output(&buf);
+        let out = session_output(&buf);
         // fmt_tokens renders the combined total; ledger format includes both.
         assert!(out.contains(&s.ledger.format()));
     }
@@ -528,14 +501,14 @@ mod tests {
         let (mut s, buf, _tmp) = test_session().await;
         s.system_prompt = "SYSTEM-MARKER-42".into();
         s.handle_command("/system").await.unwrap();
-        assert!(output(&buf).contains("SYSTEM-MARKER-42"));
+        assert!(session_output(&buf).contains("SYSTEM-MARKER-42"));
     }
 
     #[tokio::test]
     async fn agent_command_names_orca() {
         let (mut s, buf, _tmp) = test_session().await;
         s.handle_command("/agent").await.unwrap();
-        assert!(output(&buf).contains("Orca"));
+        assert!(session_output(&buf).contains("Orca"));
     }
 
     #[tokio::test]
@@ -544,17 +517,17 @@ mod tests {
         assert!(!s.narration);
         s.handle_command("/narration").await.unwrap();
         assert!(s.narration);
-        assert!(output(&buf).contains("narration: on"));
+        assert!(session_output(&buf).contains("narration: on"));
         s.handle_command("/narration").await.unwrap();
         assert!(!s.narration);
-        assert!(output(&buf).contains("narration: off"));
+        assert!(session_output(&buf).contains("narration: off"));
     }
 
     #[tokio::test]
     async fn flag_without_log_warns_inactive() {
         let (mut s, buf, _tmp) = test_session().await;
         s.handle_command("/flag something").await.unwrap();
-        assert!(output(&buf).contains("logging not active"));
+        assert!(session_output(&buf).contains("logging not active"));
     }
 
     #[tokio::test]
@@ -565,14 +538,14 @@ mod tests {
         s.log = Some(log);
         // No note argument → default note text is used.
         s.handle_command("/flag").await.unwrap();
-        assert!(output(&buf).contains("flagged: flagged as important"));
+        assert!(session_output(&buf).contains("flagged: flagged as important"));
     }
 
     #[tokio::test]
     async fn log_without_log_warns_inactive() {
         let (mut s, buf, _tmp) = test_session().await;
         s.handle_command("/log").await.unwrap();
-        assert!(output(&buf).contains("logging not active"));
+        assert!(session_output(&buf).contains("logging not active"));
     }
 
     #[tokio::test]
@@ -582,7 +555,7 @@ mod tests {
         let sid = log.session_id().to_owned();
         s.log = Some(log);
         s.handle_command("/log").await.unwrap();
-        let out = output(&buf);
+        let out = session_output(&buf);
         assert!(out.contains("session:"));
         assert!(out.contains(&sid));
         assert!(out.contains("file:"));
@@ -592,14 +565,14 @@ mod tests {
     async fn search_without_query_shows_usage() {
         let (mut s, buf, _tmp) = test_session().await;
         s.handle_command("/search").await.unwrap();
-        assert!(output(&buf).contains("usage: /search <query>"));
+        assert!(session_output(&buf).contains("usage: /search <query>"));
     }
 
     #[tokio::test]
     async fn search_empty_logs_reports_no_matches() {
         let (mut s, buf, _tmp) = test_session().await;
         s.handle_command("/search needle").await.unwrap();
-        assert!(output(&buf).contains("no matches for 'needle'"));
+        assert!(session_output(&buf).contains("no matches for 'needle'"));
     }
 
     #[tokio::test]
@@ -612,21 +585,21 @@ mod tests {
         drop(std::fs::remove_dir_all(&sessions_dir));
         std::fs::create_dir_all(&sessions_dir).unwrap();
         s.handle_command("/sessions").await.unwrap();
-        assert!(output(&buf).contains("no sessions found"));
+        assert!(session_output(&buf).contains("no sessions found"));
     }
 
     #[tokio::test]
     async fn recall_without_arg_shows_usage() {
         let (mut s, buf, _tmp) = test_session().await;
         s.handle_command("/recall").await.unwrap();
-        assert!(output(&buf).contains("usage: /recall"));
+        assert!(session_output(&buf).contains("usage: /recall"));
     }
 
     #[tokio::test]
     async fn escalate_without_arg_shows_usage() {
         let (mut s, buf, _tmp) = test_session().await;
         s.handle_command("/escalate").await.unwrap();
-        assert!(output(&buf).contains("usage: /escalate <question>"));
+        assert!(session_output(&buf).contains("usage: /escalate <question>"));
     }
 
     #[tokio::test]
@@ -644,35 +617,35 @@ mod tests {
     async fn bg_without_arg_shows_usage() {
         let (mut s, buf, _tmp) = test_session().await;
         s.handle_command("/bg").await.unwrap();
-        assert!(output(&buf).contains("usage: /bg <prompt>"));
+        assert!(session_output(&buf).contains("usage: /bg <prompt>"));
     }
 
     #[tokio::test]
     async fn jobs_with_none_reports_empty() {
         let (mut s, buf, _tmp) = test_session().await;
         s.handle_command("/jobs").await.unwrap();
-        assert!(output(&buf).contains("no background jobs."));
+        assert!(session_output(&buf).contains("no background jobs."));
     }
 
     #[tokio::test]
     async fn output_without_arg_shows_usage() {
         let (mut s, buf, _tmp) = test_session().await;
         s.handle_command("/output").await.unwrap();
-        assert!(output(&buf).contains("usage: /output <job_id>"));
+        assert!(session_output(&buf).contains("usage: /output <job_id>"));
     }
 
     #[tokio::test]
     async fn output_non_numeric_shows_usage_example() {
         let (mut s, buf, _tmp) = test_session().await;
         s.handle_command("/output abc").await.unwrap();
-        assert!(output(&buf).contains("e.g. /output 1"));
+        assert!(session_output(&buf).contains("e.g. /output 1"));
     }
 
     #[tokio::test]
     async fn output_unknown_job_reports_not_found() {
         let (mut s, buf, _tmp) = test_session().await;
         s.handle_command("/output 99").await.unwrap();
-        assert!(output(&buf).contains("job #99 not found"));
+        assert!(session_output(&buf).contains("job #99 not found"));
     }
 
     #[tokio::test]
@@ -680,28 +653,28 @@ mod tests {
         let (mut s, buf, _tmp) = test_session().await;
         // "#7" must parse as job 7 after trimming the hash, hitting the not-found branch.
         s.handle_command("/output #7").await.unwrap();
-        assert!(output(&buf).contains("job #7 not found"));
+        assert!(session_output(&buf).contains("job #7 not found"));
     }
 
     #[tokio::test]
     async fn cancel_without_arg_shows_usage() {
         let (mut s, buf, _tmp) = test_session().await;
         s.handle_command("/cancel").await.unwrap();
-        assert!(output(&buf).contains("usage: /cancel <job_id>"));
+        assert!(session_output(&buf).contains("usage: /cancel <job_id>"));
     }
 
     #[tokio::test]
     async fn cancel_non_numeric_shows_usage() {
         let (mut s, buf, _tmp) = test_session().await;
         s.handle_command("/cancel xyz").await.unwrap();
-        assert!(output(&buf).contains("usage: /cancel <job_id>"));
+        assert!(session_output(&buf).contains("usage: /cancel <job_id>"));
     }
 
     #[tokio::test]
     async fn cancel_unknown_job_reports_not_found() {
         let (mut s, buf, _tmp) = test_session().await;
         s.handle_command("/cancel 42").await.unwrap();
-        assert!(output(&buf).contains("job #42 not found or already finished"));
+        assert!(session_output(&buf).contains("job #42 not found or already finished"));
     }
 
     #[tokio::test]
@@ -710,7 +683,7 @@ mod tests {
             let (mut s, buf, _tmp) = test_session().await;
             let err = s.handle_command(cmd).await.unwrap_err();
             assert_eq!(err.to_string(), "__exit__");
-            assert!(output(&buf).contains("bye."));
+            assert!(session_output(&buf).contains("bye."));
         }
     }
 
@@ -718,7 +691,7 @@ mod tests {
     async fn help_command_produces_output() {
         let (mut s, buf, _tmp) = test_session().await;
         s.handle_command("/help").await.unwrap();
-        assert!(!output(&buf).is_empty());
+        assert!(!session_output(&buf).is_empty());
     }
 
     #[tokio::test]
@@ -727,7 +700,7 @@ mod tests {
         s.handle_command("/model lmstudio:qwen3-coder")
             .await
             .unwrap();
-        let out = output(&buf);
+        let out = session_output(&buf);
         assert!(out.contains("switched to"));
         assert!(out.contains("qwen3-coder"));
         assert_eq!(s.backend.model_id(), "qwen3-coder");
@@ -745,7 +718,7 @@ mod tests {
         });
         s.messages.push(Message::user("q2"));
         s.cmd_context();
-        let out = output(&buf);
+        let out = session_output(&buf);
         assert!(out.contains("Context:"));
         assert!(out.contains("active agent:  @orca"));
         assert!(out.contains("messages:      3 (2 turns)"));
@@ -757,7 +730,7 @@ mod tests {
         s.context_window = 100;
         s.ledger.record(80, 0); // 80% of window
         s.cmd_context();
-        assert!(output(&buf).contains("context over 75%"));
+        assert!(session_output(&buf).contains("context over 75%"));
     }
 
     #[tokio::test]
@@ -767,7 +740,7 @@ mod tests {
         s.ledger.record(1000, 500);
         s.cmd_context();
         // 0-window guard yields 0% and must not divide-by-zero panic.
-        assert!(output(&buf).contains("(0%)"));
+        assert!(session_output(&buf).contains("(0%)"));
     }
 
     #[tokio::test]
@@ -777,7 +750,7 @@ mod tests {
         let sid = log.session_id().to_owned();
         s.log = Some(log);
         s.cmd_context();
-        let out = output(&buf);
+        let out = session_output(&buf);
         assert!(out.contains("session log:"));
         assert!(out.contains(&sid));
     }
@@ -786,14 +759,14 @@ mod tests {
     async fn search_logs_empty_reports_directly() {
         let (s, buf, _tmp) = test_session().await;
         s.cmd_search_logs("anything");
-        assert!(output(&buf).contains("no matches for 'anything'"));
+        assert!(session_output(&buf).contains("no matches for 'anything'"));
     }
 
     #[tokio::test]
     async fn recall_missing_session_reports() {
         let (s, buf, _tmp) = test_session().await;
         s.cmd_recall_session("nonexistent-id");
-        let out = output(&buf);
+        let out = session_output(&buf);
         // Either an error line or a zero-record session line is acceptable;
         // the branch under test must produce some deterministic output.
         assert!(out.contains("error:") || out.contains("nonexistent-id"));
@@ -818,7 +791,7 @@ mod tests {
         // LM Studio points at a dead port and there is no API key → the
         // aggregate list is empty and the command must say so.
         s.handle_command("/models").await.unwrap();
-        let out = output(&buf);
+        let out = session_output(&buf);
         assert!(out.contains("LM Studio: not reachable"));
         assert!(out.contains("Claude: no API key"));
         assert!(out.contains("no models available"));
@@ -829,7 +802,7 @@ mod tests {
         let (mut s, buf, _tmp) = test_session().await;
         s.config.anthropic_api_key = Some("sk-test".into());
         s.handle_command("/models").await.unwrap();
-        let out = output(&buf);
+        let out = session_output(&buf);
         assert!(out.contains("Available models:"));
         assert!(out.contains("claude:claude-sonnet-4-6"));
         assert!(out.contains("use /model <spec> to switch"));
@@ -840,7 +813,7 @@ mod tests {
         let (mut s, buf, _tmp) = test_session().await;
         // `/model` with no spec routes into the listing path.
         s.handle_command("/model").await.unwrap();
-        assert!(output(&buf).contains("no models available"));
+        assert!(session_output(&buf).contains("no models available"));
     }
 
     #[tokio::test]
@@ -848,7 +821,7 @@ mod tests {
         let (mut s, buf, _tmp) = test_session().await;
         seed_log(&s, &[("user", "orca", "the quick brown FOX jumped over")]);
         s.handle_command("/search fox").await.unwrap();
-        let out = output(&buf);
+        let out = session_output(&buf);
         assert!(out.contains("found 1 match(es):"));
         assert!(out.contains("quick brown"));
     }
@@ -861,7 +834,7 @@ mod tests {
             &[("user", "orca", "hello"), ("assistant", "orca", "hi")],
         );
         s.handle_command("/sessions").await.unwrap();
-        let out = output(&buf);
+        let out = session_output(&buf);
         assert!(out.contains("Recent sessions:"));
         assert!(out.contains(&sid));
         assert!(out.contains("msgs"));
@@ -876,7 +849,7 @@ mod tests {
             &[("user", "orca", long.as_str()), ("assistant", "", "short")],
         );
         s.cmd_recall_session(&sid);
-        let out = output(&buf);
+        let out = session_output(&buf);
         assert!(out.contains(&format!("session: {sid}")));
         // agent present → [role/@agent]; agent empty → [role]
         assert!(out.contains("[user/@orca]"));
@@ -895,14 +868,14 @@ mod tests {
         s.handle_command("/flag critical detail here")
             .await
             .unwrap();
-        assert!(output(&buf).contains("flagged: critical"));
+        assert!(session_output(&buf).contains("flagged: critical"));
     }
 
     #[tokio::test]
     async fn context_and_ctx_aliases_both_report() {
         let (mut s, buf, _tmp) = test_session().await;
         s.handle_command("/ctx").await.unwrap();
-        assert!(output(&buf).contains("Context:"));
+        assert!(session_output(&buf).contains("Context:"));
     }
 
     #[tokio::test]
@@ -910,7 +883,7 @@ mod tests {
         let (mut s, buf, _tmp) = test_session().await;
         s.ledger.record(10, 5);
         s.handle_command("/tokens").await.unwrap();
-        assert!(output(&buf).contains(&s.ledger.format()));
+        assert!(session_output(&buf).contains(&s.ledger.format()));
     }
 
     #[tokio::test]

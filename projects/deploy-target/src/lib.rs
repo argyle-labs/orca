@@ -1094,6 +1094,29 @@ pub struct DeployOutcome {
     pub detail: Option<String>,
 }
 
+impl DeployOutcome {
+    #[must_use]
+    pub fn in_state(workload: impl Into<String>, state: impl Into<String>) -> Self {
+        Self {
+            workload: workload.into(),
+            state: Some(state.into()),
+            ..Self::default()
+        }
+    }
+
+    #[must_use]
+    pub fn with_id(mut self, id: impl Into<String>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
+    #[must_use]
+    pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[schemars(
     description = "What to adopt: an existing, orca-unmanaged instance identified by its runtime-native handle (`pct`/`qm` VMID, container id/name). `name` optionally assigns the logical workload name orca will track it under; when absent the adapter derives one from the discovered instance. Runtime-agnostic on purpose — the receiving adapter interprets `native_id` in its own namespace."
@@ -1748,12 +1771,7 @@ mod tests {
             "proxmox:pve/lxc".into()
         }
         async fn launch(&self, spec: &WorkloadSpec) -> Result<DeployOutcome, DeployError> {
-            Ok(DeployOutcome {
-                workload: spec.name.clone(),
-                id: Some("101".into()),
-                state: Some("running".into()),
-                detail: None,
-            })
+            Ok(DeployOutcome::in_state(&spec.name, "running").with_id("101"))
         }
     }
 
@@ -1917,28 +1935,13 @@ mod tests {
             "compose:///srv/stacks".into()
         }
         async fn launch(&self, spec: &WorkloadSpec) -> Result<DeployOutcome, DeployError> {
-            Ok(DeployOutcome {
-                workload: spec.name.clone(),
-                id: Some("cid".into()),
-                state: Some("running".into()),
-                detail: None,
-            })
+            Ok(DeployOutcome::in_state(&spec.name, "running").with_id("cid"))
         }
         async fn stop(&self, workload: &str) -> Result<DeployOutcome, DeployError> {
-            Ok(DeployOutcome {
-                workload: workload.to_owned(),
-                id: None,
-                state: Some("stopped".into()),
-                detail: None,
-            })
+            Ok(DeployOutcome::in_state(workload, "stopped"))
         }
         async fn restart(&self, workload: &str) -> Result<DeployOutcome, DeployError> {
-            Ok(DeployOutcome {
-                workload: workload.to_owned(),
-                id: None,
-                state: Some("running".into()),
-                detail: None,
-            })
+            Ok(DeployOutcome::in_state(workload, "running"))
         }
     }
 
@@ -2002,28 +2005,20 @@ mod tests {
             "proxmox:pve/lxc".into()
         }
         async fn provision(&self, spec: &WorkloadSpec) -> Result<DeployOutcome, DeployError> {
-            Ok(DeployOutcome {
-                workload: spec.name.clone(),
-                id: Some("201".into()),
-                state: Some("stopped".into()),
-                detail: Some("created".into()),
-            })
+            Ok(DeployOutcome::in_state(&spec.name, "stopped")
+                .with_id("201")
+                .with_detail("created"))
         }
         async fn destroy(&self, workload: &str) -> Result<DeployOutcome, DeployError> {
-            Ok(DeployOutcome {
-                workload: workload.to_owned(),
-                id: None,
-                state: Some("destroyed".into()),
-                detail: None,
-            })
+            Ok(DeployOutcome::in_state(workload, "destroyed"))
         }
         async fn adopt(&self, req: &AdoptRequest) -> Result<DeployOutcome, DeployError> {
-            Ok(DeployOutcome {
-                workload: req.name.clone().unwrap_or_else(|| "adopted".into()),
-                id: Some(req.native_id.clone()),
-                state: Some("running".into()),
-                detail: Some("adopted".into()),
-            })
+            Ok(DeployOutcome::in_state(
+                req.name.clone().unwrap_or_else(|| "adopted".into()),
+                "running",
+            )
+            .with_id(req.native_id.clone())
+            .with_detail("adopted"))
         }
         async fn status(&self, workload: &str) -> Result<TargetStatus, DeployError> {
             Ok(TargetStatus {

@@ -226,6 +226,21 @@ fn register_subprocess_env_backend(def: &BackendDef, invoke: BackendInvoke) -> R
         .map_err(|e| anyhow!("register subprocess_env backend '{}': {e}", def.name))
 }
 
+fn invoke_with_string_payload<E>(
+    invoke: &BackendInvoke,
+    transport: fn(String) -> E,
+    op: &str,
+    args_json: &str,
+    call: Option<contract::invocation_scope::BackendCall>,
+) -> std::result::Result<String, E> {
+    let args =
+        sj::from_str(args_json).map_err(|e| transport(format!("encode args for '{op}': {e}")))?;
+    match invoke(op, args, call) {
+        Ok(v) => sj::to_string(&v).map_err(|e| transport(format!("decode result for '{op}': {e}"))),
+        Err(v) => Err(transport(contract::render_invoke_error(&v))),
+    }
+}
+
 /// Replication-domain entry: register a `ReplicationStatusProxy` that routes the
 /// `status` op back through `invoke`, feeding the mount-converge failover-safety
 /// gate an observed sync health for each replication relationship (the syncthing
@@ -235,13 +250,7 @@ fn register_subprocess_env_backend(def: &BackendDef, invoke: BackendInvoke) -> R
 fn register_replication_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
     use plugin_toolkit::storage::{self, StorageError, replication_status};
     let thunk: storage::InvokeThunk = Arc::new(move |op: &str, args_json: String, call| {
-        let args = sj::from_str(&args_json)
-            .map_err(|e| StorageError::Transport(format!("encode args for '{op}': {e}")))?;
-        match invoke(op, args, call) {
-            Ok(v) => sj::to_string(&v)
-                .map_err(|e| StorageError::Transport(format!("decode result for '{op}': {e}"))),
-            Err(v) => Err(StorageError::Transport(contract::render_invoke_error(&v))),
-        }
+        invoke_with_string_payload(&invoke, StorageError::Transport, op, &args_json, call)
     });
     replication_status::register_from_def(def.name.clone(), thunk)
         .map_err(|e| anyhow!("register replication backend '{}': {e}", def.name))
@@ -422,13 +431,7 @@ fn register_storage_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<(
     // bridge it to the loader's `Value` [`BackendInvoke`]: parse args in, render
     // result/error out. (No wire change — the wire still carries `Value`.)
     let thunk: InvokeThunk = Arc::new(move |op: &str, args_json: String, call| {
-        let args = sj::from_str(&args_json)
-            .map_err(|e| StorageError::Transport(format!("encode args for '{op}': {e}")))?;
-        match invoke(op, args, call) {
-            Ok(v) => sj::to_string(&v)
-                .map_err(|e| StorageError::Transport(format!("decode result for '{op}': {e}"))),
-            Err(v) => Err(StorageError::Transport(contract::render_invoke_error(&v))),
-        }
+        invoke_with_string_payload(&invoke, StorageError::Transport, op, &args_json, call)
     });
     storage::register_from_def_styled(
         storage::StyledBackendDef {
@@ -453,13 +456,7 @@ fn register_storage_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<(
 fn register_media_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
     use plugin_toolkit::media::{self, InvokeThunk, MediaError};
     let thunk: InvokeThunk = Arc::new(move |op: &str, args_json: String, call| {
-        let args = sj::from_str(&args_json)
-            .map_err(|e| MediaError::Transport(format!("encode args for '{op}': {e}")))?;
-        match invoke(op, args, call) {
-            Ok(v) => sj::to_string(&v)
-                .map_err(|e| MediaError::Transport(format!("decode result for '{op}': {e}"))),
-            Err(v) => Err(MediaError::Transport(contract::render_invoke_error(&v))),
-        }
+        invoke_with_string_payload(&invoke, MediaError::Transport, op, &args_json, call)
     });
     media::register_from_def(
         def.name.clone(),
@@ -479,13 +476,7 @@ fn register_media_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()>
 fn register_guest_mount_applier(def: &BackendDef, invoke: BackendInvoke) {
     use plugin_toolkit::storage::{self, InvokeThunk, StorageError};
     let thunk: InvokeThunk = Arc::new(move |op: &str, args_json: String, call| {
-        let args = sj::from_str(&args_json)
-            .map_err(|e| StorageError::Transport(format!("encode args for '{op}': {e}")))?;
-        match invoke(op, args, call) {
-            Ok(v) => sj::to_string(&v)
-                .map_err(|e| StorageError::Transport(format!("decode result for '{op}': {e}"))),
-            Err(v) => Err(StorageError::Transport(contract::render_invoke_error(&v))),
-        }
+        invoke_with_string_payload(&invoke, StorageError::Transport, op, &args_json, call)
     });
     storage::register_guest_applier_from_def(def.name.clone(), thunk);
 }
@@ -501,13 +492,7 @@ fn register_service_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<(
     // Bridge the domain's `String`/`ServiceError` thunk to the loader's `Value`
     // [`BackendInvoke`] (no wire change — the wire still carries `Value`).
     let thunk: InvokeThunk = Arc::new(move |op: &str, args_json: String, call| {
-        let args = sj::from_str(&args_json)
-            .map_err(|e| ServiceError::Transport(format!("encode args for '{op}': {e}")))?;
-        match invoke(op, args, call) {
-            Ok(v) => sj::to_string(&v)
-                .map_err(|e| ServiceError::Transport(format!("decode result for '{op}': {e}"))),
-            Err(v) => Err(ServiceError::Transport(contract::render_invoke_error(&v))),
-        }
+        invoke_with_string_payload(&invoke, ServiceError::Transport, op, &args_json, call)
     });
     // None (not Some(empty)) opts the proxy out of the generic fallback entirely.
     let backup_spec = (!def.backup_include.is_empty()).then(|| contract::backup::BackupSpec {
@@ -546,18 +531,15 @@ fn changes_workloads(op: &str) -> bool {
 
 fn register_deploy_target_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
     use plugin_toolkit::deploy_target::{self, DeployError, InvokeThunk};
-    let thunk: InvokeThunk = Arc::new(move |op: &str, args_json: String, call| {
-        let args = sj::from_str(&args_json)
-            .map_err(|e| DeployError::Transport(format!("encode args for '{op}': {e}")))?;
+    let invoke: BackendInvoke = Arc::new(move |op, args, call| {
         let answered = invoke(op, args, call);
         if changes_workloads(op) {
             contract::swr::forget_container_listings();
         }
-        match answered {
-            Ok(v) => sj::to_string(&v)
-                .map_err(|e| DeployError::Transport(format!("decode result for '{op}': {e}"))),
-            Err(v) => Err(DeployError::Transport(contract::render_invoke_error(&v))),
-        }
+        answered
+    });
+    let thunk: InvokeThunk = Arc::new(move |op: &str, args_json: String, call| {
+        invoke_with_string_payload(&invoke, DeployError::Transport, op, &args_json, call)
     });
     let spec = deploy_target::BackendSpec {
         host: def.name.clone(),
@@ -583,13 +565,7 @@ fn register_notify_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()
     // Bridge the domain's `String`/`BackendError` thunk to the loader's `Value`
     // [`BackendInvoke`] (no wire change — the wire still carries `Value`).
     let thunk: InvokeThunk = Arc::new(move |op: &str, args_json: String, call| {
-        let args = sj::from_str(&args_json)
-            .map_err(|e| BackendError::Transport(format!("encode args for '{op}': {e}")))?;
-        match invoke(op, args, call) {
-            Ok(v) => sj::to_string(&v)
-                .map_err(|e| BackendError::Transport(format!("decode result for '{op}': {e}"))),
-            Err(v) => Err(BackendError::Transport(contract::render_invoke_error(&v))),
-        }
+        invoke_with_string_payload(&invoke, BackendError::Transport, op, &args_json, call)
     });
     notify::register_from_def(def.name.clone(), thunk)
         .map_err(|e| anyhow!("register notification backend '{}': {e}", def.name))
