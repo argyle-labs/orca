@@ -239,6 +239,73 @@ pub struct Controller {
     pub native_id: String,
 }
 
+#[derive(
+    Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkloadKind {
+    Vm,
+    Lxc,
+    Container,
+    Stack,
+}
+
+impl WorkloadKind {
+    const ALL: [Self; 4] = [Self::Vm, Self::Lxc, Self::Container, Self::Stack];
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Vm => "vm",
+            Self::Lxc => "lxc",
+            Self::Container => "container",
+            Self::Stack => "stack",
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Vm => "VM",
+            Self::Lxc => "LXC",
+            Self::Container => "Container",
+            Self::Stack => "Stack",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RunState {
+    Running,
+    Stopped,
+}
+
+impl RunState {
+    const REPORTED_AS: [(&'static str, Self); 3] = [
+        ("running", Self::Running),
+        ("stopped", Self::Stopped),
+        ("exited", Self::Stopped),
+    ];
+}
+
+impl ClaimNode {
+    #[must_use]
+    pub fn workload_kind(&self) -> Option<WorkloadKind> {
+        WorkloadKind::ALL
+            .into_iter()
+            .find(|k| k.as_str() == self.kind)
+    }
+
+    #[must_use]
+    pub fn run_state(&self) -> Option<RunState> {
+        let reported = self.state.as_deref()?;
+        RunState::REPORTED_AS
+            .into_iter()
+            .find_map(|(raw, state)| (raw == reported).then_some(state))
+    }
+}
+
 impl InventoryNode {
     #[must_use]
     pub fn id(&self) -> Option<&str> {
@@ -295,7 +362,10 @@ async fn mesh_topology_view(ctx: &contract::ToolCtx) -> Result<MeshTopologyOutpu
     let instances = instances_out.members;
 
     let clusters = match ctx.service::<std::sync::Arc<dyn contract::ClusterRoster>>() {
-        Ok(svc) => svc.list_clusters().await?,
+        Ok(svc) => svc.list_clusters().await.unwrap_or_else(|e| {
+            tracing::debug!(error = %e, "cluster roster not answered yet; grouping by self-report");
+            Vec::new()
+        }),
         Err(_) => Vec::new(),
     };
     let mut cluster_by_peer = match_clusters_instances(&instances, &clusters);

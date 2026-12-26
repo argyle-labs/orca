@@ -150,12 +150,11 @@ fn service_instance_list(
     args: ServiceInstanceListArgs,
     _ctx: &contract::ToolCtx,
 ) -> Result<ServiceInstanceListOutput> {
-    let conn = db::open_default()?;
     let params = contract::paging::PageParams {
         limit: args.limit,
         cursor: args.cursor,
     };
-    let page = contract::paging::Page::from_slice(views(&conn)?, &params);
+    let page = contract::paging::Page::from_slice(db::pool::Db::process().read(views)?, &params);
     Ok(ServiceInstanceListOutput {
         endpoints: page.items,
         next_cursor: page.next_cursor,
@@ -189,9 +188,9 @@ fn service_instance_detail(
     _ctx: &contract::ToolCtx,
 ) -> Result<ServiceInstanceDetailOutput> {
     let ServiceInstanceDetailArgs { name } = args;
-    let conn = db::open_default()?;
     let key = name.trim();
-    let endpoint = views(&conn)?
+    let endpoint = db::pool::Db::process()
+        .read(views)?
         .into_iter()
         .find(|v| v.id == key || v.name == key)
         .ok_or_else(|| plugin_toolkit::runtime::missing_row_error("service.instance", &name))?;

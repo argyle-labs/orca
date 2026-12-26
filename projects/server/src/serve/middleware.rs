@@ -708,6 +708,7 @@ async fn authenticate_session(req: &mut Request, path: &str) -> bool {
             role: ident.role.clone(),
             can_mutate: ident.can_mutate,
         });
+        req.extensions_mut().insert(contract::InPersonSession);
     }
     req.extensions_mut().insert(ident);
     true
@@ -944,7 +945,7 @@ pub(crate) fn check_tool_role(
             tool: raw.to_owned(),
         };
     };
-    match dispatch::tool_roles::known_role(&tool) {
+    match dispatch::tool_roles::admission_role(&tool) {
         Some(required) => role_decision(&tool, required, caller_role, can_mutate),
         None if peer_named => ToolRoleCheck::Pass,
         None => ToolRoleCheck::NotFound { tool },
@@ -1020,7 +1021,7 @@ pub(crate) fn mcp_tool_role_allows(
 ) -> bool {
     tool_role_allows(
         tool,
-        dispatch::tool_roles::required_role(tool),
+        dispatch::tool_roles::admission_role(tool).unwrap_or("any"),
         caller_role,
         can_mutate,
     )

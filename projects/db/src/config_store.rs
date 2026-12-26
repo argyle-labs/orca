@@ -168,6 +168,11 @@ pub fn list(
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
+pub fn count(conn: &Connection) -> Result<usize> {
+    let n: i64 = conn.query_row("SELECT COUNT(*) FROM config_rows", [], |r| r.get(0))?;
+    Ok(usize::try_from(n).unwrap_or(0))
+}
+
 /// Setting holding this host's system id — the value that owns its config rows.
 /// Stamped at daemon startup, where the id is loaded.
 pub const LOCAL_SYSTEM_ID_SETTING: &str = "host.system_id";

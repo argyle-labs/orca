@@ -38,6 +38,8 @@ pub struct Account {
     pub tags: Vec<String>,
     pub created_at: i64,
     pub updated_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_user_id: Option<Id>,
 }
 
 impl Account {
@@ -67,7 +69,7 @@ pub struct AccountFilter<'a> {
     pub tag: Option<&'a str>,
 }
 
-const COLUMNS: &str = "id, unit_id, name, kind, provider, roles, secret_ref, managed, enabled, state, tags, created_at, updated_at";
+const COLUMNS: &str = "id, unit_id, name, kind, provider, roles, secret_ref, managed, enabled, state, tags, created_at, updated_at, owner_user_id";
 
 fn conversion(i: usize, e: impl std::error::Error + Send + Sync + 'static) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, Box::new(e))
@@ -116,13 +118,17 @@ fn row_to_account(r: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
         tags: json_col(10, &tags)?,
         created_at: r.get(11)?,
         updated_at: r.get(12)?,
+        owner_user_id: r
+            .get::<_, Option<String>>(13)?
+            .map(|o| id_col(13, &o))
+            .transpose()?,
     })
 }
 
 pub fn insert(conn: &Connection, a: &Account) -> Result<()> {
     conn.execute(
         &format!(
-            "INSERT INTO accounts ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
+            "INSERT INTO accounts ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)"
         ),
         params![
             a.id.as_str(),
@@ -138,6 +144,7 @@ pub fn insert(conn: &Connection, a: &Account) -> Result<()> {
             serde_json::to_string(&a.tags)?,
             a.created_at,
             a.updated_at,
+            a.owner_user_id.as_ref().map(Id::as_str),
         ],
     )?;
     Ok(())
@@ -196,7 +203,7 @@ pub fn list(conn: &Connection, filter: &AccountFilter<'_>) -> Result<Vec<Account
 
 pub fn update(conn: &Connection, a: &Account) -> Result<()> {
     conn.execute(
-        "UPDATE accounts SET roles = ?2, enabled = ?3, tags = ?4, state = ?5, updated_at = ?6 WHERE id = ?1",
+        "UPDATE accounts SET roles = ?2, enabled = ?3, tags = ?4, state = ?5, updated_at = ?6, owner_user_id = ?7 WHERE id = ?1",
         params![
             a.id.as_str(),
             serde_json::to_string(&a.roles)?,
@@ -204,6 +211,7 @@ pub fn update(conn: &Connection, a: &Account) -> Result<()> {
             serde_json::to_string(&a.tags)?,
             a.state.as_str(),
             a.updated_at,
+            a.owner_user_id.as_ref().map(Id::as_str),
         ],
     )?;
     Ok(())

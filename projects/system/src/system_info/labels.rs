@@ -36,15 +36,7 @@ pub fn capability_label(c: &str) -> String {
 /// Human label for a `MeshPeerAddress.kind` / `AddressChannel.kind` tag.
 #[must_use]
 pub fn addr_kind_label(kind: &str) -> String {
-    match kind {
-        "lan_v4" => "LAN IPv4",
-        "lan_v6" => "LAN IPv6",
-        "tailscale_v4" => "Tailscale IPv4",
-        "tailscale_v6" => "Tailscale IPv6",
-        "fqdn" => "FQDN",
-        other => return other.to_owned(),
-    }
-    .to_owned()
+    utils::route::RouteKind::parse(kind).map_or_else(|| kind.to_owned(), |k| k.label().to_owned())
 }
 
 #[cfg(test)]

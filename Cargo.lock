@@ -4310,7 +4310,9 @@ dependencies = [
  "orca-system-plugins",
  "orca-system-services",
  "orca-system-storage",
+ "orca-tool-registry",
  "orca-utils",
+ "orca-views",
  "orca-workspace-hack",
  "serde",
  "serde_json",
@@ -4800,6 +4802,7 @@ dependencies = [
  "orca-system-services",
  "orca-system-storage",
  "orca-utils",
+ "orca-views",
  "orca-workspace-hack",
  "pulldown-cmark",
  "rpassword",
@@ -5133,6 +5136,7 @@ dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
  "chrono",
+ "clap",
  "croner",
  "ed25519-dalek",
  "futures-util",
@@ -5177,6 +5181,48 @@ dependencies = [
 [[package]]
 name = "orca-verb-shape"
 version = "0.2.1-rc.21"
+
+[[package]]
+name = "orca-views"
+version = "0.2.1-rc.21"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "clap",
+ "inventory",
+ "orca-auth",
+ "orca-backup",
+ "orca-config-source",
+ "orca-contract",
+ "orca-db",
+ "orca-derive",
+ "orca-derive-tool",
+ "orca-dispatch",
+ "orca-inventory",
+ "orca-macro-runtime",
+ "orca-media",
+ "orca-mesh",
+ "orca-notifications",
+ "orca-plugin-toolkit",
+ "orca-rollout",
+ "orca-route",
+ "orca-storage",
+ "orca-system",
+ "orca-system-ops",
+ "orca-system-plugins",
+ "orca-system-services",
+ "orca-system-storage",
+ "orca-tool-registry",
+ "orca-utils",
+ "orca-workspace-hack",
+ "rusqlite",
+ "schemars 1.2.1",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "uuid",
+]
 
 [[package]]
 name = "orca-wol"
@@ -5241,6 +5287,7 @@ dependencies = [
  "rustix",
  "rustls",
  "rustls-webpki",
+ "schemars 1.2.1",
  "semver",
  "serde",
  "serde_core",
@@ -6634,6 +6681,7 @@ dependencies = [
  "schemars_derive 1.2.1",
  "serde",
  "serde_json",
+ "uuid",
 ]
 
 [[package]]
