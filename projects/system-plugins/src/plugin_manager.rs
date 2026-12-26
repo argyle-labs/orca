@@ -122,25 +122,15 @@ fn save_disk_catalog(app_dir: &Path, entries: &[CatalogEntry]) {
     }
 }
 
-async fn catalog_resolved(ctx: &ToolCtx) -> Vec<CatalogEntry> {
-    let catalog = PluginCatalog::for_ctx(ctx);
-    let app_dir = &ctx.config.app_dir;
-    let stale = {
-        let guard = catalog.slot();
-        match guard.as_ref() {
-            Some((expires, cached)) if std::time::Instant::now() < *expires => {
-                return cached.clone();
-            }
-            Some((_, cached)) => Some(cached.clone()),
-            None => None,
-        }
-    };
-    let previous = stale.unwrap_or_else(|| load_disk_catalog(app_dir));
-    let (resolved, ttl) = match crate::plugin_discovery::discover(&previous, &ctx.config.env).await
-    {
+async fn discover_into(
+    catalog: &PluginCatalog,
+    previous: Vec<CatalogEntry>,
+    config: &Config,
+) -> Vec<CatalogEntry> {
+    let (resolved, ttl) = match crate::plugin_discovery::discover(&previous, &config.env).await {
         Ok(d) if !d.entries.is_empty() => {
             if d.complete {
-                save_disk_catalog(app_dir, &d.entries);
+                save_disk_catalog(&config.app_dir, &d.entries);
             }
             (d.entries, CATALOG_TTL)
         }
@@ -155,6 +145,47 @@ async fn catalog_resolved(ctx: &ToolCtx) -> Vec<CatalogEntry> {
     };
     *catalog.slot() = Some((std::time::Instant::now() + ttl, resolved.clone()));
     resolved
+}
+
+async fn catalog_resolved(ctx: &ToolCtx) -> Vec<CatalogEntry> {
+    let catalog = PluginCatalog::for_ctx(ctx);
+    let stale = {
+        let guard = catalog.slot();
+        match guard.as_ref() {
+            Some((expires, cached)) if std::time::Instant::now() < *expires => {
+                return cached.clone();
+            }
+            Some((_, cached)) => Some(cached.clone()),
+            None => None,
+        }
+    };
+    let previous = stale.unwrap_or_else(|| load_disk_catalog(&ctx.config.app_dir));
+    discover_into(&catalog, previous, &ctx.config).await
+}
+
+fn catalog_current(ctx: &ToolCtx) -> Vec<CatalogEntry> {
+    let catalog = PluginCatalog::for_ctx(ctx);
+    let current = {
+        let mut guard = catalog.slot();
+        let current = match guard.as_ref() {
+            Some((expires, cached)) if std::time::Instant::now() < *expires => {
+                return cached.clone();
+            }
+            Some((_, cached)) => cached.clone(),
+            None => load_disk_catalog(&ctx.config.app_dir),
+        };
+        *guard = Some((
+            std::time::Instant::now() + CATALOG_NEGATIVE_TTL,
+            current.clone(),
+        ));
+        current
+    };
+    let config = Arc::clone(&ctx.config);
+    let previous = current.clone();
+    tokio::spawn(async move {
+        discover_into(&catalog, previous, &config).await;
+    });
+    current
 }
 
 pub async fn catalog_entry(ctx: &ToolCtx, name: &str) -> Option<CatalogEntry> {
@@ -658,8 +689,8 @@ pub struct PluginListOutput {
     verb = "list",
     description = "List the first-party catalog joined with installed + loaded plugins — THIN + paginated. Each row carries a `tool_count`; call `plugin.detail <name>` for a plugin's full tool list and compat ranges."
 )]
-async fn plugin_list(args: PluginListArgs, ctx: &ToolCtx) -> Result<PluginListOutput> {
-    let catalog = catalog_resolved(ctx).await;
+fn plugin_list(args: PluginListArgs, ctx: &ToolCtx) -> PluginListOutput {
+    let catalog = catalog_current(ctx);
     let loaded = plugin_loader::loaded_plugins();
     let installed_on_disk = installed_software_in(&install_dir_in(&ctx.config.app_dir));
     let details = build_plugin_list_rows(&catalog, &loaded, &installed_on_disk);
@@ -669,11 +700,11 @@ async fn plugin_list(args: PluginListArgs, ctx: &ToolCtx) -> Result<PluginListOu
         cursor: args.cursor,
     };
     let page = contract::paging::Page::from_slice(rows, &params);
-    Ok(PluginListOutput {
+    PluginListOutput {
         plugins: page.items,
         next_cursor: page.next_cursor,
         total: page.total,
-    })
+    }
 }
 
 #[derive(Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
@@ -3503,7 +3534,7 @@ mod tests {
             vec![entry("alpha", "available"), entry("beta", "unreleased")],
         );
 
-        let out = plugin_list(PluginListArgs::default(), &ctx).await.unwrap();
+        let out = plugin_list(PluginListArgs::default(), &ctx);
         let names: Vec<&str> = out.plugins.iter().map(|r| r.name.as_str()).collect();
         assert!(names.contains(&"alpha"), "{names:?}");
         assert!(names.contains(&"beta"), "{names:?}");

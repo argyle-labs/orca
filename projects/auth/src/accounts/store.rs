@@ -39,7 +39,7 @@ pub struct Account {
     pub created_at: i64,
     pub updated_at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub owner_user_id: Option<String>,
+    pub owner_user_id: Option<Id>,
 }
 
 impl Account {
@@ -118,7 +118,10 @@ fn row_to_account(r: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
         tags: json_col(10, &tags)?,
         created_at: r.get(11)?,
         updated_at: r.get(12)?,
-        owner_user_id: r.get(13)?,
+        owner_user_id: r
+            .get::<_, Option<String>>(13)?
+            .map(|o| id_col(13, &o))
+            .transpose()?,
     })
 }
 
@@ -141,7 +144,7 @@ pub fn insert(conn: &Connection, a: &Account) -> Result<()> {
             serde_json::to_string(&a.tags)?,
             a.created_at,
             a.updated_at,
-            a.owner_user_id,
+            a.owner_user_id.as_ref().map(Id::as_str),
         ],
     )?;
     Ok(())
@@ -208,7 +211,7 @@ pub fn update(conn: &Connection, a: &Account) -> Result<()> {
             serde_json::to_string(&a.tags)?,
             a.state.as_str(),
             a.updated_at,
-            a.owner_user_id,
+            a.owner_user_id.as_ref().map(Id::as_str),
         ],
     )?;
     Ok(())

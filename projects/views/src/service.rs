@@ -1,33 +1,44 @@
+use contract::ToolCtx;
 use derive_tool::orca_tool;
+use serde::Serialize;
+use system_services::service_instance::ServiceInstanceView;
+use utils::NoArgs;
 
-use crate::args::{NoViewArgs, ServiceIdArgs};
+use crate::args::ServiceIdArgs;
 use crate::build::{
-    TOP_ATTENTION, Trouble, addr, attention, fact, headline, id_of, link, of_ref, reference,
-    status, target, txt, word, worst,
+    Concern, TOP_ATTENTION, attention, automatic, count, fact, grouped, headline, health_of, named,
+    of_ref, status, target, txt, word,
 };
 use crate::model::{
-    Attention, DestinationKind, HealthLevel, Ref, RefKind, SeamKind, ServiceCollection,
-    ServiceItem, ServiceList, ServiceRow, ServiceSection, ServiceSectionLink, ServiceView, Tone,
-    Wording,
+    Attention, DestinationKind, HealthLevel, ItemKey, Ref, RefKind, RichText, SeamKind,
+    ServiceList, ServiceRow, ServiceSection, ServiceView, Status, Tone,
 };
-use crate::source::{ServiceInstance, ServiceInstances, SourceRoute, fetch};
+use crate::source::{Member, subject, system_ref};
 
-#[derive(Debug, Clone, Copy, serde::Serialize)]
-struct Paging {
-    limit: u32,
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Enable<'a> {
+    name: &'a str,
+    enabled: bool,
 }
 
-const PAGE: Paging = Paging { limit: 500 };
-
-const fn health_of(s: &ServiceInstance) -> HealthLevel {
+const fn health_of_service(s: &ServiceInstanceView) -> HealthLevel {
     if s.enabled {
         HealthLevel::Ok
     } else {
-        HealthLevel::Unknown
+        HealthLevel::Warn
     }
 }
 
-fn where_it_runs(s: &ServiceInstance) -> Wording {
+fn state_of(s: &ServiceInstanceView) -> Status {
+    if s.enabled {
+        status("managed", Tone::Success)
+    } else {
+        status("turned off", Tone::Warning)
+    }
+}
+
+fn where_it_runs(s: &ServiceInstanceView, roster: &[Member]) -> RichText {
     let runtime = if s.runtime.is_empty() {
         "service"
     } else {
@@ -38,152 +49,129 @@ fn where_it_runs(s: &ServiceInstance) -> Wording {
     } else {
         vec![
             word(&format!("{runtime} on ")),
-            of_ref(&reference(
-                RefKind::System,
-                &format!("host:{}", s.host),
-                &s.host,
-            )),
+            named(system_ref(roster, &s.host).as_ref(), &s.host),
         ]
     }
 }
 
-fn route_text(r: &SourceRoute) -> Wording {
-    let mut value = r.value.clone();
-    if let Some(port) = r.port {
-        value = format!("{value}:{port}");
-    }
-    if let Some(path) = &r.path {
-        value.push_str(path);
-    }
-    vec![addr(&value)]
-}
-
-fn disabled(s: &ServiceInstance, r: &Ref) -> Option<Attention> {
+fn turned_off(s: &ServiceInstanceView, r: &Ref, ctx: &ToolCtx) -> Option<Attention> {
     (!s.enabled).then(|| {
-        attention(
-            &format!("service:{}:disabled", s.id),
-            Trouble {
-                health: HealthLevel::Warn,
-                title: vec![of_ref(r), word(" is disabled")],
-                cause: txt(
-                    "orca does not manage a disabled service: it is not deployed, backed up or kept reachable.",
-                ),
-                remedies: vec![link(
-                    &format!("{}:open", s.id),
-                    "Open the service",
-                    vec![word("Open "), of_ref(r)],
-                    target(DestinationKind::Service, Some(r.id)),
-                )],
-            },
-            target(DestinationKind::Service, Some(r.id)),
-        )
+        let finding = Concern {
+            key: ItemKey::entity(r.id).under("off"),
+            health: HealthLevel::Warn,
+            title: vec![of_ref(r), word(" is turned off")],
+            remedy: automatic(
+                "Turn it back on",
+                "orca does not deploy, back up or keep a turned-off service reachable.",
+                "service.instance.update",
+                &Enable {
+                    name: &s.name,
+                    enabled: true,
+                },
+            ),
+        };
+        attention(&finding, target(DestinationKind::Service, Some(r.id)), ctx)
     })
 }
 
 #[must_use]
-pub(crate) fn list(instances: &ServiceInstances) -> ServiceList {
-    let services: Vec<ServiceRow> = instances
-        .endpoints
+pub(crate) fn list(
+    instances: &[ServiceInstanceView],
+    roster: &[Member],
+    ctx: &ToolCtx,
+) -> ServiceList {
+    let named: Vec<(&ServiceInstanceView, Ref)> = instances
         .iter()
-        .map(|s| ServiceRow {
-            service: reference(RefKind::Service, &s.id, &s.name),
-            summary: where_it_runs(s),
-            health: health_of(s),
-            headline: txt(if s.enabled { "managed" } else { "disabled" }),
-        })
+        .filter_map(|s| subject(RefKind::Service, &s.id, &s.name).map(|r| (s, r)))
         .collect();
-    let mut found: Vec<Attention> = instances
-        .endpoints
+    let mut found: Vec<Attention> = named
         .iter()
-        .filter_map(|s| disabled(s, &reference(RefKind::Service, &s.id, &s.name)))
+        .filter_map(|(s, r)| turned_off(s, r, ctx))
         .collect();
-    let count = found.len();
-    let health = worst(found.iter().map(|a| a.health));
+    let found_count = found.len();
+    let health = health_of(&found);
     found.truncate(TOP_ATTENTION);
     ServiceList {
         health,
-        headline: headline(count, &format!("{} services, all managed", services.len())),
+        headline: headline(
+            found_count,
+            &format!("{}, all managed", count(named.len(), "service", "services")),
+        ),
         attention: found,
-        services,
-        actions: Vec::new(),
+        breakdown: vec![
+            grouped(
+                "by-runtime",
+                "By runtime",
+                named.iter().map(|(s, _)| s.runtime.as_str()),
+            ),
+            grouped(
+                "by-system",
+                "By system",
+                named.iter().map(|(s, _)| s.host.as_str()),
+            ),
+        ],
+        services: named
+            .iter()
+            .map(|(s, r)| ServiceRow {
+                service: r.clone(),
+                summary: where_it_runs(s, roster),
+                health: health_of_service(s),
+                status: state_of(s),
+            })
+            .collect(),
     }
 }
 
 #[must_use]
-pub(crate) fn view(s: &ServiceInstance) -> ServiceView {
-    let r = reference(RefKind::Service, &s.id, &s.name);
+pub(crate) fn view(
+    s: &ServiceInstanceView,
+    roster: &[Member],
+    ctx: &ToolCtx,
+) -> Option<ServiceView> {
+    let r = subject(RefKind::Service, &s.id, &s.name)?;
+    let key = ItemKey::entity(r.id);
     let placement = ServiceSection {
-        id: id_of(&format!("{}:placement", s.id)),
+        key: key.under("placement"),
         seam: SeamKind::Placement,
         title: "Placement".to_owned(),
-        providers: Vec::new(),
-        health: health_of(s),
+        health: health_of_service(s),
         facts: vec![
-            fact("where", "Runs as", where_it_runs(s)),
-            fact(
-                "enabled",
-                "Managed",
-                txt(if s.enabled { "yes" } else { "disabled" }),
-            ),
+            fact("where", "Runs as", where_it_runs(s, roster)),
+            fact("state", "State", txt(&state_of(s).label)),
         ],
-        collections: Vec::new(),
-        remediation: None,
-        actions: Vec::new(),
         link: None,
     };
     let routes = ServiceSection {
-        id: id_of(&format!("{}:routes", s.id)),
+        key: key.under("routes"),
         seam: SeamKind::Routes,
         title: "Routes".to_owned(),
-        providers: Vec::new(),
         health: HealthLevel::Ok,
-        facts: Vec::new(),
-        collections: vec![ServiceCollection {
-            id: id_of(&format!("{}:routes:list", s.id)),
-            title: "Routes".to_owned(),
-            items: s
-                .routes
-                .iter()
-                .enumerate()
-                .map(|(i, route)| ServiceItem {
-                    id: id_of(&format!("{}:route:{i}", s.id)),
-                    name: txt(&route.kind),
-                    summary: route_text(route),
-                    status: Some(if route.enabled.unwrap_or(true) {
-                        status("enabled", Tone::Success)
-                    } else {
-                        status("disabled", Tone::Neutral)
-                    }),
-                    actions: Vec::new(),
-                })
-                .collect(),
-            actions: Vec::new(),
-        }],
-        remediation: None,
-        actions: Vec::new(),
-        link: Some(ServiceSectionLink {
-            label: "Open in routes".to_owned(),
-            target: target(DestinationKind::Entity, Some(r.id)),
-        }),
+        facts: vec![fact(
+            "routes",
+            "Routes",
+            txt(&count(s.routes.len(), "route", "routes")),
+        )],
+        link: Some(target(DestinationKind::Entity, Some(r.id))),
     };
-    ServiceView {
-        subtitle: where_it_runs(s),
-        source: None,
-        health: health_of(s),
-        headline: headline(
-            0,
-            if s.enabled {
-                "Managed by orca"
-            } else {
-                "Disabled"
-            },
-        ),
-        attention: disabled(s, &r).into_iter().collect(),
+    Some(ServiceView {
+        subtitle: where_it_runs(s, roster),
+        health: health_of_service(s),
+        headline: txt(&state_of(s).label),
+        attention: turned_off(s, &r, ctx).into_iter().collect(),
         sections: vec![placement, routes],
-        history: Vec::new(),
-        actions: Vec::new(),
         service: r,
-    }
+    })
+}
+
+async fn inputs(ctx: &ToolCtx) -> anyhow::Result<(Vec<ServiceInstanceView>, Vec<Member>)> {
+    tokio::try_join!(
+        crate::source::fetch_all::<_, system_services::service_instance::ServiceInstanceListOutput>(
+            "service.instance.list",
+            &crate::source::NoFilter {},
+            ctx,
+        ),
+        crate::source::roster(ctx),
+    )
 }
 
 #[orca_tool(
@@ -193,15 +181,12 @@ pub(crate) fn view(s: &ServiceInstance) -> ServiceView {
     role = "admin",
     execute_gated = false,
     data_mutation = false,
-    tool_calls = ["service.instance.list"],
-    description = "Every service instance orca manages, where it runs and its first route."
+    tool_calls = ["service.instance.list", "system.list"],
+    description = "Every service instance orca manages and where it runs, counted by runtime and system, with any turned-off service as attention."
 )]
-async fn service_overview_verb(
-    _args: NoViewArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<ServiceList> {
-    let instances: ServiceInstances = fetch("service.instance.list", &PAGE, ctx).await?;
-    Ok(list(&instances))
+async fn service_overview_verb(_args: NoArgs, ctx: &ToolCtx) -> anyhow::Result<ServiceList> {
+    let (instances, roster) = inputs(ctx).await?;
+    Ok(list(&instances, &roster, ctx))
 }
 
 #[orca_tool(
@@ -211,33 +196,34 @@ async fn service_overview_verb(
     role = "admin",
     execute_gated = false,
     data_mutation = false,
-    tool_calls = ["service.instance.list"],
-    description = "One service: where it runs and its routes, by seam."
+    tool_calls = ["service.instance.list", "system.list"],
+    description = "One service: where it runs, its state, and how many routes it has, by seam. Its addresses are on its routes page."
 )]
-async fn service_view_verb(
-    args: ServiceIdArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<ServiceView> {
-    let instances: ServiceInstances = fetch("service.instance.list", &PAGE, ctx).await?;
+async fn service_view_verb(args: ServiceIdArgs, ctx: &ToolCtx) -> anyhow::Result<ServiceView> {
+    let (instances, roster) = inputs(ctx).await?;
     instances
-        .endpoints
         .iter()
-        .find(|s| id_of(&s.id) == args.service_id)
-        .map(view)
+        .find(|s| crate::source::v7(&s.id) == Some(args.service_id))
+        .and_then(|s| view(s, &roster, ctx))
         .ok_or_else(|| contract::OrcaError::not_found("This service is not in this fleet").into())
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::source::ServiceInstances;
+    use system_services::service_instance::ServiceInstanceView;
+
+    const SAMPLE: &str = r#"[{"id":"0193a6f0-0000-7000-8000-0000000000c1","name":"adguard/node","host":"node","runtime":"lxc","method":"lxc","routes":[{"kind":"lan_v4","value":"192.0.2.5","port":80,"enabled":true}],"enabled":false,"endpoints":[]}]"#;
 
     #[test]
-    fn a_service_shows_where_it_runs_and_its_routes() {
-        let instances: ServiceInstances = serde_json::from_str(r#"{"endpoints":[{"id":"0193a6f0-0000-7000-8000-0000000000c1","name":"adguard/node","host":"node","runtime":"lxc","routes":[{"kind":"lan","value":"192.0.2.5","port":80,"enabled":true}],"enabled":true}]}"#).unwrap();
-        let list = super::list(&instances);
+    fn a_turned_off_service_warns_with_one_voice_and_offers_to_turn_it_on() {
+        let ctx = tool_registry::test_ctx();
+        let instances: Vec<ServiceInstanceView> = serde_json::from_str(SAMPLE).unwrap();
+        let list = super::list(&instances, &[], &ctx);
         assert_eq!(list.services.len(), 1);
-        let view = super::view(&instances.endpoints[0]);
+        assert_eq!(list.health, crate::model::HealthLevel::Warn);
+        assert_eq!(list.services[0].health, list.health);
+        let view = super::view(&instances[0], &[], &ctx).unwrap();
+        assert_eq!(view.health, view.attention[0].remedy.health);
         assert_eq!(view.sections.len(), 2);
-        assert_eq!(view.sections[1].collections[0].items.len(), 1);
     }
 }

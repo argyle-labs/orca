@@ -102,3 +102,18 @@ pub mod state;
 pub mod user;
 #[cfg(feature = "yaml")]
 pub mod yaml;
+
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
+)]
+#[cfg_attr(feature = "cli", derive(clap::Args))]
+#[serde(deny_unknown_fields)]
+pub struct NoArgs {}

@@ -1,19 +1,20 @@
 use derive_tool::orca_tool;
+use utils::NoArgs;
 
-use crate::args::{NavSearchArgs, NoViewArgs};
+use crate::args::NavSearchArgs;
 use crate::build::{target, txt};
-use crate::model::{DestinationKind, NavItem, NavResult, NavResults, NavSection, NavView};
+use crate::model::{DestinationKind, ItemKey, NavItem, NavResult, NavResults, NavSection, NavView};
 use crate::source::is_admin;
 
 fn item(
-    id: &str,
+    key: &str,
     label: &str,
     icon: &str,
     kind: DestinationKind,
     children: Vec<NavItem>,
 ) -> NavItem {
     NavItem {
-        id: id.to_owned(),
+        key: ItemKey::of(&[key]),
         label: label.to_owned(),
         icon: icon.to_owned(),
         target: target(kind, None),
@@ -21,124 +22,60 @@ fn item(
     }
 }
 
-fn tab(id: &str, label: &str, kind: DestinationKind) -> NavItem {
-    item(id, label, "", kind, Vec::new())
+fn leaf(key: &str, label: &str, icon: &str, kind: DestinationKind) -> NavItem {
+    item(key, label, icon, kind, Vec::new())
 }
 
-fn section(id: &str, label: &str, items: Vec<NavItem>) -> NavSection {
+fn tab(key: &str, label: &str, kind: DestinationKind) -> NavItem {
+    leaf(key, label, "", kind)
+}
+
+fn section(key: &str, label: &str, items: Vec<NavItem>) -> NavSection {
     NavSection {
-        id: id.to_owned(),
+        key: ItemKey::of(&[key]),
         label: label.to_owned(),
         items,
     }
 }
 
-fn storage() -> NavItem {
-    item(
-        "storage",
-        "Storage",
-        "🗄",
-        DestinationKind::Storage,
+fn media() -> NavSection {
+    section(
+        "media",
+        "Media",
         vec![
-            tab("storage-overview", "Overview", DestinationKind::Storage),
-            tab("storage-disks", "Disks", DestinationKind::Disks),
-            tab("storage-mounts", "Mounts", DestinationKind::Mounts),
-            tab(
-                "storage-replication",
-                "Replication",
-                DestinationKind::Replication,
-            ),
+            leaf("apps", "Your apps", "🔐", DestinationKind::Apps),
+            leaf("media", "Media apps", "📚", DestinationKind::Media),
+            leaf("downloads", "Downloads", "⬇", DestinationKind::Downloads),
         ],
     )
 }
 
-fn network() -> NavItem {
-    item(
-        "network",
-        "Network",
-        "🌐",
-        DestinationKind::Routes,
-        vec![
-            tab("network-routes", "Routes", DestinationKind::Routes),
-            tab(
-                "network-interfaces",
-                "Interfaces",
-                DestinationKind::Interfaces,
-            ),
-            tab("network-router", "Router", DestinationKind::Router),
-            tab("network-dns", "DNS", DestinationKind::Dns),
-            tab("network-migrate", "Migrate", DestinationKind::Migrate),
-        ],
-    )
-}
-
-fn everyone() -> Vec<NavSection> {
-    vec![
-        section(
-            "everyone",
-            "Fleet",
-            vec![
-                item(
-                    "systems",
-                    "Systems",
-                    "🖧",
-                    DestinationKind::Systems,
-                    Vec::new(),
-                ),
-                item(
-                    "actions",
-                    "Actions",
-                    "✋",
-                    DestinationKind::Actions,
-                    Vec::new(),
-                ),
-                item(
-                    "releases",
-                    "Releases",
-                    "🚀",
-                    DestinationKind::Releases,
-                    Vec::new(),
-                ),
-            ],
-        ),
-        section(
-            "media",
-            "Media",
-            vec![
-                item("apps", "Your apps", "🔐", DestinationKind::Apps, Vec::new()),
-                item(
-                    "libraries",
-                    "Libraries",
-                    "📚",
-                    DestinationKind::Libraries,
-                    Vec::new(),
-                ),
-                item(
-                    "downloads",
-                    "Downloads",
-                    "⬇",
-                    DestinationKind::Downloads,
-                    Vec::new(),
-                ),
-            ],
-        ),
-    ]
-}
-
-fn leaf(id: &str, label: &str, icon: &str, kind: DestinationKind) -> NavItem {
-    item(id, label, icon, kind, Vec::new())
-}
-
-fn operate() -> NavSection {
+fn fleet() -> NavSection {
     section(
         "fleet",
-        "Operate",
+        "Fleet",
         vec![
+            leaf("systems", "Systems", "🖧", DestinationKind::Systems),
             leaf("topology", "Topology", "🌳", DestinationKind::Topology),
-            leaf("services", "Services", "🧩", DestinationKind::Service),
+            leaf("services", "Services", "🧩", DestinationKind::Services),
             leaf("workloads", "Workloads", "📦", DestinationKind::Workloads),
-            storage(),
-            network(),
+            item(
+                "storage",
+                "Storage",
+                "🗄",
+                DestinationKind::Storage,
+                vec![
+                    tab("storage-overview", "Overview", DestinationKind::Storage),
+                    tab("storage-disks", "Disks", DestinationKind::Disks),
+                    tab("storage-mounts", "Mounts", DestinationKind::Mounts),
+                    tab(
+                        "storage-replication",
+                        "Replication",
+                        DestinationKind::Replication,
+                    ),
+                ],
+            ),
+            leaf("routes", "Routes", "🌐", DestinationKind::Routes),
             leaf("backups", "Backups", "💾", DestinationKind::Backups),
         ],
     )
@@ -158,6 +95,7 @@ fn access() -> NavSection {
                 "🔔",
                 DestinationKind::Notifications,
             ),
+            leaf("actions", "Actions", "✋", DestinationKind::Actions),
         ],
     )
 }
@@ -167,6 +105,7 @@ fn delivery() -> NavSection {
         "delivery",
         "Delivery",
         vec![
+            leaf("releases", "Releases", "🚀", DestinationKind::Releases),
             leaf("rollouts", "Rollouts", "🛫", DestinationKind::Rollouts),
             leaf("changes", "Config changes", "🦦", DestinationKind::Changes),
         ],
@@ -175,46 +114,57 @@ fn delivery() -> NavSection {
 
 #[must_use]
 pub(crate) fn sections(admin: bool) -> Vec<NavSection> {
-    let mut out = everyone();
+    let mut out = vec![media()];
     if admin {
-        out.extend([operate(), access(), delivery()]);
+        out.extend([fleet(), access(), delivery()]);
     }
     out
+}
+
+fn rank(term: &str, label: &str) -> Option<u8> {
+    let name = label.to_lowercase();
+    if term.is_empty() {
+        Some(2)
+    } else if name.starts_with(term) {
+        Some(0)
+    } else if name.contains(term) {
+        Some(1)
+    } else {
+        None
+    }
 }
 
 #[must_use]
 pub(crate) fn search(admin: bool, query: &str) -> NavResults {
     let term = query.trim().to_lowercase();
-    let mut results: Vec<(u8, NavResult)> = sections(admin)
-        .into_iter()
-        .flat_map(|s| {
-            let label = s.label;
-            s.items.into_iter().map(move |i| (label.clone(), i))
-        })
-        .filter_map(|(section, i)| {
-            let name = i.label.to_lowercase();
-            let rank = if term.is_empty() {
-                2
-            } else if name.starts_with(&term) {
-                0
-            } else if name.contains(&term) {
-                1
-            } else {
-                return None;
-            };
-            Some((
-                rank,
-                NavResult {
-                    id: i.id,
-                    label: i.label,
-                    icon: i.icon,
-                    target: i.target,
-                    children: i.children,
-                    section,
-                },
-            ))
-        })
-        .collect();
+    let mut results: Vec<(u8, NavResult)> = Vec::new();
+    for s in sections(admin) {
+        for i in s.items {
+            let children = i.children.clone();
+            let parent = i.label.clone();
+            if let Some(r) = rank(&term, &i.label) {
+                results.push((
+                    r,
+                    NavResult {
+                        item: i,
+                        section: s.label.clone(),
+                    },
+                ));
+            }
+            for child in children {
+                let label = format!("{parent} {}", child.label);
+                if let Some(r) = rank(&term, &child.label).or_else(|| rank(&term, &label)) {
+                    results.push((
+                        r,
+                        NavResult {
+                            item: NavItem { label, ..child },
+                            section: s.label.clone(),
+                        },
+                    ));
+                }
+            }
+        }
+    }
     results.sort_by_key(|(rank, _)| *rank);
     NavResults {
         results: results.into_iter().map(|(_, r)| r).collect(),
@@ -229,9 +179,9 @@ pub(crate) fn search(admin: bool, query: &str) -> NavResults {
     role = "read",
     execute_gated = false,
     data_mutation = false,
-    description = "The app navigation for the caller: sections, items and area tabs, filtered by role."
+    description = "The app navigation for the caller: sections, items and area tabs. A member sees their media; admins also see the fleet, access and delivery."
 )]
-fn nav_view_verb(_args: NoViewArgs, ctx: &contract::ToolCtx) -> NavView {
+fn nav_view_verb(_args: NoArgs, ctx: &contract::ToolCtx) -> NavView {
     NavView {
         sections: sections(is_admin(ctx)),
     }
@@ -244,7 +194,7 @@ fn nav_view_verb(_args: NoViewArgs, ctx: &contract::ToolCtx) -> NavView {
     role = "read",
     execute_gated = false,
     data_mutation = false,
-    description = "Pages the caller may open, ranked for what they typed: label prefix first, then substring."
+    description = "Pages and tabs the caller may open, ranked for what they typed: label prefix first, then substring."
 )]
 fn nav_search_verb(args: NavSearchArgs, ctx: &contract::ToolCtx) -> NavResults {
     let NavSearchArgs { query } = args;
@@ -253,19 +203,42 @@ fn nav_search_verb(args: NavSearchArgs, ctx: &contract::ToolCtx) -> NavResults {
 
 #[cfg(test)]
 mod tests {
+    use crate::model::ItemKey;
+
     #[test]
-    fn a_member_sees_no_admin_sections() {
-        let ids: Vec<String> = super::sections(false).into_iter().map(|s| s.id).collect();
-        assert_eq!(ids, ["everyone", "media"]);
-        assert_eq!(super::sections(true).len(), 5);
+    fn a_member_sees_only_their_media() {
+        let keys: Vec<ItemKey> = super::sections(false).into_iter().map(|s| s.key).collect();
+        assert_eq!(keys, [ItemKey::of(&["media"])]);
+        let admin = super::sections(true);
+        assert_eq!(admin.len(), 4);
+        assert!(
+            admin
+                .iter()
+                .all(|s| s.key == ItemKey::of(&[&s.label.to_lowercase()]))
+        );
     }
 
     #[test]
-    fn search_ranks_a_prefix_before_a_substring() {
+    fn search_ranks_a_prefix_first_and_finds_tabs() {
         let found = super::search(true, "st");
-        let labels: Vec<&str> = found.results.iter().map(|r| r.label.as_str()).collect();
-        assert_eq!(labels.first().copied(), Some("Storage"));
+        let labels: Vec<&str> = found
+            .results
+            .iter()
+            .map(|r| r.item.label.as_str())
+            .collect();
+        assert!(
+            labels
+                .first()
+                .is_some_and(|l| l.to_lowercase().starts_with("st"))
+        );
+        assert!(labels.contains(&"Storage"));
         assert!(labels.contains(&"Systems"));
+        assert!(
+            super::search(true, "disks")
+                .results
+                .iter()
+                .any(|r| r.item.label == "Storage Disks")
+        );
         assert!(super::search(false, "storage").results.is_empty());
     }
 }

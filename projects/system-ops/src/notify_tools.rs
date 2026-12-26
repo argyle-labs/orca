@@ -64,7 +64,7 @@ pub struct NotificationView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_ref: Option<String>,
     #[schemars(description = "`info` | `warn` | `error` | `critical`.")]
-    pub severity: String,
+    pub severity: Severity,
     pub actionable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fix: Option<FixView>,
@@ -74,7 +74,7 @@ pub struct NotificationView {
     #[schemars(description = "`user` | `system`.")]
     pub audience: String,
     #[schemars(description = "`active` | `dismissed` | `suppressed`.")]
-    pub state: String,
+    pub state: State,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_id: Option<String>,
     #[schemars(description = "Unix milliseconds.")]
@@ -89,13 +89,13 @@ impl From<store::Notification> for NotificationView {
             key: n.key,
             source: n.source,
             source_ref: n.source_ref,
-            severity: n.severity.as_str().to_owned(),
+            severity: n.severity,
             actionable: n.actionable,
             fix: n.fix.map(Into::into),
             title: n.title,
             body: n.body,
             audience: n.audience.as_str().to_owned(),
-            state: n.state.as_str().to_owned(),
+            state: n.state,
             user_id: n.user_id,
             created_at: n.created_at,
             updated_at: n.updated_at,
@@ -710,8 +710,8 @@ mod tests {
             updated_at: 0,
         };
         let view = NotificationView::from(n);
-        assert_eq!(view.severity, "warn");
-        assert_eq!(view.state, "suppressed");
+        assert_eq!(view.severity, Severity::Warn);
+        assert_eq!(view.state, State::Suppressed);
         assert_eq!(view.audience, "system");
     }
 
@@ -992,8 +992,8 @@ mod tests {
             let view = notify_raise(args).await.expect("raise ok");
             assert_eq!(view.key, "unraid:host:1");
             assert_eq!(view.audience, "system");
-            assert_eq!(view.state, "active");
-            assert_eq!(view.severity, "warn");
+            assert_eq!(view.state, State::Active);
+            assert_eq!(view.severity, Severity::Warn);
             assert_eq!(view.body.as_deref(), Some("watch it"));
             assert!(view.created_at > 0);
         })
@@ -1030,8 +1030,8 @@ mod tests {
             };
             let view = notify_raise(args).await.expect("raise ok");
             assert_eq!(view.audience, "user");
-            assert_eq!(view.state, "active");
-            assert_eq!(view.severity, "critical");
+            assert_eq!(view.state, State::Active);
+            assert_eq!(view.severity, Severity::Critical);
             assert!(view.actionable);
             assert_eq!(
                 view.fix.as_ref().and_then(|f| f.url.as_deref()),
@@ -1111,7 +1111,7 @@ mod tests {
                 .await
                 .expect("dismiss ok");
             let n = out.notification.expect("row present");
-            assert_eq!(n.state, "dismissed");
+            assert_eq!(n.state, State::Dismissed);
             // `diagnostics:*` is not a registered notification source → no push.
             assert!(out.source_dismiss.is_none());
         })
@@ -1147,7 +1147,7 @@ mod tests {
             .await
             .expect("raise ok");
             let out = notify_suppress(&NotifyKeyArgs { key: "k2".into() }).expect("suppress ok");
-            assert_eq!(out.notification.expect("row").state, "suppressed");
+            assert_eq!(out.notification.expect("row").state, State::Suppressed);
             assert!(out.source_dismiss.is_none());
 
             // A re-raise of a suppressed key is a no-op: stays suppressed.
@@ -1161,7 +1161,7 @@ mod tests {
             })
             .await
             .expect("raise ok");
-            assert_eq!(re.state, "suppressed");
+            assert_eq!(re.state, State::Suppressed);
         })
         .await;
     }
@@ -1189,7 +1189,7 @@ mod tests {
                 panic!("expected Raise variant");
             };
             assert_eq!(v.key, "ck");
-            assert_eq!(v.state, "active");
+            assert_eq!(v.state, State::Active);
             assert_eq!(v.audience, "system");
         })
         .await;
@@ -1223,7 +1223,7 @@ mod tests {
             let NotifyUpdateOutput::Mutate(m) = out else {
                 panic!("expected Mutate variant");
             };
-            assert_eq!(m.notification.expect("row").state, "dismissed");
+            assert_eq!(m.notification.expect("row").state, State::Dismissed);
 
             let out = notify_update(
                 NotifyUpdateArgs {
@@ -1237,7 +1237,7 @@ mod tests {
             let NotifyUpdateOutput::Mutate(m) = out else {
                 panic!("expected Mutate variant");
             };
-            assert_eq!(m.notification.expect("row").state, "suppressed");
+            assert_eq!(m.notification.expect("row").state, State::Suppressed);
         })
         .await;
     }

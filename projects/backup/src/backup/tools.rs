@@ -469,9 +469,12 @@ pub struct BackupListOutput {
     description = "List available backups, newest first — the set a restore selects from. Aggregates across every configured target (refreshing each first)."
 )]
 async fn backup_list(args: BackupListArgs, ctx: &ToolCtx) -> anyhow::Result<BackupListOutput> {
-    let local = list_locally(&args, ctx).await;
+    let (local, warming) = match list_locally(&args, ctx).await {
+        Ok(rows) => (rows, None),
+        Err(reason) => (Vec::new(), Some(format!("this system: {reason}"))),
+    };
     if args.local_only {
-        return Ok(finish_list(local, Vec::new(), &args));
+        return Ok(finish_list(local, warming.into_iter().collect(), &args));
     }
     // Every system's backups, so a restore chooses from the FLEET's set. A
     // backup is only restorable on the host holding it, so each record is
@@ -501,21 +504,27 @@ async fn backup_list(args: BackupListArgs, ctx: &ToolCtx) -> anyhow::Result<Back
         }
     })
     .await;
-    Ok(finish_list(gathered.rows, gathered.system_errors, &args))
+    let mut system_errors = gathered.system_errors;
+    system_errors.extend(warming);
+    Ok(finish_list(gathered.rows, system_errors, &args))
 }
 
 /// This host's backups across every configured target.
-async fn list_locally(args: &BackupListArgs, ctx: &ToolCtx) -> Vec<BackupRecord> {
+async fn list_locally(args: &BackupListArgs, ctx: &ToolCtx) -> Result<Vec<BackupRecord>, String> {
     let (kind, instance) = (args.kind.clone(), args.instance.clone());
     let key = contract::swr::caller_scoped_key("", ctx, &format!("{kind:?}|{instance:?}"));
     let shared = ctx.for_shared_fetch();
     let cached = LOCAL_BACKUPS
-        .read_filling(&key, move || {
+        .read(&key, move || {
             let (kind, instance, shared) = (kind.clone(), instance.clone(), shared.clone());
             async move { Ok(list_locally_live(kind.as_deref(), instance.as_deref(), &shared).await) }
         })
         .await;
-    cached.value.as_deref().cloned().unwrap_or_default()
+    cached
+        .value
+        .as_deref()
+        .cloned()
+        .ok_or_else(|| cached.missing_reason())
 }
 
 async fn list_locally_live(

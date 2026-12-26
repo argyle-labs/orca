@@ -127,22 +127,30 @@ const ALLOWED_DATA_MUTATIONS: &[&str] = &[
 
 /// A verb that applies changes must be restricted in WHO may call it — its
 /// default execute and its dry run alike.
-const OWNER_GATED: &[(&str, &str)] = &[(
-    "account.credential.rotate",
-    "core lets only the account's owner rotate it, whatever their role",
-)];
-
 #[test]
 fn every_gated_verb_is_at_least_admin() {
     for name in dispatch::execute_gated_names() {
-        if OWNER_GATED.iter().any(|(owned, _)| *owned == name) {
-            continue;
-        }
         let role = dispatch::required_role(name).unwrap_or("any");
         assert!(
             dispatch::tool_roles::role_rank(role) >= dispatch::tool_roles::role_rank("admin"),
             "{name} is execute_gated but requires `{role}` — mutation without authorization"
         );
+    }
+}
+
+#[test]
+fn an_owner_scoped_verb_names_a_registered_owner() {
+    let scopes: Vec<&str> = inventory::iter::<tool_registry::ownership::OwnershipScope>
+        .into_iter()
+        .map(|s| s.scope)
+        .collect();
+    for name in dispatch::names() {
+        if let Some(scope) = dispatch::owner_scope(name) {
+            assert!(
+                scopes.contains(&scope),
+                "{name} is owned through `{scope}`, which no crate resolves"
+            );
+        }
     }
 }
 

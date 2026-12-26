@@ -15,9 +15,6 @@ use derive_tool::orca_tool;
 
 // ── Args / Output types (shared by every surface) ────────────────
 
-#[derive(Debug, Copy, Clone, clap::Args, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct EmptyArgs {}
-
 pub use utils::route::{Route, Routes};
 
 /// Stamp the server-owned `kind_label` onto a mesh [`Route`] so every surface

@@ -152,6 +152,106 @@ impl Route {
             |p| format!("{scheme}://{host}:{p}"),
         ))
     }
+
+    #[must_use]
+    pub fn route_kind(&self) -> Option<RouteKind> {
+        RouteKind::parse(&self.kind)
+    }
+
+    #[must_use]
+    pub fn url(&self) -> Option<String> {
+        self.base_url()
+            .map(|base| format!("{base}{}", self.path.as_deref().unwrap_or("")))
+    }
+}
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+#[schemars(description = "Where a route can be reached from.")]
+pub enum RouteReach {
+    Lan,
+    Tailnet,
+    Remote,
+    Local,
+}
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+#[schemars(description = "The kind of a route, in the order a person should try them.")]
+pub enum RouteKind {
+    Fqdn,
+    PublicFqdn,
+    TailscaleFqdn,
+    LanV4,
+    LanV6,
+    TailscaleV4,
+    TailscaleV6,
+    Unix,
+}
+
+impl RouteKind {
+    pub const ALL: [Self; 8] = [
+        Self::Fqdn,
+        Self::PublicFqdn,
+        Self::TailscaleFqdn,
+        Self::LanV4,
+        Self::LanV6,
+        Self::TailscaleV4,
+        Self::TailscaleV6,
+        Self::Unix,
+    ];
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Fqdn => "fqdn",
+            Self::PublicFqdn => "public_fqdn",
+            Self::TailscaleFqdn => "tailscale_fqdn",
+            Self::LanV4 => "lan_v4",
+            Self::LanV6 => "lan_v6",
+            Self::TailscaleV4 => "tailscale_v4",
+            Self::TailscaleV6 => "tailscale_v6",
+            Self::Unix => "unix",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.as_str() == raw)
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Fqdn => "FQDN",
+            Self::PublicFqdn => "Public FQDN",
+            Self::TailscaleFqdn => "Tailscale FQDN",
+            Self::LanV4 => "LAN IPv4",
+            Self::LanV6 => "LAN IPv6",
+            Self::TailscaleV4 => "Tailscale IPv4",
+            Self::TailscaleV6 => "Tailscale IPv6",
+            Self::Unix => "Unix socket",
+        }
+    }
+
+    #[must_use]
+    pub const fn reach(self) -> RouteReach {
+        match self {
+            Self::Fqdn | Self::LanV4 | Self::LanV6 => RouteReach::Lan,
+            Self::TailscaleFqdn | Self::TailscaleV4 | Self::TailscaleV6 => RouteReach::Tailnet,
+            Self::PublicFqdn => RouteReach::Remote,
+            Self::Unix => RouteReach::Local,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_name(self) -> bool {
+        matches!(self, Self::Fqdn | Self::PublicFqdn | Self::TailscaleFqdn)
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]

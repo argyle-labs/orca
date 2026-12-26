@@ -84,7 +84,7 @@ pub fn invoke_error_kind(err: &serde_json::Value) -> Option<OrcaError> {
 }
 
 mod def;
-pub use def::{OrcaOp, OrcaToolDef};
+pub use def::{OrcaOp, OrcaToolDef, OwnedTarget};
 
 mod error;
 pub use error::{ErrorKind, OrcaError, OrcaResult};
@@ -199,7 +199,7 @@ mod tool;
 
 pub use cluster_roster::{AggregateClusterRoster, ClusterEntry, ClusterNode, ClusterRoster};
 pub use ctx::{Outgoing, ToolCtx};
-pub use remote::{CallerIdentity, PeerRef, RemoteCallOrigin, RemoteExec};
+pub use remote::{CallerIdentity, InPersonSession, PeerRef, RemoteCallOrigin, RemoteExec};
 pub use tool::OrcaTool;
 
 pub mod topology;

@@ -319,6 +319,45 @@ pub fn redact_result(mut value: serde_json::Value) -> serde_json::Value {
 }
 
 #[must_use]
+pub fn without_locations(text: &str) -> String {
+    text.split(' ')
+        .map(|word| {
+            if names_a_location(word) {
+                "<address>"
+            } else {
+                word
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn names_a_location(word: &str) -> bool {
+    let bare = word.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '/' && c != ':');
+    if bare.contains("://") || bare.starts_with('/') && bare.len() > 1 {
+        return true;
+    }
+    let host = bare.rsplit_once(':').map_or(bare, |(h, port)| {
+        if port.chars().all(|c| c.is_ascii_digit()) {
+            h
+        } else {
+            bare
+        }
+    });
+    if host.parse::<std::net::IpAddr>().is_ok() {
+        return true;
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    labels.len() >= 2
+        && labels
+            .iter()
+            .all(|l| !l.is_empty() && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+        && labels
+            .last()
+            .is_some_and(|tld| tld.chars().all(|c| c.is_ascii_alphabetic()))
+}
+
+#[must_use]
 pub fn redact_values(text: &str, values: &[&str]) -> String {
     let mut matchers = Matchers::default();
     for v in values.iter().filter(|v| !v.is_empty()) {

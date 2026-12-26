@@ -33,7 +33,7 @@ use system::system_id::SystemId;
 
 // ── mount placement views (reference-object pattern) ─────────────────────────
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 #[schemars(
     description = "A reference to another table's row — a field that points at `<table>.id` carries the id nested under the table's name, never a bare `shareId`/`hostId` ([[no-top-level-urls-use-addresses-array]] sibling: reference-object rule)."
@@ -42,7 +42,7 @@ pub struct MountRef {
     pub id: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 #[schemars(
     description = "A `mounts` placement projected for the API: the true PK `id`, the per-host `name` label, and `share` / `host` as nested id references."
@@ -70,7 +70,7 @@ pub struct MountView {
     pub enabled: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 #[schemars(
     description = "One of a share's canonical routes, projected onto a placement with its live state. The addressing fields (`kind`/`value`/`port`/`path`/`enabled`) come from `shares.routes`; `active` is this host's tick-observed reality for the route currently mounted at the target."
@@ -2147,52 +2147,57 @@ const FOREIGN_READ_TIMEOUT_SECS: u64 = 5;
 /// per-owner call is scoped to that owner's own placements (`host` filter), so on
 /// the peer every row is local and it does not fan out again. Unreachable/erroring
 /// owners are simply absent from the map; the caller renders those `Unknown`.
+static FOREIGN_MOUNTS: std::sync::LazyLock<contract::swr::Swr<Vec<MountView>>> =
+    std::sync::LazyLock::new(|| {
+        contract::swr::Swr::per_system(std::time::Duration::from_secs(
+            FOREIGN_READ_TIMEOUT_SECS * 6,
+        ))
+    });
+
 async fn authoritative_foreign_views(
     foreign_hosts: std::collections::BTreeSet<String>,
     ctx: &contract::ToolCtx,
 ) -> std::collections::HashMap<String, MountView> {
     use std::sync::Arc;
     let mut out = std::collections::HashMap::new();
-    if foreign_hosts.is_empty() {
-        return out;
-    }
-    // No mesh transport on this ctx (e.g. a plugin-side call) → nothing to gather;
-    // callers fall back to Unknown for every foreign placement.
     let Ok(svc) = ctx.service::<Arc<dyn contract::RemoteExec>>() else {
         return out;
     };
-    let caller = ctx.relay_caller();
-    let corr = ctx.correlation_id().map(str::to_owned);
     let mut set = tokio::task::JoinSet::new();
     for host in foreign_hosts {
+        let key = contract::swr::caller_scoped_key(&host, ctx, "storage.mount.list");
         let svc = Arc::clone(&svc);
-        let caller = caller.clone();
-        let corr = corr.clone();
+        let origin = contract::RemoteCallOrigin {
+            caller: ctx.relay_caller(),
+            correlation_id: ctx.correlation_id().map(str::to_owned),
+        };
         set.spawn(async move {
-            let args = serde_json::json!({ "host": host });
-            match tokio::time::timeout(
-                std::time::Duration::from_secs(FOREIGN_READ_TIMEOUT_SECS),
-                svc.exec(
-                    &host,
-                    "storage.mount.list",
-                    args,
-                    contract::RemoteCallOrigin {
-                        caller,
-                        correlation_id: corr,
-                    },
-                ),
-            )
-            .await
-            {
-                Ok(Ok(val)) => serde_json::from_value::<Vec<MountView>>(val).ok(),
-                _ => None,
-            }
+            FOREIGN_MOUNTS
+                .read(&key, move || {
+                    let (svc, host, origin) = (Arc::clone(&svc), host.clone(), origin.clone());
+                    async move {
+                        let answer = tokio::time::timeout(
+                            std::time::Duration::from_secs(FOREIGN_READ_TIMEOUT_SECS),
+                            svc.exec(
+                                &host,
+                                "storage.mount.list",
+                                serde_json::json!({ "host": host }),
+                                origin,
+                            ),
+                        )
+                        .await??;
+                        Ok(serde_json::from_value::<Vec<MountView>>(answer)?)
+                    }
+                })
+                .await
         });
     }
     while let Some(joined) = set.join_next().await {
-        if let Ok(Some(views)) = joined {
+        if let Ok(cached) = joined
+            && let Some(views) = cached.value.as_deref()
+        {
             for v in views {
-                out.insert(v.id.clone(), v);
+                out.insert(v.id.clone(), v.clone());
             }
         }
     }
@@ -2203,7 +2208,7 @@ async fn authoritative_foreign_views(
     id = "9c2c2710-8fb8-78bd-aefd-6d937d5b465a",
     domain = "storage.mount",
     verb = "list",
-    description = "Every mount placement, oldest-authored order stable by `(host, name)`, as a plain array of the reference-object view. Optionally scoped to one host.\n\nLiveness for a placement is host-LOCAL to its owner and never replicates, so this read gathers each foreign owner's own view live over the mesh (default) — an owner that can't be reached renders `Unknown` rather than a stale column."
+    description = "Every mount placement, oldest-authored order stable by `(host, name)`, as a plain array of the reference-object view. Optionally scoped to one host.\n\nLiveness for a placement is host-LOCAL to its owner and never replicates, so this read answers each foreign owner's own view from a per-system cache that refreshes in the background — an owner not yet heard from, or unreachable, renders `Unknown` rather than a stale column."
 )]
 async fn storage_mount_list(
     args: StorageMountListArgs,

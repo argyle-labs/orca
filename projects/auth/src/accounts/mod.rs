@@ -143,7 +143,7 @@ pub struct AccountCreateArgs {
     #[arg(long)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
-        description = "The orca user this credential belongs to. Only that user may reveal or rotate it through `account.credential.*`."
+        description = "The orca user this app login belongs to. Owning it is the authority to reveal or rotate it through `account.credential.*`. Only an `app_user` account can have an owner."
     )]
     pub owner_user_id: Option<Id>,
 }
@@ -164,8 +164,25 @@ pub struct AccountUpdateArgs {
     pub tags: Option<Vec<String>>,
     #[arg(long)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Hand the credential to this orca user.")]
+    #[schemars(description = "Hand this app login to another orca user.")]
     pub owner_user_id: Option<Id>,
+    #[arg(long)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[schemars(description = "Take this app login away from its owner.")]
+    pub clear_owner: bool,
+}
+
+fn ensure_owner_allowed(kind: AccountKind, owner: &Id) -> Result<()> {
+    if kind != AccountKind::AppUser {
+        bail!("only an app_user account can belong to a person");
+    }
+    if db::pool::Db::process()
+        .read(|c| identities::users::find_by_id(c, owner.as_str()))?
+        .is_none()
+    {
+        bail!("no orca user has the id {owner}");
+    }
+    Ok(())
 }
 
 #[derive::snake_aliases]
@@ -262,6 +279,9 @@ fn account_detail(
 
 async fn create(args: AccountCreateArgs) -> Result<Account> {
     let name: NonEmpty = args.name.parse().map_err(anyhow::Error::msg)?;
+    if let Some(owner) = &args.owner_user_id {
+        ensure_owner_allowed(args.kind, owner)?;
+    }
     ensure_provider_serves(&args.provider, args.kind).await?;
     let now = now();
     let mut account = Account {
@@ -282,7 +302,7 @@ async fn create(args: AccountCreateArgs) -> Result<Account> {
         tags: args.tags,
         created_at: now,
         updated_at: now,
-        owner_user_id: args.owner_user_id.map(String::from),
+        owner_user_id: args.owner_user_id,
     };
     db::pool::Db::process().tx(|c| {
         secrets::ensure_write_allowed(c, &account.secret_ref)?;
@@ -355,8 +375,14 @@ async fn account_create(args: AccountCreateArgs, ctx: &contract::ToolCtx) -> Res
     Ok(account)
 }
 
-async fn update(args: AccountUpdateArgs) -> Result<Account> {
+async fn update(args: AccountUpdateArgs, ctx: &contract::ToolCtx) -> Result<Account> {
     let mut account = load(&args.id)?;
+    if args.clear_owner && args.owner_user_id.is_some() {
+        bail!("give an owner or clear it, not both");
+    }
+    if let Some(owner) = &args.owner_user_id {
+        ensure_owner_allowed(account.kind, owner)?;
+    }
     let unit_change = args.roles.as_ref().is_some_and(|r| *r != account.roles)
         || args.enabled.is_some_and(|e| e != account.enabled);
     let applied_on_unit = account.managed && unit_change;
@@ -381,8 +407,14 @@ async fn update(args: AccountUpdateArgs) -> Result<Account> {
     if let Some(tags) = args.tags {
         account.tags = tags;
     }
-    if let Some(owner) = args.owner_user_id {
-        account.owner_user_id = Some(owner.into());
+    let owner_from = account.owner_user_id.clone();
+    if args.clear_owner {
+        account.owner_user_id = None;
+    } else if let Some(owner) = args.owner_user_id {
+        account.owner_user_id = Some(owner);
+    }
+    if owner_from != account.owner_user_id {
+        tracing::info!(target: "audit", caller = %caller_name(ctx), account_id = %account.id, owner_from = ?owner_from, owner_to = ?account.owner_user_id, "account owner change");
     }
     account.updated_at = now();
     db::pool::Db::process()
@@ -413,7 +445,7 @@ async fn update(args: AccountUpdateArgs) -> Result<Account> {
 )]
 async fn account_update(args: AccountUpdateArgs, ctx: &contract::ToolCtx) -> Result<Account> {
     let id = args.id.to_string();
-    let account = audit_failure(ctx, "account update", &id, update(args).await)?;
+    let account = audit_failure(ctx, "account update", &id, update(args, ctx).await)?;
     tracing::info!(target: "audit", caller = %caller_name(ctx), account_id = %account.id, "account update");
     Ok(account)
 }

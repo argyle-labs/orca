@@ -9,6 +9,7 @@ use axum::{
     Extension, Json, Router,
     extract::{Path, Query, State, rejection::QueryRejection},
     http::{HeaderMap, StatusCode},
+    response::IntoResponse,
     routing::post,
 };
 
@@ -551,6 +552,14 @@ async fn dispatch_verb(name: &str, mut args: Value, ctx: &ToolCtx) -> Result<Val
         return forward_to_peer(&system, name, args, ctx).await;
     }
     if let Some(tool) = find(name) {
+        if ctx.relayed() && !tool.remote_ok() {
+            return Err(contract::OrcaError::forbidden(utils::refusal::deny(
+                name,
+                "runs only for a caller on this system, never for a relayed call",
+            ))
+            .with_code("tool.local_only")
+            .into());
+        }
         return tool.run_json(args, ctx).await;
     }
     authorize_fallback(name, ctx)?;
@@ -807,7 +816,7 @@ struct ToolHttpState {
 }
 
 #[cfg(feature = "server")]
-type HttpReply = std::result::Result<Json<Value>, (StatusCode, Json<Value>)>;
+type HttpReply = std::result::Result<axum::response::Response, (StatusCode, Json<Value>)>;
 
 #[cfg(feature = "server")]
 type QueryPairs = std::result::Result<Query<Vec<(String, String)>>, QueryRejection>;
@@ -817,6 +826,7 @@ type QueryPairs = std::result::Result<Query<Vec<(String, String)>>, QueryRejecti
 struct DispatchRequest {
     name: Path<String>,
     caller: Option<Extension<contract::CallerIdentity>>,
+    in_person: Option<Extension<contract::InPersonSession>>,
     unbound: Option<Extension<UnboundCaller>>,
     headers: HeaderMap,
     query: QueryPairs,
@@ -831,6 +841,7 @@ async fn http_dispatch(
     let DispatchRequest {
         name: Path(name),
         caller,
+        in_person,
         unbound,
         headers,
         query,
@@ -880,6 +891,7 @@ async fn http_dispatch(
     if let Some(Extension(c)) = caller {
         ctx.set_verified_caller(Some(c.clone()));
         ctx.set_caller(Some(c));
+        ctx.set_in_person(in_person.is_some());
     }
     if let Some(p) = peer {
         ctx.set_peer(Some(p));
@@ -888,18 +900,32 @@ async fn http_dispatch(
         ctx.set_correlation_id(Some(cid));
     }
     let ctx_ref: &ToolCtx = &ctx;
-    dispatch(&name, args, ctx_ref).await.map(Json).map_err(|e| {
-        if let Some(oe) = find_orca_error(&e) {
-            let kind = oe.kind;
-            let body = serde_json::to_value(oe)
-                .unwrap_or_else(|_| json!({ "kind": "internal", "message": "serialize failure" }));
-            let status = StatusCode::from_u16(kind.http_status())
-                .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-            return (status, Json(body));
-        }
-        let oe = contract::OrcaError::internal(e.to_string());
-        orca_error_response(&oe)
-    })
+    let private = sensitive(&name);
+    dispatch(&name, args, ctx_ref)
+        .await
+        .map(|v| {
+            let mut reply = Json(v).into_response();
+            if private {
+                reply.headers_mut().insert(
+                    axum::http::header::CACHE_CONTROL,
+                    axum::http::HeaderValue::from_static("no-store"),
+                );
+            }
+            reply
+        })
+        .map_err(|e| {
+            if let Some(oe) = find_orca_error(&e) {
+                let kind = oe.kind;
+                let body = serde_json::to_value(oe).unwrap_or_else(
+                    |_| json!({ "kind": "internal", "message": "serialize failure" }),
+                );
+                let status = StatusCode::from_u16(kind.http_status())
+                    .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+                return (status, Json(body));
+            }
+            let oe = contract::OrcaError::internal(e.to_string());
+            orca_error_response(&oe)
+        })
 }
 
 #[cfg(feature = "server")]
@@ -1036,6 +1062,23 @@ pub fn role_table() -> Vec<(&'static str, &'static str)> {
 #[must_use]
 pub fn required_role(name: &str) -> Option<&'static str> {
     find(name).map(ErasedTool::required_role)
+}
+
+#[must_use]
+pub fn owner_scope(name: &str) -> Option<&'static str> {
+    find(name).and_then(ErasedTool::owner_scope)
+}
+
+#[must_use]
+pub fn sensitive(name: &str) -> bool {
+    find(name).is_some_and(ErasedTool::sensitive)
+}
+
+pub fn authorize(name: &str, args: &Value, ctx: &ToolCtx) -> Result<()> {
+    find(name).map_or_else(
+        || authorize_fallback(name, ctx),
+        |tool| tool.authorize(args, ctx),
+    )
 }
 
 pub(crate) fn tool_callable(name: &str) -> bool {

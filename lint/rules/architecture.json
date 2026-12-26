@@ -20,12 +20,13 @@
     ["orca-conversation", "orca-plugin-loader"],
     ["orca-system"],
     ["orca-mesh"],
-    ["orca-system-plugins", "orca-system-storage", "orca-system-ops", "orca-views"],
+    ["orca-system-plugins", "orca-system-storage", "orca-system-ops"],
     ["orca-system-services"],
     ["orca-backup"],
     ["orca-inventory"],
     ["orca-system-lifecycle"],
     ["orca-rollout"],
+    ["orca-views"],
     ["orca-server"],
     ["orca-inventory-tests"]
   ]

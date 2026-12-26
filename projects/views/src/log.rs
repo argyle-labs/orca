@@ -1,13 +1,20 @@
 use chrono::DateTime;
+use contract::ToolCtx;
 use derive_tool::orca_tool;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use system_ops::logs_tools::{LogLine, LogsOutput};
 
 use crate::args::LogArgs;
-use crate::build::{id_of, of_ref, reference, txt, word};
+use crate::build::{of_ref, txt, word};
 use crate::model::{LogEntry, LogLevel, LogView, RefKind};
-use crate::source::{Instances, LogQuery, Roster, TailLines, fetch, not_built};
+use crate::source::{NoFilter, fetch, fetch_all, is_local, not_built, roster, subject, v7};
 
 const TAIL: usize = 200;
+
+#[derive(Debug, Clone, Copy, Serialize)]
+struct Tail {
+    tail: usize,
+}
 
 #[derive(Debug, Deserialize)]
 struct LogJson {
@@ -19,21 +26,25 @@ struct LogJson {
     detail: Option<String>,
 }
 
-fn level_of(raw: Option<&str>) -> LogLevel {
-    match raw {
-        Some("error") => LogLevel::Error,
-        Some("warn") => LogLevel::Warn,
-        _ => LogLevel::Info,
-    }
+const LEVELS: [(&str, LogLevel); 3] = [
+    ("info", LogLevel::Info),
+    ("warn", LogLevel::Warn),
+    ("error", LogLevel::Error),
+];
+
+fn level_of(raw: Option<&str>) -> Option<LogLevel> {
+    let raw = raw?;
+    LEVELS
+        .into_iter()
+        .find_map(|(name, level)| raw.eq_ignore_ascii_case(name).then_some(level))
 }
 
 #[must_use]
-pub(crate) fn entries(system: &str, lines: Vec<crate::source::TailLine>) -> Vec<LogEntry> {
+pub(crate) fn entries(lines: Vec<LogLine>) -> Vec<LogEntry> {
     let mut at = 0_i64;
     lines
         .into_iter()
-        .enumerate()
-        .map(|(i, line)| {
+        .map(|line| {
             let record = serde_json::from_str::<LogJson>(&line.message).ok();
             if let Some(ms) = record
                 .as_ref()
@@ -52,13 +63,27 @@ pub(crate) fn entries(system: &str, lines: Vec<crate::source::TailLine>) -> Vec<
                 },
             );
             LogEntry {
-                id: id_of(&format!("{system}:{at}:{i}")),
                 at,
                 level: level_of(line.level.as_deref()),
                 text: txt(&text),
             }
         })
         .collect()
+}
+
+async fn names_a_service_or_workload(id: uuid::Uuid, ctx: &ToolCtx) -> anyhow::Result<bool> {
+    let (instances, topology) = tokio::try_join!(
+        fetch_all::<_, system_services::service_instance::ServiceInstanceListOutput>(
+            "service.instance.list",
+            &NoFilter {},
+            ctx,
+        ),
+        fetch::<_, orca_inventory::MeshTopologyOutput>("system.topology", &NoFilter {}, ctx),
+    )?;
+    Ok(instances.iter().any(|s| v7(&s.id) == Some(id))
+        || crate::topology::claims(&topology)
+            .iter()
+            .any(|(c, _)| v7(&c.id) == Some(id)))
 }
 
 #[orca_tool(
@@ -68,32 +93,39 @@ pub(crate) fn entries(system: &str, lines: Vec<crate::source::TailLine>) -> Vec<
     role = "admin",
     execute_gated = false,
     data_mutation = false,
-    tool_calls = ["system.list", "system.logs"],
-    description = "The recent orca log of a system in the roster, newest last, each line with its time and level."
+    tool_calls = ["system.list", "system.logs", "service.instance.list", "system.topology"],
+    description = "The recent orca log of this system, newest last, each line with its time and level. Another system's log, and a service's or workload's, need a copy kept on the mesh and are not built yet."
 )]
-async fn log_view_verb(args: LogArgs, ctx: &contract::ToolCtx) -> anyhow::Result<LogView> {
-    let roster: Roster = fetch("system.list", &Instances { instances: true }, ctx).await?;
-    let wanted = args.subject_id.to_string();
-    let Some(member) = roster.members.into_iter().find(|m| m.id == wanted) else {
+async fn log_view_verb(args: LogArgs, ctx: &ToolCtx) -> anyhow::Result<LogView> {
+    let members = roster(ctx).await?;
+    let Some(member) = members.iter().find(|m| v7(&m.id) == Some(args.subject_id)) else {
+        if names_a_service_or_workload(args.subject_id, ctx).await? {
+            return not_built(
+                "log.view",
+                1617,
+                "a service's or workload's log needs a journal copy kept on the mesh.",
+            );
+        }
+        return Err(
+            contract::OrcaError::not_found("Nothing in the fleet has this id")
+                .with_code("log.unknown_subject")
+                .into(),
+        );
+    };
+    if !is_local(member) {
         return not_built(
             "log.view",
             1617,
-            "logs are served for systems; services, workloads and mounts get theirs with their seams.",
+            "another system's log needs a copy kept on the mesh; this system's log is shown here.",
         );
-    };
-    let tail: TailLines = fetch(
-        "system.logs",
-        &LogQuery {
-            tail: TAIL,
-            system_id: member.id.clone(),
-        },
-        ctx,
-    )
-    .await?;
-    let subject = reference(RefKind::System, &member.id, &member.label);
+    }
+    let subject = subject(RefKind::System, &member.id, &member.label).ok_or_else(|| {
+        contract::OrcaError::internal(format!("system {} has no UUIDv7 id", member.label))
+    })?;
+    let tail: LogsOutput = fetch("system.logs", &Tail { tail: TAIL }, ctx).await?;
     Ok(LogView {
         title: vec![word("Logs of "), of_ref(&subject)],
-        lines: entries(&member.id, tail.lines),
+        lines: entries(tail.lines),
         subject,
     })
 }
@@ -101,25 +133,19 @@ async fn log_view_verb(args: LogArgs, ctx: &contract::ToolCtx) -> anyhow::Result
 #[cfg(test)]
 mod tests {
     use crate::model::LogLevel;
-    use crate::source::TailLine;
+    use system_ops::logs_tools::LogLine;
 
     #[test]
     fn a_json_line_keeps_its_time_message_and_level() {
-        let lines = vec![
-            TailLine {
-                level: Some("warn".to_owned()),
-                message: r#"{"timestamp":"2026-12-25T17:45:13Z","message":"authorization refused","detail":"requires admin"}"#.to_owned(),
-            },
-            TailLine {
-                level: None,
-                message: "plain line".to_owned(),
-            },
-        ];
-        let out = super::entries("s", lines);
+        let lines: Vec<LogLine> = serde_json::from_str(
+            r#"[{"level":"warn","message":"{\"timestamp\":\"2026-12-25T17:45:13Z\",\"message\":\"authorization refused\",\"detail\":\"requires admin\"}"},{"message":"plain line"}]"#,
+        )
+        .unwrap();
+        let out = super::entries(lines);
         assert_eq!(out.len(), 2);
-        assert_eq!(out[0].level, LogLevel::Warn);
+        assert_eq!(out[0].level, Some(LogLevel::Warn));
         assert_eq!(out[0].at, 1_798_220_713_000);
         assert_eq!(out[1].at, out[0].at);
-        assert_eq!(out[1].level, LogLevel::Info);
+        assert_eq!(out[1].level, None);
     }
 }

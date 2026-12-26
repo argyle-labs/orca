@@ -51,6 +51,7 @@ enum Availability {
 #[derive(Default)]
 struct AuthPolicy {
     role: Option<LitStr>,
+    owner: Option<LitStr>,
     second_factor: bool,
     sensitive: bool,
 }
@@ -125,6 +126,7 @@ impl ToolAttrBuilder {
             "remote_admin" => self.remote.admin = lit_bool(value, "remote_admin")?,
             "tool_calls" => push_tool_calls(&mut self.tool_calls, value)?,
             "role" => self.auth.role = Some(parse_role(value)?),
+            "owner" => self.auth.owner = Some(lit_str(value)?),
             "second_factor" => self.auth.second_factor = lit_bool(value, "second_factor")?,
             "sensitive" => self.auth.sensitive = lit_bool(value, "sensitive")?,
             "dev_only" => {
@@ -580,6 +582,7 @@ fn tool_def_impl(attr: &ToolAttr, tool: &ToolFn, facts: &ToolFacts) -> TokenStre
         },
         |s| quote! { const REQUIRED_ROLE: &'static str = #s; },
     );
+    let owner_fn = owner_stanza(attr, args_ty);
     let neutralize_fn = attr.dry_run.neutralize.as_ref().map_or_else(
         || quote! {},
         |path| {
@@ -613,8 +616,27 @@ fn tool_def_impl(attr: &ToolAttr, tool: &ToolFn, facts: &ToolFacts) -> TokenStre
             type Args = #args_ty;
             type Output = #output_ty;
             #neutralize_fn
+            #owner_fn
         }
     }
+}
+
+fn owner_stanza(attr: &ToolAttr, args_ty: &Type) -> TokenStream2 {
+    let crate_path = &attr.crate_path;
+    attr.auth.owner.as_ref().map_or_else(
+        || quote! {},
+        |scope| {
+            quote! {
+                const OWNER_SCOPE: ::core::option::Option<&'static str> =
+                    ::core::option::Option::Some(#scope);
+                fn owned_target(args: &Self::Args) -> ::core::option::Option<::std::string::String> {
+                    ::core::option::Option::Some(
+                        <#args_ty as #crate_path::contract::OwnedTarget>::owned_target(args),
+                    )
+                }
+            }
+        },
+    )
 }
 
 fn local_only_reject_stanza(attr: &ToolAttr, facts: &ToolFacts) -> TokenStream2 {

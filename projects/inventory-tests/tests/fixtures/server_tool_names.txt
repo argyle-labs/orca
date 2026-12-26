@@ -1,8 +1,7 @@
 account.create
-account.credential.list
+account.credential.overview
 account.credential.reveal
 account.credential.rotate
-account.credentials
 account.delete
 account.detail
 account.holder.create
@@ -69,11 +68,6 @@ container.update
 db.detail
 db.update
 deploy.list
-dns.resolve
-dns.view
-draft.open
-draft.plan
-draft.update
 files.delete
 files.list
 files.read
@@ -87,7 +81,6 @@ guest.write_file
 home.view
 identity.privilege.audit
 identity.privilege.repair
-library.overview
 log.view
 lxc.dev_passthrough
 media.collection.list
@@ -99,6 +92,7 @@ media.library.status
 media.list
 media.metadata.get
 media.metadata.set
+media.overview
 media.parity.audit
 media.series.audit
 media.series.renumber
@@ -127,11 +121,6 @@ namespace.list
 namespace.use
 nav.search
 nav.view
-network.interface.list
-network.migration.options
-network.migration.plan
-network.migration.view
-network.router.view
 notify.create
 notify.list
 notify.overview
@@ -160,8 +149,7 @@ rollout.overview
 rollout.policy.apply
 rollout.policy.detail
 rollout.policy.retire
-route.index
-route.plan
+route.overview
 route.view
 schedule.create
 schedule.detail
@@ -212,7 +200,7 @@ spec.detail
 spec.list
 spec.update
 storage.detail
-storage.disk.list
+storage.disk.overview
 storage.export.delete
 storage.export.update
 storage.exports
@@ -224,9 +212,7 @@ storage.mount.create
 storage.mount.delete
 storage.mount.detail
 storage.mount.list
-storage.mount.probe
-storage.mount.rank
-storage.mount.summary
+storage.mount.overview
 storage.mount.update
 storage.mount.view
 storage.overview
@@ -236,10 +222,8 @@ storage.quota.list
 storage.replication.create
 storage.replication.delete
 storage.replication.detail
-storage.replication.editor
 storage.replication.list
-storage.replication.plan
-storage.replication.summary
+storage.replication.overview
 storage.replication.update
 storage.share.create
 storage.share.delete

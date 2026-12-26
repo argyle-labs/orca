@@ -702,3 +702,76 @@ async fn recover_finishes_an_interrupted_rotation() {
     })
     .await;
 }
+
+fn person(user: &Id, role: &str) -> contract::CallerIdentity {
+    contract::CallerIdentity {
+        user_id: user.to_string(),
+        username: "someone".to_owned(),
+        role: role.to_owned(),
+        can_mutate: false,
+    }
+}
+
+fn signed_in(user: &Id, role: &str, in_person: bool) -> contract::ToolCtx {
+    let mut ctx = tool_registry::test_ctx();
+    ctx.set_verified_caller(Some(person(user, role)));
+    ctx.set_caller(Some(person(user, role)));
+    ctx.set_in_person(in_person);
+    ctx
+}
+
+fn refusal_code(e: &anyhow::Error) -> Option<String> {
+    e.downcast_ref::<contract::OrcaError>()
+        .and_then(|oe| oe.code.clone())
+}
+
+#[tokio::test]
+async fn only_the_owner_signed_in_may_reveal_or_rotate_an_app_login() {
+    use tool_registry::ErasedTool;
+    let f = fixture("ownership");
+    db::with_db_path(f.path.clone(), async {
+        let maria = id();
+        let sam = id();
+        let login_secret = "acct-secret-ownership-login";
+        db::pool::Db::process()
+            .write(|c| secrets::upsert(c, login_secret, "inline", "", None))
+            .unwrap();
+        let mut login = account(&id(), "maria", f.owner.name(), login_secret);
+        login.kind = AccountKind::AppUser;
+        login.owner_user_id = Some(maria.clone());
+        db::pool::Db::process()
+            .write(|c| store::insert(c, &login))
+            .unwrap();
+        let args = serde_json::json!({ "accountId": login.id.as_str() });
+        let reveal = tool_registry::ToolWrapper::<super::credential::AccountCredentialReveal>(
+            std::marker::PhantomData,
+        );
+        let rotate = tool_registry::ToolWrapper::<super::credential::AccountCredentialRotate>(
+            std::marker::PhantomData,
+        );
+        let tools: [&dyn ErasedTool; 2] = [&reveal, &rotate];
+        for tool in tools {
+            let stranger = tool.authorize(&args, &signed_in(&sam, "member", true));
+            assert_eq!(
+                refusal_code(&stranger.unwrap_err()).as_deref(),
+                Some("credential.not_owner")
+            );
+            let token = tool.authorize(&args, &signed_in(&maria, "member", false));
+            assert_eq!(
+                refusal_code(&token.unwrap_err()).as_deref(),
+                Some("credential.not_owner")
+            );
+            tool.authorize(&args, &signed_in(&maria, "member", true))
+                .unwrap();
+        }
+        let dry_run = serde_json::json!({ "accountId": login.id.as_str(), "dryRun": true });
+        let planned = rotate
+            .run_json(dry_run, &signed_in(&sam, "member", true))
+            .await;
+        assert_eq!(
+            refusal_code(&planned.unwrap_err()).as_deref(),
+            Some("credential.not_owner")
+        );
+    })
+    .await;
+}
