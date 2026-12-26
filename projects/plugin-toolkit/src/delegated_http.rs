@@ -29,6 +29,7 @@ pub mod reqwest {
     pub(crate) enum TransportKind {
         Timeout,
         Connect,
+        BodyTooLarge,
     }
     impl Error {
         pub fn new(message: impl Into<String>) -> Self {
@@ -52,6 +53,8 @@ pub mod reqwest {
                         Some(TransportKind::Timeout)
                     } else if t.is_connect() {
                         Some(TransportKind::Connect)
+                    } else if t.is_body_too_large() {
+                        Some(TransportKind::BodyTooLarge)
                     } else {
                         None
                     }
@@ -64,7 +67,15 @@ pub mod reqwest {
             write!(f, "{}", self.0)
         }
     }
-    impl std::error::Error for Error {}
+    impl std::error::Error for Error {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            if self.1 == Some(TransportKind::BodyTooLarge) {
+                Some(&crate::envelope::EnvelopeTooLarge)
+            } else {
+                None
+            }
+        }
+    }
 
     /// `reqwest::Result` alias used in generated signatures.
     pub type Result<T> = std::result::Result<T, Error>;
@@ -960,7 +971,12 @@ pub mod api_client {
         ::std::future::ready(exec_peeled(client, request, key))
     }
 
-    fn exec_peeled(client: &Client, request: Request, key: &str) -> Result<Response> {
+    pub(super) fn exec_peeled(
+        client: &Client,
+        mut request: Request,
+        key: &str,
+    ) -> Result<Response> {
+        request.max_body_bytes = u64::try_from(crate::envelope::MAX_ENVELOPE_BYTES).ok();
         let resp = client.perform(request)?;
         let (status, mut headers, body) = resp.into_parts_pub();
         let is_json = headers
@@ -971,12 +987,11 @@ pub mod api_client {
             return Ok(Response::from_parts(status, headers, body));
         }
         match crate::envelope::peel_envelope(&body, key) {
-            Ok(Some(inner)) => {
+            Some(inner) => {
                 headers.remove(super::header::CONTENT_LENGTH);
                 Ok(Response::from_parts(status, headers, inner))
             }
-            Ok(None) => Ok(Response::from_parts(status, headers, body)),
-            Err(too_large) => Err(super::reqwest::Error(too_large.to_string(), None)),
+            None => Ok(Response::from_parts(status, headers, body)),
         }
     }
 }
@@ -1026,6 +1041,32 @@ mod tests {
         assert!(!req.follow_redirects);
         assert!(client.get("http://x/").build()?.follow_redirects);
         Ok(())
+    }
+
+    #[test]
+    fn envelope_exec_caps_the_body_and_types_the_overflow() {
+        let client = super::reqwest::Client::new();
+        let req = client.get("http://x/").build().unwrap();
+        let err = crate::capsink::with_cap_sink(
+            Box::new(|_: &str, json: &str| {
+                let sent: crate::abi::HttpRequest = serde_json::from_str(json).unwrap();
+                assert_eq!(
+                    sent.max_body_bytes,
+                    u64::try_from(crate::envelope::MAX_ENVELOPE_BYTES).ok()
+                );
+                let marker = crate::capsink::ERROR_KIND_MARKER;
+                Err(format!(
+                    "{marker}{}{marker}response body exceeded",
+                    plugin_proto::HTTP_BODY_TOO_LARGE
+                ))
+            }),
+            || super::api_client::exec_peeled(&client, req, "data"),
+        )
+        .unwrap_err();
+        assert!(
+            std::error::Error::source(&err)
+                .is_some_and(<dyn std::error::Error>::is::<crate::envelope::EnvelopeTooLarge>)
+        );
     }
 
     #[test]

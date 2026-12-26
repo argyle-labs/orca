@@ -50,7 +50,7 @@ RecoverOutcome: orca-storage orca-system-storage
 Registry: orca-plugin-loader orca-spec
 Request: orca-plugin-toolkit orca-wire orca-wol
 RequestBuilder: orca-net orca-plugin-toolkit
-Response: orca-net orca-plugin-toolkit orca-wire
+Response: orca-net orca-plugin-toolkit
 Retention: orca-contract orca-system-ops
 Risk: orca-contract orca-storage
 Route: orca-db orca-mesh orca-notifications orca-utils

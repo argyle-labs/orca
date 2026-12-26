@@ -157,6 +157,8 @@ impl From<net::http::HttpError> for HttpCapError {
             Some(plugin_proto::HTTP_TIMEOUT)
         } else if e.is_connect() {
             Some(plugin_proto::HTTP_CONNECT)
+        } else if e.is_response_too_large() {
+            Some(plugin_proto::HTTP_BODY_TOO_LARGE)
         } else {
             None
         };

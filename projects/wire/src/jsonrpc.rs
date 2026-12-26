@@ -84,7 +84,7 @@ impl ErrorObject {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Response {
+pub struct RpcResponse {
     pub jsonrpc: String,
     pub id: JsonRpcValue,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -93,7 +93,7 @@ pub struct Response {
     pub error: Option<ErrorObject>,
 }
 
-impl Response {
+impl RpcResponse {
     #[must_use]
     pub fn ok(id: JsonRpcValue, result: JsonRpcValue) -> Self {
         Self {
@@ -124,7 +124,7 @@ impl Response {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Message {
-    Response(Response),
+    Response(RpcResponse),
     Notification(Notification),
     Request(Request),
 }
@@ -145,18 +145,18 @@ mod tests {
 
     #[test]
     fn response_ok_roundtrips() {
-        let r = Response::ok(json!(1), json!({"ok": true}));
+        let r = RpcResponse::ok(json!(1), json!({"ok": true}));
         let json = serde_json::to_string(&r).unwrap();
-        let back: Response = serde_json::from_str(&json).unwrap();
+        let back: RpcResponse = serde_json::from_str(&json).unwrap();
         assert!(!back.is_error());
         assert_eq!(back.result.unwrap()["ok"], json!(true));
     }
 
     #[test]
     fn response_err_roundtrips() {
-        let r = Response::err(json!(1), ErrorObject::method_not_found("foo/bar"));
+        let r = RpcResponse::err(json!(1), ErrorObject::method_not_found("foo/bar"));
         let json = serde_json::to_string(&r).unwrap();
-        let back: Response = serde_json::from_str(&json).unwrap();
+        let back: RpcResponse = serde_json::from_str(&json).unwrap();
         assert!(back.is_error());
         assert_eq!(back.error.unwrap().code, -32601);
     }

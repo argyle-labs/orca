@@ -93,16 +93,9 @@ schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
 thiserror = { workspace = true }
-# The shared plugin reactor + the reactor-bound seams (`process`/`io`/`time`)
-# are always compiled, so tokio is a hard dep. Every dynamic plugin links it;
-# a purely-synchronous plugin pays only an idle current-thread runtime.
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "process", "io-util", "sync"] }
 tracing = { workspace = true }
 tikv-jemallocator = { workspace = true, optional = true }
-# Reactor-free `block_on` for the thin (`in-process`-off) `serve.rs` socket loop:
-# a subprocess plugin drives its serial-dispatch futures on a bare executor with
-# no tokio. On the `in-process` profile the loop uses tokio's current-thread
-# runtime; both drive to completion on the socket-owning thread.
 derive = { workspace = true }
 derive-resource = { workspace = true, optional = true }
 derive-tool = { workspace = true, optional = true }

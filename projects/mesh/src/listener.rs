@@ -12,7 +12,7 @@ use serde_json::Value;
 use tokio_rustls::server::TlsStream;
 use tracing::warn;
 use wire::framing::{read_frame, write_frame};
-use wire::jsonrpc::{ErrorObject, Message, Request, Response};
+use wire::jsonrpc::{ErrorObject, Message, Request, RpcResponse};
 use zeroize::Zeroizing;
 
 use super::{
@@ -197,7 +197,7 @@ struct CaPushFrame<P> {
 
 type CaPushHandler = fn(&str, &[u8]) -> Result<()>;
 
-fn ca_push_response(frame: &[u8], peer_cn: &str) -> Option<Response> {
+fn ca_push_response(frame: &[u8], peer_cn: &str) -> Option<RpcResponse> {
     let head: FrameHead = serde_json::from_slice(frame).ok()?;
     let (Some(id), Some(method)) = (head.id, head.method) else {
         return None;
@@ -208,7 +208,7 @@ fn ca_push_response(frame: &[u8], peer_cn: &str) -> Option<Response> {
         _ => return None,
     };
     Some(match refuse_inbound(&method, None, peer_cn) {
-        Some(refusal) => Response::err(id, refusal),
+        Some(refusal) => RpcResponse::err(id, refusal),
         None => respond(id, &method, handle(peer_cn, frame)),
     })
 }
@@ -272,14 +272,14 @@ fn refuse_departed(peer_cn: &str) -> Option<ErrorObject> {
     })
 }
 
-fn respond<T: Serialize>(id: Value, method: &str, result: Result<T>) -> Response {
+fn respond<T: Serialize>(id: Value, method: &str, result: Result<T>) -> RpcResponse {
     match result {
         Ok(r) => value_response(id, &r),
-        Err(e) => Response::err(id, peer_facing_error(method, &e)),
+        Err(e) => RpcResponse::err(id, peer_facing_error(method, &e)),
     }
 }
 
-fn has_ca_key_response(id: Value, method: &str, request: &Request) -> Response {
+fn has_ca_key_response(id: Value, method: &str, request: &Request) -> RpcResponse {
     let pki = pki_dir();
     let nonce = request
         .params
@@ -288,7 +288,7 @@ fn has_ca_key_response(id: Value, method: &str, request: &Request) -> Response {
         .and_then(|v| v.as_str())
         .unwrap_or_default();
     if !nonce.is_empty() && !valid_ca_holder_nonce(nonce) {
-        return Response::err(
+        return RpcResponse::err(
             id,
             peer_facing_error(method, &anyhow::anyhow!("invalid nonce")),
         );
@@ -324,12 +324,12 @@ fn refuse_inbound(method: &str, params: Option<&Value>, peer_cn: &str) -> Option
     None
 }
 
-async fn dispatch(request: Request, peer_cn: &str) -> Response {
+async fn dispatch(request: Request, peer_cn: &str) -> RpcResponse {
     let method = request.method.clone();
     let id = request.id.clone();
 
     if let Some(refusal) = refuse_inbound(&method, request.params.as_ref(), peer_cn) {
-        return Response::err(id, refusal);
+        return RpcResponse::err(id, refusal);
     }
 
     let m = method.as_str();
@@ -340,7 +340,7 @@ async fn dispatch(request: Request, peer_cn: &str) -> Response {
         MESH_DEV_DISABLE_METHOD => respond(id, m, handle_dev_disable().await),
         MESH_EXEC_METHOD => match handle_exec(request, peer_cn).await {
             Ok(r) => value_response(id, &r),
-            Err(e) => Response::err(id, exec_error_object(&e)),
+            Err(e) => RpcResponse::err(id, exec_error_object(&e)),
         },
         MESH_REPLICATE_EXPORT_METHOD => respond(id, m, handle_replicate_export(peer_cn, request)),
         MESH_REPLICATE_PUSH_METHOD => respond(id, m, handle_replicate_push(peer_cn, request)),
@@ -355,7 +355,7 @@ async fn dispatch(request: Request, peer_cn: &str) -> Response {
         MESH_PEER_LEAVING_METHOD => respond(id, m, handle_peer_leaving(peer_cn)),
         MESH_PEER_REMOVED_METHOD => {
             tracing::info!("[mesh] peer {peer_cn} removed us from their mesh");
-            Response::ok(id, Value::Null)
+            RpcResponse::ok(id, Value::Null)
         }
         MESH_PEER_FORGET_METHOD => respond(
             id,
@@ -364,7 +364,7 @@ async fn dispatch(request: Request, peer_cn: &str) -> Response {
                 .map(|removed| serde_json::json!({ "rows_removed": removed })),
         ),
         MESH_REFRESH_CERT_METHOD => respond(id, m, handle_refresh_cert(peer_cn, request)),
-        other => Response::err(
+        other => RpcResponse::err(
             id,
             ErrorObject::method_not_found(&format!("mesh method '{other}' not supported")),
         ),
@@ -1255,10 +1255,10 @@ fn admit_bound_from_member<T: serde::de::DeserializeOwned>(
     Ok(body)
 }
 
-fn value_response<T: Serialize>(id: Value, v: &T) -> Response {
+fn value_response<T: Serialize>(id: Value, v: &T) -> RpcResponse {
     match serde_json::to_value(v) {
-        Ok(val) => Response::ok(id, val),
-        Err(e) => Response::err(id, ErrorObject::internal(&format!("{e:#}"))),
+        Ok(val) => RpcResponse::ok(id, val),
+        Err(e) => RpcResponse::err(id, ErrorObject::internal(&format!("{e:#}"))),
     }
 }
 

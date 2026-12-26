@@ -43,6 +43,11 @@ impl HttpTransportError {
     pub fn is_pin_mismatch(&self) -> bool {
         self.kind == plugin_proto::HTTP_PIN_MISMATCH
     }
+
+    #[must_use]
+    pub fn is_body_too_large(&self) -> bool {
+        self.kind == plugin_proto::HTTP_BODY_TOO_LARGE
+    }
 }
 
 impl std::fmt::Display for HttpTransportError {

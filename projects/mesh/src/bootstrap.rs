@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use tokio_rustls::server::TlsStream;
 use tracing::{info, warn};
 use wire::framing::{read_frame, write_frame};
-use wire::jsonrpc::{ErrorObject, Message, Request, Response};
+use wire::jsonrpc::{ErrorObject, Message, Request, RpcResponse};
 
 use super::pki_dir;
 use db::mesh as pdb;
@@ -200,7 +200,7 @@ pub(crate) async fn handle_mesh_bootstrap_connection_as(
     Ok(())
 }
 
-fn dispatch(request: Request, peer: std::net::SocketAddr, own_id: &str) -> Response {
+fn dispatch(request: Request, peer: std::net::SocketAddr, own_id: &str) -> RpcResponse {
     let id = request.id.clone();
     let method = request.method.as_str();
 
@@ -208,7 +208,7 @@ fn dispatch(request: Request, peer: std::net::SocketAddr, own_id: &str) -> Respo
         Some(v) => match serde_json::from_value(v) {
             Ok(e) => e,
             Err(e) => {
-                return Response::err(
+                return RpcResponse::err(
                     id,
                     peer_facing_error(
                         method,
@@ -220,7 +220,7 @@ fn dispatch(request: Request, peer: std::net::SocketAddr, own_id: &str) -> Respo
             }
         },
         None => {
-            return Response::err(
+            return RpcResponse::err(
                 id,
                 ErrorObject::internal("bootstrap requires signed params"),
             );
@@ -230,25 +230,25 @@ fn dispatch(request: Request, peer: std::net::SocketAddr, own_id: &str) -> Respo
     match method {
         MESH_OFFER_METHOD => match handle_offer(&env, peer) {
             Ok(ack) => value_response(id, &ack),
-            Err(e) => Response::err(id, peer_facing_error(method, &e)),
+            Err(e) => RpcResponse::err(id, peer_facing_error(method, &e)),
         },
         MESH_JOIN_CONFIRM_METHOD => match handle_join_confirm(&env) {
             Ok(r) => value_response(id, &r),
-            Err(e) => Response::err(id, peer_facing_error(method, &e)),
+            Err(e) => RpcResponse::err(id, peer_facing_error(method, &e)),
         },
         MESH_REQUEST_OFFER_METHOD => match handle_request_offer(&env, peer) {
             Ok(r) => value_response(id, &r),
-            Err(e) => Response::err(id, peer_facing_error(method, &e)),
+            Err(e) => RpcResponse::err(id, peer_facing_error(method, &e)),
         },
         MESH_CA_ATTEST_METHOD => match handle_ca_attest() {
             Ok(r) => value_response(id, &r),
-            Err(e) => Response::err(id, peer_facing_error(method, &e)),
+            Err(e) => RpcResponse::err(id, peer_facing_error(method, &e)),
         },
         MESH_REFRESH_CERT_BOOTSTRAP_METHOD => match handle_refresh_cert_bootstrap(&env, own_id) {
             Ok(r) => value_response(id, &r),
-            Err(e) => Response::err(id, peer_facing_error(method, &e)),
+            Err(e) => RpcResponse::err(id, peer_facing_error(method, &e)),
         },
-        other => Response::err(
+        other => RpcResponse::err(
             id,
             ErrorObject::method_not_found(&format!("bootstrap method '{other}' not supported")),
         ),
@@ -697,10 +697,10 @@ fn handle_request_offer(
     clippy::disallowed_types,
     reason = "a JSON-RPC response id is untyped at the wire boundary"
 )]
-fn value_response<T: Serialize>(id: serde_json::Value, v: &T) -> Response {
+fn value_response<T: Serialize>(id: serde_json::Value, v: &T) -> RpcResponse {
     match serde_json::to_value(v) {
-        Ok(val) => Response::ok(id, val),
-        Err(e) => Response::err(id, peer_facing_error("response", &e.into())),
+        Ok(val) => RpcResponse::ok(id, val),
+        Err(e) => RpcResponse::err(id, peer_facing_error("response", &e.into())),
     }
 }
 

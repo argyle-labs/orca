@@ -21,8 +21,8 @@ const MAX_REDIRECTS: usize = 10;
 /// least-recently-used pool, so one caller cycling pins never evicts another's.
 const MAX_PINNED_POOLS_PER_SCOPE: usize = 8;
 
-#[derive(Clone, Copy)]
-enum Tls {
+#[derive(Debug, Clone, Copy)]
+pub enum Tls {
     Verify,
     Insecure,
     Pinned(crate::tls_pin::Fingerprint),
@@ -98,6 +98,11 @@ impl HttpError {
     #[must_use]
     pub const fn is_connect(&self) -> bool {
         matches!(self, Self::Connect(_) | Self::Timeout { connect: true, .. })
+    }
+
+    #[must_use]
+    pub const fn is_response_too_large(&self) -> bool {
+        matches!(self, Self::ResponseTooLarge { .. })
     }
 }
 
@@ -276,17 +281,10 @@ fn reqwest_builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum UpstreamTls {
-    #[default]
-    Verify,
-    AcceptInvalidCerts,
-}
-
 #[derive(Debug)]
 pub struct UpstreamApi {
     pub headers: reqwest::header::HeaderMap,
-    pub tls: UpstreamTls,
+    pub tls: Tls,
     pub timeout: Duration,
     pub cookie_store: bool,
 }
@@ -299,16 +297,45 @@ pub fn upstream_api_client(api: UpstreamApi) -> Result<reqwest::Client, HttpErro
         timeout,
         cookie_store,
     } = api;
-    reqwest_builder()
+    let builder = reqwest_builder()
         .redirect(reqwest::redirect::Policy::none())
         .default_headers(headers)
-        .danger_accept_invalid_certs(tls == UpstreamTls::AcceptInvalidCerts)
         .connect_timeout(timeout)
         .timeout(timeout)
         .cookie_store(cookie_store)
-        .retry(upstream_retry_policy())
+        .retry(upstream_retry_policy());
+    apply_tls(builder, tls)
+        .map_err(|e| HttpError::Build(e.to_string()))?
         .build()
         .map_err(HttpError::from)
+}
+
+fn apply_tls(
+    builder: reqwest::ClientBuilder,
+    tls: Tls,
+) -> Result<reqwest::ClientBuilder, rustls::Error> {
+    Ok(match tls {
+        Tls::Verify => builder,
+        Tls::Insecure => builder.danger_accept_invalid_certs(true),
+        Tls::Pinned(fp) => {
+            builder.tls_backend_preconfigured(crate::tls_pin::pinned_client_config(fp)?)
+        }
+    })
+}
+
+const fn idempotent(method: &reqwest::Method) -> bool {
+    matches!(
+        *method,
+        reqwest::Method::GET
+            | reqwest::Method::HEAD
+            | reqwest::Method::PUT
+            | reqwest::Method::DELETE
+            | reqwest::Method::OPTIONS
+    )
+}
+
+const fn transient_status(status: u16) -> bool {
+    matches!(status, 429 | 502..=504)
 }
 
 struct AnyHost;
@@ -321,21 +348,12 @@ impl PartialEq<&str> for AnyHost {
 
 fn upstream_retry_policy() -> reqwest::retry::Builder {
     reqwest::retry::for_host(AnyHost)
-        .max_retries_per_request(2)
+        .max_retries_per_request(DEFAULT_MAX_ATTEMPTS - 1)
         .classify_fn(|rr| {
-            let idempotent = matches!(
-                *rr.method(),
-                reqwest::Method::GET
-                    | reqwest::Method::HEAD
-                    | reqwest::Method::PUT
-                    | reqwest::Method::DELETE
-                    | reqwest::Method::OPTIONS
-            );
-            let transient = rr.status().map_or_else(
-                || rr.error().is_some(),
-                |s| matches!(s.as_u16(), 429 | 502 | 503 | 504),
-            );
-            if idempotent && transient {
+            let transient = rr
+                .status()
+                .map_or_else(|| rr.error().is_some(), |s| transient_status(s.as_u16()));
+            if idempotent(rr.method()) && transient {
                 rr.retryable()
             } else {
                 rr.success()
@@ -680,20 +698,15 @@ impl Inner {
         let cfg = &self.config;
         let built = std::panic::catch_unwind(|| {
             tls::ensure_crypto_provider();
-            let mut b = reqwest_builder()
+            let b = reqwest_builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .pool_max_idle_per_host(cfg.pool_max_idle_per_host)
                 .pool_idle_timeout(cfg.pool_idle_timeout)
                 .connect_timeout(cfg.connect_timeout);
-            match tls {
-                Tls::Verify => {}
-                Tls::Insecure => b = b.danger_accept_invalid_certs(true),
-                Tls::Pinned(fp) => match crate::tls_pin::pinned_client_config(fp) {
-                    Ok(cfg) => b = b.tls_backend_preconfigured(cfg),
-                    Err(e) => return Err(e.to_string()),
-                },
-            }
-            b.build().map_err(|e| HttpError::from(e).to_string())
+            apply_tls(b, tls)
+                .map_err(|e| e.to_string())?
+                .build()
+                .map_err(|e| HttpError::from(e).to_string())
         });
         match built {
             Ok(Ok(client)) => Built::Client(client),
@@ -894,14 +907,7 @@ impl RequestBuilder {
     }
 
     fn retry_enabled(&self) -> bool {
-        self.retry.unwrap_or(matches!(
-            self.method,
-            reqwest::Method::GET
-                | reqwest::Method::HEAD
-                | reqwest::Method::PUT
-                | reqwest::Method::DELETE
-                | reqwest::Method::OPTIONS
-        ))
+        self.retry.unwrap_or_else(|| idempotent(&self.method))
     }
 
     fn with_timeout_ms(&self, e: HttpError, total_applied: bool) -> HttpError {
@@ -951,13 +957,11 @@ impl RequestBuilder {
                 return result;
             }
             let delay = match &result {
-                Ok(resp) => match resp.status().as_u16() {
-                    429 => retry_after(resp.headers()).unwrap_or_else(|| backoff(attempt)),
-                    502..=504 => backoff(attempt),
-                    _ => return result,
-                },
+                Ok(resp) if transient_status(resp.status().as_u16()) => {
+                    retry_after(resp.headers()).unwrap_or_else(|| backoff(attempt))
+                }
                 Err(HttpError::Connect(_) | HttpError::Timeout { .. }) => backoff(attempt),
-                Err(_) => return result,
+                Ok(_) | Err(_) => return result,
             };
             if let Some(d) = deadline {
                 let left = d.saturating_duration_since(clock_now(&self.client.inner));
@@ -1428,12 +1432,21 @@ fn check_redirect_scheme(from: &url::Url, to: &url::Url) -> Result<(), HttpError
     Ok(())
 }
 
-async fn read_capped(mut resp: reqwest::Response, limit: usize) -> Result<Vec<u8>, HttpError> {
+async fn read_capped(resp: reqwest::Response, limit: usize) -> Result<Vec<u8>, HttpError> {
+    read_within(resp, limit)
+        .await?
+        .ok_or(HttpError::ResponseTooLarge { limit })
+}
+
+pub async fn read_within(
+    mut resp: reqwest::Response,
+    limit: usize,
+) -> reqwest::Result<Option<Vec<u8>>> {
     if resp
         .content_length()
         .is_some_and(|n| u64::try_from(limit).is_ok_and(|limit| n > limit))
     {
-        return Err(HttpError::ResponseTooLarge { limit });
+        return Ok(None);
     }
     let mut out = Vec::with_capacity(
         resp.content_length()
@@ -1442,11 +1455,11 @@ async fn read_capped(mut resp: reqwest::Response, limit: usize) -> Result<Vec<u8
     );
     while let Some(chunk) = resp.chunk().await? {
         if out.len() + chunk.len() > limit {
-            return Err(HttpError::ResponseTooLarge { limit });
+            return Ok(None);
         }
         out.extend_from_slice(&chunk);
     }
-    Ok(out)
+    Ok(Some(out))
 }
 
 fn header_pairs(h: &reqwest::header::HeaderMap) -> Vec<(String, String)> {

@@ -2685,7 +2685,7 @@ use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use wire::framing::{read_frame, write_frame};
-use wire::jsonrpc::{Message, Request, Response};
+use wire::jsonrpc::{Message, Request, RpcResponse};
 
 pub const MESH_PING_METHOD: &str = "mesh/ping";
 pub const MESH_DEV_SYNC_METHOD: &str = "mesh/dev-sync";
@@ -3543,7 +3543,7 @@ where
         .context("read response")?;
     let msg: Message =
         serde_json::from_slice(&raw).context("parse response as JSON-RPC Message")?;
-    let resp: Response = match msg {
+    let resp: RpcResponse = match msg {
         Message::Response(r) => r,
         Message::Request(_) | Message::Notification(_) => {
             anyhow::bail!("unexpected message type in response to {method}")

@@ -116,9 +116,9 @@ impl ApiClientBuilder {
         net::http::upstream_api_client(net::http::UpstreamApi {
             headers,
             tls: if insecure {
-                net::http::UpstreamTls::AcceptInvalidCerts
+                net::http::Tls::Insecure
             } else {
-                net::http::UpstreamTls::Verify
+                net::http::Tls::Verify
             },
             timeout,
             cookie_store,
@@ -132,7 +132,16 @@ pub async fn exec_peeling_envelope(
     request: reqwest::Request,
     key: &str,
 ) -> reqwest::Result<reqwest::Response> {
-    let mut resp = client
+    exec_peeling_within(client, request, key, MAX_ENVELOPE_BYTES).await
+}
+
+async fn exec_peeling_within(
+    client: &Client,
+    request: reqwest::Request,
+    key: &str,
+    limit: usize,
+) -> reqwest::Result<reqwest::Response> {
+    let resp = client
         .execute(request)
         .await
         .map_err(reqwest::Error::without_url)?;
@@ -148,29 +157,32 @@ pub async fn exec_peeling_envelope(
 
     let status = resp.status();
     let mut headers = resp.headers().clone();
-    let mut body = Vec::new();
-    while let Some(chunk) = resp.chunk().await.map_err(reqwest::Error::without_url)? {
-        if body.len() + chunk.len() > MAX_ENVELOPE_BYTES {
-            return Ok(too_large(status, headers));
-        }
-        body.extend_from_slice(&chunk);
-    }
-
+    let Some(body) = net::http::read_within(resp, limit)
+        .await
+        .map_err(reqwest::Error::without_url)?
+    else {
+        return too_large().await;
+    };
     match peel_envelope(&body, key) {
-        Ok(Some(inner)) => {
+        Some(inner) => {
             headers.remove(reqwest::header::CONTENT_LENGTH);
             Ok(rebuild(status, headers, inner.into()))
         }
-        Ok(None) => Ok(rebuild(status, headers, body.into())),
-        Err(EnvelopeTooLarge) => Ok(too_large(status, headers)),
+        None => Ok(rebuild(status, headers, body.into())),
     }
 }
 
-fn too_large(status: reqwest::StatusCode, mut headers: HeaderMap) -> reqwest::Response {
-    headers.remove(reqwest::header::CONTENT_LENGTH);
+async fn too_large() -> reqwest::Result<reqwest::Response> {
     let failing =
         futures_util::stream::once(std::future::ready(Err::<Vec<u8>, _>(EnvelopeTooLarge)));
-    rebuild(status, headers, reqwest::Body::wrap_stream(failing))
+    rebuild(
+        reqwest::StatusCode::OK,
+        HeaderMap::new(),
+        reqwest::Body::wrap_stream(failing),
+    )
+    .bytes()
+    .await
+    .map(|body| rebuild(reqwest::StatusCode::OK, HeaderMap::new(), body.into()))
 }
 
 fn rebuild(
@@ -416,6 +428,99 @@ mod tests {
         let resp = exec_peeling_envelope(&client, req, "data").await.unwrap();
         assert_eq!(resp.status(), 500);
         assert_eq!(resp.text().await.unwrap(), r#"{"data":"ignored"}"#);
+    }
+
+    fn is_envelope_too_large(err: &reqwest::Error) -> bool {
+        std::iter::successors(std::error::Error::source(err), |e| e.source())
+            .any(<dyn std::error::Error>::is::<EnvelopeTooLarge>)
+    }
+
+    async fn envelope_server(body: ResponseTemplate) -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(body.insert_header("content-type", "application/json"))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    async fn exec_within(uri: &str, limit: usize) -> reqwest::Result<reqwest::Response> {
+        let client = ApiClientBuilder::new().build().unwrap();
+        let req = client.get(uri).build().unwrap();
+        exec_peeling_within(&client, req, "data", limit).await
+    }
+
+    #[tokio::test]
+    async fn body_of_exactly_the_cap_is_accepted() {
+        install_crypto();
+        let body = br#"{"data":[1]}"#;
+        let server =
+            envelope_server(ResponseTemplate::new(200).set_body_bytes(body.to_vec())).await;
+        let resp = exec_within(&server.uri(), body.len()).await.unwrap();
+        assert_eq!(resp.text().await.unwrap(), "[1]");
+    }
+
+    #[tokio::test]
+    async fn streamed_body_over_the_cap_is_rejected() {
+        install_crypto();
+        let server = envelope_server(
+            ResponseTemplate::new(200)
+                .insert_header("transfer-encoding", "chunked")
+                .set_body_bytes(br#"{"data":[1,2,3]}"#.to_vec()),
+        )
+        .await;
+        let err = exec_within(&server.uri(), 8).await.unwrap_err();
+        assert!(is_envelope_too_large(&err), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn declared_length_over_the_cap_is_rejected_before_the_body() {
+        install_crypto();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            tokio::io::AsyncReadExt::read(&mut sock, &mut buf)
+                .await
+                .unwrap();
+            tokio::io::AsyncWriteExt::write_all(
+                &mut sock,
+                b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 9\r\n\r\n",
+            )
+            .await
+            .unwrap();
+            std::future::pending::<()>().await;
+        });
+        let err = exec_within(&format!("http://{addr}/"), 8)
+            .await
+            .unwrap_err();
+        server.abort();
+        assert!(is_envelope_too_large(&err), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn redirects_are_not_followed() {
+        install_crypto();
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/from"))
+            .respond_with(ResponseTemplate::new(302).insert_header("location", "/to"))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/to"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let client = ApiClientBuilder::new().build().unwrap();
+        let resp = client
+            .get(format!("{}/from", server.uri()))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 302);
     }
 
     #[tokio::test]

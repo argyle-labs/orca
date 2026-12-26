@@ -82,6 +82,7 @@ pub const HTTP_CONNECT: &str = "http_connect";
 /// `CapResult.error_kind` for an `http.request` whose server certificate did
 /// not match `pin_sha256`.
 pub const HTTP_PIN_MISMATCH: &str = "http_pin_mismatch";
+pub const HTTP_BODY_TOO_LARGE: &str = "http_body_too_large";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]

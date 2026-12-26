@@ -22,10 +22,6 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 schemars = { workspace = true }
 wire = { workspace = true, optional = true }
-# `spawn_blocking` for the loaded-plugin JSON proxy: the `invoke` thunk is
-# synchronous, so the async StorageProxy offloads it to the blocking pool,
-# bounded by the caller's timeout. In-process only (host-side proxy) — a thin
-# subprocess plugin links no tokio.
 tokio = { workspace = true, features = ["rt"], optional = true }
 
 [dev-dependencies]

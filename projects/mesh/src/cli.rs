@@ -1204,7 +1204,7 @@ fn parse_resp(raw: &[u8]) -> Result<serde_json::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wire::jsonrpc::Response;
+    use wire::jsonrpc::RpcResponse;
 
     fn mk_offer(expires_at: i64) -> pdb::PendingOffer {
         pdb::PendingOffer {
@@ -1384,20 +1384,20 @@ mod tests {
 
     // ── parse_resp ───────────────────────────────────────────────────────────
 
-    fn frame(msg: &Response) -> Vec<u8> {
+    fn frame(msg: &RpcResponse) -> Vec<u8> {
         serde_json::to_vec(msg).unwrap()
     }
 
     #[test]
     fn parse_resp_returns_result_value() {
-        let resp = Response::ok(serde_json::json!(1), serde_json::json!({"mesh_id": "p1"}));
+        let resp = RpcResponse::ok(serde_json::json!(1), serde_json::json!({"mesh_id": "p1"}));
         let got = parse_resp(&frame(&resp)).unwrap();
         assert_eq!(got["mesh_id"], serde_json::json!("p1"));
     }
 
     #[test]
     fn parse_resp_surfaces_peer_error() {
-        let resp = Response::err(
+        let resp = RpcResponse::err(
             serde_json::json!(1),
             wire::jsonrpc::ErrorObject::invalid_params("bad code"),
         );
@@ -1441,7 +1441,7 @@ mod tests {
         // A null `result` round-trips to an absent field on the wire, so
         // parse_resp's `.context("response had no result")` fires — a null
         // payload is indistinguishable from "no result" here.
-        let resp = Response::ok(serde_json::json!(1), serde_json::Value::Null);
+        let resp = RpcResponse::ok(serde_json::json!(1), serde_json::Value::Null);
         let err = parse_resp(&frame(&resp)).unwrap_err();
         assert!(
             format!("{err:#}").contains("response had no result"),
@@ -1452,7 +1452,7 @@ mod tests {
     #[test]
     fn parse_resp_returns_array_and_nested_object() {
         let payload = serde_json::json!({"peers": [{"id": "p1"}, {"id": "p2"}]});
-        let resp = Response::ok(serde_json::json!(7), payload);
+        let resp = RpcResponse::ok(serde_json::json!(7), payload);
         let got = parse_resp(&frame(&resp)).unwrap();
         assert_eq!(got["peers"][1]["id"], serde_json::json!("p2"));
     }
@@ -1461,7 +1461,7 @@ mod tests {
     fn parse_resp_error_takes_precedence_over_result_field() {
         // When both an error and (conceptually) a result could be present, the
         // error branch wins — parse_resp checks `resp.error` first.
-        let resp = Response::err(
+        let resp = RpcResponse::err(
             serde_json::json!(9),
             wire::jsonrpc::ErrorObject::internal("boom"),
         );
@@ -2146,7 +2146,7 @@ mod tests {
                 let resp = if req.method == crate::bootstrap::MESH_CA_ATTEST_METHOD {
                     let key = pki::load_or_init_bootstrap_key(&pki).unwrap();
                     let fp = pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
-                    Response::ok(
+                    RpcResponse::ok(
                         req.id,
                         serde_json::json!({
                             "mesh_ca_cert_pem": std::fs::read_to_string(pki::mesh_ca_cert_path(&pki)).unwrap(),
@@ -2154,7 +2154,7 @@ mod tests {
                         }),
                     )
                 } else {
-                    Response::err(
+                    RpcResponse::err(
                         req.id,
                         wire::jsonrpc::ErrorObject::internal("stop after request-offer"),
                     )

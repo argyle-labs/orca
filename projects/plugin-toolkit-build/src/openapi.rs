@@ -953,7 +953,6 @@ mod tests {
         let out = inject_exec_envelope(src, "data", "tag", "flav").unwrap();
         assert!(out.contains("before\n"));
         assert!(out.contains("after"));
-        // The empty impl body is gone, replaced by the override wired to the path.
         assert!(!out.contains("impl ClientHooks<()> for &Client {}"));
         assert!(out.contains(
             "::plugin_toolkit::api_client::exec_peeling_envelope(self.client(), request, \"data\")"
@@ -978,7 +977,6 @@ mod tests {
             !out.contains(" progenitor_client::"),
             "bare path leaked: {out}"
         );
-        // The operationId became a client method.
         assert!(out.contains("ping"), "operation method missing: {out}");
         assert!(
             out.contains("impl ClientHooks<()> for &Client {}"),

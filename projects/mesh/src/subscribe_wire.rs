@@ -23,7 +23,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 use wire::framing::{read_frame, write_frame};
-use wire::jsonrpc::{ErrorObject, Message, Notification, Request, Response};
+use wire::jsonrpc::{ErrorObject, Message, Notification, Request, RpcResponse};
 
 use super::subscribe::{HostStatusEvent, subscribe_host_status};
 use super::subscribe_demand;
@@ -122,7 +122,7 @@ where
     let topic_peer_id = match validate_subscribe(&request, own_peer_id) {
         Ok(p) => p,
         Err(e) => {
-            let resp = Response::err(
+            let resp = RpcResponse::err(
                 id,
                 ErrorObject::invalid_params(&peer_facing_message(METHOD, &e)),
             );
@@ -136,7 +136,7 @@ where
         topic: host_status_topic(&topic_peer_id),
     };
     let ok_value = serde_json::to_value(&ok).context("serialize SubscribeOk value")?;
-    let resp = Response::ok(id, ok_value);
+    let resp = RpcResponse::ok(id, ok_value);
     let bytes = serde_json::to_vec(&resp).context("serialize SubscribeOk frame")?;
     write_frame(&mut stream, &bytes)
         .await
@@ -326,7 +326,7 @@ mod tests {
         let ok = SubscribeOk {
             topic: host_status_topic(topic_peer),
         };
-        let resp = Response::ok(req.id, serde_json::to_value(&ok).unwrap());
+        let resp = RpcResponse::ok(req.id, serde_json::to_value(&ok).unwrap());
         write_frame(server_io, &serde_json::to_vec(&resp).unwrap())
             .await
             .unwrap();
