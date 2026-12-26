@@ -1028,7 +1028,7 @@ mod tests {
             endpoint: "https://admin:hunter2@scrub-host:2376/api?token=abc",
         });
         let uuid = utils::id::Id::mint();
-        deploy_target::register_target(uuid.clone(), Arc::clone(&t));
+        deploy_target::register_target(uuid.clone(), Arc::clone(&t)).unwrap();
         let out = deploy_list(DeployListArgs {}, &test_ctx());
         deploy_target::deregister_target(&t.id());
         let row = out.targets.iter().find(|r| r.id == uuid).expect("listed");

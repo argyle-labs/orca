@@ -4269,8 +4269,9 @@ dependencies = [
  "orca-workspace-hack",
  "schemars 1.2.1",
  "serde",
+ "serde_json",
  "tempfile",
- "uuid",
+ "tracing",
 ]
 
 [[package]]
@@ -4913,7 +4914,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
- "uuid",
  "wiremock",
 ]
 

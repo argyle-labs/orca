@@ -435,13 +435,22 @@ fn unaddressable_row(host: &str, id: &str) -> MeshHealthRow {
     }
 }
 
-const PEER_AUTOMATIC_REMEDIES: &[&str] = &["system.disk_usage", "system.mesh.delete"];
+const PEER_AUTOMATIC_REMEDIES: &[(&str, Option<&str>)] = &[
+    ("system.disk_usage", None),
+    ("system.mesh.delete", Some("forget")),
+];
+
+fn peer_may_run(tool: &str, action: Option<&str>) -> bool {
+    PEER_AUTOMATIC_REMEDIES
+        .iter()
+        .any(|(allowed, only)| *allowed == tool && only.is_none_or(|only| action == Some(only)))
+}
 
 fn peer_health(mut report: HealthReport, id: &SystemId) -> HealthReport {
     for remedy in &mut report.remedies {
         remedy.actions.retain_mut(|action| match action {
             contract::Remediation::Automatic { tool, args } => {
-                let allowed = PEER_AUTOMATIC_REMEDIES.contains(&tool.as_str());
+                let allowed = peer_may_run(tool, args.0.get("action").and_then(|a| a.as_str()));
                 if allowed && let Some(obj) = args.0.as_object_mut() {
                     obj.insert(
                         dispatch::SYSTEM_ID_KEY.to_owned(),
@@ -605,18 +614,7 @@ fn collect_health(ctx: &contract::ToolCtx) -> anyhow::Result<HealthReport> {
         .unwrap_or_default();
     let disk = probe_orca_disk(&ctx.config.app_dir);
     let mut remedies = disk_remedies(disk.as_ref(), crate::maintenance::disk_thresholds().0);
-    remedies.extend(
-        match db::pool::with_read_pooled_or_open(db::mesh::list_legacy_id_rows) {
-            Ok(rows) => id_remedies(&rows),
-            Err(e) => vec![
-                contract::Remedy::new(
-                    "mesh.id_scan",
-                    "the mesh rows could not be checked for ids that are not UUIDv7",
-                )
-                .cause(format!("{e:#}")),
-            ],
-        },
-    );
+    remedies.extend(scanned_id_remedies());
     Ok(HealthReport {
         healthy: daemon.running,
         version: utils::build_info::version().into(),
@@ -629,6 +627,59 @@ fn collect_health(ctx: &contract::ToolCtx) -> anyhow::Result<HealthReport> {
     })
 }
 
+type IdScan = Result<Vec<db::mesh::LegacyIdRow>, String>;
+
+static ID_SCAN: std::sync::LazyLock<std::sync::RwLock<Option<IdScan>>> =
+    std::sync::LazyLock::new(std::sync::RwLock::default);
+
+pub fn refresh_id_scan() {
+    let scan = db::pool::with_read_pooled_or_open(db::mesh::list_legacy_id_rows)
+        .map_err(|e| format!("{e:#}"));
+    *ID_SCAN
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(scan);
+}
+
+#[must_use]
+pub fn spawn_id_scan_task() -> tokio::task::JoinHandle<()> {
+    system::periodic::spawn(
+        system::periodic::PeriodicSpec {
+            name: "mesh.id_scan.run",
+            initial_delay: std::time::Duration::ZERO,
+            interval: std::time::Duration::from_mins(5),
+        },
+        system::periodic::boxed(|| async move {
+            tokio::task::spawn_blocking(refresh_id_scan).await?;
+            Ok(())
+        }),
+    )
+}
+
+fn scanned_id_remedies() -> Vec<contract::Remedy> {
+    let cached = ID_SCAN
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    let scan = cached.unwrap_or_else(|| {
+        refresh_id_scan();
+        ID_SCAN
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .unwrap_or_else(|| Ok(Vec::new()))
+    });
+    match scan {
+        Ok(rows) => id_remedies(&rows),
+        Err(error) => vec![
+            contract::Remedy::new(
+                "mesh.id_scan",
+                "the mesh rows could not be checked for ids that are not UUIDv7",
+            )
+            .cause(error),
+        ],
+    }
+}
+
 fn id_remedies(rows: &[db::mesh::LegacyIdRow]) -> Vec<contract::Remedy> {
     let mut by_id: std::collections::BTreeMap<&str, Vec<&db::mesh::LegacyIdRow>> =
         std::collections::BTreeMap::new();
@@ -637,12 +688,10 @@ fn id_remedies(rows: &[db::mesh::LegacyIdRow]) -> Vec<contract::Remedy> {
     }
     by_id
         .into_iter()
-        .map(|(id, rows)| {
-            if system::system_id::is_canonical_legacy_id(id) {
-                legacy_id_remedy(id, &rows)
-            } else {
-                malformed_id_remedy(id, &rows)
-            }
+        .map(|(id, rows)| match system::system_id::stored_id_shape(id) {
+            system::system_id::StoredIdShape::Legacy => legacy_id_remedy(id, &rows),
+            system::system_id::StoredIdShape::Placeholder => placeholder_id_remedy(id, &rows),
+            system::system_id::StoredIdShape::Malformed => malformed_id_remedy(id, &rows),
         })
         .collect()
 }
@@ -674,6 +723,25 @@ fn legacy_id_remedy(id: &str, rows: &[&db::mesh::LegacyIdRow]) -> contract::Reme
         })
 }
 
+fn forget_stored(id: &str) -> contract::Remediation {
+    contract::Remediation::Automatic {
+        tool: "system.mesh.delete".into(),
+        args: serde_json::json!({ "action": "forget", "storedId": id }).into(),
+    }
+}
+
+fn placeholder_id_remedy(id: &str, rows: &[&db::mesh::LegacyIdRow]) -> contract::Remedy {
+    contract::Remedy::new(
+        "mesh.placeholder_id",
+        format!("mesh id `{id}` is the all-zero or all-one placeholder UUID"),
+    )
+    .cause(format!(
+        "a row was stored with a placeholder instead of a real id, so no system can be addressed by it ({})",
+        row_states(rows)
+    ))
+    .action(forget_stored(id))
+}
+
 fn malformed_id_remedy(id: &str, rows: &[&db::mesh::LegacyIdRow]) -> contract::Remedy {
     contract::Remedy::new(
         "mesh.malformed_id",
@@ -683,10 +751,7 @@ fn malformed_id_remedy(id: &str, rows: &[&db::mesh::LegacyIdRow]) -> contract::R
         "the stored id is uppercase, braced, or otherwise not canonical, so no system can be addressed by it ({})",
         row_states(rows)
     ))
-    .action(contract::Remediation::Automatic {
-        tool: "system.mesh.delete".into(),
-        args: serde_json::json!({ "action": "forget", "storedId": id }).into(),
-    })
+    .action(forget_stored(id))
 }
 
 fn disk_remedies(disk: Option<&DiskHealth>, warn_pct: i64) -> Vec<contract::Remedy> {
@@ -1188,6 +1253,39 @@ mod tests {
                     .as_str(),
                 stored
             );
+        }
+    }
+
+    #[test]
+    fn a_peer_report_drops_every_mesh_delete_but_forget() {
+        let id: SystemId = "00000000-0000-7000-8000-0000000051ef".parse().unwrap();
+        let kick = contract::Remedy::new("x", "x").action(contract::Remediation::Automatic {
+            tool: "system.mesh.delete".into(),
+            args: serde_json::json!({ "action": "kick", "id": "f47ac10b-58cc-4372-a567-0e02b2c3d479" }).into(),
+        });
+        let report = HealthReport {
+            healthy: true,
+            version: String::new(),
+            display_name: "peer".into(),
+            machine_id: id.to_string(),
+            daemon: DaemonRuntimeStatus::default(),
+            checked_at_ms: 0,
+            disk: None,
+            remedies: vec![kick],
+        };
+        assert!(peer_health(report, &id).remedies[0].actions.is_empty());
+    }
+
+    #[test]
+    fn nil_and_max_ids_are_named_as_placeholders() {
+        let remedies = id_remedies(&[
+            id_row("mesh_peers", "00000000-0000-0000-0000-000000000000", None),
+            id_row("mesh_peers", "ffffffff-ffff-ffff-ffff-ffffffffffff", None),
+        ]);
+        assert_eq!(remedies.len(), 2);
+        for remedy in &remedies {
+            assert_eq!(remedy.id, "mesh.placeholder_id");
+            assert!(forget_arg(remedy, "storedId").is_some());
         }
     }
 

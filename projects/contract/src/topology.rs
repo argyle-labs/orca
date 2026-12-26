@@ -124,7 +124,17 @@ pub struct TopologyClaim {
     pub state: Option<String>,
 }
 
+#[must_use]
+pub fn stack_key<'a>(kind: &str, service_identity: Option<&'a str>) -> Option<&'a str> {
+    service_identity.filter(|sid| kind == "container" && !sid.is_empty())
+}
+
 impl TopologyClaim {
+    #[must_use]
+    pub fn stack_key(&self) -> Option<&str> {
+        stack_key(&self.kind, self.service_identity.as_deref())
+    }
+
     /// Build the canonical, host-scoped `service_identity` correlation key from
     /// the raw inputs a compose-aware provider (docker, dockge) can see.
     ///

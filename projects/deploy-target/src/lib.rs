@@ -1173,6 +1173,8 @@ pub enum DeployError {
     NotFound(String),
     #[error("{0}")]
     Other(String),
+    #[error("id {uuid} is already bound to deploy target `{bound_to}`")]
+    IdTaken { uuid: Id, bound_to: String },
 }
 
 // ── Target trait ──────────────────────────────────────────────────────────
@@ -1323,12 +1325,12 @@ pub fn register_target(uuid: Id, target: Arc<dyn DeployTarget>) -> Result<(), De
         .iter()
         .find(|e| e.uuid == entry.uuid && e.key != entry.key)
     {
-        let refused = format!(
-            "id {} is already bound to deploy target `{}`",
-            entry.uuid, bound.key
-        );
+        let refused = DeployError::IdTaken {
+            uuid: entry.uuid.clone(),
+            bound_to: bound.key.clone(),
+        };
         drop(g);
-        return Err(DeployError::Other(refused));
+        return Err(refused);
     }
     if let Some(slot) = g.iter_mut().find(|e| e.key == entry.key) {
         *slot = entry;
@@ -1843,7 +1845,8 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            err.to_string().contains("host-bound-a/lxc/proxmox"),
+            matches!(&err, DeployError::IdTaken { uuid: taken, bound_to }
+                if *taken == uuid && bound_to == "host-bound-a/lxc/proxmox"),
             "{err}"
         );
         assert!(target_by_triple(&second).is_none());

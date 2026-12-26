@@ -33,7 +33,6 @@ hosts = { workspace = true }
 identities = { workspace = true }
 secrets = { workspace = true }
 rusqlite = { workspace = true }
-uuid = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true }

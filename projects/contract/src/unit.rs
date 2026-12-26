@@ -314,7 +314,7 @@ pub struct ItemOutcome {
     pub canonical: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
-        description = "The resolved canonical identity — a uuidv7 (hyphenated string), filled in by core during the List merge from [`Self::canonical_key`] via the registered resolver ([`set_canonical_resolver`]). This is the pure, opaque identity references point at (dependents, delegated repairs); the descriptive `id` / `sources` are the routing axis and never *are* the identity. `None` when no resolver is installed (thin builds / unit tests)."
+        description = "The resolved canonical identity — a uuidv7 (hyphenated string), filled in by core during the List merge from [`Self::canonical_key`] via the registered resolver ([`set_canonical_resolver`]). This is the pure, opaque identity references point at (dependents, delegated repairs); the descriptive `id` / `sources` are the routing axis and never *are* the identity. `None` when no resolver is installed (thin builds / unit tests), and for up to a minute after core first sees a unit: the read path never mints, so an unseen key is queued and minted by a background task, and carries its id on the next List."
     )]
     pub canonical_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

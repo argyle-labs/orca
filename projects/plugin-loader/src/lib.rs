@@ -175,8 +175,35 @@ pub fn register_domain_constructor(
         .insert(domain.to_owned(), (register, deregister, scope));
 }
 
+#[derive(Clone, Copy)]
+enum DomainConstructor {
+    Plain(DomainRegister),
+    DeployTarget,
+}
+
+impl DomainConstructor {
+    fn register(
+        self,
+        def: &BackendDef,
+        invoke: BackendInvoke,
+        deploy_target_ids: &DeployTargetIds,
+    ) -> Result<()> {
+        match self {
+            Self::Plain(register) => register(def, invoke),
+            Self::DeployTarget => register_deploy_target_backend(def, invoke, deploy_target_ids),
+        }
+    }
+}
+
 /// Domain dispatch table: `domain` → constructor. Domain-agnostic loader seam.
-fn domain_register(domain: &str) -> Option<DomainRegister> {
+fn domain_register(domain: &str) -> Option<DomainConstructor> {
+    match domain {
+        DEPLOY_TARGET_DOMAIN => Some(DomainConstructor::DeployTarget),
+        other => plain_domain_register(other).map(DomainConstructor::Plain),
+    }
+}
+
+fn plain_domain_register(domain: &str) -> Option<DomainRegister> {
     match domain {
         "storage" => Some(register_storage_backend),
         "media" => Some(register_media_backend),
@@ -947,28 +974,6 @@ fn register_backends(
     })
 }
 
-fn is_backend_domain(domain: &str) -> bool {
-    domain == DEPLOY_TARGET_DOMAIN || domain_register(domain).is_some()
-}
-
-fn register_backend(
-    def: &BackendDef,
-    invoke: BackendInvoke,
-    deploy_target_ids: &DeployTargetIds,
-) -> Result<()> {
-    if def.domain == DEPLOY_TARGET_DOMAIN {
-        return register_deploy_target_backend(def, invoke, deploy_target_ids);
-    }
-    let register = domain_register(&def.domain).ok_or_else(|| {
-        anyhow!(
-            "backend '{}' targets unknown domain '{}'",
-            def.name,
-            def.domain
-        )
-    })?;
-    register(def, invoke)
-}
-
 fn register_backends_with(
     software: &str,
     defs: &[BackendDef],
@@ -977,19 +982,19 @@ fn register_backends_with(
 ) -> Result<Vec<(String, String)>> {
     let mut registered: Vec<(String, String)> = Vec::new();
     for def in defs {
-        if !is_backend_domain(&def.domain) {
+        let Some(constructor) = domain_register(&def.domain) else {
             rollback_domain_backends(software, &registered);
             bail!(
                 "plugin '{software}' backend '{}' targets unknown domain '{}'",
                 def.name,
                 def.domain
             );
-        }
+        };
         if let Err(e) = check_backend_owner(software, def) {
             rollback_domain_backends(software, &registered);
             return Err(HandshakeReason::BackendNameRefused.tag(&e));
         }
-        if let Err(e) = register_backend(def, make_invoke(def), deploy_target_ids) {
+        if let Err(e) = constructor.register(def, make_invoke(def), deploy_target_ids) {
             rollback_domain_backends(software, &registered);
             return Err(e.context(format!("plugin '{software}' backend registration failed")));
         }
@@ -2736,7 +2741,8 @@ mod extra_domain_tests {
             domain: domain.to_owned(),
             ..Default::default()
         };
-        ctor(&def, invoke).unwrap();
+        ctor.register(&def, invoke, &DeployTargetIds::new())
+            .unwrap();
         assert_eq!(REGISTERED.load(Ordering::SeqCst), 1);
 
         // domain_deregister routes through the injected deregister.
@@ -2760,10 +2766,7 @@ mod loader_tests {
 
     #[test]
     fn domain_register_resolves_every_builtin_domain() {
-        for domain in BUILTIN_DOMAINS
-            .iter()
-            .filter(|d| **d != DEPLOY_TARGET_DOMAIN)
-        {
+        for domain in BUILTIN_DOMAINS {
             assert!(
                 domain_register(domain).is_some(),
                 "builtin domain '{domain}' must resolve a constructor"
@@ -2782,10 +2785,7 @@ mod loader_tests {
     /// the matching `domain_deregister` match arm end-to-end.
     #[test]
     fn each_builtin_domain_registers_and_deregisters() {
-        for domain in BUILTIN_DOMAINS
-            .iter()
-            .filter(|d| **d != DEPLOY_TARGET_DOMAIN)
-        {
+        for domain in BUILTIN_DOMAINS {
             let ctor = domain_register(domain).expect("builtin resolves");
             let name = format!("loader-test-{domain}");
             let def = BackendDef {
@@ -2796,7 +2796,7 @@ mod loader_tests {
             };
             // Registration must not panic; most domains accept a minimal def.
             // (Any domain that rejects a minimal def still exercises its body.)
-            let _outcome = ctor(&def, noop_invoke());
+            let _outcome = ctor.register(&def, noop_invoke(), &DeployTargetIds::new());
             // Deregister must be a safe no-op / reverse and never panic.
             domain_deregister(domain, &name);
         }
@@ -2812,7 +2812,8 @@ mod loader_tests {
             ..Default::default()
         };
         let ctor = domain_register("template_kind").expect("template_kind resolves");
-        ctor(&def, noop_invoke()).expect("template_kind registers");
+        ctor.register(&def, noop_invoke(), &DeployTargetIds::new())
+            .expect("template_kind registers");
         assert!(
             contract::template_kind::providers()
                 .iter()
@@ -2837,7 +2838,8 @@ mod loader_tests {
             ..Default::default()
         };
         let ctor = domain_register("account").expect("account resolves");
-        ctor(&def, noop_invoke()).expect("account registers");
+        ctor.register(&def, noop_invoke(), &DeployTargetIds::new())
+            .expect("account registers");
         assert!(
             contract::account::providers()
                 .iter()
@@ -2863,7 +2865,8 @@ mod loader_tests {
                 ..Default::default()
             };
             let ctor = domain_register(domain).expect("tunnel domain resolves");
-            ctor(&def, noop_invoke()).expect("tunnel domain registers");
+            ctor.register(&def, noop_invoke(), &DeployTargetIds::new())
+                .expect("tunnel domain registers");
         }
         assert!(
             contract::tunnel::providers()
@@ -2995,7 +2998,7 @@ mod loader_tests {
                 invoke_prefix: name.clone(),
                 ..Default::default()
             };
-            let _outcome = ctor(&def, noop_invoke());
+            let _outcome = ctor.register(&def, noop_invoke(), &DeployTargetIds::new());
         }
         rollback_domain_backends("loader-test", &pairs);
     }

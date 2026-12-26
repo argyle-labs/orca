@@ -299,157 +299,56 @@ impl schemars::JsonSchema for SystemId {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize)]
-#[serde(transparent)]
-pub struct LegacySystemId(String);
+#[derive(Debug, Clone, Copy)]
+pub struct AnyUuidVersion;
 
-impl LegacySystemId {
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InvalidLegacySystemId(String);
-
-impl std::fmt::Display for InvalidLegacySystemId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "expected a system id (any UUID version), got `{}` — `orca system list` shows each system's id",
-            self.0
-        )
-    }
-}
-
-impl std::error::Error for InvalidLegacySystemId {}
-
-impl std::str::FromStr for LegacySystemId {
-    type Err = InvalidLegacySystemId;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
+impl utils::id::IdRule for AnyUuidVersion {
+    const NAME: &'static str = "LegacySystemId";
+    const EXPECTED: &'static str =
+        "a system id (any UUID version) — `orca system list` shows each system's id";
+    const UUID_FORMAT: bool = true;
+    const REF: &'static str = "system";
+    fn spell(s: &str) -> Option<String> {
         utils::id::parse_canonical(s, |u| !u.is_nil() && !u.is_max())
-            .map(Self)
-            .ok_or_else(|| InvalidLegacySystemId(s.to_owned()))
     }
 }
 
-impl std::ops::Deref for LegacySystemId {
-    type Target = str;
+pub type LegacySystemId = utils::id::RuledId<AnyUuidVersion>;
 
-    fn deref(&self) -> &str {
-        &self.0
+#[derive(Debug, Clone, Copy)]
+pub struct AsStored;
+
+impl utils::id::IdRule for AsStored {
+    const NAME: &'static str = "StoredSystemId";
+    const EXPECTED: &'static str = "a stored system id (any UUID spelling)";
+    const UUID_FORMAT: bool = false;
+    const REF: &'static str = "system";
+    fn spell(s: &str) -> Option<String> {
+        utils::id::is_valid(s).then(|| s.to_owned())
     }
 }
 
-impl std::fmt::Display for LegacySystemId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
+pub type StoredSystemId = utils::id::RuledId<AsStored>;
 
-impl<'de> serde::Deserialize<'de> for LegacySystemId {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(d)?;
-        s.parse().map_err(serde::de::Error::custom)
-    }
-}
-
-impl schemars::JsonSchema for LegacySystemId {
-    fn inline_schema() -> bool {
-        true
-    }
-
-    fn schema_name() -> std::borrow::Cow<'static, str> {
-        "LegacySystemId".into()
-    }
-
-    fn json_schema(_g: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        let mut schema = utils::id::uuid_schema();
-        schema.insert("x-orca-ref".into(), "system".into());
-        schema
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize)]
-#[serde(transparent)]
-pub struct StoredSystemId(String);
-
-impl StoredSystemId {
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InvalidStoredSystemId(String);
-
-impl std::fmt::Display for InvalidStoredSystemId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "expected a stored system id (any UUID spelling), got `{}`",
-            self.0
-        )
-    }
-}
-
-impl std::error::Error for InvalidStoredSystemId {}
-
-impl std::str::FromStr for StoredSystemId {
-    type Err = InvalidStoredSystemId;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        if utils::id::is_valid(s) {
-            Ok(Self(s.to_owned()))
-        } else {
-            Err(InvalidStoredSystemId(s.to_owned()))
-        }
-    }
-}
-
-impl std::ops::Deref for StoredSystemId {
-    type Target = str;
-
-    fn deref(&self) -> &str {
-        &self.0
-    }
-}
-
-impl std::fmt::Display for StoredSystemId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for StoredSystemId {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(d)?;
-        s.parse().map_err(serde::de::Error::custom)
-    }
-}
-
-impl schemars::JsonSchema for StoredSystemId {
-    fn inline_schema() -> bool {
-        true
-    }
-
-    fn schema_name() -> std::borrow::Cow<'static, str> {
-        "StoredSystemId".into()
-    }
-
-    fn json_schema(_g: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        schemars::json_schema!({ "type": "string", "x-orca-ref": "system" })
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoredIdShape {
+    Legacy,
+    Placeholder,
+    Malformed,
 }
 
 #[must_use]
-pub fn is_canonical_legacy_id(stored: &str) -> bool {
-    stored
+pub fn stored_id_shape(stored: &str) -> StoredIdShape {
+    if stored
         .parse::<LegacySystemId>()
         .is_ok_and(|id| id.as_str() == stored)
+    {
+        StoredIdShape::Legacy
+    } else if utils::id::parse_canonical(stored, |u| u.is_nil() || u.is_max()).is_some() {
+        StoredIdShape::Placeholder
+    } else {
+        StoredIdShape::Malformed
+    }
 }
 
 #[cfg(test)]
@@ -541,10 +440,21 @@ mod tests {
             assert_eq!(stored.parse::<StoredSystemId>().unwrap().as_str(), stored);
         }
         assert!("dev-12".parse::<StoredSystemId>().is_err());
-        assert!(is_canonical_legacy_id(v4));
-        assert!(!is_canonical_legacy_id(&upper));
-        assert!(!is_canonical_legacy_id(&braced));
-        assert!(!is_canonical_legacy_id("f47ac10b58cc4372a5670e02b2c3d479"));
+        assert_eq!(stored_id_shape(v4), StoredIdShape::Legacy);
+        assert_eq!(stored_id_shape(&upper), StoredIdShape::Malformed);
+        assert_eq!(stored_id_shape(&braced), StoredIdShape::Malformed);
+        assert_eq!(
+            stored_id_shape("f47ac10b58cc4372a5670e02b2c3d479"),
+            StoredIdShape::Malformed
+        );
+        assert_eq!(
+            stored_id_shape("00000000-0000-0000-0000-000000000000"),
+            StoredIdShape::Placeholder
+        );
+        assert_eq!(
+            stored_id_shape("FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF"),
+            StoredIdShape::Placeholder
+        );
     }
 
     #[test]

@@ -121,26 +121,25 @@ fn assign_claim_uuids(claims: &mut [TopologyClaim]) {
 
 fn assign_stack_uuids(
     claims: &mut [TopologyClaim],
-    resolve: impl Fn(&str) -> anyhow::Result<uuid::Uuid>,
+    resolve: impl Fn(&str) -> anyhow::Result<utils::id::Id>,
 ) {
     let mut by_stack: std::collections::HashMap<String, Option<utils::id::Id>> =
         std::collections::HashMap::new();
-    for c in claims.iter_mut().filter(|c| c.kind == "container") {
-        let Some(sid) = c.service_identity.clone().filter(|sid| !sid.is_empty()) else {
+    for c in claims.iter_mut() {
+        c.stack_uuid = None;
+        let Some(sid) = c.stack_key().map(str::to_owned) else {
             continue;
         };
         c.stack_uuid
             .clone_from(by_stack.entry(sid).or_insert_with_key(|sid| {
-                match resolve(sid).and_then(|uuid| Ok(uuid.to_string().parse::<utils::id::Id>()?)) {
-                    Ok(id) => Some(id),
-                    Err(e) => {
+                resolve(sid)
+                    .inspect_err(|e| {
                         tracing::warn!(
                             service_identity = %sid, error = %format!("{e:#}"),
                             "topology: stack-id mint failed",
                         );
-                        None
-                    }
-                }
+                    })
+                    .ok()
             }));
     }
 }
@@ -210,7 +209,7 @@ mod tests {
     #[test]
     fn stack_uuids_are_minted_once_per_stack_at_ingest() {
         let resolved = std::cell::Cell::new(0);
-        let minted = uuid::Uuid::now_v7();
+        let minted = utils::id::Id::mint();
         let mut claims = vec![
             container_in(Some("h\u{1f}/opt/stacks/arr"), "a"),
             container_in(Some("h\u{1f}/opt/stacks/arr"), "b"),
@@ -218,20 +217,20 @@ mod tests {
         ];
         assign_stack_uuids(&mut claims, |_| {
             resolved.set(resolved.get() + 1);
-            Ok(minted)
+            Ok(minted.clone())
         });
         assert_eq!(resolved.get(), 1);
-        let expected: utils::id::Id = minted.to_string().parse().unwrap();
-        assert_eq!(claims[0].stack_uuid.as_ref(), Some(&expected));
-        assert_eq!(claims[1].stack_uuid.as_ref(), Some(&expected));
+        assert_eq!(claims[0].stack_uuid.as_ref(), Some(&minted));
+        assert_eq!(claims[1].stack_uuid.as_ref(), Some(&minted));
         assert_eq!(claims[2].stack_uuid, None);
     }
 
     #[test]
     fn a_failed_stack_mint_leaves_the_stack_unassigned() {
         let mut claims = vec![container_in(Some("h\u{1f}/opt/stacks/arr"), "a")];
+        claims[0].stack_uuid = Some(utils::id::Id::mint());
         assign_stack_uuids(&mut claims, |_| anyhow::bail!("db down"));
-        assert_eq!(claims[0].stack_uuid, None);
+        assert_eq!(claims[0].stack_uuid, None, "a stale reported id is cleared");
     }
 
     /// A non-Proxmox host never runs the pmxcfs reader regardless of claims.

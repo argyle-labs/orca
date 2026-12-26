@@ -141,6 +141,123 @@ impl schemars::JsonSchema for Id {
     }
 }
 
+pub trait IdRule {
+    const NAME: &'static str;
+    const EXPECTED: &'static str;
+    const UUID_FORMAT: bool;
+    const REF: &'static str;
+    fn spell(s: &str) -> Option<String>;
+}
+
+pub struct RuledId<R>(String, std::marker::PhantomData<R>);
+
+impl<R> RuledId<R> {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<R> Clone for RuledId<R> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone(), std::marker::PhantomData)
+    }
+}
+
+impl<R> std::fmt::Debug for RuledId<R> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("RuledId").field(&self.0).finish()
+    }
+}
+
+impl<R> PartialEq for RuledId<R> {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl<R> Eq for RuledId<R> {}
+
+impl<R> std::hash::Hash for RuledId<R> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.hash(state);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvalidRuledId {
+    pub input: String,
+    pub expected: &'static str,
+}
+
+impl std::fmt::Display for InvalidRuledId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "expected {}, got `{}`", self.expected, self.input)
+    }
+}
+
+impl std::error::Error for InvalidRuledId {}
+
+impl<R: IdRule> std::str::FromStr for RuledId<R> {
+    type Err = InvalidRuledId;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        R::spell(s)
+            .map(|spelled| Self(spelled, std::marker::PhantomData))
+            .ok_or_else(|| InvalidRuledId {
+                input: s.to_owned(),
+                expected: R::EXPECTED,
+            })
+    }
+}
+
+impl<R> std::ops::Deref for RuledId<R> {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<R> std::fmt::Display for RuledId<R> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl<R> serde::Serialize for RuledId<R> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.0)
+    }
+}
+
+impl<'de, R: IdRule> serde::Deserialize<'de> for RuledId<R> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        s.parse().map_err(serde::de::Error::custom)
+    }
+}
+
+impl<R: IdRule> schemars::JsonSchema for RuledId<R> {
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        R::NAME.into()
+    }
+
+    fn json_schema(_g: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let mut schema = if R::UUID_FORMAT {
+            uuid_schema()
+        } else {
+            schemars::json_schema!({ "type": "string" })
+        };
+        schema.insert("x-orca-ref".into(), R::REF.into());
+        schema
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -301,6 +418,33 @@ mod tests {
         assert_eq!(serde_json::to_string(&id).unwrap(), quoted);
         let err = serde_json::from_str::<Id>("\"harlo\"").unwrap_err();
         assert!(err.to_string().contains("`harlo`"), "{err}");
+    }
+
+    struct Lower;
+
+    impl IdRule for Lower {
+        const NAME: &'static str = "Lower";
+        const EXPECTED: &'static str = "a lowercase word";
+        const UUID_FORMAT: bool = false;
+        const REF: &'static str = "word";
+        fn spell(s: &str) -> Option<String> {
+            (!s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase())).then(|| s.to_owned())
+        }
+    }
+
+    #[test]
+    fn a_ruled_id_keeps_its_spelling_and_names_its_rule() {
+        let id: RuledId<Lower> = "harlo".parse().unwrap();
+        assert_eq!(id.as_str(), "harlo");
+        assert_eq!(serde_json::to_string(&id).unwrap(), "\"harlo\"");
+        let err = "Harlo".parse::<RuledId<Lower>>().unwrap_err();
+        assert_eq!(err.to_string(), "expected a lowercase word, got `Harlo`");
+        let schema = schemars::schema_for!(RuledId<Lower>);
+        assert_eq!(
+            schema.get("x-orca-ref").and_then(|r| r.as_str()),
+            Some("word")
+        );
+        assert!(schema.get("format").is_none());
     }
 
     #[test]

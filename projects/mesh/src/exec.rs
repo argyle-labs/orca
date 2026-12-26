@@ -1729,6 +1729,10 @@ mod tests {
             "must not emit bare `state`: {s}"
         );
         assert!(!s.contains("peer_id"), "None peer_id omitted: {s}");
+        assert!(
+            s.contains(&format!(r#""candidate_id":"{}""#, dto.candidate_id)),
+            "{s}"
+        );
     }
 
     #[test]

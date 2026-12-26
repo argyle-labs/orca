@@ -1124,7 +1124,10 @@ pub struct MeshPingOutput {
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct MeshDiscoveryRowDto {
     pub pubkey_fp: String,
-    #[serde(skip)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[schemars(
+        description = "The UUIDv7 this host minted for the discovered candidate when it first saw it; the id to join it by when it advertises none. Empty from a daemon that predates candidate ids."
+    )]
     pub candidate_id: String,
     #[serde(
         rename = "id",

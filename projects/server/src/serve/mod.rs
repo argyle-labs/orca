@@ -1250,6 +1250,7 @@ fn spawn_scheduler_runtime() {
         }
     }));
     drop(system::unit_identity::spawn_mint_task());
+    drop(system_lifecycle::system::spawn_id_scan_task());
     match db::startup::shared_config() {
         Ok(cfg) => {
             let ctx = Arc::new(crate::mcp::build_tool_ctx(cfg));

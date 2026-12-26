@@ -1,7 +1,6 @@
 use anyhow::Result;
 use plugin_toolkit::endpoint_resource;
-use rusqlite::OptionalExtension;
-use uuid::Uuid;
+use utils::id::Id;
 
 /// One `natural_key -> uuidv7` binding. `name` (PK) is the natural key; `uuid`
 /// is the minted canonical identity, stored as its hyphenated string form.
@@ -15,13 +14,13 @@ pub struct UnitIdentity {
 
 /// Resolve `natural_key` to its canonical uuidv7, minting one (time-ordered) on
 /// first sight and persisting the binding so it is stable forever after.
-pub fn resolve_or_mint(natural_key: &str) -> Result<Uuid> {
+pub fn resolve_or_mint(natural_key: &str) -> Result<Id> {
     if let Some(row) = endpoint_db::get(natural_key)?
-        && let Ok(existing) = Uuid::parse_str(&row.uuid)
+        && let Ok(existing) = row.uuid.parse::<Id>()
     {
-        return Ok(existing);
+        return Ok(remember(natural_key, existing));
     }
-    let minted = Uuid::now_v7();
+    let minted = Id::mint();
     let row = EndpointRow {
         name: natural_key.to_owned(),
         uuid: minted.to_string(),
@@ -30,41 +29,64 @@ pub fn resolve_or_mint(natural_key: &str) -> Result<Uuid> {
     };
     let inserted = endpoint_db::insert(&row);
     if inserted.is_ok() {
-        return Ok(minted);
+        return Ok(remember(natural_key, minted));
     }
     match endpoint_db::get(natural_key)? {
-        Some(won) => Uuid::parse_str(&won.uuid).map_err(|e| {
-            anyhow::anyhow!("unit_identity row for '{natural_key}' has invalid uuid: {e}")
-        }),
+        Some(won) => won
+            .uuid
+            .parse::<Id>()
+            .map(|id| remember(natural_key, id))
+            .map_err(|e| anyhow::anyhow!("unit_identity row for '{natural_key}': {e}")),
         None => inserted
             .map(|()| minted)
             .map_err(|e| e.context(format!("persist the unit identity for '{natural_key}'"))),
     }
 }
 
-pub fn lookup(natural_key: &str) -> Result<Option<Uuid>> {
-    let stored: Option<String> = db::pool::with_read_pooled_or_open(|conn| {
-        Ok(conn
-            .query_row(
-                "SELECT uuid FROM unit_identities WHERE name = ?1",
-                [natural_key],
-                |r| r.get(0),
-            )
-            .optional()?)
-    })?;
-    stored
-        .map(|uuid| {
-            Uuid::parse_str(&uuid).map_err(|e| {
-                anyhow::anyhow!("unit_identity row for '{natural_key}' has invalid uuid: {e}")
-            })
-        })
-        .transpose()
+type KnownIds = std::collections::HashMap<String, Id>;
+
+static KNOWN: std::sync::LazyLock<std::sync::RwLock<Option<KnownIds>>> =
+    std::sync::LazyLock::new(std::sync::RwLock::default);
+
+fn remember(natural_key: &str, id: Id) -> Id {
+    if let Some(known) = KNOWN
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_mut()
+    {
+        known.insert(natural_key.to_owned(), id.clone());
+    }
+    id
+}
+
+fn load_known() -> Result<KnownIds> {
+    Ok(endpoint_db::list()?
+        .into_iter()
+        .filter_map(|row| Some((row.name, row.uuid.parse::<Id>().ok()?)))
+        .collect())
+}
+
+pub fn lookup(natural_key: &str) -> Result<Option<Id>> {
+    if let Some(known) = KNOWN
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+    {
+        return Ok(known.get(natural_key).cloned());
+    }
+    let loaded = load_known()?;
+    let found = loaded.get(natural_key).cloned();
+    KNOWN
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_or_insert(loaded);
+    Ok(found)
 }
 
 static UNMINTED: std::sync::LazyLock<std::sync::Mutex<std::collections::BTreeSet<String>>> =
     std::sync::LazyLock::new(std::sync::Mutex::default);
 
-pub fn lookup_or_queue(natural_key: &str) -> Result<Option<Uuid>> {
+pub fn lookup_or_queue(natural_key: &str) -> Result<Option<Id>> {
     let found = lookup(natural_key)?;
     if found.is_none() {
         UNMINTED
@@ -107,7 +129,7 @@ pub fn spawn_mint_task() -> tokio::task::JoinHandle<()> {
             interval: std::time::Duration::from_mins(1),
         },
         crate::periodic::boxed(|| async move {
-            mint_queued()?;
+            tokio::task::spawn_blocking(mint_queued).await??;
             Ok(())
         }),
     )
@@ -145,7 +167,7 @@ mod tests {
             let b = resolve_or_mint("cluster:a/lxc/100").expect("resolve");
             assert_eq!(a, b, "the same natural key must resolve to the same uuid");
             // uuidv7 (version nibble == 7).
-            assert_eq!(a.get_version_num(), 7, "identity must be uuidv7");
+            assert!(utils::id::is_uuidv7(a.as_str()), "identity must be uuidv7");
         });
     }
 
@@ -179,7 +201,7 @@ mod tests {
             let minted = lookup("cluster:a/lxc/201")
                 .expect("lookup")
                 .expect("minted");
-            assert_eq!(minted.get_version_num(), 7);
+            assert!(utils::id::is_uuidv7(minted.as_str()));
         });
     }
 
@@ -218,8 +240,8 @@ mod tests {
     fn exists_finds_only_minted_ids() {
         with_db(|| {
             let a = resolve_or_mint("cluster:a/lxc/102").expect("mint");
-            assert!(exists(&a.to_string()).expect("lookup"));
-            assert!(!exists(&Uuid::now_v7().to_string()).expect("lookup"));
+            assert!(exists(a.as_str()).expect("lookup"));
+            assert!(!exists(Id::mint().as_str()).expect("lookup"));
         });
     }
 

@@ -759,7 +759,7 @@ pub fn migrate(conn: &Connection, direction: MigrateDirection, steps: usize) -> 
             }
 
             for m in pending {
-                if let Err(e) = conn.execute_batch(&m.up) {
+                if let Err(e) = execute_atomically(conn, &m.up) {
                     let msg = e.to_string().to_lowercase();
                     if msg.contains("duplicate column") || msg.contains("already exists") {
                         // Column/table already present — idempotent, mark as done.
@@ -808,7 +808,7 @@ pub fn migrate(conn: &Connection, direction: MigrateDirection, steps: usize) -> 
                 };
                 match &m.down {
                     Some(sql) => {
-                        conn.execute_batch(sql)?;
+                        execute_atomically(conn, sql)?;
                         tracing::info!("migration reverted: {} {}", m.version, m.slug);
                     }
                     None => {
@@ -828,6 +828,28 @@ pub fn migrate(conn: &Connection, direction: MigrateDirection, steps: usize) -> 
     }
 
     schema_version(conn)
+}
+
+fn manages_its_own_transaction(sql: &str) -> bool {
+    sql.lines().map(str::trim).any(|line| {
+        line.eq_ignore_ascii_case("BEGIN;")
+            || line.eq_ignore_ascii_case("COMMIT;")
+            || line.to_ascii_uppercase().starts_with("PRAGMA FOREIGN_KEYS")
+    })
+}
+
+fn execute_atomically(conn: &Connection, sql: &str) -> rusqlite::Result<()> {
+    if manages_its_own_transaction(sql) {
+        return conn.execute_batch(sql);
+    }
+    conn.execute_batch("SAVEPOINT migration_step")?;
+    match conn.execute_batch(sql) {
+        Ok(()) => conn.execute_batch("RELEASE migration_step"),
+        Err(e) => {
+            conn.execute_batch("ROLLBACK TO migration_step; RELEASE migration_step")?;
+            Err(e)
+        }
+    }
 }
 
 // ── Schema ───────────────────────────────────────────────────────────────────
@@ -2064,44 +2086,60 @@ mod registry_tests {
         assert!(has_tables(&conn));
     }
 
-    #[test]
-    fn candidate_id_migration_carries_minted_ids_and_requires_one_on_every_row() {
-        let conn = test_conn().unwrap();
-        revert_through(&conn, "mesh_discovery_candidate_id");
-        let minted = utils::id::new();
+    fn candidate_ids(conn: &Connection) -> Vec<String> {
+        conn.prepare("SELECT candidate_id FROM mesh_discovery ORDER BY pubkey_fp")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    fn candidate_claims(conn: &Connection) -> Vec<(String, String)> {
+        conn.prepare(
+            "SELECT native_id, uuid FROM claim_identity WHERE kind = 'candidate' ORDER BY native_id",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+    }
+
+    fn seed_pre_candidate_discovery(conn: &Connection, minted: &str) {
         conn.execute_batch(&format!(
             "INSERT INTO mesh_discovery
                  (pubkey_fp, hostname, addr, port, state, can_invite, first_seen_at, last_seen_at)
              VALUES ('fp-a', 'a', '192.0.2.1', 1, 'unclaimed', 0, 0, 0),
-                    ('fp-b', 'b', '192.0.2.2', 1, 'unclaimed', 0, 0, 0);
+                    ('fp-b', 'b', '192.0.2.2', 1, 'unclaimed', 0, 0, 0),
+                    ('fp-c', 'c', '192.0.2.3', 1, 'unclaimed', 0, 0, 0);
              INSERT INTO claim_identity (provider, provider_instance, kind, native_id, uuid, minted_at)
              VALUES ('mesh', 'local', 'candidate', 'fp-a', '{minted}', 0),
                     ('orca', 'local', 'deploy-target', 'h/lxc/proxmox', uuidv7(), 0);"
         ))
         .unwrap();
+    }
+
+    #[test]
+    fn candidate_id_migration_carries_minted_ids_and_requires_one_on_every_row() {
+        let conn = test_conn().unwrap();
+        revert_through(&conn, "mesh_discovery_candidate_id");
+        let minted = utils::id::new();
+        seed_pre_candidate_discovery(&conn, &minted);
         migrate(&conn, MigrateDirection::Up, usize::MAX).unwrap();
-        let ids: Vec<String> = conn
-            .prepare("SELECT candidate_id FROM mesh_discovery ORDER BY pubkey_fp")
-            .unwrap()
-            .query_map([], |r| r.get(0))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
-        assert_eq!(ids.len(), 2);
+        let ids = candidate_ids(&conn);
+        assert_eq!(ids.len(), 3);
         assert_eq!(
             ids[0], minted,
             "an id already minted for the candidate is kept"
         );
-        assert!(utils::id::is_uuidv7(&ids[1]), "{ids:?}");
-        assert_ne!(ids[0], ids[1]);
-        let kinds: Vec<String> = conn
-            .prepare("SELECT kind FROM claim_identity")
-            .unwrap()
-            .query_map([], |r| r.get(0))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
-        assert_eq!(kinds, ["deploy-target"]);
+        assert!(ids.iter().all(|id| utils::id::is_uuidv7(id)), "{ids:?}");
+        assert_ne!(
+            ids[1], ids[2],
+            "rows without a carried id each get their own"
+        );
+        assert!(!ids[1..].contains(&minted));
+        assert!(candidate_claims(&conn).is_empty());
         let not_null: bool = conn
             .query_row(
                 "SELECT \"notnull\" FROM pragma_table_info('mesh_discovery') WHERE name = 'candidate_id'",
@@ -2113,14 +2151,50 @@ mod registry_tests {
         let older_shape = conn.execute(
             "INSERT INTO mesh_discovery
                  (pubkey_fp, hostname, addr, port, state, can_invite, first_seen_at, last_seen_at)
-             VALUES ('fp-c', 'c', '192.0.2.3', 1, 'unclaimed', 0, 0, 0)",
+             VALUES ('fp-d', 'd', '192.0.2.4', 1, 'unclaimed', 0, 0, 0)",
             [],
         );
         assert!(
             older_shape.is_err(),
             "a row without a candidate id is refused"
         );
-        assert_eq!(mesh::list_discovery(&conn).unwrap().len(), 2);
+        assert_eq!(mesh::list_discovery(&conn).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn candidate_id_migration_round_trips_every_candidate_id() {
+        let conn = test_conn().unwrap();
+        revert_through(&conn, "mesh_discovery_candidate_id");
+        seed_pre_candidate_discovery(&conn, &utils::id::new());
+        migrate(&conn, MigrateDirection::Up, usize::MAX).unwrap();
+        let ids = candidate_ids(&conn);
+        revert_through(&conn, "mesh_discovery_candidate_id");
+        let restored = candidate_claims(&conn);
+        let fps: Vec<&str> = restored.iter().map(|(fp, _)| fp.as_str()).collect();
+        assert_eq!(fps, ["fp-a", "fp-b", "fp-c"]);
+        let restored_ids: Vec<String> = restored.into_iter().map(|(_, id)| id).collect();
+        assert_eq!(restored_ids, ids);
+        migrate(&conn, MigrateDirection::Up, usize::MAX).unwrap();
+        assert_eq!(candidate_ids(&conn), ids);
+    }
+
+    #[test]
+    fn a_failing_migration_leaves_no_partial_schema() {
+        let conn = test_conn().unwrap();
+        let failed = execute_atomically(
+            &conn,
+            "CREATE TABLE half_applied (x); CREATE TABLE half_applied (x);",
+        );
+        assert!(failed.is_err());
+        assert!(!table_exists(&conn, "half_applied"));
+        execute_atomically(&conn, "CREATE TABLE whole_applied (x);").unwrap();
+        assert!(table_exists(&conn, "whole_applied"));
+        assert!(manages_its_own_transaction(
+            "PRAGMA foreign_keys=OFF;\nBEGIN;"
+        ));
+        assert!(!manages_its_own_transaction(
+            "CREATE TRIGGER t AFTER INSERT ON x\n    BEGIN\n    SELECT 1;\n    END;"
+        ));
     }
 
     #[test]
