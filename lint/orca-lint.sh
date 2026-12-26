@@ -107,6 +107,8 @@ ui_checks() {
       continue
     }
     check "npm ci:$dir" npm ci --prefix "$dir"
+    check "build:$dir" npm run --if-present --prefix "$dir" build
+    check "build drift:$dir" git diff --exit-code -- "$dir"
     check "eslint:$dir" npm exec --prefix "$dir" -- eslint --max-warnings 0 "$dir"
     if grep -q '"svelte-check"' "$manifest"; then
       check "svelte-check:$dir" npm exec --prefix "$dir" -- svelte-check --fail-on-warnings --workspace "$dir"

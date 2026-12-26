@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { rustCode } from "./comment-lexers.ts";
+import { capture } from "./parse.ts";
 
 const DESCRIBED_DERIVE = /#\s*\[\s*derive\s*\(([^\]]*)\)\s*\]/g;
 const DESCRIBED_TRAITS = new Set(["JsonSchema", "Args", "Parser", "Subcommand", "ValueEnum"]);
@@ -62,7 +63,7 @@ export function docCommentDescriptionLines(source: string): number[] {
   const code = rustCode(source);
   const lines = new Set<number>();
   for (const match of code.matchAll(DESCRIBED_DERIVE)) {
-    if (!derivesDescribedTrait(match[1] ?? "")) continue;
+    if (!derivesDescribedTrait(capture(match, 1))) continue;
     const start = itemStart(code, match.index);
     const end = itemEnd(code, match.index + match[0].length);
     if (end === undefined) continue;

@@ -20,7 +20,7 @@ export default defineConfig(argyleConfig({ tsconfigRootDir: import.meta.dirname,
 { "extends": "@argyle-labs/eslint-config/tsconfig.json" }
 ```
 
-Peer dependencies are pinned to exact versions. Consumers install those same versions.
+Peer dependencies use caret ranges; `index.ts` is the source; `npm run build` emits the committed `index.js` and `index.d.ts`, and `orca-lint` fails when they drift.
 
 ## Publishing
 

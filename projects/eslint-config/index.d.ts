@@ -1,8 +1,6 @@
 import type { Linter } from 'eslint';
-
 export interface ArgyleConfigOptions {
-  tsconfigRootDir: string;
-  ignores?: string[];
+    tsconfigRootDir: string;
+    ignores?: string[];
 }
-
-export function argyleConfig(options: ArgyleConfigOptions): Linter.Config[];
+export declare function argyleConfig({ tsconfigRootDir, ignores }: ArgyleConfigOptions): Linter.Config[];

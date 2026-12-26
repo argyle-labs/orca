@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { takeValue } from "./parse.ts";
 
 interface JscpdRules {
   formats: string[];
@@ -31,10 +32,8 @@ function rulesPath(argv: string[]): string {
   let path = join(RULES_DIR, "jscpd.json");
   const args = argv.values();
   for (const flag of args) {
-    const value = args.next();
     if (flag !== "--rules") throw new Error(`unknown argument: ${flag}`);
-    if (value.done) throw new Error(`${flag} needs a value`);
-    path = value.value;
+    path = takeValue(args, flag);
   }
   return path;
 }

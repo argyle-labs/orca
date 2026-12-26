@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { capture, takeValue } from "./parse.ts";
 
 interface CargoPackage {
   name: string;
@@ -31,11 +32,8 @@ function parseOptions(argv: string[]): Options {
   const args = argv.values();
   for (const flag of args) {
     if (flag === "--update") options.update = true;
-    else if (flag === "--baseline") {
-      const value = args.next();
-      if (value.done) throw new Error(`${flag} needs a value`);
-      options.baselinePath = value.value;
-    } else throw new Error(`unknown argument: ${flag}`);
+    else if (flag === "--baseline") options.baselinePath = takeValue(args, flag);
+    else throw new Error(`unknown argument: ${flag}`);
   }
   return options;
 }
@@ -61,6 +59,11 @@ function rustFiles(dir: string, ownedByOther: Set<string>): string[] {
 
 type Scope = "module" | "test" | "body";
 
+function rawStringOpener(source: string, index: number): RegExpExecArray | null {
+  if (/[A-Za-z0-9_]/.test(source[index - 1] ?? "")) return null;
+  return /^b?r(#*)"/.exec(source.slice(index, index + 260));
+}
+
 function blankLiteralsAndComments(source: string): string {
   const out = source.split("");
   const blank = (from: number, to: number): void => {
@@ -69,7 +72,6 @@ function blankLiteralsAndComments(source: string): string {
   let index = 0;
   while (index < source.length) {
     const rest = source.slice(index, index + 3);
-    const rawOpener = /[A-Za-z0-9_]/.test(source[index - 1] ?? "") ? null : /^b?r(#*)"/.exec(source.slice(index, index + 260));
     if (rest.startsWith("//")) {
       const end = source.indexOf("\n", index);
       const stop = end === -1 ? source.length : end;
@@ -85,23 +87,26 @@ function blankLiteralsAndComments(source: string): string {
       }
       blank(index, cursor);
       index = cursor;
-    } else if (rawOpener !== null) {
-      const closer = `"${rawOpener[1] ?? ""}`;
-      const end = source.indexOf(closer, index + rawOpener[0].length);
-      const stop = end === -1 ? source.length : end + closer.length;
-      blank(index, stop);
-      index = stop;
-    } else if (source[index] === '"') {
-      let cursor = index + 1;
-      while (cursor < source.length && source[cursor] !== '"') cursor += source[cursor] === "\\" ? 2 : 1;
-      blank(index, cursor + 1);
-      index = cursor + 1;
-    } else if (source[index] === "'") {
-      const literal = /^'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|.)|[^\\'])'/.exec(source.slice(index, index + 12));
-      if (literal !== null) blank(index, index + literal[0].length);
-      index += literal === null ? 1 : literal[0].length;
     } else {
-      index += 1;
+      const rawOpener = rawStringOpener(source, index);
+      if (rawOpener !== null) {
+        const closer = `"${capture(rawOpener, 1)}`;
+        const end = source.indexOf(closer, index + rawOpener[0].length);
+        const stop = end === -1 ? source.length : end + closer.length;
+        blank(index, stop);
+        index = stop;
+      } else if (source[index] === '"') {
+        let cursor = index + 1;
+        while (cursor < source.length && source[cursor] !== '"') cursor += source[cursor] === "\\" ? 2 : 1;
+        blank(index, cursor + 1);
+        index = cursor + 1;
+      } else if (source[index] === "'") {
+        const literal = /^'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|.)|[^\\'])'/.exec(source.slice(index, index + 12));
+        if (literal !== null) blank(index, index + literal[0].length);
+        index += literal === null ? 1 : literal[0].length;
+      } else {
+        index += 1;
+      }
     }
   }
   return out.join("");
