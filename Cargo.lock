@@ -4752,6 +4752,7 @@ dependencies = [
  "orca-plugin-abi",
  "orca-utils",
  "rusqlite",
+ "tempfile",
  "tokio",
  "tracing",
 ]

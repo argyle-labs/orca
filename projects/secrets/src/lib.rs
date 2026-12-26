@@ -74,13 +74,14 @@ pub fn ensure_write_allowed(conn: &Connection, name: &str) -> Result<()> {
         .optional()?;
     match tier {
         None | Some(1) => Ok(()),
-        Some(_) if owned_by_this_member(conn, name)? => Ok(()),
-        Some(_) => anyhow::bail!(
+        Some(_) if owned_by_this_member(conn, name, installed_plugins_dir().as_deref())? => Ok(()),
+        Some(_) => Err(contract::OrcaError::forbidden(format!(
             "secret '{name}' is not owned by this member: an insecure member holds only \
              secrets for plugins installed on it; promote it to secure from a secure member \
              (`orca system mesh tier update --action promote --id <this-member>`) \
              to hold other members' secrets"
-        ),
+        ))
+        .into()),
     }
 }
 
@@ -95,8 +96,15 @@ pub fn ensure_valid_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-fn owned_by_this_member(conn: &Connection, name: &str) -> Result<bool> {
-    use rusqlite::OptionalExtension;
+fn installed_plugins_dir() -> Option<std::path::PathBuf> {
+    utils::home::orca_home().map(|home| home.join("plugins"))
+}
+
+fn owned_by_this_member(
+    conn: &Connection,
+    name: &str,
+    installed_plugins_dir: Option<&std::path::Path>,
+) -> Result<bool> {
     let Some((plugin, rest)) = name.split_once('.') else {
         return Ok(false);
     };
@@ -106,6 +114,21 @@ fn owned_by_this_member(conn: &Connection, name: &str) -> Result<bool> {
     {
         return Ok(false);
     }
+    Ok(
+        installed_plugins_dir.is_some_and(|dir| signed_install(dir, plugin))
+            || manifest_plugin_enabled(conn, plugin)?,
+    )
+}
+
+fn signed_install(installed_plugins_dir: &std::path::Path, plugin: &str) -> bool {
+    installed_plugins_dir.join(plugin).is_file()
+        && installed_plugins_dir
+            .join(format!("{plugin}.minisig"))
+            .is_file()
+}
+
+fn manifest_plugin_enabled(conn: &Connection, plugin: &str) -> Result<bool> {
+    use rusqlite::OptionalExtension;
     Ok(conn
         .query_row(
             "SELECT 1 FROM plugins WHERE id = ?1 AND enabled = 1",
@@ -609,9 +632,13 @@ mod tests {
             "opnsense.",
             "Opnsense.main.key",
         ] {
-            let err = upsert(&conn, name, "inline", "", None)
-                .unwrap_err()
-                .to_string();
+            let err = upsert(&conn, name, "inline", "", None).unwrap_err();
+            assert_eq!(
+                err.downcast_ref::<contract::OrcaError>().map(|e| e.kind),
+                Some(contract::ErrorKind::Forbidden),
+                "{name}"
+            );
+            let err = err.to_string();
             assert!(err.contains("not owned by this member"), "{name}: {err}");
             assert!(write_inline_value(&conn, name, "v").is_err(), "{name}");
         }
@@ -621,6 +648,23 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn insecure_member_owns_secrets_of_a_catalog_installed_plugin() {
+        let conn = test_conn().unwrap();
+        join_with_tier(&conn, false);
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lidarr"), b"bin").unwrap();
+        assert!(
+            !owned_by_this_member(&conn, "lidarr.lidarr.api_key", Some(dir.path())).unwrap(),
+            "an unsigned install owns nothing"
+        );
+        std::fs::write(dir.path().join("lidarr.minisig"), b"sig").unwrap();
+        assert!(owned_by_this_member(&conn, "lidarr.lidarr.api_key", Some(dir.path())).unwrap());
+        std::fs::write(dir.path().join("sonarr.minisig"), b"sig").unwrap();
+        assert!(!owned_by_this_member(&conn, "sonarr.sonarr.api_key", Some(dir.path())).unwrap());
+        assert!(!owned_by_this_member(&conn, "lidarr.lidarr.api_key", None).unwrap());
     }
 
     #[test]
@@ -943,7 +987,7 @@ mod tests {
         assert!(grant_checked(&conn, "mylar", "anthropic_api_key", "a").unwrap());
         assert!(delete(&conn, "anthropic_api_key").unwrap());
         upsert(&conn, "anthropic_api_key", "inline", "", None).unwrap();
-        assert!(list_grants(&conn).unwrap().is_empty());
+        assert_eq!(list_grants(&conn).unwrap(), Vec::<SecretGrant>::new());
     }
 
     #[test]
@@ -957,7 +1001,7 @@ mod tests {
         assert!(grant_checked(&conn, "mylar", "gitea.*", "a").is_err());
         assert!(grant_checked(&conn, "mylar", "gitea.%", "a").is_err());
         assert!(grant_checked(&conn, "mylar", "", "a").is_err());
-        assert!(list_grants(&conn).unwrap().is_empty());
+        assert_eq!(list_grants(&conn).unwrap(), Vec::<SecretGrant>::new());
     }
 
     #[test]
@@ -1044,11 +1088,13 @@ mod tests {
         // `github_token` (no dots) must not be misread as a github instance.
         upsert(&conn, "github_token", "inline", "", None).unwrap();
         write_inline_value(&conn, "github_token", "tok").unwrap();
-        assert!(list_provider_instances(&conn, "github").unwrap().is_empty());
-        assert!(
-            list_provider_instances(&conn, "github_token")
-                .unwrap()
-                .is_empty()
+        assert_eq!(
+            list_provider_instances(&conn, "github").unwrap(),
+            Vec::<ProviderInstance>::new()
+        );
+        assert_eq!(
+            list_provider_instances(&conn, "github_token").unwrap(),
+            Vec::<ProviderInstance>::new()
         );
     }
 
@@ -1128,7 +1174,7 @@ mod tests {
         seed(&conn, "gitea.token", "t");
         grant(&conn, "zot", "gitea.token", "operator").unwrap();
         assert!(revoke(&conn, "zot", "gitea.token").unwrap());
-        assert!(list_grants(&conn).unwrap().is_empty());
+        assert_eq!(list_grants(&conn).unwrap(), Vec::<SecretGrant>::new());
         assert!(denied(exec_secret_op(
             &conn,
             &plugin("zot"),

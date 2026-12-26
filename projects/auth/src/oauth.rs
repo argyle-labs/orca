@@ -371,7 +371,7 @@ mod tests {
     fn pkce_pair_uses_url_safe_no_pad_alphabet() {
         let (verifier, challenge) = pkce_pair();
         for s in [&verifier, &challenge] {
-            assert!(!s.is_empty());
+            assert_ne!(s, "");
             assert!(!s.contains('='), "no padding expected: {s}");
             assert!(
                 !s.contains('+') && !s.contains('/'),

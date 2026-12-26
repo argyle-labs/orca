@@ -1111,14 +1111,17 @@ mod tests {
     }
 
     async fn seed(allowlist: &str) {
-        crate::secrets::write_secret(crate::secrets::SecretWriteArgs {
-            name: "alpha".into(),
-            backend: "inline".into(),
-            value: Some(VALUE_A.into()),
-            value_stdin: false,
-            ref_path: None,
-            description: None,
-        })
+        crate::secrets::write_secret(
+            crate::secrets::SecretWriteArgs {
+                name: "alpha".into(),
+                backend: "inline".into(),
+                value: Some(VALUE_A.into()),
+                value_stdin: false,
+                ref_path: None,
+                description: None,
+            },
+            crate::secrets::BackendRegistry::ThisProcess,
+        )
         .await
         .expect("seed alpha");
         db::pool::Db::process()
@@ -1394,14 +1397,17 @@ mod tests {
             seed("vault-one,vault-two/item-a").await;
             let _slot = FAKE_BACKEND_SLOT.lock().await;
             let fake = fake_backend();
-            crate::secrets::write_secret(crate::secrets::SecretWriteArgs {
-                name: "external".into(),
-                backend: BACKEND.into(),
-                value: None,
-                value_stdin: false,
-                ref_path: Some("fv://vault-x/item/field".into()),
-                description: None,
-            })
+            crate::secrets::write_secret(
+                crate::secrets::SecretWriteArgs {
+                    name: "external".into(),
+                    backend: BACKEND.into(),
+                    value: None,
+                    value_stdin: false,
+                    ref_path: Some("fv://vault-x/item/field".into()),
+                    description: None,
+                },
+                crate::secrets::BackendRegistry::ThisProcess,
+            )
             .await
             .expect("seed external");
             let unknown = render_template("{{ secret \"alpha\" }} {{ secret \"missing\" }}")

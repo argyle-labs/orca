@@ -202,7 +202,7 @@ async fn anthropic_session_create_detail_delete_lifecycle() {
     let identity = out.identity.expect("masked identity returned");
     // Masking must not leak the full key back.
     assert_ne!(identity, "sk-ant-secret-1234567890");
-    assert!(!identity.is_empty());
+    assert_ne!(identity, "");
 
     // Detail now reports it configured with the same masked identity.
     let report = AuthSessionDetail::run(AuthStatusArgs {}, &ctx)
@@ -372,7 +372,7 @@ async fn token_create_list_revoke_lifecycle() {
     .unwrap();
     assert_eq!(created.name, "ci-runner");
     assert!(created.token.starts_with("orca_"));
-    assert!(!created.id.is_empty());
+    assert_ne!(created.id, "");
 
     let listed = AuthTokenList::run(TokenListArgs::default(), &ctx)
         .await
