@@ -9,6 +9,7 @@ pub mod action_sink;
 pub mod cli;
 pub mod diagnostics_surface;
 pub mod openapi;
+pub mod peer_tools;
 pub mod plan_store;
 mod registry;
 pub mod remote_ok;
@@ -39,12 +40,12 @@ pub use registry::run_on_system;
 
 pub const IN_PROCESS: bool = cfg!(feature = "in-process");
 pub use registry::{
-    AMBIENT_PEER_KEY, Ambient, CliArgs, SYSTEM_ID_KEY, clap_command, cli_dispatch,
+    AMBIENT_PEER_KEY, Ambient, CliArgs, SYSTEM_ID_KEY, authorize, clap_command, cli_dispatch,
     data_mutation_names, dispatch, dispatch_text, dispatchable, dry_run_aware_names,
     dry_run_neutralized_names, dynamic_owns, dynamic_tool_defs, execute_gated_names,
-    local_only_names, mcp_definitions, names, remote_ok_names, required_role, role_table,
-    second_factor_names, set_dynamic_dispatch, take_ambient, tool_exists, tool_manifest_json,
-    validate_tool_ids,
+    local_only_names, mcp_definitions, names, owner_scope, remote_ok_names, required_role,
+    role_table, second_factor_names, sensitive, set_dynamic_dispatch, take_ambient, tool_exists,
+    tool_manifest_json, validate_tool_ids,
 };
 #[cfg(feature = "server")]
 pub use registry::{PEER_HEADER, UnboundCaller, axum_router};

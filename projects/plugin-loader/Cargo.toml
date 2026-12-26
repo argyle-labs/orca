@@ -27,6 +27,7 @@ db = { workspace = true, default-features = true }
 secrets = { workspace = true }
 dispatch = { workspace = true, default-features = true }
 futures = { workspace = true }
+identities = { workspace = true }
 plugin-proto = { workspace = true }
 openapi = { workspace = true }
 spec = { workspace = true }

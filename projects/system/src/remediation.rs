@@ -157,6 +157,18 @@ fn remediation_set(
     })
 }
 
+#[must_use]
+pub fn database_check(reason: &str, verify: &str) -> contract::Remediation {
+    contract::ManualSteps::new(reason)
+        .step(
+            "Check this system's database",
+            "it reports the database's health and schema version; restore the database from its last backup if it reports damage",
+        )
+        .command("orca db detail")
+        .verify(verify)
+        .into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

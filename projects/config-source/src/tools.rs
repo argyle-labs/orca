@@ -180,33 +180,70 @@ fn liveness_verdict(schemas: usize, unit_ops: usize) -> (bool, String) {
     role = "admin",
     description = "Report the config repo: its setting, the checkout's head, the last applied commit, any commit held for an approver, and daemon liveness. Read-only."
 )]
-fn config_source_status(
+async fn config_source_status(
     _args: SourceArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<StatusOutput> {
-    let conn = db::open_default()?;
-    let repo = repo::load(&conn)?;
-    let schemas = db::config_store::list_schemas(&conn)?.len();
+    let (repo, schemas, applied_commit, held, live_config_rows) =
+        db::pool::Db::process().read(|conn| {
+            Ok((
+                repo::load(conn)?,
+                db::config_store::list_schemas(conn)?.len(),
+                store::applied_commit(conn)?,
+                store::held(conn)?,
+                db::config_store::count(conn)?,
+            ))
+        })?;
     let unit_ops = dispatch::unit_surface::unit_ops().len();
     let (daemon_live, liveness) = liveness_verdict(schemas, unit_ops);
-    let checkout_present = repo.as_ref().is_some_and(repo::checkout_present);
-    let head = repo.as_ref().filter(|_| checkout_present).and_then(|r| {
-        Git::new(r, sync::child_env(&ctx.config.env), None)
-            .head()
-            .ok()
-    });
+    let checkout = match &repo {
+        Some(r) => checkout_state(r, ctx).await,
+        None => CheckoutState::default(),
+    };
     Ok(StatusOutput {
         daemon_live,
         liveness,
         repo,
-        checkout_present,
-        head,
-        applied_commit: store::applied_commit(&conn)?,
-        held: store::held(&conn)?,
-        live_config_rows: db::config_store::list(&conn, None, None)?.len(),
+        checkout_present: checkout.present,
+        head: checkout.head,
+        applied_commit,
+        held,
+        live_config_rows,
         schemas_registered: schemas,
         live_unit_ops: unit_ops,
     })
+}
+
+#[derive(Debug, Clone, Default)]
+struct CheckoutState {
+    present: bool,
+    head: Option<String>,
+}
+
+static CHECKOUTS: std::sync::LazyLock<contract::swr::Swr<CheckoutState>> =
+    std::sync::LazyLock::new(|| contract::swr::Swr::new(std::time::Duration::from_secs(30)));
+
+async fn checkout_state(repo: &ConfigRepo, ctx: &contract::ToolCtx) -> CheckoutState {
+    let key = format!("{}|{}|{}", repo.url, repo.branch, repo.checkout.display());
+    let repo = repo.clone();
+    let env = sync::child_env(&ctx.config.env);
+    let cached = CHECKOUTS
+        .read(&key, move || {
+            let (repo, env) = (repo.clone(), env.clone());
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    let present = repo::checkout_present(&repo);
+                    let head = present
+                        .then(|| Git::new(&repo, env, None).head().ok())
+                        .flatten();
+                    CheckoutState { present, head }
+                })
+                .await
+                .map_err(anyhow::Error::from)
+            }
+        })
+        .await;
+    cached.value.as_deref().cloned().unwrap_or_default()
 }
 
 #[orca_tool(

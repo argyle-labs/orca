@@ -561,6 +561,13 @@ fn plugin_row_outcome(
     if target.is_empty() {
         return (UpdateRowStatus::Unknown, Some(out.note.clone()), None);
     }
+    if let Some(e) = out.load_error.as_ref().filter(|_| !out.executed) {
+        return (
+            UpdateRowStatus::UpdateAvailable,
+            Some(format!("installed, failed to load: {e}")),
+            None,
+        );
+    }
     let installed = out.installed_version.as_deref();
     let changed = installed.is_none_or(|cur| norm(cur) != norm(target));
     if out.executed && changed {
@@ -1763,7 +1770,26 @@ mod tests {
             ),
             executed,
             note: "note".into(),
+            load_error: None,
         }
+    }
+
+    #[test]
+    fn a_plugin_that_failed_to_load_reads_as_installed_not_missing() {
+        let mut out = plugin_out(None, "0.1.1", false);
+        out.load_error = Some(system_plugins::plugin_manager::PluginLoadError {
+            reason: system_plugins::plugin_manager::PluginLoadFailure::CrashedOnStart,
+            message: "exit 3".into(),
+        });
+        let (status, reason, applied) = plugin_row_outcome(&out);
+        assert_eq!(status, UpdateRowStatus::UpdateAvailable);
+        let reason = reason.expect("reason");
+        assert!(
+            reason.starts_with("installed, failed to load: "),
+            "{reason}"
+        );
+        assert!(!reason.contains("not installed"), "{reason}");
+        assert!(applied.is_none());
     }
 
     #[test]

@@ -48,6 +48,7 @@ tracing-subscriber = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
 model = { workspace = true }
+tool-registry = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

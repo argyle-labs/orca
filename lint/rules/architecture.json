@@ -28,6 +28,7 @@
     ["orca-inventory"],
     ["orca-system-lifecycle"],
     ["orca-rollout"],
+    ["orca-views"],
     ["orca-server"],
     ["orca-inventory-tests"]
   ]

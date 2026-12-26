@@ -17,6 +17,7 @@ enum CallFlag {
     LocalTransport,
     SecondFactor,
     OwnerCli,
+    InPerson,
 }
 
 impl CallFlag {
@@ -27,6 +28,7 @@ impl CallFlag {
             Self::LocalTransport => 1 << 2,
             Self::SecondFactor => 1 << 3,
             Self::OwnerCli => 1 << 4,
+            Self::InPerson => 1 << 5,
         }
     }
 }
@@ -264,6 +266,15 @@ impl ToolCtx {
     #[must_use]
     pub const fn owner_cli(&self) -> bool {
         self.flags.has(CallFlag::OwnerCli)
+    }
+
+    pub const fn set_in_person(&mut self, in_person: bool) {
+        self.flags.set(CallFlag::InPerson, in_person);
+    }
+
+    #[must_use]
+    pub fn acting_in_person(&self) -> bool {
+        self.flags.has(CallFlag::InPerson) && !self.relayed() && self.verified_caller.is_some()
     }
 
     /// Mark this invocation as a dry run (or not).

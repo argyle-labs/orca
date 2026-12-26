@@ -1085,11 +1085,8 @@ impl StorageBackend for StorageProxy {
 // Defined (not `json!`'d) so the wire contract is explicit and a plugin's
 // `invoke` arm deserializes against the same shape — no opaque `Value`.
 
-// Serialize-only: only the host-side proxy encodes it; `dispatch_op` decodes the
-// other arg structs. Gated with the proxy so the thin profile stays warning-free.
 #[cfg(feature = "in-process")]
-#[derive(Serialize)]
-struct NoArgs {}
+use utils::NoArgs;
 
 #[derive(Serialize, Deserialize)]
 struct MountArgs {

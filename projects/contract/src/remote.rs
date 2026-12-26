@@ -22,6 +22,9 @@ pub struct CallerIdentity {
     pub can_mutate: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InPersonSession;
+
 impl CallerIdentity {
     /// True if this caller's role meets `required` in the shared tier order,
     /// so `super-admin` passes an `admin` gate where `role == "admin"` would

@@ -10,10 +10,12 @@ name = "utils"
 path = "src/lib.rs"
 
 [features]
+cli = ["dep:clap"]
 test-scope = []
 
 [dependencies]
 anyhow = { workspace = true }
+clap = { workspace = true, optional = true }
 chrono = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

@@ -44,6 +44,7 @@ tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
 serial_test = { workspace = true }
 db = { workspace = true, default-features = true, features = ["test-util"] }
+deploy-target = { workspace = true, features = ["in-process"] }
 
 [lints]
 workspace = true

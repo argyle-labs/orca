@@ -243,6 +243,24 @@ pub struct MediaProvider {
     pub capabilities: Vec<MediaCapability>,
     #[schemars(description = "Non-secret base endpoint for display (`http://192.0.2.6:13378`).")]
     pub endpoint: String,
+    #[serde(default)]
+    #[schemars(
+        description = "How a person signs in to this app, in order. Empty means: open it in a browser and sign in with the account orca keeps."
+    )]
+    pub sign_in: Vec<SignInStep>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "step", rename_all = "snake_case")]
+#[schemars(description = "One step of signing in to a media app. orca words each step.")]
+pub enum SignInStep {
+    OpenInBrowser,
+    OpenApp { app: String },
+    AddServer,
+    SignInAsAccount,
+    SignInWithServiceAccount { service: String },
+    ChooseServer,
+    AddCatalog { path: String },
 }
 
 /// Previous name of [`MediaProvider`], kept until every out-of-tree plugin
@@ -712,7 +730,12 @@ pub trait MediaBackend: Send + Sync {
             roles: self.roles(),
             capabilities: self.capabilities(),
             endpoint: self.endpoint(),
+            sign_in: self.sign_in(),
         }
+    }
+
+    fn sign_in(&self) -> Vec<SignInStep> {
+        Vec::new()
     }
 
     // ── served_by verbs ──

@@ -162,12 +162,12 @@ pub struct PolicyApplyOutput {
     pub handover: Vec<HandoverResult>,
 }
 
-#[derive::orca_struct(args)]
-#[derive(Debug, Clone, Copy)]
+#[derive::orca_struct(args, no_default)]
+#[derive(Debug, Clone)]
 pub struct PolicyRetireArgs {
     #[arg(long)]
     #[orca(description = "The id of the system that is now the controller.")]
-    pub controller: uuid::Uuid,
+    pub controller: SystemId,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy)]
@@ -293,7 +293,6 @@ fn rollout_policy_retire(
     _ctx: &contract::ToolCtx,
 ) -> Result<PolicyRetireOutput> {
     let PolicyRetireArgs { controller } = args;
-    let controller: SystemId = controller.to_string().parse()?;
     let outcome = db::pool::Db::process().write(|conn| store::retire_policy(conn, &controller))?;
     Ok(PolicyRetireOutput { outcome })
 }
@@ -303,14 +302,9 @@ async fn hand_over(controller: &SystemId, ctx: &contract::ToolCtx) -> Vec<Handov
         return Vec::new();
     };
     let calls = targets.iter().filter(|t| !t.is_local).map(|t| async move {
-        let Ok(controller) = uuid::Uuid::parse_str(controller.as_str()) else {
-            return HandoverResult {
-                host: t.host.clone(),
-                outcome: HandoverOutcome::Unreachable,
-                detail: Some(format!("controller id {controller} is not a UUID")),
-            };
+        let args = PolicyRetireArgs {
+            controller: controller.clone(),
         };
-        let args = PolicyRetireArgs { controller };
         let call = system_lifecycle::fleet_update::dispatch_at::<RolloutPolicyRetire>(t, args, ctx);
         let (outcome, detail) = match tokio::time::timeout(HANDOVER_TIMEOUT, call).await {
             Ok(Ok(out)) => (out.outcome, None),
@@ -562,11 +556,11 @@ pub struct RolloutListOutput {
     pub releases: Vec<ReleaseWatch>,
 }
 
-#[derive::orca_struct(args)]
-#[derive(Debug, Clone, Copy)]
+#[derive::orca_struct(args, no_default)]
+#[derive(Debug, Clone)]
 pub struct RolloutDetailArgs {
     #[orca(description = "The plan id, from `rollout list`.")]
-    pub id: uuid::Uuid,
+    pub id: utils::id::Id,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
@@ -669,11 +663,11 @@ fn rollout_detail(
     })
 }
 
-#[derive::orca_struct(args)]
-#[derive(Debug, Clone, Copy)]
+#[derive::orca_struct(args, no_default)]
+#[derive(Debug, Clone)]
 pub struct RolloutControlArgs {
     #[orca(description = "The plan id, from `rollout list`.")]
-    pub id: uuid::Uuid,
+    pub id: utils::id::Id,
     #[arg(long, value_enum, default_value_t)]
     #[serde(default)]
     #[orca(description = "What to do to the plan.")]

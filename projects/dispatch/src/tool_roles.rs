@@ -264,6 +264,14 @@ pub fn known_role(tool: &str) -> Option<&'static str> {
     known_role_with(tool, crate::registry::dynamic_owns)
 }
 
+#[must_use]
+pub fn admission_role(tool: &str) -> Option<&'static str> {
+    if crate::registry::owner_scope(tool).is_some() {
+        return Some("read");
+    }
+    known_role(tool)
+}
+
 fn known_role_with(tool: &str, plugin_owns: impl Fn(&str) -> bool) -> Option<&'static str> {
     ROLES
         .get()
@@ -277,6 +285,7 @@ fn known_role_with(tool: &str, plugin_owns: impl Fn(&str) -> bool) -> Option<&'s
         .or_else(|| crate::registry::required_role(tool))
         .or_else(|| fixed_surface_role(tool))
         .or_else(|| plugin_owns(tool).then_some("admin"))
+        .or_else(|| crate::peer_tools::role(tool))
 }
 
 fn fixed_surface_role(tool: &str) -> Option<&'static str> {

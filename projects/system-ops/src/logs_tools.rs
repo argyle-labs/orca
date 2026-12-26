@@ -26,6 +26,55 @@ const MAX_MAX_BYTES: u64 = 64 * 1024 * 1024;
 
 const CHUNK: usize = 64 * 1024;
 
+const MAX_ROTATED_GENERATION: u32 = 64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LogCursor {
+    generation: u32,
+    offset: u64,
+}
+
+impl LogCursor {
+    fn parse(raw: &str) -> anyhow::Result<Self> {
+        let invalid = || anyhow::anyhow!("invalid cursor: {raw}");
+        let (generation, offset) = raw.split_once(':').map_or(Ok((0, raw)), |(g, o)| {
+            g.parse::<u32>().map(|g| (g, o)).map_err(|_| invalid())
+        })?;
+        if generation > MAX_ROTATED_GENERATION {
+            return Err(invalid());
+        }
+        let offset = offset.parse::<u64>().map_err(|_| invalid())?;
+        Ok(Self { generation, offset })
+    }
+
+    fn render(self) -> String {
+        if self.generation == 0 {
+            self.offset.to_string()
+        } else {
+            format!("{}:{}", self.generation, self.offset)
+        }
+    }
+}
+
+fn generation_path(base: &str, generation: u32) -> String {
+    if generation == 0 {
+        base.to_owned()
+    } else {
+        format!("{base}.{generation}")
+    }
+}
+
+fn older_generation(base: &str, generation: u32) -> Option<LogCursor> {
+    let older = generation
+        .checked_add(1)
+        .filter(|g| *g <= MAX_ROTATED_GENERATION)?;
+    let len = std::fs::metadata(generation_path(base, older)).ok()?.len();
+    Some(LogCursor {
+        generation: older,
+        offset: len,
+    })
+}
+
 /// Best-effort log severity, ordered least → most severe for the
 /// minimum-level filter.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -143,7 +192,7 @@ pub struct LogsArgs {
     pub max_bytes: Option<u64>,
     #[arg(long)]
     #[orca(
-        description = "Opaque cursor: a byte offset (decimal) to read the window ENDING at that offset, for paging further back in time. Omit to read from EOF."
+        description = "Opaque cursor from a previous page's `nextCursor`, for paging further back in time — past the start of `daemon.jsonl` into its rotated `daemon.jsonl.N` files. Omit to read from the end of the current log."
     )]
     pub cursor: Option<String>,
 }
@@ -156,7 +205,7 @@ pub struct LogsOutput {
     #[schemars(description = "The returned window, oldest first.")]
     pub lines: Vec<LogLine>,
     #[schemars(
-        description = "Byte offset to pass back as `cursor` for the next-older window. `None` when the start of file was reached."
+        description = "Cursor to pass back as `cursor` for the next-older window, continuing into the rotated `daemon.jsonl.N` files. `None` when the oldest kept log was fully read."
     )]
     pub next_cursor: Option<String>,
     #[schemars(
@@ -282,7 +331,7 @@ fn keep_line(line: &str, show_audit: bool, grep: Option<&str>, min_level: Option
     description = "Read the orca daemon log tail on this system, filtered by level and substring and paginated by cursor.\n\nMissing log file → empty `lines` with the resolved path and `truncated=false` (a host may not have logged yet), never an error."
 )]
 fn system_logs(args: LogsArgs, ctx: &contract::ToolCtx) -> anyhow::Result<LogsOutput> {
-    let path = resolve_log_path(&ctx.config.env.home.clone().unwrap_or_default());
+    let base = resolve_log_path(&ctx.config.env.home.clone().unwrap_or_default());
     let show_audit = ctx.owner_cli() || ctx.relay_caller().is_some_and(|c| c.satisfies("admin"));
 
     let LogsArgs {
@@ -298,6 +347,9 @@ fn system_logs(args: LogsArgs, ctx: &contract::ToolCtx) -> anyhow::Result<LogsOu
         .clamp(MIN_MAX_BYTES, MAX_MAX_BYTES);
     let grep = grep.as_ref().map(|g| g.to_ascii_lowercase());
     let min_level = parse_min_level(level.as_deref())?;
+    let cursor = cursor.as_deref().map(LogCursor::parse).transpose()?;
+    let generation = cursor.map_or(0, |c| c.generation);
+    let path = generation_path(&base, generation);
 
     let mut file = match std::fs::File::open(&path) {
         Ok(f) => f,
@@ -313,13 +365,7 @@ fn system_logs(args: LogsArgs, ctx: &contract::ToolCtx) -> anyhow::Result<LogsOu
     };
 
     let file_len = file.metadata()?.len();
-    let end = match cursor.as_deref() {
-        Some(c) => c
-            .parse::<u64>()
-            .map_err(|_| anyhow::anyhow!("invalid cursor: {c}"))?
-            .min(file_len),
-        None => file_len,
-    };
+    let end = cursor.map_or(file_len, |c| c.offset.min(file_len));
 
     let scan = scan_backwards(&mut file, end, tail, max_bytes)?;
 
@@ -340,12 +386,15 @@ fn system_logs(args: LogsArgs, ctx: &contract::ToolCtx) -> anyhow::Result<LogsOu
     // `truncated` = hit the byte cap before satisfying `tail`.
     let truncated = scan.truncated && lines.len() < tail;
 
-    // A next (older) window exists whenever we did not reach BOF.
     let next_cursor = if scan.hit_bof {
-        None
+        older_generation(&base, generation)
     } else {
-        Some(scan.start.to_string())
-    };
+        Some(LogCursor {
+            generation,
+            offset: scan.start,
+        })
+    }
+    .map(LogCursor::render);
 
     Ok(LogsOutput {
         path,
@@ -438,6 +487,69 @@ mod tests {
         assert!(second.start < first.start);
         // The older window must end just before the first window began.
         assert_eq!(second.lines.last().unwrap(), &all[idx - 1]);
+    }
+
+    fn logs_ctx(home: &std::path::Path) -> contract::ToolCtx {
+        let mut config = contract::config::Config::sandboxed();
+        config.env.home = Some(home.to_path_buf());
+        contract::ToolCtx::new(std::sync::Arc::new(config))
+    }
+
+    fn write_log(path: &std::path::Path, lines: &[&str]) {
+        let mut f = std::fs::File::create(path).unwrap();
+        for l in lines {
+            writeln!(f, "{l}").unwrap();
+        }
+    }
+
+    fn page(ctx: &contract::ToolCtx, cursor: Option<String>) -> LogsOutput {
+        system_logs(
+            LogsArgs {
+                tail: Some(2),
+                cursor,
+                ..LogsArgs::default()
+            },
+            ctx,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn paging_continues_into_rotated_logs() {
+        let home = tempfile::tempdir().unwrap();
+        let base = resolve_log_path(home.path());
+        let base = std::path::Path::new(&base);
+        std::fs::create_dir_all(base.parent().unwrap()).unwrap();
+        write_log(base, &["current 1", "current 2"]);
+        write_log(&base.with_extension("jsonl.1"), &["rotated 1", "rotated 2"]);
+        write_log(&base.with_extension("jsonl.2"), &["oldest 1"]);
+        let ctx = logs_ctx(home.path());
+        let messages = |out: &LogsOutput| -> Vec<String> {
+            out.lines.iter().map(|l| l.message.clone()).collect()
+        };
+
+        let first = page(&ctx, None);
+        assert_eq!(messages(&first), vec!["current 1", "current 2"]);
+        let second = page(&ctx, first.next_cursor);
+        assert!(second.path.ends_with("daemon.jsonl.1"), "{}", second.path);
+        assert_eq!(messages(&second), vec!["rotated 1", "rotated 2"]);
+        let third = page(&ctx, second.next_cursor);
+        assert_eq!(messages(&third), vec!["oldest 1"]);
+        assert_eq!(third.next_cursor, None);
+    }
+
+    #[test]
+    fn a_bare_offset_cursor_still_reads_the_current_log() {
+        assert_eq!(
+            LogCursor::parse("42").unwrap(),
+            LogCursor {
+                generation: 0,
+                offset: 42
+            }
+        );
+        assert_eq!(LogCursor::parse("3:7").unwrap().render(), "3:7");
+        assert!(LogCursor::parse("65:0").is_err());
+        assert!(LogCursor::parse("x:1").is_err());
     }
 
     #[test]

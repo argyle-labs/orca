@@ -8,6 +8,7 @@ pub const APP_DB_FILE: &str = "orca.db";
 pub use utils::home::APP_STATE_DIR;
 pub const APP_PLIST_LABEL: &str = "com.orca.daemon";
 pub const APP_LOGS_SUBDIR: &str = "logs";
+pub const APP_PLUGINS_SUBDIR: &str = "plugins";
 
 /// The STRUCTURED log: one JSON object per line, written by the subscriber's
 /// tee and rotated by it (32 MiB x 5). This is the daemon's real log — what

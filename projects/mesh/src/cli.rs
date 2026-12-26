@@ -1228,6 +1228,7 @@ mod tests {
     fn mk_disc(addr: &str, hostname: &str, port: u16, fp: &str) -> pdb::DiscoveryRow {
         pdb::DiscoveryRow {
             pubkey_fp: fp.into(),
+            candidate_id: utils::id::new(),
             peer_id: None,
             hostname: hostname.into(),
             addr: addr.into(),

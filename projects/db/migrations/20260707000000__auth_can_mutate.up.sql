@@ -1,3 +1,4 @@
+-- orca:tolerate-existing
 -- Per-identity opt-in to perform data mutations without full admin. A read/
 -- member identity holding can_mutate = 1 may invoke tools marked
 -- DATA_MUTATION (writes against external managed systems) that would otherwise

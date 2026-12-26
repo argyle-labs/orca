@@ -1,3 +1,4 @@
+-- orca:tolerate-existing
 -- NOTE: this migration predates the mesh table rename (20260927000000).
 -- It now spells them `mesh_*`, which is safe because it can only ever run on a
 -- FRESH database: any database old enough to predate the rename recorded this

@@ -36,7 +36,6 @@ core = ["in-process"]
 server = ["dep:axum", "dep:tower"]
 
 [dependencies]
-uuid = { workspace = true }
 contract = { workspace = true }
 tool-registry = { workspace = true }
 plugin-abi = { workspace = true }
