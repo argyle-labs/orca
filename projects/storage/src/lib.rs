@@ -21,9 +21,10 @@ pub use export_policy::ExportPolicy;
 pub use mount_protocol::{
     CifsDriver, CredentialDelivery, HostPlatform, KERNEL_UNMOUNT_HELPERS, MountCapabilities,
     MountDriver, MountDrivers, MountFeature, MountInvocation, MountPlan, MountProgram,
-    MountRequest, MountTarget, NfsDriver, ProgramCall, RcloneS3Driver, StorageLocation,
-    TargetContext, UnmountPlan, install_reference_drivers, kernel_lazy_unmount, kernel_not_mounted,
-    kernel_unmount, validate_invocation,
+    MountRequest, MountTarget, NfsDriver, ProgramCall, RcloneS3Driver, RootGrants,
+    S3_OWNER_MISSING, ServiceOwner, StorageLocation, TargetContext, UnmountPlan,
+    install_reference_drivers, kernel_lazy_unmount, kernel_not_mounted, kernel_unmount,
+    validate_invocation,
 };
 pub use mount_table::{
     MountEntry, MountHealth, MountTableProvider, NO_MOUNT_TABLE_PROVIDER, RecoveryAction,

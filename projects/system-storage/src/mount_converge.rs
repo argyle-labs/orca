@@ -8,8 +8,8 @@ use contract::{ManualSteps, Remedy};
 use notifications::dismissable::{RaiseInput, Severity, State};
 use plugin_toolkit::route::Route;
 use plugin_toolkit::storage::{
-    MountHealth, RemountAggression, RemountPolicy, SourceProbe, probe_source, probe_source_nfs,
-    resolve_replication_status,
+    MountHealth, RemountAggression, RemountPolicy, ServiceOwner, SourceProbe, probe_source,
+    probe_source_nfs, resolve_replication_status,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -1551,6 +1551,7 @@ struct Holds {
     unreadable_table: Option<String>,
     untrusted_root: Option<String>,
     outside_roots: BTreeMap<String, String>,
+    unowned_s3: BTreeMap<String, String>,
 }
 
 impl Holds {
@@ -1570,6 +1571,7 @@ impl Holds {
                 .map(|e| e.to_string()),
             untrusted_root: crate::mount_exec::default_root_problem(),
             outside_roots: outside_roots(desired, &crate::mount_exec::host_mount_roots()),
+            unowned_s3: unowned_s3(desired, &crate::mount_exec::host_s3_owner()),
         }
     }
 
@@ -1586,6 +1588,7 @@ impl Holds {
                 .contains_key(&mount_guard::norm_path(target))
             || self.foreign.contains_key(target)
             || self.outside_roots.contains_key(target)
+            || self.unowned_s3.contains_key(target)
     }
 
     fn split(&self, declared: Vec<DesiredMount>) -> (HashSet<String>, Vec<DesiredMount>) {
@@ -1609,6 +1612,51 @@ fn outside_roots(
             Some((d.target.clone(), why))
         })
         .collect()
+}
+
+fn unowned_s3(
+    desired: &[DesiredMount],
+    owner: &Result<Option<ServiceOwner>, String>,
+) -> BTreeMap<String, String> {
+    let why = match owner {
+        Ok(Some(_)) => return BTreeMap::new(),
+        Ok(None) => plugin_toolkit::storage::S3_OWNER_MISSING.to_owned(),
+        Err(e) => e.clone(),
+    };
+    desired
+        .iter()
+        .filter(|d| d.fstype == "s3")
+        .map(|d| (d.target.clone(), why.clone()))
+        .collect()
+}
+
+fn unowned_s3_remedy(target: &str, why: &str) -> Remedy {
+    let file = crate::mount_exec::S3_OWNER_FILE;
+    Remedy::new(
+        "storage.mount.s3_owner_missing",
+        format!("{target} has no s3 service owner"),
+    )
+    .cause(format!(
+        "root only mounts s3 buckets as a dedicated service user and leaves {target} unmounted ({why})."
+    ))
+    .action(
+        ManualSteps::new("no s3 service owner is configured")
+            .step(
+                "Name the service user",
+                format!(
+                    "Write uid:gid of a dedicated non-root user to {file}; the file and every directory above it must be owned by root and not group- or world-writable."
+                ),
+            )
+            .command(format!(
+                "echo UID:GID | sudo tee {file} && sudo chown 0:0 {file} && sudo chmod 0644 {file}"
+            ))
+            .verify("orca mounts the bucket and clears this problem on its next pass")
+            .warning("orca never applies this plan on its own"),
+    )
+}
+
+fn unowned_s3_key(target: &str) -> String {
+    format!("remediation:converge:s3-owner:{target}")
 }
 
 fn outside_roots_remedy(target: &str, why: &str) -> Remedy {
@@ -1767,6 +1815,11 @@ fn hold_problems(holds: &Holds, desired_targets: &HashSet<String>) -> Vec<HoldPr
                 .outside_roots
                 .get(t)
                 .map(|why| outside_roots_remedy(t, why)),
+        });
+        out.push(HoldProblem {
+            key: unowned_s3_key(t),
+            severity: Severity::Error,
+            remedy: holds.unowned_s3.get(t).map(|why| unowned_s3_remedy(t, why)),
         });
         out.push(HoldProblem {
             key: stranger_key(t),
@@ -4465,6 +4518,7 @@ mod tests {
             unreadable_table: None,
             untrusted_root: None,
             outside_roots: BTreeMap::new(),
+            unowned_s3: BTreeMap::new(),
         }
     }
 
@@ -4508,6 +4562,26 @@ mod tests {
                 .iter()
                 .any(|p| p.key == MOUNT_ROOT_KEY && p.remedy.is_none())
         );
+    }
+
+    #[test]
+    fn s3_mounts_without_a_service_owner_are_held_with_a_remedy() {
+        let mut bucket = d("/mnt/orca/bucket");
+        bucket.fstype = "s3".to_owned();
+        let desired = [bucket, d("/mnt/orca/share")];
+        let owner = ServiceOwner { uid: 1, gid: 1 };
+        assert!(unowned_s3(&desired, &Ok(Some(owner))).is_empty());
+        let unowned = unowned_s3(&desired, &Ok(None));
+        assert_eq!(unowned.keys().collect::<Vec<_>>(), ["/mnt/orca/bucket"]);
+        let mut holds = holds_with(&[], &[]);
+        holds.unowned_s3 = unowned;
+        assert!(holds.holds("/mnt/orca/bucket") && !holds.holds("/mnt/orca/share"));
+        let targets: HashSet<String> = ["/mnt/orca/bucket".to_owned()].into();
+        let problems = hold_problems(&holds, &targets);
+        assert!(raised(&problems).contains(&(
+            unowned_s3_key("/mnt/orca/bucket").as_str(),
+            "storage.mount.s3_owner_missing"
+        )));
     }
 
     #[test]

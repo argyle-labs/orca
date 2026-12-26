@@ -155,8 +155,13 @@ pub trait MountDriver: Send + Sync {
 
     fn helper_names(&self) -> &'static [&'static str];
 
-    fn check_credential(&self, _spec: &MountRequest, _contents: &str) -> Result<(), String> {
-        Ok(())
+    fn mount_granted(
+        &self,
+        spec: &MountRequest,
+        platform: HostPlatform,
+        _grants: &RootGrants<'_>,
+    ) -> Result<MountInvocation, String> {
+        self.mount(spec, platform)
     }
 
     fn unmount_helper_names(&self) -> &'static [&'static str] {
@@ -233,6 +238,37 @@ pub fn validate_invocation(spec: &MountRequest, call: &ProgramCall) -> Result<()
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServiceOwner {
+    pub uid: u32,
+    pub gid: u32,
+}
+
+impl ServiceOwner {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let refused =
+            || format!("refused service owner {text:?}: it must be uid:gid, both non-zero");
+        let (uid, gid) = text.trim().split_once(':').ok_or_else(refused)?;
+        let id = |v: &str| {
+            v.parse::<u32>()
+                .ok()
+                .filter(|n| *n > 0 && v.bytes().all(|b| b.is_ascii_digit()))
+        };
+        match (id(uid), id(gid)) {
+            (Some(uid), Some(gid)) => Ok(Self { uid, gid }),
+            _ => Err(refused()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RootGrants<'a> {
+    pub credential: Option<&'a str>,
+    pub service_owner: Option<ServiceOwner>,
+}
+
+pub const S3_OWNER_MISSING: &str = "refused an s3 mount: root has no s3 service owner configured";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MountPlan {
     pub mount: MountInvocation,
@@ -245,7 +281,7 @@ impl MountPlan {
         spec: &MountRequest,
         platform: HostPlatform,
         drivers: &MountDrivers,
-        credential: Option<&str>,
+        grants: &RootGrants<'_>,
     ) -> Result<Self, String> {
         let driver = drivers.driver(&spec.location.protocol).ok_or_else(|| {
             format!(
@@ -261,10 +297,7 @@ impl MountPlan {
                 spec.location.protocol
             ));
         }
-        if let Some(contents) = credential {
-            driver.check_credential(spec, contents)?;
-        }
-        let mount = driver.mount(spec, platform)?;
+        let mount = driver.mount_granted(spec, platform, grants)?;
         validate_invocation(spec, mount.call())?;
         Ok(Self {
             mount,
@@ -737,7 +770,30 @@ const RCLONE_OPTIONS: [(&str, OptValue); 13] = [
     ("no-modtime", OptValue::Flag),
 ];
 
-const RCLONE_NOBODY: u32 = 65534;
+const RCLONE_MIN_UMASK: u32 = 0o027;
+
+const RCLONE_S3_KEYS: [&str; 20] = [
+    "type",
+    "provider",
+    "endpoint",
+    "access_key_id",
+    "secret_access_key",
+    "session_token",
+    "region",
+    "location_constraint",
+    "acl",
+    "bucket_acl",
+    "force_path_style",
+    "server_side_encryption",
+    "sse_kms_key_id",
+    "storage_class",
+    "upload_cutoff",
+    "chunk_size",
+    "no_check_bucket",
+    "v2_auth",
+    "list_version",
+    "use_multipart_etag",
+];
 
 fn rclone_remote(source: &str) -> Result<&str, String> {
     let refused = || format!("refused rclone source {source:?}: it must name a configured remote");
@@ -772,7 +828,11 @@ fn rclone_remote_type<'a>(config: &'a str, remote: &str) -> Result<&'a str, Stri
                 "every line must be `key = value` inside the remote",
             ));
         };
-        if keys.insert(key.trim(), value.trim()).is_some() {
+        let key = key.trim();
+        if key.contains(':') || !RCLONE_S3_KEYS.contains(&key) {
+            return Err(refused(&format!("key {key:?} is not allowed")));
+        }
+        if keys.insert(key, value.trim()).is_some() {
             return Err(refused("it repeats a key"));
         }
     }
@@ -818,21 +878,52 @@ impl MountDriver for RcloneS3Driver {
         spec: &MountRequest,
         platform: HostPlatform,
     ) -> Result<MountInvocation, String> {
+        self.mount_granted(spec, platform, &RootGrants::default())
+    }
+
+    fn mount_granted(
+        &self,
+        spec: &MountRequest,
+        platform: HostPlatform,
+        grants: &RootGrants<'_>,
+    ) -> Result<MountInvocation, String> {
+        let remote = rclone_remote(&spec.location.address)?;
+        let config = sealed_credential(spec)?
+            .ok_or_else(|| "refused an s3 mount without a sealed rclone config".to_owned())?;
+        let contents = grants
+            .credential
+            .ok_or_else(|| "refused an s3 mount without a sealed rclone config".to_owned())?;
+        match rclone_remote_type(contents, remote)? {
+            "s3" => {}
+            other => {
+                return Err(format!(
+                    "refused rclone remote {remote:?}: its type is {other:?}, not s3"
+                ));
+            }
+        }
+        let owner = grants
+            .service_owner
+            .ok_or_else(|| S3_OWNER_MISSING.to_owned())?;
         let flags: Vec<String> = spec
             .options
             .iter()
             .map(|o| o.trim().trim_start_matches('-').to_owned())
             .collect();
-        rclone_remote(&spec.location.address)?;
-        let config = sealed_credential(spec)?
-            .ok_or_else(|| "refused an s3 mount without a sealed rclone config".to_owned())?;
-        let flags = checked_options(&flags, &RCLONE_OPTIONS)?;
+        let (umask, flags): (Vec<String>, Vec<String>) = checked_options(&flags, &RCLONE_OPTIONS)?
+            .into_iter()
+            .partition(|f| f.starts_with("umask="));
+        let requested = umask
+            .iter()
+            .filter_map(|f| f.strip_prefix("umask="))
+            .filter_map(|v| u32::from_str_radix(v, 8).ok())
+            .fold(0, |acc, m| acc | m);
         let mut argv = vec![
             "mount".to_owned(),
-            format!("--uid={RCLONE_NOBODY}"),
-            format!("--gid={RCLONE_NOBODY}"),
+            format!("--uid={}", owner.uid),
+            format!("--gid={}", owner.gid),
             "--allow-other".to_owned(),
             "--default-permissions".to_owned(),
+            format!("--umask={:04o}", requested | RCLONE_MIN_UMASK),
         ];
         argv.extend(flags.into_iter().map(|o| format!("--{o}")));
         argv.extend(["-o", "nosuid", "-o", "nodev"].map(str::to_owned));
@@ -845,16 +936,6 @@ impl MountDriver for RcloneS3Driver {
             },
             argv,
         }))
-    }
-
-    fn check_credential(&self, spec: &MountRequest, contents: &str) -> Result<(), String> {
-        let remote = rclone_remote(&spec.location.address)?;
-        match rclone_remote_type(contents, remote)? {
-            "s3" => Ok(()),
-            other => Err(format!(
-                "refused rclone remote {remote:?}: its type is {other:?}, not s3"
-            )),
-        }
     }
 
     fn helper_names(&self) -> &'static [&'static str] {
@@ -888,6 +969,22 @@ mod tests {
             },
             options: options.iter().map(ToString::to_string).collect(),
         }
+    }
+
+    const OWNER: ServiceOwner = ServiceOwner {
+        uid: 1000,
+        gid: 1000,
+    };
+
+    fn granted(s: &MountRequest) -> Result<MountInvocation, String> {
+        RcloneS3Driver.mount_granted(
+            s,
+            HostPlatform::Linux,
+            &RootGrants {
+                credential: Some("[garage]\ntype = s3\n"),
+                service_owner: Some(OWNER),
+            },
+        )
     }
 
     fn sealed(mut s: MountRequest) -> MountRequest {
@@ -1021,17 +1118,18 @@ mod tests {
     #[test]
     fn rclone_s3_is_a_supervised_daemon_with_a_sealed_config_last() {
         let s = sealed(spec("garage:media", &["read-only", "vfs-cache-mode=full"]));
-        let inv = RcloneS3Driver.mount(&s, HostPlatform::Linux).unwrap();
+        let inv = granted(&s).unwrap();
         assert!(matches!(inv, MountInvocation::Daemon(_)));
         assert_eq!(inv.call().program.path(), "/usr/bin/rclone");
         assert_eq!(
             argv(&inv),
             [
                 "mount",
-                "--uid=65534",
-                "--gid=65534",
+                "--uid=1000",
+                "--gid=1000",
                 "--allow-other",
                 "--default-permissions",
+                "--umask=0027",
                 "--read-only",
                 "--vfs-cache-mode=full",
                 "-o",
@@ -1046,11 +1144,26 @@ mod tests {
         );
         for chosen_by_root in ["uid=1000", "gid=1000", "allow-other", "default-permissions"] {
             let s = sealed(spec("garage:media", &[chosen_by_root]));
-            assert!(
-                RcloneS3Driver.mount(&s, HostPlatform::Linux).is_err(),
-                "{chosen_by_root}"
-            );
+            assert!(granted(&s).is_err(), "{chosen_by_root}");
         }
+        for (asked, applied) in [("umask=000", "--umask=0027"), ("umask=077", "--umask=0077")] {
+            let inv = granted(&sealed(spec("garage:media", &[asked]))).unwrap();
+            assert!(argv(&inv).contains(&applied), "{asked}");
+        }
+        let err = RcloneS3Driver
+            .mount_granted(
+                &s,
+                HostPlatform::Linux,
+                &RootGrants {
+                    credential: Some("[garage]\ntype = s3\n"),
+                    service_owner: None,
+                },
+            )
+            .unwrap_err();
+        assert_eq!(err, S3_OWNER_MISSING);
+        assert!(ServiceOwner::parse("0:1000").is_err());
+        assert!(ServiceOwner::parse("1000").is_err());
+        assert_eq!(ServiceOwner::parse("1000:1000\n"), Ok(OWNER));
     }
 
     #[test]
@@ -1069,13 +1182,9 @@ mod tests {
             "allow-other",
             "umask=9",
         ] {
-            let err = RcloneS3Driver
-                .mount(
-                    &sealed(spec("garage:media", &[hostile])),
-                    HostPlatform::Linux,
-                )
-                .unwrap_err();
+            let err = granted(&sealed(spec("garage:media", &[hostile]))).unwrap_err();
             assert!(err.starts_with("refused"), "{hostile}: {err}");
+            assert_ne!(err, S3_OWNER_MISSING, "{hostile}");
         }
     }
 
@@ -1089,17 +1198,13 @@ mod tests {
             "noremote",
             "r:\0",
         ] {
-            let err = RcloneS3Driver
-                .mount(&sealed(spec(source, &[])), HostPlatform::Linux)
-                .unwrap_err();
+            let err = granted(&sealed(spec(source, &[]))).unwrap_err();
             assert!(
                 err.contains("named remote") || err.starts_with("refused"),
                 "{source}: {err}"
             );
         }
-        let err = RcloneS3Driver
-            .mount(&spec("garage:media", &[]), HostPlatform::Linux)
-            .unwrap_err();
+        let err = granted(&spec("garage:media", &[])).unwrap_err();
         assert!(err.contains("without a sealed rclone config"), "{err}");
     }
 
@@ -1108,8 +1213,13 @@ mod tests {
         let mut s = sealed(spec("garage:media", &[]));
         s.location.protocol = "s3".to_owned();
         let drivers = MountDrivers::reference();
-        let resolve =
-            |config: &str| MountPlan::resolve(&s, HostPlatform::Linux, &drivers, Some(config));
+        let resolve = |config: &str| {
+            let grants = RootGrants {
+                credential: Some(config),
+                service_owner: Some(OWNER),
+            };
+            MountPlan::resolve(&s, HostPlatform::Linux, &drivers, &grants)
+        };
         assert!(resolve("[garage]\ntype = s3\nprovider = Other\n").is_ok());
         assert!(
             resolve("[other]\ntype = s3\n")
@@ -1129,6 +1239,10 @@ mod tests {
             "[garage]\ntype = s3\n[other]\ntype = local\n",
             "type = s3\n[garage]\ntype = s3\n",
             "[garage]\nprovider = Other\n",
+            "[garage]\ntype = s3\nenv_auth = true\n",
+            "[garage]\ntype = s3\nshared_credentials_file = /root/.aws/credentials\n",
+            "[garage]\ntype = s3\nprofile = default\n",
+            "[garage]\ntype = s3\nendpoint:x = y\n",
         ] {
             let err = resolve(hostile).unwrap_err();
             assert!(err.starts_with("refused"), "{hostile:?}: {err}");
@@ -1244,8 +1358,12 @@ mod tests {
             if fstype == "s3" {
                 s = sealed(s);
             }
+            let grants = RootGrants {
+                credential: Some("[garage]\ntype = s3\n"),
+                service_owner: Some(OWNER),
+            };
             assert!(
-                MountPlan::resolve(&s, HostPlatform::Linux, &installed, None).is_ok(),
+                MountPlan::resolve(&s, HostPlatform::Linux, &installed, &grants).is_ok(),
                 "{fstype}"
             );
         }
@@ -1270,16 +1388,18 @@ mod tests {
         assert!(validate_invocation(&good, &truncated).is_err());
         let mut nfs = good;
         nfs.location.protocol = "nfs4".to_owned();
-        assert!(MountPlan::resolve(&nfs, HostPlatform::Linux, &drivers, None).is_ok());
+        assert!(
+            MountPlan::resolve(&nfs, HostPlatform::Linux, &drivers, &RootGrants::default()).is_ok()
+        );
         nfs.location.credential_file = Some("/etc/orca/secret-files/x.secret".to_owned());
         assert!(
-            MountPlan::resolve(&nfs, HostPlatform::Linux, &drivers, None)
+            MountPlan::resolve(&nfs, HostPlatform::Linux, &drivers, &RootGrants::default())
                 .unwrap_err()
                 .contains("sealed")
         );
         nfs.location.protocol = "ceph".to_owned();
         assert!(
-            MountPlan::resolve(&nfs, HostPlatform::Linux, &drivers, None)
+            MountPlan::resolve(&nfs, HostPlatform::Linux, &drivers, &RootGrants::default())
                 .unwrap_err()
                 .contains("no mount driver")
         );
