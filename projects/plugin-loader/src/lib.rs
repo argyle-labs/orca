@@ -1949,10 +1949,8 @@ fn parse_invoke_result(
         };
         let msg = format!("plugin tool '{name}' failed: {e:#}");
         #[cfg(unix)]
-        if let Some(kind) = e
-            .downcast_ref::<supervisor::ToolFailed>()
-            .and_then(|f| f.kind)
-        {
+        if let Some(failed) = e.downcast_ref::<supervisor::ToolFailed>() {
+            let kind = failed.kind.unwrap_or(contract::ErrorKind::Internal);
             return contract::OrcaError::new(kind, utils::scrub::scrub_line(&msg)).into();
         }
         anyhow!(msg)
@@ -3183,6 +3181,25 @@ mod loader_tests {
 
     #[cfg(unix)]
     #[test]
+    fn parse_invoke_result_types_a_plugin_failure_that_sent_no_kind() {
+        let failed = supervisor::ToolFailed {
+            message: "stack 'lidarr' is a discovered compose project, not a registered one; \
+                      token=ghp_abc123SECRET"
+                .into(),
+            kind: None,
+            error: None,
+        };
+        let err = parse_invoke_result(Err(failed.into()), "docker.stack_backup", "sw").unwrap_err();
+        let oe = err
+            .downcast_ref::<contract::OrcaError>()
+            .expect("OrcaError");
+        assert_eq!(oe.kind, contract::ErrorKind::Internal);
+        assert!(oe.message.contains("discovered compose project"), "{oe}");
+        assert!(!oe.message.contains("ghp_abc123SECRET"), "{oe}");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn parse_invoke_result_keeps_the_plugin_error_kind() {
         let failed = supervisor::ToolFailed {
             message: "invalid args for some.tool: missing field `id`".into(),
@@ -3195,18 +3212,6 @@ mod loader_tests {
             .expect("OrcaError");
         assert_eq!(oe.kind, contract::ErrorKind::Invalid);
         assert!(oe.message.contains("missing field `id`"), "{oe}");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn parse_invoke_result_without_kind_is_not_an_orca_error() {
-        let failed = supervisor::ToolFailed {
-            message: "boom".into(),
-            kind: None,
-            error: None,
-        };
-        let err = parse_invoke_result(Err(failed.into()), "some.tool", "sw").unwrap_err();
-        assert!(err.downcast_ref::<contract::OrcaError>().is_none());
     }
 
     #[cfg(unix)]
