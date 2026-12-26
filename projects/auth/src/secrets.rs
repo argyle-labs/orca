@@ -503,14 +503,13 @@ pub(crate) async fn write_secret(args: SecretWriteArgs) -> anyhow::Result<Secret
         if args.value.is_none() {
             bail!("`value` is required for backend=inline");
         }
+    } else if let Some(ref_path) = &args.ref_path {
+        ensure_ref_in_orca_vault(&args.backend, ref_path)?;
     } else {
-        secrets::ensure_backend_registered(&args.backend)?;
-        if args.ref_path.is_none() {
-            bail!(
-                "`ref_path` is required for backend={} (e.g. 'op://Vault/Item/field')",
-                args.backend
-            );
-        }
+        bail!(
+            "`ref_path` is required for backend={} (e.g. 'op://orca/Item/field')",
+            args.backend
+        );
     }
 
     let ref_path_for_storage = if args.backend == "inline" {
@@ -551,9 +550,58 @@ pub(crate) async fn write_secret(args: SecretWriteArgs) -> anyhow::Result<Secret
 )]
 async fn secret_upsert(
     args: SecretWriteArgs,
-    _ctx: &contract::ToolCtx,
+    ctx: &contract::ToolCtx,
 ) -> anyhow::Result<SecretMutationReport> {
+    ensure_backend_on_host(
+        &args.backend,
+        &tool_registry::cli::DaemonEndpoint::for_ctx(ctx),
+    )
+    .await?;
     write_secret(args).await
+}
+
+const ONEPASSWORD_BACKEND: &str = "onepassword";
+const ORCA_VAULT_REF_PREFIX: &str = "op://orca/";
+
+fn ensure_ref_in_orca_vault(backend: &str, ref_path: &str) -> anyhow::Result<()> {
+    if backend == ONEPASSWORD_BACKEND && !ref_path.starts_with(ORCA_VAULT_REF_PREFIX) {
+        return Err(contract::OrcaError::invalid(format!(
+            "1Password refs must live in the `orca` vault ({ORCA_VAULT_REF_PREFIX}<item>/<field>); got '{ref_path}'"
+        ))
+        .into());
+    }
+    Ok(())
+}
+
+async fn ensure_backend_on_host(
+    backend: &str,
+    daemon: &tool_registry::cli::DaemonEndpoint,
+) -> anyhow::Result<()> {
+    let in_process = secrets::ensure_backend_registered(backend);
+    if in_process.is_ok() {
+        return in_process;
+    }
+    let Some(client) = tool_registry::cli::daemon_client().filter(|_| daemon.reachable()) else {
+        return in_process;
+    };
+    let listed = client
+        .post_tool(
+            daemon,
+            <SecretBackendList as contract::OrcaToolDef>::NAME,
+            serde_json::to_value(SecretBackendListArgs {})?,
+            None,
+        )
+        .await?;
+    let report: SecretBackendListReport = serde_json::from_value(listed)
+        .map_err(|e| anyhow!("decode daemon secrets backends: {e}"))?;
+    if report.backends.iter().any(|b| b.backend == backend) {
+        return Ok(());
+    }
+    let registered: Vec<String> = report.backends.into_iter().map(|b| b.backend).collect();
+    bail!(
+        "secrets backend '{backend}' is not registered on this host; registered: {}",
+        registered.join(", ")
+    )
 }
 
 #[orca_tool(
@@ -999,6 +1047,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn onepassword_refs_outside_the_orca_vault_are_refused() {
+        let args = SecretWriteArgs {
+            name: "lidarr.lidarr.api_key".into(),
+            backend: "onepassword".into(),
+            value: None,
+            value_stdin: false,
+            ref_path: Some("op://Homelab/jomfhaddllyuwp2yiibfsn4eba/api key".into()),
+            description: None,
+        };
+        let Err(err) = write_secret(args).await else {
+            panic!("a ref outside the orca vault must be refused");
+        };
+        assert!(err.to_string().contains("`orca` vault"), "{err}");
+        assert!(ensure_ref_in_orca_vault("onepassword", "op://orca/lidarr/api key").is_ok());
+    }
+
+    #[tokio::test]
     async fn upsert_rejects_unknown_backend() {
         let args = SecretWriteArgs {
             name: "s".into(),
@@ -1008,7 +1073,10 @@ mod tests {
             ref_path: Some("x://y".into()),
             description: None,
         };
-        let Err(err) = write_secret(args).await else {
+        let daemon = tool_registry::cli::DaemonEndpoint::for_ctx(&contract::ToolCtx::new(
+            std::sync::Arc::new(contract::config::Config::sandboxed()),
+        ));
+        let Err(err) = ensure_backend_on_host(&args.backend, &daemon).await else {
             panic!("unregistered backend must be rejected");
         };
         let err = err.to_string();
