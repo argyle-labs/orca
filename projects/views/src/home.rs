@@ -83,11 +83,15 @@ fn step_text(step: &SignInStep, address: &[crate::model::Segment], username: &st
             out.extend_from_slice(address);
             out.push(word("."));
         }
-        SignInStep::SignInAsAccount => out.push(word(&format!("Sign in as {username}."))),
+        SignInStep::SignInAsAccount => {
+            out.push(word(&format!("Sign in as {username}.")));
+        }
         SignInStep::SignInWithServiceAccount { service } => {
             out.push(word(&format!("Sign in with your {service} account.")));
         }
-        SignInStep::ChooseServer => out.push(word("Choose this server from the server list.")),
+        SignInStep::ChooseServer => {
+            out.push(word("Choose this server from the server list."));
+        }
         SignInStep::AddCatalog { path } => {
             out.push(word("For an e-reader, add the catalog "));
             out.extend_from_slice(address);
