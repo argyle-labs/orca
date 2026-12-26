@@ -29,6 +29,7 @@ hosts = { workspace = true }
 identities = { workspace = true }
 notifications = { workspace = true, default-features = true }
 auth = { workspace = true }
+secrets = { workspace = true }
 dev = { workspace = true }
 futures = { workspace = true }
 rustls = { workspace = true }

@@ -65,14 +65,17 @@ pub fn get(conn: &Connection, name: &str) -> Result<Option<SecretRecord>> {
     }
 }
 
-pub fn ensure_write_allowed(conn: &Connection, name: &str) -> Result<()> {
+fn mesh_tier(conn: &Connection) -> Result<Option<i64>> {
     use rusqlite::OptionalExtension;
-    let tier: Option<i64> = conn
+    Ok(conn
         .query_row("SELECT secure FROM mesh_self WHERE id = 1", [], |r| {
             r.get(0)
         })
-        .optional()?;
-    match tier {
+        .optional()?)
+}
+
+pub fn ensure_write_allowed(conn: &Connection, name: &str) -> Result<()> {
+    match mesh_tier(conn)? {
         None | Some(1) => Ok(()),
         Some(_) if owned_by_this_member(conn, name, installed_plugins_dir().as_deref())? => Ok(()),
         Some(_) => Err(contract::OrcaError::forbidden(format!(
@@ -118,6 +121,38 @@ fn owned_by_this_member(
         installed_plugins_dir.is_some_and(|dir| signed_install(dir, plugin))
             || manifest_plugin_enabled(conn, plugin)?,
     )
+}
+
+pub fn resolves_via_mesh(conn: &Connection, row: &SecretRecord) -> Result<bool> {
+    Ok(row.backend != BACKEND_INLINE
+        && !contract::secrets_backend::is_registered(&row.backend)
+        && is_insecure_member(conn)?
+        && owned_by_this_member(conn, &row.name, installed_plugins_dir().as_deref())?)
+}
+
+pub fn is_insecure_member(conn: &Connection) -> Result<bool> {
+    Ok(mesh_tier(conn)? == Some(0))
+}
+
+pub fn ensure_plugin_may_read(conn: &Connection, plugin: &str, name: &str) -> Result<()> {
+    authorize(
+        conn,
+        &Principal::Plugin(plugin.to_owned()),
+        &plugin_abi::SecretOp::Get {
+            name: name.to_owned(),
+        },
+    )
+}
+
+pub const MEMBER_HOLDER_PREFIX: &str = "member:";
+
+#[must_use]
+pub fn member_holder(member_id: &str) -> String {
+    format!("{MEMBER_HOLDER_PREFIX}{member_id}")
+}
+
+pub fn member_may_resolve(conn: &Connection, member_id: &str, name: &str) -> Result<bool> {
+    Ok(utils::id::is_valid(member_id) && has_grant(conn, &member_holder(member_id), name)?)
 }
 
 fn signed_install(installed_plugins_dir: &std::path::Path, plugin: &str) -> bool {
@@ -421,7 +456,11 @@ pub fn grant_checked(
     secret_name: &str,
     granted_by: &str,
 ) -> Result<bool> {
-    if !valid_principal(holder) {
+    let member = holder.strip_prefix(MEMBER_HOLDER_PREFIX);
+    if member.is_some_and(|id| !utils::id::is_valid(id)) {
+        anyhow::bail!("invalid holder member id '{holder}': expected member:<uuid>");
+    }
+    if member.is_none() && !valid_principal(holder) {
         anyhow::bail!("invalid holder plugin id '{holder}'");
     }
     if secret_name.is_empty()
@@ -484,7 +523,7 @@ pub fn exec_secret_op(
 
 enum Prepared {
     Reply(plugin_abi::SecretReply),
-    External(SecretRecord),
+    External { row: SecretRecord, via_mesh: bool },
 }
 
 fn exec_secret_op_via(
@@ -498,12 +537,17 @@ fn exec_secret_op_via(
     })?;
     match prepared {
         Prepared::Reply(reply) => Ok(reply),
-        Prepared::External(row) => {
+        Prepared::External { row, via_mesh } => {
             let value = utils::reactor::off_async_worker(|| {
-                utils::reactor::block_on(contract::secrets_backend::resolve(
-                    &row.backend,
-                    &row.ref_path,
-                ))
+                utils::reactor::block_on(async {
+                    if via_mesh {
+                        contract::secrets_backend::resolve_via_mesh(&row.name)
+                            .await
+                            .map(|v| v.expose_secret().clone())
+                    } else {
+                        contract::secrets_backend::resolve(&row.backend, &row.ref_path).await
+                    }
+                })
             })
             .map_err(|e| {
                 anyhow::anyhow!("secret '{}' (backend '{}'): {e:#}", row.name, row.backend)
@@ -524,7 +568,8 @@ fn prepare_secret_op(conn: &Connection, op: &plugin_abi::SecretOp) -> Result<Pre
                 return Ok(Prepared::Reply(SecretReply::default()));
             };
             if row.backend != BACKEND_INLINE {
-                return Ok(Prepared::External(row));
+                let via_mesh = resolves_via_mesh(conn, &row)?;
+                return Ok(Prepared::External { row, via_mesh });
             }
             let value = read_inline_value(conn, &row.name)?.ok_or_else(|| {
                 anyhow::anyhow!("inline secret '{}' has no stored value", row.name)

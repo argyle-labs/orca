@@ -2654,6 +2654,7 @@ pub mod refusal;
 pub mod roster_sync;
 pub mod route_health;
 pub mod scheduler;
+pub mod secret_source;
 pub mod subscribe;
 pub mod subscribe_demand;
 pub mod subscribe_wire;

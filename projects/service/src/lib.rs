@@ -907,6 +907,9 @@ impl BackupEnv {
 #[cfg(feature = "in-process")]
 pub trait BackupMethod: Send + Sync {
     fn name(&self) -> &str;
+    fn encrypts(&self) -> bool {
+        false
+    }
     /// Whether this method can back up the given runtime in the current env
     /// (e.g. `pbs` only when PBS is configured + the runtime is Proxmox-native).
     fn supports(&self, _runtime: Runtime) -> bool {
@@ -1016,6 +1019,7 @@ async fn generic_backup(
         .or_else(|| ctx.runtimes.first().copied())
         .ok_or_else(|| ServiceError::Other(format!("{provider}: no runtime to back up against")))?;
     let method = select_method(method_name, rt)?;
+    refuse_unencrypted_secret(ctx.spec, method.as_ref())?;
     let env = BackupEnv::from_process();
     method
         .backup(BackupContext {
@@ -1027,6 +1031,21 @@ async fn generic_backup(
             env: &env,
         })
         .await
+}
+
+#[cfg(feature = "in-process")]
+fn refuse_unencrypted_secret(
+    spec: &contract::backup::BackupSpec,
+    method: &dyn BackupMethod,
+) -> Result<(), ServiceError> {
+    if spec.secret && !method.encrypts() {
+        return Err(ServiceError::Other(format!(
+            "refusing backup: the state holds secrets and method `{}` does not encrypt; \
+             choose an encrypting method",
+            method.name()
+        )));
+    }
+    Ok(())
 }
 
 #[cfg(feature = "in-process")]
@@ -3649,6 +3668,7 @@ mod tests {
                     include: vec!["/config".to_owned()],
                     exclude: vec!["/config/cache".to_owned()],
                     strategies: vec![BackupStrategy::Paths],
+                    secret: false,
                 }
             }
         }
@@ -3794,6 +3814,15 @@ mod tests {
             e.to_string().contains("no runtime to back up against"),
             "{e}"
         );
+    }
+
+    #[cfg(feature = "in-process")]
+    #[test]
+    fn a_secret_backup_refuses_a_method_that_does_not_encrypt() {
+        let spec = contract::backup::BackupSpec::paths(["/config".to_owned()]).with_secret(true);
+        let e = refuse_unencrypted_secret(&spec, &TarMethod).unwrap_err();
+        assert!(e.to_string().contains("does not encrypt"), "{e}");
+        refuse_unencrypted_secret(&spec.with_secret(false), &TarMethod).unwrap();
     }
 
     #[cfg(feature = "in-process")]

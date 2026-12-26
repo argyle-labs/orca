@@ -176,6 +176,32 @@ pub fn deregister_provider(name: &str) -> bool {
     before != g.len()
 }
 
+#[async_trait::async_trait]
+pub trait MeshSecretSource: Send + Sync {
+    async fn resolve_owned(&self, name: &str) -> Result<utils::secret::Secret<String>>;
+}
+
+static MESH_SOURCE: LazyLock<RwLock<Option<Arc<dyn MeshSecretSource>>>> =
+    LazyLock::new(|| RwLock::new(None));
+
+pub fn install_mesh_source(source: Arc<dyn MeshSecretSource>) {
+    *MESH_SOURCE.write().unwrap_or_else(PoisonError::into_inner) = Some(source);
+}
+
+#[must_use]
+pub fn is_registered(backend_kind: &str) -> bool {
+    providers().iter().any(|p| p.name() == backend_kind)
+}
+
+pub async fn resolve_via_mesh(name: &str) -> Result<utils::secret::Secret<String>> {
+    let source = MESH_SOURCE
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("secret '{name}': no mesh secret source on this host"))?;
+    source.resolve_owned(name).await
+}
+
 /// Resolve `ref_path` through the registered backend whose `name()` matches
 /// `backend_kind`. Errors — never logging or including the resolved value — when
 /// no such backend is registered on this host.

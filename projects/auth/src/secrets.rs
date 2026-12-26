@@ -221,8 +221,10 @@ pub struct SecretDeleteReport {
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
 pub struct SecretGrantArgs {
-    #[schemars(description = "Plugin id that may read the secret.")]
-    #[arg(help = "Plugin id that may read the secret")]
+    #[schemars(
+        description = "Plugin id that may read the secret, or `member:<id>` for a mesh member that resolves it just-in-time from this secure member."
+    )]
+    #[arg(help = "Plugin id, or member:<id> for a mesh member")]
     pub holder: String,
     #[schemars(description = "Name of an existing secret outside the holder's namespace.")]
     #[arg(help = "Name of an existing secret outside the holder's namespace")]
@@ -269,12 +271,53 @@ pub async fn get_secret(name: &str) -> anyhow::Result<(String, utils::secret::Se
         .read(|c| secrets::get(c, name))?
         .ok_or_else(|| anyhow!("no secret named '{name}'"))?;
     let value = match row.backend.as_str() {
-        "inline" => db::pool::Db::process()
-            .read(|c| secrets::read_inline_value(c, &row.name))?
-            .ok_or_else(|| anyhow!("inline secret '{}' has no stored value", row.name))?,
-        _ => contract::secrets_backend::resolve(&row.backend, &row.ref_path).await?,
+        "inline" => utils::secret::Secret::new(
+            db::pool::Db::process()
+                .read(|c| secrets::read_inline_value(c, &row.name))?
+                .ok_or_else(|| anyhow!("inline secret '{}' has no stored value", row.name))?,
+        ),
+        _ if db::pool::Db::process().read(|c| secrets::resolves_via_mesh(c, &row))? => {
+            contract::secrets_backend::resolve_via_mesh(&row.name).await?
+        }
+        _ => utils::secret::Secret::new(
+            contract::secrets_backend::resolve(&row.backend, &row.ref_path).await?,
+        ),
     };
-    Ok((row.backend, utils::secret::Secret::new(value)))
+    Ok((row.backend, value))
+}
+
+#[derive(Debug)]
+pub struct ResolvedSource {
+    pub value: utils::secret::Secret<String>,
+    pub via_mesh: bool,
+}
+
+pub async fn resolve_source_for(plugin: &str, source: &str) -> anyhow::Result<ResolvedSource> {
+    let name = if source.starts_with("op://") {
+        ensure_ref_in_orca_vault(ONEPASSWORD_BACKEND, source)?;
+        db::pool::Db::process()
+            .read(|c| {
+                Ok(secrets::list(c)?
+                    .into_iter()
+                    .find(|r| r.ref_path == source)
+                    .map(|r| r.name))
+            })?
+            .ok_or_else(|| {
+                anyhow!(
+                    "no orca secret registers '{source}'; register it with `orca secrets upsert` first"
+                )
+            })?
+    } else {
+        source.to_owned()
+    };
+    let via_mesh = db::pool::Db::process().read(|c| {
+        secrets::ensure_plugin_may_read(c, plugin, &name)?;
+        secrets::get(c, &name)?.map_or(Ok(false), |row| secrets::resolves_via_mesh(c, &row))
+    })?;
+    Ok(ResolvedSource {
+        value: get_secret(&name).await?.1,
+        via_mesh,
+    })
 }
 
 pub async fn backend_capabilities(

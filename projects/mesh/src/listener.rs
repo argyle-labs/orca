@@ -364,6 +364,11 @@ async fn dispatch(request: Request, peer_cn: &str) -> Response {
                 .map(|removed| serde_json::json!({ "rows_removed": removed })),
         ),
         MESH_REFRESH_CERT_METHOD => respond(id, m, handle_refresh_cert(peer_cn, request)),
+        crate::secret_source::MESH_SECRET_RESOLVE_METHOD => respond(
+            id,
+            m,
+            crate::secret_source::handle_secret_resolve(peer_cn, request).await,
+        ),
         other => Response::err(
             id,
             ErrorObject::method_not_found(&format!("mesh method '{other}' not supported")),

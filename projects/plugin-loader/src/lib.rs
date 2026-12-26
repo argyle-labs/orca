@@ -499,6 +499,7 @@ fn register_service_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<(
         include: def.backup_include.clone(),
         exclude: def.backup_exclude.clone(),
         strategies: vec![contract::backup::BackupStrategy::Paths],
+        secret: def.backup_secret,
     });
     service::register_from_def(
         service::ServiceSpec {

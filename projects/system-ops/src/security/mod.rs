@@ -64,16 +64,16 @@ fn parse_severity(raw: Option<String>) -> anyhow::Result<Option<Severity>> {
         .transpose()
 }
 
-fn require_verified_dispatch() -> anyhow::Result<()> {
+fn require_verified_dispatch(tool: &str) -> anyhow::Result<()> {
     let Some(verb) = utils::invocation_scope::current_core_verb() else {
-        return Err(contract::OrcaError::invalid(
-            "security.scan: daemon required; run it through the orca daemon",
-        )
+        return Err(contract::OrcaError::invalid(format!(
+            "{tool}: daemon required; run it through the orca daemon"
+        ))
         .into());
     };
     if !dispatch::tool_roles::satisfies(&verb.caller().role, "admin") {
         return Err(contract::OrcaError::forbidden(utils::refusal::deny(
-            "security.scan",
+            tool,
             &format!("requires role 'admin'; caller has '{}'", verb.caller().role),
         ))
         .into());
@@ -103,7 +103,7 @@ async fn security_scan(
     args: SecurityScanArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<ScanSummary> {
-    require_verified_dispatch()?;
+    require_verified_dispatch("security.scan")?;
     let member = system::host_identity::try_machine_id().ok_or_else(|| {
         anyhow::anyhow!("security.scan: this system's identity is not initialized")
     })?;
@@ -209,6 +209,51 @@ fn security_findings_detail(
         })
 }
 
+#[derive::orca_struct(args)]
+#[serde(rename_all = "camelCase", default)]
+#[derive(Debug, Clone, Copy)]
+pub struct HardeningListArgs {}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HardeningReport {
+    pub outcomes: Vec<contract::hardening::RepairOutcome>,
+}
+
+#[orca_tool(
+    id = "019b5a10-7c2e-7d41-9f0a-3b6e8c1d2a47",
+    domain = "security.hardening",
+    verb = "list",
+    role = "admin",
+    description = "Audit docker hosts and LXC guests reported by runtime plugins for privilege, socket, mount and daemon hardening gaps. Each finding carries its repair plan; nothing changes."
+)]
+async fn security_hardening_list(
+    _args: HardeningListArgs,
+    _ctx: &contract::ToolCtx,
+) -> anyhow::Result<HardeningReport> {
+    Ok(HardeningReport {
+        outcomes: contract::hardening::repair(false).await?,
+    })
+}
+
+#[orca_tool(
+    id = "019b5a10-7c2e-7d41-9f0a-3b6e8c1d2a48",
+    domain = "security.hardening",
+    verb = "update",
+    role = "admin",
+    execute_gated = true,
+    description = "Apply the repair plan for every hardening finding through the owning runtime plugin. Dry run by default; pass execute to apply."
+)]
+async fn security_hardening_update(
+    _args: HardeningListArgs,
+    _ctx: &contract::ToolCtx,
+) -> anyhow::Result<HardeningReport> {
+    require_verified_dispatch("security.hardening.update")?;
+    Ok(HardeningReport {
+        outcomes: contract::hardening::repair(true).await?,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -230,16 +275,17 @@ mod tests {
 
     #[test]
     fn scan_refuses_without_verified_dispatch_or_below_admin() {
-        let err = require_verified_dispatch().unwrap_err();
-        assert!(err.to_string().contains("daemon required"), "{err}");
-        let err = utils::invocation_scope::testing::sync_core_verb(
-            verb("user"),
-            require_verified_dispatch,
-        )
-        .unwrap_err();
+        let check = || require_verified_dispatch("security.hardening.update");
+        let err = check().unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("security.hardening.update: daemon required"),
+            "{err}"
+        );
+        let err =
+            utils::invocation_scope::testing::sync_core_verb(verb("user"), check).unwrap_err();
         assert!(err.to_string().contains("permission denied (ref "), "{err}");
-        utils::invocation_scope::testing::sync_core_verb(verb("admin"), require_verified_dispatch)
-            .unwrap();
+        utils::invocation_scope::testing::sync_core_verb(verb("admin"), check).unwrap();
     }
 
     #[test]

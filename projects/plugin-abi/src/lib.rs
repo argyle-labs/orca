@@ -161,6 +161,8 @@ pub struct BackendDef {
     /// Plain `Vec<String>` rather than `contract::backup::BackupSpec`, to keep this crate's serde+schemars-only isolation.
     pub backup_include: Vec<String>,
     pub backup_exclude: Vec<String>,
+    #[serde(default)]
+    pub backup_secret: bool,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]

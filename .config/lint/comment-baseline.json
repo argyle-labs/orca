@@ -505,7 +505,7 @@
   "projects/utils/src/framing.rs": 8,
   "projects/utils/src/hash.rs": 9,
   "projects/utils/src/home.rs": 11,
-  "projects/utils/src/http/mod.rs": 85,
+  "projects/utils/src/http/mod.rs": 83,
   "projects/utils/src/id.rs": 15,
   "projects/utils/src/json_schema.rs": 35,
   "projects/utils/src/json_validate.rs": 14,

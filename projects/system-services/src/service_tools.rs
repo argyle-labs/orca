@@ -22,7 +22,7 @@
 
 use derive_tool::orca_tool;
 use plugin_toolkit::deploy_target::{
-    self, DeployCapability, DeployOutcome, DeployTarget, Runtime, TargetKind,
+    self, DeployCapability, DeployOutcome, DeployTarget, Runtime, TargetKind, WorkloadSpec,
 };
 use plugin_toolkit::service::{
     self, BackupArtifact, Route, Routes, ServiceProvider, ServiceStatus, parse_runtime,
@@ -398,6 +398,20 @@ pub enum ServiceCreateOutput {
     Backup(BackupOutput),
 }
 
+async fn seal_for_launch(spec: &WorkloadSpec, owner: &str) -> anyhow::Result<WorkloadSpec> {
+    let schemes: Vec<String> = contract::secrets_backend::registered_schemes()
+        .await
+        .into_iter()
+        .map(|(scheme, _)| scheme)
+        .chain(std::iter::once("op".to_owned()))
+        .collect();
+    let ref_errors = spec.secret_ref_errors(&schemes);
+    if !ref_errors.is_empty() {
+        anyhow::bail!("refusing workload {}: {}", spec.name, ref_errors.join("; "));
+    }
+    Ok(spec.seal_secret_files(owner).await?)
+}
+
 #[orca_tool(
     id = "da671f4d-9949-7bba-aa51-cbfaa837777d",
     domain = "service",
@@ -456,6 +470,7 @@ async fn service_create(
                     let twins = utils::publish::loopback_twins(&spec.ports)?;
                     spec.ports.extend(twins);
                 }
+                let spec = seal_for_launch(&spec, backend.provider()).await?;
                 spec.validate_for_target(&target.data_roots())?;
                 let key = deploy_target::target_key(&target.id());
                 let mut launched =

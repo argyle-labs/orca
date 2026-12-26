@@ -148,6 +148,7 @@ pub fn service_backend_def(
         invoke_prefix: invoke_prefix.to_owned(),
         backup_include: backup_spec.include,
         backup_exclude: backup_spec.exclude,
+        backup_secret: backup_spec.secret,
         ..Default::default()
     }
 }

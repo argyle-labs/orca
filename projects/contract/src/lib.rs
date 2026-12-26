@@ -239,6 +239,7 @@ pub use template_kind::{
     TemplateKindProvider, TemplateLayer, TemplateRef,
 };
 
+pub mod hardening;
 pub mod security;
 
 pub mod tunnel;

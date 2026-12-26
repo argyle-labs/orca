@@ -30,10 +30,7 @@ enum Tls {
 pub const DEFAULT_MAX_ATTEMPTS: u32 = 3;
 const RETRY_BASE_DELAY: Duration = Duration::from_millis(200);
 const RETRY_MAX_DELAY: Duration = Duration::from_secs(5);
-/// Default-deny: the only request headers carried to a different origin on a
-/// redirect. Anything else may be a credential.
-const CROSS_ORIGIN_SAFE_HEADERS: &[&str] =
-    &["accept", "accept-language", "user-agent", "content-type"];
+const REDIRECT_SAFE_HEADERS: &[&str] = &["accept", "accept-language", "user-agent", "content-type"];
 
 #[derive(Debug, Error)]
 pub enum HttpError {
@@ -366,7 +363,7 @@ impl Client {
             pool_scope: None,
             timeout: DEFAULT_TIMEOUT,
             max_body: None,
-            follow_redirects: true,
+            redirects: Redirects::FollowSafe,
             retry: None,
             max_attempts: DEFAULT_MAX_ATTEMPTS,
         }
@@ -687,6 +684,13 @@ fn redirect_target(resp: &reqwest::Response, from: &url::Url) -> Option<url::Url
         .and_then(|l| from.join(l).ok())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Redirects {
+    Refuse,
+    FollowSafe,
+    FollowWithCredentials,
+}
+
 pub struct RequestBuilder {
     client: Client,
     method: reqwest::Method,
@@ -700,7 +704,7 @@ pub struct RequestBuilder {
     pool_scope: Option<String>,
     timeout: Duration,
     max_body: Option<usize>,
-    follow_redirects: bool,
+    redirects: Redirects,
     retry: Option<bool>,
     max_attempts: u32,
 }
@@ -816,7 +820,22 @@ impl RequestBuilder {
     }
     #[must_use]
     pub const fn follow_redirects(mut self, on: bool) -> Self {
-        self.follow_redirects = on;
+        self.redirects = if on {
+            Redirects::FollowSafe
+        } else {
+            Redirects::Refuse
+        };
+        self
+    }
+    #[must_use]
+    pub const fn redirect_credentials(mut self, on: bool) -> Self {
+        if !matches!(self.redirects, Redirects::Refuse) {
+            self.redirects = if on {
+                Redirects::FollowWithCredentials
+            } else {
+                Redirects::FollowSafe
+            };
+        }
         self
     }
     #[must_use]
@@ -1005,7 +1024,8 @@ impl RequestBuilder {
                     .unwrap_or_else(std::sync::PoisonError::into_inner) += cost;
             }
             let status = resp.status().as_u16();
-            if !self.follow_redirects || !matches!(status, 301 | 302 | 303 | 307 | 308) {
+            if self.redirects == Redirects::Refuse || !matches!(status, 301 | 302 | 303 | 307 | 308)
+            {
                 return Ok(resp);
             }
             let Some(next) = redirect_target(&resp, &hop.url) else {
@@ -1020,8 +1040,8 @@ impl RequestBuilder {
                     next.origin().ascii_serialization()
                 )));
             }
-            if cross_origin {
-                hop.keep_only(CROSS_ORIGIN_SAFE_HEADERS);
+            if cross_origin || self.redirects != Redirects::FollowWithCredentials {
+                hop.keep_only(REDIRECT_SAFE_HEADERS);
             }
             hop.url = next;
         }
@@ -2225,7 +2245,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn same_origin_redirect_keeps_headers() {
+    async fn same_origin_redirect_keeps_headers_only_when_opted_in() {
         let a = MockServer::start().await;
         redirect_to(&a, "/land".into(), 307).await;
         Mock::given(method("POST"))
@@ -2239,10 +2259,33 @@ mod tests {
             .post(format!("{}/start", a.uri()))
             .header("x-api-key", "k")
             .bytes(b"payload".to_vec(), "text/plain")
+            .redirect_credentials(true)
             .send()
             .await
             .unwrap();
         assert_eq!(r.status, 200);
+    }
+
+    #[tokio::test]
+    async fn same_origin_redirect_strips_credentials_by_default() {
+        let a = MockServer::start().await;
+        redirect_to(&a, "/land".into(), 302).await;
+        Mock::given(path("/land"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&a)
+            .await;
+        let r = Client::new()
+            .get(format!("{}/start", a.uri()))
+            .bearer("abc")
+            .header("x-api-key", "k")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status, 200);
+        let reqs = a.received_requests().await.unwrap();
+        let landed = reqs.iter().find(|q| q.url.path() == "/land").unwrap();
+        assert!(landed.headers.get("authorization").is_none());
+        assert!(landed.headers.get("x-api-key").is_none());
     }
 
     #[tokio::test]

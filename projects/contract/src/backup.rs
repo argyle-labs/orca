@@ -49,6 +49,11 @@ pub struct BackupSpec {
     pub exclude: Vec<String>,
     #[schemars(description = "One or more strategies composed to capture this unit's state.")]
     pub strategies: Vec<BackupStrategy>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[schemars(
+        description = "The captured state holds secrets (credentials, keys, tokens). Core refuses to take it with a method that does not encrypt the artifact."
+    )]
+    pub secret: bool,
 }
 
 impl BackupSpec {
@@ -58,6 +63,7 @@ impl BackupSpec {
             include: include.into_iter().collect(),
             exclude: Vec::new(),
             strategies: vec![BackupStrategy::Paths],
+            secret: false,
         }
     }
 
@@ -68,6 +74,7 @@ impl BackupSpec {
             include: Vec::new(),
             exclude: Vec::new(),
             strategies: vec![BackupStrategy::Rootfs],
+            secret: false,
         }
     }
 
@@ -76,6 +83,12 @@ impl BackupSpec {
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.strategies.is_empty()
+    }
+
+    #[must_use]
+    pub const fn with_secret(mut self, secret: bool) -> Self {
+        self.secret = secret;
+        self
     }
 }
 
@@ -969,6 +982,7 @@ mod tests {
             include: vec![],
             exclude: vec![],
             strategies: vec![],
+            secret: false,
         };
         assert!(s.is_empty());
     }

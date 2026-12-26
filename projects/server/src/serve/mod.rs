@@ -1199,6 +1199,8 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path, env: &contract::config::O
     // `MESH_SERVER_SAN` until the mesh server cert lands on disk — so
     // paired-peer handshakes are correctly refused on unpaired hosts
     // without blocking the bootstrap path.
+    mesh::secret_source::install();
+    system_services::sealed_secrets::install();
     match mesh::mesh_listener::spawn(pki_dir).await {
         Ok(handle) => {
             info!("[mesh] mesh listener up on :{}", db::ports::mesh_port());
