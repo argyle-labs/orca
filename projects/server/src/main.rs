@@ -673,6 +673,7 @@ fn cmd_openapi_emit(plugin_manifests: &[std::path::PathBuf]) -> Result<()> {
             utils::build_info::base_version().into(),
         );
     }
+    spec.sort_all_objects();
     say(serde_json::to_string_pretty(&spec)?)
 }
 

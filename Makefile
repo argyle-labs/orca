@@ -1,4 +1,4 @@
-.PHONY: build install install-hooks deploy dev run watch watch-server watch-test clean prune docker-usage docker-prune docker-clean check release rc promote audit lint lint-no-compile dup-check format format-check test test-changed coverage coverage-html coverage-touched coverage-badge coverage-badge-check cache-stats daemon-install daemon-uninstall kill-dev migrate up down init doctor unraid-install \
+.PHONY: build install install-hooks deploy dev run watch watch-server watch-test clean prune docker-usage docker-prune docker-clean check release rc promote audit lint lint-no-compile dup-check format format-check test test-changed coverage coverage-html coverage-touched coverage-badge coverage-badge-check cache-stats daemon-install daemon-uninstall kill-dev migrate up down init doctor unraid-install openapi \
   ci release-build release-build-host release-sdk-ts release-sdk-kotlin release-checksums release-stage release-publish release-clean
 
 INSTALL_PATH := $(HOME)/.local/bin/orca
@@ -44,6 +44,9 @@ sync:
 specs:
 	cargo build --manifest-path projects/server/Cargo.toml
 	$(CARGO_TARGET)/debug/orca spec sync --all
+
+openapi:
+	@./scripts/openapi.sh
 
 kill-dev:
 	@echo "→ killing dev processes..."

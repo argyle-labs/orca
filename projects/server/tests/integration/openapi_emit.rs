@@ -103,6 +103,16 @@ mod openapi_emit_tests {
     }
 
     #[test]
+    fn the_committed_root_spec_matches_emit() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let emitted = String::from_utf8(emit(dir.path(), &[]).stdout).expect("utf8 spec");
+        assert!(
+            emitted == include_str!("../../../../openapi.json"),
+            "openapi.json is stale: run `make openapi` and commit the result"
+        );
+    }
+
+    #[test]
     fn a_missing_manifest_fails() {
         let dir = tempfile::tempdir().expect("tempdir");
         let err = stderr_of(&emit(dir.path(), &[&dir.path().join("absent.json")]));
