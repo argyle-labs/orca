@@ -433,7 +433,7 @@
   "projects/system-ops/src/db_admin.rs": 5,
   "projects/system-ops/src/dns_diagnostics.rs": 27,
   "projects/system-ops/src/history_tools.rs": 8,
-  "projects/system-ops/src/logs_tools.rs": 51,
+  "projects/system-ops/src/logs_tools.rs": 50,
   "projects/system-ops/src/logs_tui/mod.rs": 96,
   "projects/system-ops/src/logs_tui/model.rs": 47,
   "projects/system-ops/src/media_tools.rs": 25,

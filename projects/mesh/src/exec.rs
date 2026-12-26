@@ -1161,6 +1161,7 @@ fn local_peer_row() -> MeshPeerDto {
         pubkey_fp: utils::pki::load_or_init_bootstrap_key(&pki_dir())
             .ok()
             .map(|k| utils::pki::bootstrap_pubkey_fingerprint(&k.verifying_key())),
+        plugin_tools: dispatch::peer_tools::local_plugin_tools(),
     }
 }
 
