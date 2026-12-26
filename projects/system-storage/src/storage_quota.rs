@@ -3626,7 +3626,7 @@ mod tests {
         let c = cfg(&base, PathClass::Tmp, 0, vec![root.display().to_string()]);
         let (state_dir, leases) = own_store();
         let expired = crate::storage_lease::Lease {
-            id: uuid::Uuid::now_v7(),
+            id: utils::id::Id::mint(),
             path: root.display().to_string(),
             holder: "job".into(),
             expires_unix: now_unix().unwrap() - 1,

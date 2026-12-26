@@ -314,7 +314,7 @@ pub fn build_plan(
     }
     let now = utils::time::now_rfc3339();
     Some(RolloutPlan {
-        id: utils::id::new().parse().ok()?,
+        id: Id::mint(),
         artifact: release.artifact.clone(),
         channel: release.channel,
         version: release.version.to_owned(),

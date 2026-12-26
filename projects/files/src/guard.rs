@@ -43,6 +43,19 @@ pub fn deny_key_material(path: &Path, config: &contract::config::Config) -> Resu
     )
 }
 
+pub fn deny_key_material_beneath(
+    path: &Path,
+    allowed: &Path,
+    config: &contract::config::Config,
+) -> Result<()> {
+    let inside = match (resolve_real(path, 0), resolve_real(allowed, 0)) {
+        (Some(real), Some(allowed)) => path_under(&real, &allowed),
+        _ => false,
+    };
+    let state = (!inside).then(|| config.app_dir.clone());
+    deny_key_material_in(path, &denied_dirs(state, config.env.home.clone()))
+}
+
 fn deny_key_material_in(path: &Path, denied: &[PathBuf]) -> Result<()> {
     let refused = || {
         contract::OrcaError::forbidden(format!(

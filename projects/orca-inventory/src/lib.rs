@@ -67,10 +67,8 @@ pub enum NodeSource {
     description = "A non-peer entity synthesized from a host's [`contract::TopologyClaim`]."
 )]
 pub struct ClaimNode {
-    #[schemars(
-        description = "Synthetic stable id: `claim:{provider}:{provider_instance}:{kind}:{native_id}`."
-    )]
-    pub id: String,
+    #[serde(flatten)]
+    pub identity: NodeIdentity,
     #[schemars(description = "Display name — guest hostname, container name, or stack name.")]
     pub label: String,
     #[schemars(description = "`\"vm\"`, `\"lxc\"`, `\"container\"`, `\"stack\"`.")]
@@ -134,6 +132,98 @@ pub struct ClaimNode {
     pub children: Vec<Self>,
 }
 
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[schemars(description = "A node whose UUIDv7 is not assigned yet.")]
+pub struct IdPending {
+    pub cause: IdPendingCause,
+    pub remedy: contract::Remedy,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+#[schemars(description = "Why a node has no UUIDv7 yet.")]
+pub enum IdPendingCause {
+    #[schemars(description = "The reporting peer sent the claim without a valid UUIDv7.")]
+    ClaimNotMinted,
+    #[schemars(description = "No peer has minted this stack's id yet.")]
+    StackNotMinted,
+    #[schemars(description = "This hub could not read its stored stack ids.")]
+    StackIdsUnreadable,
+    #[schemars(description = "This hub's stored id for the stack is not a UUIDv7.")]
+    StackIdMalformed,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[schemars(
+    description = "A synthesized node's identity: `id` once it has a UUIDv7, else `idPending` with the cause and the fix. Exactly one is present."
+)]
+pub enum NodeIdentity {
+    #[serde(rename = "id")]
+    #[schemars(
+        description = "The entity's UUIDv7. A claim node takes the reporter's `TopologyClaim.uuid`; a stack node takes the id this hub holds for its `service_identity`, else the one the reporter minted."
+    )]
+    Assigned(utils::id::Id),
+    #[serde(rename = "idPending")]
+    Pending(IdPending),
+}
+
+impl NodeIdentity {
+    #[must_use]
+    pub const fn id(&self) -> Option<&utils::id::Id> {
+        match self {
+            Self::Assigned(id) => Some(id),
+            Self::Pending(_) => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn pending(&self) -> Option<&IdPending> {
+        match self {
+            Self::Assigned(_) => None,
+            Self::Pending(pending) => Some(pending),
+        }
+    }
+
+    fn waiting_on(cause: IdPendingCause) -> Self {
+        let reminted = || contract::Remediation::Automatic {
+            tool: "system.topology".to_owned(),
+            args: contract::JsonAny::default(),
+        };
+        let (title, why, action) = match cause {
+            IdPendingCause::ClaimNotMinted => (
+                "this entity has no id yet",
+                "the reporting system sent it without a UUIDv7; it mints one on its next claim collection",
+                reminted(),
+            ),
+            IdPendingCause::StackNotMinted => (
+                "this stack has no id yet",
+                "no system has minted an id for this stack; the reporting system mints one on its next claim collection",
+                reminted(),
+            ),
+            IdPendingCause::StackIdsUnreadable => (
+                "this stack's id could not be read",
+                "this hub could not read its stored stack ids; its log names the error",
+                system::remediation::database_check(
+                    "the stored stack ids could not be read",
+                    "`orca system topology` shows the stack with an id",
+                ),
+            ),
+            IdPendingCause::StackIdMalformed => (
+                "this stack's stored id is not a UUIDv7",
+                "this hub holds an id for the stack that is not a UUIDv7, so it is neither used nor replaced",
+                system::remediation::database_check(
+                    "a stored stack id is not a UUIDv7",
+                    "`orca system topology` shows the stack with an id",
+                ),
+            ),
+        };
+        let remedy = contract::Remedy::new("topology.id_pending", title)
+            .cause(why)
+            .action(action);
+        Self::Pending(IdPending { cause, remedy })
+    }
+}
+
 #[derive::snake_aliases]
 #[derive(Serialize, Deserialize, JsonSchema, Clone, PartialEq, Eq, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -149,12 +239,79 @@ pub struct Controller {
     pub native_id: String,
 }
 
+#[derive(
+    Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkloadKind {
+    Vm,
+    Lxc,
+    Container,
+    Stack,
+}
+
+impl WorkloadKind {
+    const ALL: [Self; 4] = [Self::Vm, Self::Lxc, Self::Container, Self::Stack];
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Vm => "vm",
+            Self::Lxc => "lxc",
+            Self::Container => "container",
+            Self::Stack => "stack",
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Vm => "VM",
+            Self::Lxc => "LXC",
+            Self::Container => "Container",
+            Self::Stack => "Stack",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RunState {
+    Running,
+    Stopped,
+}
+
+impl RunState {
+    const REPORTED_AS: [(&'static str, Self); 3] = [
+        ("running", Self::Running),
+        ("stopped", Self::Stopped),
+        ("exited", Self::Stopped),
+    ];
+}
+
+impl ClaimNode {
+    #[must_use]
+    pub fn workload_kind(&self) -> Option<WorkloadKind> {
+        WorkloadKind::ALL
+            .into_iter()
+            .find(|k| k.as_str() == self.kind)
+    }
+
+    #[must_use]
+    pub fn run_state(&self) -> Option<RunState> {
+        let reported = self.state.as_deref()?;
+        RunState::REPORTED_AS
+            .into_iter()
+            .find_map(|(raw, state)| (raw == reported).then_some(state))
+    }
+}
+
 impl InventoryNode {
     #[must_use]
-    pub fn id(&self) -> &str {
+    pub fn id(&self) -> Option<&str> {
         match &self.source {
-            NodeSource::Peer(p) => p.peer_id.as_str(),
-            NodeSource::Claim(c) => c.id.as_str(),
+            NodeSource::Peer(p) => Some(p.peer_id.as_str()),
+            NodeSource::Claim(c) => c.identity.id().map(utils::id::Id::as_str),
         }
     }
 
@@ -205,7 +362,10 @@ async fn mesh_topology_view(ctx: &contract::ToolCtx) -> Result<MeshTopologyOutpu
     let instances = instances_out.members;
 
     let clusters = match ctx.service::<std::sync::Arc<dyn contract::ClusterRoster>>() {
-        Ok(svc) => svc.list_clusters().await?,
+        Ok(svc) => svc.list_clusters().await.unwrap_or_else(|e| {
+            tracing::debug!(error = %e, "cluster roster not answered yet; grouping by self-report");
+            Vec::new()
+        }),
         Err(_) => Vec::new(),
     };
     let mut cluster_by_peer = match_clusters_instances(&instances, &clusters);
@@ -459,6 +619,15 @@ fn synthesize_claim_nodes(
     instances: &[MeshInstance],
     regs: &[contract::service_identity::ServiceRegistration],
 ) -> HashMap<String, Vec<ClaimNode>> {
+    synthesize_claim_nodes_with(instances, regs, &system::unit_identity::lookup)
+}
+
+fn synthesize_claim_nodes_with(
+    instances: &[MeshInstance],
+    regs: &[contract::service_identity::ServiceRegistration],
+    lookup: &impl Fn(&str) -> Result<Option<utils::id::Id>>,
+) -> HashMap<String, Vec<ClaimNode>> {
+    let stack_ids = reported_stack_ids(instances);
     let peers = index_peers(instances);
     let mut out: HashMap<String, Vec<ClaimNode>> = HashMap::new();
     for cand in choose_claims(instances, &peers.macs).into_values() {
@@ -469,9 +638,42 @@ fn synthesize_claim_nodes(
         consolidate_controllers(v);
     }
     for v in out.values_mut() {
-        group_stacks(v);
+        group_stacks(v, &stack_ids, lookup);
     }
     out
+}
+
+fn reported_stack_ids(instances: &[MeshInstance]) -> HashMap<String, utils::id::Id> {
+    instances
+        .iter()
+        .filter_map(|inst| inst.system.as_ref())
+        .flat_map(|sys| sys.claims.iter().flatten())
+        .filter_map(|c| Some((c.stack_key()?.to_owned(), c.stack_uuid.clone()?)))
+        .collect()
+}
+
+fn stack_node_id(
+    service_identity: &str,
+    minted_ids: &HashMap<String, utils::id::Id>,
+    lookup: &impl Fn(&str) -> Result<Option<utils::id::Id>>,
+) -> NodeIdentity {
+    match lookup(service_identity) {
+        Ok(Some(held)) => NodeIdentity::Assigned(held),
+        Ok(None) if system::unit_identity::is_malformed(service_identity) => {
+            NodeIdentity::waiting_on(IdPendingCause::StackIdMalformed)
+        }
+        Ok(None) => minted_ids.get(service_identity).cloned().map_or_else(
+            || NodeIdentity::waiting_on(IdPendingCause::StackNotMinted),
+            |reported| {
+                system::unit_identity::queue_adopt(service_identity, &reported);
+                NodeIdentity::Assigned(reported)
+            },
+        ),
+        Err(e) => {
+            tracing::warn!(error = %format!("{e:#}"), "inventory: stored stack ids unreadable");
+            NodeIdentity::waiting_on(IdPendingCause::StackIdsUnreadable)
+        }
+    }
 }
 
 fn index_peers(instances: &[MeshInstance]) -> PeerIndex {
@@ -575,16 +777,12 @@ fn claim_node(
         .as_ref()
         .map(|r| r.role.clone())
         .or_else(|| c.service_role.clone());
-    let node_id = if c.uuid.is_empty() {
-        format!(
-            "claim:{}:{}:{}:{}",
-            c.provider, c.provider_instance, c.kind, c.id
-        )
-    } else {
-        c.uuid.clone()
-    };
+    let identity = c.uuid.parse().map_or_else(
+        |_| NodeIdentity::waiting_on(IdPendingCause::ClaimNotMinted),
+        NodeIdentity::Assigned,
+    );
     let node = ClaimNode {
-        id: node_id,
+        identity,
         label: c.name.clone(),
         kind: c.kind.clone(),
         provider: c.provider.clone(),
@@ -609,21 +807,26 @@ fn claim_node(
     (parent, node)
 }
 
-fn group_stacks(nodes: &mut Vec<ClaimNode>) {
+fn group_stacks(
+    nodes: &mut Vec<ClaimNode>,
+    reported: &HashMap<String, utils::id::Id>,
+    lookup: &impl Fn(&str) -> Result<Option<utils::id::Id>>,
+) {
     // Preserve deterministic first-seen order of stacks by their identity key.
     let mut stack_order: Vec<String> = Vec::new();
     let mut stacks: HashMap<String, Vec<ClaimNode>> = HashMap::new();
     let mut passthrough: Vec<ClaimNode> = Vec::new();
 
     for n in nodes.drain(..) {
-        match (n.kind.as_str(), n.service_identity.clone()) {
-            ("container", Some(sid)) if !sid.is_empty() => {
+        match contract::topology::stack_key(&n.kind, n.service_identity.as_deref()) {
+            Some(sid) => {
+                let sid = sid.to_owned();
                 if !stacks.contains_key(&sid) {
                     stack_order.push(sid.clone());
                 }
                 stacks.entry(sid).or_default().push(n);
             }
-            _ => passthrough.push(n),
+            None => passthrough.push(n),
         }
     }
 
@@ -645,18 +848,7 @@ fn group_stacks(nodes: &mut Vec<ClaimNode>) {
         // (or the bare project name), whichever the service_identity encodes —
         // strip the host-scope prefix and any leading path.
         let label = stack_label(&sid);
-        // Identity: pure uuidv7 minted from the descriptive service_identity
-        // key; deterministic string fallback when the registry DB is absent.
-        let stack_id = match system::unit_identity::resolve_or_mint(&sid) {
-            Ok(uuid) => uuid.to_string(),
-            Err(e) => {
-                tracing::warn!(
-                    service_identity = %sid, error = %e,
-                    "inventory: stack-id mint deferred; using fallback key",
-                );
-                format!("stack:{sid}")
-            }
-        };
+        let identity = stack_node_id(&sid, reported, lookup);
         // runs_on / provider_instance describe the stack via its members; take
         // them from the first member so the stack parents to the right host.
         let runs_on = members.first().and_then(|m| m.runs_on.clone());
@@ -669,7 +861,7 @@ fn group_stacks(nodes: &mut Vec<ClaimNode>) {
             .map(|m| m.provider_instance.clone())
             .unwrap_or_default();
         out.push(ClaimNode {
-            id: stack_id,
+            identity,
             label,
             kind: "stack".to_owned(),
             provider,
@@ -954,7 +1146,7 @@ fn index_tree(
     by_id: &mut HashMap<String, InventoryNode>,
     parent_of: &mut HashMap<String, String>,
 ) {
-    let id = node.id().to_owned();
+    let id = node.id().unwrap_or_default().to_owned();
     if let Some(p) = parent {
         parent_of.insert(id.clone(), p.to_owned());
     }
@@ -1098,7 +1290,7 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert!(out[0].name.is_none());
         assert_eq!(out[0].roots.len(), 1);
-        assert_eq!(out[0].roots[0].id(), "only");
+        assert_eq!(out[0].roots[0].id(), Some("only"));
         assert!(out[0].roots[0].children.is_empty());
     }
 
@@ -1113,10 +1305,10 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].roots.len(), 1);
         let root = &out[0].roots[0];
-        assert_eq!(root.id(), "host");
+        assert_eq!(root.id(), Some("host"));
         assert_eq!(root.children.len(), 2);
-        assert_eq!(root.children[0].id(), "ka");
-        assert_eq!(root.children[1].id(), "kb");
+        assert_eq!(root.children[0].id(), Some("ka"));
+        assert_eq!(root.children[1].id(), Some("kb"));
     }
 
     #[test]
@@ -1127,9 +1319,9 @@ mod tests {
         let (roots, kids, claims) = build_forest(&[a, local, m], &[]);
         let out = bucket_empty(&roots, &kids, &claims);
         assert_eq!(out[0].roots.len(), 3);
-        assert_eq!(out[0].roots[0].id(), "z");
-        assert_eq!(out[0].roots[1].id(), "a");
-        assert_eq!(out[0].roots[2].id(), "m");
+        assert_eq!(out[0].roots[0].id(), Some("z"));
+        assert_eq!(out[0].roots[1].id(), Some("a"));
+        assert_eq!(out[0].roots[2].id(), Some("m"));
     }
 
     #[test]
@@ -1139,9 +1331,9 @@ mod tests {
         let (roots, kids, claims) = build_forest(&[host, guest], &[]);
         let out = bucket_empty(&roots, &kids, &claims);
         assert_eq!(out[0].roots.len(), 1);
-        assert_eq!(out[0].roots[0].id(), "host");
+        assert_eq!(out[0].roots[0].id(), Some("host"));
         assert_eq!(out[0].roots[0].children.len(), 1);
-        assert_eq!(out[0].roots[0].children[0].id(), "guest");
+        assert_eq!(out[0].roots[0].children[0].id(), Some("guest"));
     }
 
     #[test]
@@ -1155,10 +1347,18 @@ mod tests {
         let (roots, kids, claims) = build_forest(&[host_a, host_b, guest], &[]);
         let out = bucket_empty(&roots, &kids, &claims);
         // Two roots: host_a and host_b. guest nests under host_b.
-        let root_b = out[0].roots.iter().find(|n| n.id() == "host_b").unwrap();
+        let root_b = out[0]
+            .roots
+            .iter()
+            .find(|n| n.id() == Some("host_b"))
+            .unwrap();
         assert_eq!(root_b.children.len(), 1);
-        assert_eq!(root_b.children[0].id(), "guest");
-        let root_a = out[0].roots.iter().find(|n| n.id() == "host_a").unwrap();
+        assert_eq!(root_b.children[0].id(), Some("guest"));
+        let root_a = out[0]
+            .roots
+            .iter()
+            .find(|n| n.id() == Some("host_a"))
+            .unwrap();
         assert!(root_a.children.is_empty());
     }
 
@@ -1169,7 +1369,7 @@ mod tests {
         let (roots, kids, claims) = build_forest(&[orphan], &[]);
         let out = bucket_empty(&roots, &kids, &claims);
         assert_eq!(out[0].roots.len(), 1);
-        assert_eq!(out[0].roots[0].id(), "orphan");
+        assert_eq!(out[0].roots[0].id(), Some("orphan"));
     }
 
     #[test]
@@ -1189,10 +1389,16 @@ mod tests {
         let (roots, kids, claims) = build_forest(&[host], &[]);
         let out = bucket_empty(&roots, &kids, &claims);
         let root = &out[0].roots[0];
-        assert_eq!(root.id(), "host");
+        assert_eq!(root.id(), Some("host"));
         assert_eq!(root.children.len(), 1);
         let child = &root.children[0];
-        assert_eq!(child.id(), "claim:proxmox:local:lxc:113");
+        assert_eq!(
+            child
+                .claim()
+                .and_then(|c| c.identity.pending())
+                .map(|p| p.cause),
+            Some(IdPendingCause::ClaimNotMinted)
+        );
         let c = child.claim().expect("claim node");
         assert_eq!(c.label, "jellyfin");
         assert_eq!(c.kind, "lxc");
@@ -1312,13 +1518,16 @@ mod tests {
 
     #[test]
     fn detail_traversal_yields_ancestors_and_descendants() {
-        let host = with_claim_endpoint(
+        let claim_id = "0190aaaa-bbbb-7ccc-8ddd-000000000c01";
+        let mut host = with_claim_endpoint(
             inst("host", "local", "node-12"),
             "container",
             "abc123",
             "sonarr",
             8989,
         );
+        let claims = host.system.as_mut().unwrap().claims.as_mut().unwrap();
+        claim_id.clone_into(&mut claims.last_mut().unwrap().uuid);
         let (roots, children_of, claim_children) = build_forest(&[host], &[]);
         let mut by_id = HashMap::new();
         let mut parent_of = HashMap::new();
@@ -1327,14 +1536,13 @@ mod tests {
             let tree = build_node(root, &children_of, &claim_children, &mut visited);
             index_tree(&tree, None, &mut by_id, &mut parent_of);
         }
-        let claim_id = "claim:docker:local:container:abc123";
         // The claim node's parent is the host peer.
         assert_eq!(parent_of.get(claim_id).map(String::as_str), Some("host"));
         // Host has the claim as a descendant; host itself has no parent (root).
         assert!(!parent_of.contains_key("host"));
         let host_node = &by_id["host"];
         assert_eq!(host_node.children.len(), 1);
-        assert_eq!(host_node.children[0].id(), claim_id);
+        assert_eq!(host_node.children[0].id(), Some(claim_id));
     }
 
     #[test]
@@ -1347,7 +1555,7 @@ mod tests {
         let out = bucket_empty(&roots, &kids, &claims);
         let root = &out[0].roots[0];
         assert_eq!(root.children.len(), 1);
-        assert_eq!(root.children[0].id(), "guest");
+        assert_eq!(root.children[0].id(), Some("guest"));
         assert!(root.children[0].peer().is_some());
     }
 
@@ -1369,12 +1577,15 @@ mod tests {
         let b = inst("b", "system", "beta");
         let (roots, kids, claims) = build_forest(&[a, b], &[]);
         let out = bucket_empty(&roots, &kids, &claims);
-        let root_a = out[0].roots.iter().find(|n| n.id() == "a").unwrap();
-        let root_b = out[0].roots.iter().find(|n| n.id() == "b").unwrap();
+        let root_a = out[0].roots.iter().find(|n| n.id() == Some("a")).unwrap();
+        let root_b = out[0].roots.iter().find(|n| n.id() == Some("b")).unwrap();
         // parented to beta (b) via runs_on, not to the reporting peer alpha (a).
         assert!(root_a.children.is_empty());
         assert_eq!(root_b.children.len(), 1);
-        assert_eq!(root_b.children[0].id(), "claim:proxmox:local:vm:200");
+        assert_eq!(
+            root_b.children[0].claim().map(|c| c.native_id.as_str()),
+            Some("200")
+        );
     }
 
     #[test]
@@ -1407,9 +1618,12 @@ mod tests {
             .sum();
         assert_eq!(total_claims, 1);
         // under "alpha" (p1), the smallest reporting hostname.
-        let root_a = out[0].roots.iter().find(|n| n.id() == "p1").unwrap();
+        let root_a = out[0].roots.iter().find(|n| n.id() == Some("p1")).unwrap();
         assert_eq!(root_a.children.len(), 1);
-        assert_eq!(root_a.children[0].id(), "claim:proxmox:local:lxc:110");
+        assert_eq!(
+            root_a.children[0].claim().map(|c| c.native_id.as_str()),
+            Some("110")
+        );
     }
 
     #[derive(Clone, Copy)]
@@ -1480,7 +1694,10 @@ mod tests {
         let kids = claims.get("host").expect("host has claims");
         assert_eq!(kids.len(), 1, "two reps must collapse to one node");
         let node = &kids[0];
-        assert_eq!(node.id, shared_uuid);
+        assert_eq!(
+            node.identity.id().map(utils::id::Id::as_str),
+            Some(shared_uuid)
+        );
         let providers: HashSet<&str> = node
             .controllers
             .iter()
@@ -1492,8 +1709,6 @@ mod tests {
 
     /// (b) Two container claims sharing a `service_identity` nest under ONE
     /// synthesized `stack` node — docker and dockge claims dedup onto the same
-    /// stack. (No identity-registry DB in a test process, so the stack id falls
-    /// back to the deterministic `stack:<sid>` key; nesting still holds.)
     #[test]
     fn two_claims_sharing_service_identity_nest_under_one_stack() {
         let sid = "host1\u{1f}/opt/stacks/arr";
@@ -1519,7 +1734,7 @@ mod tests {
                 service_identity: Some(sid),
             },
         );
-        let claims = synthesize_claim_nodes(&[host], &[]);
+        let claims = synthesize_claim_nodes_with(&[host], &[], &|_| Ok(None));
         let kids = claims.get("host").expect("host has claims");
         // Exactly one top-level node under the host: the stack.
         assert_eq!(kids.len(), 1, "both containers roll up into one stack");
@@ -1532,6 +1747,141 @@ mod tests {
         let names: HashSet<&str> = stack.children.iter().map(|c| c.label.as_str()).collect();
         assert!(names.contains("sonarr"));
         assert!(names.contains("radarr"));
+    }
+
+    fn arr_stack_host(stack_uuid: Option<&str>) -> MeshInstance {
+        let sid = "host1\u{1f}/opt/stacks/arr";
+        let mut host = inst("host", "local", "host");
+        for (native_id, uuid) in [
+            ("aaa", "0190aaaa-bbbb-7ccc-8ddd-000000000d01"),
+            ("bbb", "0190aaaa-bbbb-7ccc-8ddd-000000000d02"),
+        ] {
+            host = with_container_claim(
+                host,
+                ContainerClaim {
+                    native_id,
+                    name: native_id,
+                    provider: "docker",
+                    instance: "local",
+                    uuid,
+                    service_identity: Some(sid),
+                },
+            );
+            let claims = host.system.as_mut().unwrap().claims.as_mut().unwrap();
+            claims.last_mut().unwrap().stack_uuid = stack_uuid.map(|u| u.parse().unwrap());
+        }
+        host
+    }
+
+    fn arr_stack(
+        host: &MeshInstance,
+        lookup: &impl Fn(&str) -> Result<Option<utils::id::Id>>,
+    ) -> ClaimNode {
+        let claims = synthesize_claim_nodes_with(std::slice::from_ref(host), &[], lookup);
+        let stack = claims["host"][0].clone();
+        assert_eq!(stack.kind, "stack");
+
+        stack
+    }
+
+    fn pending_cause(stack: &ClaimNode) -> Option<IdPendingCause> {
+        stack.identity.pending().map(|p| p.cause)
+    }
+
+    #[test]
+    fn a_stack_takes_the_id_its_reporter_minted_on_every_call() {
+        let reported = "0190aaaa-bbbb-7ccc-8ddd-000000000d10";
+        let host = arr_stack_host(Some(reported));
+        let first = arr_stack(&host, &|_| Ok(None));
+        assert_eq!(
+            first.identity.id().map(utils::id::Id::as_str),
+            Some(reported)
+        );
+        assert_eq!(
+            arr_stack(&host, &|_| Ok(None)).identity.id(),
+            first.identity.id()
+        );
+        let json = serde_json::to_string(&first).unwrap();
+        assert!(json.contains(&format!("\"id\":\"{reported}\"")), "{json}");
+        assert!(!json.contains("idPending"), "{json}");
+    }
+
+    #[test]
+    fn a_stack_keeps_the_id_this_hub_already_holds() {
+        let held: utils::id::Id = "0190aaaa-bbbb-7ccc-8ddd-000000000d11".parse().unwrap();
+        let host = arr_stack_host(Some("0190aaaa-bbbb-7ccc-8ddd-000000000d12"));
+        let kept = held.clone();
+        assert_eq!(
+            arr_stack(&host, &move |_| Ok(Some(kept.clone())))
+                .identity
+                .id()
+                .cloned(),
+            Some(held)
+        );
+    }
+
+    #[test]
+    fn an_unminted_stack_id_is_pending_with_a_typed_cause_and_remedy() {
+        let host = arr_stack_host(None);
+        let unminted = arr_stack(&host, &|_| Ok(None));
+        assert_eq!(
+            pending_cause(&unminted),
+            Some(IdPendingCause::StackNotMinted)
+        );
+        let remedy = &unminted.identity.pending().unwrap().remedy;
+        assert_eq!(remedy.id, "topology.id_pending");
+        assert!(!remedy.actions.is_empty());
+        let unreadable = arr_stack(&host, &|_| anyhow::bail!("secret db path"));
+        assert_eq!(
+            pending_cause(&unreadable),
+            Some(IdPendingCause::StackIdsUnreadable)
+        );
+        let json = serde_json::to_string(&unreadable).unwrap();
+        assert!(!json.contains("secret db path"), "{json}");
+        assert!(json.contains("orca db detail"), "{json}");
+        assert!(!json.contains("\"tool\":\"db.detail\""), "{json}");
+        let reported = arr_stack_host(Some("0190aaaa-bbbb-7ccc-8ddd-000000000d13"));
+        assert_eq!(
+            pending_cause(&arr_stack(&reported, &|_| anyhow::bail!("db down"))),
+            Some(IdPendingCause::StackIdsUnreadable),
+            "an unreadable hub id never falls back to the reporter's"
+        );
+        assert!(
+            json.contains("\"cause\":\"stack_ids_unreadable\""),
+            "{json}"
+        );
+    }
+
+    #[test]
+    fn topology_reads_stack_ids_without_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        db::with_thread_db_path(&dir.path().join("orca.db"), || {
+            let conn = db::open_default().unwrap();
+            db::schema_fragments::apply_fragments(&conn).unwrap();
+            let rows = || -> i64 {
+                conn.query_row(
+                    "SELECT (SELECT COUNT(*) FROM unit_identities) + (SELECT COUNT(*) FROM claim_identity)",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap()
+            };
+            let unseen = arr_stack_host(None);
+            assert_eq!(
+                pending_cause(&arr_stack(&unseen, &system::unit_identity::lookup)),
+                Some(IdPendingCause::StackNotMinted)
+            );
+            assert_eq!(rows(), 0);
+            let minted =
+                system::unit_identity::resolve_or_mint("host1\u{1f}/opt/stacks/arr").unwrap();
+            let before = rows();
+            let first = arr_stack(&unseen, &system::unit_identity::lookup);
+            assert_eq!(first.identity.id(), Some(&minted));
+            let (roots, kids, claims) = build_forest(std::slice::from_ref(&unseen), &[]);
+            let tree = bucket_empty(&roots, &kids, &claims);
+            assert_eq!(tree[0].roots[0].children[0].id(), Some(minted.as_str()));
+            assert_eq!(rows(), before);
+        });
     }
 
     #[test]
@@ -1751,7 +2101,7 @@ mod tests {
         let snode = out[0].roots[0]
             .children
             .iter()
-            .find(|n| n.id() == "claim:docker:local:container:abc123")
+            .find(|n| n.claim().is_some_and(|c| c.native_id == "abc123"))
             .expect("claim surface node");
         let c = snode.claim().expect("claim node");
         assert_eq!(c.routes.len(), 1);
@@ -1789,7 +2139,7 @@ mod tests {
         assert!(ygg.summary.is_none()); // no roster → no summary, still grouped
         let ungrouped = out.iter().find(|c| c.name.is_none()).unwrap();
         assert_eq!(ungrouped.roots.len(), 1);
-        assert_eq!(ungrouped.roots[0].id(), "c");
+        assert_eq!(ungrouped.roots[0].id(), Some("c"));
     }
 
     #[test]
@@ -1825,13 +2175,17 @@ mod tests {
         );
         let (roots, kids, claims) = build_forest(&[node_13, nas_12], &[]);
         let out = bucket_empty(&roots, &kids, &claims);
-        let node_13_root = out[0].roots.iter().find(|n| n.id() == "node-13").unwrap();
+        let node_13_root = out[0]
+            .roots
+            .iter()
+            .find(|n| n.id() == Some("node-13"))
+            .unwrap();
         assert_eq!(
             node_13_root.children.len(),
             1,
             "the virtualized unraid nests"
         );
-        assert_eq!(node_13_root.children[0].id(), "nas-12");
+        assert_eq!(node_13_root.children[0].id(), Some("nas-12"));
     }
 
     #[test]
@@ -1846,9 +2200,13 @@ mod tests {
         node_11.system.as_mut().unwrap().virtualization = Some("kvm".into());
         let (roots, kids, claims) = build_forest(&[node_13, node_11], &[]);
         let out = bucket_empty(&roots, &kids, &claims);
-        let node_13_root = out[0].roots.iter().find(|n| n.id() == "node-13").unwrap();
+        let node_13_root = out[0]
+            .roots
+            .iter()
+            .find(|n| n.id() == Some("node-13"))
+            .unwrap();
         assert_eq!(node_13_root.children.len(), 1, "the vm nests");
-        assert_eq!(node_13_root.children[0].id(), "node-11");
+        assert_eq!(node_13_root.children[0].id(), Some("node-11"));
     }
 
     #[test]
@@ -1862,7 +2220,7 @@ mod tests {
         assert_eq!(out[0].roots.len(), 1, "secure/insecure twins collapse");
         assert_eq!(
             out[0].roots[0].id(),
-            "019e7105-abc",
+            Some("019e7105-abc"),
             "identity is the bare uuidv7, never the peer.-prefixed form"
         );
     }
@@ -1899,10 +2257,10 @@ mod tests {
         assert_eq!(out.len(), 3);
         assert_eq!(out[0].name.as_deref(), Some("alpha"));
         assert_eq!(out[0].roots.len(), 1);
-        assert_eq!(out[0].roots[0].id(), "c");
+        assert_eq!(out[0].roots[0].id(), Some("c"));
         assert_eq!(out[1].name.as_deref(), Some("zeta"));
-        assert_eq!(out[1].roots[0].id(), "b");
+        assert_eq!(out[1].roots[0].id(), Some("b"));
         assert!(out[2].name.is_none());
-        assert_eq!(out[2].roots[0].id(), "a");
+        assert_eq!(out[2].roots[0].id(), Some("a"));
     }
 }

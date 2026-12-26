@@ -1,3 +1,4 @@
+-- orca:tolerate-existing
 -- Add plugin_namespace column to plugin_tools and plugin_types. fq_name/fq_type_id
 -- is now stamped as `{namespace}.{name}` (namespace defaults to plugin_id for
 -- back-compat). The existing UNIQUE constraint on fq_name/fq_type_id enforces

@@ -189,6 +189,8 @@ pub trait ErasedTool: Send + Sync {
     fn dry_run_neutralizes(&self) -> bool;
     fn reaches(&self) -> &'static [&'static str];
     fn tool_calls(&self) -> &'static [&'static str];
+    fn owner_scope(&self) -> Option<&'static str>;
+    fn authorize(&self, args: &Value, ctx: &ToolCtx) -> Result<()>;
     fn tool_callable(&self) -> bool;
     fn remote_admin(&self) -> bool;
     fn input_schema(&self) -> Value;
@@ -199,7 +201,7 @@ pub trait ErasedTool: Send + Sync {
 #[derive(Debug)]
 pub struct ToolWrapper<T>(pub PhantomData<fn() -> T>);
 
-fn authorize_call<T: OrcaTool>(ctx: &ToolCtx) -> Result<()> {
+fn authorize_call<T: OrcaTool>(args: &Value, ctx: &ToolCtx) -> Result<()> {
     if ctx.has_no_role() && T::REQUIRED_ROLE != "any" {
         return Err(contract::OrcaError::forbidden(utils::refusal::deny(
             T::NAME,
@@ -216,16 +218,19 @@ fn authorize_call<T: OrcaTool>(ctx: &ToolCtx) -> Result<()> {
             crate::ToolRequirement::new(T::REQUIRED_ROLE, T::DATA_MUTATION),
         )
     {
-        return Err(contract::OrcaError::forbidden(utils::refusal::deny(
-            T::NAME,
-            &format!(
-                "requires role '{}'; caller '{}' has '{}'",
-                T::REQUIRED_ROLE,
-                caller.username,
-                caller.role
-            ),
-        ))
-        .into());
+        let Some(scope) = T::OWNER_SCOPE else {
+            return Err(contract::OrcaError::forbidden(utils::refusal::deny(
+                T::NAME,
+                &format!(
+                    "requires role '{}'; caller '{}' has '{}'",
+                    T::REQUIRED_ROLE,
+                    caller.username,
+                    caller.role
+                ),
+            ))
+            .into());
+        };
+        owner_check::<T>(scope, &caller, args, ctx)?;
     }
     if crate::second_factor_missing(T::REQUIRES_SECOND_FACTOR, ctx) {
         return Err(contract::OrcaError::forbidden(utils::refusal::deny(
@@ -235,6 +240,29 @@ fn authorize_call<T: OrcaTool>(ctx: &ToolCtx) -> Result<()> {
         .into());
     }
     Ok(())
+}
+
+fn owner_check<T: OrcaTool>(
+    scope: &'static str,
+    caller: &contract::CallerIdentity,
+    args: &Value,
+    ctx: &ToolCtx,
+) -> Result<()> {
+    let refused = || {
+        tracing::warn!(target: "audit", tool = T::NAME, caller = %caller.username, "owner check refused");
+        crate::ownership::not_owner(scope, T::NAME)
+    };
+    if !ctx.acting_in_person() {
+        return Err(refused());
+    }
+    let parsed = parse_args::<T>(args.clone(), ctx)?;
+    let Some(target) = T::owned_target(&parsed) else {
+        return Err(refused());
+    };
+    match crate::ownership::owner_of(scope, &target)? {
+        Some(owner) if owner == caller.user_id => Ok(()),
+        Some(_) | None => Err(refused()),
+    }
 }
 
 fn execution_plan<T: OrcaTool>(args: Value, ctx: &ToolCtx) -> Result<Value> {
@@ -315,6 +343,14 @@ impl<T: OrcaTool> ErasedTool for ToolWrapper<T> {
         T::TOOL_CALLS
     }
 
+    fn owner_scope(&self) -> Option<&'static str> {
+        T::OWNER_SCOPE
+    }
+
+    fn authorize(&self, args: &Value, ctx: &ToolCtx) -> Result<()> {
+        authorize_call::<T>(&without_dry_run_field(args.clone()), ctx)
+    }
+
     fn tool_callable(&self) -> bool {
         T::TOOL_CALLABLE
     }
@@ -341,9 +377,14 @@ impl<T: OrcaTool> ErasedTool for ToolWrapper<T> {
 
     fn run_json<'a>(&'a self, args: Value, ctx: &'a ToolCtx) -> BoxFuture<'a, Result<Value>> {
         Box::pin(async move {
-            authorize_call::<T>(ctx)?;
             let dry_run = dry_run_requested(&args)?;
             let mut args = without_dry_run_field(args);
+            if T::EXECUTE_GATED
+                && let Some(obj) = args.as_object_mut()
+            {
+                obj.remove(contract::plan::EXECUTE_FIELD);
+            }
+            authorize_call::<T>(&args, ctx)?;
             crate::secret_args::resolve(
                 T::NAME,
                 || schemars::schema_for!(T::Args).to_value(),
@@ -355,9 +396,6 @@ impl<T: OrcaTool> ErasedTool for ToolWrapper<T> {
             let dry_run_ctx;
             let mut ctx = ctx;
             if T::EXECUTE_GATED {
-                if let Some(obj) = args.as_object_mut() {
-                    obj.remove(contract::plan::EXECUTE_FIELD);
-                }
                 if dry_run {
                     return execution_plan::<T>(args, ctx);
                 }

@@ -122,25 +122,15 @@ fn save_disk_catalog(app_dir: &Path, entries: &[CatalogEntry]) {
     }
 }
 
-async fn catalog_resolved(ctx: &ToolCtx) -> Vec<CatalogEntry> {
-    let catalog = PluginCatalog::for_ctx(ctx);
-    let app_dir = &ctx.config.app_dir;
-    let stale = {
-        let guard = catalog.slot();
-        match guard.as_ref() {
-            Some((expires, cached)) if std::time::Instant::now() < *expires => {
-                return cached.clone();
-            }
-            Some((_, cached)) => Some(cached.clone()),
-            None => None,
-        }
-    };
-    let previous = stale.unwrap_or_else(|| load_disk_catalog(app_dir));
-    let (resolved, ttl) = match crate::plugin_discovery::discover(&previous, &ctx.config.env).await
-    {
+async fn discover_into(
+    catalog: &PluginCatalog,
+    previous: Vec<CatalogEntry>,
+    config: &Config,
+) -> Vec<CatalogEntry> {
+    let (resolved, ttl) = match crate::plugin_discovery::discover(&previous, &config.env).await {
         Ok(d) if !d.entries.is_empty() => {
             if d.complete {
-                save_disk_catalog(app_dir, &d.entries);
+                save_disk_catalog(&config.app_dir, &d.entries);
             }
             (d.entries, CATALOG_TTL)
         }
@@ -155,6 +145,47 @@ async fn catalog_resolved(ctx: &ToolCtx) -> Vec<CatalogEntry> {
     };
     *catalog.slot() = Some((std::time::Instant::now() + ttl, resolved.clone()));
     resolved
+}
+
+async fn catalog_resolved(ctx: &ToolCtx) -> Vec<CatalogEntry> {
+    let catalog = PluginCatalog::for_ctx(ctx);
+    let stale = {
+        let guard = catalog.slot();
+        match guard.as_ref() {
+            Some((expires, cached)) if std::time::Instant::now() < *expires => {
+                return cached.clone();
+            }
+            Some((_, cached)) => Some(cached.clone()),
+            None => None,
+        }
+    };
+    let previous = stale.unwrap_or_else(|| load_disk_catalog(&ctx.config.app_dir));
+    discover_into(&catalog, previous, &ctx.config).await
+}
+
+fn catalog_current(ctx: &ToolCtx) -> Vec<CatalogEntry> {
+    let catalog = PluginCatalog::for_ctx(ctx);
+    let current = {
+        let mut guard = catalog.slot();
+        let current = match guard.as_ref() {
+            Some((expires, cached)) if std::time::Instant::now() < *expires => {
+                return cached.clone();
+            }
+            Some((_, cached)) => cached.clone(),
+            None => load_disk_catalog(&ctx.config.app_dir),
+        };
+        *guard = Some((
+            std::time::Instant::now() + CATALOG_NEGATIVE_TTL,
+            current.clone(),
+        ));
+        current
+    };
+    let config = Arc::clone(&ctx.config);
+    let previous = current.clone();
+    tokio::spawn(async move {
+        discover_into(&catalog, previous, &config).await;
+    });
+    current
 }
 
 pub async fn catalog_entry(ctx: &ToolCtx, name: &str) -> Option<CatalogEntry> {
@@ -191,7 +222,7 @@ fn catalog_repo_url(catalog: &[CatalogEntry], name: &str) -> Result<String> {
 /// in sealed sandboxes where neither `$ORCA_HOME` nor `$HOME` is set.
 #[must_use]
 pub fn install_dir_in(home: &Path) -> PathBuf {
-    home.join("plugins")
+    home.join(contract::config::APP_PLUGINS_SUBDIR)
 }
 
 /// Install-dir filename for a plugin keyed by its `target_software`: the bare
@@ -392,6 +423,7 @@ fn scan_and_load_in(dir: &Path, env: &OrcaEnv) -> (Vec<String>, Vec<String>) {
             // the plugin's handshake against it and use it as the principal.
             match plugin_loader::spawn_plugin(&path, fname, env) {
                 Ok(report) => {
+                    forget_load_failure(fname);
                     apply_plugin_schema(&report);
                     tracing::info!(
                         plugin = %report.software,
@@ -402,11 +434,7 @@ fn scan_and_load_in(dir: &Path, env: &OrcaEnv) -> (Vec<String>, Vec<String>) {
                     loaded.push(report.software);
                 }
                 Err(e) => {
-                    tracing::warn!(
-                        path = %path.display(),
-                        error = %utils::scrub::scrub_line(&format!("{e:#}")),
-                        "skipping failed subprocess plugin on startup"
-                    );
+                    note_load_failure(&path, fname, &e);
                     failed.push(fname.to_owned());
                 }
             }
@@ -515,6 +543,187 @@ fn apply_plugin_schema(report: &plugin_loader::LoadReport) {
     }
 }
 
+#[derive(Copy, Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[schemars(description = "Why an installed plugin did not load.")]
+pub enum PluginLoadFailure {
+    #[schemars(description = "The plugin registered a backend under a name it does not own.")]
+    BackendNameRefused,
+    #[schemars(description = "The plugin speaks a wire protocol this orca does not.")]
+    ProtocolMismatch,
+    #[schemars(description = "The plugin declared an id other than its install-dir filename.")]
+    IdMismatch,
+    #[schemars(description = "The plugin's declared SQL schema is invalid.")]
+    SchemaInvalid,
+    #[schemars(description = "The plugin process exited before completing the handshake.")]
+    CrashedOnStart,
+    #[schemars(description = "The executable could not be spawned or its declarations read.")]
+    SpawnFailed,
+}
+
+impl PluginLoadFailure {
+    fn of(e: &anyhow::Error) -> Self {
+        e.downcast_ref::<plugin_loader::HandshakeReason>()
+            .map_or(Self::SpawnFailed, |reason| match reason {
+                plugin_loader::HandshakeReason::BackendNameRefused => Self::BackendNameRefused,
+                plugin_loader::HandshakeReason::ProtocolMismatch => Self::ProtocolMismatch,
+                plugin_loader::HandshakeReason::IdMismatch => Self::IdMismatch,
+                plugin_loader::HandshakeReason::SchemaInvalid => Self::SchemaInvalid,
+                plugin_loader::HandshakeReason::CrashedOnStart => Self::CrashedOnStart,
+            })
+    }
+}
+
+impl std::fmt::Display for PluginLoadFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::BackendNameRefused => "backend name not allowed",
+            Self::ProtocolMismatch => "protocol mismatch",
+            Self::IdMismatch => "plugin id mismatch",
+            Self::SchemaInvalid => "invalid schema declaration",
+            Self::CrashedOnStart => "plugin exited before completing the handshake",
+            Self::SpawnFailed => "plugin could not be started",
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[schemars(description = "The last load failure of an installed plugin on this system.")]
+pub struct PluginLoadError {
+    pub reason: PluginLoadFailure,
+    #[schemars(description = "The loader's error, scrubbed of secrets.")]
+    pub message: String,
+}
+
+impl PluginLoadError {
+    fn of(e: &anyhow::Error) -> Self {
+        Self {
+            reason: PluginLoadFailure::of(e),
+            message: utils::scrub::scrub_line(&format!("{e:#}")).to_string(),
+        }
+    }
+}
+
+impl std::fmt::Display for PluginLoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.reason, self.message)
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LoadFailures(std::collections::BTreeMap<String, PluginLoadError>);
+
+impl LoadFailures {
+    #[must_use]
+    pub fn get(&self, software: &str) -> Option<&PluginLoadError> {
+        self.0.get(software)
+    }
+}
+
+fn load_failures() -> std::sync::MutexGuard<'static, LoadFailures> {
+    static FAILURES: std::sync::Mutex<LoadFailures> =
+        std::sync::Mutex::new(LoadFailures(std::collections::BTreeMap::new()));
+    FAILURES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn record_load_failure(software: &str, error: PluginLoadError) {
+    load_failures().0.insert(software.to_owned(), error);
+}
+
+fn forget_load_failure(software: &str) {
+    load_failures().0.remove(software);
+}
+
+#[must_use]
+pub fn load_failures_snapshot() -> LoadFailures {
+    load_failures().clone()
+}
+
+const LOAD_FAILED_CODE: &str = "plugin.load_failed";
+
+fn load_failure_steps(software: &str) -> contract::ManualSteps {
+    contract::ManualSteps::new(format!(
+        "{software} is installed but this orca could not load it"
+    ))
+    .step(
+        "Reinstall the plugin",
+        format!("Fetch a release of {software} built for this orca."),
+    )
+    .command(format!("orca plugin update {software} --execute"))
+    .step(
+        "Restart orca",
+        "The plugin install dir is loaded when the daemon starts.",
+    )
+    .step(
+        "Confirm it loaded",
+        format!("plugin.detail reports {software} as loaded."),
+    )
+    .command(format!("orca plugin detail {software}"))
+    .unblocks(format!("{software}'s tools on this system"))
+}
+
+fn load_remedy(
+    software: &str,
+    sideloaded: bool,
+    error: Option<&PluginLoadError>,
+) -> contract::Remedy {
+    let cause = error.map_or_else(
+        || "installed on disk but not loaded since orca started".to_owned(),
+        |e| format!("installed, failed to load: {e}"),
+    );
+    let remedy = contract::Remedy::new(
+        LOAD_FAILED_CODE,
+        format!("{software} is installed but not loaded"),
+    )
+    .cause(cause);
+    let remedy = if sideloaded {
+        remedy
+    } else {
+        remedy.action(contract::Remediation::Automatic {
+            tool: "plugin.update".to_owned(),
+            args: contract::JsonAny(serde_json::json!({ "name": software, "execute": true })),
+        })
+    };
+    remedy.action(load_failure_steps(software))
+}
+
+fn note_load_failure(path: &Path, software: &str, e: &anyhow::Error) {
+    let error = PluginLoadError::of(e);
+    tracing::warn!(
+        path = %path.display(),
+        reason = %error.reason,
+        error = %error.message,
+        "skipping failed subprocess plugin on startup"
+    );
+    raise_load_failure(software, &error);
+    record_load_failure(software, error);
+}
+
+fn raise_load_failure(software: &str, error: &PluginLoadError) {
+    let dedup_key = format!("{LOAD_FAILED_CODE}:{software}");
+    let detail = format!("{software}: installed, failed to load: {error}");
+    let steps = load_failure_steps(software);
+    let raised = db::open_default().and_then(|conn| {
+        db::action_items::raise(
+            &conn,
+            db::action_items::Raise {
+                dedup_key: &dedup_key,
+                tool: "plugin.update",
+                code: Some(LOAD_FAILED_CODE),
+                detail: &detail,
+                steps: &steps,
+                caller: None,
+            },
+        )
+    });
+    if let Err(e) = raised {
+        tracing::warn!(plugin = software, error = %format!("{e:#}"), "could not raise plugin load action item");
+    }
+}
+
 // ── plugin.list ────────────────────────────────────────────────────────────
 
 #[derive(Copy, Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
@@ -581,6 +790,12 @@ pub struct PluginDetailOutput {
         description = "True when this plugin is not in the catalog (a sideloaded third party)."
     )]
     pub sideloaded: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Why an installed plugin failed to load, when it was tried.")]
+    pub load_error: Option<PluginLoadError>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Cause and fixes for an installed plugin that is not loaded.")]
+    pub remedy: Option<contract::Remedy>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
@@ -607,6 +822,12 @@ pub struct PluginListRow {
         description = "True when this plugin is not in the catalog (a sideloaded third party)."
     )]
     pub sideloaded: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Why an installed plugin failed to load, when it was tried.")]
+    pub load_error: Option<PluginLoadError>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Cause and fixes for an installed plugin that is not loaded.")]
+    pub remedy: Option<contract::Remedy>,
 }
 
 impl PluginListRow {
@@ -619,6 +840,8 @@ impl PluginListRow {
             tool_count: d.tools.len(),
             status: d.status,
             sideloaded: d.sideloaded,
+            load_error: d.load_error.clone(),
+            remedy: d.remedy.clone(),
         }
     }
 }
@@ -658,22 +881,19 @@ pub struct PluginListOutput {
     verb = "list",
     description = "List the first-party catalog joined with installed + loaded plugins — THIN + paginated. Each row carries a `tool_count`; call `plugin.detail <name>` for a plugin's full tool list and compat ranges."
 )]
-async fn plugin_list(args: PluginListArgs, ctx: &ToolCtx) -> Result<PluginListOutput> {
-    let catalog = catalog_resolved(ctx).await;
-    let loaded = plugin_loader::loaded_plugins();
-    let installed_on_disk = installed_software_in(&install_dir_in(&ctx.config.app_dir));
-    let details = build_plugin_list_rows(&catalog, &loaded, &installed_on_disk);
+fn plugin_list(args: PluginListArgs, ctx: &ToolCtx) -> PluginListOutput {
+    let details = current_plugin_rows(ctx);
     let rows: Vec<PluginListRow> = details.iter().map(PluginListRow::from_detail).collect();
     let params = contract::paging::PageParams {
         limit: args.limit,
         cursor: args.cursor,
     };
     let page = contract::paging::Page::from_slice(rows, &params);
-    Ok(PluginListOutput {
+    PluginListOutput {
         plugins: page.items,
         next_cursor: page.next_cursor,
         total: page.total,
-    })
+    }
 }
 
 #[derive(Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
@@ -690,15 +910,38 @@ pub struct PluginDetailArgs {
     verb = "detail",
     description = "Full detail for ONE plugin — the heavy shape (full tool list + compat ranges). The fan-out companion to the thin `plugin.list`."
 )]
-async fn plugin_detail(args: PluginDetailArgs, ctx: &ToolCtx) -> Result<PluginDetailOutput> {
-    let catalog = catalog_resolved(ctx).await;
+fn plugin_detail(args: PluginDetailArgs, ctx: &ToolCtx) -> Result<PluginDetailOutput> {
+    let name = args.name;
+    current_plugin_rows(ctx)
+        .into_iter()
+        .find(|d| d.name == name)
+        .with_context(|| format!("no such plugin: {name}"))
+}
+
+fn current_plugin_rows(ctx: &ToolCtx) -> Vec<PluginDetailOutput> {
+    let catalog = catalog_current(ctx);
     let loaded = plugin_loader::loaded_plugins();
     let installed_on_disk = installed_software_in(&install_dir_in(&ctx.config.app_dir));
-    let details = build_plugin_list_rows(&catalog, &loaded, &installed_on_disk);
-    details
-        .into_iter()
-        .find(|d| d.name == args.name)
-        .with_context(|| format!("no such plugin: {}", args.name))
+    build_plugin_list_rows(
+        &catalog,
+        &loaded,
+        &installed_on_disk,
+        &load_failures_snapshot(),
+    )
+}
+
+fn not_loaded_detail(
+    software: &str,
+    status: PluginLoadStatus,
+    sideloaded: bool,
+    failures: &LoadFailures,
+) -> (Option<PluginLoadError>, Option<contract::Remedy>) {
+    if status != PluginLoadStatus::InstalledNotLoaded {
+        return (None, None);
+    }
+    let error = failures.get(software).cloned();
+    let remedy = load_remedy(software, sideloaded, error.as_ref());
+    (error, Some(remedy))
 }
 
 /// Pure join/dedup behind `plugin.list`: catalog rows first (in catalog order,
@@ -709,6 +952,7 @@ fn build_plugin_list_rows(
     catalog: &[CatalogEntry],
     loaded: &[plugin_loader::LoadedPluginInfo],
     installed_on_disk: &[String],
+    failures: &LoadFailures,
 ) -> Vec<PluginDetailOutput> {
     let mut rows: Vec<PluginDetailOutput> = Vec::new();
 
@@ -721,6 +965,8 @@ fn build_plugin_list_rows(
             (false, true) => PluginLoadStatus::InstalledNotLoaded,
             (false, false) => PluginLoadStatus::NotInstalled,
         };
+        let (load_error, remedy) =
+            not_loaded_detail(&entry.target_software, status, false, failures);
         rows.push(PluginDetailOutput {
             name: entry.name.clone(),
             catalog: Some(entry.clone()),
@@ -730,6 +976,8 @@ fn build_plugin_list_rows(
             tools: tool_refs(live),
             status,
             sideloaded: false,
+            load_error,
+            remedy,
         });
     }
 
@@ -751,6 +999,7 @@ fn build_plugin_list_rows(
         } else {
             PluginLoadStatus::InstalledNotLoaded
         };
+        let (load_error, remedy) = not_loaded_detail(&software, status, true, failures);
         rows.push(PluginDetailOutput {
             name: software.clone(),
             catalog: None,
@@ -760,6 +1009,8 @@ fn build_plugin_list_rows(
             tools: tool_refs(live),
             status,
             sideloaded: true,
+            load_error,
+            remedy,
         });
     }
 
@@ -1465,6 +1716,11 @@ pub struct PluginUpdateOutput {
     pub executed: bool,
     #[schemars(description = "Human-readable summary of what happened / would happen.")]
     pub note: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Set when the plugin is installed on this host but failed to load: `installedVersion` is then absent because nothing is running, not because nothing is installed."
+    )]
+    pub load_error: Option<PluginLoadError>,
 }
 
 /// Whether a plugin update is available: an uninstalled plugin always is (the
@@ -1496,6 +1752,7 @@ fn update_preview_note(
     target: &str,
     update_available: bool,
     skipped: Option<String>,
+    load_error: Option<&PluginLoadError>,
 ) -> String {
     match (installed, skipped) {
         (_, Some(why)) => why,
@@ -1505,10 +1762,52 @@ fn update_preview_note(
         (Some(cur), None) => {
             format!("dry-run: would install pinned {target} over {cur} (pass --execute to apply)")
         }
-        (None, None) => {
-            format!("dry-run: not installed; would install {target} (pass --execute to apply)")
-        }
+        (None, None) => load_error.map_or_else(
+            || format!("dry-run: not installed; would install {target} (pass --execute to apply)"),
+            |e| {
+                format!(
+                    "dry-run: installed, failed to load: {e}; would reinstall {target} (pass --execute to apply)"
+                )
+            },
+        ),
     }
+}
+
+fn load_error_here(ctx: &ToolCtx, software: &str, running: bool) -> Option<PluginLoadError> {
+    installed_but_failed(
+        running,
+        software,
+        &installed_software_on_disk(&ctx.config.app_dir),
+        &load_failures_snapshot(),
+    )
+}
+
+fn previous_install(running: Option<&String>, load_error: Option<&PluginLoadError>) -> String {
+    match (running, load_error) {
+        (Some(v), _) => v.clone(),
+        (None, Some(e)) => format!("installed, failed to load: {e}"),
+        (None, None) => "<none>".to_owned(),
+    }
+}
+
+fn installed_but_failed(
+    running: bool,
+    software: &str,
+    on_disk: &[String],
+    failures: &LoadFailures,
+) -> Option<PluginLoadError> {
+    if running || !on_disk.iter().any(|s| s == software) {
+        return None;
+    }
+    Some(
+        failures
+            .get(software)
+            .cloned()
+            .unwrap_or_else(|| PluginLoadError {
+                reason: PluginLoadFailure::SpawnFailed,
+                message: "not loaded since orca started".to_owned(),
+            }),
+    )
 }
 
 fn sideloaded_update_output(
@@ -1525,6 +1824,7 @@ fn sideloaded_update_output(
             .map(|l| l.semver.clone()),
         update_available: false,
         executed: false,
+        load_error: None,
     }
 }
 
@@ -1567,6 +1867,7 @@ async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUp
         .iter()
         .find(|l| l.software == entry.target_software)
         .map(|l| l.semver.clone());
+    let load_error = load_error_here(ctx, &entry.target_software, installed_version.is_some());
 
     // Deliberately NOT gated on the catalog `status` hint. That field is
     // derived from a bounded window of recent releases, so it can miss an older
@@ -1609,6 +1910,7 @@ async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUp
                     format!("dry-run: {why}")
                 }
             }),
+            load_error.as_ref(),
         );
         return Ok(PluginUpdateOutput {
             name: entry.target_software,
@@ -1617,6 +1919,7 @@ async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUp
             update_available,
             executed: false,
             note,
+            load_error,
         });
     }
 
@@ -1633,11 +1936,10 @@ async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUp
         ctx,
     )
     .await?;
+    let was = previous_install(installed_version.as_ref(), load_error.as_ref());
     let note = format!(
-        "installed {} {} (was {})",
-        entry.target_software,
-        installed.version,
-        installed_version.as_deref().unwrap_or("<none>")
+        "installed {} {} (was {was})",
+        entry.target_software, installed.version
     );
     Ok(PluginUpdateOutput {
         name: entry.target_software,
@@ -1646,6 +1948,7 @@ async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUp
         update_available,
         executed: true,
         note,
+        load_error,
     })
 }
 
@@ -2308,7 +2611,8 @@ mod tests {
         let loaded_live = vec![loaded("jellyfin")];
         let on_disk = vec!["plex".to_owned()];
 
-        let rows = build_plugin_list_rows(&catalog, &loaded_live, &on_disk);
+        let rows =
+            build_plugin_list_rows(&catalog, &loaded_live, &on_disk, &LoadFailures::default());
         assert_eq!(rows.len(), 2);
 
         // jellyfin: loaded live.
@@ -2353,7 +2657,7 @@ mod tests {
     #[test]
     fn rows_report_not_installed_for_bare_catalog() {
         let catalog = vec![entry("proxmox", "available")];
-        let rows = build_plugin_list_rows(&catalog, &[], &[]);
+        let rows = build_plugin_list_rows(&catalog, &[], &[], &LoadFailures::default());
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].status, PluginLoadStatus::NotInstalled);
         assert!(!rows[0].sideloaded);
@@ -2366,7 +2670,8 @@ mod tests {
         let loaded_live = vec![loaded("zzz")];
         let on_disk = vec!["zzz".to_owned(), "aaa".to_owned()];
 
-        let rows = build_plugin_list_rows(&catalog, &loaded_live, &on_disk);
+        let rows =
+            build_plugin_list_rows(&catalog, &loaded_live, &on_disk, &LoadFailures::default());
         // jellyfin + aaa + zzz (deduped), sideloaded tail sorted.
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].name, "jellyfin");
@@ -2385,7 +2690,7 @@ mod tests {
         // appear in the sideloaded tail.
         let catalog = vec![entry("docker", "available")];
         let on_disk = vec!["docker".to_owned()];
-        let rows = build_plugin_list_rows(&catalog, &[], &on_disk);
+        let rows = build_plugin_list_rows(&catalog, &[], &on_disk, &LoadFailures::default());
         assert_eq!(rows.len(), 1);
         assert!(!rows[0].sideloaded);
     }
@@ -2427,6 +2732,118 @@ mod tests {
         let tmp = tempfile::TempDir::new().unwrap();
         // plugins/ never created.
         assert!(installed_software_in(&install_dir_in(tmp.path())).is_empty());
+    }
+
+    #[test]
+    fn a_plugin_that_fails_to_load_keeps_its_reason_and_raises_an_action_item() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        db::set_thread_db_path(Some(&tmp.path().join("orca.db").to_string_lossy()));
+        let software = "load-failure-probe";
+        let e = plugin_loader::HandshakeReason::CrashedOnStart
+            .tag(&anyhow::anyhow!("plugin closed the socket before Hello"));
+        note_load_failure(&tmp.path().join(software), software, &e);
+
+        let failures = load_failures_snapshot();
+        let error = failures.get(software).cloned().expect("failure recorded");
+        assert_eq!(error.reason, PluginLoadFailure::CrashedOnStart);
+        let rows = build_plugin_list_rows(&[], &[], &[software.to_owned()], &failures);
+        assert_eq!(rows[0].status, PluginLoadStatus::InstalledNotLoaded);
+        assert_eq!(rows[0].load_error.as_ref(), Some(&error));
+        let remedy = rows[0].remedy.as_ref().expect("remedy");
+        assert_eq!(remedy.id, LOAD_FAILED_CODE);
+        assert!(
+            remedy
+                .cause
+                .as_deref()
+                .is_some_and(|c| c.starts_with("installed, failed to load: ")),
+            "{remedy:?}"
+        );
+        let row = PluginListRow::from_detail(&rows[0]);
+        let json = serde_json::to_value(&row).unwrap();
+        assert!(json["loadError"]["reason"].is_string(), "{json}");
+
+        let conn = db::open_default().unwrap();
+        let items = db::action_items::list(&conn, None).unwrap();
+        assert!(
+            items
+                .iter()
+                .any(|i| i.code.as_deref() == Some(LOAD_FAILED_CODE) && i.detail.contains(software)),
+            "{items:?}"
+        );
+        forget_load_failure(software);
+        db::set_thread_db_path(None);
+    }
+
+    #[test]
+    fn handshake_reasons_map_to_typed_load_failures() {
+        let tagged = plugin_loader::HandshakeReason::IdMismatch.tag(&anyhow::anyhow!("boom"));
+        assert_eq!(
+            PluginLoadFailure::of(&tagged),
+            PluginLoadFailure::IdMismatch
+        );
+        let crashed = plugin_loader::HandshakeReason::CrashedOnStart.tag(&anyhow::anyhow!("eof"));
+        assert_eq!(
+            PluginLoadFailure::of(&crashed),
+            PluginLoadFailure::CrashedOnStart
+        );
+        assert_eq!(
+            PluginLoadFailure::of(&anyhow::anyhow!("no such file")),
+            PluginLoadFailure::SpawnFailed
+        );
+    }
+
+    #[test]
+    fn a_catalog_plugin_that_failed_to_load_is_remedied_by_reinstalling() {
+        let mut failures = LoadFailures::default();
+        failures.0.insert(
+            "plex".to_owned(),
+            PluginLoadError {
+                reason: PluginLoadFailure::ProtocolMismatch,
+                message: "wire 2 != 3".to_owned(),
+            },
+        );
+        let rows = build_plugin_list_rows(
+            &[entry("plex", "available")],
+            &[],
+            &["plex".to_owned()],
+            &failures,
+        );
+        let remedy = rows[0].remedy.as_ref().expect("remedy");
+        assert!(matches!(
+            remedy.actions.first(),
+            Some(contract::Remediation::Automatic { tool, .. }) if tool == "plugin.update"
+        ));
+        let loaded_rows = build_plugin_list_rows(
+            &[entry("plex", "available")],
+            &[loaded("plex")],
+            &["plex".to_owned()],
+            &failures,
+        );
+        assert!(loaded_rows[0].load_error.is_none() && loaded_rows[0].remedy.is_none());
+    }
+
+    #[test]
+    fn an_installed_plugin_that_failed_to_load_is_never_reported_as_not_installed() {
+        let error = installed_but_failed(
+            false,
+            "gitea",
+            &["gitea".to_owned()],
+            &LoadFailures::default(),
+        )
+        .expect("installed but failed");
+        let note = update_preview_note(None, "0.2.0", true, None, Some(&error));
+        assert!(note.contains("installed, failed to load: "), "{note}");
+        assert!(!note.contains("not installed"), "{note}");
+        assert!(
+            installed_but_failed(
+                true,
+                "gitea",
+                &["gitea".to_owned()],
+                &LoadFailures::default()
+            )
+            .is_none()
+        );
+        assert!(installed_but_failed(false, "gitea", &[], &LoadFailures::default()).is_none());
     }
 
     #[test]
@@ -2554,6 +2971,8 @@ mod tests {
             tools: vec![tool_ref("jellyfin.list"), tool_ref("jellyfin.detail")],
             status: PluginLoadStatus::Loaded,
             sideloaded: false,
+            load_error: None,
+            remedy: None,
         };
         let row = PluginListRow::from_detail(&detail);
         assert_eq!(row.name, "jellyfin");
@@ -2596,7 +3015,7 @@ mod tests {
 
     #[test]
     fn rows_empty_catalog_and_no_plugins_is_empty() {
-        assert!(build_plugin_list_rows(&[], &[], &[]).is_empty());
+        assert!(build_plugin_list_rows(&[], &[], &[], &LoadFailures::default()).is_empty());
     }
 
     #[test]
@@ -2604,7 +3023,7 @@ mod tests {
         // A plugin loaded live but absent from disk still surfaces as a
         // sideloaded row, carrying its live version + tools.
         let loaded_live = vec![loaded("thirdparty")];
-        let rows = build_plugin_list_rows(&[], &loaded_live, &[]);
+        let rows = build_plugin_list_rows(&[], &loaded_live, &[], &LoadFailures::default());
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].name, "thirdparty");
         assert!(rows[0].sideloaded);
@@ -2975,7 +3394,7 @@ mod tests {
         // ranges onto the row (target_compat / orca_compat), not just the version.
         let catalog = vec![entry("jellyfin", "available")];
         let live = vec![loaded("jellyfin")];
-        let rows = build_plugin_list_rows(&catalog, &live, &[]);
+        let rows = build_plugin_list_rows(&catalog, &live, &[], &LoadFailures::default());
         assert_eq!(rows[0].target_compat.as_deref(), Some(">=1.0.0"));
         assert_eq!(rows[0].orca_compat.as_deref(), Some(">=0.1.0"));
     }
@@ -2984,7 +3403,7 @@ mod tests {
     fn not_loaded_catalog_row_has_no_compat_ranges() {
         // A catalog entry with no live info leaves the compat ranges absent.
         let catalog = vec![entry("plex", "available")];
-        let rows = build_plugin_list_rows(&catalog, &[], &[]);
+        let rows = build_plugin_list_rows(&catalog, &[], &[], &LoadFailures::default());
         assert!(rows[0].target_compat.is_none());
         assert!(rows[0].orca_compat.is_none());
         assert!(rows[0].tools.is_empty());
@@ -3155,6 +3574,8 @@ mod tests {
             tools: vec![tool_ref("jellyfin.list")],
             status: PluginLoadStatus::Loaded,
             sideloaded: true,
+            load_error: None,
+            remedy: None,
         };
         let json = serde_json::to_string(&d).unwrap();
         assert!(json.contains("\"installedVersion\":\"0.3.0\""), "{json}");
@@ -3174,6 +3595,8 @@ mod tests {
             tool_count: 3,
             status: PluginLoadStatus::NotInstalled,
             sideloaded: false,
+            load_error: None,
+            remedy: None,
         };
         let json = serde_json::to_string(&row).unwrap();
         assert!(json.contains("\"toolCount\":3"), "{json}");
@@ -3317,7 +3740,7 @@ mod tests {
         // relegated to the sideloaded tail.
         let catalog = vec![entry("jellyfin", "available")];
         let live = vec![loaded("jellyfin")];
-        let rows = build_plugin_list_rows(&catalog, &live, &[]);
+        let rows = build_plugin_list_rows(&catalog, &live, &[], &LoadFailures::default());
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].name, "jellyfin");
         assert_eq!(rows[0].status, PluginLoadStatus::Loaded);
@@ -3475,7 +3898,7 @@ mod tests {
             vec![entry("alpha", "available"), entry("beta", "unreleased")],
         );
 
-        let out = plugin_list(PluginListArgs::default(), &ctx).await.unwrap();
+        let out = plugin_list(PluginListArgs::default(), &ctx);
         let names: Vec<&str> = out.plugins.iter().map(|r| r.name.as_str()).collect();
         assert!(names.contains(&"alpha"), "{names:?}");
         assert!(names.contains(&"beta"), "{names:?}");
@@ -3488,8 +3911,8 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn plugin_detail_finds_cached_entry() {
+    #[test]
+    fn plugin_detail_finds_cached_entry() {
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         seed_catalog(&ctx, vec![entry("gamma", "planned")]);
@@ -3500,7 +3923,6 @@ mod tests {
             },
             &ctx,
         )
-        .await
         .unwrap();
         assert_eq!(d.name, "gamma");
         assert_eq!(d.status, PluginLoadStatus::NotInstalled);
@@ -3509,8 +3931,8 @@ mod tests {
         assert!(d.tools.is_empty());
     }
 
-    #[tokio::test]
-    async fn plugin_detail_errors_for_unknown_name() {
+    #[test]
+    fn plugin_detail_errors_for_unknown_name() {
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         seed_catalog(&ctx, vec![entry("gamma", "planned")]);
@@ -3521,7 +3943,6 @@ mod tests {
             },
             &ctx,
         )
-        .await
         .unwrap_err();
         assert!(
             format!("{err:#}").contains("no such plugin"),

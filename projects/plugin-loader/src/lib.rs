@@ -71,10 +71,15 @@ struct LoadedPlugin {
     /// The backend descriptors behind `domain_backends`, kept so a failed reload
     /// can re-register them.
     backend_defs: Vec<BackendDef>,
+    deploy_target_ids: DeployTargetIds,
     surfaces: Vec<openapi::surface::ApiSurface>,
     tool_policies: Vec<(String, dispatch::tool_roles::PluginToolPolicy)>,
     surface_tools: Vec<SurfaceTool>,
 }
+
+type DeployTargetIds = std::collections::BTreeMap<String, utils::id::Id>;
+
+const DEPLOY_TARGET_DOMAIN: &str = "deploy_target";
 
 impl LoadedPlugin {
     fn tool_names(&self) -> impl Iterator<Item = &str> {
@@ -170,50 +175,71 @@ pub fn register_domain_constructor(
         .insert(domain.to_owned(), (register, deregister, scope));
 }
 
+#[derive(Clone, Copy)]
+enum DomainConstructor {
+    Plain(DomainRegister),
+    DeployTarget,
+}
+
+impl DomainConstructor {
+    fn register(
+        self,
+        def: &BackendDef,
+        invoke: BackendInvoke,
+        deploy_target_ids: &DeployTargetIds,
+    ) -> Result<()> {
+        match self {
+            Self::Plain(register) => register(def, invoke),
+            Self::DeployTarget => register_deploy_target_backend(def, invoke, deploy_target_ids),
+        }
+    }
+}
+
 /// Domain dispatch table: `domain` → constructor. Domain-agnostic loader seam.
-fn domain_register(domain: &str) -> Option<DomainRegister> {
-    match domain {
-        "storage" => Some(register_storage_backend),
-        "media" => Some(register_media_backend),
-        "guest_mount" => Some(|def, invoke| {
+fn domain_register(domain: &str) -> Option<DomainConstructor> {
+    let plain: DomainRegister = match domain {
+        DEPLOY_TARGET_DOMAIN => return Some(DomainConstructor::DeployTarget),
+        "storage" => register_storage_backend,
+        "media" => register_media_backend,
+        "guest_mount" => |def, invoke| {
             register_guest_mount_applier(def, invoke);
             Ok(())
-        }),
-        "service" => Some(register_service_backend),
-        "deploy_target" => Some(register_deploy_target_backend),
-        "notifications" => Some(register_notify_backend),
-        "cluster_roster" => Some(register_cluster_roster_backend),
-        "topology" => Some(register_topology_backend),
-        "host_facts" => Some(register_host_facts_backend),
-        "secrets_backend" => Some(register_secrets_backend),
-        "service_identity" => Some(register_service_identity_backend),
-        "diagnostics" => Some(register_diagnostics_backend),
-        "permissions" => Some(register_permissions_backend),
-        "notification_source" => Some(register_notification_source_backend),
-        "ups" => Some(register_ups_backend),
-        "tunnel" => Some(register_tunnel_backend),
-        "vpn" => Some(register_vpn_backend),
-        "security" => Some(register_security_backend),
-        "guest_exec" => Some(register_guest_exec_backend),
-        "agents" => Some(|def, invoke| {
+        },
+        "service" => register_service_backend,
+        "notifications" => register_notify_backend,
+        "cluster_roster" => register_cluster_roster_backend,
+        "topology" => register_topology_backend,
+        "host_facts" => register_host_facts_backend,
+        "secrets_backend" => register_secrets_backend,
+        "service_identity" => register_service_identity_backend,
+        "diagnostics" => register_diagnostics_backend,
+        "permissions" => register_permissions_backend,
+        "notification_source" => register_notification_source_backend,
+        "ups" => register_ups_backend,
+        "tunnel" => register_tunnel_backend,
+        "vpn" => register_vpn_backend,
+        "security" => register_security_backend,
+        "guest_exec" => register_guest_exec_backend,
+        "agents" => |def, invoke| {
             register_agent_provider_backend(def, invoke);
             Ok(())
-        }),
-        "container_runtime" => Some(register_container_runtime_backend),
-        "unit" => Some(register_unit_backend),
-        "web" => Some(register_web_backend),
-        "subprocess_env" => Some(register_subprocess_env_backend),
-        "replication" => Some(register_replication_backend),
-        "template_kind" => Some(register_template_kind_backend),
-        "account" => Some(register_account_backend),
+        },
+        "container_runtime" => register_container_runtime_backend,
+        "unit" => register_unit_backend,
+        "web" => register_web_backend,
+        "subprocess_env" => register_subprocess_env_backend,
+        "replication" => register_replication_backend,
+        "template_kind" => register_template_kind_backend,
+        "account" => register_account_backend,
         // Fall through to domains injected by downstream crates (backup KIND /
         // TARGET, contributed by `system` at startup).
         other => EXTRA_DOMAINS
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .get(other)
-            .map(|(register, _, _)| *register),
-    }
+            .map(|(register, _, _)| *register)?,
+    };
+    Some(DomainConstructor::Plain(plain))
 }
 
 /// Subprocess-env entry: register a plugin-backed
@@ -529,7 +555,57 @@ fn changes_workloads(op: &str) -> bool {
     op != plugin_toolkit::deploy_target::OP_STATUS
 }
 
-fn register_deploy_target_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
+fn deploy_target_key(def: &BackendDef) -> Result<String> {
+    plugin_toolkit::deploy_target::parse_target_id(&def.name, &def.runtime, &def.kind)
+        .map(|id| id.canonical_key())
+        .map_err(|e| anyhow!("register deploy-target backend '{}': {e}", def.name))
+}
+
+fn deploy_target_uuid(conn: &rusqlite::Connection, canonical_key: &str) -> Result<String> {
+    identities::claim_identity::resolve_or_mint(
+        conn,
+        "orca",
+        "local",
+        "deploy-target",
+        canonical_key,
+    )
+}
+
+fn resolve_deploy_target_ids(defs: &[BackendDef]) -> Result<DeployTargetIds> {
+    if !defs.iter().any(|d| d.domain == DEPLOY_TARGET_DOMAIN) {
+        return Ok(DeployTargetIds::new());
+    }
+    db::pool::with_pooled_or_open(|conn| {
+        resolve_deploy_target_ids_with(defs, |key| deploy_target_uuid(conn, key))
+    })
+}
+
+fn resolve_deploy_target_ids_with(
+    defs: &[BackendDef],
+    resolve: impl Fn(&str) -> Result<String>,
+) -> Result<DeployTargetIds> {
+    defs.iter()
+        .filter(|d| d.domain == DEPLOY_TARGET_DOMAIN)
+        .map(|def| {
+            let key = deploy_target_key(def)?;
+            let id = resolve(&key)
+                .and_then(|id| Ok(id.parse::<utils::id::Id>()?))
+                .map_err(|e| {
+                    anyhow!(
+                        "register deploy-target backend '{}': resolve its id: {e}",
+                        def.name
+                    )
+                })?;
+            Ok((key, id))
+        })
+        .collect()
+}
+
+fn register_deploy_target_backend(
+    def: &BackendDef,
+    invoke: BackendInvoke,
+    ids: &DeployTargetIds,
+) -> Result<()> {
     use plugin_toolkit::deploy_target::{self, DeployError, InvokeThunk};
     let invoke: BackendInvoke = Arc::new(move |op, args, call| {
         let answered = invoke(op, args, call);
@@ -550,7 +626,14 @@ fn register_deploy_target_backend(def: &BackendDef, invoke: BackendInvoke) -> Re
         provisioning: def.provisioning.clone(),
         data_roots: def.data_roots.clone(),
     };
-    deploy_target::register_from_def(spec, thunk)
+    let canonical_key = deploy_target_key(def)?;
+    let uuid = ids.get(&canonical_key).cloned().ok_or_else(|| {
+        anyhow!(
+            "register deploy-target backend '{}': no id was resolved for `{canonical_key}`",
+            def.name
+        )
+    })?;
+    deploy_target::register_from_def(uuid, spec, thunk)
         .map_err(|e| anyhow!("register deploy-target backend '{}': {e}", def.name))
 }
 
@@ -874,8 +957,9 @@ fn register_backends(
     backing: &Backing,
     software: &str,
     defs: &[BackendDef],
+    deploy_target_ids: &DeployTargetIds,
 ) -> Result<Vec<(String, String)>> {
-    register_backends_with(software, defs, |def| {
+    register_backends_with(software, defs, deploy_target_ids, |def| {
         make_backend_invoke(
             backing.clone(),
             def.invoke_prefix.clone(),
@@ -888,11 +972,12 @@ fn register_backends(
 fn register_backends_with(
     software: &str,
     defs: &[BackendDef],
+    deploy_target_ids: &DeployTargetIds,
     make_invoke: impl Fn(&BackendDef) -> BackendInvoke,
 ) -> Result<Vec<(String, String)>> {
     let mut registered: Vec<(String, String)> = Vec::new();
     for def in defs {
-        let Some(register) = domain_register(&def.domain) else {
+        let Some(constructor) = domain_register(&def.domain) else {
             rollback_domain_backends(software, &registered);
             bail!(
                 "plugin '{software}' backend '{}' targets unknown domain '{}'",
@@ -904,7 +989,7 @@ fn register_backends_with(
             rollback_domain_backends(software, &registered);
             return Err(HandshakeReason::BackendNameRefused.tag(&e));
         }
-        if let Err(e) = register(def, make_invoke(def)) {
+        if let Err(e) = constructor.register(def, make_invoke(def), deploy_target_ids) {
             rollback_domain_backends(software, &registered);
             return Err(e.context(format!("plugin '{software}' backend registration failed")));
         }
@@ -1058,6 +1143,7 @@ struct DeclaredPlugin {
     tools: HashMap<String, ToolDef>,
     surfaces: Vec<openapi::surface::ApiSurface>,
     backend_defs: Vec<BackendDef>,
+    deploy_target_ids: DeployTargetIds,
     tool_policies: Vec<(String, dispatch::tool_roles::PluginToolPolicy)>,
     tool_calls: ToolCallPins,
     surface_tools: Vec<SurfaceTool>,
@@ -1106,10 +1192,12 @@ fn read_declared(
     let declared_schema: Option<SchemaDecl> = sj::from_value(proc.schema.clone())
         .with_context(|| format!("plugin '{software}' returned an invalid schema declaration"))
         .map_err(|e| HandshakeReason::SchemaInvalid.tag(&e))?;
+    let deploy_target_ids = resolve_deploy_target_ids(&backend_defs)?;
     Ok(DeclaredPlugin {
         tools,
         surfaces,
         backend_defs,
+        deploy_target_ids,
         tool_policies,
         tool_calls,
         surface_tools,
@@ -1131,7 +1219,7 @@ fn attach_registered(
         software,
         &declared.tool_names,
         backing,
-        &declared.backend_defs,
+        (&declared.backend_defs, &declared.deploy_target_ids),
     )
     .and_then(
         |registered| match register_surfaces(software, &declared.surfaces) {
@@ -1176,6 +1264,7 @@ fn spawn_plugin_with(
         tools,
         surfaces,
         backend_defs,
+        deploy_target_ids,
         tool_policies,
         tool_calls,
         surface_tools,
@@ -1193,6 +1282,7 @@ fn spawn_plugin_with(
             tools,
             domain_backends: registered,
             backend_defs,
+            deploy_target_ids,
             surfaces,
             tool_policies,
             surface_tools,
@@ -1749,8 +1839,9 @@ fn attach_checked(
     software: &str,
     tool_names: &[String],
     backing: &Backing,
-    defs: &[BackendDef],
+    backends: (&[BackendDef], &DeployTargetIds),
 ) -> Result<Vec<(String, String)>> {
+    let (defs, deploy_target_ids) = backends;
     for name in tool_names {
         if reg.by_tool.contains_key(name) {
             bail!("plugin '{software}' tool '{name}' collides with an already-loaded plugin tool");
@@ -1759,7 +1850,7 @@ fn attach_checked(
             bail!("plugin '{software}' tool '{name}' collides with a built-in tool");
         }
     }
-    register_backends(backing, software, defs)
+    register_backends(backing, software, defs, deploy_target_ids)
 }
 
 fn attach_plugin(reg: &mut Registry, plugin: LoadedPlugin) {
@@ -1782,7 +1873,12 @@ fn attach_plugin(reg: &mut Registry, plugin: LoadedPlugin) {
 /// claims were freed under the same lock and nothing new took them, so this
 /// re-registers what it had.
 fn restore_plugin(reg: &mut Registry, mut plugin: LoadedPlugin) {
-    match register_backends(&plugin.backing, &plugin.software, &plugin.backend_defs) {
+    match register_backends(
+        &plugin.backing,
+        &plugin.software,
+        &plugin.backend_defs,
+        &plugin.deploy_target_ids,
+    ) {
         Ok(registered) => plugin.domain_backends = registered,
         Err(e) => {
             tracing::error!(plugin = %plugin.software, error = %format!("{e:#}"), "restoring the previous plugin's backends failed");
@@ -2638,7 +2734,8 @@ mod extra_domain_tests {
             domain: domain.to_owned(),
             ..Default::default()
         };
-        ctor(&def, invoke).unwrap();
+        ctor.register(&def, invoke, &DeployTargetIds::new())
+            .unwrap();
         assert_eq!(REGISTERED.load(Ordering::SeqCst), 1);
 
         // domain_deregister routes through the injected deregister.
@@ -2692,7 +2789,7 @@ mod loader_tests {
             };
             // Registration must not panic; most domains accept a minimal def.
             // (Any domain that rejects a minimal def still exercises its body.)
-            let _outcome = ctor(&def, noop_invoke());
+            let _outcome = ctor.register(&def, noop_invoke(), &DeployTargetIds::new());
             // Deregister must be a safe no-op / reverse and never panic.
             domain_deregister(domain, &name);
         }
@@ -2708,7 +2805,8 @@ mod loader_tests {
             ..Default::default()
         };
         let ctor = domain_register("template_kind").expect("template_kind resolves");
-        ctor(&def, noop_invoke()).expect("template_kind registers");
+        ctor.register(&def, noop_invoke(), &DeployTargetIds::new())
+            .expect("template_kind registers");
         assert!(
             contract::template_kind::providers()
                 .iter()
@@ -2733,7 +2831,8 @@ mod loader_tests {
             ..Default::default()
         };
         let ctor = domain_register("account").expect("account resolves");
-        ctor(&def, noop_invoke()).expect("account registers");
+        ctor.register(&def, noop_invoke(), &DeployTargetIds::new())
+            .expect("account registers");
         assert!(
             contract::account::providers()
                 .iter()
@@ -2759,7 +2858,8 @@ mod loader_tests {
                 ..Default::default()
             };
             let ctor = domain_register(domain).expect("tunnel domain resolves");
-            ctor(&def, noop_invoke()).expect("tunnel domain registers");
+            ctor.register(&def, noop_invoke(), &DeployTargetIds::new())
+                .expect("tunnel domain registers");
         }
         assert!(
             contract::tunnel::providers()
@@ -2829,12 +2929,14 @@ mod loader_tests {
     #[test]
     fn web_path_outside_the_plugins_namespace_fails_the_load() {
         for endpoint in ["", "/", "/api/v1", "/plugins/someone-else/x"] {
-            let err =
-                register_backends_with("webscope-a", &[web_def("webscope-a", endpoint)], |_| {
-                    noop_invoke()
-                })
-                .expect_err("out-of-scope path refused")
-                .to_string();
+            let err = register_backends_with(
+                "webscope-a",
+                &[web_def("webscope-a", endpoint)],
+                &DeployTargetIds::new(),
+                |_| noop_invoke(),
+            )
+            .expect_err("out-of-scope path refused")
+            .to_string();
             assert!(
                 err.contains("webscope-a") && err.contains("may not register web path"),
                 "{endpoint}: {err}"
@@ -2843,6 +2945,7 @@ mod loader_tests {
         let ok = register_backends_with(
             "webscope-a",
             &[web_def("webscope-a", "/plugins/webscope-a/ui")],
+            &DeployTargetIds::new(),
             |_| noop_invoke(),
         )
         .expect("own namespace registers");
@@ -2854,9 +2957,12 @@ mod loader_tests {
         let path = "/plugins/webtaken-a/ui";
         register_web_backend(&web_def("webtaken-squatter", path), noop_invoke())
             .expect("first claim registers");
-        let err = register_backends_with("webtaken-a", &[web_def("webtaken-a", path)], |_| {
-            noop_invoke()
-        })
+        let err = register_backends_with(
+            "webtaken-a",
+            &[web_def("webtaken-a", path)],
+            &DeployTargetIds::new(),
+            |_| noop_invoke(),
+        )
         .expect_err("taken path refused");
         let msg = format!("{err:#}");
         assert!(
@@ -2885,7 +2991,7 @@ mod loader_tests {
                 invoke_prefix: name.clone(),
                 ..Default::default()
             };
-            let _outcome = ctor(&def, noop_invoke());
+            let _outcome = ctor.register(&def, noop_invoke(), &DeployTargetIds::new());
         }
         rollback_domain_backends("loader-test", &pairs);
     }
@@ -2905,10 +3011,14 @@ mod loader_tests {
             if name_scope(domain) == NameScope::Claimed {
                 continue;
             }
-            let err =
-                register_backends_with("owner-a", &[def(domain, "owner-b")], |_| noop_invoke())
-                    .expect_err("foreign name refused")
-                    .to_string();
+            let err = register_backends_with(
+                "owner-a",
+                &[def(domain, "owner-b")],
+                &DeployTargetIds::new(),
+                |_| noop_invoke(),
+            )
+            .expect_err("foreign name refused")
+            .to_string();
             assert!(
                 err.contains("owner-a") && err.contains(domain) && err.contains("owner-b"),
                 "{domain}: {err}"
@@ -2986,9 +3096,14 @@ mod loader_tests {
     #[test]
     fn reserved_names_are_refused_in_every_domain() {
         for domain in BUILTIN_DOMAINS {
-            let err = register_backends_with("orca", &[def(domain, "orca")], |_| noop_invoke())
-                .expect_err("reserved name refused")
-                .to_string();
+            let err = register_backends_with(
+                "orca",
+                &[def(domain, "orca")],
+                &DeployTargetIds::new(),
+                |_| noop_invoke(),
+            )
+            .expect_err("reserved name refused")
+            .to_string();
             assert!(err.contains("reserved"), "{domain}: {err}");
         }
     }
@@ -3000,17 +3115,20 @@ mod loader_tests {
             kind: kind.into(),
             ..def("media", name)
         };
-        let other =
-            register_backends_with("media-other", &[media("media-other", "audiobooks")], |_| {
-                noop_invoke()
-            })
-            .expect("registers");
+        let other = register_backends_with(
+            "media-other",
+            &[media("media-other", "audiobooks")],
+            &DeployTargetIds::new(),
+            |_| noop_invoke(),
+        )
+        .expect("registers");
         let two = register_backends_with(
             "media-two",
             &[
                 media("media-two", "audiobooks"),
                 media("media-two", "podcasts"),
             ],
+            &DeployTargetIds::new(),
             |_| noop_invoke(),
         )
         .expect("both facets register");
@@ -3025,6 +3143,7 @@ mod loader_tests {
         let err = register_backends_with(
             "media-two",
             &[media("media-two", "audiobooks"), media("media-two", "nope")],
+            &DeployTargetIds::new(),
             |_| noop_invoke(),
         );
         assert!(err.is_err());
@@ -3035,18 +3154,27 @@ mod loader_tests {
 
     #[test]
     fn own_name_registration_works_and_unload_spares_other_plugins() {
-        let b = register_backends_with("owner-own-b", &[def("host_facts", "owner-own-b")], |_| {
-            noop_invoke()
-        })
+        let b = register_backends_with(
+            "owner-own-b",
+            &[def("host_facts", "owner-own-b")],
+            &DeployTargetIds::new(),
+            |_| noop_invoke(),
+        )
         .expect("own name registers");
-        let a = register_backends_with("owner-own-a", &[def("host_facts", "owner-own-a")], |_| {
-            noop_invoke()
-        })
+        let a = register_backends_with(
+            "owner-own-a",
+            &[def("host_facts", "owner-own-a")],
+            &DeployTargetIds::new(),
+            |_| noop_invoke(),
+        )
         .expect("own name registers");
         assert!(
-            register_backends_with("owner-own-a", &[def("host_facts", "owner-own-b")], |_| {
-                noop_invoke()
-            })
+            register_backends_with(
+                "owner-own-a",
+                &[def("host_facts", "owner-own-b")],
+                &DeployTargetIds::new(),
+                |_| { noop_invoke() }
+            )
             .is_err()
         );
         rollback_domain_backends("owner-own-a", &a);
@@ -3093,33 +3221,48 @@ mod loader_tests {
     #[test]
     fn claimed_names_belong_to_the_first_registrant() {
         let domain = "notifications";
-        let b = register_backends_with("claim-b", &[def(domain, "claim-endpoint")], |_| {
-            noop_invoke()
-        })
+        let b = register_backends_with(
+            "claim-b",
+            &[def(domain, "claim-endpoint")],
+            &DeployTargetIds::new(),
+            |_| noop_invoke(),
+        )
         .expect("first claim registers");
-        let err = register_backends_with("claim-a", &[def(domain, "claim-endpoint")], |_| {
-            noop_invoke()
-        })
+        let err = register_backends_with(
+            "claim-a",
+            &[def(domain, "claim-endpoint")],
+            &DeployTargetIds::new(),
+            |_| noop_invoke(),
+        )
         .expect_err("second plugin refused")
         .to_string();
         assert!(err.contains("claim-a") && err.contains("claim-b"), "{err}");
         // Re-registering its own claim (reload) is allowed.
-        register_backends_with("claim-b", &[def(domain, "claim-endpoint")], |_| {
-            noop_invoke()
-        })
+        register_backends_with(
+            "claim-b",
+            &[def(domain, "claim-endpoint")],
+            &DeployTargetIds::new(),
+            |_| noop_invoke(),
+        )
         .expect("owner may re-register");
         // A's rollback of B's pair releases nothing it does not own.
         release_backend_claim("claim-a", domain, "claim-endpoint");
         assert!(
-            register_backends_with("claim-a", &[def(domain, "claim-endpoint")], |_| {
-                noop_invoke()
-            })
+            register_backends_with(
+                "claim-a",
+                &[def(domain, "claim-endpoint")],
+                &DeployTargetIds::new(),
+                |_| { noop_invoke() }
+            )
             .is_err()
         );
         rollback_domain_backends("claim-b", &b);
-        let a = register_backends_with("claim-a", &[def(domain, "claim-endpoint")], |_| {
-            noop_invoke()
-        })
+        let a = register_backends_with(
+            "claim-a",
+            &[def(domain, "claim-endpoint")],
+            &DeployTargetIds::new(),
+            |_| noop_invoke(),
+        )
         .expect("released claim is free");
         rollback_domain_backends("claim-a", &a);
     }
@@ -3684,9 +3827,118 @@ mod loader_tests {
             invoke_prefix: host.to_owned(),
             ..Default::default()
         };
-        register_deploy_target_backend(&def, invoke).expect("deploy-target register");
+        let ids =
+            resolve_deploy_target_ids_with(std::slice::from_ref(&def), resolve_test_target_id)
+                .expect("deploy-target id");
+        register_deploy_target_backend(&def, invoke, &ids).expect("deploy-target register");
         plugin_toolkit::deploy_target::target_by_triple(&docker_cli_id(host))
             .expect("target is registered")
+    }
+
+    fn resolve_test_target_id(canonical_key: &str) -> Result<String> {
+        static TARGET_IDS: std::sync::LazyLock<std::sync::Mutex<rusqlite::Connection>> =
+            std::sync::LazyLock::new(|| {
+                std::sync::Mutex::new(db::testing::test_conn().expect("test db"))
+            });
+        let conn = TARGET_IDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        deploy_target_uuid(&conn, canonical_key)
+    }
+
+    fn deploy_target_uuid_of(host: &str) -> Option<utils::id::Id> {
+        plugin_toolkit::deploy_target::entries()
+            .into_iter()
+            .find(|(_, t)| t.id().canonical_key() == docker_cli_id(host).canonical_key())
+            .map(|(uuid, _)| uuid)
+    }
+
+    #[test]
+    fn a_target_id_lookup_failure_fails_the_registration() {
+        let host = "loader-deploy-id-down";
+        let def = BackendDef {
+            domain: "deploy_target".to_owned(),
+            name: host.to_owned(),
+            runtime: "docker".to_owned(),
+            kind: "cli".to_owned(),
+            invoke_prefix: host.to_owned(),
+            ..Default::default()
+        };
+        let err =
+            resolve_deploy_target_ids_with(std::slice::from_ref(&def), |_| Err(anyhow!("db down")))
+                .expect_err("a failed id lookup must refuse the target");
+        assert!(err.to_string().contains("db down"), "{err}");
+        let err = register_deploy_target_backend(&def, noop_invoke(), &DeployTargetIds::new())
+            .expect_err("a target without a resolved id is refused");
+        assert!(err.to_string().contains("no id was resolved"), "{err}");
+        assert!(plugin_toolkit::deploy_target::target_by_triple(&docker_cli_id(host)).is_none());
+    }
+
+    #[test]
+    fn restoring_a_plugin_reuses_its_cached_target_ids_without_the_db() {
+        let host = "loader-deploy-restore-no-db";
+        let def = BackendDef {
+            domain: DEPLOY_TARGET_DOMAIN.to_owned(),
+            name: host.to_owned(),
+            runtime: "docker".to_owned(),
+            kind: "cli".to_owned(),
+            invoke_prefix: host.to_owned(),
+            ..Default::default()
+        };
+        let cached = utils::id::Id::mint();
+        let ids = DeployTargetIds::from([(docker_cli_id(host).canonical_key(), cached.clone())]);
+        let dir = tempfile::tempdir().unwrap();
+        let blocker = dir.path().join("not-a-directory");
+        std::fs::write(&blocker, b"").unwrap();
+        let unopenable = blocker.join("orca.db");
+        let registered = db::with_thread_db_path(&unopenable, || {
+            assert!(db::open_default().is_err(), "the database is unavailable");
+            register_backends_with("restore-no-db", std::slice::from_ref(&def), &ids, |_| {
+                noop_invoke()
+            })
+        })
+        .expect("registers from the cached ids");
+        assert_eq!(
+            registered,
+            [(DEPLOY_TARGET_DOMAIN.to_owned(), host.to_owned())]
+        );
+        assert_eq!(deploy_target_uuid_of(host), Some(cached));
+        rollback_domain_backends("restore-no-db", &registered);
+        assert!(deploy_target_uuid_of(host).is_none());
+    }
+
+    #[test]
+    fn target_ids_resolve_only_for_deploy_target_backends() {
+        let target = BackendDef {
+            domain: DEPLOY_TARGET_DOMAIN.to_owned(),
+            name: "Loader-Ids-Host.".to_owned(),
+            runtime: "docker".to_owned(),
+            kind: "cli".to_owned(),
+            ..Default::default()
+        };
+        let other = def("host_facts", "loader-ids-other");
+        let resolved = std::cell::RefCell::new(Vec::new());
+        let ids = resolve_deploy_target_ids_with(&[target, other], |key| {
+            resolved.borrow_mut().push(key.to_owned());
+            Ok(utils::id::new())
+        })
+        .unwrap();
+        assert_eq!(resolved.into_inner(), ["loader-ids-host/docker/cli"]);
+        assert_eq!(ids.len(), 1);
+        assert!(ids.contains_key("loader-ids-host/docker/cli"));
+    }
+
+    #[test]
+    fn a_re_registered_target_keeps_its_id() {
+        let host = "loader-deploy-keeps-id";
+        register_docker_cli_target(host, noop_invoke());
+        let first = deploy_target_uuid_of(host).expect("registered");
+        assert!(utils::id::is_uuidv7(first.as_str()));
+        domain_deregister("deploy_target", host);
+        assert!(deploy_target_uuid_of(host).is_none());
+        register_docker_cli_target(&host.to_ascii_uppercase(), noop_invoke());
+        assert_eq!(deploy_target_uuid_of(host), Some(first));
+        domain_deregister("deploy_target", host);
     }
 
     fn docker_cli_id(host: &str) -> plugin_toolkit::deploy_target::TargetId {
@@ -3739,7 +3991,9 @@ mod loader_tests {
             invoke_prefix: host.to_owned(),
             ..Default::default()
         };
-        register_deploy_target_backend(&def, invoke)?;
+        let ids =
+            resolve_deploy_target_ids_with(std::slice::from_ref(&def), resolve_test_target_id)?;
+        register_deploy_target_backend(&def, invoke, &ids)?;
         let target = deploy_target::target_by_triple(&TargetId {
             host: host.to_owned(),
             runtime: Runtime::Docker,
@@ -3792,8 +4046,9 @@ mod loader_tests {
             invoke_prefix: "loader-deploy-badrt".to_owned(),
             ..Default::default()
         };
-        let err = register_deploy_target_backend(&def, noop_invoke())
-            .expect_err("unknown runtime must be rejected");
+        let err =
+            resolve_deploy_target_ids_with(std::slice::from_ref(&def), resolve_test_target_id)
+                .expect_err("unknown runtime must be rejected");
         assert!(
             err.to_string().contains("loader-deploy-badrt"),
             "error names the backend: {err}"
@@ -4113,6 +4368,7 @@ mod loader_tests {
                     tools,
                     domain_backends: Vec::new(),
                     backend_defs: Vec::new(),
+                    deploy_target_ids: DeployTargetIds::new(),
                     surfaces: Vec::new(),
                     tool_policies: Vec::new(),
                     surface_tools: Vec::new(),

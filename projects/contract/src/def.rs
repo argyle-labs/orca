@@ -86,6 +86,16 @@ pub trait OrcaToolDef: Send + Sync + 'static {
     /// alone must make it probe rather than apply. Set via
     /// `#[orca_tool(..., dry_run_neutralize = path::to::fn)]`.
     fn neutralize_for_dry_run(_args: &mut Self::Args) {}
+
+    const OWNER_SCOPE: Option<&'static str> = None;
+
+    fn owned_target(_args: &Self::Args) -> Option<String> {
+        None
+    }
+}
+
+pub trait OwnedTarget {
+    fn owned_target(&self) -> String;
 }
 
 pub trait OrcaOp: OrcaToolDef {

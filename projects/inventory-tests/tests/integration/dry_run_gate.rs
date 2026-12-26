@@ -139,6 +139,22 @@ fn every_gated_verb_is_at_least_admin() {
 }
 
 #[test]
+fn an_owner_scoped_verb_names_a_registered_owner() {
+    let scopes: Vec<&str> = inventory::iter::<tool_registry::ownership::OwnershipScope>
+        .into_iter()
+        .map(|s| s.scope)
+        .collect();
+    for name in dispatch::names() {
+        if let Some(scope) = dispatch::owner_scope(name) {
+            assert!(
+                scopes.contains(&scope),
+                "{name} is owned through `{scope}`, which no crate resolves"
+            );
+        }
+    }
+}
+
+#[test]
 fn only_allowed_verbs_are_data_mutations() {
     for name in dispatch::data_mutation_names() {
         assert!(
