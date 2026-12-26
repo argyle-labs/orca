@@ -30,6 +30,7 @@ pub enum Tls {
 pub const DEFAULT_MAX_ATTEMPTS: u32 = 3;
 const RETRY_BASE_DELAY: Duration = Duration::from_millis(200);
 const RETRY_MAX_DELAY: Duration = Duration::from_secs(5);
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(30);
 /// Default-deny: the only request headers carried to a different origin on a
 /// redirect. Anything else may be a credential.
 const CROSS_ORIGIN_SAFE_HEADERS: &[&str] =
@@ -338,6 +339,13 @@ const fn transient_status(status: u16) -> bool {
     matches!(status, 429 | 502..=504)
 }
 
+fn transient_error(e: &(dyn std::error::Error + 'static)) -> bool {
+    !crate::tls_pin::error_chain(e).any(<dyn std::error::Error>::is::<rustls::Error>)
+        && crate::tls_pin::error_chain(e)
+            .filter_map(<dyn std::error::Error>::downcast_ref::<reqwest::Error>)
+            .any(|r| r.is_connect() || r.is_timeout())
+}
+
 struct AnyHost;
 
 impl PartialEq<&str> for AnyHost {
@@ -350,9 +358,10 @@ fn upstream_retry_policy() -> reqwest::retry::Builder {
     reqwest::retry::for_host(AnyHost)
         .max_retries_per_request(DEFAULT_MAX_ATTEMPTS - 1)
         .classify_fn(|rr| {
-            let transient = rr
-                .status()
-                .map_or_else(|| rr.error().is_some(), |s| transient_status(s.as_u16()));
+            let transient = rr.status().map_or_else(
+                || rr.error().is_some_and(transient_error),
+                |s| transient_status(s.as_u16()),
+            );
             if idempotent(rr.method()) && transient {
                 rr.retryable()
             } else {
@@ -960,7 +969,8 @@ impl RequestBuilder {
                 Ok(resp) if transient_status(resp.status().as_u16()) => {
                     retry_after(resp.headers()).unwrap_or_else(|| backoff(attempt))
                 }
-                Err(HttpError::Connect(_) | HttpError::Timeout { .. }) => backoff(attempt),
+                Err(HttpError::Timeout { .. }) => backoff(attempt),
+                Err(HttpError::Connect(e)) if transient_error(e) => backoff(attempt),
                 Ok(_) | Err(_) => return result,
             };
             if let Some(d) = deadline {
@@ -1404,7 +1414,7 @@ fn retry_after(h: &reqwest::header::HeaderMap) -> Option<Duration> {
         .trim()
         .parse::<u64>()
         .ok()
-        .map(Duration::from_secs)
+        .map(|secs| Duration::from_secs(secs).min(MAX_RETRY_AFTER))
 }
 
 const BODY_HEADERS: &[&str] = &[
@@ -1652,13 +1662,12 @@ mod tests {
         assert!(matches!(err, HttpError::Status { status: 502, .. }));
     }
 
-    #[tokio::test]
-    async fn too_many_requests_honors_retry_after() {
+    async fn delays_before_success(status: u16, retry_after: &str) -> Vec<Duration> {
         let server = MockServer::start().await;
         flaky(
             &server,
             "GET",
-            ResponseTemplate::new(429).insert_header("Retry-After", "1"),
+            ResponseTemplate::new(status).insert_header("Retry-After", retry_after),
             1,
         )
         .await;
@@ -1668,12 +1677,99 @@ mod tests {
                 ..Default::default()
             }),
         };
-        let resp = client.get(server.uri()).send().await.unwrap();
+        let resp = client.get(server.uri()).no_timeout().send().await.unwrap();
         assert_eq!(resp.status, 200);
-        let delays = client.inner.retry_delays.as_ref().unwrap().lock().unwrap();
+        client
+            .inner
+            .retry_delays
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .clone()
+    }
+
+    #[tokio::test]
+    async fn too_many_requests_honors_retry_after() {
+        let delays = delays_before_success(429, "1").await;
         assert_eq!(delays.len(), 1);
         assert!(delays[0] >= Duration::from_secs(1));
-        drop(delays);
+    }
+
+    #[tokio::test]
+    async fn retry_after_is_capped_without_a_deadline() {
+        assert_eq!(delays_before_success(503, "86400").await, [MAX_RETRY_AFTER]);
+    }
+
+    async fn raw_server(response: &'static [u8]) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            drop(tokio::io::AsyncReadExt::read(&mut sock, &mut buf).await);
+            drop(tokio::io::AsyncWriteExt::write_all(&mut sock, response).await);
+            std::future::pending::<()>().await;
+        });
+        format!("http://{addr}/")
+    }
+
+    async fn read_raw(response: &'static [u8], limit: usize) -> Option<Vec<u8>> {
+        tls::ensure_crypto_provider();
+        let url = raw_server(response).await;
+        let resp = reqwest_builder()
+            .build()
+            .unwrap()
+            .get(url)
+            .send()
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), read_within(resp, limit))
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn read_within_rejects_a_declared_length_over_the_limit_before_the_body() {
+        let body = read_raw(b"HTTP/1.1 200 OK\r\ncontent-length: 9\r\n\r\n", 8).await;
+        assert_eq!(body, None);
+    }
+
+    #[tokio::test]
+    async fn read_within_rejects_a_stream_that_overflows_on_a_later_chunk() {
+        let body = read_raw(
+            b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n5\r\n{\"dat\r\nb\r\na\":[1,2,3]}\r\n0\r\n\r\n",
+            8,
+        )
+        .await;
+        assert_eq!(body, None);
+    }
+
+    #[tokio::test]
+    async fn read_within_accepts_a_stream_of_exactly_the_limit() {
+        let body = read_raw(
+            b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n4\r\nabcd\r\n4\r\nefgh\r\n0\r\n\r\n",
+            8,
+        )
+        .await;
+        assert_eq!(body.as_deref(), Some(b"abcdefgh".as_slice()));
+    }
+
+    #[tokio::test]
+    async fn read_within_rejects_a_stream_one_byte_over_the_limit() {
+        let body = read_raw(
+            b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n4\r\nabcd\r\n5\r\nefghi\r\n0\r\n\r\n",
+            8,
+        )
+        .await;
+        assert_eq!(body, None);
+    }
+
+    #[tokio::test]
+    async fn read_within_accepts_a_declared_length_of_exactly_the_limit() {
+        let body = read_raw(b"HTTP/1.1 200 OK\r\ncontent-length: 8\r\n\r\nabcdefgh", 8).await;
+        assert_eq!(body.as_deref(), Some(b"abcdefgh".as_slice()));
     }
 
     #[tokio::test]
@@ -1735,7 +1831,7 @@ mod tests {
         };
         let err = client
             .get(server.uri())
-            .timeout(Duration::from_mins(1))
+            .timeout(Duration::from_secs(20))
             .max_attempts(10)
             .send()
             .await
@@ -2543,7 +2639,8 @@ mod pin_tests {
         drop(tls.shutdown().await);
     }
 
-    async fn tls_server() -> anyhow::Result<(String, Fingerprint)> {
+    async fn tls_server()
+    -> anyhow::Result<(String, Fingerprint, Arc<std::sync::atomic::AtomicUsize>)> {
         let (der, signing_key) = pki::self_signed_cert(vec!["localhost".into()])?;
         let fp = Fingerprint::of_der(&der);
         let key = rustls::pki_types::PrivateKeyDer::Pkcs8(
@@ -2555,17 +2652,20 @@ mod pin_tests {
         let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(cfg));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
+        let accepts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = Arc::clone(&accepts);
         tokio::spawn(async move {
             while let Ok((tcp, _)) = listener.accept().await {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 tokio::spawn(answer_ok(acceptor.clone(), tcp));
             }
         });
-        Ok((format!("https://localhost:{}/", addr.port()), fp))
+        Ok((format!("https://localhost:{}/", addr.port()), fp, accepts))
     }
 
     #[tokio::test]
     async fn matching_pin_connects_to_self_signed_server() -> anyhow::Result<()> {
-        let (url, fp) = tls_server().await?;
+        let (url, fp, _) = tls_server().await?;
         let resp = Client::new().get(&url).pin(fp).send_bytes().await?;
         assert_eq!(resp.body, b"ok");
         Ok(())
@@ -2573,7 +2673,7 @@ mod pin_tests {
 
     #[tokio::test]
     async fn wrong_pin_is_classified_as_pin_mismatch_not_connect() -> anyhow::Result<()> {
-        let (url, _) = tls_server().await?;
+        let (url, _, _) = tls_server().await?;
         let wrong = Fingerprint::parse(&"00".repeat(32))?;
         let err = Client::new()
             .get(&url)
@@ -2584,6 +2684,40 @@ mod pin_tests {
             .unwrap_err();
         assert!(err.is_pin_mismatch() && !err.is_connect(), "got: {err:?}");
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn cert_failure_is_attempted_once_by_both_clients() -> anyhow::Result<()> {
+        let (url, _, accepts) = tls_server().await?;
+        let err = Client::new().get(&url).send_bytes().await.unwrap_err();
+        assert!(err.is_connect(), "got: {err:?}");
+        assert_eq!(accepts.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let upstream = upstream_api_client(UpstreamApi {
+            headers: reqwest::header::HeaderMap::new(),
+            tls: Tls::Verify,
+            timeout: Duration::from_secs(5),
+            cookie_store: false,
+        })?;
+        let err = upstream.get(&url).send().await.unwrap_err();
+        assert!(!transient_error(&err), "got: {err:?}");
+        assert_eq!(accepts.load(std::sync::atomic::Ordering::SeqCst), 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn refused_connection_is_transient() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        tls::ensure_crypto_provider();
+        let err = reqwest_builder()
+            .build()
+            .unwrap()
+            .get(format!("http://{addr}/"))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(transient_error(&err), "got: {err:?}");
     }
 
     #[tokio::test]

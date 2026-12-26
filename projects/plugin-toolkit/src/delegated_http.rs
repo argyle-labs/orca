@@ -30,6 +30,7 @@ pub mod reqwest {
         Timeout,
         Connect,
         BodyTooLarge,
+        EnvelopeTooLarge,
     }
     impl Error {
         pub fn new(message: impl Into<String>) -> Self {
@@ -69,10 +70,10 @@ pub mod reqwest {
     }
     impl std::error::Error for Error {
         fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-            if self.1 == Some(TransportKind::BodyTooLarge) {
-                Some(&crate::envelope::EnvelopeTooLarge)
-            } else {
-                None
+            match self.1 {
+                Some(TransportKind::BodyTooLarge) => Some(&crate::envelope::BodyTooLarge),
+                Some(TransportKind::EnvelopeTooLarge) => Some(&crate::envelope::EnvelopeTooLarge),
+                _ => None,
             }
         }
     }
@@ -977,7 +978,16 @@ pub mod api_client {
         key: &str,
     ) -> Result<Response> {
         request.max_body_bytes = u64::try_from(crate::envelope::MAX_ENVELOPE_BYTES).ok();
-        let resp = client.perform(request)?;
+        let resp = client.perform(request).map_err(|e| {
+            if e.1 == Some(super::reqwest::TransportKind::BodyTooLarge) {
+                super::reqwest::Error(
+                    crate::envelope::EnvelopeTooLarge.to_string(),
+                    Some(super::reqwest::TransportKind::EnvelopeTooLarge),
+                )
+            } else {
+                e
+            }
+        })?;
         let (status, mut headers, body) = resp.into_parts_pub();
         let is_json = headers
             .get(super::header::CONTENT_TYPE)
@@ -1043,30 +1053,47 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn envelope_exec_caps_the_body_and_types_the_overflow() {
-        let client = super::reqwest::Client::new();
-        let req = client.get("http://x/").build().unwrap();
-        let err = crate::capsink::with_cap_sink(
-            Box::new(|_: &str, json: &str| {
+    fn over_cap_error(
+        expected_cap: Option<u64>,
+        exec: impl FnOnce() -> super::reqwest::Result<super::reqwest::Response>,
+    ) -> super::reqwest::Error {
+        crate::capsink::with_cap_sink(
+            Box::new(move |_: &str, json: &str| {
                 let sent: crate::abi::HttpRequest = serde_json::from_str(json).unwrap();
-                assert_eq!(
-                    sent.max_body_bytes,
-                    u64::try_from(crate::envelope::MAX_ENVELOPE_BYTES).ok()
-                );
+                assert_eq!(sent.max_body_bytes, expected_cap);
                 let marker = crate::capsink::ERROR_KIND_MARKER;
                 Err(format!(
                     "{marker}{}{marker}response body exceeded",
                     plugin_proto::HTTP_BODY_TOO_LARGE
                 ))
             }),
-            || super::api_client::exec_peeled(&client, req, "data"),
+            exec,
         )
-        .unwrap_err();
-        assert!(
-            std::error::Error::source(&err)
-                .is_some_and(<dyn std::error::Error>::is::<crate::envelope::EnvelopeTooLarge>)
+        .unwrap_err()
+    }
+
+    fn source_is<T: std::error::Error + 'static>(err: &super::reqwest::Error) -> bool {
+        std::error::Error::source(err).is_some_and(<dyn std::error::Error>::is::<T>)
+    }
+
+    #[test]
+    fn envelope_exec_caps_the_body_and_types_the_overflow() {
+        let client = super::reqwest::Client::new();
+        let req = client.get("http://x/").build().unwrap();
+        let err = over_cap_error(
+            u64::try_from(crate::envelope::MAX_ENVELOPE_BYTES).ok(),
+            || super::api_client::exec_peeled(&client, req, "data"),
         );
+        assert!(source_is::<crate::envelope::EnvelopeTooLarge>(&err));
+    }
+
+    #[test]
+    fn plain_body_cap_overflow_is_not_an_envelope_overflow() {
+        let client = super::reqwest::Client::new();
+        let req = client.get("http://x/").max_body(8).build().unwrap();
+        let err = over_cap_error(Some(8), || client.perform(req));
+        assert!(!source_is::<crate::envelope::EnvelopeTooLarge>(&err));
+        assert!(source_is::<crate::envelope::BodyTooLarge>(&err));
     }
 
     #[test]

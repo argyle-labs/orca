@@ -56,27 +56,28 @@ pub struct PinMismatch {
 }
 
 impl PinMismatch {
-    /// `io::Error::source` skips its wrapped error, so the TLS layer's rustls
-    /// error is reached through `get_ref`.
     pub fn find<'a>(e: &'a (dyn std::error::Error + 'static)) -> Option<&'a Self> {
-        let mut cur = Some(e);
-        while let Some(err) = cur {
-            if let Some(rustls::Error::InvalidCertificate(rustls::CertificateError::Other(other))) =
-                err.downcast_ref::<rustls::Error>()
-                && let Some(m) = other.0.downcast_ref::<Self>()
-            {
-                return Some(m);
+        error_chain(e).find_map(|err| match err.downcast_ref::<rustls::Error>() {
+            Some(rustls::Error::InvalidCertificate(rustls::CertificateError::Other(other))) => {
+                other.0.downcast_ref::<Self>()
             }
-            cur = err.downcast_ref::<std::io::Error>().map_or_else(
-                || err.source(),
-                |io| {
-                    io.get_ref()
-                        .map(|inner| -> &(dyn std::error::Error + 'static) { inner })
-                },
-            );
-        }
-        None
+            _ => None,
+        })
     }
+}
+
+pub(crate) fn error_chain<'a>(
+    e: &'a (dyn std::error::Error + 'static),
+) -> impl Iterator<Item = &'a (dyn std::error::Error + 'static)> {
+    std::iter::successors(Some(e), |err| {
+        err.downcast_ref::<std::io::Error>().map_or_else(
+            || err.source(),
+            |io| {
+                io.get_ref()
+                    .map(|inner| -> &(dyn std::error::Error + 'static) { inner })
+            },
+        )
+    })
 }
 
 /// Accepts the one certificate whose SHA-256 matches the pin, ignoring CA chain

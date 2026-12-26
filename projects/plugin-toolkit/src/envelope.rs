@@ -7,6 +7,10 @@ pub const MAX_ENVELOPE_BYTES: usize = 64 * 1024 * 1024;
 #[error("response body exceeds the {MAX_ENVELOPE_BYTES}-byte envelope cap")]
 pub struct EnvelopeTooLarge;
 
+#[derive(Debug, Clone, Copy, thiserror::Error)]
+#[error("response body exceeds the request's size cap")]
+pub struct BodyTooLarge;
+
 pub(crate) fn peel_envelope(body: &[u8], key: &str) -> Option<Vec<u8>> {
     serde_json::from_slice::<HashMap<String, Box<RawValue>>>(body)
         .ok()

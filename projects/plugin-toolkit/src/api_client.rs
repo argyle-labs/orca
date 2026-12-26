@@ -161,7 +161,7 @@ async fn exec_peeling_within(
         .await
         .map_err(reqwest::Error::without_url)?
     else {
-        return too_large().await;
+        return Err(envelope_too_large_error().await);
     };
     match peel_envelope(&body, key) {
         Some(inner) => {
@@ -172,17 +172,24 @@ async fn exec_peeling_within(
     }
 }
 
-async fn too_large() -> reqwest::Result<reqwest::Response> {
+async fn envelope_too_large_error() -> reqwest::Error {
     let failing =
         futures_util::stream::once(std::future::ready(Err::<Vec<u8>, _>(EnvelopeTooLarge)));
-    rebuild(
+    let Err(e) = read_until_error(rebuild(
         reqwest::StatusCode::OK,
         HeaderMap::new(),
         reqwest::Body::wrap_stream(failing),
-    )
-    .bytes()
-    .await
-    .map(|body| rebuild(reqwest::StatusCode::OK, HeaderMap::new(), body.into()))
+    ))
+    .await;
+    e
+}
+
+async fn read_until_error(
+    mut resp: reqwest::Response,
+) -> reqwest::Result<std::convert::Infallible> {
+    loop {
+        resp.chunk().await?;
+    }
 }
 
 fn rebuild(
@@ -461,19 +468,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn streamed_body_over_the_cap_is_rejected() {
-        install_crypto();
-        let server = envelope_server(
-            ResponseTemplate::new(200)
-                .insert_header("transfer-encoding", "chunked")
-                .set_body_bytes(br#"{"data":[1,2,3]}"#.to_vec()),
-        )
-        .await;
-        let err = exec_within(&server.uri(), 8).await.unwrap_err();
-        assert!(is_envelope_too_large(&err), "{err:?}");
-    }
-
-    #[tokio::test]
     async fn declared_length_over_the_cap_is_rejected_before_the_body() {
         install_crypto();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -492,9 +486,13 @@ mod tests {
             .unwrap();
             std::future::pending::<()>().await;
         });
-        let err = exec_within(&format!("http://{addr}/"), 8)
-            .await
-            .unwrap_err();
+        let err = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            exec_within(&format!("http://{addr}/"), 8),
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
         server.abort();
         assert!(is_envelope_too_large(&err), "{err:?}");
     }

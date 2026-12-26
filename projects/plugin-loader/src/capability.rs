@@ -989,11 +989,15 @@ mod tests {
     #[test]
     fn http_request_over_default_cap_fails() {
         let url = oneshot_http(oversized_response(9 * 1024 * 1024));
-        let err = handle_cap_full("http.request", json!({"method": "GET", "url": url}), "p")
-            .unwrap_err()
-            .to_string();
+        let err =
+            handle_cap_full("http.request", json!({"method": "GET", "url": url}), "p").unwrap_err();
+        let http = err
+            .downcast_ref::<HttpCapError>()
+            .expect("typed http error");
+        assert_eq!(http.kind, Some(plugin_proto::HTTP_BODY_TOO_LARGE));
         assert!(
-            err.contains(&format!("exceeded {} bytes", 8 * 1024 * 1024)),
+            err.to_string()
+                .contains(&format!("exceeded {} bytes", 8 * 1024 * 1024)),
             "got: {err}"
         );
     }

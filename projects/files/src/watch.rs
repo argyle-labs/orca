@@ -83,23 +83,37 @@ mod tests {
     use std::time::Duration;
     use tempfile::tempdir;
 
+    async fn write_until_observed(
+        file: &Path,
+        rx: &mut mpsc::Receiver<WatchEvent>,
+    ) -> Option<WatchEvent> {
+        loop {
+            std::fs::write(file, "hi").unwrap();
+            if let Ok(ev) = tokio::time::timeout(Duration::from_millis(200), rx.recv()).await {
+                return ev;
+            }
+        }
+    }
+
     #[tokio::test]
     async fn watch_emits_create_event() {
         let dir = tempdir().unwrap();
-        let (_w, mut rx) = watch_anyhow(dir.path(), true, 16).unwrap();
-        // Give notify's backend a moment to subscribe before we generate
-        // events. Without this the create can race ahead of the watcher.
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        std::fs::write(dir.path().join("a.txt"), "hi").unwrap();
-        let ev = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        let root = dir.path().canonicalize().unwrap();
+        let (_w, mut rx) = watch_anyhow(&root, true, 16).unwrap();
+        let file = root.join("a.txt");
+        let ev = tokio::time::timeout(Duration::from_secs(5), write_until_observed(&file, &mut rx))
             .await
-            .expect("no event in 2s")
+            .expect("no event in 5s")
             .expect("channel closed");
         assert!(
             matches!(ev.kind, WatchEventKind::Created | WatchEventKind::Modified),
             "got {:?}",
             ev.kind
         );
-        assert!(!ev.paths.is_empty());
+        assert!(
+            ev.paths.iter().any(|p| p.starts_with(&root)),
+            "{:?}",
+            ev.paths
+        );
     }
 }
