@@ -175,21 +175,17 @@ async fn exec_peeling_within(
 async fn envelope_too_large_error() -> reqwest::Error {
     let failing =
         futures_util::stream::once(std::future::ready(Err::<Vec<u8>, _>(EnvelopeTooLarge)));
-    let Err(e) = read_until_error(rebuild(
+    let Err(e) = rebuild(
         reqwest::StatusCode::OK,
         HeaderMap::new(),
         reqwest::Body::wrap_stream(failing),
-    ))
-    .await;
+    )
+    .bytes()
+    .await
+    else {
+        return std::future::pending().await;
+    };
     e
-}
-
-async fn read_until_error(
-    mut resp: reqwest::Response,
-) -> reqwest::Result<std::convert::Infallible> {
-    loop {
-        resp.chunk().await?;
-    }
 }
 
 fn rebuild(

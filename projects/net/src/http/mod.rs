@@ -341,9 +341,23 @@ const fn transient_status(status: u16) -> bool {
 
 fn transient_error(e: &(dyn std::error::Error + 'static)) -> bool {
     !crate::tls_pin::error_chain(e).any(<dyn std::error::Error>::is::<rustls::Error>)
-        && crate::tls_pin::error_chain(e)
-            .filter_map(<dyn std::error::Error>::downcast_ref::<reqwest::Error>)
-            .any(|r| r.is_connect() || r.is_timeout())
+        && crate::tls_pin::error_chain(e).any(|err| {
+            dropped_connection(err)
+                || err
+                    .downcast_ref::<reqwest::Error>()
+                    .is_some_and(|r| r.is_connect() || r.is_timeout())
+        })
+}
+
+fn dropped_connection(err: &(dyn std::error::Error + 'static)) -> bool {
+    err.downcast_ref::<hyper::Error>()
+        .is_some_and(hyper::Error::is_incomplete_message)
+        || err.downcast_ref::<std::io::Error>().is_some_and(|io| {
+            matches!(
+                io.kind(),
+                std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe
+            )
+        })
 }
 
 struct AnyHost;
@@ -1701,6 +1715,54 @@ mod tests {
         assert_eq!(delays_before_success(503, "86400").await, [MAX_RETRY_AFTER]);
     }
 
+    #[tokio::test]
+    async fn refused_connection_is_transient() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        tls::ensure_crypto_provider();
+        let err = reqwest_builder()
+            .build()
+            .unwrap()
+            .get(format!("http://{addr}/"))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(transient_error(&err), "got: {err:?}");
+    }
+
+    #[tokio::test]
+    async fn dropped_connection_is_retried_by_the_upstream_client() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accepts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = Arc::clone(&accepts);
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut buf = [0u8; 1024];
+                drop(tokio::io::AsyncReadExt::read(&mut sock, &mut buf).await);
+            }
+        });
+        let upstream = upstream_api_client(UpstreamApi {
+            headers: reqwest::header::HeaderMap::new(),
+            tls: Tls::Verify,
+            timeout: Duration::from_secs(5),
+            cookie_store: false,
+        })
+        .unwrap();
+        let err = upstream
+            .get(format!("http://{addr}/"))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(transient_error(&err), "got: {err:?}");
+        assert_eq!(
+            accepts.load(std::sync::atomic::Ordering::SeqCst),
+            usize::try_from(DEFAULT_MAX_ATTEMPTS).unwrap()
+        );
+    }
+
     async fn raw_server(response: &'static [u8]) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -1717,17 +1779,13 @@ mod tests {
     async fn read_raw(response: &'static [u8], limit: usize) -> Option<Vec<u8>> {
         tls::ensure_crypto_provider();
         let url = raw_server(response).await;
-        let resp = reqwest_builder()
-            .build()
-            .unwrap()
-            .get(url)
-            .send()
-            .await
-            .unwrap();
-        tokio::time::timeout(Duration::from_secs(2), read_within(resp, limit))
-            .await
-            .unwrap()
-            .unwrap()
+        let client = reqwest_builder().build().unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            read_within(client.get(url).send().await.unwrap(), limit).await
+        })
+        .await
+        .unwrap()
+        .unwrap()
     }
 
     #[tokio::test]
@@ -1831,7 +1889,7 @@ mod tests {
         };
         let err = client
             .get(server.uri())
-            .timeout(Duration::from_secs(20))
+            .timeout(MAX_RETRY_AFTER / 2)
             .max_attempts(10)
             .send()
             .await
@@ -2702,22 +2760,6 @@ mod pin_tests {
         assert!(!transient_error(&err), "got: {err:?}");
         assert_eq!(accepts.load(std::sync::atomic::Ordering::SeqCst), 2);
         Ok(())
-    }
-
-    #[tokio::test]
-    async fn refused_connection_is_transient() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        drop(listener);
-        tls::ensure_crypto_provider();
-        let err = reqwest_builder()
-            .build()
-            .unwrap()
-            .get(format!("http://{addr}/"))
-            .send()
-            .await
-            .unwrap_err();
-        assert!(transient_error(&err), "got: {err:?}");
     }
 
     #[tokio::test]

@@ -4600,6 +4600,7 @@ version = "0.2.1-rc.21"
 dependencies = [
  "anyhow",
  "futures-util",
+ "hyper",
  "orca-pki",
  "orca-scrub",
  "orca-tls",

@@ -22,6 +22,7 @@ rand = { workspace = true }
 tokio = { workspace = true, features = ["rt", "net", "sync", "time", "macros", "io-util"] }
 reqwest = { workspace = true, features = ["cookies"] }
 futures-util = { workspace = true }
+hyper = { workspace = true }
 rustls = { workspace = true }
 tokio-rustls = { workspace = true }
 
