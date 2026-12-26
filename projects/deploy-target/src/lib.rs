@@ -16,12 +16,11 @@
 use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 use thiserror::Error;
+use utils::id::Id;
 use utils::op_wire::{decode_args, encode_reply, op_failed};
-use uuid::Uuid;
 
 /// Typed, per-runtime provisioning profile a deploy target carries — the
 /// placement + sizing "where/how", orthogonal to a [`WorkloadSpec`]'s "what".
@@ -210,8 +209,7 @@ pub struct TargetId {
     description = "A deploy target as registered with orca: its composite [`TargetId`], the endpoint it reaches, and the capabilities it advertises. This is the row `deploy.list` surfaces and the topology aggregator turns into a node."
 )]
 pub struct Target {
-    #[serde(default)]
-    pub uuid: Uuid,
+    pub uuid: Id,
     #[schemars(
         description = "Composite identity — `(host, runtime, kind)`, the three independent axes."
     )]
@@ -1175,6 +1173,8 @@ pub enum DeployError {
     NotFound(String),
     #[error("{0}")]
     Other(String),
+    #[error("id {uuid} is already bound to deploy target `{bound_to}`")]
+    IdTaken { uuid: Id, bound_to: String },
 }
 
 // ── Target trait ──────────────────────────────────────────────────────────
@@ -1196,18 +1196,6 @@ pub trait DeployTarget: Send + Sync {
             host: self.host().to_owned(),
             runtime: self.runtime(),
             kind: self.kind(),
-        }
-    }
-
-    /// Target descriptor for `deploy.list` / topology.
-    fn target(&self) -> Target {
-        Target {
-            uuid: self.id().uuid(),
-            id: self.id(),
-            endpoint: self.endpoint(),
-            capabilities: self.capabilities(),
-            provisioning: self.provisioning(),
-            data_roots: self.data_roots(),
         }
     }
 
@@ -1293,49 +1281,11 @@ pub fn normalize_host(host: &str) -> String {
     host.trim().trim_end_matches('.').to_ascii_lowercase()
 }
 
-pub type TargetIdResolver = dyn Fn(&str) -> Option<Uuid> + Send + Sync;
-
-static TARGET_ID_RESOLVER: RwLock<Option<Arc<TargetIdResolver>>> = RwLock::new(None);
-
-static TARGET_UUIDS: LazyLock<RwLock<HashMap<String, Uuid>>> =
-    LazyLock::new(|| RwLock::new(HashMap::new()));
-
-pub fn set_target_id_resolver(resolver: Arc<TargetIdResolver>) {
-    *TARGET_ID_RESOLVER
-        .write()
-        .unwrap_or_else(PoisonError::into_inner) = Some(resolver);
-}
-
 impl TargetId {
     #[must_use]
     pub fn canonical_key(&self) -> String {
         let host = normalize_host(&self.host);
         format!("{host}/{}/{}", self.runtime.as_str(), self.kind.as_str())
-    }
-
-    #[must_use]
-    pub fn uuid(&self) -> Uuid {
-        let key = self.canonical_key();
-        let known = TARGET_UUIDS
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&key)
-            .copied();
-        if let Some(known) = known {
-            return known;
-        }
-        let store = TARGET_ID_RESOLVER
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        let minted = store
-            .and_then(|resolve| resolve(&key))
-            .unwrap_or_else(Uuid::now_v7);
-        *TARGET_UUIDS
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .entry(key)
-            .or_insert(minted)
     }
 
     /// A human-readable rendering of the triple for logs/errors ONLY. This is a
@@ -1352,18 +1302,43 @@ impl TargetId {
 
 // ── Process-global registry ─────────────────────────────────────────────────
 
-type Entry = (Uuid, Arc<dyn DeployTarget>);
+struct Entry {
+    uuid: Id,
+    key: String,
+    host: String,
+    target: Arc<dyn DeployTarget>,
+}
 
 static GLOBAL: LazyLock<RwLock<Vec<Entry>>> = LazyLock::new(|| RwLock::new(Vec::new()));
 
-pub fn register_target(target: Arc<dyn DeployTarget>) {
+#[cfg(feature = "in-process")]
+pub fn register_target(uuid: Id, target: Arc<dyn DeployTarget>) -> Result<(), DeployError> {
+    let id = target.id();
+    let entry = Entry {
+        uuid,
+        key: id.canonical_key(),
+        host: normalize_host(&id.host),
+        target,
+    };
     let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
-    let uuid = target.id().uuid();
-    if let Some(slot) = g.iter_mut().find(|(u, _)| *u == uuid) {
-        slot.1 = target;
-    } else {
-        g.push((uuid, target));
+    if let Some(bound) = g
+        .iter()
+        .find(|e| e.uuid == entry.uuid && e.key != entry.key)
+    {
+        let refused = DeployError::IdTaken {
+            uuid: entry.uuid.clone(),
+            bound_to: bound.key.clone(),
+        };
+        drop(g);
+        return Err(refused);
     }
+    if let Some(slot) = g.iter_mut().find(|e| e.key == entry.key) {
+        *slot = entry;
+    } else {
+        g.push(entry);
+    }
+    drop(g);
+    Ok(())
 }
 
 /// Snapshot of every registered target. Consumers iterate this rather than
@@ -1373,34 +1348,37 @@ pub fn targets() -> Vec<Arc<dyn DeployTarget>> {
         .read()
         .unwrap_or_else(PoisonError::into_inner)
         .iter()
-        .map(|(_, t)| Arc::clone(t))
+        .map(|e| Arc::clone(&e.target))
         .collect()
 }
 
-pub fn entries() -> Vec<(Uuid, Arc<dyn DeployTarget>)> {
-    GLOBAL
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
-}
-
-pub fn target(uuid: &Uuid) -> Option<Arc<dyn DeployTarget>> {
+pub fn entries() -> Vec<(Id, Arc<dyn DeployTarget>)> {
     GLOBAL
         .read()
         .unwrap_or_else(PoisonError::into_inner)
         .iter()
-        .find(|(u, _)| u == uuid)
-        .map(|(_, t)| Arc::clone(t))
+        .map(|e| (e.uuid.clone(), Arc::clone(&e.target)))
+        .collect()
+}
+
+pub fn target(uuid: &Id) -> Option<Arc<dyn DeployTarget>> {
+    GLOBAL
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .find(|e| e.uuid == *uuid)
+        .map(|e| Arc::clone(&e.target))
 }
 
 /// Look up a single target by its composite identity.
 pub fn target_by_triple(id: &TargetId) -> Option<Arc<dyn DeployTarget>> {
+    let key = id.canonical_key();
     GLOBAL
         .read()
         .unwrap_or_else(PoisonError::into_inner)
         .iter()
-        .find(|(u, _)| *u == id.uuid())
-        .map(|(_, t)| Arc::clone(t))
+        .find(|e| e.key == key)
+        .map(|e| Arc::clone(&e.target))
 }
 
 #[must_use]
@@ -1413,23 +1391,30 @@ pub fn target_key(id: &TargetId) -> String {
 pub fn descriptors() -> Vec<Target> {
     entries()
         .into_iter()
-        .map(|(uuid, t)| Target { uuid, ..t.target() })
+        .map(|(uuid, t)| Target {
+            uuid,
+            id: t.id(),
+            endpoint: t.endpoint(),
+            capabilities: t.capabilities(),
+            provisioning: t.provisioning(),
+            data_roots: t.data_roots(),
+        })
         .collect()
 }
 
 pub fn deregister_target(id: &TargetId) -> bool {
+    let key = id.canonical_key();
     let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
-    let uuid = id.uuid();
-    g.retain(|(u, _)| *u != uuid);
+    g.retain(|e| e.key != key);
     before != g.len()
 }
 
 pub fn deregister_host(host: &str) -> usize {
+    let host = normalize_host(host);
     let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
-    let host = normalize_host(host);
-    g.retain(|(_, t)| normalize_host(t.host()) != host);
+    g.retain(|e| e.host != host);
     before - g.len()
 }
 
@@ -1458,25 +1443,46 @@ pub struct BackendSpec<'a> {
 }
 
 #[cfg(feature = "in-process")]
-pub fn register_from_def(spec: BackendSpec<'_>, invoke: InvokeThunk) -> Result<(), DeployError> {
-    let runtime = parse_runtime(spec.runtime)?;
-    let kind = parse_kind(spec.kind)?;
+impl BackendSpec<'_> {
+    pub fn target_id(&self) -> Result<TargetId, DeployError> {
+        parse_target_id(&self.host, self.runtime, self.kind)
+    }
+}
+
+#[cfg(feature = "in-process")]
+pub fn parse_target_id(host: &str, runtime: &str, kind: &str) -> Result<TargetId, DeployError> {
+    Ok(TargetId {
+        host: host.to_owned(),
+        runtime: parse_runtime(runtime)?,
+        kind: parse_kind(kind)?,
+    })
+}
+
+#[cfg(feature = "in-process")]
+pub fn register_from_def(
+    uuid: Id,
+    spec: BackendSpec<'_>,
+    invoke: InvokeThunk,
+) -> Result<(), DeployError> {
+    let TargetId { runtime, kind, .. } = spec.target_id()?;
     let capabilities = spec
         .capabilities
         .iter()
         .map(|c| parse_capability(c))
         .collect::<Result<Vec<_>, _>>()?;
-    register_target(Arc::new(DeployProxy {
-        host: spec.host,
-        runtime,
-        kind,
-        endpoint: spec.endpoint,
-        capabilities,
-        provisioning: spec.provisioning,
-        data_roots: spec.data_roots,
-        invoke,
-    }));
-    Ok(())
+    register_target(
+        uuid,
+        Arc::new(DeployProxy {
+            host: spec.host,
+            runtime,
+            kind,
+            endpoint: spec.endpoint,
+            capabilities,
+            provisioning: spec.provisioning,
+            data_roots: spec.data_roots,
+            invoke,
+        }),
+    )
 }
 
 // Parse helpers exist only to validate a loaded plugin's `BackendDef` strings in
@@ -1779,9 +1785,13 @@ mod tests {
     fn register_and_snapshot_round_trip() {
         let id = pve_lxc_id();
         deregister_target(&id);
-        register_target(Arc::new(FakeProxmox {
-            host: "host-b".into(),
-        }));
+        register_target(
+            Id::mint(),
+            Arc::new(FakeProxmox {
+                host: "host-b".into(),
+            }),
+        )
+        .unwrap();
         let found = target_by_triple(&id).expect("registered target is retrievable");
         assert_eq!(found.runtime(), Runtime::Lxc);
         assert_eq!(found.kind(), TargetKind::Proxmox);
@@ -1796,9 +1806,13 @@ mod tests {
         assert_eq!(row.endpoint, "proxmox:pve/lxc");
 
         // Re-register same triple replaces rather than duplicates.
-        register_target(Arc::new(FakeProxmox {
-            host: "host-b".into(),
-        }));
+        register_target(
+            Id::mint(),
+            Arc::new(FakeProxmox {
+                host: "host-b".into(),
+            }),
+        )
+        .unwrap();
         assert_eq!(descriptors().iter().filter(|t| t.id == id).count(), 1);
 
         assert!(deregister_target(&id));
@@ -1806,54 +1820,79 @@ mod tests {
     }
 
     #[test]
-    fn uuid_is_stable_and_resolves_the_target() {
-        let id = TargetId {
-            host: "host-uuid".into(),
+    fn an_id_bound_to_one_target_is_refused_for_another() {
+        let uuid = Id::mint();
+        let first = TargetId {
+            host: "host-bound-a".into(),
             ..pve_lxc_id()
         };
-        assert_eq!(id.uuid(), id.uuid());
-        let shouty = TargetId {
-            host: "HOST-UUID.".into(),
+        let second = TargetId {
+            host: "host-bound-b".into(),
             ..pve_lxc_id()
         };
-        assert_eq!(shouty.uuid(), id.uuid());
-        assert_eq!(id.canonical_key(), "host-uuid/lxc/proxmox");
-        assert_eq!(id.uuid().get_version_num(), 7);
-        let other = TargetId {
-            host: "host-c".into(),
-            ..pve_lxc_id()
-        };
-        assert_ne!(id.uuid(), other.uuid());
-
-        deregister_target(&id);
-        register_target(Arc::new(FakeProxmox {
-            host: "host-uuid".into(),
-        }));
-        let found = target(&id.uuid()).expect("lookup by uuid");
-        assert_eq!(found.id(), id);
-        let row = descriptors().into_iter().find(|t| t.id == id).unwrap();
-        assert_eq!(row.uuid, id.uuid());
-        deregister_target(&id);
-        assert!(target(&id.uuid()).is_none());
+        register_target(
+            uuid.clone(),
+            Arc::new(FakeProxmox {
+                host: "host-bound-a".into(),
+            }),
+        )
+        .unwrap();
+        let err = register_target(
+            uuid.clone(),
+            Arc::new(FakeProxmox {
+                host: "host-bound-b".into(),
+            }),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&err, DeployError::IdTaken { uuid: taken, bound_to }
+                if *taken == uuid && bound_to == "host-bound-a/lxc/proxmox"),
+            "{err}"
+        );
+        assert!(target_by_triple(&second).is_none());
+        register_target(
+            uuid.clone(),
+            Arc::new(FakeProxmox {
+                host: "HOST-BOUND-A.".into(),
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            target(&uuid).map(|t| t.id().canonical_key()),
+            Some(first.canonical_key())
+        );
+        assert!(deregister_target(&first));
     }
 
     #[test]
-    fn uuid_comes_from_the_installed_resolver() {
-        let stored = Uuid::now_v7();
-        set_target_id_resolver(Arc::new(move |key: &str| {
-            (key == "host-resolved/lxc/proxmox").then_some(stored)
-        }));
+    fn the_host_supplied_uuid_resolves_the_target() {
         let id = TargetId {
-            host: "Host-Resolved".into(),
+            host: "host-uuid".into(),
             ..pve_lxc_id()
         };
-        assert_eq!(id.uuid(), stored);
-        let unresolved = TargetId {
-            host: "host-unresolved".into(),
-            ..pve_lxc_id()
-        };
-        assert_eq!(unresolved.uuid().get_version_num(), 7);
-        assert_eq!(unresolved.uuid(), unresolved.uuid());
+        assert_eq!(
+            TargetId {
+                host: "HOST-UUID.".into(),
+                ..pve_lxc_id()
+            }
+            .canonical_key(),
+            "host-uuid/lxc/proxmox"
+        );
+        let uuid = Id::mint();
+        deregister_target(&id);
+        register_target(
+            uuid.clone(),
+            Arc::new(FakeProxmox {
+                host: "host-uuid".into(),
+            }),
+        )
+        .unwrap();
+        let found = target(&uuid).expect("lookup by uuid");
+        assert_eq!(found.id(), id);
+        let row = descriptors().into_iter().find(|t| t.id == id).unwrap();
+        assert_eq!(row.uuid, uuid);
+        deregister_target(&id);
+        assert!(target(&uuid).is_none());
     }
 
     #[test]
@@ -1862,9 +1901,13 @@ mod tests {
             host: "spell-host".into(),
             ..pve_lxc_id()
         };
-        register_target(Arc::new(FakeProxmox {
-            host: "spell-host".into(),
-        }));
+        register_target(
+            Id::mint(),
+            Arc::new(FakeProxmox {
+                host: "spell-host".into(),
+            }),
+        )
+        .unwrap();
         let variant = TargetId {
             host: "Spell-Host.".into(),
             ..pve_lxc_id()
@@ -1875,11 +1918,15 @@ mod tests {
             ..pve_lxc_id()
         }));
         assert!(deregister_target(&variant));
-        register_target(Arc::new(FakeProxmox {
-            host: "spell-host".into(),
-        }));
+        register_target(
+            Id::mint(),
+            Arc::new(FakeProxmox {
+                host: "spell-host".into(),
+            }),
+        )
+        .unwrap();
         assert_eq!(deregister_host("SPELL-HOST."), 1);
-        assert!(target(&id.uuid()).is_none());
+        assert!(target_by_triple(&id).is_none());
     }
 
     #[test]

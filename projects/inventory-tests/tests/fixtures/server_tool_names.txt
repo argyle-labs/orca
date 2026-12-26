@@ -242,9 +242,6 @@ system.topology
 system.uninstall
 system.update
 system.update.status
-unit.identity.create
-unit.identity.delete
 unit.identity.detail
 unit.identity.list
-unit.identity.update
 web.update

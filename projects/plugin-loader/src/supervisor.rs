@@ -2145,6 +2145,7 @@ mod tests {
                     tools: std::collections::HashMap::new(),
                     domain_backends: Vec::new(),
                     backend_defs: Vec::new(),
+                    deploy_target_ids: crate::DeployTargetIds::new(),
                     surfaces: Vec::new(),
                     tool_policies: Vec::new(),
                     surface_tools: Vec::new(),

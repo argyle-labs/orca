@@ -3780,12 +3780,12 @@ name = "orca-acquisition"
 version = "0.2.1-rc.21"
 dependencies = [
  "orca-contract",
+ "orca-utils",
  "schemars 1.2.1",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "url",
- "uuid",
 ]
 
 [[package]]
@@ -4063,7 +4063,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "uuid",
 ]
 
 [[package]]
@@ -4167,7 +4166,6 @@ dependencies = [
  "tokio",
  "tower",
  "tracing",
- "uuid",
 ]
 
 [[package]]
@@ -4260,6 +4258,7 @@ dependencies = [
  "anyhow",
  "clap",
  "orca-contract",
+ "orca-db",
  "orca-derive",
  "orca-derive-tool",
  "orca-dispatch",
@@ -4270,6 +4269,8 @@ dependencies = [
  "orca-workspace-hack",
  "schemars 1.2.1",
  "serde",
+ "serde_json",
+ "tempfile",
  "tracing",
 ]
 
@@ -4456,7 +4457,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
- "uuid",
 ]
 
 [[package]]
@@ -4544,6 +4544,7 @@ dependencies = [
  "orca-contract",
  "orca-db",
  "orca-dispatch",
+ "orca-identities",
  "orca-openapi",
  "orca-plugin-proto",
  "orca-plugin-toolkit",
@@ -4724,7 +4725,6 @@ dependencies = [
  "tokio",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
- "uuid",
 ]
 
 [[package]]
@@ -4914,7 +4914,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
- "uuid",
  "wiremock",
 ]
 
@@ -5041,6 +5040,7 @@ dependencies = [
  "orca-containers",
  "orca-contract",
  "orca-db",
+ "orca-deploy-target",
  "orca-derive",
  "orca-derive-tool",
  "orca-dispatch",
@@ -5241,7 +5241,6 @@ dependencies = [
  "rustix",
  "rustls",
  "rustls-webpki",
- "schemars 1.2.1",
  "semver",
  "serde",
  "serde_core",
@@ -6635,7 +6634,6 @@ dependencies = [
  "schemars_derive 1.2.1",
  "serde",
  "serde_json",
- "uuid",
 ]
 
 [[package]]

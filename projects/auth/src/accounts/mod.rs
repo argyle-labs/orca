@@ -254,7 +254,7 @@ async fn create(args: AccountCreateArgs) -> Result<Account> {
     ensure_provider_serves(&args.provider, args.kind).await?;
     let now = now();
     let mut account = Account {
-        id: utils::id::new().parse()?,
+        id: Id::mint(),
         unit_id: args.unit_id,
         name: name.to_string(),
         kind: args.kind,

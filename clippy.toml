@@ -69,6 +69,10 @@ disallowed-methods = [
     { path = "uuid::Builder::from_fields_le", reason = "ids are UUIDv7 only; mint with Uuid::now_v7" },
     { path = "uuid::Builder::from_u128", reason = "ids are UUIDv7 only; mint with Uuid::now_v7" },
     { path = "uuid::Builder::from_u128_le", reason = "ids are UUIDv7 only; mint with Uuid::now_v7" },
+    { path = "uuid::Builder::with_version", reason = "ids are UUIDv7 only; mint with Uuid::now_v7" },
+    { path = "uuid::Builder::set_version", reason = "ids are UUIDv7 only; mint with Uuid::now_v7" },
+    { path = "uuid::Builder::with_variant", reason = "ids are UUIDv7 only; mint with Uuid::now_v7" },
+    { path = "uuid::Builder::set_variant", reason = "ids are UUIDv7 only; mint with Uuid::now_v7" },
     { path = "uuid::NonNilUuid::new_v1", reason = "ids are UUIDv7 only; mint with Uuid::now_v7", allow-invalid = true },
     { path = "uuid::NonNilUuid::now_v1", reason = "ids are UUIDv7 only; mint with Uuid::now_v7", allow-invalid = true },
     { path = "uuid::NonNilUuid::new_v3", reason = "ids are UUIDv7 only; mint with Uuid::now_v7", allow-invalid = true },
@@ -77,6 +81,9 @@ disallowed-methods = [
     { path = "uuid::NonNilUuid::new_v6", reason = "ids are UUIDv7 only; mint with Uuid::now_v7", allow-invalid = true },
     { path = "uuid::NonNilUuid::now_v6", reason = "ids are UUIDv7 only; mint with Uuid::now_v7", allow-invalid = true },
     { path = "uuid::NonNilUuid::new_v8", reason = "ids are UUIDv7 only; mint with Uuid::now_v7", allow-invalid = true },
+]
+disallowed-macros = [
+    { path = "uuid::uuid", reason = "ids are UUIDv7 only; a compile-time literal can be any version — mint with utils::id::Id::mint or parse with utils::id::Id" },
 ]
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true

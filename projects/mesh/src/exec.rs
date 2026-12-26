@@ -284,12 +284,25 @@ pub async fn ping(peer_id: &str) -> MeshPingOutput {
     }
 }
 
-pub fn discover() -> Result<Vec<MeshDiscoveryRowDto>> {
-    let rows = db::pool::with_pooled_or_open(pdb::list_discovery)?;
+#[derive(Debug)]
+pub struct DiscoveryReadError(anyhow::Error);
+
+impl std::fmt::Display for DiscoveryReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "read the discovered mesh candidates: {:#}", self.0)
+    }
+}
+
+impl std::error::Error for DiscoveryReadError {}
+
+pub fn discover() -> std::result::Result<Vec<MeshDiscoveryRowDto>, DiscoveryReadError> {
+    let rows =
+        db::pool::with_read_pooled_or_open(pdb::list_discovery).map_err(DiscoveryReadError)?;
     Ok(rows
         .into_iter()
         .map(|r| MeshDiscoveryRowDto {
             pubkey_fp: r.pubkey_fp,
+            candidate_id: r.candidate_id.parse().ok(),
             peer_id: r.peer_id,
             hostname: r.hostname,
             addr: r.addr,
@@ -303,7 +316,7 @@ pub fn discover() -> Result<Vec<MeshDiscoveryRowDto>> {
 }
 
 pub fn pending() -> Result<Vec<MeshPendingOfferDto>> {
-    let rows = db::pool::with_pooled_or_open(|conn| pdb::list_pending_offers(conn, "in"))?;
+    let rows = db::pool::with_read_pooled_or_open(|conn| pdb::list_pending_offers(conn, "in"))?;
     let now = utils::time::now_secs_since_epoch();
     Ok(rows
         .into_iter()
@@ -475,6 +488,7 @@ pub async fn leave_peer(peer_id: &str) -> Result<MeshLeaveOutput> {
         if let Err(e) = pdb::write_forget_tombstone(conn, peer_id) {
             tracing::warn!("[mesh] kick tombstone for {peer_id} failed: {e:#}");
         }
+        pdb::rescan_legacy_ids(conn);
         Ok(u32::try_from(removed).unwrap_or(u32::MAX))
     })?;
 
@@ -1697,6 +1711,7 @@ mod tests {
     fn discovery_row_dto_uses_discovery_state_key_and_omits_none_peer_id() {
         let dto = MeshDiscoveryRowDto {
             pubkey_fp: "fp1".into(),
+            candidate_id: Some(utils::id::Id::mint()),
             peer_id: None,
             hostname: "host-e".into(),
             addr: "10.0.0.1".into(),
@@ -1715,6 +1730,22 @@ mod tests {
             "must not emit bare `state`: {s}"
         );
         assert!(!s.contains("peer_id"), "None peer_id omitted: {s}");
+        assert!(
+            s.contains(&format!(
+                r#""candidate_id":"{}""#,
+                dto.candidate_id.as_ref().unwrap()
+            )),
+            "{s}"
+        );
+        let legacy = MeshDiscoveryRowDto {
+            candidate_id: None,
+            ..dto
+        };
+        let s = serde_json::to_string(&legacy).unwrap();
+        assert!(
+            !s.contains("candidate_id"),
+            "absent candidate id omitted: {s}"
+        );
     }
 
     #[test]
