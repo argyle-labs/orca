@@ -56,11 +56,16 @@ function parseOptions(argv: string[]): Options {
     baselinePath: ".config/lint/architecture.baseline",
     update: false,
   };
-  for (let index = 0; index < argv.length; index += 1) {
-    const flag = argv[index];
+  const args = argv.values();
+  const valueOf = (flag: string): string => {
+    const value = args.next();
+    if (value.done) throw new Error(`${flag} needs a value`);
+    return value.value;
+  };
+  for (const flag of args) {
     if (flag === "--update") options.update = true;
-    else if (flag === "--rules") options.rulesPath = argv[++index];
-    else if (flag === "--baseline") options.baselinePath = argv[++index];
+    else if (flag === "--rules") options.rulesPath = valueOf(flag);
+    else if (flag === "--baseline") options.baselinePath = valueOf(flag);
     else throw new Error(`unknown argument: ${flag}`);
   }
   return options;
@@ -82,15 +87,20 @@ function edgesOf(metadata: CargoMetadata): Edge[] {
 
 function layerIndex(rules: ArchitectureRules): Map<string, number> {
   const index = new Map<string, number>();
-  rules.layers.forEach((crates, layer) => crates.forEach((name) => index.set(name, layer)));
+  rules.layers.forEach((crates, layer) => {
+    for (const name of crates) index.set(name, layer);
+  });
   return index;
 }
 
 function layerViolations(edges: Edge[], layers: Map<string, number>, workspace: Set<string>): string[] {
   return edges
     .filter((edge) => edge.kind !== "dev" && workspace.has(edge.to))
-    .filter((edge) => layers.has(edge.from) && layers.has(edge.to))
-    .filter((edge) => layers.get(edge.to)! >= layers.get(edge.from)!)
+    .filter((edge) => {
+      const from = layers.get(edge.from);
+      const to = layers.get(edge.to);
+      return from !== undefined && to !== undefined && to >= from;
+    })
     .map((edge) => `layer ${edge.from} -> ${edge.to}`);
 }
 
@@ -120,6 +130,8 @@ function stronglyConnected(graph: Map<string, string[]>, nodes: string[]): strin
   const stack: string[] = [];
   const components: string[][] = [];
   let counter = 0;
+  const indexOf = (node: string): number => index.get(node) ?? counter;
+  const lowOf = (node: string): number => lowLink.get(node) ?? counter;
   const connect = (node: string): void => {
     index.set(node, counter);
     lowLink.set(node, counter);
@@ -129,16 +141,17 @@ function stronglyConnected(graph: Map<string, string[]>, nodes: string[]): strin
     for (const next of graph.get(node) ?? []) {
       if (!index.has(next)) {
         connect(next);
-        lowLink.set(node, Math.min(lowLink.get(node)!, lowLink.get(next)!));
+        lowLink.set(node, Math.min(lowOf(node), lowOf(next)));
       } else if (onStack.has(next)) {
-        lowLink.set(node, Math.min(lowLink.get(node)!, index.get(next)!));
+        lowLink.set(node, Math.min(lowOf(node), indexOf(next)));
       }
     }
     if (lowLink.get(node) !== index.get(node)) return;
     const component: string[] = [];
-    let member: string;
+    let member: string | undefined;
     do {
-      member = stack.pop()!;
+      member = stack.pop();
+      if (member === undefined) break;
       onStack.delete(member);
       component.push(member);
     } while (member !== node);

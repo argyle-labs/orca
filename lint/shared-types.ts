@@ -28,11 +28,14 @@ const ORCA_OWNER_PREFIX = "orca:";
 
 function parseOptions(argv: string[]): Options {
   const options: Options = { baselinePath: ".config/lint/shared-types.baseline", update: false };
-  for (let index = 0; index < argv.length; index += 1) {
-    const flag = argv[index];
+  const args = argv.values();
+  for (const flag of args) {
     if (flag === "--update") options.update = true;
-    else if (flag === "--baseline") options.baselinePath = argv[++index];
-    else throw new Error(`unknown argument: ${flag}`);
+    else if (flag === "--baseline") {
+      const value = args.next();
+      if (value.done) throw new Error(`${flag} needs a value`);
+      options.baselinePath = value.value;
+    } else throw new Error(`unknown argument: ${flag}`);
   }
   return options;
 }
@@ -66,6 +69,7 @@ function blankLiteralsAndComments(source: string): string {
   let index = 0;
   while (index < source.length) {
     const rest = source.slice(index, index + 3);
+    const rawOpener = /[A-Za-z0-9_]/.test(source[index - 1] ?? "") ? null : /^b?r(#*)"/.exec(source.slice(index, index + 260));
     if (rest.startsWith("//")) {
       const end = source.indexOf("\n", index);
       const stop = end === -1 ? source.length : end;
@@ -81,10 +85,9 @@ function blankLiteralsAndComments(source: string): string {
       }
       blank(index, cursor);
       index = cursor;
-    } else if (/^b?r#*"/.test(source.slice(index, index + 260)) && !/[A-Za-z0-9_]/.test(source[index - 1] ?? "")) {
-      const opener = /^b?r(#*)"/.exec(source.slice(index))!;
-      const closer = `"${opener[1]}`;
-      const end = source.indexOf(closer, index + opener[0].length);
+    } else if (rawOpener !== null) {
+      const closer = `"${rawOpener[1] ?? ""}`;
+      const end = source.indexOf(closer, index + rawOpener[0].length);
       const stop = end === -1 ? source.length : end + closer.length;
       blank(index, stop);
       index = stop;
@@ -109,13 +112,13 @@ function itemLevelDefinitions(source: string): string[] {
   const scopes: Scope[] = [];
   const names: string[] = [];
   let statementStart = 0;
-  let lineStart = 0;
   const atItemLevel = (): boolean => scopes.every((scope) => scope === "module");
   const checkLine = (from: number): void => {
     if (!atItemLevel()) return;
     const end = code.indexOf("\n", from);
     const match = TYPE_DEFINITION.exec(code.slice(from, end === -1 ? code.length : end));
-    if (match !== null) names.push(match[1]);
+    const name = match?.[1];
+    if (name !== undefined) names.push(name);
   };
   checkLine(0);
   for (let index = 0; index < code.length; index += 1) {
@@ -130,8 +133,7 @@ function itemLevelDefinitions(source: string): string[] {
     } else if (char === ";") {
       statementStart = index + 1;
     } else if (char === "\n") {
-      lineStart = index + 1;
-      checkLine(lineStart);
+      checkLine(index + 1);
     }
   }
   return names;

@@ -32,12 +32,14 @@ function workspaceLints(manifest: string): LintSetting[] {
     if (tool === undefined || line.length === 0 || line.startsWith("#")) continue;
     const plain = PLAIN.exec(line);
     if (plain !== null) {
-      settings.push({ tool, name: plain[1], level: plain[2], priority: 0 });
+      const [, name = "", level = ""] = plain;
+      settings.push({ tool, name, level, priority: 0 });
       continue;
     }
     const detailed = DETAILED.exec(line);
     if (detailed === null) throw new Error(`unparsed lint entry: ${line}`);
-    settings.push({ tool, name: detailed[1], ...parseDetailed(detailed[2]) });
+    const [, name = "", body = ""] = detailed;
+    settings.push({ tool, name, ...parseDetailed(body) });
   }
   return settings;
 }

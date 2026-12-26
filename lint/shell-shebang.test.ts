@@ -29,15 +29,15 @@ const SHEBANGS: [string, boolean][] = [
   ["echo\n#!/bin/sh\n", false],
 ];
 
-test("shell shebang is read from the interpreter", () => {
+await test("shell shebang is read from the interpreter", () => {
   for (const [src, expected] of SHEBANGS) assert.equal(isShellShebang(src), expected, JSON.stringify(src));
 });
 
-test("CRLF shebang lines name the interpreter without the carriage return", () => {
+await test("CRLF shebang lines name the interpreter without the carriage return", () => {
   assert.equal(shebangInterpreter("#!/usr/bin/env bash\r\n"), "bash");
 });
 
-test("the comment lexer also treats zsh scripts as shell", () => {
+await test("the comment lexer also treats zsh scripts as shell", () => {
   assert.equal(classify("bin/tool", "#!/bin/zsh\necho\n"), "shell");
   assert.equal(classify("bin/tool", "#!/usr/bin/env python3\n"), undefined);
 });

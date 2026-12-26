@@ -4,7 +4,7 @@ import svelte from 'eslint-plugin-svelte';
 import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
-export function argyleConfig({ tsconfigRootDir, ignores = [] }) {
+export function argyleConfig({ tsconfigRootDir = '.', ignores = Array.from('', String) }) {
   return [
     {
       ignores: [

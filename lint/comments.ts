@@ -119,8 +119,9 @@ export class ExceptionBudget {
     return [...this.remaining]
       .filter(([, left]) => left > 0)
       .map(([key, left]) => {
-        const [path, hash] = key.split("\t");
-        return `${path}: exception ${hash} is listed ${this.listed.get(key)} times but used ${(this.listed.get(key) ?? 0) - left}`;
+        const [path = "", hash = ""] = key.split("\t");
+        const listed = this.listed.get(key) ?? 0;
+        return `${path}: exception ${hash} is listed ${listed} times but used ${listed - left}`;
       });
   }
 }
@@ -138,7 +139,7 @@ function catFileBatch(root: string, objects: string[]): (Buffer | undefined)[] {
   const out = git(root, ["cat-file", "--batch"], objects.map((o) => `${o}\n`).join(""));
   const blobs: (Buffer | undefined)[] = [];
   let offset = 0;
-  for (let k = 0; k < objects.length; k++) {
+  while (blobs.length < objects.length) {
     const end = out.indexOf(10, offset);
     const fields = out.subarray(offset, end).toString().split(" ");
     offset = end + 1;
@@ -190,7 +191,7 @@ export function unquoteGitPath(quoted: string): string {
   const bytes: number[] = [];
   let i = 1;
   while (i < quoted.length) {
-    const c = quoted[i];
+    const c = quoted.charAt(i);
     if (c === '"') {
       if (i !== quoted.length - 1) throw new Error(`unparsable quoted path: ${quoted}`);
       return Buffer.from(bytes).toString("utf8");
@@ -317,7 +318,7 @@ export function loadBaseline(repo: Repo, source: Source): Baseline | undefined {
 
 function loadExceptions(repo: Repo, source: Source): Map<string, number> {
   const text = readText(repo, source, repo.exceptions);
-  return text === undefined ? new Map() : parseExceptions(text);
+  return text === undefined ? new Map<string, number>() : parseExceptions(text);
 }
 
 function writeBaseline(repo: Repo, baseline: Baseline): void {
@@ -516,12 +517,12 @@ function parseArgs(argv: string[]): Args {
     staged: false,
   };
   let commandSeen = false;
-  for (let k = 0; k < argv.length; k++) {
-    const arg = argv[k];
+  const rest = argv.values();
+  for (const arg of rest) {
     const value = (): string => {
-      const v = argv[++k];
-      if (v === undefined) throw new Error(`${arg} needs a value`);
-      return v;
+      const next = rest.next();
+      if (next.done) throw new Error(`${arg} needs a value`);
+      return next.value;
     };
     if (arg === "--root") args.root = value();
     else if (arg === "--baseline") args.baseline = value();
