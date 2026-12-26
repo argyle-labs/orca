@@ -61,6 +61,38 @@ pub enum Range {
     Unattributable(String),
 }
 
+#[derive(Debug)]
+pub struct GitExhausted(pub String);
+
+impl std::fmt::Display for GitExhausted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for GitExhausted {}
+
+const EXHAUSTION: [&str; 7] = [
+    "unable to fork",
+    "cannot fork",
+    "resource temporarily unavailable",
+    "too many open files",
+    "cannot allocate memory",
+    "out of memory",
+    "broken pipe",
+];
+
+#[must_use]
+pub fn failed(verb: &str, status: std::process::ExitStatus, stderr: &str) -> anyhow::Error {
+    let message = format!("git {verb} failed: {}", stderr.trim());
+    let lower = stderr.to_ascii_lowercase();
+    if status.code().is_none() || EXHAUSTION.iter().any(|m| lower.contains(m)) {
+        anyhow::Error::new(GitExhausted(message))
+    } else {
+        anyhow::anyhow!(message)
+    }
+}
+
 #[must_use]
 pub fn hermetic_command(env: &[(OsString, OsString)]) -> Command {
     let mut cmd = utils::command::new("git");
@@ -108,6 +140,11 @@ impl<'a> Git<'a> {
             credential,
             spawned: AtomicUsize::new(0),
         }
+    }
+
+    #[must_use]
+    pub const fn repo(&self) -> &'a ConfigRepo {
+        self.repo
     }
 
     #[must_use]
@@ -200,12 +237,14 @@ impl<'a> Git<'a> {
 
     fn run_in(&self, dir: Option<&Path>, args: &[&str]) -> Result<Vec<u8>> {
         let out = self.output(dir, args)?;
-        let verb = args.first().copied().unwrap_or_default();
-        anyhow::ensure!(
-            out.status.success(),
-            "git {verb} failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
+        if !out.status.success() {
+            let verb = args.first().copied().unwrap_or_default();
+            return Err(failed(
+                verb,
+                out.status,
+                &String::from_utf8_lossy(&out.stderr),
+            ));
+        }
         Ok(out.stdout)
     }
 
@@ -300,10 +339,11 @@ impl<'a> Git<'a> {
         match out.status.code() {
             Some(0) => Ok(true),
             Some(1) => Ok(false),
-            _ => anyhow::bail!(
-                "git merge-base failed: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ),
+            _ => Err(failed(
+                "merge-base",
+                out.status,
+                &String::from_utf8_lossy(&out.stderr),
+            )),
         }
     }
 
@@ -530,7 +570,10 @@ impl<'a> Git<'a> {
         writer
             .join()
             .map_err(|_| anyhow::anyhow!("git cat-file writer panicked"))??;
-        anyhow::ensure!(child.wait()?.success(), "git cat-file failed");
+        let status = child.wait()?;
+        if !status.success() {
+            return Err(failed("cat-file", status, "the blob reader exited early"));
+        }
         Ok(blobs)
     }
 }
@@ -622,6 +665,18 @@ mod tests {
             known_hosts: None,
             require_signed: true,
         }
+    }
+
+    #[test]
+    fn a_git_failure_from_resource_exhaustion_is_transient() {
+        let status = utils::command::new("/bin/sh")
+            .args(["-c", "exit 128"])
+            .status()
+            .unwrap();
+        let exhausted = failed("ls-tree", status, "fatal: unable to fork");
+        assert!(crate::pipeline::transient(&exhausted), "{exhausted:#}");
+        let content = failed("ls-tree", status, "fatal: not a tree object");
+        assert!(!crate::pipeline::transient(&content), "{content:#}");
     }
 
     #[test]

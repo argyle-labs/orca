@@ -111,8 +111,13 @@ impl Throttle {
         if !self.windows.contains_key(client) && self.windows.len() >= TRACKED_ADDRESSES {
             self.windows
                 .retain(|_, (start, _)| now.saturating_duration_since(*start) < THROTTLE_WINDOW);
-            if self.windows.len() >= TRACKED_ADDRESSES {
-                return false;
+            let oldest = self
+                .windows
+                .iter()
+                .min_by_key(|(_, (start, _))| *start)
+                .map(|(address, _)| address.clone());
+            if let Some(oldest) = oldest.filter(|_| self.windows.len() >= TRACKED_ADDRESSES) {
+                self.windows.remove(&oldest);
             }
         }
         let window = self.windows.entry(client.to_owned()).or_insert((now, 0));
@@ -122,6 +127,27 @@ impl Throttle {
     pub fn admit_authentic(&mut self, now: Instant) -> bool {
         let global = self.global.get_or_insert((now, 0));
         counted(global, now, GLOBAL_DELIVERIES_PER_WINDOW)
+    }
+
+    pub fn screen(
+        &mut self,
+        client: &str,
+        verdict: WebhookVerdict,
+        now: Instant,
+    ) -> WebhookVerdict {
+        let failed = matches!(verdict, WebhookVerdict::Refused(_));
+        let admitted = if failed {
+            self.admit(client, now)
+        } else {
+            self.admit_authentic(now)
+        };
+        if admitted {
+            verdict
+        } else if failed {
+            WebhookVerdict::Refused("too many failed deliveries from this address".to_owned())
+        } else {
+            WebhookVerdict::Refused("too many deliveries to the webhook".to_owned())
+        }
     }
 }
 
@@ -287,20 +313,11 @@ fn throttle() -> std::sync::MutexGuard<'static, Throttle> {
 }
 
 pub fn receive(client: &str, d: WebhookDelivery<'_>) -> Result<WebhookVerdict> {
-    if !throttle().admit(client, Instant::now()) {
-        return Ok(WebhookVerdict::Refused(
-            "too many deliveries from this address".to_owned(),
-        ));
-    }
     let verdict = db::pool::Db::process().read(|conn| check(conn, d))?;
+    let verdict = throttle().screen(client, verdict, Instant::now());
     let WebhookVerdict::Accepted(push) = &verdict else {
         return Ok(verdict);
     };
-    if !throttle().admit_authentic(Instant::now()) {
-        return Ok(WebhookVerdict::Refused(
-            "too many deliveries to the webhook".to_owned(),
-        ));
-    }
     let first = db::pool::Db::process().write(|conn| record_delivery(conn, push))?;
     if !first {
         return Ok(WebhookVerdict::Ignored("a repeated delivery".to_owned()));
@@ -322,14 +339,21 @@ mod tests {
                 .windows
                 .insert(format!("10.0.{}.{}", i / 256, i % 256), (now, 1));
         }
+        let later = now.checked_add(Duration::from_secs(1)).unwrap();
+        throttle.windows.insert("10.0.0.0".to_owned(), (later, 1));
         let newcomer = "192.0.2.1";
         assert!(
-            !throttle.admit(newcomer, now),
-            "a full map admits no one new"
+            throttle.admit(newcomer, later),
+            "a full map evicts its oldest entry rather than refuse a newcomer"
         );
         assert_eq!(throttle.windows.len(), TRACKED_ADDRESSES);
-        let later = now.checked_add(THROTTLE_WINDOW).unwrap();
-        assert!(throttle.admit(newcomer, later), "expired windows make room");
+        assert!(throttle.windows.contains_key(newcomer));
+        assert!(throttle.windows.contains_key("10.0.0.0"));
+        let expired = later.checked_add(THROTTLE_WINDOW).unwrap();
+        assert!(
+            throttle.admit("192.0.2.2", expired),
+            "expired windows make room"
+        );
         assert_eq!(throttle.windows.len(), 1);
     }
 

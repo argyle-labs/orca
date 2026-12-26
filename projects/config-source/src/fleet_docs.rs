@@ -57,10 +57,10 @@ pub fn applied_document(
         .last_change(&commit, &shown)?
         .with_context(|| format!("no commit in the history of {commit} changed {shown}"))?;
     let identity = authority::identify(conn, &git.commit(&introduced_by)?, require_signed)?;
-    let approved = store::approved_level(conn, &introduced_by)?;
-    let needs = RequiredAuthority::Admin;
     anyhow::ensure!(
-        identity.authorizes.is_some_and(|a| a >= needs) || approved.is_some_and(|a| a >= needs),
+        identity
+            .authorizes
+            .is_some_and(|a| a >= RequiredAuthority::Admin),
         "{shown} was last changed by {introduced_by}, which carries no `admin` authority; change it in a commit signed by a bound signer"
     );
     Ok(AppliedDocument {

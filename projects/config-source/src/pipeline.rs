@@ -1,12 +1,14 @@
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Component, Path};
-use std::sync::Arc;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use anyhow::{Context, Result};
 use contract::config_format::{
     ConfigFileFormat, DeclaredObject, FormatProblem, FormatRead, ObjectKey,
 };
-use jsonschema::Draft;
+use jsonschema::{Draft, Validator};
 use rusqlite::Connection;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -17,6 +19,20 @@ use crate::git::{CommitMeta, Git, Tree};
 use crate::store::{self, PipelineStep};
 
 pub const CONFIG_DIR: &str = "config";
+
+static REGISTRY: LazyLock<Mutex<Option<Arc<NounRegistry>>>> = LazyLock::new(|| Mutex::new(None));
+static VALIDATORS_BUILT: AtomicUsize = AtomicUsize::new(0);
+static SCHEMA_CHECKS: AtomicUsize = AtomicUsize::new(0);
+
+#[must_use]
+pub fn validators_built() -> usize {
+    VALIDATORS_BUILT.load(Ordering::Relaxed)
+}
+
+#[must_use]
+pub fn schema_checks() -> usize {
+    SCHEMA_CHECKS.load(Ordering::Relaxed)
+}
 
 #[must_use]
 pub fn formats() -> Vec<Arc<dyn ConfigFileFormat>> {
@@ -57,27 +73,72 @@ pub struct NounRules {
     pub schema: ConfigJson,
     pub authority: RequiredAuthority,
     pub secret_fields: Vec<String>,
+    validator: Option<Arc<Validator>>,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct NounRegistry {
     nouns: BTreeMap<String, NounRules>,
+    fingerprint: String,
+}
+
+fn registry_fingerprint(schemas: &[db::config_store::ConfigSchema]) -> String {
+    let joined = schemas.iter().fold(String::new(), |mut acc, s| {
+        for part in [&s.noun, &s.schema_json, &s.sensitive_fields] {
+            acc.push_str(part);
+            acc.push('\0');
+        }
+        acc
+    });
+    utils::hash::sha256_hex(joined.as_bytes())
+}
+
+fn cached_registry(fingerprint: &str) -> Option<Arc<NounRegistry>> {
+    REGISTRY
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .filter(|r| r.fingerprint == fingerprint)
+        .cloned()
+}
+
+fn compiled(schema: &ConfigJson) -> Option<Arc<Validator>> {
+    VALIDATORS_BUILT.fetch_add(1, Ordering::Relaxed);
+    jsonschema::options()
+        .with_draft(Draft::Draft202012)
+        .build(schema)
+        .ok()
+        .map(Arc::new)
 }
 
 impl NounRegistry {
-    pub fn load(conn: &Connection) -> Result<Self> {
+    pub fn load(conn: &Connection) -> Result<Arc<Self>> {
+        let schemas = db::config_store::list_schemas(conn)?;
+        let fingerprint = registry_fingerprint(&schemas);
+        if let Some(cached) = cached_registry(&fingerprint) {
+            return Ok(cached);
+        }
         let mut nouns = BTreeMap::new();
-        for schema in db::config_store::list_schemas(conn)? {
+        for schema in schemas {
+            let body = schema.schema()?;
             nouns.insert(
                 schema.noun.clone(),
                 NounRules {
-                    schema: schema.schema()?,
+                    validator: compiled(&body),
+                    schema: body,
                     authority: schema.required_authority(),
                     secret_fields: schema.secret_ref_fields(),
                 },
             );
         }
-        Ok(Self { nouns })
+        let registry = Arc::new(Self { nouns, fingerprint });
+        *REGISTRY.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&registry));
+        Ok(registry)
+    }
+
+    #[must_use]
+    pub fn fingerprint(&self) -> &str {
+        &self.fingerprint
     }
 
     #[must_use]
@@ -89,12 +150,10 @@ impl NounRegistry {
 }
 
 fn schema_problems(rules: &NounRules, body: &ConfigJson) -> Vec<String> {
-    let Ok(validator) = jsonschema::options()
-        .with_draft(Draft::Draft202012)
-        .build(&rules.schema)
-    else {
+    let Some(validator) = rules.validator.as_ref() else {
         return vec!["the registered schema does not compile".to_owned()];
     };
+    SCHEMA_CHECKS.fetch_add(1, Ordering::Relaxed);
     validator
         .iter_errors(body)
         .map(|e| {
@@ -109,22 +168,27 @@ fn field<'a>(body: &'a ConfigJson, dotted: &str) -> Option<&'a ConfigJson> {
     dotted.split('.').try_fold(body, |v, part| v.get(part))
 }
 
+pub type SecretExists<'a> = &'a dyn Fn(&str) -> Result<bool>;
+
 fn secret_ref_problems(
     rules: &NounRules,
     body: &ConfigJson,
-    secret_exists: &dyn Fn(&str) -> bool,
-) -> Vec<String> {
-    rules
-        .secret_fields
-        .iter()
-        .filter_map(|name| {
-            let value = field(body, name)?;
-            let valid = value
-                .as_str()
-                .is_some_and(|s| utils::secret::SecretRef::parse(s).is_ok() && secret_exists(s));
-            (!valid).then(|| format!("`{name}` must name an existing secret"))
-        })
-        .collect()
+    secret_exists: SecretExists<'_>,
+) -> Result<Vec<String>> {
+    let mut problems = Vec::new();
+    for name in &rules.secret_fields {
+        let Some(value) = field(body, name) else {
+            continue;
+        };
+        let valid = match value.as_str() {
+            Some(s) if utils::secret::SecretRef::parse(s).is_ok() => secret_exists(s)?,
+            Some(_) | None => false,
+        };
+        if !valid {
+            problems.push(format!("`{name}` must name an existing secret"));
+        }
+    }
+    Ok(problems)
 }
 
 fn string_problems(key: &str, value: &ConfigJson, found: &mut Vec<String>) {
@@ -158,31 +222,28 @@ fn string_problem(key: &str, s: &str) -> Option<String> {
 fn object_problems(
     object: &DeclaredObject,
     registry: &NounRegistry,
-    secret_exists: &dyn Fn(&str) -> bool,
-) -> Vec<String> {
-    let mut messages = registry.nouns.get(&object.key.noun).map_or_else(
-        || {
-            vec![format!(
-                "noun `{}` has no registered schema, so it cannot be validated",
-                object.key.noun
-            )]
-        },
-        |rules| {
+    secret_exists: SecretExists<'_>,
+) -> Result<Vec<String>> {
+    let mut messages = match registry.nouns.get(&object.key.noun) {
+        None => vec![format!(
+            "noun `{}` has no registered schema, so it cannot be validated",
+            object.key.noun
+        )],
+        Some(rules) => {
             let mut m = schema_problems(rules, &object.body);
-            m.extend(secret_ref_problems(rules, &object.body, secret_exists));
+            m.extend(secret_ref_problems(rules, &object.body, secret_exists)?);
             m
-        },
-    );
+        }
+    };
     string_problems("", &object.body, &mut messages);
-    messages
+    Ok(messages)
 }
 
-#[must_use]
 pub fn validate(
     read: FormatRead,
     registry: &NounRegistry,
-    secret_exists: &dyn Fn(&str) -> bool,
-) -> FormatRead {
+    secret_exists: SecretExists<'_>,
+) -> Result<FormatRead> {
     let FormatRead {
         objects,
         mut problems,
@@ -197,12 +258,12 @@ pub fn validate(
             ));
         }
         problems.extend(
-            object_problems(object, registry, secret_exists)
+            object_problems(object, registry, secret_exists)?
                 .into_iter()
                 .map(|m| FormatProblem::object(&object.path, object.key.clone(), m)),
         );
     }
-    FormatRead { objects, problems }
+    Ok(FormatRead { objects, problems })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -380,33 +441,86 @@ fn diff(registry: &NounRegistry, desired: &[DeclaredObject], live: &Live) -> Vec
     changes
 }
 
-pub fn plan(
+pub fn secret_exists(conn: &Connection, name: &str) -> Result<bool> {
+    Ok(secrets::get(conn, name)?.is_some())
+}
+
+struct Validation<'c> {
+    conn: &'c Connection,
+    registry: &'c NounRegistry,
+    secrets: RefCell<BTreeMap<String, bool>>,
+}
+
+impl<'c> Validation<'c> {
+    const fn new(conn: &'c Connection, registry: &'c NounRegistry) -> Self {
+        Self {
+            conn,
+            registry,
+            secrets: RefCell::new(BTreeMap::new()),
+        }
+    }
+
+    fn secret_exists(&self, name: &str) -> Result<bool> {
+        let known = self.secrets.borrow().get(name).copied();
+        if let Some(exists) = known {
+            return Ok(exists);
+        }
+        let exists = secret_exists(self.conn, name)?;
+        self.secrets.borrow_mut().insert(name.to_owned(), exists);
+        Ok(exists)
+    }
+
+    fn read(&self, tree: &Tree) -> Result<FormatRead> {
+        validate(declared(tree), self.registry, &|name| {
+            self.secret_exists(name)
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Declared {
+    desired: Vec<DeclaredObject>,
+    other_systems: usize,
+    problems: Vec<FormatProblem>,
+}
+
+impl Declared {
+    fn split(read: FormatRead, local: &str) -> Self {
+        let FormatRead { objects, problems } = read;
+        let (desired, others): (Vec<_>, Vec<_>) =
+            objects.into_iter().partition(|o| o.key.host_owner == local);
+        Self {
+            desired,
+            other_systems: others.len(),
+            problems,
+        }
+    }
+}
+
+fn plan(
     conn: &Connection,
     local: &str,
     commit: &str,
-    tree: &Tree,
     registry: &NounRegistry,
+    declared: &Declared,
 ) -> Result<SourcePlan> {
-    let secret_exists = |name: &str| secrets::get(conn, name).ok().flatten().is_some();
-    let FormatRead { objects, problems } = validate(declared(tree), registry, &secret_exists);
-    let (desired, others): (Vec<_>, Vec<_>) =
-        objects.into_iter().partition(|o| o.key.host_owner == local);
+    let desired = declared.desired.clone();
     let live = live(conn, local)?;
     let changes = diff(registry, &desired, &live);
-    let declared: BTreeSet<&ObjectKey> = desired.iter().map(|o| &o.key).collect();
+    let declared_keys: BTreeSet<&ObjectKey> = desired.iter().map(|o| &o.key).collect();
     let unmanaged = live
         .rows
         .keys()
-        .filter(|k| !declared.contains(k) && !live.managed.contains_key(*k))
+        .filter(|k| !declared_keys.contains(k) && !live.managed.contains_key(*k))
         .cloned()
         .collect();
     Ok(SourcePlan {
         commit: commit.to_owned(),
         changes,
-        problems,
+        problems: declared.problems.clone(),
         needs: None,
         unattributable: None,
-        other_systems: others.len(),
+        other_systems: declared.other_systems,
         unmanaged,
         desired,
         approvals: Vec::new(),
@@ -415,8 +529,9 @@ pub fn plan(
 
 type BodyHashes = BTreeMap<ObjectKey, String>;
 
-struct Snapshots<'g, 'r> {
+struct Snapshots<'g, 'r, 'v> {
     git: &'g Git<'r>,
+    validation: &'v Validation<'v>,
     wanted: BTreeSet<ObjectKey>,
     by_commit: BTreeMap<String, String>,
     by_tree: BTreeMap<String, CommitConfig>,
@@ -435,7 +550,7 @@ impl CommitConfig {
     }
 }
 
-impl Snapshots<'_, '_> {
+impl Snapshots<'_, '_, '_> {
     fn tree_oid(&mut self, commit: &str) -> Result<String> {
         if let Some(oid) = self.by_commit.get(commit) {
             return Ok(oid.clone());
@@ -465,7 +580,7 @@ impl Snapshots<'_, '_> {
         if self.bytes > crate::git::MAX_RANGE_BYTES {
             return Ok(CommitConfig::OverLimit);
         }
-        let read = declared(&tree);
+        let read = self.validation.read(&tree)?;
         if !read.problems.is_empty() {
             return Ok(CommitConfig::Unreadable);
         }
@@ -492,7 +607,7 @@ enum ChangeBlame {
 }
 
 fn introducer(
-    snapshots: &mut Snapshots<'_, '_>,
+    snapshots: &mut Snapshots<'_, '_, '_>,
     chain: &[String],
     base: Option<&str>,
     key: &ObjectKey,
@@ -546,7 +661,12 @@ fn unattribute(plan: &mut SourcePlan, why: String) {
     plan.unattributable = Some(why);
 }
 
-fn attribution(git: &Git<'_>, base: Option<&str>, plan: &SourcePlan) -> Result<RangeBlame> {
+fn attribution(
+    git: &Git<'_>,
+    validation: &Validation<'_>,
+    base: Option<&str>,
+    plan: &SourcePlan,
+) -> Result<RangeBlame> {
     let Some(base) = base else {
         return Ok(RangeBlame::Unattributable(
             "this system has applied no commit from this repository yet".to_owned(),
@@ -563,6 +683,7 @@ fn attribution(git: &Git<'_>, base: Option<&str>, plan: &SourcePlan) -> Result<R
         .collect();
     let mut snapshots = Snapshots {
         git,
+        validation,
         wanted: plan.changes.iter().map(|c| c.key.clone()).collect(),
         by_commit: BTreeMap::new(),
         by_tree: BTreeMap::new(),
@@ -738,7 +859,8 @@ fn same_review(held: &SourcePlan, fresh: &SourcePlan) -> bool {
 }
 
 fn approve_held(conn: &Connection, plan: &mut SourcePlan, req: &RunRequest<'_>) -> Result<bool> {
-    let (Some(approver), Some(needs)) = (req.approver.as_ref(), plan.needs) else {
+    let (Some(approver), Some(needs), Some(_)) = (req.approver.as_ref(), plan.needs, req.reviewed)
+    else {
         return Ok(false);
     };
     if authority::authority_of_role(&approver.role).is_none_or(|a| a < needs) {
@@ -773,6 +895,7 @@ fn approve_held(conn: &Connection, plan: &mut SourcePlan, req: &RunRequest<'_>) 
 }
 
 pub const PLAN_ATTEMPTS: usize = 3;
+pub const STARVED_AFTER: u32 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlanMoved;
@@ -789,6 +912,7 @@ impl std::error::Error for PlanMoved {}
 pub fn transient(e: &anyhow::Error) -> bool {
     e.chain().any(|cause| {
         cause.is::<PlanMoved>()
+            || cause.is::<crate::git::GitExhausted>()
             || cause.is::<std::io::Error>()
             || matches!(
                 cause.downcast_ref::<rusqlite::Error>(),
@@ -801,39 +925,115 @@ pub fn transient(e: &anyhow::Error) -> bool {
     })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Trust {
+    require_signed: bool,
+    allowed_signers: PathBuf,
+    allowed_signers_hash: Option<String>,
+    revocation_file: Option<PathBuf>,
+    revocation_hash: Option<String>,
+}
+
+fn file_hash(path: &Path) -> Result<Option<String>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(utils::hash::sha256_hex(&bytes))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("read {}", path.display())),
+    }
+}
+
+impl Trust {
+    fn read(
+        require_signed: bool,
+        allowed_signers: &Path,
+        revocation_file: Option<&Path>,
+    ) -> Result<Self> {
+        Ok(Self {
+            require_signed,
+            allowed_signers: allowed_signers.to_path_buf(),
+            allowed_signers_hash: file_hash(allowed_signers)?,
+            revocation_file: revocation_file.map(Path::to_path_buf),
+            revocation_hash: revocation_file.map(file_hash).transpose()?.flatten(),
+        })
+    }
+
+    fn now(conn: &Connection, prepared: &Self) -> Result<Self> {
+        match crate::repo::load(conn)? {
+            Some(repo) => Self::read(
+                repo.require_signed,
+                &repo.allowed_signers,
+                repo.revocation_file.as_deref(),
+            ),
+            None => Self::read(
+                prepared.require_signed,
+                &prepared.allowed_signers,
+                prepared.revocation_file.as_deref(),
+            ),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct PreparedRun {
     applied: Option<String>,
-    tree: Tree,
+    registry: Arc<NounRegistry>,
+    secrets: BTreeMap<String, bool>,
+    trust: Trust,
+    declared: Declared,
     attribution: Option<RangeBlame>,
     commits: BTreeMap<String, CommitMeta>,
 }
 
 pub fn prepare(conn: &Connection, git: &Git<'_>, req: &RunRequest<'_>) -> Result<PreparedRun> {
     let applied = store::applied_commit(conn)?;
+    let configured = git.repo();
+    let trust = Trust::read(
+        req.require_signed,
+        &configured.allowed_signers,
+        configured.revocation_file.as_deref(),
+    )?;
     let tree = git.tree(req.head, CONFIG_DIR)?;
     let registry = NounRegistry::load(conn)?;
-    let mut plan = plan(conn, req.local, req.head, &tree, &registry)?;
-    if !plan.problems.is_empty() {
-        return Ok(PreparedRun {
-            applied,
-            tree,
-            attribution: None,
-            commits: BTreeMap::new(),
-        });
-    }
-    let attribution = attribution(git, applied.as_deref(), &plan)?;
-    attribute(&mut plan, &attribution);
-    let commits = introducers(&plan)
-        .into_iter()
-        .map(|c| Ok((c.to_owned(), git.commit(c)?)))
-        .collect::<Result<_>>()?;
+    let validation = Validation::new(conn, &registry);
+    let declared = Declared::split(validation.read(&tree)?, req.local);
+    let mut plan = plan(conn, req.local, req.head, &registry, &declared)?;
+    let (attribution, commits) = if plan.problems.is_empty() {
+        let attribution = attribution(git, &validation, applied.as_deref(), &plan)?;
+        attribute(&mut plan, &attribution);
+        let commits = introducers(&plan)
+            .into_iter()
+            .map(|c| Ok((c.to_owned(), git.commit(c)?)))
+            .collect::<Result<_>>()?;
+        (Some(attribution), commits)
+    } else {
+        (None, BTreeMap::new())
+    };
+    let secrets = validation.secrets.into_inner();
     Ok(PreparedRun {
         applied,
-        tree,
-        attribution: Some(attribution),
+        registry,
+        secrets,
+        trust,
+        declared,
+        attribution,
         commits,
     })
+}
+
+fn unmoved(conn: &Connection, prepared: &PreparedRun) -> Result<bool> {
+    if store::applied_commit(conn)? != prepared.applied {
+        return Ok(false);
+    }
+    let schemas = db::config_store::list_schemas(conn)?;
+    if registry_fingerprint(&schemas) != prepared.registry.fingerprint() {
+        return Ok(false);
+    }
+    for (name, existed) in &prepared.secrets {
+        if secret_exists(conn, name)? != *existed {
+            return Ok(false);
+        }
+    }
+    Ok(Trust::now(conn, &prepared.trust)? == prepared.trust)
 }
 
 pub fn finish(
@@ -841,11 +1041,49 @@ pub fn finish(
     prepared: &PreparedRun,
     req: &RunRequest<'_>,
 ) -> Result<Option<RunReport>> {
-    if store::applied_commit(conn)? != prepared.applied {
+    let result = finish_unmoved(conn, prepared, req);
+    if req.dry_run {
+        return result;
+    }
+    match &result {
+        Ok(Some(_)) => store::clear_moves(conn)?,
+        Ok(None) => starving(conn, req)?,
+        Err(e) if e.is::<PlanMoved>() => starving(conn, req)?,
+        Err(_) => {}
+    }
+    result
+}
+
+fn starving(conn: &Connection, req: &RunRequest<'_>) -> Result<()> {
+    if store::plan_moved(conn, req.head)? == STARVED_AFTER {
+        store::record(
+            conn,
+            req.head,
+            PipelineStep::Fail,
+            req.actor,
+            &format!(
+                "{STARVED_AFTER} plans in a row moved before they could finish; the commit is retried, not refused"
+            ),
+        )?;
+    }
+    Ok(())
+}
+
+fn finish_unmoved(
+    conn: &Connection,
+    prepared: &PreparedRun,
+    req: &RunRequest<'_>,
+) -> Result<Option<RunReport>> {
+    if !unmoved(conn, prepared)? {
         return Ok(None);
     }
-    let registry = NounRegistry::load(conn)?;
-    let mut plan = plan(conn, req.local, req.head, &prepared.tree, &registry)?;
+    let mut plan = plan(
+        conn,
+        req.local,
+        req.head,
+        &prepared.registry,
+        &prepared.declared,
+    )?;
     let audit = |step, detail: &str| {
         if req.dry_run {
             Ok(())
@@ -1128,5 +1366,45 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(row.updated_by, "operator");
+    }
+
+    #[test]
+    fn a_locked_secrets_lookup_is_transient_not_a_missing_secret() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("orca.db");
+        let reader = Connection::open(&path).unwrap();
+        let writer = Connection::open(&path).unwrap();
+        reader.busy_timeout(std::time::Duration::ZERO).unwrap();
+        reader
+            .execute_batch(
+                "CREATE TABLE secrets (name TEXT PRIMARY KEY, backend TEXT, ref_path TEXT, description TEXT, created_at TEXT, updated_at TEXT)",
+            )
+            .unwrap();
+        writer
+            .execute_batch("BEGIN EXCLUSIVE; INSERT INTO secrets (name) VALUES ('other')")
+            .unwrap();
+        let schema = serde_json::json!({"type": "object"});
+        let registry = NounRegistry {
+            nouns: BTreeMap::from([(
+                "service".to_owned(),
+                NounRules {
+                    validator: compiled(&schema),
+                    schema,
+                    authority: RequiredAuthority::Admin,
+                    secret_fields: vec!["api_token".to_owned()],
+                },
+            )]),
+            fingerprint: String::new(),
+        };
+        let read = FormatRead {
+            objects: vec![DeclaredObject {
+                key: key(),
+                body: serde_json::json!({"name": "media-1", "api_token": "node-1.dns.token"}),
+                path: "config/x/services.toml".to_owned(),
+            }],
+            problems: Vec::new(),
+        };
+        let err = validate(read, &registry, &|name| secret_exists(&reader, name)).unwrap_err();
+        assert!(transient(&err), "{err:#}");
     }
 }

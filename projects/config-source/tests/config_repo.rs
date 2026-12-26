@@ -4,11 +4,11 @@ use std::time::{Duration, Instant};
 
 use config_source::authority::{Approver, RequiredAuthority, SignatureState};
 use config_source::git::Git;
-use config_source::pipeline::{ChangeAction, RunOutcome, RunReport};
+use config_source::pipeline::{self, ChangeAction, RunOutcome, RunReport, RunRequest};
 use config_source::repo::ConfigRepo;
 use config_source::store::{self, PipelineStep};
 use config_source::sync::{self, Sync};
-use config_source::watcher::{self, Throttle, WebhookDelivery, WebhookVerdict};
+use config_source::watcher::{self, AcceptedPush, Throttle, WebhookDelivery, WebhookVerdict};
 use contract::config::{EntryPoint, OrcaEnv};
 use rusqlite::Connection;
 
@@ -445,8 +445,12 @@ fn an_unauthorized_delete_is_held_until_its_exact_commit_is_approved() {
         "a held delete must not run"
     );
 
-    let no_commit = h.run(Some(super_admin()), None, false);
-    assert!(no_commit.is_err(), "lifting a hold needs the held commit");
+    let no_commit = h.run(Some(super_admin()), None, false).unwrap();
+    assert_eq!(
+        no_commit.outcome,
+        RunOutcome::Held,
+        "lifting a hold needs the held commit"
+    );
     let wrong = h.run(
         Some(super_admin()),
         Some("0000000000000000000000000000000000000000"),
@@ -1227,7 +1231,7 @@ fn the_whole_webhook_is_capped_only_for_authentic_deliveries() {
     );
 }
 
-fn delete_change(report: &RunReport) -> Option<&config_source::pipeline::ObjectChange> {
+fn delete_change(report: &RunReport) -> Option<&pipeline::ObjectChange> {
     report
         .plan
         .changes
@@ -1516,7 +1520,7 @@ fn a_transient_failure_is_retried_not_settled() {
         anyhow::Error::new(std::io::Error::other("no processes left")).context("run git ls-tree");
     sync::settle_failure(&h.conn, "c-spawn", "test", &spawn).unwrap();
     assert!(!sync::settled(&h.conn, "c-spawn").unwrap());
-    let moved = anyhow::Error::new(config_source::pipeline::PlanMoved);
+    let moved = anyhow::Error::new(pipeline::PlanMoved);
     sync::settle_failure(&h.conn, "c-moved", "test", &moved).unwrap();
     assert!(!sync::settled(&h.conn, "c-moved").unwrap());
     assert!(
@@ -1525,4 +1529,238 @@ fn a_transient_failure_is_retried_not_settled() {
             .iter()
             .all(|e| e.step != PipelineStep::Fail)
     );
+}
+
+const fn request(head: &str, dry_run: bool) -> RunRequest<'_> {
+    RunRequest {
+        local: LOCAL,
+        head,
+        approver: None,
+        reviewed: None,
+        actor: "test",
+        dry_run,
+        require_signed: false,
+    }
+}
+
+fn add_node_9(h: &Harness) -> anyhow::Result<()> {
+    h.write(
+        &format!("{HOST_DIR}/cloud.toml"),
+        "[[cloud_instance]]\nname = \"node-9\"\n",
+    )
+}
+
+#[test]
+fn an_approved_plan_never_authorizes_the_fleet_documents_its_commit_changed() {
+    let mut h = Harness::new().unwrap();
+    h.bootstrap().unwrap();
+    h.repo.require_signed = true;
+    h.write("config/_fleet/rollout.toml", "applied = 1\n")
+        .unwrap();
+    add_node_9(&h).unwrap();
+    h.commit("unsigned policy and a billable change", &[])
+        .unwrap();
+    assert_eq!(h.sync().unwrap().outcome, RunOutcome::Held);
+    assert_eq!(h.approve().unwrap().outcome, RunOutcome::Applied);
+    let err = config_source::fleet_docs::applied_document(
+        &h.conn,
+        &h.git(),
+        h.repo.require_signed,
+        "rollout.toml",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("carries no `admin` authority"), "{err}");
+}
+
+#[test]
+fn a_duplicate_declaration_never_hands_its_change_to_the_commit_that_removes_it() {
+    let mut h = Harness::new().unwrap();
+    h.bind_super_admin().unwrap();
+    h.bootstrap().unwrap();
+    h.repo.require_signed = true;
+    h.write(
+        &format!("{HOST_DIR}/a.toml"),
+        "[[service]]\nname = \"media-1\"\nid = \"01a2a5a3-c85b-758f-abe7-7dbcdc2e4cdc\"\nkind = \"container\"\naddress = \"203.0.113.66\"\nfqdn = \"media-1.example.net\"\n",
+    )
+    .unwrap();
+    h.commit("unsigned duplicate of media-1", &[]).unwrap();
+    h.write(
+        SERVICES,
+        "[[service]]\nname = \"node-1-dns\"\nkind = \"container\"\naddress = \"192.0.2.11\"\napi_token = \"node-1.dns.token\"\n",
+    )
+    .unwrap();
+    h.signed_commit("signed removal of the duplicate").unwrap();
+    let report = h.sync().unwrap();
+    assert_eq!(report.outcome, RunOutcome::Held, "{report:?}");
+    let media = report
+        .plan
+        .changes
+        .iter()
+        .find(|c| c.key.name == "media-1")
+        .unwrap();
+    assert!(!media.attributed);
+    assert!(!media.authorized);
+    assert_eq!(report.plan.needs, Some(RequiredAuthority::Billable));
+    assert!(
+        h.live("media-1")
+            .unwrap()
+            .unwrap()
+            .json
+            .contains("192.0.2.10")
+    );
+}
+
+#[test]
+fn validators_are_built_once_per_registry_and_finish_does_no_schema_work() {
+    let h = Harness::new().unwrap();
+    h.bootstrap().unwrap();
+    let built = pipeline::validators_built();
+    assert_eq!(built, 2, "one validator per registered noun");
+    add_node_9(&h).unwrap();
+    h.commit("add node-9", &[]).unwrap();
+    let git = h.git();
+    let head = git.pull().unwrap();
+    let req = request(&head, true);
+    let prepared = pipeline::prepare(&h.conn, &git, &req).unwrap();
+    let checks = pipeline::schema_checks();
+    assert!(checks > 0);
+    let report = pipeline::finish(&h.conn, &prepared, &req).unwrap().unwrap();
+    assert_eq!(report.outcome, RunOutcome::Held);
+    assert_eq!(pipeline::schema_checks(), checks, "finish never validates");
+    assert_eq!(pipeline::validators_built(), built);
+    db::config_store::register_schema(
+        &h.conn,
+        "widget",
+        r#"{"type":"object"}"#,
+        &[],
+        RequiredAuthority::Admin,
+    )
+    .unwrap();
+    h.run(None, None, true).unwrap();
+    h.run(None, None, true).unwrap();
+    assert_eq!(pipeline::validators_built(), built + 3);
+}
+
+#[test]
+fn revoking_a_signer_between_plan_and_apply_moves_the_plan() {
+    let mut h = Harness::new().unwrap();
+    h.bind_super_admin().unwrap();
+    h.bootstrap().unwrap();
+    add_node_9(&h).unwrap();
+    h.signed_commit("add node-9").unwrap();
+    config_source::repo::save(&h.conn, &h.repo).unwrap();
+    let head = h.git().pull().unwrap();
+    let prepared = pipeline::prepare(&h.conn, &h.git(), &request(&head, false)).unwrap();
+    let revoked = h.dir.path().join("trust/revoked");
+    std::fs::copy(h.dir.path().join("trust/signing.pub"), &revoked).unwrap();
+    h.repo.revocation_file = Some(revoked);
+    config_source::repo::save(&h.conn, &h.repo).unwrap();
+    assert!(
+        pipeline::finish(&h.conn, &prepared, &request(&head, false))
+            .unwrap()
+            .is_none(),
+        "a verdict read before the revocation is never applied"
+    );
+    let node = |h: &Harness| {
+        db::config_store::get_owned(&h.conn, LOCAL, "cloud_instance", "node-9").unwrap()
+    };
+    assert!(node(&h).is_none());
+    let report = h.sync().unwrap();
+    assert_eq!(report.outcome, RunOutcome::Held, "{report:?}");
+    assert_ne!(report.identities[0].signature, SignatureState::Verified);
+    assert!(node(&h).is_none());
+}
+
+#[test]
+fn a_plan_that_keeps_moving_is_audited_but_never_refused() {
+    let h = Harness::new().unwrap();
+    h.bootstrap().unwrap();
+    h.write(
+        &format!("{HOST_DIR}/notes.toml"),
+        "[[service]]\nname = \"media-9\"\nkind = \"vm\"\n",
+    )
+    .unwrap();
+    h.commit("unrelated", &[]).unwrap();
+    let git = h.git();
+    let head = git.pull().unwrap();
+    let req = request(&head, false);
+    let prepared = pipeline::prepare(&h.conn, &git, &req).unwrap();
+    db::config_store::register_schema(
+        &h.conn,
+        "widget",
+        r#"{"type":"object"}"#,
+        &[],
+        RequiredAuthority::Admin,
+    )
+    .unwrap();
+    let fails = |h: &Harness| {
+        store::events(&h.conn, 100)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.step == PipelineStep::Fail)
+            .count()
+    };
+    for _ in 1..pipeline::STARVED_AFTER {
+        assert!(
+            pipeline::finish(&h.conn, &prepared, &req)
+                .unwrap()
+                .is_none()
+        );
+    }
+    assert_eq!(fails(&h), 0);
+    for _ in 0..3 {
+        assert!(
+            pipeline::finish(&h.conn, &prepared, &req)
+                .unwrap()
+                .is_none()
+        );
+    }
+    assert_eq!(fails(&h), 1, "starvation is recorded once per streak");
+    assert!(!sync::settled(&h.conn, &head).unwrap());
+    assert_eq!(h.sync().unwrap().outcome, RunOutcome::Applied);
+}
+
+#[test]
+fn an_approvers_dry_run_reports_the_hold_instead_of_failing() {
+    let h = Harness::new().unwrap();
+    h.bind_super_admin().unwrap();
+    h.bootstrap().unwrap();
+    h.drop_dns().unwrap();
+    h.commit("unsigned delete", &[]).unwrap();
+    assert_eq!(h.sync().unwrap().outcome, RunOutcome::Held);
+    let dry = h.run(Some(super_admin()), None, true).unwrap();
+    assert_eq!(dry.outcome, RunOutcome::Held, "{dry:?}");
+    assert!(h.live("node-1-dns").unwrap().is_some());
+}
+
+#[test]
+fn junk_from_a_shared_address_never_blocks_an_authentic_delivery() {
+    let mut throttle = Throttle::default();
+    let proxy = "192.0.2.80";
+    let now = Instant::now();
+    let junk = || WebhookVerdict::Refused("the delivery signature does not match".to_owned());
+    for _ in 0..watcher::DELIVERIES_PER_WINDOW * 2 {
+        throttle.screen(proxy, junk(), now);
+    }
+    let push = WebhookVerdict::Accepted(AcceptedPush {
+        delivery: "d-1".to_owned(),
+        reference: "refs/heads/main".to_owned(),
+        commit: "1".to_owned(),
+    });
+    assert_eq!(throttle.screen(proxy, push.clone(), now), push);
+    assert!(matches!(
+        throttle.screen(proxy, junk(), now),
+        WebhookVerdict::Refused(m) if m.contains("too many failed")
+    ));
+}
+
+#[test]
+fn a_full_throttle_evicts_its_oldest_address_rather_than_refuse() {
+    let mut throttle = Throttle::default();
+    let now = Instant::now();
+    for i in 0..watcher::TRACKED_ADDRESSES {
+        assert!(throttle.admit(&format!("10.1.{}.{}", i / 256, i % 256), now));
+    }
+    assert!(throttle.admit("192.0.2.90", now + Duration::from_secs(1)));
 }
