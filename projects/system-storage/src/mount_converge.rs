@@ -1549,6 +1549,7 @@ struct Holds {
     foreign: BTreeMap<String, Vec<OtherManager>>,
     platform: HostPlatform,
     unreadable_table: Option<String>,
+    untrusted_root: Option<String>,
     outside_roots: BTreeMap<String, String>,
 }
 
@@ -1567,12 +1568,13 @@ impl Holds {
             unreadable_table: plugin_toolkit::storage::mount_table()
                 .err()
                 .map(|e| e.to_string()),
+            untrusted_root: crate::mount_exec::default_root_problem(),
             outside_roots: outside_roots(desired, &crate::mount_exec::host_mount_roots()),
         }
     }
 
     fn paused(&self) -> bool {
-        self.guard.paused() || self.unreadable_table.is_some()
+        self.guard.paused() || self.unreadable_table.is_some() || self.untrusted_root.is_some()
     }
 
     fn holds(&self, target: &str) -> bool {
@@ -1685,6 +1687,29 @@ fn unreadable_table_remedy(why: &str) -> Remedy {
     )
 }
 
+const MOUNT_ROOT_KEY: &str = "remediation:converge:mount-root";
+
+fn untrusted_root_remedy(why: &str) -> Remedy {
+    let root = crate::mount_exec::DEFAULT_MOUNT_ROOT;
+    Remedy::new(
+        "storage.mount.root_untrusted",
+        "Mount convergence is paused: the mount root is not trusted",
+    )
+    .cause(format!(
+        "{why}. orca makes no mount or unmount attempts until the root is fixed."
+    ))
+    .action(
+        ManualSteps::new("the mount root has the wrong owner or mode")
+            .step(
+                "Give the root to root",
+                format!("Make {root} a directory owned by root with mode 0755."),
+            )
+            .command(format!("sudo chown 0:0 {root} && sudo chmod 0755 {root}"))
+            .verify("orca stops reporting this problem on its next pass")
+            .warning("orca never applies this plan on its own"),
+    )
+}
+
 fn wedged_key(target: &str) -> String {
     format!("remediation:converge:wedged:{target}")
 }
@@ -1719,6 +1744,11 @@ fn hold_problems(holds: &Holds, desired_targets: &HashSet<String>) -> Vec<HoldPr
             .unreadable_table
             .as_deref()
             .map(unreadable_table_remedy),
+    });
+    out.push(HoldProblem {
+        key: MOUNT_ROOT_KEY.to_owned(),
+        severity: Severity::Critical,
+        remedy: holds.untrusted_root.as_deref().map(untrusted_root_remedy),
     });
     for t in targets {
         out.push(HoldProblem {
@@ -4433,6 +4463,7 @@ mod tests {
                 .collect(),
             platform: HostPlatform::Linux,
             unreadable_table: None,
+            untrusted_root: None,
             outside_roots: BTreeMap::new(),
         }
     }
@@ -4461,6 +4492,22 @@ mod tests {
                 .unwrap(),
         );
         assert!(body.contains(crate::mount_exec::MOUNT_ROOTS_FILE), "{body}");
+    }
+
+    #[test]
+    fn an_untrusted_mount_root_pauses_every_target_with_a_remedy() {
+        let mut holds = holds_with(&[], &[]);
+        holds.untrusted_root = Some("refused mount root /mnt/orca".to_owned());
+        assert!(holds.paused() && holds.holds("/mnt/orca/a"));
+        let targets: HashSet<String> = ["/mnt/orca/a".to_owned()].into();
+        let problems = hold_problems(&holds, &targets);
+        assert!(raised(&problems).contains(&(MOUNT_ROOT_KEY, "storage.mount.root_untrusted")));
+        holds.untrusted_root = None;
+        assert!(
+            hold_problems(&holds, &targets)
+                .iter()
+                .any(|p| p.key == MOUNT_ROOT_KEY && p.remedy.is_none())
+        );
     }
 
     #[test]

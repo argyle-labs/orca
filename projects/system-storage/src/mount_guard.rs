@@ -373,6 +373,9 @@ pub fn observe(
         ..GuardView::default()
     };
     ledger.attempts.retain(|a| {
+        if a.leader.boot_id != boot_id {
+            return false;
+        }
         let group = members(a);
         let ours = a.leader.owns(boot_id, &group);
         let group: Vec<Process> = if ours {
@@ -757,40 +760,37 @@ mod tests {
 
     #[test]
     fn a_stranger_is_kept_while_an_original_member_lives() {
-        for (boot, member_start) in [("boot-b", 100), (BOOT, 90)] {
-            let mut ledger = recorded_at(100, 100);
-            let view = observe(&mut ledger, 60, boot, |a| {
-                vec![started(a.leader.pgid, member_start)]
-            });
-            assert_eq!(ledger.attempts.len(), 1);
-            assert_eq!(view.strangers.get("/mnt/a"), Some(&vec![100]));
-            assert!(matches!(
-                view.admits("/mnt/a"),
-                Err(AttemptRefusal::Wedged(_))
-            ));
-            let mut early = recorded_at(100, 100);
-            let view = observe(&mut early, 10, boot, |a| {
-                vec![started(a.leader.pgid, member_start)]
-            });
-            assert!(matches!(
-                view.admits("/mnt/a"),
-                Err(AttemptRefusal::InFlight(_))
-            ));
-        }
+        let mut ledger = recorded_at(100, 100);
+        let view = observe(&mut ledger, 60, BOOT, |a| vec![started(a.leader.pgid, 90)]);
+        assert_eq!(ledger.attempts.len(), 1);
+        assert_eq!(view.strangers.get("/mnt/a"), Some(&vec![100]));
+        assert!(matches!(
+            view.admits("/mnt/a"),
+            Err(AttemptRefusal::Wedged(_))
+        ));
+        let mut early = recorded_at(100, 100);
+        let view = observe(&mut early, 10, BOOT, |a| vec![started(a.leader.pgid, 90)]);
+        assert!(matches!(
+            view.admits("/mnt/a"),
+            Err(AttemptRefusal::InFlight(_))
+        ));
     }
 
     #[test]
     fn a_stranger_is_dropped_once_only_newer_processes_share_its_group() {
         let mut ledger = recorded_at(100, 100);
-        let view = observe(&mut ledger, 60, "boot-b", |a| {
-            vec![started(a.leader.pgid, 500)]
-        });
+        let view = observe(&mut ledger, 60, BOOT, |a| vec![started(a.leader.pgid, 500)]);
         assert!(ledger.attempts.is_empty());
         assert!(view.strangers.is_empty());
         assert_eq!(view.admits("/mnt/a"), Ok(()));
         let mut ledger = recorded_at(100, 100);
-        observe(&mut ledger, 60, "boot-b", |_| Vec::new());
+        observe(&mut ledger, 60, BOOT, |_| Vec::new());
         assert!(ledger.attempts.is_empty());
+        let mut ledger = recorded_at(100, 100);
+        let view = observe(&mut ledger, 60, "boot-b", |a| {
+            vec![started(a.leader.pgid, 100)]
+        });
+        assert!(ledger.attempts.is_empty() && view.strangers.is_empty());
     }
 
     #[test]

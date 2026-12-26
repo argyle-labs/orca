@@ -505,8 +505,8 @@ const SHARED_KERNEL_OPTIONS: [(&str, OptValue); 21] = [
 ];
 
 const CIFS_OPTIONS: [(&str, OptValue); 19] = [
-    ("uid", OptValue::Number),
-    ("gid", OptValue::Number),
+    ("uid", OptValue::NonRoot),
+    ("gid", OptValue::NonRoot),
     ("forceuid", OptValue::Flag),
     ("forcegid", OptValue::Flag),
     ("file_mode", OptValue::Octal),
@@ -718,14 +718,12 @@ impl MountDriver for NfsDriver {
     }
 }
 
-const RCLONE_OPTIONS: [(&str, OptValue); 15] = [
+const RCLONE_OPTIONS: [(&str, OptValue); 13] = [
     ("read-only", OptValue::Flag),
     (
         "vfs-cache-mode",
         OptValue::OneOf(&["off", "minimal", "writes", "full"]),
     ),
-    ("uid", OptValue::NonRoot),
-    ("gid", OptValue::NonRoot),
     ("umask", OptValue::Octal),
     ("dir-cache-time", OptValue::Duration),
     ("attr-timeout", OptValue::Duration),
@@ -754,20 +752,41 @@ fn rclone_remote(source: &str) -> Result<&str, String> {
     Ok(name)
 }
 
-fn rclone_remote_type<'a>(config: &'a str, remote: &str) -> Option<&'a str> {
-    let header = format!("[{remote}]");
-    let mut in_section = false;
+fn rclone_remote_type<'a>(config: &'a str, remote: &str) -> Result<&'a str, String> {
+    let refused = |why: &str| format!("refused the sealed rclone config: {why}");
+    let mut section: Option<&str> = None;
+    let mut keys = std::collections::BTreeMap::new();
     for line in config.lines().map(str::trim) {
-        if line.starts_with('[') {
-            in_section = line == header;
-        } else if in_section
-            && let Some((key, value)) = line.split_once('=')
-            && key.trim() == "type"
-        {
-            return Some(value.trim());
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            if section.is_some() {
+                return Err(refused("it must define exactly one remote"));
+            }
+            section = Some(name);
+            continue;
+        }
+        let (Some(_), Some((key, value))) = (section, line.split_once('=')) else {
+            return Err(refused(
+                "every line must be `key = value` inside the remote",
+            ));
+        };
+        if keys.insert(key.trim(), value.trim()).is_some() {
+            return Err(refused("it repeats a key"));
         }
     }
-    None
+    match section {
+        Some(name) if name == remote => {}
+        _ => {
+            return Err(format!(
+                "refused rclone remote {remote:?}: the sealed config does not define it"
+            ));
+        }
+    }
+    keys.get("type")
+        .copied()
+        .ok_or_else(|| refused("the remote has no type"))
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -808,12 +827,13 @@ impl MountDriver for RcloneS3Driver {
         let config = sealed_credential(spec)?
             .ok_or_else(|| "refused an s3 mount without a sealed rclone config".to_owned())?;
         let flags = checked_options(&flags, &RCLONE_OPTIONS)?;
-        let mut argv = vec!["mount".to_owned()];
-        for (id, fallback) in [("uid", RCLONE_NOBODY), ("gid", RCLONE_NOBODY)] {
-            if !flags.iter().any(|f| f.split('=').next() == Some(id)) {
-                argv.push(format!("--{id}={fallback}"));
-            }
-        }
+        let mut argv = vec![
+            "mount".to_owned(),
+            format!("--uid={RCLONE_NOBODY}"),
+            format!("--gid={RCLONE_NOBODY}"),
+            "--allow-other".to_owned(),
+            "--default-permissions".to_owned(),
+        ];
         argv.extend(flags.into_iter().map(|o| format!("--{o}")));
         argv.extend(["-o", "nosuid", "-o", "nodev"].map(str::to_owned));
         argv.extend(["--config".to_owned(), config.to_owned()]);
@@ -829,13 +849,10 @@ impl MountDriver for RcloneS3Driver {
 
     fn check_credential(&self, spec: &MountRequest, contents: &str) -> Result<(), String> {
         let remote = rclone_remote(&spec.location.address)?;
-        match rclone_remote_type(contents, remote) {
-            Some("s3") => Ok(()),
-            Some(other) => Err(format!(
+        match rclone_remote_type(contents, remote)? {
+            "s3" => Ok(()),
+            other => Err(format!(
                 "refused rclone remote {remote:?}: its type is {other:?}, not s3"
-            )),
-            None => Err(format!(
-                "refused rclone remote {remote:?}: the sealed config does not define it"
             )),
         }
     }
@@ -1013,6 +1030,8 @@ mod tests {
                 "mount",
                 "--uid=65534",
                 "--gid=65534",
+                "--allow-other",
+                "--default-permissions",
                 "--read-only",
                 "--vfs-cache-mode=full",
                 "-o",
@@ -1025,9 +1044,13 @@ mod tests {
                 "/mnt/data"
             ]
         );
-        let owned = sealed(spec("garage:media", &["uid=1000", "gid=1000"]));
-        let inv = RcloneS3Driver.mount(&owned, HostPlatform::Linux).unwrap();
-        assert_eq!(&argv(&inv)[1..3], ["--uid=1000", "--gid=1000"]);
+        for chosen_by_root in ["uid=1000", "gid=1000", "allow-other", "default-permissions"] {
+            let s = sealed(spec("garage:media", &[chosen_by_root]));
+            assert!(
+                RcloneS3Driver.mount(&s, HostPlatform::Linux).is_err(),
+                "{chosen_by_root}"
+            );
+        }
     }
 
     #[test]
@@ -1099,6 +1122,34 @@ mod tests {
                 .contains("not s3")
         );
         assert!(resolve("[garage]\n[x]\ntype = s3\n").is_err());
+        for hostile in [
+            "[garage]\ntype = s3\ntype = local\n",
+            "[garage]\ntype = s3\n[garage]\ntype = local\n",
+            "[garage]\ntype: local\ntype = s3\n",
+            "[garage]\ntype = s3\n[other]\ntype = local\n",
+            "type = s3\n[garage]\ntype = s3\n",
+            "[garage]\nprovider = Other\n",
+        ] {
+            let err = resolve(hostile).unwrap_err();
+            assert!(err.starts_with("refused"), "{hostile:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn cifs_refuses_root_ids() {
+        for hostile in ["uid=0", "gid=0", "uid=00"] {
+            assert!(
+                CifsDriver
+                    .mount(&sealed(spec("//w/b", &[hostile])), HostPlatform::Linux)
+                    .is_err(),
+                "{hostile}"
+            );
+        }
+        assert!(
+            CifsDriver
+                .mount(&sealed(spec("//w/b", &["uid=1000"])), HostPlatform::Linux)
+                .is_ok()
+        );
     }
 
     #[test]
