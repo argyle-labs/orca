@@ -289,6 +289,61 @@ pub struct PruneReport {
     pub items: Vec<String>,
 }
 
+#[derive::snake_aliases]
+#[derive::orca_struct(
+    eq,
+    default,
+    description = "The engine-wide default for container logs: whether new containers get a size-bounded log."
+)]
+pub struct EngineLogPolicy {
+    pub bounded: bool,
+    #[orca(optional)]
+    pub driver: Option<String>,
+    #[orca(optional)]
+    pub max_size_mb: Option<u64>,
+    #[orca(optional)]
+    pub max_files: Option<u64>,
+    #[orca(description = "Where the engine keeps this setting, in its own words.")]
+    pub detail: String,
+}
+
+#[derive::snake_aliases]
+#[derive::orca_struct(
+    copy,
+    eq,
+    default,
+    description = "Bound the engine's default container log size."
+)]
+pub struct EngineLogPolicySetArg {
+    pub max_size_mb: u64,
+    pub max_files: u64,
+    #[orca(
+        description = "Restart the engine so the new default loads. Stops every container on a daemon engine."
+    )]
+    pub restart: bool,
+    pub dry_run: bool,
+}
+
+#[derive::snake_aliases]
+#[derive::orca_struct(eq, default)]
+pub struct EngineLogPolicyChange {
+    pub changed: bool,
+    pub restart_required: bool,
+    pub detail: String,
+}
+
+#[derive::snake_aliases]
+#[derive::orca_struct(
+    eq,
+    description = "Where one container's log lives on the host, and whether it was created with a size bound."
+)]
+pub struct ContainerLogFile {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub bounded: bool,
+}
+
 pub type ExecOutput = ContainerExecOutput;
 
 #[orca_async]
@@ -352,6 +407,41 @@ pub trait RuntimeAdapter: Send + Sync {
 
     fn wedge_recoverer(&self) -> Option<&dyn WedgeRecoverer> {
         None
+    }
+
+    fn supports_engine_log_policy(&self) -> bool {
+        false
+    }
+
+    async fn engine_log_policy(&self) -> Result<EngineLogPolicy, AdapterError> {
+        Err(AdapterError::Refused(
+            "engine log policy not supported by this runtime adapter".into(),
+        ))
+    }
+
+    async fn set_engine_log_policy(
+        &self,
+        _arg: &EngineLogPolicySetArg,
+    ) -> Result<EngineLogPolicyChange, AdapterError> {
+        Err(AdapterError::Refused(
+            "engine log policy not supported by this runtime adapter".into(),
+        ))
+    }
+
+    async fn container_log_files(&self) -> Result<Vec<ContainerLogFile>, AdapterError> {
+        Err(AdapterError::Refused(
+            "container log files not supported by this runtime adapter".into(),
+        ))
+    }
+
+    fn supports_container_recreate(&self) -> bool {
+        false
+    }
+
+    async fn recreate(&self, _id: &str) -> Result<(), AdapterError> {
+        Err(AdapterError::Refused(
+            "container recreate not supported by this runtime adapter".into(),
+        ))
     }
 }
 
@@ -435,6 +525,10 @@ pub const CAP_BUILD_CACHE_PRUNE: &str = "build_cache_prune";
 
 pub const CAP_DANGLING_IMAGE_PRUNE: &str = "dangling_image_prune";
 
+pub const CAP_ENGINE_LOG_POLICY: &str = "engine_log_policy";
+
+pub const CAP_CONTAINER_RECREATE: &str = "container_recreate";
+
 #[derive::orca_struct(no_schema, verbatim, no_clone)]
 pub struct IdArg {
     pub id: String,
@@ -491,6 +585,13 @@ pub async fn dispatch_op(
             let a: PruneDanglingImagesArg = decode(op, args)?;
             respond(adapter.prune_dangling_images(a.dry_run).await)
         }
+        "engine_log_policy" => respond(adapter.engine_log_policy().await),
+        "set_engine_log_policy" => {
+            let a: EngineLogPolicySetArg = decode(op, args)?;
+            respond(adapter.set_engine_log_policy(&a).await)
+        }
+        "container_log_files" => respond(adapter.container_log_files().await),
+        "recreate" => respond(adapter.recreate(&decode::<IdArg>(op, args)?.id).await),
         "observe" => encode(&adapter.observe(&decode(op, args)?).await),
         "probe_liveness" => encode(&adapter.probe_liveness(&decode(op, args)?).await),
         "attempt_unwedge" => attempt_unwedge(adapter, decode(op, args)?).await,

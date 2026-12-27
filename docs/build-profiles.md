@@ -7,19 +7,17 @@ uses which, and the build-speed rules that sit around them.
 
 | Profile | Used by | Shape |
 | --- | --- | --- |
-| `release` | stable release tags, `make build` / `make deploy` | opt-level 3, thin LTO, 16 codegen units, `strip = "debuginfo"` |
-| `rc` | rc tags, `make release rc` (`scripts/release-local.sh`), the `scripts/dev.sh --serve-binary` Linux build | inherits `release`; opt-level 1, no LTO, 256 codegen units, no incremental |
+| `release` | every release tag, `make build` / `make deploy`, the `scripts/dev.sh --serve-binary` Linux build | opt-level 2, no LTO, 16 codegen units, `strip = "debuginfo"` |
 | `dev` | `cargo build`, `cargo nextest`, clippy, the pre-push gate | opt-level 0, no debuginfo, incremental; hot deps (`tokio`, `aws-lc-sys`, `rustls`, regex, `futures-util`) get a per-package opt-level |
 
 `release` keeps the ELF symbol table so jemalloc heap profiles symbolize on the
-fleet. `rc` trades runtime speed for build time: release candidates exist to be
-installed and exercised, and the stable tag rebuilds with `release`.
+fleet. A release builds once when its prerelease is published; promotion to
+stable reuses those binaries, so beta and stable are built identically.
 
 ## `RELEASE_PROFILE`
 
 [`scripts/release-lib.sh`](../scripts/release-lib.sh) builds with
-`--profile "$RELEASE_PROFILE"` and defaults it to `release`. `cmd_rc` in
-[`scripts/release-local.sh`](../scripts/release-local.sh) sets it to `rc`. Every
+`--profile "$RELEASE_PROFILE"` and defaults it to `release`. Every
 path that reads the built binary follows the same variable:
 `target/<triple>/<RELEASE_PROFILE>/orca`. That covers `make deploy` (the
 Makefile's `RELEASE_PROFILE ?= release`),
@@ -27,9 +25,7 @@ Makefile's `RELEASE_PROFILE ?= release`),
 [`scripts/unraid-install-plg.sh`](../scripts/unraid-install-plg.sh).
 
 CI release jobs (`job-release-build`, `job-release-build-macos` in
-`argyle-labs/.github`) build rc tags with `rc` when the tag's `Cargo.toml`
-defines `[profile.rc]` and with `release` otherwise, so older tags still
-rebuild.
+`argyle-labs/.github`) build every tag with `release`.
 
 ## Linux cross builds use 4 codegen units
 
@@ -206,7 +202,7 @@ outcome do not depend on whether a model server happens to be running.
 ## `scripts/dev.sh` runs one `cargo watch`
 
 [`scripts/dev.sh`](../scripts/dev.sh) runs a single `cargo watch` process. It
-builds `orca-server` (dev), then, with `--serve-binary`, starts the Linux `rc`
+builds `orca-server` (dev), then, with `--serve-binary`, starts the Linux `release`
 build as a background shell step, then respawns the dev server. Keeping both
 builds under one watcher means they queue on one Cargo lock instead of two
 watchers fighting over it. The watcher covers every crate under `projects/`, so

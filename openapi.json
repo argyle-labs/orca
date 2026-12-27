@@ -3749,8 +3749,33 @@
       },
       "DiskGuardConfig": {
         "properties": {
+          "actCacheMaxAgeHours": {
+            "description": "act_runner cache entries older than this many hours are pruned. Default 24.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "appLogMaxMb": {
+            "description": "A plugin-declared app log location larger than this many MB is reported. Default 1024.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "autoCleanup": {
             "description": "Apply the safe cleanup classes on its own when a volume turns critical. Default false: the cleanup is offered and an operator approves it.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "autoLogRepair": {
+            "description": "Apply the non-disruptive log repairs on their own (truncate, engine defaults, journald cap and vacuum, logrotate, act cache, idle runner restart). Default false: repairs are planned and an operator approves them. Engine restarts and container recreates always ask.",
             "type": [
               "boolean",
               "null"
@@ -3786,6 +3811,15 @@
             },
             "type": "array"
           },
+          "containerLogMaxMb": {
+            "description": "A container log larger than this many MB is truncated in place. Default 200.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "critFreeGb": {
             "description": "Critical when a volume has less than this many GB free. Default 10.",
             "format": "uint64",
@@ -3812,8 +3846,44 @@
             },
             "type": "array"
           },
+          "fillHorizonHours": {
+            "description": "Flag a volume whose growth rate fills it within this many hours. Default 24.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "idleDays": {
             "description": "A `target/` build untouched this many days is removable. Default 7.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "journalMaxMb": {
+            "description": "journald SystemMaxUse and vacuum target in MB. Default 1024.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "logMaxFiles": {
+            "description": "Rotated log files kept. Default 3.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "logMaxSizeMb": {
+            "description": "Engine and logrotate rotation size in MB. Default 50.",
             "format": "uint64",
             "minimum": 0,
             "type": [
@@ -3834,6 +3904,15 @@
             "description": "sccache directory. Default sccache's own per-OS location.",
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "unrotatedMinMb": {
+            "description": "A `/var/log` file no logrotate rule covers is reported above this many MB. Default 100.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
               "null"
             ]
           },
@@ -6316,6 +6395,246 @@
         ],
         "type": "object"
       },
+      "LogAction": {
+        "description": "One repair a plan pinned; executing re-checks it first.",
+        "oneOf": [
+          {
+            "properties": {
+              "action": {
+                "const": "set-engine-log-defaults",
+                "type": "string"
+              },
+              "maxFiles": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "maxSizeMb": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "runtime": {
+                "$ref": "#/components/schemas/RuntimeKind"
+              }
+            },
+            "required": [
+              "action",
+              "runtime",
+              "maxSizeMb",
+              "maxFiles"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "action": {
+                "const": "restart-engine",
+                "type": "string"
+              },
+              "maxFiles": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "maxSizeMb": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "runtime": {
+                "$ref": "#/components/schemas/RuntimeKind"
+              }
+            },
+            "required": [
+              "action",
+              "runtime",
+              "maxSizeMb",
+              "maxFiles"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "action": {
+                "const": "truncate-container-log",
+                "type": "string"
+              },
+              "bytes": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "id",
+              "path",
+              "bytes"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "action": {
+                "const": "recreate-container",
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "runtime": {
+                "$ref": "#/components/schemas/RuntimeKind"
+              }
+            },
+            "required": [
+              "action",
+              "runtime",
+              "id",
+              "name"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "action": {
+                "const": "cap-journal",
+                "type": "string"
+              },
+              "maxUseMb": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "action",
+              "maxUseMb"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "action": {
+                "const": "vacuum-journal",
+                "type": "string"
+              },
+              "maxUseMb": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "action",
+              "maxUseMb"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "action": {
+                "const": "rotate-logs",
+                "type": "string"
+              },
+              "maxFiles": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "maxSizeMb": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "paths": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "action",
+              "paths",
+              "maxSizeMb",
+              "maxFiles"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "action": {
+                "const": "prune-act-cache",
+                "type": "string"
+              },
+              "dir": {
+                "type": "string"
+              },
+              "maxAgeHours": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "action",
+              "dir",
+              "maxAgeHours"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "action": {
+                "const": "restart-idle-runner",
+                "type": "string"
+              },
+              "unit": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "unit"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "action": {
+                "const": "lower-app-log-level",
+                "type": "string"
+              },
+              "app": {
+                "type": "string"
+              },
+              "level": {
+                "type": "string"
+              },
+              "provider": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "provider",
+              "app",
+              "level"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "LogEntry": {
         "additionalProperties": false,
         "properties": {
@@ -6346,6 +6665,58 @@
         ],
         "type": "object"
       },
+      "LogFinding": {
+        "description": "One log or disk-growth problem, its cause and the repairs that fix it.",
+        "properties": {
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/LogAction"
+            },
+            "type": "array"
+          },
+          "bytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cause": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/LogFindingKind"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "subject",
+          "bytes",
+          "title",
+          "cause",
+          "actions"
+        ],
+        "type": "object"
+      },
+      "LogFindingKind": {
+        "enum": [
+          "engine-log-defaults-missing",
+          "container-log-large",
+          "container-log-unbounded",
+          "journal-uncapped",
+          "journal-large",
+          "log-unrotated",
+          "app-log-large",
+          "app-log-verbose",
+          "deleted-open-files",
+          "act-cache-stale"
+        ],
+        "type": "string"
+      },
       "LogLevel": {
         "enum": [
           "info",
@@ -6370,6 +6741,59 @@
         },
         "required": [
           "message"
+        ],
+        "type": "object"
+      },
+      "LogRepairItem": {
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/LogAction"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "freedBytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/LogRepairOutcome"
+          }
+        },
+        "required": [
+          "action",
+          "outcome",
+          "freedBytes",
+          "detail"
+        ],
+        "type": "object"
+      },
+      "LogRepairOutcome": {
+        "enum": [
+          "done",
+          "skipped",
+          "failed"
+        ],
+        "type": "string"
+      },
+      "LogRepairReport": {
+        "properties": {
+          "freedBytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/LogRepairItem"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items",
+          "freedBytes"
         ],
         "type": "object"
       },
@@ -18276,7 +18700,7 @@
       "name": "LicenseRef-PolyForm-Strict-1.0.0"
     },
     "title": "orca API",
-    "version": "0.2.1-rc.21"
+    "version": "0.2.11"
   },
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "openapi": "3.1.0",
@@ -28339,8 +28763,33 @@
             "application/json": {
               "schema": {
                 "properties": {
+                  "actCacheMaxAgeHours": {
+                    "description": "act_runner cache entries older than this many hours are pruned. Default 24.",
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "appLogMaxMb": {
+                    "description": "A plugin-declared app log location larger than this many MB is reported. Default 1024.",
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
                   "autoCleanup": {
                     "description": "Apply the safe cleanup classes on its own when a volume turns critical. Default false: the cleanup is offered and an operator approves it.",
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  },
+                  "autoLogRepair": {
+                    "description": "Apply the non-disruptive log repairs on their own (truncate, engine defaults, journald cap and vacuum, logrotate, act cache, idle runner restart). Default false: repairs are planned and an operator approves them. Engine restarts and container recreates always ask.",
                     "type": [
                       "boolean",
                       "null"
@@ -28376,6 +28825,15 @@
                     },
                     "type": "array"
                   },
+                  "containerLogMaxMb": {
+                    "description": "A container log larger than this many MB is truncated in place. Default 200.",
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
                   "critFreeGb": {
                     "description": "Critical when a volume has less than this many GB free. Default 10.",
                     "format": "uint64",
@@ -28402,8 +28860,44 @@
                     },
                     "type": "array"
                   },
+                  "fillHorizonHours": {
+                    "description": "Flag a volume whose growth rate fills it within this many hours. Default 24.",
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
                   "idleDays": {
                     "description": "A `target/` build untouched this many days is removable. Default 7.",
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "journalMaxMb": {
+                    "description": "journald SystemMaxUse and vacuum target in MB. Default 1024.",
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "logMaxFiles": {
+                    "description": "Rotated log files kept. Default 3.",
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "logMaxSizeMb": {
+                    "description": "Engine and logrotate rotation size in MB. Default 50.",
                     "format": "uint64",
                     "minimum": 0,
                     "type": [
@@ -28431,6 +28925,15 @@
                     "description": "`fleet`, `class:<name>` or `member:<id>`; the most specific scope's row applies whole. Defaults to this member.",
                     "type": [
                       "string",
+                      "null"
+                    ]
+                  },
+                  "unrotatedMinMb": {
+                    "description": "A `/var/log` file no logrotate rule covers is reported above this many MB. Default 100.",
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
                       "null"
                     ]
                   },
@@ -28546,6 +29049,220 @@
           }
         ],
         "x-orca-dry-run": "plan",
+        "x-orca-local-only": false,
+        "x-orca-mutates": true,
+        "x-orca-risk": "medium",
+        "x-orca-role": "admin",
+        "x-orca-second-factor": false,
+        "x-orca-sensitive": false
+      }
+    },
+    "/api/v1/disk.logs.audit": {
+      "post": {
+        "description": "Report runaway logs and disk growth on this system: container logs over `containerLogMaxMb` or created without a size bound and engines with no bounded log default, both as each container runtime adapter reports them (`engine_log_policy`, `container_log_files`), journald with no SystemMaxUse or over its cap, `/var/log` files no logrotate rule covers, app logs plugins declare through the `app_logs` seam (size and verbose levels), processes holding deleted files open (the gap between df and du), and act_runner cache entries older than `actCacheMaxAgeHours`. Each finding names its cause and the pinned repairs `disk.logs.repair` would plan. Host reads run as root through `orca admin storage-apply`; nothing changes.",
+        "operationId": "diskLogsAudit",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "title": "DiskLogsAuditArgs",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "errors": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "findings": {
+                      "items": {
+                        "$ref": "#/components/schemas/LogFinding"
+                      },
+                      "type": "array"
+                    },
+                    "host": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "host",
+                    "findings"
+                  ],
+                  "title": "LogAudit",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Tool result"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Unknown tool"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Tool execution failed"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "The call failed; `kind` sets the status"
+          }
+        },
+        "summary": "disk.logs.audit",
+        "tags": [
+          "disk.logs"
+        ],
+        "x-codeSamples": [
+          {
+            "label": "CLI",
+            "lang": "shell",
+            "source": "orca disk logs audit '<args-json>'"
+          },
+          {
+            "label": "MCP",
+            "lang": "json",
+            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"disk_logs_audit\",\n    \"arguments\": {}\n  }\n}"
+          }
+        ],
+        "x-orca-local-only": false,
+        "x-orca-mutates": false,
+        "x-orca-risk": "low",
+        "x-orca-role": "admin",
+        "x-orca-second-factor": false,
+        "x-orca-sensitive": false
+      }
+    },
+    "/api/v1/disk.logs.repair": {
+      "post": {
+        "description": "Plan, then apply, repairs for runaway logs on this system: set the engine's log default (`logMaxSizeMb` x `logMaxFiles`) and restart the engine through its runtime adapter, truncate oversized container logs in place without stopping the container, recreate containers through their runtime adapter so they take the bounded options, cap and vacuum journald, add logrotate coverage for unrotated `/var/log` files, lower a verbose app's log level through its `app_logs` provider, prune act_runner cache entries by age, and restart a runner holding deleted files open only while no `GITEA-ACTIONS-TASK-*` container runs. Without pinned actions the verb only plans; `plan.apply` replays exactly the pinned actions, and host repairs are re-checked as root.",
+        "operationId": "diskLogsRepair",
+        "parameters": [
+          {
+            "description": "Describe the change without applying it. Omitted or false applies the change; only `true` and `false` are accepted. Equivalent to `dryRun` in the body; the two must agree when both are given.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "actions": {
+                    "description": "The exact repairs a dry run pinned. Without actions the verb audits and plans every repair the findings name; `plan.apply` replays them.",
+                    "items": {
+                      "$ref": "#/components/schemas/LogAction"
+                    },
+                    "type": "array"
+                  }
+                },
+                "title": "DiskLogsRepairArgs",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ExecutionPlan"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LogRepairReport"
+                    }
+                  ],
+                  "title": "DiskLogsRepairOutput"
+                }
+              }
+            },
+            "description": "Tool result"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Unknown tool"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Tool execution failed"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "The call failed; `kind` sets the status"
+          }
+        },
+        "summary": "disk.logs.repair",
+        "tags": [
+          "disk.logs"
+        ],
+        "x-codeSamples": [
+          {
+            "label": "CLI",
+            "lang": "shell",
+            "source": "orca disk logs repair '<args-json>'"
+          },
+          {
+            "label": "MCP",
+            "lang": "json",
+            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"disk_logs_repair\",\n    \"arguments\": {}\n  }\n}"
+          }
+        ],
+        "x-orca-dry-run": "report",
         "x-orca-local-only": false,
         "x-orca-mutates": true,
         "x-orca-risk": "medium",
@@ -58454,6 +59171,9 @@
       "name": "disk.guard"
     },
     {
+      "name": "disk.logs"
+    },
+    {
       "name": "files"
     },
     {
@@ -58735,7 +59455,8 @@
       "name": "Disk",
       "tags": [
         "disk",
-        "disk.guard"
+        "disk.guard",
+        "disk.logs"
       ]
     },
     {

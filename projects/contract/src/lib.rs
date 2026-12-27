@@ -237,6 +237,7 @@ pub mod security;
 pub mod tunnel;
 pub mod vpn;
 
+pub mod app_logs;
 pub mod ups;
 pub use ups::{UpsConfig, UpsConfigOutcome, UpsProvider, UpsState};
 

@@ -61,7 +61,7 @@ Darwin binaries are signed with identifier `wtf.argyle.orca` and the
 `Argyle Labs orca Code Signing` identity so macOS TCC grants persist across
 updates. The release workflow unlocks
 `~/Library/Keychains/orca-codesign.keychain-db` on the macOS runner using the
-`ORCA_CODESIGN_KEYCHAIN_PASSWORD` secret. Without the secret, RC builds are
+`ORCA_CODESIGN_KEYCHAIN_PASSWORD` secret. Without the secret, prerelease builds are
 ad-hoc signed with a warning and stable releases fail.
 
 Provision the runner once:

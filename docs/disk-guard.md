@@ -3,7 +3,10 @@
 Every member samples the free space of each local data volume every 10
 minutes (`system.maintenance.disk`, first sample 5 seconds after start). On
 macOS that is `/System/Volumes/Data` and volumes under `/Volumes/`; elsewhere
-every non-removable mount. Requests answer from the last sample and do no disk
+every non-removable mount that is writable. Read-only roots and image
+filesystems (composefs, squashfs, erofs, iso9660) are skipped, so an
+image-based host such as Bazzite is measured on its writable backing
+filesystems (`/sysroot`, `/var`). Requests answer from the last sample and do no disk
 I/O.
 
 ## Thresholds
@@ -42,6 +45,71 @@ The fullest volume, with `availGb`, travels to every member in
 `system.detail`'s `disk`. `home.view` "Needs you", `quick.view` "Needs
 attention" and the storage overview each show low-disk members with a "Free up
 space…" plan offer for that member.
+
+## Growth prediction
+
+Each sample also tracks how fast a volume loses free space (an average over
+the recent samples). A volume that would fill within `fillHorizonHours` raises
+the `disk.filling` remedy and the notification `disk.filling:<mount>`, before
+it reaches the warn floor. Its actions are `disk.logs.repair` and
+`system.disk_usage`.
+
+## Runaway logs
+
+On Linux, `system.maintenance.logs` runs `disk.logs.audit` every 10 minutes.
+The survey runs as root through `orca admin storage-apply` and changes nothing.
+Each finding is a `disk.logs.<kind>` remedy on `system.health` with its cause
+and the repairs that fix it, and the actionable notification
+`disk.logs.<kind>:<subject>` (`fix.action = disk.logs.repair`). A new finding
+pushes one event; a finding that clears dismisses its notification.
+
+| Kind | Found when | Repairs |
+| --- | --- | --- |
+| `engine-log-defaults-missing` | a runtime adapter's `engine_log_policy` reports no bounded default | set the engine log policy; restart the engine, both through the adapter |
+| `container-log-large` | a log file the adapter names in `container_log_files` is over `containerLogMaxMb` | truncate in place; recreate through the adapter when it is unbounded |
+| `container-log-unbounded` | the adapter reports the container was created without a size bound | recreate through the adapter |
+| `journal-uncapped` | journald sets no `SystemMaxUse` | cap the journal (`/etc/systemd/journald.conf.d/orca.conf`); vacuum when over `journalMaxMb` |
+| `journal-large` | the journal is over its cap | vacuum |
+| `log-unrotated` | a `/var/log` file over `unrotatedMinMb` that no logrotate rule covers | add it to `/etc/logrotate.d/orca-managed` (size, rotate, compress, copytruncate) |
+| `app-log-large` / `app-log-verbose` | an app log location a plugin declares is over `appLogMaxMb`, or the app runs at debug or trace | lower its level through the plugin |
+| `deleted-open-files` | a process holds over 1 GB of deleted files open: space `df` counts and `du` does not | restart the CI runner unit, only while no `GITEA-ACTIONS-TASK-*` container runs |
+| `act-cache-stale` | act_runner cache files older than `actCacheMaxAgeHours` (the index `*.db` stays) | prune by age |
+
+### `disk.logs.repair`
+
+`orca disk logs repair --dry-run` audits and returns a plan that pins every
+repair. `orca plan apply --plan-id <id>` replays exactly those, in order:
+engine defaults and the journal cap, the engine restart, then truncation,
+vacuum, logrotate, cache pruning and app levels, then container recreates,
+and the idle runner restart last. Root re-checks each one: a truncate must
+name a `.log` file whose path contains the container id the adapter reported, logrotate paths
+must be plain files under `/var/log`, a cache must be an act_runner cache, a
+runner restart is skipped while a job runs. Truncation sets the log's length
+to zero while the container keeps writing.
+
+Core never reads or writes engine config. The engine log default, the list of
+container log files and recreate are container runtime seam ops
+(`engine_log_policy`, `set_engine_log_policy`, `container_log_files`,
+`recreate`; capabilities `engine_log_policy` and `container_recreate`). The
+docker plugin implements them for Docker and Podman; an adapter without them
+is skipped.
+
+With `autoLogRepair: true`, the monitor applies the non-disruptive repairs on
+its own and pushes what it did. Engine restarts and container recreates always
+wait for approval.
+
+### The `app_logs` seam
+
+A plugin declares its app's log locations, current level and quiet level by
+registering an `app_logs` provider (`Plugin::app_logs`). Core sizes the
+locations and, when the app runs verbose, plans `set_level` back through the
+provider.
+
+## The orca daemon on a full disk
+
+The systemd units set `Restart=always`, `RestartSec=5` and
+`StartLimitIntervalSec=0`, so systemd never stops retrying: a daemon that
+exits on a full disk starts again once space is free.
 
 ## `disk.cleanup`
 
@@ -117,6 +185,14 @@ whole). Every field is optional:
 | `sccacheDir` | `~/Library/Caches/Mozilla.sccache` (macOS), `~/.cache/sccache` |
 | `sccacheBudgetGb` | 20 |
 | `autoCleanup` | false |
+| `containerLogMaxMb` | 200 |
+| `logMaxSizeMb` / `logMaxFiles` | 50 / 3 |
+| `journalMaxMb` | 1024 |
+| `unrotatedMinMb` | 100 |
+| `appLogMaxMb` | 1024 |
+| `actCacheMaxAgeHours` | 24 |
+| `fillHorizonHours` | 24 |
+| `autoLogRepair` | false |
 
-Each verb is the same on the CLI, REST (`/api/v1/disk.cleanup`,
+Each verb is the same on the CLI, REST (`/api/v1/disk.cleanup`, `/api/v1/disk.logs.audit`, `/api/v1/disk.logs.repair`,
 `/api/v1/disk.guard.config.upsert`) and MCP.

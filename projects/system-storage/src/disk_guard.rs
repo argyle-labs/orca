@@ -24,6 +24,14 @@ const DEFAULT_CRIT_FREE_GB: u64 = 10;
 const DEFAULT_IDLE_DAYS: u64 = 7;
 const DEFAULT_CI_CACHE_BUDGET_GB: u64 = 40;
 const DEFAULT_SCCACHE_BUDGET_GB: u64 = 20;
+const DEFAULT_CONTAINER_LOG_MAX_MB: u64 = 200;
+const DEFAULT_LOG_MAX_SIZE_MB: u64 = 50;
+const DEFAULT_LOG_MAX_FILES: u64 = 3;
+const DEFAULT_JOURNAL_MAX_MB: u64 = 1024;
+const DEFAULT_UNROTATED_MIN_MB: u64 = 100;
+const DEFAULT_APP_LOG_MAX_MB: u64 = 1024;
+const DEFAULT_ACT_CACHE_MAX_AGE_HOURS: u64 = 24;
+const DEFAULT_FILL_HORIZON_HOURS: u64 = 24;
 const DEFAULT_DEV_ROOT: &str = "~/code";
 const WALK_DEPTH: usize = 5;
 const NEVER_DESCEND: &[&str] = &["target", "node_modules", ".git"];
@@ -125,6 +133,54 @@ pub struct DiskGuardConfig {
         description = "Prune the `ci-cache` class to its budget every hour, skipping locked slots, and notify what it freed. Default false."
     )]
     pub ci_cache_auto_prune: Option<bool>,
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(
+        description = "A container log larger than this many MB is truncated in place. Default 200."
+    )]
+    pub container_log_max_mb: Option<u64>,
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(description = "Engine and logrotate rotation size in MB. Default 50.")]
+    pub log_max_size_mb: Option<u64>,
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(description = "Rotated log files kept. Default 3.")]
+    pub log_max_files: Option<u64>,
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(description = "journald SystemMaxUse and vacuum target in MB. Default 1024.")]
+    pub journal_max_mb: Option<u64>,
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(
+        description = "A `/var/log` file no logrotate rule covers is reported above this many MB. Default 100."
+    )]
+    pub unrotated_min_mb: Option<u64>,
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(
+        description = "A plugin-declared app log location larger than this many MB is reported. Default 1024."
+    )]
+    pub app_log_max_mb: Option<u64>,
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(
+        description = "act_runner cache entries older than this many hours are pruned. Default 24."
+    )]
+    pub act_cache_max_age_hours: Option<u64>,
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(
+        description = "Flag a volume whose growth rate fills it within this many hours. Default 24."
+    )]
+    pub fill_horizon_hours: Option<u64>,
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(
+        description = "Apply the non-disruptive log repairs on their own (truncate, engine defaults, journald cap and vacuum, logrotate, act cache, idle runner restart). Default false: repairs are planned and an operator approves them. Engine restarts and container recreates always ask."
+    )]
+    pub auto_log_repair: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -193,6 +249,61 @@ impl DiskGuardConfig {
     #[must_use]
     pub fn ci_cache_auto_prune(&self) -> bool {
         self.ci_cache_auto_prune.unwrap_or(false)
+    }
+
+    #[must_use]
+    pub fn container_log_max_mb(&self) -> u64 {
+        self.container_log_max_mb
+            .unwrap_or(DEFAULT_CONTAINER_LOG_MAX_MB)
+            .max(1)
+    }
+
+    #[must_use]
+    pub fn log_max_size_mb(&self) -> u64 {
+        self.log_max_size_mb
+            .unwrap_or(DEFAULT_LOG_MAX_SIZE_MB)
+            .max(1)
+    }
+
+    #[must_use]
+    pub fn log_max_files(&self) -> u64 {
+        self.log_max_files.unwrap_or(DEFAULT_LOG_MAX_FILES).max(1)
+    }
+
+    #[must_use]
+    pub fn journal_max_mb(&self) -> u64 {
+        self.journal_max_mb.unwrap_or(DEFAULT_JOURNAL_MAX_MB).max(1)
+    }
+
+    #[must_use]
+    pub fn unrotated_min_mb(&self) -> u64 {
+        self.unrotated_min_mb
+            .unwrap_or(DEFAULT_UNROTATED_MIN_MB)
+            .max(1)
+    }
+
+    #[must_use]
+    pub fn app_log_max_mb(&self) -> u64 {
+        self.app_log_max_mb.unwrap_or(DEFAULT_APP_LOG_MAX_MB).max(1)
+    }
+
+    #[must_use]
+    pub fn act_cache_max_age_hours(&self) -> u64 {
+        self.act_cache_max_age_hours
+            .unwrap_or(DEFAULT_ACT_CACHE_MAX_AGE_HOURS)
+            .max(1)
+    }
+
+    #[must_use]
+    pub fn fill_horizon_hours(&self) -> u64 {
+        self.fill_horizon_hours
+            .unwrap_or(DEFAULT_FILL_HORIZON_HOURS)
+            .max(1)
+    }
+
+    #[must_use]
+    pub fn auto_log_repair(&self) -> bool {
+        self.auto_log_repair.unwrap_or(false)
     }
 
     fn dev_roots(&self) -> Vec<String> {
