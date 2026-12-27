@@ -10,8 +10,19 @@ if grep -q '^\[profile\.dev\.build-override\]' Cargo.toml; then
   exit 1
 fi
 
-current="$(cargo tree -d --workspace --locked -e normal,build --depth 0 --target all \
-  | grep '^[a-z]' | sed 's/ (proc-macro)$//' | sort -u || true)"
+shipped_targets=(
+  x86_64-unknown-linux-gnu
+  aarch64-unknown-linux-gnu
+  x86_64-unknown-linux-musl
+  aarch64-unknown-linux-musl
+  x86_64-apple-darwin
+  aarch64-apple-darwin
+)
+current="$(for target in "${shipped_targets[@]}"; do
+  cargo tree -d --workspace --locked -e normal,build --depth 0 --target "$target"
+done | grep '^[a-z]' | sed 's/ (proc-macro)$//' | sort -u \
+  | awk '{ versions[$1]++; line[NR] = $0; name[NR] = $1 } END { for (i = 1; i <= NR; i++) if (versions[name[i]] > 1) print line[i] }' \
+  | sort -u || true)"
 baseline="$(grep . "$baseline_file" | sort -u || true)"
 added="$(comm -13 <(printf '%s\n' "$baseline") <(printf '%s\n' "$current") | grep . || true)"
 removed="$(comm -23 <(printf '%s\n' "$baseline") <(printf '%s\n' "$current") | grep . || true)"

@@ -19,13 +19,7 @@ const NIC_READ_BUDGET: Duration = Duration::from_secs(12);
 )]
 trait Login1Manager {
     fn suspend(&self, interactive: bool) -> zbus::Result<()>;
-    fn inhibit(
-        &self,
-        what: &str,
-        who: &str,
-        why: &str,
-        mode: &str,
-    ) -> zbus::Result<zbus::zvariant::OwnedFd>;
+    fn inhibit(&self, what: &str, who: &str, why: &str, mode: &str) -> zbus::Result<zbus::OwnedFd>;
     #[zbus(signal)]
     fn prepare_for_sleep(&self, start: bool) -> zbus::Result<()>;
     #[zbus(property)]
