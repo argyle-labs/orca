@@ -240,6 +240,9 @@ pub async fn security_headers(
 
 pub const SESSION_COOKIE: &str = "orca_session";
 
+#[derive(Clone, Copy, Debug)]
+pub struct TlsTransport;
+
 pub const SESSION_TTL: std::time::Duration = std::time::Duration::from_hours(720);
 
 const AUTH_OPEN_PATHS: &[&str] = &[
@@ -249,8 +252,12 @@ const AUTH_OPEN_PATHS: &[&str] = &[
     "/api/auth/web/signup",
     "/api/auth/web/signup_status",
     "/api/auth/web/signout",
+    "/api/auth/native/token",
+    "/api/discovery",
     "/api/hooks/config-source",
 ];
+
+const OPTIONAL_AUTH_PATHS: &[&str] = &["/api/auth/web/signout"];
 
 const BOOTSTRAP_ALLOWED_TOOL: &str = "/api/v1/auth.token.create";
 
@@ -619,6 +626,11 @@ async fn authenticate_session(req: &mut Request, path: &str) -> bool {
         );
         return false;
     };
+    install_session_identity(req, ident);
+    true
+}
+
+fn install_session_identity(req: &mut Request, ident: AuthIdentity) {
     if let AuthKind::Session {
         user_id, username, ..
     } = &ident.kind
@@ -632,7 +644,6 @@ async fn authenticate_session(req: &mut Request, path: &str) -> bool {
         req.extensions_mut().insert(contract::InPersonSession);
     }
     req.extensions_mut().insert(ident);
-    true
 }
 
 async fn authenticate_bearer(req: &mut Request) -> bool {
@@ -657,7 +668,11 @@ async fn authenticate_bearer(req: &mut Request) -> bool {
         return true;
     }
     let Some(resolved) = try_token_auth(&token).await else {
-        return false;
+        let Some(ident) = try_session_auth(&token).await else {
+            return false;
+        };
+        install_session_identity(req, ident);
+        return true;
     };
     match resolved.caller {
         Some(caller) => {
@@ -689,6 +704,12 @@ fn authenticate_bootstrap(req: &mut Request, path: &str) -> bool {
 
 pub async fn require_auth(mut req: Request, next: Next) -> Response {
     let path = req.uri().path().to_owned();
+    if OPTIONAL_AUTH_PATHS.contains(&path.as_str()) {
+        if !authenticate_session(&mut req, &path).await {
+            authenticate_bearer(&mut req).await;
+        }
+        return next.run(req).await;
+    }
     if !is_api_path(&path) || is_open_path(&path) {
         return next.run(req).await;
     }

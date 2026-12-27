@@ -468,12 +468,115 @@ the peer's known addresses. Callers try the returned list in order:
 
 ### mDNS
 
-Service type `_orca._tcp.local.`. TXT keys: `peer_id` (the full `machine_id`
-UUID, never the OS hostname), `state` (`unclaimed` or `mesh:<mesh_id>`),
-`can_invite` (`1` when this host holds the CA key and is secure), `pubkey_fp`
-(first 16 bytes of the bootstrap key's SHA-256, hex), and `port`. Discovery
-rows only resolve targets for an operator-pushed `orca mesh offer`; discovery
-never admits a peer.
+Service type `_orca._tcp.local.`, TXT version `txtvers=2`. Every key is
+public; no secret is advertised.
+
+| Key | Value |
+| --- | --- |
+| `txtvers` | `2` |
+| `peer_id` | the full `machine_id` UUID, never the OS hostname |
+| `state` | `unjoined`, or `mesh:<mesh_id>` for a member |
+| `mesh_id` | the mesh's UUIDv7 (members only) |
+| `mesh_fp` | SHA-256 (hex) of the mesh CA certificate (members only) |
+| `mesh_name` | the `mesh.name` setting, when set (members only) |
+| `api` | the preferred reachable URL (first entry of the endpoint list) |
+| `endpoints` | comma-separated URLs, in preference order, cut to fit one TXT value |
+| `discovery` | `/api/discovery`, where the full endpoint list is served |
+| `ui` | the web UI URL, when the UI is enabled |
+| `signin` | `/signin` |
+| `api_version` | `1` |
+| `tls_fp` | SHA-256 (hex) of the HTTPS certificate's SubjectPublicKeyInfo, for pinning |
+| `can_invite` | `1` when this host holds the CA key and is secure |
+| `pubkey_fp` | first 16 bytes of the bootstrap key's SHA-256, hex |
+| `port` | the mesh port |
+
+Readers accept both `unjoined` and the older `unclaimed`. Discovery rows only
+resolve targets for an operator-pushed `orca mesh offer`; discovery never
+admits a peer.
+
+### Mesh identity
+
+A mesh is identified by `mesh_id` and `mesh_fp` together, never by name. Two
+adverts with the same `mesh_id` but different `mesh_fp` are different meshes.
+
+* `orca mesh init` mints a UUIDv7 `mesh_id`; a joiner stores the id its
+  inviter sends.
+* A CA-key holder with no valid id derives one from the mesh CA (UUIDv7 from
+  the CA's issue time, random bits from the CA fingerprint) and stores it.
+  Inviters never send a placeholder.
+* Every `system.list` answer carries the answering member's `mesh` identity.
+  Roster sync runs every minute over mTLS; a member whose stored id is missing
+  or not a UUID adopts the id from a peer whose `mesh_fp` equals its own. It
+  adopts `mesh_name` the same way when it has none. After adoption the mDNS
+  advert is republished.
+
+### Reachable endpoints
+
+`endpoints` is an ordered list. Clients try each entry in order and use the
+first that answers.
+
+1. The mesh's public FQDN from `config/_fleet/mesh.toml` (`kind=fqdn`,
+   `https://<public_fqdn>`, served by the reverse proxy).
+2. `web.public_url`, when set (`kind=fqdn`).
+3. The host's `fqdn` route on the HTTPS port (`kind=fqdn`).
+4. The Tailscale MagicDNS name (`<host>.<tailnet>.ts.net`, `kind=tailscale`).
+5. IP addresses: LAN IPv4, then the tailnet `100.x` address (`kind=ip`).
+
+Each entry has `kind`, `url`, `secure` and, for direct HTTPS on orca's own
+certificate, `tls_fp`. `secure=true` means https with a publicly valid
+certificate; orca's own certificate is `secure=false` and must be pinned with
+`tls_fp`. `fqdn_configured=false` says no name is configured, so the list holds
+only the tailnet name and IPs. The list is built from the `host_addressing`
+routes that the host refresh task detects (the MagicDNS name comes from
+`tailscale status --self --json` in that background task), cached in memory,
+and rebuilt every minute; a change republishes the mDNS advert.
+
+### Mesh document
+
+`config/_fleet/mesh.toml` in the config repo holds the facts every member
+shares. It is read from the applied commit, which must carry `admin`
+authority, and validated with every other fleet document.
+
+```toml
+name = "home"
+public_fqdn = "orca.example.net"
+```
+
+`name` becomes `mesh_name` (it wins over the local `mesh.name` setting).
+`public_fqdn` is recorded as this host's `public_fqdn` route (source
+`fleet_config`), so `system.list` shows it, and it leads
+the endpoint list. Unknown keys are refused.
+
+### `GET /api/discovery`
+
+Unauthenticated, read-only, rate-limited per client address (120 requests per
+15 minutes, 4096 across all clients). It answers from memory and returns:
+
+* `statement`: the facts above plus `issued_at`;
+* `payload`: the exact JSON bytes that were signed;
+* `proof` (members only): `member_cert_pem` (the member's mesh server leaf),
+  `mesh_ca_cert_pem` and `signature_b64`, an Ed25519 signature over `payload`
+  by the leaf key.
+
+To check that member X belongs to mesh M, verify that `mesh_ca_cert_pem` hashes
+to `mesh_fp`, that the leaf chains to it with the SAN
+`<peer_id>.mesh-server.orca.local`, and that the signature verifies over
+`payload` with the leaf's key. Use only `payload`; `statement` is a
+convenience copy. An unjoined instance sends no proof.
+
+### Neighbours
+
+`orca system mesh neighbour list` (REST `system.mesh.neighbour.list`, MCP the
+same tool) lists the orca instances this host sees over mDNS that are not in
+its mesh:
+
+* `unjoined` instances, with `canOfferInvite` when this host can invite;
+* `foreign_member`s of other meshes, shown only. They are never offered,
+  invited or joined.
+
+Each foreign mesh is a record in `foreign_meshes` with its own UUIDv7 `id`,
+keyed by `(mesh_id, mesh_fp)`, so a later mesh-link trust edge can attach to
+it. No discovery path changes this host's membership.
 
 ### Peer state
 

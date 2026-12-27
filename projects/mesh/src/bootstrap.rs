@@ -297,7 +297,10 @@ fn handle_join_confirm(env: &SignedEnvelope) -> Result<JoinConfirmResult> {
         .inviter_peer_id
         .clone()
         .unwrap_or_else(|| system::host_identity::machine_id().to_owned());
-    let mesh_id = offer.mesh_id.unwrap_or_else(|| "default".to_owned());
+    let mesh_id = match offer.mesh_id.filter(|id| utils::id::is_valid(id)) {
+        Some(id) => id,
+        None => crate::discovery::mesh_id_for_invite(&conn, &pki_d)?,
+    };
 
     Ok(JoinConfirmResult {
         client_cert_pem,
@@ -508,7 +511,7 @@ fn handle_request_offer(
     let joiner_label =
         select_peer_label(&body.joiner_hostname, body.joiner_display_name.as_deref());
     admit_offer_request(&conn, &body, joiner_label)?;
-    let mesh_id = pdb::get_mesh_id(&conn)?.unwrap_or_else(|| "default".to_owned());
+    let mesh_id = crate::discovery::mesh_id_for_invite(&conn, &pki_d)?;
 
     let joiner_mesh_port = dialable_joiner_port(body.joiner_mesh_port);
     pdb::upsert_discovery(
@@ -1649,7 +1652,7 @@ mod tests {
                 code_hash: &code_hash,
                 mesh_ca_cert_pem: None,
                 inviter_peer_id: Some("inv-peer-id"),
-                mesh_id: Some("mesh-z"),
+                mesh_id: Some("019e7105-0000-7000-8000-0000000c0001"),
                 ttl_secs: 3600,
                 code_plain: None,
                 candidate_addrs: &[],
@@ -1686,7 +1689,7 @@ mod tests {
                 assert!(res.server_cert_pem.contains("BEGIN CERTIFICATE"));
                 assert!(res.ca_cert_pem.contains("BEGIN CERTIFICATE"));
                 assert_eq!(res.inviter_peer_id, "inv-peer-id");
-                assert_eq!(res.mesh_id, "mesh-z");
+                assert_eq!(res.mesh_id, "019e7105-0000-7000-8000-0000000c0001");
 
                 let peers = pdb::list_peers(&conn).unwrap();
                 let p = peers

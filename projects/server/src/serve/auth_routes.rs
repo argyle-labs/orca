@@ -10,7 +10,23 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use utoipa::ToSchema;
 
-use crate::serve::middleware::{AuthIdentity, AuthKind, SESSION_COOKIE, SESSION_TTL};
+use crate::serve::middleware::{AuthIdentity, AuthKind, SESSION_COOKIE, SESSION_TTL, TlsTransport};
+
+pub const INSECURE_LOGIN_SETTING: &str = "auth.insecure_login_enabled";
+
+fn insecure_login_refused(
+    conn: &db::Conn,
+    tls: Option<&Extension<TlsTransport>>,
+    peer: &SocketAddr,
+) -> Option<Response> {
+    let allowed = tls.is_some()
+        || peer.ip().is_loopback()
+        || db::settings::get(conn, INSECURE_LOGIN_SETTING)
+            .ok()
+            .flatten()
+            .is_none_or(|v| v != "false");
+    (!allowed).then(|| err(StatusCode::FORBIDDEN, "sign-in over plain http is disabled"))
+}
 
 const fn same_site() -> &'static str {
     "Lax"
@@ -33,6 +49,39 @@ pub struct SignupRequest {
 pub struct SigninRequest {
     pub username: String,
     pub password: String,
+    #[serde(default)]
+    pub native: Option<NativeSigninParams>,
+    #[serde(default)]
+    pub client: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct NativeSigninParams {
+    pub redirect_uri: String,
+    pub state: String,
+    pub code_challenge: String,
+    #[serde(default)]
+    pub code_challenge_method: Option<String>,
+    #[serde(default)]
+    pub client: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct NativeTokenRequest {
+    pub code: String,
+    pub code_verifier: String,
+    pub redirect_uri: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct NativeTokenOk {
+    pub session_token: String,
+    pub token_type: String,
+    pub expires_at: String,
+    pub client: String,
+    pub user_id: String,
+    pub username: String,
+    pub role: String,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -53,6 +102,8 @@ pub struct SessionOk {
     pub role: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provisioning: Option<InviteProvisioning>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub redirect: Option<String>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -144,7 +195,11 @@ fn clear_cookie_value() -> String {
 }
 
 pub(crate) fn throttled_response(retry_after_secs: u64) -> Response {
-    let mut resp = err(StatusCode::TOO_MANY_REQUESTS, "too many signin attempts");
+    too_many_requests("too many signin attempts", retry_after_secs)
+}
+
+pub(crate) fn too_many_requests(msg: &str, retry_after_secs: u64) -> Response {
+    let mut resp = err(StatusCode::TOO_MANY_REQUESTS, msg);
     if let Ok(v) = retry_after_secs.to_string().parse() {
         resp.headers_mut().insert(header::RETRY_AFTER, v);
     }
@@ -432,19 +487,45 @@ async fn signup_with_invite(
     operation_id = "authSignin",
     request_body = SigninRequest,
     responses(
-        (status = 200, description = "Signed in; session cookie set", body = SessionOk),
+        (status = 200, description = "Signed in. Browser: session cookie set. `native`: the `redirect` carrying a one-time code and the state. `client`: the body is a `NativeTokenOk` with a Bearer session bound to that client, and no cookie", body = SessionOk),
+        (status = 400, description = "Native sign-in parameters refused", body = AuthErrorResponse),
         (status = 401, description = "Invalid credentials", body = AuthErrorResponse),
+        (status = 403, description = "Plain-http sign-in is disabled", body = AuthErrorResponse),
+        (status = 429, description = "Too many failed attempts", body = AuthErrorResponse),
     ),
     tag = "auth"
 )]
 pub async fn signin(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    tls: Option<Extension<TlsTransport>>,
     headers: HeaderMap,
     Json(req): Json<SigninRequest>,
 ) -> Response {
     let conn = match db::open_default() {
         Ok(c) => c,
         Err(e) => return internal("auth.signin", e),
+    };
+    if let Some(refused) = insecure_login_refused(&conn, tls.as_ref(), &peer) {
+        return refused;
+    }
+    if req
+        .client
+        .as_deref()
+        .is_some_and(|c| !auth::native_signin::valid_client(c))
+    {
+        return err(
+            StatusCode::BAD_REQUEST,
+            &auth::native_signin::NativeSigninError::InvalidClient.to_string(),
+        );
+    }
+    let native = match req
+        .native
+        .as_ref()
+        .map(|n| native_authorize(&conn, n))
+        .transpose()
+    {
+        Ok(native) => native,
+        Err(e) => return err(StatusCode::BAD_REQUEST, &e.to_string()),
     };
     let ip = client_key(&conn, &peer, &headers);
     let row = match auth::login::verify_credentials(&conn, &ip, &req.username, &req.password) {
@@ -469,6 +550,30 @@ pub async fn signin(
         Err(e) => return internal("auth.signin", e),
     };
     tracing::info!(ip = %ip, username = %row.username, user_id = %row.id, "signin ok");
+    if let Some(native) = native {
+        return match native.issue_code(&row.id) {
+            Ok(location) => Json(SessionOk {
+                user_id: row.id,
+                username: row.username,
+                role: row.role,
+                provisioning: None,
+                redirect: Some(location),
+            })
+            .into_response(),
+            Err(e) => too_many_requests(&e.to_string(), 60),
+        };
+    }
+    if let Some(client) = req.client.as_deref() {
+        return issue_client_session(
+            &conn,
+            SessionUser {
+                user_id: &row.id,
+                username: &row.username,
+                role: &row.role,
+            },
+            client,
+        );
+    }
     issue_session(
         &conn,
         SessionUser {
@@ -479,6 +584,104 @@ pub async fn signin(
         peer.ip().is_loopback(),
         None,
     )
+}
+
+fn native_authorize(
+    conn: &db::Conn,
+    params: &NativeSigninParams,
+) -> Result<auth::native_signin::NativeAuthorize, auth::native_signin::NativeSigninError> {
+    auth::native_signin::NativeAuthorize::validate(
+        &auth::native_signin::allowed_redirect_uris(conn),
+        auth::native_signin::AuthorizeParams {
+            redirect_uri: &params.redirect_uri,
+            state: &params.state,
+            code_challenge: &params.code_challenge,
+            code_challenge_method: params.code_challenge_method.as_deref(),
+            client: params.client.as_deref(),
+        },
+    )
+}
+
+static NATIVE_TOKEN_FAILURES: std::sync::LazyLock<InviteThrottle> =
+    std::sync::LazyLock::new(InviteThrottle::default);
+
+#[utoipa::path(
+    post,
+    path = "/api/auth/native/token",
+    operation_id = "authNativeToken",
+    request_body = NativeTokenRequest,
+    responses(
+        (status = 200, description = "A session bound to the native client; send it as `Authorization: Bearer <session_token>`", body = NativeTokenOk),
+        (status = 400, description = "Unknown, expired or reused code, or a verifier that does not match", body = AuthErrorResponse),
+        (status = 429, description = "Too many failed exchanges", body = AuthErrorResponse),
+    ),
+    tag = "auth"
+)]
+pub async fn native_token(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    tls: Option<Extension<TlsTransport>>,
+    headers: HeaderMap,
+    Json(req): Json<NativeTokenRequest>,
+) -> Response {
+    let conn = match db::open_default() {
+        Ok(c) => c,
+        Err(e) => return internal("auth.native_token", e),
+    };
+    if let Some(refused) = insecure_login_refused(&conn, tls.as_ref(), &peer) {
+        return refused;
+    }
+    let grant = match auth::native_signin::redeem(&req.code, &req.code_verifier, &req.redirect_uri)
+    {
+        Ok(grant) => grant,
+        Err(e) => {
+            let key = client_key(&conn, &peer, &headers);
+            if let Some(throttled) = invite_failure(&NATIVE_TOKEN_FAILURES, &key) {
+                return throttled;
+            }
+            return err(StatusCode::BAD_REQUEST, &e.to_string());
+        }
+    };
+    let Ok(Some(user)) = identities::users::find_by_id(&conn, &grant.user_id) else {
+        return err(StatusCode::BAD_REQUEST, "user no longer exists");
+    };
+    issue_client_session(
+        &conn,
+        SessionUser {
+            user_id: &user.id,
+            username: &user.username,
+            role: &user.role,
+        },
+        &grant.client,
+    )
+}
+
+fn issue_client_session(conn: &db::Conn, user: SessionUser<'_>, client: &str) -> Response {
+    let sid = new_session_id();
+    let now = utils::time::now();
+    let expires_at = now.plus(SESSION_TTL).to_rfc3339();
+    if let Err(e) = auth::sessions::insert_for_client(
+        conn,
+        &auth::sessions::NewSession {
+            id: &sid,
+            user_id: user.user_id,
+            client: Some(client),
+            now: &now.to_rfc3339(),
+            expires_at: &expires_at,
+        },
+    ) {
+        return internal("auth.client_session", e);
+    }
+    tracing::info!(user_id = %user.user_id, client = %client, "client session issued");
+    Json(NativeTokenOk {
+        session_token: sid,
+        token_type: "Bearer".into(),
+        expires_at,
+        client: client.to_owned(),
+        user_id: user.user_id.to_owned(),
+        username: user.username.to_owned(),
+        role: user.role.to_owned(),
+    })
+    .into_response()
 }
 
 fn persist_cli_session(conn: &db::Conn, sid: &str) -> anyhow::Result<()> {
@@ -548,6 +751,7 @@ fn issue_session(
         username: username.into(),
         role: role.into(),
         provisioning,
+        redirect: None,
     });
     let mut resp = body.into_response();
     let cookie_str = session_cookie_value(&sid);
@@ -820,6 +1024,7 @@ mod tests {
             username: "alice".into(),
             role: "admin".into(),
             provisioning: None,
+            redirect: None,
         };
         assert_eq!(
             serde_json::to_string(&s).unwrap(),
@@ -1326,10 +1531,13 @@ mod tests {
         let resp = db::with_db_path(db_path, async move {
             signin(
                 remote(),
+                None,
                 HeaderMap::new(),
                 Json(SigninRequest {
                     username: "ghost".into(),
                     password: "password1".into(),
+                    native: None,
+                    client: None,
                 }),
             )
             .await
@@ -1353,16 +1561,146 @@ mod tests {
             drop(conn);
             signin(
                 remote(),
+                None,
                 HeaderMap::new(),
                 Json(SigninRequest {
                     username: "carol".into(),
                     password: "password1".into(),
+                    native: None,
+                    client: None,
                 }),
             )
             .await
         })
         .await;
         assert_session_issued(resp, "carol", "member").await;
+        std::fs::remove_file(cleanup).ok();
+    }
+
+    #[derive(Deserialize)]
+    struct TokenBody {
+        session_token: String,
+    }
+
+    #[derive(Deserialize)]
+    struct RedirectBody {
+        redirect: String,
+    }
+
+    fn client_signin(
+        client: Option<&str>,
+        native: Option<NativeSigninParams>,
+    ) -> Json<SigninRequest> {
+        Json(SigninRequest {
+            username: "carol".into(),
+            password: "password1".into(),
+            native,
+            client: client.map(str::to_owned),
+        })
+    }
+
+    #[tokio::test]
+    async fn signin_with_a_client_returns_a_bearer_session_for_that_client() {
+        let db_path = scratch_db_path("signin-client");
+        let cleanup = db_path.clone();
+        let (status, cookie, row) = db::with_db_path(db_path, async move {
+            let conn = db::open_default().unwrap();
+            seed_user(&conn, "carol", "password1", "member");
+            let resp = signin(
+                remote(),
+                None,
+                HeaderMap::new(),
+                client_signin(Some("Keelhaven"), None),
+            )
+            .await;
+            let status = resp.status();
+            let cookie = resp.headers().get(header::SET_COOKIE).is_some();
+            let body: TokenBody = serde_json::from_str(&body_string(resp).await).unwrap();
+            let token = body.session_token;
+            (
+                status,
+                cookie,
+                auth::sessions::find_active(&conn, &token).unwrap(),
+            )
+        })
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!cookie, "a client session is never a cookie");
+        assert_eq!(row.unwrap().client.as_deref(), Some("Keelhaven"));
+        std::fs::remove_file(cleanup).ok();
+    }
+
+    #[tokio::test]
+    async fn native_signin_redirects_with_a_code_that_exchanges_once() {
+        let db_path = scratch_db_path("signin-native");
+        let cleanup = db_path.clone();
+        let (redirect, first, second) = db::with_db_path(db_path, async move {
+            let conn = db::open_default().unwrap();
+            seed_user(&conn, "carol", "password1", "member");
+            let native = NativeSigninParams {
+                redirect_uri: auth::native_signin::DEFAULT_REDIRECT_URI.into(),
+                state: "st8".into(),
+                code_challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM".into(),
+                code_challenge_method: Some("S256".into()),
+                client: None,
+            };
+            let resp = signin(
+                remote(),
+                None,
+                HeaderMap::new(),
+                client_signin(None, Some(native)),
+            )
+            .await;
+            let body: RedirectBody = serde_json::from_str(&body_string(resp).await).unwrap();
+            let redirect = body.redirect;
+            let code = redirect
+                .split_once("code=")
+                .and_then(|(_, r)| r.split('&').next())
+                .unwrap()
+                .to_owned();
+            let exchange = || {
+                Json(NativeTokenRequest {
+                    code: code.clone(),
+                    code_verifier: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk".into(),
+                    redirect_uri: auth::native_signin::DEFAULT_REDIRECT_URI.into(),
+                })
+            };
+            let first = native_token(remote(), None, HeaderMap::new(), exchange()).await;
+            let second = native_token(remote(), None, HeaderMap::new(), exchange()).await;
+            (redirect, first.status(), second.status())
+        })
+        .await;
+        assert!(
+            redirect.starts_with("keelhaven://signin?code="),
+            "{redirect}"
+        );
+        assert!(redirect.ends_with("&state=st8"), "{redirect}");
+        assert_eq!(first, StatusCode::OK);
+        assert_eq!(second, StatusCode::BAD_REQUEST);
+        std::fs::remove_file(cleanup).ok();
+    }
+
+    #[tokio::test]
+    async fn plain_http_signin_is_refused_only_when_disabled() {
+        let db_path = scratch_db_path("signin-plain");
+        let cleanup = db_path.clone();
+        let (plain, over_tls) = db::with_db_path(db_path, async move {
+            let conn = db::open_default().unwrap();
+            seed_user(&conn, "carol", "password1", "member");
+            db::settings::set(&conn, INSECURE_LOGIN_SETTING, "false").unwrap();
+            let plain = signin(remote(), None, HeaderMap::new(), client_signin(None, None)).await;
+            let over_tls = signin(
+                remote(),
+                Some(Extension(TlsTransport)),
+                HeaderMap::new(),
+                client_signin(None, None),
+            )
+            .await;
+            (plain.status(), over_tls.status())
+        })
+        .await;
+        assert_eq!(plain, StatusCode::FORBIDDEN);
+        assert_eq!(over_tls, StatusCode::OK);
         std::fs::remove_file(cleanup).ok();
     }
 
@@ -1814,10 +2152,13 @@ mod tests {
             }
             let resp = signin(
                 peer,
+                None,
                 HeaderMap::new(),
                 Json(SigninRequest {
                     username: "nora".into(),
                     password: "password1".into(),
+                    native: None,
+                    client: None,
                 }),
             )
             .await;
@@ -1855,10 +2196,13 @@ mod tests {
                 .await,
                 signin(
                     remote(),
+                    None,
                     HeaderMap::new(),
                     Json(SigninRequest {
                         username: "olga".into(),
                         password: "password1".into(),
+                        native: None,
+                        client: None,
                     }),
                 )
                 .await,

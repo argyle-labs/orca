@@ -3425,6 +3425,94 @@
         ],
         "type": "object"
       },
+      "DiscoveryFacts": {
+        "properties": {
+          "api": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "api_version": {
+            "type": "string"
+          },
+          "endpoints": {
+            "items": {
+              "$ref": "#/components/schemas/ReachableEndpoint"
+            },
+            "type": "array"
+          },
+          "fqdn_configured": {
+            "type": "boolean"
+          },
+          "hostname": {
+            "type": "string"
+          },
+          "mesh": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MeshIdentity"
+              }
+            ]
+          },
+          "peer_id": {
+            "type": "string"
+          },
+          "pubkey_fp": {
+            "type": "string"
+          },
+          "signin": {
+            "type": "string"
+          },
+          "tls_fp": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "txtvers": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ui": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "txtvers",
+          "peer_id",
+          "hostname",
+          "pubkey_fp",
+          "endpoints",
+          "fqdn_configured",
+          "signin",
+          "api_version"
+        ],
+        "type": "object"
+      },
+      "DiscoveryStatement": {
+        "properties": {
+          "facts": {
+            "$ref": "#/components/schemas/DiscoveryFacts"
+          },
+          "issued_at": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "facts",
+          "issued_at"
+        ],
+        "type": "object"
+      },
       "DiskGroup": {
         "additionalProperties": false,
         "properties": {
@@ -3716,6 +3804,14 @@
           }
         },
         "type": "object"
+      },
+      "EndpointKind": {
+        "enum": [
+          "fqdn",
+          "tailscale",
+          "ip"
+        ],
+        "type": "string"
       },
       "ErrorKind": {
         "description": "Stable classification of a failure mode. Drives HTTP status / CLI exit code / MCP error envelope. ADD new variants here — do NOT introduce parallel taxonomies elsewhere.",
@@ -4524,6 +4620,41 @@
         "required": [
           "tool",
           "args"
+        ],
+        "type": "object"
+      },
+      "ForeignMeshRecord": {
+        "properties": {
+          "firstSeenAt": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "lastSeenAt": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "meshFp": {
+            "type": "string"
+          },
+          "meshId": {
+            "type": "string"
+          },
+          "meshName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "meshId",
+          "meshFp",
+          "firstSeenAt",
+          "lastSeenAt"
         ],
         "type": "object"
       },
@@ -6878,6 +7009,25 @@
         ],
         "type": "object"
       },
+      "MemberSignature": {
+        "properties": {
+          "member_cert_pem": {
+            "type": "string"
+          },
+          "mesh_ca_cert_pem": {
+            "type": "string"
+          },
+          "signature_b64": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "member_cert_pem",
+          "mesh_ca_cert_pem",
+          "signature_b64"
+        ],
+        "type": "object"
+      },
       "MeshAcceptOutput": {
         "properties": {
           "inviterAddr": {
@@ -7109,6 +7259,27 @@
         "required": [
           "host",
           "id"
+        ],
+        "type": "object"
+      },
+      "MeshIdentity": {
+        "properties": {
+          "mesh_fp": {
+            "type": "string"
+          },
+          "mesh_id": {
+            "type": "string"
+          },
+          "mesh_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "mesh_id",
+          "mesh_fp"
         ],
         "type": "object"
       },
@@ -7496,6 +7667,17 @@
               "$ref": "#/components/schemas/MeshMember"
             },
             "type": "array"
+          },
+          "mesh": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MeshIdentity"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The answering member's mesh identity; members without a valid mesh id adopt it when the mesh_fp matches theirs."
           },
           "next_cursor": {
             "description": "Opaque cursor for the next page, or absent on the last page.",
@@ -8576,6 +8758,91 @@
         ],
         "type": "object"
       },
+      "NativeSigninParams": {
+        "properties": {
+          "client": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "code_challenge": {
+            "type": "string"
+          },
+          "code_challenge_method": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "redirect_uri": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "redirect_uri",
+          "state",
+          "code_challenge"
+        ],
+        "type": "object"
+      },
+      "NativeTokenOk": {
+        "properties": {
+          "client": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "session_token": {
+            "type": "string"
+          },
+          "token_type": {
+            "type": "string"
+          },
+          "user_id": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_token",
+          "token_type",
+          "expires_at",
+          "client",
+          "user_id",
+          "username",
+          "role"
+        ],
+        "type": "object"
+      },
+      "NativeTokenRequest": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "code_verifier": {
+            "type": "string"
+          },
+          "redirect_uri": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "code_verifier",
+          "redirect_uri"
+        ],
+        "type": "object"
+      },
       "NavItem": {
         "additionalProperties": false,
         "properties": {
@@ -8663,6 +8930,79 @@
           "items"
         ],
         "type": "object"
+      },
+      "Neighbour": {
+        "properties": {
+          "addr": {
+            "type": "string"
+          },
+          "api": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "canOfferInvite": {
+            "description": "True for an unjoined instance this host could invite. Foreign members are shown only; they are never offered or joined.",
+            "type": "boolean"
+          },
+          "foreignMeshId": {
+            "description": "The `id` of the foreign mesh record this member belongs to.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hostname": {
+            "type": "string"
+          },
+          "id": {
+            "description": "The UUIDv7 this host minted for the instance when it first saw it.",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/NeighbourKind"
+          },
+          "lastSeenAt": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "peerId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "port": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tlsFp": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "hostname",
+          "addr",
+          "port",
+          "canOfferInvite",
+          "lastSeenAt"
+        ],
+        "type": "object"
+      },
+      "NeighbourKind": {
+        "enum": [
+          "unjoined",
+          "foreign_member"
+        ],
+        "type": "string"
       },
       "NetIfaceDto": {
         "properties": {
@@ -10953,6 +11293,31 @@
             ]
           }
         },
+        "type": "object"
+      },
+      "ReachableEndpoint": {
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/EndpointKind"
+          },
+          "secure": {
+            "type": "boolean"
+          },
+          "tls_fp": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "url",
+          "secure"
+        ],
         "type": "object"
       },
       "Realization": {
@@ -13837,6 +14202,12 @@
               }
             ]
           },
+          "redirect": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "role": {
             "type": "string"
           },
@@ -14041,6 +14412,31 @@
           }
         ]
       },
+      "SignedDiscovery": {
+        "properties": {
+          "payload": {
+            "type": "string"
+          },
+          "proof": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MemberSignature"
+              }
+            ]
+          },
+          "statement": {
+            "$ref": "#/components/schemas/DiscoveryStatement"
+          }
+        },
+        "required": [
+          "statement",
+          "payload"
+        ],
+        "type": "object"
+      },
       "SignerBinding": {
         "description": "Binds a signing principal from the allowed-signers file to the orca user whose authority its signed commits carry. Kept on this system only; it never replicates.",
         "properties": {
@@ -14076,6 +14472,22 @@
       },
       "SigninRequest": {
         "properties": {
+          "client": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "native": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/NativeSigninParams"
+              }
+            ]
+          },
           "password": {
             "type": "string"
           },
@@ -17248,6 +17660,56 @@
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "openapi": "3.1.0",
   "paths": {
+    "/api/auth/native/token": {
+      "post": {
+        "operationId": "authNativeToken",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NativeTokenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NativeTokenOk"
+                }
+              }
+            },
+            "description": "A session bound to the native client; send it as `Authorization: Bearer <session_token>`"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthErrorResponse"
+                }
+              }
+            },
+            "description": "Unknown, expired or reused code, or a verifier that does not match"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthErrorResponse"
+                }
+              }
+            },
+            "description": "Too many failed exchanges"
+          }
+        },
+        "tags": [
+          "auth"
+        ]
+      }
+    },
     "/api/auth/web/change_password": {
       "post": {
         "operationId": "authChangePassword",
@@ -17350,7 +17812,17 @@
                 }
               }
             },
-            "description": "Signed in; session cookie set"
+            "description": "Signed in. Browser: session cookie set. `native`: the `redirect` carrying a one-time code and the state. `client`: the body is a `NativeTokenOk` with a Bearer session bound to that client, and no cookie"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthErrorResponse"
+                }
+              }
+            },
+            "description": "Native sign-in parameters refused"
           },
           "401": {
             "content": {
@@ -17361,6 +17833,26 @@
               }
             },
             "description": "Invalid credentials"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthErrorResponse"
+                }
+              }
+            },
+            "description": "Plain-http sign-in is disabled"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthErrorResponse"
+                }
+              }
+            },
+            "description": "Too many failed attempts"
           }
         },
         "tags": [
@@ -17506,6 +17998,46 @@
         },
         "tags": [
           "auth"
+        ]
+      }
+    },
+    "/api/discovery": {
+      "get": {
+        "operationId": "discoveryGet",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedDiscovery"
+                }
+              }
+            },
+            "description": "This instance's discovery facts. A mesh member signs `payload` with its mesh leaf key; `proof` chains that key to the mesh CA whose fingerprint is `mesh_fp`"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthErrorResponse"
+                }
+              }
+            },
+            "description": "Rate limited"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthErrorResponse"
+                }
+              }
+            },
+            "description": "Discovery facts are not computed yet"
+          }
+        },
+        "tags": [
+          "discovery"
         ]
       }
     },
@@ -52459,6 +52991,106 @@
         "x-orca-sensitive": false
       }
     },
+    "/api/v1/system.mesh.neighbour.list": {
+      "post": {
+        "description": "orca instances this host sees over mDNS that are not in its mesh: unjoined instances (offer an invite) and members of foreign meshes (shown only, never joined). Foreign meshes are keyed by mesh_id + mesh_fp, never by name.",
+        "operationId": "systemMeshNeighbourList",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "title": "NeighbourListArgs",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "foreignMeshes": {
+                      "items": {
+                        "$ref": "#/components/schemas/ForeignMeshRecord"
+                      },
+                      "type": "array"
+                    },
+                    "neighbours": {
+                      "items": {
+                        "$ref": "#/components/schemas/Neighbour"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "neighbours",
+                    "foreignMeshes"
+                  ],
+                  "title": "NeighboursOutput",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Tool result"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Unknown tool"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Tool execution failed"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "The call failed; `kind` sets the status"
+          }
+        },
+        "summary": "system.mesh.neighbour.list",
+        "tags": [
+          "system.mesh"
+        ],
+        "x-codeSamples": [
+          {
+            "label": "CLI",
+            "lang": "shell",
+            "source": "orca system mesh neighbour list '<args-json>'"
+          },
+          {
+            "label": "MCP",
+            "lang": "json",
+            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"system_mesh_neighbour_list\",\n    \"arguments\": {}\n  }\n}"
+          }
+        ],
+        "x-orca-local-only": false,
+        "x-orca-mutates": false,
+        "x-orca-risk": "low",
+        "x-orca-role": "any",
+        "x-orca-second-factor": false,
+        "x-orca-sensitive": false
+      }
+    },
     "/api/v1/system.mesh.tier.update": {
       "post": {
         "description": "Change the member tier on this host.\n`action` selects the operation:\n  - `promote` — promote member `id` to secure with a mesh-CA-signed grant;\n    run on a secure member that holds the mesh CA key. Default.\n  - `demote`  — demote this member to insecure; with `id`, revoke member\n    `id` in the secure registry so it is excluded from CA rotations.",
@@ -56276,8 +56908,12 @@
   ],
   "tags": [
     {
-      "description": "Browser sign-up / sign-in / session management",
+      "description": "Browser and native-client sign-in / session management",
       "name": "auth"
+    },
+    {
+      "description": "Unauthenticated, signed facts about this orca instance and its mesh",
+      "name": "discovery"
     },
     {
       "name": "account"

@@ -1,0 +1,80 @@
+# Authentication
+
+How callers prove who they are to an orca daemon. Authorization (roles) is
+enforced only in core, by `require_auth` and `require_tool_role` in
+`projects/server/src/serve/middleware.rs`.
+
+## Credentials
+
+| Credential | Sent as | Row |
+| --- | --- | --- |
+| Browser session | `orca_session` cookie | `sessions` |
+| Client session | `Authorization: Bearer <session_token>` | `sessions`, with `client` set |
+| API token | `Authorization: Bearer <token>` | `api_tokens` |
+
+A Bearer value is tried as an API token first, then as a session. Sessions
+slide: each use extends them by 30 days.
+
+Each client gets its own session row. Signing out (`POST
+/api/auth/web/signout`, with the cookie or the Bearer session) revokes only
+that row. The CLI's session lives in `$ORCA_HOME/session` and is written only
+by a browser sign-in from loopback; client sign-ins never write or revoke it.
+
+## Native client login
+
+A native app signs in with username and password through the existing login
+endpoint and receives a session bound to the app.
+
+```
+POST /api/auth/web/signin
+{"username": "...", "password": "...", "client": "Keelhaven"}
+
+200 {"session_token": "...", "token_type": "Bearer", "expires_at": "...",
+     "client": "Keelhaven", "user_id": "...", "username": "...", "role": "..."}
+```
+
+* `client` is 1-64 characters of `[A-Za-z0-9._-]` and is recorded on the
+  session row. No cookie is set.
+* Failed attempts are throttled per address, per username and per pair (8 in
+  15 minutes). A throttled attempt gets `429` with `Retry-After`.
+* Over plain http the endpoint works by default, the same as today. Setting
+  `auth.insecure_login_enabled=false` refuses plain-http sign-in (`403`) except
+  from loopback; https is always accepted.
+
+## Browser hand-off (code + PKCE)
+
+For a sign-in in the system browser (`ASWebAuthenticationSession`), the client
+opens `/signin?redirect_uri=keelhaven://signin&state=<state>&code_challenge=<S256>`.
+The sign-in page posts the credentials with those parameters:
+
+```
+POST /api/auth/web/signin
+{"username": "...", "password": "...",
+ "native": {"redirect_uri": "keelhaven://signin", "state": "...",
+            "code_challenge": "...", "code_challenge_method": "S256"}}
+
+200 {..., "redirect": "keelhaven://signin?code=<code>&state=<state>"}
+```
+
+* `redirect_uri` must match the allowlist exactly. The default is
+  `keelhaven://signin`; set `auth.native_redirect_uris` to a comma-separated
+  list to change it. The client name defaults to `Keelhaven` for the default
+  URI, otherwise to the URI's scheme, unless `native.client` names one.
+* `state` is 1-256 URL-unreserved characters; `code_challenge` is the
+  43-character base64url S256 digest. Only `S256` is accepted.
+* No browser session is created. The code is valid for 60 seconds and once.
+
+The client then exchanges the code:
+
+```
+POST /api/auth/native/token
+{"code": "...", "code_verifier": "...", "redirect_uri": "keelhaven://signin"}
+
+200 the same body as a native client login
+```
+
+A wrong verifier burns the code. Failed exchanges are throttled per address.
+
+## Discovery
+
+`GET /api/discovery` is unauthenticated; see [`mesh.md`](mesh.md#get-apidiscovery).

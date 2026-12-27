@@ -6,33 +6,50 @@ use tracing::{debug, info, warn};
 
 const SERVICE_TYPE: &str = "_orca._tcp.local.";
 
+static PUBLISHED: std::sync::OnceLock<(ServiceDaemon, u16)> = std::sync::OnceLock::new();
+
+pub fn republish(facts: &crate::discovery::DiscoveryFacts, can_invite: bool) {
+    let Some((daemon, port)) = PUBLISHED.get() else {
+        return;
+    };
+    let ad = Advertisement {
+        facts: facts.clone(),
+        can_invite,
+        port: *port,
+    };
+    match ad.into_service_info() {
+        Ok(info) => match daemon.register(info) {
+            Ok(()) => info!("[mdns] advertisement updated"),
+            Err(e) => warn!("[mdns] re-register failed: {e}"),
+        },
+        Err(e) => warn!("[mdns] rebuild advertisement failed: {e:#}"),
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Advertisement {
-    pub peer_id: String,
-    pub state: String,
+    pub facts: crate::discovery::DiscoveryFacts,
     pub can_invite: bool,
-    pub pubkey_fp: String,
-    pub hostname: String,
     pub port: u16,
 }
 
 impl Advertisement {
     fn into_service_info(self) -> Result<ServiceInfo> {
-        let host_fqdn = format!("{}.local.", self.hostname);
-        let mut props: HashMap<String, String> = HashMap::new();
-        props.insert("peer_id".into(), self.peer_id);
-        props.insert("state".into(), self.state);
+        let host_fqdn = format!("{}.local.", self.facts.hostname);
+        let mut props: HashMap<String, String> = self
+            .facts
+            .txt_properties()
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v))
+            .collect();
         props.insert(
             "can_invite".into(),
             if self.can_invite { "1" } else { "0" }.into(),
         );
-        props.insert("pubkey_fp".into(), self.pubkey_fp.clone());
         props.insert("port".into(), self.port.to_string());
 
-        let instance = format!(
-            "orca-{}",
-            self.pubkey_fp.get(..8).unwrap_or(&self.pubkey_fp)
-        );
+        let fp = &self.facts.pubkey_fp;
+        let instance = format!("orca-{}", fp.get(..8).unwrap_or(fp));
         ServiceInfo::new(
             SERVICE_TYPE,
             &instance,
@@ -78,9 +95,13 @@ impl Mdns {
         if let Err(e) = daemon.accept_unsolicited(true) {
             warn!("[mdns] accept_unsolicited(true) failed: {e}");
         }
+        let port = ad.port;
         let info = ad.into_service_info()?;
         let instance_fullname = info.get_fullname().to_owned();
         daemon.register(info).context("register mDNS service")?;
+        if PUBLISHED.set((daemon.clone(), port)).is_err() {
+            warn!("[mdns] advertisement already published once");
+        }
 
         let browse_rx = daemon.browse(SERVICE_TYPE).context("start mDNS browse")?;
         let our_instance = instance_fullname.clone();
@@ -150,10 +171,8 @@ fn handle_event(event: ServiceEvent, our_instance: &str) {
         }
     };
     let peer_id = props.get_property_val_str("peer_id").map(str::to_owned);
-    let state = props
-        .get_property_val_str("state")
-        .unwrap_or("unclaimed")
-        .to_owned();
+    let advert = crate::discovery::parse_advert(|key| props.get_property_val_str(key));
+    let state = advert.state.clone();
     let can_invite = props.get_property_val_str("can_invite") == Some("1");
     let port = props
         .get_property_val_str("port")
@@ -172,6 +191,7 @@ fn handle_event(event: ServiceEvent, our_instance: &str) {
     )
     .map_or_else(|| hostname.clone(), |ip| ip.to_string());
 
+    let own = crate::discovery::own_mesh();
     if let Err(e) = db::pool::with_pooled_or_open(|conn| {
         db::mesh::upsert_discovery(
             conn,
@@ -184,7 +204,15 @@ fn handle_event(event: ServiceEvent, our_instance: &str) {
                 state: &state,
                 can_invite,
             },
-        )
+        )?;
+        db::mesh::set_discovery_advert(conn, &pubkey_fp, advert.as_db())?;
+        if let (Some(mesh_id), Some(mesh_fp)) =
+            (advert.mesh_id.as_deref(), advert.mesh_fp.as_deref())
+            && crate::discovery::is_foreign(own.as_ref(), mesh_id, mesh_fp)
+        {
+            db::mesh::upsert_foreign_mesh(conn, mesh_id, mesh_fp, advert.mesh_name.as_deref())?;
+        }
+        Ok(())
     }) {
         warn!("[mdns] upsert_discovery failed for {hostname}: {e}");
     } else {
@@ -192,25 +220,14 @@ fn handle_event(event: ServiceEvent, our_instance: &str) {
     }
 }
 
-pub fn build_advertisement(pki_dir: &Path, port: u16) -> Result<Advertisement> {
-    let signing = pki::load_or_init_bootstrap_key(pki_dir)?;
-    let pubkey_fp = pki::bootstrap_pubkey_fingerprint(&signing.verifying_key());
-
-    let hostname = system::host_identity::hostname().to_owned();
-    let can_invite = pki::has_mesh_ca_key(pki_dir);
-    let (mesh_id, secure) = db::pool::with_pooled_or_open(|conn| {
-        Ok((
-            db::mesh::get_mesh_id(conn).unwrap_or(None),
-            db::mesh::get_secure(conn).unwrap_or(false),
-        ))
-    })
-    .unwrap_or((None, false));
+pub fn build_advertisement(
+    pki_dir: &Path,
+    port: u16,
+    endpoints: crate::discovery::ListenConfig,
+) -> Result<Advertisement> {
     Ok(Advertisement {
-        peer_id: system::host_identity::machine_id().to_owned(),
-        state: mesh_id.map_or_else(|| "unclaimed".to_owned(), |id| format!("mesh:{id}")),
-        can_invite: can_invite && secure,
-        pubkey_fp,
-        hostname,
+        facts: crate::discovery::refresh(pki_dir, endpoints)?,
+        can_invite: crate::discovery::local_can_invite(pki_dir),
         port,
     })
 }

@@ -331,8 +331,8 @@ pub(crate) fn home(
     )];
     out.actions = vec![link(
         ItemKey::of(&["home", "apps"]),
-        "How to sign in",
-        txt("How to sign in to your apps"),
+        "App accounts",
+        txt("The account and address for each of your apps"),
         target(DestinationKind::Apps, None),
     )];
     if let Some(a) = admin {

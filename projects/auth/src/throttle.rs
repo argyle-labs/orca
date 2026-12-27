@@ -140,8 +140,17 @@ impl InviteState {
     }
 }
 
-#[derive(Default)]
-pub struct InviteThrottle(Mutex<InviteState>);
+pub struct InviteThrottle {
+    state: Mutex<InviteState>,
+    per_client_max: usize,
+    global_max: usize,
+}
+
+impl Default for InviteThrottle {
+    fn default() -> Self {
+        Self::with_limits(MAX_FAILURES, INVITE_GLOBAL_MAX_FAILURES)
+    }
+}
 
 impl std::fmt::Debug for InviteThrottle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -150,8 +159,17 @@ impl std::fmt::Debug for InviteThrottle {
 }
 
 impl InviteThrottle {
+    #[must_use]
+    pub fn with_limits(per_client_max: usize, global_max: usize) -> Self {
+        Self {
+            state: Mutex::default(),
+            per_client_max,
+            global_max,
+        }
+    }
+
     fn with_state<R>(&self, f: impl FnOnce(&mut InviteState) -> R) -> R {
-        f(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
+        f(&mut self.state.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     pub(crate) fn failure_at(&self, key: &str, now: Instant) -> CheckOutcome {
@@ -160,14 +178,14 @@ impl InviteThrottle {
         };
         self.with_state(|s| {
             s.prune_if_due(now);
-            if s.global.count(now) >= INVITE_GLOBAL_MAX_FAILURES {
+            if s.global.count(now) >= self.global_max {
                 return throttled;
             }
             if !s.by_client.contains_key(key) && s.by_client.len() >= INVITE_MAX_CLIENTS {
                 return throttled;
             }
             let bucket = s.by_client.entry(key.to_owned()).or_default();
-            if bucket.count(now) >= MAX_FAILURES {
+            if bucket.count(now) >= self.per_client_max {
                 return throttled;
             }
             bucket.record_failure(now);

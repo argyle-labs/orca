@@ -19,6 +19,14 @@ use ::mcp::client::McpPool;
     components(schemas(
         auth_routes::SignupRequest,
         auth_routes::SigninRequest,
+        auth_routes::NativeSigninParams,
+        auth_routes::NativeTokenRequest,
+        auth_routes::NativeTokenOk,
+        mesh::discovery::SignedDiscovery,
+        mesh::discovery::DiscoveryStatement,
+        mesh::discovery::DiscoveryFacts,
+        mesh::discovery::MeshIdentity,
+        pki::MemberSignature,
         auth_routes::ChangePasswordRequest,
         auth_routes::ChangePasswordOk,
         auth_routes::SessionOk,
@@ -29,7 +37,8 @@ use ::mcp::client::McpPool;
         auth_routes::AuthErrorResponse,
     )),
     tags(
-        (name = "auth", description = "Browser sign-up / sign-in / session management"),
+        (name = "auth", description = "Browser and native-client sign-in / session management"),
+        (name = "discovery", description = "Unauthenticated, signed facts about this orca instance and its mesh"),
     )
 )]
 pub struct ApiDoc;
@@ -45,6 +54,8 @@ pub(super) fn openapi_router() -> OpenApiRouter<std::sync::Arc<McpPool>> {
         .routes(routes!(auth_routes::signout))
         .routes(routes!(auth_routes::change_password))
         .routes(routes!(auth_routes::me))
+        .routes(routes!(auth_routes::native_token))
+        .routes(routes!(super::discovery_routes::discovery))
 }
 
 pub(super) fn install_spec(mut spec: utoipa::openapi::OpenApi) {

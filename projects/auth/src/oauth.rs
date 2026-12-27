@@ -246,9 +246,12 @@ fn pkce_pair() -> (String, String) {
     let mut bytes = [0u8; 32];
     rand::rng().fill_bytes(&mut bytes);
     let verifier = utils::encoding::base64url_encode(&bytes);
-    let digest = Sha256::digest(verifier.as_bytes());
-    let challenge = utils::encoding::base64url_encode(digest.as_slice());
+    let challenge = pkce_challenge(&verifier);
     (verifier, challenge)
+}
+
+pub(crate) fn pkce_challenge(verifier: &str) -> String {
+    utils::encoding::base64url_encode(Sha256::digest(verifier.as_bytes()).as_slice())
 }
 
 fn random_hex(bytes: usize) -> String {

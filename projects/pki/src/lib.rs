@@ -1938,24 +1938,97 @@ pub fn verify_mesh_ca_signature(
     message: &[u8],
     signature_b64: &str,
 ) -> Result<()> {
+    verify_ed25519(&mesh_ca_verifying_key(ca_cert_pem)?, message, signature_b64)
+        .context("mesh CA signature did not verify")
+}
+
+fn verify_ed25519(
+    vk: &ed25519_dalek::VerifyingKey,
+    message: &[u8],
+    signature_b64: &str,
+) -> Result<()> {
     use ed25519_dalek::Verifier;
-    let vk = mesh_ca_verifying_key(ca_cert_pem)?;
     let sig_bytes = utils::encoding::base64_decode(signature_b64).context("decode signature")?;
     let sig_arr: [u8; 64] = sig_bytes
         .as_slice()
         .try_into()
         .map_err(|_| anyhow::anyhow!("signature must be 64 bytes"))?;
     vk.verify(message, &ed25519_dalek::Signature::from_bytes(&sig_arr))
-        .context("mesh CA signature did not verify")
+        .map_err(Into::into)
 }
 
 pub fn mesh_ca_verifying_key(ca_cert_pem: &str) -> Result<ed25519_dalek::VerifyingKey> {
     let der = first_cert_der(ca_cert_pem)?;
-    let cert = parse_cert(der.as_ref()).context("parse mesh CA cert")?;
+    ed25519_key_of(der.as_ref()).context("mesh CA key")
+}
+
+fn ed25519_key_of(cert_der: &[u8]) -> Result<ed25519_dalek::VerifyingKey> {
+    let cert = parse_cert(cert_der)?;
     let pk: [u8; 32] = public_key_bytes(&cert)
         .try_into()
-        .map_err(|_| anyhow::anyhow!("mesh CA key is not Ed25519"))?;
-    ed25519_dalek::VerifyingKey::from_bytes(&pk).context("parse mesh CA pubkey")
+        .map_err(|_| anyhow::anyhow!("key is not Ed25519"))?;
+    ed25519_dalek::VerifyingKey::from_bytes(&pk).context("parse Ed25519 pubkey")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+pub struct MemberSignature {
+    pub member_cert_pem: String,
+    pub mesh_ca_cert_pem: String,
+    pub signature_b64: String,
+}
+
+pub fn sign_as_member(pki_dir: &Path, message: &[u8]) -> Result<MemberSignature> {
+    use ed25519_dalek::Signer;
+    let key_pem = read_key_file(mesh_server_key_path(pki_dir)).context("read mesh server key")?;
+    let signing = signing_key_from_pem(&key_pem)?;
+    Ok(MemberSignature {
+        member_cert_pem: read_pki_file(mesh_server_cert_path(pki_dir))
+            .context("read mesh server cert")?,
+        mesh_ca_cert_pem: read_pki_file(mesh_ca_cert_path(pki_dir)).context("read mesh CA cert")?,
+        signature_b64: utils::encoding::base64_encode(&signing.sign(message).to_bytes()),
+    })
+}
+
+pub fn verify_member_signature(
+    member_id: &str,
+    proof: &MemberSignature,
+    message: &[u8],
+) -> Result<()> {
+    use rustls::client::danger::ServerCertVerifier;
+    use rustls::pki_types::{ServerName, UnixTime};
+
+    let roots = Arc::new(ca_root_store(&proof.mesh_ca_cert_pem)?);
+    let leaf = first_cert_der(&proof.member_cert_pem).context("member cert")?;
+    rustls::client::WebPkiServerVerifier::builder_with_provider(
+        roots,
+        Arc::new(tls::crypto_provider()),
+    )
+    .build()
+    .context("build member cert verifier")?
+    .verify_server_cert(
+        &leaf,
+        &[],
+        &ServerName::try_from(mesh_identity_san(member_id))?,
+        &[],
+        UnixTime::now(),
+    )
+    .context("member cert does not chain to the mesh CA under the claimed member id")?;
+    verify_ed25519(
+        &ed25519_key_of(leaf.as_ref())?,
+        message,
+        &proof.signature_b64,
+    )
+    .context("member signature did not verify")
+}
+
+pub fn spki_sha256(cert_pem: &str) -> Result<String> {
+    let der = first_cert_der(cert_pem)?;
+    let spki = parse_cert(der.as_ref())?
+        .tbs_certificate()
+        .subject_public_key_info()
+        .to_der()
+        .context("encode SPKI")?;
+    Ok(utils::hash::sha256_hex(&spki))
 }
 
 #[derive(Debug)]
@@ -4359,5 +4432,36 @@ mod tests {
             std::fs::read_to_string(mesh_ca_cert_path(fresh.path())).unwrap(),
             current
         );
+    }
+
+    #[test]
+    fn a_member_signature_verifies_only_for_its_member_and_message() {
+        let dir = tempfile::tempdir().unwrap();
+        init_mesh_ca(dir.path(), "member-a").unwrap();
+        let proof = sign_as_member(dir.path(), b"facts").unwrap();
+        verify_member_signature("member-a", &proof, b"facts").unwrap();
+        assert!(verify_member_signature("member-b", &proof, b"facts").is_err());
+        assert!(verify_member_signature("member-a", &proof, b"other").is_err());
+
+        let foreign = tempfile::tempdir().unwrap();
+        init_mesh_ca(foreign.path(), "member-a").unwrap();
+        let mut forged = proof;
+        forged.mesh_ca_cert_pem =
+            std::fs::read_to_string(mesh_ca_cert_path(foreign.path())).unwrap();
+        assert!(verify_member_signature("member-a", &forged, b"facts").is_err());
+    }
+
+    #[test]
+    fn spki_sha256_is_a_full_digest_that_differs_per_key() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        init_mesh_ca(a.path(), "h").unwrap();
+        init_mesh_ca(b.path(), "h").unwrap();
+        let fp = |d: &Path| {
+            spki_sha256(&std::fs::read_to_string(mesh_server_cert_path(d)).unwrap()).unwrap()
+        };
+        assert_eq!(fp(a.path()).len(), 64);
+        assert_eq!(fp(a.path()), fp(a.path()));
+        assert_ne!(fp(a.path()), fp(b.path()));
     }
 }

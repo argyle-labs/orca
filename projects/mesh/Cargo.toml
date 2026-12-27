@@ -43,6 +43,9 @@ rand = { workspace = true }
 rustls-pemfile = { workspace = true }
 rusqlite = { workspace = true }
 uuid = { workspace = true }
+utoipa = { workspace = true }
+config-source = { workspace = true }
+toml = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "io-util", "net"] }

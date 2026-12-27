@@ -1,4 +1,5 @@
 pub mod auth_routes;
+pub mod discovery_routes;
 pub mod middleware;
 pub mod openapi;
 #[cfg(feature = "pdf")]
@@ -288,10 +289,7 @@ async fn serve_dev_binary(app: Router, listen: &DaemonListen) -> Result<()> {
     let plain_handle = axum_server::Handle::new();
     let tls_serve = axum_server::bind_rustls(listen.https_addr, tls)
         .handle(tls_handle.clone())
-        .serve(
-            app.clone()
-                .into_make_service_with_connect_info::<SocketAddr>(),
-        );
+        .serve(over_tls(&app));
     let plain_serve = axum_server::bind(listen.http_addr)
         .handle(plain_handle.clone())
         .serve(app.into_make_service_with_connect_info::<SocketAddr>());
@@ -400,10 +398,7 @@ async fn serve_until_parked(
     let plain_handle = axum_server::Handle::new();
     let tls_serve = axum_server::bind_rustls(listen.https_addr, tls)
         .handle(tls_handle.clone())
-        .serve(
-            app.clone()
-                .into_make_service_with_connect_info::<SocketAddr>(),
-        );
+        .serve(over_tls(app));
     let plain_serve = axum_server::bind(listen.http_addr)
         .handle(plain_handle.clone())
         .serve(
@@ -563,6 +558,14 @@ fn load_rest_tls(pki_dir: &std::path::Path) -> Result<RustlsConfig> {
     Ok(RustlsConfig::from_config(Arc::new(rest_server_config(
         pki_dir,
     )?)))
+}
+
+fn over_tls(
+    app: &Router,
+) -> axum::extract::connect_info::IntoMakeServiceWithConnectInfo<Router, SocketAddr> {
+    app.clone()
+        .layer(axum::Extension(middleware::TlsTransport))
+        .into_make_service_with_connect_info::<SocketAddr>()
 }
 
 fn rest_server_config(pki_dir: &std::path::Path) -> Result<rustls::ServerConfig> {
@@ -996,16 +999,35 @@ async fn dev_source_auto_poll(src: String) {
 
 static MDNS_HANDLE_KEPT_ALIVE: std::sync::OnceLock<mesh::mdns::Mdns> = std::sync::OnceLock::new();
 
+fn spawn_discovery_refresher(
+    pki_dir: &std::path::Path,
+    env: &contract::config::OrcaEnv,
+) -> mesh::discovery::ListenConfig {
+    let endpoints = mesh::discovery::ListenConfig {
+        https_port: db::ports::https_port(),
+        ui: ui_enabled(),
+    };
+    drop(mesh::discovery::spawn_refresher(
+        pki_dir.to_path_buf(),
+        endpoints,
+        env.clone(),
+    ));
+    endpoints
+}
+
 async fn spawn_mesh_runtime(pki_dir: &std::path::Path, env: &contract::config::OrcaEnv) {
     if let Err(e) = mesh::reset_if_stale_mesh_identity(pki_dir) {
         tracing::warn!("[mesh] mesh leaf reconcile failed: {e:#}");
     }
 
-    match mesh::mdns::build_advertisement(pki_dir, db::ports::mesh_port()) {
+    let endpoints = spawn_discovery_refresher(pki_dir, env);
+    match mesh::mdns::build_advertisement(pki_dir, db::ports::mesh_port(), endpoints) {
         Ok(ad) => {
             match db::open_default() {
                 Ok(conn) => {
-                    if let Err(e) = db::mesh::evict_stale_self(&conn, &ad.hostname, &ad.pubkey_fp) {
+                    if let Err(e) =
+                        db::mesh::evict_stale_self(&conn, &ad.facts.hostname, &ad.facts.pubkey_fp)
+                    {
                         tracing::warn!("[mesh] stale-self eviction failed: {e:#}");
                     }
                     match db::mesh::dedup_same_identity_rows(&conn) {

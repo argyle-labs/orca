@@ -186,6 +186,7 @@ const KEY_LAN_V4: &str = "lan_v4";
 const KEY_LAN_V6: &str = "lan_v6";
 const KEY_TAILSCALE_V4: &str = "tailscale_v4";
 const KEY_TAILSCALE_V6: &str = "tailscale_v6";
+const KEY_TAILSCALE_FQDN: &str = "tailscale_fqdn";
 
 const SOURCE_MANUAL: &str = "manual";
 use db::host_addressing::SOURCE_AUTODETECT;
@@ -254,7 +255,11 @@ pub fn detect_all(conn: &Connection) -> Vec<HostAddressingRow> {
         }
     }
 
-    if let Some((v4, v6)) = detect_tailscale_ips() {
+    if let Some(tailnet) = detect_tailscale() {
+        if let Some(fqdn) = magic_dns_name(&tailnet.dns_name) {
+            out.push(make_row(KEY_TAILSCALE_FQDN, fqdn, SOURCE_AUTODETECT));
+        }
+        let (v4, v6) = pick_tailscale_ips(tailnet.tailscale_ips);
         if let Some(v) = v4 {
             out.push(make_row(KEY_TAILSCALE_V4, v, SOURCE_AUTODETECT));
         }
@@ -276,9 +281,17 @@ struct TailscaleStatus {
 struct TailscaleSelf {
     #[serde(rename = "TailscaleIPs", default)]
     tailscale_ips: Vec<String>,
+    #[serde(rename = "DNSName", default)]
+    dns_name: String,
 }
 
-fn detect_tailscale_ips() -> Option<(Option<String>, Option<String>)> {
+fn magic_dns_name(dns_name: &str) -> Option<String> {
+    let name = dns_name.trim().trim_end_matches('.');
+    (name.ends_with(".ts.net") && name.split('.').all(|label| !label.is_empty()))
+        .then(|| name.to_owned())
+}
+
+fn detect_tailscale() -> Option<TailscaleSelf> {
     let out = utils::command::new("tailscale")
         .args(["status", "--self", "--json"])
         .output()
@@ -287,7 +300,7 @@ fn detect_tailscale_ips() -> Option<(Option<String>, Option<String>)> {
         return None;
     }
     let parsed: TailscaleStatus = serde_json::from_slice(&out.stdout).ok()?;
-    Some(pick_tailscale_ips(parsed.self_.tailscale_ips))
+    Some(parsed.self_)
 }
 
 fn pick_tailscale_ips(ips: Vec<String>) -> (Option<String>, Option<String>) {
@@ -491,6 +504,16 @@ mod tests {
         let (v4, v6) = pick_tailscale_ips(vec!["100.64.0.9".to_owned()]);
         assert_eq!(v4, Some("100.64.0.9".to_owned()));
         assert!(v6.is_none());
+    }
+
+    #[test]
+    fn magic_dns_name_keeps_only_a_tailnet_name() {
+        assert_eq!(
+            magic_dns_name("mint.tail0000.ts.net.").as_deref(),
+            Some("mint.tail0000.ts.net")
+        );
+        assert_eq!(magic_dns_name(""), None);
+        assert_eq!(magic_dns_name("mint.example.com."), None);
     }
 
     #[test]

@@ -390,7 +390,7 @@ pub async fn push_pairing_offer(addr: &str) -> Result<(pdb::DiscoveryRow, String
         }
     };
 
-    let mesh_id = pdb::get_mesh_id(&conn)?.unwrap_or_else(|| "default".to_owned());
+    let mesh_id = crate::discovery::mesh_id_for_invite(&conn, &pki_dir())?;
     if pdb::has_open_outbound_offer(&conn, &target.pubkey_fp)? {
         bail!(
             "an outbound offer to {} is already pending — wait for it to expire (~10 min) or \

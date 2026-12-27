@@ -253,6 +253,11 @@ pub struct MeshListOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(description = "Total rows across all pages.")]
     pub total: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The answering member's mesh identity; members without a valid mesh id adopt it when the mesh_fp matches theirs."
+    )]
+    pub mesh: Option<discovery::MeshIdentity>,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -1786,6 +1791,7 @@ async fn mesh_list(args: MeshListArgs, ctx: &contract::ToolCtx) -> Result<MeshLi
         members: page.items,
         next_cursor: page.next_cursor,
         total: page.total,
+        mesh: discovery::own_mesh(),
     }))
 }
 
@@ -2481,6 +2487,7 @@ pub mod caller_token;
 pub mod cert_rotation;
 pub(crate) mod clock_skew;
 pub mod dialer;
+pub mod discovery;
 pub mod dispatcher;
 #[cfg(test)]
 mod fresh_home;
@@ -3559,6 +3566,7 @@ mod mesh_tests {
             ],
             next_cursor: Some("c".into()),
             total: Some(3),
+            mesh: None,
         }
     }
 
@@ -5255,6 +5263,7 @@ mod added_coverage {
             )))],
             next_cursor: Some("cur".into()),
             total: Some(1),
+            mesh: None,
         };
         let direct = serde_json::to_value(&out).unwrap();
         let wrapped = serde_json::to_value(MeshListResult::List(out)).unwrap();
@@ -6314,6 +6323,7 @@ mod rc14_roster_compat_tests {
             ],
             next_cursor: None,
             total: Some(3),
+            mesh: None,
         }
     }
 
