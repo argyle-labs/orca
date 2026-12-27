@@ -389,6 +389,7 @@ jobs:
           coverage: 'true'
           size-check: 'false'
           build-jobs: '2'
+          target-cache-profile: coverage
           sccache-endpoint: ${{ vars.SCCACHE_ENDPOINT }}
           sccache-access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
           sccache-secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}

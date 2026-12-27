@@ -84,12 +84,11 @@ fn head_commit(repo: &Path) -> Option<String> {
 }
 
 fn resolve_version(release_build: bool, repo: &Path) -> String {
-    let cargo_version = env!("CARGO_PKG_VERSION");
     if !release_build {
-        return format!("{cargo_version}-dev+local");
+        return "0.0.0-dev+local".to_owned();
     }
     let sha = head_commit(repo)
         .and_then(|full| full.get(..7).map(str::to_owned))
         .unwrap_or_else(|| "unknown".into());
-    format!("{cargo_version}-dev+g{sha}")
+    format!("0.0.0-dev+g{sha}")
 }

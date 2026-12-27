@@ -742,7 +742,7 @@ impl Plugin {
         };
         Ok(PluginSpec {
             name: self.name,
-            version: self.version,
+            version: option_env!("ORCA_RELEASE_VERSION").map_or(self.version, str::to_owned),
             prefixes,
             backends_json: crate::backend_def::backends_json(&with_tool_calls(
                 self.defs,
