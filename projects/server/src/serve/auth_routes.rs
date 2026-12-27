@@ -10,22 +10,54 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use utoipa::ToSchema;
 
-use crate::serve::middleware::{AuthIdentity, AuthKind, SESSION_COOKIE, SESSION_TTL, TlsTransport};
+use crate::serve::middleware::{AuthIdentity, AuthKind, SESSION_COOKIE, TlsTransport, session_ttl};
 
 pub const INSECURE_LOGIN_SETTING: &str = "auth.insecure_login_enabled";
 
-fn insecure_login_refused(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LoginTransport {
+    Loopback,
+    Tls,
+    PlainHttp,
+}
+
+impl LoginTransport {
+    const fn of(tls: Option<&Extension<TlsTransport>>, peer: &SocketAddr) -> Self {
+        if peer.ip().is_loopback() {
+            Self::Loopback
+        } else if tls.is_some() {
+            Self::Tls
+        } else {
+            Self::PlainHttp
+        }
+    }
+
+    const fn insecure(self) -> bool {
+        matches!(self, Self::PlainHttp)
+    }
+}
+
+fn insecure_logins_enabled(conn: &db::Conn) -> bool {
+    db::settings::get(conn, INSECURE_LOGIN_SETTING)
+        .ok()
+        .flatten()
+        .is_some_and(|v| v == "true")
+}
+
+fn login_transport(
     conn: &db::Conn,
     tls: Option<&Extension<TlsTransport>>,
     peer: &SocketAddr,
-) -> Option<Response> {
-    let allowed = tls.is_some()
-        || peer.ip().is_loopback()
-        || db::settings::get(conn, INSECURE_LOGIN_SETTING)
-            .ok()
-            .flatten()
-            .is_none_or(|v| v != "false");
-    (!allowed).then(|| err(StatusCode::FORBIDDEN, "sign-in over plain http is disabled"))
+    insecure_ok: bool,
+) -> Result<LoginTransport, Response> {
+    let transport = LoginTransport::of(tls, peer);
+    if transport.insecure() && !insecure_ok && !insecure_logins_enabled(conn) {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "sign-in over plain http needs `insecure_ok: true` after the user accepts the warning",
+        ));
+    }
+    Ok(transport)
 }
 
 const fn same_site() -> &'static str {
@@ -53,6 +85,8 @@ pub struct SigninRequest {
     pub native: Option<NativeSigninParams>,
     #[serde(default)]
     pub client: Option<String>,
+    #[serde(default)]
+    pub insecure_ok: bool,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -71,6 +105,8 @@ pub struct NativeTokenRequest {
     pub code: String,
     pub code_verifier: String,
     pub redirect_uri: String,
+    #[serde(default)]
+    pub insecure_ok: bool,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -79,6 +115,9 @@ pub struct NativeTokenOk {
     pub token_type: String,
     pub expires_at: String,
     pub client: String,
+    pub client_verified: bool,
+    pub client_label: String,
+    pub insecure: bool,
     pub user_id: String,
     pub username: String,
     pub role: String,
@@ -175,12 +214,12 @@ fn new_session_id() -> String {
     new_id()
 }
 
-fn session_cookie_value(session_id: &str) -> String {
+fn session_cookie_value(session_id: &str, ttl: std::time::Duration) -> String {
     format!(
         "{name}={sid}; Path=/; Max-Age={ttl}; HttpOnly;{sec} SameSite={ss}",
         name = SESSION_COOKIE,
         sid = session_id,
-        ttl = SESSION_TTL.as_secs(),
+        ttl = ttl.as_secs(),
         sec = secure_attr(),
         ss = same_site(),
     )
@@ -343,6 +382,7 @@ pub async fn invite_status(
 )]
 pub async fn signup(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    tls: Option<Extension<TlsTransport>>,
     headers: HeaderMap,
     Extension(throttle): Extension<Arc<InviteThrottle>>,
     Json(req): Json<SignupRequest>,
@@ -364,7 +404,8 @@ pub async fn signup(
         if req.password.is_some() {
             return err(StatusCode::BAD_REQUEST, "invite sign-up takes no password");
         }
-        return signup_with_invite(peer, &headers, &throttle, username, invite).await;
+        return signup_with_invite(peer, tls.as_ref(), &headers, &throttle, (username, invite))
+            .await;
     }
     let password = req.password.as_deref().unwrap_or("");
     if password.len() < 8 {
@@ -423,17 +464,17 @@ pub async fn signup(
             username,
             role,
         },
-        peer.ip().is_loopback(),
+        LoginTransport::of(tls.as_ref(), &peer),
         None,
     )
 }
 
 async fn signup_with_invite(
     peer: SocketAddr,
+    tls: Option<&Extension<TlsTransport>>,
     headers: &HeaderMap,
     throttle: &InviteThrottle,
-    username: &str,
-    invite: &str,
+    (username, invite): (&str, &str),
 ) -> Response {
     let mut conn = match db::open_default() {
         Ok(c) => c,
@@ -473,7 +514,10 @@ async fn signup_with_invite(
             username: &redeemed.user.username,
             role: &redeemed.user.role,
         },
-        false,
+        match LoginTransport::of(tls, &peer) {
+            LoginTransport::Loopback | LoginTransport::Tls => LoginTransport::Tls,
+            LoginTransport::PlainHttp => LoginTransport::PlainHttp,
+        },
         Some(InviteProvisioning::new(
             identity,
             redeemed.device_access.is_some(),
@@ -505,31 +549,71 @@ pub async fn signin(
         Ok(c) => c,
         Err(e) => return internal("auth.signin", e),
     };
-    if let Some(refused) = insecure_login_refused(&conn, tls.as_ref(), &peer) {
-        return refused;
+    let (transport, native) = match signin_preflight(&conn, tls.as_ref(), &peer, &req) {
+        Ok(checked) => checked,
+        Err(refused) => return refused,
+    };
+    let ip = client_key(&conn, &peer, &headers);
+    let row = match verified_user(&conn, &ip, &req) {
+        Ok(row) => row,
+        Err(refused) => return refused,
+    };
+    tracing::info!(ip = %ip, username = %row.username, user_id = %row.id, "signin ok");
+    let user = SessionUser {
+        user_id: &row.id,
+        username: &row.username,
+        role: &row.role,
+    };
+    if let Some(native) = native {
+        return native_redirect(native, user, transport);
     }
+    if let Some(client) = req.client.as_deref() {
+        return issue_client_session(
+            &conn,
+            user,
+            ClientSession {
+                client,
+                verified: false,
+                insecure: transport.insecure(),
+            },
+        );
+    }
+    issue_session(&conn, user, transport, None)
+}
+
+fn signin_preflight(
+    conn: &db::Conn,
+    tls: Option<&Extension<TlsTransport>>,
+    peer: &SocketAddr,
+    req: &SigninRequest,
+) -> Result<(LoginTransport, Option<auth::native_signin::NativeAuthorize>), Response> {
+    let transport = login_transport(conn, tls, peer, req.insecure_ok)?;
     if req
         .client
         .as_deref()
         .is_some_and(|c| !auth::native_signin::valid_client(c))
     {
-        return err(
+        return Err(err(
             StatusCode::BAD_REQUEST,
             &auth::native_signin::NativeSigninError::InvalidClient.to_string(),
-        );
+        ));
     }
-    let native = match req
+    let native = req
         .native
         .as_ref()
-        .map(|n| native_authorize(&conn, n))
+        .map(|n| native_authorize(conn, n))
         .transpose()
-    {
-        Ok(native) => native,
-        Err(e) => return err(StatusCode::BAD_REQUEST, &e.to_string()),
-    };
-    let ip = client_key(&conn, &peer, &headers);
-    let row = match auth::login::verify_credentials(&conn, &ip, &req.username, &req.password) {
-        Ok(auth::login::VerifyOutcome::Verified(row)) => row,
+        .map_err(|e| err(StatusCode::BAD_REQUEST, &e.to_string()))?;
+    Ok((transport, native))
+}
+
+fn verified_user(
+    conn: &db::Conn,
+    ip: &str,
+    req: &SigninRequest,
+) -> Result<identities::users::UserAuth, Response> {
+    match auth::login::verify_credentials(conn, ip, &req.username, &req.password) {
+        Ok(auth::login::VerifyOutcome::Verified(row)) => Ok(row),
         Ok(auth::login::VerifyOutcome::Throttled { retry_after_secs }) => {
             tracing::warn!(
                 ip = %ip,
@@ -537,7 +621,7 @@ pub async fn signin(
                 retry_after_secs,
                 "signin throttled"
             );
-            return throttled_response(retry_after_secs);
+            Err(throttled_response(retry_after_secs))
         }
         Ok(auth::login::VerifyOutcome::Invalid) => {
             tracing::warn!(
@@ -545,45 +629,28 @@ pub async fn signin(
                 username = %req.username,
                 "signin failed: invalid credentials"
             );
-            return err(StatusCode::UNAUTHORIZED, "invalid credentials");
+            Err(err(StatusCode::UNAUTHORIZED, "invalid credentials"))
         }
-        Err(e) => return internal("auth.signin", e),
-    };
-    tracing::info!(ip = %ip, username = %row.username, user_id = %row.id, "signin ok");
-    if let Some(native) = native {
-        return match native.issue_code(&row.id) {
-            Ok(location) => Json(SessionOk {
-                user_id: row.id,
-                username: row.username,
-                role: row.role,
-                provisioning: None,
-                redirect: Some(location),
-            })
-            .into_response(),
-            Err(e) => too_many_requests(&e.to_string(), 60),
-        };
+        Err(e) => Err(internal("auth.signin", e)),
     }
-    if let Some(client) = req.client.as_deref() {
-        return issue_client_session(
-            &conn,
-            SessionUser {
-                user_id: &row.id,
-                username: &row.username,
-                role: &row.role,
-            },
-            client,
-        );
+}
+
+fn native_redirect(
+    native: auth::native_signin::NativeAuthorize,
+    user: SessionUser<'_>,
+    transport: LoginTransport,
+) -> Response {
+    match native.issue_code(user.user_id, transport.insecure()) {
+        Ok(location) => Json(SessionOk {
+            user_id: user.user_id.to_owned(),
+            username: user.username.to_owned(),
+            role: user.role.to_owned(),
+            provisioning: None,
+            redirect: Some(location),
+        })
+        .into_response(),
+        Err(e) => too_many_requests(&e.to_string(), 60),
     }
-    issue_session(
-        &conn,
-        SessionUser {
-            user_id: &row.id,
-            username: &row.username,
-            role: &row.role,
-        },
-        peer.ip().is_loopback(),
-        None,
-    )
 }
 
 fn native_authorize(
@@ -627,9 +694,10 @@ pub async fn native_token(
         Ok(c) => c,
         Err(e) => return internal("auth.native_token", e),
     };
-    if let Some(refused) = insecure_login_refused(&conn, tls.as_ref(), &peer) {
-        return refused;
-    }
+    let transport = match login_transport(&conn, tls.as_ref(), &peer, req.insecure_ok) {
+        Ok(t) => t,
+        Err(refused) => return refused,
+    };
     let grant = match auth::native_signin::redeem(&req.code, &req.code_verifier, &req.redirect_uri)
     {
         Ok(grant) => grant,
@@ -651,20 +719,46 @@ pub async fn native_token(
             username: &user.username,
             role: &user.role,
         },
-        &grant.client,
+        ClientSession {
+            client: &grant.client,
+            verified: true,
+            insecure: grant.insecure || transport.insecure(),
+        },
     )
 }
 
-fn issue_client_session(conn: &db::Conn, user: SessionUser<'_>, client: &str) -> Response {
+#[derive(Debug, Clone, Copy)]
+struct ClientSession<'a> {
+    client: &'a str,
+    verified: bool,
+    insecure: bool,
+}
+
+fn client_label(client: &str, verified: bool) -> String {
+    if verified {
+        client.to_owned()
+    } else {
+        format!("{client} (unverified)")
+    }
+}
+
+fn issue_client_session(conn: &db::Conn, user: SessionUser<'_>, cs: ClientSession<'_>) -> Response {
+    let ClientSession {
+        client,
+        verified,
+        insecure,
+    } = cs;
     let sid = new_session_id();
     let now = utils::time::now();
-    let expires_at = now.plus(SESSION_TTL).to_rfc3339();
+    let expires_at = now.plus(session_ttl(insecure)).to_rfc3339();
     if let Err(e) = auth::sessions::insert_for_client(
         conn,
         &auth::sessions::NewSession {
             id: &sid,
             user_id: user.user_id,
             client: Some(client),
+            client_verified: verified,
+            insecure,
             now: &now.to_rfc3339(),
             expires_at: &expires_at,
         },
@@ -677,6 +771,9 @@ fn issue_client_session(conn: &db::Conn, user: SessionUser<'_>, client: &str) ->
         token_type: "Bearer".into(),
         expires_at,
         client: client.to_owned(),
+        client_verified: verified,
+        client_label: client_label(client, verified),
+        insecure,
         user_id: user.user_id.to_owned(),
         username: user.username.to_owned(),
         role: user.role.to_owned(),
@@ -723,7 +820,7 @@ struct SessionUser<'a> {
 fn issue_session(
     conn: &db::Conn,
     user: SessionUser<'_>,
-    from_loopback: bool,
+    transport: LoginTransport,
     provisioning: Option<InviteProvisioning>,
 ) -> Response {
     let SessionUser {
@@ -733,13 +830,23 @@ fn issue_session(
     } = user;
     let sid = new_session_id();
     let now = utils::time::now();
-    let exp = now.plus(SESSION_TTL);
-    if let Err(e) =
-        auth::sessions::insert(conn, &sid, user_id, &now.to_rfc3339(), &exp.to_rfc3339())
-    {
+    let ttl = session_ttl(transport.insecure());
+    let exp = now.plus(ttl);
+    if let Err(e) = auth::sessions::insert_for_client(
+        conn,
+        &auth::sessions::NewSession {
+            id: &sid,
+            user_id,
+            client: None,
+            client_verified: false,
+            insecure: transport.insecure(),
+            now: &now.to_rfc3339(),
+            expires_at: &exp.to_rfc3339(),
+        },
+    ) {
         return internal("auth.session", e);
     }
-    if from_loopback {
+    if transport == LoginTransport::Loopback {
         if let Err(e) = persist_cli_session(conn, &sid) {
             tracing::warn!(error = %e, "cli session mirror failed (continuing)");
         } else {
@@ -754,7 +861,7 @@ fn issue_session(
         redirect: None,
     });
     let mut resp = body.into_response();
-    let cookie_str = session_cookie_value(&sid);
+    let cookie_str = session_cookie_value(&sid, ttl);
     let masked = cookie_str.replacen(&sid, "<sid>", 1);
     tracing::info!(set_cookie = %masked, "issuing session cookie");
     match cookie_str.parse() {
@@ -894,6 +1001,7 @@ pub async fn me(req: Request) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::serve::middleware::{INSECURE_SESSION_TTL, SESSION_TTL};
     use axum::http::StatusCode;
 
     fn fresh_invites() -> Extension<Arc<InviteThrottle>> {
@@ -916,7 +1024,7 @@ mod tests {
 
     #[test]
     fn session_cookie_value_contains_required_fields() {
-        let v = session_cookie_value("mysessionid");
+        let v = session_cookie_value("mysessionid", SESSION_TTL);
         assert!(v.contains("mysessionid"), "v={v}");
         assert!(v.contains("Path=/"), "v={v}");
         assert!(v.contains("Max-Age="), "v={v}");
@@ -1133,7 +1241,7 @@ mod tests {
 
     #[test]
     fn session_cookie_value_ttl_matches_session_ttl() {
-        let v = session_cookie_value("sid123");
+        let v = session_cookie_value("sid123", SESSION_TTL);
         assert!(
             v.contains(&format!("Max-Age={}", SESSION_TTL.as_secs())),
             "v={v}"
@@ -1143,7 +1251,7 @@ mod tests {
 
     #[test]
     fn cookie_values_parse_as_header_values() {
-        session_cookie_value("abc")
+        session_cookie_value("abc", SESSION_TTL)
             .parse::<header::HeaderValue>()
             .expect("session cookie parses");
         clear_cookie_value()
@@ -1172,6 +1280,7 @@ mod tests {
         let invites = fresh_invites();
         let resp = signup(
             loopback(),
+            TLS,
             HeaderMap::new(),
             invites.clone(),
             Json(SignupRequest {
@@ -1190,6 +1299,7 @@ mod tests {
         let invites = fresh_invites();
         let resp = signup(
             loopback(),
+            TLS,
             HeaderMap::new(),
             invites.clone(),
             Json(SignupRequest {
@@ -1211,6 +1321,7 @@ mod tests {
         let invites = fresh_invites();
         let resp = signup(
             loopback(),
+            TLS,
             HeaderMap::new(),
             invites.clone(),
             Json(SignupRequest {
@@ -1372,6 +1483,8 @@ mod tests {
         ))
     }
 
+    const TLS: Option<Extension<TlsTransport>> = Some(Extension(TlsTransport));
+
     fn remote() -> ConnectInfo<SocketAddr> {
         ConnectInfo(SocketAddr::from(([203, 0, 113, 9], 40000)))
     }
@@ -1452,6 +1565,7 @@ mod tests {
         let resp = db::with_db_path(db_path, async move {
             signup(
                 remote(),
+                TLS,
                 HeaderMap::new(),
                 invites.clone(),
                 Json(SignupRequest {
@@ -1479,6 +1593,7 @@ mod tests {
             drop(conn);
             signup(
                 remote(),
+                TLS,
                 HeaderMap::new(),
                 invites.clone(),
                 Json(SignupRequest {
@@ -1509,6 +1624,7 @@ mod tests {
             drop(conn);
             signup(
                 remote(),
+                TLS,
                 HeaderMap::new(),
                 invites.clone(),
                 Json(SignupRequest {
@@ -1531,13 +1647,14 @@ mod tests {
         let resp = db::with_db_path(db_path, async move {
             signin(
                 remote(),
-                None,
+                TLS,
                 HeaderMap::new(),
                 Json(SigninRequest {
                     username: "ghost".into(),
                     password: "password1".into(),
                     native: None,
                     client: None,
+                    insecure_ok: false,
                 }),
             )
             .await
@@ -1561,13 +1678,14 @@ mod tests {
             drop(conn);
             signin(
                 remote(),
-                None,
+                TLS,
                 HeaderMap::new(),
                 Json(SigninRequest {
                     username: "carol".into(),
                     password: "password1".into(),
                     native: None,
                     client: None,
+                    insecure_ok: false,
                 }),
             )
             .await
@@ -1596,6 +1714,7 @@ mod tests {
             password: "password1".into(),
             native,
             client: client.map(str::to_owned),
+            insecure_ok: false,
         })
     }
 
@@ -1608,7 +1727,7 @@ mod tests {
             seed_user(&conn, "carol", "password1", "member");
             let resp = signin(
                 remote(),
-                None,
+                TLS,
                 HeaderMap::new(),
                 client_signin(Some("Keelhaven"), None),
             )
@@ -1646,7 +1765,7 @@ mod tests {
             };
             let resp = signin(
                 remote(),
-                None,
+                TLS,
                 HeaderMap::new(),
                 client_signin(None, Some(native)),
             )
@@ -1663,10 +1782,11 @@ mod tests {
                     code: code.clone(),
                     code_verifier: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk".into(),
                     redirect_uri: auth::native_signin::DEFAULT_REDIRECT_URI.into(),
+                    insecure_ok: false,
                 })
             };
-            let first = native_token(remote(), None, HeaderMap::new(), exchange()).await;
-            let second = native_token(remote(), None, HeaderMap::new(), exchange()).await;
+            let first = native_token(remote(), TLS, HeaderMap::new(), exchange()).await;
+            let second = native_token(remote(), TLS, HeaderMap::new(), exchange()).await;
             (redirect, first.status(), second.status())
         })
         .await;
@@ -1681,27 +1801,60 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn plain_http_signin_is_refused_only_when_disabled() {
+    async fn plain_http_signin_needs_consent_and_gets_a_short_flagged_session() {
         let db_path = scratch_db_path("signin-plain");
         let cleanup = db_path.clone();
-        let (plain, over_tls) = db::with_db_path(db_path, async move {
+        let (refused, consented, row, by_setting) = db::with_db_path(db_path, async move {
             let conn = db::open_default().unwrap();
             seed_user(&conn, "carol", "password1", "member");
-            db::settings::set(&conn, INSECURE_LOGIN_SETTING, "false").unwrap();
-            let plain = signin(remote(), None, HeaderMap::new(), client_signin(None, None)).await;
-            let over_tls = signin(
+            let refused = signin(
                 remote(),
-                Some(Extension(TlsTransport)),
+                None,
                 HeaderMap::new(),
-                client_signin(None, None),
+                client_signin(Some("Keelhaven"), None),
             )
-            .await;
-            (plain.status(), over_tls.status())
+            .await
+            .status();
+            let mut req = client_signin(Some("Keelhaven"), None);
+            req.insecure_ok = true;
+            let resp = signin(remote(), None, HeaderMap::new(), req).await;
+            let consented = resp.status();
+            let body: TokenBody = serde_json::from_str(&body_string(resp).await).unwrap();
+            let row = auth::sessions::find_active(&conn, &body.session_token)
+                .unwrap()
+                .unwrap();
+            db::settings::set(&conn, INSECURE_LOGIN_SETTING, "true").unwrap();
+            let by_setting =
+                signin(remote(), None, HeaderMap::new(), client_signin(None, None)).await;
+            let cookie = by_setting
+                .headers()
+                .get(header::SET_COOKIE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+                .to_owned();
+            (refused, consented, row, (by_setting.status(), cookie))
         })
         .await;
-        assert_eq!(plain, StatusCode::FORBIDDEN);
-        assert_eq!(over_tls, StatusCode::OK);
+        assert_eq!(refused, StatusCode::FORBIDDEN);
+        assert_eq!(consented, StatusCode::OK);
+        assert!(row.flags.insecure);
+        let expires = utils::time::Timestamp::parse_rfc3339(&row.expires_at).unwrap();
+        assert!(expires <= utils::time::now().plus(INSECURE_SESSION_TTL));
+        assert_eq!(by_setting.0, StatusCode::OK);
+        assert!(
+            by_setting
+                .1
+                .contains(&format!("Max-Age={}", INSECURE_SESSION_TTL.as_secs())),
+            "{}",
+            by_setting.1
+        );
         std::fs::remove_file(cleanup).ok();
+    }
+
+    #[test]
+    fn an_unverified_client_is_labelled_so() {
+        assert_eq!(client_label("Keelhaven", true), "Keelhaven");
+        assert_eq!(client_label("Keelhaven", false), "Keelhaven (unverified)");
     }
 
     #[tokio::test]
@@ -1790,7 +1943,7 @@ mod tests {
                     username: "frank",
                     role: "admin",
                 },
-                false,
+                LoginTransport::Tls,
                 None,
             );
             let cookie = resp
@@ -1898,6 +2051,7 @@ mod tests {
             drop(conn);
             let resp = signup(
                 loopback(),
+                TLS,
                 HeaderMap::new(),
                 invites.clone(),
                 invite_signup("hank", "tok-ok"),
@@ -1941,6 +2095,7 @@ mod tests {
             assert_eq!(
                 signup(
                     remote(),
+                    TLS,
                     HeaderMap::new(),
                     invites.clone(),
                     invite_signup("first", "tok-used")
@@ -1958,6 +2113,7 @@ mod tests {
             ] {
                 let resp = signup(
                     remote(),
+                    TLS,
                     HeaderMap::new(),
                     invites.clone(),
                     invite_signup(user, tok),
@@ -1981,6 +2137,7 @@ mod tests {
         let invites = fresh_invites();
         let resp = signup(
             loopback(),
+            TLS,
             HeaderMap::new(),
             invites.clone(),
             Json(SignupRequest {
@@ -2039,6 +2196,7 @@ mod tests {
             for invite in [None, Some("tok".to_owned())] {
                 let resp = signup(
                     loopback(),
+                    TLS,
                     HeaderMap::new(),
                     invites.clone(),
                     Json(SignupRequest {
@@ -2075,6 +2233,7 @@ mod tests {
             }
             let signup_resp = signup(
                 peer,
+                TLS,
                 HeaderMap::new(),
                 invites.clone(),
                 invite_signup("guesser", "tok-guess"),
@@ -2152,13 +2311,14 @@ mod tests {
             }
             let resp = signin(
                 peer,
-                None,
+                TLS,
                 HeaderMap::new(),
                 Json(SigninRequest {
                     username: "nora".into(),
                     password: "password1".into(),
                     native: None,
                     client: None,
+                    insecure_ok: false,
                 }),
             )
             .await;
@@ -2189,6 +2349,7 @@ mod tests {
                 .await,
                 signup(
                     remote(),
+                    TLS,
                     HeaderMap::new(),
                     invites.clone(),
                     invite_signup("olga", "tok"),
@@ -2196,13 +2357,14 @@ mod tests {
                 .await,
                 signin(
                     remote(),
-                    None,
+                    TLS,
                     HeaderMap::new(),
                     Json(SigninRequest {
                         username: "olga".into(),
                         password: "password1".into(),
                         native: None,
                         client: None,
+                        insecure_ok: false,
                     }),
                 )
                 .await,

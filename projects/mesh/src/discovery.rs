@@ -16,6 +16,8 @@ const MAX_MESH_NAME_LEN: usize = 63;
 const MAX_URL_LEN: usize = 200;
 const SHA256_HEX_LEN: usize = 64;
 const REFRESH_EVERY: Duration = Duration::from_mins(1);
+pub const MAX_STATEMENT_AGE_SECS: i64 = 600;
+pub const MAX_FUTURE_SKEW_SECS: i64 = 60;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, utoipa::ToSchema)]
 pub struct MeshIdentity {
@@ -109,36 +111,24 @@ impl MeshDocument {
     }
 }
 
-fn validate_mesh_document(source: &str) -> Vec<String> {
+#[must_use]
+pub fn validate_mesh_document(source: &str) -> Vec<String> {
     MeshDocument::parse(source).err().unwrap_or_default()
 }
 
-inventory::submit! {
-    config_source::fleet_docs::FleetDocument {
-        file: MESH_DOCUMENT,
-        validate: validate_mesh_document,
+type MeshDocumentSource = Box<dyn Fn() -> Option<String> + Send + Sync>;
+
+static MESH_DOCUMENT_SOURCE: std::sync::OnceLock<MeshDocumentSource> = std::sync::OnceLock::new();
+
+pub fn set_mesh_document_source(source: MeshDocumentSource) {
+    if MESH_DOCUMENT_SOURCE.set(source).is_err() {
+        tracing::debug!("[mesh] {MESH_DOCUMENT} source already set");
     }
 }
 
-static FLEET_ENV: std::sync::OnceLock<contract::config::OrcaEnv> = std::sync::OnceLock::new();
-
 fn applied_mesh_document() -> Option<MeshDocument> {
-    let env = FLEET_ENV.get()?;
-    let repo = db::pool::Db::process()
-        .read(config_source::sync::configured)
-        .ok()?;
-    let git = config_source::sync::open_git(&repo, env).ok()?;
-    let doc = db::pool::Db::process()
-        .read(|conn| {
-            config_source::fleet_docs::applied_document(
-                conn,
-                &git,
-                repo.require_signed,
-                MESH_DOCUMENT,
-            )
-        })
-        .ok()?;
-    MeshDocument::parse(&doc.text)
+    let text = MESH_DOCUMENT_SOURCE.get()?()?;
+    MeshDocument::parse(&text)
         .inspect_err(|e| tracing::warn!("[mesh] {MESH_DOCUMENT} is invalid: {}", e.join("; ")))
         .ok()
 }
@@ -220,9 +210,48 @@ fn reachable_endpoints(
     out
 }
 
+fn url_host(url: &str) -> Option<&str> {
+    let rest = url.split_once("://")?.1;
+    let authority = rest.split('/').next()?;
+    if let Some(v6) = authority.strip_prefix('[') {
+        return v6.split(']').next();
+    }
+    authority.split(':').next()
+}
+
+fn is_tailnet_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            a == 100 && (64..128).contains(&b)
+        }
+        std::net::IpAddr::V6(v6) => v6.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0],
+    }
+}
+
+impl ReachableEndpoint {
+    #[must_use]
+    pub fn host(&self) -> Option<&str> {
+        url_host(&self.url)
+    }
+
+    #[must_use]
+    pub fn is_tailnet(&self) -> bool {
+        self.kind == EndpointKind::Tailscale
+            || self
+                .host()
+                .and_then(|h| h.parse::<std::net::IpAddr>().ok())
+                .is_some_and(is_tailnet_ip)
+    }
+}
+
+fn lan_endpoints(endpoints: &[ReachableEndpoint]) -> impl Iterator<Item = &ReachableEndpoint> {
+    endpoints.iter().filter(|e| !e.is_tailnet())
+}
+
 fn endpoint_list_txt(endpoints: &[ReachableEndpoint]) -> Option<String> {
     let mut csv = String::new();
-    for e in endpoints {
+    for e in lan_endpoints(endpoints) {
         let extra = usize::from(!csv.is_empty()) + e.url.len();
         if csv.len() + extra > MAX_TXT_VALUE_LEN - "endpoints=".len() {
             break;
@@ -242,11 +271,63 @@ pub struct DiscoveryStatement {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DiscoveryProof {
+    Member(pki::MemberSignature),
+    Bootstrap(pki::BootstrapSignature),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct SignedDiscovery {
     pub statement: DiscoveryStatement,
     pub payload: String,
+    pub proof: DiscoveryProof,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct PublicDiscovery {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub proof: Option<pki::MemberSignature>,
+    pub mesh: Option<MeshIdentity>,
+    pub api_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<ReachableEndpoint>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(untagged)]
+pub enum DiscoveryAnswer {
+    Full(Box<SignedDiscovery>),
+    Public(PublicDiscovery),
+}
+
+impl SignedDiscovery {
+    #[must_use]
+    pub fn public_view(&self, host: Option<&str>) -> PublicDiscovery {
+        let facts = &self.statement.facts;
+        PublicDiscovery {
+            mesh: facts.mesh.clone(),
+            api_version: facts.api_version.clone(),
+            endpoint: host.and_then(|h| {
+                let h = h.split(':').next().unwrap_or(h);
+                facts
+                    .endpoints
+                    .iter()
+                    .find(|e| e.host().is_some_and(|eh| eh.eq_ignore_ascii_case(h)))
+                    .cloned()
+            }),
+        }
+    }
+
+    #[must_use]
+    pub fn is_public_host(&self, host: &str) -> bool {
+        let host = host.split(':').next().unwrap_or(host);
+        self.statement
+            .facts
+            .endpoints
+            .iter()
+            .filter(|e| e.kind == EndpointKind::Fqdn && e.tls_fp.is_none())
+            .any(|e| e.host().is_some_and(|eh| eh.eq_ignore_ascii_case(host)))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -387,7 +468,7 @@ pub fn local_facts(pki_dir: &Path, endpoints: ListenConfig) -> Result<DiscoveryF
         endpoints.https_port,
         tls_fp.as_deref(),
     );
-    let api = reachable.first().map(|e| e.url.clone());
+    let api = lan_endpoints(&reachable).next().map(|e| e.url.clone());
     Ok(DiscoveryFacts {
         txtvers: TXT_VERSION,
         peer_id: system::host_identity::machine_id().to_owned(),
@@ -456,6 +537,7 @@ pub struct ParsedAdvert {
     pub mesh_name: Option<String>,
     pub api: Option<String>,
     pub tls_fp: Option<String>,
+    pub endpoints: Vec<String>,
 }
 
 impl ParsedAdvert {
@@ -467,6 +549,26 @@ impl ParsedAdvert {
             mesh_name: self.mesh_name.as_deref(),
             api: self.api.as_deref(),
             tls_fp: self.tls_fp.as_deref(),
+            state: Some(&self.state),
+        }
+    }
+
+    #[must_use]
+    pub fn fetch_url(&self, addr: &str) -> Option<String> {
+        self.endpoints
+            .iter()
+            .find(|u| url_host(u) == Some(addr))
+            .or_else(|| self.endpoints.first())
+            .or(self.api.as_ref())
+            .cloned()
+    }
+
+    #[must_use]
+    pub fn claim(&self, pubkey_fp: &str) -> NeighbourClaim {
+        NeighbourClaim {
+            pubkey_fp: pubkey_fp.to_owned(),
+            mesh_id: self.mesh_id.clone(),
+            mesh_fp: self.mesh_fp.clone(),
         }
     }
 }
@@ -490,11 +592,18 @@ pub fn parse_advert<'a>(get: impl Fn(&str) -> Option<&'a str>) -> ParsedAdvert {
     let field = |key: &str, ok: fn(&str) -> bool| get(key).filter(|v| ok(v)).map(str::to_owned);
     let api = field("api", is_web_url);
     let tls_fp = field("tls_fp", is_sha256_hex);
+    let endpoints: Vec<String> = get("endpoints").map_or_else(Vec::new, |csv| {
+        csv.split(',')
+            .filter(|u| is_web_url(u))
+            .map(str::to_owned)
+            .collect()
+    });
     if unjoined {
         return ParsedAdvert {
             state: STORED_UNJOINED_STATE.to_owned(),
             api,
             tls_fp,
+            endpoints,
             ..ParsedAdvert::default()
         };
     }
@@ -511,6 +620,7 @@ pub fn parse_advert<'a>(get: impl Fn(&str) -> Option<&'a str>) -> ParsedAdvert {
         mesh_name: field("mesh_name", valid_mesh_name),
         api,
         tls_fp,
+        endpoints,
     }
 }
 
@@ -520,12 +630,11 @@ fn sign(pki_dir: &Path, facts: DiscoveryFacts) -> Result<SignedDiscovery> {
         issued_at: utils::time::now_secs_since_epoch(),
     };
     let payload = serde_json::to_string(&statement).context("serialize discovery statement")?;
-    let proof = statement
-        .facts
-        .mesh
-        .is_some()
-        .then(|| pki::sign_as_member(pki_dir, payload.as_bytes()))
-        .transpose()?;
+    let proof = if statement.facts.mesh.is_some() {
+        DiscoveryProof::Member(pki::sign_as_member(pki_dir, payload.as_bytes())?)
+    } else {
+        DiscoveryProof::Bootstrap(pki::sign_as_bootstrap(pki_dir, payload.as_bytes())?)
+    };
     Ok(SignedDiscovery {
         statement,
         payload,
@@ -534,21 +643,108 @@ fn sign(pki_dir: &Path, facts: DiscoveryFacts) -> Result<SignedDiscovery> {
 }
 
 pub fn verify(signed: &SignedDiscovery) -> Result<DiscoveryStatement> {
+    verify_at(signed, utils::time::now_secs_since_epoch())
+}
+
+pub fn verify_at(signed: &SignedDiscovery, now: i64) -> Result<DiscoveryStatement> {
     let statement: DiscoveryStatement =
         serde_json::from_str(&signed.payload).context("parse discovery payload")?;
-    let Some(mesh) = &statement.facts.mesh else {
-        return Ok(statement);
-    };
-    let proof = signed
-        .proof
-        .as_ref()
-        .context("a mesh member's discovery statement carries no proof")?;
     anyhow::ensure!(
-        pki::mesh_ca_pin(&proof.mesh_ca_cert_pem)? == mesh.mesh_fp,
-        "the proof's mesh CA does not match the advertised mesh_fp"
+        statement.issued_at >= now - MAX_STATEMENT_AGE_SECS,
+        "the discovery statement is older than {MAX_STATEMENT_AGE_SECS}s"
     );
-    pki::verify_member_signature(&statement.facts.peer_id, proof, signed.payload.as_bytes())?;
+    anyhow::ensure!(
+        statement.issued_at <= now + MAX_FUTURE_SKEW_SECS,
+        "the discovery statement is dated in the future"
+    );
+    let message = signed.payload.as_bytes();
+    match (&statement.facts.mesh, &signed.proof) {
+        (Some(mesh), DiscoveryProof::Member(proof)) => {
+            anyhow::ensure!(
+                pki::mesh_ca_pin(&proof.mesh_ca_cert_pem)? == mesh.mesh_fp,
+                "the proof's mesh CA does not match the advertised mesh_fp"
+            );
+            pki::verify_member_signature(&statement.facts.peer_id, proof, message)?;
+        }
+        (None, DiscoveryProof::Bootstrap(proof)) => {
+            pki::verify_bootstrap_signature(&statement.facts.pubkey_fp, proof, message)?;
+        }
+        (Some(_), DiscoveryProof::Bootstrap(_)) => {
+            anyhow::bail!("a mesh member's statement must carry a member proof")
+        }
+        (None, DiscoveryProof::Member(_)) => {
+            anyhow::bail!("an unjoined statement must carry a bootstrap proof")
+        }
+    }
     Ok(statement)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NeighbourClaim {
+    pub pubkey_fp: String,
+    pub mesh_id: Option<String>,
+    pub mesh_fp: Option<String>,
+}
+
+impl NeighbourClaim {
+    fn matches(&self, facts: &DiscoveryFacts) -> bool {
+        facts.pubkey_fp == self.pubkey_fp
+            && facts.mesh.as_ref().map(|m| m.mesh_id.as_str()) == self.mesh_id.as_deref()
+            && facts.mesh.as_ref().map(|m| m.mesh_fp.as_str()) == self.mesh_fp.as_deref()
+    }
+}
+
+pub fn confirm_claim(
+    answer: &DiscoveryAnswer,
+    claim: &NeighbourClaim,
+) -> Result<DiscoveryStatement> {
+    let DiscoveryAnswer::Full(signed) = answer else {
+        anyhow::bail!("the neighbour answered with its public view only");
+    };
+    let statement = verify(signed)?;
+    anyhow::ensure!(
+        claim.matches(&statement.facts),
+        "the signed statement does not match the mDNS advert"
+    );
+    Ok(statement)
+}
+
+const VERIFY_FETCH_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub async fn verify_neighbour(url: String, claim: NeighbourClaim) -> Result<DiscoveryStatement> {
+    let answer: DiscoveryAnswer = net::http::shared()
+        .get(format!("{}{DISCOVERY_PATH}", url.trim_end_matches('/')))
+        .insecure(true)
+        .timeout(VERIFY_FETCH_TIMEOUT)
+        .max_attempts(1)
+        .send()
+        .await?
+        .json()?;
+    let statement = confirm_claim(&answer, &claim)?;
+    let own = own_mesh();
+    db::pool::Db::process()
+        .write_async(move |conn| {
+            db::mesh::mark_discovery_verified(conn, &claim.pubkey_fp)?;
+            if let (Some(mesh_id), Some(mesh_fp)) = (&claim.mesh_id, &claim.mesh_fp)
+                && is_foreign(own.as_ref(), mesh_id, mesh_fp)
+            {
+                db::mesh::upsert_foreign_mesh(
+                    conn,
+                    db::mesh::SeenForeignMesh {
+                        mesh_id,
+                        mesh_fp,
+                        mesh_name: statement_mesh_name(&statement),
+                        verified: true,
+                    },
+                )?;
+            }
+            Ok(statement)
+        })
+        .await
+}
+
+fn statement_mesh_name(statement: &DiscoveryStatement) -> Option<&str> {
+    statement.facts.mesh.as_ref()?.mesh_name.as_deref()
 }
 
 pub fn refresh(pki_dir: &Path, endpoints: ListenConfig) -> Result<DiscoveryFacts> {
@@ -581,14 +777,8 @@ fn read_view() -> Option<LocalView> {
         .clone()
 }
 
-pub fn spawn_refresher(
-    pki_dir: PathBuf,
-    endpoints: ListenConfig,
-    env: contract::config::OrcaEnv,
-) -> tokio::task::JoinHandle<()> {
-    if FLEET_ENV.set(env).is_err() {
-        tracing::debug!("[mesh] discovery refresher env already set");
-    }
+#[must_use]
+pub fn spawn_refresher(pki_dir: PathBuf, endpoints: ListenConfig) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(REFRESH_EVERY);
         tick.tick().await;
@@ -629,6 +819,10 @@ pub struct ForeignMeshRecord {
     pub mesh_fp: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mesh_name: Option<String>,
+    #[schemars(
+        description = "True once a member's signed discovery statement chained to this mesh."
+    )]
+    pub verified: bool,
     pub first_seen_at: i64,
     pub last_seen_at: i64,
 }
@@ -655,6 +849,10 @@ pub struct Neighbour {
         description = "True for an unjoined instance this host could invite. Foreign members are shown only; they are never offered or joined."
     )]
     pub can_offer_invite: bool,
+    #[schemars(
+        description = "False until this host fetched the instance's `/api/discovery` and its signed statement matched the mDNS advert."
+    )]
+    pub verified: bool,
     pub last_seen_at: i64,
 }
 
@@ -677,6 +875,7 @@ pub fn neighbours(
             mesh_id: m.mesh_id,
             mesh_fp: m.mesh_fp,
             mesh_name: m.mesh_name,
+            verified: m.verified,
             first_seen_at: m.first_seen_at,
             last_seen_at: m.last_seen_at,
         })
@@ -698,7 +897,8 @@ pub fn neighbours(
                 (NeighbourKind::ForeignMember, record)
             };
             Some(Neighbour {
-                can_offer_invite: kind == NeighbourKind::Unjoined && can_invite,
+                can_offer_invite: kind == NeighbourKind::Unjoined && can_invite && row.verified,
+                verified: row.verified,
                 kind,
                 id: row.candidate_id,
                 peer_id: row.peer_id,
@@ -726,6 +926,7 @@ pub struct NeighbourListArgs {}
     id = "019f5a3c-7e21-7c4a-9d1e-6b3f0a2c8e51",
     domain = "system.mesh.neighbour",
     verb = "list",
+    role = "admin",
     description = "orca instances this host sees over mDNS that are not in its mesh: unjoined instances (offer an invite) and members of foreign meshes (shown only, never joined). Foreign meshes are keyed by mesh_id + mesh_fp, never by name."
 )]
 async fn neighbour_list(
@@ -848,17 +1049,136 @@ mod tests {
         tampered.payload = tampered.payload.replace("member-a", "member-b");
         assert!(verify(&tampered).is_err());
 
-        let mut stripped = signed;
-        stripped.proof = None;
-        assert!(verify(&stripped).is_err());
+        let mut downgraded = signed.clone();
+        downgraded.proof =
+            DiscoveryProof::Bootstrap(pki::sign_as_bootstrap(dir.path(), b"x").unwrap());
+        assert!(verify(&downgraded).is_err());
+
+        let now = signed.statement.issued_at;
+        assert!(verify_at(&signed, now + MAX_STATEMENT_AGE_SECS + 1).is_err());
+        assert!(verify_at(&signed, now - MAX_FUTURE_SKEW_SECS - 1).is_err());
+        verify_at(&signed, now + MAX_STATEMENT_AGE_SECS).unwrap();
+    }
+
+    fn unjoined_facts(dir: &Path) -> DiscoveryFacts {
+        let key = pki::load_or_init_bootstrap_key(dir).unwrap();
+        DiscoveryFacts {
+            pubkey_fp: pki::bootstrap_pubkey_fingerprint(&key.verifying_key()),
+            ..facts(None)
+        }
     }
 
     #[test]
-    fn an_unjoined_statement_is_unsigned() {
+    fn an_unjoined_statement_is_signed_by_its_bootstrap_key() {
         let dir = tempfile::tempdir().unwrap();
-        let signed = sign(dir.path(), facts(None)).unwrap();
-        assert!(signed.proof.is_none());
+        let signed = sign(dir.path(), unjoined_facts(dir.path())).unwrap();
+        assert!(matches!(signed.proof, DiscoveryProof::Bootstrap(_)));
         verify(&signed).unwrap();
+
+        let other = tempfile::tempdir().unwrap();
+        let mut forged = signed.clone();
+        forged.proof = DiscoveryProof::Bootstrap(
+            pki::sign_as_bootstrap(other.path(), signed.payload.as_bytes()).unwrap(),
+        );
+        assert!(
+            verify(&forged).is_err(),
+            "another key cannot claim this pubkey_fp"
+        );
+    }
+
+    #[test]
+    fn a_claim_is_confirmed_only_by_a_matching_full_statement() {
+        let dir = tempfile::tempdir().unwrap();
+        let facts = unjoined_facts(dir.path());
+        let signed = sign(dir.path(), facts.clone()).unwrap();
+        let claim = NeighbourClaim {
+            pubkey_fp: facts.pubkey_fp,
+            mesh_id: None,
+            mesh_fp: None,
+        };
+        confirm_claim(&DiscoveryAnswer::Full(Box::new(signed.clone())), &claim).unwrap();
+        let lying = NeighbourClaim {
+            mesh_id: Some(MESH.into()),
+            mesh_fp: Some(FP.into()),
+            ..claim.clone()
+        };
+        assert!(confirm_claim(&DiscoveryAnswer::Full(Box::new(signed.clone())), &lying).is_err());
+        let public = DiscoveryAnswer::Public(signed.public_view(None));
+        assert!(confirm_claim(&public, &claim).is_err());
+    }
+
+    #[test]
+    fn the_public_view_names_only_the_mesh_and_the_arrival_endpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut f = unjoined_facts(dir.path());
+        let ep = |kind, url: &str, tls: bool| ReachableEndpoint {
+            kind,
+            url: url.into(),
+            secure: !tls,
+            tls_fp: tls.then(|| FP.to_owned()),
+        };
+        f.endpoints = vec![
+            ep(EndpointKind::Fqdn, "https://orca.example.net", false),
+            ep(
+                EndpointKind::Tailscale,
+                "https://mint.tail0000.ts.net:12001",
+                true,
+            ),
+            ep(EndpointKind::Ip, "https://192.0.2.10:12001", true),
+        ];
+        let signed = sign(dir.path(), f).unwrap();
+        let public = signed.public_view(Some("orca.example.net"));
+        assert_eq!(
+            public.endpoint.as_ref().unwrap().url,
+            "https://orca.example.net"
+        );
+        assert!(
+            signed
+                .public_view(Some("unknown.example"))
+                .endpoint
+                .is_none()
+        );
+        assert!(signed.is_public_host("orca.example.net:443"));
+        assert!(!signed.is_public_host("192.0.2.10"));
+        let json = serde_json::to_string(&DiscoveryAnswer::Public(public)).unwrap();
+        assert!(
+            !json.contains("192.0.2.10") && !json.contains("ts.net"),
+            "{json}"
+        );
+    }
+
+    #[test]
+    fn the_txt_never_carries_tailnet_addresses() {
+        let mut f = facts(None);
+        f.api = None;
+        f.endpoints = vec![
+            ReachableEndpoint {
+                kind: EndpointKind::Tailscale,
+                url: "https://mint.tail0000.ts.net:12001".into(),
+                secure: false,
+                tls_fp: None,
+            },
+            ReachableEndpoint {
+                kind: EndpointKind::Ip,
+                url: "https://100.64.0.9:12001".into(),
+                secure: false,
+                tls_fp: None,
+            },
+            ReachableEndpoint {
+                kind: EndpointKind::Ip,
+                url: "https://192.0.2.10:12001".into(),
+                secure: false,
+                tls_fp: None,
+            },
+        ];
+        let txt = f.txt_properties();
+        let all: String = txt
+            .iter()
+            .map(|(_, v)| v.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(!all.contains("ts.net") && !all.contains("100.64."), "{all}");
+        assert!(all.contains("192.0.2.10"));
     }
 
     #[test]
@@ -904,6 +1224,13 @@ mod tests {
             STORED_UNJOINED_STATE,
             db::mesh::DiscoveredAdvert::default(),
         );
+        seed(
+            &conn,
+            "unverified",
+            STORED_UNJOINED_STATE,
+            db::mesh::DiscoveredAdvert::default(),
+        );
+        db::mesh::mark_discovery_verified(&conn, "new").unwrap();
         let ours = db::mesh::DiscoveredAdvert {
             mesh_id: Some(MESH),
             mesh_fp: Some(FP),
@@ -922,14 +1249,25 @@ mod tests {
             "mesh:x",
             db::mesh::DiscoveredAdvert::default(),
         );
-        db::mesh::upsert_foreign_mesh(&conn, MESH, OTHER_FP, None).unwrap();
+        db::mesh::upsert_foreign_mesh(
+            &conn,
+            db::mesh::SeenForeignMesh {
+                mesh_id: MESH,
+                mesh_fp: OTHER_FP,
+                mesh_name: None,
+                verified: false,
+            },
+        )
+        .unwrap();
 
         let out = neighbours(&conn, Some(&own), true).unwrap();
         let by_host = |h: &str| out.neighbours.iter().find(|n| n.hostname == h);
-        assert_eq!(out.neighbours.len(), 2, "{out:?}");
+        assert_eq!(out.neighbours.len(), 3, "{out:?}");
         let new = by_host("new").unwrap();
         assert_eq!(new.kind, NeighbourKind::Unjoined);
         assert!(new.can_offer_invite);
+        let unverified = by_host("unverified").unwrap();
+        assert!(!unverified.verified && !unverified.can_offer_invite);
         let foreign = by_host("theirs").unwrap();
         assert_eq!(foreign.kind, NeighbourKind::ForeignMember);
         assert!(!foreign.can_offer_invite);
@@ -1011,5 +1349,26 @@ mod tests {
             1
         );
         assert_eq!(validate_mesh_document("other = 1").len(), 1);
+    }
+
+    #[test]
+    fn the_fetch_url_prefers_the_endpoint_on_the_seen_address() {
+        let props = vec![
+            ("state", UNJOINED_STATE.to_owned()),
+            ("api", "https://orca.example.net".to_owned()),
+            (
+                "endpoints",
+                "https://orca.example.net,https://192.0.2.10:12001".to_owned(),
+            ),
+        ];
+        let parsed = parse_advert(lookup(&props));
+        assert_eq!(
+            parsed.fetch_url("192.0.2.10").as_deref(),
+            Some("https://192.0.2.10:12001")
+        );
+        assert_eq!(
+            parsed.fetch_url("192.0.2.99").as_deref(),
+            Some("https://orca.example.net")
+        );
     }
 }

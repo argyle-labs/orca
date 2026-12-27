@@ -534,7 +534,8 @@ and rebuilt every minute; a change republishes the mDNS advert.
 ### Mesh document
 
 `config/_fleet/mesh.toml` in the config repo holds the facts every member
-shares. It is read from the applied commit, which must carry `admin`
+shares. The server reads it; the mesh crate gets its text through
+`set_mesh_document_source`. It is read from the applied commit, which must carry `admin`
 authority, and validated with every other fleet document.
 
 ```toml
@@ -549,20 +550,38 @@ the endpoint list. Unknown keys are refused.
 
 ### `GET /api/discovery`
 
-Unauthenticated, read-only, rate-limited per client address (120 requests per
-15 minutes, 4096 across all clients). It answers from memory and returns:
+Unauthenticated, read-only, rate-limited per client (120 requests per 15
+minutes, keyed like sign-in throttling: trusted proxies are unwrapped and IPv6
+is bucketed by /64). It answers from memory.
 
-* `statement`: the facts above plus `issued_at`;
-* `payload`: the exact JSON bytes that were signed;
-* `proof` (members only): `member_cert_pem` (the member's mesh server leaf),
-  `mesh_ca_cert_pem` and `signature_b64`, an Ed25519 signature over `payload`
-  by the leaf key.
+Who gets what:
 
-To check that member X belongs to mesh M, verify that `mesh_ca_cert_pem` hashes
-to `mesh_fp`, that the leaf chains to it with the SAN
-`<peer_id>.mesh-server.orca.local`, and that the signature verifies over
-`payload` with the leaf's key. Use only `payload`; `statement` is a
-convenience copy. An unjoined instance sends no proof.
+* Loopback, LAN (RFC 1918, link-local, IPv6 ULA), tailnet (`100.64.0.0/10` and
+  Tailscale's IPv6 range) and authenticated callers get the signed statement.
+* Every other caller, and any request whose `Host` is a public name (the
+  public FQDN or `web.public_url`), gets only `mesh` (id, fingerprint, name),
+  `api_version` and the `endpoint` matching the `Host` it arrived on.
+
+The signed statement is:
+
+* `payload`: the exact JSON bytes that were signed, holding the facts and
+  `issued_at`;
+* `statement`: an advisory copy of the payload. Trust only `payload`;
+* `proof`: `{"kind": "member", ...}` for a member, with `member_cert_pem` (the
+  mesh server leaf), `mesh_ca_cert_pem` and `signature_b64`, an Ed25519
+  signature over `payload` by the leaf key; or `{"kind": "bootstrap", ...}` for
+  an unjoined instance, with `pubkey_b64` and `signature_b64` from its
+  bootstrap key.
+
+To check a member: the CA cert hashes to `mesh_fp`, the leaf chains to it with
+the SAN `<peer_id>.mesh-server.orca.local`, and the signature verifies over
+`payload`. To check an unjoined instance: the key's fingerprint is
+`pubkey_fp` and the signature verifies. In both cases reject a statement more
+than 10 minutes old or more than 1 minute in the future, and a member
+statement carrying a bootstrap proof (or the reverse).
+
+The mDNS TXT is LAN-only and never carries tailnet names or `100.x`
+addresses; `api` there is the first non-tailnet endpoint.
 
 ### Neighbours
 
@@ -570,13 +589,23 @@ convenience copy. An unjoined instance sends no proof.
 same tool) lists the orca instances this host sees over mDNS that are not in
 its mesh:
 
-* `unjoined` instances, with `canOfferInvite` when this host can invite;
+* `unjoined` instances, with `canOfferInvite` when this host can invite and
+  the instance is verified;
 * `foreign_member`s of other meshes, shown only. They are never offered,
   invited or joined.
 
+The tool needs the `admin` role. A neighbour starts `verified=false`. After
+each sighting of an unverified neighbour, this host fetches its
+`/api/discovery` (at most 4 times per 15 minutes per key) and marks it verified
+when the signed statement matches the advert (same `pubkey_fp`, `mesh_id` and
+`mesh_fp`). Any change to the advert clears the mark.
+
 Each foreign mesh is a record in `foreign_meshes` with its own UUIDv7 `id`,
 keyed by `(mesh_id, mesh_fp)`, so a later mesh-link trust edge can attach to
-it. No discovery path changes this host's membership.
+it. A record is `verified` once a member's signed statement chained to it;
+an unverified sighting cannot rename a verified record. The table keeps the
+256 most recently seen meshes, and one address may write at most 20 sightings
+per 15 minutes. No discovery path changes this host's membership.
 
 ### Peer state
 

@@ -10,13 +10,9 @@ fn peer(last: u8) -> ConnectInfo<SocketAddr> {
     ConnectInfo(SocketAddr::from(([198, 51, 100, last], 40000)))
 }
 
-#[tokio::test]
-async fn a_valid_invite_redeems_while_the_global_cap_is_full() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("orca.db");
-    let conn = db::open_unencrypted(&path).unwrap();
+fn seed_admin_and_invite(conn: &db::Conn) -> anyhow::Result<()> {
     identities::users::insert(
-        &conn,
+        conn,
         &identities::users::NewUser {
             id: "u_admin",
             username: "root-admin",
@@ -24,10 +20,9 @@ async fn a_valid_invite_redeems_while_the_global_cap_is_full() {
             role: "admin",
             now: "t",
         },
-    )
-    .unwrap();
+    )?;
     auth::invites::insert(
-        &conn,
+        conn,
         &auth::invites::NewInvite {
             id: &utils::id::new(),
             token_hash: &auth::invites::token_hash("tok-valid"),
@@ -41,8 +36,16 @@ async fn a_valid_invite_redeems_while_the_global_cap_is_full() {
             created_at_ms: 0,
             expires_at_ms: utils::time::now_millis_since_epoch() + 3_600_000,
         },
-    )
-    .unwrap();
+    )?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_valid_invite_redeems_while_the_global_cap_is_full() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("orca.db");
+    let conn = db::open_unencrypted(&path).unwrap();
+    seed_admin_and_invite(&conn).unwrap();
     drop(conn);
 
     let invites = Extension(Arc::new(auth::throttle::InviteThrottle::default()));
@@ -78,6 +81,7 @@ async fn a_valid_invite_redeems_while_the_global_cap_is_full() {
         .status();
         let ok = signup(
             peer(12),
+            None,
             HeaderMap::new(),
             invites.clone(),
             Json(SignupRequest {

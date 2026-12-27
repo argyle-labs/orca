@@ -2021,6 +2021,40 @@ pub fn verify_member_signature(
     .context("member signature did not verify")
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+pub struct BootstrapSignature {
+    pub pubkey_b64: String,
+    pub signature_b64: String,
+}
+
+pub fn sign_as_bootstrap(pki_dir: &Path, message: &[u8]) -> Result<BootstrapSignature> {
+    use ed25519_dalek::Signer;
+    let signing = load_or_init_bootstrap_key(pki_dir)?;
+    Ok(BootstrapSignature {
+        pubkey_b64: utils::encoding::base64_encode(signing.verifying_key().as_bytes()),
+        signature_b64: utils::encoding::base64_encode(&signing.sign(message).to_bytes()),
+    })
+}
+
+pub fn verify_bootstrap_signature(
+    expected_fp: &str,
+    proof: &BootstrapSignature,
+    message: &[u8],
+) -> Result<()> {
+    let bytes =
+        utils::encoding::base64_decode(&proof.pubkey_b64).context("decode bootstrap pubkey")?;
+    let pk: [u8; 32] = bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("bootstrap pubkey must be 32 bytes"))?;
+    let vk = ed25519_dalek::VerifyingKey::from_bytes(&pk).context("parse bootstrap pubkey")?;
+    anyhow::ensure!(
+        bootstrap_pubkey_fingerprint(&vk) == expected_fp,
+        "the bootstrap key does not match the advertised pubkey_fp"
+    );
+    verify_ed25519(&vk, message, &proof.signature_b64).context("bootstrap signature did not verify")
+}
+
 pub fn spki_sha256(cert_pem: &str) -> Result<String> {
     let der = first_cert_der(cert_pem)?;
     let spki = parse_cert(der.as_ref())?
@@ -4463,5 +4497,19 @@ mod tests {
         assert_eq!(fp(a.path()).len(), 64);
         assert_eq!(fp(a.path()), fp(a.path()));
         assert_ne!(fp(a.path()), fp(b.path()));
+    }
+
+    #[test]
+    fn a_bootstrap_signature_binds_to_its_fingerprint() {
+        let dir = tempfile::tempdir().unwrap();
+        let proof = sign_as_bootstrap(dir.path(), b"unjoined").unwrap();
+        let fp = bootstrap_pubkey_fingerprint(
+            &load_or_init_bootstrap_key(dir.path())
+                .unwrap()
+                .verifying_key(),
+        );
+        verify_bootstrap_signature(&fp, &proof, b"unjoined").unwrap();
+        assert!(verify_bootstrap_signature("00", &proof, b"unjoined").is_err());
+        assert!(verify_bootstrap_signature(&fp, &proof, b"joined").is_err());
     }
 }

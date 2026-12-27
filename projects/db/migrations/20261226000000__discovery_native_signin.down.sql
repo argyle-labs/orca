@@ -1,7 +1,10 @@
 DROP TABLE foreign_meshes;
+ALTER TABLE mesh_discovery DROP COLUMN verified_at;
 ALTER TABLE mesh_discovery DROP COLUMN tls_fp;
 ALTER TABLE mesh_discovery DROP COLUMN api;
 ALTER TABLE mesh_discovery DROP COLUMN mesh_name;
 ALTER TABLE mesh_discovery DROP COLUMN mesh_fp;
 ALTER TABLE mesh_discovery DROP COLUMN mesh_id;
+ALTER TABLE sessions DROP COLUMN insecure;
+ALTER TABLE sessions DROP COLUMN client_verified;
 ALTER TABLE sessions DROP COLUMN client;

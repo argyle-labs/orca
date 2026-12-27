@@ -8,6 +8,8 @@ pub const REDIRECT_URIS_SETTING: &str = "auth.native_redirect_uris";
 
 const CODE_TTL: Duration = Duration::from_mins(1);
 const MAX_PENDING_CODES: usize = 1024;
+const MAX_PENDING_CODES_PER_USER: usize = 5;
+const FORBIDDEN_REDIRECT_SCHEMES: [&str; 4] = ["http", "https", "javascript", "data"];
 const MAX_STATE_LEN: usize = 256;
 const MAX_CLIENT_LEN: usize = 64;
 const PKCE_CHALLENGE_LEN: usize = 43;
@@ -63,11 +65,13 @@ pub struct AuthorizeParams<'a> {
 pub struct NativeGrant {
     pub user_id: String,
     pub client: String,
+    pub insecure: bool,
 }
 
 struct PendingCode {
     authorize: NativeAuthorize,
     user_id: String,
+    insecure: bool,
     expires_at: Instant,
 }
 
@@ -90,7 +94,7 @@ pub fn allowed_redirect_uris(conn: &db::Conn) -> Vec<String> {
             |csv| {
                 csv.split(',')
                     .map(str::trim)
-                    .filter(|uri| !uri.is_empty())
+                    .filter(|uri| allowed_redirect_scheme(uri))
                     .map(str::to_owned)
                     .collect()
             },
@@ -103,6 +107,15 @@ const fn is_unreserved(c: char) -> bool {
 
 const fn is_base64url(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '-' | '_')
+}
+
+fn allowed_redirect_scheme(uri: &str) -> bool {
+    uri.split_once(':').is_some_and(|(scheme, _)| {
+        !scheme.is_empty()
+            && !FORBIDDEN_REDIRECT_SCHEMES
+                .iter()
+                .any(|f| scheme.eq_ignore_ascii_case(f))
+    })
 }
 
 fn client_from_redirect(redirect_uri: &str) -> Option<&str> {
@@ -125,7 +138,9 @@ impl NativeAuthorize {
         allowed: &[String],
         params: AuthorizeParams<'_>,
     ) -> Result<Self, NativeSigninError> {
-        if !allowed.iter().any(|uri| uri == params.redirect_uri) {
+        if !allowed_redirect_scheme(params.redirect_uri)
+            || !allowed.iter().any(|uri| uri == params.redirect_uri)
+        {
             return Err(NativeSigninError::RedirectNotAllowed);
         }
         if !(1..=MAX_STATE_LEN).contains(&params.state.len())
@@ -154,11 +169,16 @@ impl NativeAuthorize {
         })
     }
 
-    pub fn issue_code(self, user_id: &str) -> Result<String, NativeSigninError> {
-        self.issue_code_at(user_id, Instant::now())
+    pub fn issue_code(self, user_id: &str, insecure: bool) -> Result<String, NativeSigninError> {
+        self.issue_code_at(user_id, insecure, Instant::now())
     }
 
-    fn issue_code_at(self, user_id: &str, now: Instant) -> Result<String, NativeSigninError> {
+    fn issue_code_at(
+        self,
+        user_id: &str,
+        insecure: bool,
+        now: Instant,
+    ) -> Result<String, NativeSigninError> {
         use rand::Rng as _;
         let mut bytes = [0u8; 32];
         rand::rng().fill_bytes(&mut bytes);
@@ -174,7 +194,8 @@ impl NativeAuthorize {
         );
         with_pending(|pending| {
             pending.retain(|_, p| p.expires_at > now);
-            if pending.len() >= MAX_PENDING_CODES {
+            let for_user = pending.values().filter(|p| p.user_id == user_id).count();
+            if pending.len() >= MAX_PENDING_CODES || for_user >= MAX_PENDING_CODES_PER_USER {
                 return Err(NativeSigninError::TooManyPending);
             }
             pending.insert(
@@ -182,6 +203,7 @@ impl NativeAuthorize {
                 PendingCode {
                     authorize: self,
                     user_id: user_id.to_owned(),
+                    insecure,
                     expires_at: now + CODE_TTL,
                 },
             );
@@ -216,6 +238,7 @@ fn redeem_at(
     Ok(NativeGrant {
         user_id: pending.user_id,
         client: pending.authorize.client,
+        insecure: pending.insecure,
     })
 }
 
@@ -294,7 +317,7 @@ mod tests {
     fn a_code_redeems_once_with_the_right_verifier() {
         let location = NativeAuthorize::validate(&allowed(), params(DEFAULT_REDIRECT_URI))
             .unwrap()
-            .issue_code("u1")
+            .issue_code("u1", false)
             .unwrap();
         assert!(
             location.starts_with("keelhaven://signin?code="),
@@ -315,7 +338,7 @@ mod tests {
     fn a_wrong_verifier_burns_the_code() {
         let location = NativeAuthorize::validate(&allowed(), params(DEFAULT_REDIRECT_URI))
             .unwrap()
-            .issue_code("u1")
+            .issue_code("u1", false)
             .unwrap();
         let code = code_of(&location).to_owned();
         let wrong = "x".repeat(43);
@@ -334,7 +357,7 @@ mod tests {
         let now = Instant::now();
         let location = NativeAuthorize::validate(&allowed(), params(DEFAULT_REDIRECT_URI))
             .unwrap()
-            .issue_code_at("u1", now)
+            .issue_code_at("u1", false, now)
             .unwrap();
         let code = code_of(&location).to_owned();
         assert_eq!(
@@ -343,11 +366,52 @@ mod tests {
         );
         let location = NativeAuthorize::validate(&allowed(), params(DEFAULT_REDIRECT_URI))
             .unwrap()
-            .issue_code("u1")
+            .issue_code("u1", false)
             .unwrap();
         assert_eq!(
             redeem(code_of(&location), VERIFIER, "other://signin"),
             Err(NativeSigninError::UnknownCode)
         );
+    }
+
+    #[test]
+    fn web_and_script_schemes_are_never_allowed_redirects() {
+        for uri in [
+            "https://evil.example/cb",
+            "http://x/cb",
+            "javascript:alert(1)",
+            "data:text/html,x",
+        ] {
+            let allowed = vec![uri.to_owned()];
+            assert_eq!(
+                NativeAuthorize::validate(&allowed, params(uri)),
+                Err(NativeSigninError::RedirectNotAllowed),
+                "{uri}"
+            );
+        }
+        assert!(allowed_redirect_scheme(DEFAULT_REDIRECT_URI));
+    }
+
+    #[test]
+    fn one_user_holds_at_most_five_pending_codes() {
+        let issue = || {
+            NativeAuthorize::validate(&allowed(), params(DEFAULT_REDIRECT_URI))
+                .unwrap()
+                .issue_code("capped-user", true)
+        };
+        for _ in 0..MAX_PENDING_CODES_PER_USER {
+            issue().unwrap();
+        }
+        assert_eq!(issue(), Err(NativeSigninError::TooManyPending));
+    }
+
+    #[test]
+    fn the_grant_carries_the_insecure_flag() {
+        let location = NativeAuthorize::validate(&allowed(), params(DEFAULT_REDIRECT_URI))
+            .unwrap()
+            .issue_code("u2", true)
+            .unwrap();
+        let grant = redeem(code_of(&location), VERIFIER, DEFAULT_REDIRECT_URI).unwrap();
+        assert!(grant.insecure);
     }
 }

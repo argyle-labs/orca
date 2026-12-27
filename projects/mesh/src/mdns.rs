@@ -191,33 +191,101 @@ fn handle_event(event: ServiceEvent, our_instance: &str) {
     )
     .map_or_else(|| hostname.clone(), |ip| ip.to_string());
 
+    let verified = record_sighting(Sighting {
+        pubkey_fp: &pubkey_fp,
+        peer_id: peer_id.as_deref(),
+        hostname: &hostname,
+        addr: &addr,
+        port,
+        can_invite,
+        advert: &advert,
+    });
+    match verified {
+        Err(e) => warn!("[mdns] upsert_discovery failed for {hostname}: {e}"),
+        Ok(verified) => {
+            info!(
+                "[mdns] discovered {hostname} ({addr}:{port}) state={state} can_invite={can_invite} verified={verified}"
+            );
+            if !verified {
+                spawn_verification(&advert, &pubkey_fp, &addr);
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Sighting<'a> {
+    pubkey_fp: &'a str,
+    peer_id: Option<&'a str>,
+    hostname: &'a str,
+    addr: &'a str,
+    port: u16,
+    can_invite: bool,
+    advert: &'a crate::discovery::ParsedAdvert,
+}
+
+fn record_sighting(s: Sighting<'_>) -> Result<bool> {
     let own = crate::discovery::own_mesh();
-    if let Err(e) = db::pool::with_pooled_or_open(|conn| {
+    let foreign_allowed = !matches!(
+        FOREIGN_WRITES.failure(s.addr),
+        auth::throttle::CheckOutcome::Throttled { .. }
+    );
+    db::pool::with_pooled_or_open(|conn| {
         db::mesh::upsert_discovery(
             conn,
             db::mesh::DiscoveredPeer {
-                pubkey_fp: &pubkey_fp,
-                peer_id: peer_id.as_deref(),
-                hostname: &hostname,
-                addr: &addr,
-                port,
-                state: &state,
-                can_invite,
+                pubkey_fp: s.pubkey_fp,
+                peer_id: s.peer_id,
+                hostname: s.hostname,
+                addr: s.addr,
+                port: s.port,
+                state: &s.advert.state,
+                can_invite: s.can_invite,
             },
         )?;
-        db::mesh::set_discovery_advert(conn, &pubkey_fp, advert.as_db())?;
-        if let (Some(mesh_id), Some(mesh_fp)) =
-            (advert.mesh_id.as_deref(), advert.mesh_fp.as_deref())
+        db::mesh::set_discovery_advert(conn, s.pubkey_fp, s.advert.as_db())?;
+        if foreign_allowed
+            && let (Some(mesh_id), Some(mesh_fp)) =
+                (s.advert.mesh_id.as_deref(), s.advert.mesh_fp.as_deref())
             && crate::discovery::is_foreign(own.as_ref(), mesh_id, mesh_fp)
         {
-            db::mesh::upsert_foreign_mesh(conn, mesh_id, mesh_fp, advert.mesh_name.as_deref())?;
+            db::mesh::upsert_foreign_mesh(
+                conn,
+                db::mesh::SeenForeignMesh {
+                    mesh_id,
+                    mesh_fp,
+                    mesh_name: s.advert.mesh_name.as_deref(),
+                    verified: false,
+                },
+            )?;
         }
-        Ok(())
-    }) {
-        warn!("[mdns] upsert_discovery failed for {hostname}: {e}");
-    } else {
-        info!("[mdns] discovered {hostname} ({addr}:{port}) state={state} can_invite={can_invite}");
+        db::mesh::discovery_verified(conn, s.pubkey_fp)
+    })
+}
+
+static FOREIGN_WRITES: std::sync::LazyLock<auth::throttle::InviteThrottle> =
+    std::sync::LazyLock::new(|| auth::throttle::InviteThrottle::with_limits(20, 1_000_000));
+
+static VERIFY_FETCHES: std::sync::LazyLock<auth::throttle::InviteThrottle> =
+    std::sync::LazyLock::new(|| auth::throttle::InviteThrottle::with_limits(4, 1_000_000));
+
+fn spawn_verification(advert: &crate::discovery::ParsedAdvert, pubkey_fp: &str, addr: &str) {
+    let Some(url) = advert.fetch_url(addr) else {
+        return;
+    };
+    if matches!(
+        VERIFY_FETCHES.failure(pubkey_fp),
+        auth::throttle::CheckOutcome::Throttled { .. }
+    ) {
+        return;
     }
+    let claim = advert.claim(pubkey_fp);
+    tokio::spawn(async move {
+        match crate::discovery::verify_neighbour(url, claim).await {
+            Ok(statement) => info!("[mdns] verified {}", statement.facts.hostname),
+            Err(e) => debug!("[mdns] neighbour stays unverified: {e:#}"),
+        }
+    });
 }
 
 pub fn build_advertisement(

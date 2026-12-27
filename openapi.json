@@ -1270,6 +1270,21 @@
           }
         ]
       },
+      "BootstrapSignature": {
+        "properties": {
+          "pubkey_b64": {
+            "type": "string"
+          },
+          "signature_b64": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pubkey_b64",
+          "signature_b64"
+        ],
+        "type": "object"
+      },
       "BridgeReport": {
         "description": "Outcome of a bridge reconcile pass.",
         "properties": {
@@ -3425,6 +3440,16 @@
         ],
         "type": "object"
       },
+      "DiscoveryAnswer": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/SignedDiscovery"
+          },
+          {
+            "$ref": "#/components/schemas/PublicDiscovery"
+          }
+        ]
+      },
       "DiscoveryFacts": {
         "properties": {
           "api": {
@@ -3496,6 +3521,52 @@
           "api_version"
         ],
         "type": "object"
+      },
+      "DiscoveryProof": {
+        "oneOf": [
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MemberSignature"
+              },
+              {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "member"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/BootstrapSignature"
+              },
+              {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "bootstrap"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ]
+          }
+        ]
       },
       "DiscoveryStatement": {
         "properties": {
@@ -4647,12 +4718,17 @@
               "string",
               "null"
             ]
+          },
+          "verified": {
+            "description": "True once a member's signed discovery statement chained to this mesh.",
+            "type": "boolean"
           }
         },
         "required": [
           "id",
           "meshId",
           "meshFp",
+          "verified",
           "firstSeenAt",
           "lastSeenAt"
         ],
@@ -8794,8 +8870,17 @@
           "client": {
             "type": "string"
           },
+          "client_label": {
+            "type": "string"
+          },
+          "client_verified": {
+            "type": "boolean"
+          },
           "expires_at": {
             "type": "string"
+          },
+          "insecure": {
+            "type": "boolean"
           },
           "role": {
             "type": "string"
@@ -8818,6 +8903,9 @@
           "token_type",
           "expires_at",
           "client",
+          "client_verified",
+          "client_label",
+          "insecure",
           "user_id",
           "username",
           "role"
@@ -8831,6 +8919,9 @@
           },
           "code_verifier": {
             "type": "string"
+          },
+          "insecure_ok": {
+            "type": "boolean"
           },
           "redirect_uri": {
             "type": "string"
@@ -8984,6 +9075,10 @@
               "string",
               "null"
             ]
+          },
+          "verified": {
+            "description": "False until this host fetched the instance's `/api/discovery` and its signed statement matched the mDNS advert.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -8993,6 +9088,7 @@
           "addr",
           "port",
           "canOfferInvite",
+          "verified",
           "lastSeenAt"
         ],
         "type": "object"
@@ -11119,6 +11215,37 @@
         },
         "required": [
           "providers"
+        ],
+        "type": "object"
+      },
+      "PublicDiscovery": {
+        "properties": {
+          "api_version": {
+            "type": "string"
+          },
+          "endpoint": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ReachableEndpoint"
+              }
+            ]
+          },
+          "mesh": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MeshIdentity"
+              }
+            ]
+          }
+        },
+        "required": [
+          "api_version"
         ],
         "type": "object"
       },
@@ -14418,14 +14545,7 @@
             "type": "string"
           },
           "proof": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/MemberSignature"
-              }
-            ]
+            "$ref": "#/components/schemas/DiscoveryProof"
           },
           "statement": {
             "$ref": "#/components/schemas/DiscoveryStatement"
@@ -14433,7 +14553,8 @@
         },
         "required": [
           "statement",
-          "payload"
+          "payload",
+          "proof"
         ],
         "type": "object"
       },
@@ -14477,6 +14598,9 @@
               "string",
               "null"
             ]
+          },
+          "insecure_ok": {
+            "type": "boolean"
           },
           "native": {
             "oneOf": [
@@ -18009,11 +18133,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SignedDiscovery"
+                  "$ref": "#/components/schemas/DiscoveryAnswer"
                 }
               }
             },
-            "description": "This instance's discovery facts. A mesh member signs `payload` with its mesh leaf key; `proof` chains that key to the mesh CA whose fingerprint is `mesh_fp`"
+            "description": "LAN, loopback, tailnet and authenticated callers get the signed statement: a member signs `payload` with its mesh leaf key and `proof` chains it to the mesh CA (`mesh_fp`); an unjoined instance signs with the bootstrap key behind `pubkey_fp`. Other callers, and any request to a public name, get only the mesh identity, the API version and the endpoint they arrived on"
           },
           "429": {
             "content": {
@@ -53086,7 +53210,7 @@
         "x-orca-local-only": false,
         "x-orca-mutates": false,
         "x-orca-risk": "low",
-        "x-orca-role": "any",
+        "x-orca-role": "admin",
         "x-orca-second-factor": false,
         "x-orca-sensitive": false
       }

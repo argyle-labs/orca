@@ -999,6 +999,29 @@ async fn dev_source_auto_poll(src: String) {
 
 static MDNS_HANDLE_KEPT_ALIVE: std::sync::OnceLock<mesh::mdns::Mdns> = std::sync::OnceLock::new();
 
+inventory::submit! {
+    config_source::fleet_docs::FleetDocument {
+        file: mesh::discovery::MESH_DOCUMENT,
+        validate: mesh::discovery::validate_mesh_document,
+    }
+}
+
+fn applied_fleet_document(env: &contract::config::OrcaEnv) -> Option<String> {
+    let db = db::pool::Db::process();
+    let repo = db.read(config_source::sync::configured).ok()?;
+    let git = config_source::sync::open_git(&repo, env).ok()?;
+    db.read(|conn| {
+        config_source::fleet_docs::applied_document(
+            conn,
+            &git,
+            repo.require_signed,
+            mesh::discovery::MESH_DOCUMENT,
+        )
+    })
+    .ok()
+    .map(|doc| doc.text)
+}
+
 fn spawn_discovery_refresher(
     pki_dir: &std::path::Path,
     env: &contract::config::OrcaEnv,
@@ -1007,10 +1030,11 @@ fn spawn_discovery_refresher(
         https_port: db::ports::https_port(),
         ui: ui_enabled(),
     };
+    let env = env.clone();
+    mesh::discovery::set_mesh_document_source(Box::new(move || applied_fleet_document(&env)));
     drop(mesh::discovery::spawn_refresher(
         pki_dir.to_path_buf(),
         endpoints,
-        env.clone(),
     ));
     endpoints
 }
