@@ -120,6 +120,13 @@ pub fn owned_dirs(config_yaml: &str, runner_home: Option<&Path>) -> Vec<PathBuf>
         .collect()
 }
 
+pub fn envs(config_yaml: &str) -> Result<HashMap<String, String>> {
+    if config_yaml.trim().is_empty() {
+        return Ok(HashMap::new());
+    }
+    Ok(wire::yaml::from_str::<ConfigFile>(config_yaml)?.runner.envs)
+}
+
 pub fn job_env(config_yaml: &str, config_dir: &Path) -> HashMap<String, String> {
     let Ok(cfg) = wire::yaml::from_str::<ConfigFile>(config_yaml) else {
         return HashMap::new();

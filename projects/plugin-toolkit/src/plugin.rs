@@ -563,6 +563,25 @@ impl Plugin {
     }
 
     #[must_use]
+    pub fn runner_host<H: contract::runner_host::RunnerHost + 'static>(mut self, host: H) -> Self {
+        let prefix = format!("runner_host.__backend.{}", host.name());
+        self.defs.push(BackendDef {
+            domain: "runner_host".to_owned(),
+            name: host.name().to_owned(),
+            invoke_prefix: prefix.clone(),
+            ..Default::default()
+        });
+        self.dispatchers
+            .push(Box::new(move |tool: &str, args: JsonRpcValue| {
+                let op = tool.strip_prefix(&prefix)?.strip_prefix('.')?;
+                Some(crate::reactor::block_on(
+                    contract::runner_host::dispatch_op(&host, op, args),
+                ))
+            }));
+        self
+    }
+
+    #[must_use]
     pub fn diagnostics<P: contract::diagnostics::DiagnosticsProvider + 'static>(
         mut self,
         provider: P,

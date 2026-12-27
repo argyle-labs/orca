@@ -1773,6 +1773,28 @@
         ],
         "type": "string"
       },
+      "CiRunnerEnvReport": {
+        "properties": {
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/EnvChange"
+            },
+            "type": "array"
+          },
+          "config": {
+            "type": "string"
+          },
+          "restart": {
+            "$ref": "#/components/schemas/RunnerRestart"
+          }
+        },
+        "required": [
+          "config",
+          "changes",
+          "restart"
+        ],
+        "type": "object"
+      },
       "ClaimEndpoint": {
         "description": "A network endpoint a claimed workload listens on. Enables service-identity correlation: a runtime [`crate::service_identity::ServiceRegistration`] keyed by `(host, port)` joins to the claim whose `endpoints` contain that port on a matching host.",
         "properties": {
@@ -4227,6 +4249,48 @@
           "ip"
         ],
         "type": "string"
+      },
+      "EnvAssignment": {
+        "description": "One `KEY=VALUE` to write into `runner.envs`.",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "value"
+        ],
+        "type": "object"
+      },
+      "EnvChange": {
+        "description": "One key that changes in `runner.envs`.",
+        "properties": {
+          "after": {
+            "description": "Value after; absent when the key is removed.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "before": {
+            "description": "Value before; absent when the key is new.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "key": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "type": "object"
       },
       "ErrorKind": {
         "description": "Stable classification of a failure mode. Drives HTTP status / CLI exit code / MCP error envelope. ADD new variants here — do NOT introduce parallel taxonomies elsewhere.",
@@ -13339,6 +13403,30 @@
           }
         ]
       },
+      "RestartState": {
+        "oneOf": [
+          {
+            "const": "not_needed",
+            "description": "Nothing changed, so the runner keeps running.",
+            "type": "string"
+          },
+          {
+            "const": "restarted",
+            "description": "The forge reported the runner idle and it was restarted.",
+            "type": "string"
+          },
+          {
+            "const": "pending_restart",
+            "description": "The config is written but the runner was not restarted; it picks the change up on its next restart.",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "The forge reported the runner idle but the restart failed.",
+            "type": "string"
+          }
+        ]
+      },
       "RetentionListOutput": {
         "properties": {
           "rows": {
@@ -14056,6 +14144,38 @@
           "outcome",
           "plan",
           "identities"
+        ],
+        "type": "object"
+      },
+      "RunnerRestart": {
+        "properties": {
+          "detail": {
+            "description": "Why the restart is pending or failed.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "service": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/RestartState"
+          },
+          "steps": {
+            "description": "Commands run, in order.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "state",
+          "steps"
         ],
         "type": "object"
       },
@@ -25466,6 +25586,158 @@
             "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"change_overview\",\n    \"arguments\": {}\n  }\n}"
           }
         ],
+        "x-orca-local-only": false,
+        "x-orca-mutates": true,
+        "x-orca-risk": "medium",
+        "x-orca-role": "admin",
+        "x-orca-second-factor": false,
+        "x-orca-sensitive": false
+      }
+    },
+    "/api/v1/ci.runner.env.set": {
+      "post": {
+        "description": "Set or remove keys in this system's act_runner `runner.envs`, then restart the runner so jobs see them. The config is edited as text, so comments and ordering survive, and written atomically with its existing mode; a root-owned config is written through orca's privileged helper. The restart happens only once the forge plugin reports the runner idle, waiting up to `idleTimeoutSecs`; a busy, offline or unknown runner is left with the restart pending. The service is the OpenRC service, systemd unit or launchd agent whose definition references the runner's config directory. `dryRun` returns the plan and changes nothing.",
+        "operationId": "ciRunnerEnvSet",
+        "parameters": [
+          {
+            "description": "Describe the change without applying it. Omitted or false applies the change; only `true` and `false` are accepted. Equivalent to `dryRun` in the body; the two must agree when both are given.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "endpoint": {
+                    "default": null,
+                    "description": "Forge endpoint the runner is registered with, as the forge plugin names it (`orca gitea list`). Without it the forge cannot be asked whether the runner is idle, so the restart is left pending.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "forge": {
+                    "default": null,
+                    "description": "Forge plugin to ask, when more than one reports runner status.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "idleTimeoutSecs": {
+                    "default": null,
+                    "description": "How long to wait for the forge to report the runner idle before leaving the restart pending. Default 600.",
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "service": {
+                    "default": null,
+                    "description": "Service to restart: the OpenRC service, systemd unit or launchd label. Defaults to the one whose definition references the runner's config directory.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "set": {
+                    "description": "`KEY=VALUE` to set in `runner.envs`; repeatable.",
+                    "items": {
+                      "$ref": "#/components/schemas/EnvAssignment"
+                    },
+                    "type": "array"
+                  },
+                  "unset": {
+                    "description": "Key to remove from `runner.envs`; repeatable.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "title": "CiRunnerEnvSetArgs",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ExecutionPlan"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CiRunnerEnvReport"
+                    }
+                  ],
+                  "title": "CiRunnerEnvSetOutput"
+                }
+              }
+            },
+            "description": "Tool result"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Unknown tool"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Tool execution failed"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "The call failed; `kind` sets the status"
+          }
+        },
+        "summary": "ci.runner.env.set",
+        "tags": [
+          "ci.runner"
+        ],
+        "x-codeSamples": [
+          {
+            "label": "CLI",
+            "lang": "shell",
+            "source": "orca ci runner env set '<args-json>'"
+          },
+          {
+            "label": "MCP",
+            "lang": "json",
+            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"ci_runner_env_set\",\n    \"arguments\": {}\n  }\n}"
+          }
+        ],
+        "x-orca-dry-run": "report",
         "x-orca-local-only": false,
         "x-orca-mutates": true,
         "x-orca-risk": "medium",
@@ -59147,6 +59419,9 @@
       "name": "change"
     },
     {
+      "name": "ci.runner"
+    },
+    {
       "name": "config"
     },
     {
@@ -59423,6 +59698,12 @@
       "name": "Change",
       "tags": [
         "change"
+      ]
+    },
+    {
+      "name": "Ci",
+      "tags": [
+        "ci.runner"
       ]
     },
     {
