@@ -116,7 +116,7 @@ libc = "0.2"
 command-fds = "0.3"
 num-traits = "0.2"
 wol = { path = "projects/wol", package = "orca-wol" }
-zbus = { version = "6", default-features = false, features = ["tokio"] }
+zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
 rustix = { version = "1", features = ["fs"] }
 nix = { version = "0.31", default-features = false }
 sysctl = "0.7"
