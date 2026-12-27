@@ -94,7 +94,7 @@ fn lock_is_stale(started: &str, now: &utils::time::Timestamp) -> bool {
         > i64::try_from(FLEET_LOCK_TTL.as_secs()).unwrap_or(i64::MAX)
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Default)]
+#[derive::orca_struct(no_schema, default, verbatim, no_clone, no_debug)]
 #[serde(default)]
 struct LockRecord {
     host: String,

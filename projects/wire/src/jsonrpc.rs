@@ -1,7 +1,6 @@
-use serde::{Deserialize, Serialize};
 use utils::json::JsonRpcValue;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
     pub jsonrpc: String,
@@ -26,7 +25,7 @@ impl Request {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim)]
 #[serde(deny_unknown_fields)]
 pub struct Notification {
     pub jsonrpc: String,
@@ -45,7 +44,7 @@ impl Notification {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim)]
 pub struct ErrorObject {
     pub code: i64,
     pub message: String,
@@ -82,7 +81,7 @@ impl ErrorObject {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim)]
 #[serde(deny_unknown_fields)]
 pub struct RpcResponse {
     pub jsonrpc: String,
@@ -120,7 +119,7 @@ impl RpcResponse {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim)]
 #[serde(untagged)]
 pub enum Message {
     Response(RpcResponse),

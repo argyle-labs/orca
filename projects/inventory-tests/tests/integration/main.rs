@@ -5,6 +5,7 @@ use config_source as _;
 use containers as _;
 use conversation as _;
 use db as _;
+use derive as _;
 use dev as _;
 use files as _;
 use mcp as _;

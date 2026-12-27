@@ -117,7 +117,7 @@ async fn contributed<T: serde::de::DeserializeOwned>(
     out
 }
 
-#[derive(Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct PluginDryRun<'a> {
     name: &'a str,
 }
@@ -327,12 +327,12 @@ fn host_only(address: &str) -> &str {
     }
 }
 
-#[derive(Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct WakeArgs<'a> {
     id: &'a str,
 }
 
-#[derive(Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct SleepArgs {
     force: bool,
 }

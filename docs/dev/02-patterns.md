@@ -113,7 +113,7 @@ A domain typically exposes its operations as `#[orca_tool]` functions, which —
 
 **Where:** [`projects/derive-support/src/plugin_struct.rs`](../../projects/derive-support/src/plugin_struct.rs)
 
-Every serializable, schema-bearing struct or enum is declared with one attribute, never a hand-written `#[derive(Serialize, Deserialize, JsonSchema)]`. `lint/data-derives.ts` fails orca pre-push, CI and plugin `orca-lint` on any such derive outside `projects/derive*`.
+Every struct or enum that derives `Serialize` or `Deserialize` is declared with one attribute, never a hand-written serde derive. `lint/data-derives.ts` fails orca pre-push, CI and plugin `orca-lint` on any `Serialize` or `Deserialize` derive outside `#[orca_struct]`, including split `#[derive]` lines, `cfg_attr` derives and renamed imports. Only the macro implementation files in `projects/derive*/src` are exempt.
 
 ```rust
 #[derive::orca_struct(eq, description = "One mounted share.")]
@@ -135,6 +135,8 @@ Core crates write `#[derive::orca_struct]`; plugins write `#[orca_struct]` from 
 | `default` | also derive `Default` |
 | `verbatim` | adds no rename: fields and variants keep their Rust names |
 | `no_clone` / `no_debug` | drop the `Clone` / `Debug` derive |
+| `serialize_only` / `deserialize_only` | derive only `Serialize` / only `Deserialize` |
+| `no_schema` | drop the `JsonSchema` derive, for types whose fields have no schema; takes no `description` |
 | `args` | CLI type: `clap::Args` on a struct (plus `Default` unless `no_default`), `clap::ValueEnum` on an enum; descriptions become `--help` |
 | `description = "..."` | the type's JSON-schema description |
 | `crate = ::path` | resolve serde/schemars/clap through `path` |

@@ -1,5 +1,4 @@
 use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 use system::update::{current_binary_path, require_sha256_nonempty, verify_sha256};
@@ -41,7 +40,7 @@ pub fn clear_dev_source_in(home: &Path) -> Result<()> {
     Ok(())
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim, no_clone)]
 pub struct DevVersionInfo {
     pub sha256: String,
 }

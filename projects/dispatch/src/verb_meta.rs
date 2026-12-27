@@ -215,7 +215,7 @@ fn role_of(role: &str) -> ToolRole {
     ToolRole::parse(role).unwrap_or(ToolRole::Admin)
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim)]
 pub struct PluginVerbDecl {
     pub name: String,
     #[serde(default)]

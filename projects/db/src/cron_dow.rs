@@ -160,7 +160,7 @@ mod tests {
         assert!(!restricts_dom_and_dow("@daily"));
     }
 
-    #[derive(Debug, serde::Deserialize)]
+    #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
     struct StoredSchedule {
         cron: String,
         review: Option<String>,

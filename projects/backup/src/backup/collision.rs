@@ -1,6 +1,4 @@
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Destination {
     pub kind: String,

@@ -5,7 +5,6 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use super::provider::{InhibitMode, Inhibitor, PowerProvider};
@@ -76,7 +75,7 @@ pub const LEASE_COOLDOWN: Duration = Duration::from_mins(30);
 const MAX_LEASES_PER_PEER: usize = 32;
 pub const MAX_LEASE_ID_LEN: usize = 64;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq)]
 #[serde(rename_all = "camelCase")]
 pub struct LeaseParams {
     pub lease: String,

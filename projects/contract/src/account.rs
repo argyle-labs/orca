@@ -187,7 +187,7 @@ impl std::fmt::Display for ConsumerDiscoveryFailed {
 
 impl std::error::Error for ConsumerDiscoveryFailed {}
 
-#[derive(Serialize, Clone, Debug, PartialEq, Eq, Hash)]
+#[derive::orca_struct(serialize_only, no_schema, eq, hash, verbatim)]
 #[serde(transparent)]
 pub struct NonEmpty(String);
 

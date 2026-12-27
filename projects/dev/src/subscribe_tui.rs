@@ -40,7 +40,7 @@ struct App {
     should_quit: bool,
 }
 
-#[derive(serde::Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct FleetFrame {
     #[serde(default)]
     gap: bool,
@@ -52,7 +52,7 @@ struct FleetFrame {
     current: Option<String>,
 }
 
-#[derive(serde::Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 #[serde(untagged)]
 enum Payload {
     Frame(FleetFrame),

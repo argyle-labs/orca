@@ -131,12 +131,12 @@ pub struct UpdateApplyOutput {
     pub results: Vec<UpdateApplyResult>,
 }
 
-#[derive(Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct OrcaUpdateCall<'a> {
     version: &'a str,
 }
 
-#[derive(Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, no_clone, no_debug)]
 #[serde(rename_all = "camelCase")]
 struct PluginUpdateCall<'a> {
     name: &'a str,

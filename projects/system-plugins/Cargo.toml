@@ -16,7 +16,6 @@ dispatch = { workspace = true, default-features = true, features = ["core"] }
 plugin-loader = { workspace = true }
 contract = { workspace = true }
 derive = { workspace = true }
-serde = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
 
 utils = { workspace = true, features = ["reactor"] }

@@ -1,6 +1,4 @@
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, copy, eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Check {
     Enforced,
@@ -14,7 +12,7 @@ impl Check {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Copy)]
+#[derive::orca_struct(no_schema, copy, eq, verbatim)]
 pub struct MatchPolicy {
     pub creator_surname_in_candidate: Check,
     pub title_substring_of_candidate: Check,
@@ -31,14 +29,14 @@ impl Default for MatchPolicy {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 pub struct MatchTarget {
     pub title: String,
     #[serde(default)]
     pub creator: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 pub struct MatchCandidate {
     pub id: String,
     pub title: String,
@@ -46,7 +44,7 @@ pub struct MatchCandidate {
     pub creator: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, copy, eq)]
 #[serde(rename_all = "snake_case")]
 pub enum RejectReason {
     CreatorMismatch,
@@ -54,7 +52,7 @@ pub enum RejectReason {
     NonAsciiTitle,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 pub struct Verdict {
     pub candidate_id: String,
     pub accepted: bool,
@@ -62,7 +60,7 @@ pub struct Verdict {
     pub reason: Option<RejectReason>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 pub struct MatchResult {
     pub accepted: Vec<String>,
     pub verdicts: Vec<Verdict>,
