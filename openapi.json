@@ -1654,12 +1654,12 @@
         "oneOf": [
           {
             "const": "stable",
-            "description": "Released tags with no pre-release suffix (e.g. `v0.0.4`).",
+            "description": "Releases not flagged prerelease, with plain tags (e.g. `v0.0.4`).",
             "type": "string"
           },
           {
             "const": "beta",
-            "description": "Stable + prerelease tags. The prerelease tag scheme stays `-rc.N` (cosmetic: the *channel* is named \"beta\", the *tags* are unchanged), so this accepts both `-rc.` and `-beta.` suffixes.",
+            "description": "Every release, flagged prerelease or not. Legacy `-rc.N` / `-beta.N` tags still resolve here.",
             "type": "string"
           }
         ]
@@ -11445,6 +11445,43 @@
         "required": [
           "percent",
           "label"
+        ],
+        "type": "object"
+      },
+      "PromoteAction": {
+        "oneOf": [
+          {
+            "const": "promote",
+            "description": "The prerelease flag is cleared; the release ships to stable.",
+            "type": "string"
+          },
+          {
+            "const": "alreadyStable",
+            "description": "Already stable; nothing changes.",
+            "type": "string"
+          }
+        ]
+      },
+      "PromoteStep": {
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/PromoteAction"
+          },
+          "artifact": {
+            "type": "string"
+          },
+          "repoUrl": {
+            "type": "string"
+          },
+          "tag": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "artifact",
+          "repoUrl",
+          "tag",
+          "action"
         ],
         "type": "object"
       },
@@ -39317,6 +39354,149 @@
         "x-orca-sensitive": false
       }
     },
+    "/api/v1/release.promote": {
+      "post": {
+        "description": "Promote one plain version from beta to stable by clearing the prerelease flag on its orca release and on the same version of each named plugin, through the registered release host. Nothing rebuilds: stable gets the assets beta already has. Every release must be published with assets before anything changes. `dryRun` returns the plan without changing anything.",
+        "operationId": "releasePromote",
+        "parameters": [
+          {
+            "description": "Describe the change without applying it. Omitted or false applies the change; only `true` and `false` are accepted. Equivalent to `dryRun` in the body; the two must agree when both are given.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "host": {
+                    "description": "Release host to use. Omit when exactly one is registered.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "plugins": {
+                    "default": [],
+                    "description": "Plugin names whose release of the same version is promoted alongside orca.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "version": {
+                    "description": "Plain version to promote, e.g. `0.3.1` (leading `v` optional).",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "version"
+                ],
+                "title": "ReleasePromoteArgs",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "applied": {
+                      "description": "`true` when the steps were applied; `false` for a dry run.",
+                      "type": "boolean"
+                    },
+                    "host": {
+                      "type": "string"
+                    },
+                    "steps": {
+                      "items": {
+                        "$ref": "#/components/schemas/PromoteStep"
+                      },
+                      "type": "array"
+                    },
+                    "tag": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "tag",
+                    "host",
+                    "applied",
+                    "steps"
+                  ],
+                  "title": "ReleasePromoteOutput",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Tool result"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Unknown tool"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Tool execution failed"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "The call failed; `kind` sets the status"
+          }
+        },
+        "summary": "release.promote",
+        "tags": [
+          "release"
+        ],
+        "x-codeSamples": [
+          {
+            "label": "CLI",
+            "lang": "shell",
+            "source": "orca release promote '<args-json>'"
+          },
+          {
+            "label": "MCP",
+            "lang": "json",
+            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"release_promote\",\n    \"arguments\": {}\n  }\n}"
+          }
+        ],
+        "x-orca-dry-run": "report",
+        "x-orca-local-only": false,
+        "x-orca-mutates": true,
+        "x-orca-risk": "medium",
+        "x-orca-role": "admin",
+        "x-orca-second-factor": false,
+        "x-orca-sensitive": false
+      }
+    },
     "/api/v1/rollout.control": {
       "post": {
         "description": "Pause, resume, skip or force a roll plan. `pause` stops after the system in flight; `resume` continues in maintenance windows and retries the failed systems of a halted ring; `skip` abandons the release; `force` rolls the next ring now, ignoring windows, and needs `confirm`. Changes the recorded plan only; the controller acts on it within a minute. `dryRun` checks the action without changing anything.",
@@ -58321,6 +58501,9 @@
       "name": "quick.update"
     },
     {
+      "name": "release"
+    },
+    {
       "name": "rollout"
     },
     {
@@ -58625,6 +58808,12 @@
       "tags": [
         "quick",
         "quick.update"
+      ]
+    },
+    {
+      "name": "Release",
+      "tags": [
+        "release"
       ]
     },
     {

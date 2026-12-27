@@ -49,7 +49,7 @@ Per-host dev mode runs a peer on HEAD on its own host.
 
 `projects/system/src/update.rs` handles binary replacement
 in-process — orca self-updates without sudo. Channels: stable / beta
-(prerelease; tags stay `-rc.N`). Dev is a *state*, not a channel: see
+(every release; stable is the releases not flagged prerelease). Dev is a *state*, not a channel: see
 [Dev mode](dev/06-dev-mode.md). `--version <semver>` pins and bypasses the monotonic-newer
 veto. Updates fan
 out across the mesh via mesh-relay — non-networked peers update via

@@ -49,7 +49,7 @@ update = "auto"
 |---|---|
 | `controller` | The system that watches releases and drives every roll. It always rolls last, on its own, after every other ring. |
 | `defaults.update` | `manual` (the default) plans and notifies but never applies. `auto` applies by itself. `protected` means orca never applies anything, not even on `force`. |
-| `defaults.channel` | `stable` (the default), or `beta` for release candidates (`-rc.N` tags). |
+| `defaults.channel` | `stable` (the default): the newest release not flagged prerelease that has assets. `beta`: the newest release of either kind that has assets. |
 | `defaults.window` | The window for systems whose ring and entry set none, including the `fleet` ring. |
 | `defaults.soakMinutes` | How long a finished ring must stay healthy before the next ring starts. Defaults to 10. |
 | `[[window]]` | A recurring UTC window in which updates may apply. Times are 24-hour `HH:MM`. An `end` earlier than `start` runs past midnight into the next day. |
@@ -101,6 +101,26 @@ applied the policy, and it confirms that this system is still the named
 controller and that the operator is still an admin before every system it
 updates. If either stops being true, rolling stops and orca notifies once.
 Re-applying the policy restores the authority, and the roll carries on.
+
+## Releases and channels
+
+Every release has a plain `vX.Y.Z` tag. The forge's prerelease flag is the
+channel:
+
+1. A merge to `main` replaces every unpublished draft with a draft prerelease
+   of the next version. Drafts have no assets and are never resolved.
+2. Publishing the draft builds it once and attaches the assets. It is now on
+   `beta`.
+3. `orca release promote --version X.Y.Z [--plugins a,b]` clears the
+   prerelease flag on orca's release and on the same version of each named
+   plugin, through the registered `release_host` seam (the forge plugin). Run
+   it with `dryRun` first: the plan lists each release and refuses drafts and
+   releases without assets. Promotion is a release edit, so nothing rebuilds;
+   `stable` gets the assets `beta` already ran.
+4. A release that is never promoted stays on `beta` and is passed by the next.
+
+Releases tagged `vX.Y.Z-rc.N` before this scheme still resolve on `beta`, and
+never on `stable`.
 
 Every ten minutes the controller checks, for each channel in use, the newest
 orca release on the configured release source and the newest release of each

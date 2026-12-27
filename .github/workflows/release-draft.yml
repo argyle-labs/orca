@@ -1,6 +1,6 @@
 ---
 name: Release draft
-run-name: Release draft RC · ${{ github.sha }}
+run-name: Release draft · ${{ github.sha }}
 
 on:
   push:
@@ -8,14 +8,14 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.repository }}-rc-draft
+  group: ${{ github.repository }}-release-draft
   cancel-in-progress: true
 
 jobs:
   draft:
     runs-on: ubuntu-latest
     steps:
-      - name: Draft RC
+      - name: Draft prerelease
         uses: argyle-labs/.github/.github/actions/job-release-draft@main
         with:
           release-token: ${{ secrets.ORCA_RELEASE_TOKEN }}
