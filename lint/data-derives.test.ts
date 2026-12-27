@@ -36,3 +36,8 @@ await test("ignores token data inside quote!, quote_spanned! and parse_quote!", 
   const src = "fn f() {\n    let a = quote! {\n        #[derive(Serialize)]\n        struct A;\n    };\n    let b = quote::quote_spanned!(span=> #[derive(Deserialize)] struct B;);\n    let c: syn::Attribute = syn::parse_quote!(#[derive(::serde::Serialize)]);\n}\n#[derive(Serialize)]\nstruct C;\n";
   assert.deepEqual(handWrittenDataDeriveLines(src), [9]);
 });
+
+await test("flags a hand-written serde derive next to orca_struct", () => {
+  const src = "#[derive::orca_struct(deserialize_only, no_schema)]\n#[derive(Serialize)]\nstruct A;\n#[derive::orca_struct]\n#[cfg_attr(test, derive(serde::Deserialize))]\nstruct B;\n";
+  assert.deepEqual(handWrittenDataDeriveLines(src), [1, 4]);
+});

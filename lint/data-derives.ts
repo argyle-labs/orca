@@ -8,7 +8,6 @@ import { capture } from "./parse.ts";
 const SERDE_TRAITS = new Set(["Serialize", "Deserialize"]);
 const RENAMED_IMPORT = /\b(Serialize|Deserialize)\s+as\s+([A-Za-z_]\w*)/g;
 const DERIVE_LIST = /\bderive\s*\(([^()]*)\)/g;
-const ORCA_STRUCT = /^\s*(?:::)?(?:\w+\s*::\s*)*orca_struct\b/;
 const TOKEN_MACRO = /\b(?:quote|quote_spanned|parse_quote)\s*!\s*[({[]/g;
 const CLOSER: Record<string, string> = { "(": ")", "{": "}", "[": "]" };
 const MACRO_IMPLEMENTATION = /^projects\/derive(?:-support|-resource|-tool)?\/src\/[^/]+\.rs$/;
@@ -103,7 +102,7 @@ export function handWrittenDataDeriveLines(source: string): number[] {
   const code = withoutTokenMacroBodies(rustCode(source));
   const aliases = serdeAliases(code);
   return outerAttributeBlocks(code)
-    .filter((block) => !block.bodies.some((body) => ORCA_STRUCT.test(body)) && derivesSerde(block.bodies, aliases))
+    .filter((block) => derivesSerde(block.bodies, aliases))
     .map((block) => code.slice(0, block.start).split("\n").length);
 }
 

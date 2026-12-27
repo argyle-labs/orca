@@ -7,7 +7,7 @@ use graphql_parser::query::{Definition, OperationDefinition};
 use quote::ToTokens as _;
 
 use crate::surface::common::{
-    GENERATED_HEADER, Marker, Markers, ToolPolicy, derive_list, has_serde_crate_attr,
+    GENERATED_HEADER, Marker, Markers, ToolPolicy, collect_doc, derive_list, has_serde_crate_attr,
     push_jsonschema_anchor, tool_policy,
 };
 
@@ -364,6 +364,7 @@ fn anchor_module(items: &mut [syn::Item]) -> usize {
         };
         if has_serde_crate_attr(attrs) {
             on_orca_struct(attrs);
+            docs_to_descriptions(it);
         } else if !derive_list(attrs).iter().any(|d| d == "JsonSchema") {
             push_jsonschema_anchor(attrs);
         }
@@ -375,10 +376,12 @@ fn anchor_module(items: &mut [syn::Item]) -> usize {
 const ORCA_STRUCT_DERIVES: [&str; 3] = ["Serialize", "Deserialize", "JsonSchema"];
 
 fn on_orca_struct(attrs: &mut Vec<syn::Attribute>) {
-    attrs.retain(|a| !a.path().is_ident("serde") || !has_serde_crate_attr(std::slice::from_ref(a)));
-    attrs.retain(|a| {
-        !a.path().is_ident("schemars") || !a.to_token_stream().to_string().contains("crate")
-    });
+    for a in attrs
+        .iter_mut()
+        .filter(|a| a.path().is_ident("serde") || a.path().is_ident("schemars"))
+    {
+        drop_crate_meta(a);
+    }
     for a in attrs.iter_mut().filter(|a| a.path().is_ident("derive")) {
         let Ok(paths) = a.parse_args_with(
             syn::punctuated::Punctuated::<syn::Path, syn::Token![,]>::parse_terminated,
@@ -393,7 +396,10 @@ fn on_orca_struct(attrs: &mut Vec<syn::Attribute>) {
         *a = syn::parse_quote!(#[derive( #( #kept ),* )]);
     }
     attrs.retain(|a| {
-        !a.path().is_ident("derive") || a.meta.require_list().is_ok_and(|l| !l.tokens.is_empty())
+        !(a.path().is_ident("derive")
+            || a.path().is_ident("serde")
+            || a.path().is_ident("schemars"))
+            || a.meta.require_list().is_ok_and(|l| !l.tokens.is_empty())
     });
     attrs.insert(
         0,
@@ -401,6 +407,52 @@ fn on_orca_struct(attrs: &mut Vec<syn::Attribute>) {
             #[::plugin_toolkit::prelude::orca_struct(verbatim, no_clone, no_debug, crate = ::plugin_toolkit)]
         ),
     );
+}
+
+fn drop_crate_meta(attr: &mut syn::Attribute) {
+    let Ok(metas) = attr.parse_args_with(
+        syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+    ) else {
+        return;
+    };
+    if !metas.iter().any(|m| m.path().is_ident("crate")) {
+        return;
+    }
+    let path = attr.path().clone();
+    let kept = metas.into_iter().filter(|m| !m.path().is_ident("crate"));
+    *attr = syn::parse_quote!(#[#path( #( #kept ),* )]);
+}
+
+fn docs_to_descriptions(item: &mut syn::Item) {
+    let fields_to_descriptions = |fields: &mut syn::Fields| {
+        for f in fields.iter_mut() {
+            doc_to_description(&mut f.attrs);
+        }
+    };
+    if let syn::Item::Struct(s) = item {
+        doc_to_description(&mut s.attrs);
+        fields_to_descriptions(&mut s.fields);
+    } else if let syn::Item::Enum(e) = item {
+        doc_to_description(&mut e.attrs);
+        for v in &mut e.variants {
+            doc_to_description(&mut v.attrs);
+            fields_to_descriptions(&mut v.fields);
+        }
+    }
+}
+
+fn doc_to_description(attrs: &mut Vec<syn::Attribute>) {
+    let text = collect_doc(attrs)
+        .lines()
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_owned();
+    attrs.retain(|a| !(a.path().is_ident("doc") && matches!(a.meta, syn::Meta::NameValue(_))));
+    if !text.is_empty() {
+        attrs.push(syn::parse_quote!(#[orca(description = #text)]));
+    }
 }
 
 fn emit_surface(
@@ -749,6 +801,46 @@ mod tests {
         );
         assert!(derive_list(attrs).is_empty());
         assert!(!has_serde_crate_attr(attrs));
+
+        let mut combined = items(
+            "#[derive(::plugin_toolkit::serde::Deserialize)]\n#[serde(crate = \"x\", rename_all = \"camelCase\")]\npub struct C { pub a_b: String }",
+        );
+        anchor_module(&mut combined);
+        let Some(syn::Item::Struct(c)) = combined.first() else {
+            panic!("expected a struct");
+        };
+        let kept: Vec<String> = c
+            .attrs
+            .iter()
+            .map(|a| a.to_token_stream().to_string())
+            .collect();
+        assert!(
+            kept.contains(&"# [serde (rename_all = \"camelCase\")]".to_owned()),
+            "{kept:?}"
+        );
+        assert!(!has_serde_crate_attr(&c.attrs), "{kept:?}");
+
+        let mut documented = items(
+            "/// A response.\n#[derive(::plugin_toolkit::serde::Deserialize)]\n#[serde(crate = \"x\")]\npub enum D {\n    /// First.\n    /// Second line.\n    A { /// Inner.\n    b: String },\n}",
+        );
+        anchor_module(&mut documented);
+        let Some(syn::Item::Enum(d)) = documented.first() else {
+            panic!("expected an enum");
+        };
+        let rendered = d.to_token_stream().to_string();
+        assert!(!rendered.contains("# [doc"), "{rendered}");
+        assert!(
+            rendered.contains("# [orca (description = \"A response.\")]"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("# [orca (description = \"First.\\nSecond line.\")]"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("# [orca (description = \"Inner.\")]"),
+            "{rendered}"
+        );
 
         let mut hand = items("pub enum E { A, B }");
         anchor_module(&mut hand);

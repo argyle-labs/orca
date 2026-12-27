@@ -313,6 +313,24 @@ fn is_schemars_attr(attr: &Attribute) -> bool {
     attr.path().is_ident("schemars")
 }
 
+fn carries_schemars(item: &DeriveInput) -> bool {
+    let fields_carry =
+        |fields: &Fields| fields.iter().any(|f| f.attrs.iter().any(is_schemars_attr));
+    item.attrs.iter().any(is_schemars_attr)
+        || match &item.data {
+            Data::Struct(s) => fields_carry(&s.fields),
+            Data::Enum(e) => e
+                .variants
+                .iter()
+                .any(|v| v.attrs.iter().any(is_schemars_attr) || fields_carry(&v.fields)),
+            Data::Union(u) => u
+                .fields
+                .named
+                .iter()
+                .any(|f| f.attrs.iter().any(is_schemars_attr)),
+        }
+}
+
 struct DependencyPath {
     path: TokenStream2,
     crate_attr: Option<String>,
@@ -349,7 +367,7 @@ pub fn expand(attr: &PluginStructAttr, mut item: DeriveInput) -> TokenStream2 {
         return e.to_compile_error();
     }
     let schema = !attr.has(OrcaStructFlag::NoSchema);
-    if !schema && (attr.description.is_some() || item.attrs.iter().any(is_schemars_attr)) {
+    if !schema && (attr.description.is_some() || carries_schemars(&item)) {
         return syn::Error::new_spanned(&item.ident, "`no_schema` types take no `description`")
             .to_compile_error();
     }
@@ -737,5 +755,39 @@ mod tests {
             },
         );
         assert!(item_attr.contains("compile_error"), "{item_attr}");
+    }
+
+    #[test]
+    fn no_schema_rejects_field_and_variant_descriptions() {
+        let no_schema = with(&[OrcaStructFlag::NoSchema]);
+        for item in [
+            quote! {
+                pub struct A {
+                    #[orca(description = "X.")]
+                    pub x: u32,
+                }
+            },
+            quote! {
+                pub enum E {
+                    #[orca(description = "First.")]
+                    A,
+                }
+            },
+            quote! {
+                pub enum E {
+                    B {
+                        #[orca(description = "Y.")]
+                        y: u32,
+                    },
+                }
+            },
+        ] {
+            let out = expand_str(&no_schema, item);
+            assert!(out.contains("compile_error"), "{out}");
+            assert!(
+                out.contains("`no_schema` types take no `description`"),
+                "{out}"
+            );
+        }
     }
 }
