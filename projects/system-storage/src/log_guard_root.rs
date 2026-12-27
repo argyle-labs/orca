@@ -221,8 +221,7 @@ pub(crate) fn unit_of(cgroup: &str) -> Option<String> {
         .lines()
         .filter_map(|l| l.rsplit(':').next())
         .flat_map(|p| p.split('/'))
-        .filter(|seg| Path::new(seg).extension().is_some_and(|e| e == "service"))
-        .next_back()
+        .rfind(|seg| Path::new(seg).extension().is_some_and(|e| e == "service"))
         .map(str::to_owned)
 }
 
