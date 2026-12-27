@@ -33,6 +33,7 @@ doesn't exist. How docs are written: [`DOCUMENTATION-GUIDELINES.md`](DOCUMENTATI
 - [`MANAGED-UNIT.md`](MANAGED-UNIT.md) — the universal `contract::unit` capability surface.
 - [`auth.md`](auth.md) — sessions, API tokens, native client sign-in.
 - [`quick-view.md`](quick-view.md) — the compact panel thin clients render.
+- [`disk-guard.md`](disk-guard.md) — the low-disk monitor and the `disk.cleanup` plan.
 - [`mesh.md`](mesh.md) — the mesh: mutual-trust group of orca systems.
 - [`BACKUP-SUBSYSTEM.md`](BACKUP-SUBSYSTEM.md) — the as-built backup subsystem (living doc).
 - [`icon-system.md`](icon-system.md) — the argyle-labs icon-as-metadata system.

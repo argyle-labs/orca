@@ -27,8 +27,10 @@ An offer is an `AllowedAction`. Its `opens.kind` is one of:
 
 ## Sections
 
-1. **Needs attention** (admins): every pending action item and a config commit
-   held for approval. `attentionCount` is the number of these items.
+1. **Needs attention** (admins): every pending action item, a config commit
+   held for approval, and every member whose disk is low ("Disk low on mint:
+   34 GB free") with a "Free up space…" `plan` offer for `disk.cleanup` on that
+   member. `attentionCount` is the number of these items.
 2. **Systems** (admins): every mesh member with its health and best address
    (a name before a LAN address before a tailnet address). Offers: open its UI,
    copy the address, copy an `ssh` command, wake a sleeping or unreachable

@@ -243,7 +243,7 @@ pub(crate) struct AdminInputs {
     pub(crate) held: Option<String>,
 }
 
-fn needs_you(admin: &AdminInputs) -> Block {
+fn needs_you(admin: &AdminInputs, ctx: &ToolCtx) -> Block {
     let mut items: Vec<Row> = admin
         .waiting
         .iter()
@@ -260,6 +260,20 @@ fn needs_you(admin: &AdminInputs) -> Block {
             )
         })
         .collect();
+    items.extend(admin.members.iter().filter_map(|m| {
+        let concern = crate::storage::disk_finding(m)?;
+        let (disk, _) = crate::storage::low_disk(m)?;
+        Some(row(
+            ItemKey::of(&["disk", &m.id]),
+            txt(&crate::storage::low_disk_label(m, disk)),
+            txt(&format!("{}% of {} used", disk.used_pct, disk.path)),
+            RowParts {
+                status: Some(status("low disk", Tone::Warning)),
+                actions: crate::build::remediation(&concern, ctx).actions,
+                ..RowParts::default()
+            },
+        ))
+    }));
     if let Some(commit) = &admin.held {
         items.push(row(
             ItemKey::of(&["config", "held"]),
@@ -299,6 +313,7 @@ pub(crate) fn home(
     owned: &OwnedCredentialList,
     instances: &[ServiceInstanceView],
     admin: Option<&AdminInputs>,
+    ctx: &ToolCtx,
 ) -> SeamPage {
     let apps: Vec<Row> = owned
         .credentials
@@ -328,7 +343,12 @@ pub(crate) fn home(
         "No apps are set up for you yet",
     )];
     if let Some(a) = admin {
-        let waiting = a.waiting.len() + usize::from(a.held.is_some());
+        let waiting = a.waiting.len()
+            + usize::from(a.held.is_some())
+            + a.members
+                .iter()
+                .filter(|m| crate::storage::low_disk(m).is_some())
+                .count();
         if waiting > 0 {
             out.health = HealthLevel::Warn;
             out.headline = txt(&format!(
@@ -337,7 +357,7 @@ pub(crate) fn home(
                 waiting
             ));
         }
-        out.blocks.insert(0, needs_you(a));
+        out.blocks.insert(0, needs_you(a, ctx));
         out.blocks.push(fleet(&a.members));
     }
     out
@@ -389,7 +409,7 @@ async fn account_credential_overview_verb(
 async fn home_view_verb(_args: NoArgs, ctx: &ToolCtx) -> anyhow::Result<SeamPage> {
     let owned = auth::accounts::credential::owned_for(ctx)?;
     if !is_admin(ctx) {
-        return Ok(home(&owned, &instances(ctx).await?, None));
+        return Ok(home(&owned, &instances(ctx).await?, None, ctx));
     }
     let (instances, members, waiting, config) = tokio::try_join!(
         instances(ctx),
@@ -402,7 +422,7 @@ async fn home_view_verb(_args: NoArgs, ctx: &ToolCtx) -> anyhow::Result<SeamPage
         waiting: waiting.items,
         held: config.held.map(|h| h.plan.commit),
     };
-    Ok(home(&owned, &instances, Some(&admin)))
+    Ok(home(&owned, &instances, Some(&admin), ctx))
 }
 
 #[cfg(test)]
@@ -462,14 +482,15 @@ mod tests {
     fn only_an_admin_home_carries_approvals_and_warns_while_they_wait() {
         let instances: Vec<ServiceInstanceView> = serde_json::from_str(INSTANCES).unwrap();
         let owned: OwnedCredentialList = serde_json::from_str(OWNED).unwrap();
-        let member = super::home(&owned, &instances, None);
+        let ctx = tool_registry::test_ctx();
+        let member = super::home(&owned, &instances, None, &ctx);
         assert_eq!(member.blocks.len(), 1);
         assert_eq!(member.headline, crate::build::txt("1 app"));
         let admin = super::AdminInputs {
             held: Some("abcdef0123".to_owned()),
             ..super::AdminInputs::default()
         };
-        let page = super::home(&owned, &instances, Some(&admin));
+        let page = super::home(&owned, &instances, Some(&admin), &ctx);
         assert_eq!(page.health, crate::model::HealthLevel::Warn);
         let crate::model::Block::Rows { key, rows, .. } = &page.blocks[0] else {
             panic!("approvals come first");

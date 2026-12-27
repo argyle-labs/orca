@@ -95,7 +95,7 @@ pub struct SystemStatusReport {
     pub daemon: DaemonRuntimeStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
-        description = "Fullest local volume with its tone under this system's own `disk.alert.warn_pct`/`disk.alert.crit_pct` thresholds."
+        description = "Fullest local volume with its tone under this system's own `disk.guard` free-space thresholds."
     )]
     pub disk: Option<DiskPressure>,
     #[serde(default)]
@@ -417,6 +417,7 @@ fn unaddressable_row(host: &str, id: &str) -> MeshHealthRow {
 
 const PEER_AUTOMATIC_REMEDIES: &[(&str, Option<&str>)] = &[
     ("system.disk_usage", None),
+    (system_storage::disk_guard::CLEANUP_TOOL, None),
     ("system.mesh.delete", Some("forget")),
 ];
 
@@ -574,7 +575,7 @@ fn collect_health(ctx: &contract::ToolCtx) -> anyhow::Result<HealthReport> {
         .map(|s| s.trim().to_owned())
         .unwrap_or_default();
     let disk = probe_orca_disk(&ctx.config.app_dir);
-    let mut remedies = disk_remedies(disk.as_ref(), crate::maintenance::disk_thresholds().0);
+    let mut remedies = crate::maintenance::low_disk_remedies();
     remedies.extend(scanned_id_remedies());
     Ok(HealthReport {
         healthy: daemon.running,
@@ -699,28 +700,6 @@ fn malformed_id_remedy(id: &str, rows: &[&db::mesh::LegacyIdRow]) -> contract::R
         row_states(rows)
     ))
     .action(forget_stored(id))
-}
-
-fn disk_remedies(disk: Option<&DiskHealth>, warn_pct: i64) -> Vec<contract::Remedy> {
-    disk.filter(|d| i64::from(d.used_pct) >= warn_pct)
-        .map(|d| {
-            contract::Remedy::new("system.disk.full", format!("{} is {}% full", d.path, d.used_pct))
-                .cause(format!("{} GB of {} GB free", d.avail_gb, d.total_gb))
-                .action(contract::Remediation::Automatic {
-                    tool: "system.disk_usage".into(),
-                    args: serde_json::json!({ "path": d.path }).into(),
-                })
-                .action(
-                    contract::ManualSteps::new("orca deletes only data it owns")
-                        .step(
-                            format!("Free space on {}", d.path),
-                            "Remove what the disk usage report shows is no longer needed. The remedy clears once the volume is below the warn threshold.",
-                        )
-                        .verify("orca system health"),
-                )
-        })
-        .into_iter()
-        .collect()
 }
 
 fn probe_orca_disk(dir: &std::path::Path) -> Option<DiskHealth> {
@@ -1269,7 +1248,7 @@ mod tests {
             remedies: Vec::new(),
         };
         report.remedies.push(
-            contract::Remedy::new("system.disk.full", "full")
+            contract::Remedy::new("disk.low", "full")
                 .action(contract::Remediation::Automatic {
                     tool: "system.disk_usage".into(),
                     args: serde_json::json!({ "path": "/" }).into(),
@@ -1289,21 +1268,6 @@ mod tests {
                 if tool == "system.disk_usage" && args.0["systemId"] == id.as_str()
         ));
         assert!(matches!(&actions[1], contract::Remediation::Manual(_)));
-    }
-
-    #[test]
-    fn a_full_disk_carries_its_remedy_and_a_roomy_one_none() {
-        let disk = |used_pct| DiskHealth {
-            path: "/".into(),
-            total_gb: 100,
-            avail_gb: 3,
-            used_pct,
-        };
-        assert!(disk_remedies(Some(&disk(10)), 85).is_empty());
-        assert!(disk_remedies(None, 85).is_empty());
-        let full = disk_remedies(Some(&disk(97)), 85);
-        assert_eq!(full[0].id, "system.disk.full");
-        assert_eq!(full[0].title, "/ is 97% full");
     }
 
     #[tokio::test]

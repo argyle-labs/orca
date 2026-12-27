@@ -1,9 +1,12 @@
+use std::sync::RwLock;
 use std::time::Duration;
 
 use notifications::{Event, EventClass, Severity};
 
+use system::host::DiskTone;
 use system::periodic::{self, PeriodicSpec};
 use system::remediation;
+use system_storage::disk_guard::Thresholds;
 
 const SWEEP_INTERVAL: Duration = Duration::from_hours(1);
 const DB_SIZE_INTERVAL: Duration = Duration::from_mins(10);
@@ -12,8 +15,7 @@ const BASELINE_PLUGIN_INTERVAL: Duration = Duration::from_mins(15);
 
 const BASELINE_PLUGIN_NAME: &str = "peacock";
 
-const DEFAULT_DISK_WARN_PCT: i64 = 85;
-const DEFAULT_DISK_CRIT_PCT: i64 = 95;
+const GIB: u64 = 1024 * 1024 * 1024;
 const DISK_ALERT_LEVEL_PREFIX: &str = "disk_alert_level:";
 
 const DEFAULT_WEDGE_PREFIX: &str = "GITEA-ACTIONS-TASK-";
@@ -55,7 +57,7 @@ pub fn spawn_periodic() {
     drop(periodic::spawn(
         PeriodicSpec {
             name: "system.maintenance.disk",
-            initial_delay: Duration::from_mins(2),
+            initial_delay: Duration::from_secs(5),
             interval: DISK_CHECK_INTERVAL,
         },
         periodic::boxed(disk_tick),
@@ -316,6 +318,22 @@ impl DiskLevel {
             Self::Critical => 2,
         }
     }
+
+    const fn of(tone: DiskTone) -> Self {
+        match tone {
+            DiskTone::Ok => Self::Ok,
+            DiskTone::Warn => Self::Warn,
+            DiskTone::Critical => Self::Critical,
+        }
+    }
+
+    const fn tone(self) -> DiskTone {
+        match self {
+            Self::Ok => DiskTone::Ok,
+            Self::Warn => DiskTone::Warn,
+            Self::Critical => DiskTone::Critical,
+        }
+    }
 }
 
 const fn level_for(used_pct: i64, warn: i64, crit: i64) -> DiskLevel {
@@ -328,35 +346,78 @@ const fn level_for(used_pct: i64, warn: i64, crit: i64) -> DiskLevel {
     }
 }
 
-pub(crate) fn disk_thresholds() -> (i64, i64) {
-    db::pool::with_pooled_or_open(|conn| {
-        Ok((
-            threshold(conn, "disk.alert.warn_pct", DEFAULT_DISK_WARN_PCT),
-            threshold(conn, "disk.alert.crit_pct", DEFAULT_DISK_CRIT_PCT),
-        ))
-    })
-    .unwrap_or((DEFAULT_DISK_WARN_PCT, DEFAULT_DISK_CRIT_PCT))
+fn used_pct_thresholds(t: &Thresholds) -> (i64, i64) {
+    (
+        100 - i64::from(t.warn_free_pct),
+        100 - i64::from(t.crit_free_pct),
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct VolumeSample {
+    mount: String,
+    total: u64,
+    avail: u64,
+    level: DiskLevel,
+    cause: String,
+}
+
+static DISK_SAMPLE: RwLock<Vec<VolumeSample>> = RwLock::new(Vec::new());
+
+fn sampled() -> Vec<VolumeSample> {
+    DISK_SAMPLE
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+fn worst(samples: &[VolumeSample]) -> Option<&VolumeSample> {
+    samples
+        .iter()
+        .max_by_key(|s| (s.level.rank(), std::cmp::Reverse(s.avail)))
 }
 
 pub(crate) fn worst_local_disk() -> Option<crate::system::DiskPressure> {
-    let (warn, crit) = disk_thresholds();
-    probe_local_disks()
-        .into_iter()
-        .max_by_key(|u| u.used_pct)
-        .map(|u| disk_pressure(u, warn, crit))
+    worst(&sampled()).map(|s| crate::system::DiskPressure {
+        path: s.mount.clone(),
+        used_pct: u8::try_from(used_percent(s.total, s.avail).min(100)).unwrap_or(100),
+        tone: s.level.tone(),
+        avail_gb: Some(s.avail / GIB),
+    })
 }
 
-fn disk_pressure(u: FilesystemUsage, warn: i64, crit: i64) -> crate::system::DiskPressure {
-    let tone = match level_for(u.used_pct, warn, crit) {
-        DiskLevel::Ok => crate::system::DiskTone::Ok,
-        DiskLevel::Warn => crate::system::DiskTone::Warn,
-        DiskLevel::Critical => crate::system::DiskTone::Critical,
-    };
-    crate::system::DiskPressure {
-        path: u.mount,
-        used_pct: u8::try_from(u.used_pct.clamp(0, 100)).unwrap_or(100),
-        tone,
-    }
+fn low_disk_title(host: &str, avail: u64) -> String {
+    format!("Disk low on {host}: {} GB free", avail / GIB)
+}
+
+fn low_disk_remedy(host: &str, s: &VolumeSample) -> contract::Remedy {
+    contract::Remedy::new("disk.low", low_disk_title(host, s.avail))
+        .cause(s.cause.clone())
+        .action(contract::Remediation::Automatic {
+            tool: system_storage::disk_guard::CLEANUP_TOOL.into(),
+            args: serde_json::json!({}).into(),
+        })
+        .action(contract::Remediation::Automatic {
+            tool: "system.disk_usage".into(),
+            args: serde_json::json!({ "path": s.mount }).into(),
+        })
+        .action(
+            contract::ManualSteps::new("the cleanup removes only rebuildable data")
+                .step(
+                    format!("Free space on {}", s.mount),
+                    "Remove what the disk usage report shows is no longer needed. The problem clears once the volume is above the warn threshold.",
+                )
+                .verify("orca system health"),
+        )
+}
+
+pub(crate) fn low_disk_remedies() -> Vec<contract::Remedy> {
+    let host = system::host_identity::display_hostname();
+    sampled()
+        .iter()
+        .filter(|s| s.level != DiskLevel::Ok)
+        .map(|s| low_disk_remedy(host, s))
+        .collect()
 }
 
 fn should_emit(prev: DiskLevel, new: DiskLevel) -> bool {
@@ -373,83 +434,208 @@ struct FilesystemUsage {
     total_gb: u64,
 }
 
-struct DiskAlert {
+struct LocalVolume {
     mount: String,
-    level: DiskLevel,
-    event: Event,
+    total: u64,
+    avail: u64,
+}
+
+struct DiskTransition {
+    sample: VolumeSample,
+    prev: DiskLevel,
+    event: Option<Event>,
+}
+
+const LOW_DISK_SOURCE: &str = "system.maintenance.disk";
+
+fn low_disk_key(mount: &str) -> String {
+    format!("disk.low:{mount}")
+}
+
+fn raise_low_disk(host: &str, s: &VolumeSample) {
+    let input = notifications::dismissable::RaiseInput {
+        key: low_disk_key(&s.mount),
+        source: LOW_DISK_SOURCE.to_owned(),
+        source_ref: Some(s.mount.clone()),
+        severity: match s.level {
+            DiskLevel::Critical => notifications::dismissable::Severity::Critical,
+            DiskLevel::Ok | DiskLevel::Warn => notifications::dismissable::Severity::Warn,
+        },
+        actionable: true,
+        fix: Some(notifications::dismissable::Fix {
+            action: Some(system_storage::disk_guard::CLEANUP_TOOL.to_owned()),
+            ..Default::default()
+        }),
+        title: low_disk_title(host, s.avail),
+        body: Some(s.cause.clone()),
+        user_id: None,
+    };
+    if let Err(e) = notifications::dismissable::raise(&input) {
+        tracing::warn!("[maintenance] low-disk notification for {}: {e:#}", s.mount);
+    }
+}
+
+fn clear_low_disk(mount: &str) {
+    let key = low_disk_key(mount);
+    let active = notifications::dismissable::get(&key)
+        .ok()
+        .flatten()
+        .is_some_and(|n| n.state == notifications::dismissable::State::Active);
+    if active && let Err(e) = notifications::dismissable::dismiss(&key) {
+        tracing::warn!("[maintenance] low-disk notification clear for {mount}: {e:#}");
+    }
 }
 
 async fn disk_tick() -> anyhow::Result<()> {
-    let alerts = tokio::task::spawn_blocking(disk_pass).await?;
-    for a in &alerts {
-        drop(notifications::emit(&a.event).await);
-        let key = format!("{DISK_ALERT_LEVEL_PREFIX}{}", a.mount);
+    let (transitions, cfg) = tokio::task::spawn_blocking(disk_pass).await?;
+    let host = system::host_identity::display_hostname();
+    let mut turned_critical = false;
+    for t in &transitions {
+        if let Some(event) = &t.event {
+            drop(notifications::emit(event).await);
+        }
+        if t.sample.level == DiskLevel::Ok {
+            clear_low_disk(&t.sample.mount);
+        } else {
+            raise_low_disk(host, &t.sample);
+        }
+        turned_critical |= t.sample.level == DiskLevel::Critical && t.prev != DiskLevel::Critical;
+        let key = format!("{DISK_ALERT_LEVEL_PREFIX}{}", t.sample.mount);
         let r = db::pool::with_pooled_or_open(|conn| {
-            if a.level == DiskLevel::Ok {
+            if t.sample.level == DiskLevel::Ok {
                 db::settings::delete(conn, &key)?;
             } else {
-                db::settings::set(conn, &key, a.level.as_token())?;
+                db::settings::set(conn, &key, t.sample.level.as_token())?;
             }
             Ok(())
         });
         if let Err(e) = r {
-            tracing::debug!("[maintenance] disk alert persist for {}: {e:#}", a.mount);
+            tracing::debug!(
+                "[maintenance] disk alert persist for {}: {e:#}",
+                t.sample.mount
+            );
         }
+    }
+    if turned_critical && cfg.auto_cleanup() {
+        auto_cleanup(cfg).await;
     }
     Ok(())
 }
 
-fn disk_pass() -> Vec<DiskAlert> {
-    let host = sysinfo::System::host_name().unwrap_or_else(|| "this host".to_owned());
-    let (warn, crit) = disk_thresholds();
+async fn auto_cleanup(cfg: system_storage::disk_guard::DiskGuardConfig) {
+    let Some(env) = db::startup::shared_config()
+        .ok()
+        .and_then(|c| system_storage::disk_guard::CleanupEnv::from_ctx(&contract::ToolCtx::new(c)))
+    else {
+        return;
+    };
+    let safe = system_storage::disk_guard::CleanupClass::ALL
+        .into_iter()
+        .filter(|c| c.safe())
+        .collect();
+    match system_storage::disk_guard::clean(safe, cfg, env).await {
+        Ok(r) => tracing::info!(
+            "[maintenance] auto cleanup freed {} MiB in {} item(s)",
+            r.freed_bytes / 1_048_576,
+            r.items.len()
+        ),
+        Err(e) => tracing::warn!("[maintenance] auto cleanup failed: {e:#}"),
+    }
+}
 
-    let mut alerts = Vec::new();
-    for u in probe_local_disks() {
-        let new = level_for(u.used_pct, warn, crit);
-        let key = format!("{DISK_ALERT_LEVEL_PREFIX}{}", u.mount);
+fn sample(v: &LocalVolume, t: &Thresholds) -> VolumeSample {
+    let free_pct = if v.total == 0 {
+        0
+    } else {
+        100 - used_percent(v.total, v.avail).min(100)
+    };
+    VolumeSample {
+        mount: v.mount.clone(),
+        total: v.total,
+        avail: v.avail,
+        level: DiskLevel::of(t.tone(v.total, v.avail)),
+        cause: format!(
+            "{} has {} GB free of {} GB ({free_pct}% free); {}",
+            v.mount,
+            v.avail / GIB,
+            v.total / GIB,
+            t.describe()
+        ),
+    }
+}
+
+fn disk_pass() -> (
+    Vec<DiskTransition>,
+    system_storage::disk_guard::DiskGuardConfig,
+) {
+    let host = system::host_identity::display_hostname();
+    let cfg = system_storage::disk_guard::load();
+    let thresholds = cfg.thresholds();
+    let samples: Vec<VolumeSample> = probe_local_disks()
+        .iter()
+        .map(|v| sample(v, &thresholds))
+        .collect();
+    DISK_SAMPLE
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone_from(&samples);
+
+    let mut transitions = Vec::new();
+    for s in samples {
+        let key = format!("{DISK_ALERT_LEVEL_PREFIX}{}", s.mount);
         let prev = db::pool::with_pooled_or_open(|conn| {
             Ok(DiskLevel::parse(
                 db::settings::get(conn, &key)?.as_deref().unwrap_or(""),
             ))
         })
         .unwrap_or(DiskLevel::Ok);
-
-        if !should_emit(prev, new) {
+        if prev == s.level {
             continue;
         }
-        let (class, severity) = match new {
-            DiskLevel::Ok => (EventClass::Alert, Severity::Info),
-            DiskLevel::Warn => (EventClass::Alert, Severity::Warn),
-            DiskLevel::Critical => (EventClass::Alert, Severity::Critical),
-        };
-        let title = if new == DiskLevel::Ok {
-            format!("disk recovered on {host}:{}", u.mount)
-        } else {
-            format!("disk {}% on {host}:{}", u.used_pct, u.mount)
-        };
-        tracing::warn!(
-            "[maintenance] disk {}% on {host}:{} ({} GB free / {} GB) — {prev:?}→{new:?}",
-            u.used_pct,
-            u.mount,
-            u.avail_gb,
-            u.total_gb
-        );
-        let event = Event::new(class, severity, title, "system.maintenance.disk")
-            .with_host(host.clone())
-            .with_body(format!(
-                "Filesystem {} on {host} is {}% full ({} GB free of {} GB).",
-                u.mount, u.used_pct, u.avail_gb, u.total_gb
-            ));
-        alerts.push(DiskAlert {
-            mount: u.mount,
-            level: new,
+        let event = should_emit(prev, s.level).then(|| disk_event(host, &s));
+        tracing::warn!("[maintenance] {} — {prev:?}→{:?}", s.cause, s.level);
+        transitions.push(DiskTransition {
+            sample: s,
+            prev,
             event,
         });
     }
-    alerts
+    (transitions, cfg)
 }
 
-fn probe_local_disks() -> Vec<FilesystemUsage> {
+fn disk_event(host: &str, s: &VolumeSample) -> Event {
+    let severity = match s.level {
+        DiskLevel::Ok => Severity::Info,
+        DiskLevel::Warn => Severity::Warn,
+        DiskLevel::Critical => Severity::Critical,
+    };
+    let title = if s.level == DiskLevel::Ok {
+        format!("disk recovered on {host}:{}", s.mount)
+    } else {
+        low_disk_title(host, s.avail)
+    };
+    let body = if s.level == DiskLevel::Ok {
+        s.cause.clone()
+    } else {
+        format!(
+            "{}. Review what `orca disk cleanup --dry-run` would free, then apply it.",
+            s.cause
+        )
+    };
+    Event::new(EventClass::Alert, severity, title, LOW_DISK_SOURCE)
+        .with_host(host.to_owned())
+        .with_body(body)
+}
+
+fn is_data_volume(mount: &str) -> bool {
+    if cfg!(target_os = "macos") {
+        mount == "/System/Volumes/Data" || mount.starts_with("/Volumes/")
+    } else {
+        true
+    }
+}
+
+fn probe_local_disks() -> Vec<LocalVolume> {
     let disks = sysinfo::Disks::new_with_refreshed_list();
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
@@ -462,16 +648,13 @@ fn probe_local_disks() -> Vec<FilesystemUsage> {
             continue;
         }
         let mount = d.mount_point().display().to_string();
-        if !seen.insert(mount.clone()) {
+        if !is_data_volume(&mount) || !seen.insert(mount.clone()) {
             continue;
         }
-        let avail = d.available_space();
-        let used_pct = i64::try_from(used_percent(total, avail)).unwrap_or(i64::MAX);
-        out.push(FilesystemUsage {
+        out.push(LocalVolume {
             mount,
-            used_pct,
-            avail_gb: avail / 1024 / 1024 / 1024,
-            total_gb: total / 1024 / 1024 / 1024,
+            total,
+            avail: d.available_space(),
         });
     }
     out
@@ -511,7 +694,7 @@ async fn guest_disk_tick() -> anyhow::Result<()> {
     if guests.is_empty() {
         return Ok(());
     }
-    let (warn, crit) = disk_thresholds();
+    let (warn, crit) = used_pct_thresholds(&system_storage::disk_guard::load().thresholds());
     for (vmid, name) in guests {
         let Some(usage) = guest_root_usage(&vmid, &name).await else {
             continue;
@@ -1012,20 +1195,76 @@ mod tests {
         conn
     }
 
+    fn volume(mount: &str, total_gb: u64, avail_gb: u64) -> LocalVolume {
+        LocalVolume {
+            mount: mount.into(),
+            total: total_gb * GIB,
+            avail: avail_gb * GIB,
+        }
+    }
+
     #[test]
-    fn disk_pressure_tones_follow_thresholds() {
-        let usage = |used_pct| FilesystemUsage {
-            mount: "/data".into(),
-            used_pct,
-            avail_gb: 0,
-            total_gb: 0,
-        };
-        let tone = |pct| disk_pressure(usage(pct), 85, 95).tone;
-        assert_eq!(tone(10), crate::system::DiskTone::Ok);
-        assert_eq!(tone(85), crate::system::DiskTone::Warn);
-        assert_eq!(tone(95), crate::system::DiskTone::Critical);
-        assert_eq!(disk_pressure(usage(140), 85, 95).used_pct, 100);
-        assert_eq!(disk_pressure(usage(40), 85, 95).path, "/data");
+    fn a_sample_names_the_volume_its_free_space_and_the_thresholds() {
+        let t = system_storage::disk_guard::DiskGuardConfig::default().thresholds();
+        let s = sample(&volume("/data", 300, 34), &t);
+        assert_eq!(s.level, DiskLevel::Warn);
+        assert!(
+            s.cause.starts_with("/data has 34 GB free of 300 GB ("),
+            "{}",
+            s.cause
+        );
+        assert!(
+            s.cause.contains("critical below 5% or 10 GB"),
+            "{}",
+            s.cause
+        );
+        assert_eq!(sample(&volume("/data", 1000, 500), &t).level, DiskLevel::Ok);
+        assert_eq!(
+            sample(&volume("/data", 1000, 9), &t).level,
+            DiskLevel::Critical
+        );
+    }
+
+    #[test]
+    fn the_worst_volume_is_the_highest_level_then_least_free() {
+        let t = system_storage::disk_guard::DiskGuardConfig::default().thresholds();
+        let samples = vec![
+            sample(&volume("/a", 1000, 500), &t),
+            sample(&volume("/b", 1000, 20), &t),
+            sample(&volume("/c", 1000, 25), &t),
+        ];
+        assert_eq!(worst(&samples).map(|s| s.mount.as_str()), Some("/b"));
+        assert_eq!(worst(&[]), None);
+    }
+
+    #[test]
+    fn a_low_disk_remedy_offers_the_cleanup_plan_first() {
+        let t = system_storage::disk_guard::DiskGuardConfig::default().thresholds();
+        let r = low_disk_remedy("mint", &sample(&volume("/data", 1000, 34), &t));
+        assert_eq!(r.id, "disk.low");
+        assert_eq!(r.title, "Disk low on mint: 34 GB free");
+        assert!(matches!(
+            r.actions.first(),
+            Some(contract::Remediation::Automatic { tool, .. }) if tool == "disk.cleanup"
+        ));
+    }
+
+    #[test]
+    fn used_pct_thresholds_mirror_the_free_floors() {
+        let t = system_storage::disk_guard::DiskGuardConfig::default().thresholds();
+        assert_eq!(used_pct_thresholds(&t), (85, 95));
+    }
+
+    #[test]
+    fn only_data_volumes_are_sampled_on_macos() {
+        if cfg!(target_os = "macos") {
+            assert!(is_data_volume("/System/Volumes/Data"));
+            assert!(is_data_volume("/Volumes/ext"));
+            assert!(!is_data_volume("/"));
+            assert!(!is_data_volume("/System/Volumes/VM"));
+        } else {
+            assert!(is_data_volume("/"));
+        }
     }
 
     #[test]
