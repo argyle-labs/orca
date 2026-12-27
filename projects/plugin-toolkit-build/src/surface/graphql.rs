@@ -4,7 +4,6 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use graphql_parser::query::{Definition, OperationDefinition};
-use quote::ToTokens as _;
 
 use crate::surface::common::{
     GENERATED_HEADER, Marker, Markers, ToolPolicy, collect_doc, derive_list, has_serde_crate_attr,
@@ -544,6 +543,7 @@ fn emit_one(op: &Op, qualifier: &str, plugin_name: &str, markers: Markers) -> St
 #[cfg(test)]
 mod tests {
     use super::*;
+    use quote::ToTokens as _;
 
     #[test]
     fn marker_detected_various_spellings() {
