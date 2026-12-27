@@ -83,6 +83,13 @@ pub enum PrivilegedOp {
     LogRepair {
         actions: Vec<crate::log_guard::LogAction>,
     },
+    RunnerConfigWrite {
+        contents: String,
+        mode: u32,
+    },
+    RunnerRestart {
+        service: String,
+    },
 }
 
 #[derive::orca_struct(no_schema, default, verbatim)]
@@ -393,7 +400,9 @@ async fn apply_op(op: PrivilegedOp) -> ApplyOutcome {
         | PrivilegedOp::SetShareMode { .. }
         | PrivilegedOp::SetShareOwner { .. }
         | PrivilegedOp::LogSurvey { .. }
-        | PrivilegedOp::LogRepair { .. }) => {
+        | PrivilegedOp::LogRepair { .. }
+        | PrivilegedOp::RunnerConfigWrite { .. }
+        | PrivilegedOp::RunnerRestart { .. }) => {
             let r = run_privileged(&op).await;
             ApplyOutcome {
                 changed: r.changed,
@@ -503,6 +512,12 @@ pub async fn execute_privileged(op: PrivilegedOp) -> PrivilegedResult {
             log_repair: crate::log_guard_root::execute_privileged(actions).await,
             ..PrivilegedResult::default()
         },
+        PrivilegedOp::RunnerConfigWrite { contents, mode } => {
+            crate::ci_runner_env::write_root_config(&contents, mode)
+        }
+        PrivilegedOp::RunnerRestart { service } => {
+            crate::ci_runner_env::restart_root_service(&service)
+        }
     }
 }
 
@@ -1069,6 +1084,26 @@ async fn recover_unless_held(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn expect_apply(op: PrivilegedOp) -> (Vec<FileWrite>, Vec<String>, AutofsInit) {
+        match op {
+            PrivilegedOp::Apply {
+                writes,
+                keep_secret_files,
+                init,
+            } => (writes, keep_secret_files, init),
+            other @ (PrivilegedOp::Unmount { .. }
+            | PrivilegedOp::Mount { .. }
+            | PrivilegedOp::Reload { .. }
+            | PrivilegedOp::SecretFiles { .. }
+            | PrivilegedOp::SetShareMode { .. }
+            | PrivilegedOp::SetShareOwner { .. }
+            | PrivilegedOp::LogSurvey { .. }
+            | PrivilegedOp::LogRepair { .. }
+            | PrivilegedOp::RunnerConfigWrite { .. }
+            | PrivilegedOp::RunnerRestart { .. }) => panic!("expected Apply, got {other:?}"),
+        }
+    }
 
     #[test]
     fn share_mode_guard_rejects_escalating_and_lockout_modes() {
@@ -1946,25 +1981,10 @@ mod tests {
             "{{\"op\":\"apply\",\"writes\":[{{\"path\":\"{MAP_FILE}\",\"contents\":\"x\"}}],\"init\":\"systemd\"}}"
         );
         let op: PrivilegedOp = serde_json::from_str(&json).unwrap();
-        match op {
-            PrivilegedOp::Apply {
-                writes,
-                keep_secret_files,
-                init,
-            } => {
-                assert_eq!(writes.len(), 1);
-                assert!(keep_secret_files.is_empty(), "defaulted to empty");
-                assert_eq!(init, AutofsInit::Systemd);
-            }
-            other @ (PrivilegedOp::Unmount { .. }
-            | PrivilegedOp::Mount { .. }
-            | PrivilegedOp::Reload { .. }
-            | PrivilegedOp::SecretFiles { .. }
-            | PrivilegedOp::SetShareMode { .. }
-            | PrivilegedOp::SetShareOwner { .. }
-            | PrivilegedOp::LogSurvey { .. }
-            | PrivilegedOp::LogRepair { .. }) => panic!("expected Apply, got {other:?}"),
-        }
+        let (writes, keep_secret_files, init) = expect_apply(op);
+        assert_eq!(writes.len(), 1);
+        assert!(keep_secret_files.is_empty(), "defaulted to empty");
+        assert_eq!(init, AutofsInit::Systemd);
     }
 
     #[test]
@@ -2313,61 +2333,31 @@ mod tests {
     #[tokio::test]
     async fn plan_empty_mounts_is_apply_with_empty_keep_set_and_concrete_init() {
         let op = plan(&[]).await;
-        match op {
-            PrivilegedOp::Apply {
-                keep_secret_files,
-                init,
-                ..
-            } => {
-                assert!(
-                    keep_secret_files.is_empty(),
-                    "the autofs apply path never reaps secret-files"
-                );
-                assert!(matches!(init, AutofsInit::Systemd | AutofsInit::OpenRc));
-            }
-            other @ (PrivilegedOp::Unmount { .. }
-            | PrivilegedOp::Mount { .. }
-            | PrivilegedOp::Reload { .. }
-            | PrivilegedOp::SecretFiles { .. }
-            | PrivilegedOp::SetShareMode { .. }
-            | PrivilegedOp::SetShareOwner { .. }
-            | PrivilegedOp::LogSurvey { .. }
-            | PrivilegedOp::LogRepair { .. }) => panic!("expected Apply, got {other:?}"),
-        }
+        let (_, keep_secret_files, init) = expect_apply(op);
+        assert!(
+            keep_secret_files.is_empty(),
+            "the autofs apply path never reaps secret-files"
+        );
+        assert!(matches!(init, AutofsInit::Systemd | AutofsInit::OpenRc));
     }
 
     #[tokio::test]
     async fn plan_network_mount_is_apply_and_delegates_map_body_to_render_map() {
         let m = mount("data", "primary:/srv/data", Some("secondary:/srv/data"));
         let op = plan(std::slice::from_ref(&m)).await;
-        match op {
-            PrivilegedOp::Apply {
-                writes,
-                keep_secret_files,
-                init,
-            } => {
-                assert!(keep_secret_files.is_empty());
-                assert!(matches!(init, AutofsInit::Systemd | AutofsInit::OpenRc));
-                assert!(
-                    writes.iter().all(|w| is_allowed_write(&w.path)),
-                    "plan only proposes allowlisted writes: {:?}",
-                    writes.iter().map(|w| &w.path).collect::<Vec<_>>()
-                );
-                if let Some(w) = writes.iter().find(|w| w.path == MAP_FILE) {
-                    assert_eq!(w.contents, render_map(std::slice::from_ref(&m)));
-                    assert!(w.contents.contains("/mnt/data  -fstype=nfs4"));
-                    assert!(w.contents.contains("primary:/srv/data secondary:/srv/data"));
-                    assert!(w.mode.is_none(), "map file carries no explicit mode");
-                }
-            }
-            other @ (PrivilegedOp::Unmount { .. }
-            | PrivilegedOp::Mount { .. }
-            | PrivilegedOp::Reload { .. }
-            | PrivilegedOp::SecretFiles { .. }
-            | PrivilegedOp::SetShareMode { .. }
-            | PrivilegedOp::SetShareOwner { .. }
-            | PrivilegedOp::LogSurvey { .. }
-            | PrivilegedOp::LogRepair { .. }) => panic!("expected Apply, got {other:?}"),
+        let (writes, keep_secret_files, init) = expect_apply(op);
+        assert!(keep_secret_files.is_empty());
+        assert!(matches!(init, AutofsInit::Systemd | AutofsInit::OpenRc));
+        assert!(
+            writes.iter().all(|w| is_allowed_write(&w.path)),
+            "plan only proposes allowlisted writes: {:?}",
+            writes.iter().map(|w| &w.path).collect::<Vec<_>>()
+        );
+        if let Some(w) = writes.iter().find(|w| w.path == MAP_FILE) {
+            assert_eq!(w.contents, render_map(std::slice::from_ref(&m)));
+            assert!(w.contents.contains("/mnt/data  -fstype=nfs4"));
+            assert!(w.contents.contains("primary:/srv/data secondary:/srv/data"));
+            assert!(w.mode.is_none(), "map file carries no explicit mode");
         }
     }
 

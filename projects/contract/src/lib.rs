@@ -232,6 +232,7 @@ pub use template_kind::{
 };
 
 pub mod release_host;
+pub mod runner_host;
 pub mod security;
 
 pub mod tunnel;
