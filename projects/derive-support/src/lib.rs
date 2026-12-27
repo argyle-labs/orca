@@ -131,7 +131,7 @@ fn data_path_in(manifest: &toml::Table, dependency: &str) -> DataPath {
         .get("package")
         .and_then(|p| p.get("name"))
         .and_then(toml::Value::as_str);
-    let dependencies = normal_dependencies(manifest);
+    let dependencies = unconditional_dependencies(manifest);
     let direct = dependencies
         .iter()
         .any(|(key, spec)| key.as_str() == dependency && depends_on(key, spec, dependency));
@@ -177,6 +177,16 @@ fn normal_dependencies(manifest: &toml::Table) -> Vec<(&String, &toml::Value)> {
         .flatten()
         .filter_map(toml::Value::as_table)
         .flat_map(|table| table.iter())
+        .collect()
+}
+
+fn unconditional_dependencies(manifest: &toml::Table) -> Vec<(&String, &toml::Value)> {
+    manifest
+        .get("dependencies")
+        .and_then(toml::Value::as_table)
+        .into_iter()
+        .flat_map(|table| table.iter())
+        .filter(|(_, spec)| spec.get("optional").and_then(toml::Value::as_bool) != Some(true))
         .collect()
 }
 
@@ -280,5 +290,26 @@ mod tests {
     fn lit_str_rejects_non_string_literal() {
         let expr: Expr = parse_quote!(42);
         assert!(lit_str(&expr).is_err());
+    }
+
+    #[test]
+    fn the_data_anchor_ignores_optional_and_target_dependencies() {
+        let optional: toml::Table =
+            "[dependencies]\nserde = { workspace = true }\nutils = { workspace = true, optional = true }\n"
+                .parse()
+                .unwrap();
+        assert_eq!(data_path_in(&optional, "serde"), DataPath::Direct);
+        let targeted: toml::Table = "[dependencies]\nserde = { workspace = true }\n[target.'cfg(unix)'.dependencies]\nutils = { workspace = true }\n"
+            .parse()
+            .unwrap();
+        assert_eq!(data_path_in(&targeted, "serde"), DataPath::Direct);
+        let anchored: toml::Table =
+            "[dependencies]\nserde = { workspace = true }\nutils = { workspace = true }\n"
+                .parse()
+                .unwrap();
+        assert_eq!(
+            data_path_in(&anchored, "serde"),
+            DataPath::Reexport("utils".to_owned())
+        );
     }
 }

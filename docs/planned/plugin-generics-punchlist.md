@@ -45,7 +45,7 @@ next, per the `on-demand-not-poll-and-cache` north star.
 
 **Landed since the 2026-07-27 survey:**
 - `#[orca_struct]` / `#[orca_error]` derives exist (`derive/src/lib.rs`). `#[plugin_struct]` and its
-  `#[plugin(...)]` field attribute are removed, and so are `#[plugin_error]` and its `#[plugin(...)]` variant attributes.
+  `#[plugin(...)]` field attribute are removed. `#[plugin_error]` and its `#[plugin(...)]` variant attributes are removed; error enums use `#[orca_error]` with `#[orca(...)]` variant attributes.
   **N22 is done.**
 - `plugin_toolkit::process::Command::run_checked()` exists (N6 primitive is **built**; adoption is
   partial — plex still uses raw `tokio::process`, jellyfin already migrated).
@@ -90,7 +90,7 @@ These exist today; several punchlist items are just "adopt the existing thing."
 - **HTTP client** (`utils/src/http`) — pooled, TLS, timeouts, insecure mode, `HttpError`.
 - **Secrets** (`plugin-toolkit/src/secrets.rs`) — `SecretRef`, `get_required`, `scoped_name`.
 - **Error taxonomy** — `ErrorKind`→HTTP/CLI-exit (`contract/src/error.rs`) **and the `#[orca_error]`
-  derive** (currently named `#[plugin_error]`, `derive/src/plugin_error.rs` — **rename to `orca_error`**)
+  derive** (`derive-support/src/orca_error.rs`; `#[plugin_error]` is removed)
   that injects `Display`/`Error`/`From`.
 - **Topology** — `TopologyClaim`/`ClaimAddress`/`ClaimEndpoint` + uuidv7 identity/merge
   (`contract/src/topology.rs`), `#[derive(Replicated)]` natural-key merge (`derive/src/lib.rs`).
@@ -108,7 +108,7 @@ These exist today; several punchlist items are just "adopt the existing thing."
 
 | # | Item | Plugins not adopting | Fix | Effort |
 |---|------|----------------------|-----|--------|
-| A1 | **Hand-rolled `Display`/`Error`/`From` error enums** instead of the `#[orca_error]` derive (currently `#[plugin_error]` — rename it) | plex `lib.rs:56-66`, jellyfin `lib.rs:66-97`, arr-base `lib.rs:90-121`, ntfy `lib.rs:49-73`, homeassistant `lib.rs:32-62` | Rename the derive `plugin_error`→`orca_error`, then switch each error enum to `#[orca_error]` (already injects the boilerplate + `From<HttpError>`). If the derive genuinely can't route `HttpError`, that's a one-time toolkit fix, then adopt everywhere. | S |
+| A1 | **Hand-rolled `Display`/`Error`/`From` error enums** instead of the `#[orca_error]` derive (`#[plugin_error]` is removed) | plex `lib.rs:56-66`, jellyfin `lib.rs:66-97`, arr-base `lib.rs:90-121`, ntfy `lib.rs:49-73`, homeassistant `lib.rs:32-62` | Switch each error enum to `#[orca_error]` (already injects the boilerplate + `From<HttpError>`). If the derive genuinely can't route `HttpError`, that's a one-time toolkit fix, then adopt everywhere. | S |
 | A2 | **Scalar `base_url` instead of the built-in `routes[]` + `resolve_reachable`** | plex `tools.rs:46-53`, jellyfin `tools.rs:47-54`, ntfy `lib.rs:206-212`, homeassistant `tools.rs:36-43` (gitea/proxmox/arr already do it right) | Populate the macro's `routes` column, call `resolve_reachable()` in `make_client`. Folds into **N1/WS2**. | S each |
 | A3 | **Custom notify emit** vs the `notifications` dispatcher | plex has a `// TODO notify` (`account/mod.rs:69-86`); jellyfin already uses `plugin_toolkit::notify::emit` correctly (`tools.rs:407-448`) | Make jellyfin's pattern idiomatic; wire plex's TODO to the existing dispatcher. | S |
 
@@ -172,7 +172,7 @@ The derive crate already names most macros `orca_*` / `endpoint_*` (`orca_async`
 
 | # | Item | Where | Proposal | Effort |
 |---|------|-------|----------|--------|
-| N22 | **Done.** ~~**Rename the `plugin_`-prefixed derives → `orca_`**~~ | `derive/src/lib.rs:141` `plugin_struct` (25 usages), `:153` `plugin_error` (6 usages); shared field-attr `#[plugin(display=…, from, rename_all=…, skip_if_none)]` | Rename proc-macros `plugin_struct`→`orca_struct`, `plugin_error`→`orca_error`; rename helper attr `#[plugin(...)]`→`#[orca(...)]`. Update the `prelude` re-exports and all call sites. Mechanical but touches every plugin repo (git-dep of `derive` via toolkit) → coordinate a toolkit release + fleet reinstall like any breaking change. Subsumes the rename half of **A1**. | S (in-repo) / M (cross-repo rollout) |
+| N22 | **Done.** ~~**Rename the `plugin_`-prefixed derives → `orca_`**~~ | `derive/src/lib.rs:141` `plugin_struct` (25 usages), `plugin_error`, both removed; shared field-attr `#[plugin(display=…, from, rename_all=…, skip_if_none)]`, removed | Renamed proc-macros `plugin_struct`→`orca_struct`, `plugin_error`→`orca_error`, and removed the old names; rename helper attr `#[plugin(...)]`→`#[orca(...)]`. Update the `prelude` re-exports and all call sites. Mechanical but touches every plugin repo (git-dep of `derive` via toolkit) → coordinate a toolkit release + fleet reinstall like any breaking change. Subsumes the rename half of **A1**. | S (in-repo) / M (cross-repo rollout) |
 
 > **Scope decision needed — the `plugin_toolkit` crate itself.** "All `plugin_` gone" could extend to
 > renaming the `plugin_toolkit` crate → `orca_toolkit` (64+ in-repo files + the `branch=main` git-dep in
