@@ -339,6 +339,40 @@
               "value"
             ],
             "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "choices": {
+                "items": {
+                  "$ref": "#/components/schemas/SettingChoice"
+                },
+                "type": "array"
+              },
+              "current": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "setting",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "window": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "name",
+              "current",
+              "choices"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -11620,7 +11654,8 @@
           "system",
           "app",
           "mesh",
-          "plugin"
+          "plugin",
+          "update"
         ],
         "type": "string"
       },
@@ -11679,6 +11714,12 @@
           "key": {
             "$ref": "#/components/schemas/ItemKey"
           },
+          "offers": {
+            "items": {
+              "$ref": "#/components/schemas/AllowedAction"
+            },
+            "type": "array"
+          },
           "title": {
             "type": "string"
           }
@@ -11686,7 +11727,8 @@
         "required": [
           "key",
           "title",
-          "items"
+          "items",
+          "offers"
         ],
         "type": "object"
       },
@@ -14718,6 +14760,22 @@
           "user_id",
           "username",
           "role"
+        ],
+        "type": "object"
+      },
+      "SettingChoice": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "value",
+          "label"
         ],
         "type": "object"
       },
@@ -17859,6 +17917,25 @@
           "allow"
         ],
         "type": "string"
+      },
+      "UpdateApplyResult": {
+        "properties": {
+          "note": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "target": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "target",
+          "ok",
+          "note"
+        ],
+        "type": "object"
       },
       "UpdateMode": {
         "description": "Whether orca applies a release to a system by itself. `manual` plans and notifies but never applies. `protected` is for systems whose loss cuts the management path (gateway, DNS, mesh anchor): orca never applies anything to them, not even on `force`.",
@@ -38886,6 +38963,248 @@
         "x-orca-sensitive": false
       }
     },
+    "/api/v1/quick.update.apply": {
+      "post": {
+        "description": "Apply the listed updates: `orca@<version>` rolls every system to that orca version through `system.update`; `plugin/<name>@<version>` installs that plugin version on this system through `plugin.update`. Each target runs with the caller's own role checks. Plan it first; the quick view offers it as a plan.",
+        "operationId": "quickUpdateApply",
+        "parameters": [
+          {
+            "description": "Describe the change without applying it. Omitted or false applies the change; only `true` and `false` are accepted. Equivalent to `dryRun` in the body; the two must agree when both are given.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "targets": {
+                    "default": [],
+                    "description": "What to update, as `orca@<version>` (every system) or `plugin/<name>@<version>` (this system). Repeatable.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "title": "UpdateApplyArgs",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "properties": {
+                        "results": {
+                          "items": {
+                            "$ref": "#/components/schemas/UpdateApplyResult"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "results"
+                      ],
+                      "title": "UpdateApplyOutput",
+                      "type": "object"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExecutionPlan"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Tool result"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Unknown tool"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Tool execution failed"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "The call failed; `kind` sets the status"
+          }
+        },
+        "summary": "quick.update.apply",
+        "tags": [
+          "quick.update"
+        ],
+        "x-codeSamples": [
+          {
+            "label": "CLI",
+            "lang": "shell",
+            "source": "orca quick update apply '<args-json>'"
+          },
+          {
+            "label": "MCP",
+            "lang": "json",
+            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"quick_update_apply\",\n    \"arguments\": {}\n  }\n}"
+          }
+        ],
+        "x-orca-dry-run": "plan",
+        "x-orca-local-only": false,
+        "x-orca-mutates": true,
+        "x-orca-risk": "medium",
+        "x-orca-role": "admin",
+        "x-orca-second-factor": false,
+        "x-orca-sensitive": false
+      }
+    },
+    "/api/v1/quick.update.skip": {
+      "post": {
+        "description": "Stop offering one version of an update target in the quick view. A newer version is offered again.",
+        "operationId": "quickUpdateSkip",
+        "parameters": [
+          {
+            "description": "Describe the change without applying it. Omitted or false applies the change; only `true` and `false` are accepted. Equivalent to `dryRun` in the body; the two must agree when both are given.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "target": {
+                    "description": "The version to stop offering, as `<target>@<version>`.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "target"
+                ],
+                "title": "UpdateSkipArgs",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "properties": {
+                        "skipped": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "skipped"
+                      ],
+                      "title": "UpdateSkipOutput",
+                      "type": "object"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExecutionPlan"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Tool result"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Unknown tool"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Tool execution failed"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "The call failed; `kind` sets the status"
+          }
+        },
+        "summary": "quick.update.skip",
+        "tags": [
+          "quick.update"
+        ],
+        "x-codeSamples": [
+          {
+            "label": "CLI",
+            "lang": "shell",
+            "source": "orca quick update skip '<args-json>'"
+          },
+          {
+            "label": "MCP",
+            "lang": "json",
+            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"quick_update_skip\",\n    \"arguments\": {}\n  }\n}"
+          }
+        ],
+        "x-orca-dry-run": "plan",
+        "x-orca-local-only": false,
+        "x-orca-mutates": true,
+        "x-orca-risk": "medium",
+        "x-orca-role": "admin",
+        "x-orca-second-factor": false,
+        "x-orca-sensitive": false
+      }
+    },
     "/api/v1/quick.view": {
       "post": {
         "description": "A compact panel for thin clients: ordered sections of items, each with a status, an optional badge and the offers it allows (open-url, copy, run-plan through plan/apply, navigate). Admins see what needs attention and every system; everyone sees their apps and this mesh. Plugins add sections with a `<plugin>.quick.contribute` tool; core mints their offers and checks the caller's role. Answers from a cache refreshed every 15 seconds.",
@@ -57999,6 +58318,9 @@
       "name": "quick"
     },
     {
+      "name": "quick.update"
+    },
+    {
       "name": "rollout"
     },
     {
@@ -58301,7 +58623,8 @@
     {
       "name": "Quick",
       "tags": [
-        "quick"
+        "quick",
+        "quick.update"
       ]
     },
     {
