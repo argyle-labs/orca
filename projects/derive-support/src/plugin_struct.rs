@@ -477,8 +477,11 @@ mod tests {
                 pub x: u32,
             }
         };
-        let with = expand_str(&args(), item.clone());
-        assert!(with.contains(":: core :: default :: Default"), "{with}");
+        let defaulted = expand_str(&args(), item.clone());
+        assert!(
+            defaulted.contains(":: core :: default :: Default"),
+            "{defaulted}"
+        );
         let without = expand_str(
             &with(&[OrcaStructFlag::Args, OrcaStructFlag::NoDefault]),
             item,
