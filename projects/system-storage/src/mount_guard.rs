@@ -276,6 +276,7 @@ pub struct GuardView {
     pub corrupt: Option<PathBuf>,
     pub unidentified_boot: Option<String>,
     pub strangers: BTreeMap<String, Vec<u32>>,
+    pub lingering_ops: BTreeMap<String, Vec<AttemptOp>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -341,6 +342,10 @@ impl GuardView {
     }
 
     pub fn admits(&self, target: &str) -> Result<(), AttemptRefusal> {
+        self.admits_op(target, AttemptOp::Mount)
+    }
+
+    pub fn admits_op(&self, target: &str, op: AttemptOp) -> Result<(), AttemptRefusal> {
         if let Some(aside) = &self.corrupt {
             return Err(AttemptRefusal::Corrupt(aside.clone()));
         }
@@ -353,13 +358,38 @@ impl GuardView {
             });
         }
         let target = norm_path(target);
-        if let Some(stuck) = self.wedged.get(&target) {
+        let is_remedy = |held: &str| {
+            op == AttemptOp::Unmount
+                && held == target
+                && self
+                    .lingering_ops
+                    .get(held)
+                    .is_some_and(|ops| ops.iter().all(|o| *o != AttemptOp::Unmount))
+        };
+        let blocks = |held: &str| covers(held, &target) && !is_remedy(held);
+        if let Some(stuck) = self.wedged.iter().find_map(|(h, s)| blocks(h).then_some(s)) {
             return Err(AttemptRefusal::Wedged(stuck.clone()));
         }
-        self.running.get(&target).map_or(Ok(()), |groups| {
-            Err(AttemptRefusal::InFlight(groups.clone()))
-        })
+        self.running
+            .iter()
+            .find_map(|(h, g)| blocks(h).then_some(g))
+            .map_or(Ok(()), |groups| {
+                Err(AttemptRefusal::InFlight(groups.clone()))
+            })
     }
+
+    fn note_lingering(&mut self, target: &str, op: AttemptOp) {
+        self.lingering_ops
+            .entry(target.to_owned())
+            .or_default()
+            .push(op);
+    }
+}
+
+fn covers(held: &str, target: &str) -> bool {
+    target
+        .strip_prefix(held)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 pub fn observe(
@@ -403,6 +433,7 @@ pub fn observe(
         match attempt_status(a, now, &group) {
             AttemptStatus::Exited => false,
             _ if ours && a.op == AttemptOp::Daemon && !blocked.is_empty() => {
+                view.note_lingering(&a.target, a.op);
                 view.wedged
                     .entry(a.target.clone())
                     .or_default()
@@ -417,6 +448,7 @@ pub fn observe(
                 true
             }
             AttemptStatus::Running => {
+                view.note_lingering(&a.target, a.op);
                 view.running
                     .entry(a.target.clone())
                     .or_default()
@@ -424,6 +456,7 @@ pub fn observe(
                 true
             }
             AttemptStatus::Stuck(stuck) => {
+                view.note_lingering(&a.target, a.op);
                 view.wedged
                     .entry(a.target.clone())
                     .or_default()
@@ -777,6 +810,53 @@ mod tests {
     }
 
     #[test]
+    fn a_lingering_attempt_holds_its_target_and_everything_below_it() {
+        let mut ledger = recorded_at(100, 100);
+        let view = observe(&mut ledger, 10, BOOT, |a| vec![started(a.leader.pgid, 100)]);
+        for held in ["/mnt/a", "/mnt/a/b", "/mnt/a/b/c"] {
+            assert!(view.admits(held).is_err(), "{held}");
+        }
+        for free in ["/mnt", "/mnt/ab", "/mnt/b"] {
+            assert_eq!(view.admits(free), Ok(()), "{free}");
+        }
+        assert_eq!(view.admits_op("/mnt/a", AttemptOp::Unmount), Ok(()));
+        assert!(view.admits_op("/mnt/a/b", AttemptOp::Unmount).is_err());
+        let mut unmounting = AttemptLedger::default();
+        unmounting.record(
+            "/mnt/a",
+            AttemptOp::Unmount,
+            Leader {
+                start_time: Some(100),
+                ..leader(100)
+            },
+            50,
+        );
+        let view = observe(&mut unmounting, 10, BOOT, |a| {
+            vec![started(a.leader.pgid, 100)]
+        });
+        assert!(view.admits_op("/mnt/a", AttemptOp::Unmount).is_err());
+        let mut daemon = AttemptLedger::default();
+        daemon.record(
+            "/mnt/a",
+            AttemptOp::Daemon,
+            Leader {
+                start_time: Some(100),
+                ..leader(100)
+            },
+            u64::MAX,
+        );
+        let view = observe(&mut daemon, 10, BOOT, |a| {
+            vec![Process {
+                start_time: Some(100),
+                ..proc_in(a.leader.pgid, 'D')
+            }]
+        });
+        assert!(view.is_wedged("/mnt/a"));
+        assert!(view.admits("/mnt/a/b").is_err());
+        assert_eq!(view.admits_op("/mnt/a", AttemptOp::Unmount), Ok(()));
+    }
+
+    #[test]
     fn a_stranger_is_dropped_once_only_newer_processes_share_its_group() {
         let mut ledger = recorded_at(100, 100);
         let view = observe(&mut ledger, 60, BOOT, |a| vec![started(a.leader.pgid, 500)]);
@@ -962,7 +1042,7 @@ mod tests {
         };
         assert_eq!(
             steps.steps[0].command.as_deref(),
-            Some("/usr/bin/umount -l -- /mnt/backups")
+            Some("/usr/bin/umount --no-canonicalize -i -l -- /mnt/backups")
         );
         assert_eq!(steps.steps[1].title, "Reboot in a maintenance window");
     }

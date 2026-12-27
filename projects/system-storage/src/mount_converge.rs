@@ -4659,7 +4659,10 @@ mod tests {
         assert!(!holds.holds("/mnt/media"));
         let body = remedy_body(problems.iter().find_map(|p| p.remedy.as_ref()).unwrap());
         assert!(body.contains("Manual steps required"), "{body}");
-        assert!(body.contains("umount -l -- /mnt/backups"), "{body}");
+        assert!(
+            body.contains("umount --no-canonicalize -i -l -- /mnt/backups"),
+            "{body}"
+        );
     }
 
     #[test]

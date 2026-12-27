@@ -462,7 +462,9 @@ pub fn kernel_unmount(target: &str, platform: HostPlatform) -> ProgramCall {
     match platform {
         HostPlatform::Linux => ProgramCall {
             program: MountProgram::LinuxUmount,
-            argv: ["-l", "-f", "--", target].map(str::to_owned).to_vec(),
+            argv: ["--no-canonicalize", "-l", "-f", "--", target]
+                .map(str::to_owned)
+                .to_vec(),
         },
         HostPlatform::Macos => ProgramCall {
             program: MountProgram::MacosUmount,
@@ -476,7 +478,9 @@ pub fn kernel_lazy_unmount(target: &str, platform: HostPlatform) -> ProgramCall 
     match platform {
         HostPlatform::Linux => ProgramCall {
             program: MountProgram::LinuxUmount,
-            argv: ["-l", "--", target].map(str::to_owned).to_vec(),
+            argv: ["--no-canonicalize", "-i", "-l", "--", target]
+                .map(str::to_owned)
+                .to_vec(),
         },
         HostPlatform::Macos => ProgramCall {
             program: MountProgram::MacosDiskutil,
@@ -844,9 +848,68 @@ fn rclone_remote_type<'a>(config: &'a str, remote: &str) -> Result<&'a str, Stri
             ));
         }
     }
+    if let Some(endpoint) = keys.get("endpoint") {
+        rclone_endpoint(endpoint)?;
+    }
     keys.get("type")
         .copied()
         .ok_or_else(|| refused("the remote has no type"))
+}
+
+fn rclone_endpoint(endpoint: &str) -> Result<(), String> {
+    use std::net::IpAddr;
+    let refused = || {
+        format!("refused s3 endpoint {endpoint:?}: it points at this host or a metadata service")
+    };
+    let rest = endpoint
+        .split_once("://")
+        .map_or(endpoint, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = match host.strip_prefix('[') {
+        Some(v6) => v6.split_once(']').map_or(v6, |(ip, _)| ip),
+        None if host.matches(':').count() == 1 => host.split_once(':').map_or(host, |(h, _)| h),
+        None => host,
+    };
+    let host = host.split('%').next().unwrap_or_default();
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let named_internal = host == "localhost"
+        || host.ends_with(".localhost")
+        || host == "metadata"
+        || host == "metadata.google.internal";
+    let parsed = host.parse::<IpAddr>();
+    let numeric = host.rsplit('.').next().is_some_and(|label| {
+        !label.is_empty()
+            && (label.bytes().all(|b| b.is_ascii_digit())
+                || label.starts_with("0x")
+                || label.starts_with("0X"))
+    });
+    if numeric && parsed.is_err() {
+        return Err(refused());
+    }
+    let internal_ip = parsed.is_ok_and(|ip| match ip {
+        IpAddr::V4(v4) => {
+            v4.octets().first() == Some(&0)
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.octets() == [100, 100, 100, 200]
+        }
+        IpAddr::V6(v6) => {
+            let mapped = v6
+                .to_ipv4_mapped()
+                .is_some_and(|v4| v4.is_loopback() || v4.is_link_local());
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+                || v6.segments() == [0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254]
+                || mapped
+        }
+    });
+    if host.is_empty() || named_internal || internal_ip {
+        return Err(refused());
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -1250,6 +1313,44 @@ mod tests {
     }
 
     #[test]
+    fn s3_endpoints_on_this_host_or_metadata_services_are_refused() {
+        for hostile in [
+            "http://127.0.0.1:3900",
+            "localhost:3900",
+            "https://LOCALHOST./",
+            "http://[::1]:9000",
+            "http://[fe80::1%25eth0]:9000",
+            "http://[fd00:ec2::254]",
+            "http://[::ffff:127.0.0.1]",
+            "http://0.0.0.0",
+            "http://0.1.2.3",
+            "http://2130706433",
+            "http://0x7f000001",
+            "http://127.1",
+            "http://0177.0.0.1",
+            "http://10.0.0.0x1",
+            "http://metadata.google.internal",
+            "http://user@127.0.0.1",
+            "",
+        ] {
+            assert!(rclone_endpoint(hostile).is_err(), "{hostile}");
+        }
+        for metadata in [
+            std::net::Ipv4Addr::new(169, 254, 169, 254),
+            std::net::Ipv4Addr::new(100, 100, 100, 200),
+        ] {
+            assert!(rclone_endpoint(&format!("http://{metadata}/latest")).is_err());
+        }
+        for fine in [
+            "https://s3.example.com",
+            "http://garage.lan:3900",
+            "http://[2001:db8::1]:9000",
+        ] {
+            assert_eq!(rclone_endpoint(fine), Ok(()), "{fine}");
+        }
+    }
+
+    #[test]
     fn cifs_refuses_root_ids() {
         for hostile in ["uid=0", "gid=0", "uid=00"] {
             assert!(
@@ -1306,11 +1407,11 @@ mod tests {
         );
         assert_eq!(
             kernel_lazy_unmount("/mnt/d", HostPlatform::Linux).shown(),
-            "/usr/bin/umount -l -- /mnt/d"
+            "/usr/bin/umount --no-canonicalize -i -l -- /mnt/d"
         );
         assert_eq!(
             kernel_unmount("/mnt/d", HostPlatform::Linux).argv,
-            ["-l", "-f", "--", "/mnt/d"]
+            ["--no-canonicalize", "-l", "-f", "--", "/mnt/d"]
         );
         assert!(kernel_not_mounted(
             "umount: /mnt/d: not mounted.",
