@@ -1,5 +1,4 @@
 use anyhow::{Context, Result};
-use serde::Deserialize;
 use std::collections::HashMap;
 
 use crate::PluginSearchTool;

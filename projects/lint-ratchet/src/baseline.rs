@@ -1,8 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use serde::Deserialize;
-
 use crate::clippy::Counts;
 use crate::error::RatchetError;
 use crate::scope::CrateSelection;

@@ -1,7 +1,5 @@
 use std::sync::RwLock;
 
-use serde::Deserialize;
-
 pub const CONFIG_NOUN: &str = "server";
 pub const CONFIG_NAME: &str = "csp";
 

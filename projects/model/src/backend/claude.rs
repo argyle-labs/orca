@@ -5,7 +5,6 @@ use anyhow::{Context, Result, bail};
 use colored::Colorize;
 use contract::ToolCall;
 use net::http::{Client, StreamResponse};
-use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio_util::sync::CancellationToken;
 
@@ -289,6 +288,7 @@ async fn parse_claude_stream(
 mod tests {
     use super::*;
     use crate::backend::buffer_sink;
+    use serde::Serialize;
     use serde_json::json;
     use std::io::{Read, Write as _};
     use std::net::TcpListener;

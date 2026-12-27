@@ -1,5 +1,4 @@
 use anyhow::{Context, Result, bail, ensure};
-use serde::Deserialize;
 use url::Url;
 
 use crate::web_search::{

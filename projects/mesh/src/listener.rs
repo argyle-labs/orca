@@ -7,7 +7,7 @@ use super::refusal::{PeerRefusal, denial, deny_unless, peer_facing_error, refuse
 use anyhow::{Context, Result};
 use dev::mode::{cmd_dev_disable, cmd_dev_enable, cmd_dev_sync};
 use pki::PeerRole;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 use tokio_rustls::server::TlsStream;
 use tracing::warn;

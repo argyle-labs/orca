@@ -1,5 +1,5 @@
 use contract::JsonAny;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::json;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]

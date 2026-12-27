@@ -3,7 +3,7 @@
     reason = "tool args, results, and capability payloads are the transport-dynamic boundary, typed above this layer against each tool's declared schema"
 )]
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value;
 use std::io::{self, Read, Write};
 

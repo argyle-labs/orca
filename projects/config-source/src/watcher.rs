@@ -4,7 +4,6 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use rusqlite::Connection;
-use serde::Deserialize;
 use utils::secret::{Secret, SecretRef};
 
 use crate::repo::{self, ConfigRepo, DEFAULT_POLL_SECS};

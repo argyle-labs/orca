@@ -2,7 +2,6 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use contract::{BoxFuture, ToolCtx};
-use serde::{Deserialize, Serialize};
 
 use super::provider::{BackupOutcome, BackupProvider};
 

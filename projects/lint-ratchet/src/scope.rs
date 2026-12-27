@@ -3,7 +3,6 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 use environment::OrcaEnv;
-use serde::Deserialize;
 
 use crate::args::ScopeRequest;
 use crate::baseline::{LintCounts, lint_counts_of_json};

@@ -7,7 +7,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use derive_tool::orca_tool;
 use notifications::{Event, EventClass, Severity};
-use serde::Deserialize;
 
 use crate::storage_lease::{LeaseSnapshot, LeaseStore};
 use system::periodic::{self, PeriodicSpec};

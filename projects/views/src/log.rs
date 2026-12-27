@@ -1,7 +1,6 @@
 use chrono::DateTime;
 use contract::ToolCtx;
 use derive_tool::orca_tool;
-use serde::{Deserialize, Serialize};
 use system_ops::logs_tools::{LogLine, LogsOutput};
 
 use crate::args::LogArgs;

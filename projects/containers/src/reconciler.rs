@@ -4,7 +4,6 @@ use crate::{
     registered_adapters,
 };
 use notifications::{Dispatcher, EmitOutcome, Event, EventClass, Severity};
-use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::PathBuf;

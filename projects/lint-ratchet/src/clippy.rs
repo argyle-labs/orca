@@ -4,8 +4,6 @@ use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::Stdio;
 
-use serde::Deserialize;
-
 use crate::baseline::Tally;
 use crate::error::RatchetError;
 use crate::scope::{self, CrateSelection, Workspace};

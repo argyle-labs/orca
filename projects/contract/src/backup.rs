@@ -673,7 +673,7 @@ pub struct TargetLocation {
 }
 
 pub mod wire {
-    use super::{Deserialize, Placement, Serialize};
+    use super::Placement;
 
     pub const DOMAIN_KIND: &str = "backup_kind";
     pub const DOMAIN_TARGET: &str = "backup_target";

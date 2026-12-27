@@ -1,5 +1,3 @@
-use serde::{Deserialize, Serialize};
-
 #[derive::orca_struct(no_schema, copy, eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Check {

@@ -5,7 +5,6 @@
 
 use anyhow::{Context, Result};
 use oas3::Spec;
-use serde::Serialize;
 use std::path::Path;
 
 pub mod lower_31;

@@ -1,5 +1,4 @@
 use net::http::Client;
-use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]

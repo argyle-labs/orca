@@ -2,7 +2,6 @@ use std::collections::HashSet;
 use std::hash::BuildHasher;
 use std::path::Path;
 
-use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 #[derive::orca_struct(no_schema, verbatim)]

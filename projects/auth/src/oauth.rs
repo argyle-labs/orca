@@ -1,7 +1,6 @@
 use anyhow::{Context, Result, bail};
 use contract::config::APP_NAME;
 use rand::Rng;
-use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
 use std::io::{Read, Write};

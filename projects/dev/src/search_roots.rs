@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail, ensure};
-use serde::Deserialize;
 
 pub const CONFIG_NOUN: &str = "dev";
 pub const CONFIG_NAME: &str = "search_roots";

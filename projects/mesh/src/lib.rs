@@ -2532,7 +2532,6 @@ mod replicate_wire {
         clippy::disallowed_types,
         reason = "the replication bundle maps each entity to free-form JSON rows, typed inside each entity's merge"
     )]
-    use serde::{Deserialize, Serialize};
 
     #[derive::orca_struct(no_schema, verbatim)]
     pub struct ReplicateBundle {
@@ -2817,7 +2816,6 @@ mod exec_wire {
         clippy::disallowed_types,
         reason = "mesh/exec params and results carry free-form tool args and outputs"
     )]
-    use serde::{Deserialize, Serialize};
 
     #[derive::orca_struct(no_schema, verbatim)]
     pub struct MeshExecParams {
@@ -6184,7 +6182,6 @@ mod rc14_roster_compat_tests {
         reason = "frozen rc.14 decode shapes mirror that wire, keeping unread fields so decoding fails where rc.14 would"
     )]
     mod rc14 {
-        use serde::Deserialize;
 
         #[derive::camel_aliases]
         #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]

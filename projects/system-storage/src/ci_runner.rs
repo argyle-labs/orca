@@ -2,7 +2,6 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use serde::Deserialize;
 
 pub const DEFAULT_CONFIG_DIR: &str = "/etc/act_runner";
 

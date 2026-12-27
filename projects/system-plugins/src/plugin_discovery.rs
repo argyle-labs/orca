@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 
 use anyhow::{Context, Result};
 use futures::StreamExt;
-use serde::Deserialize;
 
 use crate::plugin_manager::CatalogEntry;
 use crate::release_targets::{TARGET_TRIPLES, linux_asset_candidates};

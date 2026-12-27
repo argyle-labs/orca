@@ -3,7 +3,6 @@ use crate::seam::{QualityPolicy, Requester};
 use crate::search_driver::Budget;
 use crate::{MediaError, MediaIdentity};
 use derive::orca_async;
-use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;

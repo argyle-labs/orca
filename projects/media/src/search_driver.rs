@@ -1,5 +1,4 @@
 use crate::{MediaError, MediaIdentity};
-use serde::{Deserialize, Serialize};
 use utils::time::Deadline;
 
 #[derive::orca_struct(no_schema, copy, eq, verbatim)]

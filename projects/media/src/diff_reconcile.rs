@@ -1,6 +1,5 @@
 use crate::MediaIdentity;
 use crate::identity;
-use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 #[must_use]

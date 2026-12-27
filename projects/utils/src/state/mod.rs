@@ -1,5 +1,4 @@
 use anyhow::Result;
-use serde::{Deserialize, Serialize};
 
 use crate::time::Timestamp;
 use std::path::{Path, PathBuf};

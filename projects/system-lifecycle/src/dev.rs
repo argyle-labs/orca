@@ -1,5 +1,4 @@
 use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 use system::update::{current_binary_path, require_sha256_nonempty, verify_sha256};

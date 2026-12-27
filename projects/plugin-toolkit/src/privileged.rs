@@ -4,8 +4,8 @@ use std::pin::Pin;
 use utils::json::JsonRpcValue;
 
 use anyhow::{Context, Result, bail};
+use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
 
 pub use crate::lxc_exec::ORCA_BIN_ENV;
 

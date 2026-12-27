@@ -1,6 +1,5 @@
 use anyhow::{Context, Result};
 use contract::{BoxFuture, ToolCtx};
-use serde::{Deserialize, Serialize};
 
 use super::store::BackupStore;
 use super::target::{BackupTargetProvider, TargetLocation};

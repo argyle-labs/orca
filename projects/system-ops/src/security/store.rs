@@ -8,7 +8,6 @@ use contract::paging::{Page, PageParams};
 use contract::security::{
     ScanReport, ScanRequest, ScannedFinding, Severity, resolve_scanners, scanners,
 };
-use serde::{Deserialize, Serialize};
 use utils::id::Id;
 
 pub const DAY_MS: i64 = 86_400_000;

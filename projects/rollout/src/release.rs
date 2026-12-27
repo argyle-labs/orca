@@ -1,5 +1,4 @@
 use anyhow::Context;
-use serde::Deserialize;
 use system::update::AssetDigest;
 use system::update_state::{Channel, is_newer_full};
 use system_plugins::release_targets::TARGET_TRIPLES;

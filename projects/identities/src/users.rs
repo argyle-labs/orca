@@ -1,6 +1,5 @@
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::{Deserialize, Serialize};
 
 #[derive::orca_struct(no_schema, eq, verbatim)]
 pub struct User {

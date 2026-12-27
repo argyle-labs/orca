@@ -5,7 +5,6 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use super::provider::{InhibitMode, Inhibitor, PowerProvider};

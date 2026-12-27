@@ -1,5 +1,5 @@
 use derive::orca_async;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 use thiserror::Error;
 

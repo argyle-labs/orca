@@ -5,7 +5,6 @@
 
 use anyhow::{Context, Result};
 use contract::CallerIdentity;
-use serde::{Deserialize, Serialize};
 use utils::hash;
 
 pub const DEFAULT_TTL_SECS: i64 = 60;

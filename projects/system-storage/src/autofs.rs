@@ -4,7 +4,6 @@ use plugin_toolkit::storage::{
     MountEntry, MountHealth, RecoveryAction, mount_table, mount_table_of, probe_health,
     probe_source,
 };
-use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::time::Duration;
 use tokio::process::Command;

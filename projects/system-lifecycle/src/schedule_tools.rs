@@ -134,7 +134,6 @@ pub struct ScheduleRunOutput {
 }
 
 mod native_support {
-    use serde::Deserialize;
 
     use contract::JsonAny;
     use system::schedule::Schedule;

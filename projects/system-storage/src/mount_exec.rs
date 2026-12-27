@@ -6,7 +6,6 @@ use plugin_toolkit::storage::{
     MountDrivers, MountHealth, MountInvocation, MountPlan, MountRequest, MountTarget, ProgramCall,
     RootGrants, ServiceOwner, StorageLocation, TargetContext, UnmountPlan, kernel_not_mounted,
 };
-use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

@@ -2,7 +2,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use derive::{orca_async, orca_error};
-use serde::{Deserialize, Serialize};
 
 use crate::process::Command;
 

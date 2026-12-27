@@ -1,5 +1,4 @@
 use anyhow::{Context, Result, bail};
-use serde::Deserialize;
 
 use system::update;
 

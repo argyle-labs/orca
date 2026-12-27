@@ -1,5 +1,4 @@
 use anyhow::{Context, Result, anyhow};
-use serde::Deserialize;
 use utils::json::GraphqlValue;
 
 #[derive::orca_struct(

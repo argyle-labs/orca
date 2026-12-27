@@ -2,7 +2,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
-use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 pub use plugin_toolkit::privileged::CALLER_UID_ENV;

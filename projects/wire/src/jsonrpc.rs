@@ -1,4 +1,3 @@
-use serde::{Deserialize, Serialize};
 use utils::json::JsonRpcValue;
 
 #[derive::orca_struct(no_schema, verbatim)]

@@ -7,7 +7,6 @@ use crate::types::BackendResponse;
 use anyhow::{Context, Result, bail};
 use colored::Colorize;
 use net::http::StreamResponse;
-use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
 #[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone)]

@@ -2,7 +2,6 @@ use crate::identity;
 use crate::seam::{AddRequest, LibraryServer, QualityPolicy, Requester, Scope};
 use crate::search_driver::Budget;
 use crate::{MediaError, MediaIdentity, MediaType, RequestStatus};
-use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 struct MatchKeys {

@@ -1,6 +1,5 @@
 use anyhow::{Context, Result, bail};
 use contract::config::{APP_NAME, APP_REPO_API_URL};
-use serde::Deserialize;
 use std::path::PathBuf;
 
 use crate::update_state::{Channel, is_newer_full};

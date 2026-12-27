@@ -1,6 +1,5 @@
 use super::refusal::{PeerRefusal, peer_facing_message, refuse};
 use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::broadcast::error::RecvError;
@@ -266,6 +265,7 @@ where
 mod tests {
     use super::*;
     use crate::subscribe::publish_host_status;
+    use serde::Serialize;
     use std::time::Duration;
 
     fn req<P: Serialize>(method: &str, params: Option<P>) -> Request {

@@ -1,6 +1,5 @@
 use contract::ToolCtx;
 use derive_tool::orca_tool;
-use serde::Serialize;
 use system_services::service_instance::ServiceInstanceView;
 use tool_registry::NoArgs;
 

@@ -3,7 +3,6 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use contract::{JsonAny, ToolCtx};
-use serde::Deserialize;
 use system::schedule::Schedule;
 use tracing::{info, warn};
 use utils::time::{self, Timestamp};

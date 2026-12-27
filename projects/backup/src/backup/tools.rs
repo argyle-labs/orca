@@ -7,7 +7,6 @@ use contract::backup::{
     BackupRecord, BackupSelector, BackupTargetRef, BackupWriter, Placement, Retention,
 };
 use derive_tool::orca_tool;
-use serde::{Deserialize, Serialize};
 
 use super::collision::{self, Destination, OwnedDestination};
 use super::host::HostBackupProvider;

@@ -1,6 +1,5 @@
 use anyhow::{Context, Result};
 use contract::config::OrcaEnv;
-use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};

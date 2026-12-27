@@ -36,7 +36,6 @@ pub fn opt_f64_lenient<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde::Deserialize;
 
     #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
     struct HasBool {

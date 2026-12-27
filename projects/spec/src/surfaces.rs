@@ -7,7 +7,6 @@ use contract::invocation_scope::{VerbGate, VerbGates};
 use contract::{CallerIdentity, ToolCtx};
 use openapi::surface::{ApiOp, ApiSurface, EndpointBinding, SurfaceKind};
 use plugin_abi::{DbOp, DbRow, DbValue, SecretOp, ToolRole};
-use serde::Serialize;
 use utils::route::Route;
 
 pub const ENDPOINT_ARG: &str = "endpoint";

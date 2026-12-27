@@ -7,7 +7,6 @@ use utils::path::expand_tilde;
 use mysql_async::Pool;
 use mysql_async::prelude::Queryable;
 use rustls_platform_verifier::BuilderVerifierExt as _;
-use serde::Deserialize;
 
 use crate::types::{
     GetSchemaOutput, SchemaColumn, SchemaDomain, SchemaForeignKey, SchemaTab, SchemaTableInfo,

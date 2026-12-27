@@ -1,4 +1,3 @@
-use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 #[derive::orca_struct(no_schema, eq, verbatim)]

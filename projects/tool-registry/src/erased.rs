@@ -659,8 +659,7 @@ mod tests {
     use super::*;
     use async_trait::async_trait;
     use contract::{OrcaTool, OrcaToolDef, ToolCtx};
-    use schemars::JsonSchema;
-    use serde::{Deserialize, Serialize};
+    use serde::Serialize;
     use std::sync::Arc;
 
     #[derive::orca_struct(verbatim, no_clone, no_debug)]

@@ -8,7 +8,6 @@ use notifications::dismissable::{Severity, State};
 use rollout::plan::PlanState;
 use rollout::release::Artifact;
 use rollout::tools::{PlanSummary, ReleaseWatch, RolloutListOutput};
-use serde::Serialize;
 use system_ops::notify_tools::NotificationView;
 use system_plugins::plugin_manager::{PluginListRow, PluginLoadStatus};
 use tool_registry::NoArgs;

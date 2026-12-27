@@ -1,7 +1,6 @@
 use anyhow::{Result, bail};
 use contract::ToolCtx;
 use derive_tool::orca_tool;
-use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 const DEV_PASSTHROUGH_TIMEOUT: Duration = Duration::from_secs(30);

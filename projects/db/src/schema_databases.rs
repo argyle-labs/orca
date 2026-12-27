@@ -1,7 +1,6 @@
 use anyhow::Result;
 use rusqlite::Connection;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 #[derive::orca_struct(eq, default)]
 #[orca(tag = "mode", rename_all = "snake_case")]

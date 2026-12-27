@@ -5,7 +5,6 @@ use contract::plan::{Confirmation, ExecutionPlan, PlannedChange};
 use contract::{JsonAny, OrcaError, Risk, ToolCtx};
 use derive_tool::orca_tool;
 use rusqlite::{OptionalExtension, params};
-use serde::Serialize;
 use uuid::Uuid;
 
 use crate::args::ActionPlanArgs;

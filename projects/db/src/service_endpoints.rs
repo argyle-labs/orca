@@ -3,7 +3,6 @@ use utils::json::ReplicaJson;
 
 use anyhow::{Result, anyhow, bail};
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use serde::{Deserialize, Serialize};
 
 const TABLE: &str = "service_endpoints";
 const COLUMNS: &[&str] = &[

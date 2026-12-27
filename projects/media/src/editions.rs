@@ -1,7 +1,6 @@
 use crate::MediaIdentity;
 use crate::identity;
 use crate::seam::LibraryEntry;
-use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 #[derive::orca_struct(no_schema, eq, default, verbatim)]

@@ -1,6 +1,5 @@
 use contract::ToolCtx;
 use derive_tool::orca_tool;
-use serde::Serialize;
 use storage::MountHealth;
 use system::host::DiskTone;
 use system_storage::shares::EndpointEntry as ShareEntry;

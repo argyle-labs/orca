@@ -1,6 +1,5 @@
 use derive_tool::orca_tool;
 use plugin_toolkit::process::{Command, Output};
-use serde::Deserialize;
 use std::time::Duration;
 
 const JOURNALCTL: &str = "journalctl";

@@ -4,7 +4,7 @@ use utils::op_wire::{encode_reply, op_error, op_failed};
 
 use anyhow::Result;
 use schemars::Schema;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::BoxFuture;
 

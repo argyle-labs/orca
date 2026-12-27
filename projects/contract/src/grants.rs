@@ -1,5 +1,3 @@
-use serde::Serialize;
-
 #[derive::orca_struct(serialize_only, no_schema, copy, eq, verbatim)]
 pub struct GrantDef {
     pub id: &'static str,

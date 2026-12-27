@@ -2,7 +2,7 @@ use super::refusal::{PeerRefusal, peer_facing_error, refuse_unless};
 use anyhow::{Context, Result};
 use pki::PeerRole;
 use pki::SignedEnvelope;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tokio_rustls::server::TlsStream;
 use tracing::{info, warn};
 use wire::framing::{read_frame, write_frame};

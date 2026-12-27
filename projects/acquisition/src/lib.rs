@@ -1,5 +1,4 @@
 use contract::SecretRef;
-use serde::Deserialize;
 use std::fmt;
 use thiserror::Error;
 use utils::id::Id;

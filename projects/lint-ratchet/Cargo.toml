@@ -20,3 +20,6 @@ orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [lints]
 workspace = true
+
+[package.metadata.cargo-machete]
+ignored = ["serde"]

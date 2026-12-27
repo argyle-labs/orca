@@ -1,5 +1,4 @@
 use anyhow::{Context, Result, anyhow};
-use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 use crate::openapi_specs;
@@ -148,7 +147,6 @@ impl SpecRegistry {
 
 pub mod scaffold {
     use super::SpecEntry;
-    use serde::Serialize;
 
     #[derive::orca_struct(serialize_only, no_schema, verbatim)]
     pub struct OpenApiScaffold {
@@ -259,7 +257,6 @@ mod ops {
         Context, DbSpecRow, PathBuf, RegisterSpecResult, Result, SpecFilesPresence, SpecMetaRow,
         anyhow, openapi_specs, specs_dir,
     };
-    use serde::Deserialize;
     use std::collections::{BTreeMap, HashMap, HashSet};
     use std::path::Path;
 

@@ -1,7 +1,6 @@
 use anyhow::{Context, Result, bail};
 use contract::config_format::{AUTHORITY_KEY, RequiredAuthority, SECRET_REF_KEY};
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::{Deserialize, Serialize};
 use utils::json::{ConfigJson, ReplicaJson};
 
 pub const PEER_WRITABLE_NOUNS: &[&str] = &["display", "graphics", "host_status"];

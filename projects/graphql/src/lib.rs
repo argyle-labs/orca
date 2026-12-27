@@ -5,7 +5,6 @@ pub mod shopify_proxy;
 
 #[cfg(feature = "http")]
 use net::http::{Client as HttpClient, HttpError};
-use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use thiserror::Error;
 use utils::json::GraphqlValue;

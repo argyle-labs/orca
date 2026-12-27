@@ -1,6 +1,5 @@
 use contract::{ManualSteps, Remedy};
 pub use plugin_toolkit::storage::HostPlatform;
-use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};

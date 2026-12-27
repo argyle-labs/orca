@@ -1,5 +1,5 @@
 use derive::orca_async;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use thiserror::Error;
 
 #[cfg(feature = "store")]
