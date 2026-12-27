@@ -51,6 +51,11 @@ const NATURAL_KEY_IDS: &[(&str, &str, &str)] = &[
         "repair_id",
         "provider-declared repair slug",
     ),
+    (
+        "disk.logs.repair",
+        "id",
+        "container runtime id of the container whose log is truncated or recreated",
+    ),
     ("notify.create", "repairId", "provider-declared repair slug"),
     ("pki.create", "pluginId", "plugin manifest id"),
     ("plugin.data.create", "instanceId", "plugin manifest id"),
