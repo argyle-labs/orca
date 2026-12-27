@@ -858,7 +858,7 @@ pub async fn audit(cfg: &DiskGuardConfig) -> LogAudit {
     }
 }
 
-fn repaired(action: LogAction, outcome: LogRepairOutcome, detail: String) -> LogRepairItem {
+const fn repaired(action: LogAction, outcome: LogRepairOutcome, detail: String) -> LogRepairItem {
     LogRepairItem {
         action,
         outcome,
@@ -1018,8 +1018,7 @@ pub fn is_measured_filesystem(fs: &str, read_only: bool) -> bool {
 }
 
 #[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct DiskLogsAuditArgs {}
 
 #[orca_tool(

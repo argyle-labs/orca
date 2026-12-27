@@ -193,7 +193,7 @@ fn unrotated(root: &Path, min_bytes: u64) -> Vec<SizedPath> {
             });
         }
     });
-    out.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+    out.sort_by_key(|x| std::cmp::Reverse(x.bytes));
     out
 }
 
@@ -222,7 +222,7 @@ pub(crate) fn unit_of(cgroup: &str) -> Option<String> {
         .filter_map(|l| l.rsplit(':').next())
         .flat_map(|p| p.split('/'))
         .filter(|seg| Path::new(seg).extension().is_some_and(|e| e == "service"))
-        .last()
+        .next_back()
         .map(str::to_owned)
 }
 
@@ -279,7 +279,7 @@ fn deleted_open(proc_root: &Path) -> Vec<DeletedOpen> {
             });
         }
     }
-    out.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+    out.sort_by_key(|x| std::cmp::Reverse(x.bytes));
     out.truncate(MAX_DELETED_REPORTED);
     out
 }
@@ -346,7 +346,7 @@ pub(crate) fn survey_at(root: &Path, proc_root: &Path, req: &LogSurveyRequest) -
             })
         })
         .collect();
-    containers.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+    containers.sort_by_key(|x| std::cmp::Reverse(x.bytes));
     LogSurvey {
         containers,
         journal: journal(root),
@@ -396,10 +396,9 @@ pub(crate) fn render_logrotate(
         out.push_str(p);
         out.push('\n');
     }
-    out.push_str(&format!(
-        "{{\n    size {max_size_mb}M\n    rotate {max_files}\n    compress\n    delaycompress\n    missingok\n    notifempty\n    copytruncate\n}}\n"
-    ));
-    out
+    format!(
+        "{out}{{\n    size {max_size_mb}M\n    rotate {max_files}\n    compress\n    delaycompress\n    missingok\n    notifempty\n    copytruncate\n}}\n"
+    )
 }
 
 pub(crate) fn managed_logrotate_paths(text: &str) -> BTreeSet<String> {
