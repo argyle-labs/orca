@@ -7,23 +7,21 @@ use contract::account::{
     VerifyRequest,
 };
 use rand::Rng;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use utils::id::Id;
 use utils::secret::Secret;
 
 use super::lock;
 use super::store::{self, Account, AccountState, JournalStatus, JournalStep};
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq)]
+#[orca(rename_all = "snake_case")]
 pub enum HolderRole {
     Owner,
     Consumer,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq)]
+#[orca(rename_all = "snake_case")]
 pub enum RotateStatus {
     Planned,
     Rotated,
@@ -33,8 +31,8 @@ pub enum RotateStatus {
     Recovered,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq)]
+#[orca(rename_all = "snake_case")]
 pub enum RotateStep {
     Store,
     ApplyOwner,
@@ -44,69 +42,64 @@ pub enum RotateStep {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct RotateTarget {
     pub unit_id: Id,
     pub provider: String,
     pub role: HolderRole,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub setting: Option<String>,
     pub applied: bool,
     pub verified: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub rolled_back: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub restore_verified: Option<bool>,
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct RotateFailure {
     pub step: RotateStep,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub unit_id: Option<Id>,
     pub error: String,
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct AccountRotateReport {
     pub account_id: Id,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub rotation_id: Option<Id>,
     pub name: String,
     pub secret_ref: String,
     pub status: RotateStatus,
     pub targets: Vec<RotateTarget>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub failure: Option<RotateFailure>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub vault_restored: Option<bool>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[orca(default, skip_if = "Vec::is_empty")]
     pub rollback_errors: Vec<String>,
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct VerifyTarget {
     pub unit_id: Id,
     pub provider: String,
     pub role: HolderRole,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub setting: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub matches: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub error: Option<String>,
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct AccountVerifyReport {
     pub account_id: Id,
     pub name: String,

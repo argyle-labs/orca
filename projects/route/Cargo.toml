@@ -15,10 +15,9 @@ full = ["in-process"]
 in-process = ["dep:tokio"]
 
 [dependencies]
+derive = { workspace = true }
 utils = { workspace = true }
-serde = { workspace = true }
 thiserror = { workspace = true }
-schemars = { workspace = true }
 tokio = { workspace = true, optional = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 

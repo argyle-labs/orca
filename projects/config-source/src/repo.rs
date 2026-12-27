@@ -3,8 +3,6 @@ use std::time::Duration;
 
 use anyhow::Result;
 use rusqlite::Connection;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use utils::secret::SecretRef;
 
 pub const SETTING: &str = "config_source.repo";
@@ -21,51 +19,50 @@ pub enum Scheme {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "The git repository that declares this fleet's configuration. orca watches it, validates and plans every new commit, and applies it or holds it for an approver."
 )]
 pub struct ConfigRepo {
-    #[schemars(
+    #[orca(
         description = "Clone URL: `https://`, `ssh://`, `git@host:path` or `file://`. It never carries a password or token."
     )]
     pub url: String,
-    #[schemars(description = "The branch orca applies.")]
+    #[orca(description = "The branch orca applies.")]
     pub branch: String,
-    #[schemars(
+    #[orca(
         description = "Absolute path of orca's working checkout. orca clones into it when it is absent."
     )]
     pub checkout: PathBuf,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Secret holding an `https://` access token. git receives it through a credential helper, never in a URL or argument."
     )]
     pub credential: Option<SecretRef>,
-    #[schemars(description = "Username sent with `credential`.")]
+    #[orca(description = "Username sent with `credential`.")]
     pub credential_username: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Secret holding the push webhook's HMAC key. Without it the webhook refuses every delivery and orca relies on polling."
     )]
     pub webhook_secret: Option<SecretRef>,
-    #[schemars(description = "Seconds between polls, 30 to 86400.")]
+    #[orca(description = "Seconds between polls, 30 to 86400.")]
     pub poll_interval_secs: u64,
-    #[schemars(
+    #[orca(
         description = "Absolute path, outside the checkout, of the git `allowedSignersFile` that verifies SSH-signed commits. Each verified principal maps to an orca user through `config.source.signer`."
     )]
     pub allowed_signers: PathBuf,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Absolute path, outside the checkout, of the git `gpg.ssh.revocationFile` listing retired signing keys."
     )]
     pub revocation_file: Option<PathBuf>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Absolute path, outside the checkout, of the ssh known_hosts file that pins the server's host key. Required for ssh URLs."
     )]
     pub known_hosts: Option<PathBuf>,
-    #[schemars(
+    #[orca(
         description = "When true, every change needs a commit signed by a bound signer. When false, an unsigned commit authorizes `admin` changes only; elevated and billable changes always need a signed commit or an approver."
     )]
     pub require_signed: bool,
@@ -90,8 +87,6 @@ impl ConfigRepo {
 }
 
 #[derive::orca_struct(args)]
-#[derive(Debug, Clone)]
-#[serde(rename_all = "camelCase")]
 pub struct ConfigRepoUpsertArgs {
     #[arg(long)]
     #[orca(

@@ -1,27 +1,26 @@
 use std::path::Path;
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use utils::json::ConfigJson;
 
 pub const AUTHORITY_KEY: &str = "x-orca-authority";
 
 pub const SECRET_REF_KEY: &str = "x-orca-secret-ref";
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
-)]
-#[serde(rename_all = "snake_case")]
-#[schemars(
+#[derive::orca_struct(
+    copy,
+    eq,
+    hash,
     description = "The authority a change to a declared object needs. A noun declares it in its registered schema under `x-orca-authority`; a noun that declares none, or an unknown value, needs `elevated`."
 )]
+#[derive(PartialOrd, Ord)]
+#[orca(rename_all = "snake_case")]
 pub enum RequiredAuthority {
-    #[schemars(description = "An `admin`.")]
+    #[orca(description = "An `admin`.")]
     Admin,
-    #[schemars(description = "A `super-admin`.")]
+    #[orca(description = "A `super-admin`.")]
     Elevated,
-    #[schemars(
+    #[orca(
         description = "A `super-admin`; the change creates or changes something that costs money."
     )]
     Billable,
@@ -56,15 +55,14 @@ impl RequiredAuthority {
 }
 
 #[derive::snake_aliases]
-#[derive(
-    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
-)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
+    hash,
     description = "The identity of one declared object: the system that owns it, its noun and its name."
 )]
+#[derive(PartialOrd, Ord)]
 pub struct ObjectKey {
-    #[schemars(description = "Id of the owning system.")]
+    #[orca(description = "Id of the owning system.")]
     pub host_owner: String,
     pub noun: String,
     pub name: String,
@@ -83,16 +81,17 @@ pub struct DeclaredObject {
     pub path: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "One problem found in the config repo. Every problem is reported; nothing applies while any remain."
 )]
 pub struct FormatProblem {
-    #[schemars(description = "Repo-relative path of the file.")]
+    #[orca(description = "Repo-relative path of the file.")]
     pub path: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "The object the problem is about, when it is about one.")]
+    #[orca(
+        optional,
+        description = "The object the problem is about, when it is about one."
+    )]
     pub object: Option<ObjectKey>,
     pub message: String,
 }

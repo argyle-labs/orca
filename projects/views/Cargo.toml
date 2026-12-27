@@ -51,7 +51,7 @@ orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 tool-registry = { workspace = true, features = ["testing"] }
 
 [package.metadata.cargo-machete]
-ignored = ["clap", "plugin-toolkit"]
+ignored = ["clap", "plugin-toolkit", "schemars"]
 
 [lints]
 workspace = true

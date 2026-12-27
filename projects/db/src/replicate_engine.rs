@@ -5,8 +5,6 @@ use utils::json::ReplicaJson;
 
 use anyhow::Result;
 use async_trait::async_trait;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
 #[derive(Debug, Clone)]
@@ -42,19 +40,19 @@ fn transport() -> Option<Arc<dyn ReplicationTransport>> {
 }
 
 #[derive::camel_aliases]
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[schemars(
+#[derive::orca_struct(
+    verbatim,
     description = "Per-peer outcome of a single sync (push or pull). `orca system mesh update --action sync` returns these directly so operators see exactly what happened."
 )]
 pub struct PeerSyncReport {
     pub peer_id: String,
     pub hostname: String,
-    #[schemars(description = "`in_sync` (0 merged), `merged` (n>0), `skipped`, `error`.")]
+    #[orca(description = "`in_sync` (0 merged), `merged` (n>0), `skipped`, `error`.")]
     pub status: String,
     pub merged: usize,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub error: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub skip_reason: Option<String>,
     pub duration_ms: u64,
 }

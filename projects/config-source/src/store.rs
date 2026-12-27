@@ -1,8 +1,6 @@
 use anyhow::{Context, Result};
 use contract::config_format::ObjectKey;
 use rusqlite::{Connection, OptionalExtension, params};
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
 use crate::authority::RequiredAuthority;
 use crate::pipeline::HeldPlan;
@@ -76,29 +74,28 @@ inventory::submit! {
 const EVENT_RETENTION_MS: i64 = 90 * 24 * 60 * 60 * 1000;
 const DELIVERY_RETENTION_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[schemars(description = "One step of the config repo pipeline.")]
+#[derive::orca_struct(copy, eq, description = "One step of the config repo pipeline.")]
+#[orca(rename_all = "snake_case")]
 pub enum PipelineStep {
-    #[schemars(description = "A push webhook delivery was accepted.")]
+    #[orca(description = "A push webhook delivery was accepted.")]
     Webhook,
-    #[schemars(description = "The checkout was fast-forwarded.")]
+    #[orca(description = "The checkout was fast-forwarded.")]
     Pull,
-    #[schemars(description = "The commit failed validation; nothing was applied.")]
+    #[orca(description = "The commit failed validation; nothing was applied.")]
     Reject,
-    #[schemars(description = "The commit was planned.")]
+    #[orca(description = "The commit was planned.")]
     Plan,
-    #[schemars(
+    #[orca(
         description = "The plan needs more authority than the commit carries and waits for an approver."
     )]
     Hold,
-    #[schemars(description = "The plan was applied.")]
+    #[orca(description = "The plan was applied.")]
     Apply,
-    #[schemars(description = "Applying the plan failed and was rolled back.")]
+    #[orca(description = "Applying the plan failed and was rolled back.")]
     Fail,
-    #[schemars(description = "A signing principal was bound to or unbound from an orca user.")]
+    #[orca(description = "A signing principal was bound to or unbound from an orca user.")]
     Signer,
-    #[schemars(
+    #[orca(
         description = "The config repo setting moved to another url or branch; applied state, holds, approvals and provenance were cleared."
     )]
     Reset,
@@ -137,16 +134,14 @@ impl PipelineStep {
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "One audited step of the config repo pipeline.")]
+#[derive::orca_struct(eq, description = "One audited step of the config repo pipeline.")]
 pub struct SourceEvent {
-    #[schemars(description = "UUIDv7.")]
+    #[orca(description = "UUIDv7.")]
     pub id: String,
     pub at_ms: i64,
     pub commit: String,
     pub step: PipelineStep,
-    #[schemars(
+    #[orca(
         description = "Who the step acted for: an orca username, `config.source` for the watcher, or `webhook`."
     )]
     pub actor: String,
@@ -154,13 +149,12 @@ pub struct SourceEvent {
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "Where a live object was declared: the file and the commit that applied it."
 )]
 pub struct ObjectSource {
-    #[serde(flatten)]
+    #[orca(flatten)]
     pub key: ObjectKey,
     pub path: String,
     pub commit: String,

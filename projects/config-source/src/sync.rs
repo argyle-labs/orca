@@ -4,8 +4,6 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 use anyhow::{Context, Result};
 use contract::config::OrcaEnv;
 use rusqlite::Connection;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use utils::secret::Secret;
 
 use crate::authority::Approver;
@@ -64,15 +62,16 @@ pub fn open_git<'a>(repo: &'a ConfigRepo, env: &OrcaEnv) -> Result<Git<'a>> {
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct SyncReport {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "The commit this system had applied before the sync.")]
+    #[orca(
+        optional,
+        description = "The commit this system had applied before the sync."
+    )]
     pub previous: Option<String>,
     pub head: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "What the new commit did. Absent when the head was already applied, is held, or was already rejected."
     )]
     pub run: Option<RunReport>,

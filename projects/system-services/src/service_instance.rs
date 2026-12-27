@@ -4,8 +4,6 @@ use anyhow::Result;
 use derive_tool::orca_tool;
 use plugin_toolkit::endpoint_resource;
 use rusqlite::Connection;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
 use crate::service_endpoint::Endpoint;
 
@@ -41,8 +39,7 @@ pub fn instances_of(provider: &str) -> Result<Vec<EndpointRow>> {
         .collect())
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct ServiceInstanceView {
     pub id: String,
     pub name: String,
@@ -79,9 +76,8 @@ fn views(conn: &Connection) -> Result<Vec<ServiceInstanceView>> {
     Ok(out)
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct ServiceInstanceListArgs {
     #[arg(long)]
     #[orca(description = "Max instances to return this page (clamped to [1, 200]; default 50).")]
@@ -93,13 +89,13 @@ pub struct ServiceInstanceListArgs {
     pub cursor: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema, Default)]
-#[serde(rename_all = "camelCase", default)]
+#[derive::orca_struct(default, no_clone)]
+#[orca(default)]
 pub struct ServiceInstanceListOutput {
     pub endpoints: Vec<ServiceInstanceView>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub next_cursor: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub total: Option<u64>,
 }
 
@@ -125,17 +121,15 @@ fn service_instance_list(
     })
 }
 
-#[derive(Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, no_clone, no_default)]
 pub struct ServiceInstanceDetailArgs {
     #[arg(long)]
-    #[schemars(description = "Instance id or `<provider>/<instance>` name.")]
+    #[orca(description = "Instance id or `<provider>/<instance>` name.")]
     #[arg(help = "Instance id or `<provider>/<instance>` name")]
     pub name: String,
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct ServiceInstanceDetailOutput {
     pub endpoint: ServiceInstanceView,
 }
@@ -168,17 +162,15 @@ pub async fn remove(ctx: &contract::ToolCtx, key: &str) -> Result<bool> {
     endpoint_db::remove(&name)
 }
 
-#[derive(Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, no_clone, no_default)]
 pub struct ServiceInstanceDeleteArgs {
     #[arg(long)]
-    #[schemars(description = "Instance id or `<provider>/<instance>` name.")]
+    #[orca(description = "Instance id or `<provider>/<instance>` name.")]
     #[arg(help = "Instance id or `<provider>/<instance>` name")]
     pub name: String,
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct ServiceInstanceDeleteOutput {
     pub name: String,
     pub changed: bool,
@@ -201,14 +193,13 @@ async fn service_instance_delete(
     })
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Clone, Copy, Debug)]
+#[derive::orca_struct(args, copy)]
+#[orca(default)]
 pub struct ServiceInstanceAuditArgs {}
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
+    no_clone,
     description = "A route of an orca-deployed instance that reaches it over loopback. Core binds publishes to the LAN, so its workload must be redeployed with `fix`."
 )]
 pub struct LoopbackUpstream {
@@ -216,9 +207,9 @@ pub struct LoopbackUpstream {
     pub host: String,
     pub route_kind: String,
     pub route_value: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub route_port: Option<u16>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub fix: Option<String>,
 }
 
@@ -234,8 +225,7 @@ fn loopback_fix(instance: &str, host: &str) -> Option<String> {
     ))
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema, Default)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(default, no_clone)]
 pub struct ServiceInstanceAuditOutput {
     pub loopback_upstreams: Vec<LoopbackUpstream>,
 }

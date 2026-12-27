@@ -5,20 +5,55 @@ use syn::{
     parse::ParseStream, parse_quote, punctuated::Punctuated,
 };
 
-#[derive(Debug)]
-pub struct PluginStructAttr {
-    pub args: bool,
-    pub no_default: bool,
-    pub crate_path: syn::Path,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OrcaStructFlag {
+    Args,
+    NoDefault,
+    Eq,
+    Hash,
+    Copy,
+    Default,
+    Verbatim,
+    NoClone,
+    NoDebug,
 }
 
-impl Default for PluginStructAttr {
-    fn default() -> Self {
-        Self {
-            args: false,
-            no_default: false,
-            crate_path: crate::default_crate_path(),
-        }
+#[derive(Debug, Default)]
+pub struct PluginStructAttr {
+    pub flags: std::collections::HashSet<OrcaStructFlag>,
+    pub description: Option<syn::LitStr>,
+    pub crate_path: Option<syn::Path>,
+}
+
+const FLAGS: &str = "args|output|no_default|eq|hash|copy|default|verbatim|no_clone|no_debug";
+
+impl PluginStructAttr {
+    #[must_use]
+    pub fn has(&self, flag: OrcaStructFlag) -> bool {
+        self.flags.contains(&flag)
+    }
+
+    fn set_flag(&mut self, id: &Ident) -> syn::Result<()> {
+        let flag = match id.to_string().as_str() {
+            "args" => OrcaStructFlag::Args,
+            "no_default" => OrcaStructFlag::NoDefault,
+            "eq" => OrcaStructFlag::Eq,
+            "hash" => OrcaStructFlag::Hash,
+            "copy" => OrcaStructFlag::Copy,
+            "default" => OrcaStructFlag::Default,
+            "verbatim" => OrcaStructFlag::Verbatim,
+            "no_clone" => OrcaStructFlag::NoClone,
+            "no_debug" => OrcaStructFlag::NoDebug,
+            "output" => return Ok(()),
+            other => {
+                return Err(syn::Error::new(
+                    id.span(),
+                    format!("unknown orca_struct flag '{other}' (want: {FLAGS})"),
+                ));
+            }
+        };
+        self.flags.insert(flag);
+        Ok(())
     }
 }
 
@@ -35,19 +70,7 @@ impl Parse for PluginStructAttr {
                     let id: Ident = p.get_ident().cloned().ok_or_else(|| {
                         syn::Error::new_spanned(&p, "expected an identifier flag")
                     })?;
-                    match id.to_string().as_str() {
-                        "args" => out.args = true,
-                        "no_default" => out.no_default = true,
-                        "output" => {}
-                        other => {
-                            return Err(syn::Error::new(
-                                id.span(),
-                                format!(
-                                    "unknown plugin_struct flag '{other}' (want: args|output|no_default)"
-                                ),
-                            ));
-                        }
-                    }
+                    out.set_flag(&id)?;
                 }
                 Meta::NameValue(nv) => {
                     let key = nv
@@ -55,11 +78,15 @@ impl Parse for PluginStructAttr {
                         .get_ident()
                         .map_or_else(String::new, ToString::to_string);
                     match key.as_str() {
-                        "crate" => out.crate_path = crate::parse_path(&nv.value)?,
+                        "crate" => out.crate_path = Some(crate::parse_path(&nv.value)?),
+                        "description" => {
+                            out.description =
+                                Some(description_lit(&nv, out.description.is_some())?);
+                        }
                         other => {
                             return Err(syn::Error::new_spanned(
                                 &nv.path,
-                                format!("unknown plugin_struct key '{other}'"),
+                                format!("unknown orca_struct key '{other}'"),
                             ));
                         }
                     }
@@ -67,7 +94,9 @@ impl Parse for PluginStructAttr {
                 other @ Meta::List(_) => {
                     return Err(syn::Error::new_spanned(
                         other,
-                        "expected `args`, `output`, `no_default`, or `crate = ::path`",
+                        format!(
+                            "expected a flag ({FLAGS}), `description = \"...\"`, or `crate = ::path`"
+                        ),
                     ));
                 }
             }
@@ -91,10 +120,11 @@ fn map_plugin_meta(m: &Meta) -> syn::Result<TokenStream2> {
                 "transparent" => quote! { transparent },
                 "deny_unknown" => quote! { deny_unknown_fields },
                 "skip_if_none" => quote! { skip_serializing_if = "Option::is_none" },
+                "optional" => quote! { default, skip_serializing_if = "Option::is_none" },
                 other => {
                     return Err(syn::Error::new_spanned(
                         p,
-                        format!("unknown #[plugin(...)] flag '{other}'"),
+                        format!("unknown #[orca(...)] flag '{other}'"),
                     ));
                 }
             })
@@ -118,43 +148,21 @@ fn map_plugin_meta(m: &Meta) -> syn::Result<TokenStream2> {
                 other => {
                     return Err(syn::Error::new_spanned(
                         &nv.path,
-                        format!("unknown #[plugin(...)] key '{other}'"),
+                        format!("unknown #[orca(...)] key '{other}'"),
                     ));
                 }
             })
         }
         Meta::List(l) => Err(syn::Error::new_spanned(
             l,
-            "nested #[plugin(...)] lists are not supported",
+            "nested #[orca(...)] lists are not supported",
         )),
     }
 }
 
 #[must_use]
 pub fn is_orca_field_attr(a: &Attribute) -> bool {
-    a.path().is_ident("orca") || a.path().is_ident("plugin")
-}
-
-#[must_use]
-pub fn deprecated_plugin_attr_span(item: &DeriveInput) -> Option<proc_macro2::Span> {
-    use syn::spanned::Spanned;
-    fn scan(attrs: &[Attribute]) -> Option<proc_macro2::Span> {
-        attrs
-            .iter()
-            .find(|a| a.path().is_ident("plugin"))
-            .map(Spanned::span)
-    }
-    if let Some(s) = scan(&item.attrs) {
-        return Some(s);
-    }
-    match &item.data {
-        Data::Struct(s) => s.fields.iter().find_map(|f| scan(&f.attrs)),
-        Data::Enum(e) => e
-            .variants
-            .iter()
-            .find_map(|v| scan(&v.attrs).or_else(|| v.fields.iter().find_map(|f| scan(&f.attrs)))),
-        Data::Union(u) => u.fields.named.iter().find_map(|f| scan(&f.attrs)),
-    }
+    a.path().is_ident("orca")
 }
 
 #[derive(Clone, Copy)]
@@ -278,59 +286,117 @@ fn translate_fields(fields: &mut Fields, clap_help: ClapHelp) -> syn::Result<()>
     Ok(())
 }
 
+fn names_rename_all(attr: &Attribute) -> bool {
+    fn walk(tokens: TokenStream2) -> bool {
+        tokens.into_iter().any(|t| match t {
+            proc_macro2::TokenTree::Ident(i) => i == "rename_all",
+            proc_macro2::TokenTree::Group(g) => walk(g.stream()),
+            proc_macro2::TokenTree::Punct(_) | proc_macro2::TokenTree::Literal(_) => false,
+        })
+    }
+    attr.path().is_ident("serde") && walk(attr.meta.to_token_stream())
+}
+
+struct DependencyPath {
+    path: TokenStream2,
+    crate_attr: Option<String>,
+}
+
+fn dependency_path(attr: &PluginStructAttr, dependency: &str) -> DependencyPath {
+    let ident = Ident::new(dependency, proc_macro2::Span::call_site());
+    let anchor: syn::Path = match &attr.crate_path {
+        Some(explicit) => explicit.clone(),
+        None => match crate::data_dependency_path(dependency) {
+            crate::DataPath::Direct => {
+                return DependencyPath {
+                    path: quote! { ::#ident },
+                    crate_attr: None,
+                };
+            }
+            crate::DataPath::Reexport(lib) => {
+                let lib = Ident::new(&lib, proc_macro2::Span::call_site());
+                parse_quote!(::#lib)
+            }
+        },
+    };
+    let anchor_str = anchor.to_token_stream().to_string().replace(' ', "");
+    DependencyPath {
+        path: quote! { #anchor::#ident },
+        crate_attr: Some(format!("{anchor_str}::{dependency}")),
+    }
+}
+
 #[must_use]
 pub fn expand(attr: &PluginStructAttr, mut item: DeriveInput) -> TokenStream2 {
-    let plugin_attr_shim = deprecated_plugin_attr_span(&item).map(|span| {
-        crate::deprecation_shim(
-            span,
-            "the `#[plugin(...)]` field attribute is deprecated — rename it to `#[orca(...)]` as soon as possible as this will go away in a near-term release.",
-        )
-    });
-    if let Err(e) = translate_item(&mut item, attr.args) {
+    let args = attr.has(OrcaStructFlag::Args);
+    if let Err(e) = translate_item(&mut item, args) {
         return e.to_compile_error();
     }
-    let crate_path = &attr.crate_path;
-    let crate_path_str = crate_path.to_token_stream().to_string().replace(' ', "");
-    let serde_path = format!("{crate_path_str}::serde");
-    let schemars_path = format!("{crate_path_str}::schemars");
+    if let Some(d) = &attr.description {
+        item.attrs
+            .push(parse_quote! { #[schemars(description = #d)] });
+    }
+    if !attr.has(OrcaStructFlag::Verbatim) && !item.attrs.iter().any(names_rename_all) {
+        item.attrs
+            .push(parse_quote! { #[serde(rename_all = "camelCase")] });
+    }
+    let serde = dependency_path(attr, "serde");
+    let schemars = dependency_path(attr, "schemars");
+    let serde_path = &serde.path;
+    let schemars_path = &schemars.path;
 
     let is_enum = matches!(item.data, Data::Enum(_));
-    let derives = if attr.args && is_enum {
-        quote! {
-            #[derive(
-                #crate_path::clap::ValueEnum,
-                #crate_path::serde::Serialize,
-                #crate_path::serde::Deserialize,
-                #crate_path::schemars::JsonSchema,
-            )]
-        }
-    } else if attr.args {
-        let default = (!attr.no_default).then(|| quote! { ::core::default::Default, });
-        quote! {
-            #[derive(
-                #crate_path::clap::Args,
-                #crate_path::serde::Serialize,
-                #crate_path::serde::Deserialize,
-                #crate_path::schemars::JsonSchema,
-                #default
-            )]
-        }
-    } else {
-        quote! {
-            #[derive(
-                #crate_path::serde::Serialize,
-                #crate_path::serde::Deserialize,
-                #crate_path::schemars::JsonSchema,
-            )]
-        }
-    };
+    let mut derives: Vec<TokenStream2> = Vec::new();
+    if args {
+        let clap = dependency_path(attr, "clap").path;
+        derives.push(if is_enum {
+            quote! { #clap::ValueEnum }
+        } else {
+            quote! { #clap::Args }
+        });
+    }
+    derives.push(quote! { #serde_path::Serialize });
+    derives.push(quote! { #serde_path::Deserialize });
+    derives.push(quote! { #schemars_path::JsonSchema });
+    let args_default = args && !is_enum && !attr.has(OrcaStructFlag::NoDefault);
+    let wants = [
+        (
+            !attr.has(OrcaStructFlag::NoClone),
+            quote! { ::core::clone::Clone },
+        ),
+        (
+            !attr.has(OrcaStructFlag::NoDebug),
+            quote! { ::core::fmt::Debug },
+        ),
+        (
+            attr.has(OrcaStructFlag::Copy),
+            quote! { ::core::marker::Copy },
+        ),
+        (
+            attr.has(OrcaStructFlag::Eq),
+            quote! { ::core::cmp::PartialEq },
+        ),
+        (attr.has(OrcaStructFlag::Eq), quote! { ::core::cmp::Eq }),
+        (
+            attr.has(OrcaStructFlag::Hash),
+            quote! { ::core::hash::Hash },
+        ),
+        (
+            attr.has(OrcaStructFlag::Default) || args_default,
+            quote! { ::core::default::Default },
+        ),
+    ];
+    derives.extend(wants.into_iter().filter(|(on, _)| *on).map(|(_, d)| d));
+    let serde_crate = serde.crate_attr.map(|p| quote! { #[serde(crate = #p)] });
+    let schemars_crate = schemars
+        .crate_attr
+        .map(|p| quote! { #[schemars(crate = #p)] });
 
     quote! {
-        #derives
-        #[serde(crate = #serde_path)]
-        #[schemars(crate = #schemars_path)]
+        #[derive( #( #derives ),* )]
+        #serde_crate
+        #schemars_crate
         #item
-        #plugin_attr_shim
     }
 }
 
@@ -342,11 +408,15 @@ mod tests {
         expand(attr, syn::parse2(item).unwrap()).to_string()
     }
 
-    fn args() -> PluginStructAttr {
+    fn with(flags: &[OrcaStructFlag]) -> PluginStructAttr {
         PluginStructAttr {
-            args: true,
+            flags: flags.iter().copied().collect(),
             ..PluginStructAttr::default()
         }
+    }
+
+    fn args() -> PluginStructAttr {
+        with(&[OrcaStructFlag::Args])
     }
 
     #[test]
@@ -378,13 +448,13 @@ mod tests {
                 pub x: u32,
             }
         };
-        let with = expand_str(&args(), item.clone());
-        assert!(with.contains(":: core :: default :: Default"), "{with}");
+        let defaulted = expand_str(&args(), item.clone());
+        assert!(
+            defaulted.contains(":: core :: default :: Default"),
+            "{defaulted}"
+        );
         let without = expand_str(
-            &PluginStructAttr {
-                no_default: true,
-                ..args()
-            },
+            &with(&[OrcaStructFlag::Args, OrcaStructFlag::NoDefault]),
             item,
         );
         assert!(!without.contains("Default"), "{without}");
@@ -395,7 +465,7 @@ mod tests {
     #[test]
     fn no_default_parses_as_a_flag() {
         let attr: PluginStructAttr = syn::parse2(quote! { args, no_default }).unwrap();
-        assert!(attr.args && attr.no_default);
+        assert!(attr.has(OrcaStructFlag::Args) && attr.has(OrcaStructFlag::NoDefault));
     }
 
     #[test]
@@ -434,27 +504,6 @@ mod tests {
             assert!(!out.contains("arg (help"), "{out}");
             assert!(out.contains("schemars (description = \"Group.\")"), "{out}");
         }
-    }
-
-    #[test]
-    fn deprecated_plugin_field_attr_maps_to_serde_and_flags_deprecation() {
-        let out = expand_str(
-            &PluginStructAttr::default(),
-            quote! {
-                #[serde(rename_all = "camelCase")]
-                pub struct LegacyAliasArgs {
-                    #[plugin(rename = "renamedField")]
-                    pub some_field: String,
-                }
-            },
-        );
-        assert!(out.contains("serde (rename = \"renamedField\")"), "{out}");
-        assert!(!out.contains("# [plugin"), "{out}");
-        assert!(out.contains("OrcaDeprecatedNaming"), "{out}");
-        assert!(
-            out.contains("`#[plugin(...)]` field attribute is deprecated"),
-            "{out}"
-        );
     }
 
     #[test]
@@ -505,5 +554,100 @@ mod tests {
             );
             assert!(out.contains("compile_error"), "{out}");
         }
+    }
+
+    #[test]
+    fn defaults_derive_clone_debug_and_rename_camel_case() {
+        let out = expand_str(
+            &PluginStructAttr::default(),
+            quote! { pub struct A { pub x: u32 } },
+        );
+        assert!(out.contains(":: core :: clone :: Clone"), "{out}");
+        assert!(out.contains(":: core :: fmt :: Debug"), "{out}");
+        assert!(out.contains("serde (rename_all = \"camelCase\")"), "{out}");
+        assert!(!out.contains("PartialEq"), "{out}");
+    }
+
+    #[test]
+    fn verbatim_and_explicit_rename_all_skip_the_camel_case_default() {
+        let verbatim = expand_str(
+            &with(&[OrcaStructFlag::Verbatim]),
+            quote! { pub struct A { pub x: u32 } },
+        );
+        assert!(!verbatim.contains("rename_all"), "{verbatim}");
+        let explicit = expand_str(
+            &PluginStructAttr::default(),
+            quote! {
+                #[orca(rename_all = "snake_case")]
+                pub enum E { A }
+            },
+        );
+        assert!(!explicit.contains("camelCase"), "{explicit}");
+        assert!(
+            explicit.contains("rename_all = \"snake_case\""),
+            "{explicit}"
+        );
+    }
+
+    #[test]
+    fn rename_all_fields_alone_keeps_the_camel_case_variant_default() {
+        let out = expand_str(
+            &PluginStructAttr::default(),
+            quote! {
+                #[serde(rename_all_fields = "camelCase")]
+                pub enum E { SomeVariant { some_field: u32 } }
+            },
+        );
+        assert!(out.contains("serde (rename_all = \"camelCase\")"), "{out}");
+        assert!(
+            out.contains("serde (rename_all_fields = \"camelCase\")"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn flags_add_and_remove_derives() {
+        let out = expand_str(
+            &with(&[
+                OrcaStructFlag::Eq,
+                OrcaStructFlag::Hash,
+                OrcaStructFlag::Copy,
+                OrcaStructFlag::Default,
+                OrcaStructFlag::NoClone,
+                OrcaStructFlag::NoDebug,
+            ]),
+            quote! { pub struct A; },
+        );
+        for d in ["PartialEq", ":: Eq", "Hash", "Copy", "Default"] {
+            assert!(out.contains(d), "{d}: {out}");
+        }
+        assert!(!out.contains("Clone") && !out.contains("Debug"), "{out}");
+    }
+
+    #[test]
+    fn optional_field_defaults_and_skips_none() {
+        let out = expand_str(
+            &PluginStructAttr::default(),
+            quote! {
+                pub struct A {
+                    #[orca(optional, description = "X.")]
+                    pub x: Option<u32>,
+                }
+            },
+        );
+        assert!(
+            out.contains("serde (default , skip_serializing_if = \"Option::is_none\")"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn type_description_is_a_schema_description() {
+        let attr: PluginStructAttr = syn::parse2(quote! { eq, description = "A thing." }).unwrap();
+        let out = expand_str(&attr, quote! { pub struct A { pub x: u32 } });
+        assert!(
+            out.contains("schemars (description = \"A thing.\")"),
+            "{out}"
+        );
     }
 }

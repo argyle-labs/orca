@@ -1,7 +1,6 @@
 use derive_tool::orca_tool;
 use plugin_toolkit::process::{Command, Output};
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::time::Duration;
 
 const JOURNALCTL: &str = "journalctl";
@@ -15,9 +14,8 @@ const JOURNALCTL_BUDGET: Duration = Duration::from_secs(10);
 const UNREADABLE: &str = "the system journal is not readable by orca on this host";
 const NO_JOURNAL: &str = "this host has no systemd journal (journalctl is not installed)";
 
-#[derive::orca_struct(args)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
+#[derive::orca_struct(args, copy, eq)]
+#[orca(rename_all = "lowercase")]
 pub enum Priority {
     Emerg,
     Alert,
@@ -59,8 +57,7 @@ impl Priority {
 }
 
 #[derive::orca_struct(args)]
-#[derive(Clone, Debug)]
-#[serde(rename_all = "camelCase", default)]
+#[orca(default)]
 pub struct JournalReadArgs {
     #[arg(long)]
     #[orca(description = "Only entries from this systemd unit, e.g. `systemd-logind.service`.")]
@@ -83,15 +80,14 @@ pub struct JournalReadArgs {
     #[orca(description = "Most recent entries to return. Default 200, clamped to [1, 1000].")]
     pub lines: Option<usize>,
     #[arg(long)]
-    #[serde(default)]
+    #[orca(default)]
     #[orca(description = "Only kernel messages.")]
     pub kernel: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct JournalEntry {
-    #[schemars(description = "Microseconds since the Unix epoch.")]
+    #[orca(description = "Microseconds since the Unix epoch.")]
     pub realtime_usec: u64,
     pub priority: Option<Priority>,
     pub unit: Option<String>,
@@ -99,13 +95,12 @@ pub struct JournalEntry {
     pub message: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Default)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(default, no_clone)]
 pub struct JournalReadOutput {
-    #[schemars(description = "Oldest first.")]
+    #[orca(description = "Oldest first.")]
     pub entries: Vec<JournalEntry>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        skip_if_none,
         description = "journalctl's own warning, e.g. that this user cannot see the system journal."
     )]
     pub notice: Option<String>,

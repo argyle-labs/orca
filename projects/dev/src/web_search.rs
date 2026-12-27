@@ -2,17 +2,14 @@ use std::future::Future;
 
 use anyhow::{Result, ensure};
 use derive_tool::orca_tool;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
 use crate::searxng::{SearxngBackend, SearxngConfig};
 
 pub const MAX_RESULTS_CEILING: u32 = 50;
 const DEFAULT_MAX_RESULTS: u32 = 10;
 
-#[derive::orca_struct(args)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(args, copy, eq, default)]
+#[orca(rename_all = "snake_case")]
 #[orca(description = "Search category.")]
 pub enum WebCategory {
     #[default]
@@ -28,9 +25,8 @@ pub enum WebCategory {
     Videos,
 }
 
-#[derive::orca_struct(args)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(args, copy, eq, default)]
+#[orca(rename_all = "snake_case")]
 #[orca(description = "Restrict results to a recent period.")]
 pub enum TimeRange {
     #[default]
@@ -44,9 +40,8 @@ pub enum TimeRange {
     Year,
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct WebSearchArgs {
     #[orca(description = "Search query.")]
     pub query: String,
@@ -87,8 +82,7 @@ impl WebSearchRequest {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct WebSearchResult {
     pub title: String,
     pub url: String,
@@ -96,14 +90,11 @@ pub struct WebSearchResult {
     pub engine: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct WebSearchResponse {
     pub query: String,
     pub results: Vec<WebSearchResult>,
-    #[schemars(
-        description = "Backend results dropped because their URL was not a valid http(s) URL."
-    )]
+    #[orca(description = "Backend results dropped because their URL was not a valid http(s) URL.")]
     pub rejected: u32,
 }
 

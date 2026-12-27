@@ -1,17 +1,13 @@
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-
 use derive_tool::orca_tool;
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct AgentEntry {
     pub name: String,
     pub description: String,
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct ListAgentsArgs {
     #[arg(long)]
     #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
@@ -23,24 +19,24 @@ pub struct ListAgentsArgs {
     pub cursor: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct ListAgentsOutput {
     pub agents: Vec<AgentEntry>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Opaque cursor for the next page, or absent on the last page.")]
+    #[orca(
+        skip_if_none,
+        description = "Opaque cursor for the next page, or absent on the last page."
+    )]
     pub next_cursor: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Total rows across all pages.")]
+    #[orca(skip_if_none, description = "Total rows across all pages.")]
     pub total: Option<u64>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct GetAgentArgs {
     pub name: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct GetAgentOutput {
     pub name: String,
     pub prompt: String,

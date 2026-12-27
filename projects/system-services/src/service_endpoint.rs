@@ -5,8 +5,7 @@ pub use db::service_endpoints::validate_url;
 use db::service_endpoints::{self as store, ServiceEndpointRow};
 use derive_tool::orca_tool;
 use rusqlite::Connection;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use utils::id::Id;
 
 use crate::service_instance::endpoint_db;
@@ -15,17 +14,16 @@ use system::system_id::SystemId;
 pub const LLM_TAG: &str = "llm";
 pub const OPENAI_COMPATIBLE: &str = "openai-compatible";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct Endpoint {
     pub id: String,
     pub instance_id: String,
     pub url: String,
     pub protocol: String,
     pub tags: BTreeSet<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub label: Option<String>,
-    #[schemars(
+    #[orca(
         description = "The system that created the endpoint; only it can repoint or delete it fleet-wide."
     )]
     pub origin_system_id: String,
@@ -427,16 +425,15 @@ pub async fn delete_for_instance(ctx: &contract::ToolCtx, instance_id: &str) -> 
     Ok(deleted)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct LlmProvider {
     pub provider_id: String,
     pub instance_id: String,
-    #[schemars(
+    #[orca(
         description = "`None` when the instance's host is unset or names no single known system."
     )]
     pub system_id: Option<SystemId>,
-    #[schemars(
+    #[orca(
         description = "Relative to `system_id`: calls are forwarded to that system over the mesh, so a loopback URL reaches that system's own loopback."
     )]
     pub base_url: String,
@@ -470,17 +467,15 @@ pub fn llm_providers(conn: &Connection) -> Result<Vec<LlmProvider>> {
         .collect())
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct EndpointListArgs {
     #[arg(long)]
     #[orca(description = "Only endpoints of this instance (id or `<provider>/<instance>`).")]
     pub instance: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct EndpointListOutput {
     pub endpoints: Vec<Endpoint>,
 }
@@ -507,15 +502,14 @@ fn service_instance_endpoint_list(
     })
 }
 
-#[derive(Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, no_clone, no_default)]
 pub struct EndpointCreateArgs {
     #[arg(long)]
-    #[schemars(description = "Owning instance: id or `<provider>/<instance>`.")]
+    #[orca(description = "Owning instance: id or `<provider>/<instance>`.")]
     #[arg(help = "Owning instance: id or `<provider>/<instance>`")]
     pub instance: String,
     #[arg(long)]
-    #[schemars(
+    #[orca(
         description = "Base URL: https to any host, or http to a private address or LAN name. No credentials, query, or fragment."
     )]
     #[arg(
@@ -523,21 +517,22 @@ pub struct EndpointCreateArgs {
     )]
     pub url: String,
     #[arg(long)]
-    #[schemars(description = "Wire protocol, e.g. `http`, `openai-compatible`, `ollama`.")]
+    #[orca(description = "Wire protocol, e.g. `http`, `openai-compatible`, `ollama`.")]
     #[arg(help = "Wire protocol, e.g. `http`, `openai-compatible`, `ollama`.")]
     pub protocol: String,
     #[arg(long = "tag", action = clap::ArgAction::Append)]
-    #[serde(default)]
-    #[schemars(description = "Repeatable. `llm` marks the endpoint as an LLM provider.")]
+    #[orca(
+        default,
+        description = "Repeatable. `llm` marks the endpoint as an LLM provider."
+    )]
     #[arg(help = "Repeatable. `llm` marks the endpoint as an LLM provider.")]
     pub tags: Vec<String>,
     #[arg(long)]
-    #[serde(default)]
+    #[orca(default)]
     pub label: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct EndpointOutput {
     pub endpoint: Endpoint,
 }
@@ -573,33 +568,30 @@ fn service_instance_endpoint_create(
     Ok(EndpointOutput { endpoint })
 }
 
-#[derive(Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, no_clone, no_default)]
 pub struct EndpointUpdateArgs {
     #[arg(long)]
     pub id: Id,
     #[arg(long)]
-    #[serde(default)]
+    #[orca(default)]
     pub url: Option<String>,
     #[arg(long)]
-    #[serde(default)]
+    #[orca(default)]
     pub protocol: Option<String>,
     #[arg(long = "tag", action = clap::ArgAction::Append)]
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "Replaces the whole tag set. Repeatable; `tags: []` clears every tag."
     )]
     #[arg(help = "Replaces the whole tag set. Repeatable; `tags: []` clears every tag.")]
     pub tags: Option<Vec<String>>,
     #[arg(long)]
-    #[serde(default)]
-    #[schemars(description = "Empty string clears the label.")]
+    #[orca(default, description = "Empty string clears the label.")]
     #[arg(help = "Empty string clears the label")]
     pub label: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct EndpointUpdateOutput {
     pub endpoint: Endpoint,
     pub applied: Vec<String>,
@@ -629,15 +621,13 @@ async fn service_instance_endpoint_update(
     Ok(EndpointUpdateOutput { endpoint, applied })
 }
 
-#[derive(Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, no_clone, no_default)]
 pub struct EndpointDeleteArgs {
     #[arg(long)]
     pub id: Id,
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct EndpointDeleteOutput {
     pub id: String,
     pub changed: bool,

@@ -3,8 +3,6 @@ use plugin_toolkit::media::{
     self, MediaCapability, MediaCredentials, MediaProvider, MediaRole, MediaType, MediaUnit,
     MediaUrl, PathChange, RescanOutcome, RescanTarget, merge_units,
 };
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
 pub(crate) fn parse_media_type(s: &str) -> anyhow::Result<MediaType> {
     match s {
@@ -31,9 +29,8 @@ pub(crate) fn parse_external_id(raw: &str) -> anyhow::Result<media::ExternalId> 
     }))
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct MediaListArgs {
     #[arg(long)]
     #[orca(
@@ -53,13 +50,12 @@ pub struct MediaListArgs {
     pub cursor: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct MediaListOutput {
     pub providers: Vec<MediaProvider>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub next_cursor: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub total: Option<u64>,
 }
 
@@ -107,9 +103,8 @@ fn media_list(args: MediaListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<M
     })
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct MediaDetailArgs {
     #[arg(long)]
     #[orca(description = "Media type to resolve the relation for.")]
@@ -121,39 +116,37 @@ pub struct MediaDetailArgs {
     pub user: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    no_clone,
     description = "One server for a media type, with the reachable URL and (when `--user` was given) that user's orca-managed credentials for device setup."
 )]
 pub struct ServedByEntry {
     pub provider: MediaProvider,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        skip_if_none,
         description = "Reachable URL(s), resolved when the backend supports the `url` capability."
     )]
     pub url: Option<MediaUrl>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        skip_if_none,
         description = "Per-user credentials, resolved when `--user` was given and the backend supports the `credentials` capability."
     )]
     pub credentials: Option<MediaCredentials>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        skip_if_none,
         description = "Non-fatal per-backend resolution error, if url/credentials couldn't resolve."
     )]
     pub error: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct MediaDetailOutput {
     pub media_type: String,
-    #[schemars(
+    #[orca(
         description = "Acquirers registered for this type — capability, not fact. Empty is a legitimate answer (nothing registered yet), never an error."
     )]
     pub downloaded_by: Vec<MediaProvider>,
-    #[schemars(
+    #[orca(
         description = "Servers registered for this type. Multi-provider is normal (tv is served by BOTH plex and jellyfin)."
     )]
     pub served_by: Vec<ServedByEntry>,
@@ -211,9 +204,8 @@ async fn media_detail(
     })
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct MediaUnitListArgs {
     #[arg(long)]
     #[orca(description = "Filter to one media type.")]
@@ -228,24 +220,25 @@ pub struct MediaUnitListArgs {
     pub cursor: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct MediaUnitListOutput {
-    #[schemars(
+    #[orca(
         description = "Canonical media units, merged across every backend that contributes a view."
     )]
     pub units: Vec<MediaUnit>,
-    #[serde(skip_serializing_if = "Vec::is_empty", default)]
-    #[schemars(description = "Non-fatal per-backend errors gathering unit views.")]
+    #[orca(
+        skip_if = "Vec::is_empty",
+        default,
+        description = "Non-fatal per-backend errors gathering unit views."
+    )]
     pub errors: Vec<MediaUnitError>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub next_cursor: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub total: Option<u64>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct MediaUnitError {
     pub provider: String,
     pub error: String,
@@ -320,9 +313,8 @@ async fn media_unit_list(
     })
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct MediaUnitDetailArgs {
     #[arg(long)]
     #[orca(
@@ -336,12 +328,12 @@ pub struct MediaUnitDetailArgs {
     pub media_type: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct MediaUnitDetailOutput {
     pub unit: MediaUnit,
-    #[serde(skip_serializing_if = "Vec::is_empty", default)]
-    #[schemars(
+    #[orca(
+        skip_if = "Vec::is_empty",
+        default,
         description = "Non-fatal per-backend errors gathering unit views — the unit may be a partial picture if a server was unreachable."
     )]
     pub errors: Vec<MediaUnitError>,
@@ -407,9 +399,8 @@ async fn media_unit_detail(
     Ok(MediaUnitDetailOutput { unit, errors })
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct MediaUnitRescanArgs {
     #[arg(long)]
     #[orca(description = "Media type of the affected item — selects which servers get told.")]
@@ -437,15 +428,14 @@ pub struct MediaUnitRescanArgs {
     pub title: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct MediaUnitRescanOutput {
     pub media_type: String,
-    #[schemars(
+    #[orca(
         description = "The event as it was fanned out, echoed so a caller can see what the servers were actually told."
     )]
     pub target: RescanTarget,
-    #[schemars(
+    #[orca(
         description = "One row per server that was asked, successes and failures alike. Empty is a legitimate answer: no registered server for this type advertises `rescan` yet."
     )]
     pub results: Vec<RescanOutcome>,

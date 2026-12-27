@@ -88,7 +88,7 @@ fn leaves_alone(field: &Field, alias: &str) -> bool {
 }
 
 fn serde_attr_leaves_alone(attr: &Attribute, alias: &str) -> bool {
-    if !attr.path().is_ident("serde") {
+    if !attr.path().is_ident("serde") && !crate::plugin_struct::is_orca_field_attr(attr) {
         return false;
     }
     let mut skip = false;
@@ -127,6 +127,19 @@ mod tests {
 
     fn run(src: TokenStream2) -> String {
         expand(syn::parse2(src).unwrap(), Case::Snake).to_string()
+    }
+
+    #[test]
+    fn orca_field_attrs_are_honored_like_serde_ones() {
+        let out = run(quote! {
+            struct S {
+                #[orca(rename = "x")]
+                peer_id: String,
+                #[orca(flatten)]
+                more_info: Extra,
+            }
+        });
+        assert!(!out.contains("alias"), "{out}");
     }
 
     #[test]

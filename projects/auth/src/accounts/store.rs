@@ -1,12 +1,11 @@
 use anyhow::{Result, bail};
 use contract::account::{AccountKind, AccountRef, NonEmpty};
 use rusqlite::{Connection, OptionalExtension, params};
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use utils::id::Id;
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq)]
+#[orca(rename_all = "snake_case")]
 pub enum AccountState {
     Pending,
     Active,
@@ -22,8 +21,7 @@ impl AccountState {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct Account {
     pub id: Id,
     pub unit_id: Id,
@@ -38,7 +36,7 @@ pub struct Account {
     pub tags: Vec<String>,
     pub created_at: i64,
     pub updated_at: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub owner_user_id: Option<Id>,
 }
 
@@ -52,8 +50,7 @@ impl Account {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct AccountHolder {
     pub account_id: Id,
     pub consumer_unit_id: Id,
@@ -265,8 +262,8 @@ pub fn delete_holder(conn: &Connection, account_id: &Id, unit: &Id, setting: &st
     )? > 0)
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq)]
+#[orca(rename_all = "snake_case")]
 pub enum JournalStep {
     Started,
     Stored,
@@ -276,8 +273,8 @@ pub enum JournalStep {
     Done,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq)]
+#[orca(rename_all = "snake_case")]
 pub enum JournalStatus {
     Running,
     Rotated,
@@ -288,15 +285,14 @@ pub enum JournalStatus {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct Rotation {
     pub id: Id,
     pub account_id: Id,
     pub secret_ref: String,
     pub step: JournalStep,
     pub status: JournalStatus,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub error: Option<String>,
     pub started_at: i64,
     pub updated_at: i64,

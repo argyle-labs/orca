@@ -3,8 +3,7 @@ use utils::json::JsonRpcValue;
 use utils::op_wire::{decode_args, encode_reply, op_error, op_failed};
 
 use anyhow::Result;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::BoxFuture;
 
@@ -14,53 +13,56 @@ pub const DEFAULT_POLL_INTERVAL_MS: u64 = 500;
 
 pub const DEFAULT_MAX_OUTPUT_BYTES: u64 = 1_048_576;
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
-#[schemars(
+#[derive::orca_struct(
+    default,
+    verbatim,
     description = "Locates one guest in a provider's own namespace. Kept transport-agnostic: the proxmox VM backend reads `scope` as the PVE endpoint, `node` as the PVE node, and `id` as the vmid; a docker backend would read `scope` as the docker host and `id` as the container; an ssh backend reads `id` as the host. The provider interprets the fields — core never parses them."
 )]
 pub struct GuestRef {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Provider-scoped locator of the host/cluster the guest lives in (a PVE endpoint name, a docker host). `None` for a single-target provider."
     )]
     pub scope: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Node within the scope (a PVE node). Providers that don't nest ignore it."
     )]
     pub node: Option<String>,
-    #[schemars(
+    #[orca(
         description = "The guest's provider-native id (a PVE vmid, a container id/name, a host)."
     )]
     pub id: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Default)]
-#[schemars(
+#[derive::orca_struct(
+    default,
+    verbatim,
+    no_debug,
     description = "A command to run inside a guest, plus the loop policy the provider honours."
 )]
 pub struct ExecRequest {
-    #[schemars(
+    #[orca(
         description = "Program + arguments. **Never a secret** — argv is world-visible inside the guest (`/proc`) and in the guest-agent + PVE task logs. Pass sensitive input over [`input_data`](ExecRequest::input_data) instead."
     )]
     pub command: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Bytes fed to the process's stdin. The sanctioned channel for sensitive input. Redacted from this type's `Debug`."
     )]
     pub input_data: Option<Vec<u8>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Overall deadline in **milliseconds**. `None` = [`DEFAULT_TIMEOUT_MS`]."
     )]
     pub timeout_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Interval between status polls in **milliseconds**. `None` = [`DEFAULT_POLL_INTERVAL_MS`]. Ignored by a synchronous transport."
     )]
     pub poll_interval_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Per-stream cap on captured output in **bytes**. `None` = [`DEFAULT_MAX_OUTPUT_BYTES`]."
     )]
     pub max_output_bytes: Option<u64>,
@@ -100,61 +102,70 @@ impl std::fmt::Debug for ExecRequest {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "The result of a [`GuestExec::exec`] — blocking from the caller's view.")]
+#[derive::orca_struct(
+    default,
+    description = "The result of a [`GuestExec::exec`] — blocking from the caller's view."
+)]
 pub struct ExecOutput {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Process exit code, when it terminated normally. `None` if it was killed by a signal (see [`signal`](ExecOutput::signal)) or timed out before exiting."
     )]
     pub exit_code: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Signal/exception number, when the process was abnormally terminated."
     )]
     pub signal: Option<i64>,
-    #[schemars(description = "Captured stdout (UTF-8 lossy), up to the request's output cap.")]
+    #[orca(description = "Captured stdout (UTF-8 lossy), up to the request's output cap.")]
     pub stdout: String,
-    #[schemars(description = "Captured stderr (UTF-8 lossy), up to the request's output cap.")]
+    #[orca(description = "Captured stderr (UTF-8 lossy), up to the request's output cap.")]
     pub stderr: String,
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "The deadline elapsed before the process exited; output is whatever was captured up to that point and `exit_code` is `None`."
     )]
     pub timed_out: bool,
-    #[serde(flatten)]
+    #[orca(flatten)]
     pub truncated: OutputTruncation,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive::orca_struct(copy, eq, default, verbatim)]
 pub struct OutputTruncation {
-    #[serde(default, rename = "stdoutTruncated", alias = "stdout_truncated")]
-    #[schemars(description = "stdout was truncated (by the guest agent or by the output cap).")]
+    #[orca(
+        default,
+        rename = "stdoutTruncated",
+        alias = "stdout_truncated",
+        description = "stdout was truncated (by the guest agent or by the output cap)."
+    )]
     pub stdout: bool,
-    #[serde(default, rename = "stderrTruncated", alias = "stderr_truncated")]
-    #[schemars(description = "stderr was truncated (by the guest agent or by the output cap).")]
+    #[orca(
+        default,
+        rename = "stderrTruncated",
+        alias = "stderr_truncated",
+        description = "stderr was truncated (by the guest agent or by the output cap)."
+    )]
     pub stderr: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Default)]
-#[schemars(
+#[derive::orca_struct(
+    default,
+    verbatim,
+    no_debug,
     description = "A file to write into a guest, with optional POSIX mode/owner. NOTE: not every transport sets mode/owner natively (the QEMU guest agent's `file-write` writes content only), so a provider that lacks native support applies them with a chained `chmod`/`chown` exec after the write. When `mode`/`owner` are `None` the guest's defaults (the agent's effective umask/uid) apply."
 )]
 pub struct WriteFileRequest {
-    #[schemars(description = "Absolute path inside the guest.")]
+    #[orca(description = "Absolute path inside the guest.")]
     pub path: String,
-    #[schemars(
-        description = "File contents. May carry a secret — redacted from this type's `Debug`."
-    )]
+    #[orca(description = "File contents. May carry a secret — redacted from this type's `Debug`.")]
     pub contents: Vec<u8>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "POSIX mode as an octal string (e.g. `\"0640\"`). Applied via a chained `chmod` when the transport can't set it at write time."
     )]
     pub mode: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Owner as `user` or `user:group`. Applied via a chained `chown` when the transport can't set it at write time."
     )]
     pub owner: Option<String>,
@@ -237,15 +248,13 @@ async fn targeted<T>(_provider_name: &str, f: BoxFuture<'_, Result<T>>) -> Resul
     f.await
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[schemars(description = "Args for the `exec` op.")]
+#[derive::orca_struct(verbatim, description = "Args for the `exec` op.")]
 pub struct ExecArgs {
     pub guest: GuestRef,
     pub request: ExecRequest,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[schemars(description = "Args for the `write_file` op.")]
+#[derive::orca_struct(verbatim, description = "Args for the `write_file` op.")]
 pub struct WriteFileArgs {
     pub guest: GuestRef,
     pub request: WriteFileRequest,

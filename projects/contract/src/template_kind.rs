@@ -1,14 +1,13 @@
 use anyhow::Result;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 use utils::json::JsonRpcValue;
 
 use crate::BoxFuture;
 use utils::op_wire::{decode_args, encode_reply, op_error, op_failed};
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
+#[derive::orca_struct(copy, eq)]
+#[orca(rename_all = "lowercase")]
 pub enum TemplateLayer {
     Workload,
     Host,
@@ -16,28 +15,28 @@ pub enum TemplateLayer {
     Unknown,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct TemplateKindDecl {
     pub kind: String,
-    #[serde(default)]
+    #[orca(default)]
     pub layers: Vec<TemplateLayer>,
-    #[serde(default)]
+    #[orca(default)]
     pub params_schema: Option<JsonRpcValue>,
-    #[serde(default)]
+    #[orca(default)]
     pub unsupported_fields: Vec<String>,
-    #[serde(default)]
+    #[orca(default)]
     pub runtimes: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct TargetDescriptor {
     pub id: String,
     pub runtime: String,
-    #[serde(default)]
+    #[orca(default)]
     pub host_id: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct TemplateRef {
     pub name: String,
     pub version: String,
@@ -45,78 +44,78 @@ pub struct TemplateRef {
 
 pub use utils::secret::SecretRef;
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct CredentialSlotRef {
     pub slot: String,
     pub secret_ref: SecretRef,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct RenderRequest {
     pub template: TemplateRef,
     pub template_body: JsonRpcValue,
-    #[serde(default)]
+    #[orca(default)]
     pub overrides: JsonRpcValue,
-    #[serde(default)]
+    #[orca(default)]
     pub credentials: Vec<CredentialSlotRef>,
     pub target: TargetDescriptor,
     pub layer: TemplateLayer,
     pub instance_id: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct PlanStep {
     pub action: String,
     pub target: String,
-    #[serde(default)]
+    #[orca(default)]
     pub detail: JsonRpcValue,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct RenderedPayload {
     pub native: JsonRpcValue,
-    #[serde(default)]
+    #[orca(default)]
     pub plan: Vec<PlanStep>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct ApplyRequest {
     pub template: TemplateRef,
     pub rendered: RenderedPayload,
-    #[serde(default)]
+    #[orca(default)]
     pub credentials: Vec<CredentialSlotRef>,
     pub target: TargetDescriptor,
     pub layer: TemplateLayer,
     pub instance_id: String,
-    #[serde(default)]
+    #[orca(default)]
     pub dry_run: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct ApplyOutcome {
     pub executed: bool,
-    #[serde(default)]
+    #[orca(default)]
     pub detail: JsonRpcValue,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct StatusRequest {
     pub instance_id: String,
     pub target: TargetDescriptor,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct StatusOutcome {
     pub healthy: bool,
-    #[serde(default)]
+    #[orca(default)]
     pub detail: JsonRpcValue,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct DestroyRequest {
     pub instance_id: String,
     pub target: TargetDescriptor,
-    #[serde(default)]
+    #[orca(default)]
     pub dry_run: bool,
 }
 
@@ -489,7 +488,7 @@ mod tests {
 
     fn round_trip<T>(v: &T)
     where
-        T: Serialize + for<'de> Deserialize<'de> + PartialEq + std::fmt::Debug,
+        T: serde::Serialize + for<'de> Deserialize<'de> + PartialEq + std::fmt::Debug,
     {
         let json = serde_json::to_value(v).unwrap();
         let back: T = serde_json::from_value(json).unwrap();

@@ -3,16 +3,15 @@ use utils::json::JsonRpcValue;
 use utils::op_wire::{encode_reply, op_error, op_failed};
 
 use anyhow::Result;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
-#[schemars(
+#[derive::orca_struct(
+    default,
+    verbatim,
     description = "Facts a plugin reports about its own host. Extensible: fields are additive and optional so a provider fills only what it knows and the merge in the `system` crate takes the first non-empty value per field."
 )]
 pub struct HostFacts {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Cluster this host belongs to, when the provider can determine it (e.g. the proxmox corosync cluster name, via the PVE API). `None` when the host is standalone or the provider can't tell."
     )]
     pub cluster: Option<String>,

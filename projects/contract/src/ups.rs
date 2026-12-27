@@ -3,126 +3,134 @@ use utils::json::JsonRpcValue;
 use utils::op_wire::{decode_args, encode_reply, op_error, op_failed};
 
 use anyhow::Result;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::BoxFuture;
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[schemars(description = "Live state of one UPS, as read from a provider.")]
+#[derive::orca_struct(
+    verbatim,
+    description = "Live state of one UPS, as read from a provider."
+)]
 pub struct UpsState {
-    #[schemars(
+    #[orca(
         description = "Provider that reported this UPS (registry key, e.g. `\"nut\"` / `\"unraid\"`)."
     )]
     pub provider: String,
-    #[schemars(
+    #[orca(
         description = "Stable id of the UPS within its provider (e.g. the NUT `ups` name or the Unraid device id). A host with one UPS commonly uses `\"default\"`."
     )]
     pub id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Model/description string when the provider reports one.")]
+    #[orca(
+        optional,
+        description = "Model/description string when the provider reports one."
+    )]
     pub model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Battery charge percent (0–100) when reported.")]
+    #[orca(
+        optional,
+        description = "Battery charge percent (0–100) when reported."
+    )]
     pub battery_charge: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Estimated battery runtime remaining, in **milliseconds**, when reported."
     )]
     pub battery_runtime_ms: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Input line voltage when reported.")]
+    #[orca(optional, description = "Input line voltage when reported.")]
     pub input_voltage: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "UPS load percent (0–100) when reported.")]
+    #[orca(optional, description = "UPS load percent (0–100) when reported.")]
     pub load_percent: Option<f64>,
-    #[schemars(
+    #[orca(
         description = "Raw status flags as the provider reports them (e.g. NUT `\"OL\"`, `\"OB LB\"`)."
     )]
     pub status: String,
-    #[schemars(
+    #[orca(
         description = "Running on battery (mains lost). Derived from `status` by the provider."
     )]
     pub on_battery: bool,
-    #[schemars(
+    #[orca(
         description = "Battery low — shutdown is imminent. Derived from `status` by the provider."
     )]
     pub low_battery: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
-#[schemars(
+#[derive::orca_struct(
+    default,
+    verbatim,
     description = "Power/shutdown configuration of one UPS. A superset covering both NUT (`upsmon`) and Unraid apcupsd (`configureUps`) knobs; a provider fills the fields it supports and ignores the rest."
 )]
 pub struct UpsConfig {
-    #[schemars(description = "UPS id this config applies to (matches [`UpsState::id`]).")]
+    #[orca(description = "UPS id this config applies to (matches [`UpsState::id`]).")]
     pub id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Battery-charge percent threshold that triggers shutdown (apcupsd `BATTERYLEVEL`)."
     )]
     pub battery_level: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Runtime-remaining threshold that triggers shutdown, in **milliseconds** (apcupsd `MINUTES`, converted at the edge)."
     )]
     pub low_runtime_ms: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Time on battery before forcing shutdown regardless of charge, in **milliseconds** (apcupsd `TIMEOUT`; `0` = disabled)."
     )]
     pub on_battery_timeout_ms: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Cut UPS power after the OS halts, so the UPS actually powers off and re-powers when mains return (apcupsd `KILLPOWER` / NUT `killpower`)."
     )]
     pub kill_power: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "The command run to shut this host down on a critical UPS event (NUT `SHUTDOWNCMD`). Providers that manage this expose it; others leave `None`."
     )]
     pub shutdown_cmd: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[schemars(description = "Result of a [`UpsProvider::config_set`].")]
+#[derive::orca_struct(verbatim, description = "Result of a [`UpsProvider::config_set`].")]
 pub struct UpsConfigOutcome {
-    #[schemars(description = "UPS id the config was applied to.")]
+    #[orca(description = "UPS id the config was applied to.")]
     pub id: String,
-    #[schemars(description = "Provider that applied it.")]
+    #[orca(description = "Provider that applied it.")]
     pub provider: String,
-    #[schemars(description = "Whether the change applied successfully.")]
+    #[orca(description = "Whether the change applied successfully.")]
     pub ok: bool,
-    #[schemars(description = "Human-readable result (what changed, or why it couldn't be).")]
+    #[orca(description = "Human-readable result (what changed, or why it couldn't be).")]
     pub message: String,
-    #[serde(default)]
-    #[schemars(description = "The change needs a service/host restart to take effect.")]
+    #[orca(
+        default,
+        description = "The change needs a service/host restart to take effect."
+    )]
     pub restart_required: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
-#[schemars(
+#[derive::orca_struct(
+    default,
+    verbatim,
     description = "Filter for a `state` / `config_get` fan-out. Empty = every provider + UPS."
 )]
 pub struct UpsQueryArgs {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Restrict to a single provider by registry name. `None` = all providers."
     )]
     pub provider: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Restrict to a single UPS id within the provider(s). `None` = all UPSes."
     )]
     pub id: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[schemars(description = "Arguments to apply a UPS config, routed to the named provider.")]
+#[derive::orca_struct(
+    verbatim,
+    description = "Arguments to apply a UPS config, routed to the named provider."
+)]
 pub struct UpsConfigSetArgs {
-    #[schemars(description = "Provider registry name that owns the UPS.")]
+    #[orca(description = "Provider registry name that owns the UPS.")]
     pub provider: String,
-    #[schemars(description = "The configuration to apply (only set fields are changed).")]
+    #[orca(description = "The configuration to apply (only set fields are changed).")]
     pub config: UpsConfig,
 }
 

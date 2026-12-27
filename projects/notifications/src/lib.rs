@@ -1,5 +1,4 @@
 use derive::orca_async;
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -9,35 +8,34 @@ pub mod notify_send;
 #[cfg(feature = "store")]
 pub mod smtp;
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-#[schemars(
+#[derive::orca_struct(
+    copy,
+    eq,
     description = "Coarse event taxonomy. Routing rules (§9.3) match on this plus [`Severity`] plus optional host scope."
 )]
+#[orca(rename_all = "lowercase")]
 pub enum EventClass {
-    #[schemars(
-        description = "Low-priority \"still alive\" ping. Default routing keeps these on ntfy."
-    )]
+    #[orca(description = "Low-priority \"still alive\" ping. Default routing keeps these on ntfy.")]
     Heartbeat,
-    #[schemars(description = "Reconciler-detected divergence between declared and observed state.")]
+    #[orca(description = "Reconciler-detected divergence between declared and observed state.")]
     Drift,
-    #[schemars(description = "Credential/cert rotation needing operator awareness.")]
+    #[orca(description = "Credential/cert rotation needing operator awareness.")]
     Rotation,
-    #[schemars(description = "Host or guest lifecycle transition (install, update, decommission).")]
+    #[orca(description = "Host or guest lifecycle transition (install, update, decommission).")]
     Lifecycle,
-    #[schemars(description = "Generic operator alert.")]
+    #[orca(description = "Generic operator alert.")]
     Alert,
-    #[schemars(description = "Pending change awaiting approval (correlated to a `ChangeId`).")]
+    #[orca(description = "Pending change awaiting approval (correlated to a `ChangeId`).")]
     Approval,
 }
 
-#[derive(
-    Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq, PartialOrd, Ord,
-)]
-#[serde(rename_all = "lowercase")]
-#[schemars(
+#[derive::orca_struct(
+    copy,
+    eq,
     description = "Severity ladder. Backends map this to their native primitive (color, priority header, subject prefix) per the rendering table in the planned doc."
 )]
+#[derive(PartialOrd, Ord)]
+#[orca(rename_all = "lowercase")]
 pub enum Severity {
     Info,
     Warn,

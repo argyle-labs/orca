@@ -20,7 +20,6 @@ toml = { workspace = true }
 roxmltree = { workspace = true }
 wire = { workspace = true, features = ["yaml"] }
 
-schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 

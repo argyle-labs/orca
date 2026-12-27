@@ -18,7 +18,6 @@ plugin-loader = { workspace = true }
 contract = { workspace = true }
 derive = { workspace = true }
 derive-tool = { workspace = true }
-schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 

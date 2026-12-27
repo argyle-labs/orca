@@ -1,7 +1,4 @@
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[derive::orca_struct(verbatim)]
 pub struct ProviderDto {
     pub name: String,
     pub url: String,

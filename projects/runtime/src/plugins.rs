@@ -1,28 +1,24 @@
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use serde_json as sj;
 use utils::json::ConfigJson;
 
 use derive_tool::orca_tool;
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct PluginCredEntry {
     pub key: String,
-    #[schemars(description = "`true` once the credential has been synced to the plugin runtime.")]
+    #[orca(description = "`true` once the credential has been synced to the plugin runtime.")]
     pub synced: bool,
     pub updated_at: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct PluginRow {
     pub id: String,
     pub tier: String,
     pub enabled: bool,
-    #[schemars(description = "Stored credential keys (values never returned).")]
+    #[orca(description = "Stored credential keys (values never returned).")]
     pub credentials: Vec<PluginCredEntry>,
-    #[schemars(
+    #[orca(
         description = "Stored data keys (values fetched via `plugin.data.detail` with `data_key`)."
     )]
     pub data_keys: Vec<String>,
@@ -58,16 +54,15 @@ fn plugin_exists(conn: &rusqlite::Connection, id: &str) -> anyhow::Result<bool> 
     Ok(db::plugins::list(conn)?.into_iter().any(|p| p.id == id))
 }
 
-#[derive::orca_struct(args)]
-#[serde(default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, verbatim, no_clone)]
+#[orca(default)]
 pub struct PluginListArgs {
     #[arg(long)]
     #[orca(description = "Filter by tier (omit for all).")]
     pub tier: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct PluginListOutput {
     pub plugins: Vec<PluginRow>,
 }
@@ -95,23 +90,20 @@ fn plugin_list(args: PluginListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result
 }
 
 #[derive::snake_aliases]
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, no_clone, no_default)]
 pub struct PluginDetailArgs {
     pub id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional, description = "Fetch the value of a specific data key.")]
     #[arg(long)]
-    #[schemars(description = "Fetch the value of a specific data key.")]
     #[arg(help = "Fetch the value of a specific data key")]
     pub data_key: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct PluginDetailOutput {
     pub plugin: PluginRow,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        skip_if_none,
         description = "Populated when `data_key` was supplied — the JSON value at that key."
     )]
     pub data_value: Option<ConfigJson>,
@@ -144,22 +136,22 @@ fn plugin_detail(
     Ok(PluginDetailOutput { plugin, data_value })
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, no_clone, no_default)]
 pub struct PluginCreateArgs {
     #[arg(long)]
-    #[schemars(description = "Manifest URL or local file describing the plugin to install.")]
+    #[orca(description = "Manifest URL or local file describing the plugin to install.")]
     #[arg(help = "Manifest URL or local file describing the plugin to install")]
     pub manifest: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(
+        optional,
+        description = "Optional instance id override (defaults to the manifest's id)."
+    )]
     #[arg(long)]
-    #[schemars(description = "Optional instance id override (defaults to the manifest's id).")]
     #[arg(help = "Optional instance id override (defaults to the manifest's id)")]
     pub instance_id: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct PluginCreateOutput {
     pub id: String,
 }
@@ -188,40 +180,42 @@ fn plugin_create(
     Ok(PluginCreateOutput { id })
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, no_clone, no_debug, no_default)]
 pub struct PluginUpdateArgs {
-    #[schemars(description = "Plugin id to modify.")]
+    #[orca(description = "Plugin id to modify.")]
     #[arg(help = "Plugin id to modify")]
     pub id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional, description = "Enable / disable the plugin.")]
     #[arg(long)]
-    #[schemars(description = "Enable / disable the plugin.")]
     #[arg(help = "Enable / disable the plugin")]
     pub enabled: Option<bool>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(
+        optional,
+        description = "Store a credential value. `cred_key` + `cred_value`."
+    )]
     #[arg(long)]
-    #[schemars(description = "Store a credential value. `cred_key` + `cred_value`.")]
     #[arg(help = "Store a credential value. `cred_key` + `cred_value`.")]
     pub cred_key: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     #[arg(long)]
     #[schemars(extend("x-orca-secret" = true))]
     pub cred_value: Option<String>,
-    #[serde(default)]
+    #[orca(
+        default,
+        description = "Sync stored credentials to the plugin's runtime environment."
+    )]
     #[arg(long)]
-    #[schemars(description = "Sync stored credentials to the plugin's runtime environment.")]
     #[arg(help = "Sync stored credentials to the plugin's runtime environment")]
     pub cred_sync: bool,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[arg(skip)]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Set a plugin data entry. `data_key` + `data_value` (JSON, REST/MCP only)."
     )]
+    #[arg(skip)]
     pub data_key: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     #[arg(skip)]
     pub data_value: Option<ConfigJson>,
 }
@@ -243,8 +237,8 @@ impl std::fmt::Debug for PluginUpdateArgs {
     }
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Default, Debug)]
-#[serde(rename_all = "camelCase", default)]
+#[derive::orca_struct(default, no_clone)]
+#[orca(default)]
 pub struct PluginUpdateOutput {
     pub id: String,
     pub applied: Vec<String>,
@@ -316,24 +310,27 @@ async fn plugin_update(
     Ok(out)
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, no_clone, no_default)]
 pub struct PluginDeleteArgs {
     pub id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(
+        optional,
+        description = "Remove a stored credential by key (leaves the plugin in place)."
+    )]
     #[arg(long)]
-    #[schemars(description = "Remove a stored credential by key (leaves the plugin in place).")]
     #[arg(help = "Remove a stored credential by key (leaves the plugin in place)")]
     pub cred_key: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(
+        optional,
+        description = "Remove a stored data entry by key (leaves the plugin in place)."
+    )]
     #[arg(long)]
-    #[schemars(description = "Remove a stored data entry by key (leaves the plugin in place).")]
     #[arg(help = "Remove a stored data entry by key (leaves the plugin in place)")]
     pub data_key: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Default, Debug)]
-#[serde(rename_all = "camelCase", default)]
+#[derive::orca_struct(default, no_clone)]
+#[orca(default)]
 pub struct PluginDeleteOutput {
     pub id: String,
     pub applied: Vec<String>,

@@ -1,28 +1,28 @@
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[schemars(
+#[derive::orca_struct(
+    verbatim,
     description = "A subagent contributed by a provider. `body` is the full markdown file (YAML frontmatter + prompt), written verbatim to `~/.claude/agents/<name>.md` and parsed for the internal-chat roster."
 )]
 pub struct AgentDef {
-    #[schemars(description = "kebab-case agent name — the file stem and picker id.")]
+    #[orca(description = "kebab-case agent name — the file stem and picker id.")]
     pub name: String,
-    #[schemars(description = "Full markdown: frontmatter + prompt body, ready to write verbatim.")]
+    #[orca(description = "Full markdown: frontmatter + prompt body, ready to write verbatim.")]
     pub body: String,
-    #[schemars(description = "Contributing provider name — for precedence reporting.")]
+    #[orca(description = "Contributing provider name — for precedence reporting.")]
     pub origin: String,
 }
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
-)]
-#[serde(rename_all = "PascalCase")]
-#[schemars(
+#[derive::orca_struct(
+    copy,
+    eq,
+    hash,
     description = "The Claude Code lifecycle events a hook can bind to. Typed — never a raw string — so composition can validate and group by event."
 )]
+#[derive(PartialOrd, Ord)]
+#[orca(rename_all = "PascalCase")]
 pub enum HookEvent {
     PreToolUse,
     PostToolUse,
@@ -34,20 +34,24 @@ pub enum HookEvent {
     UserPromptSubmit,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[schemars(description = "A hook contributed by a provider, composed into `settings.json`.")]
+#[derive::orca_struct(
+    verbatim,
+    description = "A hook contributed by a provider, composed into `settings.json`."
+)]
 pub struct HookDef {
     pub event: HookEvent,
-    #[serde(default)]
-    #[schemars(description = "Tool matcher (e.g. `\"Write|Edit\"`); empty string means \"all\".")]
+    #[orca(
+        default,
+        description = "Tool matcher (e.g. `\"Write|Edit\"`); empty string means \"all\"."
+    )]
     pub matcher: String,
-    #[schemars(description = "Shell command to run.")]
+    #[orca(description = "Shell command to run.")]
     pub command: String,
     pub origin: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[schemars(
+#[derive::orca_struct(
+    verbatim,
     description = "A CLAUDE.md fragment contributed by a provider, composed under its own heading into the global directive file."
 )]
 pub struct PromptFragment {
@@ -56,8 +60,8 @@ pub struct PromptFragment {
     pub origin: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[schemars(
+#[derive::orca_struct(
+    verbatim,
     description = "One file inside a skill bundle. `path` is relative to the skill's own directory (e.g. `SKILL.md`, `scripts/run.sh`, `reference/api.md`)."
 )]
 pub struct SkillFile {
@@ -65,26 +69,26 @@ pub struct SkillFile {
     pub contents: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[schemars(
+#[derive::orca_struct(
+    verbatim,
     description = "A Claude Code skill contributed by a provider, materialized to `~/.claude/skills/<name>/` (a directory with `SKILL.md` + supporting files)."
 )]
 pub struct SkillDef {
-    #[schemars(description = "kebab-case skill name — the directory name and invocation id.")]
+    #[orca(description = "kebab-case skill name — the directory name and invocation id.")]
     pub name: String,
-    #[schemars(description = "All files in the bundle; must include a `SKILL.md`.")]
+    #[orca(description = "All files in the bundle; must include a `SKILL.md`.")]
     pub files: Vec<SkillFile>,
     pub origin: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[schemars(
+#[derive::orca_struct(
+    verbatim,
     description = "A Claude Code slash command contributed by a provider, materialized to `~/.claude/commands/<name>.md`."
 )]
 pub struct CommandDef {
-    #[schemars(description = "Command name (invoked as `/<name>`).")]
+    #[orca(description = "Command name (invoked as `/<name>`).")]
     pub name: String,
-    #[schemars(description = "Full markdown body (frontmatter + prompt), written verbatim.")]
+    #[orca(description = "Full markdown body (frontmatter + prompt), written verbatim.")]
     pub body: String,
     pub origin: String,
 }

@@ -3,8 +3,8 @@ use rusqlite::Connection;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "mode", rename_all = "snake_case")]
+#[derive::orca_struct(eq, default)]
+#[orca(tag = "mode", rename_all = "snake_case")]
 pub enum DbTls {
     #[default]
     Verify,
@@ -14,8 +14,8 @@ pub enum DbTls {
     Disabled,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(eq)]
+#[orca(rename_all = "snake_case")]
 pub enum DbTlsCa {
     File(CaPemFile),
 }

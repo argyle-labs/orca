@@ -19,6 +19,7 @@ server = ["dep:axum", "dep:tower"]
 
 [dependencies]
 contract = { workspace = true }
+derive = { workspace = true }
 tool-registry = { workspace = true }
 plugin-abi = { workspace = true }
 verb-shape = { workspace = true }

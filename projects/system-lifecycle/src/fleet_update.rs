@@ -832,28 +832,32 @@ fn newest_record_in(dir: &std::path::Path) -> Option<std::path::PathBuf> {
     names.pop().map(|n| dir.join(n))
 }
 
-#[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema, Default, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(default, no_clone)]
 pub struct FleetUpdateStatusOutput {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "The roll itself, exactly as the run record has it.")]
+    #[orca(
+        skip_if_none,
+        description = "The roll itself, exactly as the run record has it."
+    )]
     pub run: Option<FleetUpdateOutput>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Absolute path of the record this came from.")]
+    #[orca(
+        skip_if_none,
+        description = "Absolute path of the record this came from."
+    )]
     pub run_record: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        skip_if_none,
         description = "Seconds since the record was last written. A roll updates it after every host, so a small age means one is probably still running and a large one means this is the last completed roll. Stated as an age rather than \"running: true/false\" because a controller killed mid-roll leaves a record that nothing will ever finish, and claiming it is live would be a guess."
     )]
     pub record_age_secs: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Why there is nothing to report, when there is nothing.")]
+    #[orca(
+        skip_if_none,
+        description = "Why there is nothing to report, when there is nothing."
+    )]
     pub note: Option<String>,
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Clone, Copy, Debug)]
+#[derive::orca_struct(args, copy)]
+#[orca(default)]
 pub struct FleetUpdateStatusArgs {}
 
 #[orca_tool(
@@ -1202,13 +1206,12 @@ mod tests {
     #[tokio::test]
     async fn dispatch_at_local_runs_in_process_never_mesh_exec() {
         use contract::{OrcaTool, OrcaToolDef};
-        use schemars::JsonSchema;
-        use serde::{Deserialize, Serialize};
         use std::sync::Arc;
 
-        #[derive(Serialize, Deserialize, JsonSchema)]
+        #[derive::orca_struct(verbatim, no_clone, no_debug)]
         struct A;
-        #[derive(Serialize, Deserialize, JsonSchema, PartialEq, Debug)]
+        #[derive::orca_struct(verbatim, no_clone)]
+        #[derive(PartialEq)]
         struct Out {
             ran_local: bool,
         }

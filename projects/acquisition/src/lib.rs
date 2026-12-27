@@ -1,19 +1,18 @@
 use contract::SecretRef;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::fmt;
 use thiserror::Error;
 use utils::id::Id;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq, hash)]
+#[orca(rename_all = "snake_case")]
 pub enum Protocol {
     Torrent,
     Usenet,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq)]
+#[orca(rename_all = "snake_case")]
 pub enum IndexerProtocol {
     Newznab,
     Torznab,
@@ -43,14 +42,14 @@ pub enum AcquisitionError {
     InsecureUrl(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct ClientConnection {
     pub url: String,
-    #[serde(default)]
+    #[orca(default)]
     pub username: Option<String>,
-    #[serde(default)]
+    #[orca(default)]
     pub secret: Option<SecretRef>,
-    #[serde(default = "verify_tls_default")]
+    #[orca(default = "verify_tls_default")]
     pub verify_tls: bool,
 }
 
@@ -58,18 +57,18 @@ const fn verify_tls_default() -> bool {
     true
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct DownloadClient {
     pub id: Id,
     pub name: String,
     pub protocol: Protocol,
     pub provider: String,
     pub connection: ClientConnection,
-    #[serde(default)]
+    #[orca(default)]
     pub category: Option<String>,
-    #[serde(default)]
+    #[orca(default)]
     pub save_path: Option<String>,
-    #[serde(default)]
+    #[orca(default)]
     pub priority: Option<u32>,
 }
 
@@ -105,20 +104,20 @@ impl DownloadClient {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct Indexer {
     pub id: Id,
     pub name: String,
     pub protocol: IndexerProtocol,
     pub url: String,
-    #[serde(default)]
+    #[orca(default)]
     pub api_key: Option<SecretRef>,
-    #[serde(default)]
+    #[orca(default)]
     pub categories: Vec<u32>,
     pub provider: String,
-    #[serde(default = "verify_tls_default")]
+    #[orca(default = "verify_tls_default")]
     pub verify_tls: bool,
-    #[serde(default)]
+    #[orca(default)]
     pub priority: Option<u32>,
 }
 

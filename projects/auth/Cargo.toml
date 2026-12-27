@@ -17,7 +17,6 @@ contract = { workspace = true }
 tracing = { workspace = true }
 derive = { workspace = true }
 derive-tool = { workspace = true }
-schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 

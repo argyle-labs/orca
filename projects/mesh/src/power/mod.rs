@@ -12,8 +12,6 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use derive_tool::orca_tool;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
 use crate::power_state::{self, AnnounceResult, PowerState, WakeTarget};
 use provider::{ArmReport, NicWol, PowerProvider};
@@ -173,20 +171,18 @@ pub(crate) async fn sleep_with_wake_target(
     })
 }
 
-#[derive(Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, no_clone, no_default)]
 pub struct PowerWakeArgs {
     #[arg(long)]
-    #[schemars(description = "The system to wake.")]
+    #[orca(description = "The system to wake.")]
     #[arg(help = "The system to wake")]
     pub id: system::system_id::SystemId,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct PowerWakeOutput {
     pub id: String,
-    #[serde(flatten)]
+    #[orca(flatten)]
     pub sent: magic_packet::WakeSent,
 }
 
@@ -227,17 +223,15 @@ async fn system_power_wake(
     Ok(PowerWakeOutput { id, sent })
 }
 
-#[derive(Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, no_clone, no_default)]
 pub struct PowerForgetAsleepArgs {
     #[arg(long)]
-    #[schemars(description = "The system to stop treating as asleep.")]
+    #[orca(description = "The system to stop treating as asleep.")]
     #[arg(help = "The system to stop treating as asleep")]
     pub id: system::system_id::SystemId,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct PowerForgetAsleepOutput {
     pub id: String,
     pub was_asleep: bool,
@@ -262,18 +256,16 @@ fn system_power_forget_asleep(
     Ok(PowerForgetAsleepOutput { id, was_asleep })
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct PowerArmArgs {
     #[arg(long)]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     #[orca(description = "Only this interface. Default: every wired interface.")]
     pub iface: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct PowerArmOutput {
     pub interfaces: Vec<ArmReport>,
 }
@@ -292,26 +284,26 @@ async fn system_power_arm(args: PowerArmArgs, _ctx: &contract::ToolCtx) -> Resul
     Ok(PowerArmOutput { interfaces })
 }
 
-#[derive::orca_struct(args)]
-#[derive(Debug, Clone, Copy)]
-#[serde(rename_all = "camelCase", default)]
+#[derive::orca_struct(args, copy)]
+#[orca(default)]
 pub struct PowerSleepArgs {
     #[arg(long)]
     #[orca(description = "Sleep even when no member could wake this system.")]
     pub force: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct PowerSleepOutput {
     pub announced_to: Vec<AnnounceResult>,
-    #[schemars(description = "NICs left out of the wake target because their mode is unreadable.")]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(
+        skip_if_none,
+        description = "NICs left out of the wake target because their mode is unreadable."
+    )]
     pub unreadable_nics: Option<String>,
-    #[schemars(
+    #[orca(
+        skip_if_none,
         description = "Why no member can wake this system; set only when `force` slept anyway."
     )]
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub no_wake_path: Option<String>,
 }
 
@@ -331,33 +323,30 @@ async fn system_power_sleep(
     go_to_sleep(provider.as_ref(), args.force).await
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug, Clone, Copy)]
+#[derive::orca_struct(args, copy)]
+#[orca(default)]
 pub struct PowerStatusArgs {}
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct AsleepSystem {
     pub id: String,
     pub hostname: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub since_unix: Option<i64>,
     pub wake_macs: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct PowerStatusOutput {
     pub id: String,
     pub supported: bool,
-    #[schemars(description = "Wake-on-LAN mode of each wired interface.")]
+    #[orca(description = "Wake-on-LAN mode of each wired interface.")]
     pub wol: Vec<NicWol>,
-    #[schemars(
+    #[orca(
         description = "Interfaces whose mode is unknown, which is not the same as unarmed; null when every mode was read."
     )]
     pub wol_unreadable_reason: Option<String>,
-    #[schemars(description = "Members this one knows are asleep and sends nothing to.")]
+    #[orca(description = "Members this one knows are asleep and sends nothing to.")]
     pub asleep_systems: Vec<AsleepSystem>,
     pub policy: policy::ResolvedPolicy,
 }
