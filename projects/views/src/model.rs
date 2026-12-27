@@ -202,6 +202,29 @@ pub enum ActionOpens {
     Copy {
         value: String,
     },
+    Setting {
+        name: String,
+        current: String,
+        window: Option<String>,
+        choices: Vec<SettingChoice>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SettingChoice {
+    pub value: String,
+    pub label: String,
+}
+
+impl SettingChoice {
+    #[must_use]
+    pub fn new(value: &str, label: &str) -> Self {
+        Self {
+            value: value.to_owned(),
+            label: label.to_owned(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -772,6 +795,7 @@ pub enum QuickIcon {
     App,
     Mesh,
     Plugin,
+    Update,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -792,6 +816,7 @@ pub struct QuickSection {
     pub key: ItemKey,
     pub title: String,
     pub items: Vec<QuickItem>,
+    pub offers: Vec<AllowedAction>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
