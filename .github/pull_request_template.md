@@ -1,7 +1,7 @@
 <!--
   Keep PRs focused: one logical change. See CONTRIBUTING.md for the full workflow.
   No AI/Claude attribution in the title or body.
-  Lint, tests, fmt, and coverage are enforced by the pre-push hook and CI —
+  Lint, tests, fmt, and coverage are enforced by CI (the pre-push hook runs a fast subset) —
   do not restate them here.
 -->
 
