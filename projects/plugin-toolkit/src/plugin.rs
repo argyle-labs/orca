@@ -265,6 +265,14 @@ impl Plugin {
                 adapter.wedge_recoverer().is_some(),
                 crate::containers::CAP_WEDGE_RECOVER,
             ),
+            (
+                adapter.supports_engine_log_policy(),
+                crate::containers::CAP_ENGINE_LOG_POLICY,
+            ),
+            (
+                adapter.supports_container_recreate(),
+                crate::containers::CAP_CONTAINER_RECREATE,
+            ),
         ]
         .into_iter()
         .filter(|(supported, _)| *supported)
