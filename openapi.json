@@ -4246,6 +4246,17 @@
             },
             "type": "array"
           },
+          "replay": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JsonAny"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The exact args `plan.apply` replays, for a verb that pins what it planned instead of deciding again. Absent means the call's own args."
+          },
           "risk": {
             "allOf": [
               {
@@ -6009,6 +6020,16 @@
       },
       "ItemKey": {
         "description": "A stable key for an item on a page, built from the ids and names its source gives. Never derived from a position.",
+        "type": "string"
+      },
+      "ItemKind": {
+        "enum": [
+          "build-output",
+          "go-cache",
+          "npm-cache",
+          "pnpm-store",
+          "worktree"
+        ],
         "type": "string"
       },
       "JobStatus": {
@@ -10176,6 +10197,61 @@
           "mode",
           "uid",
           "gid"
+        ],
+        "type": "object"
+      },
+      "PinnedItem": {
+        "description": "One removal a dry run pinned; executing re-checks it first.",
+        "properties": {
+          "branch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "class": {
+            "$ref": "#/components/schemas/CleanupClass"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "head": {
+            "description": "The worktree branch head the plan saw.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ItemKind"
+          },
+          "lastUsedUnix": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "path": {
+            "type": "string"
+          },
+          "repo": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "class",
+          "kind",
+          "path",
+          "bytes",
+          "lastUsedUnix",
+          "detail"
         ],
         "type": "object"
       },
@@ -27998,7 +28074,7 @@
     },
     "/api/v1/disk.cleanup": {
       "post": {
-        "description": "Free disk space on this system from rebuildable data only: Rust `target/` output under the dev roots idle for `idleDays` (skipping any a cargo/rustc process uses, whose cargo lock is held, or whose checkout has uncommitted changes), CI slots beyond the cache budget oldest first, sccache trimmed oldest first to its budget, the Go build cache, npm's cache and unreferenced pnpm packages, and git worktrees under the dev roots that are clean and whose branch is merged. Never touches VM disks, user data or anything outside the configured roots, and refuses to run as root. `dryRun` lists exactly what would be removed and how much it frees; `plan.apply` runs that plan.",
+        "description": "Plan freeing disk space on this system from rebuildable data only: Rust `target/` output under the dev roots idle for `idleDays` (skipping any whose cargo lock is held, whose checkout a build process works in, or whose checkout has uncommitted changes), CI slots beyond the cache budget oldest first, sccache trimmed oldest first to its budget, the Go build cache, npm's cache and unreferenced pnpm packages, and, only when `worktrees` is named, clean idle worktrees whose branch is merged into the remote default branch. The plan pins every item with its size and last use; `plan.apply` removes only those, re-checking each and skipping any that changed. Without pinned items the verb only plans. Never touches VM disks, user data or anything outside the configured roots, and refuses to run as root.",
         "operationId": "diskCleanup",
         "parameters": [
           {
@@ -28018,9 +28094,16 @@
               "schema": {
                 "properties": {
                   "classes": {
-                    "description": "Which classes to clean; repeatable. Empty means every class: `rust-targets`, `ci-cache`, `sccache`, `go-cache`, `package-caches`, `worktrees`.",
+                    "description": "Which classes to plan; repeatable. Empty means every class except `worktrees`, which is planned only when named.",
                     "items": {
                       "$ref": "#/components/schemas/CleanupClass"
+                    },
+                    "type": "array"
+                  },
+                  "items": {
+                    "description": "The exact items a dry run pinned. The plan fills these in and `plan.apply` replays them; without items the verb only plans.",
+                    "items": {
+                      "$ref": "#/components/schemas/PinnedItem"
                     },
                     "type": "array"
                   }

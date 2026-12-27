@@ -691,6 +691,16 @@ mod tests {
         assert_eq!(item.status, HealthLevel::Warn);
         assert_eq!(item.offers.len(), 1);
         assert_eq!(item.offers[0].label, txt(crate::storage::FREE_UP_SPACE));
+        let m = &inputs.members[0];
+        let remedy = crate::storage::cleanup_remedy(m, m.disk.as_ref().unwrap());
+        let Some(contract::Remediation::Automatic { args, .. }) = remedy.actions.first() else {
+            panic!("the cleanup is a plan offer");
+        };
+        assert_eq!(
+            args.0["classes"],
+            serde_json::json!(system_storage::disk_guard::CleanupClass::SAFE)
+        );
+        assert!(args.0.get("systemId").is_none());
     }
 
     #[test]

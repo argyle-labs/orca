@@ -1,5 +1,7 @@
-use std::sync::RwLock;
+use std::collections::BTreeMap;
+use std::sync::{Mutex, RwLock};
 use std::time::Duration;
+use std::time::Instant;
 
 use notifications::{Event, EventClass, Severity};
 
@@ -336,23 +338,6 @@ impl DiskLevel {
     }
 }
 
-const fn level_for(used_pct: i64, warn: i64, crit: i64) -> DiskLevel {
-    if used_pct >= crit {
-        DiskLevel::Critical
-    } else if used_pct >= warn {
-        DiskLevel::Warn
-    } else {
-        DiskLevel::Ok
-    }
-}
-
-fn used_pct_thresholds(t: &Thresholds) -> (i64, i64) {
-    (
-        100 - i64::from(t.warn_free_pct),
-        100 - i64::from(t.crit_free_pct),
-    )
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct VolumeSample {
     mount: String,
@@ -363,6 +348,24 @@ struct VolumeSample {
 }
 
 static DISK_SAMPLE: RwLock<Vec<VolumeSample>> = RwLock::new(Vec::new());
+static LAST_LEVEL: Mutex<BTreeMap<String, DiskLevel>> = Mutex::new(BTreeMap::new());
+static LAST_AUTO_CLEANUP: Mutex<Option<Instant>> = Mutex::new(None);
+const AUTO_CLEANUP_BACKOFF: Duration = Duration::from_hours(1);
+
+fn remembered(mount: &str) -> Option<DiskLevel> {
+    LAST_LEVEL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(mount)
+        .copied()
+}
+
+fn remember(mount: &str, level: DiskLevel) {
+    LAST_LEVEL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(mount.to_owned(), level);
+}
 
 fn sampled() -> Vec<VolumeSample> {
     DISK_SAMPLE
@@ -395,7 +398,7 @@ fn low_disk_remedy(host: &str, s: &VolumeSample) -> contract::Remedy {
         .cause(s.cause.clone())
         .action(contract::Remediation::Automatic {
             tool: system_storage::disk_guard::CLEANUP_TOOL.into(),
-            args: serde_json::json!({}).into(),
+            args: serde_json::json!({ "classes": system_storage::disk_guard::CleanupClass::SAFE }).into(),
         })
         .action(contract::Remediation::Automatic {
             tool: "system.disk_usage".into(),
@@ -442,7 +445,6 @@ struct LocalVolume {
 
 struct DiskTransition {
     sample: VolumeSample,
-    prev: DiskLevel,
     event: Option<Event>,
 }
 
@@ -489,7 +491,6 @@ fn clear_low_disk(mount: &str) {
 async fn disk_tick() -> anyhow::Result<()> {
     let (transitions, cfg) = tokio::task::spawn_blocking(disk_pass).await?;
     let host = system::host_identity::display_hostname();
-    let mut turned_critical = false;
     for t in &transitions {
         if let Some(event) = &t.event {
             drop(notifications::emit(event).await);
@@ -499,7 +500,6 @@ async fn disk_tick() -> anyhow::Result<()> {
         } else {
             raise_low_disk(host, &t.sample);
         }
-        turned_critical |= t.sample.level == DiskLevel::Critical && t.prev != DiskLevel::Critical;
         let key = format!("{DISK_ALERT_LEVEL_PREFIX}{}", t.sample.mount);
         let r = db::pool::with_pooled_or_open(|conn| {
             if t.sample.level == DiskLevel::Ok {
@@ -510,16 +510,59 @@ async fn disk_tick() -> anyhow::Result<()> {
             Ok(())
         });
         if let Err(e) = r {
-            tracing::debug!(
+            tracing::warn!(
                 "[maintenance] disk alert persist for {}: {e:#}",
                 t.sample.mount
             );
         }
     }
-    if turned_critical && cfg.auto_cleanup() {
+    let critical = sampled().iter().any(|s| s.level == DiskLevel::Critical);
+    if critical && cfg.auto_cleanup() && auto_cleanup_due(Instant::now()) {
         auto_cleanup(cfg).await;
     }
     Ok(())
+}
+
+fn auto_cleanup_due(now: Instant) -> bool {
+    let mut last = LAST_AUTO_CLEANUP
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let due = last.is_none_or(|t| now.duration_since(t) >= AUTO_CLEANUP_BACKOFF);
+    if due {
+        *last = Some(now);
+    }
+    drop(last);
+    due
+}
+
+fn auto_cleanup_event(host: &str, r: &system_storage::disk_guard::DiskCleanupReport) -> Event {
+    use system_storage::disk_guard::CleanupOutcome;
+    let removed: Vec<&str> = r
+        .items
+        .iter()
+        .filter(|i| i.outcome == CleanupOutcome::Removed)
+        .map(|i| i.path.as_str())
+        .collect();
+    let kept = r.items.len() - removed.len();
+    let shown: Vec<&str> = removed.iter().take(10).copied().collect();
+    let more = removed.len().saturating_sub(shown.len());
+    Event::new(
+        EventClass::Alert,
+        Severity::Warn,
+        format!(
+            "Auto cleanup freed {} GB on {host}",
+            r.freed_bytes / GIB
+        ),
+        LOW_DISK_SOURCE,
+    )
+    .with_host(host.to_owned())
+    .with_body(format!(
+        "Removed {} item(s), freeing {} MiB: {}{}; {kept} skipped or failed. Turn this off with `orca disk guard config upsert --auto-cleanup false`.",
+        removed.len(),
+        r.freed_bytes / 1_048_576,
+        shown.join(", "),
+        if more > 0 { format!(" and {more} more") } else { String::new() },
+    ))
 }
 
 async fn auto_cleanup(cfg: system_storage::disk_guard::DiskGuardConfig) {
@@ -529,16 +572,17 @@ async fn auto_cleanup(cfg: system_storage::disk_guard::DiskGuardConfig) {
     else {
         return;
     };
-    let safe = system_storage::disk_guard::CleanupClass::ALL
-        .into_iter()
-        .filter(|c| c.safe())
-        .collect();
+    let safe = system_storage::disk_guard::CleanupClass::SAFE.to_vec();
     match system_storage::disk_guard::clean(safe, cfg, env).await {
-        Ok(r) => tracing::info!(
-            "[maintenance] auto cleanup freed {} MiB in {} item(s)",
-            r.freed_bytes / 1_048_576,
-            r.items.len()
-        ),
+        Ok(r) => {
+            tracing::info!(
+                "[maintenance] auto cleanup freed {} MiB in {} item(s)",
+                r.freed_bytes / 1_048_576,
+                r.items.len()
+            );
+            let host = system::host_identity::display_hostname();
+            drop(notifications::emit(&auto_cleanup_event(host, &r)).await);
+        }
         Err(e) => tracing::warn!("[maintenance] auto cleanup failed: {e:#}"),
     }
 }
@@ -583,22 +627,21 @@ fn disk_pass() -> (
     let mut transitions = Vec::new();
     for s in samples {
         let key = format!("{DISK_ALERT_LEVEL_PREFIX}{}", s.mount);
-        let prev = db::pool::with_pooled_or_open(|conn| {
-            Ok(DiskLevel::parse(
-                db::settings::get(conn, &key)?.as_deref().unwrap_or(""),
-            ))
-        })
-        .unwrap_or(DiskLevel::Ok);
+        let prev = remembered(&s.mount).unwrap_or_else(|| {
+            db::pool::with_pooled_or_open(|conn| {
+                Ok(DiskLevel::parse(
+                    db::settings::get(conn, &key)?.as_deref().unwrap_or(""),
+                ))
+            })
+            .unwrap_or(DiskLevel::Ok)
+        });
+        remember(&s.mount, s.level);
         if prev == s.level {
             continue;
         }
         let event = should_emit(prev, s.level).then(|| disk_event(host, &s));
         tracing::warn!("[maintenance] {} — {prev:?}→{:?}", s.cause, s.level);
-        transitions.push(DiskTransition {
-            sample: s,
-            prev,
-            event,
-        });
+        transitions.push(DiskTransition { sample: s, event });
     }
     (transitions, cfg)
 }
@@ -635,6 +678,11 @@ fn is_data_volume(mount: &str) -> bool {
     }
 }
 
+fn posix_avail(mount: &std::path::Path) -> Option<u64> {
+    let st = rustix::fs::statvfs(mount).ok()?;
+    Some(st.f_bavail.saturating_mul(st.f_frsize))
+}
+
 fn probe_local_disks() -> Vec<LocalVolume> {
     let disks = sysinfo::Disks::new_with_refreshed_list();
     let mut seen = std::collections::HashSet::new();
@@ -651,10 +699,11 @@ fn probe_local_disks() -> Vec<LocalVolume> {
         if !is_data_volume(&mount) || !seen.insert(mount.clone()) {
             continue;
         }
+        let avail = posix_avail(d.mount_point()).unwrap_or_else(|| d.available_space());
         out.push(LocalVolume {
             mount,
             total,
-            avail: d.available_space(),
+            avail,
         });
     }
     out
@@ -694,12 +743,13 @@ async fn guest_disk_tick() -> anyhow::Result<()> {
     if guests.is_empty() {
         return Ok(());
     }
-    let (warn, crit) = used_pct_thresholds(&system_storage::disk_guard::load().thresholds());
+    let thresholds = system_storage::disk_guard::load().thresholds();
     for (vmid, name) in guests {
         let Some(usage) = guest_root_usage(&vmid, &name).await else {
             continue;
         };
-        alert_guest_disk(&vmid, &name, &usage, level_for(usage.used_pct, warn, crit)).await;
+        let level = DiskLevel::of(thresholds.tone(usage.total_gb * GIB, usage.avail_gb * GIB));
+        alert_guest_disk(&vmid, &name, &usage, level).await;
     }
     Ok(())
 }
@@ -1238,6 +1288,44 @@ mod tests {
     }
 
     #[test]
+    fn the_low_disk_offer_plans_only_the_safe_classes() {
+        let t = system_storage::disk_guard::DiskGuardConfig::default().thresholds();
+        let r = low_disk_remedy("mint", &sample(&volume("/data", 1000, 34), &t));
+        let Some(contract::Remediation::Automatic { args, .. }) = r.actions.first() else {
+            panic!("the cleanup offer comes first");
+        };
+        let classes: Vec<system_storage::disk_guard::CleanupClass> =
+            serde_json::from_value(args.0["classes"].clone()).unwrap();
+        assert_eq!(
+            classes,
+            system_storage::disk_guard::CleanupClass::SAFE.to_vec()
+        );
+        assert!(!classes.contains(&system_storage::disk_guard::CleanupClass::Worktrees));
+    }
+
+    #[test]
+    fn auto_cleanup_waits_out_its_backoff() {
+        let start = Instant::now();
+        *LAST_AUTO_CLEANUP.lock().unwrap() = None;
+        assert!(auto_cleanup_due(start));
+        assert!(!auto_cleanup_due(start + Duration::from_mins(5)));
+        assert!(auto_cleanup_due(start + AUTO_CLEANUP_BACKOFF));
+    }
+
+    #[test]
+    fn the_last_level_is_kept_in_memory() {
+        remember("/mem-test", DiskLevel::Critical);
+        assert_eq!(remembered("/mem-test"), Some(DiskLevel::Critical));
+        assert_eq!(remembered("/never-seen"), None);
+    }
+
+    #[test]
+    fn posix_free_space_is_what_the_volume_can_write_now() {
+        let avail = posix_avail(std::path::Path::new("/")).unwrap();
+        assert!(avail > 0);
+    }
+
+    #[test]
     fn a_low_disk_remedy_offers_the_cleanup_plan_first() {
         let t = system_storage::disk_guard::DiskGuardConfig::default().thresholds();
         let r = low_disk_remedy("mint", &sample(&volume("/data", 1000, 34), &t));
@@ -1247,12 +1335,6 @@ mod tests {
             r.actions.first(),
             Some(contract::Remediation::Automatic { tool, .. }) if tool == "disk.cleanup"
         ));
-    }
-
-    #[test]
-    fn used_pct_thresholds_mirror_the_free_floors() {
-        let t = system_storage::disk_guard::DiskGuardConfig::default().thresholds();
-        assert_eq!(used_pct_thresholds(&t), (85, 95));
     }
 
     #[test]
@@ -1314,16 +1396,6 @@ mod tests {
     fn should_install_baseline_only_when_absent() {
         assert!(should_install_baseline(false));
         assert!(!should_install_baseline(true));
-    }
-
-    #[test]
-    fn level_for_boundaries() {
-        assert_eq!(level_for(0, 85, 95), DiskLevel::Ok);
-        assert_eq!(level_for(84, 85, 95), DiskLevel::Ok);
-        assert_eq!(level_for(85, 85, 95), DiskLevel::Warn);
-        assert_eq!(level_for(94, 85, 95), DiskLevel::Warn);
-        assert_eq!(level_for(95, 85, 95), DiskLevel::Critical);
-        assert_eq!(level_for(100, 85, 95), DiskLevel::Critical);
     }
 
     #[test]

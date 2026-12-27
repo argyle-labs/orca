@@ -647,8 +647,9 @@ fn measure(path: &Path, dev: Option<u64>, seen: &Mutex<HashSet<(u64, u64)>>) -> 
     out
 }
 
-pub(crate) fn tree_bytes(path: &Path) -> u64 {
-    measure(path, None, &Mutex::new(HashSet::new())).bytes
+pub(crate) fn tree_stat(path: &Path) -> (u64, u64) {
+    let m = measure(path, None, &Mutex::new(HashSet::new()));
+    (m.bytes, m.newest)
 }
 
 fn is_tombstone(name: &std::ffi::OsStr) -> bool {
@@ -2315,11 +2316,69 @@ impl EnforceState {
     }
 }
 
+pub(crate) type Pins = std::collections::BTreeMap<String, (PathClass, u64)>;
+
+fn pinned_only(s: &Scan, evict: &[usize], pins: &Pins) -> (Vec<usize>, Vec<Eviction>) {
+    let skip = |path: &Path, class, bytes, last, why: &str| {
+        eviction(
+            path,
+            class,
+            bytes,
+            last,
+            (EvictionOutcome::SkippedUnsafe, Some(why.to_owned()), 0),
+        )
+    };
+    let mut kept = Vec::new();
+    let mut skipped = Vec::new();
+    let mut seen = HashSet::new();
+    for &i in evict {
+        let Some(u) = s.units.get(i) else { continue };
+        let key = u.path.display().to_string();
+        let Some((class, pinned_newest)) = pins.get(&key) else {
+            continue;
+        };
+        seen.insert(key);
+        if u.newest_unix <= *pinned_newest {
+            kept.push(i);
+        } else {
+            skipped.push(skip(
+                &u.path,
+                *class,
+                u.bytes,
+                u.newest_unix,
+                "used since the plan",
+            ));
+        }
+    }
+    for (path, (class, last)) in pins {
+        if !seen.contains(path) {
+            skipped.push(skip(
+                Path::new(path),
+                *class,
+                0,
+                *last,
+                "no longer eligible: gone, locked, in use or recently used",
+            ));
+        }
+    }
+    (kept, skipped)
+}
+
 async fn enforce_with(
     cfg: QuotaConfig,
     home: Option<PathBuf>,
     dry_run: bool,
     state: EnforceState,
+) -> anyhow::Result<StorageQuotaEnforceOutput> {
+    enforce_scoped(cfg, home, dry_run, state, None).await
+}
+
+async fn enforce_scoped(
+    cfg: QuotaConfig,
+    home: Option<PathBuf>,
+    dry_run: bool,
+    state: EnforceState,
+    pins: Option<Pins>,
 ) -> anyhow::Result<StorageQuotaEnforceOutput> {
     let _serial = ENFORCE_LOCK.lock().await;
     let limits = cfg.floor_limits();
@@ -2343,13 +2402,15 @@ async fn enforce_with(
                 remove_tombstones(&s)
             };
             let plan = plan_evictions(&s, limits, now_unix()?);
-            evictions.extend(apply(
-                &s,
-                &plan.evict,
-                &plan.used_after,
-                dry_run,
-                &state.leases,
-            ));
+            let evict = match &pins {
+                Some(p) => {
+                    let (kept, skipped) = pinned_only(&s, &plan.evict, p);
+                    evictions.extend(skipped);
+                    kept
+                }
+                None => plan.evict.clone(),
+            };
+            evictions.extend(apply(&s, &evict, &plan.used_after, dry_run, &state.leases));
             let refused_roots = s.classes.iter().flat_map(|c| c.refused.clone()).collect();
             anyhow::Ok((
                 evictions,
@@ -2384,6 +2445,17 @@ async fn enforce_with(
         refused_roots,
         expired_leases,
     })
+}
+
+pub(crate) async fn enforce_pinned(
+    cfg: QuotaConfig,
+    home: Option<PathBuf>,
+    pins: Pins,
+) -> anyhow::Result<StorageQuotaEnforceOutput> {
+    let home = canonical_home(home.as_deref());
+    let out = enforce_scoped(cfg, home, false, EnforceState::local()?, Some(pins)).await?;
+    record(&out).await;
+    Ok(out)
 }
 
 pub(crate) async fn enforce(
@@ -3798,6 +3870,44 @@ mod tests {
         opted_in(&tmp);
         let (roots, _) = resolve_roots(PathClass::Tmp, &[tmp.display().to_string()], &bases, None);
         assert_eq!(roots, vec![tmp]);
+    }
+
+    #[tokio::test]
+    async fn a_pinned_run_evicts_only_its_unchanged_pins() {
+        let (_d, base) = tmp_base();
+        let target = target_with_profiles(&base);
+        let c = cfg(
+            &base,
+            PathClass::CargoTarget,
+            0,
+            vec![target.display().to_string()],
+        );
+        let (state_dir, leases) = own_store();
+        let state = EnforceState {
+            lock_dir: state_dir.path().to_path_buf(),
+            leases,
+        };
+        let mut pins = Pins::new();
+        let path = |n: &str| target.join(n).display().to_string();
+        pins.insert(path("release"), (PathClass::CargoTarget, 1_000));
+        pins.insert(path("debug"), (PathClass::CargoTarget, 2_999));
+        pins.insert(path("gone"), (PathClass::CargoTarget, 1));
+        let out = enforce_scoped(c, None, false, state, Some(pins))
+            .await
+            .unwrap();
+        let outcome = |n: &str| {
+            out.evictions
+                .iter()
+                .find(|e| e.path == path(n))
+                .map(|e| e.outcome)
+        };
+        assert_eq!(outcome("release"), Some(EvictionOutcome::Deleted));
+        assert_eq!(outcome("debug"), Some(EvictionOutcome::SkippedUnsafe));
+        assert_eq!(outcome("gone"), Some(EvictionOutcome::SkippedUnsafe));
+        assert_eq!(outcome("prepush"), None);
+        assert!(!target.join("release").exists());
+        assert!(target.join("debug").exists());
+        assert!(target.join("prepush").exists());
     }
 
     #[test]
