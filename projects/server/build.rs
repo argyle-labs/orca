@@ -5,7 +5,7 @@ fn main() {
     let manifest = env!("CARGO_MANIFEST_DIR");
 
     let release_build = !cfg!(debug_assertions);
-    let pinned = pinned_release_version();
+    let pinned = build_env::release_version();
     let version = pinned
         .clone()
         .unwrap_or_else(|| resolve_version(release_build, &repo_root(manifest)));
@@ -15,7 +15,7 @@ fn main() {
     }
 
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-env-changed=ORCA_RELEASE_VERSION");
+    println!("cargo:rerun-if-env-changed={}", build_env::RELEASE_VERSION);
 }
 
 fn repo_root(manifest: &str) -> PathBuf {
@@ -54,12 +54,6 @@ fn watch_git_head(repo: &Path) {
     for path in watched.iter().filter(|p| p.exists()) {
         println!("cargo:rerun-if-changed={}", path.display());
     }
-}
-
-fn pinned_release_version() -> Option<String> {
-    option_env!("ORCA_RELEASE_VERSION")
-        .filter(|v| !v.trim().is_empty())
-        .map(|v| v.trim().trim_start_matches('v').to_owned())
 }
 
 fn head_commit(repo: &Path) -> Option<String> {

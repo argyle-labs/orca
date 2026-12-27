@@ -1,0 +1,13 @@
+[package]
+name = "orca-build-env"
+version.workspace = true
+publish = ["gitea"]
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "build_env"
+path = "src/lib.rs"
+
+[lints]
+workspace = true
