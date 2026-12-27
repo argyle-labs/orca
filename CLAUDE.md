@@ -4,6 +4,8 @@ Load the `FRONTEND` config doc for frontend conventions via the `config_detail` 
 
 Working directory: `~/code/argyle-labs/orca`. Parallel work uses in-repo worktrees at `.worktrees/<branch>` (git-ignored) with `git config --worktree core.hooksPath $PWD/.githooks`; remove the worktree and delete its branch when done.
 
+The pre-push hook is a fast subset (fmt and the cheap repo checks, the clippy ratchet for changed crates and their dependents, nextest for changed crates plus direct dependents only, in `target/prepush-gate`). The full suite runs once in PR CI; `make ci-local` runs it locally. See [CONTRIBUTING.md](CONTRIBUTING.md#before-you-open-a-pr).
+
 MCP server: `orca` (HTTP, served by the daemon at `/api/mcp`; port in `~/.orca/http.port`).
 
 ## Rust style rules

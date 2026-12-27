@@ -1,4 +1,4 @@
-.PHONY: build install install-hooks deploy dev run watch watch-server watch-test clean prune docker-usage docker-prune docker-clean check release rc promote audit lint lint-no-compile dup-check format format-check test test-changed coverage coverage-html coverage-touched coverage-badge coverage-badge-check cache-stats daemon-install daemon-uninstall kill-dev migrate up down init doctor unraid-install openapi \
+.PHONY: build install install-hooks deploy dev run watch watch-server watch-test clean prune docker-usage docker-prune docker-clean check release rc promote audit lint lint-no-compile dup-check format format-check test test-changed ci-local coverage coverage-html coverage-touched coverage-badge coverage-badge-check cache-stats daemon-install daemon-uninstall kill-dev migrate up down init doctor unraid-install openapi \
   ci release-build release-build-host release-sdk-ts release-sdk-kotlin release-checksums release-stage release-publish release-clean
 
 INSTALL_PATH := $(HOME)/.local/bin/orca
@@ -270,6 +270,8 @@ coverage-badge-check:
 test-changed:
 	@bash scripts/test-changed.sh $(ARGS)
 
+ci-local: format-check lint test coverage
+
 BUMP ?= patch
 RC_OR_PROMOTE := $(filter rc promote,$(MAKECMDGOALS))
 
@@ -298,7 +300,7 @@ NODE_VERSION := $(shell cat .nvmrc | tr -d '[:space:]')
 install-hooks:
 	git config core.hooksPath .githooks
 	@chmod +x .githooks/pre-commit .githooks/pre-push 2>/dev/null || true
-	@echo "git hooks → .githooks (pre-commit auto-formats, pre-push runs full checks)"
+	@echo "git hooks → .githooks (pre-commit auto-formats, pre-push runs the fast subset; CI runs the full suite)"
 
 install: install-hooks
 	@echo "→ rust $(RUST_VERSION)..."

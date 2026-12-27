@@ -1,0 +1,73 @@
+---
+name: Mirror to GitHub
+run-name: Mirror ${{ inputs.version }} to GitHub
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Published tag to mirror: vX.Y.Z-rc.N or vX.Y.Z'
+        type: string
+        required: true
+
+concurrency:
+  group: ${{ github.repository }}-mirror-github-${{ inputs.version }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.version }}
+
+jobs:
+  mirror-github:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate version
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] || { echo "::error::invalid version '$TAG'"; exit 1; }
+      - name: Fetch release assets
+        id: rel
+        shell: bash
+        env:
+          GITEA_TOKEN: ${{ secrets.ORCA_RELEASE_TOKEN }}
+          API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          rel="$(curl -fsS -H "Authorization: token $GITEA_TOKEN" "$API/releases/tags/$TAG")"
+          mkdir -p release-assets
+          jq -r '.assets[] | [.name, .browser_download_url] | @tsv' <<<"$rel" |
+            while IFS=$'\t' read -r name url; do
+              curl -fsSL -H "Authorization: token $GITEA_TOKEN" -o "release-assets/$name" "$url"
+            done
+          {
+            echo "name=$(jq -r .name <<<"$rel")"
+            echo "prerelease=$(jq -r .prerelease <<<"$rel")"
+            delim="BODY_$(openssl rand -hex 16)"
+            echo "body<<$delim"
+            jq -r '.body // ""' <<<"$rel"
+            echo "$delim"
+          } >> "$GITHUB_OUTPUT"
+      - name: Mirror to GitHub
+        uses: argyle-labs/.github/.github/actions/mirror-github@main
+        with:
+          github-token: ${{ secrets.GH_RELEASE_TOKEN }}
+          gitea-token: ${{ secrets.ORCA_RELEASE_TOKEN }}
+          tag: ${{ env.TAG }}
+          name: ${{ steps.rel.outputs.name }}
+          body: ${{ steps.rel.outputs.body }}
+          prerelease: ${{ steps.rel.outputs.prerelease }}
+          assets-dir: release-assets
+      - name: Report mirror failure
+        if: failure()
+        shell: bash
+        env:
+          GITEA_TOKEN: ${{ secrets.ORCA_RELEASE_TOKEN }}
+          API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          jq -n --arg tag "$TAG" --arg url "$RUN_URL" \
+            '{title: "GitHub mirror failed for \($tag)", body: "The GitHub mirror run failed: \($url)"}' |
+            curl -fsS -X POST -H "Authorization: token $GITEA_TOKEN" -H 'Content-Type: application/json' \
+              --data @- "$API/issues"
