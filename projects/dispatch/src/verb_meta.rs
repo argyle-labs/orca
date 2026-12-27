@@ -6,24 +6,25 @@
 use contract::Risk;
 use plugin_abi::{ToolFlag, ToolRole};
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Map, Value};
 use tool_registry::ErasedTool;
 
 use crate::tool_roles::PluginToolPolicy;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[schemars(
+#[derive::orca_struct(
+    copy,
+    eq,
     description = "How a verb is gated and what it does, as core enforces it. Every operation in the spec carries these as `x-orca-*` extensions and every catalog entry carries them as fields."
 )]
+#[orca(deny_unknown)]
 pub struct VerbMeta {
-    #[schemars(description = "The least role a caller needs. Higher roles satisfy lower ones.")]
+    #[orca(description = "The least role a caller needs. Higher roles satisfy lower ones.")]
     pub role: ToolRole,
     pub risk: Risk,
-    #[schemars(description = "The caller must hold a verified second factor.")]
+    #[orca(description = "The caller must hold a verified second factor.")]
     pub second_factor: bool,
-    #[schemars(
+    #[orca(
         description = "The verb reads or writes secret material, so its inputs and output must never be echoed or logged."
     )]
     pub sensitive: bool,
@@ -31,25 +32,23 @@ pub struct VerbMeta {
     pub scope: TargetScope,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(copy, eq)]
 pub enum VerbEffect {
-    #[schemars(description = "The verb only reads.")]
+    #[orca(description = "The verb only reads.")]
     Reads,
-    #[schemars(
+    #[orca(
         description = "The verb changes state. A mutating verb answers `dryRun: true` with what it would do."
     )]
     Mutates,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(copy, eq)]
 pub enum TargetScope {
-    #[schemars(
+    #[orca(
         description = "The verb runs on any system: name it with `systemId` or `X-Orca-Peer`, or omit both to run it here."
     )]
     AnySystem,
-    #[schemars(description = "The verb runs only on the system that receives the call.")]
+    #[orca(description = "The verb runs only on the system that receives the call.")]
     LocalOnly,
 }
 

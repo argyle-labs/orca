@@ -1,10 +1,9 @@
 use anyhow::{Context, Result, anyhow};
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use utils::json::GraphqlValue;
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[schemars(
+#[derive::orca_struct(
+    snake,
     description = "`body` is opaque — GraphQL response shapes vary per query and are not owned by orca."
 )]
 pub struct GraphqlProxyResult {

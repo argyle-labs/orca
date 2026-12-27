@@ -6,13 +6,10 @@ use plugin_toolkit::deploy_target::{
 use plugin_toolkit::service::{
     self, BackupArtifact, Route, Routes, ServiceProvider, ServiceStatus, parse_runtime,
 };
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct ServiceListArgs {
     #[arg(long)]
     #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
@@ -24,15 +21,15 @@ pub struct ServiceListArgs {
     pub cursor: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct ServiceListOutput {
     pub providers: Vec<ServiceProvider>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Opaque cursor for the next page, or absent on the last page.")]
+    #[orca(
+        skip_if_none,
+        description = "Opaque cursor for the next page, or absent on the last page."
+    )]
     pub next_cursor: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Total providers across all pages.")]
+    #[orca(skip_if_none, description = "Total providers across all pages.")]
     pub total: Option<u64>,
 }
 
@@ -57,9 +54,8 @@ fn service_list(args: ServiceListArgs, _ctx: &contract::ToolCtx) -> ServiceListO
     }
 }
 
-#[derive::orca_struct(args)]
-#[derive(Clone)]
-#[serde(rename_all = "camelCase", default)]
+#[derive::orca_struct(args, no_debug)]
+#[orca(default)]
 pub struct EndpointArgs {
     #[arg(long)]
     #[orca(description = "Service provider name, e.g. `audiobookshelf`.")]
@@ -161,9 +157,8 @@ fn backend_for(name: &str) -> anyhow::Result<Arc<dyn service::ServiceBackend>> {
     service::backend(name).ok_or_else(|| anyhow::anyhow!("no service backend named `{name}`"))
 }
 
-#[derive::orca_struct(args)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(args, copy, eq)]
+#[orca(rename_all = "snake_case")]
 #[orca(description = "The `service.create` action.")]
 pub enum ServiceCreateAction {
     #[orca(description = "Build the backend's `WorkloadSpec` and place it on a deploy target.")]
@@ -172,9 +167,8 @@ pub enum ServiceCreateAction {
     Backup,
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct ServiceCreateArgs {
     #[arg(long, value_enum)]
     #[orca(description = "Which create action to run: `deploy` or `backup`.")]
@@ -339,15 +333,17 @@ fn select_deploy_target(
     }
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct BackupOutput {
     pub artifact: BackupArtifact,
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(untagged)]
-#[schemars(description = "Untagged so each variant serializes as its bare payload.")]
+#[derive::orca_struct(
+    snake,
+    no_clone,
+    description = "Untagged so each variant serializes as its bare payload."
+)]
+#[orca(untagged)]
 pub enum ServiceCreateOutput {
     Deploy(DeployOutcome),
     Backup(BackupOutput),
@@ -436,13 +432,11 @@ async fn service_create(
     .await
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Clone, Copy, Debug)]
+#[derive::orca_struct(args, copy)]
+#[orca(default)]
 pub struct DeployListArgs {}
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct DeployTargetRow {
     pub id: utils::id::Id,
     pub host: String,
@@ -453,8 +447,7 @@ pub struct DeployTargetRow {
     pub data_roots: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct DeployListOutput {
     pub targets: Vec<DeployTargetRow>,
 }
@@ -485,9 +478,8 @@ fn deploy_list(_args: DeployListArgs, _ctx: &contract::ToolCtx) -> DeployListOut
     DeployListOutput { targets }
 }
 
-#[derive::orca_struct(args)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(args, copy, eq)]
+#[orca(rename_all = "snake_case")]
 #[orca(description = "The `service.update` action.")]
 pub enum ServiceUpdateAction {
     #[orca(description = "Apply service-specific configuration to an instance idempotently.")]
@@ -496,9 +488,8 @@ pub enum ServiceUpdateAction {
     Restore,
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct ServiceUpdateArgs {
     #[arg(long, value_enum)]
     #[orca(description = "Which update action to run: `configure` or `restore`.")]
@@ -506,7 +497,7 @@ pub struct ServiceUpdateArgs {
     #[command(flatten)]
     pub endpoint: EndpointArgs,
     #[arg(long, default_value = "{}")]
-    #[serde(default)]
+    #[orca(default)]
     #[orca(
         description = "`configure`: service-specific configuration payload (JSON the backend interprets). Defaults to `{}`."
     )]
@@ -516,8 +507,7 @@ pub struct ServiceUpdateArgs {
     pub from: Option<String>,
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(copy)]
 pub struct OkOutput {
     pub ok: bool,
 }
@@ -575,9 +565,7 @@ async fn service_update(
     .await
 }
 
-#[derive::orca_struct(args)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, copy, eq, default)]
 #[orca(
     description = "Which facet `service.detail` reports. `status` (health/diagnostics) is the first; more views fold in here as the enum grows."
 )]
@@ -586,12 +574,11 @@ pub enum ServiceDetailView {
     Status,
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct ServiceDetailArgs {
     #[arg(long, value_enum, default_value = "status")]
-    #[serde(default)]
+    #[orca(default)]
     #[orca(description = "Which facet to report. Defaults to `status`.")]
     pub view: ServiceDetailView,
     #[command(flatten)]
@@ -622,8 +609,8 @@ async fn service_detail(
 
 const HEALTH_PROBE_DEFAULT_MS: u64 = 1000;
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
+#[derive::orca_struct(args, no_clone, no_debug)]
+#[orca(default)]
 pub struct ServiceHealthArgs {
     #[arg(long)]
     #[orca(
@@ -664,32 +651,38 @@ impl std::fmt::Debug for ServiceHealthArgs {
     }
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "One backend's projected health in the fleet aggregate.")]
+#[derive::orca_struct(
+    no_clone,
+    description = "One backend's projected health in the fleet aggregate."
+)]
 pub struct ServiceHealthRow {
     pub provider: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        skip_if_none,
         description = "Which registered instance this row reports on. `None` when the provider has no registered instance — the row is then a statement about the REGISTRY, not about the software's health (#615)."
     )]
     pub instance: Option<String>,
     pub health: contract::health::Health,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub detail: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schemars(description = "What this row needs, and the fixes.")]
+    #[orca(
+        default,
+        skip_if = "Vec::is_empty",
+        description = "What this row needs, and the fixes."
+    )]
     pub remedies: Vec<contract::Remedy>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct ServiceHealthOutput {
-    #[serde(default)]
-    #[schemars(description = "One row per probed backend, sorted by provider name.")]
+    #[orca(
+        default,
+        description = "One row per probed backend, sorted by provider name."
+    )]
     pub services: Vec<ServiceHealthRow>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schemars(
+    #[orca(
+        default,
+        skip_if = "Vec::is_empty",
         description = "Per-backend probe failures (timeouts, transport errors). Recorded, not fatal — a failing backend still appears in `services` as `unknown`."
     )]
     pub errors: Vec<String>,

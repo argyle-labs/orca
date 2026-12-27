@@ -1,16 +1,13 @@
 use derive_tool::orca_tool;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive::orca_struct(snake, no_clone)]
 pub struct SpecDetailReport {
-    #[schemars(description = "Orca's own OpenAPI JSON document, pretty-printed.")]
+    #[orca(description = "Orca's own OpenAPI JSON document, pretty-printed.")]
     pub spec: String,
 }
 
-#[derive::orca_struct(args)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, copy, eq, default)]
 #[orca(
     description = "Which spec surface `spec.detail` reports. `openapi` (default) dumps orca's own OpenAPI JSON; `graphql` parses a registered `<repo>.graphql` SDL."
 )]
@@ -20,23 +17,25 @@ pub enum SpecDetailFormat {
     Graphql,
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct SpecDetailArgs {
     #[arg(long, value_enum, default_value = "openapi")]
-    #[serde(default)]
+    #[orca(default)]
     #[orca(description = "Which spec surface to report. Defaults to `openapi`.")]
     pub format: SpecDetailFormat,
     #[arg(long)]
-    #[serde(default)]
+    #[orca(default)]
     #[orca(description = "`format=graphql`: the repo whose `<repo>.graphql` schema to parse.")]
     pub repo: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(untagged)]
-#[schemars(description = "`spec.detail` payload — one variant per `format`.")]
+#[derive::orca_struct(
+    snake,
+    no_clone,
+    description = "`spec.detail` payload — one variant per `format`."
+)]
+#[orca(untagged)]
 pub enum SpecDetailOutput {
     Openapi(SpecDetailReport),
     Graphql(spec::GraphQlInfoData),

@@ -2,8 +2,6 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use anyhow::{Result, bail};
 use derive_tool::orca_tool;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
 pub const TRUSTED_PROXIES_SETTING: &str = "web.trusted_proxies";
 
@@ -225,15 +223,14 @@ pub fn client_ip<'a>(
     proxied
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug, Clone, Copy)]
+#[derive::orca_struct(args, copy, snake, no_default)]
 pub struct TrustedProxiesDetailArgs {}
 
 #[derive::snake_aliases]
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, no_clone, no_default)]
 pub struct TrustedProxiesUpdateArgs {
     #[arg(long)]
-    #[schemars(
+    #[orca(
         description = "Comma-separated proxy addresses or CIDR ranges whose `X-Forwarded-For` is believed. Empty trusts no proxy."
     )]
     #[arg(
@@ -241,8 +238,8 @@ pub struct TrustedProxiesUpdateArgs {
     )]
     pub value: String,
     #[arg(long)]
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "Required when any entry lies outside private, loopback or link-local space. Recorded in the audit log."
     )]
     #[arg(
@@ -251,7 +248,7 @@ pub struct TrustedProxiesUpdateArgs {
     pub allow_public: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(snake, no_clone)]
 pub struct TrustedProxiesReport {
     pub value: String,
 }

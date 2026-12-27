@@ -10,13 +10,13 @@ name = "graphql"
 path = "src/lib.rs"
 
 [dependencies]
+derive = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 utils = { workspace = true }
 net = { workspace = true, optional = true }
 anyhow = { workspace = true }
-schemars = { workspace = true }
 graphql-parser = { workspace = true, optional = true }
 graphql_client = { workspace = true }
 utoipa = { workspace = true, optional = true }

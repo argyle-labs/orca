@@ -6,8 +6,6 @@ pub mod store;
 use anyhow::{Result, anyhow, bail};
 use contract::account::{AccountKind, CreateRequest, DeleteRequest, NonEmpty, UpdateRequest};
 use derive_tool::orca_tool;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use utils::id::Id;
 
 pub use rotate::{AccountRotateReport, AccountVerifyReport, Scrub};
@@ -73,9 +71,8 @@ async fn ensure_provider_serves(provider: &str, kind: AccountKind) -> Result<()>
 }
 
 #[derive::snake_aliases]
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct AccountListArgs {
     #[arg(long)]
     pub unit_id: Option<Id>,
@@ -90,26 +87,25 @@ pub struct AccountListArgs {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct AccountListOutput {
     pub accounts: Vec<Account>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub next_cursor: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub total: Option<u64>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(args, snake, no_clone, no_default)]
 pub struct AccountIdArgs {
     pub id: Id,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(args, snake, no_clone, no_default)]
 pub struct AccountRotateArgs {
     pub id: Id,
     #[arg(skip)]
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[orca(default, skip_if = "std::ops::Not::not")]
     pub preview: bool,
 }
 
@@ -118,8 +114,7 @@ const fn neutralize_rotate(args: &mut AccountRotateArgs) {
 }
 
 #[derive::snake_aliases]
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, no_clone, no_default)]
 pub struct AccountCreateArgs {
     #[arg(long)]
     pub unit_id: Id,
@@ -132,43 +127,44 @@ pub struct AccountCreateArgs {
     #[arg(long)]
     pub secret_ref: String,
     #[arg(long = "role", action = clap::ArgAction::Append)]
-    #[serde(default)]
+    #[orca(default)]
     pub roles: Vec<String>,
     #[arg(long)]
-    #[serde(default)]
+    #[orca(default)]
     pub managed: bool,
     #[arg(long = "tag", action = clap::ArgAction::Append)]
-    #[serde(default)]
+    #[orca(default)]
     pub tags: Vec<String>,
     #[arg(long)]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "The orca user this app login belongs to. Owning it is the authority to reveal or rotate it through `account.credential.*`. Only an `app_user` account can have an owner."
     )]
     pub owner_user_id: Option<Id>,
 }
 
 #[derive::snake_aliases]
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, no_clone, no_default)]
 pub struct AccountUpdateArgs {
     pub id: Id,
     #[arg(long = "role", action = clap::ArgAction::Append)]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub roles: Option<Vec<String>>,
     #[arg(long)]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub enabled: Option<bool>,
     #[arg(long = "tag", action = clap::ArgAction::Append)]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub tags: Option<Vec<String>>,
     #[arg(long)]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Hand this app login to another orca user.")]
+    #[orca(optional, description = "Hand this app login to another orca user.")]
     pub owner_user_id: Option<Id>,
     #[arg(long)]
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[schemars(description = "Take this app login away from its owner.")]
+    #[orca(
+        default,
+        skip_if = "std::ops::Not::not",
+        description = "Take this app login away from its owner."
+    )]
     pub clear_owner: bool,
 }
 
@@ -186,8 +182,7 @@ fn ensure_owner_allowed(kind: AccountKind, owner: &Id) -> Result<()> {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct AccountDeleteOutput {
     pub deleted: bool,
     pub secret_ref: String,
@@ -195,8 +190,7 @@ pub struct AccountDeleteOutput {
 }
 
 #[derive::snake_aliases]
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, no_clone, no_default)]
 pub struct AccountHolderArgs {
     #[arg(long)]
     pub account_id: Id,
@@ -209,24 +203,23 @@ pub struct AccountHolderArgs {
 }
 
 #[derive::snake_aliases]
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, no_clone, no_default)]
 pub struct AccountHolderListArgs {
     #[arg(long)]
     pub account_id: Id,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(snake, no_clone)]
 pub struct AccountHolderListOutput {
     pub holders: Vec<AccountHolder>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy)]
+#[derive::orca_struct(copy, snake)]
 pub struct AccountHolderDeleteOutput {
     pub deleted: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(snake, no_clone)]
 pub struct AccountRotationListOutput {
     pub rotations: Vec<Rotation>,
 }

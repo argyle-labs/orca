@@ -1,30 +1,25 @@
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-
 use anyhow::{anyhow, bail};
 use derive_tool::orca_tool;
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct]
 pub struct SecretEntry {
     pub name: String,
-    #[schemars(
+    #[orca(
         description = "Backend kind. `\"inline\"` stores the value in the encrypted DB; any other kind (e.g. `\"onepassword\"`, `\"bitwarden\"`, `\"vault\"`) is resolved at read time by the matching registered `secrets_backend` plugin."
     )]
     pub backend: String,
-    #[schemars(
+    #[orca(
         description = "Backend-specific reference (e.g. `op://Personal/orca-gh/token`). Empty for inline."
     )]
     pub ref_path: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub description: Option<String>,
     pub updated_at: String,
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct SecretListArgs {
     #[arg(long)]
     #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
@@ -37,24 +32,24 @@ pub struct SecretListArgs {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct SecretListReport {
     pub secrets: Vec<SecretEntry>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Opaque cursor for the next page, or absent on the last page.")]
+    #[orca(
+        skip_if_none,
+        description = "Opaque cursor for the next page, or absent on the last page."
+    )]
     pub next_cursor: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Total rows across all pages.")]
+    #[orca(skip_if_none, description = "Total rows across all pages.")]
     pub total: Option<u64>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(args, snake, no_clone, no_default)]
 pub struct SecretGetArgs {
     pub name: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive::orca_struct(snake, no_clone, no_debug)]
 pub struct SecretGetReport {
     pub name: String,
     pub backend: String,
@@ -73,42 +68,44 @@ impl std::fmt::Debug for SecretGetReport {
 }
 
 #[derive::snake_aliases]
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, no_clone, no_debug, no_default)]
 pub struct SecretWriteArgs {
     pub name: String,
-    #[serde(default = "default_inline")]
+    #[orca(
+        default = "default_inline",
+        description = "Backend kind. Defaults to \"inline\"."
+    )]
     #[arg(long, default_value = "inline")]
-    #[schemars(description = "Backend kind. Defaults to \"inline\".")]
     #[arg(help = "Backend kind. Defaults to \"inline\".")]
     pub backend: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[arg(long)]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Required for `inline`. Ignored for external backends (which use `ref_path`)."
     )]
+    #[arg(long)]
     #[arg(help = "Required for `inline`. Ignored for external backends (which use `ref_path`).")]
     #[schemars(extend("x-orca-secret" = true))]
     pub value: Option<String>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[arg(long)]
-    #[schemars(
+    #[orca(
+        default,
+        skip_if = "std::ops::Not::not",
         description = "CLI only: read the value from stdin instead of `--value`, so the secret never lands in `argv` where any local process can read it via `ps`. Consumed into `value` in the calling process (see the manual CliOp at the bottom of this file) and never serialized, so REST/MCP — which have no stdin — can't be asked to honour it."
     )]
+    #[arg(long)]
     #[arg(
         help = "CLI only: read the value from stdin instead of `--value`, so the secret never lands in `argv` where any local process can read it via `ps`. Consumed into `value` in the calling process (see the manual CliOp at the bottom of this file) and never serialized, so REST/MCP — which have no stdin — can't be asked to honour it."
     )]
     pub value_stdin: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[arg(long)]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Required for external backends (e.g. `op://Personal/orca-gh/token`). Ignored for inline."
     )]
+    #[arg(long)]
     #[arg(
         help = "Required for external backends (e.g. `op://Personal/orca-gh/token`). Ignored for inline."
     )]
     pub ref_path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     #[arg(long)]
     pub description: Option<String>,
 }
@@ -130,7 +127,7 @@ fn default_inline() -> String {
     "inline".into()
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(snake, no_clone)]
 pub struct SecretMutationReport {
     pub name: String,
     pub backend: String,
@@ -138,17 +135,19 @@ pub struct SecretMutationReport {
 }
 
 #[derive::snake_aliases]
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, no_clone, no_debug, no_default)]
 pub struct SecretPutArgs {
     pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     #[arg(long)]
     #[schemars(extend("x-orca-secret" = true))]
     pub value: Option<String>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[orca(
+        default,
+        skip_if = "std::ops::Not::not",
+        description = "CLI only: read the value from stdin instead of `--value`."
+    )]
     #[arg(long)]
-    #[schemars(description = "CLI only: read the value from stdin instead of `--value`.")]
     #[arg(help = "CLI only: read the value from stdin instead of `--value`")]
     pub value_stdin: bool,
 }
@@ -163,71 +162,68 @@ impl std::fmt::Debug for SecretPutArgs {
     }
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(args, snake, no_clone, no_default)]
 pub struct SecretRestoreArgs {
     pub name: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(snake, no_clone)]
 pub struct SecretValueChangeReport {
     pub name: String,
     pub backend: String,
 }
 
-#[derive::orca_struct(args)]
-#[derive(Debug, Clone, Copy)]
+#[derive::orca_struct(args, copy, snake)]
 pub struct SecretBackendListArgs {}
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(snake, no_clone)]
 pub struct SecretBackendEntry {
     pub backend: String,
     pub capabilities: contract::secrets_backend::BackendCapabilities,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(snake, no_clone)]
 pub struct SecretBackendListReport {
     pub backends: Vec<SecretBackendEntry>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(args, snake, no_clone, no_default)]
 pub struct SecretDeleteArgs {
     pub name: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(snake, no_clone)]
 pub struct SecretDeleteReport {
     pub name: String,
     pub removed: bool,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(args, snake, no_clone, no_default)]
 pub struct SecretGrantArgs {
-    #[schemars(description = "Plugin id that may read the secret.")]
+    #[orca(description = "Plugin id that may read the secret.")]
     #[arg(help = "Plugin id that may read the secret")]
     pub holder: String,
-    #[schemars(description = "Name of an existing secret outside the holder's namespace.")]
+    #[orca(description = "Name of an existing secret outside the holder's namespace.")]
     #[arg(help = "Name of an existing secret outside the holder's namespace")]
     pub name: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(snake, no_clone)]
 pub struct SecretGrantReport {
     pub holder: String,
     pub name: String,
     pub changed: bool,
 }
 
-#[derive::orca_struct(args)]
-#[serde(default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, snake, no_clone)]
+#[orca(default)]
 pub struct SecretGrantListArgs {
     #[arg(long)]
     pub holder: Option<String>,
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct SecretGrantEntry {
     pub holder: String,
     pub secret_name: String,
@@ -235,7 +231,7 @@ pub struct SecretGrantEntry {
     pub created_at: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(snake, no_clone)]
 pub struct SecretGrantListReport {
     pub grants: Vec<SecretGrantEntry>,
 }

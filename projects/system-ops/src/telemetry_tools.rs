@@ -1,43 +1,35 @@
 use derive_tool::orca_tool;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
 use system::system_id::SystemId;
 use system::system_info_types::SystemInfoReport;
 
 #[derive::snake_aliases]
-#[derive(Debug, Serialize, Deserialize, JsonSchema, Clone)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct]
 pub struct TelemetrySnapshotRow {
-    #[schemars(description = "The id of the system that recorded this snapshot.")]
+    #[orca(description = "The id of the system that recorded this snapshot.")]
     pub system_id: String,
     pub snapshot_at_unix: i64,
     pub received_at_unix: i64,
-    #[schemars(
+    #[orca(
         description = "Always `\"local\"`: every row is read from the recording system's storage."
     )]
     pub source: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Decoded snapshot. Absent if the stored payload couldn't be parsed (typically: a schema mismatch after an upgrade)."
     )]
     pub system: Option<SystemInfoReport>,
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(transparent)]
+#[derive::orca_struct(snake, no_clone)]
+#[orca(transparent)]
 pub struct TelemetrySnapshots(pub Vec<TelemetrySnapshotRow>);
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct SystemTelemetryListArgs {
-    #[serde(
-        default,
-        alias = "peer_id",
-        deserialize_with = "refuse_peer_id",
-        skip_serializing
-    )]
+    #[orca(default, alias = "peer_id")]
+    #[serde(deserialize_with = "refuse_peer_id", skip_serializing)]
     #[schemars(skip)]
     #[arg(skip)]
     #[orca(

@@ -1,51 +1,54 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock, RwLock};
 
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub use utils::BoxFuture;
 pub use utils::route::{Route, Routes};
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[schemars(
+#[derive::orca_struct(
+    eq,
+    default,
+    snake,
     description = "What a route is realized *toward* — the concrete destination a realizer points the name/address at. Kept small and generic; each realizer reads only the fields its facet needs (a DNS realizer uses `host`; a reverse proxy uses `host`+`port`+`scheme`)."
 )]
 pub struct RealizeTarget {
-    #[schemars(
+    #[orca(
         description = "Destination host/IP the name or route resolves/forwards to (the A-record value a DNS realizer writes, the upstream a reverse proxy forwards to)."
     )]
     pub host: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Destination port, when relevant (a reverse-proxy upstream). `None` = the realizer's own default."
     )]
     pub port: Option<u16>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Upstream scheme for a reverse proxy (`http`/`https`). `None` = realizer default. Irrelevant to pure-DNS realizers."
     )]
     pub scheme: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[schemars(
+#[derive::orca_struct(
+    eq,
+    snake,
     description = "One realizer's result within a [`register`]/[`withdraw`] fan-out. A single provider's failure is reported here, not fatal to the pass (contrast [`RouteError::Unavailable`], which is a whole-call refusal)."
 )]
 pub struct RealizeOutcome {
     pub provider: String,
     pub ok: bool,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[orca(default, skip_if = "String::is_empty")]
     pub detail: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[schemars(
+#[derive::orca_struct(
+    eq,
+    default,
+    snake,
     description = "The route kinds realizable *right now*, each mapped to the providers backing it — derived live from the registry. A caller reads this to know which registration capabilities are active before calling [`register`]. An empty `kinds` map means nothing can be realized (no realizer is registered)."
 )]
 pub struct RouteCapabilities {
-    #[schemars(
+    #[orca(
         description = "`kind` (`\"fqdn\"`, `\"lan_v4\"`, …) → sorted provider names that realize it."
     )]
     pub kinds: BTreeMap<String, Vec<String>>,

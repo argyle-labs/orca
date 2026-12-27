@@ -1,7 +1,5 @@
 use anyhow::Result;
 use derive_tool::orca_tool;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Init {
@@ -12,14 +10,17 @@ pub enum Init {
     Unknown,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
-#[schemars(description = "One service the init system considers broken.")]
+#[derive::orca_struct(
+    eq,
+    snake,
+    description = "One service the init system considers broken."
+)]
 pub struct BrokenService {
-    #[schemars(
+    #[orca(
         description = "Service name as the init system spells it — what a repair must pass back."
     )]
     pub name: String,
-    #[schemars(description = "What the init system said, verbatim enough to act on.")]
+    #[orca(description = "What the init system said, verbatim enough to act on.")]
     pub detail: String,
 }
 
@@ -169,26 +170,23 @@ fn run_step(argv: &[String]) -> Option<String> {
     }
 }
 
-#[derive(Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive::orca_struct(args, snake, no_clone, no_default)]
 pub struct ServiceRestartArgs {
     #[arg(long)]
-    #[schemars(description = "Service name as the init system spells it (e.g. `act_runner`).")]
+    #[orca(description = "Service name as the init system spells it (e.g. `act_runner`).")]
     #[arg(help = "Service name as the init system spells it (e.g. `act_runner`).")]
     pub name: String,
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive::orca_struct(snake, no_clone)]
 pub struct ServiceRestartOutput {
     pub name: String,
-    #[schemars(description = "Service manager that ran the restart.")]
+    #[orca(description = "Service manager that ran the restart.")]
     pub init: String,
-    #[schemars(
-        description = "The commands actually run, in order — so the answer says what it did."
-    )]
+    #[orca(description = "The commands actually run, in order — so the answer says what it did.")]
     pub steps: Vec<String>,
     pub restarted: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Why not, when `restarted` is false.")]
+    #[orca(optional, description = "Why not, when `restarted` is false.")]
     pub error: Option<String>,
 }
 

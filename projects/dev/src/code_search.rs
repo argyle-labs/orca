@@ -8,8 +8,6 @@ use grep_regex::{RegexMatcher, RegexMatcherBuilder};
 use grep_searcher::{
     BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkContextKind, SinkMatch,
 };
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
 use crate::file_filter::{EntryFacts, EntryType, FileFilter, facts, facts_of};
 use crate::file_kind::{FileKind, KindMismatch, KindReport, detect};
@@ -25,9 +23,8 @@ const HEAP_LIMIT_BYTES: usize = 8 * 1024 * 1024;
 pub const DEFAULT_MAX_FILE_SIZE: u64 = 16 * 1024 * 1024;
 pub const MAX_FILE_SIZE_CEILING: u64 = 256 * 1024 * 1024;
 
-#[derive::orca_struct(args)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(args, copy, eq, default)]
+#[orca(rename_all = "snake_case")]
 #[orca(description = "How `pattern` is interpreted.")]
 pub enum PatternMode {
     #[default]
@@ -37,9 +34,8 @@ pub enum PatternMode {
     Regex,
 }
 
-#[derive::orca_struct(args)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(args, copy, eq, default)]
+#[orca(rename_all = "snake_case")]
 #[orca(description = "Case matching.")]
 pub enum CaseMode {
     #[default]
@@ -52,8 +48,7 @@ pub enum CaseMode {
 }
 
 #[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug, Clone)]
+#[orca(default)]
 pub struct CodeSearchArgs {
     #[orca(description = "Text or regex to find.")]
     pub pattern: String,
@@ -70,7 +65,7 @@ pub struct CodeSearchArgs {
     #[orca(description = "Skip files matching these globs (gitignore syntax).")]
     pub exclude: Vec<String>,
     #[command(flatten)]
-    #[serde(flatten)]
+    #[orca(flatten)]
     pub filter: FileFilter,
     #[arg(long)]
     #[orca(
@@ -84,31 +79,29 @@ pub struct CodeSearchArgs {
     #[orca(description = "Maximum matches to return (1-2000, default 200).")]
     pub max_results: Option<u32>,
     #[command(flatten)]
-    #[serde(flatten)]
+    #[orca(flatten)]
     pub roots: RootSelection,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct ContextLine {
     pub line: u64,
     pub text: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct CodeMatch {
     pub root: String,
-    #[schemars(description = "Path relative to the root, `/`-separated.")]
+    #[orca(description = "Path relative to the root, `/`-separated.")]
     pub path: String,
     pub line: u64,
-    #[schemars(description = "1-based byte column of the first match on the line.")]
+    #[orca(description = "1-based byte column of the first match on the line.")]
     pub column: u64,
     pub preview: String,
     pub before: Vec<ContextLine>,
     pub after: Vec<ContextLine>,
     pub kind: FileKind,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub kind_mismatch: Option<KindMismatch>,
 }
 

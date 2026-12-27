@@ -4,8 +4,6 @@ use std::path::{Path, PathBuf};
 
 use contract::plan::{ExecutionPlan, PlannedChange};
 use derive_tool::orca_tool;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use system::host::DiskTone;
 use system::policy_scope::{Scope, ScopeWrite, member_classes, trusted_by_name, writer_is_admin};
 
@@ -60,58 +58,57 @@ mod defaults {
 
 const NPM_CACHE: &str = "~/.npm/_cacache";
 
-#[derive::orca_struct(args)]
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", default)]
+#[derive::orca_struct(args, eq)]
+#[orca(default)]
 pub struct DiskGuardConfig {
     #[arg(long)]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     #[orca(description = "Warn when a volume has less than this percent free. Default 15.")]
     pub warn_free_pct: Option<u8>,
     #[arg(long)]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     #[orca(description = "Warn when a volume has less than this many GB free. Default 30.")]
     pub warn_free_gb: Option<u64>,
     #[arg(long)]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     #[orca(description = "Critical when a volume has less than this percent free. Default 5.")]
     pub crit_free_pct: Option<u8>,
     #[arg(long)]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     #[orca(description = "Critical when a volume has less than this many GB free. Default 10.")]
     pub crit_free_gb: Option<u64>,
     #[arg(long = "dev-root")]
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[orca(skip_if = "Vec::is_empty")]
     #[orca(
         description = "Directories searched for Rust `target/` dirs and git worktrees. Default `~/code`. Each must lie strictly inside the home directory."
     )]
     pub dev_roots: Vec<String>,
     #[arg(long)]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     #[orca(description = "A `target/` build untouched this many days is removable. Default 7.")]
     pub idle_days: Option<u64>,
     #[arg(long)]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     #[orca(
         description = "CI slot cache root. Default `~/Library/Caches/orca-ci` on macOS, `~/.cache/orca-ci` elsewhere."
     )]
     pub ci_cache: Option<String>,
     #[arg(long)]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     #[orca(
         description = "Size budget of the CI slot cache in GB; slots beyond it go oldest first. Default 40."
     )]
     pub ci_cache_budget_gb: Option<u64>,
     #[arg(long)]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     #[orca(description = "sccache directory. Default sccache's own per-OS location.")]
     pub sccache_dir: Option<String>,
     #[arg(long)]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     #[orca(description = "sccache is trimmed oldest first down to this many GB. Default 20.")]
     pub sccache_budget_gb: Option<u64>,
     #[arg(long)]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     #[orca(
         description = "Apply the safe cleanup classes on its own when a volume turns critical. Default false: the cleanup is offered and an operator approves it."
     )]
@@ -265,27 +262,25 @@ fn validate(cfg: &DiskGuardConfig, home: Option<&Path>) -> anyhow::Result<()> {
     Ok(())
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct DiskGuardConfigUpsertArgs {
     #[arg(long)]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     #[orca(
         description = "`fleet`, `class:<name>` or `member:<id>`; the most specific scope's row applies whole. Defaults to this member."
     )]
     pub scope: Option<String>,
     #[command(flatten)]
-    #[serde(flatten)]
+    #[orca(flatten)]
     pub config: DiskGuardConfig,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct DiskGuardConfigUpsertOutput {
     pub scope: String,
     pub config: DiskGuardConfig,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub warning: Option<String>,
 }
 
@@ -314,21 +309,9 @@ fn disk_guard_config_upsert(
     })
 }
 
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Hash,
-    Serialize,
-    Deserialize,
-    JsonSchema,
-    clap::ValueEnum,
-)]
-#[serde(rename_all = "kebab-case")]
+#[derive::orca_struct(copy, eq, hash)]
+#[derive(PartialOrd, Ord, clap::ValueEnum)]
+#[orca(rename_all = "kebab-case")]
 pub enum CleanupClass {
     RustTargets,
     CiCache,
@@ -377,8 +360,8 @@ impl CleanupClass {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
+#[derive::orca_struct(copy, eq)]
+#[orca(rename_all = "kebab-case")]
 pub enum ItemKind {
     BuildOutput,
     GoCache,
@@ -399,21 +382,21 @@ impl ItemKind {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "One removal a dry run pinned; executing re-checks it first.")]
+#[derive::orca_struct(
+    eq,
+    description = "One removal a dry run pinned; executing re-checks it first."
+)]
 pub struct PinnedItem {
     pub class: CleanupClass,
     pub kind: ItemKind,
     pub path: String,
     pub bytes: u64,
     pub last_used_unix: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub repo: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub branch: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "The worktree branch head the plan saw.")]
+    #[orca(optional, description = "The worktree branch head the plan saw.")]
     pub head: Option<String>,
     pub detail: String,
 }
@@ -422,18 +405,17 @@ fn parse_item(s: &str) -> Result<PinnedItem, String> {
     serde_json::from_str(s).map_err(|e| format!("invalid item JSON: {e}"))
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct DiskCleanupArgs {
     #[arg(long = "class", value_enum)]
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[orca(skip_if = "Vec::is_empty")]
     #[orca(
         description = "Which classes to plan; repeatable. Empty means every class except `worktrees`, which is planned only when named."
     )]
     pub classes: Vec<CleanupClass>,
     #[arg(long = "item", value_parser = parse_item)]
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[orca(skip_if = "Vec::is_empty")]
     #[orca(
         description = "The exact items a dry run pinned. The plan fills these in and `plan.apply` replays them; without items the verb only plans."
     )]
@@ -453,35 +435,32 @@ impl DiskCleanupArgs {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(copy, eq)]
 pub enum CleanupOutcome {
     Removed,
     Skipped,
     Failed,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct]
 pub struct CleanupItem {
     pub class: CleanupClass,
     pub path: String,
     pub bytes: u64,
     pub outcome: CleanupOutcome,
     pub freed_bytes: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub detail: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(default)]
 pub struct DiskCleanupReport {
     pub items: Vec<CleanupItem>,
     pub freed_bytes: u64,
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(untagged)]
+#[derive::orca_struct(snake, no_clone)]
+#[orca(untagged)]
 pub enum DiskCleanupOutput {
     Plan(Box<ExecutionPlan>),
     Report(DiskCleanupReport),

@@ -1,6 +1,3 @@
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-
 use derive_tool::orca_tool;
 
 fn run_migrate(
@@ -22,30 +19,28 @@ fn run_migrate(
     })
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive::orca_struct(copy, snake)]
 pub struct DbStatusReport {
-    #[schemars(
+    #[orca(
         description = "Highest applied migration version (YYYYMMDDHHMMSS timestamp, or 0 if only the apply_schema baseline has run)."
     )]
     pub current: i64,
-    #[schemars(description = "Total migrations compiled into this orca binary.")]
+    #[orca(description = "Total migrations compiled into this orca binary.")]
     pub total: u32,
-    #[schemars(description = "Pending migration count (total - applied).")]
+    #[orca(description = "Pending migration count (total - applied).")]
     pub pending: u32,
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive::orca_struct(snake, no_clone)]
 pub struct DbMigrateReport {
     pub before: i64,
     pub after: i64,
-    #[schemars(description = "Number of migrations applied (or rolled back) in this call.")]
+    #[orca(description = "Number of migrations applied (or rolled back) in this call.")]
     pub applied: u32,
     pub direction: String,
 }
 
-#[derive::orca_struct(args)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, copy, eq, default)]
 #[orca(
     description = "Which facet `db.detail` reports. `summary` (schema version + pending count) is the default; `stats` returns per-table storage cost."
 )]
@@ -55,19 +50,21 @@ pub enum DbDetailView {
     Stats,
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Clone, Copy, Debug)]
+#[derive::orca_struct(args, copy)]
+#[orca(default)]
 pub struct DbDetailArgs {
     #[arg(long, value_enum, default_value = "summary")]
-    #[serde(default)]
+    #[orca(default)]
     #[orca(description = "Which facet to report. Defaults to `summary`.")]
     pub view: DbDetailView,
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(untagged)]
-#[schemars(description = "`db.detail` payload — one variant per `view`.")]
+#[derive::orca_struct(
+    snake,
+    no_clone,
+    description = "`db.detail` payload — one variant per `view`."
+)]
+#[orca(untagged)]
 pub enum DbDetailOutput {
     Summary(DbStatusReport),
     Stats(DbStatsReport),
@@ -111,9 +108,8 @@ fn db_detail(args: DbDetailArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<DbD
     }
 }
 
-#[derive::orca_struct(args)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(args, copy, eq)]
+#[orca(rename_all = "snake_case")]
 #[orca(description = "The `db.update` action.")]
 pub enum DbUpdateAction {
     #[orca(description = "Apply all pending migrations.")]
@@ -128,33 +124,36 @@ pub enum DbUpdateAction {
     Compact,
 }
 
-#[derive(Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, no_clone, no_default)]
 pub struct DbUpdateArgs {
     #[arg(long, value_enum)]
-    #[schemars(description = "Which maintenance action to run.")]
+    #[orca(description = "Which maintenance action to run.")]
     #[arg(help = "Which maintenance action to run")]
     pub action: DbUpdateAction,
     #[arg(long)]
-    #[serde(default)]
-    #[schemars(description = "`sweep`: table to sweep (currently only `session_events`).")]
+    #[orca(
+        default,
+        description = "`sweep`: table to sweep (currently only `session_events`)."
+    )]
     #[arg(help = "`sweep`: table to sweep (currently only `session_events`)")]
     pub table: Option<String>,
     #[arg(long, default_value_t = 14)]
-    #[serde(default = "default_sweep_days")]
-    #[schemars(description = "`sweep`: delete rows older than this many days. Default 14.")]
+    #[orca(
+        default = "default_sweep_days",
+        description = "`sweep`: delete rows older than this many days. Default 14."
+    )]
     #[arg(help = "`sweep`: delete rows older than this many days. Default 14.")]
     pub days: u32,
     #[arg(long, default_value_t = false)]
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "`compact`: run an `incremental_vacuum(pages)` instead of a full VACUUM."
     )]
     #[arg(help = "`compact`: run an `incremental_vacuum(pages)` instead of a full VACUUM")]
     pub incremental: bool,
     #[arg(long, default_value_t = 4096)]
-    #[serde(default = "default_compact_pages")]
-    #[schemars(
+    #[orca(
+        default = "default_compact_pages",
         description = "`compact`: pages to reclaim when `incremental=true`. Ignored for full VACUUM."
     )]
     #[arg(help = "`compact`: pages to reclaim when `incremental=true`. Ignored for full VACUUM.")]
@@ -169,9 +168,12 @@ const fn default_compact_pages() -> u32 {
     4096
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(untagged)]
-#[schemars(description = "`db.update` payload — one variant per `action`.")]
+#[derive::orca_struct(
+    snake,
+    no_clone,
+    description = "`db.update` payload — one variant per `action`."
+)]
+#[orca(untagged)]
 pub enum DbUpdateOutput {
     Migrate(DbMigrateReport),
     Sweep(DbSweepReport),
@@ -253,33 +255,29 @@ fn db_compact(incremental: bool, pages: u32) -> anyhow::Result<DbCompactReport> 
     })
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct]
 pub struct TableStatRow {
     pub name: String,
     pub bytes: i64,
     pub rows: i64,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct DbStatsReport {
-    #[schemars(description = "Total bytes across all user tables (sum of `tables[].bytes`).")]
+    #[orca(description = "Total bytes across all user tables (sum of `tables[].bytes`).")]
     pub total_bytes: i64,
-    #[schemars(description = "Per-table storage cost, sorted largest-first.")]
+    #[orca(description = "Per-table storage cost, sorted largest-first.")]
     pub tables: Vec<TableStatRow>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct DbSweepReport {
     pub table: String,
     pub days: u32,
     pub rows_removed: u64,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct DbCompactReport {
     pub mode: String,
     pub bytes_before: i64,

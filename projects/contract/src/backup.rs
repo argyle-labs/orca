@@ -1,42 +1,44 @@
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[schemars(
+#[derive::orca_struct(
+    copy,
+    eq,
+    hash,
     description = "How a unit's minimal state is captured. A provider MAY compose several (e.g. a VM returns both [`BackupStrategy::Definition`] and [`BackupStrategy::Paths`])."
 )]
+#[orca(rename_all = "snake_case")]
 pub enum BackupStrategy {
-    #[schemars(
+    #[orca(
         description = "Archive the declared [`BackupSpec::include`] paths. The minimal default — correct for service hosts and stacks where state lives in known config directories and bulk data lives elsewhere (network storage)."
     )]
     Paths,
-    #[schemars(
+    #[orca(
         description = "Snapshot the whole rootfs. Correct ONLY when the rootfs *is* the state and is small (tiny containers); any bulk data must live on a separate mount that is excluded from the snapshot."
     )]
     Rootfs,
-    #[schemars(
+    #[orca(
         description = "The unit definition only (cores/mem/net/disk layout, compose file). Pairs with [`BackupStrategy::Paths`] for VMs — define the shell, archive the state."
     )]
     Definition,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[schemars(
+#[derive::orca_struct(
+    eq,
+    snake,
     description = "A unit kind's declaration of its minimal, restore-sufficient state.\n\nThe generalization of the `service` crate's `ServiceBackend::data_paths()` from the service domain to every managed unit."
 )]
 pub struct BackupSpec {
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "Paths (in the unit's own filesystem namespace) that constitute state. Empty is valid for a pure [`BackupStrategy::Definition`] / [`BackupStrategy::Rootfs`] unit."
     )]
     pub include: Vec<String>,
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "Sub-paths under `include` to exclude: caches, thumbnails, sockets, logs."
     )]
     pub exclude: Vec<String>,
-    #[schemars(description = "One or more strategies composed to capture this unit's state.")]
+    #[orca(description = "One or more strategies composed to capture this unit's state.")]
     pub strategies: Vec<BackupStrategy>,
 }
 
@@ -64,21 +66,23 @@ impl BackupSpec {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
+    hash,
+    default,
     description = "When a unit's scheduled backups run.\n\n`Cron` carries a full 5-field expression for anything the named cadences don't cover; the named variants map to a canonical cron via [`to_cron`]: `Hourly` at minute 0, `Daily`/`Weekly`/`Monthly` at 04:00, `Weekly` on Sunday, `Monthly` on the 1st. The clock is the schedule's resolved timezone ([`BackupPolicy::timezone`]).\n\n[`to_cron`]: BackupSchedule::to_cron"
 )]
+#[orca(rename_all = "snake_case")]
 pub enum BackupSchedule {
-    #[schemars(description = "No scheduled backups — on demand and pre-mutation only.")]
+    #[orca(description = "No scheduled backups — on demand and pre-mutation only.")]
     Manual,
     Hourly,
     Daily,
     #[default]
-    #[schemars(description = "The default cadence: Sunday at 04:00.")]
+    #[orca(description = "The default cadence: Sunday at 04:00.")]
     Weekly,
     Monthly,
-    #[schemars(description = "Full 5-field cron expression (e.g. `\"35 3 * * *\"`).")]
+    #[orca(description = "Full 5-field cron expression (e.g. `\"35 3 * * *\"`).")]
     Cron(String),
 }
 
@@ -99,26 +103,31 @@ impl BackupSchedule {
 
 pub const ONE_GIB: u64 = 1_073_741_824;
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, Copy)]
-#[schemars(
+#[derive::orca_struct(
+    copy,
+    eq,
+    hash,
+    snake,
     description = "How many backups to keep, mirroring the PBS / vzdump `prune-backups` model plus a total-size cap. Every field is independent; `None` means \"unbounded on this axis\". The count axes keep the newest that satisfy each; `max_total_bytes` then prunes oldest-first until the collection fits. At least one bound should be set or backups grow forever."
 )]
 pub struct Retention {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Keep the N most recent regardless of age (e.g. `keep_last = 5`).")]
+    #[orca(
+        optional,
+        description = "Keep the N most recent regardless of age (e.g. `keep_last = 5`)."
+    )]
     pub keep_last: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub keep_hourly: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub keep_daily: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub keep_weekly: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub keep_monthly: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub keep_yearly: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Cap on the total on-disk size of this collection; oldest backups are pruned until the sum fits."
     )]
     pub max_total_bytes: Option<u64>,
@@ -164,18 +173,21 @@ impl Retention {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[schemars(
+#[derive::orca_struct(
+    copy,
+    eq,
+    hash,
+    default,
     description = "Whether a mutating action must be preceded by a successful backup. Distinct from the *schedule* — this gates on-change protection, not the cadence.\n\nDefault [`BackupGate::Prompt`]: interactive callers are asked (default yes), non-interactive callers back up automatically. When a backup is taken, its failure ABORTS the mutation."
 )]
+#[orca(rename_all = "snake_case")]
 pub enum BackupGate {
     #[default]
-    #[schemars(description = "Ask interactively (default yes); auto-backup when non-interactive.")]
+    #[orca(description = "Ask interactively (default yes); auto-backup when non-interactive.")]
     Prompt,
-    #[schemars(description = "Always back up first, no opt-out.")]
+    #[orca(description = "Always back up first, no opt-out.")]
     Always,
-    #[schemars(description = "Never back up automatically (the caller takes responsibility).")]
+    #[orca(description = "Never back up automatically (the caller takes responsibility).")]
     Never,
 }
 
@@ -190,17 +202,18 @@ impl BackupGate {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[schemars(
+#[derive::orca_struct(
+    copy,
+    eq,
     description = "Where a resolved schedule/retention value came from. A surface tells the user it is \"using the default\" only for [`PolicySource::Default`]; a value set at the backup or storage level is shown plainly even when it equals the default."
 )]
+#[orca(rename_all = "snake_case")]
 pub enum PolicySource {
-    #[schemars(description = "The backup's own policy (the per-target binding) set this value.")]
+    #[orca(description = "The backup's own policy (the per-target binding) set this value.")]
     Backup,
-    #[schemars(description = "The storage/target default set this value.")]
+    #[orca(description = "The storage/target default set this value.")]
     Storage,
-    #[schemars(description = "Neither was set; this is the built-in default.")]
+    #[orca(description = "Neither was set; this is the built-in default.")]
     Default,
 }
 
@@ -259,29 +272,31 @@ pub fn resolve_schedule(
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[schemars(
+#[derive::orca_struct(
+    eq,
+    snake,
     description = "A unit's complete backup policy, stored in the unit's metadata: whether backups are active, pre-mutation gating, an optional method hint, the schedule timezone, and the list of targets backups fan out to. Each target binding carries its own schedule/retention; resolution falls back to the storage default then the built-in default ([`resolve_retention`] / [`resolve_schedule`]). Deliberately a struct (not an enum) so the settings can grow additively without breaking callers."
 )]
 pub struct BackupPolicy {
-    #[serde(default = "default_true")]
-    #[schemars(description = "Whether scheduled backups are active at all.")]
+    #[orca(
+        default = "default_true",
+        description = "Whether scheduled backups are active at all."
+    )]
     pub enabled: bool,
-    #[serde(default)]
-    #[schemars(description = "Pre-mutation protection.")]
+    #[orca(default, description = "Pre-mutation protection.")]
     pub gate: BackupGate,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Preferred [`crate::backup`] write method (`\"tar\"` / `\"pbs\"`); `None` = auto-select (the `service` crate's `select_method`)."
     )]
     pub method: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "IANA timezone the schedule's clock runs in (e.g. `\"America/Chicago\"`). `None` inherits the fleet-wide default from the `backup`/`timezone` config row; absent that, the system local time. Set per unit/service to override."
     )]
     pub timezone: Option<String>,
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "Where backups are written — a list of independent target bindings, each a destination the backup fans out to with its OWN schedule and retention ([[no-top-level-urls-use-addresses-array]], [[backup-target-independent-retention-schedule]]). Editable after creation. Empty resolves to the built-in `local` target."
     )]
     pub targets: Vec<BackupTargetBinding>,
@@ -303,85 +318,84 @@ impl Default for BackupPolicy {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[schemars(
+#[derive::orca_struct(
+    eq,
+    snake,
     description = "A stable reference to a produced backup, used to restore.\n\nDeliberately lighter than the `service` crate's `BackupArtifact` so this crate stays free of backup-machinery deps; the two are reconciled when backup/restore are folded onto the managed-unit surface (RFC increment 1b)."
 )]
 pub struct BackupRef {
-    #[schemars(description = "Storage-relative or absolute locator of the archive/snapshot.")]
+    #[orca(description = "Storage-relative or absolute locator of the archive/snapshot.")]
     pub locator: String,
-    #[schemars(
+    #[orca(
         description = "Producing manager (e.g. `proxmox@cluster-a`), for routing a restore back."
     )]
     pub manager: String,
-    #[schemars(description = "Unix seconds when the backup completed.")]
+    #[orca(description = "Unix seconds when the backup completed.")]
     pub timestamp: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Optional integrity checksum.")]
+    #[orca(optional, description = "Optional integrity checksum.")]
     pub checksum: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "A produced, listable backup — the unit a restore selects by date.\n\nCarries the identity a caller needs to *list* a kind's backups and *pick one by date*, which the `backup.*` tool surface returns. Timestamps are Unix **milliseconds** ([[time-values-in-milliseconds]])."
 )]
 pub struct BackupRecord {
-    #[schemars(
+    #[orca(
         description = "Stable, sortable id for this backup: the compact UTC stamp (`YYYYMMDD-HHMMSS`). Unique within a `(kind, instance)` and the value a restore selects with. Sorting ids lexically sorts them chronologically."
     )]
     pub id: String,
-    #[schemars(
+    #[orca(
         description = "The backup KIND / provider that produced it (`host`, `service`, `nfs`, …)."
     )]
     pub kind: String,
-    #[schemars(
-        description = "Instance within the kind. `default` when the kind is single-instance."
-    )]
+    #[orca(description = "Instance within the kind. `default` when the kind is single-instance.")]
     pub instance: String,
-    #[schemars(description = "When the backup completed, Unix milliseconds.")]
+    #[orca(description = "When the backup completed, Unix milliseconds.")]
     pub created_ms: i64,
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "Absolute path to this backup's payload directory on the host that holds it.\n\nDerived by the store from WHERE the manifest was found, never read back from the manifest: a manifest on a shared pool may be written by another host or crafted, and this path is what prune deletes. On disk it is the slot-relative `payload`."
     )]
     pub path: String,
-    #[serde(default)]
-    #[schemars(description = "Total payload size in bytes.")]
+    #[orca(default, description = "Total payload size in bytes.")]
     pub size_bytes: u64,
-    #[serde(default)]
-    #[schemars(description = "Number of files captured in the payload.")]
+    #[orca(default, description = "Number of files captured in the payload.")]
     pub file_count: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Optional integrity checksum over the payload (provider-defined algorithm)."
     )]
     pub checksum: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Free-form provider note (e.g. which strategy/paths were captured).")]
+    #[orca(
+        optional,
+        description = "Free-form provider note (e.g. which strategy/paths were captured)."
+    )]
     pub note: Option<String>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    #[schemars(
+    #[orca(
+        default,
+        skip_if = "String::is_empty",
         description = "The system holding this backup. Empty = this one.\n\n`path` is absolute \"on the host that holds it\", which is unusable without knowing which host that is. A fleet-wide listing that omitted this would show backups a restore could not be routed to — and the operator must never have to name a host to find out."
     )]
     pub system: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "The host that wrote this backup. Absent on backups written before writer identity was recorded."
     )]
     pub writer: Option<BackupWriter>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
+    hash,
     description = "The host that produced a backup. Distinguishes writers sharing one pool."
 )]
 pub struct BackupWriter {
-    #[schemars(description = "Display hostname of the writer.")]
+    #[orca(description = "Display hostname of the writer.")]
     pub host: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    #[schemars(
+    #[orca(
+        default,
+        skip_if = "String::is_empty",
         description = "Stable machine id of the writer, when known. Preferred over `host` for identity because hostnames can be reused."
     )]
     pub machine_id: String,
@@ -416,15 +430,15 @@ impl BackupRecord {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "Which backup a restore targets within a `(kind, instance)`.\n\nKept deliberately small: a caller either names an explicit backup `id` (the date-selected restore that MCP/REST require) or asks for the most recent."
 )]
+#[orca(rename_all = "snake_case")]
 pub enum BackupSelector {
-    #[schemars(description = "The most recent backup for the instance.")]
+    #[orca(description = "The most recent backup for the instance.")]
     Latest,
-    #[schemars(description = "The backup whose [`BackupRecord::id`] equals this value.")]
+    #[orca(description = "The backup whose [`BackupRecord::id`] equals this value.")]
     Id(String),
 }
 
@@ -440,40 +454,42 @@ impl BackupSelector {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[schemars(description = "Payload for a `Update { action: \"restore\" }` on a managed unit.")]
+#[derive::orca_struct(
+    eq,
+    snake,
+    description = "Payload for a `Update { action: \"restore\" }` on a managed unit."
+)]
 pub struct RestorePayload {
-    #[schemars(description = "Which backup to restore from.")]
+    #[orca(description = "Which backup to restore from.")]
     pub from: BackupRef,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Optional single-component scope (e.g. restore just one service inside a multi-service host). `None` restores the whole unit."
     )]
     pub component: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
+    hash,
     description = "A reference to a configured backup TARGET — the WHERE axis, orthogonal to the provider KIND (the WHAT). A target is named by its `kind` (a target kind in the target-provider registry) plus a `name` that disambiguates multiple targets of the same kind. The target kind's plugin owns the target's typed settings; this ref names the kind and instance, and the target provider resolves it to concrete storage ([[orca-core-generic-plugins-expose-functionality]], [[no-kind-owned-by-plugin]])."
 )]
 pub struct BackupTargetRef {
-    #[schemars(
-        description = "Target KIND — the registry key (`local`, or a plugin's `nfs`/`s3`/…)."
-    )]
+    #[orca(description = "Target KIND — the registry key (`local`, or a plugin's `nfs`/`s3`/…).")]
     pub kind: String,
-    #[serde(default = "default_target_name")]
-    #[schemars(
+    #[orca(
+        default = "default_target_name",
         description = "Instance name within the kind. `default` for the single, unnamed target."
     )]
     pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "The backup kinds this target receives. `None` = every kind not claimed by another target's explicit `kinds` list (see [`Self::accepts`])."
     )]
     pub kinds: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[schemars(
+    #[orca(
+        default,
+        skip_if = "std::ops::Not::not",
         description = "The target's storage is intentionally shared by several hosts (a sync pool). Slot ids written here carry a host discriminator, same-kind destinations on it are not collisions, and it only ever receives the kinds it lists explicitly."
     )]
     pub shared: bool,
@@ -524,20 +540,22 @@ impl Default for BackupTargetRef {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "A target bound into a policy with its OWN schedule and retention. Each binding is independent: one target keeps 7 daily, another 4 weekly, a third 12 monthly, each on its own cadence, and pruning one never touches another's payloads ([[backup-target-independent-retention-schedule]]). `schedule` and `retention` are per-target overrides; absent, the binding inherits the policy-level defaults (see [`BackupPolicy::schedule_for`] / [`BackupPolicy::retention_for`])."
 )]
 pub struct BackupTargetBinding {
-    #[serde(flatten)]
-    #[schemars(description = "The target this binding writes to.")]
+    #[orca(flatten, description = "The target this binding writes to.")]
     pub target: BackupTargetRef,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Per-target schedule override; `None` inherits the policy default.")]
+    #[orca(
+        optional,
+        description = "Per-target schedule override; `None` inherits the policy default."
+    )]
     pub schedule: Option<BackupSchedule>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Per-target retention override; `None` inherits the policy default.")]
+    #[orca(
+        optional,
+        description = "Per-target retention override; `None` inherits the policy default."
+    )]
     pub retention: Option<Retention>,
 }
 
@@ -565,17 +583,16 @@ impl BackupTargetBinding {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
+    default,
     description = "A set of opaque placement labels describing where a workload runs, consulted by a target's `fits()` to decide whether to offer that target ([[topology-must-model-guest-services]]). It informs which targets are offered; it never gates a user's explicit choice.\n\nA plugin that manages a platform assigns the label it owns (e.g. the Proxmox plugin tags a host `\"proxmox\"`), and that plugin's target `fits()` is the code that interprets it. Labels are meaningful only to the `fits()` that checks for them ([[orca-core-generic-plugins-expose-functionality]])."
 )]
 pub struct Placement {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "The host the workload runs on, if known.")]
+    #[orca(optional, description = "The host the workload runs on, if known.")]
     pub host: Option<String>,
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "Opaque placement labels, plugin-assigned (e.g. `\"proxmox\"`). Core does not interpret them; a target's `fits()` checks for the labels it understands."
     )]
     pub labels: Vec<String>,
@@ -600,19 +617,21 @@ impl Placement {
     }
 }
 
-#[derive(Debug, Default, Clone, Serialize, Deserialize, JsonSchema)]
-#[schemars(
+#[derive::orca_struct(
+    default,
+    snake,
     description = "Provider-supplied metadata about a completed backup, folded into the [`BackupRecord`] the store writes.\n\nLives in `contract` (not the `system` daemon crate) so an out-of-process backup-KIND plugin can name and return it across the JSON-proxy boundary — a plugin cannot depend on `system`."
 )]
 pub struct BackupOutcome {
-    #[schemars(
+    #[orca(
         description = "Optional integrity checksum over the payload (provider-defined algorithm)."
     )]
     pub checksum: Option<String>,
-    #[schemars(description = "Free-form note on what was captured (paths, strategy, …).")]
+    #[orca(description = "Free-form note on what was captured (paths, strategy, …).")]
     pub note: Option<String>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[schemars(
+    #[orca(
+        default,
+        skip_if = "std::ops::Not::not",
         description = "Nothing changed since the latest backup of this instance. The store discards the slot instead of committing it, and the target is not synced."
     )]
     pub unchanged: bool,
@@ -631,24 +650,23 @@ impl BackupOutcome {
 
 pub const STAGE_LOCK_FILE: &str = ".orca-stage.lock";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "A concrete storage location a target kind exposes for selection — the \"point a target\" surface. A storage plugin (smb/nfs) enumerates the mounts/shares it manages; the backup-create flow lists these so the user picks the ROOT (e.g. the smb `/backups` mount). The sub-path beneath is the provider-declared taxonomy by default.\n\nLives in `contract` so an out-of-process backup-TARGET plugin can return it across the JSON-proxy boundary."
 )]
 pub struct TargetLocation {
-    #[schemars(
+    #[orca(
         description = "Stable id within the kind — becomes the target ref `name` when selected."
     )]
     pub id: String,
-    #[schemars(description = "Human label for the picker (e.g. `SMB //nas/backups`).")]
+    #[orca(description = "Human label for the picker (e.g. `SMB //nas/backups`).")]
     pub label: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "The base filesystem path this location roots at, when it is a mounted / local path. Absent for object stores addressed by key (s3) — those carry the address in [`backing_key`](Self::backing_key)."
     )]
     pub base_path: Option<String>,
-    #[schemars(
+    #[orca(
         description = "GLOBALLY STABLE identity of the underlying storage, used for FLEET-WIDE collision detection: two hosts collide only when they write the same `backing_key` + overlapping sub-path. Per-host local disks are namespaced (`local://<host>`) so they never collide cross-host; shared backings carry their shared address (`nfs://server/export`, `s3://bucket`)."
     )]
     pub backing_key: String,

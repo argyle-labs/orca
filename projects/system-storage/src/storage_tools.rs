@@ -2,24 +2,18 @@ use derive_tool::orca_tool;
 use plugin_toolkit::storage::{
     self, ExportEntry, MountOutcome, StorageCapability, StorageProvider, Usage,
 };
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use utils::id::Id;
 
 use system::system_id::SystemId;
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
     description = "A reference to another table's row — a field that points at `<table>.id` carries the id nested under the table's name, never a bare `shareId`/`hostId` ([[no-top-level-urls-use-addresses-array]] sibling: reference-object rule)."
 )]
 pub struct MountRef {
     pub id: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
     description = "A `mounts` placement projected for the API: the true PK `id`, the per-host `name` label, and `share` / `host` as nested id references."
 )]
 pub struct MountView {
@@ -28,52 +22,49 @@ pub struct MountView {
     pub share: MountRef,
     pub host: MountRef,
     pub target: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub remount_policy: Option<storage::RemountPolicy>,
-    #[schemars(
+    #[orca(
         description = "Last-known liveness, written by the convergence tick — the STORED value, never a live probe (the read path takes no fan-out)."
     )]
     pub health: storage::MountHealth,
-    #[schemars(
+    #[orca(
         description = "The share's canonical routes (failover candidates), each annotated with this placement's live state. **The route self-annotates `active`** — there is no separate `activeRoute` scalar. Derived read-only from the joined share; a placement owns no routes of its own. Empty if the share is gone."
     )]
     pub routes: Vec<MountRoute>,
-    #[schemars(
+    #[orca(
         description = "Whether the convergence tick observed more than one mount stacked at this target (an anomaly: the write path blocks it, a reconcile tolerates and surfaces it here). More than one `active` route implies the same."
     )]
     pub multi_mounted: bool,
     pub enabled: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
     description = "One of a share's canonical routes, projected onto a placement with its live state. The addressing fields (`kind`/`value`/`port`/`path`/`enabled`) come from `shares.routes`; `active` is this host's tick-observed reality for the route currently mounted at the target."
 )]
 pub struct MountRoute {
     pub kind: String,
     pub value: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub port: Option<u16>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub path: Option<String>,
     pub enabled: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        skip_if_none,
         description = "Present only when THIS route is the source currently mounted at the target, carrying what the tick observed on it."
     )]
     pub active: Option<ActiveRouteState>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct ActiveRouteState {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        skip_if_none,
         description = "Comma-joined live `-o` option tokens the kernel reports (the STORED value the tick observed, so an operator sees hard-vs-soft per host without SSHing in)."
     )]
     pub options: Option<String>,
-    #[schemars(
+    #[orca(
         description = "Whether the live options diverge from the share's rendered options (\"has this host drifted, still `hard`?\")."
     )]
     pub drift: bool,
@@ -144,9 +135,8 @@ fn shares_by_id() -> std::collections::HashMap<String, crate::shares::EndpointRo
         .collect()
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct StorageListArgs {
     #[arg(long)]
     #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
@@ -158,15 +148,15 @@ pub struct StorageListArgs {
     pub cursor: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct StorageListOutput {
     pub providers: Vec<StorageProvider>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Opaque cursor for the next page, or absent on the last page.")]
+    #[orca(
+        skip_if_none,
+        description = "Opaque cursor for the next page, or absent on the last page."
+    )]
     pub next_cursor: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Total providers across all pages.")]
+    #[orca(skip_if_none, description = "Total providers across all pages.")]
     pub total: Option<u64>,
 }
 
@@ -191,9 +181,8 @@ fn storage_list(args: StorageListArgs, _ctx: &contract::ToolCtx) -> StorageListO
     }
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct StorageShareListArgs {
     #[arg(long)]
     #[orca(
@@ -215,9 +204,8 @@ pub struct StorageShareListArgs {
     pub cursor: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    no_clone,
     description = "A share/volume tagged with the backend that exposes it. Flat projection of [`plugin_toolkit::storage::Share`] so consumers don't depend on the domain type."
 )]
 pub struct ShareRow {
@@ -227,47 +215,44 @@ pub struct ShareRow {
     pub target: Option<String>,
     pub fstype: String,
     pub mounted: bool,
-    #[schemars(
+    #[orca(
         description = "Configured ordered sources (primary → failover) for this share's `target`, joined from the declarative `managed_mounts` store. `source` above is the live/active source the backend reports; this is the authored failover order. Empty when no managed mount declares this target."
     )]
     pub configured_sources: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct StorageSharesOutput {
     pub shares: Vec<ShareRow>,
-    #[schemars(
+    #[orca(
         description = "Per-backend enumeration errors (non-fatal), keyed by provider name, so a single unreachable backend doesn't blank the whole listing."
     )]
     pub errors: Vec<StorageBackendError>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct StorageBackendError {
     pub provider: String,
     pub error: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    no_clone,
     description = "A page of canonical `shares` definitions read from the replicated table."
 )]
 pub struct StorageShareRegisteredList {
     pub shares: Vec<crate::shares::EndpointEntry>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub next_cursor: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub total: Option<u64>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase", untagged)]
-#[schemars(
+#[derive::orca_struct(
+    no_clone,
     description = "`storage.share.list` result — the registered table page by default, or the live cross-backend discovery when `live=true`. Untagged: consumers key off the shape (`shares[].backend` vs `shares[].provider`)."
 )]
+#[orca(untagged)]
 pub enum StorageShareListOutput {
     Registered(StorageShareRegisteredList),
     Live(StorageSharesOutput),
@@ -375,22 +360,20 @@ fn share_entry(row: &crate::shares::EndpointRow) -> crate::shares::EndpointEntry
     }
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, no_clone, no_default)]
 pub struct StorageReplicationDetailArgs {
     #[arg(long)]
-    #[schemars(description = "The relationship's role label (the `replications` PK).")]
+    #[orca(description = "The relationship's role label (the `replications` PK).")]
     #[arg(help = "The relationship's role label (the `replications` PK)")]
     pub name: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct StorageReplicationDetailOutput {
-    #[schemars(description = "The relationship config row — provider/folder + member routes.")]
+    #[orca(description = "The relationship config row — provider/folder + member routes.")]
     pub relationship: crate::replication::EndpointEntry,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        skip_if_none,
         description = "Observed sync health, resolved on read. `None` = unknown (no provider registered, or the relationship's provider has no adapter loaded)."
     )]
     pub status: Option<storage::ReplicationStatus>,
@@ -424,9 +407,7 @@ async fn storage_replication_detail(
     })
 }
 
-#[derive::orca_struct(args)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, copy, eq)]
 #[orca(description = "The coordinated source operations folded onto `storage.share.update`.")]
 pub enum StorageShareAction {
     #[orca(
@@ -443,8 +424,8 @@ pub enum StorageShareAction {
     RebootSource,
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
+#[derive::orca_struct(args, no_clone, no_debug)]
+#[orca(default)]
 pub struct StorageShareUpdateArgs {
     #[arg(long)]
     #[orca(description = "The share's canonical role label (the `shares` PK).")]
@@ -481,7 +462,7 @@ pub struct StorageShareUpdateArgs {
         value_parser = plugin_toolkit::route::parse_route,
         action = clap::ArgAction::Append
     )]
-    #[serde(default)]
+    #[orca(default)]
     #[orca(
         description = "Replace the reachable/failover route set. Repeatable: `--route kind=url` or a JSON object. Omit to leave routes unchanged."
     )]
@@ -538,33 +519,33 @@ impl std::fmt::Debug for StorageShareUpdateArgs {
     }
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct StorageShareEditOutput {
     pub share: crate::shares::EndpointEntry,
     pub applied: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "Outcome of a coordinated `drain`/`resume`/`reboot_source`.")]
+#[derive::orca_struct(
+    no_clone,
+    description = "Outcome of a coordinated `drain`/`resume`/`reboot_source`."
+)]
 pub struct StorageShareCoordOutput {
     pub share: crate::shares::EndpointEntry,
-    #[schemars(description = "The route `value` that was drained / resumed.")]
+    #[orca(description = "The route `value` that was drained / resumed.")]
     pub route: String,
-    #[schemars(description = "Whether the route is currently held (drained).")]
+    #[orca(description = "Whether the route is currently held (drained).")]
     pub held: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        skip_if_none,
         description = "`reboot_source` only: whether the source's nfsd answered again within the wait budget before resume."
     )]
     pub source_healthy: Option<bool>,
-    #[schemars(description = "Human-readable per-step trail.")]
+    #[orca(description = "Human-readable per-step trail.")]
     pub steps: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase", untagged)]
+#[derive::orca_struct(no_clone)]
+#[orca(untagged)]
 pub enum StorageShareUpdateOutput {
     Edit(StorageShareEditOutput),
     Coord(StorageShareCoordOutput),
@@ -864,9 +845,8 @@ async fn share_coord(
     }
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct StorageShareRepairPermsArgs {
     #[arg(long)]
     #[orca(
@@ -899,35 +879,36 @@ pub struct StorageShareRepairPermsArgs {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    no_clone,
     description = "Result of `storage.share.repair-permissions`. In dry-run it carries the detected current perms + candidates; on apply it carries what was changed."
 )]
 pub struct StorageShareRepairPermsOutput {
     pub path: String,
-    #[schemars(description = "Whether a change was applied (`false` for a dry-run detect).")]
+    #[orca(description = "Whether a change was applied (`false` for a dry-run detect).")]
     pub applied: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "The path's current permissions, when readable.")]
+    #[orca(
+        optional,
+        description = "The path's current permissions, when readable."
+    )]
     pub current: Option<contract::permissions::PermInfo>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schemars(
+    #[orca(
+        default,
+        skip_if = "Vec::is_empty",
         description = "Candidate modes inferred from sibling shares, ranked by evidence. Present in dry-run; a caller picks one and re-invokes with `apply` + that `mode`."
     )]
     pub candidates: Vec<contract::permissions::PermCandidate>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schemars(
+    #[orca(
+        default,
+        skip_if = "Vec::is_empty",
         description = "Candidate OWNERS inferred from sibling shares, ranked by evidence. Reported alongside `candidates` because a share can have correct modes and wrong ownership — the shape of the failure in #620."
     )]
     pub owner_candidates: Vec<contract::permissions::OwnerCandidate>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "The octal mode applied (apply mode only).")]
+    #[orca(optional, description = "The octal mode applied (apply mode only).")]
     pub applied_mode: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "The `uid:gid` applied (apply mode only).")]
+    #[orca(optional, description = "The `uid:gid` applied (apply mode only).")]
     pub applied_owner: Option<String>,
-    #[schemars(description = "Human-readable notes / errors.")]
+    #[orca(description = "Human-readable notes / errors.")]
     pub steps: Vec<String>,
 }
 
@@ -1099,9 +1080,8 @@ async fn storage_share_update(
     }
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct StorageExportsArgs {
     #[arg(long)]
     #[orca(
@@ -1110,9 +1090,8 @@ pub struct StorageExportsArgs {
     pub provider: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    no_clone,
     description = "An export a host serves, tagged with the backend that publishes it. Flat projection of [`plugin_toolkit::storage::ExportEntry`]."
 )]
 pub struct ExportRow {
@@ -1123,11 +1102,10 @@ pub struct ExportRow {
     pub fsid: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct StorageExportsOutput {
     pub exports: Vec<ExportRow>,
-    #[schemars(
+    #[orca(
         description = "Per-backend enumeration errors (non-fatal), keyed by provider name, so a single unreachable backend doesn't blank the whole listing."
     )]
     pub errors: Vec<StorageBackendError>,
@@ -1172,9 +1150,8 @@ async fn storage_exports(
     Ok(StorageExportsOutput { exports, errors })
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct StorageExportUpdateArgs {
     #[arg(long)]
     pub provider: String,
@@ -1193,9 +1170,8 @@ pub struct StorageExportUpdateArgs {
     pub allow_unsafe: bool,
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct StorageExportDeleteArgs {
     #[arg(long)]
     pub provider: String,
@@ -1203,8 +1179,7 @@ pub struct StorageExportDeleteArgs {
     pub path: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct StorageExportWriteOutput {
     pub provider: String,
     pub path: String,
@@ -1331,28 +1306,25 @@ async fn storage_export_delete(
     })
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct StorageMountOutput {
-    #[schemars(
-        description = "Number of enabled network-share mounts rendered into the autofs map."
-    )]
+    #[orca(description = "Number of enabled network-share mounts rendered into the autofs map.")]
     pub rendered: usize,
-    #[schemars(
+    #[orca(
         description = "Config files that changed this run (the drift set). Empty = host already matched the declared store."
     )]
     pub changed: Vec<String>,
-    #[schemars(description = "Whether autofs was reloaded (only when something changed).")]
+    #[orca(description = "Whether autofs was reloaded (only when something changed).")]
     pub reloaded: bool,
-    #[schemars(description = "Mountpoints accessed to force an immediate mount (when `trigger`).")]
+    #[orca(description = "Mountpoints accessed to force an immediate mount (when `trigger`).")]
     pub triggered: Vec<String>,
-    #[schemars(
+    #[orca(
         description = "Userspace-process (object-store/FUSE) mounts brought up this run, via the owning backend's helper process rather than autofs."
     )]
     pub userspace_mounted: Vec<String>,
-    #[schemars(description = "Userspace-process mounts torn down this run (disabled rows).")]
+    #[orca(description = "Userspace-process mounts torn down this run (disabled rows).")]
     pub userspace_unmounted: Vec<String>,
-    #[schemars(description = "Non-fatal errors during apply/trigger.")]
+    #[orca(description = "Non-fatal errors during apply/trigger.")]
     pub errors: Vec<String>,
 }
 
@@ -1548,8 +1520,7 @@ pub async fn recover_via_backends(
     merged
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct StorageRecoverOutput {
     pub recovered: Vec<String>,
     pub still_stale: Vec<String>,
@@ -1589,9 +1560,7 @@ async fn mount_unmount(provider: &str, target: &str) -> anyhow::Result<MountOutc
     Ok(utils::invocation_scope::targeting("storage", provider, b.unmount(target)).await?)
 }
 
-#[derive::orca_struct(args)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, copy, eq)]
 #[orca(description = "The imperative mount actions, folded onto `storage.mount.update`.")]
 pub enum StorageMountAction {
     #[orca(description = "Render the declared `managed_mounts` into the autofs map and reload.")]
@@ -1605,8 +1574,7 @@ pub enum StorageMountAction {
 }
 
 #[derive::orca_struct(args)]
-#[derive(Clone, Debug)]
-#[serde(rename_all = "camelCase", default)]
+#[orca(default)]
 pub struct StorageMountUpdateArgs {
     #[arg(long, value_enum)]
     #[orca(
@@ -1657,19 +1625,20 @@ pub struct StorageMountUpdateArgs {
     pub health_timeout_secs: Option<u64>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "The updated `mounts` placement returned by the CRUD branch.")]
+#[derive::orca_struct(
+    no_clone,
+    description = "The updated `mounts` placement returned by the CRUD branch."
+)]
 pub struct StorageMountEditOutput {
     pub mount: MountView,
     pub applied: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase", untagged)]
-#[schemars(
+#[derive::orca_struct(
+    no_clone,
     description = "`storage.mount.update` result — one variant per branch. Untagged: the CRUD edit returns `{endpoint, applied}`; each imperative returns its own shape."
 )]
+#[orca(untagged)]
 pub enum StorageMountUpdateOutput {
     Edit(StorageMountEditOutput),
     Apply(StorageMountOutput),
@@ -1851,9 +1820,8 @@ async fn storage_mount_update(
     }
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct StorageMountListArgs {
     #[arg(long)]
     #[orca(
@@ -1961,9 +1929,8 @@ async fn storage_mount_list(
         .collect())
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct StorageMountDetailArgs {
     #[arg(long)]
     #[orca(description = "Placement uuidv7 `id`. Preferred; unambiguous.")]
@@ -2016,45 +1983,45 @@ async fn storage_mount_detail(
     Ok(mount_view(&row, share.as_ref(), is_local))
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, no_clone, no_default)]
 pub struct StorageMountCreateArgs {
     #[arg(long)]
     #[serde(deserialize_with = "non_blank")]
-    #[schemars(description = "Per-host `name` label for the placement (unique per `host`).")]
+    #[orca(description = "Per-host `name` label for the placement (unique per `host`).")]
     #[arg(help = "Per-host `name` label for the placement (unique per `host`)")]
     pub name: String,
     #[arg(long)]
-    #[schemars(description = "The `shares.id` this placement mounts.")]
+    #[orca(description = "The `shares.id` this placement mounts.")]
     #[arg(help = "The `shares.id` this placement mounts")]
     pub share_id: Id,
     #[arg(long)]
-    #[schemars(
+    #[orca(
         description = "Target host (system id) — the host whose convergence loop materializes it."
     )]
     #[arg(help = "Target host (system id) — the host whose convergence loop materializes it")]
     pub host: SystemId,
     #[arg(long)]
     #[serde(deserialize_with = "non_blank")]
-    #[schemars(description = "Absolute mountpoint on `host`.")]
+    #[orca(description = "Absolute mountpoint on `host`.")]
     #[arg(help = "Absolute mountpoint on `host`")]
     pub target: String,
     #[arg(long)]
-    #[schemars(description = "Serialized remount policy (per-placement host behaviour).")]
+    #[orca(description = "Serialized remount policy (per-placement host behaviour).")]
     #[arg(help = "Serialized remount policy (per-placement host behaviour)")]
     pub remount_policy: Option<String>,
     #[arg(long)]
-    #[serde(default, deserialize_with = "opt_non_blank")]
-    #[schemars(
+    #[orca(
+        default,
         description = "Apply this placement INSIDE a guest (an LXC vmid or VM name) hosted on `host`, rather than mounting on the host filesystem. When set, `host`'s convergence loop hands the placement to a `GuestMountApplier` (e.g. the proxmox plugin renders an `lxc.mount.entry` so an unprivileged guest gets the share mounted, lifecycle-tied to the guest). Omit for a host mount."
     )]
+    #[serde(deserialize_with = "opt_non_blank")]
     #[arg(
         help = "Apply this placement INSIDE a guest (an LXC vmid or VM name) hosted on `host`, rather than mounting on the host filesystem. When set, `host`'s convergence loop hands the placement to a `GuestMountApplier` (e.g. the proxmox plugin renders an `lxc.mount.entry` so an unprivileged guest gets the share mounted, lifecycle-tied to the guest). Omit for a host mount."
     )]
     pub guest: Option<String>,
     #[arg(long)]
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "Override the multi-mount guard: allow authoring a second placement whose `(host, target)` collides with an existing one. Off by default — stacking two mounts at one target is an anomaly the write path blocks."
     )]
     #[arg(
@@ -2150,17 +2117,15 @@ fn mount_at_target(host: &str, target: &str) -> anyhow::Result<Option<crate::mou
         .find(|m| m.enabled && m.host == host && m.target == target))
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, no_clone, no_default)]
 pub struct StorageMountDeleteArgs {
     #[arg(long)]
-    #[schemars(description = "Placement uuidv7 `id` to remove.")]
+    #[orca(description = "Placement uuidv7 `id` to remove.")]
     #[arg(help = "Placement uuidv7 `id` to remove")]
     pub id: Id,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct StorageMountDeleteOutput {
     pub id: String,
     pub changed: bool,
@@ -2183,9 +2148,7 @@ fn storage_mount_delete(
     })
 }
 
-#[derive::orca_struct(args)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, copy, eq, default)]
 #[orca(
     description = "The facet of a storage resource `storage.detail` reports. `usage` (capacity) is the first; more views (e.g. `health`) fold in here as the enum grows."
 )]
@@ -2194,20 +2157,18 @@ pub enum StorageDetailView {
     Usage,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, no_clone, no_default)]
 pub struct StorageDetailArgs {
     #[arg(long, value_enum, default_value = "usage")]
-    #[serde(default)]
-    #[schemars(description = "Which facet to report. Defaults to `usage`.")]
+    #[orca(default, description = "Which facet to report. Defaults to `usage`.")]
     #[arg(help = "Which facet to report. Defaults to `usage`.")]
     pub view: StorageDetailView,
     #[arg(long)]
-    #[schemars(description = "Backend provider name (e.g. an object store).")]
+    #[orca(description = "Backend provider name (e.g. an object store).")]
     #[arg(help = "Backend provider name (e.g. an object store).")]
     pub provider: String,
     #[arg(long)]
-    #[schemars(description = "Share/volume id to report on (`s3://bucket/prefix`, …).")]
+    #[orca(description = "Share/volume id to report on (`s3://bucket/prefix`, …).")]
     #[arg(help = "Share/volume id to report on (`s3://bucket/prefix`, …)")]
     pub id: String,
 }

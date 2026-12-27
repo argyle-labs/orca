@@ -1,68 +1,63 @@
 use anyhow::{Context, Result, anyhow};
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 use crate::openapi_specs;
 
-#[derive(Debug, Copy, Serialize, Deserialize, JsonSchema, Clone)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(copy)]
 pub struct SpecFilesPresence {
     pub full: bool,
     pub public: bool,
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema, Clone)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct]
 pub struct SpecMetaRow {
     pub repo: String,
     pub project: String,
-    #[schemars(description = "\"manual\" | \"url\" | \"mcp\" | \"plugin\"")]
+    #[orca(description = "\"manual\" | \"url\" | \"mcp\" | \"plugin\"")]
     pub source: String,
     pub namespace: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub source_mcp: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub base_url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub captured_at: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub path_count: Option<u32>,
     pub has_graphql: bool,
     pub files: SpecFilesPresence,
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema, Clone)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct]
 pub struct DbSpecRow {
     pub name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub source_mcp: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub path_count: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub cached_at: Option<String>,
     pub enabled: bool,
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema, Clone)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct]
 pub struct RegisterSpecResult {
     pub name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub source_mcp: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub path_count: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub cached_at: Option<String>,
     pub enabled: bool,
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema, Clone)]
+#[derive::orca_struct(snake)]
 pub struct SyncMcpSpecsResult {
     pub server: String,
     pub synced: u32,

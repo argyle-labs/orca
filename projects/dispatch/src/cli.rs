@@ -996,15 +996,15 @@ mod tests {
     #[tokio::test]
     async fn exec_remote_propagates_through_registered_remote_exec_service() {
         use contract::{OrcaToolDef, RemoteExec};
-        use schemars::JsonSchema;
-        use serde::{Deserialize, Serialize};
         use std::sync::Arc;
 
-        #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+        #[derive::orca_struct(snake)]
+        #[derive(PartialEq)]
         struct Args {
             x: u32,
         }
-        #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+        #[derive::orca_struct(snake)]
+        #[derive(PartialEq)]
         struct Out {
             y: u32,
         }
@@ -1047,11 +1047,9 @@ mod tests {
     #[tokio::test]
     async fn exec_gated_to_a_peer_sends_execute_or_a_neutralized_dry_run() {
         use contract::{OrcaToolDef, RemoteExec};
-        use schemars::JsonSchema;
-        use serde::{Deserialize, Serialize};
         use std::sync::{Arc, Mutex};
 
-        #[derive(Serialize, Deserialize, JsonSchema)]
+        #[derive::orca_struct(snake, no_clone, no_debug)]
         struct Args {
             apply: bool,
         }
@@ -1128,12 +1126,10 @@ mod tests {
     #[tokio::test]
     async fn exec_remote_errors_when_no_remote_exec_service_registered() {
         use contract::OrcaToolDef;
-        use schemars::JsonSchema;
-        use serde::{Deserialize, Serialize};
 
-        #[derive(Serialize, Deserialize, JsonSchema)]
+        #[derive::orca_struct(snake, no_clone, no_debug)]
         struct A;
-        #[derive(Serialize, Deserialize, JsonSchema)]
+        #[derive::orca_struct(snake, no_clone, no_debug)]
         struct B;
         struct T2;
         impl OrcaToolDef for T2 {
@@ -1556,14 +1552,13 @@ mod tests {
     #[tokio::test]
     async fn exec_local_daemon_round_trips_typed_args_and_output() {
         use contract::OrcaToolDef;
-        use schemars::JsonSchema;
-        use serde::{Deserialize, Serialize};
 
-        #[derive(Serialize, Deserialize, JsonSchema)]
+        #[derive::orca_struct(snake, no_clone, no_debug)]
         struct Args {
             x: u32,
         }
-        #[derive(Serialize, Deserialize, JsonSchema, PartialEq, Debug)]
+        #[derive::orca_struct(snake, no_clone)]
+        #[derive(PartialEq)]
         struct Out {
             y: u32,
         }
@@ -1586,14 +1581,12 @@ mod tests {
     #[tokio::test]
     async fn exec_local_daemon_errors_when_output_shape_mismatches() {
         use contract::OrcaToolDef;
-        use schemars::JsonSchema;
-        use serde::{Deserialize, Serialize};
 
-        #[derive(Serialize, Deserialize, JsonSchema)]
+        #[derive::orca_struct(snake, no_clone, no_debug)]
         struct Args {
             x: u32,
         }
-        #[derive(Serialize, Deserialize, JsonSchema, Debug)]
+        #[derive::orca_struct(snake, no_clone)]
         struct Out {
             y: u32,
         }

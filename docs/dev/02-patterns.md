@@ -93,7 +93,7 @@ A domain typically exposes its operations as `#[orca_tool]` functions, which —
 
 **Where:** [`projects/utils/src/json.rs`](../../projects/utils/src/json.rs)
 
-`clippy.toml` disallows `serde_json::Value`: a payload with a fixed shape is a typed struct deriving serde + schemars. Some data is genuinely dynamic, and for those seams `utils::json` names one boundary type per domain:
+`clippy.toml` disallows `serde_json::Value`: a payload with a fixed shape is a typed `#[orca_struct]` (pattern 8). Some data is genuinely dynamic, and for those seams `utils::json` names one boundary type per domain:
 
 | Type | Domain |
 |------|--------|
@@ -108,6 +108,54 @@ A domain typically exposes its operations as `#[orca_tool]` functions, which —
 `serde_json::Value` is named in exactly one place, the private alias these all resolve to. Everywhere else names the domain type, so `grep` for a boundary type finds every dynamic seam in that domain. Generated code reaches them as `::plugin_toolkit::json::*` or `::macro_runtime::json::*`.
 
 **The shape:** if you can write the struct, write the struct. Reach for a `utils::json` type only when the upstream shape is genuinely open, and pick the domain it belongs to.
+
+## 8. Data Types (`#[orca_struct]`)
+
+**Where:** [`projects/derive-support/src/plugin_struct.rs`](../../projects/derive-support/src/plugin_struct.rs)
+
+Every serializable, schema-bearing struct or enum is declared with one attribute, never a hand-written `#[derive(Serialize, Deserialize, JsonSchema)]`. `lint/data-derives.ts` fails orca pre-push, CI and plugin `orca-lint` on any such derive outside `projects/derive*`.
+
+```rust
+#[derive::orca_struct(eq, description = "One mounted share.")]
+pub struct Mount {
+    #[orca(description = "Absolute mount point.")]
+    pub path: String,
+    #[orca(optional, description = "Owning service, when one claims it.")]
+    pub service: Option<String>,
+}
+```
+
+Core crates write `#[derive::orca_struct]`; plugins write `#[orca_struct]` from the toolkit prelude. By default the type derives `Serialize`, `Deserialize`, `JsonSchema`, `Clone` and `Debug`, and gets `#[serde(rename_all = "camelCase")]`.
+
+| Type flag | Effect |
+|---|---|
+| `eq` | also derive `PartialEq`, `Eq` |
+| `hash` | also derive `Hash` |
+| `copy` | also derive `Copy` |
+| `default` | also derive `Default` |
+| `snake` | no camelCase rename: fields and variants keep their Rust names |
+| `no_clone` / `no_debug` | drop the `Clone` / `Debug` derive |
+| `args` | CLI type: `clap::Args` on a struct (plus `Default` unless `no_default`), `clap::ValueEnum` on an enum; descriptions become `--help` |
+| `description = "..."` | the type's JSON-schema description |
+| `crate = ::path` | resolve serde/schemars/clap through `path` |
+
+An explicit `#[orca(rename_all = "...")]` replaces the camelCase default. Any other derive (`PartialOrd`, `Ord`, `utoipa::ToSchema`) stays on its own `#[derive(...)]` line.
+
+`#[orca(...)]` on the type, a field or a variant carries the serde and schema attributes:
+
+| Key | serde / schemars |
+|---|---|
+| `description = "..."` | `schemars(description)` (and clap help under `args`) |
+| `optional` | `default, skip_serializing_if = "Option::is_none"` |
+| `default`, `default = "fn"` | `default` |
+| `skip_if_none`, `skip_if = "fn"` | `skip_serializing_if` |
+| `rename`, `rename_all`, `alias`, `with` | the same key |
+| `tag`, `content`, `untagged`, `transparent`, `flatten`, `skip` | the same key |
+| `deny_unknown` | `deny_unknown_fields` |
+
+serde attributes with no `#[orca]` key (`serialize_with`, `deserialize_with`, `other`, `skip_serializing`) stay as plain `#[serde(...)]`. Doc comments on these types are a compile error; use `description`.
+
+The macro resolves serde and schemars through the first re-exporting dependency of the calling crate (`plugin-toolkit`, `macro-runtime`, then `utils`), so a crate does not list `serde` or `schemars` only to derive them.
 
 ## How the Patterns Compose
 

@@ -1,13 +1,14 @@
 use std::collections::BTreeSet;
 
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-
 use crate::risk::Risk;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-#[schemars(description = "Which factor satisfied a step-up; recorded on the decision.")]
+#[derive::orca_struct(
+    copy,
+    eq,
+    hash,
+    description = "Which factor satisfied a step-up; recorded on the decision."
+)]
+#[orca(rename_all = "lowercase")]
 pub enum Factor {
     None,
     Totp,
@@ -38,32 +39,39 @@ impl Factor {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[schemars(description = "Org-wide policy, set by a super-admin.")]
+#[derive::orca_struct(
+    copy,
+    eq,
+    hash,
+    default,
+    description = "Org-wide policy, set by a super-admin."
+)]
+#[orca(rename_all = "snake_case")]
 pub enum RequireTwoFactor {
     #[default]
     Off,
-    #[schemars(description = "Every user must enroll; does not by itself demand step-up.")]
+    #[orca(description = "Every user must enroll; does not by itself demand step-up.")]
     Enroll,
-    #[schemars(description = "Step-up for high-risk approvals.")]
+    #[orca(description = "Step-up for high-risk approvals.")]
     StepUpHigh,
-    #[schemars(description = "Step-up for every approval and every medium-or-higher verb.")]
+    #[orca(description = "Step-up for every approval and every medium-or-higher verb.")]
     StepUpAll,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
+    default,
     description = "A user's own step-up preferences. Ignored until they have enrolled, and it can only add friction for that user."
 )]
 pub struct UserTwoFactor {
     pub enrolled: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Step-up for verbs at or above this risk.")]
+    #[orca(optional, description = "Step-up for verbs at or above this risk.")]
     pub step_up_from_risk: Option<Risk>,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    #[schemars(description = "Step-up for these tools regardless of risk.")]
+    #[orca(
+        default,
+        skip_if = "BTreeSet::is_empty",
+        description = "Step-up for these tools regardless of risk."
+    )]
     pub step_up_tools: BTreeSet<String>,
 }
 

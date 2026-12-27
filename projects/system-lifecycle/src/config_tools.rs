@@ -1,11 +1,7 @@
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-
 use derive_tool::orca_tool;
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct ConfigRowOut {
     pub id: String,
     pub host_owner: String,
@@ -17,8 +13,7 @@ pub struct ConfigRowOut {
     pub updated_by: String,
 }
 
-#[derive::orca_struct(args)]
-#[derive(Debug)]
+#[derive::orca_struct(args, snake, no_clone)]
 pub struct ConfigListArgs {
     #[arg(long)]
     #[orca(description = "Filter by noun (service, schedule, backup_job, nfs_watch, …).")]
@@ -37,47 +32,46 @@ pub struct ConfigListArgs {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct ConfigListOutput {
     pub rows: Vec<ConfigRowOut>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Opaque cursor for the next page, or absent on the last page.")]
+    #[orca(
+        skip_if_none,
+        description = "Opaque cursor for the next page, or absent on the last page."
+    )]
     pub next_cursor: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Total rows across all pages.")]
+    #[orca(skip_if_none, description = "Total rows across all pages.")]
     pub total: Option<u64>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(args, snake, no_clone, no_default)]
 pub struct ConfigGetArgs {
-    #[schemars(description = "Row noun (service, schedule, backup_job, …).")]
+    #[orca(description = "Row noun (service, schedule, backup_job, …).")]
     #[arg(help = "Row noun (service, schedule, backup_job, …)")]
     pub noun: String,
-    #[schemars(description = "Row name (e.g. \"plex\", \"host.backup\").")]
+    #[orca(description = "Row name (e.g. \"plex\", \"host.backup\").")]
     #[arg(help = "Row name (e.g. \"plex\", \"host.backup\").")]
     pub name: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct ConfigGetOutput {
     pub row: Option<ConfigRowOut>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub effective_csp: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub csp_restart_pending: Option<bool>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(args, snake, no_clone, no_default)]
 pub struct ConfigSetArgs {
     pub noun: String,
     pub name: String,
-    #[schemars(description = "JSON payload for the row. Must be a valid JSON document.")]
+    #[orca(description = "JSON payload for the row. Must be a valid JSON document.")]
     #[arg(help = "JSON payload for the row. Must be a valid JSON document.")]
     pub json: String,
     #[arg(long)]
-    #[schemars(
+    #[orca(
         description = "Owning system id. Defaults to this host. Must equal this host until cross-host routing lands (§3.3)."
     )]
     #[arg(
@@ -86,23 +80,23 @@ pub struct ConfigSetArgs {
     pub host: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(snake, no_clone)]
 pub struct ConfigSetOutput {
     pub row: ConfigRowOut,
     pub created: bool,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(args, snake, no_clone, no_default)]
 pub struct ConfigDeleteArgs {
     pub noun: String,
     pub name: String,
     #[arg(long)]
-    #[schemars(description = "Owning system id. Defaults to this host.")]
+    #[orca(description = "Owning system id. Defaults to this host.")]
     #[arg(help = "Owning system id. Defaults to this host.")]
     pub host: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy)]
+#[derive::orca_struct(copy, snake)]
 pub struct ConfigDeleteOutput {
     pub removed: bool,
 }

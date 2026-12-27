@@ -7,8 +7,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use derive_tool::orca_tool;
 use notifications::{Event, EventClass, Severity};
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::storage_lease::{LeaseSnapshot, LeaseStore};
 use system::periodic::{self, PeriodicSpec};
@@ -68,8 +67,8 @@ static ENFORCE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static LIST_CACHE: Mutex<Option<(Instant, String, StorageQuotaListOutput)>> = Mutex::new(None);
 static LIST_GENERATION: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
+#[derive::orca_struct(copy, eq, hash)]
+#[orca(rename_all = "kebab-case")]
 pub enum PathClass {
     CargoTarget,
     CiCache,
@@ -86,11 +85,10 @@ impl PathClass {
 }
 
 #[derive::orca_struct(args)]
-#[derive(Clone, Debug)]
-#[serde(rename_all = "camelCase", default)]
+#[orca(default)]
 pub struct QuotaConfig {
     #[arg(long)]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     #[orca(
         description = "Run the janitor on the scheduler. The verbs work whenever budgets exist."
     )]
@@ -122,24 +120,21 @@ pub struct QuotaConfig {
     )]
     pub budgets: Vec<ClassBudget>,
     #[arg(long)]
-    #[serde(
-        alias = "dockerBuildCacheKeepBytes",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[orca(alias = "dockerBuildCacheKeepBytes", skip_if_none)]
     #[orca(
         description = "Prune every container runtime's build cache down to this many bytes on every run. Absent leaves build caches alone. `dockerBuildCacheKeepBytes` is read as an alias so rows stored under the earlier key still apply."
     )]
     pub build_cache_keep_bytes: Option<u64>,
     #[arg(long)]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     #[orca(description = "Remove every container runtime's dangling images on every run.")]
     pub prune_dangling_images: Option<bool>,
     #[arg(long)]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     #[orca(description = "Longest `storage.lock` lease this member grants. Default 24h.")]
     pub max_lease_secs: Option<u64>,
     #[arg(long)]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     #[orca(
         description = "Let the scheduled janitor delete on its own. Default false: it proposes the plan to a grant holder, who applies it with `storage.quota.enforce`."
     )]
@@ -176,17 +171,16 @@ impl QuotaConfig {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct]
 pub struct ClassBudget {
     pub class: PathClass,
     pub budget_bytes: u64,
-    #[schemars(
+    #[orca(
         description = "Paths or globs (`~` expanded), e.g. `~/code/*/target`. A `cargo-target` root needs `CACHEDIR.TAG` or `.rustc_info.json`; a `sccache` root must be named `sccache` or `Mozilla.sccache` and hold only sccache's disk layout; `ci-cache` and `tmp` roots need an `.orca-quota-ok` marker file."
     )]
     pub roots: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Items untouched for longer than this are deleted whatever the class uses."
     )]
     pub max_age_secs: Option<u64>,
@@ -196,8 +190,7 @@ fn parse_budget(s: &str) -> Result<ClassBudget, String> {
     serde_json::from_str(s).map_err(|e| format!("invalid budget JSON: {e}"))
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct RefusedRoot {
     pub path: String,
     pub reason: String,
@@ -931,8 +924,7 @@ fn class_used(scan: &Scan, class_idx: usize) -> u64 {
         .sum()
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct FloorShortfall {
     pub volume: String,
     pub need_bytes: u64,
@@ -1074,8 +1066,8 @@ fn plan_evictions(scan: &Scan, limits: FloorLimits, now_unix: u64) -> Plan {
     state.plan
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
+#[derive::orca_struct(copy, eq)]
+#[orca(rename_all = "kebab-case")]
 pub enum EvictionOutcome {
     Planned,
     Deleted,
@@ -1084,8 +1076,7 @@ pub enum EvictionOutcome {
     Failed,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct]
 pub struct Eviction {
     pub path: String,
     pub class: PathClass,
@@ -1094,7 +1085,7 @@ pub struct Eviction {
     pub outcome: EvictionOutcome,
     pub freed_bytes: u64,
     pub partial: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub error: Option<String>,
 }
 
@@ -1929,27 +1920,24 @@ pub(crate) fn canonical_home(home: Option<&Path>) -> Option<PathBuf> {
     home.and_then(|h| std::fs::canonicalize(h).ok())
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Clone, Copy, Debug)]
+#[derive::orca_struct(args, copy)]
+#[orca(default)]
 pub struct StorageQuotaListArgs {}
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct]
 pub struct ClassReport {
     pub class: PathClass,
     pub budget_bytes: u64,
     pub used_bytes: u64,
     pub over_budget: bool,
     pub roots: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[orca(default, skip_if = "Vec::is_empty")]
     pub refused: Vec<RefusedRoot>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[orca(default, skip_if = "Vec::is_empty")]
     pub crossing: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct]
 pub struct VolumeReport {
     pub mount: String,
     pub total_bytes: u64,
@@ -1958,21 +1946,24 @@ pub struct VolumeReport {
     pub below_floor: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct]
 pub struct StorageQuotaListOutput {
     pub configured: bool,
     pub enabled: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schemars(description = "Scopes the effective config was merged from, least specific first.")]
+    #[orca(
+        default,
+        skip_if = "Vec::is_empty",
+        description = "Scopes the effective config was merged from, least specific first."
+    )]
     pub layers: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schemars(
+    #[orca(
+        default,
+        skip_if = "Vec::is_empty",
         description = "Stored scopes skipped because their writer could not be trusted, as `name@owner`."
     )]
     pub ignored_layers: Vec<String>,
     pub floor_pct: u8,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[orca(default, skip_if = "Vec::is_empty")]
     pub refused_bases: Vec<RefusedRoot>,
     pub classes: Vec<ClassReport>,
     pub volumes: Vec<VolumeReport>,
@@ -2149,51 +2140,50 @@ async fn quota_list(home: Option<&Path>) -> anyhow::Result<StorageQuotaListOutpu
     Ok(out)
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Clone, Copy, Debug)]
+#[derive::orca_struct(args, copy)]
+#[orca(default)]
 pub struct StorageQuotaEnforceArgs {}
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct StorageQuotaEnforceOutput {
     pub dry_run: bool,
     pub evictions: Vec<Eviction>,
     pub freed_bytes: u64,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[orca(default, skip_if = "Vec::is_empty")]
     pub floor_shortfalls: Vec<FloorShortfall>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[orca(default, skip_if = "Vec::is_empty")]
     pub build_cache: Vec<BuildCachePrune>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[orca(default, skip_if = "Vec::is_empty")]
     pub dangling_images: Vec<DanglingImagePrune>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schemars(
+    #[orca(
+        default,
+        skip_if = "Vec::is_empty",
         description = "Configured bases refused on this member; nothing under them was considered."
     )]
     pub refused_bases: Vec<RefusedRoot>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[orca(default, skip_if = "Vec::is_empty")]
     pub refused_roots: Vec<RefusedRoot>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schemars(
+    #[orca(
+        default,
+        skip_if = "Vec::is_empty",
         description = "Storage leases past their expiry: listed on a dry run, dropped otherwise."
     )]
     pub expired_leases: Vec<crate::storage_lease::Lease>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct BuildCachePrune {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Runtime that ran the prune; absent when no registered runtime supports it."
     )]
     pub runtime: Option<String>,
     pub keep_bytes: u64,
-    #[schemars(description = "Runtime-native cache entry ids planned (dry run) or removed.")]
+    #[orca(description = "Runtime-native cache entry ids planned (dry run) or removed.")]
     pub items: Vec<String>,
     pub reclaimed_bytes: u64,
     pub pruned: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub error: Option<String>,
 }
 
@@ -2237,19 +2227,18 @@ async fn prune_build_caches(
     out
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct DanglingImagePrune {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Runtime that ran the prune; absent when no registered runtime supports it."
     )]
     pub runtime: Option<String>,
-    #[schemars(description = "Runtime-native image ids planned (dry run) or removed.")]
+    #[orca(description = "Runtime-native image ids planned (dry run) or removed.")]
     pub items: Vec<String>,
     pub reclaimed_bytes: u64,
     pub pruned: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub error: Option<String>,
 }
 
@@ -2758,27 +2747,25 @@ fn validate(cfg: &QuotaConfig, home: Option<&Path>, check_bases: bool) -> anyhow
     Ok(())
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct StorageQuotaConfigUpsertArgs {
     #[arg(long)]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     #[orca(
         description = "`fleet`, `class:<name>` (e.g. `class:ci-runner`) or `member:<id>`; the most specific scope wins per field and per path class. Defaults to this member."
     )]
     pub scope: Option<String>,
     #[command(flatten)]
-    #[serde(flatten)]
+    #[orca(flatten)]
     pub config: QuotaConfig,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct StorageQuotaConfigUpsertOutput {
     pub scope: String,
     pub config: QuotaConfig,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub warning: Option<String>,
 }
 

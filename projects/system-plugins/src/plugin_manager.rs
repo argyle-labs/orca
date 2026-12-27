@@ -4,12 +4,10 @@ use utils::json::JsonRpcValue;
 
 use contract::RemoteExec;
 use contract::config::{Config, OrcaEnv};
-use plugin_toolkit::prelude::{Context, JsonSchema, Result, ToolCtx, bail, orca_tool};
+use plugin_toolkit::prelude::{Context, Result, ToolCtx, bail, orca_tool};
 use plugin_toolkit::serde_json;
-use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct]
 pub struct CatalogEntry {
     pub name: String,
     pub target_software: String,
@@ -463,21 +461,19 @@ fn apply_plugin_schema(report: &plugin_loader::LoadReport) {
     }
 }
 
-#[derive(Copy, Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "Why an installed plugin did not load.")]
+#[derive::orca_struct(copy, eq, description = "Why an installed plugin did not load.")]
 pub enum PluginLoadFailure {
-    #[schemars(description = "The plugin registered a backend under a name it does not own.")]
+    #[orca(description = "The plugin registered a backend under a name it does not own.")]
     BackendNameRefused,
-    #[schemars(description = "The plugin speaks a wire protocol this orca does not.")]
+    #[orca(description = "The plugin speaks a wire protocol this orca does not.")]
     ProtocolMismatch,
-    #[schemars(description = "The plugin declared an id other than its install-dir filename.")]
+    #[orca(description = "The plugin declared an id other than its install-dir filename.")]
     IdMismatch,
-    #[schemars(description = "The plugin's declared SQL schema is invalid.")]
+    #[orca(description = "The plugin's declared SQL schema is invalid.")]
     SchemaInvalid,
-    #[schemars(description = "The plugin process exited before completing the handshake.")]
+    #[orca(description = "The plugin process exited before completing the handshake.")]
     CrashedOnStart,
-    #[schemars(description = "The executable could not be spawned or its declarations read.")]
+    #[orca(description = "The executable could not be spawned or its declarations read.")]
     SpawnFailed,
 }
 
@@ -507,12 +503,13 @@ impl std::fmt::Display for PluginLoadFailure {
     }
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "The last load failure of an installed plugin on this system.")]
+#[derive::orca_struct(
+    eq,
+    description = "The last load failure of an installed plugin on this system."
+)]
 pub struct PluginLoadError {
     pub reason: PluginLoadFailure,
-    #[schemars(description = "The loader's error, scrubbed of secrets.")]
+    #[orca(description = "The loader's error, scrubbed of secrets.")]
     pub message: String,
 }
 
@@ -644,22 +641,25 @@ fn raise_load_failure(software: &str, error: &PluginLoadError) {
     }
 }
 
-#[derive(Copy, Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "Per-plugin load status reported by `plugin.list`.")]
+#[derive::orca_struct(
+    copy,
+    eq,
+    description = "Per-plugin load status reported by `plugin.list`."
+)]
 pub enum PluginLoadStatus {
-    #[schemars(description = "Present on disk and currently loaded in-process.")]
+    #[orca(description = "Present on disk and currently loaded in-process.")]
     Loaded,
-    #[schemars(description = "In the catalog but neither installed nor loaded.")]
+    #[orca(description = "In the catalog but neither installed nor loaded.")]
     NotInstalled,
-    #[schemars(
+    #[orca(
         description = "Installed on disk but not loaded — usually a failed compat gate, or installed after startup with no live registration yet."
     )]
     InstalledNotLoaded,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
-#[schemars(
+#[derive::orca_struct(
+    eq,
+    snake,
     description = "A tool a loaded plugin contributes; `id` is its committed UUIDv7 when the plugin declares one."
 )]
 pub struct PluginToolRef {
@@ -680,71 +680,75 @@ fn tool_refs(live: Option<&plugin_loader::LoadedPluginInfo>) -> Vec<PluginToolRe
     .unwrap_or_default()
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
     description = "Full per-plugin record returned by `plugin.detail` — the heavy shape, incl. the plugin's full `tools` list and compat ranges. `plugin.list` returns the thin [`PluginListRow`] instead; call `plugin.detail <name>` for this."
 )]
 pub struct PluginDetailOutput {
-    #[schemars(description = "Plugin / target-software name.")]
+    #[orca(description = "Plugin / target-software name.")]
     pub name: String,
-    #[schemars(
+    #[orca(
         description = "Catalog metadata, when this name is a known first-party plugin. Sideloaded third-party plugins not in the catalog have `None`."
     )]
     pub catalog: Option<CatalogEntry>,
-    #[schemars(description = "Loaded semver, when live in-process.")]
+    #[orca(description = "Loaded semver, when live in-process.")]
     pub installed_version: Option<String>,
-    #[schemars(description = "Target-software compat range, when loaded.")]
+    #[orca(description = "Target-software compat range, when loaded.")]
     pub target_compat: Option<String>,
-    #[schemars(description = "orca-version compat range the loaded plugin declared.")]
+    #[orca(description = "orca-version compat range the loaded plugin declared.")]
     pub orca_compat: Option<String>,
-    #[schemars(description = "Tools this plugin contributes, when loaded. (Heavy — detail only.)")]
+    #[orca(description = "Tools this plugin contributes, when loaded. (Heavy — detail only.)")]
     pub tools: Vec<PluginToolRef>,
-    #[schemars(
+    #[orca(
         description = "Whether the plugin is a known first-party catalog entry, sideloaded, or merely planned."
     )]
     pub status: PluginLoadStatus,
-    #[schemars(
+    #[orca(
         description = "True when this plugin is not in the catalog (a sideloaded third party)."
     )]
     pub sideloaded: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Why an installed plugin failed to load, when it was tried.")]
+    #[orca(
+        optional,
+        description = "Why an installed plugin failed to load, when it was tried."
+    )]
     pub load_error: Option<PluginLoadError>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Cause and fixes for an installed plugin that is not loaded.")]
+    #[orca(
+        optional,
+        description = "Cause and fixes for an installed plugin that is not loaded."
+    )]
     pub remedy: Option<contract::Remedy>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
     description = "One thin row in `plugin.list`: identity + status + a tool COUNT (never the full tool array — that lives on `plugin.detail`, keeping list thin + fast)."
 )]
 pub struct PluginListRow {
-    #[schemars(description = "Plugin / target-software name.")]
+    #[orca(description = "Plugin / target-software name.")]
     pub name: String,
-    #[schemars(description = "Catalog metadata, when this name is a known first-party plugin.")]
+    #[orca(description = "Catalog metadata, when this name is a known first-party plugin.")]
     pub catalog: Option<CatalogEntry>,
-    #[schemars(description = "Loaded semver, when live in-process.")]
+    #[orca(description = "Loaded semver, when live in-process.")]
     pub installed_version: Option<String>,
-    #[schemars(
+    #[orca(
         description = "Number of tools this plugin contributes when loaded (0 otherwise). The tool NAMES are on `plugin.detail`."
     )]
     pub tool_count: usize,
-    #[schemars(
+    #[orca(
         description = "Whether the plugin is a known first-party catalog entry, sideloaded, or merely planned."
     )]
     pub status: PluginLoadStatus,
-    #[schemars(
+    #[orca(
         description = "True when this plugin is not in the catalog (a sideloaded third party)."
     )]
     pub sideloaded: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Why an installed plugin failed to load, when it was tried.")]
+    #[orca(
+        optional,
+        description = "Why an installed plugin failed to load, when it was tried."
+    )]
     pub load_error: Option<PluginLoadError>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Cause and fixes for an installed plugin that is not loaded.")]
+    #[orca(
+        optional,
+        description = "Cause and fixes for an installed plugin that is not loaded."
+    )]
     pub remedy: Option<contract::Remedy>,
 }
 
@@ -763,9 +767,8 @@ impl PluginListRow {
     }
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct PluginListArgs {
     #[arg(long)]
     #[orca(description = "Max plugins to return this page (clamped to [1, 200]; default 50).")]
@@ -777,18 +780,21 @@ pub struct PluginListArgs {
     pub cursor: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct PluginListOutput {
-    #[schemars(
+    #[orca(
         description = "Thin rows for this page (catalog joined with installed + loaded state)."
     )]
     pub plugins: Vec<PluginListRow>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Opaque cursor for the next page, or absent on the last page.")]
+    #[orca(
+        skip_if_none,
+        description = "Opaque cursor for the next page, or absent on the last page."
+    )]
     pub next_cursor: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Total plugins across all pages (catalog is small + fully known).")]
+    #[orca(
+        skip_if_none,
+        description = "Total plugins across all pages (catalog is small + fully known)."
+    )]
     pub total: Option<u64>,
 }
 
@@ -813,10 +819,9 @@ fn plugin_list(args: PluginListArgs, ctx: &ToolCtx) -> PluginListOutput {
     }
 }
 
-#[derive(Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, no_clone, no_default)]
 pub struct PluginDetailArgs {
-    #[schemars(description = "Plugin / target-software name to inspect.")]
+    #[orca(description = "Plugin / target-software name to inspect.")]
     #[arg(help = "Plugin / target-software name to inspect")]
     pub name: String,
 }
@@ -956,9 +961,8 @@ fn installed_software_in(dir: &Path) -> Vec<String> {
     }
 }
 
-#[derive::orca_struct(args)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(args, copy, eq)]
+#[orca(rename_all = "snake_case")]
 #[orca(description = "The `plugin.create` action.")]
 pub enum PluginCreateAction {
     #[orca(description = "Install a plugin (sideload `--file` or catalog `--name`).")]
@@ -967,16 +971,15 @@ pub enum PluginCreateAction {
     Invoke,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, no_clone, no_default)]
 pub struct PluginCreateArgs {
     #[arg(long, value_enum)]
-    #[schemars(description = "Which create action to run: `install` or `invoke`.")]
+    #[orca(description = "Which create action to run: `install` or `invoke`.")]
     #[arg(help = "Which create action to run: `install` or `invoke`")]
     pub action: PluginCreateAction,
     #[arg(long)]
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "`install`: absolute path to an executable plugin to **sideload**. Needs `name`; without it the file is only probed."
     )]
     #[arg(
@@ -984,8 +987,8 @@ pub struct PluginCreateArgs {
     )]
     pub file: Option<String>,
     #[arg(long)]
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "`install`: the plugin's name — the catalog entry to fetch (alone), or the name a `file` sideload must declare in its handshake."
     )]
     #[arg(
@@ -993,22 +996,22 @@ pub struct PluginCreateArgs {
     )]
     pub name: Option<String>,
     #[arg(long)]
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "`install` with `--name`: explicit plugin version/tag. Omit for newest."
     )]
     #[arg(help = "`install` with `--name`: explicit plugin version/tag. Omit for newest.")]
     pub version: Option<String>,
     #[arg(long, value_enum, default_value_t)]
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "`install` with `--name` and no `--version`: include pre-release tags."
     )]
     #[arg(help = "`install` with `--name` and no `--version`: include pre-release tags")]
     pub prereleases: crate::plugin_fetch::Prereleases,
     #[arg(long, default_value_t = false)]
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "`install` with `--file`: allow overwriting an already-installed plugin with the same name."
     )]
     #[arg(
@@ -1016,8 +1019,8 @@ pub struct PluginCreateArgs {
     )]
     pub replace: bool,
     #[arg(long, value_enum, default_value_t)]
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "`install` with `--name`: accept a release published without a `.minisig` signature. Development builds only."
     )]
     #[arg(
@@ -1025,26 +1028,26 @@ pub struct PluginCreateArgs {
     )]
     pub unsigned: crate::plugin_fetch::Unsigned,
     #[arg(long)]
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "`invoke`: fully-qualified verb of a loaded plugin, e.g. `proxmox.put_set_timezone`."
     )]
     #[arg(
         help = "`invoke`: fully-qualified verb of a loaded plugin, e.g. `proxmox.put_set_timezone`."
     )]
     pub tool: Option<String>,
-    #[serde(default)]
-    #[arg(long, default_value = "{}", value_parser = parse_json_object)]
-    #[schemars(
+    #[orca(
+        default,
         description = "`invoke`: argument object forwarded verbatim to the plugin verb. On the CLI, pass a JSON object string (`--args '{\"node\":\"node-13\"}'`)."
     )]
+    #[arg(long, default_value = "{}", value_parser = parse_json_object)]
     #[arg(
         help = "`invoke`: argument object forwarded verbatim to the plugin verb. On the CLI, pass a JSON object string (`--args '{\"node\":\"node-13\"}'`)."
     )]
     pub args: JsonRpcValue,
     #[arg(long, default_value_t = false)]
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "`install`: apply it. Omitted or false returns an ExecutionPlan and installs nothing. Ignored by `invoke`: the plugin verb gates itself, so pass its own opt-in inside `args`."
     )]
     #[arg(
@@ -1053,9 +1056,12 @@ pub struct PluginCreateArgs {
     pub execute: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(untagged)]
-#[schemars(description = "`plugin.create` payload — one variant per `action`.")]
+#[derive::orca_struct(
+    snake,
+    no_clone,
+    description = "`plugin.create` payload — one variant per `action`."
+)]
+#[orca(untagged)]
 pub enum PluginCreateOutput {
     Install(PluginInstallOutput),
     Invoke(PluginInvokeOutput),
@@ -1105,19 +1111,18 @@ async fn plugin_create(args: PluginCreateArgs, ctx: &ToolCtx) -> Result<PluginCr
     }
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, no_clone, no_default)]
 pub struct PluginInvokeArgs {
-    #[schemars(
+    #[orca(
         description = "Fully-qualified verb of a loaded plugin, e.g. `proxmox.put_set_timezone`."
     )]
     #[arg(help = "Fully-qualified verb of a loaded plugin, e.g. `proxmox.put_set_timezone`.")]
     pub tool: String,
-    #[serde(default)]
-    #[arg(long, default_value = "{}", value_parser = parse_json_object)]
-    #[schemars(
+    #[orca(
+        default,
         description = "Argument object forwarded verbatim to the plugin verb. On the CLI, pass a JSON object string (`--args '{\"node\":\"node-13\"}'`); defaults to `{}`."
     )]
+    #[arg(long, default_value = "{}", value_parser = parse_json_object)]
     #[arg(
         help = "Argument object forwarded verbatim to the plugin verb. On the CLI, pass a JSON object string (`--args '{\"node\":\"node-13\"}'`); defaults to `{}`."
     )]
@@ -1132,12 +1137,11 @@ fn parse_json_object(s: &str) -> std::result::Result<JsonRpcValue, String> {
     Ok(v)
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct PluginInvokeOutput {
-    #[schemars(description = "The verb that was invoked.")]
+    #[orca(description = "The verb that was invoked.")]
     pub tool: String,
-    #[schemars(description = "The plugin verb's return value, verbatim.")]
+    #[orca(description = "The plugin verb's return value, verbatim.")]
     pub result: JsonRpcValue,
 }
 
@@ -1158,9 +1162,8 @@ async fn plugin_invoke(args: PluginInvokeArgs, ctx: &ToolCtx) -> Result<PluginIn
     })
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct PluginInstallArgs {
     #[arg(long)]
     #[orca(
@@ -1194,23 +1197,20 @@ pub struct PluginInstallArgs {
     pub unsigned: crate::plugin_fetch::Unsigned,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct PluginInstallOutput {
-    #[schemars(description = "The installed plugin's `target_software`.")]
+    #[orca(description = "The installed plugin's `target_software`.")]
     pub software: String,
-    #[schemars(description = "The installed plugin's semver.")]
+    #[orca(description = "The installed plugin's semver.")]
     pub version: String,
-    #[schemars(description = "Tools registered live by the install.")]
+    #[orca(description = "Tools registered live by the install.")]
     pub tools: Vec<String>,
-    #[schemars(
-        description = "Absolute path the plugin executable was copied to in the install dir."
-    )]
+    #[orca(description = "Absolute path the plugin executable was copied to in the install dir.")]
     pub installed_path: String,
-    #[schemars(description = "True — sideload registers tools immediately, no restart needed.")]
+    #[orca(description = "True — sideload registers tools immediately, no restart needed.")]
     pub loaded_live: bool,
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "Whether the installed release carried a verified signature. An unsigned one is not trusted for privileged ops."
     )]
     pub signed: bool,
@@ -1528,9 +1528,8 @@ async fn activate_candidate(
     })
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct PluginUpdateArgs {
     #[orca(description = "Catalog / target-software name of the plugin to update.")]
     pub name: String,
@@ -1561,29 +1560,26 @@ pub struct PluginUpdateArgs {
     pub expected_digests: Vec<system::update::AssetDigest>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct PluginUpdateOutput {
-    #[schemars(description = "The plugin's `target_software`.")]
+    #[orca(description = "The plugin's `target_software`.")]
     pub name: String,
-    #[schemars(
-        description = "Currently-installed semver, or `None` when not installed on this host."
-    )]
+    #[orca(description = "Currently-installed semver, or `None` when not installed on this host.")]
     pub installed_version: Option<String>,
-    #[schemars(
+    #[orca(
         description = "The version an `--execute` would move to (newest, or the pinned tag). Empty when the plugin has no catalog release source."
     )]
     pub target_version: String,
-    #[schemars(
+    #[orca(
         description = "True when `target_version` is strictly newer than `installed_version` (or the plugin is not yet installed). Uses the same semver comparator as the daemon self-update."
     )]
     pub update_available: bool,
-    #[schemars(description = "False for a dry run; true when the install actually ran.")]
+    #[orca(description = "False for a dry run; true when the install actually ran.")]
     pub executed: bool,
-    #[schemars(description = "Human-readable summary of what happened / would happen.")]
+    #[orca(description = "Human-readable summary of what happened / would happen.")]
     pub note: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Set when the plugin is installed on this host but failed to load: `installedVersion` is then absent because nothing is running, not because nothing is installed."
     )]
     pub load_error: Option<PluginLoadError>,
@@ -1790,9 +1786,8 @@ async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUp
 }
 
 #[derive::camel_aliases]
-#[derive::orca_struct(args)]
+#[derive::orca_struct(args, snake, no_clone)]
 #[orca(description = "Args for [`plugin_serve_asset`].")]
-#[derive(Debug)]
 pub struct PluginServeAssetArgs {
     #[arg(long)]
     #[orca(description = "Plugin name (also its `target_software` and release-asset prefix).")]
@@ -1805,30 +1800,31 @@ pub struct PluginServeAssetArgs {
         description = "Rust target triple of the REQUESTER (e.g. `x86_64-unknown-linux-musl`). The holder may be a different arch, so the caller MUST specify the asset it needs."
     )]
     pub target: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     #[arg(long)]
     #[orca(
         description = "Explicit version/tag (leading `v` optional). Omit for the newest release."
     )]
     pub version: Option<String>,
-    #[serde(default)]
+    #[orca(default)]
     #[arg(long)]
     #[orca(description = "Include prerelease (`-rc`) tags when resolving the newest release.")]
     pub prerelease: bool,
 }
 
 #[derive::camel_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Default)]
-#[schemars(
+#[derive::orca_struct(
+    default,
+    snake,
+    no_clone,
     description = "Result of [`plugin_serve_asset`]. `asset_b64` is base64-STANDARD of the raw plugin executable; `sha256` is the hex digest the holder verified (callers MUST re-verify after decode before installing)."
 )]
-#[derive(Debug)]
 pub struct PluginServeAssetOutput {
     pub asset_b64: String,
     pub sha256: String,
     pub version: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "The release's `<asset>.minisig`, unchecked by the holder; the caller verifies it before installing. Absent from older holders."
     )]
     pub minisig: Option<String>,
@@ -1948,9 +1944,8 @@ fn asset_label(name: &str, triple: &str) -> String {
     format!("{name}-<peer-served>-{triple}")
 }
 
-#[derive::orca_struct(args)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(args, copy, eq, default)]
+#[orca(rename_all = "snake_case")]
 #[orca(description = "The `plugin.delete` action.")]
 pub enum PluginDeleteAction {
     #[default]
@@ -1958,12 +1953,11 @@ pub enum PluginDeleteAction {
     Uninstall,
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct PluginUninstallArgs {
     #[arg(long, value_enum, default_value = "uninstall")]
-    #[serde(default)]
+    #[orca(default)]
     #[orca(description = "Which delete action to run. Defaults to `uninstall`.")]
     pub action: PluginDeleteAction,
     #[arg(long)]
@@ -1971,20 +1965,23 @@ pub struct PluginUninstallArgs {
     pub name: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct PluginUninstallOutput {
-    #[schemars(description = "The plugin removed.")]
+    #[orca(description = "The plugin removed.")]
     pub software: String,
-    #[schemars(description = "True if a file was deleted from the install dir.")]
+    #[orca(description = "True if a file was deleted from the install dir.")]
     pub removed_from_disk: bool,
-    #[schemars(description = "True if the plugin was unregistered from the live tool registry.")]
+    #[orca(description = "True if the plugin was unregistered from the live tool registry.")]
     pub unloaded: bool,
-    #[serde(default)]
-    #[schemars(description = "Secret grants held by the plugin, now revoked.")]
+    #[orca(
+        default,
+        description = "Secret grants held by the plugin, now revoked."
+    )]
     pub revoked_grants: Vec<String>,
-    #[serde(default)]
-    #[schemars(description = "The plugin's own `plug__<id>__*` tables, now dropped.")]
+    #[orca(
+        default,
+        description = "The plugin's own `plug__<id>__*` tables, now dropped."
+    )]
     pub dropped_tables: Vec<String>,
 }
 
@@ -2065,9 +2062,8 @@ fn purge_plugin_data(
     Ok((revoked, dropped))
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct PluginFileFetchArgs {
     #[arg(long)]
     #[orca(
@@ -2077,24 +2073,23 @@ pub struct PluginFileFetchArgs {
     #[arg(long, default_value = "compose.yml")]
     #[orca(description = "File path within the repo root.")]
     pub path: String,
-    #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
+    #[orca(rename = "ref", skip_if_none)]
     #[arg(long = "ref")]
     #[orca(description = "Explicit git ref/tag/branch. Omit for the repo's default branch.")]
     pub ref_: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Default, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(default, no_clone)]
 pub struct PluginFileFetchOutput {
-    #[schemars(description = "The file's content, decoded to UTF-8.")]
+    #[orca(description = "The file's content, decoded to UTF-8.")]
     pub content: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        skip_if_none,
         description = "The ref that was requested; absent when the repo's default branch was used."
     )]
     pub ref_requested: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        skip_if_none,
         description = "Git blob sha of the file's content at the resolved ref, when the host reports one. This is the file's blob sha, not a commit sha."
     )]
     pub blob_sha: Option<String>,

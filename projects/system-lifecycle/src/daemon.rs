@@ -7,13 +7,13 @@ use contract::config::APP_PLIST_LABEL;
 use contract::config::{APP_DAEMON_STDERR_FILE, APP_LOGS_SUBDIR, APP_NAME, APP_STATE_DIR};
 #[cfg(target_os = "linux")]
 use contract::config::{APP_SYSTEMD_SERVICE, APP_SYSTEMD_SERVICE_LEGACY};
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use utils::state::DaemonMode;
 
 #[derive::camel_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Default, Copy)]
-#[schemars(
+#[derive::orca_struct(
+    copy,
+    default,
+    snake,
     description = "Runtime snapshot of the orca daemon (pid/port/uptime + liveness).\n\nSurfaced as `system.detail.daemon`. The `version`, `mode`, and binary path fields callers might expect already live on the parent `SystemStatusReport` (sourced from the daemon state file) — don't duplicate them here."
 )]
 pub struct DaemonRuntimeStatus {

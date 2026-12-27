@@ -5,8 +5,6 @@ use contract::grants::GrantDef;
 use derive_tool::orca_tool;
 use rand::Rng;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use utils::hash;
 
 const TOKEN_PREFIX: &str = "orca_inv_";
@@ -16,8 +14,8 @@ const MAX_USES: u32 = 100;
 const PUBLIC_URL_SETTING: &str = "web.public_url";
 const MAX_NOTE_CHARS: usize = 500;
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[derive::orca_struct(eq)]
+#[orca(tag = "kind", rename_all = "snake_case")]
 pub enum SendTo {
     Email { address: String },
     Phone { number: String },
@@ -61,14 +59,13 @@ impl SendTo {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "Device access the invitee is meant to get through the `network.access` seam. Stored only: nothing is provisioned until that seam exists."
 )]
 pub struct DeviceAccess {
     pub provider: String,
-    #[serde(default)]
+    #[orca(default)]
     pub tags: Vec<String>,
 }
 
@@ -79,15 +76,17 @@ fn valid_device_word(s: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_:.".contains(&b))
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-#[schemars(description = "State of a seam this slice records but cannot act on yet.")]
+#[derive::orca_struct(
+    copy,
+    eq,
+    description = "State of a seam this slice records but cannot act on yet."
+)]
+#[orca(rename_all = "snake_case")]
 pub enum SeamStatus {
     NotAvailable,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct GrantPreview {
     pub id: String,
     pub preview: String,
@@ -103,23 +102,21 @@ impl From<&GrantDef> for GrantPreview {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct DeviceAccessPreview {
     pub access: DeviceAccess,
     pub status: SeamStatus,
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct Delivery {
     pub send_to: SendTo,
     pub status: SeamStatus,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq)]
+#[orca(rename_all = "snake_case")]
 pub enum InviteStatus {
     Pending,
     Used,
@@ -128,8 +125,7 @@ pub enum InviteStatus {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct Redemption {
     pub user_id: String,
     pub username: String,
@@ -507,11 +503,10 @@ pub fn redeem(
 }
 
 #[derive::snake_aliases]
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, no_clone, no_default)]
 pub struct InviteCreateArgs {
     #[arg(long = "grant", required = true, action = clap::ArgAction::Append)]
-    #[schemars(
+    #[orca(
         description = "Grant catalog id to give the invitee, e.g. `role:user`. Repeatable; exactly one role grant is required and nothing else is implied."
     )]
     #[arg(
@@ -519,23 +514,29 @@ pub struct InviteCreateArgs {
     )]
     pub grants: Vec<String>,
     #[arg(long)]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Private note for admins, e.g. who the invite is for.")]
+    #[orca(
+        optional,
+        description = "Private note for admins, e.g. who the invite is for."
+    )]
     #[arg(help = "Private note for admins, e.g. who the invite is for.")]
     pub note: Option<String>,
     #[arg(long)]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Lifetime as `<n>h` or `<n>d`, at most 30d. Default 7d.")]
+    #[orca(
+        optional,
+        description = "Lifetime as `<n>h` or `<n>d`, at most 30d. Default 7d."
+    )]
     #[arg(help = "Lifetime as `<n>h` or `<n>d`, at most 30d. Default 7d.")]
     pub expires_in: Option<String>,
     #[arg(long)]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Accounts the link can create, 1 to 100. Default 1.")]
+    #[orca(
+        optional,
+        description = "Accounts the link can create, 1 to 100. Default 1."
+    )]
     #[arg(help = "Accounts the link can create, 1 to 100. Default 1.")]
     pub max_uses: Option<u32>,
     #[arg(long)]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Email address or E.164 phone number to deliver the link to. Stored; delivery is not available yet."
     )]
     #[arg(
@@ -543,8 +544,8 @@ pub struct InviteCreateArgs {
     )]
     pub send_to: Option<String>,
     #[arg(long)]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Network-access provider for the invitee's devices, e.g. `tailscale`. Stored; provisioning is not available yet."
     )]
     #[arg(
@@ -552,34 +553,34 @@ pub struct InviteCreateArgs {
     )]
     pub device_provider: Option<String>,
     #[arg(long = "device-tag", action = clap::ArgAction::Append)]
-    #[serde(default)]
-    #[schemars(description = "Provider tag scoping that device access. Repeatable.")]
+    #[orca(
+        default,
+        description = "Provider tag scoping that device access. Repeatable."
+    )]
     #[arg(help = "Provider tag scoping that device access. Repeatable.")]
     pub device_tags: Vec<String>,
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct InviteCreateOutput {
     pub id: String,
-    #[schemars(
+    #[orca(
         description = "`<web.public_url>/signup#invite=<token>`, returned exactly once. The token rides in the fragment so it never reaches a server log. A bare path when `web.public_url` is unset."
     )]
     pub link: String,
     pub expires_at: String,
     pub max_uses: u32,
-    #[schemars(description = "Exactly what the invitee will be able to do.")]
+    #[orca(description = "Exactly what the invitee will be able to do.")]
     pub grants: Vec<GrantPreview>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub device_access: Option<DeviceAccessPreview>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub delivery: Option<Delivery>,
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct InviteListArgs {
     #[arg(long)]
     #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
@@ -592,45 +593,43 @@ pub struct InviteListArgs {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct]
 pub struct InviteSummary {
     pub id: String,
     pub status: InviteStatus,
     pub created_by: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub note: Option<String>,
     pub grants: Vec<GrantPreview>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub send_to: Option<SendTo>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub device_access: Option<DeviceAccess>,
     pub max_uses: u32,
     pub uses: u32,
     pub redeemed_by: Vec<Redemption>,
     pub created_at: String,
     pub expires_at: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub revoked_at: Option<String>,
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct InviteListOutput {
     pub invites: Vec<InviteSummary>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub next_cursor: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub total: Option<u64>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(args, snake, no_clone, no_default)]
 pub struct InviteDeleteArgs {
     pub id: utils::id::Id,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy)]
+#[derive::orca_struct(copy, snake)]
 pub struct InviteDeleteOutput {
     pub revoked: bool,
 }

@@ -1,9 +1,7 @@
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq)]
+#[orca(rename_all = "snake_case")]
 pub enum RefKind {
     System,
     Service,
@@ -15,21 +13,22 @@ pub enum RefKind {
     App,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct Ref {
     pub id: Uuid,
     pub kind: RefKind,
     pub name: String,
 }
 
-#[derive(
-    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
-)]
-#[serde(transparent)]
-#[schemars(
+#[derive::orca_struct(
+    eq,
+    hash,
+    snake,
     description = "A stable key for an item on a page, built from the ids and names its source gives. Never derived from a position."
 )]
+#[derive(PartialOrd, Ord)]
+#[orca(transparent)]
 pub struct ItemKey(String);
 
 impl ItemKey {
@@ -49,38 +48,37 @@ impl ItemKey {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(untagged)]
+#[derive::orca_struct(eq, snake)]
+#[orca(untagged)]
 pub enum Segment {
     Text(SegmentText),
     Ref(SegmentRef),
     Addr(SegmentAddr),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct SegmentText {
     pub text: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct SegmentRef {
     pub r#ref: Ref,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct SegmentAddr {
     pub addr: String,
 }
 
 pub type RichText = Vec<Segment>;
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
-)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq)]
+#[derive(PartialOrd, Ord)]
+#[orca(rename_all = "snake_case")]
 pub enum HealthLevel {
     Ok,
     Unknown,
@@ -88,8 +86,8 @@ pub enum HealthLevel {
     Critical,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq)]
+#[orca(rename_all = "snake_case")]
 pub enum Tone {
     Neutral,
     Success,
@@ -98,23 +96,23 @@ pub enum Tone {
     Info,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct Status {
     pub label: String,
     pub tone: Tone,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct Fact {
     pub key: ItemKey,
     pub label: String,
     pub value: RichText,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq)]
+#[orca(rename_all = "snake_case")]
 pub enum DestinationKind {
     Home,
     Apps,
@@ -146,16 +144,16 @@ pub enum DestinationKind {
     Logs,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct LinkTarget {
     pub kind: DestinationKind,
     pub id: Option<Uuid>,
     pub name: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct Tile {
     pub key: ItemKey,
     pub label: String,
@@ -164,24 +162,24 @@ pub struct Tile {
     pub target: Option<LinkTarget>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq)]
+#[orca(rename_all = "snake_case")]
 pub enum ActionIntent {
     Primary,
     Secondary,
     Destructive,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct StepView {
     pub title: String,
     pub detail: String,
     pub command: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(tag = "kind", rename_all = "snake_case", deny_unknown)]
 pub enum ActionOpens {
     Plan {
         offer: Uuid,
@@ -210,8 +208,8 @@ pub enum ActionOpens {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct SettingChoice {
     pub value: String,
     pub label: String,
@@ -227,8 +225,8 @@ impl SettingChoice {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct AllowedAction {
     pub key: ItemKey,
     pub label: RichText,
@@ -239,8 +237,8 @@ pub struct AllowedAction {
     pub opens: ActionOpens,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct RemediationView {
     pub key: ItemKey,
     pub health: HealthLevel,
@@ -249,46 +247,45 @@ pub struct RemediationView {
     pub actions: Vec<AllowedAction>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct Attention {
-    #[serde(flatten)]
+    #[orca(flatten)]
     pub remedy: RemediationView,
     pub target: LinkTarget,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct PlanChange {
     pub badge: Status,
     pub subject: RichText,
     pub summary: RichText,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct RefusalView {
     pub subject: RichText,
     pub reason: RichText,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(tag = "kind", rename_all = "snake_case", deny_unknown)]
 pub enum PlanConfirmation {
     Click,
     Typed { phrase: String, prompt: RichText },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct PlanGroup {
     pub key: ItemKey,
     pub title: String,
     pub changes: Vec<PlanChange>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct PlanView {
     pub id: Uuid,
     pub title: RichText,
@@ -301,39 +298,41 @@ pub struct PlanView {
     pub expires_at: i64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq)]
+#[orca(rename_all = "snake_case")]
 pub enum LogLevel {
     Info,
     Warn,
     Error,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct LogEntry {
     pub at: i64,
     pub level: Option<LogLevel>,
     pub text: RichText,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct LogView {
     pub subject: Ref,
     pub title: RichText,
     pub lines: Vec<LogEntry>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct]
+#[derive(PartialEq)]
+#[orca(deny_unknown)]
 pub struct Progress {
     pub percent: f64,
     pub label: RichText,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct]
+#[derive(PartialEq)]
+#[orca(deny_unknown)]
 pub struct Row {
     pub key: ItemKey,
     pub name: RichText,
@@ -346,22 +345,23 @@ pub struct Row {
     pub actions: Vec<AllowedAction>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct StageView {
     pub title: RichText,
     pub detail: RichText,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq)]
+#[orca(rename_all = "snake_case")]
 pub enum ChartUnit {
     Count,
     Percent,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct]
+#[derive(PartialEq)]
+#[orca(deny_unknown)]
 pub struct ChartSlice {
     pub key: ItemKey,
     pub label: RichText,
@@ -370,23 +370,26 @@ pub struct ChartSlice {
     pub target: Option<LinkTarget>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(copy)]
+#[derive(PartialEq)]
+#[orca(deny_unknown)]
 pub struct SeriesPoint {
     pub at: i64,
     pub value: f64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct]
+#[derive(PartialEq)]
+#[orca(deny_unknown)]
 pub struct Series {
     pub key: ItemKey,
     pub label: RichText,
     pub points: Vec<SeriesPoint>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[derive::orca_struct]
+#[derive(PartialEq)]
+#[orca(tag = "kind", rename_all = "snake_case", deny_unknown)]
 pub enum Block {
     Rows {
         key: ItemKey,
@@ -421,8 +424,9 @@ pub enum Block {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct]
+#[derive(PartialEq)]
+#[orca(deny_unknown)]
 pub struct SeamPage {
     pub title: RichText,
     pub subtitle: Option<RichText>,
@@ -434,16 +438,16 @@ pub struct SeamPage {
     pub actions: Vec<AllowedAction>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct ScopeOption {
     pub id: Option<Uuid>,
     pub label: RichText,
     pub current: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct TopologyNode {
     pub key: ItemKey,
     pub subject: Option<Ref>,
@@ -454,8 +458,8 @@ pub struct TopologyNode {
     pub children: Vec<Self>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct TopologyView {
     pub health: HealthLevel,
     pub headline: RichText,
@@ -464,8 +468,8 @@ pub struct TopologyView {
     pub roots: Vec<TopologyNode>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct NavItem {
     pub key: ItemKey,
     pub label: String,
@@ -474,44 +478,43 @@ pub struct NavItem {
     pub children: Vec<Self>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct NavSection {
     pub key: ItemKey,
     pub label: String,
     pub items: Vec<NavItem>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct NavView {
     pub sections: Vec<NavSection>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct NavResult {
-    #[serde(flatten)]
+    #[orca(flatten)]
     pub item: NavItem,
     pub section: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct NavResults {
     pub results: Vec<NavResult>,
     pub empty: RichText,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq)]
+#[orca(rename_all = "snake_case")]
 pub enum SeamKind {
     Placement,
     Routes,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct ServiceSection {
     pub key: ItemKey,
     pub seam: SeamKind,
@@ -521,8 +524,8 @@ pub struct ServiceSection {
     pub link: Option<LinkTarget>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct ServiceView {
     pub service: Ref,
     pub subtitle: RichText,
@@ -532,8 +535,8 @@ pub struct ServiceView {
     pub sections: Vec<ServiceSection>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct ServiceRow {
     pub service: Ref,
     pub summary: RichText,
@@ -541,8 +544,9 @@ pub struct ServiceRow {
     pub status: Status,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct]
+#[derive(PartialEq)]
+#[orca(deny_unknown)]
 pub struct ServiceList {
     pub health: HealthLevel,
     pub headline: RichText,
@@ -551,8 +555,9 @@ pub struct ServiceList {
     pub services: Vec<ServiceRow>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct]
+#[derive(PartialEq)]
+#[orca(deny_unknown)]
 pub struct StorageSystemRow {
     pub system: Ref,
     pub health: HealthLevel,
@@ -560,8 +565,9 @@ pub struct StorageSystemRow {
     pub mounts: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct]
+#[derive(PartialEq)]
+#[orca(deny_unknown)]
 pub struct StorageOverview {
     pub title: RichText,
     pub scopes: Vec<ScopeOption>,
@@ -573,8 +579,9 @@ pub struct StorageOverview {
     pub history: Vec<Series>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct]
+#[derive(PartialEq)]
+#[orca(deny_unknown)]
 pub struct DiskView {
     pub key: ItemKey,
     pub mounted_at: String,
@@ -583,15 +590,17 @@ pub struct DiskView {
     pub smart: Status,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct]
+#[derive(PartialEq)]
+#[orca(deny_unknown)]
 pub struct DiskGroup {
     pub system: Ref,
     pub disks: Vec<DiskView>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct]
+#[derive(PartialEq)]
+#[orca(deny_unknown)]
 pub struct DiskList {
     pub title: RichText,
     pub scopes: Vec<ScopeOption>,
@@ -601,8 +610,8 @@ pub struct DiskList {
     pub groups: Vec<DiskGroup>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq)]
+#[orca(rename_all = "snake_case")]
 pub enum MountProtocol {
     Nfs,
     Smb,
@@ -634,8 +643,8 @@ impl MountProtocol {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct MountSource {
     pub key: ItemKey,
     pub rank: usize,
@@ -645,8 +654,8 @@ pub struct MountSource {
     pub status: Status,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct MountSummary {
     pub mount: Ref,
     pub share: Ref,
@@ -659,8 +668,8 @@ pub struct MountSummary {
     pub remediation: Option<RemediationView>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct MountList {
     pub title: RichText,
     pub scopes: Vec<ScopeOption>,
@@ -670,25 +679,24 @@ pub struct MountList {
     pub mounts: Vec<MountSummary>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct MountDetail {
-    #[serde(flatten)]
+    #[orca(flatten)]
     pub summary: MountSummary,
     pub rank_note: RichText,
     pub facts: Vec<Fact>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct FolderLocationView {
     pub system: Option<Ref>,
     pub name: String,
     pub path: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct ReplicationPair {
     pub pair: Ref,
     pub engine: String,
@@ -699,8 +707,8 @@ pub struct ReplicationPair {
     pub remediation: Option<RemediationView>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct ReplicationList {
     pub title: RichText,
     pub scopes: Vec<ScopeOption>,
@@ -710,16 +718,16 @@ pub struct ReplicationList {
     pub pairs: Vec<ReplicationPair>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq)]
+#[orca(rename_all = "snake_case")]
 pub enum RealizationContext {
     InternalDns,
     PublicDns,
     TailnetDns,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct Realization {
     pub context: RealizationContext,
     pub provider: Option<String>,
@@ -727,8 +735,8 @@ pub struct Realization {
     pub detail: RichText,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct RouteRow {
     pub key: ItemKey,
     pub kind: utils::route::RouteKind,
@@ -741,15 +749,15 @@ pub struct RouteRow {
     pub realizations: Vec<Realization>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct ContextColumn {
     pub context: RealizationContext,
     pub label: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct RouteSummary {
     pub entity: Ref,
     pub parent: Option<Ref>,
@@ -758,26 +766,26 @@ pub struct RouteSummary {
     pub primary: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct EntityRoutes {
-    #[serde(flatten)]
+    #[orca(flatten)]
     pub summary: RouteSummary,
     pub attention: Vec<Attention>,
     pub contexts: Vec<ContextColumn>,
     pub routes: Vec<RouteRow>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct ProviderHealth {
     pub key: ItemKey,
     pub name: String,
     pub realizes: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct]
+#[derive(PartialEq)]
+#[orca(deny_unknown)]
 pub struct RouteIndex {
     pub health: HealthLevel,
     pub headline: RichText,
@@ -787,8 +795,8 @@ pub struct RouteIndex {
     pub entities: Vec<RouteSummary>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq)]
+#[orca(rename_all = "snake_case")]
 pub enum QuickIcon {
     Attention,
     System,
@@ -798,8 +806,8 @@ pub enum QuickIcon {
     Update,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct QuickItem {
     pub key: ItemKey,
     pub label: String,
@@ -810,8 +818,8 @@ pub struct QuickItem {
     pub offers: Vec<AllowedAction>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct QuickSection {
     pub key: ItemKey,
     pub title: String,
@@ -819,8 +827,8 @@ pub struct QuickSection {
     pub offers: Vec<AllowedAction>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct QuickView {
     pub attention_count: u32,
     pub highest: HealthLevel,

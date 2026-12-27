@@ -1,7 +1,5 @@
 use anyhow::{Context, Result};
 use derive_tool::orca_tool;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use system::system_id::SystemId;
 use system::update_state::Channel;
 
@@ -15,66 +13,61 @@ use crate::store::{self, AppliedPolicy, PolicyActor};
 
 const HANDOVER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
-#[derive::orca_struct(args)]
-#[derive(Debug, Clone, Copy)]
+#[derive::orca_struct(args, copy, snake)]
 pub struct PolicyDetailArgs {}
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct PolicyDetailOutput {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "The applied policy. Absent until one is applied from meerkat.")]
+    #[orca(
+        skip_if_none,
+        description = "The applied policy. Absent until one is applied from meerkat."
+    )]
     pub policy: Option<PolicyView>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Why there is no policy, when there is none.")]
+    #[orca(
+        skip_if_none,
+        description = "Why there is no policy, when there is none."
+    )]
     pub note: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct PolicyView {
-    #[schemars(
-        description = "sha256 of the applied document; every plan and audit entry records it."
-    )]
+    #[orca(description = "sha256 of the applied document; every plan and audit entry records it.")]
     pub revision: String,
-    #[schemars(description = "Where the document was applied from.")]
+    #[orca(description = "Where the document was applied from.")]
     pub origin: String,
     pub applied_at: String,
-    #[schemars(
-        description = "The operator who applied it. Automatic rolls act with their authority."
-    )]
+    #[orca(description = "The operator who applied it. Automatic rolls act with their authority.")]
     pub applied_by: String,
     pub document: PolicyDocument,
-    #[schemars(
+    #[orca(
         description = "What the policy means for every system in the fleet roster and every system it names, in roll order."
     )]
     pub systems: Vec<SystemPolicyView>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq, no_clone)]
 pub struct SystemPolicyView {
     pub id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        skip_if_none,
         description = "The system's hostname from the fleet roster; absent when the policy names a system the roster does not know."
     )]
     pub host: Option<String>,
     pub update: UpdateMode,
     pub channel: Channel,
-    #[schemars(
+    #[orca(
         description = "The ring it rolls in: `canary`, a named ring, `fleet` for systems in no ring, or `controller` for the controller, which always rolls last on its own."
     )]
     pub ring: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        skip_if_none,
         description = "The UTC maintenance window that gates it; absent means it never updates automatically."
     )]
     pub window: Option<String>,
 }
 
-#[derive::orca_struct(args)]
-#[derive(Debug)]
+#[derive::orca_struct(args, snake, no_clone)]
 pub struct PolicyApplyArgs {
     #[arg(long)]
     #[orca(
@@ -83,95 +76,90 @@ pub struct PolicyApplyArgs {
     pub revision: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq)]
+#[orca(rename_all = "snake_case")]
 pub enum PolicyApplyOutcome {
-    #[schemars(description = "Dry run: the document is valid and would be applied.")]
+    #[orca(description = "Dry run: the document is valid and would be applied.")]
     Validated,
-    #[schemars(description = "The document is now the applied policy.")]
+    #[orca(description = "The document is now the applied policy.")]
     Applied,
-    #[schemars(
+    #[orca(
         description = "The applied policy already has this revision; the applying operator is recorded as its authority."
     )]
     Unchanged,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq)]
+#[orca(rename_all = "snake_case")]
 pub enum PolicyChangeKind {
     Added,
     Removed,
     Changed,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "One difference between the applied policy and the document being applied."
 )]
 pub struct PolicyChange {
-    #[schemars(
+    #[orca(
         description = "`controller`, `defaults`, `canary`, `window`, `ring`, `system` or `plugin`."
     )]
     pub section: String,
-    #[schemars(
+    #[orca(
         description = "The window, ring or plugin name, or the system id; empty for a single section."
     )]
     pub item: String,
     pub change: PolicyChangeKind,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq)]
+#[orca(rename_all = "snake_case")]
 pub enum HandoverOutcome {
-    #[schemars(description = "The system held a policy naming another controller and dropped it.")]
+    #[orca(description = "The system held a policy naming another controller and dropped it.")]
     Retired,
-    #[schemars(description = "The system holds no rollout policy.")]
+    #[orca(description = "The system holds no rollout policy.")]
     NotHeld,
-    #[schemars(description = "The system already holds a policy naming this controller.")]
+    #[orca(description = "The system already holds a policy naming this controller.")]
     Kept,
-    #[schemars(description = "The system could not be reached; it may still hold a stale policy.")]
+    #[orca(description = "The system could not be reached; it may still hold a stale policy.")]
     Unreachable,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct HandoverResult {
     pub host: String,
     pub outcome: HandoverOutcome,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub detail: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct PolicyApplyOutput {
     pub outcome: PolicyApplyOutcome,
     pub revision: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub previous_revision: Option<String>,
-    #[schemars(description = "The file the policy was read from.")]
+    #[orca(description = "The file the policy was read from.")]
     pub origin: String,
-    #[schemars(
+    #[orca(
         description = "What changes relative to the applied policy; everything is `added` on a first apply."
     )]
     pub changes: Vec<PolicyChange>,
-    #[schemars(
+    #[orca(
         description = "Every other system asked to drop a policy naming a different controller, so only one controller ever rolls."
     )]
     pub handover: Vec<HandoverResult>,
 }
 
-#[derive::orca_struct(args, no_default)]
-#[derive(Debug, Clone)]
+#[derive::orca_struct(args, no_default, snake)]
 pub struct PolicyRetireArgs {
     #[arg(long)]
     #[orca(description = "The id of the system that is now the controller.")]
     pub controller: SystemId,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(copy)]
 pub struct PolicyRetireOutput {
     pub outcome: HandoverOutcome,
 }
@@ -456,9 +444,8 @@ pub(crate) fn policy_view(applied: &AppliedPolicy, roster: &[RosterEntry]) -> Po
     }
 }
 
-#[derive::orca_struct(args)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(args, copy, eq, default)]
+#[orca(rename_all = "snake_case")]
 #[orca(description = "Which plans to list.")]
 pub enum PlanScope {
     #[default]
@@ -492,11 +479,10 @@ impl PlanScope {
 const DEFAULT_PLAN_LIMIT: usize = 50;
 const MAX_PLAN_LIMIT: usize = 500;
 
-#[derive::orca_struct(args)]
-#[derive(Debug, Clone, Copy)]
+#[derive::orca_struct(args, copy, snake)]
 pub struct RolloutListArgs {
     #[arg(long, value_enum, default_value_t)]
-    #[serde(default)]
+    #[orca(default)]
     #[orca(description = "Active plans (default), finished ones, or all.")]
     pub scope: PlanScope,
     #[arg(long)]
@@ -509,8 +495,7 @@ pub struct RolloutListArgs {
     pub cursor: Option<usize>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct PlanSummary {
     pub id: String,
     pub artifact: Artifact,
@@ -519,55 +504,56 @@ pub struct PlanSummary {
     pub state: PlanState,
     pub created_at: String,
     pub updated_at: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "The ring rolling or next to roll; absent once every ring is done.")]
+    #[orca(
+        skip_if_none,
+        description = "The ring rolling or next to roll; absent once every ring is done."
+    )]
     pub current_ring: Option<String>,
     pub targets: usize,
     pub healthy: usize,
-    #[schemars(description = "Targets that failed, rolled back, or failed to roll back.")]
+    #[orca(description = "Targets that failed, rolled back, or failed to roll back.")]
     pub failed: usize,
     pub held: usize,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct ReleaseWatch {
     pub artifact: Artifact,
     pub channel: Channel,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Newest release seen on this channel.")]
+    #[orca(skip_if_none, description = "Newest release seen on this channel.")]
     pub latest: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Why the last check or verification failed, when it did.")]
+    #[orca(
+        skip_if_none,
+        description = "Why the last check or verification failed, when it did."
+    )]
     pub error: Option<String>,
     pub checked_at: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct RolloutListOutput {
     pub plans: Vec<PlanSummary>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Cursor for the next page, absent on the last page.")]
+    #[orca(
+        skip_if_none,
+        description = "Cursor for the next page, absent on the last page."
+    )]
     pub next_cursor: Option<usize>,
-    #[schemars(description = "Plans in this scope across every page.")]
+    #[orca(description = "Plans in this scope across every page.")]
     pub total: usize,
-    #[schemars(description = "What the controller last saw on every release feed it watches.")]
+    #[orca(description = "What the controller last saw on every release feed it watches.")]
     pub releases: Vec<ReleaseWatch>,
 }
 
-#[derive::orca_struct(args, no_default)]
-#[derive(Debug, Clone)]
+#[derive::orca_struct(args, no_default, snake)]
 pub struct RolloutDetailArgs {
     #[orca(description = "The plan id, from `rollout list`.")]
     pub id: utils::id::Id,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct RolloutDetailOutput {
     pub plan: RolloutPlan,
-    #[schemars(description = "Every audited step of this plan, oldest first.")]
+    #[orca(description = "Every audited step of this plan, oldest first.")]
     pub audit: Vec<AuditEntry>,
 }
 
@@ -663,39 +649,37 @@ fn rollout_detail(
     })
 }
 
-#[derive::orca_struct(args, no_default)]
-#[derive(Debug, Clone)]
+#[derive::orca_struct(args, no_default, snake)]
 pub struct RolloutControlArgs {
     #[orca(description = "The plan id, from `rollout list`.")]
     pub id: utils::id::Id,
     #[arg(long, value_enum, default_value_t)]
-    #[serde(default)]
+    #[orca(default)]
     #[orca(description = "What to do to the plan.")]
     pub action: ControlAction,
     #[arg(long)]
-    #[serde(default)]
+    #[orca(default)]
     #[orca(
         description = "Confirm a `force`. Without it, `force` only describes what it would do and changes nothing."
     )]
     pub confirm: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq)]
+#[orca(rename_all = "snake_case")]
 pub enum ControlOutcome {
-    #[schemars(description = "The plan changed; the controller acts on it within a minute.")]
+    #[orca(description = "The plan changed; the controller acts on it within a minute.")]
     Applied,
-    #[schemars(description = "Dry run: the action is allowed and would be applied.")]
+    #[orca(description = "Dry run: the action is allowed and would be applied.")]
     Previewed,
-    #[schemars(description = "A `force` needs `confirm`; nothing changed.")]
+    #[orca(description = "A `force` needs `confirm`; nothing changed.")]
     NeedsConfirmation,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct RolloutControlOutput {
     pub outcome: ControlOutcome,
-    #[schemars(description = "The plan's state after the action (unchanged unless `applied`).")]
+    #[orca(description = "The plan's state after the action (unchanged unless `applied`).")]
     pub state: PlanState,
     pub message: String,
 }

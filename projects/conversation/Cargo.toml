@@ -14,13 +14,11 @@ macro-runtime = { workspace = true }
 contract = { workspace = true, default-features = true }
 derive = { workspace = true }
 derive-tool = { workspace = true }
-schemars = { workspace = true }
 serde = { workspace = true }
 utils = { workspace = true }
 model = { workspace = true }
 
 anyhow = { workspace = true }
-clap = { workspace = true }
 colored = { workspace = true }
 crossterm = { workspace = true }
 futures-util = { workspace = true }

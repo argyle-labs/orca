@@ -1,9 +1,7 @@
 use anyhow::Result;
 use contract::config::Config;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[derive::orca_struct(snake)]
 pub struct DoctorEntry {
     pub category: String,
     pub status: String,

@@ -9,8 +9,8 @@ use utils::secret::Secret;
 
 use crate::BoxFuture;
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq)]
+#[orca(rename_all = "snake_case")]
 pub enum AccountKind {
     OsUser,
     AppUser,
@@ -21,31 +21,31 @@ pub enum AccountKind {
     Unknown,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[derive::orca_struct(eq, snake)]
 pub struct AccountDecl {
-    #[serde(default)]
+    #[orca(default)]
     pub unit_kinds: Vec<String>,
-    #[serde(default)]
+    #[orca(default)]
     pub account_kinds: Vec<AccountKind>,
-    #[serde(default)]
+    #[orca(default)]
     pub capabilities: Vec<KindCapabilities>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq, Copy)]
+#[derive::orca_struct(copy, eq, snake)]
 pub struct KindCapabilities {
     pub kind: AccountKind,
-    #[serde(flatten)]
+    #[orca(flatten)]
     pub secret_write: SecretWriteCaps,
-    #[serde(default)]
+    #[orca(default)]
     pub regenerate: bool,
-    #[serde(default)]
+    #[orca(default)]
     pub verify: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub secret_policy: Option<SecretPolicy>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq)]
+#[orca(rename_all = "snake_case")]
 pub enum SecretCharset {
     Alphanumeric,
     UrlSafe,
@@ -74,7 +74,7 @@ impl SecretCharset {
 
 pub const MAX_SECRET_LEN: usize = 1024;
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive::orca_struct(copy, eq, snake)]
 pub struct SecretPolicy {
     pub length: usize,
     pub charset: SecretCharset,
@@ -132,11 +132,11 @@ impl AccountDecl {
     }
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive::orca_struct(copy, eq, default, snake)]
 pub struct SecretWriteCaps {
-    #[serde(default)]
+    #[orca(default)]
     pub set_secret: bool,
-    #[serde(default)]
+    #[orca(default)]
     pub rollback_secret: bool,
 }
 
@@ -246,22 +246,22 @@ impl PartialEq<&str> for NonEmpty {
     }
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[derive::orca_struct(eq, snake)]
 pub struct AccountRef {
     pub unit_id: Id,
     pub account: NonEmpty,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[derive::orca_struct(eq, snake)]
 pub struct AccountInfo {
     pub unit_id: Id,
     pub name: NonEmpty,
     pub kind: AccountKind,
-    #[serde(default)]
+    #[orca(default)]
     pub roles: Vec<String>,
-    #[serde(default = "default_enabled")]
+    #[orca(default = "default_enabled")]
     pub enabled: bool,
-    #[serde(default)]
+    #[orca(default)]
     pub managed: bool,
 }
 
@@ -269,70 +269,64 @@ const fn default_enabled() -> bool {
     true
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[derive::orca_struct(eq, snake)]
 pub struct ListRequest {
     pub unit_id: Id,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub kind: Option<AccountKind>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[derive::orca_struct(eq, snake)]
 pub struct DetailRequest {
     pub account: AccountRef,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[derive::orca_struct(snake)]
 pub struct CreateRequest {
     pub account: AccountRef,
     pub kind: AccountKind,
-    #[serde(default)]
+    #[orca(default)]
     pub roles: Vec<String>,
-    #[serde(
-        default,
-        serialize_with = "utils::secret::serialize_exposed",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[orca(optional)]
+    #[serde(serialize_with = "utils::secret::serialize_exposed")]
     #[schemars(with = "Option<String>")]
     pub secret: Option<Secret<String>>,
-    #[serde(default)]
+    #[orca(default)]
     pub dry_run: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[derive::orca_struct(eq, snake)]
 pub struct UpdateRequest {
     pub account: AccountRef,
-    #[serde(default)]
+    #[orca(default)]
     pub roles: Option<Vec<String>>,
-    #[serde(default)]
+    #[orca(default)]
     pub enabled: Option<bool>,
-    #[serde(default)]
+    #[orca(default)]
     pub dry_run: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[derive::orca_struct(eq, snake)]
 pub struct DeleteRequest {
     pub account: AccountRef,
-    #[serde(default)]
+    #[orca(default)]
     pub dry_run: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[derive::orca_struct(snake)]
 pub struct SetSecretRequest {
     pub account: AccountRef,
-    #[serde(
-        default,
-        serialize_with = "utils::secret::serialize_exposed",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[orca(optional)]
+    #[serde(serialize_with = "utils::secret::serialize_exposed")]
     #[schemars(with = "Option<String>")]
     pub secret: Option<Secret<String>>,
-    #[serde(default)]
+    #[orca(default)]
     pub dry_run: bool,
-    #[serde(default)]
+    #[orca(default)]
     pub rollback: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[derive::orca_struct(snake)]
 pub struct VerifyRequest {
     pub account: AccountRef,
     #[serde(serialize_with = "Secret::serialize_exposed")]
@@ -340,28 +334,28 @@ pub struct VerifyRequest {
     pub secret: Secret<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[derive::orca_struct(eq, snake)]
 pub struct ConsumerDecl {
     pub account: AccountRef,
     pub consumer_unit_id: Id,
     pub setting: NonEmpty,
-    #[serde(default)]
+    #[orca(default)]
     pub capabilities: ConsumerCapabilities,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive::orca_struct(copy, eq, default, snake)]
 pub struct ConsumerCapabilities {
-    #[serde(flatten)]
+    #[orca(flatten)]
     pub write: ConsumerWriteCaps,
-    #[serde(default)]
+    #[orca(default)]
     pub verify: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive::orca_struct(copy, eq, default, snake)]
 pub struct ConsumerWriteCaps {
-    #[serde(default)]
+    #[orca(default)]
     pub apply: bool,
-    #[serde(default)]
+    #[orca(default)]
     pub rollback: bool,
 }
 
@@ -373,29 +367,26 @@ impl ConsumerDecl {
     }
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq, Default)]
+#[derive::orca_struct(eq, default, snake)]
 pub struct ConsumersRequest {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub account: Option<AccountRef>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[derive::orca_struct(snake)]
 pub struct ConsumerApplyRequest {
     pub holding: ConsumerDecl,
-    #[serde(
-        default,
-        serialize_with = "utils::secret::serialize_exposed",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[orca(optional)]
+    #[serde(serialize_with = "utils::secret::serialize_exposed")]
     #[schemars(with = "Option<String>")]
     pub secret: Option<Secret<String>>,
-    #[serde(default)]
+    #[orca(default)]
     pub dry_run: bool,
-    #[serde(default)]
+    #[orca(default)]
     pub rollback: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[derive::orca_struct(snake)]
 pub struct ConsumerVerifyRequest {
     pub holding: ConsumerDecl,
     #[serde(serialize_with = "Secret::serialize_exposed")]
@@ -403,12 +394,12 @@ pub struct ConsumerVerifyRequest {
     pub secret: Secret<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[derive::orca_struct(eq, snake)]
 pub struct RegenerateRequest {
     pub account: AccountRef,
-    #[serde(default)]
+    #[orca(default)]
     pub dry_run: bool,
-    #[serde(default = "min_secret_len")]
+    #[orca(default = "min_secret_len")]
     pub min_len: usize,
 }
 
@@ -435,26 +426,23 @@ impl std::fmt::Display for RotatedButRejected {
 
 impl std::error::Error for RotatedButRejected {}
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
+#[derive::orca_struct(default, snake)]
 pub struct AccountOutcome {
     pub executed: bool,
-    #[serde(default)]
+    #[orca(default)]
     pub detail: JsonRpcValue,
-    #[serde(
-        default,
-        serialize_with = "utils::secret::serialize_exposed",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[orca(optional)]
+    #[serde(serialize_with = "utils::secret::serialize_exposed")]
     #[schemars(with = "Option<String>")]
     pub generated: Option<Secret<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub restored: Option<bool>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[derive::orca_struct(eq, snake)]
 pub struct VerifyOutcome {
     pub matches: bool,
-    #[serde(default)]
+    #[orca(default)]
     pub detail: JsonRpcValue,
 }
 

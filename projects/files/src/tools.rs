@@ -1,44 +1,41 @@
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-
 use derive_tool::orca_tool;
 
-#[derive(Clone, Serialize, Deserialize, JsonSchema, Debug, Copy)]
-#[serde(rename_all = "lowercase")]
+#[derive::orca_struct(copy)]
+#[orca(rename_all = "lowercase")]
 pub enum FsNodeKind {
     File,
     Dir,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(snake, no_clone)]
 pub struct FsEntry {
     pub name: String,
     pub path: String,
-    #[serde(rename = "type")]
+    #[orca(rename = "type")]
     pub kind: FsNodeKind,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub size: Option<u64>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(snake, no_clone)]
 pub struct FsTreeNode {
     pub name: String,
     pub path: String,
-    #[serde(rename = "type")]
+    #[orca(rename = "type")]
     pub kind: FsNodeKind,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub order: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub children: Option<Vec<Self>>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(snake, no_clone)]
 pub struct FsSearchMatch {
     pub line: u32,
     pub text: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(snake, no_clone)]
 pub struct FsSearchHit {
     pub root: String,
     pub path: String,
@@ -46,104 +43,114 @@ pub struct FsSearchHit {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct FsRootEntry {
     pub name: String,
     pub path: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub description: Option<String>,
     pub enabled: bool,
     pub exists: bool,
     pub file_count: u32,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(args, snake, no_clone, no_default)]
 pub struct FsListArgs {
     #[arg(long)]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Named root alias (e.g. \"orca\", \"docs\"). Omit to address path absolutely."
     )]
     #[arg(help = "Named root alias (e.g. \"orca\", \"docs\"). Omit to address path absolutely.")]
     pub root: Option<String>,
-    #[serde(default)]
-    #[schemars(description = "Path within root, or absolute / `~/`-prefixed when no root.")]
+    #[orca(
+        default,
+        description = "Path within root, or absolute / `~/`-prefixed when no root."
+    )]
     #[arg(help = "Path within root, or absolute / `~/`-prefixed when no root")]
     pub path: String,
     #[arg(long)]
-    #[schemars(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
+    #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
     #[arg(help = "Max items to return this page (clamped to [1, 200]; default 50)")]
     pub limit: Option<u32>,
     #[arg(long)]
-    #[schemars(
+    #[orca(
         description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
     )]
     #[arg(help = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page.")]
     pub cursor: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Default, Debug)]
-#[serde(rename_all = "camelCase", default)]
+#[derive::orca_struct(default, no_clone)]
+#[orca(default)]
 pub struct FsListOutput {
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    #[schemars(description = "Populated when listing a directory (path supplied).")]
+    #[orca(
+        skip_if = "Vec::is_empty",
+        description = "Populated when listing a directory (path supplied)."
+    )]
     pub entries: Vec<FsEntry>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    #[schemars(description = "Populated when listing registered roots (no path/root supplied).")]
+    #[orca(
+        skip_if = "Vec::is_empty",
+        description = "Populated when listing registered roots (no path/root supplied)."
+    )]
     pub roots: Vec<FsRootEntry>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    #[schemars(description = "Populated alongside `roots` — global ignore patterns.")]
+    #[orca(
+        skip_if = "Vec::is_empty",
+        description = "Populated alongside `roots` — global ignore patterns."
+    )]
     pub ignore_patterns: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        skip_if_none,
         description = "Opaque cursor for the next page of `entries`, or absent on the last page."
     )]
     pub next_cursor: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Total entries across all pages.")]
+    #[orca(skip_if_none, description = "Total entries across all pages.")]
     pub total: Option<u64>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(args, snake, no_clone, no_default)]
 pub struct FsTreeArgs {
     #[arg(long)]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Named root alias. When omitted, `path` must be absolute or `~/`-prefixed."
     )]
     #[arg(help = "Named root alias. When omitted, `path` must be absolute or `~/`-prefixed.")]
     pub root: Option<String>,
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "Subpath within root, or absolute path. Empty means the root itself."
     )]
     #[arg(help = "Subpath within root, or absolute path. Empty means the root itself.")]
     pub path: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Pass `true` to skip compaction and return the raw layout.")]
+    #[orca(
+        optional,
+        description = "Pass `true` to skip compaction and return the raw layout."
+    )]
     #[arg(help = "Pass `true` to skip compaction and return the raw layout")]
     pub raw: Option<bool>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(snake, no_clone)]
 pub struct FsTreeOutput {
     pub nodes: Vec<FsTreeNode>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(args, snake, no_clone, no_default)]
 pub struct FsReadArgs {
     #[arg(long)]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Named root alias. Omit to read by absolute path.")]
+    #[orca(
+        optional,
+        description = "Named root alias. Omit to read by absolute path."
+    )]
     #[arg(help = "Named root alias. Omit to read by absolute path.")]
     pub root: Option<String>,
-    #[schemars(description = "Path within root, or absolute path.")]
+    #[orca(description = "Path within root, or absolute path.")]
     #[arg(help = "Path within root, or absolute path")]
     pub path: String,
     #[arg(long)]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "`\"llm\"` strips decorative markdown to reduce tokens. `\"raw\"` returns bytes as base64 (binary support is v2). Default: plain text."
     )]
     #[arg(
@@ -152,20 +159,20 @@ pub struct FsReadArgs {
     pub format: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(snake, no_clone)]
 pub struct FsReadOutput {
     pub root: Option<String>,
     pub path: String,
     pub content: String,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(args, snake, no_clone, no_default)]
 pub struct FsSearchArgs {
-    #[schemars(description = "Case-insensitive search term.")]
+    #[orca(description = "Case-insensitive search term.")]
     #[arg(help = "Case-insensitive search term")]
     pub query: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Limit to one root (e.g. \"orca\"|\"docs\"). Default: search every registered root."
     )]
     #[arg(
@@ -174,34 +181,32 @@ pub struct FsSearchArgs {
     pub root: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct FsSearchOutput {
     pub query: String,
     pub hits: Vec<FsSearchHit>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(args, snake, no_clone, no_default)]
 pub struct FsStatArgs {
     #[arg(long)]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub root: Option<String>,
     pub path: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(snake, no_clone)]
 pub struct FsStatOutput {
     pub name: String,
     pub path: String,
-    #[serde(rename = "type")]
+    #[orca(rename = "type")]
     pub kind: FsNodeKind,
     pub size: u64,
     pub exists: bool,
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct FsUpdateArgs {
     #[arg(long)]
     #[orca(description = "Write a file: provide `path` (absolute or `~/`-prefixed) + `content`.")]
@@ -224,22 +229,21 @@ pub struct FsUpdateArgs {
     pub add_ignore_pattern: Option<String>,
 
     #[arg(long)]
-    #[serde(default)]
+    #[orca(default)]
     #[orca(
         description = "Write the file even if the content does not parse as the format its extension declares. The escape hatch for repairing an already-broken file through an intermediate state; the forced write is logged at WARN and said so in the result."
     )]
     pub allow_unparseable: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Default, Debug)]
-#[serde(rename_all = "camelCase", default)]
+#[derive::orca_struct(default, no_clone)]
+#[orca(default)]
 pub struct FsUpdateOutput {
     pub applied: Vec<String>,
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct FsDeleteArgs {
     #[arg(long)]
     #[orca(description = "Delete a file at `path` (absolute or `~/`-prefixed).")]
@@ -254,8 +258,8 @@ pub struct FsDeleteArgs {
     pub remove_ignore_pattern: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Default, Debug)]
-#[serde(rename_all = "camelCase", default)]
+#[derive::orca_struct(default, no_clone)]
+#[orca(default)]
 pub struct FsDeleteOutput {
     pub applied: Vec<String>,
 }

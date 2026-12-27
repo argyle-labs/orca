@@ -1,11 +1,7 @@
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-
 use crate::plan::{PlanState, RollTargetStatus, RolloutPlan};
 
-#[derive::orca_struct(args)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(args, copy, eq, default)]
+#[orca(rename_all = "snake_case")]
 #[orca(description = "An operator control on a roll plan.")]
 pub enum ControlAction {
     #[default]
@@ -25,9 +21,8 @@ pub enum ControlAction {
     Force,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[schemars(description = "What one audited rollout step was.")]
+#[derive::orca_struct(copy, eq, description = "What one audited rollout step was.")]
+#[orca(rename_all = "snake_case")]
 pub enum AuditAction {
     Planned,
     Apply,

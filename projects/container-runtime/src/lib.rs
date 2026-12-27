@@ -1,5 +1,4 @@
 use derive::orca_async;
-use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -7,19 +6,21 @@ use std::sync::LazyLock;
 use thiserror::Error;
 use utils::json::JsonRpcValue;
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq, Hash)]
-#[serde(rename_all = "lowercase")]
-#[schemars(
+#[derive::orca_struct(
+    copy,
+    eq,
+    hash,
     description = "Which container runtime backs an adapter / container row.\n\n`RuntimeKind` is the single discriminator the reconciler keys on when it picks a remediation primitive (e.g. `docker start` vs `pct start` vs `machinectl start`). Adding a new runtime in the future means adding a variant here, implementing [`RuntimeAdapter`] for it, and teaching [`detect_available_runtimes`] to probe for it."
 )]
+#[orca(rename_all = "lowercase")]
 pub enum RuntimeKind {
-    #[schemars(description = "Docker Engine / Moby (CLI today, Engine API later).")]
+    #[orca(description = "Docker Engine / Moby (CLI today, Engine API later).")]
     Docker,
-    #[schemars(description = "Proxmox / mainline LXC (`pct` / `lxc-ls`).")]
+    #[orca(description = "Proxmox / mainline LXC (`pct` / `lxc-ls`).")]
     Lxc,
-    #[schemars(description = "Podman (rootless or rootful).")]
+    #[orca(description = "Podman (rootless or rootful).")]
     Podman,
-    #[schemars(description = "systemd-nspawn (`machinectl`).")]
+    #[orca(description = "systemd-nspawn (`machinectl`).")]
     Nspawn,
 }
 
@@ -46,19 +47,20 @@ impl RuntimeKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-#[schemars(
+#[derive::orca_struct(
+    copy,
+    eq,
     description = "Restart policy as declared by the runtime, normalized across docker / lxc / podman / nspawn.\n\nThe reconciler treats `UnlessStopped` and `Always` as \"desired = running\" (§2.1 source of truth). `No` and `OnFailure` are read-only signals — the reconciler will not auto-restart these."
 )]
+#[orca(rename_all = "kebab-case")]
 pub enum RestartPolicy {
-    #[schemars(description = "`--restart no` (docker), `lxc.start.auto=0` (lxc), etc.")]
+    #[orca(description = "`--restart no` (docker), `lxc.start.auto=0` (lxc), etc.")]
     No,
-    #[schemars(description = "`--restart on-failure[:max-retries]`.")]
+    #[orca(description = "`--restart on-failure[:max-retries]`.")]
     OnFailure,
-    #[schemars(description = "`--restart unless-stopped`.")]
+    #[orca(description = "`--restart unless-stopped`.")]
     UnlessStopped,
-    #[schemars(description = "`--restart always`, `lxc.start.auto=1`.")]
+    #[orca(description = "`--restart always`, `lxc.start.auto=1`.")]
     Always,
 }
 
@@ -69,85 +71,87 @@ impl RestartPolicy {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-#[schemars(
+#[derive::orca_struct(
+    copy,
+    eq,
     description = "Observed lifecycle state, normalized across runtimes.\n\ndocker's full set (`created`, `restarting`, `running`, `removing`, `paused`, `exited`, `dead`) maps directly. lxc's `STOPPED`/`RUNNING`/`FROZEN`/`ABORTING`/ `STARTING`/`STOPPING` map to the closest equivalents."
 )]
+#[orca(rename_all = "lowercase")]
 pub enum ContainerState {
-    #[schemars(
+    #[orca(
         description = "Created but never started (docker `created`, lxc `STOPPED` for a freshly-created CT)."
     )]
     Created,
-    #[schemars(description = "Mid-start.")]
+    #[orca(description = "Mid-start.")]
     Starting,
-    #[schemars(description = "Live and (per runtime) considered running.")]
+    #[orca(description = "Live and (per runtime) considered running.")]
     Running,
-    #[schemars(description = "Paused / frozen.")]
+    #[orca(description = "Paused / frozen.")]
     Paused,
-    #[schemars(description = "Currently shutting down.")]
+    #[orca(description = "Currently shutting down.")]
     Stopping,
-    #[schemars(
+    #[orca(
         description = "Stopped after running. Distinguished from `Created` because the reconciler treats clean exits and crashloops differently (§2.1 auto-start vs circuit breaker)."
     )]
     Exited,
-    #[schemars(
+    #[orca(
         description = "Runtime reports the container as dead / unrecoverable without re-creation."
     )]
     Dead,
-    #[schemars(
+    #[orca(
         description = "Runtime returned a state string we have no mapping for. Recorded verbatim so operators can see what the raw value was — the reconciler treats this as \"do not act\" rather than guessing."
     )]
     Unknown,
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "One bind mount or volume on a container. The mount source is the key the mounts reconciler uses to build the (mount → dependents) edge for the dep graph ([[self-healing-reconciler.md]] §2.2)."
 )]
 pub struct ContainerMount {
-    #[schemars(description = "Host-side path (docker `Source`, lxc `mp*` host part).")]
+    #[orca(description = "Host-side path (docker `Source`, lxc `mp*` host part).")]
     pub source: PathBuf,
-    #[schemars(description = "Container-side path.")]
+    #[orca(description = "Container-side path.")]
     pub target: PathBuf,
-    #[schemars(description = "True when the mount is read-only.")]
+    #[orca(description = "True when the mount is read-only.")]
     pub read_only: bool,
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "One open published port (host:container, protocol).")]
+#[derive::orca_struct(
+    eq,
+    description = "One open published port (host:container, protocol)."
+)]
 pub struct ContainerPort {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Host address the port binds. Absent when the runtime did not report it."
     )]
     pub host_ip: Option<String>,
     pub host_port: u16,
     pub container_port: u16,
-    #[schemars(
+    #[orca(
         description = "`\"tcp\"` / `\"udp\"`. Free-form to admit runtime-specific values without constraining the model prematurely."
     )]
     pub protocol: String,
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    copy,
+    eq,
+    default,
     description = "Boot-time ordering declared by the runtime. Proxmox LXC `startup: order=N,up=M,down=K` is the motivating shape (§2.1, §2.2 dep ordering); docker has no equivalent and leaves every field `None`. Modeled as typed fields rather than a raw string so the reconciler can compare across runtimes without re-parsing."
 )]
 pub struct StartupOrdering {
-    #[schemars(description = "Lower-first start order. Proxmox `startup: order=<N>`.")]
+    #[orca(description = "Lower-first start order. Proxmox `startup: order=<N>`.")]
     pub order: Option<u32>,
-    #[schemars(
+    #[orca(
         description = "Seconds to wait after starting this CT before the host considers it up enough to start the next ordered peer. Proxmox `up=<seconds>`."
     )]
     pub up_delay_secs: Option<u32>,
-    #[schemars(
+    #[orca(
         description = "Seconds to wait after issuing shutdown before the host kills the CT. Proxmox `down=<seconds>`."
     )]
     pub down_delay_secs: Option<u32>,
@@ -161,22 +165,20 @@ impl StartupOrdering {
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
     description = "Normalized container row — the unit every adapter returns and every reconciler consumes.\n\nField selection is the §2.1 minimum needed to decide an action:\n\n- `id` / `name` / `runtime` / `host` — identity and dispatch.\n- `state` / `restart_policy` — auto-start decision.\n- `image` — surfaced for operator context and crashloop classification.\n- `labels` — `orca.skip`, `orca.heal=manual`, `orca.heal.drain=long`\n  gates live here (§2.1 + §2.2 active-write drain).\n- `mounts` — dep-graph input for the mounts reconciler.\n- `ports` — surfaced for inventory aggregation; not used by the §2.1\n  loop directly.\n- `started_at` / `finished_at` — crashloop window math (§2.1 circuit\n  breaker).\n- `restart_count` — same.\n- `exit_code` — distinguishes clean exit from crash for the breaker.\n- `startup` — boot ordering (LXC), feeds the §2.2 forward/reverse\n  restart sequence."
 )]
 pub struct Container {
     pub id: String,
     pub name: String,
     pub runtime: RuntimeKind,
-    #[schemars(
+    #[orca(
         description = "Hostname of the machine running this container. Stamped by the adapter from the local host's identity at list time; downstream consumers (sort, inventory aggregator) key on this without an additional hop. Empty string is reserved for the \"unknown host\" case where the adapter couldn't determine its own hostname."
     )]
     pub host: String,
     pub state: ContainerState,
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "Operational health, populated by runtime adapters per the layered precedence rule in [`contract::health`]. Defaults to [`contract::health::Health::Unknown`] until an adapter reports."
     )]
     pub health: contract::health::Health,
@@ -185,13 +187,13 @@ pub struct Container {
     pub labels: Vec<(String, String)>,
     pub mounts: Vec<ContainerMount>,
     pub ports: Vec<ContainerPort>,
-    #[schemars(description = "RFC 3339 timestamp the container last entered `Running`.")]
+    #[orca(description = "RFC 3339 timestamp the container last entered `Running`.")]
     pub started_at: Option<String>,
-    #[schemars(description = "RFC 3339 timestamp the container last exited.")]
+    #[orca(description = "RFC 3339 timestamp the container last exited.")]
     pub finished_at: Option<String>,
     pub restart_count: u32,
     pub exit_code: Option<i32>,
-    #[schemars(
+    #[orca(
         description = "Boot-time ordering hints (LXC only today). `None` when the runtime has no ordering primitive (docker)."
     )]
     pub startup: Option<StartupOrdering>,
@@ -234,23 +236,25 @@ pub enum AdapterError {
     Refused(String),
 }
 
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
-#[schemars(
+#[derive::orca_struct(
+    default,
+    snake,
     description = "Filter shape for [`RuntimeAdapter::list`]. C2 adapters honor as many of these as the underlying runtime supports cheaply; the rest are filtered client-side after the fetch."
 )]
 pub struct ListFilter {
-    #[schemars(
+    #[orca(
         description = "When true, includes stopped / exited / dead containers. Default is to fetch every container regardless of state (matches `docker ps -a`)."
     )]
     pub all: bool,
-    #[schemars(
+    #[orca(
         description = "Only return containers whose labels match all of these `key=value` pairs."
     )]
     pub labels: Vec<(String, String)>,
 }
 
-#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
-#[schemars(
+#[derive::orca_struct(
+    copy,
+    snake,
     description = "Maximum number of log lines [`RuntimeAdapter::logs`] returns.\n\nModeled as a typed wrapper rather than a bare `u32` to make the call sites' intent obvious and to prevent accidental misuse as a byte budget."
 )]
 pub struct LogTail(pub u32);
@@ -262,24 +266,21 @@ impl Default for LogTail {
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    default,
     description = "Result of a one-shot [`RuntimeAdapter::exec`]: the captured streams plus the command's exit status. `stdout`/`stderr` are best-effort UTF-8 (lossy); `exit_code` is `None` only when the runtime couldn't report one (e.g. the process was still attached when the stream closed)."
 )]
 pub struct ContainerExecOutput {
-    #[schemars(description = "Process exit code, when the runtime reported it.")]
+    #[orca(description = "Process exit code, when the runtime reported it.")]
     pub exit_code: Option<i64>,
     pub stdout: String,
     pub stderr: String,
 }
 
 #[derive::snake_aliases]
-#[derive(
-    Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
-)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
+    default,
     description = "Result of [`RuntimeAdapter::prune_build_cache`] and [`RuntimeAdapter::prune_dangling_images`]: bytes reclaimed (or that would be, on a dry run) and the runtime-native ids of the entries removed or planned."
 )]
 pub struct PruneReport {
@@ -353,22 +354,24 @@ pub trait RuntimeAdapter: Send + Sync {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq, Default)]
-#[serde(rename_all = "lowercase")]
-#[schemars(
+#[derive::orca_struct(
+    copy,
+    eq,
+    default,
     description = "Liveness observation produced by [`RuntimeAdapter::probe_liveness`].\n\nSibling to [`ContainerState`] — kept separate so \"runtime says running\" and \"userspace responded\" remain distinguishable. The reconciler keys auto-recovery off the `Wedged` value (see the `wedge` module).\n\nLives in a side observation (not on `Container`) so existing adapters don't have to learn a new field, and so the value isn't stamped into wire payloads that don't need it."
 )]
+#[orca(rename_all = "lowercase")]
 pub enum Liveness {
     #[default]
-    #[schemars(
+    #[orca(
         description = "Adapter has no liveness concept for this runtime, or the container isn't `Running` and the question doesn't apply."
     )]
     NotApplicable,
-    #[schemars(description = "Probe succeeded within budget — userspace answered.")]
+    #[orca(description = "Probe succeeded within budget — userspace answered.")]
     Live,
-    #[schemars(description = "Probe ran but exceeded its timeout — PID 1 wedged.")]
+    #[orca(description = "Probe ran but exceeded its timeout — PID 1 wedged.")]
     Wedged,
-    #[schemars(
+    #[orca(
         description = "Probe failed for a non-timeout reason (spawn error, non-zero exit, container vanished during the probe). Treated as \"do not act\" by the reconciler — we don't escalate on a transient adapter glitch."
     )]
     Unknown,

@@ -5,13 +5,10 @@ use contract::ToolCtx;
 use derive_tool::orca_tool;
 use model::buffer_sink;
 use model::resolve::{self, Resolution};
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-#[derive::orca_struct(args)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(args, copy, eq, default)]
+#[orca(rename_all = "snake_case")]
 #[orca(
     description = "The `agent.create` action. Only `run` today; the discriminant keeps the surface six-verb-uniform and leaves room for future create actions."
 )]
@@ -21,19 +18,23 @@ pub enum AgentCreateAction {
     Run,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(args, snake, no_clone, no_default)]
 pub struct AgentRunArgs {
     #[arg(long, value_enum, default_value = "run")]
-    #[serde(default)]
-    #[schemars(description = "Which create action to run. Defaults to `run`.")]
+    #[orca(
+        default,
+        description = "Which create action to run. Defaults to `run`."
+    )]
     #[arg(help = "Which create action to run. Defaults to `run`.")]
     pub action: AgentCreateAction,
     #[arg(short, long, default_value = "wolf")]
-    #[serde(default = "default_agent")]
-    #[schemars(description = "Agent name (e.g. wolf, owl, fox, crow, raven, badger).")]
+    #[orca(
+        default = "default_agent",
+        description = "Agent name (e.g. wolf, owl, fox, crow, raven, badger)."
+    )]
     #[arg(help = "Agent name (e.g. wolf, owl, fox, crow, raven, badger).")]
     pub agent: String,
-    #[schemars(description = "Task or question to send to the agent.")]
+    #[orca(description = "Task or question to send to the agent.")]
     #[arg(help = "Task or question to send to the agent")]
     pub prompt: String,
 }
@@ -42,13 +43,13 @@ fn default_agent() -> String {
     "wolf".to_owned()
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(snake, no_clone)]
 pub struct AgentRunOutput {
-    #[schemars(
+    #[orca(
         description = "Raw text returned by the local/server run, OR a JSON envelope `{action:\"delegate_to_claude_code\", agent, agent_prompt, task}` the caller must execute itself."
     )]
     pub output: String,
-    #[schemars(
+    #[orca(
         description = "True when the output is a delegation envelope rather than completed text."
     )]
     pub delegated: bool,

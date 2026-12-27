@@ -5,7 +5,7 @@ pub use crate::remediation::{Blocked, ManualStep, ManualSteps, Remediation, bloc
 #[cfg(feature = "tools")]
 pub use contract::{JsonAny, ToolCtx};
 
-pub use derive::{orca_error, orca_struct, plugin_error, plugin_struct};
+pub use derive::{orca_error, orca_struct, plugin_error};
 #[cfg(feature = "endpoints")]
 pub use derive_resource::endpoint_resource;
 #[cfg(feature = "tools")]

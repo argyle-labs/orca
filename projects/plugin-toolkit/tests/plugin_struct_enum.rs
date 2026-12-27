@@ -1,15 +1,15 @@
 use plugin_toolkit::clap::ValueEnum;
 use plugin_toolkit::prelude::*;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-#[orca_struct(args)]
+#[derive::orca_struct(args, copy, default, snake)]
+#[derive(PartialEq)]
 enum Flavor {
     #[default]
     Colima,
     Engine,
 }
 
-#[orca_struct(args)]
+#[derive::orca_struct(args, snake, no_clone, no_debug)]
 struct InstallArgs {
     flavor: Flavor,
     name: String,

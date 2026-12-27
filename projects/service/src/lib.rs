@@ -1,4 +1,3 @@
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 #[cfg(feature = "in-process")]
@@ -14,11 +13,13 @@ pub use deploy_target::{EnvVar, Mount, Runtime, WorkloadSpec};
 
 pub use utils::route::{Route, Routes};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[schemars(
+#[derive::orca_struct(
+    copy,
+    eq,
+    hash,
     description = "The lifecycle operations a backend advertises it supports. Consumers branch on capability before invoking. `Deploy` means the backend can produce a [`WorkloadSpec`] (i.e. it runs as a container/VM via a deploy target); device/host-only services (mikrotik, a host UPS daemon) omit it."
 )]
+#[orca(rename_all = "snake_case")]
 pub enum ServiceCapability {
     Deploy,
     Backup,
@@ -71,57 +72,58 @@ pub fn runtime_str(r: Runtime) -> String {
 }
 
 #[derive::camel_aliases]
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
-#[schemars(
+#[derive::orca_struct(
+    default,
+    snake,
     description = "A backup artifact produced by [`ServiceBackend::backup`], restorable via [`ServiceBackend::restore`]. The path is on the deploy target's filesystem."
 )]
 pub struct BackupArtifact {
     pub service: String,
     pub instance: String,
     pub path: String,
-    #[schemars(description = "Sortable `YYYYMMDD-HHMMSS` stamp.")]
+    #[orca(description = "Sortable `YYYYMMDD-HHMMSS` stamp.")]
     pub timestamp: String,
-    #[serde(default)]
+    #[orca(default)]
     pub size_bytes: u64,
-    #[serde(default)]
+    #[orca(default)]
     pub checksum: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
-#[schemars(
+#[derive::orca_struct(
+    default,
+    snake,
     description = "Health/diagnostics result of [`ServiceBackend::status`].\n\nThis is how a plugin exposes ALL of its information through the single `service.*` surface (and therefore to the orca MCP) — no per-plugin tools. `healthy`/`detail` are the uniform summary every backend reports; `info` carries arbitrary, plugin-specific structured data (a jellyfin plugin puts its libraries + transcode health here, a homeassistant plugin its entities, an arr plugin its indexers/health) so rich reads survive the API-surface limit by riding the one generic verb instead of a bespoke tool."
 )]
 pub struct ServiceStatus {
     pub healthy: bool,
-    #[serde(default)]
+    #[orca(default)]
     pub detail: String,
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "Plugin-specific structured detail, surfaced through `service.status`. Fully typed (never opaque JSON): a tagged enum whose variants orca owns, one per data kind, so every shape is known."
     )]
     pub info: ServiceInfo,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, Copy)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-#[schemars(
+#[derive::orca_struct(
+    copy,
+    default,
     description = "Typed, plugin-specific `service.status` detail.\n\nHARD RULE: no opaque JSON anywhere — every plugin's rich data is modeled as a concrete typed variant here, owned centrally, so the full schema is always known. A variant is added as each rich plugin (jellyfin/plex media, homeassistant entities, arr indexers, …) is converted to the single surface. `None` is the default for backends that report only health."
 )]
+#[orca(tag = "kind", rename_all = "snake_case")]
 pub enum ServiceInfo {
     #[default]
-    #[schemars(description = "Backend reported only health — no structured detail.")]
+    #[orca(description = "Backend reported only health — no structured detail.")]
     None,
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
     description = "Descriptor row for `service.list` / topology — a backend's own self-report."
 )]
 pub struct ServiceProvider {
     pub name: String,
-    #[schemars(
+    #[orca(
         description = "Runtimes this software can be placed on (via a matching deploy target)."
     )]
     pub runtimes: Vec<Runtime>,

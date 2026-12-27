@@ -1,6 +1,4 @@
 use derive_tool::orca_tool;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
 mod manager;
 mod native;
@@ -10,8 +8,7 @@ pub mod profiles;
 pub use manager::{Access, Credential, Grant, Namespace, NamespaceEdit, NamespaceManager, Role};
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct]
 pub struct NamespaceSummary {
     pub id: String,
     pub name: String,
@@ -20,33 +17,32 @@ pub struct NamespaceSummary {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct]
 pub struct NamespaceDetail {
     pub id: String,
     pub name: String,
     pub owner_user_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub description: Option<String>,
     pub root: String,
-    #[schemars(description = "`owner` | `collaborator` | `viewer`")]
+    #[orca(description = "`owner` | `collaborator` | `viewer`")]
     pub access: String,
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct NamespaceListReport {
     pub namespaces: Vec<NamespaceSummary>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Opaque cursor for the next page, or absent on the last page.")]
+    #[orca(
+        skip_if_none,
+        description = "Opaque cursor for the next page, or absent on the last page."
+    )]
     pub next_cursor: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Total rows across all pages.")]
+    #[orca(skip_if_none, description = "Total rows across all pages.")]
     pub total: Option<u64>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(snake, no_clone)]
 pub struct NamespaceMutationResult {
     pub id: String,
     pub name: String,
@@ -54,31 +50,29 @@ pub struct NamespaceMutationResult {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct NamespaceShareEntry {
     pub user_id: String,
-    #[schemars(description = "`viewer` | `collaborator`")]
+    #[orca(description = "`viewer` | `collaborator`")]
     pub role: String,
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct NamespaceSharesReport {
     pub namespace_id: String,
     pub shares: Vec<NamespaceShareEntry>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Opaque cursor for the next page, or absent on the last page.")]
+    #[orca(
+        skip_if_none,
+        description = "Opaque cursor for the next page, or absent on the last page."
+    )]
     pub next_cursor: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Total rows across all pages.")]
+    #[orca(skip_if_none, description = "Total rows across all pages.")]
     pub total: Option<u64>,
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct NamespaceListArgs {
     #[arg(long)]
     #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
@@ -90,31 +84,32 @@ pub struct NamespaceListArgs {
     pub cursor: Option<String>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(args, snake, no_clone, no_default)]
 pub struct NamespaceShowArgs {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Namespace id or name. Omit to show the active namespace.")]
+    #[orca(
+        optional,
+        description = "Namespace id or name. Omit to show the active namespace."
+    )]
     #[arg(help = "Namespace id or name. Omit to show the active namespace.")]
     pub spec: Option<String>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(args, snake, no_clone, no_default)]
 pub struct NamespaceCreateArgs {
     pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub description: Option<String>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(args, snake, no_clone, no_default)]
 pub struct NamespaceSpecArgs {
-    #[schemars(description = "Namespace id or name.")]
+    #[orca(description = "Namespace id or name.")]
     #[arg(help = "Namespace id or name")]
     pub spec: String,
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct NamespaceAccessListArgs {
     #[orca(description = "Namespace id or name.")]
     pub spec: String,
@@ -128,16 +123,16 @@ pub struct NamespaceAccessListArgs {
     pub cursor: Option<String>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(args, snake, no_clone, no_default)]
 pub struct NamespaceShareArgs {
     pub spec: String,
     pub user: String,
-    #[schemars(description = "`viewer` | `collaborator`")]
+    #[orca(description = "`viewer` | `collaborator`")]
     #[arg(help = "`viewer` | `collaborator`")]
     pub role: String,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(args, snake, no_clone, no_default)]
 pub struct NamespaceUnshareArgs {
     pub spec: String,
     pub user: String,

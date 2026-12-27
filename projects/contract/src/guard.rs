@@ -1,65 +1,68 @@
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
-#[schemars(
+#[derive::orca_struct(
+    eq,
+    default,
+    snake,
     description = "A kind's declared provisioning invariants. A provider returns one per kind it wants guarded (proxmox: one for `vm`, one for `lxc`); kinds without a guard are simply never checked. Every field is optional/opt-in so a guard tightens only what it names — an unset minimum imposes no floor."
 )]
 pub struct UnitGuard {
-    #[schemars(
+    #[orca(
         description = "The kind this guard governs (`vm` / `lxc` / `stack` / …). Free string, matched against [`crate::unit::UnitId::kind`]; core never enumerates it."
     )]
     pub kind: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Minimum CPU cores. `None` = no floor.")]
+    #[orca(optional, description = "Minimum CPU cores. `None` = no floor.")]
     pub min_cpu: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Minimum memory in MiB. `None` = no floor.")]
+    #[orca(optional, description = "Minimum memory in MiB. `None` = no floor.")]
     pub min_mem_mb: Option<u64>,
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "Require a reachable root console (serial getty / `pct enter`) so recovery is possible if the guest loses network. Not auto-remediable."
     )]
     pub require_root_console: bool,
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "Require a working in-guest update command (the unit can update itself). Not auto-remediable."
     )]
     pub require_update_command: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema, Copy)]
-#[schemars(
+#[derive::orca_struct(
+    copy,
+    eq,
+    default,
+    snake,
     description = "Observed facts about a concrete unit, gathered by the provider and checked against its kind's [`UnitGuard`]. `None` means \"not observed\" — an unknown value is treated as *not* satisfying a floor (fail closed) so a probe failure never silently passes a guard."
 )]
 pub struct UnitFacts {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Configured CPU cores, if known.")]
+    #[orca(optional, description = "Configured CPU cores, if known.")]
     pub cpu: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Configured memory in MiB, if known.")]
+    #[orca(optional, description = "Configured memory in MiB, if known.")]
     pub mem_mb: Option<u64>,
-    #[serde(default)]
-    #[schemars(description = "Whether a reachable root console was confirmed.")]
+    #[orca(
+        default,
+        description = "Whether a reachable root console was confirmed."
+    )]
     pub has_root_console: bool,
-    #[serde(default)]
-    #[schemars(description = "Whether a working in-guest update command was confirmed.")]
+    #[orca(
+        default,
+        description = "Whether a working in-guest update command was confirmed."
+    )]
     pub has_update_command: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Copy)]
-#[serde(rename_all = "snake_case", tag = "violation")]
-#[schemars(
+#[derive::orca_struct(
+    copy,
+    eq,
     description = "One way a unit fails its kind's [`UnitGuard`]. Carries the required and observed values so a caller can render a precise reason or drive remediation."
 )]
+#[orca(rename_all = "snake_case", tag = "violation")]
 pub enum GuardViolation {
-    #[schemars(description = "Fewer CPU cores than the declared minimum (or cores unknown).")]
+    #[orca(description = "Fewer CPU cores than the declared minimum (or cores unknown).")]
     UnderCpu { min: u32, actual: Option<u32> },
-    #[schemars(description = "Less memory than the declared minimum (or memory unknown).")]
+    #[orca(description = "Less memory than the declared minimum (or memory unknown).")]
     UnderMem { min: u64, actual: Option<u64> },
-    #[schemars(description = "No reachable root console.")]
+    #[orca(description = "No reachable root console.")]
     NoRootConsole,
-    #[schemars(description = "No working in-guest update command.")]
+    #[orca(description = "No working in-guest update command.")]
     NoUpdateCommand,
 }
 

@@ -1,50 +1,49 @@
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 use std::time::Duration;
 
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[schemars(description = "One row of the kernel mount table, normalized across platforms.")]
+#[derive::orca_struct(
+    eq,
+    snake,
+    description = "One row of the kernel mount table, normalized across platforms."
+)]
 pub struct MountEntry {
-    #[schemars(
+    #[orca(
         description = "Mount source as the OS reports it: `host:/export` (NFS), `//server/share` (SMB), a device node, etc."
     )]
     pub source: String,
-    #[schemars(description = "Absolute mountpoint path.")]
+    #[orca(description = "Absolute mountpoint path.")]
     pub mountpoint: String,
-    #[schemars(description = "Filesystem / transport type (`nfs4`, `cifs`, `smbfs`, `apfs`, …).")]
+    #[orca(description = "Filesystem / transport type (`nfs4`, `cifs`, `smbfs`, `apfs`, …).")]
     pub fstype: String,
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "Mount options as individual tokens (`rw`, `vers=4.2`, `nosuid`, …)."
     )]
     pub options: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[schemars(
+#[derive::orca_struct(
+    copy,
+    eq,
     description = "Liveness classification for a mountpoint. Shared so the nfs/smb dashboards speak one language."
 )]
+#[orca(rename_all = "snake_case")]
 pub enum MountHealth {
-    #[schemars(description = "Path is a live mount and answers I/O within the budget.")]
+    #[orca(description = "Path is a live mount and answers I/O within the budget.")]
     Ok,
-    #[schemars(
-        description = "Mount is present but I/O hung past the timeout (unreachable server)."
-    )]
+    #[orca(description = "Mount is present but I/O hung past the timeout (unreachable server).")]
     Stale,
-    #[schemars(description = "Path does not exist / nothing mounted there.")]
+    #[orca(description = "Path does not exist / nothing mounted there.")]
     Missing,
-    #[schemars(description = "Probe exceeded its time budget without a definite stale/ok answer.")]
+    #[orca(description = "Probe exceeded its time budget without a definite stale/ok answer.")]
     Timeout,
-    #[schemars(description = "Probe failed for some other reason.")]
+    #[orca(description = "Probe failed for some other reason.")]
     Error,
-    #[schemars(
+    #[orca(
         description = "Mount is live and readable, but a write was denied (EACCES/EPERM/EROFS). The share drifted to a mode/owner that leaves the mounting identity without write access — reads succeed, so plain [`probe_health`] reports `Ok`, yet consumers that write (uploads, renames, lock files) fail. Only [`probe_writable`] surfaces this. A remount does NOT fix it (the drift is server-side); the remediation is a server-side chmod/chown, so callers must treat this as *present* — never as stale/missing that triggers a remount or failover."
     )]
     WriteDenied,
-    #[schemars(
+    #[orca(
         description = "State is not observed by the daemon answering the read: the placement belongs to another host and that owner could not be reached to report its own liveness. Distinct from `Missing` (a definite \"nothing is mounted\"), which only the owning host can assert. A read never presents a peer's host-local liveness column as truth — an unreached owner is `Unknown`."
     )]
     Unknown,

@@ -15,6 +15,7 @@ framing = ["dep:tokio"]
 cli = ["dep:clap"]
 
 [dependencies]
+derive = { workspace = true }
 utils = { workspace = true }
 anyhow = { workspace = true }
 clap = { workspace = true, optional = true }

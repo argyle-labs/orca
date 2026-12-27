@@ -1,22 +1,20 @@
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-
 pub const DEFAULT_LIMIT: u32 = 50;
 pub const MAX_LIMIT: u32 = 200;
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Default, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", default)]
-#[schemars(
+#[derive::orca_struct(
+    eq,
+    default,
     description = "Pagination request, embedded in any `*.list` args struct.\n\nBoth fields are optional: omit-all = first page at [`DEFAULT_LIMIT`]."
 )]
+#[orca(default)]
 pub struct PageParams {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        skip_if_none,
         description = "Max items to return this page. Clamped to `[1, MAX_LIMIT]`; defaults to [`DEFAULT_LIMIT`] when unset."
     )]
     pub limit: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        skip_if_none,
         description = "Opaque cursor from a previous page's `next_cursor`. Omit for the first page. Treat as a blob — its contents are an implementation detail."
     )]
     pub cursor: Option<String>,
@@ -37,21 +35,19 @@ impl PageParams {
     }
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
     description = "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page."
 )]
 pub struct Page<T> {
-    #[schemars(description = "Rows for this page (already limited to the effective page size).")]
+    #[orca(description = "Rows for this page (already limited to the effective page size).")]
     pub items: Vec<T>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        skip_if_none,
         description = "Opaque cursor for the next page, or `None` if this is the last page."
     )]
     pub next_cursor: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        skip_if_none,
         description = "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning."
     )]
     pub total: Option<u64>,

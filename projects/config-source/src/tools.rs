@@ -1,8 +1,6 @@
 use anyhow::Context;
 use contract::plan::{ExecutionPlan, PlannedChange};
 use derive_tool::orca_tool;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
 use crate::authority::Approver;
 use crate::fleet_docs::{self, FleetDocumentCheck};
@@ -13,31 +11,31 @@ use crate::signers::{self, SignerBinding};
 use crate::store::{self, ObjectSource, SourceEvent};
 use crate::sync::{self, Sync, SyncReport};
 
-#[derive::orca_struct(args)]
-#[derive(Debug, Clone, Copy)]
+#[derive::orca_struct(args, copy, snake)]
 pub struct SourceArgs {}
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct StatusOutput {
-    #[schemars(
+    #[orca(
         description = "Whether the daemon is live enough to validate (config schemas registered)."
     )]
     pub daemon_live: bool,
     pub liveness: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "The configured config repo; absent until one is set.")]
+    #[orca(
+        optional,
+        description = "The configured config repo; absent until one is set."
+    )]
     pub repo: Option<ConfigRepo>,
     pub checkout_present: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "The commit the checkout is at.")]
+    #[orca(optional, description = "The commit the checkout is at.")]
     pub head: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "The last commit this system applied.")]
+    #[orca(optional, description = "The last commit this system applied.")]
     pub applied_commit: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "A commit waiting for an approver with the authority it needs.")]
+    #[orca(
+        optional,
+        description = "A commit waiting for an approver with the authority it needs."
+    )]
     pub held: Option<HeldPlan>,
     pub live_config_rows: usize,
     pub schemas_registered: usize,
@@ -45,30 +43,25 @@ pub struct StatusOutput {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct DiffOutput {
-    #[schemars(
-        description = "What the checkout's head would do on this system. Nothing was applied."
-    )]
+    #[orca(description = "What the checkout's head would do on this system. Nothing was applied.")]
     pub report: RunReport,
-    #[schemars(
+    #[orca(
         description = "Every fleet-wide document under `config/_fleet/`, validated against its typed schema."
     )]
     pub fleet_documents: Vec<FleetDocumentCheck>,
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct PullOutput {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub previous: Option<String>,
     pub head: String,
 }
 
-#[derive::orca_struct(args)]
-#[derive(Debug, Clone)]
+#[derive::orca_struct(args, snake)]
 pub struct ApplyArgs {
     #[arg(long)]
     #[orca(
@@ -77,84 +70,77 @@ pub struct ApplyArgs {
     pub commit: Option<String>,
 }
 
-#[derive::orca_struct(args)]
-#[derive(Debug, Clone, Copy)]
+#[derive::orca_struct(args, copy, snake)]
 pub struct EventListArgs {
     #[arg(long)]
     #[orca(description = "Most events to return, newest first. Default 100, max 1000.")]
     pub limit: Option<u32>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct EventListOutput {
     pub events: Vec<SourceEvent>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct ObjectListOutput {
-    #[schemars(
+    #[orca(
         description = "Every live object the config repo declares, with the file and commit that applied it."
     )]
     pub objects: Vec<ObjectSource>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(untagged)]
-#[schemars(
+#[derive::orca_struct(
+    snake,
+    no_clone,
     description = "The run's report, or under `dryRun` the plan `plan.apply` runs by `planId`."
 )]
+#[orca(untagged)]
 pub enum ApplyOutput {
     Report(RunReport),
     Plan(ExecutionPlan),
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct SignerListOutput {
     pub signers: Vec<SignerBinding>,
 }
 
-#[derive(Debug, Clone, clap::Args, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(args, no_default)]
+#[orca(deny_unknown)]
 pub struct SignerUpsertArgs {
     #[arg(
         long,
         help = "The principal git reports for a verified signature, as listed in the allowed-signers file."
     )]
-    #[schemars(
+    #[orca(
         description = "The principal git reports for a verified signature, as listed in the allowed-signers file."
     )]
     pub principal: String,
     #[arg(long, help = "Id of the orca user, a UUIDv7.")]
-    #[schemars(description = "Id of the orca user, a UUIDv7.")]
+    #[orca(description = "Id of the orca user, a UUIDv7.")]
     pub user_id: utils::id::Id,
 }
 
-#[derive::orca_struct(args)]
-#[derive(Debug, Clone)]
+#[derive::orca_struct(args, snake)]
 pub struct SignerDeleteArgs {
     #[arg(long)]
     #[orca(description = "The principal to unbind.")]
     pub principal: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(copy)]
 pub struct SignerDeleteOutput {
     pub removed: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct RepoDetailOutput {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub repo: Option<ConfigRepo>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct RepoUpsertOutput {
     pub repo: ConfigRepo,
 }

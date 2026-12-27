@@ -12,13 +12,11 @@ path = "src/lib.rs"
 [dependencies]
 tls = { workspace = true }
 anyhow = { workspace = true }
-clap = { workspace = true }
 db = { workspace = true, default-features = true }
 derive = { workspace = true }
 macro-runtime = { workspace = true }
 mysql_async = { workspace = true }
 rusqlite = { workspace = true }
-schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }

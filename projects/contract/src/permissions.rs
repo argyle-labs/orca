@@ -2,34 +2,31 @@ use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 use utils::json::JsonRpcValue;
 use utils::op_wire::{encode_reply, op_error};
 
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::BoxFuture;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[schemars(description = "A path's POSIX permission facts.")]
+#[derive::orca_struct(copy, eq, snake, description = "A path's POSIX permission facts.")]
 pub struct PermInfo {
-    #[schemars(description = "Permission bits (the low 12: rwx triples + setuid/setgid/sticky).")]
+    #[orca(description = "Permission bits (the low 12: rwx triples + setuid/setgid/sticky).")]
     pub mode: u32,
-    #[schemars(description = "Owning user id.")]
+    #[orca(description = "Owning user id.")]
     pub uid: u32,
-    #[schemars(description = "Owning group id.")]
+    #[orca(description = "Owning group id.")]
     pub gid: u32,
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "A candidate mode inferred from reference peers — \"N comparable shares use this mode, here are examples\". The repair presents these, ranked by evidence, for a human to confirm; it is never applied automatically."
 )]
 pub struct PermCandidate {
-    #[schemars(description = "The mode the reference peers carry.")]
+    #[orca(description = "The mode the reference peers carry.")]
     pub mode: u32,
-    #[schemars(description = "How many reference peers use it (the evidence weight).")]
+    #[orca(description = "How many reference peers use it (the evidence weight).")]
     pub count: usize,
-    #[schemars(description = "A few example peer paths that use it, so the choice is auditable.")]
+    #[orca(description = "A few example peer paths that use it, so the choice is auditable.")]
     pub sample_paths: Vec<String>,
 }
 
@@ -124,19 +121,18 @@ pub fn rank_candidates(
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "A candidate OWNER inferred from reference peers — \"N comparable shares are owned by this uid:gid\". Presented the same way as [`PermCandidate`] and, like it, never applied automatically.\n\nOwnership needs its own candidate type because it drifts INDEPENDENTLY of mode, and drifting alone is enough to break writes: on 2026-09-25 a PBS datastore had correct modes throughout and one directory owned by 99:100 instead of 34:34, so every prune unlink failed with `Permission denied` while mode-only detection reported nothing wrong (#620)."
 )]
 pub struct OwnerCandidate {
-    #[schemars(description = "Owning uid the reference peers carry.")]
+    #[orca(description = "Owning uid the reference peers carry.")]
     pub uid: u32,
-    #[schemars(description = "Owning gid the reference peers carry.")]
+    #[orca(description = "Owning gid the reference peers carry.")]
     pub gid: u32,
-    #[schemars(description = "How many reference peers use it (the evidence weight).")]
+    #[orca(description = "How many reference peers use it (the evidence weight).")]
     pub count: usize,
-    #[schemars(description = "A few example peer paths, so the choice is auditable.")]
+    #[orca(description = "A few example peer paths, so the choice is auditable.")]
     pub sample_paths: Vec<String>,
 }
 

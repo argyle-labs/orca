@@ -1,38 +1,35 @@
 use anyhow::{Context, Result};
 use contract::release_host::{ForgeRelease, ReleaseHost, ReleaseState, SetPrerelease};
 use derive_tool::orca_tool;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
-#[derive::orca_struct(args)]
-#[derive(Debug, Clone)]
+#[derive::orca_struct(args, snake)]
 pub struct ReleasePromoteArgs {
     #[arg(long)]
-    #[schemars(description = "Plain version to promote, e.g. `0.3.1` (leading `v` optional).")]
+    #[orca(description = "Plain version to promote, e.g. `0.3.1` (leading `v` optional).")]
     pub version: String,
     #[arg(long, value_delimiter = ',')]
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "Plugin names whose release of the same version is promoted alongside orca."
     )]
     pub plugins: Vec<String>,
     #[arg(long)]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Release host to use. Omit when exactly one is registered.")]
+    #[orca(
+        optional,
+        description = "Release host to use. Omit when exactly one is registered."
+    )]
     pub host: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(copy, eq)]
 pub enum PromoteAction {
-    #[schemars(description = "The prerelease flag is cleared; the release ships to stable.")]
+    #[orca(description = "The prerelease flag is cleared; the release ships to stable.")]
     Promote,
-    #[schemars(description = "Already stable; nothing changes.")]
+    #[orca(description = "Already stable; nothing changes.")]
     AlreadyStable,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct PromoteStep {
     pub artifact: String,
     pub repo_url: String,
@@ -40,12 +37,11 @@ pub struct PromoteStep {
     pub action: PromoteAction,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct ReleasePromoteOutput {
     pub tag: String,
     pub host: String,
-    #[schemars(description = "`true` when the steps were applied; `false` for a dry run.")]
+    #[orca(description = "`true` when the steps were applied; `false` for a dry run.")]
     pub applied: bool,
     pub steps: Vec<PromoteStep>,
 }

@@ -1,42 +1,41 @@
 use anyhow::Result;
 use contract::config::{APP_MCP_SERVER, APP_PKI_DIR, APP_STATE_DIR};
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 use crate::install::{InstallEnv, install_bin_path, is_symlink};
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[derive::orca_struct(eq, snake)]
 pub struct BinaryStatus {
     pub installed: bool,
     pub path: PathBuf,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[derive::orca_struct(eq, snake)]
 pub struct ClaudeMdStatus {
     pub linked: bool,
     pub path: PathBuf,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[derive::orca_struct(eq, snake)]
 pub struct VaultStatus {
     pub exists: bool,
     pub path: PathBuf,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[derive::orca_struct(eq, snake)]
 pub struct PkiStatus {
     pub initialized: bool,
     pub path: PathBuf,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq, Copy)]
+#[derive::orca_struct(copy, eq, snake)]
 pub struct McpStatus {
     pub registered: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[schemars(
+#[derive::orca_struct(
+    eq,
+    snake,
     description = "Machine-readable install status — fully typed install state.\n\nReused directly by `system.detail` (consolidation pass dedups the parallel `PathInstalled`/`PathLinked`/... structs that previously lived in `system::system`)."
 )]
 pub struct InstallStatusReport {

@@ -1,21 +1,18 @@
 use crate::discovery::{DiscoveredModel, EndpointProbe, claude_models, probe_endpoints};
 use derive_tool::orca_tool;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct]
 pub struct ModelRow {
     pub id: String,
     pub provider: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub endpoint: Option<String>,
     pub model_name: String,
     pub is_default: bool,
     pub enabled: bool,
     pub created_at: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        skip_if_none,
         description = "Masked form of the stored API key; absent when no key is stored. The key value itself is never returned."
     )]
     pub api_key_masked: Option<String>,
@@ -63,10 +60,8 @@ fn validate_provider(provider: &str, endpoint: Option<&str>) -> anyhow::Result<(
 }
 
 #[derive::snake_aliases]
-#[derive::orca_struct(args)]
-#[serde(default)]
-#[serde(rename_all = "camelCase")]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct ModelListArgs {
     #[arg(long)]
     #[orca(description = "Filter by provider.")]
@@ -85,15 +80,15 @@ pub struct ModelListArgs {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct ModelListOutput {
     pub models: Vec<ModelRow>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Opaque cursor for the next page, or absent on the last page.")]
+    #[orca(
+        skip_if_none,
+        description = "Opaque cursor for the next page, or absent on the last page."
+    )]
     pub next_cursor: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Total rows across all pages.")]
+    #[orca(skip_if_none, description = "Total rows across all pages.")]
     pub total: Option<u64>,
 }
 
@@ -131,7 +126,7 @@ fn model_list(args: ModelListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<M
     })
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(args, snake, no_clone, no_default)]
 pub struct ModelDetailArgs {
     pub id: String,
 }
@@ -150,20 +145,19 @@ fn model_detail(args: ModelDetailArgs, _ctx: &contract::ToolCtx) -> anyhow::Resu
     enrich(&conn, row)
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, no_clone, no_debug, no_default)]
 pub struct ModelCreateArgs {
-    #[schemars(
+    #[orca(
         description = "User-chosen id, unique. Examples: \"claude-opus\", \"local-llama3-70b\"."
     )]
     #[arg(help = "User-chosen id, unique. Examples: \"claude-opus\", \"local-llama3-70b\".")]
     pub id: String,
     #[arg(long)]
-    #[schemars(description = "One of: anthropic, lmstudio, ollama, claude-code.")]
+    #[orca(description = "One of: anthropic, lmstudio, ollama, claude-code.")]
     #[arg(help = "One of: anthropic, lmstudio, ollama, claude-code")]
     pub provider: String,
     #[arg(long)]
-    #[schemars(
+    #[orca(
         description = "Required for lmstudio/ollama; rejected for anthropic/claude-code. A URL, or `member://<system-id>:<port>[/<path>]` for a server on a mesh member, which is woken for the request when its `wakeFor` policy allows `model`."
     )]
     #[arg(
@@ -171,7 +165,7 @@ pub struct ModelCreateArgs {
     )]
     pub endpoint: Option<String>,
     #[arg(long, default_value = "")]
-    #[schemars(
+    #[orca(
         description = "Provider-specific model name (e.g. \"claude-opus-4-7\", \"llama3:70b\"). Empty allowed for claude-code (no upstream model)."
     )]
     #[arg(
@@ -179,11 +173,11 @@ pub struct ModelCreateArgs {
     )]
     pub model_name: String,
     #[arg(long)]
-    #[schemars(description = "Mark this row the global default. Clears any previous default.")]
+    #[orca(description = "Mark this row the global default. Clears any previous default.")]
     #[arg(help = "Mark this row the global default. Clears any previous default.")]
     pub is_default: bool,
     #[arg(long)]
-    #[schemars(
+    #[orca(
         description = "API key stored in the encrypted orca DB. Only meaningful for `anthropic`; ignored for local providers and claude-code."
     )]
     #[arg(
@@ -206,7 +200,7 @@ impl std::fmt::Debug for ModelCreateArgs {
     }
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(snake, no_clone)]
 pub struct ModelCreateOutput {
     pub id: String,
 }
@@ -248,8 +242,7 @@ fn model_create(
     Ok(ModelCreateOutput { id: args.id })
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, no_clone, no_debug, no_default)]
 pub struct ModelUpdateArgs {
     pub id: String,
     #[arg(long)]
@@ -263,12 +256,12 @@ pub struct ModelUpdateArgs {
     #[arg(long)]
     pub enabled: Option<bool>,
     #[arg(long)]
-    #[schemars(description = "Replace the stored API key.")]
+    #[orca(description = "Replace the stored API key.")]
     #[arg(help = "Replace the stored API key")]
     #[schemars(extend("x-orca-secret" = true))]
     pub api_key: Option<String>,
     #[arg(long)]
-    #[schemars(description = "Drop the stored API key.")]
+    #[orca(description = "Drop the stored API key.")]
     #[arg(help = "Drop the stored API key")]
     pub clear_api_key: bool,
 }
@@ -329,12 +322,12 @@ fn model_update(args: ModelUpdateArgs, _ctx: &contract::ToolCtx) -> anyhow::Resu
     enrich(&conn, row)
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(args, snake, no_clone, no_default)]
 pub struct ModelDeleteArgs {
     pub id: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(snake, no_clone)]
 pub struct ModelDeleteOutput {
     pub id: String,
     pub deleted: bool,
@@ -362,35 +355,34 @@ fn model_delete(
     })
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[schemars(description = "One probed backend and the models it currently serves.")]
+#[derive::orca_struct(
+    snake,
+    description = "One probed backend and the models it currently serves."
+)]
 pub struct BackendStatus {
-    #[schemars(description = "Backend kind: \"anthropic\" / \"lmstudio\" / \"ollama\".")]
+    #[orca(description = "Backend kind: \"anthropic\" / \"lmstudio\" / \"ollama\".")]
     pub backend: String,
-    #[schemars(description = "Base URL probed (empty for the Anthropic API).")]
+    #[orca(description = "Base URL probed (empty for the Anthropic API).")]
     pub url: String,
-    #[schemars(description = "Whether the backend answered its model listing.")]
+    #[orca(description = "Whether the backend answered its model listing.")]
     pub reachable: bool,
-    #[schemars(description = "Usable (non-embedding) model identifiers served right now.")]
+    #[orca(description = "Usable (non-embedding) model identifiers served right now.")]
     pub models: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Why the backend is unreachable.")]
+    #[orca(optional, description = "Why the backend is unreachable.")]
     pub error: Option<String>,
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct BackendsCheckOutput {
-    #[schemars(description = "One entry per distinct backend endpoint discovered.")]
+    #[orca(description = "One entry per distinct backend endpoint discovered.")]
     pub backends: Vec<BackendStatus>,
-    #[schemars(description = "Total count of usable models across all reachable backends.")]
+    #[orca(description = "Total count of usable models across all reachable backends.")]
     pub total_models: u32,
 }
 
-#[derive::orca_struct(args)]
-#[serde(default)]
-#[derive(Debug, Clone, Copy)]
+#[derive::orca_struct(args, copy, snake)]
+#[orca(default)]
 pub struct BackendsCheckArgs {}
 
 #[orca_tool(

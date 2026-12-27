@@ -1,73 +1,76 @@
 use crate::{MediaError, MediaIdentity, MediaMutation, MediaType, MediaUnit, NumberRange};
 use derive::orca_async;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 #[derive::snake_aliases]
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
+    default,
     description = "Quality / format policy for a request. Generic across media types: the tokens mean resolution for video (`2160p`), container/codec for audio (`m4b`, `flac`), or format for books/comics (`epub`, `cbz`). The adapter maps these onto its backend's native quality profile — orca never learns a backend's profile ids."
 )]
 pub struct QualityPolicy {
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "Preferred quality/format tokens, best first. Empty = backend default."
     )]
     pub preferred: Vec<String>,
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "Hard rejects — a release matching any of these is never grabbed (`[\"cam\", \"upscaled\"]`). Encodes the \"junk-edition rejection\" of #499."
     )]
     pub reject: Vec<String>,
-    #[serde(default)]
-    #[schemars(description = "Keep upgrading until the top preferred token is met, then stop.")]
+    #[orca(
+        default,
+        description = "Keep upgrading until the top preferred token is met, then stop."
+    )]
     pub upgrade_until_met: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[schemars(
+#[derive::orca_struct(
+    eq,
+    snake,
     description = "A specific release/candidate a requester found or acted on. The unit of blocklisting (#501) and the \"what's acting\" pointer inside a status."
 )]
 pub struct ReleaseRef {
-    #[schemars(description = "Requester-local release id.")]
+    #[orca(description = "Requester-local release id.")]
     pub id: String,
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "Human release title (`Book.Title.2020.RETAIL.EPUB-GRP`), when known."
     )]
     pub title: Option<String>,
-    #[serde(default)]
-    #[schemars(description = "Indexer/source the release came from, when known.")]
+    #[orca(
+        default,
+        description = "Indexer/source the release came from, when known."
+    )]
     pub source: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[schemars(
+#[derive::orca_struct(
+    copy,
+    eq,
+    hash,
     description = "Edition/state-normalized request state. This enum is the seam's defense against the sibling-edition trap (#497): the adapter aggregates every edition/row it holds for one identity down to a SINGLE state here, so a caller never sees a false `Skipped` because status landed on a sibling row."
 )]
+#[orca(rename_all = "snake_case")]
 pub enum RequestState {
-    #[schemars(description = "Monitored, not yet searched.")]
+    #[orca(description = "Monitored, not yet searched.")]
     Wanted,
-    #[schemars(description = "A search is in flight.")]
+    #[orca(description = "A search is in flight.")]
     Searching,
-    #[schemars(description = "A release was grabbed and handed to a download client.")]
+    #[orca(description = "A release was grabbed and handed to a download client.")]
     Snatched,
-    #[schemars(description = "Bytes are transferring.")]
+    #[orca(description = "Bytes are transferring.")]
     Downloading,
-    #[schemars(description = "Completed and imported into the library.")]
+    #[orca(description = "Completed and imported into the library.")]
     Imported,
-    #[schemars(
-        description = "The acquisition failed (dead torrent, aborted usenet, wrong format)."
-    )]
+    #[orca(description = "The acquisition failed (dead torrent, aborted usenet, wrong format).")]
     Failed,
-    #[schemars(description = "Deliberately not wanted / ignored by the backend.")]
+    #[orca(description = "Deliberately not wanted / ignored by the backend.")]
     Skipped,
     Unmonitored,
-    #[schemars(description = "State could not be determined.")]
+    #[orca(description = "State could not be determined.")]
     Unknown,
 }
 
@@ -89,336 +92,360 @@ impl RequestState {
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "Normalized status of one request, aggregated across ALL editions/rows the backend holds for the identity. This is the canonical read the generic completeness reconcile (#496) and verified-status read (#497) consume."
 )]
 pub struct RequestStatus {
     pub identity: MediaIdentity,
-    #[schemars(description = "Edition-normalized state (aggregated across every edition/row).")]
+    #[orca(description = "Edition-normalized state (aggregated across every edition/row).")]
     pub state: RequestState,
-    #[serde(default)]
-    #[schemars(description = "The release currently acting for this identity, if any.")]
+    #[orca(
+        default,
+        description = "The release currently acting for this identity, if any."
+    )]
     pub active_release: Option<ReleaseRef>,
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "Backend-native detail for display/debug (never parsed by the brain)."
     )]
     pub detail: Option<String>,
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "Args for [`Requester::add`] / [`crate::MediaBackend::want`] — add/monitor an item by identity under a policy."
 )]
 pub struct AddRequest {
     pub identity: MediaIdentity,
-    #[serde(default)]
+    #[orca(default)]
     pub quality: QualityPolicy,
-    #[serde(default)]
-    #[schemars(description = "Kick a search immediately vs monitor-only.")]
+    #[orca(default, description = "Kick a search immediately vs monitor-only.")]
     pub search_now: bool,
-    #[serde(default)]
-    #[schemars(description = "Report what would change without changing it.")]
+    #[orca(default, description = "Report what would change without changing it.")]
     pub dry_run: bool,
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "One search candidate. The rate-limit-aware search driver (#500) and strict matcher (#499) rank/filter over these before the brain decides to grab."
 )]
 pub struct SearchHit {
     pub release: ReleaseRef,
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "The identity the adapter believes this hit matches, when resolvable."
     )]
     pub identity: Option<MediaIdentity>,
-    #[serde(default)]
-    #[schemars(description = "Quality/format token of the release (`1080p`, `epub`), when known.")]
+    #[orca(
+        default,
+        description = "Quality/format token of the release (`1080p`, `epub`), when known."
+    )]
     pub quality: Option<String>,
-    #[serde(default)]
+    #[orca(default)]
     pub size_bytes: Option<u64>,
-    #[serde(default)]
-    #[schemars(description = "Torrent seeders, when applicable.")]
+    #[orca(default, description = "Torrent seeders, when applicable.")]
     pub seeders: Option<u32>,
-    #[serde(default)]
-    #[schemars(description = "Usenet age in seconds, when applicable.")]
+    #[orca(default, description = "Usenet age in seconds, when applicable.")]
     pub age_secs: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case", tag = "kind", content = "value")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "The target of a scan/refresh or library-state read. Uniform across every library backend — the adapter maps it onto native section/path semantics."
 )]
+#[orca(rename_all = "snake_case", tag = "kind", content = "value")]
 pub enum Scope {
-    #[schemars(description = "The whole library for this media type on this backend.")]
+    #[orca(description = "The whole library for this media type on this backend.")]
     All,
-    #[schemars(description = "A specific backend-local library/section id.")]
+    #[orca(description = "A specific backend-local library/section id.")]
     Library(String),
-    #[schemars(description = "A single item by identity.")]
+    #[orca(description = "A single item by identity.")]
     Item(MediaIdentity),
-    #[schemars(
+    #[orca(
         description = "A filesystem path — the targeted scan a post-import fulfillment fires (#502)."
     )]
     Path(String),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[schemars(
+#[derive::orca_struct(
+    copy,
+    eq,
     description = "A grouping the server organizes: a collection, a series, or an ordered readlist. One uniform shape; `kind` distinguishes them."
 )]
+#[orca(rename_all = "snake_case")]
 pub enum CollectionKind {
-    #[schemars(description = "An arbitrary curated set.")]
+    #[orca(description = "An arbitrary curated set.")]
     Collection,
-    #[schemars(description = "A series/sequence (ordered by identity's `series.sequence`).")]
+    #[orca(description = "A series/sequence (ordered by identity's `series.sequence`).")]
     Series,
-    #[schemars(description = "An explicitly ordered reading/viewing order.")]
+    #[orca(description = "An explicitly ordered reading/viewing order.")]
     Readlist,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[schemars(
+#[derive::orca_struct(
+    eq,
+    snake,
     description = "A collection/series/readlist with its ordered members (member order is the vec order). The uniform object `collection_get`/`collection_set` speak."
 )]
 pub struct Collection {
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "Backend-local id. Empty on create; the backend assigns and echoes it."
     )]
     pub id: String,
     pub name: String,
     pub kind: CollectionKind,
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "Ordered members, by identity (never by backend-local item id — order and membership are identity-keyed so they survive a re-scan / re-match)."
     )]
     pub items: Vec<MediaIdentity>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[schemars(
+#[derive::orca_struct(
+    eq,
+    snake,
     description = "Generic item metadata as key/value. The adapter maps keys onto native fields (`title`, `sort_title`, `series`, `series_index`, `summary`, …); orca never learns a backend's metadata schema."
 )]
 pub struct Metadata {
     pub identity: MediaIdentity,
-    #[serde(default)]
+    #[orca(default)]
     pub fields: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[schemars(
+#[derive::orca_struct(
+    eq,
+    snake,
     description = "A lightweight library item — enough for completeness reconcile (#496) to compute owned-vs-wanted without pulling full [`crate::MediaUnit`]s."
 )]
 pub struct LibraryEntry {
     pub identity: MediaIdentity,
-    #[serde(default)]
-    #[schemars(description = "Backend-local item id, for targeted follow-up ops.")]
+    #[orca(
+        default,
+        description = "Backend-local item id, for targeted follow-up ops."
+    )]
     pub id: Option<String>,
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "Quality/format editions the server holds for this item (mirrors [`crate::Variant::quality`]: `2160p`/`1080p`/`epub`/`m4b`/`cbz`). Enables multi-edition completeness (#531): keeping BOTH 4K + 1080p side by side, not just owned-or-not. Empty = the backend doesn't report editions."
     )]
     pub editions: Vec<String>,
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "The library-state read for a scope: what the server currently holds.")]
+#[derive::orca_struct(
+    eq,
+    description = "The library-state read for a scope: what the server currently holds."
+)]
 pub struct LibraryState {
     pub item_count: u64,
-    #[serde(default)]
+    #[orca(default)]
     pub items: Vec<LibraryEntry>,
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "Args for [`crate::MediaBackend::scan`].")]
+#[derive::orca_struct(eq, description = "Args for [`crate::MediaBackend::scan`].")]
 pub struct MediaScanRequest {
     pub scope: Scope,
-    #[serde(default)]
-    #[schemars(description = "Report what would be scanned without scanning.")]
+    #[orca(
+        default,
+        description = "Report what would be scanned without scanning."
+    )]
     pub dry_run: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[schemars(
+#[derive::orca_struct(
+    eq,
+    default,
+    snake,
     description = "Args for [`crate::MediaBackend::collection_get`]. No `id` lists every collection, optionally narrowed to one `kind`."
 )]
 pub struct CollectionQuery {
-    #[serde(default)]
-    #[schemars(description = "Backend-local collection id; omit to list.")]
+    #[orca(default, description = "Backend-local collection id; omit to list.")]
     pub id: Option<String>,
-    #[serde(default)]
+    #[orca(default)]
     pub kind: Option<CollectionKind>,
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "Args for [`crate::MediaBackend::collection_set`]. An empty `collection.id` creates."
 )]
 pub struct CollectionSet {
     pub collection: Collection,
-    #[serde(default)]
+    #[orca(default)]
     pub dry_run: bool,
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "Args for [`crate::MediaBackend::metadata_set`].")]
+#[derive::orca_struct(eq, description = "Args for [`crate::MediaBackend::metadata_set`].")]
 pub struct MetadataSet {
     pub metadata: Metadata,
-    #[serde(default)]
+    #[orca(default)]
     pub dry_run: bool,
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "Args for [`crate::MediaBackend::skip`] — stop wanting an identity without removing what is already held."
 )]
 pub struct SkipRequest {
     pub identity: MediaIdentity,
-    #[serde(default)]
+    #[orca(default)]
     pub dry_run: bool,
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "Args for [`crate::MediaBackend::wanted_search`].")]
+#[derive::orca_struct(
+    eq,
+    default,
+    description = "Args for [`crate::MediaBackend::wanted_search`]."
+)]
 pub struct WantedSearchRequest {
-    #[serde(default)]
-    #[schemars(description = "Identities to search for. Empty = everything currently wanted.")]
+    #[orca(
+        default,
+        description = "Identities to search for. Empty = everything currently wanted."
+    )]
     pub identities: Vec<MediaIdentity>,
-    #[serde(default)]
+    #[orca(default)]
     pub dry_run: bool,
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "Args for [`crate::MediaBackend::import_trigger`].")]
+#[derive::orca_struct(
+    eq,
+    default,
+    description = "Args for [`crate::MediaBackend::import_trigger`]."
+)]
 pub struct ImportRequest {
-    #[serde(default)]
-    #[schemars(description = "Import only this identity's completed downloads; omit for all.")]
+    #[orca(
+        default,
+        description = "Import only this identity's completed downloads; omit for all."
+    )]
     pub identity: Option<MediaIdentity>,
-    #[serde(default)]
+    #[orca(default)]
     pub dry_run: bool,
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "Args for [`crate::MediaBackend::blocklist`] — never grab `release` again for `identity`, then re-search."
 )]
 pub struct BlocklistRequest {
     pub identity: MediaIdentity,
     pub release: ReleaseRef,
-    #[serde(default)]
+    #[orca(default)]
     pub dry_run: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[schemars(description = "Args for [`crate::MediaBackend::series_audit`].")]
+#[derive::orca_struct(
+    eq,
+    default,
+    snake,
+    description = "Args for [`crate::MediaBackend::series_audit`]."
+)]
 pub struct SeriesAuditRequest {
-    #[serde(default)]
-    #[schemars(description = "Audit only this series (case-insensitive name); omit for all.")]
+    #[orca(
+        default,
+        description = "Audit only this series (case-insensitive name); omit for all."
+    )]
     pub series: Option<String>,
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "Sequence completeness of one series as one backend holds it.")]
+#[derive::orca_struct(
+    eq,
+    description = "Sequence completeness of one series as one backend holds it."
+)]
 pub struct SeriesGapReport {
     pub series: String,
-    #[schemars(description = "Entries held, numbered or not.")]
+    #[orca(description = "Entries held, numbered or not.")]
     pub entries: usize,
-    #[schemars(description = "Missing sequence numbers, as inclusive ranges.")]
+    #[orca(description = "Missing sequence numbers, as inclusive ranges.")]
     pub missing: Vec<NumberRange>,
     pub missing_count: usize,
-    #[serde(default)]
-    #[schemars(description = "Titles of held entries with no parseable sequence number.")]
+    #[orca(
+        default,
+        description = "Titles of held entries with no parseable sequence number."
+    )]
     pub unnumbered: Vec<String>,
     pub complete: bool,
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "Args for [`crate::MediaBackend::dedupe`] — collapse duplicate copies of one identity within `scope`."
 )]
 pub struct DedupeRequest {
     pub scope: Scope,
-    #[serde(default)]
+    #[orca(default)]
     pub dry_run: bool,
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "Args for [`crate::MediaBackend::renumber`] — rewrite a series' sequence numbers to the canonical order."
 )]
 pub struct RenumberRequest {
     pub series: String,
-    #[serde(default)]
+    #[orca(default)]
     pub dry_run: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[schemars(description = "One change a maintenance verb made, or would make under dry-run.")]
+#[derive::orca_struct(
+    eq,
+    snake,
+    description = "One change a maintenance verb made, or would make under dry-run."
+)]
 pub struct MaintenanceChange {
-    #[serde(default)]
+    #[orca(default)]
     pub identity: Option<MediaIdentity>,
-    #[schemars(description = "Backend-chosen action word (`merge`, `delete`, `renumber`, …).")]
+    #[orca(description = "Backend-chosen action word (`merge`, `delete`, `renumber`, …).")]
     pub action: String,
-    #[serde(default)]
+    #[orca(default)]
     pub detail: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[schemars(description = "Outcome of a maintenance verb (dedupe/renumber).")]
+#[derive::orca_struct(
+    eq,
+    snake,
+    description = "Outcome of a maintenance verb (dedupe/renumber)."
+)]
 pub struct MaintenanceReport {
-    #[schemars(description = "False under dry-run: `changes` is the plan, not the result.")]
+    #[orca(description = "False under dry-run: `changes` is the plan, not the result.")]
     pub applied: bool,
-    #[serde(default)]
+    #[orca(default)]
     pub changes: Vec<MaintenanceChange>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[schemars(description = "Args for [`crate::MediaBackend::parity`].")]
+#[derive::orca_struct(
+    eq,
+    default,
+    snake,
+    description = "Args for [`crate::MediaBackend::parity`]."
+)]
 pub struct ParityRequest {
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "Format/quality tokens every identity should be available in (`epub`, `m4b`, `1080p`). Empty = the backend's own notion of the full set."
     )]
     pub formats: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[schemars(description = "Cross-format availability of one identity.")]
+#[derive::orca_struct(eq, snake, description = "Cross-format availability of one identity.")]
 pub struct ParityEntry {
     pub identity: MediaIdentity,
-    #[schemars(description = "Format/quality tokens held.")]
+    #[orca(description = "Format/quality tokens held.")]
     pub held: Vec<String>,
-    #[schemars(description = "Requested tokens not held.")]
+    #[orca(description = "Requested tokens not held.")]
     pub missing: Vec<String>,
 }
 

@@ -3,27 +3,25 @@ use utils::json::JsonRpcValue;
 use utils::op_wire::{encode_reply, op_error, op_failed};
 
 use anyhow::Result;
-use schemars::{JsonSchema, Schema};
+use schemars::Schema;
 use serde::{Deserialize, Serialize};
 
 use crate::BoxFuture;
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[schemars(
+#[derive::orca_struct(
+    eq,
+    hash,
+    snake,
     description = "A unit's four-axis identity. `kind` is a free string — core never enumerates or branches on it; plugins do."
 )]
 pub struct UnitId {
-    #[schemars(
-        description = "Who exposes it (e.g. `proxmox@cluster-a`, `docker@host-b`, `local`)."
-    )]
+    #[orca(description = "Who exposes it (e.g. `proxmox@cluster-a`, `docker@host-b`, `local`).")]
     pub manager: String,
-    #[schemars(
-        description = "`vm` / `lxc` / `container` / `service` / `tv_show` / … Free string."
-    )]
+    #[orca(description = "`vm` / `lxc` / `container` / `service` / `tv_show` / … Free string.")]
     pub kind: String,
-    #[schemars(description = "Manager-native identifier (vmid, slug, library id, …).")]
+    #[orca(description = "Manager-native identifier (vmid, slug, library id, …).")]
     pub id: String,
-    #[schemars(description = "Human label.")]
+    #[orca(description = "Human label.")]
     pub name: String,
 }
 
@@ -47,13 +45,14 @@ impl UnitId {
     }
 }
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
-)]
-#[serde(rename_all = "snake_case")]
-#[schemars(
+#[derive::orca_struct(
+    copy,
+    eq,
+    hash,
     description = "The complete canonical verb vocabulary. Six verbs cover every domain:\n\n- [`List`]   — GET collection with query params (search, filter, log tail, …)\n- [`Detail`] — GET one item (unit state, metadata, logs with query params)\n- [`Create`] — POST something new; fails if it already exists (provision, add)\n- [`Update`] — PATCH existing state; fails if absent (start/stop/migrate/…)\n- [`Delete`] — DELETE (destroy, remove)\n- [`Upsert`] — PUT by key: create if absent, replace if present (idempotent\n  set-by-key, e.g. `config upsert`). Distinct from Create/Update precisely\n  because it does not care whether the item already exists.\n\nThe args carry all domain semantics; the verb is just the CRUD axis. No kind is owned by core — kind strings are plugin-declared."
 )]
+#[derive(PartialOrd, Ord)]
+#[orca(rename_all = "snake_case")]
 pub enum Verb {
     List,
     Detail,
@@ -77,127 +76,127 @@ impl Verb {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
-#[schemars(
+#[derive::orca_struct(
+    default,
+    snake,
     description = "Query parameters for [`Verb::List`] and [`Verb::Detail`]. Common fields typed here; plugin-specific filters declared via [`VerbDecl::args_schema`] and validated at the boundary before the args string reaches the plugin."
 )]
 pub struct QueryArgs {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Free-text search / filter (search media, grep logs, …).")]
+    #[orca(
+        optional,
+        description = "Free-text search / filter (search media, grep logs, …)."
+    )]
     pub search: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Content-kind filter (`tv_show`, `movie`, `vm`, …). None = all kinds."
     )]
     pub kind: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Max items / log lines to return. `None` = every item: a provider that pages anyway must report `total` so callers can follow `offset`."
     )]
     pub limit: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Pagination offset.")]
+    #[orca(optional, description = "Pagination offset.")]
     pub offset: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Plugin-declared extra filter fields, schema-validated before passing. Carried as a JSON string so contract stays dep-free; validated by orca against the plugin's declared args_schema at the system boundary."
     )]
     pub extra: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
-#[schemars(description = "Args for [`Verb::List`].")]
+#[derive::orca_struct(default, snake, description = "Args for [`Verb::List`].")]
 pub struct ListArgs {
-    #[serde(default)]
+    #[orca(default)]
     pub query: QueryArgs,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[schemars(
+#[derive::orca_struct(
+    snake,
     description = "Args for [`Verb::Detail`] — identify the item + optional query (log tail, …)."
 )]
 pub struct DetailArgs {
     pub id: UnitId,
-    #[serde(default)]
+    #[orca(default)]
     pub query: QueryArgs,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[schemars(
+#[derive::orca_struct(
+    snake,
     description = "Args for [`Verb::Create`] — what kind of thing to create + plugin-shaped payload. `action` names the create variant (`provision`, `backup`, `exec`, `add`, …); `payload` is schema-validated JSON for that action, declared by the plugin."
 )]
 pub struct CreateArgs {
-    #[schemars(
+    #[orca(
         description = "Discriminates the create variant. Plugin declares supported actions via [`VerbDecl::actions`]."
     )]
     pub action: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Schema-validated payload for this action (typed by the plugin's declared schema). Carried as a JSON string across the FFI boundary; orca validates before forwarding. `None` = no payload (e.g. `backup` with defaults)."
     )]
     pub payload: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(skip)]
-    #[schemars(
+    #[orca(
+        optional,
         description = "The identity the surface verified for this request, so a provider can authorize the change itself. `None` when the request carried none; never the host operator's ambient identity."
     )]
+    #[schemars(skip)]
     pub caller: Option<crate::CallerIdentity>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[schemars(
+#[derive::orca_struct(
+    snake,
     description = "Args for [`Verb::Update`] — identify the target + what update to apply. `action` names the update variant (`start`, `stop`, `restart`, `migrate`, `restore`, `configure`, `bump`, …)."
 )]
 pub struct UpdateArgs {
     pub id: UnitId,
-    #[schemars(description = "Discriminates the update variant.")]
+    #[orca(description = "Discriminates the update variant.")]
     pub action: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Schema-validated payload (start has none; migrate carries a target UnitId; configure carries a config document; restore carries a BackupArtifact id)."
     )]
     pub payload: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(skip)]
-    #[schemars(
+    #[orca(
+        optional,
         description = "The identity the surface verified for this request, so a provider can authorize the change itself. `None` when the request carried none; never the host operator's ambient identity."
     )]
+    #[schemars(skip)]
     pub caller: Option<crate::CallerIdentity>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[schemars(description = "Args for [`Verb::Delete`].")]
+#[derive::orca_struct(snake, description = "Args for [`Verb::Delete`].")]
 pub struct DeleteArgs {
     pub id: UnitId,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(skip)]
-    #[schemars(
+    #[orca(
+        optional,
         description = "The identity the surface verified for this request, so a provider can authorize the change itself. `None` when the request carried none; never the host operator's ambient identity."
     )]
+    #[schemars(skip)]
     pub caller: Option<crate::CallerIdentity>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[schemars(
+#[derive::orca_struct(
+    snake,
     description = "Args for [`Verb::Upsert`] — set an item by key, create-or-replace. `id` is the natural key of the item; `action` names the upsert variant when a kind supports more than one (`set`, …); `payload` is schema-validated JSON for the new/replacement state. Unlike [`Verb::Create`]/[`Verb::Update`], an upsert succeeds whether or not the item already exists."
 )]
 pub struct UpsertArgs {
     pub id: UnitId,
-    #[serde(default = "default_upsert_action")]
-    #[schemars(
+    #[orca(
+        default = "default_upsert_action",
         description = "Discriminates the upsert variant. Plugin declares supported actions via [`VerbDecl::actions`]; defaults to `set` for single-variant kinds."
     )]
     pub action: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Schema-validated JSON payload for the new/replacement state (typed by the plugin's declared schema). Carried as a JSON string across the FFI boundary."
     )]
     pub payload: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(skip)]
-    #[schemars(
+    #[orca(
+        optional,
         description = "The identity the surface verified for this request, so a provider can authorize the change itself. `None` when the request carried none; never the host operator's ambient identity."
     )]
+    #[schemars(skip)]
     pub caller: Option<crate::CallerIdentity>,
 }
 
@@ -205,11 +204,10 @@ fn default_upsert_action() -> String {
     "set".to_owned()
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case", tag = "verb", content = "args")]
-#[schemars(
+#[derive::orca_struct(
     description = "Typed args for one canonical verb. The variant IS the verb ([`Verb::of`])."
 )]
+#[orca(rename_all = "snake_case", tag = "verb", content = "args")]
 pub enum VerbArgs {
     List(ListArgs),
     Detail(DetailArgs),
@@ -219,15 +217,16 @@ pub enum VerbArgs {
     Upsert(UpsertArgs),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[schemars(
+#[derive::orca_struct(
+    eq,
+    snake,
     description = "One contributing source of a (possibly deduplicated) unit — the manager that reported it and the locality of the path it was reached over. A unit seen by several managers (e.g. every node of a PVE cluster, or both a container runtime and its orchestrator) collapses to one [`ItemOutcome`] carrying every source, so nothing is lost and the router can later pick the cheapest path."
 )]
 pub struct UnitSource {
-    #[schemars(description = "The reporting manager (e.g. `proxmox@host-d`, `docker@host-b`).")]
+    #[orca(description = "The reporting manager (e.g. `proxmox@host-d`, `docker@host-b`).")]
     pub manager: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Locality class of the path this source was reached over (`fqdn` / `lan` / `tailscale`, provider-defined). `None` when the provider doesn't tag it. Consumed by the fewest-hop mutation router."
     )]
     pub locality: Option<String>,
@@ -264,33 +263,34 @@ pub fn cheapest_source(
     })
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[schemars(
+#[derive::orca_struct(
+    snake,
     description = "A single item returned by [`Verb::Detail`] or a [`Verb::Create`]/[`Verb::Update`] that produces one resource. `payload` is schema-validated JSON from the plugin."
 )]
 pub struct ItemOutcome {
     pub id: UnitId,
-    #[schemars(
+    #[orca(
         description = "Schema-validated JSON payload; shape declared by the plugin's response schema."
     )]
     pub payload: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Provider-supplied stable identity used to deduplicate the same real thing reported by multiple managers. `None` falls back to `manager/kind/id`, which never collides across managers — so untouched providers are unaffected. Proxmox sets `cluster:<name>/<kind>/<vmid>` to collapse a cluster's guests (seen once per member node) into one item."
     )]
     pub canonical: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "The resolved canonical identity — a uuidv7 (hyphenated string), filled in by core during the List merge from [`Self::canonical_key`] via the registered resolver ([`set_canonical_resolver`]). This is the pure, opaque identity references point at (dependents, delegated repairs); the descriptive `id` / `sources` are the routing axis and never *are* the identity. `None` when no resolver is installed (thin builds / unit tests), and for up to a minute after core first sees a unit: the read path never mints, so an unseen key is queued and minted by a background task, and carries its id on the next List."
     )]
     pub canonical_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schemars(
+    #[orca(
+        default,
+        skip_if = "Vec::is_empty",
         description = "Every manager that contributed this unit, accumulated during the List merge. Empty on a raw provider item; populated (≥1) after dedup."
     )]
     pub sources: Vec<UnitSource>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Datacenter / cluster this unit belongs to — the discovered cluster name, not hand config (proxmox: the PVE cluster name). Lets a consumer group units by datacenter even when orca doesn't run on the cluster's nodes. `None` for standalone/ungrouped units."
     )]
     pub datacenter: Option<String>,
@@ -412,38 +412,41 @@ pub fn group_by_datacenter(items: Vec<ItemOutcome>) -> Vec<(Option<String>, Vec<
         .collect()
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
-#[schemars(description = "A collection returned by [`Verb::List`].")]
+#[derive::orca_struct(
+    default,
+    snake,
+    description = "A collection returned by [`Verb::List`]."
+)]
 pub struct ItemsOutcome {
     pub items: Vec<ItemOutcome>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Total count before limit/offset (for pagination).")]
+    #[orca(
+        optional,
+        description = "Total count before limit/offset (for pagination)."
+    )]
     pub total: Option<u64>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
-#[schemars(
+#[derive::orca_struct(
+    default,
+    snake,
     description = "Result of a mutating verb that doesn't return a resource ([`Verb::Update`] start/stop/restart/…, [`Verb::Delete`])."
 )]
 pub struct ActionOutcome {
     pub changed: bool,
-    #[serde(default)]
+    #[orca(default)]
     pub message: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case", tag = "outcome", content = "value")]
-#[schemars(
+#[derive::orca_struct(
     description = "Typed outcome of a verb. Callers match the variant for the verb they issued."
 )]
+#[orca(rename_all = "snake_case", tag = "outcome", content = "value")]
 pub enum VerbOutcome {
-    #[schemars(description = "[`Verb::List`] result.")]
+    #[orca(description = "[`Verb::List`] result.")]
     Items(ItemsOutcome),
-    #[schemars(
-        description = "[`Verb::Detail`] result, or a Create/Update that returns the resource."
-    )]
+    #[orca(description = "[`Verb::Detail`] result, or a Create/Update that returns the resource.")]
     Item(ItemOutcome),
-    #[schemars(
+    #[orca(
         description = "[`Verb::Update`] / [`Verb::Delete`] / [`Verb::Create`] with no returned resource."
     )]
     Action(ActionOutcome),
@@ -469,44 +472,47 @@ pub struct VerbDecl {
 
 pub const ACTION_SET_RESOURCES: &str = "set_resources";
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Copy)]
-#[schemars(
+#[derive::orca_struct(
+    copy,
+    eq,
+    default,
+    snake,
     description = "Typed payload for [`ACTION_SET_RESOURCES`] — grow or adjust a managed unit's compute resources. Every field is optional; only the present ones are applied. The runtime provider validates each against host capacity before applying and may clamp rather than fail (see [`SetResourcesResult::clamped`])."
 )]
 pub struct SetResourcesPayload {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "New memory ceiling in MiB. `None` = leave unchanged. Note a RAM-backed scratch mount (tmpfs) counts against this ceiling, so a provider growing memory to back a larger tmpfs must keep the mount cap below the ceiling."
     )]
     pub memory_mib: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "New CPU core / vcpu count. `None` = leave unchanged. Providers must respect platform constraints (e.g. a hypervisor's `vcpus ≤ sockets × cores`)."
     )]
     pub cores: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Grow the unit's primary disk to this size in GiB. Grow-only — providers reject a shrink. `None` = leave unchanged."
     )]
     pub disk_gib: Option<u64>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Copy)]
-#[schemars(
+#[derive::orca_struct(
+    copy,
+    eq,
+    default,
+    snake,
     description = "Typed response for [`ACTION_SET_RESOURCES`]: the values in effect after applying, so a caller can confirm what actually changed — a provider may clamp a request down to host limits rather than fail it."
 )]
 pub struct SetResourcesResult {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Memory ceiling in MiB now in effect.")]
+    #[orca(optional, description = "Memory ceiling in MiB now in effect.")]
     pub memory_mib: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "CPU core / vcpu count now in effect.")]
+    #[orca(optional, description = "CPU core / vcpu count now in effect.")]
     pub cores: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Primary disk size in GiB now in effect.")]
+    #[orca(optional, description = "Primary disk size in GiB now in effect.")]
     pub disk_gib: Option<u64>,
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "True if any requested value was clamped/adjusted to fit host limits."
     )]
     pub clamped: bool,
@@ -618,16 +624,16 @@ impl KindDeclaration {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[schemars(
+#[derive::orca_struct(
+    snake,
     description = "One unit/resource currently exposed by a provider (for enumerable things). Non-enumerable surfaces (pure query-based) return no descriptors and are reached only via [`Verb::List`] / [`Verb::Create`]."
 )]
 pub struct UnitDescriptor {
     pub id: UnitId,
-    #[schemars(description = "Capability gate: exactly the verbs this unit supports.")]
+    #[orca(description = "Capability gate: exactly the verbs this unit supports.")]
     pub verbs: Vec<Verb>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Nesting: a container's parent is its host; a VM's parent is its proxmox node."
     )]
     pub parent: Option<UnitId>,

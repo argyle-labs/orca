@@ -1,10 +1,7 @@
 use derive_tool::orca_tool;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Clone, Copy, Debug)]
+#[derive::orca_struct(args, copy)]
+#[orca(default)]
 pub struct RefusalDetailArgs {
     #[arg(long)]
     #[orca(
@@ -13,8 +10,7 @@ pub struct RefusalDetailArgs {
     pub enabled: Option<bool>,
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(copy)]
 pub struct RefusalDetailOutput {
     pub enabled: bool,
 }

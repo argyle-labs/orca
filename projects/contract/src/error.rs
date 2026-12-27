@@ -1,13 +1,12 @@
 use std::fmt;
 
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq, Hash)]
-#[serde(rename_all = "snake_case")]
-#[schemars(
+#[derive::orca_struct(
+    copy,
+    eq,
+    hash,
     description = "Stable classification of a failure mode. Drives HTTP status / CLI exit code / MCP error envelope. ADD new variants here — do NOT introduce parallel taxonomies elsewhere."
 )]
+#[orca(rename_all = "snake_case")]
 pub enum ErrorKind {
     NotFound,
     Invalid,
@@ -66,32 +65,33 @@ impl ErrorKind {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-#[schemars(
+#[derive::orca_struct(
+    snake,
+    no_clone,
     description = "The body of every failed `/api/v1` call. `kind` is the broad bucket and sets the HTTP status; `code` is the stable reason a client branches on."
 )]
 pub struct OrcaError {
     pub kind: ErrorKind,
     pub message: String,
-    #[schemars(
+    #[orca(
+        optional,
         description = "Stable error code for client matching (e.g. `\"secrets.backend_missing\"`). `kind` is the broad bucket; `code` is the specific reason."
     )]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
-    #[schemars(
+    #[orca(
+        optional,
         description = "Caller-correlatable context (request id, tool name) — populated by the surface layer (axum middleware / cli wrapper / mcp handler)."
     )]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "The argument the failure is about, as a dotted path into the request body, when there is one."
     )]
     pub field: Option<String>,
-    #[schemars(
+    #[orca(
+        optional,
         description = "How to unblock the failure, when the tool knows. Carried intact through REST, MCP, and plugin transport rather than flattened to text."
     )]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remediation: Option<Box<crate::remediation::Remediation>>,
 }
 

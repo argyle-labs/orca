@@ -1,61 +1,58 @@
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 use anyhow::Result;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
 use crate::BoxFuture;
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[derive::orca_struct(eq, snake)]
 pub struct SyncTargetSpec {
     pub source: String,
     pub target: String,
     pub method: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
+#[derive::orca_struct(default, snake)]
 pub struct SyncReconcileArgs {
     pub targets: Vec<SyncTargetSpec>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
+#[derive::orca_struct(default, snake)]
 pub struct SyncReconcileOutcome {
     pub applied: Vec<SyncTargetSpec>,
     pub errors: Vec<SyncTargetError>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[derive::orca_struct(eq, snake)]
 pub struct SyncTargetError {
     pub target: SyncTargetSpec,
     pub message: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
+#[derive::orca_struct(default, snake)]
 pub struct SyncStatusArgs {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "`None` matches every target, not none.")]
+    #[orca(optional, description = "`None` matches every target, not none.")]
     pub source: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[derive::orca_struct(snake)]
 pub struct SyncTargetHealth {
     pub target: SyncTargetSpec,
     pub healthy: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub completion_pct: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub lag_secs: Option<i64>,
-    #[serde(default)]
+    #[orca(default)]
     pub errors: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
+#[derive::orca_struct(default, snake)]
 pub struct SyncStatusOutcome {
     pub health: Vec<SyncTargetHealth>,
     pub errors: Vec<SyncProviderError>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[derive::orca_struct(eq, snake)]
 pub struct SyncProviderError {
     pub provider: String,
     pub message: String,

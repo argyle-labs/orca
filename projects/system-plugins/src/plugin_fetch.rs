@@ -192,19 +192,9 @@ async fn download_public(client: &net::http::Client, url: &str) -> Result<Vec<u8
     Ok(resp.body)
 }
 
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Default,
-    serde::Serialize,
-    serde::Deserialize,
-    schemars::JsonSchema,
-    clap::ValueEnum,
-)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq, default)]
+#[derive(clap::ValueEnum)]
+#[orca(rename_all = "snake_case")]
 pub enum Prereleases {
     #[default]
     Exclude,
@@ -218,19 +208,9 @@ impl Prereleases {
     }
 }
 
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Default,
-    serde::Serialize,
-    serde::Deserialize,
-    schemars::JsonSchema,
-    clap::ValueEnum,
-)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq, default)]
+#[derive(clap::ValueEnum)]
+#[orca(rename_all = "snake_case")]
 pub enum Unsigned {
     #[default]
     Refuse,

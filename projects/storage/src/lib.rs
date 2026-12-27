@@ -1,5 +1,4 @@
 use derive::orca_async;
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 use thiserror::Error;
@@ -43,18 +42,20 @@ pub use replication_status::{
     register_status_provider, resolve as resolve_replication_status, status_providers,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[schemars(
+#[derive::orca_struct(
+    copy,
+    eq,
+    default,
     description = "How a backend's mounts are realized on the host. Network shares (nfs, smb) are kernel mounts driven through autofs; a future object-store backend runs a userspace helper process (e.g. a FUSE/gateway daemon) instead. The default is [`MountStyle::KernelMount`] so every existing backend keeps today's behavior."
 )]
+#[orca(rename_all = "snake_case")]
 pub enum MountStyle {
     #[default]
-    #[schemars(
+    #[orca(
         description = "Realized as a kernel mount (fstab/autofs). The path every network-share backend takes today."
     )]
     KernelMount,
-    #[schemars(
+    #[orca(
         description = "Realized by a long-lived userspace process the backend supervises rather than a kernel mount entry."
     )]
     UserspaceProcess,
@@ -97,8 +98,9 @@ pub fn is_valid_secret_file_path(path: &str) -> bool {
     !slug.is_empty() && slug.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[schemars(
+#[derive::orca_struct(
+    eq,
+    snake,
     description = "A root-owned secret file a backend needs materialized on the host before its mount runs (an SMB `credentials=<path>` file, a keytab, …). The generic secret-file seam: the owning backend resolves its own [`SecretRef`] and renders `contents`; core writes the bytes to `path` (mode `0600`, path validated via [`is_valid_secret_file_path`]) before mounting and reaps it on teardown, never knowing the file's grammar. `path` must be a legal secret-file path under [`SECRET_FILE_DIR`] — typically [`secret_file_path`] of the mount target."
 )]
 pub struct SecretFile {
@@ -106,59 +108,63 @@ pub struct SecretFile {
     pub contents: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case", tag = "fs")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "The validated option set core carries between a backend's `validate_spec` and `render_options`. Core is fstype-agnostic: it holds only the opaque, already comma-joined option string a backend produced — every backend owns the grammar of its own options entirely inside its plugin (parsing at declare time, rendering — including any safety floor — locally). Core neither parses nor interprets these bytes; it round-trips them verbatim."
 )]
+#[orca(rename_all = "snake_case", tag = "fs")]
 pub enum OptionSet {
-    #[schemars(
+    #[orca(
         description = "The raw comma string a backend rendered (or the declared string verbatim for an un-migrated backend). The only form core knows."
     )]
     Raw {
-        #[serde(default)]
+        #[orca(default)]
         options: Option<String>,
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[schemars(
+#[derive::orca_struct(
+    eq,
+    snake,
     description = "A declarative mount as the core store holds it, in typed form — the input to [`StorageBackend::validate_spec`]. Core builds this from a `managed_mounts` row (whose `options`/`kind`/`credential` are still strings) and hands it to the owning backend to validate. Plain serde so it crosses the plugin boundary."
 )]
 pub struct MountSpec {
-    #[schemars(description = "Registered backend that owns this mount (`nfs`, `smb`, …).")]
+    #[orca(description = "Registered backend that owns this mount (`nfs`, `smb`, …).")]
     pub backend: String,
-    #[schemars(description = "Absolute mountpoint / target path.")]
+    #[orca(description = "Absolute mountpoint / target path.")]
     pub target: String,
-    #[schemars(description = "Filesystem / transport type (`nfs4`, `cifs`, …).")]
+    #[orca(description = "Filesystem / transport type (`nfs4`, `cifs`, …).")]
     pub fstype: String,
-    #[schemars(
+    #[orca(
         description = "Primary source as the backend expects it (`host:/export`, `//server/share`)."
     )]
     pub source: String,
-    #[serde(default)]
-    #[schemars(description = "Ordered failover sources (secondaries), tried after `source`.")]
+    #[orca(
+        default,
+        description = "Ordered failover sources (secondaries), tried after `source`."
+    )]
     pub failover_sources: Vec<String>,
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "Raw option string as declared in the store (`vers=4.2,hard,_netdev`)."
     )]
     pub options: Option<String>,
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "Credential reference the secrets domain resolves. Never a plaintext secret."
     )]
     pub credential: Option<SecretRef>,
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "Typed remount policy (the backend carries it through; core owns the engine)."
     )]
     pub remount_policy: Option<RemountPolicy>,
     pub enabled: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[schemars(
+#[derive::orca_struct(
+    eq,
+    snake,
     description = "A [`MountSpec`] a backend has validated and normalized: the raw option string parsed into a typed [`OptionSet`] the backend guarantees it can render. Carries the same identity fields as the spec so downstream consumers (the autofs renderer) need only the normalized form."
 )]
 pub struct NormalizedSpec {
@@ -166,67 +172,70 @@ pub struct NormalizedSpec {
     pub target: String,
     pub fstype: String,
     pub source: String,
-    #[serde(default)]
+    #[orca(default)]
     pub failover_sources: Vec<String>,
-    #[schemars(description = "The validated, typed option set.")]
+    #[orca(description = "The validated, typed option set.")]
     pub options: OptionSet,
-    #[serde(default)]
+    #[orca(default)]
     pub credential: Option<SecretRef>,
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "A root-owned secret-file the backend needs materialized before mounting (inline-SMB creds). The backend resolves its own [`SecretRef`] and renders `contents` here; core writes it 0600 and reaps it, never parsing it. `None` for NFS and file/guest-SMB."
     )]
     pub secret_file: Option<SecretFile>,
-    #[serde(default)]
+    #[orca(default)]
     pub remount_policy: Option<RemountPolicy>,
     pub enabled: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[schemars(
+#[derive::orca_struct(
+    copy,
+    eq,
     description = "The flavour of storage a backend provides. Deliberately coarse — consumers branch on capability, not kind. Kind exists for display + topology grouping."
 )]
+#[orca(rename_all = "snake_case")]
 pub enum StorageKind {
-    #[schemars(
+    #[orca(
         description = "Network file share mounted over the network (NFS export, SMB/CIFS share)."
     )]
     NetworkShare,
-    #[schemars(
+    #[orca(
         description = "Host-local / hypervisor-managed disk storage (Proxmox storage pools, LVM, ZFS, directory). Has no network-share semantics of its own but can be enumerated and have its usage reported via an API."
     )]
     DiskStorage,
-    #[schemars(description = "Object storage (S3-compatible). Reserved for future adapters.")]
+    #[orca(description = "Object storage (S3-compatible). Reserved for future adapters.")]
     Object,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[schemars(
+#[derive::orca_struct(
+    copy,
+    eq,
+    hash,
     description = "A capability a backend supports. Consumers check these before invoking an operation so an unsupported call fails fast rather than at the transport."
 )]
+#[orca(rename_all = "snake_case")]
 pub enum StorageCapability {
-    #[schemars(description = "Enumerate the shares/volumes this backend exposes.")]
+    #[orca(description = "Enumerate the shares/volumes this backend exposes.")]
     List,
-    #[schemars(
+    #[orca(
         description = "Enumerate the exports this host *serves* (NFS `/etc/exports`, SMB shares), as distinct from what it mounts."
     )]
     Exports,
-    #[schemars(
+    #[orca(
         description = "Author the exports this host serves — the write side of [`Exports`]. Separate from [`Create`]/[`Remove`] (which are share/volume *lifecycle*): a backend can publish an export for a volume it did not create, and an appliance backend can create volumes it cannot re-export."
     )]
     ExportWrite,
-    #[schemars(description = "Mount a share onto a target path on a host.")]
+    #[orca(description = "Mount a share onto a target path on a host.")]
     Mount,
-    #[schemars(description = "Unmount a previously-mounted share (incl. lazy/forced recovery).")]
+    #[orca(description = "Unmount a previously-mounted share (incl. lazy/forced recovery).")]
     Unmount,
-    #[schemars(description = "Report capacity/usage for a volume.")]
+    #[orca(description = "Report capacity/usage for a volume.")]
     Usage,
-    #[schemars(description = "Create a new share/volume.")]
+    #[orca(description = "Create a new share/volume.")]
     Create,
-    #[schemars(description = "Remove a share/volume.")]
+    #[orca(description = "Remove a share/volume.")]
     Remove,
-    #[schemars(
+    #[orca(
         description = "Probe for and self-heal stale / vanished mounts (lazy-release + remount)."
     )]
     RecoverStale,
@@ -234,38 +243,39 @@ pub enum StorageCapability {
 
 pub type Capability = StorageCapability;
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
-#[schemars(
+#[derive::orca_struct(
+    default,
+    snake,
     description = "Outcome of a [`StorageBackend::recover_stale`] sweep: a stale-mount health-probe → force-release → remount → re-probe cycle, plus recovery of declared-but-absent mounts. The reconciler logs this and continues its own recovery (e.g. a hypervisor lifecycle restart) regardless of the result.\n\nDomain-owned so consumers (proxmox's wedge recovery) depend only on the `storage` domain, never on a concrete network-share backend."
 )]
 pub struct RecoverOutcome {
-    #[schemars(
+    #[orca(
         description = "Mountpoints that were stale on the first probe and healthy after recovery."
     )]
     pub recovered: Vec<String>,
-    #[schemars(description = "Mountpoints still unhealthy after the recovery sequence.")]
+    #[orca(description = "Mountpoints still unhealthy after the recovery sequence.")]
     pub still_stale: Vec<String>,
-    #[schemars(description = "Mountpoints declared but absent that were successfully remounted.")]
+    #[orca(description = "Mountpoints declared but absent that were successfully remounted.")]
     pub remounted: Vec<String>,
-    #[schemars(description = "Declared-but-absent mountpoints that could not be remounted.")]
+    #[orca(description = "Declared-but-absent mountpoints that could not be remounted.")]
     pub still_missing: Vec<String>,
-    #[schemars(description = "Non-fatal errors encountered during recovery.")]
+    #[orca(description = "Non-fatal errors encountered during recovery.")]
     pub errors: Vec<String>,
-    #[schemars(
+    #[orca(
         description = "`true` when nothing was stale and nothing was missing (fast path / no-op)."
     )]
     pub no_stale_found: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[schemars(
+#[derive::orca_struct(
+    snake,
     description = "A storage provider as registered with orca: a named backend, its kind, and the capabilities it advertises. This is the row `storage.list` surfaces and the topology aggregator turns into nodes/edges."
 )]
 pub struct StorageProvider {
-    #[schemars(description = "Unique provider name (matches [`StorageBackend::name`]).")]
+    #[orca(description = "Unique provider name (matches [`StorageBackend::name`]).")]
     pub name: String,
     pub kind: StorageKind,
-    #[schemars(
+    #[orca(
         description = "Human-readable endpoint, e.g. `nfs://10.0.0.5:/export/pool`, `smb://nas/media`, `proxmox:node/local-lvm`. Never contains secrets."
     )]
     pub endpoint: String,
@@ -276,72 +286,68 @@ pub type Provider = StorageProvider;
 
 pub type Health = MountHealth;
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[schemars(description = "A single share/volume exposed by a backend.")]
+#[derive::orca_struct(snake, description = "A single share/volume exposed by a backend.")]
 pub struct Share {
-    #[schemars(
-        description = "Stable id within the backend (export path, share name, storage id)."
-    )]
+    #[orca(description = "Stable id within the backend (export path, share name, storage id).")]
     pub id: String,
-    #[schemars(
+    #[orca(
         description = "Source as it would appear in a mount command / fstab (`host:/export`, `//server/share`, …)."
     )]
     pub source: String,
-    #[serde(default)]
-    #[schemars(description = "Where it is (or should be) mounted, when known.")]
-    pub target: Option<String>,
-    #[schemars(
-        description = "Filesystem / transport type (`nfs`, `nfs4`, `cifs`, `zfs`, `dir`, …)."
+    #[orca(
+        default,
+        description = "Where it is (or should be) mounted, when known."
     )]
+    pub target: Option<String>,
+    #[orca(description = "Filesystem / transport type (`nfs`, `nfs4`, `cifs`, `zfs`, `dir`, …).")]
     pub fstype: String,
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "Whether the share is currently mounted at `target` (probed, not assumed)."
     )]
     pub mounted: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[schemars(
+#[derive::orca_struct(
+    eq,
+    snake,
     description = "A single export this host *serves* to the network — one NFS `/etc/exports` line or one SMB share definition. The read-side inverse of a [`Share`]: a [`Share`] is something a host can mount, an [`ExportEntry`] is something a host publishes for others to mount. Modeled from the fields an export definition carries; the owning backend fills what it can read and leaves the rest empty/`None`."
 )]
 pub struct ExportEntry {
-    #[schemars(
-        description = "Exported path on this host (`/export/pool`, the SMB share's `path=`)."
-    )]
+    #[orca(description = "Exported path on this host (`/export/pool`, the SMB share's `path=`).")]
     pub path: String,
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "Clients/subnets allowed to mount this export (`10.0.0.0/24`, `*`, hostnames). Empty when the backend can't enumerate them."
     )]
     pub allowed_clients: Vec<String>,
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "Export options as the server declares them (`rw,sync,no_subtree_check`, SMB share flags). Empty when none/unknown."
     )]
     pub options: Vec<String>,
-    #[serde(default)]
-    #[schemars(description = "NFS filesystem id (`fsid=`), when the backend knows it.")]
+    #[orca(
+        default,
+        description = "NFS filesystem id (`fsid=`), when the backend knows it."
+    )]
     pub fsid: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[schemars(
+#[derive::orca_struct(
+    snake,
     description = "Result of a mount/unmount operation. `recovered` is set when the backend had to run its stale-handle recovery sequence (lazy unmount + remount) to reach the requested state — surfaced so the reconciler can record self-healing."
 )]
 pub struct MountOutcome {
     pub target: String,
     pub mounted: bool,
-    #[serde(default)]
+    #[orca(default)]
     pub recovered: bool,
-    #[serde(default)]
+    #[orca(default)]
     pub detail: Option<String>,
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "Capacity/usage snapshot for a volume.")]
+#[derive::orca_struct(description = "Capacity/usage snapshot for a volume.")]
 pub struct Usage {
     pub id: String,
     pub total_bytes: u64,
@@ -519,30 +525,29 @@ pub fn deregister_backend(name: &str) -> bool {
     before != g.len()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[schemars(
+#[derive::orca_struct(
+    eq,
+    snake,
     description = "A network-share mount to be realized INSIDE a guest (an LXC or VM), rather than on a host. Core's mount convergence builds one per guest-targeted placement (resolving the referenced share's source/options/credential) and hands it to a [`GuestMountApplier`]. The applier owns the *how* — e.g. the proxmox plugin renders an `lxc.mount.entry` into the CT config so an unprivileged guest gets the mount, lifecycle-tied to the guest."
 )]
 pub struct GuestMountSpec {
-    #[schemars(
+    #[orca(
         description = "The guest to mount inside — an LXC vmid or VM name, as the applier's runtime addresses it."
     )]
     pub guest: String,
-    #[schemars(description = "Absolute mountpoint INSIDE the guest.")]
+    #[orca(description = "Absolute mountpoint INSIDE the guest.")]
     pub target: String,
-    #[schemars(
-        description = "The share's backend name (`smb`/`nfs`) — selects the mount grammar."
-    )]
+    #[orca(description = "The share's backend name (`smb`/`nfs`) — selects the mount grammar.")]
     pub backend: String,
-    #[schemars(description = "The share's kernel filesystem type (`cifs`/`nfs4`).")]
+    #[orca(description = "The share's kernel filesystem type (`cifs`/`nfs4`).")]
     pub fstype: String,
-    #[schemars(
+    #[orca(
         description = "Enabled sources from the share's routes, primary first (`//server/share`, `host:/export`)."
     )]
     pub sources: Vec<String>,
-    #[schemars(description = "The share's rendered `-o` option string (opaque to core).")]
+    #[orca(description = "The share's rendered `-o` option string (opaque to core).")]
     pub options: String,
-    #[schemars(
+    #[orca(
         description = "The share's stored credential reference, if any (the same opaque form a `StorageBackend` receives). The applier resolves it and places the secret where the guest's mount can read it."
     )]
     pub credential: Option<String>,

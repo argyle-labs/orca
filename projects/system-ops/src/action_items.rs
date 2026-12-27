@@ -4,8 +4,6 @@ use contract::{
 };
 use derive_tool::orca_tool;
 use plugin_loader::upstream_remediation::{ROUTING_KEYS, set_path};
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use serde_json::Map;
 use sha2::{Digest, Sha256};
 use utils::json::JsonRpcValue;
@@ -164,17 +162,15 @@ pub fn install_sink() {
     dispatch::set_action_sink(Box::new(DbActionSink));
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct ActionListArgs {
     #[arg(long)]
     #[orca(description = "`pending` (default) | `running` | `completed` | `dismissed` | `all`.")]
     pub state: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct ActionListOutput {
     pub items: Vec<ActionItem>,
 }
@@ -203,21 +199,24 @@ fn action_list(args: ActionListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result
     })
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, no_clone, no_debug, no_default)]
 pub struct ActionCompleteArgs {
     #[arg(long)]
-    #[schemars(description = "Id of the pending action item.")]
+    #[orca(description = "Id of the pending action item.")]
     #[arg(help = "Id of the pending action item")]
     pub id: utils::id::Id,
     #[arg(long = "value")]
-    #[serde(default)]
-    #[schemars(description = "Plain values the item asks for, as `name=value`; repeatable.")]
+    #[orca(
+        default,
+        description = "Plain values the item asks for, as `name=value`; repeatable."
+    )]
     #[arg(help = "Plain values the item asks for, as `name=value`; repeatable")]
     pub values: Vec<String>,
     #[arg(long = "secret-value")]
-    #[serde(default)]
-    #[schemars(description = "Secret values the item asks for, as `name=value`; repeatable.")]
+    #[orca(
+        default,
+        description = "Secret values the item asks for, as `name=value`; repeatable."
+    )]
     #[arg(help = "Secret values the item asks for, as `name=value`; repeatable")]
     pub secret_values: Vec<String>,
 }
@@ -232,12 +231,13 @@ impl std::fmt::Debug for ActionCompleteArgs {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct ActionCompleteOutput {
     pub item: ActionItem,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Output of the retried call, when the item retries one.")]
+    #[orca(
+        optional,
+        description = "Output of the retried call, when the item retries one."
+    )]
     pub retried: Option<contract::JsonAny>,
 }
 
@@ -565,15 +565,13 @@ fn release(conn: &db::Conn, id: &str, outcome: &str) {
     }
 }
 
-#[derive(Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, no_clone, no_default)]
 pub struct ActionDismissArgs {
     #[arg(long)]
     pub id: utils::id::Id,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(copy)]
 pub struct ActionDismissOutput {
     pub dismissed: bool,
 }

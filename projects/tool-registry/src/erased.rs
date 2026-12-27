@@ -663,7 +663,7 @@ mod tests {
     use serde::{Deserialize, Serialize};
     use std::sync::Arc;
 
-    #[derive(Deserialize, Serialize, JsonSchema)]
+    #[derive::orca_struct(snake, no_clone, no_debug)]
     struct Args {
         n: i64,
     }
@@ -767,7 +767,7 @@ mod tests {
         assert_eq!(node, Value::String("scalar".into()));
     }
 
-    #[derive(Serialize, Deserialize, JsonSchema)]
+    #[derive::orca_struct(snake, no_clone, no_debug)]
     struct Out {
         doubled: i64,
     }
@@ -1088,13 +1088,13 @@ mod tests {
         RAN_TARGETS.lock().unwrap().iter().any(|t| t == target)
     }
 
-    #[derive(Serialize, Deserialize, JsonSchema)]
-    #[serde(deny_unknown_fields)]
+    #[derive::orca_struct(snake, no_clone, no_debug)]
+    #[orca(deny_unknown)]
     struct GatedArgs {
         target: String,
     }
 
-    #[derive(Serialize, Deserialize, JsonSchema)]
+    #[derive::orca_struct(snake, no_clone, no_debug)]
     struct GatedOut {
         applied: String,
     }
@@ -1429,7 +1429,7 @@ mod tests {
         }
     }
 
-    #[derive(Serialize, Deserialize, JsonSchema)]
+    #[derive::orca_struct(snake, no_clone, no_debug)]
     struct AwareOut {
         saw_dry_run: bool,
     }

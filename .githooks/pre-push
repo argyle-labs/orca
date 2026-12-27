@@ -144,6 +144,8 @@ gate() {
   "${snapshot_git[@]}" node --experimental-strip-types --no-warnings lint/duplication.ts
   echo "==> shared types"
   "${snapshot_git[@]}" node --experimental-strip-types --no-warnings lint/shared-types.ts
+  echo "==> data derives"
+  "${snapshot_git[@]}" node --experimental-strip-types --no-warnings lint/data-derives.ts
 
   echo "==> test-scope guard"
   "${snapshot_git[@]}" ./scripts/check-no-test-scope.sh

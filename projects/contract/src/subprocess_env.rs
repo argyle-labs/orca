@@ -3,11 +3,12 @@ use utils::json::JsonRpcValue;
 use utils::op_wire::{encode_reply, op_error, op_failed};
 
 use anyhow::Result;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
-#[schemars(description = "One environment variable a provider exposes to spawned subprocesses.")]
+#[derive::orca_struct(
+    eq,
+    snake,
+    description = "One environment variable a provider exposes to spawned subprocesses."
+)]
 pub struct EnvVar {
     pub key: String,
     pub value: String,

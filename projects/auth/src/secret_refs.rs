@@ -4,8 +4,6 @@ use std::path::{Path, PathBuf};
 use anyhow::{anyhow, bail};
 use contract::config::ChildEnv;
 use derive_tool::orca_tool;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use tool_registry::ToolDispatcher;
 use tool_registry::cli::CliRunFuture;
 use utils::secret::Secret;
@@ -478,26 +476,26 @@ pub async fn read_item(ref_path: &str) -> anyhow::Result<BTreeMap<String, String
     backend.item(ref_path).await
 }
 
-#[derive(Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive::orca_struct(args, snake, no_clone, no_default)]
 pub struct SecretInjectArgs {
     #[arg(skip)]
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "Text containing `{{ secret \"name\" }}`, `{{ <scheme>://... }}` and `<scheme>://...` references for any registered secrets backend. `{{{{` renders a literal `{{`."
     )]
     pub template: String,
     #[arg(skip)]
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "Batch form: name-to-template pairs, each rendered like `template` with one shared lookup cache. Results come back in `entries`."
     )]
     pub entries: BTreeMap<String, String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive::orca_struct(snake, no_clone, no_debug)]
 pub struct SecretInjectReport {
     pub rendered: String,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[orca(default, skip_if = "BTreeMap::is_empty")]
     pub entries: BTreeMap<String, String>,
 }
 
@@ -531,16 +529,15 @@ async fn secret_inject(
     render_request(&args.template, &args.entries, ctx).await
 }
 
-#[derive(Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, no_clone, no_default)]
 pub struct SecretItemArgs {
-    #[schemars(
+    #[orca(
         description = "Item reference, `<scheme>://...`, in the form the owning backend accepts."
     )]
     pub ref_path: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive::orca_struct(snake, no_clone, no_debug)]
 pub struct SecretItemReport {
     pub fields: BTreeMap<String, String>,
 }
@@ -563,20 +560,20 @@ async fn secret_item(
     })
 }
 
-#[derive(Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive::orca_struct(args, snake, no_clone, no_default)]
 pub struct AllowedRefsDetailArgs {
     #[arg(long)]
-    #[schemars(description = "Secrets backend name.")]
+    #[orca(description = "Secrets backend name.")]
     pub backend: String,
 }
 
-#[derive(Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive::orca_struct(args, snake, no_clone, no_default)]
 pub struct AllowedRefsUpdateArgs {
     #[arg(long)]
-    #[schemars(description = "Secrets backend name.")]
+    #[orca(description = "Secrets backend name.")]
     pub backend: String,
     #[arg(long)]
-    #[schemars(
+    #[orca(
         description = "Comma-separated entries of '/'-separated segments. An entry allows every ref whose backend-declared scope starts with those segments. Empty allows nothing."
     )]
     #[arg(
@@ -585,7 +582,7 @@ pub struct AllowedRefsUpdateArgs {
     pub value: String,
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive::orca_struct(snake, no_clone)]
 pub struct AllowedRefsReport {
     pub backend: String,
     pub entries: Vec<String>,

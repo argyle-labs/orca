@@ -6,12 +6,10 @@ use plugin_toolkit::plugin::Plugin;
 use plugin_toolkit::prelude::*;
 use plugin_toolkit::serve::{UncoveredTools, serve_on};
 
-#[orca_struct(args)]
-#[derive(Debug, Clone, Copy)]
+#[derive::orca_struct(args, copy, snake)]
 pub struct PingArgs {}
 
-#[orca_struct]
-#[derive(Debug, Clone, Copy)]
+#[derive::orca_struct(copy, snake)]
 pub struct PingOut {
     pub ok: bool,
 }

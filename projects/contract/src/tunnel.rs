@@ -3,116 +3,130 @@ use utils::json::JsonRpcValue;
 use utils::op_wire::{decode_args, encode_reply, op_error, op_failed};
 
 use anyhow::Result;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::BoxFuture;
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
-#[schemars(description = "Filter for a `list` fan-out. `None` = every tunnel.")]
+#[derive::orca_struct(
+    default,
+    snake,
+    description = "Filter for a `list` fan-out. `None` = every tunnel."
+)]
 pub struct TunnelQuery {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Restrict to a single tunnel id.")]
+    #[orca(optional, description = "Restrict to a single tunnel id.")]
     pub id: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[schemars(description = "Live state of one peer on a tunnel.")]
+#[derive::orca_struct(snake, description = "Live state of one peer on a tunnel.")]
 pub struct PeerState {
     pub id: String,
     pub endpoint: String,
     pub pubkey: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Unix seconds of the last completed handshake; `None` = never.")]
+    #[orca(
+        optional,
+        description = "Unix seconds of the last completed handshake; `None` = never."
+    )]
     pub latest_handshake: Option<u64>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[schemars(description = "Live state of one tunnel, as read from a provider.")]
+#[derive::orca_struct(
+    snake,
+    description = "Live state of one tunnel, as read from a provider."
+)]
 pub struct TunnelState {
-    #[schemars(description = "Provider that reported this tunnel (registry key).")]
+    #[orca(description = "Provider that reported this tunnel (registry key).")]
     pub provider: String,
-    #[schemars(description = "Stable id of the tunnel within its provider.")]
+    #[orca(description = "Stable id of the tunnel within its provider.")]
     pub id: String,
-    #[schemars(description = "Interface/device name (e.g. `wg0`).")]
+    #[orca(description = "Interface/device name (e.g. `wg0`).")]
     pub device: String,
     pub enabled: bool,
-    #[schemars(description = "Local tunnel address in CIDR form.")]
+    #[orca(description = "Local tunnel address in CIDR form.")]
     pub local_address: String,
-    #[serde(default)]
+    #[orca(default)]
     pub peers: Vec<PeerState>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[schemars(description = "The remote peer a tunnel is pointed at.")]
+#[derive::orca_struct(snake, description = "The remote peer a tunnel is pointed at.")]
 pub struct PeerSpec {
     pub pubkey: String,
     pub endpoint_host: String,
     pub endpoint_port: u16,
-    #[serde(default)]
+    #[orca(default)]
     pub allowed_ips: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub keepalive_secs: Option<u16>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[schemars(description = "Settings to apply to one tunnel, routed to the named provider.")]
+#[derive::orca_struct(
+    snake,
+    description = "Settings to apply to one tunnel, routed to the named provider."
+)]
 pub struct TunnelApply {
-    #[schemars(description = "Provider registry name that owns the tunnel.")]
+    #[orca(description = "Provider registry name that owns the tunnel.")]
     pub provider: String,
     pub tunnel_id: String,
-    #[schemars(description = "Local tunnel address in CIDR form.")]
+    #[orca(description = "Local tunnel address in CIDR form.")]
     pub local_address: String,
     pub peer: PeerSpec,
-    #[serde(default)]
+    #[orca(default)]
     pub dns: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
-#[schemars(description = "Result of a [`TunnelProvider::apply`].")]
+#[derive::orca_struct(default, snake, description = "Result of a [`TunnelProvider::apply`].")]
 pub struct TunnelApplyOutcome {
     pub changed: bool,
-    #[serde(default)]
-    #[schemars(description = "Human-readable list of the settings that were changed.")]
+    #[orca(
+        default,
+        description = "Human-readable list of the settings that were changed."
+    )]
     pub applied: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[schemars(description = "Set a firewall port alias to exactly `ports`.")]
+#[derive::orca_struct(snake, description = "Set a firewall port alias to exactly `ports`.")]
 pub struct PortAliasSet {
     pub alias: String,
-    #[serde(default)]
+    #[orca(default)]
     pub ports: Vec<u16>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default, Copy)]
-#[schemars(description = "Result of a [`TunnelProvider::port_alias_set`].")]
+#[derive::orca_struct(
+    copy,
+    default,
+    snake,
+    description = "Result of a [`TunnelProvider::port_alias_set`]."
+)]
 pub struct PortAliasOutcome {
     pub changed: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[schemars(description = "Arguments to set a port alias, routed to the named provider.")]
+#[derive::orca_struct(
+    snake,
+    description = "Arguments to set a port alias, routed to the named provider."
+)]
 pub struct PortAliasSetArgs {
-    #[schemars(description = "Provider registry name that owns the alias.")]
+    #[orca(description = "Provider registry name that owns the alias.")]
     pub provider: String,
     pub set: PortAliasSet,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[schemars(description = "One provider whose `list` failed during a fan-out.")]
+#[derive::orca_struct(
+    snake,
+    description = "One provider whose `list` failed during a fan-out."
+)]
 pub struct TunnelListError {
     pub provider: String,
     pub error: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
-#[schemars(
+#[derive::orca_struct(
+    default,
+    snake,
     description = "Result of a `list` fan-out: every tunnel that was read, plus the providers that failed."
 )]
 pub struct TunnelList {
     pub tunnels: Vec<TunnelState>,
-    #[serde(default)]
+    #[orca(default)]
     pub errors: Vec<TunnelListError>,
 }
 

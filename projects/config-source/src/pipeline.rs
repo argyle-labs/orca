@@ -10,8 +10,6 @@ use contract::config_format::{
 };
 use jsonschema::{Draft, Validator};
 use rusqlite::Connection;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use utils::json::ConfigJson;
 
 use crate::authority::{self, Approver, CommitIdentity, RequiredAuthority};
@@ -272,42 +270,43 @@ pub fn validate(
     Ok(FormatRead { objects, problems })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq)]
+#[orca(rename_all = "snake_case")]
 pub enum ChangeAction {
     Create,
     Update,
     Delete,
-    #[schemars(
+    #[orca(
         description = "The repo declares an object that already exists live and that it never declared before; applying takes it under the repo's management."
     )]
     Adopt,
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "One change the commit makes to this system's live configuration.")]
+#[derive::orca_struct(
+    eq,
+    description = "One change the commit makes to this system's live configuration."
+)]
 pub struct ObjectChange {
-    #[serde(flatten)]
+    #[orca(flatten)]
     pub key: ObjectKey,
     pub action: ChangeAction,
     pub authority: RequiredAuthority,
-    #[schemars(
+    #[orca(
         description = "The file that declares it; for a delete, the file that last declared it."
     )]
     pub path: String,
-    #[schemars(
+    #[orca(
         description = "The commit that introduced the change, or the head when the range since the last applied commit cannot be attributed. Its signer's authority, or an approval of that exact commit, is what authorizes it."
     )]
     pub introduced_by: String,
-    #[schemars(
+    #[orca(
         description = "Whether `introducedBy` is the commit that made the change. When false, only an approval of the head authorizes it, at `billable`."
     )]
     pub attributed: bool,
     pub authorized: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "sha256 of the live row the plan saw; the apply refuses if the row changed since."
     )]
     pub live_before: Option<String>,
@@ -339,35 +338,35 @@ impl ObjectChange {
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
+    default,
     description = "What a config repo commit does to this system. Nothing in it has been applied."
 )]
 pub struct SourcePlan {
     pub commit: String,
     pub changes: Vec<ObjectChange>,
-    #[schemars(description = "Every problem in the commit. Any problem rejects the whole commit.")]
+    #[orca(description = "Every problem in the commit. Any problem rejects the whole commit.")]
     pub problems: Vec<FormatProblem>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "The highest authority a change that is not yet authorized needs; absent when everything is authorized."
     )]
     pub needs: Option<RequiredAuthority>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Why the changes could not be attributed to the commits that made them, when they could not."
     )]
     pub unattributable: Option<String>,
-    #[schemars(description = "Objects declared for other systems; each system applies its own.")]
+    #[orca(description = "Objects declared for other systems; each system applies its own.")]
     pub other_systems: usize,
-    #[schemars(
+    #[orca(
         description = "Live objects on this system the repo does not declare and never declared. They are left alone."
     )]
     pub unmanaged: Vec<ObjectKey>,
-    #[serde(skip)]
+    #[orca(skip)]
     desired: Vec<DeclaredObject>,
-    #[serde(skip)]
+    #[orca(skip)]
     approvals: Vec<(String, RequiredAuthority)>,
 }
 
@@ -843,42 +842,41 @@ pub struct RunRequest<'a> {
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "A planned commit waiting for an approver with the authority it needs.")]
+#[derive::orca_struct(
+    eq,
+    description = "A planned commit waiting for an approver with the authority it needs."
+)]
 pub struct HeldPlan {
     pub plan: SourcePlan,
-    #[schemars(description = "Who each commit that introduced a change maps to.")]
+    #[orca(description = "Who each commit that introduced a change maps to.")]
     pub identities: Vec<CommitIdentity>,
     pub held_at_ms: i64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq)]
+#[orca(rename_all = "snake_case")]
 pub enum RunOutcome {
-    #[schemars(description = "The commit changes nothing on this system.")]
+    #[orca(description = "The commit changes nothing on this system.")]
     UpToDate,
-    #[schemars(description = "Dry run: the commit is valid and authorized and would be applied.")]
+    #[orca(description = "Dry run: the commit is valid and authorized and would be applied.")]
     Planned,
     Applied,
-    #[schemars(
+    #[orca(
         description = "A change needs more authority than the commit that introduced it carries; it waits for an approver."
     )]
     Held,
-    #[schemars(description = "The commit has problems; nothing was applied.")]
+    #[orca(description = "The commit has problems; nothing was applied.")]
     Rejected,
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct RunReport {
     pub outcome: RunOutcome,
     pub plan: SourcePlan,
-    #[schemars(description = "Who each commit that introduced a change maps to.")]
+    #[orca(description = "Who each commit that introduced a change maps to.")]
     pub identities: Vec<CommitIdentity>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "The operator who approved the held commit.")]
+    #[orca(optional, description = "The operator who approved the held commit.")]
     pub approver: Option<Approver>,
 }
 

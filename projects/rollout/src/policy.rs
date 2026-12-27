@@ -18,11 +18,13 @@ const EPOCH_WEEKDAY_OFFSET: i64 = 3;
 const MAX_NAME_LEN: usize = 63;
 const RESERVED_RINGS: [&str; 3] = [CANARY_RING, FLEET_RING, CONTROLLER_RING];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[schemars(
+#[derive::orca_struct(
+    copy,
+    eq,
+    default,
     description = "Whether orca applies a release to a system by itself. `manual` plans and notifies but never applies. `protected` is for systems whose loss cuts the management path (gateway, DNS, mesh anchor): orca never applies anything to them, not even on `force`."
 )]
+#[orca(rename_all = "snake_case")]
 pub enum UpdateMode {
     #[default]
     Manual,
@@ -30,9 +32,8 @@ pub enum UpdateMode {
     Protected,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[schemars(description = "Day of the week, evaluated in UTC.")]
+#[derive::orca_struct(copy, eq, hash, description = "Day of the week, evaluated in UTC.")]
+#[orca(rename_all = "snake_case")]
 pub enum Weekday {
     Mon,
     Tue,
@@ -134,11 +135,12 @@ impl JsonSchema for ClockTime {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-#[schemars(
+#[derive::orca_struct(
+    eq,
+    snake,
     description = "A recurring window, in UTC, in which updates may apply. `end` earlier than `start` wraps past midnight into the next day."
 )]
+#[orca(deny_unknown)]
 pub struct MaintenanceWindow {
     pub name: String,
     pub days: Vec<Weekday>,
@@ -160,23 +162,23 @@ impl MaintenanceWindow {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "Fleet-wide defaults every named system inherits unless it overrides them."
 )]
+#[orca(deny_unknown)]
 pub struct FleetDefaults {
-    #[serde(default)]
+    #[orca(default)]
     pub update: UpdateMode,
-    #[serde(default = "stable")]
+    #[orca(default = "stable")]
     pub channel: Channel,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "The window for systems whose ring and entry name none, including the `fleet` ring."
     )]
     pub window: Option<String>,
-    #[serde(default = "default_soak")]
-    #[schemars(
+    #[orca(
+        default = "default_soak",
         description = "Minutes a finished ring must stay healthy before the next ring starts, unless the ring sets its own."
     )]
     pub soak_minutes: u32,
@@ -201,77 +203,84 @@ impl Default for FleetDefaults {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-#[schemars(description = "The canary ring: rolled first, before any named ring.")]
+#[derive::orca_struct(
+    eq,
+    description = "The canary ring: rolled first, before any named ring."
+)]
+#[orca(deny_unknown)]
 pub struct CanaryPolicy {
     pub systems: Vec<SystemId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub window: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub soak_minutes: Option<u32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "One rollout ring. Rings roll in the order written, after the canary; each must finish healthy and soak before the next starts."
 )]
+#[orca(deny_unknown)]
 pub struct RingPolicy {
     pub name: String,
     pub systems: Vec<SystemId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub window: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub soak_minutes: Option<u32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-#[schemars(description = "Per-system overrides of the fleet defaults and its ring's window.")]
+#[derive::orca_struct(
+    eq,
+    snake,
+    description = "Per-system overrides of the fleet defaults and its ring's window."
+)]
+#[orca(deny_unknown)]
 pub struct SystemPolicy {
     pub id: SystemId,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub update: Option<UpdateMode>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub channel: Option<Channel>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub window: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-#[schemars(
+#[derive::orca_struct(
+    eq,
+    snake,
     description = "A plugin from the registry, the systems it is installed on, and how it follows releases. It rolls with the same rings and windows as the systems it runs on."
 )]
+#[orca(deny_unknown)]
 pub struct PluginPolicy {
     pub name: String,
     pub systems: Vec<SystemId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub channel: Option<Channel>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub update: Option<UpdateMode>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-#[schemars(
+#[derive::orca_struct(
+    eq,
+    snake,
     description = "The fleet update policy, as written in meerkat at `config/_fleet/rollout.toml`. Systems are named by id; a system the policy does not name is never updated automatically."
 )]
+#[orca(deny_unknown)]
 pub struct PolicyDocument {
-    #[schemars(description = "The system that watches releases and drives every roll.")]
+    #[orca(description = "The system that watches releases and drives every roll.")]
     pub controller: SystemId,
-    #[serde(default)]
+    #[orca(default)]
     pub defaults: FleetDefaults,
-    #[serde(default, rename = "window", skip_serializing_if = "Vec::is_empty")]
+    #[orca(default, rename = "window", skip_if = "Vec::is_empty")]
     pub windows: Vec<MaintenanceWindow>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub canary: Option<CanaryPolicy>,
-    #[serde(default, rename = "ring", skip_serializing_if = "Vec::is_empty")]
+    #[orca(default, rename = "ring", skip_if = "Vec::is_empty")]
     pub rings: Vec<RingPolicy>,
-    #[serde(default, rename = "system", skip_serializing_if = "Vec::is_empty")]
+    #[orca(default, rename = "system", skip_if = "Vec::is_empty")]
     pub systems: Vec<SystemPolicy>,
-    #[serde(default, rename = "plugin", skip_serializing_if = "Vec::is_empty")]
+    #[orca(default, rename = "plugin", skip_if = "Vec::is_empty")]
     pub plugins: Vec<PluginPolicy>,
 }
 

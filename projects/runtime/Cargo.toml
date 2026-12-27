@@ -14,15 +14,12 @@ macro-runtime = { workspace = true }
 contract = { workspace = true }
 derive = { workspace = true }
 derive-tool = { workspace = true }
-schemars = { workspace = true }
-serde = { workspace = true }
 serde_json = { workspace = true }
 utils = { workspace = true }
 
 files = { workspace = true }
 db = { workspace = true, default-features = true }
 anyhow = { workspace = true }
-clap = { workspace = true }
 rusqlite = { workspace = true }
 tracing = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }

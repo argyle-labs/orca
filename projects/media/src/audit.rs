@@ -3,8 +3,6 @@ use crate::sequence::{
     GapPolicy, NumberRange, SeqNumber, SequenceGaps, SeriesSize, i64_to_f64, sequence_gaps,
 };
 use crate::status::rank;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use thiserror::Error;
@@ -48,7 +46,8 @@ pub enum BoundError {
     NotANumber { what: &'static str, value: String },
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive::orca_struct(copy, default, snake)]
+#[derive(PartialEq)]
 pub struct Bounds {
     pub from: Option<f64>,
     pub to: Option<f64>,
@@ -94,7 +93,7 @@ impl Bounds {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive::orca_struct(copy, eq, default, snake)]
 pub struct Include {
     pub in_flight: bool,
     pub skipped: bool,
@@ -160,20 +159,20 @@ pub fn select<S>(
     out
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Copy)]
+#[derive::orca_struct(copy, eq, snake)]
 pub struct StatusCount {
     pub state: RequestState,
     pub count: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive::orca_struct(eq, snake)]
 pub struct AuditItem {
     pub id: Option<String>,
     pub label: Option<String>,
     pub state: RequestState,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive::orca_struct(eq, snake)]
 pub struct SeriesAudit {
     pub id: String,
     pub name: Option<String>,
@@ -273,7 +272,7 @@ impl SeriesAudit {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive::orca_struct(eq, default, snake)]
 pub struct AuditSummary {
     pub series: usize,
     pub entries: usize,

@@ -1,7 +1,5 @@
 use anyhow::Context;
 use derive_tool::orca_tool;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -13,9 +11,8 @@ const DEFAULT_MAX_SECS: u64 = 20;
 const MIN_MAX_SECS: u64 = 1;
 const MAX_MAX_SECS: u64 = 120;
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct DiskUsageArgs {
     #[arg(long)]
     #[orca(description = "Defaults to the home directory.")]
@@ -26,8 +23,7 @@ pub struct DiskUsageArgs {
     pub max_secs: Option<u64>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct]
 pub struct DiskUsageEntry {
     pub name: String,
     pub path: String,
@@ -35,14 +31,13 @@ pub struct DiskUsageEntry {
     pub is_dir: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct DiskUsageOutput {
     pub path: String,
     pub entries: Vec<DiskUsageEntry>,
     pub filesystem_total_bytes: Option<u64>,
     pub filesystem_available_bytes: Option<u64>,
-    #[schemars(
+    #[orca(
         description = "Set when the time budget cut the scan short; affected sizes are a lower bound."
     )]
     pub truncated: bool,

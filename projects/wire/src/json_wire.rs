@@ -1,18 +1,8 @@
 use utils::json::JsonRpcValue;
 
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    Default,
-    PartialEq,
-    Eq,
-    serde::Serialize,
-    serde::Deserialize,
-    schemars::JsonSchema,
-)]
+#[derive::orca_struct(copy, eq, default, snake)]
+#[orca(deny_unknown)]
 #[cfg_attr(feature = "cli", derive(clap::Args))]
-#[serde(deny_unknown_fields)]
 pub struct NoArgs {}
 
 #[must_use]

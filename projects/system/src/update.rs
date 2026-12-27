@@ -249,11 +249,12 @@ pub async fn check_for_update(channel: Channel, token: &str) -> Result<Option<Up
 }
 
 #[derive::camel_aliases]
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
-#[serde(default)]
-#[schemars(
+#[derive::orca_struct(
+    default,
+    snake,
     description = "Single entry in the version-picker list. Tag is the GitHub release tag (with or without `v` prefix as returned by GitHub). Callers compare `tag` against the response's `current_version` to mark the running build — the entry no longer carries a redundant `is_current` flag."
 )]
+#[orca(default)]
 pub struct VersionEntry {
     pub tag: String,
     pub prerelease: bool,
@@ -920,13 +921,11 @@ pub fn verify_on_disk(path: &std::path::Path, expected_bytes: &[u8], version: &s
     Ok(())
 }
 
-#[derive(
-    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
-)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "The sha256 a release asset was verified with before it was rolled out. A pinned apply refuses any downloaded bytes that match none of the pinned digests."
 )]
+#[orca(deny_unknown)]
 pub struct AssetDigest {
     pub asset: String,
     pub sha256: String,

@@ -1,14 +1,10 @@
 use std::io::Read;
 use std::path::Path;
 
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-
 const HEADER_BYTES: u64 = 8192;
 
-#[derive::orca_struct(args)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(args, copy, eq, hash, default)]
+#[orca(rename_all = "snake_case")]
 #[orca(description = "What a file is, judged by its content.")]
 pub enum FileKind {
     #[orca(description = "EPUB, MOBI/AZW and similar books.")]
@@ -48,9 +44,11 @@ pub enum FileKind {
     Other,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "The extension claims one kind but the content is another.")]
+#[derive::orca_struct(
+    copy,
+    eq,
+    description = "The extension claims one kind but the content is another."
+)]
 pub struct KindMismatch {
     pub by_extension: FileKind,
     pub by_content: FileKind,

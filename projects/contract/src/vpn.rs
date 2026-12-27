@@ -3,67 +3,83 @@ use utils::json::JsonRpcValue;
 use utils::op_wire::{decode_args, encode_reply, op_error, op_failed};
 
 use anyhow::Result;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::BoxFuture;
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
-#[schemars(description = "Request a tunnel session for `client_pubkey`.")]
+#[derive::orca_struct(
+    default,
+    snake,
+    description = "Request a tunnel session for `client_pubkey`."
+)]
 pub struct SessionReq {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Preferred server region; `None` = provider's choice.")]
+    #[orca(
+        optional,
+        description = "Preferred server region; `None` = provider's choice."
+    )]
     pub region: Option<String>,
-    #[serde(default)]
-    #[schemars(description = "Only pick a server that supports port forwarding.")]
+    #[orca(
+        default,
+        description = "Only pick a server that supports port forwarding."
+    )]
     pub require_port_forward: bool,
     pub client_pubkey: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[schemars(description = "Settings issued for one tunnel session.")]
+#[derive::orca_struct(snake, description = "Settings issued for one tunnel session.")]
 pub struct Session {
     pub endpoint_host: String,
     pub endpoint_port: u16,
     pub server_pubkey: String,
-    #[schemars(description = "Client tunnel address in CIDR form.")]
+    #[orca(description = "Client tunnel address in CIDR form.")]
     pub local_address: String,
-    #[serde(default)]
+    #[orca(default)]
     pub dns: Vec<String>,
-    #[schemars(description = "Server's in-tunnel address, used for port-forward requests.")]
+    #[orca(description = "Server's in-tunnel address, used for port-forward requests.")]
     pub server_vip: String,
-    #[schemars(description = "Server certificate common name, used for port-forward requests.")]
+    #[orca(description = "Server certificate common name, used for port-forward requests.")]
     pub server_cn: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Unix seconds the session expires; `None` = no stated expiry.")]
+    #[orca(
+        optional,
+        description = "Unix seconds the session expires; `None` = no stated expiry."
+    )]
     pub expires_at: Option<u64>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[schemars(description = "Request a forwarded port on the server a [`Session`] landed on.")]
+#[derive::orca_struct(
+    snake,
+    description = "Request a forwarded port on the server a [`Session`] landed on."
+)]
 pub struct PortForwardReq {
     pub server_cn: String,
     pub server_vip: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Copy)]
-#[schemars(description = "A forwarded port and how often it must be refreshed to stay open.")]
+#[derive::orca_struct(
+    copy,
+    snake,
+    description = "A forwarded port and how often it must be refreshed to stay open."
+)]
 pub struct PortForward {
     pub port: u16,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub expires_at: Option<u64>,
     pub refresh_secs: u32,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[schemars(description = "Arguments to open a session, routed to the named provider.")]
+#[derive::orca_struct(
+    snake,
+    description = "Arguments to open a session, routed to the named provider."
+)]
 pub struct SessionArgs {
     pub provider: String,
     pub session: SessionReq,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[schemars(description = "Arguments to request a forwarded port, routed to the named provider.")]
+#[derive::orca_struct(
+    snake,
+    description = "Arguments to request a forwarded port, routed to the named provider."
+)]
 pub struct PortForwardArgs {
     pub provider: String,
     pub port_forward: PortForwardReq,
