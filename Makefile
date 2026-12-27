@@ -1,4 +1,4 @@
-.PHONY: build install install-hooks deploy dev run watch watch-server watch-test clean prune docker-usage docker-prune docker-clean check release rc promote audit lint lint-no-compile dup-check format format-check test test-changed ci-local coverage coverage-html coverage-touched coverage-badge coverage-badge-check cache-stats daemon-install daemon-uninstall kill-dev migrate up down init doctor unraid-install openapi \
+.PHONY: build install install-hooks deploy dev run watch watch-server watch-test clean prune docker-usage docker-prune docker-clean check release draft publish promote audit lint lint-no-compile dup-check format format-check test test-changed ci-local coverage coverage-html coverage-touched coverage-badge coverage-badge-check cache-stats daemon-install daemon-uninstall kill-dev migrate up down init doctor unraid-install openapi \
   ci release-build release-build-host release-sdk-ts release-sdk-kotlin release-checksums release-stage release-publish release-clean
 
 INSTALL_PATH := $(HOME)/.local/bin/orca
@@ -273,26 +273,24 @@ test-changed:
 ci-local: format-check lint test coverage
 
 BUMP ?= patch
-RC_OR_PROMOTE := $(filter rc promote,$(MAKECMDGOALS))
+RELEASE_VERB := $(filter draft publish promote,$(MAKECMDGOALS))
+RELEASE_DRY := $(if $(DRY),--dry-run,)
 
 release:
-ifeq ($(RC_OR_PROMOTE),rc)
-	bash scripts/release-local.sh rc $(BUMP)
-else ifeq ($(RC_OR_PROMOTE),promote)
-	bash scripts/release-local.sh promote
+ifeq ($(RELEASE_VERB),draft)
+	bash scripts/release-local.sh draft $(BUMP) $(RELEASE_DRY)
+else ifneq ($(filter publish promote,$(RELEASE_VERB)),)
+	@if [ -z "$(VER)" ]; then echo "usage: make release $(RELEASE_VERB) VER=<x.y.z> [DRY=1]"; exit 1; fi
+	bash scripts/release-local.sh $(RELEASE_VERB) $(VER) $(RELEASE_DRY)
 else
-	@echo "usage: make release rc BUMP=patch|minor|major"; \
-	echo "       make release promote"; \
+	@echo "usage: make release draft [BUMP=patch|minor|major] [DRY=1]"; \
+	echo "       make release publish VER=<x.y.z> [DRY=1]"; \
+	echo "       make release promote VER=<x.y.z> [DRY=1]"; \
 	exit 1
 endif
 
-rc promote:
+draft publish promote:
 	@:
-
-
-cleanup-rcs:
-	@if [ -z "$(VER)" ]; then echo "usage: make cleanup-rcs VER=<x.y.z> [DRY=1]"; exit 1; fi
-	bash scripts/release-local.sh cleanup-rcs $(VER) $(if $(DRY),--dry-run,)
 
 RUST_VERSION := $(shell cat rust-toolchain.toml | grep channel | sed 's/.*"\(.*\)"/\1/')
 NODE_VERSION := $(shell cat .nvmrc | tr -d '[:space:]')

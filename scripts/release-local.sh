@@ -2,241 +2,157 @@
 
 set -euo pipefail
 
-if [ "$(uname -s)" = "Darwin" ]; then
-  hard=$(sysctl -n kern.maxfilesperproc 2>/dev/null || echo 65536)
-  ulimit -n "$hard" 2>/dev/null || ulimit -n 65536 2>/dev/null || true
-else
-  ulimit -n 65536 2>/dev/null || true
-fi
-
 source "$(dirname "${BASH_SOURCE[0]}")/release-lib.sh"
 cd "$REPO_ROOT"
 
-if [ -n "${RELEASE_TARGETS:-}" ]; then
-  read -r -a TARGETS <<<"$RELEASE_TARGETS"
-else
-  mapfile_to_array TARGETS default_targets
-fi
+: "${RELEASE_REPO:=argyle-labs/orca}"
+: "${GITEA_API:=https://gitea.scottkey.me/api/v1}"
+RELEASES_API="${GITEA_API}/repos/${RELEASE_REPO}/releases"
 
-# ── rollback state ──────────────────────────────────────────────────────────
-RB_TAG=""
-RB_COMMIT=0
-RB_CARGO=0
-RB_PUSHED=0
+DRY_RUN=0
 
-rollback() {
-  local code=$?
-  trap - ERR EXIT
-  set +e
-  if [ "$RB_PUSHED" -eq 1 ]; then
-    log "rollback: tag + commit already pushed — leaving state intact"
-    log "         (delete remote tag + GitHub release manually if needed)"
-    exit "$code"
-  fi
-  log "rollback: undoing partial release state"
-  if [ -n "$RB_TAG" ] && git rev-parse -q --verify "refs/tags/${RB_TAG}" >/dev/null 2>&1; then
-    log "  deleting local tag ${RB_TAG}"
-    git tag -d "$RB_TAG" >/dev/null
-  fi
-  if [ "$RB_COMMIT" -eq 1 ]; then
-    log "  reverting release commit (git reset --hard HEAD~1)"
-    git reset --hard HEAD~1 >/dev/null
-  elif [ "$RB_CARGO" -eq 1 ]; then
-    log "  reverting Cargo.toml + Cargo.lock"
-    git checkout -- Cargo.toml Cargo.lock 2>/dev/null || true
-  fi
-  exit "$code"
+gitea_token() {
+  orca secrets detail gitea.api.token 2>/dev/null | grep -v jemalloc | jq -r .value
 }
 
-# ── commands ────────────────────────────────────────────────────────────────
-
-# Wraps bump_and_build so RB_CARGO flips immediately. Pure orchestration.
-bump_and_build_with_rollback() {
-  RB_CARGO=1
-  bump_and_build "$1" "${TARGETS[@]}"
+gitea() {
+  local method="$1" url="$2"; shift 2
+  curl -fsS -X "$method" -H "Authorization: token ${GITEA_TOKEN}" \
+    -H "Content-Type: application/json" "$@" "$url"
 }
 
-cmd_rc() {
-  local bump="${1:-}"; [ -n "$bump" ] || die "usage: release-local.sh rc <patch|minor|major>"
-  require_release_tools "${TARGETS[@]}"
-  require_clean_tree
-  sync_with_origin
+plain_version() {
+  local v="${1#v}"
+  [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "'$1' is not a plain version X.Y.Z"
+  echo "$v"
+}
 
-  read -r STABLE RC PREV PREV_RC < <(compute_rc_version "$bump")
-  drop_stale_local_tag "v${RC}"
-  read -r STABLE RC PREV PREV_RC < <(compute_rc_version "$bump")
-  log "previous stable : $PREV"
-  log "previous rc     : $PREV_RC"
-  log "next stable     : v$STABLE"
-  log "next rc         : v$RC"
+latest_plain_tag() {
+  git tag -l 'v[0-9]*' | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -1
+}
 
-  # Bump version before checks so all compilation targets the release version.
-  trap rollback ERR
-  RB_CARGO=1
-  write_cargo_version "$RC"
+next_version() {
+  local latest major minor patch
+  latest=$(latest_plain_tag)
+  IFS='.' read -r major minor patch <<< "${latest:-v0.0.0}"
+  major=${major#v}
+  case "$1" in
+    major) major=$((major+1)); minor=0; patch=0 ;;
+    minor) minor=$((minor+1)); patch=0 ;;
+    patch) patch=$((patch+1)) ;;
+    *) die "bump must be patch|minor|major" ;;
+  esac
+  echo "${major}.${minor}.${patch}"
+}
 
-  run_release_checks
-  RELEASE_PROFILE=rc
-  build_orca_targets "${TARGETS[@]}"
-  build_os_packages
-  log "release build complete"
+changelog() {
+  local prev="$1" tag="$2" commit="$3" range commits
+  if [ -z "$prev" ]; then range="$commit"; else range="${prev}..${commit}"; fi
+  commits=$(git log "$range" --pretty=format:"%s" | { grep -v '^chore: release v' || true; } | head -100)
+  section() {
+    local title="$1" items="" prefix; shift
+    for prefix in "$@"; do
+      items+="$(grep -i "^${prefix}[:(]" <<< "$commits" | sed 's/^/- /' || true)"$'\n'
+    done
+    [ -z "$(tr -d '[:space:]' <<< "$items")" ] || printf "### %s\n%s\n" "$title" "$items"
+  }
+  printf "## What's Changed\n\n"
+  section 'Features'    feat feature
+  section 'Bug Fixes'   fix bug
+  section 'Performance' perf
+  section 'Refactoring' refactor refact
+  section 'Build / CI'  build ci chore
+  section 'Docs'        docs
+  printf "\n## Installation\n\n\`\`\`sh\n"
+  printf "curl -fsSL https://github.com/%s/releases/download/%s/install.sh | sh -s -- --version %s\n" "$RELEASE_REPO" "$tag" "$tag"
+  printf "\`\`\`\n"
+  [ -z "$prev" ] || printf "\n**Full diff:** [%s → %s](https://github.com/%s/compare/%s...%s)\n" "$prev" "$tag" "$RELEASE_REPO" "$prev" "$tag"
+}
 
-  log "commit + tag + push"
-  git add Cargo.toml
-  git check-ignore -q Cargo.lock || git add Cargo.lock
-  if ! git diff --cached --quiet; then
-    git commit -m "chore: release v${RC}"
-    RB_COMMIT=1
+cmd_draft() {
+  local bump="${1:-patch}" version tag prev commit body drafts id
+  git fetch --quiet --tags origin main
+  commit=$(git rev-parse origin/main)
+  version=$(next_version "$bump")
+  tag="v${version}"
+  prev=$(latest_plain_tag)
+  body=$(changelog "$prev" "$tag" "$commit")
+  log "draft prerelease ${tag} @ ${commit} (previous: ${prev:-none})"
+  if [ "$DRY_RUN" = 1 ]; then
+    log "[dry-run] would replace every draft with ${tag}"
+    printf '%s\n' "$body"
+    return
   fi
-  git tag -a "v${RC}" -m "orca v${RC}"
-  RB_TAG="v${RC}"
-  # --no-verify: the pre-push hook re-runs cargo test + clippy, which
-  # run_release_checks() already executed above (and stricter — --release
-  # across all crates).
-  git push --no-verify origin HEAD --tags
-  RB_PUSHED=1
+  GITEA_TOKEN=$(gitea_token)
+  drafts=$(gitea GET "${RELEASES_API}?draft=true&limit=50" | jq -r '.[] | select(.draft) | .id')
+  for id in $drafts; do
+    gitea DELETE "${RELEASES_API}/${id}" >/dev/null
+    log "deleted draft id=${id}"
+  done
+  id=$(jq -n --arg tag "$tag" --arg name "${RELEASE_REPO##*/} ${tag}" --arg body "$body" --arg target "$commit" \
+      '{tag_name:$tag, target_commitish:$target, name:$name, body:$body, prerelease:true, draft:true}' \
+    | gitea POST "$RELEASES_API" -d @- | jq -r '.id')
+  if [ -z "$id" ] || [ "$id" = null ]; then die "draft ${tag} was not created"; fi
+  log "draft ${tag} id=${id}"
+}
 
-  # RC notes are incremental: diff since the previous RC (or previous stable
-  # for rc.1). PREV_RC carries that; see compute_rc_version.
-  generate_changelog "$PREV_RC" "v${RC}" "rc" "" "${TARGETS[@]}"
-
-  log "creating GitHub pre-release v${RC}"
-  local assets
-  mapfile_to_array assets release_asset_paths "${TARGETS[@]}"
-  gh release create "v${RC}" \
-    --title "orca v${RC}" \
-    --notes-file /tmp/orca-changelog.md \
-    --prerelease \
-    "${REPO_ROOT}/scripts/install.sh" \
-    "${assets[@]}"
-
-  log "done — review the release, then run: scripts/release-local.sh promote"
+cmd_publish() {
+  local version tag id
+  version=$(plain_version "${1:-}")
+  tag="v${version}"
+  GITEA_TOKEN=$(gitea_token)
+  id=$(gitea GET "${RELEASES_API}?draft=true&limit=50" \
+    | jq -r --arg tag "$tag" '[.[] | select(.draft and .tag_name == $tag)][0].id // empty')
+  [ -n "$id" ] || die "no draft release ${tag}; run: release-local.sh draft"
+  if [ "$DRY_RUN" = 1 ]; then
+    log "[dry-run] would publish draft ${tag} (id=${id}) as a prerelease"
+    return
+  fi
+  jq -n '{draft:false, prerelease:true}' | gitea PATCH "${RELEASES_API}/${id}" -d @- >/dev/null
+  log "published ${tag} as a prerelease; CI release.yml builds and attaches the assets"
 }
 
 cmd_promote() {
-  require_release_tools "${TARGETS[@]}"
-  if ! git diff --quiet -- projects/server/Cargo.toml \
-     || ! git diff --cached --quiet -- projects/server/Cargo.toml; then
-    die "projects/server/Cargo.toml has uncommitted changes — commit or revert first"
-  fi
-  sync_with_origin
-
-  git fetch --tags --quiet
-  local latest_rc rc_version stable_version stable_tag prev
-  latest_rc=$(git tag -l 'v*-rc.*' | sort -V | tail -1)
-  [ -n "$latest_rc" ] || die "no RC tag found"
-  rc_version=${latest_rc#v}
-  stable_version=${rc_version%-rc.*}
-  stable_tag="v${stable_version}"
-
-  git rev-parse -q --verify "refs/tags/${stable_tag}" >/dev/null \
-    && die "stable tag ${stable_tag} already exists"
-
-  prev=$(git tag -l 'v[0-9]*' \
-    | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } \
-    | sort -V | tail -1)
-  prev=${prev:-v0.0.0}
-
-  log "promoting ${latest_rc} → ${stable_tag}"
-
-  trap rollback ERR
-  bump_and_build_with_rollback "$stable_version"
-
-  log "commit + tag + push"
-  git add Cargo.toml
-  git check-ignore -q Cargo.lock || git add Cargo.lock
-  if ! git diff --cached --quiet; then
-    git commit -m "chore: release ${stable_tag}"
-    RB_COMMIT=1
-  fi
-  git tag -a "$stable_tag" -m "orca ${stable_tag} (promoted from ${latest_rc})"
-  RB_TAG="$stable_tag"
-  # --no-verify: the pre-push hook re-runs cargo test + clippy, which
-  # bump_and_build()'s run_release_checks already executed above (and stricter —
-  # --release across all crates).
-  git push --no-verify origin HEAD --tags
-  RB_PUSHED=1
-
-  generate_changelog "$prev" "$stable_tag" "stable" "" "${TARGETS[@]}"
-  prepend_changelog "$stable_tag"
-
-  # Include CHANGELOG.md in the release commit if it changed
-  if ! git diff --quiet -- CHANGELOG.md || ! git diff --cached --quiet -- CHANGELOG.md; then
-    git add CHANGELOG.md
-    git commit --amend --no-edit
-  fi
-
-  log "creating GitHub release ${stable_tag}"
-  local assets
-  mapfile_to_array assets release_asset_paths "${TARGETS[@]}"
-  gh release create "$stable_tag" \
-    --title "orca ${stable_tag}" \
-    --notes-file /tmp/orca-changelog.md \
-    "${REPO_ROOT}/scripts/install.sh" \
-    "${assets[@]}"
-
-  log "marking ${latest_rc} as superseded"
-  local repo; repo=$(gh repo view --json nameWithOwner -q .nameWithOwner)
-  gh release edit "$latest_rc" \
-    --notes "> **Superseded** — promoted to stable [${stable_tag}](https://github.com/${repo}/releases/tag/${stable_tag})." \
-    --prerelease
-
-  # Remove every now-superseded RC release for this version so the releases
-  # page only carries the stable tag. Opt out with PROMOTE_KEEP_RCS=1 if you
-  # want to inspect the RC trail post-promotion.
-  if [ "${PROMOTE_KEEP_RCS:-0}" = "1" ]; then
-    log "PROMOTE_KEEP_RCS=1 — keeping RC releases in place"
+  local version
+  version=$(plain_version "${1:-}")
+  if [ "$DRY_RUN" = 1 ]; then
+    orca release promote --version "$version" --dry-run
   else
-    cleanup_rcs "$stable_version"
+    orca release promote --version "$version"
   fi
-
-  log "done — ${stable_tag} published"
-}
-
-cmd_cleanup_rcs() {
-  local stable="${1:-}"
-  [ -n "$stable" ] || die "usage: release-local.sh cleanup-rcs <stable-version> [--dry-run]
-  e.g. release-local.sh cleanup-rcs 0.0.3
-       release-local.sh cleanup-rcs 0.0.3 --dry-run"
-  # Accept either bare "0.0.3" or "v0.0.3" for ergonomics.
-  stable="${stable#v}"
-  cleanup_rcs "$stable" "${2:-}"
 }
 
 usage() {
   cat <<'EOF'
-usage: release-local.sh <command> [args]
+usage: release-local.sh <command> [args] [--dry-run]
 
 commands:
-  rc <patch|minor|major>      cut + publish a new release candidate
-  promote                     promote the latest RC to a stable release
-                              (auto-deletes superseded RC tags unless
-                              PROMOTE_KEEP_RCS=1)
-  cleanup-rcs <ver> [--dry-run]
-                              delete every RC tag + GitHub release for a
-                              given stable version (e.g. 0.0.3)
+  draft [patch|minor|major]   replace every draft with a draft prerelease of the
+                              next plain vX.Y.Z at origin/main (default: patch)
+  publish <x.y.z>             publish that draft as a prerelease (beta); CI
+                              builds and attaches the assets
+  promote <x.y.z>             run `orca release promote` for that version,
+                              clearing the prerelease flag (stable), no rebuild
   help, -h, --help            show this message
 
-env knobs:
-  RELEASE_PARALLEL_TARGETS    max targets built in parallel (default: cores/4)
-  RELEASE_CARGO_JOBS          cargo -j per target build (default: cores/parallel)
-  RELEASE_TARGETS             override target list (space-separated)
-  RELEASE_FEATURES            extra cargo features (e.g. pdf, php-ast)
-  RELEASE_NO_DEFAULT_FEATURES=1
-                              build headless (no embedded UI)
-  PROMOTE_KEEP_RCS=1          keep RC releases in place after promote
+--dry-run prints what each command would do and changes nothing.
 
-examples:
-  release-local.sh rc patch
-  release-local.sh promote
-  release-local.sh cleanup-rcs 0.0.3 --dry-run
+env knobs:
+  RELEASE_REPO                Gitea owner/repo (default: argyle-labs/orca)
+  GITEA_API                   Gitea API base (default: https://gitea.scottkey.me/api/v1)
 EOF
 }
 
+args=()
+for a in "$@"; do
+  if [ "$a" = "--dry-run" ]; then DRY_RUN=1; else args+=("$a"); fi
+done
+set -- ${args[@]+"${args[@]}"}
+
 case "${1:-}" in
-  rc)              shift; cmd_rc "$@" ;;
+  draft)           shift; cmd_draft "$@" ;;
+  publish)         shift; cmd_publish "$@" ;;
   promote)         shift; cmd_promote "$@" ;;
-  cleanup-rcs)     shift; cmd_cleanup_rcs "$@" ;;
   help|-h|--help)  usage ;;
   "")              usage; exit 1 ;;
   *)               echo "unknown command: $1" >&2; echo >&2; usage; exit 1 ;;

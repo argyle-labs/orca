@@ -47,7 +47,7 @@ Symptom: host is on a `…-dev+…` build, is pinned, or `update_available` is
 `false` while running the wrong version.
 
 ```
-system_update(id=<id>, version=<tag>)    # e.g. 0.1.1-rc.18
+system_update(id=<id>, version=<tag>)    # e.g. 0.2.11
 ```
 
 Passing an explicit `version` **clears any pin and applies that exact release** —

@@ -40,8 +40,6 @@ if [ -n "$PREBUILT_BIN" ]; then
   echo "→ using prebuilt binary $PREBUILT_BIN (skipping cross-compile)"
 else
   echo "→ building orca for $TRIPLE (version $VERSION)"
-  # Linux targets cross-compile via zigbuild from any host; matches the
-  # pattern in scripts/release-lib.sh::build_orca_targets.
   command -v cargo-zigbuild >/dev/null \
     || { echo "cargo-zigbuild missing — cargo install cargo-zigbuild + brew install zig" >&2; exit 1; }
   cargo zigbuild --profile "$PROFILE" --target "$TRIPLE" -p orca-server

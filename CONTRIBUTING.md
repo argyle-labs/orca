@@ -88,4 +88,4 @@ obvious from the diff.
 
 Releases are **user-owned**. Do not run `make release`, `make deploy`, or
 `gh release create` as part of a contribution, and never push tags. The release
-pipeline cuts RC and stable builds; see `.github/workflows/release.yml`.
+pipeline builds each published prerelease once and promotes it to stable without a rebuild; see `.github/workflows/release.yml`.
