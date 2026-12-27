@@ -1962,7 +1962,9 @@ mod tests {
             | PrivilegedOp::Reload { .. }
             | PrivilegedOp::SecretFiles { .. }
             | PrivilegedOp::SetShareMode { .. }
-            | PrivilegedOp::SetShareOwner { .. }) => panic!("expected Apply, got {other:?}"),
+            | PrivilegedOp::SetShareOwner { .. }
+            | PrivilegedOp::LogSurvey { .. }
+            | PrivilegedOp::LogRepair { .. }) => panic!("expected Apply, got {other:?}"),
         }
     }
 
@@ -2329,7 +2331,9 @@ mod tests {
             | PrivilegedOp::Reload { .. }
             | PrivilegedOp::SecretFiles { .. }
             | PrivilegedOp::SetShareMode { .. }
-            | PrivilegedOp::SetShareOwner { .. }) => panic!("expected Apply, got {other:?}"),
+            | PrivilegedOp::SetShareOwner { .. }
+            | PrivilegedOp::LogSurvey { .. }
+            | PrivilegedOp::LogRepair { .. }) => panic!("expected Apply, got {other:?}"),
         }
     }
 
@@ -2362,7 +2366,9 @@ mod tests {
             | PrivilegedOp::Reload { .. }
             | PrivilegedOp::SecretFiles { .. }
             | PrivilegedOp::SetShareMode { .. }
-            | PrivilegedOp::SetShareOwner { .. }) => panic!("expected Apply, got {other:?}"),
+            | PrivilegedOp::SetShareOwner { .. }
+            | PrivilegedOp::LogSurvey { .. }
+            | PrivilegedOp::LogRepair { .. }) => panic!("expected Apply, got {other:?}"),
         }
     }
 
