@@ -46,7 +46,7 @@ A change to the workspace root (`Cargo.toml`, `Cargo.lock`, toolchain) selects
 the whole workspace, so the hook skips clippy and tests and leaves them to CI.
 
 CI on the PR runs everything else: the full workspace build and test suite
-(split into nextest partitions), the workspace-wide lint ratchet, the drift
+the workspace-wide lint ratchet, the drift
 tests, hakari, cargo-deny and the repo scripts. CI runs only on pull requests.
 
 To run the full suite locally instead:
