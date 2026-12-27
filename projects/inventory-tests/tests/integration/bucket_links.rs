@@ -6,7 +6,6 @@ const NON_BUCKET_DEV_DEPS: &[&str] = &[
     "async-trait",
     "clap",
     "contract",
-    "derive",
     "dispatch",
     "inventory",
     "tempfile",
