@@ -37,8 +37,9 @@ the full suite once per PR and reuses the result for identical inputs.
 The pre-push hook gates each pushed commit and aims for under 60 seconds warm:
 
 - `cargo fmt --check`, the duplicate-code check and the shared-types check.
-- Clippy (through the lint ratchet) and `cargo nextest` for the crates the push
-  changes plus their direct dependents.
+- `cargo nextest` for the crates the push changes plus their direct dependents,
+  compiled through `clippy-driver`: deny-level lints fail the push and
+  warn-level lints print. The lint ratchet runs in CI.
 - It builds into the checkout's shared `target/`.
 
 A change to the workspace root (`Cargo.toml`, `Cargo.lock`, toolchain) selects

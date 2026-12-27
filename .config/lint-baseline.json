@@ -28,6 +28,23 @@
     }
   },
   "macos": {
+    "orca-inventory": {
+      "clippy::multiple_crate_versions": {
+        "clippy.toml#0081927d6e7591ed": 1,
+        "clippy.toml#27366f46ce636b33": 1,
+        "clippy.toml#29810afa2c8a1672": 1,
+        "clippy.toml#59f6d518c93b2ebe": 1,
+        "clippy.toml#669dfc3f5f2c775b": 1,
+        "clippy.toml#a196346ee9525d81": 1,
+        "clippy.toml#b1c0b089c958471c": 1,
+        "clippy.toml#bf720d731f9e1145": 1,
+        "clippy.toml#e5a378eacf251865": 1,
+        "clippy.toml#ea551a0fecc9d237": 1,
+        "clippy.toml#ebcd193a12d61f26": 1,
+        "clippy.toml#fd9c4c58ef0b2f0e": 1,
+        "clippy.toml#ff24cbbde755e7b0": 1
+      }
+    },
     "orca-thin-plugin-fixture": {
       "clippy::multiple_crate_versions": {
         "clippy.toml#0081927d6e7591ed": 1,

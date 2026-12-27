@@ -155,7 +155,7 @@ select_crates() {
 }
 
 gate() {
-  local selection="$1" sha="$2" scope=() crates=() ratchet_scope=()
+  local selection="$1" sha="$2" scope=() crates=()
   echo "==> rustfmt"
   cargo fmt --all -- --check
   local snapshot_git=(env GIT_DIR="$GIT_COMMON" GIT_WORK_TREE="$PWD" GIT_INDEX_FILE="$GATE_TMP/index")
@@ -175,7 +175,6 @@ gate() {
   while read -r why name; do
     echo "    $why: $name"
     crates+=("$name")
-    [ "$why" = changed ] && ratchet_scope+=(--crate "$name")
   done < <(printf '%s\n' "$selection" | tail -n +2)
   if [ "${#crates[@]}" -eq 0 ]; then
     echo "==> crate selection: none affected, skipping clippy and tests"
@@ -185,12 +184,7 @@ gate() {
 
   RUSTC_WORKSPACE_WRAPPER="$(command -v clippy-driver)"
   export RUSTC_WORKSPACE_WRAPPER
-  echo "==> clippy (lint ratchet, changed crates)"
-  ./scripts/clippy-replay.sh "$GATE_TMP/clippy.json" "${scope[@]}" >/dev/null
-  cargo run --locked -q -p orca-lint-ratchet -- check --root . --from-json "$GATE_TMP/clippy.json" \
-    --baseline .config/lint-baseline.json "${ratchet_scope[@]}"
-
-  echo "==> tests (nextest)"
+  echo "==> clippy + tests (nextest built through clippy-driver)"
   run_bounded 600 cargo nextest run --locked --all-features "${scope[@]}" --no-fail-fast
 }
 
