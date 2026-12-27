@@ -24,9 +24,12 @@ An offer is an `AllowedAction`. Its `opens.kind` is one of:
   any typed confirmation phrase;
 * `link`: navigate to a destination in the full UI;
 * `setting`: a choice. Render it as a toggle (two `choices`) or a picker. It
-  carries the setting `name`, the `current` value, an optional `window` and the
-  `choices` (`value` + `label`). When `available` is false, show the current
-  value and the `reason` instead of letting the person change it.
+  carries the setting `name`, the `current` value, an optional `window`, the
+  `choices` (`value` + `label`) and an optional `pending` change (`value`,
+  `label`, `url`). To change it, call `setting.plan {name, value}` and run the
+  answered plan with `plan.apply`. When `available` is false, show the current
+  value and the `reason` instead of letting the person change it. While
+  `pending` is present, show its `label` and link its `url`.
 
 `intent: destructive` marks a destructive offer. `available: false` with a
 `reason` marks one the caller cannot run.
@@ -40,9 +43,6 @@ An offer is an `AllowedAction`. Its `opens.kind` is one of:
 2. **Updates** (admins): one item per update target, with its status, the
    number of systems it affects as the badge, and offers:
    * **Update now…**: a plan of `quick.update.apply` for that target;
-   * **Make automatic** / **Stop automatic**: a `setting` offer showing the
-     rollout policy's current mode for the affected systems (`manual`,
-     `auto-stable`, `auto-rc`, `protected`, or `mixed`) and its window;
    * **Skip this version**: a plan of `quick.update.skip`;
    * **Release notes**: `open_url`.
 
@@ -52,7 +52,10 @@ An offer is an `AllowedAction`. Its `opens.kind` is one of:
    `rollout.policy.detail`, and items plugins add through a
    `<plugin>.updates.list` tool (for example container images with a newer
    digest). The section header offers **Update all…**, one plan of
-   `quick.update.apply` covering every orca and plugin target listed.
+   `quick.update.apply` covering every orca and plugin target listed, and the
+   **Automatic updates** `setting` offer `updates.auto` (see below). Clients
+   never call `quick.update.*` directly; they run these offers through
+   plan/apply.
 3. **Systems** (admins): every mesh member with its health and best address
    (a name before a LAN address before a tailnet address). Offers: open its UI,
    copy the address, copy an `ssh` command, wake a sleeping or unreachable
@@ -84,11 +87,23 @@ the offer:
 * `quick.update.skip --target <target>@<version>` (admin, plan first): stops
   offering that version; a newer one is offered again.
 
-The update mode cannot be changed from the quick view. It is part of the
-fleet rollout policy, `config/_fleet/rollout.toml`, which takes effect only
-from a commit signed by an admin and applied with `rollout.policy.apply`. The
-`setting` offer therefore shows the current mode with `available: false` and
-says where to change it.
+## Settings
+
+`setting.plan {name, value}` (CLI `orca setting plan --name --value`, REST
+`/api/v1/setting.plan`, MCP the same tool) plans a change to a setting the
+server declares and answers the same plan as `action.plan`; `plan.apply` runs
+it. An unknown name answers `setting.unknown`, a value outside the choices
+`setting.choice`. The setting's own verb checks the caller's role.
+
+`updates.auto` is the fleet rollout policy's `[defaults] update`
+(`manual`, `auto`, `protected`), read from the applied
+`config/_fleet/rollout.toml`. Applying its plan runs `config.source.propose`:
+orca commits the edited document on an `orca/propose/<id>` branch as its own
+unsigned, non-admin identity, pushes it and opens a change request on the
+config repo's forge. The plan result carries the change request `url`. Until
+that change is merged with an admin-signed commit and applied through the
+config pipeline and `rollout.policy.apply`, `current` keeps the applied value
+and `pending` shows "<value>: pending your approval" with the link.
 
 A plugin adds update items with a `<plugin>.updates.list` tool answering
 `UpdatesContribution`: `items`, each an item request as for plugin sections,

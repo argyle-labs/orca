@@ -53,6 +53,10 @@ fn views() -> Vec<(&'static str, serde_json::Value)> {
         ("service.view", serde_json::json!({ "serviceId": ID })),
         ("log.view", serde_json::json!({ "subjectId": ID })),
         ("action.plan", serde_json::json!({ "offerId": ID })),
+        (
+            "setting.plan",
+            serde_json::json!({ "name": "nothing.here", "value": "x" }),
+        ),
     ]
 }
 
@@ -84,7 +88,7 @@ fn expected(verb: &str) -> &'static [Answer] {
         }
         "acquire.overview" => &[Answer::NotBuilt],
         "plugin.view" | "storage.mount.view" | "route.view" | "service.view" | "log.view"
-        | "action.plan" => &[Answer::NotFound],
+        | "action.plan" | "setting.plan" => &[Answer::NotFound],
         _ => &[Answer::Page],
     }
 }

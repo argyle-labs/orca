@@ -359,6 +359,16 @@
               "name": {
                 "type": "string"
               },
+              "pending": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/SettingPending"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "window": {
                 "type": [
                   "string",
@@ -1649,6 +1659,43 @@
           "new_password"
         ],
         "type": "object"
+      },
+      "ChangeRequest": {
+        "description": "One change request on a forge.",
+        "properties": {
+          "number": {
+            "description": "The number the forge gave the change request.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "repoUrl": {
+            "description": "Web URL of the repository.",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ChangeStatus"
+          },
+          "url": {
+            "description": "Web page of the change request, for a person to review and merge.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repoUrl",
+          "number",
+          "url",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ChangeStatus": {
+        "enum": [
+          "open",
+          "merged",
+          "closed"
+        ],
+        "type": "string"
       },
       "Channel": {
         "oneOf": [
@@ -3631,6 +3678,14 @@
           },
           "peer_id": {
             "type": "string"
+          },
+          "port": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "pubkey_fp": {
             "type": "string"
@@ -12022,6 +12077,53 @@
         ],
         "type": "object"
       },
+      "Proposal": {
+        "properties": {
+          "branch": {
+            "description": "The pushed branch carrying the commit.",
+            "type": "string"
+          },
+          "change": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ChangeRequest"
+              },
+              {
+                "description": "The change request a person with `admin` authority reviews and merges."
+              }
+            ]
+          },
+          "commit": {
+            "type": "string"
+          },
+          "document": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "setting": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "document",
+          "branch",
+          "commit",
+          "change"
+        ],
+        "type": "object"
+      },
       "ProviderHealth": {
         "additionalProperties": false,
         "properties": {
@@ -15380,6 +15482,29 @@
         "required": [
           "value",
           "label"
+        ],
+        "type": "object"
+      },
+      "SettingPending": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "items": {
+              "$ref": "#/components/schemas/Segment"
+            },
+            "type": "array"
+          },
+          "url": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "value",
+          "label",
+          "url"
         ],
         "type": "object"
       },
@@ -26547,6 +26672,146 @@
         "x-orca-local-only": false,
         "x-orca-mutates": false,
         "x-orca-risk": "low",
+        "x-orca-role": "admin",
+        "x-orca-second-factor": false,
+        "x-orca-sensitive": false
+      }
+    },
+    "/api/v1/config.source.propose": {
+      "post": {
+        "description": "Propose a change to a fleet document under `config/_fleet/` for review: validate the new document against its typed schema, commit it on a new `orca/propose/<id>` branch from `base` as orca's own unsigned, non-admin identity, push the branch, and open a change request on the config repo's forge through the registered change host. Nothing changes until a person with `admin` authority merges it with a signed commit and the config pipeline applies it. `dryRun` validates and plans without writing.",
+        "operationId": "configSourcePropose",
+        "parameters": [
+          {
+            "description": "Describe the change without applying it. Omitted or false applies the change; only `true` and `false` are accepted. Equivalent to `dryRun` in the body; the two must agree when both are given.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "base": {
+                    "description": "The commit the edit was made against; the proposal branch starts there, so a newer change to the document shows as a conflict on the forge.",
+                    "type": "string"
+                  },
+                  "document": {
+                    "description": "File name under `config/_fleet/`, e.g. `rollout.toml`.",
+                    "type": "string"
+                  },
+                  "setting": {
+                    "description": "The setting this change proposes, when a setting asked for it.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "text": {
+                    "description": "The whole new document. It must pass the document's typed validation.",
+                    "type": "string"
+                  },
+                  "title": {
+                    "description": "Title of the change request.",
+                    "type": "string"
+                  },
+                  "value": {
+                    "description": "The value the setting would take once the change is merged and applied.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "document",
+                  "text",
+                  "base",
+                  "title"
+                ],
+                "title": "ProposeArgs",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ExecutionPlan"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Proposal"
+                    }
+                  ],
+                  "title": "ProposeOutput"
+                }
+              }
+            },
+            "description": "Tool result"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Unknown tool"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Tool execution failed"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "The call failed; `kind` sets the status"
+          }
+        },
+        "summary": "config.source.propose",
+        "tags": [
+          "config.source"
+        ],
+        "x-codeSamples": [
+          {
+            "label": "CLI",
+            "lang": "shell",
+            "source": "orca config source propose '<args-json>'"
+          },
+          {
+            "label": "MCP",
+            "lang": "json",
+            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"config_source_propose\",\n    \"arguments\": {}\n  }\n}"
+          }
+        ],
+        "x-orca-dry-run": "report",
+        "x-orca-local-only": true,
+        "x-orca-mutates": true,
+        "x-orca-risk": "medium",
         "x-orca-role": "admin",
         "x-orca-second-factor": false,
         "x-orca-sensitive": false
@@ -47327,6 +47592,157 @@
         "x-orca-sensitive": false
       }
     },
+    "/api/v1/setting.plan": {
+      "post": {
+        "description": "Plans changing a setting a view offered (`opens.kind = setting`): checks `value` is one of its choices, runs the setting's verb as a dry run and answers the same plan `action.plan` does, which `plan.apply` runs. Settings are declared by the server; the verb's own role checks apply. `updates.auto` proposes the change to `config/_fleet/rollout.toml` as a change request on the config repo's forge; its value changes only once that is merged with an admin-signed commit and applied.",
+        "operationId": "settingPlan",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "name": {
+                    "description": "The setting's `opens.name`, as a view offered it.",
+                    "type": "string"
+                  },
+                  "value": {
+                    "description": "One of the setting's `opens.choices` values.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "value"
+                ],
+                "title": "SettingPlanArgs",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "confirmIntent": {
+                      "$ref": "#/components/schemas/ActionIntent"
+                    },
+                    "confirmation": {
+                      "$ref": "#/components/schemas/PlanConfirmation"
+                    },
+                    "expiresAt": {
+                      "format": "int64",
+                      "type": "integer"
+                    },
+                    "groups": {
+                      "items": {
+                        "$ref": "#/components/schemas/PlanGroup"
+                      },
+                      "type": "array"
+                    },
+                    "id": {
+                      "format": "uuid",
+                      "type": "string"
+                    },
+                    "refusals": {
+                      "items": {
+                        "$ref": "#/components/schemas/RefusalView"
+                      },
+                      "type": "array"
+                    },
+                    "risk": {
+                      "$ref": "#/components/schemas/Status"
+                    },
+                    "summary": {
+                      "items": {
+                        "$ref": "#/components/schemas/Segment"
+                      },
+                      "type": "array"
+                    },
+                    "title": {
+                      "items": {
+                        "$ref": "#/components/schemas/Segment"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "title",
+                    "summary",
+                    "risk",
+                    "confirmIntent",
+                    "groups",
+                    "refusals",
+                    "confirmation",
+                    "expiresAt"
+                  ],
+                  "title": "PlanView",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Tool result"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Unknown tool"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Tool execution failed"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "The call failed; `kind` sets the status"
+          }
+        },
+        "summary": "setting.plan",
+        "tags": [
+          "setting"
+        ],
+        "x-codeSamples": [
+          {
+            "label": "CLI",
+            "lang": "shell",
+            "source": "orca setting plan '<args-json>'"
+          },
+          {
+            "label": "MCP",
+            "lang": "json",
+            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"setting_plan\",\n    \"arguments\": {}\n  }\n}"
+          }
+        ],
+        "x-orca-local-only": true,
+        "x-orca-mutates": true,
+        "x-orca-risk": "medium",
+        "x-orca-role": "read",
+        "x-orca-second-factor": false,
+        "x-orca-sensitive": false
+      }
+    },
     "/api/v1/spec.create": {
       "post": {
         "description": "Fetch a JSON OpenAPI spec from `url` and persist it under `name` in orca.db.",
@@ -59361,6 +59777,89 @@
         "x-orca-second-factor": false,
         "x-orca-sensitive": false
       }
+    },
+    "/signin": {
+      "get": {
+        "operationId": "authNativeSigninStart",
+        "parameters": [
+          {
+            "description": "Always `native`; any other value serves the browser sign-in page",
+            "in": "query",
+            "name": "client",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A native redirect on the allowlist (`auth.native_redirect_uris`, default `keelhaven://signin`)",
+            "in": "query",
+            "name": "redirect_uri",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "1-256 URL-unreserved characters, echoed back on the redirect",
+            "in": "query",
+            "name": "state",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "base64url SHA-256 of the PKCE verifier (43 characters)",
+            "in": "query",
+            "name": "code_challenge",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "`S256`, the only supported method",
+            "in": "query",
+            "name": "code_challenge_method",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "No session: the sign-in page, which signs in through `POST /api/auth/web/signin` with these parameters as `native` and follows the returned `redirect`"
+          },
+          "303": {
+            "description": "Signed in by session cookie: `Location` is `redirect_uri` with a one-time `code` and the `state`; redeem it at `POST /api/auth/native/token` with the PKCE verifier within one minute"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthErrorResponse"
+                }
+              }
+            },
+            "description": "Native sign-in parameters refused; nothing is redirected"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthErrorResponse"
+                }
+              }
+            },
+            "description": "Too many pending sign-in codes"
+          }
+        },
+        "tags": [
+          "auth"
+        ]
+      }
     }
   },
   "security": [
@@ -59571,6 +60070,9 @@
     },
     {
       "name": "service.instance"
+    },
+    {
+      "name": "setting"
     },
     {
       "name": "spec"
@@ -59900,6 +60402,12 @@
       "tags": [
         "service",
         "service.instance"
+      ]
+    },
+    {
+      "name": "Setting",
+      "tags": [
+        "setting"
       ]
     },
     {

@@ -127,3 +127,37 @@ Every step is recorded with its commit and actor: webhook, pull, plan, reject, h
 4. Bind each approver: `orca config source signer upsert --principal <principal> --user-id <orca-user-id>`.
 5. In the forge, add a push webhook to `https://<orca-host>/api/hooks/config-source`. Use content type `application/json`, the same key, and push events only.
 6. Protect the branch, so only reviewed merges land on it.
+
+## Proposing a change
+
+`config.source.propose` (admin, `dryRun` plans) writes to the config repo
+without ever holding admin signing authority. It takes a fleet `document`
+under `config/_fleet/`, the whole new `text`, the `base` commit the edit was
+made against and a `title`. It validates the text against the document's typed
+schema, commits it on a new `orca/propose/<id>` branch from `base` as
+`orca <orca+<system-id>@orca.invalid>`, unsigned, pushes that branch (never the
+applied branch) and opens a change request through the registered
+`change_host` backend. A forge plugin provides that backend with two ops,
+`open` (`ChangeProposal` to `ChangeRequest`) and `status` (`ChangeRef` to
+`ChangeRequest`), so core knows no forge. Open proposals are rechecked through
+`status` every quick-view refresh.
+
+The config repo must require signed commits; with `allow_unsigned` set,
+`config.source.propose` refuses. `setting` and `value`, when given, must name a
+setting declared for that document and one of its choices.
+
+### Merging a proposal
+
+Merge a proposal with a **merge commit** (no fast-forward, squash or rebase)
+**signed by a bound `admin` signer**. The pipeline accepts it only then:
+
+* orca's proposal identity (`orca+<system-id>@orca.invalid`) never carries
+  authority, signed or not and even with `allow_unsigned`, so a fast-forward
+  or rebase that puts the proposal commit itself on the applied branch is held;
+* a merge commit that brings in a commit by that identity authorizes only when
+  the merge is signed by a signer bound to an `admin`, and every such commit
+  has one parent and changes exactly one known `config/_fleet/` document;
+  otherwise the merge carries no authority and is held.
+
+Merges of other unsigned commits are judged exactly as before.
+

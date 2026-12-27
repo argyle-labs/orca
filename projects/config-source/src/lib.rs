@@ -3,6 +3,7 @@ pub mod fleet_docs;
 pub mod git;
 pub mod native_toml;
 pub mod pipeline;
+pub mod propose;
 pub mod repo;
 pub mod signers;
 pub mod store;

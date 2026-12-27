@@ -268,7 +268,7 @@ const AUTH_OPEN_PATHS: &[&str] = &[
     "/api/hooks/config-source",
 ];
 
-const OPTIONAL_AUTH_PATHS: &[&str] = &["/api/auth/web/signout", "/api/discovery"];
+const OPTIONAL_AUTH_PATHS: &[&str] = &["/api/auth/web/signout", "/api/discovery", "/signin"];
 
 const BOOTSTRAP_ALLOWED_TOOL: &str = "/api/v1/auth.token.create";
 

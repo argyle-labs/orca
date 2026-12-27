@@ -1887,3 +1887,60 @@ fn a_transient_failure_is_refused_once_it_repeats_to_the_cap() {
     sync::settle_failure(&h.conn, "c-signal", "test", &e).unwrap();
     assert!(sync::settled(&h.conn, "c-signal").unwrap());
 }
+
+#[test]
+fn a_proposal_commits_one_file_on_its_own_branch_and_leaves_main_alone() {
+    let h = Harness::new().unwrap();
+    let git = h.git();
+    let head = git.pull().unwrap();
+    let commit = git
+        .commit_file(config_source::git::FileCommit {
+            base: &head,
+            path: "config/_fleet/rollout.toml",
+            text: "proposed = true\n",
+            message: "Set fleet updates to auto",
+            author_name: "orca",
+            author_email: "orca+node@orca.invalid",
+        })
+        .unwrap();
+    git.push_branch(&commit, "orca/propose/p1").unwrap();
+    assert!(git.push_branch(&commit, "main").is_err());
+    let origin = h.dir.path().join("origin.git");
+    assert_eq!(
+        git_in(
+            &h.env,
+            &origin,
+            &["rev-parse", "refs/heads/orca/propose/p1"]
+        )
+        .unwrap(),
+        commit
+    );
+    assert_eq!(
+        git_in(&h.env, &origin, &["rev-parse", "refs/heads/main"]).unwrap(),
+        head
+    );
+    assert_eq!(
+        git_in(
+            &h.env,
+            &origin,
+            &["show", &format!("{commit}:config/_fleet/rollout.toml")]
+        )
+        .unwrap(),
+        "proposed = true"
+    );
+    assert_eq!(
+        git_in(
+            &h.env,
+            &origin,
+            &["log", "-1", "--format=%an <%ae> %P", &commit]
+        )
+        .unwrap(),
+        format!("orca <orca+node@orca.invalid> {head}")
+    );
+    let meta = git.commit(&commit).unwrap();
+    assert_eq!(
+        meta.signature,
+        config_source::git::Signature::Unsigned,
+        "orca never signs a proposal"
+    );
+}

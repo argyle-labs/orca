@@ -22,6 +22,18 @@ pub fn fleet_document_path(repo_root: &Path, file: &str) -> PathBuf {
     repo_root.join("config").join(FLEET_DIR).join(file)
 }
 
+#[must_use]
+pub fn known_paths() -> Vec<String> {
+    inventory::iter::<FleetDocument>
+        .into_iter()
+        .map(|d| {
+            fleet_document_path(Path::new(""), d.file)
+                .display()
+                .to_string()
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppliedDocument {
     pub text: String,

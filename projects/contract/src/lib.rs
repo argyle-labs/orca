@@ -231,6 +231,8 @@ pub use template_kind::{
     TemplateKindProvider, TemplateLayer, TemplateRef,
 };
 
+pub mod change_host;
+pub mod host_registry;
 pub mod release_host;
 pub mod runner_host;
 pub mod security;

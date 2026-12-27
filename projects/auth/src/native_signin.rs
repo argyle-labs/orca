@@ -77,6 +77,13 @@ struct PendingCode {
 
 static PENDING: Mutex<Option<HashMap<String, PendingCode>>> = Mutex::new(None);
 
+static CONSENT_KEY: std::sync::LazyLock<[u8; 32]> = std::sync::LazyLock::new(|| {
+    use rand::Rng as _;
+    let mut key = [0u8; 32];
+    rand::rng().fill_bytes(&mut key);
+    key
+});
+
 fn with_pending<R>(f: impl FnOnce(&mut HashMap<String, PendingCode>) -> R) -> R {
     let mut guard = PENDING.lock().unwrap_or_else(PoisonError::into_inner);
     let out = f(guard.get_or_insert_with(HashMap::new));
@@ -169,6 +176,64 @@ impl NativeAuthorize {
         })
     }
 
+    #[must_use]
+    pub fn client(&self) -> &str {
+        &self.client
+    }
+
+    #[must_use]
+    pub fn redirect_uri(&self) -> &str {
+        &self.redirect_uri
+    }
+
+    #[must_use]
+    pub fn redirect_scheme(&self) -> &str {
+        self.redirect_uri
+            .split_once(':')
+            .map_or("", |(scheme, _)| scheme)
+    }
+
+    fn consent_message(&self, session_id: &str) -> String {
+        [
+            session_id,
+            &self.redirect_uri,
+            &self.state,
+            &self.code_challenge,
+            &self.client,
+        ]
+        .join("\0")
+    }
+
+    #[must_use]
+    pub fn consent_token(&self, session_id: &str) -> String {
+        utils::hash::hex_encode(&utils::hash::hmac_sha256(
+            &*CONSENT_KEY,
+            self.consent_message(session_id).as_bytes(),
+        ))
+    }
+
+    #[must_use]
+    pub fn consent_matches(&self, session_id: &str, token: &str) -> bool {
+        utils::hash::hmac_sha256_hex_matches(
+            &*CONSENT_KEY,
+            self.consent_message(session_id).as_bytes(),
+            token,
+        )
+    }
+
+    #[must_use]
+    pub fn denied_location(&self) -> String {
+        let separator = if self.redirect_uri.contains('?') {
+            '&'
+        } else {
+            '?'
+        };
+        format!(
+            "{}{separator}error=access_denied&state={}",
+            self.redirect_uri, self.state
+        )
+    }
+
     pub fn issue_code(self, user_id: &str, insecure: bool) -> Result<String, NativeSigninError> {
         self.issue_code_at(user_id, insecure, Instant::now())
     }
@@ -244,6 +309,30 @@ fn redeem_at(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_consent_token_binds_the_session_and_every_request_param() {
+        let allowed = vec![DEFAULT_REDIRECT_URI.to_owned()];
+        let params = |state: &'static str| AuthorizeParams {
+            redirect_uri: DEFAULT_REDIRECT_URI,
+            state,
+            code_challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+            code_challenge_method: Some("S256"),
+            client: None,
+        };
+        let a = NativeAuthorize::validate(&allowed, params("one")).unwrap();
+        let token = a.consent_token("session-1");
+        assert!(a.consent_matches("session-1", &token));
+        assert!(!a.consent_matches("session-2", &token));
+        assert!(!a.consent_matches("session-1", ""));
+        let other = NativeAuthorize::validate(&allowed, params("two")).unwrap();
+        assert!(!other.consent_matches("session-1", &token));
+        assert_eq!(
+            a.denied_location(),
+            "keelhaven://signin?error=access_denied&state=one"
+        );
+        assert_eq!(a.redirect_scheme(), "keelhaven");
+    }
+
     use super::*;
 
     const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";

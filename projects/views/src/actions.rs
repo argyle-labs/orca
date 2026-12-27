@@ -315,10 +315,26 @@ async fn action_plan_verb(args: ActionPlanArgs, ctx: &ToolCtx) -> anyhow::Result
         .with_code("action.unknown")
         .into());
     };
-    let raw = dispatch::dispatch(&offer.verb, serde_json::from_str(&offer.args)?, ctx).await?;
+    planned(&offer.verb, &offer.args, ctx).await
+}
+
+async fn planned(verb: &str, dry_run: &str, ctx: &ToolCtx) -> anyhow::Result<PlanView> {
+    let raw = dispatch::dispatch(verb, serde_json::from_str(dry_run)?, ctx).await?;
     let planned: ExecutionPlan = serde_json::from_value(raw)
-        .map_err(|e| OrcaError::internal(format!("{} did not answer a plan: {e}", offer.verb)))?;
+        .map_err(|e| OrcaError::internal(format!("{verb} did not answer a plan: {e}")))?;
     view_plan(planned)
+}
+
+pub(crate) async fn dry_run_plan(
+    verb: &str,
+    args: &JsonAny,
+    ctx: &ToolCtx,
+) -> anyhow::Result<PlanView> {
+    let dry_run = serde_json::to_string(&DryRunArgs {
+        args,
+        dry_run: true,
+    })?;
+    planned(verb, &dry_run, ctx).await
 }
 
 #[cfg(test)]

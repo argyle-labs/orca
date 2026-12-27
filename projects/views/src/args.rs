@@ -7,6 +7,16 @@ pub struct ActionPlanArgs {
     pub offer_id: Uuid,
 }
 
+#[derive::orca_struct(args, eq)]
+pub struct SettingPlanArgs {
+    #[arg(long)]
+    #[orca(description = "The setting's `opens.name`, as a view offered it.")]
+    pub name: String,
+    #[arg(long)]
+    #[orca(description = "One of the setting's `opens.choices` values.")]
+    pub value: String,
+}
+
 #[derive::orca_struct(args, copy, eq)]
 pub struct EntityArgs {
     #[arg(long = "entity-id")]

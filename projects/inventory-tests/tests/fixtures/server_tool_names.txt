@@ -52,6 +52,7 @@ config.source.apply
 config.source.diff
 config.source.event.list
 config.source.object.list
+config.source.propose
 config.source.pull
 config.source.repo.detail
 config.source.repo.upsert
@@ -203,6 +204,7 @@ service.list
 service.overview
 service.update
 service.view
+setting.plan
 spec.create
 spec.delete
 spec.detail

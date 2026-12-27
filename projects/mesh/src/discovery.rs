@@ -31,6 +31,8 @@ pub struct MeshIdentity {
 pub struct DiscoveryFacts {
     pub txtvers: u8,
     pub peer_id: String,
+    #[orca(optional)]
+    pub port: Option<u16>,
     pub hostname: String,
     pub pubkey_fp: String,
     #[orca(optional)]
@@ -477,6 +479,7 @@ pub fn local_facts(pki_dir: &Path, endpoints: ListenConfig) -> Result<DiscoveryF
     Ok(DiscoveryFacts {
         txtvers: TXT_VERSION,
         peer_id: system::host_identity::machine_id().to_owned(),
+        port: Some(endpoints.https_port),
         pubkey_fp: pki::bootstrap_pubkey_fingerprint(&signing.verifying_key()),
         ui: api.clone().filter(|_| endpoints.ui),
         api,
@@ -956,6 +959,7 @@ mod tests {
         DiscoveryFacts {
             txtvers: TXT_VERSION,
             peer_id: "member-a".into(),
+            port: Some(12000),
             hostname: "h".into(),
             pubkey_fp: "pk".into(),
             api: Some("https://mint.example.net".into()),
@@ -967,6 +971,18 @@ mod tests {
             tls_fp: Some(FP.into()),
             mesh,
         }
+    }
+
+    #[test]
+    fn facts_from_a_peer_without_a_port_still_parse() {
+        let mut older = serde_json::to_value(facts(None)).unwrap();
+        older.as_object_mut().unwrap().remove("port");
+        let parsed: DiscoveryFacts = serde_json::from_value(older).unwrap();
+        assert_eq!(parsed.port, None);
+        assert_eq!(parsed.peer_id, "member-a");
+        let current = serde_json::to_value(facts(None)).unwrap();
+        assert_eq!(current["port"], serde_json::json!(12000));
+        assert_eq!(current["peer_id"], serde_json::json!("member-a"));
     }
 
     fn lookup<'a>(props: &'a [(&'static str, String)]) -> impl Fn(&str) -> Option<&'a str> {
