@@ -196,6 +196,12 @@ pub enum ActionOpens {
     Reveal {
         account: Uuid,
     },
+    OpenUrl {
+        url: String,
+    },
+    Copy {
+        value: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -756,4 +762,43 @@ pub struct RouteIndex {
     pub breakdown: Vec<Block>,
     pub providers: Vec<ProviderHealth>,
     pub entities: Vec<RouteSummary>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QuickIcon {
+    Attention,
+    System,
+    App,
+    Mesh,
+    Plugin,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QuickItem {
+    pub key: ItemKey,
+    pub label: String,
+    pub subtitle: String,
+    pub icon: QuickIcon,
+    pub status: HealthLevel,
+    pub badge: Option<u32>,
+    pub offers: Vec<AllowedAction>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QuickSection {
+    pub key: ItemKey,
+    pub title: String,
+    pub items: Vec<QuickItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QuickView {
+    pub attention_count: u32,
+    pub highest: HealthLevel,
+    pub sections: Vec<QuickSection>,
+    pub refreshed_at: Option<i64>,
 }

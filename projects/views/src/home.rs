@@ -7,9 +7,7 @@ use tool_registry::NoArgs;
 use utils::route::{RouteKind, RouteReach};
 
 use crate::actions::{Offered, offer};
-use crate::build::{
-    RowParts, addr, count, fact, facts, link, row, rows, status, target, txt, word,
-};
+use crate::build::{RowParts, addr, count, fact, facts, row, rows, status, target, txt, word};
 use crate::model::{
     ActionIntent, ActionOpens, AllowedAction, Block, DestinationKind, HealthLevel, ItemKey,
     RefKind, RichText, Row, SeamPage, StageView, Tone,
@@ -328,12 +326,6 @@ pub(crate) fn home(
         "Your apps",
         apps,
         "No apps are set up for you yet",
-    )];
-    out.actions = vec![link(
-        ItemKey::of(&["home", "apps"]),
-        "App accounts",
-        txt("The account and address for each of your apps"),
-        target(DestinationKind::Apps, None),
     )];
     if let Some(a) = admin {
         let waiting = a.waiting.len() + usize::from(a.held.is_some());
