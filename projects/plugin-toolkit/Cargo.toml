@@ -42,6 +42,7 @@ testing = []
 [dependencies]
 anyhow = { workspace = true }
 async-trait = { workspace = true }
+build_env = { workspace = true }
 clap = { workspace = true }
 inventory = { workspace = true }
 plugin-abi = { workspace = true }

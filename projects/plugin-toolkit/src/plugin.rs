@@ -61,9 +61,7 @@ macro_rules! plugin_version {
 #[must_use]
 pub fn release_version(pinned: Option<&'static str>, fallback: &'static str) -> &'static str {
     pinned
-        .map(str::trim)
-        .map(|v| v.strip_prefix('v').unwrap_or(v))
-        .filter(|v| !v.is_empty())
+        .and_then(build_env::normalize_release)
         .unwrap_or(fallback)
 }
 

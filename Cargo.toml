@@ -169,6 +169,7 @@ derive-support = { path = "projects/derive-support", version = "=0.0.0", registr
 derive-tool = { path = "projects/derive-tool", version = "=0.0.0", registry = "gitea", package = "orca-derive-tool" }
 dev = { path = "projects/dev", version = "=0.0.0", registry = "gitea", package = "orca-dev" }
 dispatch = { path = "projects/dispatch", version = "=0.0.0", registry = "gitea", package = "orca-dispatch", default-features = false }
+build_env = { path = "projects/build-env", version = "=0.0.0", registry = "gitea", package = "orca-build-env" }
 environment = { path = "projects/env", version = "=0.0.0", registry = "gitea", package = "orca-env" }
 files = { path = "projects/files", version = "=0.0.0", registry = "gitea", package = "orca-files" }
 graphql = { path = "projects/graphql", version = "=0.0.0", registry = "gitea", package = "orca-graphql", default-features = false }
@@ -269,6 +270,7 @@ members = [
     "projects/identities",
     "projects/hosts",
     "projects/env",
+    "projects/build-env",
     "projects/utils",
     "projects/scrub",
     "projects/wire",

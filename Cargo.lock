@@ -3812,6 +3812,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "orca-build-env"
+version = "0.0.0"
+
+[[package]]
 name = "orca-config-source"
 version = "0.0.0"
 dependencies = [
@@ -4611,6 +4615,7 @@ dependencies = [
  "mime_guess",
  "native-tls",
  "orca-acquisition",
+ "orca-build-env",
  "orca-container-runtime",
  "orca-contract",
  "orca-db",
@@ -4804,6 +4809,7 @@ dependencies = [
  "orca-agents",
  "orca-auth",
  "orca-backup",
+ "orca-build-env",
  "orca-config-source",
  "orca-contract",
  "orca-conversation",
