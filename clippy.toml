@@ -92,5 +92,3 @@ max-struct-bools = 2
 max-fn-params-bools = 1
 enum-variant-size-threshold = 200
 excessive-nesting-threshold = 5
-
-allowed-duplicate-crates = ["r-efi", "wasi", "windows-link", "windows-sys"]
