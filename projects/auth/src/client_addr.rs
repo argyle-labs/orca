@@ -223,7 +223,7 @@ pub fn client_ip<'a>(
     proxied
 }
 
-#[derive::orca_struct(args, copy, snake, no_default)]
+#[derive::orca_struct(args, copy, verbatim, no_default)]
 pub struct TrustedProxiesDetailArgs {}
 
 #[derive::snake_aliases]
@@ -248,7 +248,7 @@ pub struct TrustedProxiesUpdateArgs {
     pub allow_public: bool,
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct TrustedProxiesReport {
     pub value: String,
 }

@@ -21,7 +21,7 @@ pub enum AccountKind {
     Unknown,
 }
 
-#[derive::orca_struct(eq, snake)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct AccountDecl {
     #[orca(default)]
     pub unit_kinds: Vec<String>,
@@ -31,7 +31,7 @@ pub struct AccountDecl {
     pub capabilities: Vec<KindCapabilities>,
 }
 
-#[derive::orca_struct(copy, eq, snake)]
+#[derive::orca_struct(copy, eq, verbatim)]
 pub struct KindCapabilities {
     pub kind: AccountKind,
     #[orca(flatten)]
@@ -74,7 +74,7 @@ impl SecretCharset {
 
 pub const MAX_SECRET_LEN: usize = 1024;
 
-#[derive::orca_struct(copy, eq, snake)]
+#[derive::orca_struct(copy, eq, verbatim)]
 pub struct SecretPolicy {
     pub length: usize,
     pub charset: SecretCharset,
@@ -132,7 +132,7 @@ impl AccountDecl {
     }
 }
 
-#[derive::orca_struct(copy, eq, default, snake)]
+#[derive::orca_struct(copy, eq, default, verbatim)]
 pub struct SecretWriteCaps {
     #[orca(default)]
     pub set_secret: bool,
@@ -246,13 +246,13 @@ impl PartialEq<&str> for NonEmpty {
     }
 }
 
-#[derive::orca_struct(eq, snake)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct AccountRef {
     pub unit_id: Id,
     pub account: NonEmpty,
 }
 
-#[derive::orca_struct(eq, snake)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct AccountInfo {
     pub unit_id: Id,
     pub name: NonEmpty,
@@ -269,19 +269,19 @@ const fn default_enabled() -> bool {
     true
 }
 
-#[derive::orca_struct(eq, snake)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct ListRequest {
     pub unit_id: Id,
     #[orca(optional)]
     pub kind: Option<AccountKind>,
 }
 
-#[derive::orca_struct(eq, snake)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct DetailRequest {
     pub account: AccountRef,
 }
 
-#[derive::orca_struct(snake)]
+#[derive::orca_struct(verbatim)]
 pub struct CreateRequest {
     pub account: AccountRef,
     pub kind: AccountKind,
@@ -295,7 +295,7 @@ pub struct CreateRequest {
     pub dry_run: bool,
 }
 
-#[derive::orca_struct(eq, snake)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct UpdateRequest {
     pub account: AccountRef,
     #[orca(default)]
@@ -306,14 +306,14 @@ pub struct UpdateRequest {
     pub dry_run: bool,
 }
 
-#[derive::orca_struct(eq, snake)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct DeleteRequest {
     pub account: AccountRef,
     #[orca(default)]
     pub dry_run: bool,
 }
 
-#[derive::orca_struct(snake)]
+#[derive::orca_struct(verbatim)]
 pub struct SetSecretRequest {
     pub account: AccountRef,
     #[orca(optional)]
@@ -326,7 +326,7 @@ pub struct SetSecretRequest {
     pub rollback: bool,
 }
 
-#[derive::orca_struct(snake)]
+#[derive::orca_struct(verbatim)]
 pub struct VerifyRequest {
     pub account: AccountRef,
     #[serde(serialize_with = "Secret::serialize_exposed")]
@@ -334,7 +334,7 @@ pub struct VerifyRequest {
     pub secret: Secret<String>,
 }
 
-#[derive::orca_struct(eq, snake)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct ConsumerDecl {
     pub account: AccountRef,
     pub consumer_unit_id: Id,
@@ -343,7 +343,7 @@ pub struct ConsumerDecl {
     pub capabilities: ConsumerCapabilities,
 }
 
-#[derive::orca_struct(copy, eq, default, snake)]
+#[derive::orca_struct(copy, eq, default, verbatim)]
 pub struct ConsumerCapabilities {
     #[orca(flatten)]
     pub write: ConsumerWriteCaps,
@@ -351,7 +351,7 @@ pub struct ConsumerCapabilities {
     pub verify: bool,
 }
 
-#[derive::orca_struct(copy, eq, default, snake)]
+#[derive::orca_struct(copy, eq, default, verbatim)]
 pub struct ConsumerWriteCaps {
     #[orca(default)]
     pub apply: bool,
@@ -367,13 +367,13 @@ impl ConsumerDecl {
     }
 }
 
-#[derive::orca_struct(eq, default, snake)]
+#[derive::orca_struct(eq, default, verbatim)]
 pub struct ConsumersRequest {
     #[orca(optional)]
     pub account: Option<AccountRef>,
 }
 
-#[derive::orca_struct(snake)]
+#[derive::orca_struct(verbatim)]
 pub struct ConsumerApplyRequest {
     pub holding: ConsumerDecl,
     #[orca(optional)]
@@ -386,7 +386,7 @@ pub struct ConsumerApplyRequest {
     pub rollback: bool,
 }
 
-#[derive::orca_struct(snake)]
+#[derive::orca_struct(verbatim)]
 pub struct ConsumerVerifyRequest {
     pub holding: ConsumerDecl,
     #[serde(serialize_with = "Secret::serialize_exposed")]
@@ -394,7 +394,7 @@ pub struct ConsumerVerifyRequest {
     pub secret: Secret<String>,
 }
 
-#[derive::orca_struct(eq, snake)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct RegenerateRequest {
     pub account: AccountRef,
     #[orca(default)]
@@ -426,7 +426,7 @@ impl std::fmt::Display for RotatedButRejected {
 
 impl std::error::Error for RotatedButRejected {}
 
-#[derive::orca_struct(default, snake)]
+#[derive::orca_struct(default, verbatim)]
 pub struct AccountOutcome {
     pub executed: bool,
     #[orca(default)]
@@ -439,7 +439,7 @@ pub struct AccountOutcome {
     pub restored: Option<bool>,
 }
 
-#[derive::orca_struct(eq, snake)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct VerifyOutcome {
     pub matches: bool,
     #[orca(default)]

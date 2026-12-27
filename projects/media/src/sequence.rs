@@ -5,7 +5,7 @@ pub(crate) fn i64_to_f64(n: i64) -> f64 {
     n.to_f64().unwrap_or_default()
 }
 
-#[derive::orca_struct(copy, eq, snake)]
+#[derive::orca_struct(copy, eq, verbatim)]
 pub struct NumberRange {
     pub from: i64,
     pub to: i64,
@@ -86,7 +86,7 @@ pub struct GapPolicy {
     pub max_ranges: Option<usize>,
 }
 
-#[derive::orca_struct(eq, default, snake)]
+#[derive::orca_struct(eq, default, verbatim)]
 pub struct SequenceGaps {
     pub missing: Vec<NumberRange>,
     pub missing_count: usize,

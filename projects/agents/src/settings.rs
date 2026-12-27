@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 #[derive::orca_struct(
     default,
-    snake,
+    verbatim,
     description = "The subset of Claude Code `settings.json` orca models. Unmodeled keys are dropped on write — orca only rewrites this file when it has hooks to materialize, so a hand-edited settings file is left alone otherwise. Every field is `Option`/collection with `skip_serializing_if` so a round trip emits only what is actually set."
 )]
 pub struct ClaudeSettings {
@@ -45,7 +45,7 @@ pub struct ClaudeSettings {
 
 #[derive::orca_struct(
     default,
-    snake,
+    verbatim,
     description = "`permissions` block. Rules are plain strings (e.g. `\"Bash(git *)\"`)."
 )]
 pub struct Permissions {
@@ -63,7 +63,7 @@ pub struct Permissions {
 
 #[derive::orca_struct(
     default,
-    snake,
+    verbatim,
     description = "`attribution` block — controls commit/PR trailers."
 )]
 pub struct Attribution {
@@ -74,7 +74,7 @@ pub struct Attribution {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "One matcher group under a hook event: a tool matcher plus the commands that run for it. An empty `matcher` means \"all tools\"."
 )]
 pub struct HookMatcherGroup {
@@ -84,7 +84,7 @@ pub struct HookMatcherGroup {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "A single command hook. Only the `command` type is emitted by composition — `prompt`/`agent` hook types are authored by the user, not orca."
 )]
 pub struct HookCommand {

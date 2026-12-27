@@ -6,7 +6,7 @@ use serde::Deserialize;
 
 use crate::BoxFuture;
 
-#[derive::orca_struct(copy, eq, snake, description = "A path's POSIX permission facts.")]
+#[derive::orca_struct(copy, eq, verbatim, description = "A path's POSIX permission facts.")]
 pub struct PermInfo {
     #[orca(description = "Permission bits (the low 12: rwx triples + setuid/setgid/sticky).")]
     pub mode: u32,

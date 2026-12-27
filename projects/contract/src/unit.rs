@@ -11,7 +11,7 @@ use crate::BoxFuture;
 #[derive::orca_struct(
     eq,
     hash,
-    snake,
+    verbatim,
     description = "A unit's four-axis identity. `kind` is a free string — core never enumerates or branches on it; plugins do."
 )]
 pub struct UnitId {
@@ -78,7 +78,7 @@ impl Verb {
 
 #[derive::orca_struct(
     default,
-    snake,
+    verbatim,
     description = "Query parameters for [`Verb::List`] and [`Verb::Detail`]. Common fields typed here; plugin-specific filters declared via [`VerbDecl::args_schema`] and validated at the boundary before the args string reaches the plugin."
 )]
 pub struct QueryArgs {
@@ -106,14 +106,14 @@ pub struct QueryArgs {
     pub extra: Option<String>,
 }
 
-#[derive::orca_struct(default, snake, description = "Args for [`Verb::List`].")]
+#[derive::orca_struct(default, verbatim, description = "Args for [`Verb::List`].")]
 pub struct ListArgs {
     #[orca(default)]
     pub query: QueryArgs,
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "Args for [`Verb::Detail`] — identify the item + optional query (log tail, …)."
 )]
 pub struct DetailArgs {
@@ -123,7 +123,7 @@ pub struct DetailArgs {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "Args for [`Verb::Create`] — what kind of thing to create + plugin-shaped payload. `action` names the create variant (`provision`, `backup`, `exec`, `add`, …); `payload` is schema-validated JSON for that action, declared by the plugin."
 )]
 pub struct CreateArgs {
@@ -145,7 +145,7 @@ pub struct CreateArgs {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "Args for [`Verb::Update`] — identify the target + what update to apply. `action` names the update variant (`start`, `stop`, `restart`, `migrate`, `restore`, `configure`, `bump`, …)."
 )]
 pub struct UpdateArgs {
@@ -165,7 +165,7 @@ pub struct UpdateArgs {
     pub caller: Option<crate::CallerIdentity>,
 }
 
-#[derive::orca_struct(snake, description = "Args for [`Verb::Delete`].")]
+#[derive::orca_struct(verbatim, description = "Args for [`Verb::Delete`].")]
 pub struct DeleteArgs {
     pub id: UnitId,
     #[orca(
@@ -177,7 +177,7 @@ pub struct DeleteArgs {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "Args for [`Verb::Upsert`] — set an item by key, create-or-replace. `id` is the natural key of the item; `action` names the upsert variant when a kind supports more than one (`set`, …); `payload` is schema-validated JSON for the new/replacement state. Unlike [`Verb::Create`]/[`Verb::Update`], an upsert succeeds whether or not the item already exists."
 )]
 pub struct UpsertArgs {
@@ -219,7 +219,7 @@ pub enum VerbArgs {
 
 #[derive::orca_struct(
     eq,
-    snake,
+    verbatim,
     description = "One contributing source of a (possibly deduplicated) unit — the manager that reported it and the locality of the path it was reached over. A unit seen by several managers (e.g. every node of a PVE cluster, or both a container runtime and its orchestrator) collapses to one [`ItemOutcome`] carrying every source, so nothing is lost and the router can later pick the cheapest path."
 )]
 pub struct UnitSource {
@@ -264,7 +264,7 @@ pub fn cheapest_source(
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "A single item returned by [`Verb::Detail`] or a [`Verb::Create`]/[`Verb::Update`] that produces one resource. `payload` is schema-validated JSON from the plugin."
 )]
 pub struct ItemOutcome {
@@ -414,7 +414,7 @@ pub fn group_by_datacenter(items: Vec<ItemOutcome>) -> Vec<(Option<String>, Vec<
 
 #[derive::orca_struct(
     default,
-    snake,
+    verbatim,
     description = "A collection returned by [`Verb::List`]."
 )]
 pub struct ItemsOutcome {
@@ -428,7 +428,7 @@ pub struct ItemsOutcome {
 
 #[derive::orca_struct(
     default,
-    snake,
+    verbatim,
     description = "Result of a mutating verb that doesn't return a resource ([`Verb::Update`] start/stop/restart/…, [`Verb::Delete`])."
 )]
 pub struct ActionOutcome {
@@ -476,7 +476,7 @@ pub const ACTION_SET_RESOURCES: &str = "set_resources";
     copy,
     eq,
     default,
-    snake,
+    verbatim,
     description = "Typed payload for [`ACTION_SET_RESOURCES`] — grow or adjust a managed unit's compute resources. Every field is optional; only the present ones are applied. The runtime provider validates each against host capacity before applying and may clamp rather than fail (see [`SetResourcesResult::clamped`])."
 )]
 pub struct SetResourcesPayload {
@@ -501,7 +501,7 @@ pub struct SetResourcesPayload {
     copy,
     eq,
     default,
-    snake,
+    verbatim,
     description = "Typed response for [`ACTION_SET_RESOURCES`]: the values in effect after applying, so a caller can confirm what actually changed — a provider may clamp a request down to host limits rather than fail it."
 )]
 pub struct SetResourcesResult {
@@ -625,7 +625,7 @@ impl KindDeclaration {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "One unit/resource currently exposed by a provider (for enumerable things). Non-enumerable surfaces (pure query-based) return no descriptors and are reached only via [`Verb::List`] / [`Verb::Create`]."
 )]
 pub struct UnitDescriptor {

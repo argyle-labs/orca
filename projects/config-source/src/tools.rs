@@ -11,7 +11,7 @@ use crate::signers::{self, SignerBinding};
 use crate::store::{self, ObjectSource, SourceEvent};
 use crate::sync::{self, Sync, SyncReport};
 
-#[derive::orca_struct(args, copy, snake)]
+#[derive::orca_struct(args, copy, verbatim)]
 pub struct SourceArgs {}
 
 #[derive::snake_aliases]
@@ -61,7 +61,7 @@ pub struct PullOutput {
     pub head: String,
 }
 
-#[derive::orca_struct(args, snake)]
+#[derive::orca_struct(args, verbatim)]
 pub struct ApplyArgs {
     #[arg(long)]
     #[orca(
@@ -70,7 +70,7 @@ pub struct ApplyArgs {
     pub commit: Option<String>,
 }
 
-#[derive::orca_struct(args, copy, snake)]
+#[derive::orca_struct(args, copy, verbatim)]
 pub struct EventListArgs {
     #[arg(long)]
     #[orca(description = "Most events to return, newest first. Default 100, max 1000.")]
@@ -91,7 +91,7 @@ pub struct ObjectListOutput {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     no_clone,
     description = "The run's report, or under `dryRun` the plan `plan.apply` runs by `planId`."
 )]
@@ -122,7 +122,7 @@ pub struct SignerUpsertArgs {
     pub user_id: utils::id::Id,
 }
 
-#[derive::orca_struct(args, snake)]
+#[derive::orca_struct(args, verbatim)]
 pub struct SignerDeleteArgs {
     #[arg(long)]
     #[orca(description = "The principal to unbind.")]

@@ -74,7 +74,7 @@ pub fn runtime_str(r: Runtime) -> String {
 #[derive::camel_aliases]
 #[derive::orca_struct(
     default,
-    snake,
+    verbatim,
     description = "A backup artifact produced by [`ServiceBackend::backup`], restorable via [`ServiceBackend::restore`]. The path is on the deploy target's filesystem."
 )]
 pub struct BackupArtifact {
@@ -91,7 +91,7 @@ pub struct BackupArtifact {
 
 #[derive::orca_struct(
     default,
-    snake,
+    verbatim,
     description = "Health/diagnostics result of [`ServiceBackend::status`].\n\nThis is how a plugin exposes ALL of its information through the single `service.*` surface (and therefore to the orca MCP) — no per-plugin tools. `healthy`/`detail` are the uniform summary every backend reports; `info` carries arbitrary, plugin-specific structured data (a jellyfin plugin puts its libraries + transcode health here, a homeassistant plugin its entities, an arr plugin its indexers/health) so rich reads survive the API-surface limit by riding the one generic verb instead of a bespoke tool."
 )]
 pub struct ServiceStatus {

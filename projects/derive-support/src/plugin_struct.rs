@@ -13,7 +13,7 @@ pub enum OrcaStructFlag {
     Hash,
     Copy,
     Default,
-    Snake,
+    Verbatim,
     NoClone,
     NoDebug,
 }
@@ -25,7 +25,7 @@ pub struct PluginStructAttr {
     pub crate_path: Option<syn::Path>,
 }
 
-const FLAGS: &str = "args|output|no_default|eq|hash|copy|default|snake|no_clone|no_debug";
+const FLAGS: &str = "args|output|no_default|eq|hash|copy|default|verbatim|no_clone|no_debug";
 
 impl PluginStructAttr {
     #[must_use]
@@ -41,7 +41,7 @@ impl PluginStructAttr {
             "hash" => OrcaStructFlag::Hash,
             "copy" => OrcaStructFlag::Copy,
             "default" => OrcaStructFlag::Default,
-            "snake" => OrcaStructFlag::Snake,
+            "verbatim" => OrcaStructFlag::Verbatim,
             "no_clone" => OrcaStructFlag::NoClone,
             "no_debug" => OrcaStructFlag::NoDebug,
             "output" => return Ok(()),
@@ -124,7 +124,7 @@ fn map_plugin_meta(m: &Meta) -> syn::Result<TokenStream2> {
                 other => {
                     return Err(syn::Error::new_spanned(
                         p,
-                        format!("unknown #[plugin(...)] flag '{other}'"),
+                        format!("unknown #[orca(...)] flag '{other}'"),
                     ));
                 }
             })
@@ -148,43 +148,21 @@ fn map_plugin_meta(m: &Meta) -> syn::Result<TokenStream2> {
                 other => {
                     return Err(syn::Error::new_spanned(
                         &nv.path,
-                        format!("unknown #[plugin(...)] key '{other}'"),
+                        format!("unknown #[orca(...)] key '{other}'"),
                     ));
                 }
             })
         }
         Meta::List(l) => Err(syn::Error::new_spanned(
             l,
-            "nested #[plugin(...)] lists are not supported",
+            "nested #[orca(...)] lists are not supported",
         )),
     }
 }
 
 #[must_use]
 pub fn is_orca_field_attr(a: &Attribute) -> bool {
-    a.path().is_ident("orca") || a.path().is_ident("plugin")
-}
-
-#[must_use]
-pub fn deprecated_plugin_attr_span(item: &DeriveInput) -> Option<proc_macro2::Span> {
-    use syn::spanned::Spanned;
-    fn scan(attrs: &[Attribute]) -> Option<proc_macro2::Span> {
-        attrs
-            .iter()
-            .find(|a| a.path().is_ident("plugin"))
-            .map(Spanned::span)
-    }
-    if let Some(s) = scan(&item.attrs) {
-        return Some(s);
-    }
-    match &item.data {
-        Data::Struct(s) => s.fields.iter().find_map(|f| scan(&f.attrs)),
-        Data::Enum(e) => e
-            .variants
-            .iter()
-            .find_map(|v| scan(&v.attrs).or_else(|| v.fields.iter().find_map(|f| scan(&f.attrs)))),
-        Data::Union(u) => u.fields.named.iter().find_map(|f| scan(&f.attrs)),
-    }
+    a.path().is_ident("orca")
 }
 
 #[derive(Clone, Copy)]
@@ -350,12 +328,6 @@ fn dependency_path(attr: &PluginStructAttr, dependency: &str) -> DependencyPath 
 
 #[must_use]
 pub fn expand(attr: &PluginStructAttr, mut item: DeriveInput) -> TokenStream2 {
-    let plugin_attr_shim = deprecated_plugin_attr_span(&item).map(|span| {
-        crate::deprecation_shim(
-            span,
-            "the `#[plugin(...)]` field attribute is deprecated — rename it to `#[orca(...)]` as soon as possible as this will go away in a near-term release.",
-        )
-    });
     let args = attr.has(OrcaStructFlag::Args);
     if let Err(e) = translate_item(&mut item, args) {
         return e.to_compile_error();
@@ -364,7 +336,7 @@ pub fn expand(attr: &PluginStructAttr, mut item: DeriveInput) -> TokenStream2 {
         item.attrs
             .push(parse_quote! { #[schemars(description = #d)] });
     }
-    if !attr.has(OrcaStructFlag::Snake) && !item.attrs.iter().any(names_rename_all) {
+    if !attr.has(OrcaStructFlag::Verbatim) && !item.attrs.iter().any(names_rename_all) {
         item.attrs
             .push(parse_quote! { #[serde(rename_all = "camelCase")] });
     }
@@ -425,7 +397,6 @@ pub fn expand(attr: &PluginStructAttr, mut item: DeriveInput) -> TokenStream2 {
         #serde_crate
         #schemars_crate
         #item
-        #plugin_attr_shim
     }
 }
 
@@ -536,27 +507,6 @@ mod tests {
     }
 
     #[test]
-    fn deprecated_plugin_field_attr_maps_to_serde_and_flags_deprecation() {
-        let out = expand_str(
-            &PluginStructAttr::default(),
-            quote! {
-                #[serde(rename_all = "camelCase")]
-                pub struct LegacyAliasArgs {
-                    #[plugin(rename = "renamedField")]
-                    pub some_field: String,
-                }
-            },
-        );
-        assert!(out.contains("serde (rename = \"renamedField\")"), "{out}");
-        assert!(!out.contains("# [plugin"), "{out}");
-        assert!(out.contains("OrcaDeprecatedNaming"), "{out}");
-        assert!(
-            out.contains("`#[plugin(...)]` field attribute is deprecated"),
-            "{out}"
-        );
-    }
-
-    #[test]
     fn description_without_args_flavor_is_schema_only() {
         let out = expand_str(
             &PluginStructAttr::default(),
@@ -619,12 +569,12 @@ mod tests {
     }
 
     #[test]
-    fn snake_and_explicit_rename_all_skip_the_camel_case_default() {
-        let snake = expand_str(
-            &with(&[OrcaStructFlag::Snake]),
+    fn verbatim_and_explicit_rename_all_skip_the_camel_case_default() {
+        let verbatim = expand_str(
+            &with(&[OrcaStructFlag::Verbatim]),
             quote! { pub struct A { pub x: u32 } },
         );
-        assert!(!snake.contains("rename_all"), "{snake}");
+        assert!(!verbatim.contains("rename_all"), "{verbatim}");
         let explicit = expand_str(
             &PluginStructAttr::default(),
             quote! {
@@ -636,6 +586,22 @@ mod tests {
         assert!(
             explicit.contains("rename_all = \"snake_case\""),
             "{explicit}"
+        );
+    }
+
+    #[test]
+    fn rename_all_fields_alone_keeps_the_camel_case_variant_default() {
+        let out = expand_str(
+            &PluginStructAttr::default(),
+            quote! {
+                #[serde(rename_all_fields = "camelCase")]
+                pub enum E { SomeVariant { some_field: u32 } }
+            },
+        );
+        assert!(out.contains("serde (rename_all = \"camelCase\")"), "{out}");
+        assert!(
+            out.contains("serde (rename_all_fields = \"camelCase\")"),
+            "{out}"
         );
     }
 

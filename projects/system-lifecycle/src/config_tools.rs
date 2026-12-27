@@ -13,7 +13,7 @@ pub struct ConfigRowOut {
     pub updated_by: String,
 }
 
-#[derive::orca_struct(args, snake, no_clone)]
+#[derive::orca_struct(args, verbatim, no_clone)]
 pub struct ConfigListArgs {
     #[arg(long)]
     #[orca(description = "Filter by noun (service, schedule, backup_job, nfs_watch, …).")]
@@ -44,7 +44,7 @@ pub struct ConfigListOutput {
     pub total: Option<u64>,
 }
 
-#[derive::orca_struct(args, snake, no_clone, no_default)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct ConfigGetArgs {
     #[orca(description = "Row noun (service, schedule, backup_job, …).")]
     #[arg(help = "Row noun (service, schedule, backup_job, …)")]
@@ -63,7 +63,7 @@ pub struct ConfigGetOutput {
     pub csp_restart_pending: Option<bool>,
 }
 
-#[derive::orca_struct(args, snake, no_clone, no_default)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct ConfigSetArgs {
     pub noun: String,
     pub name: String,
@@ -80,13 +80,13 @@ pub struct ConfigSetArgs {
     pub host: Option<String>,
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct ConfigSetOutput {
     pub row: ConfigRowOut,
     pub created: bool,
 }
 
-#[derive::orca_struct(args, snake, no_clone, no_default)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct ConfigDeleteArgs {
     pub noun: String,
     pub name: String,
@@ -96,7 +96,7 @@ pub struct ConfigDeleteArgs {
     pub host: Option<String>,
 }
 
-#[derive::orca_struct(copy, snake)]
+#[derive::orca_struct(copy, verbatim)]
 pub struct ConfigDeleteOutput {
     pub removed: bool,
 }

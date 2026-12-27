@@ -42,7 +42,7 @@ pub struct NamespaceListReport {
     pub total: Option<u64>,
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct NamespaceMutationResult {
     pub id: String,
     pub name: String,
@@ -84,7 +84,7 @@ pub struct NamespaceListArgs {
     pub cursor: Option<String>,
 }
 
-#[derive::orca_struct(args, snake, no_clone, no_default)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct NamespaceShowArgs {
     #[orca(
         optional,
@@ -94,14 +94,14 @@ pub struct NamespaceShowArgs {
     pub spec: Option<String>,
 }
 
-#[derive::orca_struct(args, snake, no_clone, no_default)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct NamespaceCreateArgs {
     pub name: String,
     #[orca(optional)]
     pub description: Option<String>,
 }
 
-#[derive::orca_struct(args, snake, no_clone, no_default)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct NamespaceSpecArgs {
     #[orca(description = "Namespace id or name.")]
     #[arg(help = "Namespace id or name")]
@@ -123,7 +123,7 @@ pub struct NamespaceAccessListArgs {
     pub cursor: Option<String>,
 }
 
-#[derive::orca_struct(args, snake, no_clone, no_default)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct NamespaceShareArgs {
     pub spec: String,
     pub user: String,
@@ -132,7 +132,7 @@ pub struct NamespaceShareArgs {
     pub role: String,
 }
 
-#[derive::orca_struct(args, snake, no_clone, no_default)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct NamespaceUnshareArgs {
     pub spec: String,
     pub user: String,

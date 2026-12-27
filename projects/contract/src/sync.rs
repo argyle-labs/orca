@@ -4,37 +4,37 @@ use anyhow::Result;
 
 use crate::BoxFuture;
 
-#[derive::orca_struct(eq, snake)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct SyncTargetSpec {
     pub source: String,
     pub target: String,
     pub method: String,
 }
 
-#[derive::orca_struct(default, snake)]
+#[derive::orca_struct(default, verbatim)]
 pub struct SyncReconcileArgs {
     pub targets: Vec<SyncTargetSpec>,
 }
 
-#[derive::orca_struct(default, snake)]
+#[derive::orca_struct(default, verbatim)]
 pub struct SyncReconcileOutcome {
     pub applied: Vec<SyncTargetSpec>,
     pub errors: Vec<SyncTargetError>,
 }
 
-#[derive::orca_struct(eq, snake)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct SyncTargetError {
     pub target: SyncTargetSpec,
     pub message: String,
 }
 
-#[derive::orca_struct(default, snake)]
+#[derive::orca_struct(default, verbatim)]
 pub struct SyncStatusArgs {
     #[orca(optional, description = "`None` matches every target, not none.")]
     pub source: Option<String>,
 }
 
-#[derive::orca_struct(snake)]
+#[derive::orca_struct(verbatim)]
 pub struct SyncTargetHealth {
     pub target: SyncTargetSpec,
     pub healthy: bool,
@@ -46,13 +46,13 @@ pub struct SyncTargetHealth {
     pub errors: Vec<String>,
 }
 
-#[derive::orca_struct(default, snake)]
+#[derive::orca_struct(default, verbatim)]
 pub struct SyncStatusOutcome {
     pub health: Vec<SyncTargetHealth>,
     pub errors: Vec<SyncProviderError>,
 }
 
-#[derive::orca_struct(eq, snake)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct SyncProviderError {
     pub provider: String,
     pub message: String,

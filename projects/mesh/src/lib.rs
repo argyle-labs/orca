@@ -20,7 +20,7 @@ pub(crate) fn labeled(mut route: Route) -> Route {
 
 #[derive::orca_struct(
     copy,
-    snake,
+    verbatim,
     description = "Every member is mutually secure. Daemons that predate membership-as-trust still require both keys on a joined roster row, so `system.list` emits them only while the mesh still accepts unbound envelopes from such daemons (see [`trust_registry::require_bound`])."
 )]
 pub struct MemberTrustWire {
@@ -38,7 +38,7 @@ impl Default for MemberTrustWire {
 }
 
 #[derive::camel_aliases]
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct MeshPeerDto {
     #[orca(
         rename = "id",
@@ -256,7 +256,7 @@ pub struct MeshListArgs {
 }
 
 #[derive::camel_aliases]
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct MeshListOutput {
     pub members: Vec<MeshMember>,
     #[orca(
@@ -274,7 +274,7 @@ pub struct MeshListOutput {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     no_clone,
     description = "Shape returned by `system.list`. Defaults to the thin paged roster ([`MeshListOutput`]); the `snapshot`/`instances` flags fold the former `system.list --snapshot` / `system.list --instances` rollups into this one verb. Untagged so the default roster shape stays wire-identical for existing consumers (roster-sync deserializes [`MeshListOutput`] directly)."
 )]
@@ -286,7 +286,7 @@ pub enum MeshListResult {
 }
 
 #[derive::camel_aliases]
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct MeshCandidate {
     pub pubkey_fp: String,
     #[orca(
@@ -302,7 +302,7 @@ pub struct MeshCandidate {
 }
 
 #[derive::camel_aliases]
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct MeshStaleRow {
     pub id: String,
     pub peer_id: String,
@@ -316,7 +316,7 @@ pub struct MeshStaleRow {
 }
 
 #[derive::camel_aliases]
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct MeshInboundOffer {
     pub offer_id: String,
     pub peer_hostname: String,
@@ -332,7 +332,7 @@ pub struct MeshInboundOffer {
 }
 
 #[derive::camel_aliases]
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct MeshSnapshotOutput {
     #[orca(description = "Same shape as `system.list.members` — the UI reuses the existing type.")]
     pub members: Vec<MeshMember>,
@@ -700,7 +700,7 @@ fn match_clusters(
 }
 
 #[derive::camel_aliases]
-#[derive::orca_struct(snake)]
+#[derive::orca_struct(verbatim)]
 pub struct MeshInstanceAddress {
     pub kind: String,
     pub kind_label: String,
@@ -725,7 +725,7 @@ pub enum SystemState {
 
 #[derive::camel_aliases]
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "Fully-shaped instance row the frontend systems UI renders directly, in the same camelCase wire form as the rest of the surface so the typed SDK from regen flows through unchanged."
 )]
 pub struct MeshInstance {
@@ -815,7 +815,7 @@ pub struct MeshInstance {
 }
 
 #[derive::camel_aliases]
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct MeshInstancesOutput {
     pub members: Vec<MeshInstance>,
     pub candidates: Vec<MeshCandidate>,
@@ -1051,7 +1051,7 @@ pub struct MeshCreateArgs {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     no_clone,
     description = "Tagged result of `system.join`: `join`/`accept` return the membership accept payload; `offer` returns the minted pairing code."
 )]
@@ -1072,7 +1072,7 @@ pub struct MeshAcceptOutput {
     pub secure: bool,
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct MeshSyncOutput {
     pub peers: Vec<PeerSyncReport>,
 }
@@ -1093,7 +1093,7 @@ pub struct MeshPingOutput {
 }
 
 #[derive::camel_aliases]
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct MeshDiscoveryRowDto {
     pub pubkey_fp: String,
     #[orca(
@@ -1121,12 +1121,12 @@ pub struct MeshDiscoveryRowDto {
     pub last_seen_at: i64,
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 #[orca(transparent)]
 pub struct MeshDiscoveryListOutput(pub Vec<MeshDiscoveryRowDto>);
 
 #[derive::camel_aliases]
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct MeshPendingOfferDto {
     pub offer_id: String,
     pub direction: String,
@@ -1143,7 +1143,7 @@ pub struct MeshPendingOfferDto {
     pub created_at: i64,
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 #[orca(transparent)]
 pub struct MeshPendingListOutput(pub Vec<MeshPendingOfferDto>);
 
@@ -1228,7 +1228,7 @@ pub struct MeshDeleteArgs {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     no_clone,
     description = "Tagged result of `system.mesh.delete`."
 )]
@@ -1263,7 +1263,7 @@ pub struct MeshLeaveSelfOutput {
 }
 
 #[derive::camel_aliases]
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct MeshRecoverOutput {
     pub peer_id: String,
     #[orca(
@@ -1369,7 +1369,7 @@ pub struct MeshTierArgs {
 
 #[derive::orca_struct(
     copy,
-    snake,
+    verbatim,
     description = "Tagged result of `system.mesh.tier.update`, one variant per action."
 )]
 #[orca(untagged)]
@@ -1428,7 +1428,7 @@ pub struct PromotionGrant {
 #[derive::camel_aliases]
 #[derive::orca_struct(
     copy,
-    snake,
+    verbatim,
     description = "Result of `system.mesh.update action=settings`."
 )]
 pub struct MeshSettingsOutput {
@@ -1436,7 +1436,7 @@ pub struct MeshSettingsOutput {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     no_clone,
     description = "Tagged result of `system.mesh.update`, one variant per action."
 )]
@@ -1453,7 +1453,7 @@ pub enum MeshUpdateOutput {
 }
 
 #[derive::camel_aliases]
-#[derive::orca_struct(copy, snake)]
+#[derive::orca_struct(copy, verbatim)]
 pub struct MeshRequireBoundOutput {
     pub require_bound: bool,
 }
@@ -2158,7 +2158,7 @@ async fn mesh_delete(args: MeshDeleteArgs, _ctx: &contract::ToolCtx) -> Result<M
 }
 
 #[cfg(test)]
-#[derive::orca_struct(args, copy, snake)]
+#[derive::orca_struct(args, copy, verbatim)]
 pub struct GateProbeArgs {}
 
 #[cfg(test)]
@@ -2176,7 +2176,7 @@ async fn gate_probe(_args: GateProbeArgs, _ctx: &contract::ToolCtx) -> Result<()
 }
 
 #[cfg(test)]
-#[derive::orca_struct(args, copy, snake)]
+#[derive::orca_struct(args, copy, verbatim)]
 pub struct UpdateRoleProbeArgs {}
 
 #[cfg(test)]

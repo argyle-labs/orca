@@ -5,7 +5,7 @@ use utils::hash;
 
 const ANTHROPIC_KEY: &str = "anthropic_api_key";
 
-#[derive::orca_struct(snake)]
+#[derive::orca_struct(verbatim)]
 pub struct AuthProviderStatus {
     #[orca(description = "\"anthropic\" | \"github\" | \"atlassian\"")]
     pub provider: String,
@@ -18,28 +18,28 @@ pub struct AuthProviderStatus {
     pub identity: Option<String>,
 }
 
-#[derive::orca_struct(snake)]
+#[derive::orca_struct(verbatim)]
 pub struct AuthStatusReport {
     pub providers: Vec<AuthProviderStatus>,
 }
 
-#[derive::orca_struct(args, copy, snake, no_default)]
+#[derive::orca_struct(args, copy, verbatim, no_default)]
 pub struct AuthStatusArgs {}
 
-#[derive::orca_struct(args, snake, no_clone, no_default)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct AuthLogoutArgs {
     #[orca(description = "\"anthropic\" | \"github\" | \"atlassian\"")]
     #[arg(help = "\"anthropic\" | \"github\" | \"atlassian\"")]
     pub provider: String,
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct AuthLogoutOutput {
     pub provider: String,
     pub removed: bool,
 }
 
-#[derive::orca_struct(args, snake, no_clone, no_debug, no_default)]
+#[derive::orca_struct(args, verbatim, no_clone, no_debug, no_default)]
 pub struct AuthLoginArgs {
     #[orca(description = "\"anthropic\" | \"github\" | \"atlassian\"")]
     #[arg(help = "\"anthropic\" | \"github\" | \"atlassian\"")]
@@ -62,7 +62,7 @@ impl std::fmt::Debug for AuthLoginArgs {
     }
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct AuthLoginOutput {
     pub provider: String,
     pub stored: bool,
@@ -228,7 +228,7 @@ pub struct TokenCreateArgs {
     pub can_mutate: bool,
 }
 
-#[derive::orca_struct(snake, no_clone, no_debug)]
+#[derive::orca_struct(verbatim, no_clone, no_debug)]
 pub struct TokenCreateOutput {
     pub id: String,
     pub name: String,
@@ -275,12 +275,12 @@ pub struct TokenListOutput {
     pub total: Option<u64>,
 }
 
-#[derive::orca_struct(args, snake, no_clone, no_default)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct TokenRevokeArgs {
     pub id: utils::id::Id,
 }
 
-#[derive::orca_struct(copy, snake)]
+#[derive::orca_struct(copy, verbatim)]
 pub struct TokenRevokeOutput {
     pub revoked: bool,
 }
@@ -417,7 +417,7 @@ fn auth_token_delete(
 
 pub const CLI_SESSION_TTL_SECS: u64 = 24 * 60 * 60;
 
-#[derive::orca_struct(args, snake, no_clone, no_debug, no_default)]
+#[derive::orca_struct(args, verbatim, no_clone, no_debug, no_default)]
 pub struct LoginArgs {
     #[orca(
         optional,
@@ -670,10 +670,10 @@ async fn browser_login_flow(daemon: &tool_registry::cli::DaemonEndpoint) -> anyh
     }
 }
 
-#[derive::orca_struct(args, copy, snake, no_default)]
+#[derive::orca_struct(args, copy, verbatim, no_default)]
 pub struct LogoutArgs {}
 
-#[derive::orca_struct(copy, snake)]
+#[derive::orca_struct(copy, verbatim)]
 pub struct LogoutOutput {
     pub revoked: bool,
 }

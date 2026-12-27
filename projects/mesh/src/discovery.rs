@@ -18,7 +18,7 @@ const REFRESH_EVERY: Duration = Duration::from_mins(1);
 pub const MAX_STATEMENT_AGE_SECS: i64 = 600;
 pub const MAX_FUTURE_SKEW_SECS: i64 = 60;
 
-#[derive::orca_struct(eq, snake)]
+#[derive::orca_struct(eq, verbatim)]
 #[derive(utoipa::ToSchema)]
 pub struct MeshIdentity {
     pub mesh_id: String,
@@ -27,7 +27,7 @@ pub struct MeshIdentity {
     pub mesh_name: Option<String>,
 }
 
-#[derive::orca_struct(eq, snake)]
+#[derive::orca_struct(eq, verbatim)]
 #[derive(utoipa::ToSchema)]
 pub struct DiscoveryFacts {
     pub txtvers: u8,
@@ -57,7 +57,7 @@ pub enum EndpointKind {
     Ip,
 }
 
-#[derive::orca_struct(eq, snake)]
+#[derive::orca_struct(eq, verbatim)]
 #[derive(utoipa::ToSchema)]
 pub struct ReachableEndpoint {
     pub kind: EndpointKind,
@@ -916,7 +916,7 @@ pub fn neighbours(
     })
 }
 
-#[derive::orca_struct(args, copy, snake)]
+#[derive::orca_struct(args, copy, verbatim)]
 pub struct NeighbourListArgs {}
 
 #[orca_tool(

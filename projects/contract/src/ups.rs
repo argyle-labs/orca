@@ -7,7 +7,10 @@ use serde::Deserialize;
 
 use crate::BoxFuture;
 
-#[derive::orca_struct(snake, description = "Live state of one UPS, as read from a provider.")]
+#[derive::orca_struct(
+    verbatim,
+    description = "Live state of one UPS, as read from a provider."
+)]
 pub struct UpsState {
     #[orca(
         description = "Provider that reported this UPS (registry key, e.g. `\"nut\"` / `\"unraid\"`)."
@@ -52,7 +55,7 @@ pub struct UpsState {
 
 #[derive::orca_struct(
     default,
-    snake,
+    verbatim,
     description = "Power/shutdown configuration of one UPS. A superset covering both NUT (`upsmon`) and Unraid apcupsd (`configureUps`) knobs; a provider fills the fields it supports and ignores the rest."
 )]
 pub struct UpsConfig {
@@ -85,7 +88,7 @@ pub struct UpsConfig {
     pub shutdown_cmd: Option<String>,
 }
 
-#[derive::orca_struct(snake, description = "Result of a [`UpsProvider::config_set`].")]
+#[derive::orca_struct(verbatim, description = "Result of a [`UpsProvider::config_set`].")]
 pub struct UpsConfigOutcome {
     #[orca(description = "UPS id the config was applied to.")]
     pub id: String,
@@ -104,7 +107,7 @@ pub struct UpsConfigOutcome {
 
 #[derive::orca_struct(
     default,
-    snake,
+    verbatim,
     description = "Filter for a `state` / `config_get` fan-out. Empty = every provider + UPS."
 )]
 pub struct UpsQueryArgs {
@@ -121,7 +124,7 @@ pub struct UpsQueryArgs {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "Arguments to apply a UPS config, routed to the named provider."
 )]
 pub struct UpsConfigSetArgs {

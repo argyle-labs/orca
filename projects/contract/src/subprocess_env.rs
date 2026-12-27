@@ -6,7 +6,7 @@ use anyhow::Result;
 
 #[derive::orca_struct(
     eq,
-    snake,
+    verbatim,
     description = "One environment variable a provider exposes to spawned subprocesses."
 )]
 pub struct EnvVar {

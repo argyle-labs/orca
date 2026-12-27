@@ -1210,7 +1210,7 @@ mod tests {
     use std::sync::Arc;
     use tool_registry::ToolWrapper;
 
-    #[derive::orca_struct(snake, no_clone, no_debug)]
+    #[derive::orca_struct(verbatim, no_clone, no_debug)]
     struct EchoArgs {
         message: String,
     }
@@ -1235,7 +1235,7 @@ mod tests {
 
     use tool_registry::test_ctx as make_ctx;
 
-    #[derive::orca_struct(snake, no_clone, no_debug)]
+    #[derive::orca_struct(verbatim, no_clone, no_debug)]
     struct AddArgs {
         a: i64,
         b: i64,

@@ -15,7 +15,7 @@ pub enum TemplateLayer {
     Unknown,
 }
 
-#[derive::orca_struct(eq, snake)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct TemplateKindDecl {
     pub kind: String,
     #[orca(default)]
@@ -28,7 +28,7 @@ pub struct TemplateKindDecl {
     pub runtimes: Vec<String>,
 }
 
-#[derive::orca_struct(eq, snake)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct TargetDescriptor {
     pub id: String,
     pub runtime: String,
@@ -36,7 +36,7 @@ pub struct TargetDescriptor {
     pub host_id: Option<String>,
 }
 
-#[derive::orca_struct(eq, snake)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct TemplateRef {
     pub name: String,
     pub version: String,
@@ -44,13 +44,13 @@ pub struct TemplateRef {
 
 pub use utils::secret::SecretRef;
 
-#[derive::orca_struct(eq, snake)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct CredentialSlotRef {
     pub slot: String,
     pub secret_ref: SecretRef,
 }
 
-#[derive::orca_struct(eq, snake)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct RenderRequest {
     pub template: TemplateRef,
     pub template_body: JsonRpcValue,
@@ -63,7 +63,7 @@ pub struct RenderRequest {
     pub instance_id: String,
 }
 
-#[derive::orca_struct(eq, snake)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct PlanStep {
     pub action: String,
     pub target: String,
@@ -71,14 +71,14 @@ pub struct PlanStep {
     pub detail: JsonRpcValue,
 }
 
-#[derive::orca_struct(eq, snake)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct RenderedPayload {
     pub native: JsonRpcValue,
     #[orca(default)]
     pub plan: Vec<PlanStep>,
 }
 
-#[derive::orca_struct(eq, snake)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct ApplyRequest {
     pub template: TemplateRef,
     pub rendered: RenderedPayload,
@@ -91,27 +91,27 @@ pub struct ApplyRequest {
     pub dry_run: bool,
 }
 
-#[derive::orca_struct(eq, snake)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct ApplyOutcome {
     pub executed: bool,
     #[orca(default)]
     pub detail: JsonRpcValue,
 }
 
-#[derive::orca_struct(eq, snake)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct StatusRequest {
     pub instance_id: String,
     pub target: TargetDescriptor,
 }
 
-#[derive::orca_struct(eq, snake)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct StatusOutcome {
     pub healthy: bool,
     #[orca(default)]
     pub detail: JsonRpcValue,
 }
 
-#[derive::orca_struct(eq, snake)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct DestroyRequest {
     pub instance_id: String,
     pub target: TargetDescriptor,

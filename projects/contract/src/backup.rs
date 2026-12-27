@@ -24,7 +24,7 @@ pub enum BackupStrategy {
 
 #[derive::orca_struct(
     eq,
-    snake,
+    verbatim,
     description = "A unit kind's declaration of its minimal, restore-sufficient state.\n\nThe generalization of the `service` crate's `ServiceBackend::data_paths()` from the service domain to every managed unit."
 )]
 pub struct BackupSpec {
@@ -107,7 +107,7 @@ pub const ONE_GIB: u64 = 1_073_741_824;
     copy,
     eq,
     hash,
-    snake,
+    verbatim,
     description = "How many backups to keep, mirroring the PBS / vzdump `prune-backups` model plus a total-size cap. Every field is independent; `None` means \"unbounded on this axis\". The count axes keep the newest that satisfy each; `max_total_bytes` then prunes oldest-first until the collection fits. At least one bound should be set or backups grow forever."
 )]
 pub struct Retention {
@@ -274,7 +274,7 @@ pub fn resolve_schedule(
 
 #[derive::orca_struct(
     eq,
-    snake,
+    verbatim,
     description = "A unit's complete backup policy, stored in the unit's metadata: whether backups are active, pre-mutation gating, an optional method hint, the schedule timezone, and the list of targets backups fan out to. Each target binding carries its own schedule/retention; resolution falls back to the storage default then the built-in default ([`resolve_retention`] / [`resolve_schedule`]). Deliberately a struct (not an enum) so the settings can grow additively without breaking callers."
 )]
 pub struct BackupPolicy {
@@ -320,7 +320,7 @@ impl Default for BackupPolicy {
 
 #[derive::orca_struct(
     eq,
-    snake,
+    verbatim,
     description = "A stable reference to a produced backup, used to restore.\n\nDeliberately lighter than the `service` crate's `BackupArtifact` so this crate stays free of backup-machinery deps; the two are reconciled when backup/restore are folded onto the managed-unit surface (RFC increment 1b)."
 )]
 pub struct BackupRef {
@@ -456,7 +456,7 @@ impl BackupSelector {
 
 #[derive::orca_struct(
     eq,
-    snake,
+    verbatim,
     description = "Payload for a `Update { action: \"restore\" }` on a managed unit."
 )]
 pub struct RestorePayload {
@@ -619,7 +619,7 @@ impl Placement {
 
 #[derive::orca_struct(
     default,
-    snake,
+    verbatim,
     description = "Provider-supplied metadata about a completed backup, folded into the [`BackupRecord`] the store writes.\n\nLives in `contract` (not the `system` daemon crate) so an out-of-process backup-KIND plugin can name and return it across the JSON-proxy boundary — a plugin cannot depend on `system`."
 )]
 pub struct BackupOutcome {

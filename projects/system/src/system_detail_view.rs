@@ -5,7 +5,7 @@ pub(crate) const DEFAULT_POINTS: usize = 720;
 
 const GAP_THRESHOLD_SECS: i64 = 8;
 
-#[derive::orca_struct(copy, snake)]
+#[derive::orca_struct(copy, verbatim)]
 pub struct ChartPoint {
     pub x: f32,
     pub y: f32,
@@ -34,7 +34,7 @@ pub struct ChartSeries {
     pub last_value: Option<f32>,
 }
 
-#[derive::orca_struct(snake)]
+#[derive::orca_struct(verbatim)]
 pub struct GpuSeries {
     pub name: String,
     pub utilization: ChartSeries,

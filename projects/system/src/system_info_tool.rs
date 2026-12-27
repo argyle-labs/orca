@@ -4,7 +4,7 @@ use crate::system_info_types::SystemInfoReport;
 use derive_tool::orca_tool;
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "Fat host snapshot plus optional SVG-projected metric charts. The report carries the full hardware/process/interface/GPU/history detail; `charts` is filled only when the caller supplies both chart dimensions (native/UI clients) — CLI/automation callers omit them and read the raw `history` ring on the report or the cursor-paginated `system.history`."
 )]
 pub struct SystemInfoDetailOutput {

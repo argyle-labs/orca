@@ -83,7 +83,7 @@ pub enum ConsumerProbe {
 
 #[derive::orca_struct(
     default,
-    snake,
+    verbatim,
     description = "Structured outcome of a consumer sweep: consumers are categorized so the caller can log and continue. Carries serde + schema derives so a backend can either fold it into the wire `RecoverOutcome`'s `Vec<String>` fields (smb) or nest it directly in its own serialized result type (nfs's `RecoverResult`). (`#[orca_struct]` cannot be used here — it expands to self-referential `plugin_toolkit::` paths that don't resolve inside the toolkit crate — so the derives are spelled out as the sibling `storage` types do.)"
 )]
 pub struct ConsumerRecoverResult {

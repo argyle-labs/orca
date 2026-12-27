@@ -7,7 +7,7 @@ use syn::{
 
 #[must_use]
 pub fn expand(item: DeriveInput) -> TokenStream2 {
-    let plugin_attr_shim = crate::plugin_struct::deprecated_plugin_attr_span(&item).map(|span| {
+    let plugin_attr_shim = deprecated_plugin_attr_span(&item).map(|span| {
         crate::deprecation_shim(
             span,
             "the `#[plugin(...)]` variant attribute is deprecated — rename it to `#[orca(...)]` as soon as possible as this will go away in a near-term release.",
@@ -16,6 +16,31 @@ pub fn expand(item: DeriveInput) -> TokenStream2 {
     match expand_inner(item) {
         Ok(ts) => quote::quote! { #ts #plugin_attr_shim },
         Err(e) => e.to_compile_error(),
+    }
+}
+
+fn is_variant_attr(a: &Attribute) -> bool {
+    a.path().is_ident("orca") || a.path().is_ident("plugin")
+}
+
+fn deprecated_plugin_attr_span(item: &DeriveInput) -> Option<proc_macro2::Span> {
+    use syn::spanned::Spanned;
+    fn scan(attrs: &[Attribute]) -> Option<proc_macro2::Span> {
+        attrs
+            .iter()
+            .find(|a| a.path().is_ident("plugin"))
+            .map(Spanned::span)
+    }
+    if let Some(s) = scan(&item.attrs) {
+        return Some(s);
+    }
+    match &item.data {
+        Data::Struct(s) => s.fields.iter().find_map(|f| scan(&f.attrs)),
+        Data::Enum(e) => e
+            .variants
+            .iter()
+            .find_map(|v| scan(&v.attrs).or_else(|| v.fields.iter().find_map(|f| scan(&f.attrs)))),
+        Data::Union(u) => u.fields.named.iter().find_map(|f| scan(&f.attrs)),
     }
 }
 
@@ -31,7 +56,7 @@ fn take_variant_plugin(
     let mut display: Option<String> = None;
     let mut from = false;
     for attr in attrs.iter() {
-        if !crate::plugin_struct::is_orca_field_attr(attr) {
+        if !is_variant_attr(attr) {
             continue;
         }
         let metas = attr.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)?;
@@ -60,7 +85,7 @@ fn take_variant_plugin(
             }
         }
     }
-    attrs.retain(|a| !crate::plugin_struct::is_orca_field_attr(a));
+    attrs.retain(|a| !is_variant_attr(a));
     let display = display.ok_or_else(|| {
         syn::Error::new_spanned(
             span,

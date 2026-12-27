@@ -46,7 +46,7 @@ pub enum BoundError {
     NotANumber { what: &'static str, value: String },
 }
 
-#[derive::orca_struct(copy, default, snake)]
+#[derive::orca_struct(copy, default, verbatim)]
 #[derive(PartialEq)]
 pub struct Bounds {
     pub from: Option<f64>,
@@ -93,7 +93,7 @@ impl Bounds {
     }
 }
 
-#[derive::orca_struct(copy, eq, default, snake)]
+#[derive::orca_struct(copy, eq, default, verbatim)]
 pub struct Include {
     pub in_flight: bool,
     pub skipped: bool,
@@ -159,20 +159,20 @@ pub fn select<S>(
     out
 }
 
-#[derive::orca_struct(copy, eq, snake)]
+#[derive::orca_struct(copy, eq, verbatim)]
 pub struct StatusCount {
     pub state: RequestState,
     pub count: usize,
 }
 
-#[derive::orca_struct(eq, snake)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct AuditItem {
     pub id: Option<String>,
     pub label: Option<String>,
     pub state: RequestState,
 }
 
-#[derive::orca_struct(eq, snake)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct SeriesAudit {
     pub id: String,
     pub name: Option<String>,
@@ -272,7 +272,7 @@ impl SeriesAudit {
     }
 }
 
-#[derive::orca_struct(eq, default, snake)]
+#[derive::orca_struct(eq, default, verbatim)]
 pub struct AuditSummary {
     pub series: usize,
     pub entries: usize,

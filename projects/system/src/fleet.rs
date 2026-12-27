@@ -126,7 +126,7 @@ pub fn register_fleet_update(ctx: &mut contract::ToolCtx, p: &impl ProvideFleetU
 #[derive::camel_aliases]
 #[derive::orca_struct(
     default,
-    snake,
+    verbatim,
     no_clone,
     description = "Result of a `system.update` call.\n\nEvery field carries `#[serde(default)]` so a controller running rc.N can decode a response from a peer running rc.N-1 even when the older peer omits a field that was added later. Without this, a single missing field would fail the entire decode and the controller would report failure for a call that actually applied successfully on the peer. See [[project-update-path-fix-plan-2026-06-01]] fix #1."
 )]
@@ -180,7 +180,7 @@ pub struct SystemUpdateOutput {
 }
 
 #[derive::camel_aliases]
-#[derive::orca_struct(default, snake)]
+#[derive::orca_struct(default, verbatim)]
 #[orca(default)]
 pub struct PendingRestart {
     pub target: String,

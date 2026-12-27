@@ -9,7 +9,7 @@ use anyhow::Result;
 #[derive::camel_aliases]
 #[derive::orca_struct(
     eq,
-    snake,
+    verbatim,
     description = "A network endpoint a claimed workload listens on. Enables service-identity correlation: a runtime [`crate::service_identity::ServiceRegistration`] keyed by `(host, port)` joins to the claim whose `endpoints` contain that port on a matching host."
 )]
 pub struct ClaimEndpoint {
@@ -46,7 +46,7 @@ fn is_tcp(p: &str) -> bool {
 #[derive::camel_aliases]
 #[derive::orca_struct(
     default,
-    snake,
+    verbatim,
     description = "One child entity a host claims to run. The inference layer matches each claim's `macs` against other peers' `interfaces[].mac` to derive `parent_peer_id`."
 )]
 pub struct TopologyClaim {

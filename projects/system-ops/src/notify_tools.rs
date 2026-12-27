@@ -362,7 +362,7 @@ pub struct NotifyCreateArgs {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     no_clone,
     description = "`notify.create` payload — one variant per `action`."
 )]
@@ -455,7 +455,7 @@ pub struct NotifyUpdateArgs {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     no_clone,
     description = "`notify.update` payload — one variant per `action`."
 )]

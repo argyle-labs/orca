@@ -81,16 +81,16 @@ pub struct HookEntry {
     pub approved: bool,
 }
 
-#[derive::orca_struct(args, copy, snake)]
+#[derive::orca_struct(args, copy, verbatim)]
 #[orca(default)]
 pub struct ListHooksArgs {}
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct ListHooksOutput {
     pub hooks: Vec<HookEntry>,
 }
 
-#[derive::orca_struct(args, snake, no_clone, no_default)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct ApproveHookArgs {
     #[arg(long)]
     #[orca(description = "Registering plugin (the hook's `origin`).")]
@@ -102,7 +102,7 @@ pub struct ApproveHookArgs {
     pub hash: String,
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct ApproveHookOutput {
     pub origin: String,
     pub hash: String,

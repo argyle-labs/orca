@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "A subagent contributed by a provider. `body` is the full markdown file (YAML frontmatter + prompt), written verbatim to `~/.claude/agents/<name>.md` and parsed for the internal-chat roster."
 )]
 pub struct AgentDef {
@@ -35,7 +35,7 @@ pub enum HookEvent {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "A hook contributed by a provider, composed into `settings.json`."
 )]
 pub struct HookDef {
@@ -51,7 +51,7 @@ pub struct HookDef {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "A CLAUDE.md fragment contributed by a provider, composed under its own heading into the global directive file."
 )]
 pub struct PromptFragment {
@@ -61,7 +61,7 @@ pub struct PromptFragment {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "One file inside a skill bundle. `path` is relative to the skill's own directory (e.g. `SKILL.md`, `scripts/run.sh`, `reference/api.md`)."
 )]
 pub struct SkillFile {
@@ -70,7 +70,7 @@ pub struct SkillFile {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "A Claude Code skill contributed by a provider, materialized to `~/.claude/skills/<name>/` (a directory with `SKILL.md` + supporting files)."
 )]
 pub struct SkillDef {
@@ -82,7 +82,7 @@ pub struct SkillDef {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "A Claude Code slash command contributed by a provider, materialized to `~/.claude/commands/<name>.md`."
 )]
 pub struct CommandDef {

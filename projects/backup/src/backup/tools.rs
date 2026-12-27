@@ -89,7 +89,7 @@ pub struct ProvidersOutput {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     no_clone,
     description = "`backup.detail` payload — one variant per `view`."
 )]

@@ -1,6 +1,6 @@
 use utils::json::JsonRpcValue;
 
-#[derive::orca_struct(copy, eq, default, snake)]
+#[derive::orca_struct(copy, eq, default, verbatim)]
 #[orca(deny_unknown)]
 #[cfg_attr(feature = "cli", derive(clap::Args))]
 pub struct NoArgs {}

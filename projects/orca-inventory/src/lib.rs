@@ -3,12 +3,12 @@ use derive_tool::orca_tool;
 use mesh::{MeshInstance, collect_mesh_instances, match_clusters_instances};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-#[derive::orca_struct(snake)]
+#[derive::orca_struct(verbatim)]
 pub struct MeshTopologyOutput {
     pub clusters: Vec<InventoryCluster>,
 }
 
-#[derive::orca_struct(snake)]
+#[derive::orca_struct(verbatim)]
 pub struct InventoryCluster {
     #[orca(description = "`None` = ungrouped bucket (rendered last).")]
     pub name: Option<String>,
@@ -17,7 +17,7 @@ pub struct InventoryCluster {
     pub roots: Vec<InventoryNode>,
 }
 
-#[derive::orca_struct(snake)]
+#[derive::orca_struct(verbatim)]
 pub struct InventoryNode {
     pub source: NodeSource,
     pub children: Vec<Self>,
@@ -109,7 +109,7 @@ pub struct ClaimNode {
     pub children: Vec<Self>,
 }
 
-#[derive::orca_struct(snake, description = "A node whose UUIDv7 is not assigned yet.")]
+#[derive::orca_struct(verbatim, description = "A node whose UUIDv7 is not assigned yet.")]
 pub struct IdPending {
     pub cause: IdPendingCause,
     pub remedy: contract::Remedy,
@@ -129,7 +129,7 @@ pub enum IdPendingCause {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "A synthesized node's identity: `id` once it has a UUIDv7, else `idPending` with the cause and the fix. Exactly one is present."
 )]
 pub enum NodeIdentity {
@@ -306,7 +306,7 @@ impl InventoryNode {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "Cluster header summary. Online/total counts derived from `contract::ClusterRoster::list_clusters()`."
 )]
 pub struct ClusterSummary {

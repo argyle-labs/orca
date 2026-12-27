@@ -96,12 +96,12 @@ pub struct AccountListOutput {
     pub total: Option<u64>,
 }
 
-#[derive::orca_struct(args, snake, no_clone, no_default)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct AccountIdArgs {
     pub id: Id,
 }
 
-#[derive::orca_struct(args, snake, no_clone, no_default)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct AccountRotateArgs {
     pub id: Id,
     #[arg(skip)]
@@ -209,17 +209,17 @@ pub struct AccountHolderListArgs {
     pub account_id: Id,
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct AccountHolderListOutput {
     pub holders: Vec<AccountHolder>,
 }
 
-#[derive::orca_struct(copy, snake)]
+#[derive::orca_struct(copy, verbatim)]
 pub struct AccountHolderDeleteOutput {
     pub deleted: bool,
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct AccountRotationListOutput {
     pub rotations: Vec<Rotation>,
 }

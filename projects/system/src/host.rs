@@ -1,5 +1,5 @@
 #[derive::camel_aliases]
-#[derive::orca_struct(snake)]
+#[derive::orca_struct(verbatim)]
 pub struct HostChannel {
     pub kind: String,
     pub value: String,
@@ -68,7 +68,7 @@ pub enum DiskTone {
 }
 
 #[derive::camel_aliases]
-#[derive::orca_struct(eq, snake, description = "The fullest volume on a system.")]
+#[derive::orca_struct(eq, verbatim, description = "The fullest volume on a system.")]
 pub struct DiskPressure {
     #[orca(description = "Mount point of the fullest volume.")]
     pub path: String,

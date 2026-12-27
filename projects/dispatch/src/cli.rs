@@ -998,12 +998,12 @@ mod tests {
         use contract::{OrcaToolDef, RemoteExec};
         use std::sync::Arc;
 
-        #[derive::orca_struct(snake)]
+        #[derive::orca_struct(verbatim)]
         #[derive(PartialEq)]
         struct Args {
             x: u32,
         }
-        #[derive::orca_struct(snake)]
+        #[derive::orca_struct(verbatim)]
         #[derive(PartialEq)]
         struct Out {
             y: u32,
@@ -1049,7 +1049,7 @@ mod tests {
         use contract::{OrcaToolDef, RemoteExec};
         use std::sync::{Arc, Mutex};
 
-        #[derive::orca_struct(snake, no_clone, no_debug)]
+        #[derive::orca_struct(verbatim, no_clone, no_debug)]
         struct Args {
             apply: bool,
         }
@@ -1127,9 +1127,9 @@ mod tests {
     async fn exec_remote_errors_when_no_remote_exec_service_registered() {
         use contract::OrcaToolDef;
 
-        #[derive::orca_struct(snake, no_clone, no_debug)]
+        #[derive::orca_struct(verbatim, no_clone, no_debug)]
         struct A;
-        #[derive::orca_struct(snake, no_clone, no_debug)]
+        #[derive::orca_struct(verbatim, no_clone, no_debug)]
         struct B;
         struct T2;
         impl OrcaToolDef for T2 {
@@ -1553,11 +1553,11 @@ mod tests {
     async fn exec_local_daemon_round_trips_typed_args_and_output() {
         use contract::OrcaToolDef;
 
-        #[derive::orca_struct(snake, no_clone, no_debug)]
+        #[derive::orca_struct(verbatim, no_clone, no_debug)]
         struct Args {
             x: u32,
         }
-        #[derive::orca_struct(snake, no_clone)]
+        #[derive::orca_struct(verbatim, no_clone)]
         #[derive(PartialEq)]
         struct Out {
             y: u32,
@@ -1582,11 +1582,11 @@ mod tests {
     async fn exec_local_daemon_errors_when_output_shape_mismatches() {
         use contract::OrcaToolDef;
 
-        #[derive::orca_struct(snake, no_clone, no_debug)]
+        #[derive::orca_struct(verbatim, no_clone, no_debug)]
         struct Args {
             x: u32,
         }
-        #[derive::orca_struct(snake, no_clone)]
+        #[derive::orca_struct(verbatim, no_clone)]
         struct Out {
             y: u32,
         }

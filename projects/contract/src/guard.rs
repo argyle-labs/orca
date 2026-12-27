@@ -1,7 +1,7 @@
 #[derive::orca_struct(
     eq,
     default,
-    snake,
+    verbatim,
     description = "A kind's declared provisioning invariants. A provider returns one per kind it wants guarded (proxmox: one for `vm`, one for `lxc`); kinds without a guard are simply never checked. Every field is optional/opt-in so a guard tightens only what it names — an unset minimum imposes no floor."
 )]
 pub struct UnitGuard {
@@ -29,7 +29,7 @@ pub struct UnitGuard {
     copy,
     eq,
     default,
-    snake,
+    verbatim,
     description = "Observed facts about a concrete unit, gathered by the provider and checked against its kind's [`UnitGuard`]. `None` means \"not observed\" — an unknown value is treated as *not* satisfying a floor (fail closed) so a probe failure never silently passes a guard."
 )]
 pub struct UnitFacts {

@@ -79,7 +79,7 @@ fn path_to_slug(p: &Path) -> String {
     p.to_string_lossy().replace('/', "-")
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct InstallReport {
     pub done: Vec<String>,
     pub skipped: Vec<String>,

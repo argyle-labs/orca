@@ -15,7 +15,7 @@ pub const DEFAULT_MAX_OUTPUT_BYTES: u64 = 1_048_576;
 
 #[derive::orca_struct(
     default,
-    snake,
+    verbatim,
     description = "Locates one guest in a provider's own namespace. Kept transport-agnostic: the proxmox VM backend reads `scope` as the PVE endpoint, `node` as the PVE node, and `id` as the vmid; a docker backend would read `scope` as the docker host and `id` as the container; an ssh backend reads `id` as the host. The provider interprets the fields — core never parses them."
 )]
 pub struct GuestRef {
@@ -37,7 +37,7 @@ pub struct GuestRef {
 
 #[derive::orca_struct(
     default,
-    snake,
+    verbatim,
     no_debug,
     description = "A command to run inside a guest, plus the loop policy the provider honours."
 )]
@@ -130,7 +130,7 @@ pub struct ExecOutput {
     pub truncated: OutputTruncation,
 }
 
-#[derive::orca_struct(copy, eq, default, snake)]
+#[derive::orca_struct(copy, eq, default, verbatim)]
 pub struct OutputTruncation {
     #[orca(
         default,
@@ -150,7 +150,7 @@ pub struct OutputTruncation {
 
 #[derive::orca_struct(
     default,
-    snake,
+    verbatim,
     no_debug,
     description = "A file to write into a guest, with optional POSIX mode/owner. NOTE: not every transport sets mode/owner natively (the QEMU guest agent's `file-write` writes content only), so a provider that lacks native support applies them with a chained `chmod`/`chown` exec after the write. When `mode`/`owner` are `None` the guest's defaults (the agent's effective umask/uid) apply."
 )]
@@ -248,13 +248,13 @@ async fn targeted<T>(_provider_name: &str, f: BoxFuture<'_, Result<T>>) -> Resul
     f.await
 }
 
-#[derive::orca_struct(snake, description = "Args for the `exec` op.")]
+#[derive::orca_struct(verbatim, description = "Args for the `exec` op.")]
 pub struct ExecArgs {
     pub guest: GuestRef,
     pub request: ExecRequest,
 }
 
-#[derive::orca_struct(snake, description = "Args for the `write_file` op.")]
+#[derive::orca_struct(verbatim, description = "Args for the `write_file` op.")]
 pub struct WriteFileArgs {
     pub guest: GuestRef,
     pub request: WriteFileRequest,

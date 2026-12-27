@@ -68,10 +68,10 @@ pub fn policy(conn: &db::Conn) -> anyhow::Result<RemediationPolicy> {
         .unwrap_or_default())
 }
 
-#[derive::orca_struct(args, copy, snake)]
+#[derive::orca_struct(args, copy, verbatim)]
 pub struct RemediationGetArgs {}
 
-#[derive::orca_struct(copy, snake)]
+#[derive::orca_struct(copy, verbatim)]
 pub struct RemediationGetOutput {
     pub policy: RemediationPolicy,
 }
@@ -94,7 +94,7 @@ fn remediation_get(
     })
 }
 
-#[derive::orca_struct(args, copy, snake, no_default)]
+#[derive::orca_struct(args, copy, verbatim, no_default)]
 pub struct RemediationSetArgs {
     #[arg(long, value_enum)]
     #[orca(description = "New remediation policy for this host.")]
@@ -102,7 +102,7 @@ pub struct RemediationSetArgs {
     pub policy: RemediationPolicy,
 }
 
-#[derive::orca_struct(copy, snake)]
+#[derive::orca_struct(copy, verbatim)]
 pub struct RemediationSetOutput {
     pub policy: RemediationPolicy,
 }

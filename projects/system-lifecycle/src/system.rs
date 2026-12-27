@@ -16,7 +16,7 @@ use system::update_state::{self, read_channel_marker};
 
 #[derive::camel_aliases]
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "Storage footprint snapshot — surfaces orca.db and log-dir sizes so operators can spot bloat. Per project_db_size_and_retention: orca.db stays small, logs go to files with size+retention."
 )]
 pub struct StorageReport {
@@ -34,7 +34,7 @@ pub struct StorageReport {
 }
 
 #[derive::camel_aliases]
-#[derive::orca_struct(snake, no_debug)]
+#[derive::orca_struct(verbatim, no_debug)]
 pub struct SystemStatusReport {
     pub binary: BinaryStatus,
     pub claude_md: ClaudeMdStatus,
@@ -203,7 +203,7 @@ pub struct DiskHealth {
 pub use system::host::{DiskPressure, DiskTone};
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "Untagged so the default `view=summary` serializes as a bare `SystemStatusReport` — preserving every existing wire decoder (the mesh `peer_detail` cache decodes `SystemStatusReport` straight from a `{}` call)."
 )]
 #[orca(untagged)]
@@ -321,7 +321,7 @@ pub struct MeshHealthReport {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "Untagged so ONE system's health still serializes as a bare [`HealthReport`], preserving every existing decoder of this verb.\n\n`Mesh` is ordered FIRST: its `systems` field is required, so a single-system payload can never decode as `Mesh`, whereas the reverse is not guaranteed."
 )]
 #[orca(untagged)]
@@ -864,7 +864,7 @@ pub struct WebRouteStatus {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "Result of the `web` tool: the full route table plus, when a selection was made, which path/owner was applied."
 )]
 pub struct WebRouteReport {
@@ -876,7 +876,7 @@ pub struct WebRouteReport {
     pub notes: Vec<String>,
 }
 
-#[derive::orca_struct(args, snake, no_clone, no_default)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct WebRouteArgs {
     #[arg(long)]
     #[orca(

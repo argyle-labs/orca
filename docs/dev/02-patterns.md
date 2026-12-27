@@ -133,7 +133,7 @@ Core crates write `#[derive::orca_struct]`; plugins write `#[orca_struct]` from 
 | `hash` | also derive `Hash` |
 | `copy` | also derive `Copy` |
 | `default` | also derive `Default` |
-| `snake` | no camelCase rename: fields and variants keep their Rust names |
+| `verbatim` | adds no rename: fields and variants keep their Rust names |
 | `no_clone` / `no_debug` | drop the `Clone` / `Debug` derive |
 | `args` | CLI type: `clap::Args` on a struct (plus `Default` unless `no_default`), `clap::ValueEnum` on an enum; descriptions become `--help` |
 | `description = "..."` | the type's JSON-schema description |

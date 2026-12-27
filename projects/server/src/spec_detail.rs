@@ -1,6 +1,6 @@
 use derive_tool::orca_tool;
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct SpecDetailReport {
     #[orca(description = "Orca's own OpenAPI JSON document, pretty-printed.")]
     pub spec: String,
@@ -30,7 +30,7 @@ pub struct SpecDetailArgs {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     no_clone,
     description = "`spec.detail` payload — one variant per `format`."
 )]

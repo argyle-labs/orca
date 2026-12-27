@@ -263,7 +263,7 @@ pub type Provider = MediaProvider;
 
 #[derive::orca_struct(
     eq,
-    snake,
+    verbatim,
     description = "A reachable URL for a served-by backend, for device setup. `primary` is the best guess; `alternates` are additional reachable paths (LAN, tailscale, FQDN)."
 )]
 pub struct MediaUrl {
@@ -293,7 +293,7 @@ pub use utils::secret::SecretRef;
 
 #[derive::orca_struct(
     eq,
-    snake,
+    verbatim,
     description = "One item in a media library / search result. Deliberately minimal + generic across types; type-specific detail rides `extra`."
 )]
 pub struct MediaItem {
@@ -315,7 +315,7 @@ pub struct MediaItem {
 
 #[derive::orca_struct(
     eq,
-    snake,
+    verbatim,
     description = "Outcome of a library mutation (add/remove/fix-match)."
 )]
 pub struct MediaMutation {
@@ -356,7 +356,7 @@ impl PathChange {
 #[derive::camel_aliases]
 #[derive::orca_struct(
     eq,
-    snake,
+    verbatim,
     description = "Which item to rescan, carrying BOTH locators because backends disagree on how they address an item: some refresh a path subtree, while identity-keyed servers only know external ids. Either locator alone is enough to act on — see [`RescanTarget::is_addressable`] — so an acquirer supplies whatever it has rather than the intersection."
 )]
 pub struct RescanTarget {
@@ -409,7 +409,7 @@ pub struct RescanOutcome {
 #[derive::orca_struct(
     eq,
     hash,
-    snake,
+    verbatim,
     description = "One external identifier that canonicalizes the work. The MERGE KEY: two variants sharing any `(source, id)` are the same unit."
 )]
 pub struct ExternalId {
@@ -422,7 +422,7 @@ pub struct ExternalId {
 
 #[derive::orca_struct(
     eq,
-    snake,
+    verbatim,
     description = "A series/sequence position, tying a unit to the cross-format reading-order convergence (e.g. Stormlight #1). Kept generic across media types."
 )]
 pub struct SeriesRef {
@@ -463,7 +463,7 @@ pub enum TrackKind {
 
 #[derive::orca_struct(
     eq,
-    snake,
+    verbatim,
     description = "One track (video / audio / subtitle) of a variant."
 )]
 pub struct Track {
@@ -504,7 +504,7 @@ pub struct Location {
 
 #[derive::orca_struct(
     eq,
-    snake,
+    verbatim,
     description = "One concrete manifestation of a unit: a quality/format variant plus its tracks and where it lives. A 4K copy and a 1080p copy are two variants of one unit."
 )]
 pub struct Variant {
@@ -539,7 +539,7 @@ pub enum SourceKind {
 
 #[derive::orca_struct(
     eq,
-    snake,
+    verbatim,
     description = "One way a unit is served: by which server/share, over which method, at what URL."
 )]
 pub struct Source {
@@ -940,7 +940,7 @@ pub fn servers_for(media_type: MediaType) -> Vec<Arc<dyn MediaBackend>> {
 
 #[derive::orca_struct(
     eq,
-    snake,
+    verbatim,
     description = "A library row whose media file is gone — the item a server still advertises as playable but cannot open."
 )]
 pub struct StaleRow {

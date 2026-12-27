@@ -227,7 +227,7 @@ impl RouteKind {
 #[derive::orca_struct(
     eq,
     default,
-    snake,
+    verbatim,
     description = "An ordered, priority-ranked set of reachability [`Route`]s for one addressable thing.\n\nThis is the first-class collection the \"no scalar URL — one ordered `routes[]`\" rule is built on: index 0 is the primary/base, the rest are alternates in descending priority, and a consumer walks them in order until one answers. The ordering-is-priority invariant, dedup, and the primary / enabled accessors live HERE (as methods) instead of being re-implemented at every call site over a bare `Vec<Route>`.\n\n`#[serde(transparent)]` so it is wire- and column-identical to the `Vec<Route>` it replaces (a bare JSON array) — no migration of stored rows. Deref to `[Route]` gives every slice method (`iter`, `first`, `is_empty`, `len`, `contains`) for free, and deref coercion lets a `&Routes` pass wherever a `&[Route]` is expected (e.g. the plugin-toolkit resolver)."
 )]
 #[orca(transparent)]

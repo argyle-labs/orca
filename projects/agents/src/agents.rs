@@ -1,6 +1,6 @@
 use derive_tool::orca_tool;
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct AgentEntry {
     pub name: String,
     pub description: String,
@@ -31,12 +31,12 @@ pub struct ListAgentsOutput {
     pub total: Option<u64>,
 }
 
-#[derive::orca_struct(args, snake, no_clone, no_default)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct GetAgentArgs {
     pub name: String,
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct GetAgentOutput {
     pub name: String,
     pub prompt: String,

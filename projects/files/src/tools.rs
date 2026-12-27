@@ -7,7 +7,7 @@ pub enum FsNodeKind {
     Dir,
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct FsEntry {
     pub name: String,
     pub path: String,
@@ -17,7 +17,7 @@ pub struct FsEntry {
     pub size: Option<u64>,
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct FsTreeNode {
     pub name: String,
     pub path: String,
@@ -29,13 +29,13 @@ pub struct FsTreeNode {
     pub children: Option<Vec<Self>>,
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct FsSearchMatch {
     pub line: u32,
     pub text: String,
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct FsSearchHit {
     pub root: String,
     pub path: String,
@@ -54,7 +54,7 @@ pub struct FsRootEntry {
     pub file_count: u32,
 }
 
-#[derive::orca_struct(args, snake, no_clone, no_default)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct FsListArgs {
     #[arg(long)]
     #[orca(
@@ -108,7 +108,7 @@ pub struct FsListOutput {
     pub total: Option<u64>,
 }
 
-#[derive::orca_struct(args, snake, no_clone, no_default)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct FsTreeArgs {
     #[arg(long)]
     #[orca(
@@ -131,12 +131,12 @@ pub struct FsTreeArgs {
     pub raw: Option<bool>,
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct FsTreeOutput {
     pub nodes: Vec<FsTreeNode>,
 }
 
-#[derive::orca_struct(args, snake, no_clone, no_default)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct FsReadArgs {
     #[arg(long)]
     #[orca(
@@ -159,14 +159,14 @@ pub struct FsReadArgs {
     pub format: Option<String>,
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct FsReadOutput {
     pub root: Option<String>,
     pub path: String,
     pub content: String,
 }
 
-#[derive::orca_struct(args, snake, no_clone, no_default)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct FsSearchArgs {
     #[orca(description = "Case-insensitive search term.")]
     #[arg(help = "Case-insensitive search term")]
@@ -187,7 +187,7 @@ pub struct FsSearchOutput {
     pub hits: Vec<FsSearchHit>,
 }
 
-#[derive::orca_struct(args, snake, no_clone, no_default)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct FsStatArgs {
     #[arg(long)]
     #[orca(optional)]
@@ -195,7 +195,7 @@ pub struct FsStatArgs {
     pub path: String,
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct FsStatOutput {
     pub name: String,
     pub path: String,

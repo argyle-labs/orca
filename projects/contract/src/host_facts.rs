@@ -6,7 +6,7 @@ use anyhow::Result;
 
 #[derive::orca_struct(
     default,
-    snake,
+    verbatim,
     description = "Facts a plugin reports about its own host. Extensible: fields are additive and optional so a provider fills only what it knows and the merge in the `system` crate takes the first non-empty value per field."
 )]
 pub struct HostFacts {

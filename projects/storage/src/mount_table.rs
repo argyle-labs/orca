@@ -3,7 +3,7 @@ use std::time::Duration;
 
 #[derive::orca_struct(
     eq,
-    snake,
+    verbatim,
     description = "One row of the kernel mount table, normalized across platforms."
 )]
 pub struct MountEntry {

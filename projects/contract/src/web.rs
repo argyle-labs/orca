@@ -48,7 +48,7 @@ impl std::error::Error for WebRegistryError {}
 
 #[derive::orca_struct(
     eq,
-    snake,
+    verbatim,
     description = "An observable record that an exact path is contested by more than one provider. Surfaced (via [`conflicts`]) so the user can see e.g. \"path `/` is contested by peacock and X\" and pick the owner with [`set_owner`]."
 )]
 pub struct WebConflict {
@@ -64,7 +64,7 @@ pub struct WebConflict {
 
 #[derive::orca_struct(
     eq,
-    snake,
+    verbatim,
     description = "Where a [`WebProvider`] is mounted and how unmatched paths are handled. Constructed by the loader from the plugin's `BackendDef` (`endpoint` → `prefix`, `capabilities` contains `\"spa_fallback\"` → `spa_fallback`)."
 )]
 pub struct WebRoute {
@@ -153,7 +153,7 @@ pub const CAP_CSP_STYLE_ATTR_HASH: &str = "csp_style_attr_hash=";
 
 #[derive::orca_struct(
     default,
-    snake,
+    verbatim,
     description = "One request the server hands a [`WebProvider`]. Body is base64 so the typed contract carries arbitrary bytes without a `serde_json::Value` escape hatch."
 )]
 pub struct WebRequest {
@@ -183,7 +183,7 @@ fn default_method() -> String {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "One response a [`WebProvider`] returns for a [`WebRequest`]. Body is base64 for the same reason as the request."
 )]
 pub struct WebResponse {

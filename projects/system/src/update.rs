@@ -251,7 +251,7 @@ pub async fn check_for_update(channel: Channel, token: &str) -> Result<Option<Up
 #[derive::camel_aliases]
 #[derive::orca_struct(
     default,
-    snake,
+    verbatim,
     description = "Single entry in the version-picker list. Tag is the GitHub release tag (with or without `v` prefix as returned by GitHub). Callers compare `tag` against the response's `current_version` to mark the running build — the entry no longer carries a redundant `is_current` flag."
 )]
 #[orca(default)]

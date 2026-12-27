@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use contract::release_host::{ForgeRelease, ReleaseHost, ReleaseState, SetPrerelease};
 use derive_tool::orca_tool;
 
-#[derive::orca_struct(args, snake)]
+#[derive::orca_struct(args, verbatim)]
 pub struct ReleasePromoteArgs {
     #[arg(long)]
     #[orca(description = "Plain version to promote, e.g. `0.3.1` (leading `v` optional).")]

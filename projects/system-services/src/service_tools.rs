@@ -339,7 +339,7 @@ pub struct BackupOutput {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     no_clone,
     description = "Untagged so each variant serializes as its bare payload."
 )]

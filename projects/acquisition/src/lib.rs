@@ -42,7 +42,7 @@ pub enum AcquisitionError {
     InsecureUrl(String),
 }
 
-#[derive::orca_struct(eq, snake)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct ClientConnection {
     pub url: String,
     #[orca(default)]
@@ -57,7 +57,7 @@ const fn verify_tls_default() -> bool {
     true
 }
 
-#[derive::orca_struct(eq, snake)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct DownloadClient {
     pub id: Id,
     pub name: String,
@@ -104,7 +104,7 @@ impl DownloadClient {
     }
 }
 
-#[derive::orca_struct(eq, snake)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct Indexer {
     pub id: Id,
     pub name: String,

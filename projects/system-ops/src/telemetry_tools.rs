@@ -21,7 +21,7 @@ pub struct TelemetrySnapshotRow {
     pub system: Option<SystemInfoReport>,
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 #[orca(transparent)]
 pub struct TelemetrySnapshots(pub Vec<TelemetrySnapshotRow>);
 

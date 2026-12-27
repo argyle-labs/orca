@@ -29,7 +29,7 @@ pub struct QualityPolicy {
 
 #[derive::orca_struct(
     eq,
-    snake,
+    verbatim,
     description = "A specific release/candidate a requester found or acted on. The unit of blocklisting (#501) and the \"what's acting\" pointer inside a status."
 )]
 pub struct ReleaseRef {
@@ -187,7 +187,7 @@ pub enum CollectionKind {
 
 #[derive::orca_struct(
     eq,
-    snake,
+    verbatim,
     description = "A collection/series/readlist with its ordered members (member order is the vec order). The uniform object `collection_get`/`collection_set` speak."
 )]
 pub struct Collection {
@@ -207,7 +207,7 @@ pub struct Collection {
 
 #[derive::orca_struct(
     eq,
-    snake,
+    verbatim,
     description = "Generic item metadata as key/value. The adapter maps keys onto native fields (`title`, `sort_title`, `series`, `series_index`, `summary`, …); orca never learns a backend's metadata schema."
 )]
 pub struct Metadata {
@@ -218,7 +218,7 @@ pub struct Metadata {
 
 #[derive::orca_struct(
     eq,
-    snake,
+    verbatim,
     description = "A lightweight library item — enough for completeness reconcile (#496) to compute owned-vs-wanted without pulling full [`crate::MediaUnit`]s."
 )]
 pub struct LibraryEntry {
@@ -260,7 +260,7 @@ pub struct MediaScanRequest {
 #[derive::orca_struct(
     eq,
     default,
-    snake,
+    verbatim,
     description = "Args for [`crate::MediaBackend::collection_get`]. No `id` lists every collection, optionally narrowed to one `kind`."
 )]
 pub struct CollectionQuery {
@@ -347,7 +347,7 @@ pub struct BlocklistRequest {
 #[derive::orca_struct(
     eq,
     default,
-    snake,
+    verbatim,
     description = "Args for [`crate::MediaBackend::series_audit`]."
 )]
 pub struct SeriesAuditRequest {
@@ -402,7 +402,7 @@ pub struct RenumberRequest {
 
 #[derive::orca_struct(
     eq,
-    snake,
+    verbatim,
     description = "One change a maintenance verb made, or would make under dry-run."
 )]
 pub struct MaintenanceChange {
@@ -416,7 +416,7 @@ pub struct MaintenanceChange {
 
 #[derive::orca_struct(
     eq,
-    snake,
+    verbatim,
     description = "Outcome of a maintenance verb (dedupe/renumber)."
 )]
 pub struct MaintenanceReport {
@@ -429,7 +429,7 @@ pub struct MaintenanceReport {
 #[derive::orca_struct(
     eq,
     default,
-    snake,
+    verbatim,
     description = "Args for [`crate::MediaBackend::parity`]."
 )]
 pub struct ParityRequest {
@@ -440,7 +440,11 @@ pub struct ParityRequest {
     pub formats: Vec<String>,
 }
 
-#[derive::orca_struct(eq, snake, description = "Cross-format availability of one identity.")]
+#[derive::orca_struct(
+    eq,
+    verbatim,
+    description = "Cross-format availability of one identity."
+)]
 pub struct ParityEntry {
     pub identity: MediaIdentity,
     #[orca(description = "Format/quality tokens held.")]

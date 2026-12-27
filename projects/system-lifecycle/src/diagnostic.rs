@@ -1,7 +1,7 @@
 use anyhow::Result;
 use contract::config::Config;
 
-#[derive::orca_struct(snake)]
+#[derive::orca_struct(verbatim)]
 pub struct DoctorEntry {
     pub category: String,
     pub status: String,

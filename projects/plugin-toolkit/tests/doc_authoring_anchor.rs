@@ -1,9 +1,9 @@
 use plugin_toolkit::prelude::*;
 
-#[derive::orca_struct(args, copy, snake)]
+#[derive::orca_struct(args, copy, verbatim)]
 pub struct ServerInfoArgs {}
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct ServerInfoOut {
     pub version: String,
 }

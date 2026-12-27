@@ -9,7 +9,7 @@ use crate::BoxFuture;
 
 #[derive::orca_struct(
     default,
-    snake,
+    verbatim,
     description = "Request a tunnel session for `client_pubkey`."
 )]
 pub struct SessionReq {
@@ -26,7 +26,7 @@ pub struct SessionReq {
     pub client_pubkey: String,
 }
 
-#[derive::orca_struct(snake, description = "Settings issued for one tunnel session.")]
+#[derive::orca_struct(verbatim, description = "Settings issued for one tunnel session.")]
 pub struct Session {
     pub endpoint_host: String,
     pub endpoint_port: u16,
@@ -47,7 +47,7 @@ pub struct Session {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "Request a forwarded port on the server a [`Session`] landed on."
 )]
 pub struct PortForwardReq {
@@ -57,7 +57,7 @@ pub struct PortForwardReq {
 
 #[derive::orca_struct(
     copy,
-    snake,
+    verbatim,
     description = "A forwarded port and how often it must be refreshed to stay open."
 )]
 pub struct PortForward {
@@ -68,7 +68,7 @@ pub struct PortForward {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "Arguments to open a session, routed to the named provider."
 )]
 pub struct SessionArgs {
@@ -77,7 +77,7 @@ pub struct SessionArgs {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "Arguments to request a forwarded port, routed to the named provider."
 )]
 pub struct PortForwardArgs {

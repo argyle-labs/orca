@@ -24,7 +24,7 @@ pub enum ServicePrimitive {
 
 #[derive::orca_struct(
     eq,
-    snake,
+    verbatim,
     description = "One service identity a plugin registers at runtime, bound to an endpoint.\n\nThis is a wire + FFI shape (crosses the JSON proxy and, later, gossip) — keep it additive: every non-essential field is `#[serde(default, …)]` so an older peer's payload still deserializes."
 )]
 pub struct ServiceRegistration {

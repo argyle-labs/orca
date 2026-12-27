@@ -44,12 +44,12 @@ pub struct SecretListReport {
     pub total: Option<u64>,
 }
 
-#[derive::orca_struct(args, snake, no_clone, no_default)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct SecretGetArgs {
     pub name: String,
 }
 
-#[derive::orca_struct(snake, no_clone, no_debug)]
+#[derive::orca_struct(verbatim, no_clone, no_debug)]
 pub struct SecretGetReport {
     pub name: String,
     pub backend: String,
@@ -127,7 +127,7 @@ fn default_inline() -> String {
     "inline".into()
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct SecretMutationReport {
     pub name: String,
     pub backend: String,
@@ -162,43 +162,43 @@ impl std::fmt::Debug for SecretPutArgs {
     }
 }
 
-#[derive::orca_struct(args, snake, no_clone, no_default)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct SecretRestoreArgs {
     pub name: String,
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct SecretValueChangeReport {
     pub name: String,
     pub backend: String,
 }
 
-#[derive::orca_struct(args, copy, snake)]
+#[derive::orca_struct(args, copy, verbatim)]
 pub struct SecretBackendListArgs {}
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct SecretBackendEntry {
     pub backend: String,
     pub capabilities: contract::secrets_backend::BackendCapabilities,
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct SecretBackendListReport {
     pub backends: Vec<SecretBackendEntry>,
 }
 
-#[derive::orca_struct(args, snake, no_clone, no_default)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct SecretDeleteArgs {
     pub name: String,
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct SecretDeleteReport {
     pub name: String,
     pub removed: bool,
 }
 
-#[derive::orca_struct(args, snake, no_clone, no_default)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct SecretGrantArgs {
     #[orca(description = "Plugin id that may read the secret.")]
     #[arg(help = "Plugin id that may read the secret")]
@@ -208,14 +208,14 @@ pub struct SecretGrantArgs {
     pub name: String,
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct SecretGrantReport {
     pub holder: String,
     pub name: String,
     pub changed: bool,
 }
 
-#[derive::orca_struct(args, snake, no_clone)]
+#[derive::orca_struct(args, verbatim, no_clone)]
 #[orca(default)]
 pub struct SecretGrantListArgs {
     #[arg(long)]
@@ -231,7 +231,7 @@ pub struct SecretGrantEntry {
     pub created_at: String,
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct SecretGrantListReport {
     pub grants: Vec<SecretGrantEntry>,
 }

@@ -13,7 +13,7 @@ use crate::store::{self, AppliedPolicy, PolicyActor};
 
 const HANDOVER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
-#[derive::orca_struct(args, copy, snake)]
+#[derive::orca_struct(args, copy, verbatim)]
 pub struct PolicyDetailArgs {}
 
 #[derive::orca_struct(no_clone)]
@@ -67,7 +67,7 @@ pub struct SystemPolicyView {
     pub window: Option<String>,
 }
 
-#[derive::orca_struct(args, snake, no_clone)]
+#[derive::orca_struct(args, verbatim, no_clone)]
 pub struct PolicyApplyArgs {
     #[arg(long)]
     #[orca(
@@ -152,7 +152,7 @@ pub struct PolicyApplyOutput {
     pub handover: Vec<HandoverResult>,
 }
 
-#[derive::orca_struct(args, no_default, snake)]
+#[derive::orca_struct(args, no_default, verbatim)]
 pub struct PolicyRetireArgs {
     #[arg(long)]
     #[orca(description = "The id of the system that is now the controller.")]
@@ -479,7 +479,7 @@ impl PlanScope {
 const DEFAULT_PLAN_LIMIT: usize = 50;
 const MAX_PLAN_LIMIT: usize = 500;
 
-#[derive::orca_struct(args, copy, snake)]
+#[derive::orca_struct(args, copy, verbatim)]
 pub struct RolloutListArgs {
     #[arg(long, value_enum, default_value_t)]
     #[orca(default)]
@@ -544,7 +544,7 @@ pub struct RolloutListOutput {
     pub releases: Vec<ReleaseWatch>,
 }
 
-#[derive::orca_struct(args, no_default, snake)]
+#[derive::orca_struct(args, no_default, verbatim)]
 pub struct RolloutDetailArgs {
     #[orca(description = "The plan id, from `rollout list`.")]
     pub id: utils::id::Id,
@@ -649,7 +649,7 @@ fn rollout_detail(
     })
 }
 
-#[derive::orca_struct(args, no_default, snake)]
+#[derive::orca_struct(args, no_default, verbatim)]
 pub struct RolloutControlArgs {
     #[orca(description = "The plan id, from `rollout list`.")]
     pub id: utils::id::Id,

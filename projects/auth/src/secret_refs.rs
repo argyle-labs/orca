@@ -476,7 +476,7 @@ pub async fn read_item(ref_path: &str) -> anyhow::Result<BTreeMap<String, String
     backend.item(ref_path).await
 }
 
-#[derive::orca_struct(args, snake, no_clone, no_default)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct SecretInjectArgs {
     #[arg(skip)]
     #[orca(
@@ -492,7 +492,7 @@ pub struct SecretInjectArgs {
     pub entries: BTreeMap<String, String>,
 }
 
-#[derive::orca_struct(snake, no_clone, no_debug)]
+#[derive::orca_struct(verbatim, no_clone, no_debug)]
 pub struct SecretInjectReport {
     pub rendered: String,
     #[orca(default, skip_if = "BTreeMap::is_empty")]
@@ -537,7 +537,7 @@ pub struct SecretItemArgs {
     pub ref_path: String,
 }
 
-#[derive::orca_struct(snake, no_clone, no_debug)]
+#[derive::orca_struct(verbatim, no_clone, no_debug)]
 pub struct SecretItemReport {
     pub fields: BTreeMap<String, String>,
 }
@@ -560,14 +560,14 @@ async fn secret_item(
     })
 }
 
-#[derive::orca_struct(args, snake, no_clone, no_default)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct AllowedRefsDetailArgs {
     #[arg(long)]
     #[orca(description = "Secrets backend name.")]
     pub backend: String,
 }
 
-#[derive::orca_struct(args, snake, no_clone, no_default)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct AllowedRefsUpdateArgs {
     #[arg(long)]
     #[orca(description = "Secrets backend name.")]
@@ -582,7 +582,7 @@ pub struct AllowedRefsUpdateArgs {
     pub value: String,
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct AllowedRefsReport {
     pub backend: String,
     pub entries: Vec<String>,

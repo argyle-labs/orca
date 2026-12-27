@@ -12,7 +12,7 @@ pub enum Init {
 
 #[derive::orca_struct(
     eq,
-    snake,
+    verbatim,
     description = "One service the init system considers broken."
 )]
 pub struct BrokenService {
@@ -170,7 +170,7 @@ fn run_step(argv: &[String]) -> Option<String> {
     }
 }
 
-#[derive::orca_struct(args, snake, no_clone, no_default)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct ServiceRestartArgs {
     #[arg(long)]
     #[orca(description = "Service name as the init system spells it (e.g. `act_runner`).")]
@@ -178,7 +178,7 @@ pub struct ServiceRestartArgs {
     pub name: String,
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct ServiceRestartOutput {
     pub name: String,
     #[orca(description = "Service manager that ran the restart.")]

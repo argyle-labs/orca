@@ -659,7 +659,7 @@ pub enum PluginLoadStatus {
 
 #[derive::orca_struct(
     eq,
-    snake,
+    verbatim,
     description = "A tool a loaded plugin contributes; `id` is its committed UUIDv7 when the plugin declares one."
 )]
 pub struct PluginToolRef {
@@ -1057,7 +1057,7 @@ pub struct PluginCreateArgs {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     no_clone,
     description = "`plugin.create` payload — one variant per `action`."
 )]
@@ -1786,7 +1786,7 @@ async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUp
 }
 
 #[derive::camel_aliases]
-#[derive::orca_struct(args, snake, no_clone)]
+#[derive::orca_struct(args, verbatim, no_clone)]
 #[orca(description = "Args for [`plugin_serve_asset`].")]
 pub struct PluginServeAssetArgs {
     #[arg(long)]
@@ -1815,7 +1815,7 @@ pub struct PluginServeAssetArgs {
 #[derive::camel_aliases]
 #[derive::orca_struct(
     default,
-    snake,
+    verbatim,
     no_clone,
     description = "Result of [`plugin_serve_asset`]. `asset_b64` is base64-STANDARD of the raw plugin executable; `sha256` is the hex digest the holder verified (callers MUST re-verify after decode before installing)."
 )]

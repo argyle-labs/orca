@@ -126,7 +126,7 @@ fn model_list(args: ModelListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<M
     })
 }
 
-#[derive::orca_struct(args, snake, no_clone, no_default)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct ModelDetailArgs {
     pub id: String,
 }
@@ -200,7 +200,7 @@ impl std::fmt::Debug for ModelCreateArgs {
     }
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct ModelCreateOutput {
     pub id: String,
 }
@@ -322,12 +322,12 @@ fn model_update(args: ModelUpdateArgs, _ctx: &contract::ToolCtx) -> anyhow::Resu
     enrich(&conn, row)
 }
 
-#[derive::orca_struct(args, snake, no_clone, no_default)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct ModelDeleteArgs {
     pub id: String,
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct ModelDeleteOutput {
     pub id: String,
     pub deleted: bool,
@@ -356,7 +356,7 @@ fn model_delete(
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "One probed backend and the models it currently serves."
 )]
 pub struct BackendStatus {
@@ -381,7 +381,7 @@ pub struct BackendsCheckOutput {
     pub total_models: u32,
 }
 
-#[derive::orca_struct(args, copy, snake)]
+#[derive::orca_struct(args, copy, verbatim)]
 #[orca(default)]
 pub struct BackendsCheckArgs {}
 

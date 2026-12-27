@@ -9,7 +9,7 @@ pub use utils::route::{Route, Routes};
 #[derive::orca_struct(
     eq,
     default,
-    snake,
+    verbatim,
     description = "What a route is realized *toward* — the concrete destination a realizer points the name/address at. Kept small and generic; each realizer reads only the fields its facet needs (a DNS realizer uses `host`; a reverse proxy uses `host`+`port`+`scheme`)."
 )]
 pub struct RealizeTarget {
@@ -31,7 +31,7 @@ pub struct RealizeTarget {
 
 #[derive::orca_struct(
     eq,
-    snake,
+    verbatim,
     description = "One realizer's result within a [`register`]/[`withdraw`] fan-out. A single provider's failure is reported here, not fatal to the pass (contrast [`RouteError::Unavailable`], which is a whole-call refusal)."
 )]
 pub struct RealizeOutcome {
@@ -44,7 +44,7 @@ pub struct RealizeOutcome {
 #[derive::orca_struct(
     eq,
     default,
-    snake,
+    verbatim,
     description = "The route kinds realizable *right now*, each mapped to the providers backing it — derived live from the registry. A caller reads this to know which registration capabilities are active before calling [`register`]. An empty `kinds` map means nothing can be realized (no realizer is registered)."
 )]
 pub struct RouteCapabilities {

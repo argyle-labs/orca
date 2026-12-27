@@ -13,7 +13,7 @@ use utils::state::DaemonMode;
 #[derive::orca_struct(
     copy,
     default,
-    snake,
+    verbatim,
     description = "Runtime snapshot of the orca daemon (pid/port/uptime + liveness).\n\nSurfaced as `system.detail.daemon`. The `version`, `mode`, and binary path fields callers might expect already live on the parent `SystemStatusReport` (sourced from the daemon state file) — don't duplicate them here."
 )]
 pub struct DaemonRuntimeStatus {

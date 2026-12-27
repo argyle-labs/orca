@@ -57,7 +57,7 @@ pub struct RegisterSpecResult {
     pub enabled: bool,
 }
 
-#[derive::orca_struct(snake)]
+#[derive::orca_struct(verbatim)]
 pub struct SyncMcpSpecsResult {
     pub server: String,
     pub synced: u32,

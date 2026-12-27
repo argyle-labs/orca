@@ -1,7 +1,7 @@
 use plugin_toolkit::clap::ValueEnum;
 use plugin_toolkit::prelude::*;
 
-#[derive::orca_struct(args, copy, default, snake)]
+#[derive::orca_struct(args, copy, default, verbatim)]
 #[derive(PartialEq)]
 enum Flavor {
     #[default]
@@ -9,7 +9,7 @@ enum Flavor {
     Engine,
 }
 
-#[derive::orca_struct(args, snake, no_clone, no_debug)]
+#[derive::orca_struct(args, verbatim, no_clone, no_debug)]
 struct InstallArgs {
     flavor: Flavor,
     name: String,

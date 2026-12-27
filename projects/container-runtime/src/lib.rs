@@ -238,7 +238,7 @@ pub enum AdapterError {
 
 #[derive::orca_struct(
     default,
-    snake,
+    verbatim,
     description = "Filter shape for [`RuntimeAdapter::list`]. C2 adapters honor as many of these as the underlying runtime supports cheaply; the rest are filtered client-side after the fetch."
 )]
 pub struct ListFilter {
@@ -254,7 +254,7 @@ pub struct ListFilter {
 
 #[derive::orca_struct(
     copy,
-    snake,
+    verbatim,
     description = "Maximum number of log lines [`RuntimeAdapter::logs`] returns.\n\nModeled as a typed wrapper rather than a bare `u32` to make the call sites' intent obvious and to prevent accidental misuse as a byte budget."
 )]
 pub struct LogTail(pub u32);

@@ -114,7 +114,7 @@ pub enum ProvisioningConfig {
 #[derive::orca_struct(
     eq,
     default,
-    snake,
+    verbatim,
     description = "Placement + sizing for a Proxmox VM/LXC deploy target. Carries exactly what a Proxmox provision needs beyond the generic [`WorkloadSpec`]: which node and endpoint to provision on, which storage to allocate the rootfs/disk from, and the CPU/memory sizing profile."
 )]
 pub struct ProxmoxProvisioning {

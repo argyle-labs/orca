@@ -137,7 +137,7 @@ impl JsonSchema for ClockTime {
 
 #[derive::orca_struct(
     eq,
-    snake,
+    verbatim,
     description = "A recurring window, in UTC, in which updates may apply. `end` earlier than `start` wraps past midnight into the next day."
 )]
 #[orca(deny_unknown)]
@@ -232,7 +232,7 @@ pub struct RingPolicy {
 
 #[derive::orca_struct(
     eq,
-    snake,
+    verbatim,
     description = "Per-system overrides of the fleet defaults and its ring's window."
 )]
 #[orca(deny_unknown)]
@@ -248,7 +248,7 @@ pub struct SystemPolicy {
 
 #[derive::orca_struct(
     eq,
-    snake,
+    verbatim,
     description = "A plugin from the registry, the systems it is installed on, and how it follows releases. It rolls with the same rings and windows as the systems it runs on."
 )]
 #[orca(deny_unknown)]
@@ -263,7 +263,7 @@ pub struct PluginPolicy {
 
 #[derive::orca_struct(
     eq,
-    snake,
+    verbatim,
     description = "The fleet update policy, as written in meerkat at `config/_fleet/rollout.toml`. Systems are named by id; a system the policy does not name is never updated automatically."
 )]
 #[orca(deny_unknown)]

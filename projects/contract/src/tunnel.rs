@@ -9,7 +9,7 @@ use crate::BoxFuture;
 
 #[derive::orca_struct(
     default,
-    snake,
+    verbatim,
     description = "Filter for a `list` fan-out. `None` = every tunnel."
 )]
 pub struct TunnelQuery {
@@ -17,7 +17,7 @@ pub struct TunnelQuery {
     pub id: Option<String>,
 }
 
-#[derive::orca_struct(snake, description = "Live state of one peer on a tunnel.")]
+#[derive::orca_struct(verbatim, description = "Live state of one peer on a tunnel.")]
 pub struct PeerState {
     pub id: String,
     pub endpoint: String,
@@ -30,7 +30,7 @@ pub struct PeerState {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "Live state of one tunnel, as read from a provider."
 )]
 pub struct TunnelState {
@@ -47,7 +47,7 @@ pub struct TunnelState {
     pub peers: Vec<PeerState>,
 }
 
-#[derive::orca_struct(snake, description = "The remote peer a tunnel is pointed at.")]
+#[derive::orca_struct(verbatim, description = "The remote peer a tunnel is pointed at.")]
 pub struct PeerSpec {
     pub pubkey: String,
     pub endpoint_host: String,
@@ -59,7 +59,7 @@ pub struct PeerSpec {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "Settings to apply to one tunnel, routed to the named provider."
 )]
 pub struct TunnelApply {
@@ -73,7 +73,11 @@ pub struct TunnelApply {
     pub dns: Vec<String>,
 }
 
-#[derive::orca_struct(default, snake, description = "Result of a [`TunnelProvider::apply`].")]
+#[derive::orca_struct(
+    default,
+    verbatim,
+    description = "Result of a [`TunnelProvider::apply`]."
+)]
 pub struct TunnelApplyOutcome {
     pub changed: bool,
     #[orca(
@@ -83,7 +87,10 @@ pub struct TunnelApplyOutcome {
     pub applied: Vec<String>,
 }
 
-#[derive::orca_struct(snake, description = "Set a firewall port alias to exactly `ports`.")]
+#[derive::orca_struct(
+    verbatim,
+    description = "Set a firewall port alias to exactly `ports`."
+)]
 pub struct PortAliasSet {
     pub alias: String,
     #[orca(default)]
@@ -93,7 +100,7 @@ pub struct PortAliasSet {
 #[derive::orca_struct(
     copy,
     default,
-    snake,
+    verbatim,
     description = "Result of a [`TunnelProvider::port_alias_set`]."
 )]
 pub struct PortAliasOutcome {
@@ -101,7 +108,7 @@ pub struct PortAliasOutcome {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "Arguments to set a port alias, routed to the named provider."
 )]
 pub struct PortAliasSetArgs {
@@ -111,7 +118,7 @@ pub struct PortAliasSetArgs {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "One provider whose `list` failed during a fan-out."
 )]
 pub struct TunnelListError {
@@ -121,7 +128,7 @@ pub struct TunnelListError {
 
 #[derive::orca_struct(
     default,
-    snake,
+    verbatim,
     description = "Result of a `list` fan-out: every tunnel that was read, plus the providers that failed."
 )]
 pub struct TunnelList {

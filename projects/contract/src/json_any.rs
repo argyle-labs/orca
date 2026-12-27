@@ -2,7 +2,7 @@ use utils::json::UpstreamJson;
 
 #[derive::orca_struct(
     eq,
-    snake,
+    verbatim,
     description = "Opaque JSON passthrough wrapper for genuinely free-form upstream payloads (e.g. Home Assistant entity dumps, Proxmox cluster listings, MCP structuredContent). Using `Value` here is intentional — the upstream schema is not owned by orca."
 )]
 #[orca(transparent)]

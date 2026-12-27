@@ -54,7 +54,7 @@ fn plugin_exists(conn: &rusqlite::Connection, id: &str) -> anyhow::Result<bool> 
     Ok(db::plugins::list(conn)?.into_iter().any(|p| p.id == id))
 }
 
-#[derive::orca_struct(args, snake, no_clone)]
+#[derive::orca_struct(args, verbatim, no_clone)]
 #[orca(default)]
 pub struct PluginListArgs {
     #[arg(long)]
@@ -62,7 +62,7 @@ pub struct PluginListArgs {
     pub tier: Option<String>,
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct PluginListOutput {
     pub plugins: Vec<PluginRow>,
 }

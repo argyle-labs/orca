@@ -61,7 +61,7 @@ pub struct CompletionInput {
     pub arg: Option<String>,
 }
 
-#[derive::orca_struct(eq, snake)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct FollowUpCall {
     pub tool: String,
     pub args: JsonAny,

@@ -17,7 +17,7 @@ pub struct ScheduleEntry {
     pub is_replica: bool,
 }
 
-#[derive::orca_struct(args, snake, no_clone)]
+#[derive::orca_struct(args, verbatim, no_clone)]
 pub struct ScheduleListArgs {
     #[arg(long)]
     #[orca(description = "Filter by host_owner.")]
@@ -65,7 +65,7 @@ pub enum ScheduleDetailView {
     Status,
 }
 
-#[derive::orca_struct(args, snake, no_clone)]
+#[derive::orca_struct(args, verbatim, no_clone)]
 pub struct ScheduleStatusArgs {
     #[arg(long, value_enum, default_value = "status")]
     #[orca(default)]
@@ -75,12 +75,12 @@ pub struct ScheduleStatusArgs {
     pub job: Option<String>,
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct ScheduleStatusOutput {
     pub jobs: Vec<JobStatus>,
 }
 
-#[derive::orca_struct(args, copy, snake)]
+#[derive::orca_struct(args, copy, verbatim)]
 pub struct ScheduleOwnerListArgs {}
 
 #[derive::orca_struct(no_clone)]
@@ -90,7 +90,7 @@ pub struct OwnerlessSchedule {
     pub reason: String,
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct ScheduleOwnerListOutput {
     pub ownerless: Vec<OwnerlessSchedule>,
 }
@@ -106,7 +106,7 @@ pub enum ScheduleCreateAction {
     Run,
 }
 
-#[derive::orca_struct(args, snake, no_clone, no_default)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct ScheduleRunArgs {
     #[arg(long, value_enum, default_value = "run")]
     #[orca(

@@ -14,7 +14,7 @@ pub const DEFAULT_CACHE_SUBPATH: &str = ".cache/actcache";
 
 #[derive::orca_struct(
     eq,
-    snake,
+    verbatim,
     description = "What a runner says about itself. Deliberately a subset of `.runner`: `token` and `uuid` are omitted because a health report is read by more eyes than a credential should be."
 )]
 pub struct Registration {
@@ -256,7 +256,7 @@ pub fn is_installed(orca_home: Option<&Path>) -> bool {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "Everything orca can say about this host's runner."
 )]
 pub struct RunnerHealth {

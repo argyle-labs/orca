@@ -18,7 +18,7 @@ pub enum AgentCreateAction {
     Run,
 }
 
-#[derive::orca_struct(args, snake, no_clone, no_default)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct AgentRunArgs {
     #[arg(long, value_enum, default_value = "run")]
     #[orca(
@@ -43,7 +43,7 @@ fn default_agent() -> String {
     "wolf".to_owned()
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct AgentRunOutput {
     #[orca(
         description = "Raw text returned by the local/server run, OR a JSON envelope `{action:\"delegate_to_claude_code\", agent, agent_prompt, task}` the caller must execute itself."

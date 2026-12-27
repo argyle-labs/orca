@@ -19,7 +19,7 @@ fn run_migrate(
     })
 }
 
-#[derive::orca_struct(copy, snake)]
+#[derive::orca_struct(copy, verbatim)]
 pub struct DbStatusReport {
     #[orca(
         description = "Highest applied migration version (YYYYMMDDHHMMSS timestamp, or 0 if only the apply_schema baseline has run)."
@@ -31,7 +31,7 @@ pub struct DbStatusReport {
     pub pending: u32,
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct DbMigrateReport {
     pub before: i64,
     pub after: i64,
@@ -60,7 +60,7 @@ pub struct DbDetailArgs {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     no_clone,
     description = "`db.detail` payload — one variant per `view`."
 )]
@@ -169,7 +169,7 @@ const fn default_compact_pages() -> u32 {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     no_clone,
     description = "`db.update` payload — one variant per `action`."
 )]

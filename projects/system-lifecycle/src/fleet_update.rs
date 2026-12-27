@@ -1208,9 +1208,9 @@ mod tests {
         use contract::{OrcaTool, OrcaToolDef};
         use std::sync::Arc;
 
-        #[derive::orca_struct(snake, no_clone, no_debug)]
+        #[derive::orca_struct(verbatim, no_clone, no_debug)]
         struct A;
-        #[derive::orca_struct(snake, no_clone)]
+        #[derive::orca_struct(verbatim, no_clone)]
         #[derive(PartialEq)]
         struct Out {
             ran_local: bool,

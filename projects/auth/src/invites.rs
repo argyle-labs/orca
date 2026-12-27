@@ -624,12 +624,12 @@ pub struct InviteListOutput {
     pub total: Option<u64>,
 }
 
-#[derive::orca_struct(args, snake, no_clone, no_default)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct InviteDeleteArgs {
     pub id: utils::id::Id,
 }
 
-#[derive::orca_struct(copy, snake)]
+#[derive::orca_struct(copy, verbatim)]
 pub struct InviteDeleteOutput {
     pub revoked: bool,
 }

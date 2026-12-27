@@ -41,7 +41,7 @@ fn transport() -> Option<Arc<dyn ReplicationTransport>> {
 
 #[derive::camel_aliases]
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "Per-peer outcome of a single sync (push or pull). `orca system mesh update --action sync` returns these directly so operators see exactly what happened."
 )]
 pub struct PeerSyncReport {

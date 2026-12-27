@@ -39,23 +39,23 @@ pub struct ListSpecsOutput {
     pub total: Option<u64>,
 }
 
-#[derive::orca_struct(args, snake, no_clone, no_default)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct RegisterSpecArgs {
     pub name: String,
     pub url: String,
 }
 
-#[derive::orca_struct(args, snake, no_clone, no_default)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct UnregisterSpecArgs {
     pub name: String,
 }
 
-#[derive::orca_struct(copy, snake)]
+#[derive::orca_struct(copy, verbatim)]
 pub struct UnregisterSpecOutput {
     pub removed: bool,
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct GraphQlInfoData {
     pub repo: String,
     pub queries: Vec<GqlOp>,
@@ -354,7 +354,7 @@ mod spec_update_args_mod {
 pub use spec_update_args_mod::SpecUpdateArgs;
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     no_clone,
     no_debug,
     description = "`spec.update` payload — one variant per format/action."

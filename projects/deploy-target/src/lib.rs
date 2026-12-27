@@ -146,7 +146,7 @@ impl DeployCapability {
 #[derive::orca_struct(
     eq,
     hash,
-    snake,
+    verbatim,
     description = "The composite identity of a deploy target: the discrete `(host, runtime, kind)` triple. This is the registry key — compared field-by-field, never collapsed into a single string. Cheap to clone and `Hash`/`Eq` so it can key maps and dedupe registrations."
 )]
 pub struct TargetId {
@@ -159,7 +159,7 @@ pub struct TargetId {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "A deploy target as registered with orca: its composite [`TargetId`], the endpoint it reaches, and the capabilities it advertises. This is the row `deploy.list` surfaces and the topology aggregator turns into a node."
 )]
 pub struct Target {
@@ -187,7 +187,7 @@ pub struct Target {
 
 #[derive::orca_struct(
     default,
-    snake,
+    verbatim,
     description = "A workload as orca asks a target to place it. Runtime-agnostic on purpose: the same descriptor is handed to any target kind, and each adapter binds it to its native form (compose service, LXC config, qm/cloud-init, quadlet). This is the seed of the Stage-4 portable workload spec — kept intentionally small for Stage 1 (launch round-trips it; richer fields land with migrate)."
 )]
 pub struct WorkloadSpec {
@@ -230,7 +230,7 @@ pub enum GpuVendor {
     Amd,
 }
 
-#[derive::orca_struct(copy, eq, snake)]
+#[derive::orca_struct(copy, eq, verbatim)]
 pub struct GpuRequest {
     pub vendor: GpuVendor,
     #[orca(
@@ -344,7 +344,7 @@ impl GpuRequest {
     }
 }
 
-#[derive::orca_struct(default, snake)]
+#[derive::orca_struct(default, verbatim)]
 pub struct EnvVar {
     pub key: String,
     pub value: String,
@@ -378,7 +378,7 @@ pub enum MountKind {
     Tmpfs,
 }
 
-#[derive::orca_struct(default, snake)]
+#[derive::orca_struct(default, verbatim)]
 pub struct Mount {
     #[orca(
         default,
@@ -1028,7 +1028,7 @@ impl WorkloadSpec {
 
 #[derive::orca_struct(
     default,
-    snake,
+    verbatim,
     description = "Outcome of a [`DeployTarget::launch`] / `stop` / `restart` operation."
 )]
 pub struct DeployOutcome {
@@ -1072,7 +1072,7 @@ impl DeployOutcome {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "What to adopt: an existing, orca-unmanaged instance identified by its runtime-native handle (`pct`/`qm` VMID, container id/name). `name` optionally assigns the logical workload name orca will track it under; when absent the adapter derives one from the discovered instance. Runtime-agnostic on purpose — the receiving adapter interprets `native_id` in its own namespace."
 )]
 pub struct AdoptRequest {
@@ -1088,7 +1088,7 @@ pub struct AdoptRequest {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "A target instance's lifecycle state, reported by [`DeployTarget::status`] without mutating it. Distinct from [`DeployOutcome`] (which describes the result of an *action*): this is a pure observation the transfer engine's verify step polls against the destination before retiring the source."
 )]
 pub struct TargetStatus {

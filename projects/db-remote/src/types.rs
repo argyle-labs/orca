@@ -69,21 +69,21 @@ pub struct AddSchemaArgs {
     pub tls: Option<DbTls>,
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct SchemaMutationResult {
     pub name: String,
     pub changed: bool,
 }
 
-#[derive::orca_struct(args, snake, no_clone, no_default)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct RemoveSchemaArgs {
     pub name: String,
 }
 
-#[derive::orca_struct(args, copy, snake, no_default)]
+#[derive::orca_struct(args, copy, verbatim, no_default)]
 pub struct GetSchemaArgs {}
 
-#[derive::orca_struct(snake, no_clone, description = "One row in `tabs[*].tables`.")]
+#[derive::orca_struct(verbatim, no_clone, description = "One row in `tabs[*].tables`.")]
 pub struct SchemaTableInfo {
     pub name: String,
     pub comment: String,
@@ -113,7 +113,7 @@ pub struct SchemaForeignKey {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     no_clone,
     description = "Domain grouping (loaded from each schema DB's `domainsFile` JSON)."
 )]
@@ -145,10 +145,10 @@ pub struct GetSchemaOutput {
     pub errors: Option<Vec<String>>,
 }
 
-#[derive::orca_struct(args, copy, snake, no_default)]
+#[derive::orca_struct(args, copy, verbatim, no_default)]
 pub struct GetSchemaDomainsArgs {}
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct GetSchemaDomainsOutput {
     pub domains: Vec<SchemaDomain>,
 }

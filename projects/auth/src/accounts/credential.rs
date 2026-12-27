@@ -34,7 +34,7 @@ pub struct OwnedCredential {
     pub enabled: bool,
 }
 
-#[derive::orca_struct(eq, snake)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct OwnedCredentialList {
     pub credentials: Vec<OwnedCredential>,
 }

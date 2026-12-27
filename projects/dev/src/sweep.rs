@@ -1,12 +1,12 @@
 use std::path::PathBuf;
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct SweepOrganizationArgs {
     #[orca(description = "Cargo workspace root. Defaults to `cargo locate-project --workspace`.")]
     pub workspace_root: Option<PathBuf>,
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct SweepOrganizationOutput {
     pub workspace_root: String,
     pub machete: MacheteReport,
@@ -34,7 +34,7 @@ pub enum DependencyKind {
     Build,
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct UnusedDependency {
     #[orca(description = "Workspace crate that declared the unused dep.")]
     pub crate_name: String,
@@ -42,14 +42,14 @@ pub struct UnusedDependency {
     pub kind: DependencyKind,
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct MacheteReport {
     pub status: ToolStatus,
     pub findings: Vec<UnusedDependency>,
     pub error: Option<String>,
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct UdepsReport {
     pub status: ToolStatus,
     pub findings: Vec<UnusedDependency>,
@@ -66,7 +66,7 @@ pub enum AdvisorySeverity {
     None,
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct DenyAdvisory {
     pub id: String,
     pub package: String,
@@ -76,7 +76,7 @@ pub struct DenyAdvisory {
     pub url: Option<String>,
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct DenyReport {
     pub status: ToolStatus,
     pub advisories: Vec<DenyAdvisory>,

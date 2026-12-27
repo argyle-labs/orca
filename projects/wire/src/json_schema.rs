@@ -62,7 +62,7 @@ pub enum InstanceType {
 
 #[derive::orca_struct(
     eq,
-    snake,
+    verbatim,
     description = "`type` may be a single instance type or an array of them."
 )]
 #[orca(untagged)]
@@ -72,7 +72,7 @@ pub enum SchemaType {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "`additionalProperties` is either a bool gate or a nested schema."
 )]
 #[derive(PartialEq)]
@@ -83,7 +83,7 @@ pub enum AdditionalProperties {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "`items` (draft-07) is either a single schema or a tuple of schemas. In 2020-12 the tuple form is `prefixItems` instead — kept separately below."
 )]
 #[derive(PartialEq)]
@@ -94,7 +94,7 @@ pub enum Items {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "`dependencies` (draft-07) — either a list of required keys or a sub-schema."
 )]
 #[derive(PartialEq)]
@@ -106,7 +106,7 @@ pub enum Dependency {
 
 #[derive::orca_struct(
     copy,
-    snake,
+    verbatim,
     description = "`exclusiveMinimum`/`exclusiveMaximum`: numeric in draft-06+, boolean in draft-4."
 )]
 #[derive(PartialEq)]
@@ -120,7 +120,7 @@ pub enum ExclusiveLimit {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "A JSON-typed literal usable as `default`, `const`, or an `enum` entry.\n\nClosed over JSON's six primitive kinds plus recursion. No `Value` leak."
 )]
 #[derive(PartialEq)]

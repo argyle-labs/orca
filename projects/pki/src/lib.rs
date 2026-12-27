@@ -1074,7 +1074,7 @@ pub struct MeshCertStatus {
     pub bootstrap: Option<CertInfo>,
 }
 
-#[derive::orca_struct(copy, default, snake)]
+#[derive::orca_struct(copy, default, verbatim)]
 pub struct MeshMembership {
     pub founder: bool,
     pub member: bool,

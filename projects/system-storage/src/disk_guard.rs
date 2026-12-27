@@ -459,7 +459,7 @@ pub struct DiskCleanupReport {
     pub freed_bytes: u64,
 }
 
-#[derive::orca_struct(snake, no_clone)]
+#[derive::orca_struct(verbatim, no_clone)]
 #[orca(untagged)]
 pub enum DiskCleanupOutput {
     Plan(Box<ExecutionPlan>),

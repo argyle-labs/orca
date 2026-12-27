@@ -24,7 +24,7 @@ pub struct Ref {
 #[derive::orca_struct(
     eq,
     hash,
-    snake,
+    verbatim,
     description = "A stable key for an item on a page, built from the ids and names its source gives. Never derived from a position."
 )]
 #[derive(PartialOrd, Ord)]
@@ -48,7 +48,7 @@ impl ItemKey {
     }
 }
 
-#[derive::orca_struct(eq, snake)]
+#[derive::orca_struct(eq, verbatim)]
 #[orca(untagged)]
 pub enum Segment {
     Text(SegmentText),

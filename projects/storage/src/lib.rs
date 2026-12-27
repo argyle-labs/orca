@@ -100,7 +100,7 @@ pub fn is_valid_secret_file_path(path: &str) -> bool {
 
 #[derive::orca_struct(
     eq,
-    snake,
+    verbatim,
     description = "A root-owned secret file a backend needs materialized on the host before its mount runs (an SMB `credentials=<path>` file, a keytab, …). The generic secret-file seam: the owning backend resolves its own [`SecretRef`] and renders `contents`; core writes the bytes to `path` (mode `0600`, path validated via [`is_valid_secret_file_path`]) before mounting and reaps it on teardown, never knowing the file's grammar. `path` must be a legal secret-file path under [`SECRET_FILE_DIR`] — typically [`secret_file_path`] of the mount target."
 )]
 pub struct SecretFile {
@@ -125,7 +125,7 @@ pub enum OptionSet {
 
 #[derive::orca_struct(
     eq,
-    snake,
+    verbatim,
     description = "A declarative mount as the core store holds it, in typed form — the input to [`StorageBackend::validate_spec`]. Core builds this from a `managed_mounts` row (whose `options`/`kind`/`credential` are still strings) and hands it to the owning backend to validate. Plain serde so it crosses the plugin boundary."
 )]
 pub struct MountSpec {
@@ -164,7 +164,7 @@ pub struct MountSpec {
 
 #[derive::orca_struct(
     eq,
-    snake,
+    verbatim,
     description = "A [`MountSpec`] a backend has validated and normalized: the raw option string parsed into a typed [`OptionSet`] the backend guarantees it can render. Carries the same identity fields as the spec so downstream consumers (the autofs renderer) need only the normalized form."
 )]
 pub struct NormalizedSpec {
@@ -245,7 +245,7 @@ pub type Capability = StorageCapability;
 
 #[derive::orca_struct(
     default,
-    snake,
+    verbatim,
     description = "Outcome of a [`StorageBackend::recover_stale`] sweep: a stale-mount health-probe → force-release → remount → re-probe cycle, plus recovery of declared-but-absent mounts. The reconciler logs this and continues its own recovery (e.g. a hypervisor lifecycle restart) regardless of the result.\n\nDomain-owned so consumers (proxmox's wedge recovery) depend only on the `storage` domain, never on a concrete network-share backend."
 )]
 pub struct RecoverOutcome {
@@ -268,7 +268,7 @@ pub struct RecoverOutcome {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "A storage provider as registered with orca: a named backend, its kind, and the capabilities it advertises. This is the row `storage.list` surfaces and the topology aggregator turns into nodes/edges."
 )]
 pub struct StorageProvider {
@@ -286,7 +286,7 @@ pub type Provider = StorageProvider;
 
 pub type Health = MountHealth;
 
-#[derive::orca_struct(snake, description = "A single share/volume exposed by a backend.")]
+#[derive::orca_struct(verbatim, description = "A single share/volume exposed by a backend.")]
 pub struct Share {
     #[orca(description = "Stable id within the backend (export path, share name, storage id).")]
     pub id: String,
@@ -310,7 +310,7 @@ pub struct Share {
 
 #[derive::orca_struct(
     eq,
-    snake,
+    verbatim,
     description = "A single export this host *serves* to the network — one NFS `/etc/exports` line or one SMB share definition. The read-side inverse of a [`Share`]: a [`Share`] is something a host can mount, an [`ExportEntry`] is something a host publishes for others to mount. Modeled from the fields an export definition carries; the owning backend fills what it can read and leaves the rest empty/`None`."
 )]
 pub struct ExportEntry {
@@ -334,7 +334,7 @@ pub struct ExportEntry {
 }
 
 #[derive::orca_struct(
-    snake,
+    verbatim,
     description = "Result of a mount/unmount operation. `recovered` is set when the backend had to run its stale-handle recovery sequence (lazy unmount + remount) to reach the requested state — surfaced so the reconciler can record self-healing."
 )]
 pub struct MountOutcome {
@@ -527,7 +527,7 @@ pub fn deregister_backend(name: &str) -> bool {
 
 #[derive::orca_struct(
     eq,
-    snake,
+    verbatim,
     description = "A network-share mount to be realized INSIDE a guest (an LXC or VM), rather than on a host. Core's mount convergence builds one per guest-targeted placement (resolving the referenced share's source/options/credential) and hands it to a [`GuestMountApplier`]. The applier owns the *how* — e.g. the proxmox plugin renders an `lxc.mount.entry` into the CT config so an unprivileged guest gets the mount, lifecycle-tied to the guest."
 )]
 pub struct GuestMountSpec {
