@@ -186,7 +186,7 @@ gossip backstop idea (see Messaging).
 
 orca crates read the running version at runtime via `utils::build_info::version()`;
 there is no other version source. Any binary that links them must call `utils::build_info::set_version(env!("ORCA_VERSION"))`
-first in `main`; otherwise it reports `CARGO_PKG_VERSION`.
+first in `main`; otherwise it reports `0.0.0-dev`.
 
 ### `configs`  🔌 seam  *(⟵ `config_store` + `config-source`)*
 Declarative configuration: a per-noun **schema registry** + **reconcile**

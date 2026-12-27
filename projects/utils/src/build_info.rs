@@ -7,7 +7,7 @@ pub fn set_version(version: &'static str) {
 }
 
 pub fn version() -> &'static str {
-    VERSION.get().copied().unwrap_or(env!("CARGO_PKG_VERSION"))
+    VERSION.get().copied().unwrap_or("0.0.0-dev")
 }
 
 #[must_use]

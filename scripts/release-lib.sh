@@ -81,59 +81,9 @@ release_cargo_jobs() {
   echo "$jobs"
 }
 
-current_cargo_version() {
-  grep '^version' "${REPO_ROOT}/Cargo.toml" | head -1 | sed 's/version = "\(.*\)"/\1/'
-}
-
-lock_sourced_entries() {
-  awk '/^\[/{if(s)print n,v,s;n=v=s=""} /^name = /{n=$3} /^version = /{v=$3} /^source = /{s=$3} END{if(s)print n,v,s}' \
-    "${REPO_ROOT}/Cargo.lock"
-}
-
-write_cargo_version() {
-  local new="$1"
-  local workspace_toml="${REPO_ROOT}/Cargo.toml"
-  local old
-  old="$(current_cargo_version)"
-  if [ "$(uname -s)" = "Darwin" ]; then
-    sed -i '' 's/^version = ".*"/version = "'"$new"'"/' "$workspace_toml"
-  else
-    sed -i 's/^version = ".*"/version = "'"$new"'"/' "$workspace_toml"
-  fi
-  local old_re
-  old_re="$(printf '%s' "$old" | sed 's/[][\\.*^$/]/\\&/g')"
-  local pin_expr='/path = "projects\//s/version = "='"$old_re"'"/version = "='"$new"'"/'
-  if [ "$(uname -s)" = "Darwin" ]; then
-    sed -i '' "$pin_expr" "$workspace_toml"
-  else
-    sed -i "$pin_expr" "$workspace_toml"
-  fi
-  log "workspace version → $new ($(grep '^version' "$workspace_toml" | head -1))"
-  local readme="${REPO_ROOT}/README.md"
-  if [ -f "$readme" ]; then
-    local enc
-    enc="v$(printf '%s' "$new" | sed 's/-/--/g')"
-    if [ "$(uname -s)" = "Darwin" ]; then
-      sed -i '' 's#badge/release-[^)]*-blue#badge/release-'"$enc"'-blue#' "$readme"
-    else
-      sed -i 's#badge/release-[^)]*-blue#badge/release-'"$enc"'-blue#' "$readme"
-    fi
-    log "README release badge → $enc"
-  fi
-  local lock_before lock_after
-  lock_before="$(lock_sourced_entries)"
-  ( cd "$REPO_ROOT" && cargo update --workspace ) \
-    || die "cargo update --workspace failed — refusing to ship an out-of-sync Cargo.lock"
-  lock_after="$(lock_sourced_entries)"
-  if [ "$lock_before" != "$lock_after" ]; then
-    echo "::error::cargo update --workspace changed non-member lock entries (stale/drifted Cargo.lock)" >&2
-    diff <(printf '%s\n' "$lock_before") <(printf '%s\n' "$lock_after") >&2 || true
-    die "Cargo.lock had drifted from Cargo.toml — commit a consistent lock before releasing"
-  fi
-  ( cd "$REPO_ROOT" && cargo metadata --locked --format-version=1 >/dev/null 2>&1 ) \
-    || die "Cargo.lock is out of sync with Cargo.toml after bump — aborting release"
-  export ORCA_RELEASE_VERSION="$new"
-  log "exported ORCA_RELEASE_VERSION=$new for build.rs"
+release_version() {
+  [ -n "${ORCA_RELEASE_VERSION:-}" ] || die "ORCA_RELEASE_VERSION not set; the release version comes from the tag"
+  echo "${ORCA_RELEASE_VERSION#v}"
 }
 
 cargo_build_target() {
@@ -170,7 +120,7 @@ cargo_build_target() {
 stage_target_asset() {
   local target="$1"
   local version
-  version="$(current_cargo_version)"
+  version="$(release_version)"
   local asset="orca-${version}-${target}"
   cd "$REPO_ROOT" || return
   mkdir -p "$DIST_DIR"
