@@ -118,6 +118,17 @@ jobs:
           [ "$jobs" -le 6 ] || jobs=6
           echo "cores=$cores memory=$mem build-jobs=$jobs"
           echo "jobs=$jobs" >> "$GITHUB_OUTPUT"
+      - name: Persistent target dir (proof)
+        id: tcache
+        uses: argyle-labs/.github/.github/actions/cargo-target-cache@ci/cargo-target-slots
+        with:
+          profile: build
+      - name: Verbose cargo (proof)
+        shell: bash
+        run: |
+          ls -ld /ci-target-cache || true
+          touch /ci-target-cache/target/argyle-labs_orca/.ci-last-used
+          echo "CARGO_TERM_VERBOSE=true" >> "$GITHUB_ENV"
       - name: Build
         id: build
         timeout-minutes: 30
