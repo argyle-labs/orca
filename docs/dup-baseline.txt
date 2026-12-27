@@ -14,8 +14,6 @@ getrandom v0.3.4
 getrandom v0.4.4
 hashbrown v0.16.1
 hashbrown v0.17.2
-r-efi v5.3.0
-r-efi v7.2.0
 rand v0.10.5
 rand v0.9.5
 rand_core v0.10.1
@@ -32,5 +30,3 @@ thiserror v1.0.69
 thiserror v2.0.21
 thiserror-impl v1.0.69
 thiserror-impl v2.0.21
-wasi v0.11.1+wasi-snapshot-preview1
-wasi v0.14.7+wasi-0.2.4
