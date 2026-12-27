@@ -5,7 +5,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-
 [lib]
 name = "system_storage"
 path = "src/lib.rs"
