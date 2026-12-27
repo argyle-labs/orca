@@ -65,9 +65,9 @@ pushes one event; a finding that clears dismisses its notification.
 
 | Kind | Found when | Repairs |
 | --- | --- | --- |
-| `engine-log-defaults-missing` | `/etc/docker/daemon.json` sets json-file (or no driver) without `max-size`, or Podman's `containers.conf` sets no `log_size_max` | set engine log defaults; restart Docker |
-| `container-log-large` | a container log is over `containerLogMaxMb` | truncate in place; recreate when it has no `max-size` |
-| `container-log-unbounded` | a container was created without `max-size` | recreate |
+| `engine-log-defaults-missing` | a runtime adapter's `engine_log_policy` reports no bounded default | set the engine log policy; restart the engine, both through the adapter |
+| `container-log-large` | a log file the adapter names in `container_log_files` is over `containerLogMaxMb` | truncate in place; recreate through the adapter when it is unbounded |
+| `container-log-unbounded` | the adapter reports the container was created without a size bound | recreate through the adapter |
 | `journal-uncapped` | journald sets no `SystemMaxUse` | cap the journal (`/etc/systemd/journald.conf.d/orca.conf`); vacuum when over `journalMaxMb` |
 | `journal-large` | the journal is over its cap | vacuum |
 | `log-unrotated` | a `/var/log` file over `unrotatedMinMb` that no logrotate rule covers | add it to `/etc/logrotate.d/orca-managed` (size, rotate, compress, copytruncate) |
@@ -82,13 +82,17 @@ repair. `orca plan apply --plan-id <id>` replays exactly those, in order:
 engine defaults and the journal cap, the engine restart, then truncation,
 vacuum, logrotate, cache pruning and app levels, then container recreates,
 and the idle runner restart last. Root re-checks each one: a truncate must
-name a Docker `<id>-json.log` or Podman `userdata/ctr.log`, logrotate paths
+name a `.log` file whose path contains the container id the adapter reported, logrotate paths
 must be plain files under `/var/log`, a cache must be an act_runner cache, a
 runner restart is skipped while a job runs. Truncation sets the log's length
-to zero while the container keeps writing. Recreate uses the container's
-compose labels; a container not created by compose is skipped with that
-reason. `/etc/docker/daemon.json` keeps every other key and is backed up to
-`daemon.json.orca-bak`.
+to zero while the container keeps writing.
+
+Core never reads or writes engine config. The engine log default, the list of
+container log files and recreate are container runtime seam ops
+(`engine_log_policy`, `set_engine_log_policy`, `container_log_files`,
+`recreate`; capabilities `engine_log_policy` and `container_recreate`). The
+docker plugin implements them for Docker and Podman; an adapter without them
+is skipped.
 
 With `autoLogRepair: true`, the monitor applies the non-disruptive repairs on
 its own and pushes what it did. Engine restarts and container recreates always

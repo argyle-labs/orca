@@ -5,6 +5,11 @@ use derive_tool::orca_tool;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use container_runtime::{
+    ContainerLogFile, ContainerState, EngineLogPolicySetArg, ListFilter, RuntimeAdapter,
+    RuntimeKind,
+};
+
 use crate::autofs::PrivilegedOp;
 use crate::disk_guard::DiskGuardConfig;
 
@@ -18,23 +23,14 @@ const HOUR_SECS: u64 = 3600;
 const DELETED_OPEN_MIN_BYTES: u64 = GIB;
 const VERBOSE_LEVELS: &[&str] = &["debug", "trace", "verbose", "all"];
 
-#[derive(
-    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(
+    description = "A container log file a runtime adapter named, for the root survey to size."
 )]
-#[serde(rename_all = "kebab-case")]
-pub enum LogEngine {
-    Docker,
-    Podman,
-}
-
-impl LogEngine {
-    #[must_use]
-    pub const fn binary(self) -> &'static str {
-        match self {
-            Self::Docker => "docker",
-            Self::Podman => "podman",
-        }
-    }
+pub struct ContainerLogRef {
+    pub runtime: RuntimeKind,
+    pub file: ContainerLogFile,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -47,6 +43,7 @@ pub struct AppLogPath {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LogSurveyRequest {
+    pub container_logs: Vec<ContainerLogRef>,
     pub app_paths: Vec<AppLogPath>,
     pub act_caches: Vec<String>,
     pub act_cache_max_age_secs: u64,
@@ -56,7 +53,7 @@ pub struct LogSurveyRequest {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct EngineSurvey {
-    pub engine: LogEngine,
+    pub runtime: RuntimeKind,
     pub bounded: bool,
     pub detail: String,
 }
@@ -64,7 +61,7 @@ pub struct EngineSurvey {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ContainerLog {
-    pub engine: LogEngine,
+    pub runtime: RuntimeKind,
     pub id: String,
     pub name: String,
     pub path: String,
@@ -119,6 +116,7 @@ pub struct LogSurvey {
     pub deleted_open: Vec<DeletedOpen>,
     pub act_caches: Vec<StaleCache>,
     pub running_tasks: Vec<String>,
+    pub recreatable: Vec<RuntimeKind>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -127,17 +125,25 @@ pub struct LogSurvey {
 pub enum LogAction {
     #[serde(rename_all = "camelCase")]
     SetEngineLogDefaults {
-        engine: LogEngine,
+        runtime: RuntimeKind,
         max_size_mb: u64,
         max_files: u64,
     },
     #[serde(rename_all = "camelCase")]
-    RestartEngine { engine: LogEngine },
+    RestartEngine {
+        runtime: RuntimeKind,
+        max_size_mb: u64,
+        max_files: u64,
+    },
     #[serde(rename_all = "camelCase")]
-    TruncateContainerLog { path: String, bytes: u64 },
+    TruncateContainerLog {
+        id: String,
+        path: String,
+        bytes: u64,
+    },
     #[serde(rename_all = "camelCase")]
     RecreateContainer {
-        engine: LogEngine,
+        runtime: RuntimeKind,
         id: String,
         name: String,
     },
@@ -178,6 +184,16 @@ impl LogAction {
         }
     }
 
+    const fn through_seam(&self) -> bool {
+        matches!(
+            self,
+            Self::SetEngineLogDefaults { .. }
+                | Self::RestartEngine { .. }
+                | Self::RecreateContainer { .. }
+                | Self::LowerAppLogLevel { .. }
+        )
+    }
+
     #[must_use]
     pub const fn is_disruptive(&self) -> bool {
         matches!(
@@ -189,21 +205,21 @@ impl LogAction {
     fn change(&self) -> PlannedChange {
         let (target, action, detail) = match self {
             Self::SetEngineLogDefaults {
-                engine,
+                runtime,
                 max_size_mb,
                 max_files,
             } => (
-                engine.binary().to_owned(),
+                runtime.as_str().to_owned(),
                 "set engine log defaults",
                 format!("cap new container logs at {max_size_mb} MB x {max_files} files"),
             ),
-            Self::RestartEngine { engine } => (
-                engine.binary().to_owned(),
+            Self::RestartEngine { runtime, .. } => (
+                runtime.as_str().to_owned(),
                 "restart the engine",
                 "stops and restarts every container on this host so the new defaults load"
                     .to_owned(),
             ),
-            Self::TruncateContainerLog { path, bytes } => (
+            Self::TruncateContainerLog { path, bytes, .. } => (
                 path.clone(),
                 "truncate in place",
                 format!("frees {}; the container keeps running", gb(*bytes)),
@@ -419,9 +435,17 @@ impl Limits {
         }
     }
 
-    const fn engine_defaults(&self, engine: LogEngine) -> LogAction {
+    const fn engine_defaults(&self, runtime: RuntimeKind) -> LogAction {
         LogAction::SetEngineLogDefaults {
-            engine,
+            runtime,
+            max_size_mb: self.log_max_size_mb,
+            max_files: self.log_max_files,
+        }
+    }
+
+    const fn engine_restart(&self, runtime: RuntimeKind) -> LogAction {
+        LogAction::RestartEngine {
+            runtime,
             max_size_mb: self.log_max_size_mb,
             max_files: self.log_max_files,
         }
@@ -430,15 +454,12 @@ impl Limits {
 
 fn engine_findings(survey: &LogSurvey, l: &Limits, out: &mut Vec<LogFinding>) {
     for e in survey.engines.iter().filter(|e| !e.bounded) {
-        let mut actions = vec![l.engine_defaults(e.engine)];
-        if e.engine == LogEngine::Docker {
-            actions.push(LogAction::RestartEngine { engine: e.engine });
-        }
+        let actions = vec![l.engine_defaults(e.runtime), l.engine_restart(e.runtime)];
         out.push(LogFinding {
             kind: LogFindingKind::EngineLogDefaultsMissing,
-            subject: e.engine.binary().to_owned(),
+            subject: e.runtime.as_str().to_owned(),
             bytes: 0,
-            title: format!("{} container logs have no size limit", e.engine.binary()),
+            title: format!("{} container logs have no size limit", e.runtime.as_str()),
             cause: format!(
                 "{}, with no max-size and max-file, so every container log grows until the disk is full",
                 e.detail
@@ -462,13 +483,14 @@ fn container_findings(survey: &LogSurvey, l: &Limits, out: &mut Vec<LogFinding>)
         let mut actions = Vec::new();
         if large {
             actions.push(LogAction::TruncateContainerLog {
+                id: c.id.clone(),
                 path: c.path.clone(),
                 bytes: c.bytes,
             });
         }
-        if !c.bounded {
+        if !c.bounded && survey.recreatable.contains(&c.runtime) {
             actions.push(LogAction::RecreateContainer {
-                engine: c.engine,
+                runtime: c.runtime,
                 id: c.id.clone(),
                 name: name.clone(),
             });
@@ -738,6 +760,62 @@ fn survey_request(
     }
 }
 
+struct RuntimeView {
+    engines: Vec<EngineSurvey>,
+    logs: Vec<ContainerLogRef>,
+    recreatable: Vec<RuntimeKind>,
+    running_tasks: Vec<String>,
+}
+
+fn adapter_for(runtime: RuntimeKind) -> Option<std::sync::Arc<dyn RuntimeAdapter>> {
+    containers::registered_adapters()
+        .into_iter()
+        .find(|a| a.kind() == runtime && a.supports_engine_log_policy())
+}
+
+async fn runtime_view() -> RuntimeView {
+    let mut view = RuntimeView {
+        engines: Vec::new(),
+        logs: Vec::new(),
+        recreatable: Vec::new(),
+        running_tasks: Vec::new(),
+    };
+    for a in containers::registered_adapters() {
+        if let Ok(listed) = a.list(&ListFilter::default()).await {
+            view.running_tasks.extend(
+                listed
+                    .into_iter()
+                    .filter(|c| c.state == ContainerState::Running)
+                    .map(|c| c.name)
+                    .filter(|n| n.trim_start_matches('/').starts_with(RUNNER_TASK_PREFIX)),
+            );
+        }
+        if !a.supports_engine_log_policy() {
+            continue;
+        }
+        let runtime = a.kind();
+        if a.supports_container_recreate() {
+            view.recreatable.push(runtime);
+        }
+        match a.engine_log_policy().await {
+            Ok(p) => view.engines.push(EngineSurvey {
+                runtime,
+                bounded: p.bounded,
+                detail: p.detail,
+            }),
+            Err(e) => tracing::debug!("{} engine log policy: {e}", runtime.as_str()),
+        }
+        if let Ok(files) = a.container_log_files().await {
+            view.logs.extend(
+                files
+                    .into_iter()
+                    .map(|file| ContainerLogRef { runtime, file }),
+            );
+        }
+    }
+    view
+}
+
 pub async fn audit(cfg: &DiskGuardConfig) -> LogAudit {
     let host = system::host_identity::display_hostname().to_owned();
     if !cfg!(target_os = "linux") {
@@ -747,19 +825,26 @@ pub async fn audit(cfg: &DiskGuardConfig) -> LogAudit {
         };
     }
     let declared = contract::app_logs::sources().await;
-    let request = {
+    let view = runtime_view().await;
+    let mut request = {
         let (cfg, declared) = (cfg.clone(), declared.clone());
         tokio::task::spawn_blocking(move || survey_request(&cfg, &declared))
             .await
             .unwrap_or_default()
     };
+    request.container_logs = view.logs;
     let result = crate::autofs::run_privileged(&PrivilegedOp::LogSurvey { request }).await;
     match result.log_survey {
-        Some(survey) if result.errors.is_empty() => LogAudit {
-            host,
-            findings: findings(&survey, &declared, cfg),
-            errors: Vec::new(),
-        },
+        Some(mut survey) if result.errors.is_empty() => {
+            survey.engines = view.engines;
+            survey.recreatable = view.recreatable;
+            survey.running_tasks = view.running_tasks;
+            LogAudit {
+                host,
+                findings: findings(&survey, &declared, cfg),
+                errors: Vec::new(),
+            }
+        }
         Some(_) | None => LogAudit {
             host,
             findings: Vec::new(),
@@ -772,29 +857,7 @@ pub async fn audit(cfg: &DiskGuardConfig) -> LogAudit {
     }
 }
 
-async fn set_app_level(action: LogAction) -> LogRepairItem {
-    let LogAction::LowerAppLogLevel {
-        provider,
-        app,
-        level,
-    } = &action
-    else {
-        return LogRepairItem {
-            action,
-            outcome: LogRepairOutcome::Skipped,
-            freed_bytes: 0,
-            detail: "not an app log level change".to_owned(),
-        };
-    };
-    let args = contract::app_logs::AppLogLevelArgs {
-        app: app.clone(),
-        level: level.clone(),
-    };
-    let (outcome, detail) = match contract::app_logs::set_level(provider, args).await {
-        Ok(o) if o.ok => (LogRepairOutcome::Done, o.message),
-        Ok(o) => (LogRepairOutcome::Failed, o.message),
-        Err(e) => (LogRepairOutcome::Failed, format!("{e:#}")),
-    };
+fn repaired(action: LogAction, outcome: LogRepairOutcome, detail: String) -> LogRepairItem {
     LogRepairItem {
         action,
         outcome,
@@ -803,31 +866,129 @@ async fn set_app_level(action: LogAction) -> LogRepairItem {
     }
 }
 
-pub async fn repair(actions: Vec<LogAction>) -> LogRepairReport {
-    let (app, root): (Vec<LogAction>, Vec<LogAction>) = ordered(actions)
-        .into_iter()
-        .partition(|a| matches!(a, LogAction::LowerAppLogLevel { .. }));
-    let mut items = Vec::new();
-    if !root.is_empty() {
-        let result = crate::autofs::run_privileged(&PrivilegedOp::LogRepair {
-            actions: root.clone(),
+async fn set_engine_policy(
+    runtime: RuntimeKind,
+    max_size_mb: u64,
+    max_files: u64,
+    restart: bool,
+) -> Result<String, String> {
+    let adapter = adapter_for(runtime)
+        .ok_or_else(|| format!("no {} adapter sets an engine log policy", runtime.as_str()))?;
+    adapter
+        .set_engine_log_policy(&EngineLogPolicySetArg {
+            max_size_mb,
+            max_files,
+            restart,
+            dry_run: false,
         })
-        .await;
-        if result.log_repair.is_empty() {
-            let detail = result.errors.join("; ");
-            items.extend(root.into_iter().map(|action| LogRepairItem {
-                action,
-                outcome: LogRepairOutcome::Failed,
-                freed_bytes: 0,
-                detail: detail.clone(),
-            }));
+        .await
+        .map(|c| c.detail)
+        .map_err(|e| e.to_string())
+}
+
+async fn recreate_container(runtime: RuntimeKind, id: &str) -> Result<String, String> {
+    let adapter = containers::registered_adapters()
+        .into_iter()
+        .find(|a| a.kind() == runtime && a.supports_container_recreate())
+        .ok_or_else(|| format!("no {} adapter recreates containers", runtime.as_str()))?;
+    adapter
+        .recreate(id)
+        .await
+        .map(|()| "recreated with the bounded log options".to_owned())
+        .map_err(|e| e.to_string())
+}
+
+async fn app_level(provider: &str, app: &str, level: &str) -> Result<String, String> {
+    let args = contract::app_logs::AppLogLevelArgs {
+        app: app.to_owned(),
+        level: level.to_owned(),
+    };
+    match contract::app_logs::set_level(provider, args).await {
+        Ok(o) if o.ok => Ok(o.message),
+        Ok(o) => Err(o.message),
+        Err(e) => Err(format!("{e:#}")),
+    }
+}
+
+async fn run_seam_action(action: LogAction) -> LogRepairItem {
+    let result = match &action {
+        LogAction::SetEngineLogDefaults {
+            runtime,
+            max_size_mb,
+            max_files,
+        } => set_engine_policy(*runtime, *max_size_mb, *max_files, false).await,
+        LogAction::RestartEngine {
+            runtime,
+            max_size_mb,
+            max_files,
+        } => set_engine_policy(*runtime, *max_size_mb, *max_files, true).await,
+        LogAction::RecreateContainer { runtime, id, .. } => recreate_container(*runtime, id).await,
+        LogAction::LowerAppLogLevel {
+            provider,
+            app,
+            level,
+        } => app_level(provider, app, level).await,
+        LogAction::TruncateContainerLog { .. }
+        | LogAction::CapJournal { .. }
+        | LogAction::VacuumJournal { .. }
+        | LogAction::RotateLogs { .. }
+        | LogAction::PruneActCache { .. }
+        | LogAction::RestartIdleRunner { .. } => Err("runs as root".to_owned()),
+    };
+    match result {
+        Ok(detail) => repaired(action, LogRepairOutcome::Done, detail),
+        Err(detail) => repaired(action, LogRepairOutcome::Failed, detail),
+    }
+}
+
+async fn run_root_batch(batch: Vec<LogAction>, items: &mut Vec<LogRepairItem>) {
+    if batch.is_empty() {
+        return;
+    }
+    let busy = runtime_view().await.running_tasks;
+    let (blocked, run): (Vec<LogAction>, Vec<LogAction>) = batch
+        .into_iter()
+        .partition(|a| matches!(a, LogAction::RestartIdleRunner { .. }) && !busy.is_empty());
+    items.extend(blocked.into_iter().map(|a| {
+        repaired(
+            a,
+            LogRepairOutcome::Skipped,
+            format!(
+                "the runner is busy with {}; it restarts once idle",
+                busy.join(", ")
+            ),
+        )
+    }));
+    if run.is_empty() {
+        return;
+    }
+    let result = crate::autofs::run_privileged(&PrivilegedOp::LogRepair {
+        actions: run.clone(),
+    })
+    .await;
+    if result.log_repair.is_empty() {
+        let detail = result.errors.join("; ");
+        items.extend(
+            run.into_iter()
+                .map(|a| repaired(a, LogRepairOutcome::Failed, detail.clone())),
+        );
+    } else {
+        items.extend(result.log_repair);
+    }
+}
+
+pub async fn repair(actions: Vec<LogAction>) -> LogRepairReport {
+    let mut items = Vec::new();
+    let mut batch = Vec::new();
+    for action in ordered(actions) {
+        if action.through_seam() {
+            run_root_batch(std::mem::take(&mut batch), &mut items).await;
+            items.push(run_seam_action(action).await);
         } else {
-            items.extend(result.log_repair);
+            batch.push(action);
         }
     }
-    for action in app {
-        items.push(set_app_level(action).await);
-    }
+    run_root_batch(batch, &mut items).await;
     LogRepairReport {
         freed_bytes: items.iter().map(|i| i.freed_bytes).sum(),
         items,
@@ -865,7 +1026,7 @@ pub struct DiskLogsAuditArgs {}
     domain = "disk.logs",
     verb = "audit",
     role = "admin",
-    description = "Report runaway logs and disk growth on this system: Docker and Podman container logs over `containerLogMaxMb` or created without max-size, engines with no log size defaults, journald with no SystemMaxUse or over its cap, `/var/log` files no logrotate rule covers, app logs plugins declare through the `app_logs` seam (size and verbose levels), processes holding deleted files open (the gap between df and du), and act_runner cache entries older than `actCacheMaxAgeHours`. Each finding names its cause and the pinned repairs `disk.logs.repair` would plan. Reads run as root through `orca admin storage-apply`; nothing changes."
+    description = "Report runaway logs and disk growth on this system: container logs over `containerLogMaxMb` or created without a size bound and engines with no bounded log default, both as each container runtime adapter reports them (`engine_log_policy`, `container_log_files`), journald with no SystemMaxUse or over its cap, `/var/log` files no logrotate rule covers, app logs plugins declare through the `app_logs` seam (size and verbose levels), processes holding deleted files open (the gap between df and du), and act_runner cache entries older than `actCacheMaxAgeHours`. Each finding names its cause and the pinned repairs `disk.logs.repair` would plan. Host reads run as root through `orca admin storage-apply`; nothing changes."
 )]
 async fn disk_logs_audit(
     _args: DiskLogsAuditArgs,
@@ -918,7 +1079,7 @@ fn plan(args: &DiskLogsRepairArgs) -> anyhow::Result<ExecutionPlan> {
     role = "admin",
     execute_gated = false,
     dry_run_aware = true,
-    description = "Plan, then apply, repairs for runaway logs on this system: set engine log defaults (json-file, max-size and max-file from `logMaxSizeMb` and `logMaxFiles`) and restart the engine, truncate oversized container logs in place without stopping the container, recreate compose containers so they take the bounded options, cap and vacuum journald, add logrotate coverage for unrotated `/var/log` files, lower a verbose app's log level through its `app_logs` provider, prune act_runner cache entries by age, and restart a runner holding deleted files open only while no `GITEA-ACTIONS-TASK-*` container runs. Without pinned actions the verb only plans; `plan.apply` replays exactly the pinned actions, and each is re-checked as root."
+    description = "Plan, then apply, repairs for runaway logs on this system: set the engine's log default (`logMaxSizeMb` x `logMaxFiles`) and restart the engine through its runtime adapter, truncate oversized container logs in place without stopping the container, recreate containers through their runtime adapter so they take the bounded options, cap and vacuum journald, add logrotate coverage for unrotated `/var/log` files, lower a verbose app's log level through its `app_logs` provider, prune act_runner cache entries by age, and restart a runner holding deleted files open only while no `GITEA-ACTIONS-TASK-*` container runs. Without pinned actions the verb only plans; `plan.apply` replays exactly the pinned actions, and host repairs are re-checked as root."
 )]
 async fn disk_logs_repair(
     args: DiskLogsRepairArgs,
@@ -947,7 +1108,7 @@ mod tests {
 
     fn container(name: &str, bytes: u64, bounded: bool) -> ContainerLog {
         ContainerLog {
-            engine: LogEngine::Docker,
+            runtime: RuntimeKind::Docker,
             id: "a".repeat(64),
             name: name.to_owned(),
             path: format!(
@@ -963,7 +1124,7 @@ mod tests {
     fn the_bazarr_incident_plans_defaults_truncation_and_recreate() {
         let survey = LogSurvey {
             engines: vec![EngineSurvey {
-                engine: LogEngine::Docker,
+                runtime: RuntimeKind::Docker,
                 bounded: false,
                 detail: "no driver".into(),
             }],
