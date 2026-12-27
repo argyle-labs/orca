@@ -6,7 +6,7 @@ use syn::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Flag {
+pub enum OrcaStructFlag {
     Args,
     NoDefault,
     Eq,
@@ -20,7 +20,7 @@ pub enum Flag {
 
 #[derive(Debug, Default)]
 pub struct PluginStructAttr {
-    pub flags: std::collections::HashSet<Flag>,
+    pub flags: std::collections::HashSet<OrcaStructFlag>,
     pub description: Option<syn::LitStr>,
     pub crate_path: Option<syn::Path>,
 }
@@ -29,21 +29,21 @@ const FLAGS: &str = "args|output|no_default|eq|hash|copy|default|snake|no_clone|
 
 impl PluginStructAttr {
     #[must_use]
-    pub fn has(&self, flag: Flag) -> bool {
+    pub fn has(&self, flag: OrcaStructFlag) -> bool {
         self.flags.contains(&flag)
     }
 
     fn set_flag(&mut self, id: &Ident) -> syn::Result<()> {
         let flag = match id.to_string().as_str() {
-            "args" => Flag::Args,
-            "no_default" => Flag::NoDefault,
-            "eq" => Flag::Eq,
-            "hash" => Flag::Hash,
-            "copy" => Flag::Copy,
-            "default" => Flag::Default,
-            "snake" => Flag::Snake,
-            "no_clone" => Flag::NoClone,
-            "no_debug" => Flag::NoDebug,
+            "args" => OrcaStructFlag::Args,
+            "no_default" => OrcaStructFlag::NoDefault,
+            "eq" => OrcaStructFlag::Eq,
+            "hash" => OrcaStructFlag::Hash,
+            "copy" => OrcaStructFlag::Copy,
+            "default" => OrcaStructFlag::Default,
+            "snake" => OrcaStructFlag::Snake,
+            "no_clone" => OrcaStructFlag::NoClone,
+            "no_debug" => OrcaStructFlag::NoDebug,
             "output" => return Ok(()),
             other => {
                 return Err(syn::Error::new(
@@ -356,7 +356,7 @@ pub fn expand(attr: &PluginStructAttr, mut item: DeriveInput) -> TokenStream2 {
             "the `#[plugin(...)]` field attribute is deprecated — rename it to `#[orca(...)]` as soon as possible as this will go away in a near-term release.",
         )
     });
-    let args = attr.has(Flag::Args);
+    let args = attr.has(OrcaStructFlag::Args);
     if let Err(e) = translate_item(&mut item, args) {
         return e.to_compile_error();
     }
@@ -364,7 +364,7 @@ pub fn expand(attr: &PluginStructAttr, mut item: DeriveInput) -> TokenStream2 {
         item.attrs
             .push(parse_quote! { #[schemars(description = #d)] });
     }
-    if !attr.has(Flag::Snake) && !item.attrs.iter().any(names_rename_all) {
+    if !attr.has(OrcaStructFlag::Snake) && !item.attrs.iter().any(names_rename_all) {
         item.attrs
             .push(parse_quote! { #[serde(rename_all = "camelCase")] });
     }
@@ -386,16 +386,31 @@ pub fn expand(attr: &PluginStructAttr, mut item: DeriveInput) -> TokenStream2 {
     derives.push(quote! { #serde_path::Serialize });
     derives.push(quote! { #serde_path::Deserialize });
     derives.push(quote! { #schemars_path::JsonSchema });
-    let args_default = args && !is_enum && !attr.has(Flag::NoDefault);
+    let args_default = args && !is_enum && !attr.has(OrcaStructFlag::NoDefault);
     let wants = [
-        (!attr.has(Flag::NoClone), quote! { ::core::clone::Clone }),
-        (!attr.has(Flag::NoDebug), quote! { ::core::fmt::Debug }),
-        (attr.has(Flag::Copy), quote! { ::core::marker::Copy }),
-        (attr.has(Flag::Eq), quote! { ::core::cmp::PartialEq }),
-        (attr.has(Flag::Eq), quote! { ::core::cmp::Eq }),
-        (attr.has(Flag::Hash), quote! { ::core::hash::Hash }),
         (
-            attr.has(Flag::Default) || args_default,
+            !attr.has(OrcaStructFlag::NoClone),
+            quote! { ::core::clone::Clone },
+        ),
+        (
+            !attr.has(OrcaStructFlag::NoDebug),
+            quote! { ::core::fmt::Debug },
+        ),
+        (
+            attr.has(OrcaStructFlag::Copy),
+            quote! { ::core::marker::Copy },
+        ),
+        (
+            attr.has(OrcaStructFlag::Eq),
+            quote! { ::core::cmp::PartialEq },
+        ),
+        (attr.has(OrcaStructFlag::Eq), quote! { ::core::cmp::Eq }),
+        (
+            attr.has(OrcaStructFlag::Hash),
+            quote! { ::core::hash::Hash },
+        ),
+        (
+            attr.has(OrcaStructFlag::Default) || args_default,
             quote! { ::core::default::Default },
         ),
     ];
@@ -422,7 +437,7 @@ mod tests {
         expand(attr, syn::parse2(item).unwrap()).to_string()
     }
 
-    fn with(flags: &[Flag]) -> PluginStructAttr {
+    fn with(flags: &[OrcaStructFlag]) -> PluginStructAttr {
         PluginStructAttr {
             flags: flags.iter().copied().collect(),
             ..PluginStructAttr::default()
@@ -430,7 +445,7 @@ mod tests {
     }
 
     fn args() -> PluginStructAttr {
-        with(&[Flag::Args])
+        with(&[OrcaStructFlag::Args])
     }
 
     #[test]
@@ -464,7 +479,10 @@ mod tests {
         };
         let with = expand_str(&args(), item.clone());
         assert!(with.contains(":: core :: default :: Default"), "{with}");
-        let without = expand_str(&with(&[Flag::Args, Flag::NoDefault]), item);
+        let without = expand_str(
+            &with(&[OrcaStructFlag::Args, OrcaStructFlag::NoDefault]),
+            item,
+        );
         assert!(!without.contains("Default"), "{without}");
         assert!(without.contains("clap :: Args"), "{without}");
         assert!(without.contains("arg (help = \"Short.\""), "{without}");
@@ -473,7 +491,7 @@ mod tests {
     #[test]
     fn no_default_parses_as_a_flag() {
         let attr: PluginStructAttr = syn::parse2(quote! { args, no_default }).unwrap();
-        assert!(attr.has(Flag::Args) && attr.has(Flag::NoDefault));
+        assert!(attr.has(OrcaStructFlag::Args) && attr.has(OrcaStructFlag::NoDefault));
     }
 
     #[test]
@@ -600,7 +618,7 @@ mod tests {
     #[test]
     fn snake_and_explicit_rename_all_skip_the_camel_case_default() {
         let snake = expand_str(
-            &with(&[Flag::Snake]),
+            &with(&[OrcaStructFlag::Snake]),
             quote! { pub struct A { pub x: u32 } },
         );
         assert!(!snake.contains("rename_all"), "{snake}");
@@ -622,12 +640,12 @@ mod tests {
     fn flags_add_and_remove_derives() {
         let out = expand_str(
             &with(&[
-                Flag::Eq,
-                Flag::Hash,
-                Flag::Copy,
-                Flag::Default,
-                Flag::NoClone,
-                Flag::NoDebug,
+                OrcaStructFlag::Eq,
+                OrcaStructFlag::Hash,
+                OrcaStructFlag::Copy,
+                OrcaStructFlag::Default,
+                OrcaStructFlag::NoClone,
+                OrcaStructFlag::NoDebug,
             ]),
             quote! { pub struct A; },
         );
