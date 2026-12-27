@@ -153,6 +153,7 @@ fn domain_register(domain: &str) -> Option<DomainConstructor> {
         "tunnel" => register_tunnel_backend,
         "vpn" => register_vpn_backend,
         "security" => register_security_backend,
+        "release_host" => register_release_host_backend,
         "guest_exec" => register_guest_exec_backend,
         "agents" => |def, invoke| {
             register_agent_provider_backend(def, invoke);
@@ -301,6 +302,11 @@ fn register_vpn_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
 fn register_security_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
     contract::security::register_from_def(def.name.clone(), invoke)
         .map_err(|e| anyhow!("register security backend '{}': {e}", def.name))
+}
+
+fn register_release_host_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
+    contract::release_host::register_from_def(def.name.clone(), invoke)
+        .map_err(|e| anyhow!("register release_host backend '{}': {e}", def.name))
 }
 
 fn register_template_kind_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
@@ -499,6 +505,7 @@ fn deregister_builtin(domain: &str, name: &str) -> Option<bool> {
         "tunnel" => contract::tunnel::deregister_provider(name),
         "vpn" => contract::vpn::deregister_provider(name),
         "security" => contract::security::deregister_scanner(name),
+        "release_host" => contract::release_host::deregister_host(name),
         "guest_exec" => contract::guest_exec::deregister_provider(name),
         "agents" => agents::deregister_provider(name),
         "container_runtime" => containers::deregister_adapter(name),
@@ -608,6 +615,7 @@ const BUILTIN_BACKEND_DOMAINS: &[&str] = &[
     "tunnel",
     "vpn",
     "security",
+    "release_host",
     "guest_exec",
     "agents",
     "container_runtime",

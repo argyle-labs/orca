@@ -145,6 +145,8 @@ pub struct FeedRelease {
     #[serde(default)]
     pub draft: bool,
     #[serde(default)]
+    pub prerelease: bool,
+    #[serde(default)]
     pub assets: Vec<FeedAsset>,
 }
 
@@ -169,11 +171,11 @@ struct CargoLockPackage {
 
 #[must_use]
 pub fn newest_for_channel<'a>(
-    tags: impl Iterator<Item = &'a str>,
+    tags: impl Iterator<Item = (&'a str, bool)>,
     channel: Channel,
 ) -> Option<String> {
-    tags.filter(|t| channel.accepts(t))
-        .map(|t| t.trim_start_matches('v'))
+    tags.filter(|(t, prerelease)| channel.accepts(t, *prerelease))
+        .map(|(t, _)| t.trim_start_matches('v'))
         .fold(None, |best: Option<&str>, t| match best {
             Some(b) if !is_newer_full(t, b) => Some(b),
             _ => Some(t),
@@ -418,7 +420,7 @@ impl ReleaseSource for RegistrySource {
                     releases
                         .iter()
                         .filter(|r| !r.draft && !r.assets.is_empty())
-                        .map(|r| r.tag_name.as_str()),
+                        .map(|r| (r.tag_name.as_str(), r.prerelease)),
                     channel,
                 ))
             }
@@ -486,7 +488,12 @@ mod tests {
 
     #[test]
     fn the_newest_release_on_a_channel_wins() {
-        let tags = ["v0.2.8", "v0.2.9-rc.3", "v0.2.9-rc.12", "v0.2.7"];
+        let tags = [
+            ("v0.2.8", false),
+            ("v0.2.9-rc.3", true),
+            ("v0.2.9-rc.12", true),
+            ("v0.2.7", false),
+        ];
         assert_eq!(
             newest_for_channel(tags.iter().copied(), Channel::Stable).as_deref(),
             Some("0.2.8")
@@ -494,6 +501,15 @@ mod tests {
         assert_eq!(
             newest_for_channel(tags.iter().copied(), Channel::Beta).as_deref(),
             Some("0.2.9-rc.12")
+        );
+        let flagged = [("v0.2.10", true), ("v0.2.9", false), ("v0.2.9-rc.12", true)];
+        assert_eq!(
+            newest_for_channel(flagged.iter().copied(), Channel::Stable).as_deref(),
+            Some("0.2.9")
+        );
+        assert_eq!(
+            newest_for_channel(flagged.iter().copied(), Channel::Beta).as_deref(),
+            Some("0.2.10")
         );
         assert_eq!(newest_for_channel(std::iter::empty(), Channel::Beta), None);
     }
@@ -527,6 +543,7 @@ version = "0.2.5-rc.2"
         FeedRelease {
             tag_name: "v0.2.9".to_owned(),
             draft: false,
+            prerelease: false,
             assets: names
                 .iter()
                 .map(|n| FeedAsset {

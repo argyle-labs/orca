@@ -171,6 +171,11 @@ pub struct UpdateInfo {
 #[derive(Deserialize, Debug)]
 pub struct Release {
     pub tag_name: String,
+    #[serde(default)]
+    pub prerelease: bool,
+    #[serde(default)]
+    pub draft: bool,
+    #[serde(default)]
     pub assets: Vec<Asset>,
 }
 
@@ -187,36 +192,26 @@ pub async fn check_for_update(channel: Channel, token: &str) -> Result<Option<Up
     let token = effective_token(token);
     let api = release_api_base();
 
-    let releases: Vec<Release> = if channel == Channel::Stable {
-        let url = format!("{api}/releases/latest");
-        match github_get(client, url, token, &user_agent).await {
-            Ok(resp) => vec![resp.json().context("failed to parse release JSON")?],
-            Err(net::http::HttpError::Status { status: 404, .. }) => return Ok(None),
-            Err(e) => return Err(anyhow::Error::from(e).context("release API request failed")),
-        }
-    } else {
-        let list_url = format!("{api}/releases?per_page=100&limit=100");
-        let mut all: Vec<Release> = github_get(client, list_url, token, &user_agent)
-            .await
-            .context("release API request failed")?
-            .json()
-            .context("failed to parse releases JSON")?;
+    let list_url = format!("{api}/releases?per_page=100&limit=100");
+    let mut releases: Vec<Release> = github_get(client, list_url, token, &user_agent)
+        .await
+        .context("release API request failed")?
+        .json()
+        .context("failed to parse releases JSON")?;
 
-        let latest_url = format!("{api}/releases/latest");
-        match github_get(client, latest_url, token, &user_agent).await {
-            Ok(resp) => {
-                let stable: Release = resp.json().context("failed to parse latest release JSON")?;
-                if !all.iter().any(|r| r.tag_name == stable.tag_name) {
-                    all.push(stable);
-                }
-            }
-            Err(net::http::HttpError::Status { status: 404, .. }) => {}
-            Err(e) => {
-                return Err(anyhow::Error::from(e).context("GitHub latest-release request failed"));
+    let latest_url = format!("{api}/releases/latest");
+    match github_get(client, latest_url, token, &user_agent).await {
+        Ok(resp) => {
+            let stable: Release = resp.json().context("failed to parse latest release JSON")?;
+            if !releases.iter().any(|r| r.tag_name == stable.tag_name) {
+                releases.push(stable);
             }
         }
-        all
-    };
+        Err(net::http::HttpError::Status { status: 404, .. }) => {}
+        Err(e) => {
+            return Err(anyhow::Error::from(e).context("latest-release request failed"));
+        }
+    }
 
     let Some(release) = pick_best_release(releases, channel) else {
         return Ok(None);
@@ -270,6 +265,10 @@ struct ReleaseMeta {
     tag_name: String,
     #[serde(default)]
     prerelease: bool,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    assets: Vec<serde::de::IgnoredAny>,
     #[serde(default)]
     published_at: Option<String>,
 }
@@ -335,7 +334,7 @@ pub async fn list_versions(channel: Channel, token: &str) -> Result<Vec<VersionE
 
     let mut entries: Vec<VersionEntry> = releases
         .into_iter()
-        .filter(|r| channel.accepts(&r.tag_name))
+        .filter(|r| !r.draft && !r.assets.is_empty() && channel.accepts(&r.tag_name, r.prerelease))
         .map(|r| VersionEntry {
             tag: r.tag_name,
             prerelease: r.prerelease,
@@ -844,7 +843,7 @@ fn legacy_asset_name(target: &str) -> String {
 fn pick_best_release(releases: Vec<Release>, channel: Channel) -> Option<Release> {
     releases
         .into_iter()
-        .filter(|r| channel.accepts(&r.tag_name))
+        .filter(|r| !r.draft && !r.assets.is_empty() && channel.accepts(&r.tag_name, r.prerelease))
         .max_by(|a, b| {
             if is_newer_full(&a.tag_name, &b.tag_name) {
                 std::cmp::Ordering::Greater
@@ -1274,7 +1273,20 @@ mod tests {
     fn release(tag: &str, assets: Vec<Asset>) -> Release {
         Release {
             tag_name: tag.to_owned(),
+            prerelease: tag.contains('-'),
+            draft: false,
             assets,
+        }
+    }
+
+    fn shipped(tag: &str) -> Release {
+        release(tag, vec![asset("orca-x86_64-unknown-linux-gnu", "bin-url")])
+    }
+
+    fn shipped_prerelease(tag: &str) -> Release {
+        Release {
+            prerelease: true,
+            ..shipped(tag)
         }
     }
 
@@ -1352,9 +1364,9 @@ mod tests {
     #[test]
     fn pick_best_release_rc_beats_stale_stable_on_rc_channel() {
         let releases = vec![
-            release("v0.0.2", vec![]),
-            release("v0.0.4-rc.15", vec![]),
-            release("v0.0.4-rc.3", vec![]),
+            shipped("v0.0.2"),
+            shipped("v0.0.4-rc.15"),
+            shipped("v0.0.4-rc.3"),
         ];
         let best = pick_best_release(releases, Channel::Beta).expect("some release");
         assert_eq!(best.tag_name, "v0.0.4-rc.15");
@@ -1362,22 +1374,65 @@ mod tests {
 
     #[test]
     fn pick_best_release_stable_channel_skips_rc_tags() {
-        let releases = vec![release("v0.0.4-rc.15", vec![]), release("v0.0.3", vec![])];
+        let releases = vec![shipped("v0.0.4-rc.15"), shipped("v0.0.3")];
         let best = pick_best_release(releases, Channel::Stable).expect("some release");
         assert_eq!(best.tag_name, "v0.0.3");
     }
 
     #[test]
     fn pick_best_release_none_when_all_filtered() {
-        let releases = vec![release("v0.0.4-rc.1", vec![])];
+        let releases = vec![shipped("v0.0.4-rc.1")];
         assert!(pick_best_release(releases, Channel::Stable).is_none());
     }
 
     #[test]
     fn pick_best_release_stable_outranks_matching_rc() {
-        let releases = vec![release("v0.0.4-rc.9", vec![]), release("v0.0.4", vec![])];
+        let releases = vec![shipped("v0.0.4-rc.9"), shipped("v0.0.4")];
         let best = pick_best_release(releases, Channel::Beta).expect("some release");
         assert_eq!(best.tag_name, "v0.0.4");
+    }
+
+    #[test]
+    fn pick_best_release_stable_skips_flagged_plain_prerelease() {
+        let releases = vec![shipped_prerelease("v0.0.5"), shipped("v0.0.4")];
+        let best = pick_best_release(releases, Channel::Stable).expect("some release");
+        assert_eq!(best.tag_name, "v0.0.4");
+    }
+
+    #[test]
+    fn pick_best_release_beta_takes_newest_plain_prerelease() {
+        let releases = vec![
+            shipped_prerelease("v0.0.5"),
+            shipped("v0.0.4"),
+            shipped("v0.0.4-rc.9"),
+        ];
+        let best = pick_best_release(releases, Channel::Beta).expect("some release");
+        assert_eq!(best.tag_name, "v0.0.5");
+    }
+
+    #[test]
+    fn pick_best_release_never_chooses_asset_less_release_or_draft() {
+        let asset_less = |tag: &str| Release {
+            prerelease: false,
+            ..release(tag, vec![])
+        };
+        let draft = |tag: &str| Release {
+            draft: true,
+            ..shipped(tag)
+        };
+        for channel in Channel::all() {
+            let releases = vec![
+                asset_less("v0.0.6"),
+                Release {
+                    draft: true,
+                    ..asset_less("v0.0.7")
+                },
+                draft("v0.0.5"),
+                shipped("v0.0.4"),
+            ];
+            let best = pick_best_release(releases, channel).expect("some release");
+            assert_eq!(best.tag_name, "v0.0.4", "{channel:?}");
+        }
     }
 
     #[test]
@@ -1613,17 +1668,14 @@ mod tests {
 
     #[test]
     fn pick_best_release_single_accepted_release() {
-        let releases = vec![release("v0.0.4", vec![])];
+        let releases = vec![shipped("v0.0.4")];
         let best = pick_best_release(releases, Channel::Stable).expect("some");
         assert_eq!(best.tag_name, "v0.0.4");
     }
 
     #[test]
     fn pick_best_release_handles_v_prefix_and_bare_equally() {
-        let releases = vec![
-            release("0.0.4-rc.1", vec![]),
-            release("v0.0.4-rc.2", vec![]),
-        ];
+        let releases = vec![shipped("0.0.4-rc.1"), shipped("v0.0.4-rc.2")];
         let best = pick_best_release(releases, Channel::Beta).expect("some");
         assert_eq!(best.tag_name, "v0.0.4-rc.2");
     }
@@ -1959,7 +2011,7 @@ mod tests {
 
     #[test]
     fn pick_best_release_beta_accepts_lone_stable() {
-        let releases = vec![release("v0.0.9", vec![])];
+        let releases = vec![shipped("v0.0.9")];
         let best = pick_best_release(releases, Channel::Beta).expect("stable accepted on beta");
         assert_eq!(best.tag_name, "v0.0.9");
     }
