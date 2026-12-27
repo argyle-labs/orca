@@ -7,7 +7,6 @@ use contract::backup::{
     BackupRecord, BackupSelector, BackupTargetRef, BackupWriter, Placement, Retention,
 };
 use derive_tool::orca_tool;
-use serde::{Deserialize, Serialize};
 
 use super::collision::{self, Destination, OwnedDestination};
 use super::host::HostBackupProvider;
@@ -1512,7 +1511,7 @@ async fn restore_from(
 }
 
 fn configured_target_refs() -> Vec<BackupTargetRef> {
-    #[derive(serde::Deserialize, Default)]
+    #[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
     struct TargetsRow {
         #[serde(default)]
         targets: Vec<BackupTargetRef>,
@@ -1589,7 +1588,7 @@ async fn open_targets_reporting(
     (out, errors)
 }
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive::orca_struct(no_schema, default, no_clone, no_debug)]
 #[serde(rename_all = "camelCase")]
 struct DestinationsRow {
     #[serde(default)]

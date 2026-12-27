@@ -1,15 +1,14 @@
 use crate::MediaIdentity;
 use crate::identity;
 use crate::seam::LibraryEntry;
-use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, default, verbatim)]
 pub struct EditionPolicy {
     pub desired: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 pub struct EditionGap {
     pub identity: MediaIdentity,
     pub missing: Vec<String>,

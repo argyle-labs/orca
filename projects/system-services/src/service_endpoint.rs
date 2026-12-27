@@ -178,7 +178,7 @@ pub fn create(conn: &Connection, new: NewEndpoint<'_>) -> Result<Endpoint> {
     Ok(ep)
 }
 
-#[derive(Debug, Clone, Copy, Default, Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, copy, default, verbatim)]
 pub struct EndpointPatch<'a> {
     pub url: Option<&'a str>,
     pub protocol: Option<&'a str>,
@@ -241,7 +241,7 @@ async fn on_origin<T: serde::de::DeserializeOwned>(
     Ok(serde_json::from_value(out)?)
 }
 
-#[derive(Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct ForwardedUpdate<'a> {
     id: &'a str,
     #[serde(flatten)]

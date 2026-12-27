@@ -1,7 +1,5 @@
 use std::sync::RwLock;
 
-use serde::Deserialize;
-
 pub const CONFIG_NOUN: &str = "server";
 pub const CONFIG_NAME: &str = "csp";
 
@@ -17,7 +15,7 @@ const SCRIPT_DIRECTIVES: &[&str] = &["script-src", "worker-src"];
 
 static ENFORCED: RwLock<Option<String>> = RwLock::new(None);
 
-#[derive(Deserialize, Default, Debug, Clone, PartialEq, Eq)]
+#[derive::orca_struct(deserialize_only, no_schema, eq, default)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields, default)]
 pub struct Relaxations {
     pub script_src: Vec<String>,

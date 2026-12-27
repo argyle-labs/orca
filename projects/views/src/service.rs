@@ -1,6 +1,5 @@
 use contract::ToolCtx;
 use derive_tool::orca_tool;
-use serde::Serialize;
 use system_services::service_instance::ServiceInstanceView;
 use tool_registry::NoArgs;
 
@@ -15,7 +14,7 @@ use crate::model::{
 };
 use crate::source::{Member, subject, system_ref};
 
-#[derive(Debug, Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, no_clone)]
 #[serde(rename_all = "camelCase")]
 struct Enable<'a> {
     name: &'a str,

@@ -52,7 +52,7 @@ pub trait BackupTargetProvider: Send + Sync {
 }
 
 pub(crate) fn placement() -> Placement {
-    #[derive(serde::Deserialize, Default)]
+    #[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
     struct PlacementRow {
         #[serde(default)]
         host: Option<String>,

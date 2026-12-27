@@ -45,7 +45,7 @@ next, per the `on-demand-not-poll-and-cache` north star.
 
 **Landed since the 2026-07-27 survey:**
 - `#[orca_struct]` / `#[orca_error]` derives exist (`derive/src/lib.rs`). `#[plugin_struct]` and its
-  `#[plugin(...)]` field attribute are removed; `#[plugin_error]` remains as a deprecated alias.
+  `#[plugin(...)]` field attribute are removed, and so are `#[plugin_error]` and its `#[plugin(...)]` variant attributes.
   **N22 is done.**
 - `plugin_toolkit::process::Command::run_checked()` exists (N6 primitive is **built**; adoption is
   partial — plex still uses raw `tokio::process`, jellyfin already migrated).

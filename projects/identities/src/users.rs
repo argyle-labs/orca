@@ -1,8 +1,7 @@
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 pub struct User {
     pub id: String,
     pub username: String,
@@ -21,7 +20,8 @@ pub struct UserAuth {
     pub password_hash: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, derive_resource::Replicated)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
+#[derive(derive_resource::Replicated)]
 #[replicate(crate = ::macro_runtime, table = "users", lww = "updated_at", unique = "username_lower", peer_writable = "email", peer_delete = peer_may_delete, verify = peer_row_username_is_valid)]
 pub struct ReplicaUser {
     pub id: String,

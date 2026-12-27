@@ -5,7 +5,6 @@ use contract::plan::{Confirmation, ExecutionPlan, PlannedChange};
 use contract::{JsonAny, OrcaError, Risk, ToolCtx};
 use derive_tool::orca_tool;
 use rusqlite::{OptionalExtension, params};
-use serde::Serialize;
 use uuid::Uuid;
 
 use crate::args::ActionPlanArgs;
@@ -151,7 +150,7 @@ fn person(ctx: &ToolCtx) -> String {
         .unwrap_or_default()
 }
 
-#[derive(Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct DryRunArgs<'a> {
     #[serde(flatten)]
     args: &'a JsonAny,

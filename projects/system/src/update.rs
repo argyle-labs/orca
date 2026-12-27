@@ -1,6 +1,5 @@
 use anyhow::{Context, Result, bail};
 use contract::config::{APP_NAME, APP_REPO_API_URL};
-use serde::Deserialize;
 use std::path::PathBuf;
 
 use crate::update_state::{Channel, is_newer_full};
@@ -168,7 +167,7 @@ pub struct UpdateInfo {
     pub checksum_url: String,
 }
 
-#[derive(Deserialize, Debug)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
 pub struct Release {
     pub tag_name: String,
     #[serde(default)]
@@ -179,7 +178,7 @@ pub struct Release {
     pub assets: Vec<Asset>,
 }
 
-#[derive(Deserialize, Debug)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
 pub struct Asset {
     pub name: String,
     #[serde(rename = "browser_download_url")]
@@ -261,7 +260,7 @@ pub struct VersionEntry {
     pub published_at: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct ReleaseMeta {
     tag_name: String,
     #[serde(default)]

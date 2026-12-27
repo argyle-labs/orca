@@ -3,7 +3,6 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use serde::{Deserialize, Serialize};
 
 pub const MESH_POWER_STATE_METHOD: &str = "mesh/power-state";
 const ASLEEP_PREFIX: &str = "mesh.power.asleep.";
@@ -116,7 +115,7 @@ pub struct WakeTarget {
     pub model_ports: Option<Vec<u16>>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema)]
 #[serde(rename_all = "camelCase")]
 pub struct PowerStateParams {
     pub state: PowerState,

@@ -11,7 +11,8 @@ mod tests {
 
     #[test]
     fn parses_into_typed_value() {
-        #[derive(serde::Deserialize, PartialEq, Debug)]
+        #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
+        #[derive(PartialEq)]
         struct Doc {
             name: String,
             count: u32,
@@ -28,7 +29,7 @@ mod tests {
 
     #[test]
     fn parses_sequences() {
-        #[derive(serde::Deserialize)]
+        #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
         struct Doc {
             a: Vec<u32>,
         }

@@ -10,6 +10,7 @@ name = "net"
 path = "src/lib.rs"
 
 [dependencies]
+derive = { workspace = true }
 utils = { workspace = true }
 scrub = { workspace = true }
 tls = { workspace = true }

@@ -303,7 +303,7 @@ fn find_leaf<'a>(root: &'a clap::Command, tool: &str) -> Option<&'a clap::Comman
     Some(cur)
 }
 
-#[derive(serde::Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct ManifestEntry {
     name: String,
     role: String,

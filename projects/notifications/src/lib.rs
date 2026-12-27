@@ -1,5 +1,5 @@
 use derive::orca_async;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use thiserror::Error;
 
 #[cfg(feature = "store")]
@@ -43,14 +43,14 @@ pub enum Severity {
     Critical,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim)]
 pub struct Field {
     pub key: String,
     pub value: String,
     pub inline: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim)]
 pub struct Action {
     pub id: String,
     pub label: String,
@@ -58,7 +58,7 @@ pub struct Action {
     pub correlation: String,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive::orca_struct(no_schema, copy, eq)]
 #[serde(rename_all = "lowercase")]
 pub enum ActionStyle {
     Primary,
@@ -66,7 +66,7 @@ pub enum ActionStyle {
     Secondary,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim)]
 pub struct Event {
     pub class: EventClass,
     pub severity: Severity,
@@ -151,7 +151,7 @@ impl EventClass {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim)]
 pub struct MessageRef {
     pub backend: String,
     pub id: String,
@@ -270,7 +270,7 @@ impl<'de> Deserialize<'de> for SeverityMatch {
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, default, verbatim)]
 pub struct Match {
     #[serde(default)]
     pub class: Option<EventClass>,
@@ -309,14 +309,14 @@ impl Match {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim)]
 pub struct Route {
     #[serde(rename = "match", default)]
     pub matcher: Match,
     pub send: Vec<String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, default, verbatim)]
 pub struct RoutingConfig {
     #[serde(default)]
     pub route: Vec<Route>,
@@ -327,7 +327,7 @@ pub struct RoutingConfig {
 impl RoutingConfig {
     #[cfg(feature = "config")]
     pub fn from_toml(s: &str) -> Result<Self, toml::de::Error> {
-        #[derive(Deserialize)]
+        #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
         struct Outer {
             #[serde(default)]
             notify: RoutingConfig,

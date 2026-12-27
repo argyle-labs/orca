@@ -271,13 +271,13 @@ pub fn detect_all(conn: &Connection) -> Vec<HostAddressingRow> {
     out
 }
 
-#[derive(serde::Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct TailscaleStatus {
     #[serde(rename = "Self")]
     self_: TailscaleSelf,
 }
 
-#[derive(serde::Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct TailscaleSelf {
     #[serde(rename = "TailscaleIPs", default)]
     tailscale_ips: Vec<String>,

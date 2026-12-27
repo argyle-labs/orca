@@ -7,7 +7,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use derive_tool::orca_tool;
 use notifications::{Event, EventClass, Severity};
-use serde::Deserialize;
 
 use crate::storage_lease::{LeaseSnapshot, LeaseStore};
 use system::periodic::{self, PeriodicSpec};
@@ -1653,13 +1652,13 @@ fn parse_stored(scope: &str, raw: &str, local: &str) -> anyhow::Result<QuotaConf
     Ok(cfg)
 }
 
-#[derive(Deserialize, Default)]
+#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
 #[serde(default)]
 struct LegacyBudgetMembers {
     budgets: Vec<LegacyBudgetMember>,
 }
 
-#[derive(Deserialize, Default)]
+#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
 #[serde(default)]
 struct LegacyBudgetMember {
     member: Option<String>,

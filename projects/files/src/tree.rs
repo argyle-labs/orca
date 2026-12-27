@@ -2,10 +2,10 @@ use std::collections::HashSet;
 use std::hash::BuildHasher;
 use std::path::Path;
 
-use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-#[derive(Serialize, Deserialize, Clone, ToSchema, Debug)]
+#[derive::orca_struct(no_schema, verbatim)]
+#[derive(ToSchema)]
 pub struct TreeNode {
     pub name: String,
     pub path: String,
@@ -18,7 +18,8 @@ pub struct TreeNode {
     pub children: Option<Vec<Self>>,
 }
 
-#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, ToSchema, Copy)]
+#[derive::orca_struct(no_schema, copy, eq)]
+#[derive(ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum NodeType {
     File,

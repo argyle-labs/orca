@@ -7,52 +7,19 @@ use syn::{
 
 #[must_use]
 pub fn expand(item: DeriveInput) -> TokenStream2 {
-    let plugin_attr_shim = deprecated_plugin_attr_span(&item).map(|span| {
-        crate::deprecation_shim(
-            span,
-            "the `#[plugin(...)]` variant attribute is deprecated — rename it to `#[orca(...)]` as soon as possible as this will go away in a near-term release.",
-        )
-    });
-    match expand_inner(item) {
-        Ok(ts) => quote::quote! { #ts #plugin_attr_shim },
-        Err(e) => e.to_compile_error(),
-    }
+    expand_inner(item).unwrap_or_else(|e| e.to_compile_error())
 }
 
 fn is_variant_attr(a: &Attribute) -> bool {
-    a.path().is_ident("orca") || a.path().is_ident("plugin")
+    a.path().is_ident("orca")
 }
 
-fn deprecated_plugin_attr_span(item: &DeriveInput) -> Option<proc_macro2::Span> {
-    use syn::spanned::Spanned;
-    fn scan(attrs: &[Attribute]) -> Option<proc_macro2::Span> {
-        attrs
-            .iter()
-            .find(|a| a.path().is_ident("plugin"))
-            .map(Spanned::span)
-    }
-    if let Some(s) = scan(&item.attrs) {
-        return Some(s);
-    }
-    match &item.data {
-        Data::Struct(s) => s.fields.iter().find_map(|f| scan(&f.attrs)),
-        Data::Enum(e) => e
-            .variants
-            .iter()
-            .find_map(|v| scan(&v.attrs).or_else(|| v.fields.iter().find_map(|f| scan(&f.attrs)))),
-        Data::Union(u) => u.fields.named.iter().find_map(|f| scan(&f.attrs)),
-    }
-}
-
-struct VariantPlugin {
+struct VariantOrca {
     display: String,
     from: bool,
 }
 
-fn take_variant_plugin(
-    attrs: &mut Vec<Attribute>,
-    span: &syn::Ident,
-) -> syn::Result<VariantPlugin> {
+fn take_variant_orca(attrs: &mut Vec<Attribute>, span: &syn::Ident) -> syn::Result<VariantOrca> {
     let mut display: Option<String> = None;
     let mut from = false;
     for attr in attrs.iter() {
@@ -71,7 +38,7 @@ fn take_variant_plugin(
                     } else {
                         return Err(syn::Error::new_spanned(
                             &nv.value,
-                            "#[plugin(display = ...)] expects a string literal",
+                            "#[orca(display = ...)] expects a string literal",
                         ));
                     }
                 }
@@ -79,7 +46,7 @@ fn take_variant_plugin(
                 other @ (Meta::Path(_) | Meta::List(_) | Meta::NameValue(_)) => {
                     return Err(syn::Error::new_spanned(
                         other,
-                        "#[plugin_error] variants accept only `display = \"...\"` and `from`",
+                        "#[orca_error] variants accept only `display = \"...\"` and `from`",
                     ));
                 }
             }
@@ -89,10 +56,10 @@ fn take_variant_plugin(
     let display = display.ok_or_else(|| {
         syn::Error::new_spanned(
             span,
-            format!("variant `{span}` is missing #[plugin(display = \"...\")]"),
+            format!("variant `{span}` is missing #[orca(display = \"...\")]"),
         )
     })?;
-    Ok(VariantPlugin { display, from })
+    Ok(VariantOrca { display, from })
 }
 
 #[derive(Default)]
@@ -160,7 +127,7 @@ fn named_variant<'a>(
         })),
         _ if from => Err(single_field_error(
             vident,
-            "#[plugin(from)] needs exactly one field",
+            "#[orca(from)] needs exactly one field",
         )),
         _ => Ok(None),
     }
@@ -173,7 +140,7 @@ fn expand_variant(
     variant: &mut syn::Variant,
 ) -> syn::Result<()> {
     let vident = variant.ident.clone();
-    let cfg = take_variant_plugin(&mut variant.attrs, &vident)?;
+    let cfg = take_variant_orca(&mut variant.attrs, &vident)?;
     let display = &cfg.display;
     let single = match &variant.fields {
         Fields::Unit => {
@@ -183,7 +150,7 @@ fn expand_variant(
             if cfg.from {
                 return Err(single_field_error(
                     &vident,
-                    "#[plugin(from)] needs a single-field variant",
+                    "#[orca(from)] needs a single-field variant",
                 ));
             }
             None
@@ -205,7 +172,7 @@ fn expand_variant(
                 _ if cfg.from => {
                     return Err(single_field_error(
                         &vident,
-                        "#[plugin(from)] needs a single-field variant",
+                        "#[orca(from)] needs a single-field variant",
                     ));
                 }
                 _ => None,
@@ -233,7 +200,7 @@ fn expand_inner(mut item: DeriveInput) -> syn::Result<TokenStream2> {
     let Data::Enum(data) = &mut item.data else {
         return Err(syn::Error::new_spanned(
             &item.ident,
-            "#[plugin_error] can only be applied to an enum",
+            "#[orca_error] can only be applied to an enum",
         ));
     };
 

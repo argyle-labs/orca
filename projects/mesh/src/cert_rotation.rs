@@ -278,7 +278,7 @@ where
     Err(last_err)
 }
 
-#[derive(serde::Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct LeafPair {
     client_cert_pem: String,
     server_cert_pem: String,
@@ -290,7 +290,7 @@ impl LeafPair {
     }
 }
 
-#[derive(serde::Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct RefreshCertParams<'a> {
     #[serde(flatten)]
     csrs: &'a crate::listener::RefreshCsrs,

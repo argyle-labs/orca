@@ -101,7 +101,7 @@ The gateway is one import: `use plugin_toolkit::prelude::*;`. What it gives you:
 | `#[orca_tool]` | attr macro | register an async tool ([registering tools](registering-tools.md)) |
 | `#[endpoint_tool]` | attr macro | sugar: args-struct + `#[orca_tool]` wrapper |
 | `#[endpoint_resource]` | attr macro | CRUD resource + table ([CRUD](endpoint-resource-crud.md)) |
-| `#[orca_struct]` / `#[orca_struct(args)]` | attr macro | every data type: serde + schemars + `Clone` + `Debug`, camelCase; flags `eq`, `hash`, `copy`, `default`, `verbatim`, `no_clone`, `no_debug`, `args` ([data types](../dev/02-patterns.md#8-data-types-orca_struct)) |
+| `#[orca_struct]` / `#[orca_struct(args)]` | attr macro | every data type: serde + schemars + `Clone` + `Debug`, camelCase; flags `eq`, `hash`, `copy`, `default`, `verbatim`, `no_clone`, `no_debug`, `serialize_only`, `deserialize_only`, `no_schema`, `args` ([data types](../dev/02-patterns.md#8-data-types-orca_struct)) |
 | `#[orca_error]` | attr macro | error enum with `#[orca(display=…, from)]` |
 | `#[orca_async]` | attr macro | implement a core async trait with plain `async fn` |
 | `ToolCtx`, `JsonAny` | types | the tool context + typed-JSON value |

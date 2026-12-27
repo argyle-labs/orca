@@ -659,8 +659,7 @@ mod tests {
     use super::*;
     use async_trait::async_trait;
     use contract::{OrcaTool, OrcaToolDef, ToolCtx};
-    use schemars::JsonSchema;
-    use serde::{Deserialize, Serialize};
+    use serde::Serialize;
     use std::sync::Arc;
 
     #[derive::orca_struct(verbatim, no_clone, no_debug)]
@@ -670,7 +669,7 @@ mod tests {
 
     #[test]
     fn untyped_value_property_is_coerced_to_open_object() {
-        #[derive(Deserialize, JsonSchema)]
+        #[derive::orca_struct(deserialize_only, verbatim, no_clone, no_debug)]
         struct OpaqueArgs {
             variables: Option<Value>,
             name: String,
@@ -793,7 +792,7 @@ mod tests {
         }
     }
 
-    #[derive(Deserialize, JsonSchema)]
+    #[derive::orca_struct(deserialize_only, verbatim, no_clone, no_debug)]
     #[schemars(
         description = "Output whose serializer always errors — exercises the serialize- failure branch in `run_json`. We hand-roll Serialize to fail and derive everything else from a unit struct wrapper."
     )]
@@ -936,12 +935,12 @@ mod tests {
 
     #[test]
     fn accepted_keys_follow_flatten_refs_and_options() {
-        #[derive(Deserialize, JsonSchema)]
+        #[derive::orca_struct(deserialize_only, no_clone, no_debug)]
         #[serde(rename_all = "camelCase")]
         struct Inner {
             host_id: String,
         }
-        #[derive(Deserialize, JsonSchema)]
+        #[derive::orca_struct(deserialize_only, verbatim, no_clone, no_debug)]
         struct Outer {
             #[serde(flatten)]
             inner: Inner,
@@ -972,7 +971,7 @@ mod tests {
 
     #[test]
     fn open_args_accept_any_key() {
-        #[derive(Deserialize, JsonSchema)]
+        #[derive::orca_struct(deserialize_only, verbatim, no_clone, no_debug)]
         struct WithMap {
             n: i64,
             #[serde(flatten)]

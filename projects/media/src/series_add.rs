@@ -3,13 +3,12 @@ use crate::seam::{QualityPolicy, Requester};
 use crate::search_driver::Budget;
 use crate::{MediaError, MediaIdentity};
 use derive::orca_async;
-use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use utils::time::{Deadline, Polled, Probe, poll_until};
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, default, verbatim)]
 pub struct SeriesView {
     #[serde(default)]
     pub name: Option<String>,
@@ -44,7 +43,7 @@ pub struct SeriesAddPlan {
     pub quality: QualityPolicy,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, copy, eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Pending {
     MaxNew,
@@ -54,7 +53,7 @@ pub enum Pending {
     NothingListed,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 pub struct SeriesRow {
     pub id: String,
     pub already_listed: bool,
@@ -115,7 +114,7 @@ impl SeriesRow {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 pub struct SeriesAddReport {
     pub manager: String,
     pub requester: String,

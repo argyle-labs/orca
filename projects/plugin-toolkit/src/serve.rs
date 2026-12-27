@@ -84,7 +84,7 @@ fn check_capabilities(offered: &[String]) -> std::result::Result<(), MissingCapa
 }
 
 fn linked_tool_names(dispatcher: &tool_registry::ToolDispatcher) -> Result<Vec<String>> {
-    #[derive(serde::Deserialize)]
+    #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
     struct Linked {
         name: String,
     }

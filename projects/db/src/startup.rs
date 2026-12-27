@@ -59,17 +59,17 @@ fn stored_api_key(env_db_path: Option<String>) -> Option<String> {
 }
 
 fn migrate_toml_servers_to_db(toml_path: &std::path::Path, db_path: &std::path::Path) {
-    #[derive(serde::Deserialize, Default)]
+    #[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
     struct LegacyToml {
         #[serde(default)]
         mcp: LegacyMcp,
     }
-    #[derive(serde::Deserialize, Default)]
+    #[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
     struct LegacyMcp {
         #[serde(default)]
         servers: Vec<LegacyServer>,
     }
-    #[derive(serde::Deserialize)]
+    #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
     struct LegacyServer {
         name: String,
         command: String,
@@ -107,16 +107,16 @@ fn migrate_toml_servers_to_db(toml_path: &std::path::Path, db_path: &std::path::
 }
 
 fn migrate_toml_schema_databases_to_db(toml_path: &std::path::Path, db_path: &std::path::Path) {
-    #[derive(serde::Deserialize, Default)]
+    #[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
     struct LegacyToml {
         schema: Option<LegacySchema>,
     }
-    #[derive(serde::Deserialize, Default)]
+    #[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
     struct LegacySchema {
         #[serde(default)]
         databases: Vec<LegacySchemaDb>,
     }
-    #[derive(serde::Deserialize)]
+    #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
     struct LegacySchemaDb {
         name: String,
         #[serde(default)]

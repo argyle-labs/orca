@@ -45,7 +45,7 @@ pub(crate) fn watch_roster_writes(conn: &mut Connection) {
     }
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive::orca_struct(no_schema, verbatim)]
 pub struct PeerSummary {
     pub peer_id: String,
     pub hostname: String,

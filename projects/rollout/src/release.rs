@@ -1,5 +1,4 @@
 use anyhow::Context;
-use serde::Deserialize;
 use system::update::AssetDigest;
 use system::update_state::{Channel, is_newer_full};
 use system_plugins::release_targets::TARGET_TRIPLES;
@@ -140,7 +139,7 @@ pub trait ReleaseSource: Send + Sync {
     -> Result<Verification, VerifyError>;
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim)]
 pub struct FeedRelease {
     pub tag_name: String,
     #[serde(default)]
@@ -151,20 +150,20 @@ pub struct FeedRelease {
     pub assets: Vec<FeedAsset>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim)]
 pub struct FeedAsset {
     pub name: String,
     #[serde(default)]
     pub browser_download_url: String,
 }
 
-#[derive(Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct CargoLock {
     #[serde(default)]
     package: Vec<CargoLockPackage>,
 }
 
-#[derive(Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct CargoLockPackage {
     name: String,
     version: String,
