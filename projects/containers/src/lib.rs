@@ -170,7 +170,7 @@ fn refuse_addressing<'de, D: serde::Deserializer<'de>>(
     d: D,
     key: &str,
 ) -> Result<Option<()>, D::Error> {
-    match Option::<serde::de::IgnoredAny>::deserialize(d)? {
+    match <Option<serde::de::IgnoredAny> as serde::Deserialize>::deserialize(d)? {
         None => Ok(None),
         Some(_) => Err(serde::de::Error::custom(format!(
             "`{key}` is not an argument of this verb: name the system with `system` \

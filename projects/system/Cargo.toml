@@ -13,6 +13,7 @@ path = "src/lib.rs"
 test-util = ["utils/test-scope"]
 
 [dependencies]
+clap = { workspace = true }
 plugin-toolkit = { workspace = true, features = ["tools", "db-incore"] }
 dispatch = { workspace = true, default-features = true, features = ["core"] }
 contract = { workspace = true }
@@ -59,3 +60,6 @@ libc = { workspace = true }
 
 [lints]
 workspace = true
+
+[package.metadata.cargo-machete]
+ignored = ["clap"]

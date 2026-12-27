@@ -2031,7 +2031,7 @@ pub struct StorageMountCreateArgs {
 }
 
 fn non_blank<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
-    let s = String::deserialize(d)?;
+    let s = <String as serde::Deserialize>::deserialize(d)?;
     if s.trim().is_empty() {
         return Err(serde::de::Error::custom("must not be blank"));
     }
@@ -2039,7 +2039,7 @@ fn non_blank<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error>
 }
 
 fn opt_non_blank<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    match Option::<String>::deserialize(d)? {
+    match <Option<String> as serde::Deserialize>::deserialize(d)? {
         Some(s) if s.trim().is_empty() => Err(serde::de::Error::custom("must not be blank")),
         other => Ok(other),
     }

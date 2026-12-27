@@ -1,7 +1,6 @@
 use crate::{Event, EventClass, Severity, emit, registered_backend_names};
 
 use anyhow::{Result, bail};
-use derive::orca_struct;
 
 #[derive::orca_struct(args, no_clone, crate = ::macro_runtime)]
 #[orca(default)]

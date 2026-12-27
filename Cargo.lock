@@ -3730,6 +3730,7 @@ name = "orca-agents"
 version = "0.2.1-rc.21"
 dependencies = [
  "anyhow",
+ "clap",
  "hex",
  "orca-contract",
  "orca-db",
@@ -3903,6 +3904,7 @@ name = "orca-conversation"
 version = "0.2.1-rc.21"
 dependencies = [
  "anyhow",
+ "clap",
  "colored",
  "crossterm",
  "futures-util",
@@ -3968,6 +3970,7 @@ name = "orca-db-remote"
 version = "0.2.1-rc.21"
 dependencies = [
  "anyhow",
+ "clap",
  "mysql_async",
  "orca-db",
  "orca-derive",
@@ -4341,6 +4344,7 @@ version = "0.2.1-rc.21"
 dependencies = [
  "anyhow",
  "async-trait",
+ "clap",
  "ed25519-dalek",
  "futures",
  "if-addrs",
@@ -4394,6 +4398,7 @@ name = "orca-model"
 version = "0.2.1-rc.21"
 dependencies = [
  "anyhow",
+ "clap",
  "colored",
  "futures-util",
  "glob",
@@ -4420,6 +4425,7 @@ name = "orca-namespace"
 version = "0.2.1-rc.21"
 dependencies = [
  "anyhow",
+ "clap",
  "orca-contract",
  "orca-db",
  "orca-derive",
@@ -4682,6 +4688,7 @@ name = "orca-plugins"
 version = "0.2.1-rc.21"
 dependencies = [
  "anyhow",
+ "clap",
  "orca-contract",
  "orca-db",
  "orca-derive",
@@ -4876,6 +4883,7 @@ name = "orca-spec"
 version = "0.2.1-rc.21"
 dependencies = [
  "anyhow",
+ "clap",
  "orca-contract",
  "orca-db",
  "orca-db-remote",
@@ -4923,6 +4931,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "chrono",
+ "clap",
  "croner",
  "if-addrs",
  "inventory",

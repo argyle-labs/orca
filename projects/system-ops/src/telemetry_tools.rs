@@ -54,7 +54,7 @@ pub struct SystemTelemetryListArgs {
 }
 
 fn refuse_peer_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<()>, D::Error> {
-    match Option::<serde::de::IgnoredAny>::deserialize(d)? {
+    match <Option<serde::de::IgnoredAny> as serde::Deserialize>::deserialize(d)? {
         None => Ok(None),
         Some(_) => Err(serde::de::Error::custom(
             "`peerId` is not an argument of system.telemetry.list: it reads the telemetry of \

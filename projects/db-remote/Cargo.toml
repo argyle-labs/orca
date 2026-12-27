@@ -10,6 +10,7 @@ name = "db_remote"
 path = "src/lib.rs"
 
 [dependencies]
+clap = { workspace = true }
 tls = { workspace = true }
 anyhow = { workspace = true }
 db = { workspace = true, default-features = true }
@@ -40,4 +41,4 @@ tempfile = { workspace = true }
 workspace = true
 
 [package.metadata.cargo-machete]
-ignored = ["macro-runtime"]
+ignored = ["clap", "macro-runtime"]

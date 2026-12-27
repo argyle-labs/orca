@@ -10,6 +10,7 @@ name = "mesh"
 path = "src/lib.rs"
 
 [dependencies]
+clap = { workspace = true }
 tls = { workspace = true }
 system = { workspace = true }
 plugin-toolkit = { workspace = true, features = ["tools", "db-incore"] }
@@ -73,3 +74,6 @@ libc = { workspace = true }
 
 [lints]
 workspace = true
+
+[package.metadata.cargo-machete]
+ignored = ["clap"]

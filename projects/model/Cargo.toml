@@ -10,6 +10,7 @@ name = "model"
 path = "src/lib.rs"
 
 [dependencies]
+clap = { workspace = true }
 macro-runtime = { workspace = true }
 contract = { workspace = true, default-features = true }
 derive = { workspace = true }
@@ -41,4 +42,4 @@ tempfile = { workspace = true }
 workspace = true
 
 [package.metadata.cargo-machete]
-ignored = ["macro-runtime"]
+ignored = ["clap", "macro-runtime"]
