@@ -245,19 +245,54 @@ fn usage(d: &system::host::DiskPressure) -> Progress {
     }
 }
 
-fn disk_finding(member: &Member) -> Option<Concern> {
+pub(crate) const FREE_UP_SPACE: &str = "Free up space\u{2026}";
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CleanupArgs<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    system_id: Option<&'a str>,
+}
+
+pub(crate) fn low_disk(member: &Member) -> Option<(&system::host::DiskPressure, HealthLevel)> {
     let disk = member.disk.as_ref()?;
     let health = disk_health(disk.tone);
+    (health != HealthLevel::Ok).then_some((disk, health))
+}
+
+pub(crate) fn low_disk_label(member: &Member, disk: &system::host::DiskPressure) -> String {
+    disk.avail_gb.map_or_else(
+        || format!("Disk low on {}: {}% used", member.label, disk.used_pct),
+        |gb| format!("Disk low on {}: {gb} GB free", member.label),
+    )
+}
+
+pub(crate) fn cleanup_remedy(
+    member: &Member,
+    disk: &system::host::DiskPressure,
+) -> contract::Remedy {
+    let args = CleanupArgs {
+        system_id: (!is_local(member)).then_some(member.id.as_str()),
+    };
+    automatic(
+        FREE_UP_SPACE,
+        &format!(
+            "{}% of {} is used. Writes fail once it fills. The cleanup removes only rebuildable data and shows exactly what it frees before it runs.",
+            disk.used_pct, disk.path
+        ),
+        system_storage::disk_guard::CLEANUP_TOOL,
+        &args,
+    )
+}
+
+pub(crate) fn disk_finding(member: &Member) -> Option<Concern> {
+    let (disk, health) = low_disk(member)?;
     let system = subject(RefKind::System, &member.id, &member.label)?;
-    (health != HealthLevel::Ok).then(|| Concern {
+    Some(Concern {
         key: ItemKey::entity(system.id).under("disk"),
         health,
-        title: vec![word("The disk of "), of_ref(&system), word(" is filling up")],
-        remedy: manual(
-            "How to free space",
-            &format!("{}% of {} is used. Writes fail once it fills.", disk.used_pct, disk.path),
-            &[("Free space", "Remove old backups, images or downloads on that disk, or move a share to a bigger one.")],
-        ),
+        title: txt(&low_disk_label(member, disk)),
+        remedy: cleanup_remedy(member, disk),
     })
 }
 

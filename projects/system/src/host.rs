@@ -61,7 +61,7 @@ pub async fn warm_local_summary(ctx: &contract::ToolCtx) -> anyhow::Result<()> {
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 #[schemars(
-    description = "Disk pressure tone: `ok` below warn, `warn` at or above warn, `critical` at or above crit."
+    description = "Disk pressure tone: `ok` above the warn free-space floor, `warn` below it, `critical` below the critical floor."
 )]
 pub enum DiskTone {
     Ok,
@@ -77,6 +77,9 @@ pub struct DiskPressure {
     pub path: String,
     pub used_pct: u8,
     pub tone: DiskTone,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Free space on that volume, whole GB.")]
+    pub avail_gb: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default)]

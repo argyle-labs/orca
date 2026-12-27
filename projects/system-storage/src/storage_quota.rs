@@ -441,7 +441,7 @@ fn is_sccache_layout(root: &Path) -> bool {
     recognised
 }
 
-fn has_class_marker(class: PathClass, root: &Path) -> bool {
+pub(crate) fn has_class_marker(class: PathClass, root: &Path) -> bool {
     match class {
         PathClass::CargoTarget => CARGO_MARKERS.iter().any(|m| is_plain_file(&root.join(m))),
         PathClass::Sccache => {
@@ -645,6 +645,10 @@ fn measure(path: &Path, dev: Option<u64>, seen: &Mutex<HashSet<(u64, u64)>>) -> 
         }
     }
     out
+}
+
+pub(crate) fn tree_bytes(path: &Path) -> u64 {
+    measure(path, None, &Mutex::new(HashSet::new())).bytes
 }
 
 fn is_tombstone(name: &std::ffi::OsStr) -> bool {
@@ -1920,7 +1924,7 @@ fn load_config(home: Option<&Path>) -> anyhow::Result<(Option<Loaded>, Vec<Strin
     Ok((loaded, ignored))
 }
 
-fn canonical_home(home: Option<&Path>) -> Option<PathBuf> {
+pub(crate) fn canonical_home(home: Option<&Path>) -> Option<PathBuf> {
     home.and_then(|h| std::fs::canonicalize(h).ok())
 }
 
@@ -2382,7 +2386,7 @@ async fn enforce_with(
     })
 }
 
-async fn enforce(
+pub(crate) async fn enforce(
     cfg: QuotaConfig,
     home: Option<PathBuf>,
     dry_run: bool,
@@ -2619,7 +2623,7 @@ fn reveal_refusal_in_dev(err: anyhow::Error, dev_mode: contract::config::DevMode
     }
 }
 
-fn check_base_structure(base: &str, home: Option<&Path>) -> Result<(), &'static str> {
+pub(crate) fn check_base_structure(base: &str, home: Option<&Path>) -> Result<(), &'static str> {
     let path = PathBuf::from(utils::path::expand_tilde(base));
     if !path.is_absolute() {
         return Err("is not absolute");

@@ -201,6 +201,7 @@ fn ensure_generic_writable(noun: &str, dev_mode: contract::config::DevMode) -> a
     let writer = match noun {
         system_storage::storage_quota::CONFIG_NOUN => "storage.quota.config.upsert",
         mesh::power::policy::CONFIG_NOUN => "system.power.config.upsert",
+        system_storage::disk_guard::CONFIG_NOUN => "disk.guard.config.upsert",
         _ => return Ok(()),
     };
     if dev_mode.is_on() {
