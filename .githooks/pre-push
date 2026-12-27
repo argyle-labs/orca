@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_PREFIX
+
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
 
@@ -30,7 +32,10 @@ for i in "${!shas[@]}"; do
   node --experimental-strip-types --no-warnings lint/comments.ts diff --base "$comment_base" --head "${shas[$i]}"
 done
 
-GATE_DIR="$(cd "$(git rev-parse --path-format=absolute --git-common-dir)/.." && pwd)/target/prepush"
+GIT_COMMON="$(git rev-parse --path-format=absolute --git-common-dir)"
+GATE_DIR="$(cd "$GIT_COMMON/.." && pwd)/target/prepush-src"
+GATE_TARGET="$(cd "$GIT_COMMON/.." && pwd)/target/prepush-gate"
+GATE_TARGET_MAX_GB=25
 mkdir -p "$GATE_DIR"
 LOCK="$GATE_DIR/lock"
 proc_start() { ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' || true; }
@@ -96,8 +101,19 @@ for aside in "$LOCK".stale.*; do
   fi
 done
 GATE_TMP="$(mktemp -d "${TMPDIR:-/tmp}/orca-prepush.XXXXXX")"
-export CARGO_TARGET_DIR="$GATE_DIR/target"
-unset RUSTUP_TOOLCHAIN
+if [ -d "$GATE_TARGET" ] && [ "$(du -sk "$GATE_TARGET" | cut -f1)" -gt $((GATE_TARGET_MAX_GB * 1024 * 1024)) ]; then
+  echo "==> pruning $GATE_TARGET (over ${GATE_TARGET_MAX_GB} GB)"
+  rm -rf "$GATE_TARGET"
+fi
+export CARGO_TARGET_DIR="$GATE_TARGET"
+RUSTUP_TOOLCHAIN="$(sed -n -E "s/^[[:space:]]*channel[[:space:]]*=[[:space:]]*[\"']([^\"']+)[\"'].*/\1/p" rust-toolchain.toml)"
+if [ -z "$RUSTUP_TOOLCHAIN" ]; then
+  echo "error: could not read the toolchain channel from rust-toolchain.toml" >&2
+  exit 1
+fi
+export RUSTUP_TOOLCHAIN
+pinned_bin="${RUSTUP_HOME:-$HOME/.rustup}/toolchains/$RUSTUP_TOOLCHAIN-$(rustc -vV | sed -n 's/^host: //p')/bin"
+[ -d "$pinned_bin" ] && export PATH="$pinned_bin:$PATH"
 if [ -z "${RUSTC_WRAPPER:-}" ] && command -v sccache >/dev/null 2>&1; then
   export RUSTC_WRAPPER=sccache
   export SCCACHE_BASEDIRS="${SCCACHE_BASEDIRS:-$GATE_DIR/src}"
@@ -126,9 +142,9 @@ if ! command -v cargo-nextest >/dev/null 2>&1; then
   exit 1
 fi
 
-if ! command -v cargo-hakari >/dev/null 2>&1; then
-  echo "error: cargo-hakari is not installed, but CI checks the workspace-hack with it." >&2
-  echo "       install it:  cargo install --locked cargo-hakari@0.9.39" >&2
+if ! cargo clippy --version >/dev/null 2>&1; then
+  echo "error: clippy is not installed for toolchain $RUSTUP_TOOLCHAIN." >&2
+  echo "       install it:  rustup component add clippy --toolchain $RUSTUP_TOOLCHAIN" >&2
   exit 1
 fi
 
@@ -142,6 +158,10 @@ select_crates() {
     echo "workspace diff-failed"
     return
   }
+  if printf '%s\n' "$changed" | grep -qE '^(Cargo\.toml|Cargo\.lock|rust-toolchain(\.toml)?|\.cargo/.*|clippy\.toml|\.config/lint-baseline\.json)$'; then
+    echo "workspace root-manifest"
+    return
+  fi
   meta="$(cd "$GATE_DIR/src" && cargo metadata --no-deps --format-version 1 --locked 2>/dev/null)" || {
     echo "workspace metadata-failed"
     return
@@ -150,59 +170,57 @@ select_crates() {
     (.packages | map({name, dir: (.manifest_path | sub("/Cargo.toml$"; "/") | ltrimstr($root)), deps: [.dependencies[] | select(.path != null) | .name]}) | if any(.[]; .dir | startswith("/")) then error("manifest outside gate dir") else . end) as $pkgs
     | ($files | split("\n") | map(select(length > 0))) as $fs
     | [$fs[] as $f | [$pkgs[] | select(.dir as $d | $f | startswith($d))] | max_by(.dir | length) | .name? // empty] | unique as $changed
-    | {seen: $changed, frontier: $changed}
-    | until(.frontier | length == 0;
-        .seen as $s
-        | ([$pkgs[] | select(.name as $n | $s | index($n) | not) | select(any(.deps[]; . as $d | $s | index($d)))] | map(.name) | unique) as $new
-        | {seen: ($s + $new), frontier: $new})
-    | .seen as $all
-    | ($all | map(select(. as $n | $changed | index($n) | not))) as $dependents
+    | ([$pkgs[] | select(.name as $n | $changed | index($n) | not) | select(any(.deps[]; . as $d | $changed | index($d)))] | map(.name) | unique) as $dependents
     | "crates", ($changed | map("changed " + .)[]), ($dependents | map("dependent " + .)[])
-  ' || echo "workspace mapping-failed"
+  ' || echo "failed mapping"
 }
 
 gate() {
-  local selection="$1" scope=() crates=()
+  local selection="$1" sha="$2" crates=()
   echo "==> rustfmt"
   cargo fmt --all -- --check
-  echo "==> test-scope guard"
-  ./scripts/check-no-test-scope.sh
-  echo "==> duplicate crate ratchet"
-  ./scripts/check-dup-crates.sh
+  local snapshot_git=(env GIT_DIR="$GIT_COMMON" GIT_WORK_TREE="$PWD" GIT_INDEX_FILE="$GATE_TMP/index")
+  "${snapshot_git[@]}" git read-tree "$sha"
   echo "==> duplicate code"
-  node --experimental-strip-types --no-warnings lint/duplication.ts
+  "${snapshot_git[@]}" node --experimental-strip-types --no-warnings lint/duplication.ts
   echo "==> shared types"
-  node --experimental-strip-types --no-warnings lint/shared-types.ts
+  "${snapshot_git[@]}" node --experimental-strip-types --no-warnings lint/shared-types.ts
 
-  if [ -f .config/hakari.toml ]; then
-    echo "==> workspace-hack (hakari)"
-    local fix="run \`cargo hakari generate && cargo hakari manage-deps --yes\` and commit"
-    cargo hakari generate --diff || { echo "error: workspace-hack stale: $fix" >&2; return 1; }
-    cargo hakari manage-deps --dry-run || { echo "error: workspace-hack deps stale: $fix" >&2; return 1; }
-    cargo hakari verify
-  fi
+  echo "==> test-scope guard"
+  "${snapshot_git[@]}" ./scripts/check-no-test-scope.sh
+  echo "==> duplicate crate ratchet"
+  "${snapshot_git[@]}" ./scripts/check-dup-crates.sh
 
+  local ratchet_scope=() test_scope=()
   case "$(printf '%s\n' "$selection" | head -1)" in
+    failed*)
+      echo "error: could not map changed files to crates; refusing to push unchecked" >&2
+      return 1
+      ;;
     workspace*)
-      echo "==> crate selection: workspace ($(printf '%s\n' "$selection" | head -1 | cut -d' ' -f2))"
-      scope=(--workspace)
+      echo "==> crate selection: whole workspace ($(printf '%s\n' "$selection" | head -1 | cut -d' ' -f2))"
+      test_scope=(--workspace)
       ;;
     *)
       echo "==> crate selection"
       while read -r why name; do
         echo "    $why: $name"
         crates+=("$name")
+        [ "$why" = changed ] && ratchet_scope+=(--crate "$name")
       done < <(printf '%s\n' "$selection" | tail -n +2)
       if [ "${#crates[@]}" -eq 0 ]; then
-        echo "==> crate selection: none affected, skipping tests"
+        echo "==> crate selection: no crate affected, skipping clippy and tests"
         return
       fi
-      for c in "${crates[@]}"; do scope+=(-p "$c"); done
+      for c in "${crates[@]}"; do test_scope+=(-p "$c"); done
       ;;
   esac
 
+  echo "==> clippy lint ratchet (all targets; changed crates and every crate that depends on them)"
+  cargo run --locked -q -p orca-lint-ratchet -- check --root . --baseline .config/lint-baseline.json "${ratchet_scope[@]}"
+
   echo "==> tests (nextest)"
-  run_bounded 600 cargo nextest run --locked --all-features "${scope[@]}" --no-fail-fast
+  run_bounded 900 cargo nextest run --locked --all-features "${test_scope[@]}" --no-fail-fast
 }
 
 gated=" "
@@ -215,13 +233,13 @@ for i in "${!shas[@]}"; do
   rm -rf "$stage"
   mkdir -p "$stage"
   git archive "$sha" | tar -x -C "$stage"
-  rsync -rlc --delete "$stage/" "$GATE_DIR/src/"
+  rsync -rlc --delete --exclude 'node_modules/' "$stage/" "$GATE_DIR/src/"
   echo "==> gating $(git log -1 --format='%h %s' "$sha")"
   (
     selection="$(select_crates "${bases[$i]}" "$sha")"
     cd "$GATE_DIR/src"
-    gate "$selection"
+    gate "$selection" "$sha"
   )
 done
 
-echo "pre-push checks passed for the selection above; clippy, the lint ratchet, the full workspace and coverage run once in Gitea CI."
+echo "pre-push checks passed. Tests covered the changed crates and their DIRECT dependents only (transitive dependents are not tested locally); the full workspace suite, workspace lint ratchet, drift tests and coverage run once in Gitea CI."

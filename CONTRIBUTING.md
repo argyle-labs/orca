@@ -31,15 +31,32 @@ make dev       # hot-reload dev mode (Rust :12000)
 
 ## Before you open a PR
 
-Run the gates CI enforces. The pre-commit and pre-push git hooks (installed by
-`make install`) run most of these automatically, but run them yourself first to
-avoid a red PR:
+The git hooks (installed by `make install`) run a fast local subset; CI runs
+the full suite once per PR and reuses the result for identical inputs.
+
+The pre-push hook gates each pushed commit and aims for about a minute warm:
+
+- `cargo fmt --check`, the duplicate-code and shared-types checks, the
+  test-scope guard and the duplicate-crate ratchet.
+- The clippy lint ratchet (all targets) for the changed crates and every crate
+  that depends on them. A new warning fails the push.
+- `cargo nextest` for the changed crates and their **direct** dependents only.
+  Transitive dependents are tested in CI. This is a deliberate speed trade-off.
+- It builds into `target/prepush-gate`, which the hook prunes past 25 GB, so it
+  never fights the checkout's own `target/` builds.
+
+A change to the workspace root (`Cargo.toml`, `Cargo.lock`, the toolchain,
+`clippy.toml` or the lint baseline) gates the whole workspace locally. If the
+hook cannot map changed files to crates, it refuses the push.
+
+CI on the PR runs everything else: the full workspace build and test suite,
+the workspace-wide lint ratchet, the drift tests, hakari, cargo-deny and the
+repo scripts. CI runs only on pull requests.
+
+To run the full suite locally instead:
 
 ```sh
-make format    # rustfmt + taplo
-make lint      # lint ratchet: clippy counts never rise above .config/lint-baseline.json
-make test      # cargo nextest + doctests
-make coverage  # llvm-cov workspace floor (see docs/coverage-baseline.md)
+make ci-local  # fmt, lint ratchet, full nextest + doctests, coverage floor
 ```
 
 For a fast inner loop scoped to changed crates: `./scripts/check-fast.sh` and
