@@ -376,6 +376,30 @@ impl Plugin {
     }
 
     #[must_use]
+    pub fn app_logs<P: contract::app_logs::AppLogProvider + 'static>(
+        mut self,
+        provider: P,
+    ) -> Self {
+        let prefix = format!("app_logs.__backend.{}", provider.name());
+        self.defs.push(BackendDef {
+            domain: "app_logs".to_owned(),
+            name: provider.name().to_owned(),
+            invoke_prefix: prefix.clone(),
+            ..Default::default()
+        });
+        self.dispatchers
+            .push(Box::new(move |tool: &str, args: JsonRpcValue| {
+                let op = tool
+                    .strip_prefix(&prefix)
+                    .and_then(|r| r.strip_prefix('.'))?;
+                Some(crate::reactor::block_on(contract::app_logs::dispatch_op(
+                    &provider, op, args,
+                )))
+            }));
+        self
+    }
+
+    #[must_use]
     pub fn template_kind<P: contract::template_kind::TemplateKindProvider + 'static>(
         mut self,
         provider: P,

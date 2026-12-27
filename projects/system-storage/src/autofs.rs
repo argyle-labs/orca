@@ -78,6 +78,12 @@ pub enum PrivilegedOp {
         #[serde(default)]
         recursive: bool,
     },
+    LogSurvey {
+        request: crate::log_guard::LogSurveyRequest,
+    },
+    LogRepair {
+        actions: Vec<crate::log_guard::LogAction>,
+    },
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -87,6 +93,10 @@ pub struct PrivilegedResult {
     pub errors: Vec<String>,
     #[serde(default)]
     pub deferred: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_survey: Option<Box<crate::log_guard::LogSurvey>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub log_repair: Vec<crate::log_guard::LogRepairItem>,
 }
 
 pub fn render_map(mounts: &[ManagedMount]) -> String {
@@ -382,7 +392,9 @@ async fn apply_op(op: PrivilegedOp) -> ApplyOutcome {
         | PrivilegedOp::Reload { .. }
         | PrivilegedOp::SecretFiles { .. }
         | PrivilegedOp::SetShareMode { .. }
-        | PrivilegedOp::SetShareOwner { .. }) => {
+        | PrivilegedOp::SetShareOwner { .. }
+        | PrivilegedOp::LogSurvey { .. }
+        | PrivilegedOp::LogRepair { .. }) => {
             let r = run_privileged(&op).await;
             ApplyOutcome {
                 changed: r.changed,
@@ -484,6 +496,14 @@ pub async fn execute_privileged(op: PrivilegedOp) -> PrivilegedResult {
             gid,
             recursive,
         } => set_share_owner(&path, uid, gid, recursive),
+        PrivilegedOp::LogSurvey { request } => PrivilegedResult {
+            log_survey: Some(Box::new(crate::log_guard_root::survey(&request))),
+            ..PrivilegedResult::default()
+        },
+        PrivilegedOp::LogRepair { actions } => PrivilegedResult {
+            log_repair: crate::log_guard_root::execute_privileged(actions).await,
+            ..PrivilegedResult::default()
+        },
     }
 }
 
@@ -1997,6 +2017,7 @@ mod tests {
             restarted: true,
             errors: vec!["mount /mnt/c: boom".into()],
             deferred: vec!["/mnt/d".into()],
+            ..PrivilegedResult::default()
         };
         let s = serde_json::to_string(&r).unwrap();
         assert!(s.contains("\"restarted\":true"));

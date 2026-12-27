@@ -66,6 +66,14 @@ pub fn spawn_periodic() {
     ));
     drop(periodic::spawn(
         PeriodicSpec {
+            name: LOG_GUARD_SOURCE,
+            initial_delay: Duration::from_mins(2),
+            interval: DISK_CHECK_INTERVAL,
+        },
+        periodic::boxed(logs_tick),
+    ));
+    drop(periodic::spawn(
+        PeriodicSpec {
             name: "system.maintenance.guest_disk",
             initial_delay: Duration::from_mins(3),
             interval: DISK_CHECK_INTERVAL,
@@ -345,7 +353,19 @@ struct VolumeSample {
     avail: u64,
     level: DiskLevel,
     cause: String,
+    fill_eta_hours: Option<u64>,
 }
+
+#[derive(Clone, Copy, Debug)]
+struct Growth {
+    at_secs: u64,
+    avail: u64,
+    rate_per_hour: u64,
+}
+
+static GROWTH: Mutex<BTreeMap<String, Growth>> = Mutex::new(BTreeMap::new());
+static LOG_FINDINGS: RwLock<Vec<system_storage::log_guard::LogFinding>> = RwLock::new(Vec::new());
+const LOG_GUARD_SOURCE: &str = "system.maintenance.logs";
 
 static DISK_SAMPLE: RwLock<Vec<VolumeSample>> = RwLock::new(Vec::new());
 static LAST_LEVEL: Mutex<BTreeMap<String, DiskLevel>> = Mutex::new(BTreeMap::new());
@@ -416,11 +436,223 @@ fn low_disk_remedy(host: &str, s: &VolumeSample) -> contract::Remedy {
 
 pub(crate) fn low_disk_remedies() -> Vec<contract::Remedy> {
     let host = system::host_identity::display_hostname();
-    sampled()
+    let samples = sampled();
+    let mut out: Vec<contract::Remedy> = samples
         .iter()
         .filter(|s| s.level != DiskLevel::Ok)
         .map(|s| low_disk_remedy(host, s))
-        .collect()
+        .collect();
+    out.extend(
+        samples
+            .iter()
+            .filter_map(|s| s.fill_eta_hours.map(|h| filling_remedy(host, s, h))),
+    );
+    out.extend(
+        LOG_FINDINGS
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(system_storage::log_guard::LogFinding::remedy),
+    );
+    out
+}
+
+fn filling_title(host: &str, s: &VolumeSample, hours: u64) -> String {
+    format!("{} on {host} fills in about {hours} h", s.mount)
+}
+
+fn filling_cause(s: &VolumeSample, hours: u64) -> String {
+    format!(
+        "{} has {} GB free and is losing space fast enough to fill in about {hours} hours",
+        s.mount,
+        s.avail / GIB
+    )
+}
+
+fn filling_remedy(host: &str, s: &VolumeSample, hours: u64) -> contract::Remedy {
+    contract::Remedy::new("disk.filling", filling_title(host, s, hours))
+        .cause(filling_cause(s, hours))
+        .action(contract::Remediation::Automatic {
+            tool: system_storage::log_guard::REPAIR_TOOL.into(),
+            args: serde_json::json!({}).into(),
+        })
+        .action(contract::Remediation::Automatic {
+            tool: "system.disk_usage".into(),
+            args: serde_json::json!({ "path": s.mount }).into(),
+        })
+}
+
+fn filling_key(mount: &str) -> String {
+    format!("disk.filling:{mount}")
+}
+
+fn notify_filling(host: &str, samples: &[VolumeSample]) {
+    for s in samples {
+        let key = filling_key(&s.mount);
+        match s.fill_eta_hours {
+            Some(hours) => raise_dismissable(&notifications::dismissable::RaiseInput {
+                key,
+                source: LOW_DISK_SOURCE.to_owned(),
+                source_ref: Some(s.mount.clone()),
+                severity: notifications::dismissable::Severity::Warn,
+                actionable: true,
+                fix: Some(notifications::dismissable::Fix {
+                    action: Some(system_storage::log_guard::REPAIR_TOOL.to_owned()),
+                    ..Default::default()
+                }),
+                title: filling_title(host, s, hours),
+                body: Some(filling_cause(s, hours)),
+                user_id: None,
+            }),
+            None => clear_dismissable(&key),
+        }
+    }
+}
+
+fn raise_dismissable(input: &notifications::dismissable::RaiseInput) {
+    if let Err(e) = notifications::dismissable::raise(input) {
+        tracing::warn!("[maintenance] notification {}: {e:#}", input.key);
+    }
+}
+
+fn is_active(key: &str) -> bool {
+    notifications::dismissable::get(key)
+        .ok()
+        .flatten()
+        .is_some_and(|n| n.state == notifications::dismissable::State::Active)
+}
+
+fn clear_dismissable(key: &str) {
+    if is_active(key)
+        && let Err(e) = notifications::dismissable::dismiss(key)
+    {
+        tracing::warn!("[maintenance] notification clear {key}: {e:#}");
+    }
+}
+
+fn track_growth(samples: &mut [VolumeSample], horizon_hours: u64, now_secs: u64) {
+    let mut growth = GROWTH
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for s in samples.iter_mut() {
+        let next = growth.get(&s.mount).map_or(
+            Growth {
+                at_secs: now_secs,
+                avail: s.avail,
+                rate_per_hour: 0,
+            },
+            |prev| Growth {
+                at_secs: now_secs,
+                avail: s.avail,
+                rate_per_hour: system_storage::log_guard::fill_rate_per_hour(
+                    prev.avail,
+                    s.avail,
+                    now_secs.saturating_sub(prev.at_secs),
+                    prev.rate_per_hour,
+                ),
+            },
+        );
+        s.fill_eta_hours = system_storage::log_guard::hours_to_full(s.avail, next.rate_per_hour)
+            .filter(|h| *h <= horizon_hours);
+        growth.insert(s.mount.clone(), next);
+    }
+    drop(growth);
+}
+
+fn log_finding_event(host: &str, f: &system_storage::log_guard::LogFinding) -> Event {
+    Event::new(
+        EventClass::Alert,
+        Severity::Warn,
+        f.title.clone(),
+        LOG_GUARD_SOURCE,
+    )
+    .with_host(host.to_owned())
+    .with_body(format!(
+        "{}. Review what `orca disk logs repair --dry-run` would do, then apply it.",
+        f.cause
+    ))
+}
+
+fn log_finding_input(
+    f: &system_storage::log_guard::LogFinding,
+) -> notifications::dismissable::RaiseInput {
+    notifications::dismissable::RaiseInput {
+        key: f.key(),
+        source: LOG_GUARD_SOURCE.to_owned(),
+        source_ref: Some(f.subject.clone()),
+        severity: notifications::dismissable::Severity::Warn,
+        actionable: !f.actions.is_empty(),
+        fix: Some(notifications::dismissable::Fix {
+            action: Some(system_storage::log_guard::REPAIR_TOOL.to_owned()),
+            ..Default::default()
+        }),
+        title: f.title.clone(),
+        body: Some(f.cause.clone()),
+        user_id: None,
+    }
+}
+
+async fn logs_tick() -> anyhow::Result<()> {
+    if !cfg!(target_os = "linux") {
+        return Ok(());
+    }
+    let cfg = tokio::task::spawn_blocking(system_storage::disk_guard::load).await?;
+    let audit = system_storage::log_guard::audit(&cfg).await;
+    if let Some(e) = audit.errors.first() {
+        tracing::warn!("[maintenance] log survey failed: {e}");
+        return Ok(());
+    }
+    let host = system::host_identity::display_hostname();
+    let before: Vec<String> = LOG_FINDINGS
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .map(system_storage::log_guard::LogFinding::key)
+        .collect();
+    let keys: Vec<String> = audit
+        .findings
+        .iter()
+        .map(system_storage::log_guard::LogFinding::key)
+        .collect();
+    for f in &audit.findings {
+        let fresh = !is_active(&f.key());
+        raise_dismissable(&log_finding_input(f));
+        if fresh {
+            drop(notifications::emit(&log_finding_event(host, f)).await);
+        }
+    }
+    for gone in before.iter().filter(|k| !keys.contains(k)) {
+        clear_dismissable(gone);
+    }
+    LOG_FINDINGS
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone_from(&audit.findings);
+    let actions = system_storage::log_guard::auto_actions(&audit.findings);
+    if cfg.auto_log_repair() && !actions.is_empty() {
+        let report = system_storage::log_guard::repair(actions).await;
+        drop(notifications::emit(&log_repair_event(host, &report)).await);
+    }
+    Ok(())
+}
+
+fn log_repair_event(host: &str, r: &system_storage::log_guard::LogRepairReport) -> Event {
+    let done = r
+        .items
+        .iter()
+        .filter(|i| i.outcome == system_storage::log_guard::LogRepairOutcome::Done)
+        .count();
+    Event::new(
+        EventClass::Alert,
+        Severity::Warn,
+        format!("Auto log repair freed {} GB on {host}", r.freed_bytes / GIB),
+        LOG_GUARD_SOURCE,
+    )
+    .with_host(host.to_owned())
+    .with_body(format!(
+        "{done} of {} repair(s) applied. Turn this off with `orca disk guard config upsert --auto-log-repair false`.",
+        r.items.len()
+    ))
 }
 
 fn should_emit(prev: DiskLevel, new: DiskLevel) -> bool {
@@ -516,6 +748,7 @@ async fn disk_tick() -> anyhow::Result<()> {
             );
         }
     }
+    notify_filling(host, &sampled());
     let critical = sampled().iter().any(|s| s.level == DiskLevel::Critical);
     if critical && cfg.auto_cleanup() && auto_cleanup_due(Instant::now()) {
         auto_cleanup(cfg).await;
@@ -605,6 +838,7 @@ fn sample(v: &LocalVolume, t: &Thresholds) -> VolumeSample {
             v.total / GIB,
             t.describe()
         ),
+        fill_eta_hours: None,
     }
 }
 
@@ -615,10 +849,17 @@ fn disk_pass() -> (
     let host = system::host_identity::display_hostname();
     let cfg = system_storage::disk_guard::load();
     let thresholds = cfg.thresholds();
-    let samples: Vec<VolumeSample> = probe_local_disks()
+    let mut samples: Vec<VolumeSample> = probe_local_disks()
         .iter()
         .map(|v| sample(v, &thresholds))
         .collect();
+    track_growth(
+        &mut samples,
+        cfg.fill_horizon_hours(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs()),
+    );
     DISK_SAMPLE
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -688,7 +929,12 @@ fn probe_local_disks() -> Vec<LocalVolume> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     for d in disks.list() {
-        if d.is_removable() {
+        if d.is_removable()
+            || !system_storage::log_guard::is_measured_filesystem(
+                &d.file_system().to_string_lossy(),
+                d.is_read_only(),
+            )
+        {
             continue;
         }
         let total = d.total_space();

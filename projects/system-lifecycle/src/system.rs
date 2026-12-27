@@ -418,6 +418,7 @@ fn unaddressable_row(host: &str, id: &str) -> MeshHealthRow {
 const PEER_AUTOMATIC_REMEDIES: &[(&str, Option<&str>)] = &[
     ("system.disk_usage", None),
     (system_storage::disk_guard::CLEANUP_TOOL, None),
+    (system_storage::log_guard::REPAIR_TOOL, None),
     ("system.mesh.delete", Some("forget")),
 ];
 
