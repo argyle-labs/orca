@@ -91,7 +91,7 @@ jobs:
     runs-on: ci-large
     env:
       CARGO_LOG: cargo::core::compiler::fingerprint=info
-      PROOF_RUN: "6"
+      PROOF_RUN: "7"
     container:
       image: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/ci-rust:1.95.0
       credentials:
@@ -124,7 +124,7 @@ jobs:
       - name: Build
         id: build
         timeout-minutes: 30
-        uses: argyle-labs/.github/.github/actions/job-rust-build@fix/rust-setup-main-pin
+        uses: argyle-labs/.github/.github/actions/job-rust-build@main
         with:
           extra-paths: "orca-inventory-tests: README.md CRATE_RESPONSIBILITIES.md projects docs"
           slices: ".config/lint-baseline.json: [.[][$crate]]"
