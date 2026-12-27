@@ -2,8 +2,6 @@ use std::collections::BTreeMap;
 
 use contract::plan::{ExecutionPlan, PlannedChange};
 use derive_tool::orca_tool;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
 use container_runtime::{
     ContainerLogFile, ContainerState, EngineLogPolicySetArg, ListFilter, RuntimeAdapter,
@@ -23,9 +21,8 @@ const HOUR_SECS: u64 = 3600;
 const DELETED_OPEN_MIN_BYTES: u64 = GIB;
 const VERBOSE_LEVELS: &[&str] = &["debug", "trace", "verbose", "all"];
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "A container log file a runtime adapter named, for the root survey to size."
 )]
 pub struct ContainerLogRef {
@@ -33,15 +30,14 @@ pub struct ContainerLogRef {
     pub file: ContainerLogFile,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq, default)]
 pub struct AppLogPath {
     pub app: String,
     pub path: String,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", default)]
+#[derive::orca_struct(eq, default)]
+#[orca(default)]
 pub struct LogSurveyRequest {
     pub container_logs: Vec<ContainerLogRef>,
     pub app_paths: Vec<AppLogPath>,
@@ -50,16 +46,14 @@ pub struct LogSurveyRequest {
     pub unrotated_min_bytes: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct EngineSurvey {
     pub runtime: RuntimeKind,
     pub bounded: bool,
     pub detail: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct ContainerLog {
     pub runtime: RuntimeKind,
     pub id: String,
@@ -69,44 +63,43 @@ pub struct ContainerLog {
     pub bounded: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct JournalSurvey {
     pub bytes: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub max_use: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct SizedPath {
     pub label: String,
     pub path: String,
     pub bytes: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct DeletedOpen {
     pub pid: u32,
     pub process: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub unit: Option<String>,
     pub path: String,
     pub bytes: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct StaleCache {
     pub dir: String,
     pub bytes: u64,
     pub files: u64,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", default)]
-#[schemars(description = "What the root-side survey saw on this host.")]
+#[derive::orca_struct(
+    eq,
+    default,
+    description = "What the root-side survey saw on this host."
+)]
+#[orca(default)]
 pub struct LogSurvey {
     pub engines: Vec<EngineSurvey>,
     pub containers: Vec<ContainerLog>,
@@ -119,49 +112,51 @@ pub struct LogSurvey {
     pub recreatable: Vec<RuntimeKind>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "action", rename_all = "kebab-case")]
-#[schemars(description = "One repair a plan pinned; executing re-checks it first.")]
+#[derive::orca_struct(
+    eq,
+    description = "One repair a plan pinned; executing re-checks it first."
+)]
+#[orca(tag = "action", rename_all = "kebab-case")]
 pub enum LogAction {
-    #[serde(rename_all = "camelCase")]
+    #[orca(rename_all = "camelCase")]
     SetEngineLogDefaults {
         runtime: RuntimeKind,
         max_size_mb: u64,
         max_files: u64,
     },
-    #[serde(rename_all = "camelCase")]
+    #[orca(rename_all = "camelCase")]
     RestartEngine {
         runtime: RuntimeKind,
         max_size_mb: u64,
         max_files: u64,
     },
-    #[serde(rename_all = "camelCase")]
+    #[orca(rename_all = "camelCase")]
     TruncateContainerLog {
         id: String,
         path: String,
         bytes: u64,
     },
-    #[serde(rename_all = "camelCase")]
+    #[orca(rename_all = "camelCase")]
     RecreateContainer {
         runtime: RuntimeKind,
         id: String,
         name: String,
     },
-    #[serde(rename_all = "camelCase")]
+    #[orca(rename_all = "camelCase")]
     CapJournal { max_use_mb: u64 },
-    #[serde(rename_all = "camelCase")]
+    #[orca(rename_all = "camelCase")]
     VacuumJournal { max_use_mb: u64 },
-    #[serde(rename_all = "camelCase")]
+    #[orca(rename_all = "camelCase")]
     RotateLogs {
         paths: Vec<String>,
         max_size_mb: u64,
         max_files: u64,
     },
-    #[serde(rename_all = "camelCase")]
+    #[orca(rename_all = "camelCase")]
     PruneActCache { dir: String, max_age_hours: u64 },
-    #[serde(rename_all = "camelCase")]
+    #[orca(rename_all = "camelCase")]
     RestartIdleRunner { unit: String },
-    #[serde(rename_all = "camelCase")]
+    #[orca(rename_all = "camelCase")]
     LowerAppLogLevel {
         provider: String,
         app: String,
@@ -278,10 +273,9 @@ fn parse_action(s: &str) -> Result<LogAction, String> {
     serde_json::from_str(s).map_err(|e| format!("invalid action JSON: {e}"))
 }
 
-#[derive(
-    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
-)]
-#[serde(rename_all = "kebab-case")]
+#[derive::orca_struct(copy, eq, hash)]
+#[derive(PartialOrd, Ord)]
+#[orca(rename_all = "kebab-case")]
 pub enum LogFindingKind {
     EngineLogDefaultsMissing,
     ContainerLogLarge,
@@ -312,9 +306,10 @@ impl LogFindingKind {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "One log or disk-growth problem, its cause and the repairs that fix it.")]
+#[derive::orca_struct(
+    eq,
+    description = "One log or disk-growth problem, its cause and the repairs that fix it."
+)]
 pub struct LogFinding {
     pub kind: LogFindingKind,
     pub subject: String,
@@ -356,25 +351,22 @@ impl LogFinding {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(default)]
 pub struct LogAudit {
     pub host: String,
     pub findings: Vec<LogFinding>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[orca(default, skip_if = "Vec::is_empty")]
     pub errors: Vec<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(copy, eq)]
 pub enum LogRepairOutcome {
     Done,
     Skipped,
     Failed,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct LogRepairItem {
     pub action: LogAction,
     pub outcome: LogRepairOutcome,
@@ -382,8 +374,7 @@ pub struct LogRepairItem {
     pub detail: String,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(default)]
 pub struct LogRepairReport {
     pub items: Vec<LogRepairItem>,
     pub freed_bytes: u64,
@@ -1017,8 +1008,7 @@ pub fn is_measured_filesystem(fs: &str, read_only: bool) -> bool {
     !read_only && !matches!(fs, "composefs" | "squashfs" | "erofs" | "iso9660")
 }
 
-#[derive::orca_struct(args)]
-#[derive(Clone, Copy, Debug)]
+#[derive::orca_struct(args, copy, verbatim)]
 pub struct DiskLogsAuditArgs {}
 
 #[orca_tool(
@@ -1036,20 +1026,19 @@ async fn disk_logs_audit(
     Ok(audit(&cfg).await)
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct DiskLogsRepairArgs {
     #[arg(long = "action", value_parser = parse_action)]
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[orca(skip_if = "Vec::is_empty")]
     #[orca(
         description = "The exact repairs a dry run pinned. Without actions the verb audits and plans every repair the findings name; `plan.apply` replays them."
     )]
     pub actions: Vec<LogAction>,
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(untagged)]
+#[derive::orca_struct(verbatim, no_clone)]
+#[orca(untagged)]
 pub enum DiskLogsRepairOutput {
     Plan(Box<ExecutionPlan>),
     Report(LogRepairReport),

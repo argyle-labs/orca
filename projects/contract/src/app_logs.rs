@@ -3,48 +3,47 @@ use utils::json::JsonRpcValue;
 use utils::op_wire::{decode_args, encode_reply, op_error, op_failed};
 
 use anyhow::Result;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::BoxFuture;
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "Where one app writes its own log files, and how verbose it runs.")]
+#[derive::orca_struct(
+    eq,
+    description = "Where one app writes its own log files, and how verbose it runs."
+)]
 pub struct AppLogSource {
-    #[schemars(description = "App name as the provider spells it, e.g. `bazarr`.")]
+    #[orca(description = "App name as the provider spells it, e.g. `bazarr`.")]
     pub app: String,
-    #[schemars(description = "Absolute host paths of the app's log files or log directories.")]
+    #[orca(description = "Absolute host paths of the app's log files or log directories.")]
     pub paths: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "The log level the app runs at now, e.g. `debug`.")]
+    #[orca(
+        optional,
+        description = "The log level the app runs at now, e.g. `debug`."
+    )]
     pub level: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "The level the provider sets when asked to lower verbosity, e.g. `info`."
     )]
     pub quiet_level: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "One app's log source, tagged with the provider that declared it.")]
+#[derive::orca_struct(
+    eq,
+    description = "One app's log source, tagged with the provider that declared it."
+)]
 pub struct DeclaredAppLog {
     pub provider: String,
     pub source: AppLogSource,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "Set one app's log level.")]
+#[derive::orca_struct(eq, description = "Set one app's log level.")]
 pub struct AppLogLevelArgs {
     pub app: String,
     pub level: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "Result of setting an app's log level.")]
+#[derive::orca_struct(eq, description = "Result of setting an app's log level.")]
 pub struct AppLogLevelOutcome {
     pub app: String,
     pub level: String,
