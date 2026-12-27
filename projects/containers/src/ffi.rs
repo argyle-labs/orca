@@ -6,10 +6,11 @@
 use std::sync::Arc;
 
 use container_runtime::{
-    AdapterError, CAP_BUILD_CACHE_PRUNE, CAP_DANGLING_IMAGE_PRUNE, CAP_WEDGE_RECOVER, Container,
-    ContainerExecOutput, ExecArg, HostObservation, IdArg, ListFilter, Liveness, LogTail, LogsArg,
-    PruneBuildCacheArg, PruneDanglingImagesArg, PruneReport, RuntimeAdapter, RuntimeKind,
-    WedgeRecoverer,
+    AdapterError, CAP_BUILD_CACHE_PRUNE, CAP_CONTAINER_RECREATE, CAP_DANGLING_IMAGE_PRUNE,
+    CAP_ENGINE_LOG_POLICY, CAP_WEDGE_RECOVER, Container, ContainerExecOutput, ContainerLogFile,
+    EngineLogPolicy, EngineLogPolicyChange, EngineLogPolicySetArg, ExecArg, HostObservation, IdArg,
+    ListFilter, Liveness, LogTail, LogsArg, PruneBuildCacheArg, PruneDanglingImagesArg,
+    PruneReport, RuntimeAdapter, RuntimeKind, WedgeRecoverer,
 };
 use derive::orca_async;
 use serde::Serialize;
@@ -77,6 +78,8 @@ fn changes_containers(op: &str) -> bool {
             | "attempt_unwedge"
             | "prune_build_cache"
             | "prune_dangling_images"
+            | "set_engine_log_policy"
+            | "recreate"
     )
 }
 
@@ -185,6 +188,33 @@ impl RuntimeAdapter for ContainerRuntimeProxy {
     fn wedge_recoverer(&self) -> Option<&dyn WedgeRecoverer> {
         self.advertises(CAP_WEDGE_RECOVER).then_some(self)
     }
+
+    fn supports_engine_log_policy(&self) -> bool {
+        self.advertises(CAP_ENGINE_LOG_POLICY)
+    }
+
+    async fn engine_log_policy(&self) -> Result<EngineLogPolicy, AdapterError> {
+        self.call("engine_log_policy", ()).await
+    }
+
+    async fn set_engine_log_policy(
+        &self,
+        arg: &EngineLogPolicySetArg,
+    ) -> Result<EngineLogPolicyChange, AdapterError> {
+        self.call("set_engine_log_policy", arg).await
+    }
+
+    async fn container_log_files(&self) -> Result<Vec<ContainerLogFile>, AdapterError> {
+        self.call("container_log_files", ()).await
+    }
+
+    fn supports_container_recreate(&self) -> bool {
+        self.advertises(CAP_CONTAINER_RECREATE)
+    }
+
+    async fn recreate(&self, id: &str) -> Result<(), AdapterError> {
+        self.call("recreate", IdArg { id: id.to_owned() }).await
+    }
 }
 
 #[orca_async]
@@ -248,7 +278,12 @@ mod tests {
         for op in ["start", "stop", "restart", "exec", "attempt_unwedge"] {
             assert!(changes_containers(op), "{op}");
         }
-        for op in ["prune_build_cache", "prune_dangling_images"] {
+        for op in [
+            "prune_build_cache",
+            "prune_dangling_images",
+            "set_engine_log_policy",
+            "recreate",
+        ] {
             assert!(changes_containers(op), "{op}");
         }
         for op in ["list", "inspect", "logs", "observe", "probe_liveness"] {

@@ -1,6 +1,8 @@
 pub mod autofs;
 pub mod ci_runner;
 pub mod disk_guard;
+pub mod log_guard;
+pub mod log_guard_root;
 pub mod managed_mounts;
 pub mod mount_converge;
 pub mod mount_diagnostics;

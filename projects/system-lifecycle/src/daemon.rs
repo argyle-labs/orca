@@ -343,7 +343,7 @@ fn render_user_unit(binary: &str, port: u16, home: &str, daemon_log: &str) -> St
     let unset = utils::privileged::HARNESS_ENVS.join(" ");
     format!(
         "[Unit]\nDescription={APP_NAME} daemon\nAfter=network.target {APP_SYSTEMD_SERVICE_LEGACY}.service\n\
-         Conflicts={APP_SYSTEMD_SERVICE_LEGACY}.service\n\n\
+         Conflicts={APP_SYSTEMD_SERVICE_LEGACY}.service\nStartLimitIntervalSec=0\n\n\
          [Service]\nExecStart={binary} daemon --port {port}\n\
          Environment=HOME={home}\nUnsetEnvironment={unset}\nRestart=always\nRestartSec=5\n\
          RestartPreventExitStatus=78\n\
@@ -357,7 +357,7 @@ fn render_system_unit(binary: &str, port: u16, user: &str, home: &str, daemon_lo
     let unset = utils::privileged::HARNESS_ENVS.join(" ");
     format!(
         "[Unit]\nDescription={APP_NAME} daemon\nAfter=network.target {APP_SYSTEMD_SERVICE_LEGACY}.service\n\
-         Conflicts={APP_SYSTEMD_SERVICE_LEGACY}.service\n\n\
+         Conflicts={APP_SYSTEMD_SERVICE_LEGACY}.service\nStartLimitIntervalSec=0\n\n\
          [Service]\nType=simple\nUser={user}\n\
          Environment=HOME={home}\nUnsetEnvironment={unset}\nExecStart={binary} daemon --port {port}\n\
          Restart=always\nRestartSec=5\nRestartPreventExitStatus=78\n\
@@ -1156,6 +1156,7 @@ mod tests {
             render_system_unit("/usr/local/bin/orca", 12001, "orca", "/var/lib/orca", "/l");
         for unit in [daemon_unit(), system] {
             assert!(unit.contains("Conflicts=orca.service\n"), "{unit}");
+            assert!(unit.contains("StartLimitIntervalSec=0\n"), "{unit}");
             assert!(
                 unit.contains("After=network.target orca.service\n"),
                 "{unit}"
