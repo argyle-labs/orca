@@ -1,10 +1,8 @@
-use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use std::sync::Arc;
 use utils::json::JsonRpcValue;
 use utils::op_wire::{encode_reply, op_error, op_failed};
 
 use anyhow::Result;
-#[cfg(feature = "in-process")]
-use anyhow::anyhow;
 use serde::Serialize;
 
 use crate::BoxFuture;
@@ -46,48 +44,32 @@ pub trait ReleaseHost: Send + Sync {
     fn set_prerelease(&self, request: SetPrerelease) -> BoxFuture<'_, Result<ReleaseState>>;
 }
 
-static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn ReleaseHost>>>> =
-    LazyLock::new(|| RwLock::new(Vec::new()));
+impl crate::host_registry::Named for dyn ReleaseHost {
+    fn host_name(&self) -> &str {
+        self.name()
+    }
+}
+
+static GLOBAL: crate::host_registry::HostRegistry<dyn ReleaseHost> =
+    crate::host_registry::HostRegistry::new(
+        "release host",
+        "no release host registered; install a forge plugin that provides one",
+    );
 
 pub fn register_host(host: Arc<dyn ReleaseHost>) {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
-    g.retain(|h| h.name() != host.name());
-    g.push(host);
+    GLOBAL.register(host);
 }
 
 pub fn hosts() -> Vec<Arc<dyn ReleaseHost>> {
-    GLOBAL
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+    GLOBAL.all()
 }
 
 pub fn deregister_host(name: &str) -> bool {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
-    let before = g.len();
-    g.retain(|h| h.name() != name);
-    before != g.len()
+    GLOBAL.deregister(name)
 }
 
 pub fn select_host(name: Option<&str>) -> Result<Arc<dyn ReleaseHost>> {
-    let all = hosts();
-    match name {
-        Some(n) => all.into_iter().find(|h| h.name() == n).ok_or_else(|| {
-            crate::OrcaError::not_found(format!("no release host named '{n}'")).into()
-        }),
-        None => match all.as_slice() {
-            [only] => Ok(Arc::clone(only)),
-            [] => Err(crate::OrcaError::not_found(
-                "no release host registered; install a forge plugin that provides one",
-            )
-            .into()),
-            _ => Err(crate::OrcaError::invalid(format!(
-                "several release hosts are registered ({}); pick one with `host`",
-                all.iter().map(|h| h.name()).collect::<Vec<_>>().join(", ")
-            ))
-            .into()),
-        },
-    }
+    GLOBAL.select(name)
 }
 
 pub const RELEASE_OP: &str = "release";
@@ -134,25 +116,14 @@ impl ReleaseHostProxy {
         &self,
         op: &'static str,
         args: &A,
-    ) -> BoxFuture<'_, Result<R>> {
-        let invoke = Arc::clone(&self.invoke);
-        let name = self.name.clone();
-        let args = serde_json::to_value(args);
-        Box::pin(async move {
-            let args = args?;
-            let call = crate::invocation_scope::capture("release_host", &name);
-            let out = tokio::task::spawn_blocking(move || invoke(op, args, call))
-                .await
-                .map_err(|e| anyhow!("release host '{name}' {op} task panicked: {e}"))?
-                .map_err(|e| {
-                    anyhow!(
-                        "release host '{name}' {op} failed: {}",
-                        crate::render_invoke_error(&e)
-                    )
-                })?;
-            serde_json::from_value(out)
-                .map_err(|e| anyhow!("release host '{name}' {op} returned invalid JSON: {e}"))
-        })
+    ) -> BoxFuture<'static, Result<R>> {
+        crate::backend_thunk::call_backend(
+            &self.invoke,
+            "release_host",
+            &self.name,
+            op,
+            serde_json::to_value(args),
+        )
     }
 }
 

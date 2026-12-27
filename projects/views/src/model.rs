@@ -205,7 +205,16 @@ pub enum ActionOpens {
         current: String,
         window: Option<String>,
         choices: Vec<SettingChoice>,
+        pending: Option<SettingPending>,
     },
+}
+
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
+pub struct SettingPending {
+    pub value: String,
+    pub label: RichText,
+    pub url: String,
 }
 
 #[derive::orca_struct(eq)]

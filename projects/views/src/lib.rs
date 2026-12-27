@@ -9,6 +9,7 @@ mod overviews;
 pub mod quick;
 mod routes;
 mod service;
+pub mod settings;
 mod source;
 mod storage;
 mod topology;

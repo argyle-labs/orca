@@ -11,7 +11,7 @@ use crate::actions::{Offered, offer};
 use crate::build::txt;
 use crate::model::{
     ActionIntent, ActionOpens, AllowedAction, HealthLevel, ItemKey, QuickIcon, QuickItem,
-    QuickSection, SettingChoice,
+    QuickSection,
 };
 use crate::quick::{QuickItemRequest, minted};
 use crate::source::Member;
@@ -42,6 +42,7 @@ pub(crate) struct UpdateInputs {
     pub(crate) policy: Option<PolicyView>,
     pub(crate) release_api: String,
     pub(crate) contributed: Vec<(String, UpdatesContribution)>,
+    pub(crate) auto_pending: Option<config_source::propose::Proposal>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -262,32 +263,6 @@ fn current_mode(policy: Option<&PolicyView>, systems: &[&str]) -> (String, Optio
     (current, window)
 }
 
-fn setting_offer(key: &ItemKey, current: String, window: Option<String>) -> AllowedAction {
-    let reason = "The update policy lives in config/_fleet/rollout.toml; change it there in a commit signed by an admin, then apply it with rollout.policy.apply.";
-    AllowedAction {
-        key: key.under("automatic"),
-        label: txt(if current.starts_with("auto") {
-            "Stop automatic"
-        } else {
-            "Make automatic"
-        }),
-        aria_label: txt("Choose how this update is applied"),
-        intent: ActionIntent::Secondary,
-        available: false,
-        reason: Some(txt(reason)),
-        opens: ActionOpens::Setting {
-            name: "rollout.update".to_owned(),
-            current,
-            window,
-            choices: vec![
-                SettingChoice::new("manual", "Manual"),
-                SettingChoice::new("auto-stable", "Automatic, stable releases"),
-                SettingChoice::new("auto-rc", "Automatic, release candidates"),
-            ],
-        },
-    }
-}
-
 fn plan_args(args: &impl Serialize) -> JsonAny {
     JsonAny(serde_json::to_value(args).unwrap_or_default())
 }
@@ -360,9 +335,8 @@ fn orca_pending(
             };
             let key = ItemKey::of(&["update", ORCA_KEY, &from, &to]);
             let ids: Vec<&str> = systems.iter().map(|m| m.id.as_str()).collect();
-            let (current, window) = current_mode(inputs.policy.as_ref(), &ids);
+            let (current, _) = current_mode(inputs.policy.as_ref(), &ids);
             let mut offers = target_offers(ctx, &key, &target);
-            offers.push(setting_offer(&key, current.clone(), window));
             offers.push(notes_offer(
                 &key,
                 system::update::release_notes_url(&inputs.release_api, &to),
@@ -425,6 +399,20 @@ fn plugin_pending(
         .collect()
 }
 
+fn auto_offer(ctx: &ToolCtx, inputs: &UpdateInputs) -> Option<AllowedAction> {
+    let defaults = inputs.policy.as_ref().map(|p| &p.document.defaults);
+    crate::settings::setting_offer(
+        ctx,
+        crate::settings::SettingState {
+            key: ItemKey::of(&["updates", "auto"]),
+            name: rollout::setting::UPDATES_AUTO,
+            current: rollout::setting::mode_word(defaults.map_or(UpdateMode::Manual, |d| d.update)),
+            window: defaults.and_then(|d| d.window.as_deref()),
+            pending: inputs.auto_pending.as_ref(),
+        },
+    )
+}
+
 fn update_all(ctx: &ToolCtx, pending: &[PendingUpdate]) -> Vec<AllowedAction> {
     if pending.is_empty() {
         return Vec::new();
@@ -451,7 +439,8 @@ pub(crate) fn section(
 ) -> QuickSection {
     let mut pending = orca_pending(ctx, members, inputs, skipped);
     pending.extend(plugin_pending(ctx, inputs, skipped));
-    let offers = update_all(ctx, &pending);
+    let mut offers = update_all(ctx, &pending);
+    offers.extend(auto_offer(ctx, inputs));
     let mut items: Vec<QuickItem> = pending.into_iter().map(|p| p.item).collect();
     for (tool, c) in &inputs.contributed {
         items.extend(c.items.iter().map(|i| {
@@ -546,35 +535,89 @@ mod tests {
     fn the_section_offers_update_all_only_when_something_is_pending() {
         let ctx = tool_registry::test_ctx();
         let empty = section(&ctx, &[], &UpdateInputs::default(), &BTreeMap::new());
-        assert_eq!(empty.offers.len(), 0);
+        let all = ItemKey::of(&["updates", "all"]);
+        assert!(!empty.offers.iter().any(|o| o.key == all));
         let inputs = UpdateInputs {
             plugins: vec![plugin()],
             ..UpdateInputs::default()
         };
         let full = section(&ctx, &[], &inputs, &BTreeMap::new());
-        assert_eq!(full.offers.len(), 1);
-        assert_eq!(full.offers[0].key, ItemKey::of(&["updates", "all"]));
+        assert_eq!(full.offers[0].key, all);
     }
 
     #[test]
-    fn the_setting_offer_shows_its_value_and_why_it_cannot_change_here() {
-        let offer = setting_offer(
-            &ItemKey::of(&["u"]),
-            "manual".into(),
-            Some("sat 02:00".into()),
+    fn the_section_always_carries_the_updates_auto_setting() {
+        let ctx = tool_registry::test_ctx();
+        let empty = section(&ctx, &[], &UpdateInputs::default(), &BTreeMap::new());
+        let auto = empty
+            .offers
+            .iter()
+            .find(|o| o.key == ItemKey::of(&["updates", "auto"]))
+            .unwrap();
+        assert!(matches!(
+            &auto.opens,
+            ActionOpens::Setting { name, current, .. } if name == "updates.auto" && current == "manual"
+        ));
+    }
+
+    fn applied(update: &str) -> PolicyView {
+        let source = format!(
+            "controller = \"019a0000-0000-7000-8000-0000000000c1\"\n\n[defaults]\nupdate = \"{update}\"\nwindow = \"nightly\"\n\n[[window]]\nname = \"nightly\"\ndays = [\"sun\"]\nstart = \"02:00\"\nend = \"04:00\"\n"
         );
-        assert!(!offer.available);
+        PolicyView {
+            revision: String::new(),
+            origin: String::new(),
+            applied_at: String::new(),
+            applied_by: String::new(),
+            document: rollout::policy::RolloutPolicy::parse(&source)
+                .unwrap()
+                .document()
+                .clone(),
+            systems: Vec::new(),
+        }
+    }
+
+    fn auto_setting(inputs: &UpdateInputs) -> (String, bool) {
+        let ctx = tool_registry::test_ctx();
+        let s = section(&ctx, &[], inputs, &BTreeMap::new());
+        let auto = s
+            .offers
+            .into_iter()
+            .find(|o| o.key == ItemKey::of(&["updates", "auto"]))
+            .unwrap();
         let ActionOpens::Setting {
-            current,
-            choices,
-            window,
-            ..
-        } = offer.opens
+            current, pending, ..
+        } = auto.opens
         else {
             panic!("a setting offer");
         };
-        assert_eq!(current, "manual");
-        assert_eq!(window.as_deref(), Some("sat 02:00"));
-        assert_eq!(choices.len(), 3);
+        (current, pending.is_some())
+    }
+
+    #[test]
+    fn the_value_flips_only_once_the_merged_policy_is_applied() {
+        let proposal = crate::settings::tests::proposal();
+        let waiting = UpdateInputs {
+            policy: Some(applied("manual")),
+            auto_pending: Some(proposal),
+            ..UpdateInputs::default()
+        };
+        assert_eq!(auto_setting(&waiting), ("manual".to_owned(), true));
+        let merged_not_applied = UpdateInputs {
+            policy: Some(applied("manual")),
+            ..UpdateInputs::default()
+        };
+        assert_eq!(
+            auto_setting(&merged_not_applied),
+            ("manual".to_owned(), false)
+        );
+        let applied_after_merge = UpdateInputs {
+            policy: Some(applied("auto")),
+            ..UpdateInputs::default()
+        };
+        assert_eq!(
+            auto_setting(&applied_after_merge),
+            ("auto".to_owned(), false)
+        );
     }
 }

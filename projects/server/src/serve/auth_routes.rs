@@ -681,6 +681,251 @@ fn native_authorize(
     )
 }
 
+pub const NATIVE_CLIENT_MARKER: &str = "native";
+
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
+pub struct NativeSigninStartQuery {
+    pub client: String,
+    pub redirect_uri: String,
+    pub state: String,
+    pub code_challenge: String,
+    #[serde(default)]
+    pub code_challenge_method: Option<String>,
+}
+
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
+pub struct NativeSigninDecision {
+    pub redirect_uri: String,
+    pub state: String,
+    pub code_challenge: String,
+    #[serde(default)]
+    pub code_challenge_method: Option<String>,
+    pub csrf: String,
+    pub decision: String,
+}
+
+const ALLOW: &str = "allow";
+const DENY: &str = "deny";
+const MAX_DECISION_BYTES: usize = 4096;
+
+fn html_escape(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for c in raw.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn hidden(name: &str, value: &str) -> String {
+    format!(
+        r#"<input type="hidden" name="{name}" value="{}">"#,
+        html_escape(value)
+    )
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Consent<'a> {
+    native: &'a auth::native_signin::NativeAuthorize,
+    params: &'a NativeSigninParams,
+    username: &'a str,
+    csrf: &'a str,
+}
+
+fn consent_page(c: Consent<'_>) -> String {
+    let client = html_escape(c.native.client());
+    let fields = [
+        hidden("redirect_uri", &c.params.redirect_uri),
+        hidden("state", &c.params.state),
+        hidden("code_challenge", &c.params.code_challenge),
+        hidden(
+            "code_challenge_method",
+            c.params.code_challenge_method.as_deref().unwrap_or("S256"),
+        ),
+        hidden("csrf", c.csrf),
+    ]
+    .concat();
+    format!(
+        r#"<!doctype html><html><head><meta charset="utf-8"><title>Sign in to {client}</title></head><body><h1>Sign in to {client} as {user}?</h1><p>{client} asks for a session as {user}. Allowing returns to <code>{redirect}</code>.</p><form method="post" action="{path}">{fields}<button type="submit" name="decision" value="{ALLOW}">Allow</button> <button type="submit" name="decision" value="{DENY}">Deny</button></form></body></html>"#,
+        user = html_escape(c.username),
+        redirect = html_escape(c.native.redirect_uri()),
+        path = mesh::discovery::SIGNIN_PATH,
+    )
+}
+
+fn session_of(req: &Request) -> Option<(String, String, String)> {
+    match req.extensions().get::<AuthIdentity>().map(|i| &i.kind) {
+        Some(AuthKind::Session {
+            session_id,
+            user_id,
+            username,
+        }) => Some((session_id.clone(), user_id.clone(), username.clone())),
+        _ => None,
+    }
+}
+
+fn redirect_to(location: String) -> Response {
+    (
+        StatusCode::SEE_OTHER,
+        [
+            (header::LOCATION, location),
+            (header::CACHE_CONTROL, "no-store".to_owned()),
+        ],
+    )
+        .into_response()
+}
+
+#[utoipa::path(
+    get,
+    path = "/signin",
+    operation_id = "authNativeSigninStart",
+    params(
+        ("client" = String, Query, description = "Always `native`; any other value serves the browser sign-in page"),
+        ("redirect_uri" = String, Query, description = "A native redirect on the allowlist (`auth.native_redirect_uris`, default `keelhaven://signin`)"),
+        ("state" = String, Query, description = "1-256 URL-unreserved characters, echoed back on the redirect"),
+        ("code_challenge" = String, Query, description = "base64url SHA-256 of the PKCE verifier (43 characters)"),
+        ("code_challenge_method" = Option<String>, Query, description = "`S256`, the only supported method"),
+    ),
+    responses(
+        (status = 200, description = "Signed in by session cookie: a confirmation page, \"Sign in to <client> as <user>?\", naming the client and `redirect_uri`, whose Allow and Deny buttons post to `POST /signin`. No code is ever issued by this GET. Without a session: the sign-in page, which signs in through `POST /api/auth/web/signin` with these parameters as `native` and follows the returned `redirect`"),
+        (status = 400, description = "Native sign-in parameters refused; nothing is redirected", body = AuthErrorResponse),
+    ),
+    tag = "auth"
+)]
+pub fn native_signin_start(req: &Request) -> Option<Response> {
+    let axum::extract::Query(query) =
+        axum::extract::Query::<NativeSigninStartQuery>::try_from_uri(req.uri()).ok()?;
+    if query.client != NATIVE_CLIENT_MARKER {
+        return None;
+    }
+    let conn = match db::open_default() {
+        Ok(c) => c,
+        Err(e) => return Some(internal("auth.native_signin_start", e)),
+    };
+    let params = NativeSigninParams {
+        redirect_uri: query.redirect_uri,
+        state: query.state,
+        code_challenge: query.code_challenge,
+        code_challenge_method: query.code_challenge_method,
+        client: None,
+    };
+    let native = match native_authorize(&conn, &params) {
+        Ok(native) => native,
+        Err(e) => return Some(err(StatusCode::BAD_REQUEST, &e.to_string())),
+    };
+    let (session_id, _, username) = session_of(req)?;
+    let csrf = native.consent_token(&session_id);
+    let page = consent_page(Consent {
+        native: &native,
+        params: &params,
+        username: &username,
+        csrf: &csrf,
+    });
+    let mut resp = (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        page,
+    )
+        .into_response();
+    resp.extensions_mut()
+        .insert(crate::serve::middleware::CspAdditions(vec![(
+            "form-action",
+            format!("{}:", native.redirect_scheme()),
+        )]));
+    Some(resp)
+}
+
+fn same_origin_post(headers: &HeaderMap) -> bool {
+    headers
+        .get("sec-fetch-site")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| matches!(v, "same-origin" | "none"))
+}
+
+#[utoipa::path(
+    post,
+    path = "/signin",
+    operation_id = "authNativeSigninDecide",
+    responses(
+        (status = 303, description = "`decision=allow`: `Location` is `redirect_uri` with a one-time `code` and the `state`; redeem it at `POST /api/auth/native/token` with the PKCE verifier within one minute. `decision=deny`: `Location` is `redirect_uri` with `error=access_denied` and the `state`"),
+        (status = 400, description = "Native sign-in parameters or decision refused; nothing is redirected", body = AuthErrorResponse),
+        (status = 403, description = "No session, a `Sec-Fetch-Site` other than `same-origin` or `none`, or a CSRF token not minted for this session and these parameters", body = AuthErrorResponse),
+        (status = 429, description = "Too many pending sign-in codes", body = AuthErrorResponse),
+    ),
+    tag = "auth"
+)]
+pub async fn native_signin_decide(req: Request) -> Response {
+    use axum::extract::FromRequest as _;
+    if !same_origin_post(req.headers()) {
+        return err(
+            StatusCode::FORBIDDEN,
+            "the sign-in decision must come from this server's own page",
+        );
+    }
+    let Some((session_id, user_id, _)) = session_of(&req) else {
+        return err(
+            StatusCode::FORBIDDEN,
+            "sign in before allowing a native client",
+        );
+    };
+    let peer = req.extensions().get::<ConnectInfo<SocketAddr>>().copied();
+    let tls = req
+        .extensions()
+        .get::<TlsTransport>()
+        .copied()
+        .map(Extension);
+    let req =
+        req.map(|b| axum::body::Body::new(http_body_util::Limited::new(b, MAX_DECISION_BYTES)));
+    let Ok(axum::Form(form)) = axum::Form::<NativeSigninDecision>::from_request(req, &()).await
+    else {
+        return err(StatusCode::BAD_REQUEST, "the sign-in decision is malformed");
+    };
+    let conn = match db::open_default() {
+        Ok(c) => c,
+        Err(e) => return internal("auth.native_signin_decide", e),
+    };
+    let params = NativeSigninParams {
+        redirect_uri: form.redirect_uri,
+        state: form.state,
+        code_challenge: form.code_challenge,
+        code_challenge_method: form.code_challenge_method,
+        client: None,
+    };
+    let native = match native_authorize(&conn, &params) {
+        Ok(native) => native,
+        Err(e) => return err(StatusCode::BAD_REQUEST, &e.to_string()),
+    };
+    if !native.consent_matches(&session_id, &form.csrf) {
+        return err(
+            StatusCode::FORBIDDEN,
+            "the sign-in confirmation expired or belongs to another session; start again",
+        );
+    }
+    match form.decision.as_str() {
+        DENY => redirect_to(native.denied_location()),
+        ALLOW => {
+            let insecure =
+                peer.is_some_and(|ConnectInfo(p)| LoginTransport::of(tls.as_ref(), &p).insecure());
+            match native.issue_code(&user_id, insecure) {
+                Ok(location) => redirect_to(location),
+                Err(e) => too_many_requests(&e.to_string(), 60),
+            }
+        }
+        _ => err(
+            StatusCode::BAD_REQUEST,
+            "decision must be `allow` or `deny`",
+        ),
+    }
+}
+
 static NATIVE_TOKEN_FAILURES: std::sync::LazyLock<InviteThrottle> =
     std::sync::LazyLock::new(InviteThrottle::default);
 
@@ -1809,6 +2054,221 @@ mod tests {
         assert!(redirect.ends_with("&state=st8"), "{redirect}");
         assert_eq!(first, StatusCode::OK);
         assert_eq!(second, StatusCode::BAD_REQUEST);
+        std::fs::remove_file(cleanup).ok();
+    }
+
+    const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+    const KEELHAVEN: &str = "keelhaven%3A%2F%2Fsignin";
+
+    fn with_session(mut req: Request, user_id: Option<&str>) -> Request {
+        req.extensions_mut().insert(remote());
+        req.extensions_mut().insert(TlsTransport);
+        if let Some(user_id) = user_id {
+            req.extensions_mut().insert(AuthIdentity {
+                kind: AuthKind::Session {
+                    session_id: "s1".into(),
+                    user_id: user_id.into(),
+                    username: "carol".into(),
+                },
+                role: "member".into(),
+                can_mutate: true,
+            });
+        }
+        req
+    }
+
+    fn start_request(query: &str, user_id: Option<&str>) -> Request {
+        with_session(
+            Request::builder()
+                .uri(format!("/signin?{query}"))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+            user_id,
+        )
+    }
+
+    fn decide_request(form: &str, fetch_site: Option<&str>, user_id: Option<&str>) -> Request {
+        let mut builder = Request::builder()
+            .method("POST")
+            .uri("/signin")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+        if let Some(site) = fetch_site {
+            builder = builder.header("sec-fetch-site", site);
+        }
+        with_session(
+            builder
+                .body(axum::body::Body::from(form.to_owned()))
+                .unwrap(),
+            user_id,
+        )
+    }
+
+    fn native_query(redirect_uri: &str) -> String {
+        format!(
+            "client=native&code_challenge={CHALLENGE}&code_challenge_method=S256&state=st8&redirect_uri={redirect_uri}"
+        )
+    }
+
+    fn decision(csrf: &str, decision: &str) -> String {
+        format!(
+            "redirect_uri={KEELHAVEN}&state=st8&code_challenge={CHALLENGE}&code_challenge_method=S256&csrf={csrf}&decision={decision}"
+        )
+    }
+
+    async fn consent_csrf(user_id: &str) -> String {
+        let page =
+            native_signin_start(&start_request(&native_query(KEELHAVEN), Some(user_id))).unwrap();
+        assert_eq!(page.status(), StatusCode::OK);
+        let html = body_string(page).await;
+        assert!(html.contains("Sign in to Keelhaven as carol?"), "{html}");
+        assert!(html.contains("keelhaven://signin"), "{html}");
+        assert!(
+            !html.contains("code="),
+            "a GET never carries a code: {html}"
+        );
+        html.split_once(r#"name="csrf" value=""#)
+            .and_then(|(_, rest)| rest.split('"').next())
+            .unwrap()
+            .to_owned()
+    }
+
+    #[tokio::test]
+    async fn a_get_never_issues_a_code_and_only_an_allowed_post_does() {
+        let db_path = scratch_db_path("signin-consent");
+        let cleanup = db_path.clone();
+        let (allowed, denied, exchanged) = db::with_db_path(db_path, async move {
+            let conn = db::open_default().unwrap();
+            let user = seed_user(&conn, "carol", "password1", "member");
+            let csrf = consent_csrf(&user).await;
+            let denied = native_signin_decide(decide_request(
+                &decision(&csrf, "deny"),
+                Some("same-origin"),
+                Some(&user),
+            ))
+            .await;
+            assert_eq!(denied.status(), StatusCode::SEE_OTHER);
+            let denied = denied.headers()[header::LOCATION]
+                .to_str()
+                .unwrap()
+                .to_owned();
+            let allowed = native_signin_decide(decide_request(
+                &decision(&csrf, "allow"),
+                Some("same-origin"),
+                Some(&user),
+            ))
+            .await;
+            assert_eq!(allowed.status(), StatusCode::SEE_OTHER);
+            let allowed = allowed.headers()[header::LOCATION]
+                .to_str()
+                .unwrap()
+                .to_owned();
+            let code = allowed
+                .split_once("code=")
+                .and_then(|(_, r)| r.split('&').next())
+                .unwrap()
+                .to_owned();
+            let exchanged = native_token(
+                remote(),
+                TLS,
+                HeaderMap::new(),
+                Json(NativeTokenRequest {
+                    code,
+                    code_verifier: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk".into(),
+                    redirect_uri: auth::native_signin::DEFAULT_REDIRECT_URI.into(),
+                    insecure_ok: false,
+                }),
+            )
+            .await
+            .status();
+            (allowed, denied, exchanged)
+        })
+        .await;
+        assert!(allowed.starts_with("keelhaven://signin?code="), "{allowed}");
+        assert!(allowed.ends_with("&state=st8"), "{allowed}");
+        assert_eq!(denied, "keelhaven://signin?error=access_denied&state=st8");
+        assert_eq!(exchanged, StatusCode::OK);
+        std::fs::remove_file(cleanup).ok();
+    }
+
+    #[tokio::test]
+    async fn a_decision_without_a_valid_csrf_token_or_from_another_site_is_refused() {
+        let db_path = scratch_db_path("signin-consent-refuse");
+        let cleanup = db_path.clone();
+        db::with_db_path(db_path, async move {
+            let conn = db::open_default().unwrap();
+            let user = seed_user(&conn, "carol", "password1", "member");
+            let csrf = consent_csrf(&user).await;
+            let refused = |form: String, site: Option<&'static str>, who: Option<String>| async move {
+                native_signin_decide(decide_request(&form, site, who.as_deref()))
+                    .await
+                    .status()
+            };
+            let me = || Some(user.clone());
+            assert_eq!(
+                refused(decision("", "allow"), Some("same-origin"), me()).await,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                refused(decision(&"0".repeat(64), "allow"), Some("same-origin"), me()).await,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                refused(decision(&csrf, "allow"), Some("cross-site"), me()).await,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                refused(decision(&csrf, "allow"), None, me()).await,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                refused(decision(&csrf, "allow"), Some("same-origin"), None).await,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                refused(
+                    decision(&csrf, "allow").replace("state=st8", "state=other"),
+                    Some("same-origin"),
+                    me()
+                )
+                .await,
+                StatusCode::FORBIDDEN
+            );
+        })
+        .await;
+        std::fs::remove_file(cleanup).ok();
+    }
+
+    #[tokio::test]
+    async fn native_signin_start_refuses_bad_params_and_serves_the_page_otherwise() {
+        let db_path = scratch_db_path("signin-start-refuse");
+        let cleanup = db_path.clone();
+        db::with_db_path(db_path, async move {
+            let refused = native_signin_start(&start_request(
+                &native_query("https%3A%2F%2Fevil.example%2Fcb"),
+                Some("u1"),
+            ))
+            .unwrap();
+            assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+            let unlisted = native_signin_start(&start_request(
+                &native_query("other%3A%2F%2Fsignin"),
+                Some("u1"),
+            ))
+            .unwrap();
+            assert_eq!(unlisted.status(), StatusCode::BAD_REQUEST);
+            assert!(
+                native_signin_start(&start_request(&native_query(KEELHAVEN), None)).is_none(),
+                "no session: the sign-in page"
+            );
+            assert!(native_signin_start(&start_request("", Some("u1"))).is_none());
+            assert!(
+                native_signin_start(&start_request(
+                    &native_query(KEELHAVEN).replace("client=native", "client=web"),
+                    Some("u1")
+                ))
+                .is_none()
+            );
+        })
+        .await;
         std::fs::remove_file(cleanup).ok();
     }
 

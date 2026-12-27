@@ -580,6 +580,24 @@ the SAN `<peer_id>.mesh-server.orca.local`, and the signature verifies over
 than 10 minutes old or more than 1 minute in the future, and a member
 statement carrying a bootstrap proof (or the reverse).
 
+### Finding the local instance (sandboxed clients)
+
+A sandboxed client (an App Store app, a browser extension) cannot read
+`~/.orca`. It finds the orca instance on the same machine this way:
+
+1. Browse Bonjour for `_orca._tcp`. The local instance advertises whenever its
+   daemon runs (dev overlay instances do not). Resolve the service on this
+   host to learn its port.
+2. `GET https://127.0.0.1:<port>/api/discovery` (or `::1`). Loopback callers
+   always get the signed statement. Its facts carry `peer_id` (this system's
+   id), `port` (the https port), `hostname`, `signin` (`/signin`),
+   `api_version`, `tls_fp` (pin the server certificate to it) and
+   `endpoints`.
+3. Sign in with the browser hand-off in [`auth.md`](auth.md#browser-hand-off-code--pkce).
+
+`port` is optional: facts from an instance older than this field omit it, and
+the port then comes from the Bonjour record or an `endpoints` URL.
+
 The mDNS TXT is LAN-only and never carries tailnet names or `100.x`
 addresses; `api` there is the first non-tailnet endpoint.
 

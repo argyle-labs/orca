@@ -1274,6 +1274,26 @@ where
     next(req).await
 }
 
+async fn native_signin_or<F, Fut>(req: axum::extract::Request, next: F) -> axum::response::Response
+where
+    F: FnOnce(axum::extract::Request) -> Fut,
+    Fut: Future<Output = axum::response::Response>,
+{
+    if req.uri().path() != mesh::discovery::SIGNIN_PATH {
+        return next(req).await;
+    }
+    if req.method() == Method::POST {
+        return auth_routes::native_signin_decide(req).await;
+    }
+    if req.method() != Method::GET {
+        return next(req).await;
+    }
+    match auth_routes::native_signin_start(&req) {
+        Some(answered) => answered,
+        None => next(req).await,
+    }
+}
+
 async fn static_handler(req: axum::extract::Request) -> axum::response::Response {
     use axum::body::Body;
 
@@ -1823,9 +1843,9 @@ fn assemble_router(
     let api = if dev {
         api.route("/storybook", any(storybook_proxy_handler))
             .route("/storybook/{*path}", any(storybook_proxy_handler))
-            .fallback(|req| api_not_found_or(req, dev_proxy_handler))
+            .fallback(|req| api_not_found_or(req, |req| native_signin_or(req, dev_proxy_handler)))
     } else {
-        api.fallback(|req| api_not_found_or(req, static_handler))
+        api.fallback(|req| api_not_found_or(req, |req| native_signin_or(req, static_handler)))
     };
 
     let relax = match open_router_db(db_path, env_db_path.as_deref()) {

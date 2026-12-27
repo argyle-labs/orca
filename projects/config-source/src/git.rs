@@ -34,6 +34,25 @@ pub struct CommitMeta {
     pub author_email: String,
     pub subject: String,
     pub signature: Signature,
+    pub merged: Vec<MergedCommit>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergedCommit {
+    pub sha: String,
+    pub author_email: String,
+    pub parents: usize,
+    pub files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct FileCommit<'a> {
+    pub base: &'a str,
+    pub path: &'a str,
+    pub text: &'a str,
+    pub message: &'a str,
+    pub author_name: &'a str,
+    pub author_email: &'a str,
 }
 
 #[derive(Debug)]
@@ -89,9 +108,35 @@ fn exhausted(stderr: &str) -> bool {
 }
 
 #[must_use]
+pub fn without_userinfo(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("://") {
+        let (head, tail) = rest.split_at(at + 3);
+        out.push_str(head);
+        let end = tail
+            .find(|c: char| c == '/' || c.is_whitespace() || matches!(c, '\'' | '"' | '<' | '>'))
+            .unwrap_or(tail.len());
+        let (authority, after) = tail.split_at(end);
+        match authority.rsplit_once('@') {
+            Some((_, host)) => {
+                out.push_str(scrub::REDACTED);
+                out.push('@');
+                out.push_str(host);
+            }
+            None => out.push_str(authority),
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+#[must_use]
 pub fn failed(verb: &str, status: std::process::ExitStatus, stderr: &str) -> anyhow::Error {
+    let stderr = scrub::redact_text(&without_userinfo(stderr));
     let message = format!("git {verb} failed: {}", stderr.trim());
-    if status.code().is_none() || exhausted(stderr) {
+    if status.code().is_none() || exhausted(&stderr) {
         anyhow::Error::new(GitExhausted(message))
     } else {
         anyhow::anyhow!(message)
@@ -455,12 +500,63 @@ impl<'a> Git<'a> {
                 },
             }
         };
+        let merged = self.merged_into(&sha)?;
         Ok(CommitMeta {
             sha,
             author_email: author_email.replace(char::is_control, "?"),
             subject: subject.replace(char::is_control, "?"),
             signature,
+            merged,
         })
+    }
+
+    fn merged_into(&self, sha: &str) -> Result<Vec<MergedCommit>> {
+        let parents = self.run(&["rev-list", "--parents", "-n", "1", sha, "--"])?;
+        if parents.split_whitespace().count() < 3 {
+            return Ok(Vec::new());
+        }
+        let listing = self.run(&[
+            "log",
+            "--format=%H%x00%ae%x00%P",
+            &format!("{sha}^1..{sha}"),
+            "--",
+        ])?;
+        let mut merged = Vec::new();
+        for line in listing.lines().filter(|l| !l.starts_with(sha)) {
+            let mut fields = line.split('\0');
+            let (Some(commit), Some(author_email), Some(parents)) =
+                (fields.next(), fields.next(), fields.next())
+            else {
+                anyhow::bail!("git reported an unexpected merged commit line under {sha}");
+            };
+            anyhow::ensure!(
+                merged.len() < MAX_RANGE_COMMITS,
+                "{sha} merges more than {MAX_RANGE_COMMITS} commits"
+            );
+            let parents = parents.split_whitespace().count();
+            let files = if crate::authority::is_proposal_identity(author_email) && parents == 1 {
+                self.run(&[
+                    "diff-tree",
+                    "--no-commit-id",
+                    "--name-only",
+                    "-r",
+                    commit,
+                    "--",
+                ])?
+                .lines()
+                .map(str::to_owned)
+                .collect()
+            } else {
+                Vec::new()
+            };
+            merged.push(MergedCommit {
+                sha: commit.to_owned(),
+                author_email: author_email.replace(char::is_control, "?"),
+                parents,
+                files,
+            });
+        }
+        Ok(merged)
     }
 
     pub fn last_change(&self, commit: &str, path: &str) -> Result<Option<String>> {
@@ -538,6 +634,112 @@ impl<'a> Git<'a> {
             }
         }
         Ok(tree)
+    }
+
+    fn run_staged(&self, index: &Path, args: &[&str], stdin: Option<&[u8]>) -> Result<String> {
+        let verb = args.first().copied().unwrap_or_default();
+        let mut child = self
+            .command()
+            .env("GIT_INDEX_FILE", index)
+            .arg("-C")
+            .arg(&self.repo.checkout)
+            .args(args)
+            .stdin(if stdin.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .with_context(|| format!("run git {verb}"))?;
+        if let Some(bytes) = stdin {
+            child
+                .stdin
+                .take()
+                .with_context(|| format!("git {verb} has no stdin"))?
+                .write_all(bytes)?;
+        }
+        let out = child.wait_with_output()?;
+        if !out.status.success() {
+            return Err(failed(
+                verb,
+                out.status,
+                &String::from_utf8_lossy(&out.stderr),
+            ));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    }
+
+    pub fn commit_file(&self, c: FileCommit<'_>) -> Result<String> {
+        anyhow::ensure!(
+            !has_control(c.author_name) && !has_control(c.author_email),
+            "the commit author carries control characters"
+        );
+        let index = self
+            .repo
+            .checkout
+            .join(format!("orca-propose-{}.index", utils::id::new()));
+        let committed = self.stage_and_commit(&index, c);
+        std::fs::remove_file(&index).ok();
+        committed
+    }
+
+    fn stage_and_commit(&self, index: &Path, c: FileCommit<'_>) -> Result<String> {
+        let base = self.run(&["rev-parse", "--verify", &format!("{}^{{commit}}", c.base)])?;
+        self.run_staged(index, &["read-tree", &format!("{base}^{{tree}}")], None)?;
+        let blob = self.run_staged(
+            index,
+            &["hash-object", "-w", "--stdin", "--path", c.path],
+            Some(c.text.as_bytes()),
+        )?;
+        self.run_staged(
+            index,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("100644,{blob},{}", c.path),
+            ],
+            None,
+        )?;
+        let tree = self.run_staged(index, &["write-tree"], None)?;
+        let identity = [
+            ("GIT_AUTHOR_NAME", c.author_name),
+            ("GIT_AUTHOR_EMAIL", c.author_email),
+            ("GIT_COMMITTER_NAME", c.author_name),
+            ("GIT_COMMITTER_EMAIL", c.author_email),
+        ];
+        let mut cmd = self.command();
+        cmd.envs(identity)
+            .env("GIT_INDEX_FILE", index)
+            .arg("-C")
+            .arg(&self.repo.checkout)
+            .args(["commit-tree", &tree, "-p", &base, "-m", c.message]);
+        let out = cmd.output().context("run git commit-tree")?;
+        if !out.status.success() {
+            return Err(failed(
+                "commit-tree",
+                out.status,
+                &String::from_utf8_lossy(&out.stderr),
+            ));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    }
+
+    pub fn push_branch(&self, commit: &str, branch: &str) -> Result<()> {
+        anyhow::ensure!(
+            branch != self.repo.branch,
+            "a proposal never pushes to the applied branch {branch}"
+        );
+        self.run(&[
+            "push",
+            "--quiet",
+            "--",
+            &self.repo.url,
+            &format!("{commit}:refs/heads/{branch}"),
+        ])?;
+        Ok(())
     }
 
     fn blobs(&self, entries: &[TreeEntry]) -> Result<Vec<Vec<u8>>> {
@@ -682,6 +884,27 @@ mod tests {
         assert!(crate::pipeline::transient(&exhausted), "{exhausted:#}");
         let content = failed("ls-tree", status, "fatal: not a tree object");
         assert!(!crate::pipeline::transient(&content), "{content:#}");
+    }
+
+    #[test]
+    fn a_git_failure_never_echoes_url_credentials() {
+        let status = utils::command::new("/bin/sh")
+            .args(["-c", "exit 128"])
+            .status()
+            .unwrap();
+        let e = failed(
+            "push",
+            status,
+            "fatal: unable to access 'https://user-1:doc-token-1@git.example.net/ops/fleet.git/': 403\nremote: password=doc-pass-1",
+        );
+        let shown = format!("{e:#}");
+        assert!(!shown.contains("doc-token-1"), "{shown}");
+        assert!(!shown.contains("user-1"), "{shown}");
+        assert!(shown.contains("@git.example.net/ops/fleet.git"), "{shown}");
+        assert_eq!(
+            without_userinfo("see ssh://git@h/x and https://h/y"),
+            format!("see ssh://{}@h/x and https://h/y", scrub::REDACTED)
+        );
     }
 
     #[test]

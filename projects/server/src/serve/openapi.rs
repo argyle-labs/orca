@@ -16,6 +16,7 @@ use ::mcp::client::McpPool;
         version = "0.1.0",
         description = "orca — typed tool dispatch via #[orca_tool]; auth is the only hand-written REST surface"
     ),
+    paths(auth_routes::native_signin_start, auth_routes::native_signin_decide),
     components(schemas(
         auth_routes::SignupRequest,
         auth_routes::SigninRequest,

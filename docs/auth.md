@@ -57,8 +57,23 @@ POST /api/auth/web/signin
 ## Browser hand-off (code + PKCE)
 
 For a sign-in in the system browser (`ASWebAuthenticationSession`), the client
-opens `/signin?redirect_uri=keelhaven://signin&state=<state>&code_challenge=<S256>`.
-The sign-in page posts the credentials with those parameters:
+opens:
+
+```
+GET /signin?client=native&code_challenge=<S256>&code_challenge_method=S256&state=<state>&redirect_uri=keelhaven://signin
+```
+
+* Parameters that fail the checks below answer `400` and redirect nowhere.
+* A browser already signed in (session cookie) gets a confirmation page,
+  "Sign in to <client> as <user>?", naming the client and `redirect_uri`. This
+  GET never issues a code. Its Allow and Deny buttons post the parameters and
+  a CSRF token, bound to the session and to every parameter, to `POST /signin`.
+  That POST must carry `Sec-Fetch-Site: same-origin` or `none` and a session.
+  Allow answers `303` to `redirect_uri?code=<code>&state=<state>`; Deny
+  answers `303` to `redirect_uri?error=access_denied&state=<state>`. A missing
+  or wrong token is refused with `403`.
+* Otherwise the sign-in page is served. It posts the credentials with those
+  parameters and follows the `redirect` it gets back:
 
 ```
 POST /api/auth/web/signin

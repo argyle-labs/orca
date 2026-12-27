@@ -6,6 +6,7 @@ pub mod promote;
 pub mod release;
 pub mod roll;
 pub mod roster;
+pub mod setting;
 pub mod store;
 pub mod tools;
 pub mod watch;
