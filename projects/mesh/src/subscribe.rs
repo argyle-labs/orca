@@ -41,11 +41,10 @@ pub struct FleetUpdateEvent {
     pub payload: String,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema, Debug, Clone)]
-#[serde(tag = "type", rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
     description = "One text frame on `/api/subscribe/fleet-update`: a fleet roll's progress as it lands."
 )]
+#[orca(tag = "type")]
 pub enum FleetUpdateFrame {
     Note {
         text: String,
@@ -56,7 +55,7 @@ pub enum FleetUpdateFrame {
     Error {
         text: String,
     },
-    #[schemars(
+    #[orca(
         description = "This subscriber fell behind and missed `dropped` frames; read `system.update.status` to catch up."
     )]
     Gap {
@@ -64,11 +63,11 @@ pub enum FleetUpdateFrame {
     },
 }
 
-#[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema, Debug)]
-#[serde(tag = "type", rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    no_clone,
     description = "One text frame on `/api/subscribe/systems`, sent whenever the roster the caller may see changes."
 )]
+#[orca(tag = "type")]
 pub enum SystemsFrame {
     Roster(crate::MeshInstancesOutput),
     Error { code: String, message: String },

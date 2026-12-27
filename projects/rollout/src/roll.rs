@@ -2,8 +2,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use system::system_id::SystemId;
 
 use system_lifecycle::fleet_update::{FleetLock, GateTiming};
@@ -21,16 +19,15 @@ const ROLL_INTERVAL: Duration = Duration::from_mins(1);
 const ROLL_DELAY: Duration = Duration::from_mins(2);
 const SAVE_ATTEMPTS: usize = 5;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq)]
+#[orca(rename_all = "snake_case")]
 pub enum AuditOutcome {
     Ok,
     Failed,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "One audited rollout step: the release, the policy revision, who it acted as, and the result for one system."
 )]
 pub struct AuditEntry {
@@ -39,15 +36,15 @@ pub struct AuditEntry {
     pub artifact: Artifact,
     pub version: String,
     pub policy_revision: String,
-    #[schemars(description = "The operator whose authority the step ran with.")]
+    #[orca(description = "The operator whose authority the step ran with.")]
     pub actor: String,
     pub action: AuditAction,
     pub outcome: AuditOutcome,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub system_id: Option<SystemId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub host: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub detail: Option<String>,
 }
 

@@ -109,6 +109,74 @@ fn anchor_extern_name(manifest: &toml::Table) -> Option<String> {
     })
 }
 
+const DATA_ANCHORS: [(&str, &str, &[&str]); 3] = [
+    (
+        "orca-plugin-toolkit",
+        TOOLKIT_LIB,
+        &["serde", "schemars", "clap"],
+    ),
+    (
+        "orca-macro-runtime",
+        "macro_runtime",
+        &["serde", "schemars", "clap"],
+    ),
+    ("orca-utils", "utils", &["serde", "schemars"]),
+];
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum DataPath {
+    Direct,
+    Reexport(String),
+}
+
+#[must_use]
+pub fn data_dependency_path(dependency: &str) -> DataPath {
+    calling_manifest().map_or_else(
+        || DataPath::Reexport(TOOLKIT_LIB.to_owned()),
+        |manifest| data_path_in(&manifest, dependency),
+    )
+}
+
+fn data_path_in(manifest: &toml::Table, dependency: &str) -> DataPath {
+    let package = manifest
+        .get("package")
+        .and_then(|p| p.get("name"))
+        .and_then(toml::Value::as_str);
+    let dependencies = normal_dependencies(manifest);
+    let direct = dependencies
+        .iter()
+        .any(|(key, spec)| key.as_str() == dependency && depends_on(key, spec, dependency));
+    let is_anchor = DATA_ANCHORS
+        .iter()
+        .any(|&(anchor, _, _)| package == Some(anchor));
+    if is_anchor && direct {
+        return DataPath::Direct;
+    }
+    let anchored = DATA_ANCHORS
+        .iter()
+        .filter(|(_, _, provides)| provides.contains(&dependency))
+        .find_map(|&(anchor, lib, _)| {
+            if package == Some(anchor) {
+                return Some(lib.to_owned());
+            }
+            dependencies
+                .iter()
+                .find(|(key, spec)| depends_on(key, spec, anchor))
+                .map(|(key, _)| {
+                    if key.as_str() == anchor {
+                        lib.to_owned()
+                    } else {
+                        key.replace('-', "_")
+                    }
+                })
+        });
+    match anchored {
+        Some(lib) => DataPath::Reexport(lib),
+        None if direct => DataPath::Direct,
+        None => DataPath::Reexport(TOOLKIT_LIB.to_owned()),
+    }
+}
+
 fn normal_dependencies(manifest: &toml::Table) -> Vec<(&String, &toml::Value)> {
     let targets = manifest
         .get("target")
@@ -198,6 +266,19 @@ mod tests {
     fn the_anchor_itself_names_its_own_lib_for_tests_and_doctests() {
         let manifest = "[package]\nname = \"orca-macro-runtime\"\n";
         assert_eq!(extern_name_for(manifest).as_deref(), Some("macro_runtime"));
+    }
+
+    #[test]
+    fn a_renamed_direct_dependency_is_not_direct() {
+        let manifest: toml::Table = "[dependencies]\nserde = { package = \"serde_core\" }\n"
+            .parse()
+            .unwrap();
+        let deps = normal_dependencies(&manifest);
+        assert!(
+            !deps
+                .iter()
+                .any(|(k, s)| k.as_str() == "serde" && depends_on(k, s, "serde"))
+        );
     }
 
     #[test]

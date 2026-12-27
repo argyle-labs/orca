@@ -3713,9 +3713,10 @@ dependencies = [
 
 [[package]]
 name = "orca-acquisition"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "orca-contract",
+ "orca-derive",
  "orca-utils",
  "schemars 1.2.1",
  "serde",
@@ -3726,7 +3727,7 @@ dependencies = [
 
 [[package]]
 name = "orca-agents"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "clap",
@@ -3738,7 +3739,6 @@ dependencies = [
  "orca-macro-runtime",
  "orca-namespace",
  "orca-workspace-hack",
- "schemars 1.2.1",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -3748,7 +3748,7 @@ dependencies = [
 
 [[package]]
 name = "orca-auth"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "argon2",
@@ -3773,7 +3773,6 @@ dependencies = [
  "rand 0.10.5",
  "rpassword",
  "rusqlite",
- "schemars 1.2.1",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -3786,7 +3785,7 @@ dependencies = [
 
 [[package]]
 name = "orca-backup"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3806,7 +3805,6 @@ dependencies = [
  "orca-utils",
  "orca-workspace-hack",
  "rusqlite",
- "schemars 1.2.1",
  "serde",
  "serde_json",
  "tempfile",
@@ -3816,7 +3814,7 @@ dependencies = [
 
 [[package]]
 name = "orca-config-source"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "clap",
@@ -3835,7 +3833,6 @@ dependencies = [
  "orca-utils",
  "orca-workspace-hack",
  "rusqlite",
- "schemars 1.2.1",
  "serde",
  "serde_json",
  "tempfile",
@@ -3846,13 +3843,12 @@ dependencies = [
 
 [[package]]
 name = "orca-container-runtime"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "orca-contract",
  "orca-derive",
  "orca-utils",
  "rustix",
- "schemars 1.2.1",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -3860,7 +3856,7 @@ dependencies = [
 
 [[package]]
 name = "orca-containers"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3873,7 +3869,6 @@ dependencies = [
  "orca-macro-runtime",
  "orca-notifications",
  "orca-utils",
- "schemars 1.2.1",
  "serde",
  "serde_json",
  "serial_test",
@@ -3885,7 +3880,7 @@ dependencies = [
 
 [[package]]
 name = "orca-contract"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3906,7 +3901,7 @@ dependencies = [
 
 [[package]]
 name = "orca-conversation"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "clap",
@@ -3925,7 +3920,6 @@ dependencies = [
  "orca-workspace-hack",
  "ratatui",
  "rustyline",
- "schemars 1.2.1",
  "serde",
  "serde_json",
  "tempfile",
@@ -3937,7 +3931,7 @@ dependencies = [
 
 [[package]]
 name = "orca-db"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3973,7 +3967,7 @@ dependencies = [
 
 [[package]]
 name = "orca-db-remote"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "clap",
@@ -3988,7 +3982,6 @@ dependencies = [
  "rusqlite",
  "rustls",
  "rustls-platform-verifier",
- "schemars 1.2.1",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -4003,12 +3996,12 @@ dependencies = [
 
 [[package]]
 name = "orca-deploy-target"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "async-trait",
+ "orca-derive",
  "orca-plugin-abi",
  "orca-utils",
- "schemars 1.2.1",
  "serde",
  "serde_json",
  "tempfile",
@@ -4018,7 +4011,7 @@ dependencies = [
 
 [[package]]
 name = "orca-derive"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "orca-derive-support",
  "proc-macro2",
@@ -4028,7 +4021,7 @@ dependencies = [
 
 [[package]]
 name = "orca-derive-resource"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "orca-derive-support",
  "proc-macro2",
@@ -4038,7 +4031,7 @@ dependencies = [
 
 [[package]]
 name = "orca-derive-support"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4048,7 +4041,7 @@ dependencies = [
 
 [[package]]
 name = "orca-derive-tool"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "orca-derive-support",
  "orca-verb-shape",
@@ -4059,7 +4052,7 @@ dependencies = [
 
 [[package]]
 name = "orca-dev"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4085,7 +4078,6 @@ dependencies = [
  "orca-workspace-hack",
  "ratatui",
  "rustix",
- "schemars 1.2.1",
  "serde",
  "serde_json",
  "tempfile",
@@ -4099,7 +4091,7 @@ dependencies = [
 
 [[package]]
 name = "orca-dispatch"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4108,6 +4100,7 @@ dependencies = [
  "futures",
  "inventory",
  "orca-contract",
+ "orca-derive",
  "orca-dispatch",
  "orca-plugin-abi",
  "orca-scrub",
@@ -4124,14 +4117,14 @@ dependencies = [
 
 [[package]]
 name = "orca-env"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "orca-utils",
 ]
 
 [[package]]
 name = "orca-files"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "clap",
@@ -4149,7 +4142,6 @@ dependencies = [
  "rusqlite",
  "rust-embed",
  "rustix",
- "schemars 1.2.1",
  "serde",
  "serde_json",
  "tempfile",
@@ -4162,14 +4154,14 @@ dependencies = [
 
 [[package]]
 name = "orca-graphql"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "graphql-parser",
  "graphql_client",
+ "orca-derive",
  "orca-net",
  "orca-utils",
- "schemars 1.2.1",
  "serde",
  "serde_json",
  "tempfile",
@@ -4182,7 +4174,7 @@ dependencies = [
 
 [[package]]
 name = "orca-hosts"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "orca-db",
@@ -4195,7 +4187,7 @@ dependencies = [
 
 [[package]]
 name = "orca-identities"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "orca-contract",
@@ -4211,7 +4203,7 @@ dependencies = [
 
 [[package]]
 name = "orca-inventory"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "clap",
@@ -4226,8 +4218,6 @@ dependencies = [
  "orca-system",
  "orca-utils",
  "orca-workspace-hack",
- "schemars 1.2.1",
- "serde",
  "serde_json",
  "tempfile",
  "tracing",
@@ -4235,7 +4225,7 @@ dependencies = [
 
 [[package]]
 name = "orca-inventory-tests"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4281,7 +4271,7 @@ dependencies = [
 
 [[package]]
 name = "orca-lint-ratchet"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "orca-env",
  "orca-workspace-hack",
@@ -4292,7 +4282,7 @@ dependencies = [
 
 [[package]]
 name = "orca-macro-runtime"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4315,20 +4305,20 @@ dependencies = [
 
 [[package]]
 name = "orca-mcp"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "clap",
  "futures-util",
  "orca-contract",
  "orca-db",
+ "orca-derive",
  "orca-net",
  "orca-tls",
  "orca-utils",
  "orca-wire",
  "orca-workspace-hack",
  "rusqlite",
- "schemars 1.2.1",
  "serde",
  "serde_json",
  "tokio",
@@ -4337,12 +4327,11 @@ dependencies = [
 
 [[package]]
 name = "orca-media"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "num-traits",
  "orca-derive",
  "orca-utils",
- "schemars 1.2.1",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -4351,7 +4340,7 @@ dependencies = [
 
 [[package]]
 name = "orca-mesh"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4389,7 +4378,6 @@ dependencies = [
  "rustix",
  "rustls",
  "rustls-pemfile",
- "schemars 1.2.1",
  "serde",
  "serde_json",
  "serial_test",
@@ -4407,7 +4395,7 @@ dependencies = [
 
 [[package]]
 name = "orca-model"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "clap",
@@ -4425,7 +4413,6 @@ dependencies = [
  "orca-utils",
  "orca-workspace-hack",
  "rusqlite",
- "schemars 1.2.1",
  "serde",
  "serde_json",
  "tempfile",
@@ -4435,7 +4422,7 @@ dependencies = [
 
 [[package]]
 name = "orca-namespace"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "clap",
@@ -4447,8 +4434,6 @@ dependencies = [
  "orca-utils",
  "orca-workspace-hack",
  "rusqlite",
- "schemars 1.2.1",
- "serde",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
@@ -4456,7 +4441,7 @@ dependencies = [
 
 [[package]]
 name = "orca-net"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -4479,7 +4464,7 @@ dependencies = [
 
 [[package]]
 name = "orca-notifications"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "clap",
@@ -4492,7 +4477,6 @@ dependencies = [
  "orca-utils",
  "rusqlite",
  "rustls-platform-verifier",
- "schemars 1.2.1",
  "serde",
  "serde_json",
  "smtp-proto",
@@ -4505,7 +4489,7 @@ dependencies = [
 
 [[package]]
 name = "orca-openapi"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "indexmap",
@@ -4524,7 +4508,7 @@ dependencies = [
 
 [[package]]
 name = "orca-pki"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -4539,7 +4523,6 @@ dependencies = [
  "rcgen",
  "rustls",
  "rustls-pemfile",
- "schemars 1.2.1",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -4552,8 +4535,9 @@ dependencies = [
 
 [[package]]
 name = "orca-plugin-abi"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
+ "orca-derive",
  "schemars 1.2.1",
  "serde",
  "serde_json",
@@ -4561,7 +4545,7 @@ dependencies = [
 
 [[package]]
 name = "orca-plugin-loader"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4602,7 +4586,7 @@ dependencies = [
 
 [[package]]
 name = "orca-plugin-proto"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "orca-plugin-abi",
  "serde",
@@ -4612,7 +4596,7 @@ dependencies = [
 
 [[package]]
 name = "orca-plugin-toolkit"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4674,7 +4658,7 @@ dependencies = [
 
 [[package]]
 name = "orca-plugin-toolkit-build"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "graphql-parser",
@@ -4701,7 +4685,7 @@ dependencies = [
 
 [[package]]
 name = "orca-plugins"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "clap",
@@ -4714,8 +4698,6 @@ dependencies = [
  "orca-utils",
  "orca-workspace-hack",
  "rusqlite",
- "schemars 1.2.1",
- "serde",
  "serde_json",
  "tempfile",
  "tracing",
@@ -4723,7 +4705,7 @@ dependencies = [
 
 [[package]]
 name = "orca-replicate"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "inventory",
@@ -4735,7 +4717,7 @@ dependencies = [
 
 [[package]]
 name = "orca-rollout"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4769,19 +4751,18 @@ dependencies = [
 
 [[package]]
 name = "orca-route"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
+ "orca-derive",
  "orca-utils",
  "orca-workspace-hack",
- "schemars 1.2.1",
- "serde",
  "thiserror 2.0.21",
  "tokio",
 ]
 
 [[package]]
 name = "orca-scrub"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "orca-utils",
  "regex-lite",
@@ -4791,7 +4772,7 @@ dependencies = [
 
 [[package]]
 name = "orca-secrets"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4807,7 +4788,7 @@ dependencies = [
 
 [[package]]
 name = "orca-server"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "axum",
@@ -4884,13 +4865,12 @@ dependencies = [
 
 [[package]]
 name = "orca-service"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "orca-contract",
  "orca-deploy-target",
  "orca-derive",
  "orca-utils",
- "schemars 1.2.1",
  "serde",
  "serde_json",
  "tempfile",
@@ -4900,7 +4880,7 @@ dependencies = [
 
 [[package]]
 name = "orca-spec"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "clap",
@@ -4920,7 +4900,6 @@ dependencies = [
  "orca-secrets",
  "orca-utils",
  "orca-workspace-hack",
- "schemars 1.2.1",
  "serde",
  "serde_json",
  "tempfile",
@@ -4931,13 +4910,12 @@ dependencies = [
 
 [[package]]
 name = "orca-storage"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "orca-derive",
  "orca-utils",
  "orca-wire",
  "rustix",
- "schemars 1.2.1",
  "serde",
  "serde_json",
  "tempfile",
@@ -4948,7 +4926,7 @@ dependencies = [
 
 [[package]]
 name = "orca-system"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4988,7 +4966,7 @@ dependencies = [
 
 [[package]]
 name = "orca-system-lifecycle"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5022,7 +5000,6 @@ dependencies = [
  "regex",
  "rusqlite",
  "rustix",
- "schemars 1.2.1",
  "serde",
  "serde_json",
  "serial_test",
@@ -5036,7 +5013,7 @@ dependencies = [
 
 [[package]]
 name = "orca-system-ops"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5072,7 +5049,7 @@ dependencies = [
 
 [[package]]
 name = "orca-system-plugins"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "clap",
@@ -5094,7 +5071,6 @@ dependencies = [
  "orca-workspace-hack",
  "rusqlite",
  "rustix",
- "schemars 1.2.1",
  "serde",
  "serde_json",
  "tempfile",
@@ -5107,7 +5083,7 @@ dependencies = [
 
 [[package]]
 name = "orca-system-services"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5129,7 +5105,6 @@ dependencies = [
  "orca-utils",
  "orca-workspace-hack",
  "rusqlite",
- "schemars 1.2.1",
  "serde",
  "serde_json",
  "serial_test",
@@ -5141,7 +5116,7 @@ dependencies = [
 
 [[package]]
 name = "orca-system-storage"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5167,7 +5142,6 @@ dependencies = [
  "orca-wire",
  "orca-workspace-hack",
  "rustix",
- "schemars 1.2.1",
  "serde",
  "serde_json",
  "serial_test",
@@ -5180,14 +5154,14 @@ dependencies = [
 
 [[package]]
 name = "orca-thin-plugin-fixture"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "orca-plugin-toolkit",
 ]
 
 [[package]]
 name = "orca-tls"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -5197,7 +5171,7 @@ dependencies = [
 
 [[package]]
 name = "orca-tool-registry"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5205,6 +5179,7 @@ dependencies = [
  "futures",
  "inventory",
  "orca-contract",
+ "orca-derive",
  "orca-plugin-abi",
  "orca-scrub",
  "orca-utils",
@@ -5219,12 +5194,13 @@ dependencies = [
 
 [[package]]
 name = "orca-utils"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
  "libc",
  "nix",
+ "orca-derive",
  "rustix",
  "schemars 1.2.1",
  "serde",
@@ -5246,11 +5222,11 @@ dependencies = [
 
 [[package]]
 name = "orca-verb-shape"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 
 [[package]]
 name = "orca-views"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "chrono",
@@ -5292,10 +5268,11 @@ dependencies = [
 
 [[package]]
 name = "orca-wire"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "clap",
+ "orca-derive",
  "orca-utils",
  "schemars 1.2.1",
  "serde",
@@ -5306,7 +5283,7 @@ dependencies = [
 
 [[package]]
 name = "orca-wol"
-version = "0.2.1-rc.21"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "rustix",

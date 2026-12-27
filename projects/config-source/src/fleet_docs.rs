@@ -2,8 +2,6 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use rusqlite::Connection;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
 use crate::authority::{self, RequiredAuthority};
 use crate::git::Git;
@@ -71,26 +69,28 @@ pub fn applied_document(
     })
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-#[schemars(description = "Outcome of validating one fleet-wide document under `config/_fleet/`.")]
+#[derive::orca_struct(
+    copy,
+    eq,
+    description = "Outcome of validating one fleet-wide document under `config/_fleet/`."
+)]
+#[orca(rename_all = "snake_case")]
 pub enum FleetDocumentStatus {
-    #[schemars(description = "The document parsed and passed every check.")]
+    #[orca(description = "The document parsed and passed every check.")]
     Valid,
-    #[schemars(description = "The document failed validation; `errors` lists every problem.")]
+    #[orca(description = "The document failed validation; `errors` lists every problem.")]
     Invalid,
-    #[schemars(description = "The checkout has no such document; nothing was checked.")]
+    #[orca(description = "The checkout has no such document; nothing was checked.")]
     Absent,
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct FleetDocumentCheck {
-    #[schemars(description = "File name under `config/_fleet/`.")]
+    #[orca(description = "File name under `config/_fleet/`.")]
     pub file: String,
     pub status: FleetDocumentStatus,
-    #[schemars(description = "Every validation error, in document order. Empty unless `invalid`.")]
+    #[orca(description = "Every validation error, in document order. Empty unless `invalid`.")]
     pub errors: Vec<String>,
 }
 

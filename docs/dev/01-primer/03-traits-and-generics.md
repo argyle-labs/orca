@@ -172,9 +172,10 @@ instead of stdout.
 ## Derive macros
 
 The `#[derive(...)]` attribute auto-implements common traits. Orca's data types
-carry them heavily — e.g. types in
-[`projects/model/src/models.rs`](../../../projects/model/src/models.rs) derive
-`#[derive(Serialize, Deserialize, JsonSchema, Clone)]`:
+get theirs from one attribute, `#[derive::orca_struct]`, which derives
+`Serialize`, `Deserialize`, `JsonSchema`, `Clone` and `Debug` (see
+[data types](../02-patterns.md#8-data-types-orca_struct)); other types, like the
+clap ones, derive directly:
 
 | Derive | Trait | What it gives you |
 |---|---|---|

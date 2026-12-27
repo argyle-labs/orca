@@ -3,8 +3,6 @@ use std::path::PathBuf;
 
 use anyhow::{Context, anyhow};
 use derive_tool::orca_tool;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::registry::HookDef;
@@ -73,8 +71,7 @@ fn write_private_synced(path: &std::path::Path, bytes: &[u8]) -> std::io::Result
     std::fs::File::open(dir)?.sync_all()
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct HookEntry {
     pub origin: String,
     pub hash: String,
@@ -84,29 +81,28 @@ pub struct HookEntry {
     pub approved: bool,
 }
 
-#[derive::orca_struct(args)]
-#[serde(default)]
-#[derive(Debug, Clone, Copy)]
+#[derive::orca_struct(args, copy, verbatim)]
+#[orca(default)]
 pub struct ListHooksArgs {}
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct ListHooksOutput {
     pub hooks: Vec<HookEntry>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct ApproveHookArgs {
     #[arg(long)]
-    #[schemars(description = "Registering plugin (the hook's `origin`).")]
+    #[orca(description = "Registering plugin (the hook's `origin`).")]
     #[arg(help = "Registering plugin (the hook's `origin`)")]
     pub origin: String,
     #[arg(long)]
-    #[schemars(description = "Hook hash as shown by `agent_hook list`.")]
+    #[orca(description = "Hook hash as shown by `agent_hook list`.")]
     #[arg(help = "Hook hash as shown by `agent_hook list`")]
     pub hash: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct ApproveHookOutput {
     pub origin: String,
     pub hash: String,

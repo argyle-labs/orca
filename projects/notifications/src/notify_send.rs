@@ -1,11 +1,9 @@
 use crate::{Event, EventClass, Severity, emit, registered_backend_names};
 
 use anyhow::{Result, bail};
-use derive::orca_struct;
 
-#[orca_struct(args, crate = ::macro_runtime)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone, crate = ::macro_runtime)]
+#[orca(default)]
 pub struct NotifySendArgs {
     #[arg(long)]
     #[orca(
@@ -36,19 +34,15 @@ pub struct NotifySendArgs {
     pub click: Option<String>,
 }
 
-#[orca_struct(crate = ::macro_runtime)]
-#[serde(rename_all = "camelCase")]
-#[derive(Debug)]
+#[derive::orca_struct(no_clone, crate = ::macro_runtime)]
 pub struct NotifySendBackendResult {
     pub backend: String,
     pub ok: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub error: Option<String>,
 }
 
-#[orca_struct(crate = ::macro_runtime)]
-#[serde(rename_all = "camelCase")]
-#[derive(Debug)]
+#[derive::orca_struct(no_clone, crate = ::macro_runtime)]
 pub struct NotifySendOutput {
     #[orca(
         description = "True when the global dispatcher was installed and ran. False when notifications are unconfigured on this host (no backends to send to)."

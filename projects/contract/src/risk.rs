@@ -1,24 +1,12 @@
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    Default,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Hash,
-    Serialize,
-    Deserialize,
-    JsonSchema,
-)]
-#[serde(rename_all = "lowercase")]
-#[schemars(
+#[derive::orca_struct(
+    copy,
+    eq,
+    hash,
+    default,
     description = "Ordered `Low < Medium < High`. Only `High` is ever declared explicitly; derivation never produces it."
 )]
+#[derive(PartialOrd, Ord)]
+#[orca(rename_all = "lowercase")]
 pub enum Risk {
     Low,
     #[default]

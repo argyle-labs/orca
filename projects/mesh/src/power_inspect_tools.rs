@@ -2,8 +2,6 @@ use std::path::Path;
 use std::time::Duration;
 
 use derive_tool::orca_tool;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
 use crate::power::provider::{NicWol, PowerProvider};
 use system::journal_tools::{self, JournalEntry, JournalReadArgs};
@@ -15,16 +13,14 @@ const ARPHRD_ETHER: &str = "1";
 const LOGIND_BUDGET: Duration = Duration::from_secs(3);
 const WOL_BUDGET: Duration = Duration::from_secs(15);
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Default, Clone, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq, default)]
 pub struct MemSleep {
-    #[schemars(description = "The bracketed mode `mem` suspends into, e.g. `s2idle` or `deep`.")]
+    #[orca(description = "The bracketed mode `mem` suspends into, e.g. `s2idle` or `deep`.")]
     pub current: Option<String>,
     pub options: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct AcpiWakeup {
     pub device: String,
     pub s_state: String,
@@ -32,8 +28,7 @@ pub struct AcpiWakeup {
     pub sysfs: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct DeviceWakeup {
     pub bus: String,
     pub device: String,
@@ -41,61 +36,56 @@ pub struct DeviceWakeup {
     pub enabled: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Default, Clone, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq, default)]
 pub struct NicWake {
     pub iface: String,
-    #[schemars(description = "Wake-on letters in effect: `g` magic packet, `d` disabled.")]
+    #[orca(description = "Wake-on letters in effect: `g` magic packet, `d` disabled.")]
     pub wake_on: Option<String>,
     pub supports_wake_on: Option<String>,
-    #[schemars(description = "The NIC's own `power/wakeup` flag.")]
+    #[orca(description = "The NIC's own `power/wakeup` flag.")]
     pub device_wakeup: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub error: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct LogindInhibitor {
     pub what: String,
     pub who: String,
     pub why: String,
-    #[schemars(description = "`block` or `delay`.")]
+    #[orca(description = "`block` or `delay`.")]
     pub mode: String,
     pub uid: u32,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Default, Clone, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq, default)]
 pub struct LogindState {
     pub inhibitors: Vec<LogindInhibitor>,
     pub block_inhibited: String,
     pub delay_inhibited: String,
     pub idle_hint: bool,
-    #[schemars(description = "Microseconds since the Unix epoch; 0 when never idle.")]
+    #[orca(description = "Microseconds since the Unix epoch; 0 when never idle.")]
     pub idle_since_hint_usec: u64,
     pub idle_action: String,
     pub idle_action_usec: u64,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Default)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(default, no_clone)]
 pub struct PowerInspectOutput {
     pub mem_sleep: Option<MemSleep>,
-    #[schemars(description = "`/sys/power/state`: the sleep states the kernel offers.")]
+    #[orca(description = "`/sys/power/state`: the sleep states the kernel offers.")]
     pub sleep_states: Vec<String>,
     pub acpi_wakeup: Vec<AcpiWakeup>,
     pub device_wakeup: Vec<DeviceWakeup>,
     pub nics: Vec<NicWake>,
     pub logind: Option<LogindState>,
-    #[schemars(description = "Newest last.")]
+    #[orca(description = "Newest last.")]
     pub sleep_events: Vec<JournalEntry>,
     pub errors: Vec<String>,
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug, Clone, Copy)]
+#[derive::orca_struct(args, copy)]
+#[orca(default)]
 pub struct PowerInspectArgs {}
 
 #[must_use]

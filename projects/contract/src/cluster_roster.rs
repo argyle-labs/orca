@@ -4,19 +4,19 @@ use utils::json::JsonRpcValue;
 
 use anyhow::Result;
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[derive::orca_struct(verbatim)]
 pub struct ClusterEntry {
-    #[schemars(
+    #[orca(
         description = "Logical endpoint name (e.g. the proxmox endpoint the cluster was fetched from). Multiple endpoints can report the same cluster."
     )]
     pub endpoint: String,
-    #[schemars(description = "Cluster name. `None` for standalone hosts that report no cluster.")]
+    #[orca(description = "Cluster name. `None` for standalone hosts that report no cluster.")]
     pub name: Option<String>,
     pub quorate: Option<bool>,
     pub nodes: Vec<ClusterNode>,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[derive::orca_struct(verbatim)]
 pub struct ClusterNode {
     pub name: String,
     pub ip: Option<String>,

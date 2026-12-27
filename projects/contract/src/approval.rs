@@ -1,11 +1,8 @@
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-
 use crate::risk::Risk;
 use crate::step_up::Factor;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
+#[derive::orca_struct(copy, eq, hash)]
+#[orca(rename_all = "lowercase")]
 pub enum ApprovalState {
     Pending,
     Approved,
@@ -39,17 +36,15 @@ impl ApprovalState {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "Timestamps are milliseconds since the Unix epoch.")]
+#[derive::orca_struct(eq, description = "Timestamps are milliseconds since the Unix epoch.")]
 pub struct ApprovalRequest {
-    #[schemars(description = "UUIDv7.")]
+    #[orca(description = "UUIDv7.")]
     pub id: String,
     pub correlation_id: String,
     pub tool: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub action: Option<String>,
-    #[schemars(description = "Hash of the exact args the approval authorises.")]
+    #[orca(description = "Hash of the exact args the approval authorises.")]
     pub args_hash: String,
     pub risk: Risk,
     pub requester_user_id: String,
@@ -58,12 +53,14 @@ pub struct ApprovalRequest {
     pub state: ApprovalState,
     pub created_at: i64,
     pub expires_at: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub decided_by: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub decided_at: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "The factor that satisfied the decision's step-up requirement.")]
+    #[orca(
+        optional,
+        description = "The factor that satisfied the decision's step-up requirement."
+    )]
     pub decided_factor: Option<Factor>,
 }
 
@@ -107,15 +104,14 @@ impl ApprovalRequest {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
+#[derive::orca_struct(copy, eq, hash)]
+#[orca(rename_all = "lowercase")]
 pub enum ApprovalVerdict {
     Approve,
     Deny,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct ApprovalDecision {
     pub request_id: String,
     pub verdict: ApprovalVerdict,

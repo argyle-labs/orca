@@ -2,16 +2,17 @@ use std::collections::BTreeMap;
 use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use plugin_abi::ToolRole;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use utils::json::{JsonRpcValue, JsonSchemaDoc};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "One tool a plugin loaded on a mesh member contributes.")]
+#[derive::orca_struct(
+    eq,
+    description = "One tool a plugin loaded on a mesh member contributes."
+)]
 pub struct PeerPluginTool {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "The tool's committed UUIDv7, when its plugin declares one.")]
+    #[orca(
+        optional,
+        description = "The tool's committed UUIDv7, when its plugin declares one."
+    )]
     pub id: Option<String>,
     pub name: String,
     pub description: String,

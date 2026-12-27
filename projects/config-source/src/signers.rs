@@ -1,7 +1,5 @@
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
 const SIGNERS_SQL: &str = "CREATE TABLE IF NOT EXISTS config_source_signers (
     id TEXT PRIMARY KEY,
@@ -16,20 +14,19 @@ inventory::submit! {
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "Binds a signing principal from the allowed-signers file to the orca user whose authority its signed commits carry. Kept on this system only; it never replicates."
 )]
 pub struct SignerBinding {
-    #[schemars(description = "UUIDv7.")]
+    #[orca(description = "UUIDv7.")]
     pub id: String,
-    #[schemars(description = "The principal git reports for a verified signature.")]
+    #[orca(description = "The principal git reports for a verified signature.")]
     pub principal: String,
-    #[schemars(description = "Id of the orca user, a UUIDv7.")]
+    #[orca(description = "Id of the orca user, a UUIDv7.")]
     pub user_id: String,
     pub bound_at_ms: i64,
-    #[schemars(description = "The operator who made the binding.")]
+    #[orca(description = "The operator who made the binding.")]
     pub bound_by: String,
 }
 

@@ -44,9 +44,9 @@ just still-valid, it is now the missing backbone under the direction the code al
 next, per the `on-demand-not-poll-and-cache` north star.
 
 **Landed since the 2026-07-27 survey:**
-- `#[orca_struct]` / `#[orca_error]` derives now exist (`derive/src/lib.rs`) with deprecated
-  `#[plugin_struct]` / `#[plugin_error]` aliases kept for one release — so **A1/N22 are now an
-  adoption sweep, not a "build the derive" task.**
+- `#[orca_struct]` / `#[orca_error]` derives exist (`derive/src/lib.rs`). `#[plugin_struct]` and its
+  `#[plugin(...)]` field attribute are removed; `#[plugin_error]` remains as a deprecated alias.
+  **N22 is done.**
 - `plugin_toolkit::process::Command::run_checked()` exists (N6 primitive is **built**; adoption is
   partial — plex still uses raw `tokio::process`, jellyfin already migrated).
 - **arr plugins (sonarr/radarr/prowlarr/lidarr) migrated to `routes[]` +
@@ -172,7 +172,7 @@ The derive crate already names most macros `orca_*` / `endpoint_*` (`orca_async`
 
 | # | Item | Where | Proposal | Effort |
 |---|------|-------|----------|--------|
-| N22 | **Rename the `plugin_`-prefixed derives → `orca_`** | `derive/src/lib.rs:141` `plugin_struct` (25 usages), `:153` `plugin_error` (6 usages); shared field-attr `#[plugin(display=…, from, rename_all=…, skip_if_none)]` | Rename proc-macros `plugin_struct`→`orca_struct`, `plugin_error`→`orca_error`; rename helper attr `#[plugin(...)]`→`#[orca(...)]`. Update the `prelude` re-exports and all call sites. Mechanical but touches every plugin repo (git-dep of `derive` via toolkit) → coordinate a toolkit release + fleet reinstall like any breaking change. Subsumes the rename half of **A1**. | S (in-repo) / M (cross-repo rollout) |
+| N22 | **Done.** ~~**Rename the `plugin_`-prefixed derives → `orca_`**~~ | `derive/src/lib.rs:141` `plugin_struct` (25 usages), `:153` `plugin_error` (6 usages); shared field-attr `#[plugin(display=…, from, rename_all=…, skip_if_none)]` | Rename proc-macros `plugin_struct`→`orca_struct`, `plugin_error`→`orca_error`; rename helper attr `#[plugin(...)]`→`#[orca(...)]`. Update the `prelude` re-exports and all call sites. Mechanical but touches every plugin repo (git-dep of `derive` via toolkit) → coordinate a toolkit release + fleet reinstall like any breaking change. Subsumes the rename half of **A1**. | S (in-repo) / M (cross-repo rollout) |
 
 > **Scope decision needed — the `plugin_toolkit` crate itself.** "All `plugin_` gone" could extend to
 > renaming the `plugin_toolkit` crate → `orca_toolkit` (64+ in-repo files + the `branch=main` git-dep in

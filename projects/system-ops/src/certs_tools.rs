@@ -1,8 +1,7 @@
 use derive_tool::orca_tool;
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Clone, Copy, Debug)]
+#[derive::orca_struct(args, copy)]
+#[orca(default)]
 pub struct SystemCertsListArgs {}
 
 #[orca_tool(

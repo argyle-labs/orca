@@ -5,7 +5,6 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use macro_runtime::tool_registry;
-use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -18,8 +17,8 @@ pub const WORKERS_PER_TOOL: usize = 4;
 const BLOCKING_GRACE: Duration = Duration::from_secs(2);
 const PEER_MARGIN: Duration = Duration::from_secs(5);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq)]
+#[orca(rename_all = "snake_case")]
 pub enum RootStatus {
     Searched,
     Truncated,
@@ -28,12 +27,11 @@ pub enum RootStatus {
     Unavailable,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct RootReport {
     pub root: String,
     pub status: RootStatus,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub detail: Option<String>,
 }
 
@@ -49,8 +47,7 @@ impl RootReport {
 }
 
 #[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug, Clone)]
+#[orca(default)]
 pub struct RootSelection {
     #[arg(long)]
     #[orca(description = "Search roots, by name. Default: every configured root.")]
@@ -74,13 +71,12 @@ impl RootSelection {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct ScanResults<H> {
     pub results: Vec<H>,
-    #[schemars(description = "True when the result cap stopped the scan early.")]
+    #[orca(description = "True when the result cap stopped the scan early.")]
     pub truncated: bool,
-    #[schemars(description = "What happened to each selected root.")]
+    #[orca(description = "What happened to each selected root.")]
     pub roots: Vec<RootReport>,
 }
 

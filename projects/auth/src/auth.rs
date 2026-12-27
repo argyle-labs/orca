@@ -1,6 +1,3 @@
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-
 use anyhow::bail;
 use derive_tool::orca_tool;
 use rand::Rng;
@@ -8,47 +5,47 @@ use utils::hash;
 
 const ANTHROPIC_KEY: &str = "anthropic_api_key";
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[derive::orca_struct(verbatim)]
 pub struct AuthProviderStatus {
-    #[schemars(description = "\"anthropic\" | \"github\" | \"atlassian\"")]
+    #[orca(description = "\"anthropic\" | \"github\" | \"atlassian\"")]
     pub provider: String,
-    #[schemars(description = "True iff a credential is currently stored for this provider.")]
+    #[orca(description = "True iff a credential is currently stored for this provider.")]
     pub configured: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Masked identifier (masked API key, account login, etc.) when configured."
     )]
     pub identity: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[derive::orca_struct(verbatim)]
 pub struct AuthStatusReport {
     pub providers: Vec<AuthProviderStatus>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug, Clone, Copy)]
+#[derive::orca_struct(args, copy, verbatim, no_default)]
 pub struct AuthStatusArgs {}
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct AuthLogoutArgs {
-    #[schemars(description = "\"anthropic\" | \"github\" | \"atlassian\"")]
+    #[orca(description = "\"anthropic\" | \"github\" | \"atlassian\"")]
     #[arg(help = "\"anthropic\" | \"github\" | \"atlassian\"")]
     pub provider: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct AuthLogoutOutput {
     pub provider: String,
     pub removed: bool,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive::orca_struct(args, verbatim, no_clone, no_debug, no_default)]
 pub struct AuthLoginArgs {
-    #[schemars(description = "\"anthropic\" | \"github\" | \"atlassian\"")]
+    #[orca(description = "\"anthropic\" | \"github\" | \"atlassian\"")]
     #[arg(help = "\"anthropic\" | \"github\" | \"atlassian\"")]
     pub provider: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Required for `provider=\"anthropic\"`. Ignored for OAuth providers."
     )]
     #[arg(help = "Required for `provider=\"anthropic\"`. Ignored for OAuth providers.")]
@@ -65,11 +62,11 @@ impl std::fmt::Debug for AuthLoginArgs {
     }
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct AuthLoginOutput {
     pub provider: String,
     pub stored: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub identity: Option<String>,
 }
 
@@ -187,43 +184,42 @@ async fn auth_session_create(
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct]
 pub struct ApiTokenSummary {
     pub id: String,
     pub name: String,
-    #[schemars(description = "\"admin\" | \"read\"")]
+    #[orca(description = "\"admin\" | \"read\"")]
     pub role: String,
     pub created_at: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub last_used_at: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub expires_at: Option<String>,
-    #[serde(default)]
-    #[schemars(description = "Data-mutation opt-in (see `TokenCreateArgs::can_mutate`).")]
+    #[orca(
+        default,
+        description = "Data-mutation opt-in (see `TokenCreateArgs::can_mutate`)."
+    )]
     pub can_mutate: bool,
 }
 
 #[derive::snake_aliases]
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, no_clone, no_default)]
 pub struct TokenCreateArgs {
-    #[schemars(
+    #[orca(
         description = "Human-readable label (e.g. \"ci-runner\", \"scott-laptop\"). Must be unique on this host."
     )]
     #[arg(
         help = "Human-readable label (e.g. \"ci-runner\", \"scott-laptop\"). Must be unique on this host."
     )]
     pub name: String,
-    #[schemars(description = "\"admin\" | \"read\"")]
+    #[orca(description = "\"admin\" | \"read\"")]
     #[arg(help = "\"admin\" | \"read\"")]
     pub role: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Days until expiry. `None` = never expires.")]
+    #[orca(optional, description = "Days until expiry. `None` = never expires.")]
     #[arg(help = "Days until expiry. `None` = never expires.")]
     pub expires_in_days: Option<u32>,
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "Data-mutation opt-in. Grants a non-admin (`read`) token the ability to invoke `DATA_MUTATION` tools (writes against managed systems) that would otherwise require admin — without unlocking control-plane admin tools. Default false. Meaningless on an `admin` token (admin already passes)."
     )]
     #[arg(
@@ -232,11 +228,11 @@ pub struct TokenCreateArgs {
     pub can_mutate: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive::orca_struct(verbatim, no_clone, no_debug)]
 pub struct TokenCreateOutput {
     pub id: String,
     pub name: String,
-    #[schemars(
+    #[orca(
         description = "Plaintext bearer token — returned exactly once. Store it now; it is unrecoverable from the DB."
     )]
     #[schemars(extend("x-orca-secret" = true))]
@@ -253,9 +249,8 @@ impl std::fmt::Debug for TokenCreateOutput {
     }
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct TokenListArgs {
     #[arg(long)]
     #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
@@ -268,24 +263,24 @@ pub struct TokenListArgs {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct TokenListOutput {
     pub tokens: Vec<ApiTokenSummary>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Opaque cursor for the next page, or absent on the last page.")]
+    #[orca(
+        skip_if_none,
+        description = "Opaque cursor for the next page, or absent on the last page."
+    )]
     pub next_cursor: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Total rows across all pages.")]
+    #[orca(skip_if_none, description = "Total rows across all pages.")]
     pub total: Option<u64>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct TokenRevokeArgs {
     pub id: utils::id::Id,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy)]
+#[derive::orca_struct(copy, verbatim)]
 pub struct TokenRevokeOutput {
     pub revoked: bool,
 }
@@ -422,18 +417,18 @@ fn auth_token_delete(
 
 pub const CLI_SESSION_TTL_SECS: u64 = 24 * 60 * 60;
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive::orca_struct(args, verbatim, no_clone, no_debug, no_default)]
 pub struct LoginArgs {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Operator username (matches the web `users` table). Omit both `username` and `password` to launch the browser flow: the CLI opens `/signin`, you sign in, and the resulting session is mirrored back to `$ORCA_HOME/session` automatically."
     )]
     #[arg(
         help = "Operator username (matches the web `users` table). Omit both `username` and `password` to launch the browser flow: the CLI opens `/signin`, you sign in, and the resulting session is mirrored back to `$ORCA_HOME/session` automatically."
     )]
     pub username: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Password. Omit alongside `username` for the browser flow. When supplied directly, prefer stdin to keep credentials out of shell history."
     )]
     #[arg(
@@ -453,14 +448,13 @@ impl std::fmt::Debug for LoginArgs {
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct LoginOutput {
     pub user_id: String,
     pub username: String,
-    #[schemars(description = "\"admin\" | \"read\" — whatever role the user holds in `users`.")]
+    #[orca(description = "\"admin\" | \"read\" — whatever role the user holds in `users`.")]
     pub role: String,
-    #[schemars(description = "RFC3339 expiry of the on-disk session.")]
+    #[orca(description = "RFC3339 expiry of the on-disk session.")]
     pub expires_at: String,
 }
 
@@ -676,10 +670,10 @@ async fn browser_login_flow(daemon: &tool_registry::cli::DaemonEndpoint) -> anyh
     }
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug, Clone, Copy)]
+#[derive::orca_struct(args, copy, verbatim, no_default)]
 pub struct LogoutArgs {}
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema, Clone, Copy)]
+#[derive::orca_struct(copy, verbatim)]
 pub struct LogoutOutput {
     pub revoked: bool,
 }

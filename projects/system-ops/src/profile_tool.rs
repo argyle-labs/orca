@@ -1,11 +1,8 @@
 use contract::plugin_instrument;
 use derive_tool::orca_tool;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct ProfileArgs {
     #[arg(value_name = "PLUGIN")]
     #[orca(description = "Plugin to profile (its `target_software`, e.g. `docker`).")]
@@ -17,22 +14,21 @@ pub struct ProfileArgs {
     pub off: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct ProfileOutput {
-    #[schemars(description = "The plugin the flag was set for.")]
+    #[orca(description = "The plugin the flag was set for.")]
     pub plugin: String,
-    #[schemars(description = "Whether instrumentation is now enabled for the plugin.")]
+    #[orca(description = "Whether instrumentation is now enabled for the plugin.")]
     pub enabled: bool,
-    #[schemars(
+    #[orca(
         description = "Directory heap-profile dumps land in once the plugin respawns with profiling active. `None` if no state dir could be resolved."
     )]
     pub prof_dir: Option<String>,
-    #[schemars(
+    #[orca(
         description = "Whether this call respawned the plugin. Currently always `false` — the operator restarts the plugin to activate (toggle+restart contract)."
     )]
     pub respawned: bool,
-    #[schemars(description = "Human-readable next step + the `jeprof` collect/diff recipe.")]
+    #[orca(description = "Human-readable next step + the `jeprof` collect/diff recipe.")]
     pub recipe: String,
 }
 

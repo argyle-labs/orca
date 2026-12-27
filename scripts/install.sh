@@ -18,7 +18,7 @@ while [ $# -gt 0 ]; do
     --version)         VERSION="$2"; shift 2 ;;
     --target)          TARGET="$2"; shift 2 ;;
     --dir)             INSTALL_DIR="$2"; shift 2 ;;
-    --rc|--prerelease) PRERELEASE=1; shift ;;
+    --prerelease)      PRERELEASE=1; shift ;;
     --from-file)       FROM_FILE="$2"; shift 2 ;;
     --skip-sha)        SKIP_SHA=1; shift ;;
     --admin-pubkey)    ADMIN_PUBKEY="$2"; shift 2 ;;
@@ -236,6 +236,7 @@ fi
 
 CHANNEL=stable
 [ "$PRERELEASE" = "1" ] && CHANNEL=beta
+VERSION_GIVEN="$VERSION"
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -266,11 +267,6 @@ else
         | sed -E 's/.*"tag_name": *"([^"]+)".*/\1/')"
       [ -n "$VERSION" ] || die "could not resolve latest stable (try --version or --prerelease)"
     fi
-  else
-    case "$VERSION" in
-      *-rc.*) CHANNEL=beta ;;
-      *) [ "$PRERELEASE" = "1" ] || CHANNEL=stable ;;
-    esac
   fi
 
   _asset_ver="${VERSION#v}"
@@ -278,6 +274,13 @@ else
   echo "→ installing orca ${VERSION} (${TARGET}) to ${INSTALL_DIR}"
 
   RELEASE_JSON="$(http_get_json "https://api.github.com/repos/${REPO}/releases/tags/${VERSION}")"
+  if [ -n "$VERSION_GIVEN" ]; then
+    if printf '%s' "$RELEASE_JSON" | grep -Eq '"prerelease": *true'; then
+      CHANNEL=beta
+    elif [ "$PRERELEASE" != "1" ]; then
+      CHANNEL=stable
+    fi
+  fi
   asset_url() {
     echo "$RELEASE_JSON" \
       | awk -v target="$1" '

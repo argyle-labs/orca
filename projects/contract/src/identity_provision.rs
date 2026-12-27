@@ -1,8 +1,5 @@
 use std::sync::{Arc, LazyLock, RwLock};
 
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-
 use crate::BoxFuture;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -12,11 +9,11 @@ pub struct ProvisionRequest {
     pub email: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "status", rename_all = "snake_case")]
+#[derive::orca_struct(eq)]
+#[orca(tag = "status", rename_all = "snake_case")]
 pub enum ProvisionOutcome {
     NotAvailable,
-    #[schemars(description = "The link is shown to the invitee once and never stored by orca.")]
+    #[orca(description = "The link is shown to the invitee once and never stored by orca.")]
     Provisioned {
         setup_url: String,
     },

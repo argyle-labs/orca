@@ -3,44 +3,38 @@ use std::time::SystemTime;
 
 use anyhow::Result;
 use futures::stream::BoxStream;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq, default)]
 pub struct NicWol {
     pub iface: String,
     pub mac: String,
-    #[schemars(
-        description = "ethtool letters: `g` magic packet, `d` disabled; null when unreadable."
-    )]
+    #[orca(description = "ethtool letters: `g` magic packet, `d` disabled; null when unreadable.")]
     pub enabled: Option<String>,
     pub supported: Option<String>,
-    #[schemars(description = "Only magic packets wake it; stray traffic cannot.")]
+    #[orca(description = "Only magic packets wake it; stray traffic cannot.")]
     pub magic_only: bool,
-    #[schemars(description = "Why the modes could not be read.")]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none, description = "Why the modes could not be read.")]
     pub read_error: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq, default)]
 pub struct ArmReport {
     pub iface: String,
     pub mac: String,
-    #[schemars(
+    #[orca(
         description = "The mode now in effect, read back from the kernel; null when unreadable."
     )]
     pub enabled: Option<String>,
-    #[schemars(description = "Why the mode could not be read back.")]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none, description = "Why the mode could not be read back.")]
     pub read_error: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub live_error: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "`systemd-link` once the `.link` file names this NIC.")]
+    #[orca(
+        skip_if_none,
+        description = "`systemd-link` once the `.link` file names this NIC."
+    )]
     pub persisted_by: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub persist_error: Option<String>,
 }
 

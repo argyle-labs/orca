@@ -1,6 +1,3 @@
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-
 use ::pki::{self as sdk_pki, Capability};
 use derive_tool::orca_tool;
 use std::path::PathBuf;
@@ -9,9 +6,8 @@ fn pki_dir() -> PathBuf {
     contract::config::pki_dir().unwrap_or_default()
 }
 
-#[derive::orca_struct(args)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-#[serde(rename_all = "lowercase")]
+#[derive::orca_struct(args, copy, eq, default)]
+#[orca(rename_all = "lowercase")]
 pub enum PkiKind {
     #[default]
     Ca,
@@ -19,18 +15,15 @@ pub enum PkiKind {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct PkiCertEntry {
     pub plugin_id: String,
     pub cert_path: String,
 }
 
 #[derive::snake_aliases]
-#[derive::orca_struct(args)]
-#[serde(default)]
-#[serde(rename_all = "camelCase")]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct PkiCreateArgs {
     #[arg(long, default_value = "ca")]
     #[orca(
@@ -45,31 +38,28 @@ pub struct PkiCreateArgs {
     pub capability: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Default, Debug)]
-#[serde(rename_all = "camelCase", default)]
+#[derive::orca_struct(default, no_clone)]
+#[orca(default)]
 pub struct PkiCreateOutput {
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[orca(skip_if = "String::is_empty")]
     pub ca_path: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[orca(skip_if = "String::is_empty")]
     pub server_cert_path: String,
-    #[schemars(
-        description = "Did this call create new material (false when the CA already existed)."
-    )]
+    #[orca(description = "Did this call create new material (false when the CA already existed).")]
     pub created: bool,
 
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[orca(skip_if = "String::is_empty")]
     pub plugin_id: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[orca(skip_if = "String::is_empty")]
     pub capability: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[orca(skip_if = "String::is_empty")]
     pub cert_path: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[orca(skip_if = "String::is_empty")]
     pub key_path: String,
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct PkiListArgs {
     #[arg(long)]
     #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
@@ -82,15 +72,15 @@ pub struct PkiListArgs {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct PkiListOutput {
     pub certs: Vec<PkiCertEntry>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Opaque cursor for the next page, or absent on the last page.")]
+    #[orca(
+        skip_if_none,
+        description = "Opaque cursor for the next page, or absent on the last page."
+    )]
     pub next_cursor: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Total rows across all pages.")]
+    #[orca(skip_if_none, description = "Total rows across all pages.")]
     pub total: Option<u64>,
 }
 

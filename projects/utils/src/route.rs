@@ -1,52 +1,57 @@
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "One reachable path to an addressable thing.\n\nThe URL is reconstructed at resolve time as `scheme://value[:port]` — the pieces are stored separately so there is no scalar URL to drift, and so a per-plugin scheme (a websocket `ws://`, a unix socket) is data, not hardcoded logic."
 )]
 pub struct Route {
-    #[schemars(
+    #[orca(
         description = "Network-path label driving priority + operator intent: `lan_v4` | `lan_v6` | `tailscale_v4` | `tailscale_v6` | `fqdn` | `unix`."
     )]
     pub kind: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Transport scheme: `http` | `https` | `ws` | `wss` | `unix` | … . `None` for mesh peers (dialed by `value:port`, no URL scheme)."
     )]
     pub scheme: Option<String>,
-    #[schemars(
+    #[orca(
         description = "The BARE host / IP (or filesystem path when `kind`/`scheme` = `unix`). Never a full URL — no scheme, no port."
     )]
     pub value: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Port, when applicable. `None` for schemeless mesh entries that carry the port elsewhere, or for unix sockets."
     )]
     pub port: Option<u16>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Export / share path on the server, for a route that addresses a mount source rather than an HTTP endpoint. An NFS `host:/export` source folds to `value = host`, `path = \"/export\"`; an SMB `//server/share` to `value = server`, `path = \"/share\"`. `None` for endpoint/mesh routes, which have no export path."
     )]
     pub path: Option<String>,
-    #[serde(default = "default_true")]
-    #[schemars(description = "When `false`, resolvers skip this entry without probing.")]
+    #[orca(
+        default = "default_true",
+        description = "When `false`, resolvers skip this entry without probing."
+    )]
     pub enabled: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[schemars(
+    #[orca(
+        default,
+        skip_if = "std::ops::Not::not",
         description = "Desired-state intent: when `true`, orca should *realize* this route in the world via the route-realization capability — fanning it out to every registered realizer that handles its kind (an `fqdn` to Caddy + AdGuard + Tailscale DNS; an ip/address to an OPNsense static route). A descriptive route (a learned peer/topology address) leaves this `false` and is never registered; only a route a consumer explicitly asks to register sets it."
     )]
     pub register: bool,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "How this route was learned (`mdns`, `proxmox`, `autodetect`, …).")]
+    #[orca(
+        optional,
+        description = "How this route was learned (`mdns`, `proxmox`, `autodetect`, …)."
+    )]
     pub source: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Human display label for the path, when the mesh has one.")]
+    #[orca(
+        optional,
+        description = "Human display label for the path, when the mesh has one."
+    )]
     pub kind_label: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Epoch-millis this route was last observed reachable, when tracked.")]
+    #[orca(
+        optional,
+        description = "Epoch-millis this route was last observed reachable, when tracked."
+    )]
     pub last_seen_at: Option<i64>,
 }
 
@@ -129,11 +134,9 @@ impl Route {
     }
 }
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
-)]
-#[serde(rename_all = "snake_case")]
-#[schemars(description = "Where a route can be reached from.")]
+#[derive::orca_struct(copy, eq, hash, description = "Where a route can be reached from.")]
+#[derive(PartialOrd, Ord)]
+#[orca(rename_all = "snake_case")]
 pub enum RouteReach {
     Lan,
     Tailnet,
@@ -141,11 +144,14 @@ pub enum RouteReach {
     Local,
 }
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+#[derive::orca_struct(
+    copy,
+    eq,
+    hash,
+    description = "The kind of a route, in the order a person should try them."
 )]
-#[serde(rename_all = "snake_case")]
-#[schemars(description = "The kind of a route, in the order a person should try them.")]
+#[derive(PartialOrd, Ord)]
+#[orca(rename_all = "snake_case")]
 pub enum RouteKind {
     Fqdn,
     PublicFqdn,
@@ -218,11 +224,13 @@ impl RouteKind {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[serde(transparent)]
-#[schemars(
+#[derive::orca_struct(
+    eq,
+    default,
+    verbatim,
     description = "An ordered, priority-ranked set of reachability [`Route`]s for one addressable thing.\n\nThis is the first-class collection the \"no scalar URL — one ordered `routes[]`\" rule is built on: index 0 is the primary/base, the rest are alternates in descending priority, and a consumer walks them in order until one answers. The ordering-is-priority invariant, dedup, and the primary / enabled accessors live HERE (as methods) instead of being re-implemented at every call site over a bare `Vec<Route>`.\n\n`#[serde(transparent)]` so it is wire- and column-identical to the `Vec<Route>` it replaces (a bare JSON array) — no migration of stored rows. Deref to `[Route]` gives every slice method (`iter`, `first`, `is_empty`, `len`, `contains`) for free, and deref coercion lets a `&Routes` pass wherever a `&[Route]` is expected (e.g. the plugin-toolkit resolver)."
 )]
+#[orca(transparent)]
 pub struct Routes(Vec<Route>);
 
 impl Routes {

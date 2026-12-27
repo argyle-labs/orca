@@ -11,6 +11,7 @@ path = "src/lib.rs"
 
 [dependencies]
 contract = { workspace = true }
+derive = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 schemars = { workspace = true }

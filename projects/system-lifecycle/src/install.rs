@@ -3,8 +3,6 @@ use anyhow::{Context, Result};
 use contract::config::{
     APP_MCP_SERVER, APP_MCP_SERVER_LEGACY, APP_NAME, APP_PKI_DIR, APP_STATE_DIR,
 };
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
@@ -81,7 +79,7 @@ fn path_to_slug(p: &Path) -> String {
     p.to_string_lossy().replace('/', "-")
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct InstallReport {
     pub done: Vec<String>,
     pub skipped: Vec<String>,

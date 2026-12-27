@@ -2,8 +2,6 @@ use anyhow::Result;
 use contract::OrcaError;
 use contract::account::AccountKind;
 use derive_tool::orca_tool;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use utils::id::Id;
 use utils::secret::Secret;
 
@@ -13,8 +11,7 @@ use super::store::{self, Account};
 pub const SCOPE: &str = "credential";
 
 #[derive::snake_aliases]
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, no_clone, no_default)]
 pub struct AccountCredentialArgs {
     #[arg(long)]
     pub account_id: Id,
@@ -27,8 +24,7 @@ impl contract::OwnedTarget for AccountCredentialArgs {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct OwnedCredential {
     pub account_id: Id,
     pub unit_id: Id,
@@ -38,14 +34,13 @@ pub struct OwnedCredential {
     pub enabled: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct OwnedCredentialList {
     pub credentials: Vec<OwnedCredential>,
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct RevealedCredential {
     pub account_id: Id,
     pub username: String,
@@ -55,8 +50,7 @@ pub struct RevealedCredential {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct CredentialRotation {
     pub account_id: Id,
     pub status: RotateStatus,

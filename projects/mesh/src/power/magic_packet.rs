@@ -1,8 +1,6 @@
 use std::net::{Ipv4Addr, SocketAddrV4};
 
 use anyhow::{Context, Result};
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
 use crate::power_state::WakeTarget;
 
@@ -88,8 +86,7 @@ pub fn destinations(lan_v4: &[String], local: &[LocalNet]) -> Vec<SocketAddrV4> 
     out
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq, default)]
 pub struct WakeSent {
     pub macs: Vec<String>,
     pub sent_to: Vec<String>,

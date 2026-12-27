@@ -1,47 +1,49 @@
 use anyhow::Result;
 use graphql_parser::query::Type as GqlType;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct]
+#[derive(ToSchema)]
 pub struct GraphQlField {
     pub name: String,
-    #[serde(rename = "typeName")]
+    #[orca(rename = "typeName")]
     pub type_name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub description: Option<String>,
     pub required: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, JsonSchema)]
+#[derive::orca_struct(verbatim)]
+#[derive(ToSchema)]
 pub struct GraphQlOperation {
     pub name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub description: Option<String>,
     pub args: Vec<GraphQlField>,
     pub returns: String,
     pub deprecated: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, JsonSchema)]
+#[derive::orca_struct(verbatim)]
+#[derive(ToSchema)]
 pub struct GraphQlType {
     pub name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub description: Option<String>,
     pub fields: Vec<GraphQlField>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, JsonSchema)]
+#[derive::orca_struct(verbatim)]
+#[derive(ToSchema)]
 pub struct GraphQlEnum {
     pub name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub description: Option<String>,
     pub values: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, JsonSchema)]
+#[derive::orca_struct(verbatim)]
+#[derive(ToSchema)]
 pub struct GraphQlInfo {
     pub repo: String,
     pub queries: Vec<GraphQlOperation>,

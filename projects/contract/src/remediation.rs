@@ -1,114 +1,109 @@
 use std::fmt;
 
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-
 use crate::OrcaError;
 use crate::json_any::JsonAny;
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "One operator action.")]
+#[derive::orca_struct(eq, description = "One operator action.")]
 pub struct ManualStep {
     pub title: String,
     pub detail: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "A command to run, verbatim.")]
+    #[orca(optional, description = "A command to run, verbatim.")]
     pub command: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "The file the step edits or inspects.")]
+    #[orca(optional, description = "The file the step edits or inspects.")]
     pub file: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "How to confirm the step took effect.")]
+    #[orca(optional, description = "How to confirm the step took effect.")]
     pub verify: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Where `command` runs (e.g. \"any Proxmox cluster node\").")]
+    #[orca(
+        optional,
+        description = "Where `command` runs (e.g. \"any Proxmox cluster node\")."
+    )]
     pub host: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "The account `command` runs as (e.g. \"root\").")]
+    #[orca(
+        optional,
+        description = "The account `command` runs as (e.g. \"root\")."
+    )]
     pub run_as: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[serde(tag = "type", rename_all = "camelCase")]
-#[schemars(description = "The access the blocked call lacked.")]
+#[derive::orca_struct(eq, description = "The access the blocked call lacked.")]
+#[orca(tag = "type")]
 pub enum MissingAccess {
     Permission {
         principal: String,
         privilege: String,
         path: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[orca(optional)]
         role: Option<String>,
     },
-    #[schemars(description = "A setting only the superuser may apply, whatever the grants.")]
+    #[orca(description = "A setting only the superuser may apply, whatever the grants.")]
     RootOnly { setting: String, superuser: String },
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[serde(tag = "type", rename_all = "camelCase")]
-#[schemars(description = "Where a value passed back on completion is kept.")]
+#[derive::orca_struct(eq, description = "Where a value passed back on completion is kept.")]
+#[orca(tag = "type")]
 pub enum SaveTarget {
     Secret { name: String },
     Setting { key: String },
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "A value the operator passes back when the steps are done.")]
+#[derive::orca_struct(
+    eq,
+    description = "A value the operator passes back when the steps are done."
+)]
 pub struct CompletionInput {
     pub name: String,
     pub label: String,
-    #[serde(default)]
+    #[orca(default)]
     pub secret: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub save_to: Option<SaveTarget>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "The retry argument this value fills.")]
+    #[orca(optional, description = "The retry argument this value fills.")]
     pub arg: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[derive::orca_struct(eq, verbatim)]
 pub struct FollowUpCall {
     pub tool: String,
     pub args: JsonAny,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
+    default,
     description = "What finishes the action: values to pass back, a read that proves the steps took effect, and the call orca retries once they have."
 )]
 pub struct Completion {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[orca(default, skip_if = "Vec::is_empty")]
     pub inputs: Vec<CompletionInput>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub check: Option<FollowUpCall>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub retry: Option<FollowUpCall>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "Ordered operator steps that unblock a capability orca cannot apply itself."
 )]
 pub struct ManualSteps {
-    #[schemars(
-        description = "Why this is manual (e.g. \"Unraid exposes no API for this setting\")."
-    )]
+    #[orca(description = "Why this is manual (e.g. \"Unraid exposes no API for this setting\").")]
     pub reason: String,
     pub steps: Vec<ManualStep>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "What becomes possible once the steps are done.")]
+    #[orca(
+        optional,
+        description = "What becomes possible once the steps are done."
+    )]
     pub unblocks: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub warning: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub missing_access: Option<Box<MissingAccess>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub completion: Option<Box<Completion>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "The pending action item orca keeps for these steps.")]
+    #[orca(
+        optional,
+        description = "The pending action item orca keeps for these steps."
+    )]
     pub action_id: Option<String>,
 }
 
@@ -194,11 +189,10 @@ impl ManualSteps {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "type", rename_all = "camelCase")]
-#[schemars(description = "The way out of a blocked state.")]
+#[derive::orca_struct(description = "The way out of a blocked state.")]
+#[orca(tag = "type")]
 pub enum Remediation {
-    #[schemars(description = "A granted or declared op orca can run: invoke `tool` with `args`.")]
+    #[orca(description = "A granted or declared op orca can run: invoke `tool` with `args`.")]
     Automatic {
         tool: String,
         args: JsonAny,
@@ -206,18 +200,16 @@ pub enum Remediation {
     Manual(ManualSteps),
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
     description = "A state that needs attention, with what orca knows about why and the ways out, best first."
 )]
 pub struct Remedy {
-    #[schemars(description = "Stable code for the state, e.g. `system.asleep`.")]
+    #[orca(description = "Stable code for the state, e.g. `system.asleep`.")]
     pub id: String,
     pub title: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub cause: Option<String>,
-    #[schemars(
+    #[orca(
         description = "The fixes, best first. An `automatic` one runs `tool` with `args`: call it with `dryRun: true` for a plan, then `plan.apply`."
     )]
     pub actions: Vec<Remediation>,
@@ -323,11 +315,10 @@ impl fmt::Display for Remediation {
 
 pub const ACTION_REQUIRED_FIELD: &str = "actionRequired";
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(copy, eq)]
 pub enum ActionState {
     Pending,
-    #[schemars(description = "Claimed by one `action.complete` while its check and retry run.")]
+    #[orca(description = "Claimed by one `action.complete` while its check and retry run.")]
     Running,
     Completed,
     Dismissed,
@@ -356,45 +347,46 @@ impl ActionState {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "A persisted [`ManualSteps`] the operator still has to carry out.")]
+#[derive::orca_struct(
+    eq,
+    description = "A persisted [`ManualSteps`] the operator still has to carry out."
+)]
 pub struct ActionItem {
     pub id: String,
-    #[schemars(description = "Same blocked call, same steps: the item is raised once.")]
+    #[orca(description = "Same blocked call, same steps: the item is raised once.")]
     pub dedup_key: String,
-    #[schemars(description = "The tool whose call was blocked.")]
+    #[orca(description = "The tool whose call was blocked.")]
     pub tool: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub code: Option<String>,
     pub detail: String,
     pub steps: ManualSteps,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Who made the blocked call; the retry runs only within their role.")]
+    #[orca(
+        optional,
+        description = "Who made the blocked call; the retry runs only within their role."
+    )]
     pub principal: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub role: Option<String>,
     pub state: ActionState,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub outcome: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
     description = "Success-path answer for a status/availability query whose capability is unavailable. A failing call uses [`OrcaError::blocked`] instead."
 )]
 pub struct Blocked {
-    #[schemars(description = "Always `false`; a single field for callers to branch on.")]
+    #[orca(description = "Always `false`; a single field for callers to branch on.")]
     pub available: bool,
-    #[schemars(
+    #[orca(
         description = "Stable machine-readable reason (e.g. `\"unraid.vm_service_disabled\"`)."
     )]
     pub reason_code: String,
     pub detail: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub remediation: Option<Remediation>,
 }
 
