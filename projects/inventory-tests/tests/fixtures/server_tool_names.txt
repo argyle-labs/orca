@@ -68,6 +68,8 @@ container.update
 db.detail
 db.update
 deploy.list
+disk.cleanup
+disk.guard.config.upsert
 files.delete
 files.list
 files.read
