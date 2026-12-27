@@ -1309,6 +1309,9 @@ mod tests {
 
     fn git(dir: &Path, args: &[&str]) -> String {
         let out = utils::command::new("git")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
             .arg("-C")
             .arg(dir)
             .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
