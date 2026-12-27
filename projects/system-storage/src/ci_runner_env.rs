@@ -495,7 +495,7 @@ fn outside_envs(text: &str) -> Vec<String> {
     let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
     if let Ok(Some(block)) = envs_block(&mut lines, false) {
         let header = block.entries.start.saturating_sub(1);
-        let end = last_content(&lines, block.entries.clone()).map_or(header + 1, |i| i + 1);
+        let end = last_content(&lines, block.entries).map_or(header + 1, |i| i + 1);
         lines.drain(header..end);
     }
     lines
