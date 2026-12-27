@@ -89,6 +89,8 @@ jobs:
     if: ${{ needs.gate.outputs.hit != 'true' && github.event_name == 'pull_request' }}
     needs: gate
     runs-on: ci-large
+    env:
+      CARGO_LOG: cargo::core::compiler::fingerprint=info
     container:
       image: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/ci-rust:1.95.0
       credentials:
@@ -121,7 +123,7 @@ jobs:
       - name: Build
         id: build
         timeout-minutes: 30
-        uses: argyle-labs/.github/.github/actions/job-rust-build@main
+        uses: argyle-labs/.github/.github/actions/job-rust-build@ci/version-out-of-compile
         with:
           extra-paths: "orca-inventory-tests: README.md CRATE_RESPONSIBILITIES.md projects docs"
           slices: ".config/lint-baseline.json: [.[][$crate]]"
