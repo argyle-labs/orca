@@ -187,9 +187,16 @@ jobs:
           API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
         run: |
           set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] || { echo "::error::invalid version '$TAG'"; exit 1; }
           jq -n --arg tag "$TAG" '{ref: "main", inputs: {version: $tag}}' |
             curl -fsS -X POST -H "Authorization: token $GITEA_TOKEN" -H 'Content-Type: application/json' \
               --data @- "$API/actions/workflows/mirror-github.yml/dispatches"
+          run=$(curl -fsS -H "Authorization: token $GITEA_TOKEN" "$API/actions/runs?event=workflow_dispatch&limit=5" |
+            jq -r '[.workflow_runs[] | select(.path | startswith("mirror-github.yml"))][0].html_url // empty')
+          {
+            echo "GitHub mirror dispatched: ${run:-see the Mirror to GitHub workflow}."
+            echo "A failed mirror opens a Gitea issue."
+          } >> "$GITHUB_STEP_SUMMARY"
 
   stable-draft:
     needs: [publish]
