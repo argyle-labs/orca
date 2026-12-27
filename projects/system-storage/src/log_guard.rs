@@ -1132,6 +1132,7 @@ mod tests {
                 container("bazarr", 84 * GIB, false),
                 container("ok", MIB, true),
             ],
+            recreatable: vec![RuntimeKind::Docker],
             ..LogSurvey::default()
         };
         let f = findings(&survey, &[], &DiskGuardConfig::default());

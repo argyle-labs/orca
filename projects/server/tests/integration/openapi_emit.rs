@@ -106,6 +106,9 @@ mod openapi_emit_tests {
     fn the_committed_root_spec_matches_emit() {
         let dir = tempfile::tempdir().expect("tempdir");
         let emitted = String::from_utf8(emit(dir.path(), &[]).stdout).expect("utf8 spec");
+        if let Some(out) = std::env::var_os("OPENAPI_EMIT_OUT") {
+            std::fs::write(out, &emitted).expect("write emitted spec");
+        }
         assert!(
             emitted == include_str!("../../../../openapi.json"),
             "openapi.json is stale: run `make openapi` and commit the result"
