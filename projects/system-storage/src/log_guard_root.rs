@@ -429,9 +429,9 @@ fn item(
 }
 
 fn run(argv: &[&str]) -> Result<String, String> {
-    let (program, args) = argv.split_first().ok_or("empty command")?;
+    let (program, rest) = argv.split_first().ok_or("empty command")?;
     let out = utils::command::new(program)
-        .args(args)
+        .args(rest)
         .output()
         .map_err(|e| format!("{}: {e}", argv.join(" ")))?;
     if out.status.success() {

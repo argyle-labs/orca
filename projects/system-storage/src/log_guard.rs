@@ -745,6 +745,7 @@ fn survey_request(
     declared: &[contract::app_logs::DeclaredAppLog],
 ) -> LogSurveyRequest {
     LogSurveyRequest {
+        container_logs: Vec::new(),
         app_paths: declared
             .iter()
             .flat_map(|d| {
