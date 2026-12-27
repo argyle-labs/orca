@@ -1,5 +1,3 @@
-use serde::{Deserialize, Serialize};
-
 #[derive::orca_struct(
     copy,
     eq,

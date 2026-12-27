@@ -156,6 +156,7 @@ fn purge_projects(root: &mut JsonAny, names: &[&str]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde::Serialize;
 
     fn root(v: impl Serialize) -> JsonAny {
         JsonAny(serde_json::to_value(v).unwrap())
