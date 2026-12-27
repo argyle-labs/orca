@@ -21,6 +21,11 @@ jobs:
   mirror-github:
     runs-on: ubuntu-latest
     steps:
+      - name: Validate version
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] || { echo "::error::invalid version '$TAG'"; exit 1; }
       - name: Fetch release assets
         id: rel
         shell: bash
@@ -38,9 +43,10 @@ jobs:
           {
             echo "name=$(jq -r .name <<<"$rel")"
             echo "prerelease=$(jq -r .prerelease <<<"$rel")"
-            echo "body<<EOF"
+            delim="BODY_$(openssl rand -hex 16)"
+            echo "body<<$delim"
             jq -r '.body // ""' <<<"$rel"
-            echo "EOF"
+            echo "$delim"
           } >> "$GITHUB_OUTPUT"
       - name: Mirror to GitHub
         uses: argyle-labs/.github/.github/actions/mirror-github@main
@@ -52,3 +58,16 @@ jobs:
           body: ${{ steps.rel.outputs.body }}
           prerelease: ${{ steps.rel.outputs.prerelease }}
           assets-dir: release-assets
+      - name: Report mirror failure
+        if: failure()
+        shell: bash
+        env:
+          GITEA_TOKEN: ${{ secrets.ORCA_RELEASE_TOKEN }}
+          API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          jq -n --arg tag "$TAG" --arg url "$RUN_URL" \
+            '{title: "GitHub mirror failed for \($tag)", body: "The GitHub mirror run failed: \($url)"}' |
+            curl -fsS -X POST -H "Authorization: token $GITEA_TOKEN" -H 'Content-Type: application/json' \
+              --data @- "$API/issues"
