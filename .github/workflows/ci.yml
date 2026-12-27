@@ -91,7 +91,7 @@ jobs:
     runs-on: ci-large
     env:
       CARGO_LOG: cargo::core::compiler::fingerprint=info
-      PROOF_RUN: "5"
+      PROOF_RUN: "6"
     container:
       image: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/ci-rust:1.95.0
       credentials:
