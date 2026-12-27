@@ -436,7 +436,7 @@ enum Removal {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Candidate {
+struct Removable {
     class: CleanupClass,
     path: PathBuf,
     bytes: u64,
@@ -508,12 +508,12 @@ fn touches_vm(path: &Path) -> bool {
 }
 
 #[derive(Debug, Default)]
-struct Found {
+struct DevTree {
     targets: Vec<PathBuf>,
     repos: Vec<PathBuf>,
 }
 
-fn walk(dir: &Path, depth: usize, found: &mut Found) {
+fn walk(dir: &Path, depth: usize, found: &mut DevTree) {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
     };
@@ -539,8 +539,8 @@ fn walk(dir: &Path, depth: usize, found: &mut Found) {
     }
 }
 
-fn discover(roots: &[PathBuf]) -> Found {
-    let mut found = Found::default();
+fn discover(roots: &[PathBuf]) -> DevTree {
+    let mut found = DevTree::default();
     for root in roots {
         walk(root, WALK_DEPTH, &mut found);
     }
@@ -610,7 +610,7 @@ fn merge_base_ref(env: &CleanupEnv, repo: &Path) -> Option<String> {
     })
 }
 
-fn worktree_candidates(env: &CleanupEnv, repos: &[PathBuf], roots: &[PathBuf]) -> Vec<Candidate> {
+fn worktree_candidates(env: &CleanupEnv, repos: &[PathBuf], roots: &[PathBuf]) -> Vec<Removable> {
     let mut out = Vec::new();
     for repo in repos {
         let Some(listing) = env.git_stdout(repo, &["worktree", "list", "--porcelain"]) else {
@@ -634,7 +634,7 @@ fn worktree_candidates(env: &CleanupEnv, repos: &[PathBuf], roots: &[PathBuf]) -
             {
                 continue;
             }
-            out.push(Candidate {
+            out.push(Removable {
                 class: CleanupClass::Worktrees,
                 bytes: storage_quota::tree_bytes(&path),
                 detail: format!(
@@ -649,7 +649,7 @@ fn worktree_candidates(env: &CleanupEnv, repos: &[PathBuf], roots: &[PathBuf]) -
     out
 }
 
-fn command_candidates(classes: &[CleanupClass], env: &CleanupEnv) -> Vec<Candidate> {
+fn command_candidates(classes: &[CleanupClass], env: &CleanupEnv) -> Vec<Removable> {
     let mut out = Vec::new();
     let mut push = |class, raw: &str, detail: &str, removal: fn(&Path) -> Removal| {
         if !classes.contains(&class) {
@@ -658,7 +658,7 @@ fn command_candidates(classes: &[CleanupClass], env: &CleanupEnv) -> Vec<Candida
         if let Some(path) = env.resolve(raw) {
             let bytes = storage_quota::tree_bytes(&path);
             if bytes > 0 {
-                out.push(Candidate {
+                out.push(Removable {
                     class,
                     removal: removal(&path),
                     path,
@@ -769,7 +769,7 @@ fn quota_config(
 
 struct Survey {
     quota: Option<QuotaConfig>,
-    others: Vec<Candidate>,
+    others: Vec<Removable>,
 }
 
 fn survey(classes: &[CleanupClass], cfg: &DiskGuardConfig, env: &CleanupEnv) -> Survey {
@@ -783,7 +783,7 @@ fn survey(classes: &[CleanupClass], cfg: &DiskGuardConfig, env: &CleanupEnv) -> 
     let found = if wants_dev {
         discover(&roots)
     } else {
-        Found::default()
+        DevTree::default()
     };
     let worktrees = if classes.contains(&CleanupClass::Worktrees) {
         worktree_candidates(env, &found.repos, &roots)
@@ -857,7 +857,7 @@ fn idle_for(last_used_unix: u64) -> String {
     }
 }
 
-fn other_change(c: &Candidate) -> PlannedChange {
+fn other_change(c: &Removable) -> PlannedChange {
     let action = match c.removal {
         Removal::Run { .. } => "run",
         Removal::Worktree { .. } => "delete",
@@ -873,7 +873,7 @@ fn other_change(c: &Candidate) -> PlannedChange {
 fn plan(
     args: &DiskCleanupArgs,
     quota: Option<&StorageQuotaEnforceOutput>,
-    others: &[Candidate],
+    others: &[Removable],
 ) -> anyhow::Result<ExecutionPlan> {
     let (mut changes, mut freed) = quota.map_or_else(|| (Vec::new(), 0), quota_changes);
     for c in others {
@@ -892,7 +892,7 @@ fn plan(
     )
 }
 
-fn run(c: &Candidate, env: &CleanupEnv) -> CleanupItem {
+fn run(c: &Removable, env: &CleanupEnv) -> CleanupItem {
     let result = match &c.removal {
         Removal::Run {
             program,
@@ -1219,7 +1219,7 @@ mod tests {
 
     #[test]
     fn a_plan_lists_each_removal_with_its_size() {
-        let c = Candidate {
+        let c = Removable {
             class: CleanupClass::GoCache,
             path: PathBuf::from("/Users/me/Library/Caches/go-build"),
             bytes: 3 * GIB,
