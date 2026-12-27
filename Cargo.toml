@@ -403,8 +403,8 @@ verbose_file_reads = "warn"
 cargo_common_metadata = "allow"
 
 [profile.release]
-opt-level = 3
-lto = "thin"
+opt-level = 2
+lto = false
 codegen-units = 16
 strip = "debuginfo"
 
@@ -418,7 +418,9 @@ incremental = false
 [profile.dev]
 opt-level = 0
 debug = 0
-incremental = false
+split-debuginfo = "unpacked"
+incremental = true
+codegen-units = 256
 
 [profile.dev.package."*"]
 debug = 0

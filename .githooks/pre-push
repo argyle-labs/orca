@@ -34,8 +34,6 @@ done
 
 GIT_COMMON="$(git rev-parse --path-format=absolute --git-common-dir)"
 GATE_DIR="$(cd "$GIT_COMMON/.." && pwd)/target/prepush-src"
-GATE_TARGET="$(cd "$GIT_COMMON/.." && pwd)/target/prepush-gate"
-GATE_TARGET_MAX_GB=25
 mkdir -p "$GATE_DIR"
 LOCK="$GATE_DIR/lock"
 proc_start() { ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' || true; }
@@ -101,11 +99,6 @@ for aside in "$LOCK".stale.*; do
   fi
 done
 GATE_TMP="$(mktemp -d "${TMPDIR:-/tmp}/orca-prepush.XXXXXX")"
-if [ -d "$GATE_TARGET" ] && [ "$(du -sk "$GATE_TARGET" | cut -f1)" -gt $((GATE_TARGET_MAX_GB * 1024 * 1024)) ]; then
-  echo "==> pruning $GATE_TARGET (over ${GATE_TARGET_MAX_GB} GB)"
-  rm -rf "$GATE_TARGET"
-fi
-export CARGO_TARGET_DIR="$GATE_TARGET"
 RUSTUP_TOOLCHAIN="$(sed -n -E "s/^[[:space:]]*channel[[:space:]]*=[[:space:]]*[\"']([^\"']+)[\"'].*/\1/p" rust-toolchain.toml)"
 if [ -z "$RUSTUP_TOOLCHAIN" ]; then
   echo "error: could not read the toolchain channel from rust-toolchain.toml" >&2
@@ -114,40 +107,6 @@ fi
 export RUSTUP_TOOLCHAIN
 pinned_bin="${RUSTUP_HOME:-$HOME/.rustup}/toolchains/$RUSTUP_TOOLCHAIN-$(rustc -vV | sed -n 's/^host: //p')/bin"
 [ -d "$pinned_bin" ] && export PATH="$pinned_bin:$PATH"
-if [ -z "${RUSTC_WRAPPER:-}" ] && command -v sccache >/dev/null 2>&1; then
-  export RUSTC_WRAPPER=sccache
-  export SCCACHE_BASEDIRS="${SCCACHE_BASEDIRS:-$GATE_DIR/src}"
-fi
-export ORCA_HOME="$GATE_TMP/orca-home"
-
-export ORCA_TEST_FAST_KDF=1
-
-export LMSTUDIO_URL="http://127.0.0.1:1"
-export OLLAMA_URL="http://127.0.0.1:1"
-
-run_bounded() {
-  if command -v timeout >/dev/null 2>&1; then
-    timeout "$@"
-  elif command -v gtimeout >/dev/null 2>&1; then
-    gtimeout "$@"
-  else
-    shift
-    "$@"
-  fi
-}
-
-if ! command -v cargo-nextest >/dev/null 2>&1; then
-  echo "error: cargo-nextest is not installed, but CI runs tests under nextest." >&2
-  echo "       install it:  cargo install cargo-nextest --locked" >&2
-  exit 1
-fi
-
-if ! cargo clippy --version >/dev/null 2>&1; then
-  echo "error: clippy is not installed for toolchain $RUSTUP_TOOLCHAIN." >&2
-  echo "       install it:  rustup component add clippy --toolchain $RUSTUP_TOOLCHAIN" >&2
-  exit 1
-fi
-
 select_crates() {
   local base="$1" sha="$2" changed meta
   if [ -z "$base" ]; then
@@ -176,7 +135,7 @@ select_crates() {
 }
 
 gate() {
-  local selection="$1" sha="$2" crates=()
+  local selection="$1" sha="$2"
   echo "==> rustfmt"
   cargo fmt --all -- --check
   local snapshot_git=(env GIT_DIR="$GIT_COMMON" GIT_WORK_TREE="$PWD" GIT_INDEX_FILE="$GATE_TMP/index")
@@ -191,36 +150,15 @@ gate() {
   echo "==> duplicate crate ratchet"
   "${snapshot_git[@]}" ./scripts/check-dup-crates.sh
 
-  local ratchet_scope=() test_scope=()
   case "$(printf '%s\n' "$selection" | head -1)" in
-    failed*)
-      echo "error: could not map changed files to crates; refusing to push unchecked" >&2
-      return 1
-      ;;
-    workspace*)
-      echo "==> crate selection: whole workspace ($(printf '%s\n' "$selection" | head -1 | cut -d' ' -f2))"
-      test_scope=(--workspace)
-      ;;
+    failed*) echo "==> crate selection: could not map changed files to crates" ;;
+    workspace*) echo "==> crate selection: whole workspace ($(printf '%s\n' "$selection" | head -1 | cut -d' ' -f2))" ;;
     *)
       echo "==> crate selection"
-      while read -r why name; do
-        echo "    $why: $name"
-        crates+=("$name")
-        [ "$why" = changed ] && ratchet_scope+=(--crate "$name")
-      done < <(printf '%s\n' "$selection" | tail -n +2)
-      if [ "${#crates[@]}" -eq 0 ]; then
-        echo "==> crate selection: no crate affected, skipping clippy and tests"
-        return
-      fi
-      for c in "${crates[@]}"; do test_scope+=(-p "$c"); done
+      printf '%s\n' "$selection" | tail -n +2 | sed 's/^\([a-z]*\) /    \1: /'
       ;;
   esac
-
-  echo "==> clippy lint ratchet (all targets; changed crates and every crate that depends on them)"
-  cargo run --locked -q -p orca-lint-ratchet -- check --root . --baseline .config/lint-baseline.json "${ratchet_scope[@]}"
-
-  echo "==> tests (nextest)"
-  run_bounded 900 cargo nextest run --locked --all-features "${test_scope[@]}" --no-fail-fast
+  return 0
 }
 
 gated=" "
@@ -242,4 +180,16 @@ for i in "${!shas[@]}"; do
   )
 done
 
-echo "pre-push checks passed. Tests covered the changed crates and their DIRECT dependents only (transitive dependents are not tested locally); the full workspace suite, workspace lint ratchet, drift tests and coverage run once in Gitea CI."
+changed_scripts="$(for i in "${!shas[@]}"; do git diff --name-only --diff-filter=d "${bases[$i]:-origin/main}" "${shas[$i]}"; done | sort -u)"
+shell_files="$(grep -E '(\.sh$|^\.githooks/)' <<<"$changed_scripts" || true)"
+if [ -n "$shell_files" ] && command -v shellcheck >/dev/null 2>&1; then
+  echo "==> shellcheck"
+  (cd "$GATE_DIR/src" && xargs shellcheck <<<"$shell_files")
+fi
+workflow_files="$(grep -E '^\.github/workflows/.*\.ya?ml$' <<<"$changed_scripts" || true)"
+if [ -n "$workflow_files" ] && command -v actionlint >/dev/null 2>&1; then
+  echo "==> actionlint"
+  (cd "$GATE_DIR/src" && xargs actionlint <<<"$workflow_files")
+fi
+
+echo "pre-push static checks passed. Nothing compiles locally: build, clippy and tests run in Gitea CI on the PR."

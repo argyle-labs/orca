@@ -300,7 +300,7 @@ NODE_VERSION := $(shell cat .nvmrc | tr -d '[:space:]')
 install-hooks:
 	git config core.hooksPath .githooks
 	@chmod +x .githooks/pre-commit .githooks/pre-push 2>/dev/null || true
-	@echo "git hooks → .githooks (pre-commit auto-formats, pre-push runs the fast subset; CI runs the full suite)"
+	@echo "git hooks → .githooks (pre-commit auto-formats, pre-push runs static checks; CI builds and tests)"
 
 install: install-hooks
 	@echo "→ rust $(RUST_VERSION)..."
