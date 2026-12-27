@@ -2,7 +2,7 @@ use anyhow::{Context, Result, bail};
 use contract::config::{APP_NAME, APP_REPO_API_URL};
 use std::path::PathBuf;
 
-use crate::update_state::{Channel, is_newer_full};
+use crate::update_state::{Channel, is_dev_build, is_newer_full};
 
 #[must_use]
 pub fn resolve_github_token(env: &contract::config::OrcaEnv) -> String {
@@ -217,7 +217,8 @@ pub async fn check_for_update(channel: Channel, token: &str) -> Result<Option<Up
     };
 
     let latest = release.tag_name.trim_start_matches('v');
-    if !is_newer_full(latest, utils::build_info::version()) {
+    let running = utils::build_info::version();
+    if is_dev_build(running) || !is_newer_full(latest, running) {
         return Ok(None);
     }
 

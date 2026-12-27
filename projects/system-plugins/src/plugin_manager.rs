@@ -1592,6 +1592,9 @@ pub fn plugin_update_available(installed: Option<&str>, target: &str) -> bool {
 
 fn plugin_update_skip(installed: Option<&str>, target: &str, pinned: bool) -> Option<String> {
     let cur = installed?;
+    if system::update_state::is_dev_build(cur) {
+        return (!pinned).then(|| format!("installed {cur} is a dev build; not replacing it"));
+    }
     if system::update_state::is_update_available(cur, target) {
         return None;
     }
@@ -2183,6 +2186,8 @@ mod tests {
         assert_eq!(plugin_update_skip(None, "0.1.0", false), None);
         assert_eq!(plugin_update_skip(Some("0.1.0"), "0.1.1", false), None);
         assert!(plugin_update_skip(Some("0.1.1"), "0.1.1", false).is_some());
+        assert!(plugin_update_skip(Some("0.0.0-dev"), "0.1.1", false).is_some());
+        assert_eq!(plugin_update_skip(Some("0.0.0-dev"), "0.1.1", true), None);
         assert!(plugin_update_skip(Some("0.1.1"), "v0.1.1", true).is_some());
         let why = plugin_update_skip(Some("0.1.0"), "0.0.2-rc.3", false).expect("skipped");
         assert!(why.contains("newer than catalog"), "{why}");
