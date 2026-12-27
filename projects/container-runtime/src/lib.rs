@@ -10,8 +10,6 @@ use utils::json::JsonRpcValue;
     copy,
     eq,
     hash,
-    no_clone,
-    no_debug,
     description = "Which container runtime backs an adapter / container row.\n\n`RuntimeKind` is the single discriminator the reconciler keys on when it picks a remediation primitive (e.g. `docker start` vs `pct start` vs `machinectl start`). Adding a new runtime in the future means adding a variant here, implementing [`RuntimeAdapter`] for it, and teaching [`detect_available_runtimes`] to probe for it."
 )]
 #[orca(rename_all = "lowercase")]
@@ -52,8 +50,6 @@ impl RuntimeKind {
 #[derive::orca_struct(
     copy,
     eq,
-    no_clone,
-    no_debug,
     description = "Restart policy as declared by the runtime, normalized across docker / lxc / podman / nspawn.\n\nThe reconciler treats `UnlessStopped` and `Always` as \"desired = running\" (§2.1 source of truth). `No` and `OnFailure` are read-only signals — the reconciler will not auto-restart these."
 )]
 #[orca(rename_all = "kebab-case")]
@@ -78,8 +74,6 @@ impl RestartPolicy {
 #[derive::orca_struct(
     copy,
     eq,
-    no_clone,
-    no_debug,
     description = "Observed lifecycle state, normalized across runtimes.\n\ndocker's full set (`created`, `restarting`, `running`, `removing`, `paused`, `exited`, `dead`) maps directly. lxc's `STOPPED`/`RUNNING`/`FROZEN`/`ABORTING`/ `STARTING`/`STOPPING` map to the closest equivalents."
 )]
 #[orca(rename_all = "lowercase")]
@@ -113,9 +107,6 @@ pub enum ContainerState {
 #[derive::snake_aliases]
 #[derive::orca_struct(
     eq,
-    verbatim,
-    no_clone,
-    no_debug,
     description = "One bind mount or volume on a container. The mount source is the key the mounts reconciler uses to build the (mount → dependents) edge for the dep graph ([[self-healing-reconciler.md]] §2.2)."
 )]
 pub struct ContainerMount {
@@ -130,9 +121,6 @@ pub struct ContainerMount {
 #[derive::snake_aliases]
 #[derive::orca_struct(
     eq,
-    verbatim,
-    no_clone,
-    no_debug,
     description = "One open published port (host:container, protocol)."
 )]
 pub struct ContainerPort {
@@ -154,9 +142,6 @@ pub struct ContainerPort {
     copy,
     eq,
     default,
-    verbatim,
-    no_clone,
-    no_debug,
     description = "Boot-time ordering declared by the runtime. Proxmox LXC `startup: order=N,up=M,down=K` is the motivating shape (§2.1, §2.2 dep ordering); docker has no equivalent and leaves every field `None`. Modeled as typed fields rather than a raw string so the reconciler can compare across runtimes without re-parsing."
 )]
 pub struct StartupOrdering {
@@ -181,9 +166,6 @@ impl StartupOrdering {
 
 #[derive::snake_aliases]
 #[derive::orca_struct(
-    verbatim,
-    no_clone,
-    no_debug,
     description = "Normalized container row — the unit every adapter returns and every reconciler consumes.\n\nField selection is the §2.1 minimum needed to decide an action:\n\n- `id` / `name` / `runtime` / `host` — identity and dispatch.\n- `state` / `restart_policy` — auto-start decision.\n- `image` — surfaced for operator context and crashloop classification.\n- `labels` — `orca.skip`, `orca.heal=manual`, `orca.heal.drain=long`\n  gates live here (§2.1 + §2.2 active-write drain).\n- `mounts` — dep-graph input for the mounts reconciler.\n- `ports` — surfaced for inventory aggregation; not used by the §2.1\n  loop directly.\n- `started_at` / `finished_at` — crashloop window math (§2.1 circuit\n  breaker).\n- `restart_count` — same.\n- `exit_code` — distinguishes clean exit from crash for the breaker.\n- `startup` — boot ordering (LXC), feeds the §2.2 forward/reverse\n  restart sequence."
 )]
 pub struct Container {
@@ -257,8 +239,6 @@ pub enum AdapterError {
 #[derive::orca_struct(
     default,
     verbatim,
-    no_clone,
-    no_debug,
     description = "Filter shape for [`RuntimeAdapter::list`]. C2 adapters honor as many of these as the underlying runtime supports cheaply; the rest are filtered client-side after the fetch."
 )]
 pub struct ListFilter {
@@ -275,8 +255,6 @@ pub struct ListFilter {
 #[derive::orca_struct(
     copy,
     verbatim,
-    no_clone,
-    no_debug,
     description = "Maximum number of log lines [`RuntimeAdapter::logs`] returns.\n\nModeled as a typed wrapper rather than a bare `u32` to make the call sites' intent obvious and to prevent accidental misuse as a byte budget."
 )]
 pub struct LogTail(pub u32);
@@ -290,9 +268,6 @@ impl Default for LogTail {
 #[derive::snake_aliases]
 #[derive::orca_struct(
     default,
-    verbatim,
-    no_clone,
-    no_debug,
     description = "Result of a one-shot [`RuntimeAdapter::exec`]: the captured streams plus the command's exit status. `stdout`/`stderr` are best-effort UTF-8 (lossy); `exit_code` is `None` only when the runtime couldn't report one (e.g. the process was still attached when the stream closed)."
 )]
 pub struct ContainerExecOutput {
@@ -306,9 +281,6 @@ pub struct ContainerExecOutput {
 #[derive::orca_struct(
     eq,
     default,
-    verbatim,
-    no_clone,
-    no_debug,
     description = "Result of [`RuntimeAdapter::prune_build_cache`] and [`RuntimeAdapter::prune_dangling_images`]: bytes reclaimed (or that would be, on a dry run) and the runtime-native ids of the entries removed or planned."
 )]
 pub struct PruneReport {
@@ -476,8 +448,6 @@ pub trait RuntimeAdapter: Send + Sync {
     copy,
     eq,
     default,
-    no_clone,
-    no_debug,
     description = "Liveness observation produced by [`RuntimeAdapter::probe_liveness`].\n\nSibling to [`ContainerState`] — kept separate so \"runtime says running\" and \"userspace responded\" remain distinguishable. The reconciler keys auto-recovery off the `Wedged` value (see the `wedge` module).\n\nLives in a side observation (not on `Container`) so existing adapters don't have to learn a new field, and so the value isn't stamped into wire payloads that don't need it."
 )]
 #[orca(rename_all = "lowercase")]

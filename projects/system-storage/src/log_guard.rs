@@ -1008,7 +1008,8 @@ pub fn is_measured_filesystem(fs: &str, read_only: bool) -> bool {
     !read_only && !matches!(fs, "composefs" | "squashfs" | "erofs" | "iso9660")
 }
 
-#[derive::orca_struct(args, copy, verbatim)]
+#[derive::orca_struct(args)]
+#[derive(Clone, Copy, Debug)]
 pub struct DiskLogsAuditArgs {}
 
 #[orca_tool(
@@ -1026,11 +1027,12 @@ async fn disk_logs_audit(
     Ok(audit(&cfg).await)
 }
 
-#[derive::orca_struct(args, no_clone)]
-#[orca(default)]
+#[derive::orca_struct(args)]
+#[serde(rename_all = "camelCase", default)]
+#[derive(Debug)]
 pub struct DiskLogsRepairArgs {
     #[arg(long = "action", value_parser = parse_action)]
-    #[orca(skip_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     #[orca(
         description = "The exact repairs a dry run pinned. Without actions the verb audits and plans every repair the findings name; `plan.apply` replays them."
     )]
