@@ -57,6 +57,7 @@ doesn't exist. How docs are written: [`DOCUMENTATION-GUIDELINES.md`](DOCUMENTATI
 - [`force-update-runbook.md`](force-update-runbook.md) — recover a host stuck on the wrong version.
 - [`self-update.md`](self-update.md) — how the daemon restarts itself after an in-place update.
 - [`ci-runner-health.md`](ci-runner-health.md) — how the CI-runner check finds the `act_runner` owner's home.
+- [`ci-runner-env.md`](ci-runner-env.md) — `ci.runner.env.set`: edit a runner's `runner.envs` and restart it once the forge reports it idle.
 - [`fleet-wipe-rejoin-runbook.md`](fleet-wipe-rejoin-runbook.md) — one-time re-key onto clean UUIDv7 identities.
 
 ## Design records
