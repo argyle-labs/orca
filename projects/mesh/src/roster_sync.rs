@@ -180,25 +180,41 @@ fn entry_primary_addr(entry: &MeshPeerDto) -> String {
 }
 
 async fn fetch_roster_multi(peer_id: &str, targets: &[String]) -> Result<Vec<MeshPeerDto>> {
-    crate::dialer::try_targets_tracked(
-        Some(peer_id),
-        targets,
-        |t| async move { fetch_roster(&t).await },
-    )
-    .await
+    let (members, mesh) =
+        crate::dialer::try_targets_tracked(Some(peer_id), targets, |t| async move {
+            fetch_roster(&t).await
+        })
+        .await?;
+    if let Some(theirs) = mesh {
+        let pki_d = pki_dir();
+        match tokio::task::spawn_blocking(move || {
+            crate::discovery::adopt_mesh_identity(&pki_d, &theirs)
+        })
+        .await
+        {
+            Ok(Ok(true)) => info!("[roster-sync] adopted the mesh identity from {peer_id}"),
+            Ok(Ok(false)) => {}
+            Ok(Err(e)) => warn!("[roster-sync] mesh identity adoption failed: {e:#}"),
+            Err(e) => warn!("[roster-sync] mesh identity adoption panicked: {e}"),
+        }
+    }
+    Ok(members)
 }
 
-async fn fetch_roster(addr: &str) -> Result<Vec<MeshPeerDto>> {
+async fn fetch_roster(
+    addr: &str,
+) -> Result<(Vec<MeshPeerDto>, Option<crate::discovery::MeshIdentity>)> {
     let result = super::exec(addr, "system.list", serde_json::json!({})).await?;
     let list: MeshListOutput = serde_json::from_value(result.result)?;
-    Ok(list
+    let members = list
         .members
         .into_iter()
         .filter_map(|m| match m {
             MeshMember::Joined(p) => Some(*p),
             MeshMember::Handshaking(_) | MeshMember::Discovered(_) => None,
         })
-        .collect())
+        .collect();
+    Ok((members, list.mesh))
 }
 
 fn ingest_roster(own_peer_id: &str, source_label: &str, list: Vec<MeshPeerDto>) -> Result<usize> {

@@ -34,6 +34,7 @@ identities = { workspace = true }
 rustix = { workspace = true, features = ["process"] }
 auth = { workspace = true }
 orca-inventory = { workspace = true }
+inventory = { workspace = true }
 system = { workspace = true }
 mesh = { workspace = true }
 system-plugins = { workspace = true }

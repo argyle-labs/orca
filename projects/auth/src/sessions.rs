@@ -9,6 +9,9 @@ pub struct Session {
     pub created_at: String,
     pub last_used_at: String,
     pub expires_at: String,
+    pub client: Option<String>,
+    pub client_verified: bool,
+    pub insecure: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,6 +22,14 @@ pub struct SessionWithUser {
     pub role: String,
     pub expires_at: String,
     pub can_mutate: bool,
+    pub client: Option<String>,
+    pub flags: SessionFlags,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionFlags {
+    pub client_verified: bool,
+    pub insecure: bool,
 }
 
 pub fn insert(
@@ -28,24 +39,63 @@ pub fn insert(
     now: &str,
     expires_at: &str,
 ) -> Result<Session> {
+    insert_for_client(
+        conn,
+        &NewSession {
+            id,
+            user_id,
+            client: None,
+            client_verified: false,
+            insecure: false,
+            now,
+            expires_at,
+        },
+    )
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct NewSession<'a> {
+    pub id: &'a str,
+    pub user_id: &'a str,
+    pub client: Option<&'a str>,
+    pub client_verified: bool,
+    pub insecure: bool,
+    pub now: &'a str,
+    pub expires_at: &'a str,
+}
+
+pub fn insert_for_client(conn: &Connection, s: &NewSession<'_>) -> Result<Session> {
     conn.execute(
-        "INSERT INTO sessions (id, user_id, created_at, last_used_at, expires_at)
-         VALUES (?1, ?2, ?3, ?3, ?4)",
-        params![id, user_id, now, expires_at],
+        "INSERT INTO sessions
+             (id, user_id, client, client_verified, insecure, created_at, last_used_at, expires_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)",
+        params![
+            s.id,
+            s.user_id,
+            s.client,
+            s.client_verified,
+            s.insecure,
+            s.now,
+            s.expires_at
+        ],
     )?;
     Ok(Session {
-        id: id.to_owned(),
-        user_id: user_id.to_owned(),
-        created_at: now.to_owned(),
-        last_used_at: now.to_owned(),
-        expires_at: expires_at.to_owned(),
+        id: s.id.to_owned(),
+        user_id: s.user_id.to_owned(),
+        created_at: s.now.to_owned(),
+        last_used_at: s.now.to_owned(),
+        expires_at: s.expires_at.to_owned(),
+        client: s.client.map(str::to_owned),
+        client_verified: s.client_verified,
+        insecure: s.insecure,
     })
 }
 
 pub fn find_active(conn: &Connection, id: &str) -> Result<Option<SessionWithUser>> {
     let r = conn
         .query_row(
-            "SELECT s.id, s.user_id, u.username, u.role, s.expires_at, s.can_mutate
+            "SELECT s.id, s.user_id, u.username, u.role, s.expires_at, s.can_mutate, s.client,
+                    s.client_verified, s.insecure
              FROM sessions s
              JOIN users u ON u.id = s.user_id
              WHERE s.id = ?1 AND s.revoked_at IS NULL",
@@ -58,6 +108,11 @@ pub fn find_active(conn: &Connection, id: &str) -> Result<Option<SessionWithUser
                     role: r.get(3)?,
                     expires_at: r.get(4)?,
                     can_mutate: r.get(5)?,
+                    client: r.get(6)?,
+                    flags: SessionFlags {
+                        client_verified: r.get(7)?,
+                        insecure: r.get(8)?,
+                    },
                 })
             },
         )
@@ -135,6 +190,33 @@ mod tests {
 
         assert!(revoke(&conn, "s1", "t2").unwrap());
         assert!(find_active(&conn, "s1").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_client_session_is_its_own_row_and_revokes_alone() {
+        let conn = test_conn().unwrap();
+        let uid = seed_user(&conn);
+        insert(&conn, "cli", &uid, "t0", "t30").unwrap();
+        insert_for_client(
+            &conn,
+            &NewSession {
+                id: "app",
+                user_id: &uid,
+                client: Some("Keelhaven"),
+                client_verified: true,
+                insecure: true,
+                now: "t0",
+                expires_at: "t30",
+            },
+        )
+        .unwrap();
+        let app = find_active(&conn, "app").unwrap().unwrap();
+        assert_eq!(app.client.as_deref(), Some("Keelhaven"));
+        assert!(app.flags.client_verified && app.flags.insecure);
+        assert!(revoke(&conn, "app", "t1").unwrap());
+        assert!(find_active(&conn, "app").unwrap().is_none());
+        let cli = find_active(&conn, "cli").unwrap().unwrap();
+        assert_eq!(cli.client, None);
     }
 
     #[test]

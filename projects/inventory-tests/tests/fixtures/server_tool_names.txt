@@ -249,6 +249,7 @@ system.journal.read
 system.list
 system.logs
 system.mesh.delete
+system.mesh.neighbour.list
 system.mesh.tier.update
 system.mesh.update
 system.power.arm

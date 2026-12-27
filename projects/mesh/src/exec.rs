@@ -357,7 +357,7 @@ pub async fn offer(
             tracing::info!(addr = %d.addr, replaced, "replaced stale outbound offer(s)");
         }
 
-        let mesh_id = pdb::get_mesh_id(conn)?.unwrap_or_else(|| "default".to_owned());
+        let mesh_id = crate::discovery::mesh_id_for_invite(conn, &pki_dir())?;
         let code = mint_pairing_code();
         let code_hash = pdb::hash_code(&code);
         let offer_id = utils::id::new();

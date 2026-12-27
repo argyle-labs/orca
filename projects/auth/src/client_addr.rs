@@ -183,19 +183,46 @@ pub fn client_key<'a>(
     forwarded_for: impl Iterator<Item = &'a str>,
     trusted: &TrustedProxies,
 ) -> String {
+    throttle_key(client_ip(peer, forwarded_for, trusted).ip)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClientIp {
+    pub ip: IpAddr,
+    pub via_trusted_proxy: bool,
+}
+
+pub fn client_ip<'a>(
+    peer: IpAddr,
+    forwarded_for: impl Iterator<Item = &'a str>,
+    trusted: &TrustedProxies,
+) -> ClientIp {
     let peer = peer.to_canonical();
+    let direct = ClientIp {
+        ip: peer,
+        via_trusted_proxy: false,
+    };
     if !trusted.contains(peer) {
-        return throttle_key(peer);
+        return direct;
     }
+    let proxied = ClientIp {
+        ip: peer,
+        via_trusted_proxy: true,
+    };
     let hops: Vec<&str> = forwarded_for.flat_map(|v| v.split(',')).collect();
     for hop in hops.into_iter().rev() {
         match parse_hop(hop) {
             Some(ip) if trusted.contains(ip) => {}
-            Some(ip) => return throttle_key(ip),
-            None => return throttle_key(peer),
+            Some(ip) => {
+                return ClientIp {
+                    ip,
+                    via_trusted_proxy: true,
+                };
+            }
+            None => return proxied,
         }
     }
-    throttle_key(peer)
+    proxied
 }
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug, Clone, Copy)]

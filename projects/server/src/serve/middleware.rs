@@ -240,7 +240,21 @@ pub async fn security_headers(
 
 pub const SESSION_COOKIE: &str = "orca_session";
 
+#[derive(Clone, Copy, Debug)]
+pub struct TlsTransport;
+
 pub const SESSION_TTL: std::time::Duration = std::time::Duration::from_hours(720);
+
+pub const INSECURE_SESSION_TTL: std::time::Duration = std::time::Duration::from_hours(12);
+
+#[must_use]
+pub const fn session_ttl(insecure: bool) -> std::time::Duration {
+    if insecure {
+        INSECURE_SESSION_TTL
+    } else {
+        SESSION_TTL
+    }
+}
 
 const AUTH_OPEN_PATHS: &[&str] = &[
     "/api/health",
@@ -249,8 +263,12 @@ const AUTH_OPEN_PATHS: &[&str] = &[
     "/api/auth/web/signup",
     "/api/auth/web/signup_status",
     "/api/auth/web/signout",
+    "/api/auth/native/token",
+    "/api/discovery",
     "/api/hooks/config-source",
 ];
+
+const OPTIONAL_AUTH_PATHS: &[&str] = &["/api/auth/web/signout", "/api/discovery"];
 
 const BOOTSTRAP_ALLOWED_TOOL: &str = "/api/v1/auth.token.create";
 
@@ -288,6 +306,19 @@ struct ResolvedCredential {
     ident: AuthIdentity,
     caller: Option<contract::CallerIdentity>,
     expires_at: Option<utils::time::Timestamp>,
+    session: SessionTraits,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct SessionTraits {
+    client_bound: bool,
+    insecure: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SessionCarrier {
+    Cookie,
+    Bearer,
 }
 
 impl ResolvedCredential {
@@ -394,7 +425,7 @@ where
     });
 }
 
-async fn try_session_auth(session_id: &str) -> Option<AuthIdentity> {
+async fn try_session_auth(session_id: &str, carrier: SessionCarrier) -> Option<AuthIdentity> {
     let now = utils::time::now();
     let sid = session_id.to_owned();
     let key = format!("session:{}", sha256_hex(session_id.as_bytes()));
@@ -402,10 +433,15 @@ async fn try_session_auth(session_id: &str) -> Option<AuthIdentity> {
         resolve_session_with(conn, &sid, now)
     })
     .await?;
+    if carrier == SessionCarrier::Bearer && !resolved.session.client_bound {
+        return None;
+    }
     if let AuthKind::Session { session_id, .. } = &resolved.ident.kind {
         let id = session_id.clone();
         let last_used = now.to_rfc3339();
-        let new_expires = now.plus(SESSION_TTL).to_rfc3339();
+        let new_expires = now
+            .plus(session_ttl(resolved.session.insecure))
+            .to_rfc3339();
         touch_in_background(key, move |conn| {
             auth::sessions::touch(conn, &id, &last_used, &new_expires)
         });
@@ -437,6 +473,10 @@ fn resolve_session_with(
             can_mutate: row.can_mutate,
         },
         expires_at,
+        session: SessionTraits {
+            client_bound: row.client.is_some(),
+            insecure: row.flags.insecure,
+        },
     };
     (!resolved.expired(now)).then_some(resolved)
 }
@@ -518,6 +558,7 @@ fn resolve_token_hash_with(
         },
         caller,
         expires_at,
+        session: SessionTraits::default(),
     };
     (!resolved.expired(now)).then_some(resolved)
 }
@@ -611,7 +652,7 @@ async fn authenticate_session(req: &mut Request, path: &str) -> bool {
         log_missing_session_cookie(req, path);
         return false;
     };
-    let Some(ident) = try_session_auth(&sid).await else {
+    let Some(ident) = try_session_auth(&sid, SessionCarrier::Cookie).await else {
         tracing::warn!(
             path = %path,
             sid_prefix = %&sid.chars().take(8).collect::<String>(),
@@ -619,6 +660,11 @@ async fn authenticate_session(req: &mut Request, path: &str) -> bool {
         );
         return false;
     };
+    install_session_identity(req, ident);
+    true
+}
+
+fn install_session_identity(req: &mut Request, ident: AuthIdentity) {
     if let AuthKind::Session {
         user_id, username, ..
     } = &ident.kind
@@ -632,7 +678,6 @@ async fn authenticate_session(req: &mut Request, path: &str) -> bool {
         req.extensions_mut().insert(contract::InPersonSession);
     }
     req.extensions_mut().insert(ident);
-    true
 }
 
 async fn authenticate_bearer(req: &mut Request) -> bool {
@@ -657,7 +702,11 @@ async fn authenticate_bearer(req: &mut Request) -> bool {
         return true;
     }
     let Some(resolved) = try_token_auth(&token).await else {
-        return false;
+        let Some(ident) = try_session_auth(&token, SessionCarrier::Bearer).await else {
+            return false;
+        };
+        install_session_identity(req, ident);
+        return true;
     };
     match resolved.caller {
         Some(caller) => {
@@ -689,6 +738,12 @@ fn authenticate_bootstrap(req: &mut Request, path: &str) -> bool {
 
 pub async fn require_auth(mut req: Request, next: Next) -> Response {
     let path = req.uri().path().to_owned();
+    if OPTIONAL_AUTH_PATHS.contains(&path.as_str()) {
+        if !authenticate_session(&mut req, &path).await {
+            authenticate_bearer(&mut req).await;
+        }
+        return next.run(req).await;
+    }
     if !is_api_path(&path) || is_open_path(&path) {
         return next.run(req).await;
     }
@@ -1494,6 +1549,39 @@ mod tests {
             AuthKind::Session { session_id, .. } => assert_eq!(session_id, sid),
             AuthKind::Token { .. } | AuthKind::Bootstrap => panic!("expected Session"),
         }
+    }
+
+    #[test]
+    fn only_a_client_session_is_bearer_capable() {
+        let (_d, c) = test_db();
+        let uid = insert_user(&c, "admin");
+        let expires = utils::time::now()
+            .plus(std::time::Duration::from_hours(1))
+            .to_rfc3339();
+        let cookie_sid = insert_session(&c, &uid, &expires);
+        let client_sid = utils::id::new();
+        auth::sessions::insert_for_client(
+            &c,
+            &auth::sessions::NewSession {
+                id: &client_sid,
+                user_id: &uid,
+                client: Some("Keelhaven"),
+                client_verified: true,
+                insecure: true,
+                now: &utils::time::now_rfc3339(),
+                expires_at: &expires,
+            },
+        )
+        .unwrap();
+        let traits = |sid: &str| {
+            resolve_session_with(&c, sid, utils::time::now())
+                .unwrap()
+                .session
+        };
+        assert!(!traits(&cookie_sid).client_bound);
+        let client = traits(&client_sid);
+        assert!(client.client_bound && client.insecure);
+        assert_eq!(session_ttl(client.insecure), INSECURE_SESSION_TTL);
     }
 
     #[test]

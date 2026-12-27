@@ -31,6 +31,7 @@ doesn't exist. How docs are written: [`DOCUMENTATION-GUIDELINES.md`](DOCUMENTATI
 - [`notifications-smtp.md`](notifications-smtp.md) — the SMTP notification backend: settings, TLS trust from the OS store, AUTH mechanisms, accepted addresses.
 - [`CAPABILITY-REGISTRIES.md`](CAPABILITY-REGISTRIES.md) — canonical repo-wide capability-registry architecture.
 - [`MANAGED-UNIT.md`](MANAGED-UNIT.md) — the universal `contract::unit` capability surface.
+- [`auth.md`](auth.md) — sessions, API tokens, native client sign-in.
 - [`mesh.md`](mesh.md) — the mesh: mutual-trust group of orca systems.
 - [`BACKUP-SUBSYSTEM.md`](BACKUP-SUBSYSTEM.md) — the as-built backup subsystem (living doc).
 - [`icon-system.md`](icon-system.md) — the argyle-labs icon-as-metadata system.
