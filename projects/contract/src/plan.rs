@@ -107,6 +107,11 @@ pub struct ExecutionPlan {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(description = "The api-surface ops applying the plan may call.")]
     pub reaches: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "The exact args `plan.apply` replays, for a verb that pins what it planned instead of deciding again. Absent means the call's own args."
+    )]
+    pub replay: Option<JsonAny>,
 }
 
 impl ExecutionPlan {
@@ -128,7 +133,14 @@ impl ExecutionPlan {
             expires_at_ms: None,
             refusals: Vec::new(),
             reaches: Vec::new(),
+            replay: None,
         }
+    }
+
+    #[must_use]
+    pub fn replaying(mut self, args: JsonAny) -> Self {
+        self.replay = Some(args);
+        self
     }
 
     #[must_use]

@@ -252,6 +252,7 @@ pub(crate) const FREE_UP_SPACE: &str = "Free up space\u{2026}";
 struct CleanupArgs<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     system_id: Option<&'a str>,
+    classes: &'a [system_storage::disk_guard::CleanupClass],
 }
 
 pub(crate) fn low_disk(member: &Member) -> Option<(&system::host::DiskPressure, HealthLevel)> {
@@ -273,6 +274,7 @@ pub(crate) fn cleanup_remedy(
 ) -> contract::Remedy {
     let args = CleanupArgs {
         system_id: (!is_local(member)).then_some(member.id.as_str()),
+        classes: &system_storage::disk_guard::CleanupClass::SAFE,
     };
     automatic(
         FREE_UP_SPACE,

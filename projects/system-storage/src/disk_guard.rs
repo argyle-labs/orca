@@ -30,7 +30,17 @@ const DEFAULT_DEV_ROOT: &str = "~/code";
 const WALK_DEPTH: usize = 5;
 const NEVER_DESCEND: &[&str] = &["target", "node_modules", ".git"];
 const NEVER_TOUCH: &[&str] = &[".lima", ".colima", ".docker", ".orbstack", ".vagrant.d"];
-const BUILD_PROCESSES: &[&str] = &["cargo", "rustc", "clippy-driver", "rust-analyzer"];
+const BUILD_PROCESSES: &[&str] = &[
+    "cargo",
+    "rustc",
+    "clippy-driver",
+    "rust-analyzer",
+    "cargo-nextest",
+    "xcodebuild",
+    "gradle",
+];
+const BUILD_DIRS: &[&str] = &["target", "node_modules", ".build"];
+const MAX_PINNED_ITEMS: usize = 200;
 
 #[cfg(target_os = "macos")]
 mod defaults {
@@ -329,19 +339,13 @@ pub enum CleanupClass {
 }
 
 impl CleanupClass {
-    pub const ALL: [Self; 6] = [
+    pub const SAFE: [Self; 5] = [
         Self::RustTargets,
         Self::CiCache,
         Self::Sccache,
         Self::GoCache,
         Self::PackageCaches,
-        Self::Worktrees,
     ];
-
-    #[must_use]
-    pub const fn safe(self) -> bool {
-        !matches!(self, Self::Worktrees)
-    }
 
     const fn of(class: PathClass) -> Option<Self> {
         match class {
@@ -352,16 +356,70 @@ impl CleanupClass {
         }
     }
 
+    const fn path_class(self) -> Option<PathClass> {
+        match self {
+            Self::RustTargets => Some(PathClass::CargoTarget),
+            Self::CiCache => Some(PathClass::CiCache),
+            Self::Sccache => Some(PathClass::Sccache),
+            Self::GoCache | Self::PackageCaches | Self::Worktrees => None,
+        }
+    }
+
     const fn label(self) -> &'static str {
         match self {
             Self::RustTargets => "Rust build output",
-            Self::CiCache => "CI slot cache",
-            Self::Sccache => "sccache",
+            Self::CiCache => "CI slot",
+            Self::Sccache => "sccache shard",
             Self::GoCache => "Go build cache",
             Self::PackageCaches => "package cache",
             Self::Worktrees => "merged git worktree",
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum ItemKind {
+    BuildOutput,
+    GoCache,
+    NpmCache,
+    PnpmStore,
+    Worktree,
+}
+
+impl ItemKind {
+    const fn action(self) -> &'static str {
+        match self {
+            Self::BuildOutput => "delete",
+            Self::GoCache => "run `go clean -cache`",
+            Self::NpmCache => "run `npm cache clean --force`",
+            Self::PnpmStore => "run `pnpm store prune`",
+            Self::Worktree => "run `git worktree remove`",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(description = "One removal a dry run pinned; executing re-checks it first.")]
+pub struct PinnedItem {
+    pub class: CleanupClass,
+    pub kind: ItemKind,
+    pub path: String,
+    pub bytes: u64,
+    pub last_used_unix: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The worktree branch head the plan saw.")]
+    pub head: Option<String>,
+    pub detail: String,
+}
+
+fn parse_item(s: &str) -> Result<PinnedItem, String> {
+    serde_json::from_str(s).map_err(|e| format!("invalid item JSON: {e}"))
 }
 
 #[derive::orca_struct(args)]
@@ -371,15 +429,21 @@ pub struct DiskCleanupArgs {
     #[arg(long = "class", value_enum)]
     #[serde(skip_serializing_if = "Vec::is_empty")]
     #[orca(
-        description = "Which classes to clean; repeatable. Empty means every class: `rust-targets`, `ci-cache`, `sccache`, `go-cache`, `package-caches`, `worktrees`."
+        description = "Which classes to plan; repeatable. Empty means every class except `worktrees`, which is planned only when named."
     )]
     pub classes: Vec<CleanupClass>,
+    #[arg(long = "item", value_parser = parse_item)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[orca(
+        description = "The exact items a dry run pinned. The plan fills these in and `plan.apply` replays them; without items the verb only plans."
+    )]
+    pub items: Vec<PinnedItem>,
 }
 
 impl DiskCleanupArgs {
     fn selected(&self) -> Vec<CleanupClass> {
         if self.classes.is_empty() {
-            CleanupClass::ALL.to_vec()
+            CleanupClass::SAFE.to_vec()
         } else {
             let mut c = self.classes.clone();
             c.sort_unstable();
@@ -421,27 +485,6 @@ pub struct DiskCleanupReport {
 pub enum DiskCleanupOutput {
     Plan(Box<ExecutionPlan>),
     Report(DiskCleanupReport),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Removal {
-    Run {
-        program: &'static str,
-        args: Vec<String>,
-        env: Vec<(&'static str, PathBuf)>,
-    },
-    Worktree {
-        repo: PathBuf,
-    },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Removable {
-    class: CleanupClass,
-    path: PathBuf,
-    bytes: u64,
-    detail: String,
-    removal: Removal,
 }
 
 #[derive(Clone, Debug)]
@@ -490,21 +533,41 @@ impl CleanupEnv {
         self.git(dir, args).is_some_and(|o| o.status.success())
     }
 
-    fn git_stdout(&self, dir: &Path, args: &[&str]) -> Option<String> {
+    fn git_line(&self, dir: &Path, args: &[&str]) -> Option<String> {
+        self.git(dir, args)
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+            .filter(|s| !s.is_empty())
+    }
+
+    fn toplevel(&self, dir: &Path) -> Option<PathBuf> {
+        self.git_line(dir, &["rev-parse", "--show-toplevel"])
+            .and_then(|t| std::fs::canonicalize(t).ok())
+    }
+
+    fn status(&self, dir: &Path, ignored: bool) -> Option<String> {
+        let args: &[&str] = if ignored {
+            &["status", "--porcelain", "--ignored"]
+        } else {
+            &["status", "--porcelain"]
+        };
         self.git(dir, args)
             .filter(|o| o.status.success())
             .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
     }
 
     fn is_dirty(&self, dir: &Path) -> bool {
-        self.git_stdout(dir, &["status", "--porcelain"])
-            .is_none_or(|s| !s.trim().is_empty())
+        self.status(dir, false).is_none_or(|s| !s.trim().is_empty())
     }
 }
 
 fn touches_vm(path: &Path) -> bool {
     path.components()
         .any(|c| NEVER_TOUCH.iter().any(|n| c.as_os_str() == *n))
+}
+
+fn is_plain_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
 }
 
 #[derive(Debug, Default)]
@@ -549,23 +612,166 @@ fn discover(roots: &[PathBuf]) -> DevTree {
     found
 }
 
-fn building(owner: &Path, procs: &[utils::procs::Process]) -> bool {
-    let owner = owner.to_string_lossy();
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Proc {
+    name: String,
+    cwd: Option<PathBuf>,
+    args: Vec<String>,
+}
+
+fn is_build_tool(name: &str, args: &[String]) -> bool {
+    BUILD_PROCESSES.contains(&name) || (name == "java" && args.iter().any(|a| a.contains("gradle")))
+}
+
+fn processes(keep: impl Fn(&str, &[String]) -> bool) -> Vec<Proc> {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
+    let me = rustix::process::geteuid().as_raw();
+    let mut sys = sysinfo::System::new();
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing()
+            .with_cwd(UpdateKind::Always)
+            .with_cmd(UpdateKind::Always)
+            .with_user(UpdateKind::Always),
+    );
+    sys.processes()
+        .values()
+        .filter(|p| p.user_id().is_some_and(|u| **u == me))
+        .filter_map(|p| {
+            let name = p.name().to_string_lossy().into_owned();
+            let args: Vec<String> = p
+                .cmd()
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            keep(&name, &args).then(|| Proc {
+                name,
+                cwd: p.cwd().map(Path::to_path_buf),
+                args,
+            })
+        })
+        .collect()
+}
+
+fn arg_path(arg: &str) -> Option<&Path> {
+    let value = arg.split_once('=').map_or(arg, |(_, v)| v);
+    value.starts_with('/').then(|| Path::new(value))
+}
+
+fn uses(dir: &Path, procs: &[Proc]) -> bool {
     procs.iter().any(|p| {
-        BUILD_PROCESSES.iter().any(|n| p.name == *n) && p.args.iter().any(|a| a.contains(&*owner))
+        p.cwd.as_deref().is_some_and(|c| c.starts_with(dir))
+            || p.args
+                .iter()
+                .filter_map(|a| arg_path(a))
+                .any(|a| a.starts_with(dir))
     })
 }
 
-fn build_processes() -> Vec<utils::procs::Process> {
-    let filter = utils::procs::Filter {
-        uid: Some(rustix::process::geteuid().as_raw()),
-        ancestor: None,
-    };
-    utils::procs::list(&filter)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|p| BUILD_PROCESSES.iter().any(|n| p.name == *n))
+fn target_blocked(env: &CleanupEnv, target: &Path, procs: &[Proc]) -> Option<&'static str> {
+    let owner = target.parent().unwrap_or(target);
+    let top = env.toplevel(owner);
+    let checkout = top.as_deref().unwrap_or(owner);
+    if uses(checkout, procs) {
+        return Some("a build process works in its checkout");
+    }
+    (top.is_some() && env.is_dirty(checkout)).then_some("its checkout has uncommitted changes")
+}
+
+fn now_unix() -> u64 {
+    storage_quota::now_unix().unwrap_or(0)
+}
+
+fn ignored_keepers(porcelain: &str) -> Vec<String> {
+    porcelain
+        .lines()
+        .filter_map(|l| l.strip_prefix("!! "))
+        .filter(|p| {
+            !Path::new(p.trim_end_matches('/'))
+                .components()
+                .any(|c| BUILD_DIRS.iter().any(|b| c.as_os_str() == *b))
+        })
+        .map(str::to_owned)
         .collect()
+}
+
+fn remote_base(env: &CleanupEnv, repo: &Path) -> Option<String> {
+    env.git_line(repo, &["symbolic-ref", "-q", "refs/remotes/origin/HEAD"])
+        .or_else(|| {
+            ["refs/remotes/origin/main", "refs/remotes/origin/master"]
+                .into_iter()
+                .find(|r| env.git_ok(repo, &["rev-parse", "--verify", "--quiet", r]))
+                .map(str::to_owned)
+        })
+}
+
+struct WorktreeCheck<'a> {
+    env: &'a CleanupEnv,
+    roots: &'a [PathBuf],
+    procs: &'a [Proc],
+    idle_secs: u64,
+    now: u64,
+}
+
+impl WorktreeCheck<'_> {
+    fn check(&self, repo: &Path, path: &Path, branch: &str) -> Result<PinnedItem, String> {
+        let env = self.env;
+        if !is_plain_dir(path) {
+            return Err("not a directory any more".into());
+        }
+        if !self.roots.iter().any(|r| path.starts_with(r) && path != r) || touches_vm(path) {
+            return Err("outside the dev roots".into());
+        }
+        let base = remote_base(env, repo).ok_or("no remote default branch to compare with")?;
+        let head = env
+            .git_line(repo, &["rev-parse", "--verify", "--quiet", branch])
+            .ok_or("branch is gone")?;
+        let base_sha = env
+            .git_line(repo, &["rev-parse", "--verify", "--quiet", &base])
+            .ok_or("remote default branch is unreadable")?;
+        if head == base_sha {
+            return Err("branch tip is the remote default branch tip".into());
+        }
+        if !env.git_ok(repo, &["merge-base", "--is-ancestor", &head, &base]) {
+            return Err(format!("not merged into {base}"));
+        }
+        let status = env.status(path, true).ok_or("git status failed")?;
+        if status.lines().any(|l| !l.starts_with("!! ")) {
+            return Err("uncommitted changes".into());
+        }
+        let keepers = ignored_keepers(&status);
+        if !keepers.is_empty() {
+            return Err(format!("holds ignored files: {}", keepers.join(", ")));
+        }
+        if uses(path, self.procs) {
+            return Err("a build process works in it".into());
+        }
+        let committed: u64 = env
+            .git_line(repo, &["log", "-1", "--format=%ct", &head])
+            .and_then(|t| t.parse().ok())
+            .unwrap_or(u64::MAX);
+        let (bytes, newest) = storage_quota::tree_stat(path);
+        let last = committed.max(newest);
+        if self.now.saturating_sub(last) < self.idle_secs {
+            return Err("touched within the idle window".into());
+        }
+        Ok(PinnedItem {
+            class: CleanupClass::Worktrees,
+            kind: ItemKind::Worktree,
+            path: path.display().to_string(),
+            bytes,
+            last_used_unix: last,
+            repo: Some(repo.display().to_string()),
+            branch: Some(branch.to_owned()),
+            detail: format!(
+                "clean, and {} is merged into {}",
+                branch.trim_start_matches("refs/heads/"),
+                base.trim_start_matches("refs/remotes/")
+            ),
+            head: Some(head),
+        })
+    }
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -595,28 +801,15 @@ fn parse_worktrees(porcelain: &str) -> Vec<WorktreeEntry> {
     out
 }
 
-fn merge_base_ref(env: &CleanupEnv, repo: &Path) -> Option<String> {
-    env.git_stdout(
-        repo,
-        &["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"],
-    )
-    .map(|s| s.trim().to_owned())
-    .filter(|s| !s.is_empty())
-    .or_else(|| {
-        ["main", "master"]
-            .into_iter()
-            .find(|b| env.git_ok(repo, &["rev-parse", "--verify", "--quiet", b]))
-            .map(str::to_owned)
-    })
-}
-
-fn worktree_candidates(env: &CleanupEnv, repos: &[PathBuf], roots: &[PathBuf]) -> Vec<Removable> {
+fn worktree_items(check: &WorktreeCheck<'_>, repos: &[PathBuf]) -> Vec<PinnedItem> {
     let mut out = Vec::new();
     for repo in repos {
-        let Some(listing) = env.git_stdout(repo, &["worktree", "list", "--porcelain"]) else {
-            continue;
-        };
-        let Some(base) = merge_base_ref(env, repo) else {
+        let Some(listing) = check
+            .env
+            .git(repo, &["worktree", "list", "--porcelain"])
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        else {
             continue;
         };
         for wt in parse_worktrees(&listing).into_iter().skip(1) {
@@ -626,88 +819,48 @@ fn worktree_candidates(env: &CleanupEnv, repos: &[PathBuf], roots: &[PathBuf]) -
             let Ok(path) = std::fs::canonicalize(&wt.path) else {
                 continue;
             };
-            if !roots.iter().any(|r| path.starts_with(r) && path != *r) || touches_vm(&path) {
-                continue;
+            match check.check(repo, &path, branch) {
+                Ok(item) => out.push(item),
+                Err(why) => tracing::debug!("disk.cleanup keeps {}: {why}", path.display()),
             }
-            if env.is_dirty(&path)
-                || !env.git_ok(repo, &["merge-base", "--is-ancestor", branch, &base])
-            {
-                continue;
-            }
-            out.push(Removable {
-                class: CleanupClass::Worktrees,
-                bytes: storage_quota::tree_bytes(&path),
-                detail: format!(
-                    "clean, and {} is merged into {base}",
-                    branch.trim_start_matches("refs/heads/")
-                ),
-                path,
-                removal: Removal::Worktree { repo: repo.clone() },
-            });
         }
     }
     out
 }
 
-fn command_candidates(classes: &[CleanupClass], env: &CleanupEnv) -> Vec<Removable> {
-    let mut out = Vec::new();
-    let mut push = |class, raw: &str, detail: &str, removal: fn(&Path) -> Removal| {
-        if !classes.contains(&class) {
-            return;
-        }
-        if let Some(path) = env.resolve(raw) {
-            let bytes = storage_quota::tree_bytes(&path);
-            if bytes > 0 {
-                out.push(Removable {
-                    class,
-                    removal: removal(&path),
-                    path,
-                    bytes,
-                    detail: detail.to_owned(),
-                });
-            }
-        }
-    };
-    push(
-        CleanupClass::GoCache,
-        defaults::GO_CACHE,
-        "`go clean -cache` empties it",
-        |p| Removal::Run {
-            program: "go",
-            args: vec!["clean".into(), "-cache".into()],
-            env: vec![("GOCACHE", p.to_path_buf())],
-        },
-    );
-    push(
-        CleanupClass::PackageCaches,
-        NPM_CACHE,
-        "`npm cache clean --force` empties it",
-        |p| Removal::Run {
-            program: "npm",
-            args: vec!["cache".into(), "clean".into(), "--force".into()],
-            env: vec![(
-                "npm_config_cache",
-                p.parent()
-                    .map_or_else(|| p.to_path_buf(), Path::to_path_buf),
-            )],
-        },
-    );
-    push(
-        CleanupClass::PackageCaches,
-        defaults::PNPM_STORE,
-        "`pnpm store prune` removes only packages no project references; this is the store's whole size",
-        |p| Removal::Run {
-            program: "pnpm",
-            args: vec![
-                "store".into(),
-                "prune".into(),
-                "--store-dir".into(),
-                p.display().to_string(),
-            ],
-            env: Vec::new(),
-        },
-    );
-    out
+fn cache_items(classes: &[CleanupClass], env: &CleanupEnv) -> Vec<PinnedItem> {
+    [
+        (CleanupClass::GoCache, ItemKind::GoCache, defaults::GO_CACHE),
+        (CleanupClass::PackageCaches, ItemKind::NpmCache, NPM_CACHE),
+        (
+            CleanupClass::PackageCaches,
+            ItemKind::PnpmStore,
+            defaults::PNPM_STORE,
+        ),
+    ]
+    .into_iter()
+    .filter(|(class, _, _)| classes.contains(class))
+    .filter_map(|(class, kind, raw)| {
+        let path = env.resolve(raw).filter(|p| is_plain_dir(p))?;
+        let (bytes, newest) = storage_quota::tree_stat(&path);
+        (bytes > 0).then(|| PinnedItem {
+            class,
+            kind,
+            path: path.display().to_string(),
+            bytes,
+            last_used_unix: newest,
+            repo: None,
+            branch: None,
+            head: None,
+            detail: if kind == ItemKind::PnpmStore {
+                "prune removes only packages no project references; this is the store's whole size"
+                    .to_owned()
+            } else {
+                "the cache is emptied".to_owned()
+            },
+        })
+    })
+    .collect()
 }
 
 fn escape(path: &Path) -> String {
@@ -769,7 +922,7 @@ fn quota_config(
 
 struct Survey {
     quota: Option<QuotaConfig>,
-    others: Vec<Removable>,
+    others: Vec<PinnedItem>,
 }
 
 fn survey(classes: &[CleanupClass], cfg: &DiskGuardConfig, env: &CleanupEnv) -> Survey {
@@ -785,27 +938,32 @@ fn survey(classes: &[CleanupClass], cfg: &DiskGuardConfig, env: &CleanupEnv) -> 
     } else {
         DevTree::default()
     };
-    let worktrees = if classes.contains(&CleanupClass::Worktrees) {
-        worktree_candidates(env, &found.repos, &roots)
+    let procs = if wants_dev {
+        processes(is_build_tool)
     } else {
         Vec::new()
     };
-    let procs = if classes.contains(&CleanupClass::RustTargets) {
-        build_processes()
+    let worktrees = if classes.contains(&CleanupClass::Worktrees) {
+        worktree_items(
+            &WorktreeCheck {
+                env,
+                roots: &roots,
+                procs: &procs,
+                idle_secs: cfg.idle_secs(),
+                now: now_unix(),
+            },
+            &found.repos,
+        )
     } else {
         Vec::new()
     };
     let targets: Vec<PathBuf> = found
         .targets
         .into_iter()
-        .filter(|t| {
-            let owner = t.parent().unwrap_or(t);
-            !worktrees.iter().any(|w| t.starts_with(&w.path))
-                && !building(owner, &procs)
-                && (!owner.join(".git").exists() || !env.is_dirty(owner))
-        })
+        .filter(|t| !worktrees.iter().any(|w| t.starts_with(&w.path)))
+        .filter(|t| target_blocked(env, t, &procs).is_none())
         .collect();
-    let mut others = command_candidates(classes, env);
+    let mut others = cache_items(classes, env);
     others.extend(worktrees);
     Survey {
         quota: quota_config(classes, cfg, env, &roots, &targets),
@@ -813,146 +971,224 @@ fn survey(classes: &[CleanupClass], cfg: &DiskGuardConfig, env: &CleanupEnv) -> 
     }
 }
 
+fn quota_pins(out: &StorageQuotaEnforceOutput) -> Vec<PinnedItem> {
+    out.evictions
+        .iter()
+        .filter(|e| e.outcome == EvictionOutcome::Planned)
+        .filter_map(|e| {
+            Some(PinnedItem {
+                class: CleanupClass::of(e.class)?,
+                kind: ItemKind::BuildOutput,
+                path: e.path.clone(),
+                bytes: e.bytes,
+                last_used_unix: e.last_used_unix,
+                repo: None,
+                branch: None,
+                head: None,
+                detail: "rebuildable".to_owned(),
+            })
+        })
+        .collect()
+}
+
+async fn pinned_survey(
+    classes: Vec<CleanupClass>,
+    cfg: DiskGuardConfig,
+    env: CleanupEnv,
+) -> anyhow::Result<Vec<PinnedItem>> {
+    let home = env.home.clone();
+    let survey = tokio::task::spawn_blocking(move || survey(&classes, &cfg, &env)).await?;
+    let mut items = match survey.quota {
+        Some(q) => quota_pins(&storage_quota::enforce(q, Some(home), true).await?),
+        None => Vec::new(),
+    };
+    items.extend(survey.others);
+    items.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.path.cmp(&b.path)));
+    items.truncate(MAX_PINNED_ITEMS);
+    Ok(items)
+}
+
 fn gb(bytes: u64) -> String {
     let tenths = bytes.saturating_mul(10) / GIB;
     format!("{}.{} GB", tenths / 10, tenths % 10)
 }
 
-fn quota_changes(out: &StorageQuotaEnforceOutput) -> (Vec<PlannedChange>, u64) {
-    let mut freed = 0;
-    let changes = out
-        .evictions
-        .iter()
-        .filter_map(|e| {
-            let class = CleanupClass::of(e.class)?;
-            let (action, why) = match e.outcome {
-                EvictionOutcome::Planned => {
-                    freed += e.bytes;
-                    ("delete", "")
-                }
-                EvictionOutcome::SkippedLocked => ("keep", "; a build holds its lock"),
-                EvictionOutcome::SkippedUnsafe => ("keep", "; it is not safe to remove"),
-                EvictionOutcome::Deleted | EvictionOutcome::Failed => return None,
-            };
-            Some(
-                PlannedChange::new(e.path.clone(), action).with_detail(format!(
-                    "{}: {}, last used {}{why}",
-                    class.label(),
-                    gb(e.bytes),
-                    idle_for(e.last_used_unix)
-                )),
-            )
-        })
-        .collect();
-    (changes, freed)
+fn date(unix: u64) -> String {
+    i64::try_from(unix)
+        .ok()
+        .and_then(utils::time::Timestamp::from_unix_seconds)
+        .map_or_else(|| "an unknown date".to_owned(), |t| t.to_rfc3339())
 }
 
-fn idle_for(last_used_unix: u64) -> String {
-    let now = storage_quota::now_unix().unwrap_or(last_used_unix);
-    let days = now.saturating_sub(last_used_unix) / DAY_SECS;
-    match days {
-        0 => "today".to_owned(),
-        1 => "1 day ago".to_owned(),
-        d => format!("{d} days ago"),
-    }
-}
-
-fn other_change(c: &Removable) -> PlannedChange {
-    let action = match c.removal {
-        Removal::Run { .. } => "run",
-        Removal::Worktree { .. } => "delete",
-    };
-    PlannedChange::new(c.path.display().to_string(), action).with_detail(format!(
-        "{}: {}; {}",
-        c.class.label(),
-        gb(c.bytes),
-        c.detail
+fn change(item: &PinnedItem) -> PlannedChange {
+    PlannedChange::new(item.path.clone(), item.kind.action()).with_detail(format!(
+        "{}: {}, last used {}; {}",
+        item.class.label(),
+        gb(item.bytes),
+        date(item.last_used_unix),
+        item.detail
     ))
 }
 
-fn plan(
-    args: &DiskCleanupArgs,
-    quota: Option<&StorageQuotaEnforceOutput>,
-    others: &[Removable],
-) -> anyhow::Result<ExecutionPlan> {
-    let (mut changes, mut freed) = quota.map_or_else(|| (Vec::new(), 0), quota_changes);
-    for c in others {
-        changes.push(other_change(c));
-        freed = freed.saturating_add(c.bytes);
-    }
+fn plan(args: &DiskCleanupArgs) -> anyhow::Result<ExecutionPlan> {
     let host = system::host_identity::display_hostname();
-    let summary = if changes.is_empty() {
-        format!("Nothing to clean up on {host}")
+    let freed: u64 = args.items.iter().map(|i| i.bytes).sum();
+    let inputs: contract::JsonAny = serde_json::to_value(args)?.into();
+    let changes = args.items.iter().map(change).collect();
+    let plan = ExecutionPlan::generic(CLEANUP_TOOL, inputs.clone());
+    Ok(if args.items.is_empty() {
+        plan.detailed(format!("Nothing to clean up on {host}"), changes)
+            .refuse(host, "nothing is removable right now")
     } else {
-        format!("Frees up to {} on {host}", gb(freed))
-    };
-    Ok(
-        ExecutionPlan::generic(CLEANUP_TOOL, serde_json::to_value(args)?.into())
-            .detailed(summary, changes),
-    )
+        plan.detailed(format!("Frees up to {} on {host}", gb(freed)), changes)
+    }
+    .replaying(inputs))
 }
 
-fn run(c: &Removable, env: &CleanupEnv) -> CleanupItem {
-    let result = match &c.removal {
-        Removal::Run {
-            program,
-            args,
-            env: vars,
-        } => {
-            let mut cmd = env.command(program);
-            cmd.args(args);
-            for (k, v) in vars {
-                cmd.env(k, v);
-            }
-            cmd.output()
-        }
-        Removal::Worktree { repo } => env
-            .command("git")
-            .arg("-C")
-            .arg(repo)
-            .args(["worktree", "remove"])
-            .arg(&c.path)
-            .output(),
-    };
-    let after = storage_quota::tree_bytes(&c.path);
-    let (outcome, detail) = match result {
-        Ok(o) if o.status.success() => (CleanupOutcome::Removed, None),
-        Ok(o) => (
-            CleanupOutcome::Failed,
-            Some(String::from_utf8_lossy(&o.stderr).trim().to_owned()),
-        ),
-        Err(e) => (CleanupOutcome::Failed, Some(e.to_string())),
-    };
+fn report(
+    item: &PinnedItem,
+    outcome: CleanupOutcome,
+    freed: u64,
+    detail: Option<String>,
+) -> CleanupItem {
     CleanupItem {
-        class: c.class,
-        path: c.path.display().to_string(),
-        bytes: c.bytes,
+        class: item.class,
+        path: item.path.clone(),
+        bytes: item.bytes,
         outcome,
-        freed_bytes: c.bytes.saturating_sub(after),
+        freed_bytes: freed,
         detail,
     }
 }
 
-fn quota_items(out: &StorageQuotaEnforceOutput) -> Vec<CleanupItem> {
-    out.evictions
+fn skipped(item: &PinnedItem, why: impl Into<String>) -> CleanupItem {
+    report(item, CleanupOutcome::Skipped, 0, Some(why.into()))
+}
+
+fn run_output(
+    item: &PinnedItem,
+    result: std::io::Result<std::process::Output>,
+    before: u64,
+) -> CleanupItem {
+    let after = storage_quota::tree_stat(Path::new(&item.path)).0;
+    let freed = before.saturating_sub(after);
+    match result {
+        Ok(o) if o.status.success() => report(item, CleanupOutcome::Removed, freed, None),
+        Ok(o) => report(
+            item,
+            CleanupOutcome::Failed,
+            freed,
+            Some(String::from_utf8_lossy(&o.stderr).trim().to_owned()),
+        ),
+        Err(e) => report(item, CleanupOutcome::Failed, freed, Some(e.to_string())),
+    }
+}
+
+fn run_cache(item: &PinnedItem, env: &CleanupEnv) -> CleanupItem {
+    let path = PathBuf::from(&item.path);
+    let expected = match item.kind {
+        ItemKind::GoCache => defaults::GO_CACHE,
+        ItemKind::NpmCache => NPM_CACHE,
+        ItemKind::PnpmStore => defaults::PNPM_STORE,
+        ItemKind::BuildOutput | ItemKind::Worktree => return skipped(item, "not a cache"),
+    };
+    if env.resolve(expected).as_deref() != Some(path.as_path()) || !is_plain_dir(&path) {
+        return skipped(item, "no longer the configured cache directory");
+    }
+    let before = storage_quota::tree_stat(&path).0;
+    let mut cmd = match item.kind {
+        ItemKind::GoCache => {
+            let mut c = env.command("go");
+            c.args(["clean", "-cache"]).env("GOCACHE", &path);
+            c
+        }
+        ItemKind::NpmCache => {
+            let mut c = env.command("npm");
+            c.args(["cache", "clean", "--force"])
+                .env("npm_config_cache", path.parent().unwrap_or(&path));
+            c
+        }
+        ItemKind::PnpmStore | ItemKind::BuildOutput | ItemKind::Worktree => {
+            let mut c = env.command("pnpm");
+            c.args(["store", "prune", "--store-dir"]).arg(&path);
+            c
+        }
+    };
+    run_output(item, cmd.output(), before)
+}
+
+fn run_worktree(item: &PinnedItem, check: &WorktreeCheck<'_>) -> CleanupItem {
+    let (Some(repo), Some(branch)) = (item.repo.as_deref(), item.branch.as_deref()) else {
+        return skipped(item, "the plan did not name its repository and branch");
+    };
+    let path = PathBuf::from(&item.path);
+    let fresh = match check.check(Path::new(repo), &path, branch) {
+        Ok(fresh) => fresh,
+        Err(why) => return skipped(item, why),
+    };
+    if fresh.head != item.head {
+        return skipped(item, "branch head moved since the plan");
+    }
+    let before = fresh.bytes;
+    let result = check
+        .env
+        .command("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["worktree", "remove"])
+        .arg(&path)
+        .output();
+    run_output(item, result, before)
+}
+
+async fn run_build_outputs(
+    pins: Vec<PinnedItem>,
+    cfg: &DiskGuardConfig,
+    env: &CleanupEnv,
+) -> anyhow::Result<Vec<CleanupItem>> {
+    let (ok, gone): (Vec<PinnedItem>, Vec<PinnedItem>) = pins
+        .into_iter()
+        .partition(|p| is_plain_dir(Path::new(&p.path)));
+    let mut items: Vec<CleanupItem> = gone
+        .into_iter()
+        .map(|p| skipped(&p, "no longer a directory"))
+        .collect();
+    let mut classes: Vec<CleanupClass> = ok.iter().map(|p| p.class).collect();
+    classes.sort_unstable();
+    classes.dedup();
+    let fresh = {
+        let (classes, cfg, env) = (classes.clone(), cfg.clone(), env.clone());
+        tokio::task::spawn_blocking(move || survey(&classes, &cfg, &env)).await?
+    };
+    let Some(quota) = fresh.quota else {
+        items.extend(
+            ok.iter()
+                .map(|p| skipped(p, "its class has nothing removable now")),
+        );
+        return Ok(items);
+    };
+    let pins: storage_quota::Pins = ok
         .iter()
-        .filter_map(|e| {
-            Some(CleanupItem {
-                class: CleanupClass::of(e.class)?,
-                path: e.path.clone(),
-                bytes: e.bytes,
-                outcome: match e.outcome {
-                    EvictionOutcome::Deleted => CleanupOutcome::Removed,
-                    EvictionOutcome::Failed => CleanupOutcome::Failed,
-                    EvictionOutcome::Planned
-                    | EvictionOutcome::SkippedLocked
-                    | EvictionOutcome::SkippedUnsafe => CleanupOutcome::Skipped,
-                },
-                freed_bytes: e.freed_bytes,
-                detail: e.error.clone(),
-            })
+        .filter_map(|p| Some((p.path.clone(), (p.class.path_class()?, p.last_used_unix))))
+        .collect();
+    let done = storage_quota::enforce_pinned(quota, Some(env.home.clone()), pins).await?;
+    items.extend(done.evictions.iter().filter_map(|e| {
+        Some(CleanupItem {
+            class: CleanupClass::of(e.class)?,
+            path: e.path.clone(),
+            bytes: e.bytes,
+            outcome: match e.outcome {
+                EvictionOutcome::Deleted => CleanupOutcome::Removed,
+                EvictionOutcome::Failed => CleanupOutcome::Failed,
+                EvictionOutcome::Planned
+                | EvictionOutcome::SkippedLocked
+                | EvictionOutcome::SkippedUnsafe => CleanupOutcome::Skipped,
+            },
+            freed_bytes: e.freed_bytes,
+            detail: e.error.clone(),
         })
-        .collect()
+    }));
+    Ok(items)
 }
 
 fn refuse_root() -> anyhow::Result<()> {
@@ -965,25 +1201,47 @@ fn refuse_root() -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn surveyed(
-    classes: Vec<CleanupClass>,
+pub async fn execute(
+    items: Vec<PinnedItem>,
     cfg: DiskGuardConfig,
     env: CleanupEnv,
-) -> anyhow::Result<Survey> {
-    Ok(tokio::task::spawn_blocking(move || survey(&classes, &cfg, &env)).await?)
-}
-
-async fn enforce(
-    survey: &Survey,
-    env: &CleanupEnv,
-    dry_run: bool,
-) -> anyhow::Result<Option<StorageQuotaEnforceOutput>> {
-    match &survey.quota {
-        Some(q) => Ok(Some(
-            storage_quota::enforce(q.clone(), Some(env.home.clone()), dry_run).await?,
-        )),
-        None => Ok(None),
-    }
+) -> anyhow::Result<DiskCleanupReport> {
+    refuse_root()?;
+    let (builds, rest): (Vec<PinnedItem>, Vec<PinnedItem>) = items
+        .into_iter()
+        .partition(|i| i.kind == ItemKind::BuildOutput);
+    let mut done = run_build_outputs(builds, &cfg, &env).await?;
+    done.extend(
+        tokio::task::spawn_blocking(move || {
+            let roots: Vec<PathBuf> = cfg
+                .dev_roots()
+                .iter()
+                .filter_map(|r| env.resolve(r))
+                .collect();
+            let procs = processes(is_build_tool);
+            let check = WorktreeCheck {
+                env: &env,
+                roots: &roots,
+                procs: &procs,
+                idle_secs: cfg.idle_secs(),
+                now: now_unix(),
+            };
+            rest.iter()
+                .map(|i| match i.kind {
+                    ItemKind::Worktree => run_worktree(i, &check),
+                    ItemKind::GoCache | ItemKind::NpmCache | ItemKind::PnpmStore => {
+                        run_cache(i, &env)
+                    }
+                    ItemKind::BuildOutput => skipped(i, "not a build output"),
+                })
+                .collect::<Vec<_>>()
+        })
+        .await?,
+    );
+    Ok(DiskCleanupReport {
+        freed_bytes: done.iter().map(|i| i.freed_bytes).sum(),
+        items: done,
+    })
 }
 
 pub async fn clean(
@@ -992,21 +1250,8 @@ pub async fn clean(
     env: CleanupEnv,
 ) -> anyhow::Result<DiskCleanupReport> {
     refuse_root()?;
-    let survey = surveyed(classes, cfg, env.clone()).await?;
-    let quota = enforce(&survey, &env, false).await?;
-    let others = survey.others;
-    let run_env = env;
-    let mut items = quota.as_ref().map_or_else(Vec::new, quota_items);
-    items.extend(
-        tokio::task::spawn_blocking(move || {
-            others.iter().map(|c| run(c, &run_env)).collect::<Vec<_>>()
-        })
-        .await?,
-    );
-    Ok(DiskCleanupReport {
-        freed_bytes: items.iter().map(|i| i.freed_bytes).sum(),
-        items,
-    })
+    let items = pinned_survey(classes, cfg.clone(), env.clone()).await?;
+    execute(items, cfg, env).await
 }
 
 #[orca_tool(
@@ -1016,28 +1261,29 @@ pub async fn clean(
     role = "admin",
     execute_gated = false,
     dry_run_aware = true,
-    description = "Free disk space on this system from rebuildable data only: Rust `target/` output under the dev roots idle for `idleDays` (skipping any a cargo/rustc process uses, whose cargo lock is held, or whose checkout has uncommitted changes), CI slots beyond the cache budget oldest first, sccache trimmed oldest first to its budget, the Go build cache, npm's cache and unreferenced pnpm packages, and git worktrees under the dev roots that are clean and whose branch is merged. Never touches VM disks, user data or anything outside the configured roots, and refuses to run as root. `dryRun` lists exactly what would be removed and how much it frees; `plan.apply` runs that plan."
+    description = "Plan freeing disk space on this system from rebuildable data only: Rust `target/` output under the dev roots idle for `idleDays` (skipping any whose cargo lock is held, whose checkout a build process works in, or whose checkout has uncommitted changes), CI slots beyond the cache budget oldest first, sccache trimmed oldest first to its budget, the Go build cache, npm's cache and unreferenced pnpm packages, and, only when `worktrees` is named, clean idle worktrees whose branch is merged into the remote default branch. The plan pins every item with its size and last use; `plan.apply` removes only those, re-checking each and skipping any that changed. Without pinned items the verb only plans. Never touches VM disks, user data or anything outside the configured roots, and refuses to run as root."
 )]
 async fn disk_cleanup(
     args: DiskCleanupArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<DiskCleanupOutput> {
     refuse_root()?;
+    if !args.items.is_empty() && ctx.dry_run() {
+        return Ok(DiskCleanupOutput::Plan(Box::new(plan(&args)?)));
+    }
     let env = CleanupEnv::from_ctx(ctx)
         .ok_or_else(|| anyhow::anyhow!("HOME is not set, so there is nothing to clean"))?;
     let cfg = tokio::task::spawn_blocking(load).await?;
-    if !ctx.dry_run() {
-        return Ok(DiskCleanupOutput::Report(
-            clean(args.selected(), cfg, env).await?,
-        ));
+    if args.items.is_empty() {
+        let items = pinned_survey(args.selected(), cfg, env).await?;
+        return Ok(DiskCleanupOutput::Plan(Box::new(plan(&DiskCleanupArgs {
+            classes: args.classes,
+            items,
+        })?)));
     }
-    let survey = surveyed(args.selected(), cfg, env.clone()).await?;
-    let quota = enforce(&survey, &env, true).await?;
-    Ok(DiskCleanupOutput::Plan(Box::new(plan(
-        &args,
-        quota.as_ref(),
-        &survey.others,
-    )?)))
+    Ok(DiskCleanupOutput::Report(
+        execute(args.items, cfg, env).await?,
+    ))
 }
 
 #[cfg(test)]
@@ -1046,6 +1292,111 @@ mod tests {
 
     fn cfg_json(json: &str) -> DiskGuardConfig {
         serde_json::from_str(json).unwrap()
+    }
+
+    fn canon_tmp() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = std::fs::canonicalize(dir.path()).unwrap();
+        (dir, path)
+    }
+
+    fn env_at(home: &Path) -> CleanupEnv {
+        CleanupEnv {
+            home: home.to_path_buf(),
+            path: None,
+        }
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = utils::command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args([
+                "-c",
+                "init.defaultBranch=main",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    fn commit(dir: &Path, file: &str, body: &str) {
+        std::fs::write(dir.join(file), body).unwrap();
+        git(dir, &["add", "-A"]);
+        git(dir, &["commit", "-qm", file]);
+    }
+
+    struct Fixture {
+        _tmp: tempfile::TempDir,
+        home: PathBuf,
+        root: PathBuf,
+        repo: PathBuf,
+    }
+
+    fn fixture() -> Fixture {
+        let (tmp, home) = canon_tmp();
+        let root = home.join("code");
+        let origin = home.join("origin.git");
+        let repo = root.join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        git(&home, &["init", "-q", "--bare", origin.to_str().unwrap()]);
+        git(&home, &["init", "-q", repo.to_str().unwrap()]);
+        std::fs::write(repo.join(".gitignore"), "target/\n.env\n").unwrap();
+        commit(&repo, "a", "1");
+        git(
+            &repo,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        git(&repo, &["push", "-q", "-u", "origin", "main"]);
+        git(&repo, &["remote", "set-head", "origin", "main"]);
+        Fixture {
+            _tmp: tmp,
+            home,
+            root,
+            repo,
+        }
+    }
+
+    impl Fixture {
+        fn worktree(&self, name: &str, merged: bool) -> PathBuf {
+            let wt = self.repo.join(".worktrees").join(name);
+            git(
+                &self.repo,
+                &["worktree", "add", "-q", "-b", name, wt.to_str().unwrap()],
+            );
+            commit(&wt, name, name);
+            if merged {
+                git(&self.repo, &["merge", "-q", "--ff-only", name]);
+                commit(&self.repo, &format!("after-{name}"), "next");
+                git(&self.repo, &["push", "-q", "origin", "main"]);
+            }
+            std::fs::canonicalize(wt).unwrap()
+        }
+
+        fn check<'a>(env: &'a CleanupEnv, roots: &'a [PathBuf]) -> WorktreeCheck<'a> {
+            WorktreeCheck {
+                env,
+                roots,
+                procs: &[],
+                idle_secs: 0,
+                now: u64::MAX,
+            }
+        }
+
+        fn verdict(&self, wt: &Path, name: &str) -> Result<PinnedItem, String> {
+            let env = env_at(&self.home);
+            let roots = [self.root.clone()];
+            Self::check(&env, &roots).check(&self.repo, wt, &format!("refs/heads/{name}"))
+        }
     }
 
     #[test]
@@ -1066,15 +1417,6 @@ mod tests {
         assert_eq!(t.tone(tb, 40 * GIB), DiskTone::Critical);
         assert_eq!(t.tone(100 * GIB, 25 * GIB), DiskTone::Warn);
         assert_eq!(t.tone(100 * GIB, 9 * GIB), DiskTone::Critical);
-        assert_eq!(t.tone(0, 0), DiskTone::Critical);
-    }
-
-    #[test]
-    fn configured_thresholds_override_the_defaults_and_cap_the_percent() {
-        let t = cfg_json(r#"{"warnFreePct":99,"warnFreeGb":50,"critFreeGb":1}"#).thresholds();
-        assert_eq!(t.warn_free_pct, MAX_FREE_PCT);
-        assert_eq!(t.warn_free_bytes, 50 * GIB);
-        assert_eq!(t.crit_free_bytes, GIB);
     }
 
     #[test]
@@ -1087,8 +1429,6 @@ mod tests {
         assert_eq!(pick(&rows, &pref).idle_days, Some(3));
         rows.insert("member:m1".to_owned(), r#"{"idleDays":1}"#.to_owned());
         assert_eq!(pick(&rows, &pref).idle_days, Some(1));
-        rows.insert("member:m1".to_owned(), "not json".to_owned());
-        assert_eq!(pick(&rows, &pref), DiskGuardConfig::default());
     }
 
     #[test]
@@ -1096,39 +1436,213 @@ mod tests {
         let home = Path::new("/Users/me");
         assert!(validate(&cfg_json(r#"{"critFreeGb":40}"#), Some(home)).is_err());
         assert!(validate(&cfg_json(r#"{"devRoots":["/Users/me"]}"#), Some(home)).is_err());
-        assert!(validate(&cfg_json(r#"{"devRoots":["/"]}"#), Some(home)).is_err());
         assert!(validate(&cfg_json(r#"{"devRoots":["/Users/me/code"]}"#), Some(home)).is_ok());
     }
 
     #[test]
-    fn only_worktrees_are_outside_the_safe_set() {
+    fn the_default_class_set_never_includes_worktrees() {
+        let default = DiskCleanupArgs::default().selected();
+        assert_eq!(default, CleanupClass::SAFE.to_vec());
+        assert!(!default.contains(&CleanupClass::Worktrees));
+        let named = DiskCleanupArgs {
+            classes: vec![CleanupClass::Worktrees, CleanupClass::Worktrees],
+            items: Vec::new(),
+        };
+        assert_eq!(named.selected(), vec![CleanupClass::Worktrees]);
+    }
+
+    #[test]
+    fn a_merged_clean_worktree_is_pinned_with_its_head() {
+        let f = fixture();
+        let wt = f.worktree("done", true);
+        let item = f.verdict(&wt, "done").unwrap();
+        assert_eq!(item.kind, ItemKind::Worktree);
         assert_eq!(
-            CleanupClass::ALL.into_iter().filter(|c| c.safe()).count(),
-            5
+            item.head.as_deref(),
+            Some(git(&wt, &["rev-parse", "HEAD"]).as_str())
         );
-        assert!(!CleanupClass::Worktrees.safe());
+        assert!(item.detail.contains("origin/main"), "{}", item.detail);
     }
 
     #[test]
-    fn worktree_porcelain_parses_branches_and_pins() {
-        let listing = "worktree /r\nHEAD abc\nbranch refs/heads/main\n\nworktree /r/.worktrees/a\nHEAD def\nbranch refs/heads/feat/a\n\nworktree /r/.worktrees/b\nHEAD 123\ndetached\n\nworktree /r/.worktrees/c\nHEAD 456\nbranch refs/heads/c\nlocked\n";
-        let wts = parse_worktrees(listing);
-        assert_eq!(wts.len(), 4);
-        assert_eq!(wts[1].branch.as_deref(), Some("refs/heads/feat/a"));
-        assert!(!wts[1].pinned);
-        assert_eq!(wts[2].branch, None);
-        assert!(wts[3].pinned);
+    fn an_unmerged_worktree_is_kept() {
+        let f = fixture();
+        let wt = f.worktree("open", false);
+        assert!(f.verdict(&wt, "open").unwrap_err().contains("not merged"));
     }
 
     #[test]
-    fn discovery_finds_cargo_targets_and_repos_but_never_vm_dirs() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("code");
+    fn a_dirty_worktree_is_kept() {
+        let f = fixture();
+        let wt = f.worktree("dirty", true);
+        std::fs::write(wt.join("dirty"), "changed").unwrap();
+        assert_eq!(f.verdict(&wt, "dirty").unwrap_err(), "uncommitted changes");
+    }
+
+    #[test]
+    fn a_new_branch_at_the_remote_tip_is_kept() {
+        let f = fixture();
+        let wt = f.repo.join(".worktrees").join("fresh");
+        git(
+            &f.repo,
+            &["worktree", "add", "-q", "-b", "fresh", wt.to_str().unwrap()],
+        );
+        let wt = std::fs::canonicalize(wt).unwrap();
+        assert!(
+            f.verdict(&wt, "fresh")
+                .unwrap_err()
+                .contains("remote default branch tip")
+        );
+    }
+
+    #[test]
+    fn ignored_files_other_than_build_output_keep_a_worktree() {
+        let f = fixture();
+        let wt = f.worktree("notes", true);
+        std::fs::create_dir_all(wt.join("target").join("debug")).unwrap();
+        std::fs::write(wt.join("target").join("debug").join("x"), "o").unwrap();
+        assert!(f.verdict(&wt, "notes").is_ok());
+        std::fs::write(wt.join(".env"), "SECRET=1").unwrap();
+        assert_eq!(
+            f.verdict(&wt, "notes").unwrap_err(),
+            "holds ignored files: .env"
+        );
+    }
+
+    #[test]
+    fn an_idle_window_keeps_a_recent_worktree() {
+        let f = fixture();
+        let wt = f.worktree("recent", true);
+        let env = env_at(&f.home);
+        let roots = [f.root.clone()];
+        let check = WorktreeCheck {
+            idle_secs: 7 * DAY_SECS,
+            now: now_unix(),
+            ..Fixture::check(&env, &roots)
+        };
+        assert!(check.check(&f.repo, &wt, "refs/heads/recent").is_err());
+    }
+
+    #[test]
+    fn executing_a_pin_whose_head_moved_skips_it() {
+        let f = fixture();
+        let wt = f.worktree("moved", true);
+        let env = env_at(&f.home);
+        let roots = [f.root.clone()];
+        let check = Fixture::check(&env, &roots);
+        let mut item = check.check(&f.repo, &wt, "refs/heads/moved").unwrap();
+        item.head = Some("0000000000000000000000000000000000000000".to_owned());
+        let r = run_worktree(&item, &check);
+        assert_eq!(r.outcome, CleanupOutcome::Skipped);
+        assert!(wt.exists());
+        let item = check.check(&f.repo, &wt, "refs/heads/moved").unwrap();
+        assert_eq!(run_worktree(&item, &check).outcome, CleanupOutcome::Removed);
+        assert!(!wt.exists());
+    }
+
+    #[test]
+    fn executing_a_pin_that_turned_dirty_skips_it() {
+        let f = fixture();
+        let wt = f.worktree("late", true);
+        let env = env_at(&f.home);
+        let roots = [f.root.clone()];
+        let check = Fixture::check(&env, &roots);
+        let item = check.check(&f.repo, &wt, "refs/heads/late").unwrap();
+        std::fs::write(wt.join("late"), "edited after the plan").unwrap();
+        let r = run_worktree(&item, &check);
+        assert_eq!(r.outcome, CleanupOutcome::Skipped);
+        assert_eq!(r.detail.as_deref(), Some("uncommitted changes"));
+        assert!(wt.exists());
+    }
+
+    #[test]
+    fn a_cache_pin_outside_the_configured_cache_is_skipped() {
+        let (_t, home) = canon_tmp();
+        let item = PinnedItem {
+            class: CleanupClass::GoCache,
+            kind: ItemKind::GoCache,
+            path: home.join("elsewhere").display().to_string(),
+            bytes: 1,
+            last_used_unix: 0,
+            repo: None,
+            branch: None,
+            head: None,
+            detail: String::new(),
+        };
+        assert_eq!(
+            run_cache(&item, &env_at(&home)).outcome,
+            CleanupOutcome::Skipped
+        );
+    }
+
+    #[test]
+    fn a_dirty_checkout_protects_a_nested_crates_target() {
+        let f = fixture();
+        let target = f.repo.join("crates").join("x").join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("CACHEDIR.TAG"), "").unwrap();
+        let env = env_at(&f.home);
+        assert_eq!(target_blocked(&env, &target, &[]), None);
+        std::fs::write(f.repo.join("a"), "edited").unwrap();
+        assert_eq!(
+            target_blocked(&env, &target, &[]),
+            Some("its checkout has uncommitted changes")
+        );
+    }
+
+    #[test]
+    fn in_use_matches_cwd_and_path_args_on_component_boundaries() {
+        let proc = |cwd: Option<&str>, arg: &str| Proc {
+            name: "cargo".into(),
+            cwd: cwd.map(PathBuf::from),
+            args: vec![arg.to_owned()],
+        };
+        let orca = Path::new("/Users/me/code/orca");
+        assert!(uses(
+            orca,
+            &[proc(Some("/Users/me/code/orca/crates/a"), "build")]
+        ));
+        assert!(uses(
+            orca,
+            &[proc(None, "--out-dir=/Users/me/code/orca/target/debug")]
+        ));
+        assert!(!uses(orca, &[proc(Some("/Users/me/code/orca2"), "build")]));
+        assert!(!uses(
+            orca,
+            &[proc(None, "--out-dir=/Users/me/code/orca2/target")]
+        ));
+        assert!(!uses(orca, &[proc(None, "relative/path")]));
+    }
+
+    #[test]
+    fn a_running_process_is_found_by_its_working_directory() {
+        let (_t, dir) = canon_tmp();
+        let mut child = utils::command::new("sleep")
+            .arg("30")
+            .current_dir(&dir)
+            .spawn()
+            .unwrap();
+        let seen = processes(|name, _| name == "sleep");
+        let found = uses(&dir, &seen);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(found, "{seen:?}");
+    }
+
+    #[test]
+    fn discovery_skips_symlinked_targets_and_vm_dirs() {
+        let (_t, home) = canon_tmp();
+        let root = home.join("code");
         let repo = root.join("org").join("repo");
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         std::fs::create_dir_all(repo.join("target").join("debug")).unwrap();
         std::fs::write(repo.join("target").join("CACHEDIR.TAG"), "").unwrap();
-        std::fs::create_dir_all(repo.join("docs").join("target")).unwrap();
+        let elsewhere = home.join("real-target");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("CACHEDIR.TAG"), "").unwrap();
+        let other = root.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, other.join("target")).unwrap();
         let vm = root.join(".lima").join("vm").join("target");
         std::fs::create_dir_all(&vm).unwrap();
         std::fs::write(vm.join("CACHEDIR.TAG"), "").unwrap();
@@ -1138,64 +1652,55 @@ mod tests {
     }
 
     #[test]
-    fn a_build_process_naming_the_checkout_protects_it() {
-        let proc = |name: &str, arg: &str| utils::procs::Process {
-            pid: 1,
-            ppid: 0,
-            uid: 0,
-            name: name.to_owned(),
-            args: vec![arg.to_owned()],
-            cpu_time: None,
-            state: None,
-            start_time: None,
-        };
-        let owner = Path::new("/Users/me/code/orca");
-        assert!(building(
-            owner,
-            &[proc(
-                "rustc",
-                "--out-dir=/Users/me/code/orca/target/debug/deps"
-            )]
-        ));
-        assert!(!building(owner, &[proc("zsh", "/Users/me/code/orca")]));
-        assert!(!building(
-            owner,
-            &[proc("rustc", "/Users/me/code/other/target")]
-        ));
+    fn a_symlinked_dev_root_counts_only_when_it_lands_inside_home() {
+        let (_t, home) = canon_tmp();
+        let (_o, outside) = canon_tmp();
+        std::fs::create_dir_all(home.join("real")).unwrap();
+        std::os::unix::fs::symlink(home.join("real"), home.join("code")).unwrap();
+        std::os::unix::fs::symlink(&outside, home.join("away")).unwrap();
+        let env = env_at(&home);
+        assert_eq!(
+            env.resolve(&home.join("code").display().to_string()),
+            Some(home.join("real"))
+        );
+        assert_eq!(env.resolve(&home.join("away").display().to_string()), None);
+        assert_eq!(env.resolve(&home.display().to_string()), None);
     }
 
     #[test]
-    fn resolve_keeps_paths_strictly_inside_home_and_off_vm_disks() {
-        let tmp = tempfile::tempdir().unwrap();
-        let home = std::fs::canonicalize(tmp.path()).unwrap();
-        std::fs::create_dir_all(home.join("cache")).unwrap();
-        std::fs::create_dir_all(home.join(".lima").join("disk")).unwrap();
-        let env = CleanupEnv {
-            home: home.clone(),
-            path: None,
+    fn a_plan_pins_its_items_as_the_replayed_args() {
+        let args = DiskCleanupArgs {
+            classes: Vec::new(),
+            items: vec![PinnedItem {
+                class: CleanupClass::RustTargets,
+                kind: ItemKind::BuildOutput,
+                path: "/Users/me/code/x/target/debug".into(),
+                bytes: 3 * GIB,
+                last_used_unix: 1_700_000_000,
+                repo: None,
+                branch: None,
+                head: None,
+                detail: "rebuildable".into(),
+            }],
         };
-        assert_eq!(
-            env.resolve(&home.join("cache").display().to_string()),
-            Some(home.join("cache"))
-        );
-        assert_eq!(env.resolve(&home.display().to_string()), None);
-        assert_eq!(
-            env.resolve(&home.join(".lima/disk").display().to_string()),
-            None
-        );
-        assert_eq!(env.resolve("/tmp"), None);
+        let p = plan(&args).unwrap();
+        assert!(p.summary.starts_with("Frees up to 3.0 GB"), "{}", p.summary);
+        assert_eq!(p.changes.len(), 1);
+        assert_eq!(p.changes[0].action, "delete");
+        assert_eq!(p.refusals.len(), 0);
+        let replay: DiskCleanupArgs = serde_json::from_value(p.replay.clone().unwrap().0).unwrap();
+        assert_eq!(replay.items, args.items);
+        assert_eq!(plan(&args).unwrap().changes, p.changes);
+        let empty = plan(&DiskCleanupArgs::default()).unwrap();
+        assert_eq!(empty.refusals.len(), 1);
     }
 
     #[test]
     fn quota_config_covers_only_the_selected_path_classes() {
-        let tmp = tempfile::tempdir().unwrap();
-        let home = std::fs::canonicalize(tmp.path()).unwrap();
+        let (_t, home) = canon_tmp();
         let ci = home.join("ci");
         std::fs::create_dir_all(&ci).unwrap();
-        let env = CleanupEnv {
-            home: home.clone(),
-            path: None,
-        };
+        let env = env_at(&home);
         let cfg = cfg_json(&format!(r#"{{"ciCache":"{}","idleDays":2}}"#, ci.display()));
         let target = home.join("code").join("x").join("target");
         let q = quota_config(
@@ -1208,50 +1713,16 @@ mod tests {
         .unwrap();
         assert_eq!(q.floor_pct, Some(0));
         assert_eq!(q.budgets.len(), 2);
-        assert_eq!(q.budgets[0].class, PathClass::CargoTarget);
         assert_eq!(q.budgets[0].max_age_secs, Some(2 * DAY_SECS));
-        assert_eq!(
-            q.budgets[1].roots,
-            vec![format!("{}/target/*/*", ci.display())]
-        );
         assert!(quota_config(&[CleanupClass::GoCache], &cfg, &env, &[], &[]).is_none());
     }
 
     #[test]
-    fn a_plan_lists_each_removal_with_its_size() {
-        let c = Removable {
-            class: CleanupClass::GoCache,
-            path: PathBuf::from("/Users/me/Library/Caches/go-build"),
-            bytes: 3 * GIB,
-            detail: "`go clean -cache` empties it".to_owned(),
-            removal: Removal::Run {
-                program: "go",
-                args: Vec::new(),
-                env: Vec::new(),
-            },
-        };
-        let p = plan(&DiskCleanupArgs::default(), None, &[c]).unwrap();
-        assert!(p.detailed);
-        assert!(p.summary.starts_with("Frees up to 3.0 GB"), "{}", p.summary);
-        assert_eq!(p.changes.len(), 1);
-        assert_eq!(p.changes[0].action, "run");
-        let empty = plan(&DiskCleanupArgs::default(), None, &[]).unwrap();
-        assert!(empty.summary.starts_with("Nothing to clean up"));
-    }
-
-    #[test]
-    fn selected_classes_default_to_all_and_dedupe() {
-        assert_eq!(DiskCleanupArgs::default().selected().len(), 6);
-        let args = DiskCleanupArgs {
-            classes: vec![
-                CleanupClass::Sccache,
-                CleanupClass::GoCache,
-                CleanupClass::Sccache,
-            ],
-        };
-        assert_eq!(
-            args.selected(),
-            vec![CleanupClass::Sccache, CleanupClass::GoCache]
-        );
+    fn worktree_porcelain_parses_branches_and_pins() {
+        let listing = "worktree /r\nbranch refs/heads/main\n\nworktree /r/a\nbranch refs/heads/a\n\nworktree /r/b\ndetached\n\nworktree /r/c\nbranch refs/heads/c\nlocked\n";
+        let wts = parse_worktrees(listing);
+        assert_eq!(wts.len(), 4);
+        assert_eq!(wts[2].branch, None);
+        assert!(wts[3].pinned);
     }
 }

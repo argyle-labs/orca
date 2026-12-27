@@ -51,7 +51,7 @@ regex = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, features = ["process"] }
+rustix = { workspace = true, features = ["fs", "process"] }
 
 [dev-dependencies]
 system = { workspace = true, features = ["test-util"] }
