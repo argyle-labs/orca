@@ -543,7 +543,7 @@ fn emit_one(m: &Method, markers: Markers, flavor: &str) -> String {
     let description = format!("Auto-generated from `{} {}`.", m.http, m.path);
     let id = derive_support::derived_tool_id(&format!("{flavor}.{verb}"));
     format!(
-        "#[derive(Serialize, Deserialize, JsonSchema)]\n\
+        "#[::plugin_toolkit::prelude::orca_struct(verbatim, no_clone, no_debug, crate = ::plugin_toolkit)]\n\
          pub struct {struct_ident} {{\n{fields}}}\n\n\
          #[orca_tool(id = \"{id}\", domain = \"{flavor}\", verb = \"{verb}\", cli = \"skip\"{role}{data_mutation}, description = {description:?})]\n\
          async fn surface_{verb}(args: {struct_ident}, _ctx: &ToolCtx) -> anyhow::Result<{ret}> {{\n    \

@@ -476,9 +476,7 @@ fn emit_one(op: &Op, qualifier: &str, plugin_name: &str, markers: Markers) -> St
     let id = derive_support::derived_tool_id(&format!("{plugin_name}.{module}"));
 
     format!(
-        "#[derive(Serialize, Deserialize, JsonSchema)]\n\
-         #[serde(crate = \"::plugin_toolkit::serde\")]\n\
-         #[schemars(crate = \"::plugin_toolkit::schemars\")]\n\
+        "#[::plugin_toolkit::prelude::orca_struct(verbatim, no_clone, no_debug, crate = ::plugin_toolkit)]\n\
          pub struct {args_ident} {{\n{fields}}}\n\n\
          #[orca_tool(id = \"{id}\", domain = \"{plugin_name}\", verb = \"{module}\", cli = \"skip\"{role}{data_mutation}, description = {description:?})]\n\
          async fn surface_{module}(args: {args_ident}, _ctx: &ToolCtx) -> Result<{mod_path}::ResponseData> {{\n    \
@@ -784,6 +782,10 @@ mod tests {
         assert!(!out.contains("role ="));
         assert!(out.contains("crate::generated::v1::array_status::Variables;"));
         assert!(out.contains("Auto-generated from the `ArrayStatus` GraphQL query"));
+        assert!(out.starts_with(
+            "#[::plugin_toolkit::prelude::orca_struct(verbatim, no_clone, no_debug, crate = ::plugin_toolkit)]\npub struct SurfaceArgsArrayStatus {"
+        ));
+        assert!(!out.contains("#[derive("));
     }
 
     #[test]
