@@ -78,7 +78,7 @@ pub(crate) fn record(tool: &str, args: &Value, ctx: &ToolCtx, result: Value) -> 
     let verb_risk = VerbMeta::lookup(tool).map_or(Risk::Medium, |m| m.risk);
     plan.risk = plan.risk.max(verb_risk);
     plan.confirmation = confirmation_for(&plan, args, ctx);
-    let mut replay = args.clone();
+    let mut replay = plan.replay.take().map_or_else(|| args.clone(), |r| r.0);
     if let Some(obj) = replay.as_object_mut() {
         obj.remove(DRY_RUN_FIELD);
     }
@@ -306,6 +306,22 @@ mod tests {
             },
         ));
         id
+    }
+
+    #[test]
+    fn a_pinned_plan_records_its_replay_args_instead_of_the_call() {
+        let pinned = ExecutionPlan::generic("planstore.gizmo.prune", json!({}).into())
+            .replaying(json!({ "items": ["a"], "dryRun": true }).into());
+        let out = record(
+            "planstore.gizmo.prune",
+            &json!({ "dryRun": true }),
+            &ctx_for("rec-pin"),
+            serde_json::to_value(pinned).expect("plan"),
+        );
+        assert!(out.get("replay").is_none(), "{out}");
+        let id: Id = serde_json::from_value(out["planId"].clone()).expect("planId");
+        let recorded = plans().remove(&id).expect("recorded");
+        assert_eq!(recorded.args, json!({ "items": ["a"] }));
     }
 
     #[test]

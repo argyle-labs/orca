@@ -1059,7 +1059,7 @@ pub struct PluginCreateArgs {
 pub enum PluginCreateOutput {
     Install(PluginInstallOutput),
     Invoke(PluginInvokeOutput),
-    Plan(contract::plan::ExecutionPlan),
+    Plan(Box<contract::plan::ExecutionPlan>),
 }
 
 #[orca_tool(
@@ -1073,9 +1073,9 @@ async fn plugin_create(args: PluginCreateArgs, ctx: &ToolCtx) -> Result<PluginCr
     match args.action {
         PluginCreateAction::Install if !args.execute => {
             let inputs = serde_json::to_value(&args)?;
-            Ok(PluginCreateOutput::Plan(
+            Ok(PluginCreateOutput::Plan(Box::new(
                 contract::plan::ExecutionPlan::generic("plugin.create", inputs.into()),
-            ))
+            )))
         }
         PluginCreateAction::Install => {
             let install = PluginInstallArgs {
