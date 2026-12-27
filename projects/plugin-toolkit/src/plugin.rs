@@ -48,6 +48,25 @@ fn is_namespace_prefix(prefix: &str) -> bool {
     })
 }
 
+#[macro_export]
+macro_rules! plugin_version {
+    () => {
+        $crate::plugin::release_version(
+            option_env!("ORCA_RELEASE_VERSION"),
+            env!("CARGO_PKG_VERSION"),
+        )
+    };
+}
+
+#[must_use]
+pub fn release_version(pinned: Option<&'static str>, fallback: &'static str) -> &'static str {
+    pinned
+        .map(str::trim)
+        .map(|v| v.strip_prefix('v').unwrap_or(v))
+        .filter(|v| !v.is_empty())
+        .unwrap_or(fallback)
+}
+
 impl Plugin {
     pub fn named(name: impl Into<String>) -> Self {
         Self {
@@ -742,7 +761,7 @@ impl Plugin {
         };
         Ok(PluginSpec {
             name: self.name,
-            version: option_env!("ORCA_RELEASE_VERSION").map_or(self.version, str::to_owned),
+            version: self.version,
             prefixes,
             backends_json: crate::backend_def::backends_json(&with_tool_calls(
                 self.defs,
@@ -998,6 +1017,14 @@ mod tests {
             spec.prefixes,
             ["sonarr.", "media.sonarr.", "home_assistant.", "pocket-id."]
         );
+    }
+
+    #[test]
+    fn the_release_version_is_normalized_and_falls_back_to_the_package() {
+        assert_eq!(release_version(Some(" v1.2.3 "), "0.0.0"), "1.2.3");
+        assert_eq!(release_version(Some("1.2.3-rc.1"), "0.0.0"), "1.2.3-rc.1");
+        assert_eq!(release_version(Some("  "), "0.0.0"), "0.0.0");
+        assert_eq!(release_version(None, "0.0.0"), "0.0.0");
     }
 
     #[test]

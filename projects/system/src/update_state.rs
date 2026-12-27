@@ -203,7 +203,18 @@ pub fn is_newer_full(a: &str, b: &str) -> bool {
 }
 
 #[must_use]
+pub fn is_dev_build(version: &str) -> bool {
+    version
+        .trim()
+        .trim_start_matches('v')
+        .starts_with("0.0.0-dev")
+}
+
+#[must_use]
 pub fn is_update_available(current: &str, latest: &str) -> bool {
+    if is_dev_build(current) {
+        return false;
+    }
     fn strip_dev(v: &str) -> &str {
         let v = v.strip_suffix(".dirty").unwrap_or(v);
         v.split_once("-dev+").map_or(v, |(base, _)| base)
@@ -383,6 +394,15 @@ mod tests {
         assert!(!is_update_available("0.0.14-dev+g9409864.dirty", "v0.0.14"));
         assert!(!is_update_available("0.0.14-dev+local", "v0.0.14"));
         assert!(!is_update_available("0.0.14-dev+g9409864", "0.0.14"));
+    }
+
+    #[test]
+    fn a_dev_build_is_never_behind_a_release() {
+        assert!(is_dev_build("0.0.0-dev+gci"));
+        assert!(is_dev_build("v0.0.0-dev"));
+        assert!(!is_dev_build("0.0.14-dev+local"));
+        assert!(!is_update_available("0.0.0-dev+local", "v0.2.12"));
+        assert!(!is_update_available("0.0.0-dev", "0.0.1"));
     }
 
     #[test]

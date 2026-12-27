@@ -57,9 +57,10 @@ fn watch_git_head(repo: &Path) {
 }
 
 fn pinned_release_version() -> Option<String> {
-    option_env!("ORCA_RELEASE_VERSION")
-        .filter(|v| !v.trim().is_empty())
-        .map(|v| v.trim().trim_start_matches('v').to_owned())
+    let raw = std::env::var("ORCA_RELEASE_VERSION").ok()?;
+    let v = raw.trim();
+    let v = v.strip_prefix('v').unwrap_or(v);
+    (!v.is_empty()).then(|| v.to_owned())
 }
 
 fn head_commit(repo: &Path) -> Option<String> {
