@@ -5339,6 +5339,7 @@ dependencies = [
  "futures-io",
  "futures-sink",
  "futures-util",
+ "getrandom 0.3.4",
  "getrandom 0.4.4",
  "hashbrown 0.17.2",
  "hyper",
@@ -5383,6 +5384,7 @@ dependencies = [
  "strum 0.28.0",
  "subtle",
  "syn 2.0.119",
+ "syn 3.0.10",
  "sync_wrapper",
  "tempfile",
  "time",
@@ -5402,6 +5404,7 @@ dependencies = [
  "uuid",
  "winnow 1.0.5",
  "yoke 0.8.3",
+ "zbus_utils",
  "zerocopy",
  "zerofrom",
  "zeroize",
@@ -7677,7 +7680,6 @@ dependencies = [
  "signal-hook-registry",
  "socket2",
  "tokio-macros",
- "tracing",
  "windows-sys 0.61.2",
 ]
 
