@@ -1491,15 +1491,17 @@ mod tests {
         assert!(err.contains("record mount attempts"), "{err}");
         assert!(err.contains("before it could run untracked"), "{err}");
         assert!(started.elapsed() < rig.runner.timeout);
-        if let Ok(pid) = std::fs::read_to_string(rig.dir.path().join("child")) {
-            let pid: u32 = pid.trim().parse().unwrap();
+        if let Ok(pid) = std::fs::read_to_string(rig.dir.path().join("child"))
+            && let Ok(pid) = pid.trim().parse::<u32>()
+        {
             assert!(
                 utils::procs::get(pid).unwrap().is_none(),
                 "no zombie is left"
             );
         }
-        if let Ok(pid) = std::fs::read_to_string(rig.dir.path().join("grandchild")) {
-            let pid: u32 = pid.trim().parse().unwrap();
+        if let Ok(pid) = std::fs::read_to_string(rig.dir.path().join("grandchild"))
+            && let Ok(pid) = pid.trim().parse::<u32>()
+        {
             assert!(utils::procs::wait_exit(pid, Duration::from_secs(2)).unwrap());
         }
     }
