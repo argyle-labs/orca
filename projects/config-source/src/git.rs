@@ -108,7 +108,6 @@ fn exhausted(stderr: &str) -> bool {
 }
 
 #[must_use]
-#[must_use]
 pub fn without_userinfo(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
