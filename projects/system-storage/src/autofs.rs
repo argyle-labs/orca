@@ -84,12 +84,9 @@ pub enum PrivilegedOp {
         actions: Vec<crate::log_guard::LogAction>,
     },
     RunnerConfigWrite {
-        contents: String,
-        mode: u32,
+        edits: Vec<crate::ci_runner_env::EnvEdit>,
     },
-    RunnerRestart {
-        service: String,
-    },
+    RunnerRestart,
 }
 
 #[derive::orca_struct(no_schema, default, verbatim)]
@@ -402,7 +399,7 @@ async fn apply_op(op: PrivilegedOp) -> ApplyOutcome {
         | PrivilegedOp::LogSurvey { .. }
         | PrivilegedOp::LogRepair { .. }
         | PrivilegedOp::RunnerConfigWrite { .. }
-        | PrivilegedOp::RunnerRestart { .. }) => {
+        | PrivilegedOp::RunnerRestart) => {
             let r = run_privileged(&op).await;
             ApplyOutcome {
                 changed: r.changed,
@@ -512,12 +509,10 @@ pub async fn execute_privileged(op: PrivilegedOp) -> PrivilegedResult {
             log_repair: crate::log_guard_root::execute_privileged(actions).await,
             ..PrivilegedResult::default()
         },
-        PrivilegedOp::RunnerConfigWrite { contents, mode } => {
-            crate::ci_runner_env::write_root_config(&contents, mode)
+        PrivilegedOp::RunnerConfigWrite { edits } => {
+            crate::ci_runner_env::write_root_config(&edits)
         }
-        PrivilegedOp::RunnerRestart { service } => {
-            crate::ci_runner_env::restart_root_service(&service)
-        }
+        PrivilegedOp::RunnerRestart => crate::ci_runner_env::restart_root_service(),
     }
 }
 
@@ -1101,7 +1096,7 @@ mod tests {
             | PrivilegedOp::LogSurvey { .. }
             | PrivilegedOp::LogRepair { .. }
             | PrivilegedOp::RunnerConfigWrite { .. }
-            | PrivilegedOp::RunnerRestart { .. }) => panic!("expected Apply, got {other:?}"),
+            | PrivilegedOp::RunnerRestart) => panic!("expected Apply, got {other:?}"),
         }
     }
 

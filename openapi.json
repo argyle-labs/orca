@@ -4267,30 +4267,39 @@
         "type": "object"
       },
       "EnvChange": {
-        "description": "One key that changes in `runner.envs`.",
+        "description": "One key that changes in `runner.envs`. Values are never reported.",
         "properties": {
-          "after": {
-            "description": "Value after; absent when the key is removed.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "before": {
-            "description": "Value before; absent when the key is new.",
-            "type": [
-              "string",
-              "null"
-            ]
+          "change": {
+            "$ref": "#/components/schemas/EnvChangeKind"
           },
           "key": {
             "type": "string"
           }
         },
         "required": [
-          "key"
+          "key",
+          "change"
         ],
         "type": "object"
+      },
+      "EnvChangeKind": {
+        "oneOf": [
+          {
+            "const": "set",
+            "description": "The key is new.",
+            "type": "string"
+          },
+          {
+            "const": "changed",
+            "description": "The key's value changes.",
+            "type": "string"
+          },
+          {
+            "const": "unset",
+            "description": "The key is removed.",
+            "type": "string"
+          }
+        ]
       },
       "ErrorKind": {
         "description": "Stable classification of a failure mode. Drives HTTP status / CLI exit code / MCP error envelope. ADD new variants here — do NOT introduce parallel taxonomies elsewhere.",
@@ -25596,7 +25605,7 @@
     },
     "/api/v1/ci.runner.env.set": {
       "post": {
-        "description": "Set or remove keys in this system's act_runner `runner.envs`, then restart the runner so jobs see them. The config is edited as text, so comments and ordering survive, and written atomically with its existing mode; a root-owned config is written through orca's privileged helper. The restart happens only once the forge plugin reports the runner idle, waiting up to `idleTimeoutSecs`; a busy, offline or unknown runner is left with the restart pending. The service is the OpenRC service, systemd unit or launchd agent whose definition references the runner's config directory. `dryRun` returns the plan and changes nothing.",
+        "description": "Set or remove allowlisted keys (`CI_TARGET_CACHE_*`, `SCCACHE_*`, `CARGO_TERM_*`, `CARGO_INCREMENTAL`, `RUST_BACKTRACE`, `RUST_LOG`; never a key naming a token, secret, key, password or credential) in this system's act_runner `runner.envs`, then restart the runner so jobs see them. The config is edited as text, so comments and ordering survive, and written atomically with its existing mode; a root-owned config is edited by orca's privileged helper, which takes only the key changes and refuses any edit outside `runner.envs` or a group/world-writable or setuid file. Values are never reported. The restart happens only once the forge plugin, asked through the endpoint whose address matches the runner's registration, reports the runner idle, waiting up to `idleTimeoutSecs`; a busy, offline or unknown runner is left with the restart pending. The service is the OpenRC service, systemd unit or launchd agent whose definition references the runner's config directory. `dryRun` returns the plan and changes nothing.",
         "operationId": "ciRunnerEnvSet",
         "parameters": [
           {
@@ -25617,7 +25626,7 @@
                 "properties": {
                   "endpoint": {
                     "default": null,
-                    "description": "Forge endpoint the runner is registered with, as the forge plugin names it (`orca gitea list`). Without it the forge cannot be asked whether the runner is idle, so the restart is left pending.",
+                    "description": "Forge endpoint the runner is registered with, as the forge plugin names it (`orca gitea list`). Its address must match the runner's registration. Without it the forge cannot be asked whether the runner is idle, so the restart is left pending.",
                     "type": [
                       "string",
                       "null"
@@ -25638,14 +25647,6 @@
                     "minimum": 0,
                     "type": [
                       "integer",
-                      "null"
-                    ]
-                  },
-                  "service": {
-                    "default": null,
-                    "description": "Service to restart: the OpenRC service, systemd unit or launchd label. Defaults to the one whose definition references the runner's config directory.",
-                    "type": [
-                      "string",
                       "null"
                     ]
                   },

@@ -16,6 +16,10 @@ pub struct RunnerStatusRequest {
     pub endpoint: String,
     #[orca(description = "Id the forge assigned the runner at registration.")]
     pub runner_id: i64,
+    #[orca(
+        description = "Forge address the runner registered against. The forge plugin refuses when the endpoint does not serve it."
+    )]
+    pub address: String,
 }
 
 #[derive::orca_struct(
@@ -168,7 +172,7 @@ mod tests {
         let reply = dispatch_op(
             &Busy("rh-status-wire"),
             RUNNER_STATUS_OP,
-            serde_json::json!({ "endpoint": "forge", "runnerId": 7 }),
+            serde_json::json!({ "endpoint": "forge", "runnerId": 7, "address": "https://forge.example" }),
         )
         .await
         .unwrap();
