@@ -191,7 +191,7 @@ mod tests {
     struct FakeArr;
 
     impl AppLogProvider for FakeArr {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "app-logs-test"
         }
         fn sources(&self) -> BoxFuture<'_, Result<Vec<AppLogSource>>> {
