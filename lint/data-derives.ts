@@ -9,12 +9,40 @@ const SERDE_TRAITS = new Set(["Serialize", "Deserialize"]);
 const RENAMED_IMPORT = /\b(Serialize|Deserialize)\s+as\s+([A-Za-z_]\w*)/g;
 const DERIVE_LIST = /\bderive\s*\(([^()]*)\)/g;
 const ORCA_STRUCT = /^\s*(?:::)?(?:\w+\s*::\s*)*orca_struct\b/;
+const TOKEN_MACRO = /\b(?:quote|quote_spanned|parse_quote)\s*!\s*[({[]/g;
+const CLOSER: Record<string, string> = { "(": ")", "{": "}", "[": "]" };
 const MACRO_IMPLEMENTATION = /^projects\/derive(?:-support|-resource|-tool)?\/src\/[^/]+\.rs$/;
 
 function serdeAliases(code: string): Set<string> {
   const aliases = new Set(SERDE_TRAITS);
   for (const match of code.matchAll(RENAMED_IMPORT)) aliases.add(capture(match, 2));
   return aliases;
+}
+
+function withoutTokenMacroBodies(code: string): string {
+  let out = "";
+  let from = 0;
+  for (const match of code.matchAll(TOKEN_MACRO)) {
+    const open = match.index + match[0].length - 1;
+    if (open < from) continue;
+    const opener = code[open] ?? "";
+    const closer = CLOSER[opener] ?? "";
+    let depth = 0;
+    let end = code.length;
+    for (let i = open; i < code.length; i += 1) {
+      if (code[i] === opener) depth += 1;
+      else if (code[i] === closer) {
+        depth -= 1;
+        if (depth === 0) {
+          end = i;
+          break;
+        }
+      }
+    }
+    out += code.slice(from, open + 1) + code.slice(open + 1, end).replace(/[^\n]/g, " ");
+    from = end;
+  }
+  return out + code.slice(from);
 }
 
 function attributeEnd(code: string, open: number): number {
@@ -72,7 +100,7 @@ function derivesSerde(bodies: string[], aliases: Set<string>): boolean {
 }
 
 export function handWrittenDataDeriveLines(source: string): number[] {
-  const code = rustCode(source);
+  const code = withoutTokenMacroBodies(rustCode(source));
   const aliases = serdeAliases(code);
   return outerAttributeBlocks(code)
     .filter((block) => !block.bodies.some((body) => ORCA_STRUCT.test(body)) && derivesSerde(block.bodies, aliases))

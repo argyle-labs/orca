@@ -4,6 +4,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use graphql_parser::query::{Definition, OperationDefinition};
+use quote::ToTokens as _;
 
 use crate::surface::common::{
     GENERATED_HEADER, Marker, Markers, ToolPolicy, derive_list, has_serde_crate_attr,
@@ -361,26 +362,45 @@ fn anchor_module(items: &mut [syn::Item]) -> usize {
         } else {
             continue;
         };
-        let derives = derive_list(attrs);
-        let has = |name: &str| derives.iter().any(|d| d == name);
-        if !has("JsonSchema") {
-            push_jsonschema_anchor(attrs);
-        }
         if has_serde_crate_attr(attrs) {
-            if !has("Serialize") {
-                attrs.push(syn::parse_quote!(
-                    #[derive(::plugin_toolkit::serde::Serialize)]
-                ));
-            }
-            if !has("Deserialize") {
-                attrs.push(syn::parse_quote!(
-                    #[derive(::plugin_toolkit::serde::Deserialize)]
-                ));
-            }
+            on_orca_struct(attrs);
+        } else if !derive_list(attrs).iter().any(|d| d == "JsonSchema") {
+            push_jsonschema_anchor(attrs);
         }
         n += 1;
     }
     n
+}
+
+const ORCA_STRUCT_DERIVES: [&str; 3] = ["Serialize", "Deserialize", "JsonSchema"];
+
+fn on_orca_struct(attrs: &mut Vec<syn::Attribute>) {
+    attrs.retain(|a| !a.path().is_ident("serde") || !has_serde_crate_attr(std::slice::from_ref(a)));
+    attrs.retain(|a| {
+        !a.path().is_ident("schemars") || !a.to_token_stream().to_string().contains("crate")
+    });
+    for a in attrs.iter_mut().filter(|a| a.path().is_ident("derive")) {
+        let Ok(paths) = a.parse_args_with(
+            syn::punctuated::Punctuated::<syn::Path, syn::Token![,]>::parse_terminated,
+        ) else {
+            continue;
+        };
+        let kept = paths.into_iter().filter(|p| {
+            p.segments
+                .last()
+                .is_none_or(|s| !ORCA_STRUCT_DERIVES.contains(&s.ident.to_string().as_str()))
+        });
+        *a = syn::parse_quote!(#[derive( #( #kept ),* )]);
+    }
+    attrs.retain(|a| {
+        !a.path().is_ident("derive") || a.meta.require_list().is_ok_and(|l| !l.tokens.is_empty())
+    });
+    attrs.insert(
+        0,
+        syn::parse_quote!(
+            #[::plugin_toolkit::prelude::orca_struct(verbatim, no_clone, no_debug, crate = ::plugin_toolkit)]
+        ),
+    );
 }
 
 fn emit_surface(
@@ -712,7 +732,7 @@ mod tests {
     }
 
     #[test]
-    fn anchor_module_adds_missing_derives() {
+    fn anchor_module_puts_serde_types_on_orca_struct() {
         let mut its = items(
             "#[derive(::plugin_toolkit::serde::Serialize)]\n#[serde(crate = \"x\")]\npub struct V { pub a: String }",
         );
@@ -722,10 +742,15 @@ mod tests {
             panic!("expected a struct");
         };
         let attrs = &first.attrs;
-        let derives = derive_list(attrs);
-        assert!(derives.iter().any(|d| d == "JsonSchema"));
-        assert!(derives.iter().any(|d| d == "Deserialize"));
-        assert!(derives.iter().any(|d| d == "Serialize"));
+        let first_attr = attrs.first().map(|a| a.to_token_stream().to_string());
+        assert_eq!(
+            first_attr.as_deref(),
+            Some(
+                "# [:: plugin_toolkit :: prelude :: orca_struct (verbatim , no_clone , no_debug , crate = :: plugin_toolkit)]"
+            )
+        );
+        assert!(derive_list(attrs).is_empty());
+        assert!(!has_serde_crate_attr(attrs));
 
         let mut hand = items("pub enum E { A, B }");
         anchor_module(&mut hand);
