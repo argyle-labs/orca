@@ -2012,6 +2012,62 @@
         ],
         "type": "object"
       },
+      "CleanupClass": {
+        "enum": [
+          "rust-targets",
+          "ci-cache",
+          "sccache",
+          "go-cache",
+          "package-caches",
+          "worktrees"
+        ],
+        "type": "string"
+      },
+      "CleanupItem": {
+        "properties": {
+          "bytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "class": {
+            "$ref": "#/components/schemas/CleanupClass"
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "freedBytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/CleanupOutcome"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "class",
+          "path",
+          "bytes",
+          "outcome",
+          "freedBytes"
+        ],
+        "type": "object"
+      },
+      "CleanupOutcome": {
+        "enum": [
+          "removed",
+          "skipped",
+          "failed"
+        ],
+        "type": "string"
+      },
       "ClockTime": {
         "description": "A time of day in UTC, 24-hour `HH:MM`.",
         "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
@@ -3618,6 +3674,26 @@
         ],
         "type": "object"
       },
+      "DiskCleanupReport": {
+        "properties": {
+          "freedBytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CleanupItem"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items",
+          "freedBytes"
+        ],
+        "type": "object"
+      },
       "DiskGroup": {
         "additionalProperties": false,
         "properties": {
@@ -3635,6 +3711,104 @@
           "system",
           "disks"
         ],
+        "type": "object"
+      },
+      "DiskGuardConfig": {
+        "properties": {
+          "autoCleanup": {
+            "description": "Apply the safe cleanup classes on its own when a volume turns critical. Default false: the cleanup is offered and an operator approves it.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "ciCache": {
+            "description": "CI slot cache root. Default `~/Library/Caches/orca-ci` on macOS, `~/.cache/orca-ci` elsewhere.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ciCacheBudgetGb": {
+            "description": "Size budget of the CI slot cache in GB; slots beyond it go oldest first. Default 40.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "critFreeGb": {
+            "description": "Critical when a volume has less than this many GB free. Default 10.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "critFreePct": {
+            "description": "Critical when a volume has less than this percent free. Default 5.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "devRoots": {
+            "description": "Directories searched for Rust `target/` dirs and git worktrees. Default `~/code`. Each must lie strictly inside the home directory.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "idleDays": {
+            "description": "A `target/` build untouched this many days is removable. Default 7.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "sccacheBudgetGb": {
+            "description": "sccache is trimmed oldest first down to this many GB. Default 20.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "sccacheDir": {
+            "description": "sccache directory. Default sccache's own per-OS location.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "warnFreeGb": {
+            "description": "Warn when a volume has less than this many GB free. Default 30.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "warnFreePct": {
+            "description": "Warn when a volume has less than this percent free. Default 15.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "DiskHealth": {
@@ -3673,6 +3847,15 @@
       "DiskPressure": {
         "description": "The fullest volume on a system.",
         "properties": {
+          "avail_gb": {
+            "description": "Free space on that volume, whole GB.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "path": {
             "description": "Mount point of the fullest volume.",
             "type": "string"
@@ -3695,7 +3878,7 @@
         "type": "object"
       },
       "DiskTone": {
-        "description": "Disk pressure tone: `ok` below warn, `warn` at or above warn, `critical` at or above crit.",
+        "description": "Disk pressure tone: `ok` above the warn free-space floor, `warn` below it, `critical` below the critical floor.",
         "enum": [
           "ok",
           "warn",
@@ -16630,7 +16813,7 @@
                 "type": "null"
               }
             ],
-            "description": "Fullest local volume with its tone under this system's own `disk.alert.warn_pct`/`disk.alert.crit_pct` thresholds."
+            "description": "Fullest local volume with its tone under this system's own `disk.guard` free-space thresholds."
           },
           "display_name": {
             "description": "Operator-visible host name (from the `display_name` addressing channel, falling back to OS `hostname`).",
@@ -27809,6 +27992,339 @@
         "x-orca-mutates": false,
         "x-orca-risk": "low",
         "x-orca-role": "read",
+        "x-orca-second-factor": false,
+        "x-orca-sensitive": false
+      }
+    },
+    "/api/v1/disk.cleanup": {
+      "post": {
+        "description": "Free disk space on this system from rebuildable data only: Rust `target/` output under the dev roots idle for `idleDays` (skipping any a cargo/rustc process uses, whose cargo lock is held, or whose checkout has uncommitted changes), CI slots beyond the cache budget oldest first, sccache trimmed oldest first to its budget, the Go build cache, npm's cache and unreferenced pnpm packages, and git worktrees under the dev roots that are clean and whose branch is merged. Never touches VM disks, user data or anything outside the configured roots, and refuses to run as root. `dryRun` lists exactly what would be removed and how much it frees; `plan.apply` runs that plan.",
+        "operationId": "diskCleanup",
+        "parameters": [
+          {
+            "description": "Describe the change without applying it. Omitted or false applies the change; only `true` and `false` are accepted. Equivalent to `dryRun` in the body; the two must agree when both are given.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "classes": {
+                    "description": "Which classes to clean; repeatable. Empty means every class: `rust-targets`, `ci-cache`, `sccache`, `go-cache`, `package-caches`, `worktrees`.",
+                    "items": {
+                      "$ref": "#/components/schemas/CleanupClass"
+                    },
+                    "type": "array"
+                  }
+                },
+                "title": "DiskCleanupArgs",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ExecutionPlan"
+                    },
+                    {
+                      "$ref": "#/components/schemas/DiskCleanupReport"
+                    }
+                  ],
+                  "title": "DiskCleanupOutput"
+                }
+              }
+            },
+            "description": "Tool result"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Unknown tool"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Tool execution failed"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "The call failed; `kind` sets the status"
+          }
+        },
+        "summary": "disk.cleanup",
+        "tags": [
+          "disk"
+        ],
+        "x-codeSamples": [
+          {
+            "label": "CLI",
+            "lang": "shell",
+            "source": "orca disk cleanup '<args-json>'"
+          },
+          {
+            "label": "MCP",
+            "lang": "json",
+            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"disk_cleanup\",\n    \"arguments\": {}\n  }\n}"
+          }
+        ],
+        "x-orca-dry-run": "report",
+        "x-orca-local-only": false,
+        "x-orca-mutates": true,
+        "x-orca-risk": "medium",
+        "x-orca-role": "admin",
+        "x-orca-second-factor": false,
+        "x-orca-sensitive": false
+      }
+    },
+    "/api/v1/disk.guard.config.upsert": {
+      "post": {
+        "description": "Replace the low-disk monitor and cleanup config at one scope: free-space thresholds, the dev roots searched for build output and worktrees, cache locations and budgets, and whether the safe cleanup classes may run on their own at critical level.",
+        "operationId": "diskGuardConfigUpsert",
+        "parameters": [
+          {
+            "description": "Describe the change without applying it. Omitted or false applies the change; only `true` and `false` are accepted. Equivalent to `dryRun` in the body; the two must agree when both are given.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "autoCleanup": {
+                    "description": "Apply the safe cleanup classes on its own when a volume turns critical. Default false: the cleanup is offered and an operator approves it.",
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  },
+                  "ciCache": {
+                    "description": "CI slot cache root. Default `~/Library/Caches/orca-ci` on macOS, `~/.cache/orca-ci` elsewhere.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "ciCacheBudgetGb": {
+                    "description": "Size budget of the CI slot cache in GB; slots beyond it go oldest first. Default 40.",
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "critFreeGb": {
+                    "description": "Critical when a volume has less than this many GB free. Default 10.",
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "critFreePct": {
+                    "description": "Critical when a volume has less than this percent free. Default 5.",
+                    "format": "uint8",
+                    "maximum": 255,
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "devRoots": {
+                    "description": "Directories searched for Rust `target/` dirs and git worktrees. Default `~/code`. Each must lie strictly inside the home directory.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "idleDays": {
+                    "description": "A `target/` build untouched this many days is removable. Default 7.",
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "sccacheBudgetGb": {
+                    "description": "sccache is trimmed oldest first down to this many GB. Default 20.",
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "sccacheDir": {
+                    "description": "sccache directory. Default sccache's own per-OS location.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "scope": {
+                    "description": "`fleet`, `class:<name>` or `member:<id>`; the most specific scope's row applies whole. Defaults to this member.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "warnFreeGb": {
+                    "description": "Warn when a volume has less than this many GB free. Default 30.",
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "warnFreePct": {
+                    "description": "Warn when a volume has less than this percent free. Default 15.",
+                    "format": "uint8",
+                    "maximum": 255,
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  }
+                },
+                "title": "DiskGuardConfigUpsertArgs",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "properties": {
+                        "config": {
+                          "$ref": "#/components/schemas/DiskGuardConfig"
+                        },
+                        "scope": {
+                          "type": "string"
+                        },
+                        "warning": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "scope",
+                        "config"
+                      ],
+                      "title": "DiskGuardConfigUpsertOutput",
+                      "type": "object"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExecutionPlan"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Tool result"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Unknown tool"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Tool execution failed"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "The call failed; `kind` sets the status"
+          }
+        },
+        "summary": "disk.guard.config.upsert",
+        "tags": [
+          "disk.guard"
+        ],
+        "x-codeSamples": [
+          {
+            "label": "CLI",
+            "lang": "shell",
+            "source": "orca disk guard config upsert '<args-json>'"
+          },
+          {
+            "label": "MCP",
+            "lang": "json",
+            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"disk_guard_config_upsert\",\n    \"arguments\": {}\n  }\n}"
+          }
+        ],
+        "x-orca-dry-run": "plan",
+        "x-orca-local-only": false,
+        "x-orca-mutates": true,
+        "x-orca-risk": "medium",
+        "x-orca-role": "admin",
         "x-orca-second-factor": false,
         "x-orca-sensitive": false
       }
@@ -57322,6 +57838,12 @@
       "name": "deploy"
     },
     {
+      "name": "disk"
+    },
+    {
+      "name": "disk.guard"
+    },
+    {
       "name": "files"
     },
     {
@@ -57591,6 +58113,13 @@
       "name": "Deploy",
       "tags": [
         "deploy"
+      ]
+    },
+    {
+      "name": "Disk",
+      "tags": [
+        "disk",
+        "disk.guard"
       ]
     },
     {

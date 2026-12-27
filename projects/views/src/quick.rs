@@ -184,7 +184,7 @@ fn is_web_url(url: &str) -> bool {
     url.starts_with("https://") || url.starts_with("http://")
 }
 
-fn attention_section(inputs: &QuickInputs) -> QuickSection {
+fn attention_section(ctx: &ToolCtx, inputs: &QuickInputs) -> QuickSection {
     let mut items: Vec<QuickItem> = inputs
         .waiting
         .iter()
@@ -205,6 +205,19 @@ fn attention_section(inputs: &QuickInputs) -> QuickSection {
             }
         })
         .collect();
+    items.extend(inputs.members.iter().filter_map(|m| {
+        let concern = crate::storage::disk_finding(m)?;
+        let (disk, _) = crate::storage::low_disk(m)?;
+        Some(QuickItem {
+            offers: crate::build::remediation(&concern, ctx).actions,
+            key: ItemKey::of(&["attention", "disk", &m.id]),
+            label: crate::storage::low_disk_label(m, disk),
+            subtitle: format!("{}% of {} used", disk.used_pct, disk.path),
+            icon: QuickIcon::Attention,
+            status: concern.health,
+            badge: None,
+        })
+    }));
     if let Some(commit) = &inputs.held {
         let key = ItemKey::of(&["attention", "config-held"]);
         items.push(QuickItem {
@@ -532,7 +545,7 @@ pub(crate) fn quick(
     let admin = is_admin(ctx);
     let mut sections = Vec::new();
     if admin && let Some(i) = inputs {
-        sections.push(attention_section(i));
+        sections.push(attention_section(ctx, i));
         sections.push(systems_section(ctx, i, https_port));
     }
     sections.push(apps_section(apps));
@@ -659,12 +672,34 @@ mod tests {
     }
 
     #[test]
+    fn a_low_disk_member_needs_attention_with_a_free_up_space_offer() {
+        let mut m = members();
+        m[0].disk = Some(system::host::DiskPressure {
+            path: "/System/Volumes/Data".into(),
+            used_pct: 96,
+            tone: system::host::DiskTone::Warn,
+            avail_gb: Some(34),
+        });
+        let inputs = QuickInputs {
+            members: m,
+            ..QuickInputs::default()
+        };
+        let section = attention_section(&tool_registry::test_ctx(), &inputs);
+        assert_eq!(section.items.len(), 1);
+        let item = &section.items[0];
+        assert_eq!(item.label, "Disk low on frigg: 34 GB free");
+        assert_eq!(item.status, HealthLevel::Warn);
+        assert_eq!(item.offers.len(), 1);
+        assert_eq!(item.offers[0].label, txt(crate::storage::FREE_UP_SPACE));
+    }
+
+    #[test]
     fn attention_counts_every_waiting_item_and_warns() {
         let inputs = QuickInputs {
             held: Some("abcdef0123".to_owned()),
             ..QuickInputs::default()
         };
-        let section = attention_section(&inputs);
+        let section = attention_section(&tool_registry::test_ctx(), &inputs);
         assert_eq!(section.items.len(), 1);
         assert_eq!(section.items[0].status, HealthLevel::Warn);
         assert!(matches!(
