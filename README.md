@@ -11,7 +11,7 @@
 
 [![CI](https://github.com/argyle-labs/orca/actions/workflows/ci.yml/badge.svg)](https://github.com/argyle-labs/orca/actions/workflows/ci.yml)
 [![Stable](https://img.shields.io/github/v/release/argyle-labs/orca?sort=semver&display_name=tag&label=stable&color=blue)](https://github.com/argyle-labs/orca/releases/latest)
-[![RC](https://img.shields.io/github/v/release/argyle-labs/orca?include_prereleases&sort=semver&display_name=tag&label=rc&color=orange)](https://github.com/argyle-labs/orca/releases)
+[![Beta](https://img.shields.io/github/v/release/argyle-labs/orca?include_prereleases&sort=semver&display_name=tag&label=beta&color=orange)](https://github.com/argyle-labs/orca/releases)
 [![Coverage](https://img.shields.io/badge/coverage-%E2%89%A572%25%20%E2%86%92%20100%25-blue)](docs/coverage-baseline.md)
 ![Rust](https://img.shields.io/badge/rust-stable-orange?logo=rust)
 
@@ -69,7 +69,7 @@ env vars):
 ```sh
 # Pin a version / channel
 sh install.sh --version v0.0.4
-sh install.sh --rc                      # newest release of either kind (beta channel)
+sh install.sh --prerelease              # newest release of either kind (beta channel)
 
 # Choose target / location
 sh install.sh --target x86_64-unknown-linux-musl
@@ -81,7 +81,7 @@ sh install.sh --dev-setup
 
 Run as `root` and it auto-provisions a least-privileged `orca` service user and
 enables the user-systemd session (pass `--admin-pubkey "<ssh key>"`). The
-channel marker (`stable` / `rc`) is written to `~/.orca/channel` and drives
+channel marker (`stable` / `beta`) is written to `~/.orca/channel` and drives
 `orca update`.
 
 The daemon itself never runs as root. On Linux, root work goes through a scoped

@@ -44,7 +44,7 @@ verified against [`scripts/install.sh`](../scripts/install.sh):
 | `--version <tag>` | `ORCA_VERSION` | Install a specific tag (default: latest stable). |
 | `--target <triple>` | `ORCA_TARGET` | Override target triple (default: auto-detect). |
 | `--dir <path>` | `ORCA_INSTALL_DIR` | Install directory (default: `~/.local/bin`). |
-| `--rc`, `--prerelease` | `ORCA_PRERELEASE=1` | Install the newest release of either kind; pins channel `beta`. |
+| `--prerelease` | `ORCA_PRERELEASE=1` | Install the newest release of either kind; pins channel `beta`. |
 | `--from-file <path>` | `ORCA_FROM_FILE` | Skip the GitHub fetch; install this local binary (push mode). |
 | `--skip-sha` | `ORCA_SKIP_SHA=1` | Skip sha256 verification (push mode with pre-verified bytes). |
 | `--admin-pubkey <key>` | `ORCA_ADMIN_PUBKEY` | SSH pubkey to install for the orca service user (root mode). |
@@ -58,7 +58,8 @@ What install actually does:
    `--skip-sha`).
 3. Installs the binary to `~/.local/bin` (or `--dir`).
 4. Writes the channel marker to `$ORCA_HOME/channel` (`$ORCA_HOME` defaults to
-   `~/.orca`); `--prerelease` (or a legacy `-rc.` tag) selects `beta`.
+   `~/.orca`); `--prerelease`, or a `--version` whose release is flagged prerelease, selects
+   `beta`.
 5. **When run as root**, re-execs under sudo to target the `orca` service user
    and runs `orca system install --service-user orca` — the binary detects the
    init system (systemd / OpenRC / Unraid) and writes the appropriate
@@ -267,8 +268,8 @@ scripts/deploy-host.sh --version vX.Y.Z <host>
 ## Channel pinning
 
 `install.sh` writes `$ORCA_HOME/channel` (`$ORCA_HOME` defaults to `~/.orca`)
-as `stable` unless `--rc` / `--prerelease` is passed (or a legacy `-rc.` tag is
-named), which lands `beta`. Tags are plain `vX.Y.Z`; the release's prerelease
+as `stable` unless `--prerelease` is passed or `--version` names a release
+flagged prerelease, which lands `beta`. Tags are plain `vX.Y.Z`; the release's prerelease
 flag, not the tag, decides which channel the daemon updates along.
 
 ---

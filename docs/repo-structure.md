@@ -109,7 +109,7 @@ never gets `sudo`. See [`install-runbook.md`](install-runbook.md).
 | `deploy-host.sh` | Push install — controller ships bytes over SSH |
 | `build-host.sh` | Per-OS/arch release build |
 | `release-lib.sh` | Shared release logic (single source of truth) |
-| `release-local.sh` | Local release wrapper around release-lib |
+| `release-local.sh` | Local release: Gitea draft, publish, `orca release promote` |
 | `dev.sh` | Dev-mode launcher |
 | `setup.sh` | Repo bootstrap (`make init` / `make doctor`) |
 | `check-fast.sh` | Quick lint/format gate |
