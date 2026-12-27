@@ -1,4 +1,3 @@
-use serde::Deserialize;
 use std::path::PathBuf;
 
 #[derive::orca_struct(snake, no_clone)]

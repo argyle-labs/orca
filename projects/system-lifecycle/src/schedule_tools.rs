@@ -1,5 +1,4 @@
 use derive_tool::orca_tool;
-use serde::Deserialize;
 
 #[derive::snake_aliases]
 #[derive::orca_struct(no_clone)]

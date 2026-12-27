@@ -1206,7 +1206,6 @@ mod tests {
     #[tokio::test]
     async fn dispatch_at_local_runs_in_process_never_mesh_exec() {
         use contract::{OrcaTool, OrcaToolDef};
-        use serde::{Deserialize, Serialize};
         use std::sync::Arc;
 
         #[derive::orca_struct(snake, no_clone, no_debug)]

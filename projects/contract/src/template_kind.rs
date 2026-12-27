@@ -488,7 +488,7 @@ mod tests {
 
     fn round_trip<T>(v: &T)
     where
-        T: Serialize + for<'de> Deserialize<'de> + PartialEq + std::fmt::Debug,
+        T: serde::Serialize + for<'de> Deserialize<'de> + PartialEq + std::fmt::Debug,
     {
         let json = serde_json::to_value(v).unwrap();
         let back: T = serde_json::from_value(json).unwrap();

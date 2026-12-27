@@ -1,5 +1,4 @@
 use hosts::host_capabilities::HostCapability;
-use schemars::JsonSchema;
 
 #[derive::orca_struct(
     description = "Flat, JsonSchema-friendly projection of [`HostCapability`]. `state` is a string at the boundary so consumers (UI / scripts) can match on the literal values without depending on an enum type, mirroring the `runtime` field on `containers.unhold` / `containers.unwedge`."

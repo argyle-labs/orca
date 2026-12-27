@@ -1,5 +1,4 @@
 use derive_tool::orca_tool;
-use serde::Deserialize;
 
 #[derive::orca_struct(snake, no_clone)]
 pub struct SpecDetailReport {
