@@ -10,9 +10,25 @@ orca ci runner env set --set KEY=VALUE --unset OTHER --endpoint <forge-endpoint>
 orca plan apply --plan-id <id>
 ```
 
-`--set` and `--unset` repeat. `--dry-run` returns a plan: one `set`/`unset`
-change per key with its old and new value, and the restart. Without it the
-verb applies.
+`--set` and `--unset` repeat. `--dry-run` returns a plan: one change per key
+(`set`, `changed` or `unset`) and the restart. Without it the verb applies.
+Values never appear in the plan, its recorded inputs or the report; only the
+key and the kind of change do. `plan.apply` replays the original call through
+the tool registry, so `ci.runner.env.set`'s own `admin` role check runs again,
+and only the user who made the plan may apply it.
+
+## Allowed keys
+
+Only these keys can be set or removed; anything else is refused:
+
+- `CI_TARGET_CACHE_*`
+- `SCCACHE_*`
+- `CARGO_TERM_*`
+- `CARGO_INCREMENTAL`, `RUST_BACKTRACE`, `RUST_LOG`
+
+A key containing `TOKEN`, `SECRET`, `KEY`, `PASSWORD` or `CREDENTIAL` is
+refused even when it matches the list. The verb and the privileged helper both
+enforce this.
 
 ## Which runner
 
@@ -28,12 +44,15 @@ on a changed line is kept. New keys go after the last existing entry; a missing
 `envs:` is added at the end of `runner:`, and a missing `runner:` at the end of
 the file. Values are written double-quoted. An inline `envs: {...}` with
 entries is refused. The result is parsed back and must hold exactly the
-intended `runner.envs`, or nothing is written.
+intended `runner.envs`, and every line outside `runner.envs` must be
+unchanged (so a config without `runner:` is refused), or nothing is written.
 
-The file is replaced atomically with its existing mode. When it belongs to
-another user, orca writes it through the privileged helper (`storage-apply`,
-op `runner_config_write`), which only writes `/etc/act_runner/config.yaml` and
-only content that parses as a runner config.
+The file is replaced atomically with its existing mode. A config that is not a
+regular file, or is group- or world-writable or setuid/setgid, is refused.
+When it belongs to another user, orca sends only the key changes to the
+privileged helper (`storage-apply`, op `runner_config_write`). The helper reads
+`/etc/act_runner/config.yaml` itself, checks the allowlist and the mode, and
+applies the same edit and checks.
 
 ## The restart
 
@@ -45,20 +64,25 @@ The service is the definition that references the runner's config directory:
 | systemd | `/etc/systemd/system`, `/usr/lib/systemd/system`, `/lib/systemd/system` | `systemctl restart <unit>` |
 | launchd | `~/Library/LaunchAgents/*.plist` | `launchctl kickstart -k gui/<uid>/<label>` |
 
-`--service` names it explicitly. OpenRC and systemd restarts go through the
-privileged helper (op `runner_restart`, which refuses services without
-`runner` in the name); a launchd agent restarts as its user.
+Only a name containing `runner` and not starting with `-` is restarted.
+OpenRC and systemd restarts go through the privileged helper (op
+`runner_restart`), which takes no arguments and finds the service for
+`/etc/act_runner` itself. A launchd agent restarts as its user, and only the
+label found for the runner's config directory.
 
-The restart happens only when the forge reports the runner idle. orca polls the
-forge plugin's `runner_status` every 5 seconds for up to `--idle-timeout-secs`
-(default 600). A runner that stays active, offline, or whose status cannot be
-read is left alone and the report says `pending_restart`; the new values apply
-on its next restart. Without `--endpoint` the forge is not asked and the
+The restart happens only when the forge reports the runner idle. orca sends the
+forge plugin's `runner_status` the endpoint, the runner id and the address from
+`.runner`; the plugin refuses when no route of the endpoint matches that
+address. orca polls every 5 seconds for up to `--idle-timeout-secs` (default
+600). A runner that stays active or offline is left alone, and a status that
+cannot be read (including an address mismatch) stops the wait at once; either
+way the report says `pending_restart` and the new values apply on the runner's
+next restart. Without `--endpoint` the forge is not asked and the
 restart is pending. `--forge` picks the forge plugin when several register
 `runner_host`.
 
 ## Report
 
-`config`, the `changes` (key, before, after), and `restart`: `state`
+`config`, the `changes` (key and `set`/`changed`/`unset`), and `restart`: `state`
 (`not_needed`, `restarted`, `pending_restart`, `failed`), the `service`, the
 commands run, and why it is pending or failed.
