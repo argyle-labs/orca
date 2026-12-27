@@ -144,6 +144,8 @@ plugin.overview
 plugin.serve_asset
 plugin.update
 plugin.view
+quick.update.apply
+quick.update.skip
 quick.view
 rollout.control
 rollout.detail

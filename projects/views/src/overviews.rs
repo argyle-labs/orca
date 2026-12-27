@@ -814,7 +814,7 @@ async fn secret_overview_verb(_args: NoArgs, ctx: &ToolCtx) -> anyhow::Result<Se
     ))
 }
 
-async fn plugin_rows(ctx: &ToolCtx) -> anyhow::Result<Vec<PluginListRow>> {
+pub(crate) async fn plugin_rows(ctx: &ToolCtx) -> anyhow::Result<Vec<PluginListRow>> {
     fetch_all::<_, system_plugins::plugin_manager::PluginListOutput>(
         "plugin.list",
         &NoFilter {},

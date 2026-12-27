@@ -41,6 +41,26 @@ pub fn release_api_base() -> String {
 }
 
 #[must_use]
+pub fn repo_release_url(repo_web_url: &str, version: &str) -> String {
+    let tag = if version.starts_with('v') {
+        version.to_owned()
+    } else {
+        format!("v{version}")
+    };
+    let repo = repo_web_url.trim_end_matches('/').trim_end_matches(".git");
+    format!("{repo}/releases/tag/{tag}")
+}
+
+#[must_use]
+pub fn release_notes_url(api_base: &str, version: &str) -> String {
+    let web = api_base
+        .trim_end_matches('/')
+        .replacen("://api.github.com/repos/", "://github.com/", 1)
+        .replacen("/api/v1/repos/", "/", 1);
+    repo_release_url(&web, version)
+}
+
+#[must_use]
 pub fn release_host_api_base() -> String {
     host_root_of(&release_api_base())
 }
@@ -2382,6 +2402,22 @@ mod tests {
         assert_eq!(
             release.assets[0].url,
             "https://github.example.com/argyle-labs/orca/releases/download/v0.2.1-rc.1/orca-x86_64-apple-darwin"
+        );
+    }
+
+    #[test]
+    fn release_notes_point_at_the_web_release_page() {
+        assert_eq!(
+            release_notes_url("https://api.github.com/repos/argyle-labs/orca", "0.2.10"),
+            "https://github.com/argyle-labs/orca/releases/tag/v0.2.10"
+        );
+        assert_eq!(
+            release_notes_url("https://git.example.net/api/v1/repos/o/r/", "v1.0.0"),
+            "https://git.example.net/o/r/releases/tag/v1.0.0"
+        );
+        assert_eq!(
+            repo_release_url("https://github.com/o/plex.git", "0.1.6"),
+            "https://github.com/o/plex/releases/tag/v0.1.6"
         );
     }
 }

@@ -80,6 +80,7 @@ pub(crate) struct QuickInputs {
     pub(crate) held: Option<String>,
     pub(crate) instances: Vec<ServiceInstanceView>,
     pub(crate) contributions: Vec<(String, QuickContribution)>,
+    pub(crate) updates: crate::updates::UpdateInputs,
     pub(crate) refreshed_at: i64,
 }
 
@@ -98,18 +99,68 @@ fn store(inputs: QuickInputs) {
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(inputs));
 }
 
-async fn contributions(ctx: &ToolCtx) -> Vec<(String, QuickContribution)> {
+async fn contributed<T: serde::de::DeserializeOwned>(
+    ctx: &ToolCtx,
+    suffix: &str,
+) -> Vec<(String, T)> {
     let mut out = Vec::new();
     for tool in dispatch::dynamic_tool_names()
         .into_iter()
-        .filter(|n| n.ends_with(CONTRIBUTE_SUFFIX))
+        .filter(|n| n.ends_with(suffix))
     {
-        match fetch::<_, QuickContribution>(&tool, &NoFilter {}, ctx).await {
+        match fetch::<_, T>(&tool, &NoFilter {}, ctx).await {
             Ok(c) => out.push((tool, c)),
             Err(e) => tracing::debug!(tool = %tool, "quick view contribution skipped: {e:#}"),
         }
     }
     out
+}
+
+#[derive(Serialize)]
+struct PluginDryRun<'a> {
+    name: &'a str,
+}
+
+async fn plugin_updates(ctx: &ToolCtx) -> Vec<crate::updates::PluginUpdate> {
+    let Ok(rows) = crate::overviews::plugin_rows(ctx).await else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for row in rows.iter().filter(|r| r.installed_version.is_some()) {
+        let checked = fetch::<_, system_plugins::plugin_manager::PluginUpdateOutput>(
+            "plugin.update",
+            &PluginDryRun { name: &row.name },
+            ctx,
+        )
+        .await;
+        match checked {
+            Ok(u) if u.update_available && !u.target_version.is_empty() => {
+                out.push(crate::updates::PluginUpdate {
+                    name: row.name.clone(),
+                    installed: u.installed_version.unwrap_or_default(),
+                    target: u.target_version,
+                    repo_url: row.catalog.as_ref().map(|c| c.repo_url.clone()),
+                });
+            }
+            Ok(_) => {}
+            Err(e) => tracing::debug!(plugin = %row.name, "update check skipped: {e:#}"),
+        }
+    }
+    out
+}
+
+async fn update_inputs(ctx: &ToolCtx) -> crate::updates::UpdateInputs {
+    let policy =
+        fetch::<_, rollout::tools::PolicyDetailOutput>("rollout.policy.detail", &NoFilter {}, ctx)
+            .await
+            .ok()
+            .and_then(|d| d.policy);
+    crate::updates::UpdateInputs {
+        plugins: plugin_updates(ctx).await,
+        policy,
+        release_api: system::update::release_api_base(),
+        contributed: contributed(ctx, crate::updates::UPDATES_SUFFIX).await,
+    }
 }
 
 async fn gather(ctx: &ToolCtx) -> anyhow::Result<QuickInputs> {
@@ -132,7 +183,8 @@ async fn gather(ctx: &ToolCtx) -> anyhow::Result<QuickInputs> {
             .collect(),
         held: config.held.map(|h| h.plan.commit),
         instances,
-        contributions: contributions(ctx).await,
+        contributions: contributed(ctx, CONTRIBUTE_SUFFIX).await,
+        updates: Box::pin(update_inputs(ctx)).await,
         refreshed_at: utils::time::now_secs_since_epoch(),
     })
 }
@@ -239,6 +291,7 @@ fn attention_section(ctx: &ToolCtx, inputs: &QuickInputs) -> QuickSection {
     }
     QuickSection {
         key: ItemKey::of(&["attention"]),
+        offers: Vec::new(),
         title: "Needs attention".to_owned(),
         items,
     }
@@ -349,6 +402,7 @@ fn system_offers(ctx: &ToolCtx, m: &Member, key: &ItemKey, https_port: u16) -> V
 fn systems_section(ctx: &ToolCtx, inputs: &QuickInputs, https_port: u16) -> QuickSection {
     QuickSection {
         key: ItemKey::of(&["systems"]),
+        offers: Vec::new(),
         title: "Systems".to_owned(),
         items: inputs
             .members
@@ -372,6 +426,7 @@ fn systems_section(ctx: &ToolCtx, inputs: &QuickInputs, https_port: u16) -> Quic
 fn apps_section(instances: &[&ServiceInstanceView]) -> QuickSection {
     QuickSection {
         key: ItemKey::of(&["apps"]),
+        offers: Vec::new(),
         title: "Apps".to_owned(),
         items: instances
             .iter()
@@ -449,6 +504,7 @@ fn mesh_section(admin: bool, signed: Option<&mesh::discovery::SignedDiscovery>) 
     }
     QuickSection {
         key: ItemKey::of(&["mesh"]),
+        offers: Vec::new(),
         title: "Mesh".to_owned(),
         items: vec![QuickItem {
             key,
@@ -466,7 +522,11 @@ fn mesh_section(admin: bool, signed: Option<&mesh::discovery::SignedDiscovery>) 
     }
 }
 
-fn minted(ctx: &ToolCtx, key: &ItemKey, req: &QuickOfferRequest) -> Option<AllowedAction> {
+pub(crate) fn minted(
+    ctx: &ToolCtx,
+    key: &ItemKey,
+    req: &QuickOfferRequest,
+) -> Option<AllowedAction> {
     let key = key.under(&req.key);
     let intent = if req.destructive {
         ActionIntent::Destructive
@@ -509,6 +569,7 @@ fn caller_satisfies(ctx: &ToolCtx, role: Option<&str>) -> bool {
 
 fn contributed_section(ctx: &ToolCtx, tool: &str, c: &QuickContribution) -> QuickSection {
     QuickSection {
+        offers: Vec::new(),
         key: ItemKey::of(&["plugin", tool, &c.key]),
         title: c.title.clone(),
         items: c
@@ -546,6 +607,12 @@ pub(crate) fn quick(
     let mut sections = Vec::new();
     if admin && let Some(i) = inputs {
         sections.push(attention_section(ctx, i));
+        sections.push(crate::updates::section(
+            ctx,
+            &i.members,
+            &i.updates,
+            &crate::updates::skipped(),
+        ));
         sections.push(systems_section(ctx, i, https_port));
     }
     sections.push(apps_section(apps));
