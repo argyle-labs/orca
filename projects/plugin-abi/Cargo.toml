@@ -10,6 +10,7 @@ name = "plugin_abi"
 path = "src/lib.rs"
 
 [dependencies]
+derive = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }
 

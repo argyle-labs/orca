@@ -1,144 +1,144 @@
 use anyhow::Result;
 use derive_tool::orca_tool;
 use mesh::{MeshInstance, collect_mesh_instances, match_clusters_instances};
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[derive::orca_struct(verbatim)]
 pub struct MeshTopologyOutput {
     pub clusters: Vec<InventoryCluster>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[derive::orca_struct(verbatim)]
 pub struct InventoryCluster {
-    #[schemars(description = "`None` = ungrouped bucket (rendered last).")]
+    #[orca(description = "`None` = ungrouped bucket (rendered last).")]
     pub name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub summary: Option<ClusterSummary>,
     pub roots: Vec<InventoryNode>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[derive::orca_struct(verbatim)]
 pub struct InventoryNode {
     pub source: NodeSource,
     pub children: Vec<Self>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[serde(tag = "nodeType", rename_all = "snake_case")]
-#[schemars(
+#[derive::orca_struct(
     description = "A node's identity. Either an orca **peer** (runs the daemon, has a full `system` snapshot) or a **claim** — a non-peer entity (guest VM/LXC, container, compose stack) that a host reports running but which does not itself run orca. Claim nodes are synthesized from `system.claims[]`."
 )]
+#[orca(tag = "nodeType", rename_all = "snake_case")]
 pub enum NodeSource {
     Peer(Box<MeshInstance>),
     Claim(Box<ClaimNode>),
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
     description = "A non-peer entity synthesized from a host's [`contract::TopologyClaim`]."
 )]
 pub struct ClaimNode {
-    #[serde(flatten)]
+    #[orca(flatten)]
     pub identity: NodeIdentity,
-    #[schemars(description = "Display name — guest hostname, container name, or stack name.")]
+    #[orca(description = "Display name — guest hostname, container name, or stack name.")]
     pub label: String,
-    #[schemars(description = "`\"vm\"`, `\"lxc\"`, `\"container\"`, `\"stack\"`.")]
+    #[orca(description = "`\"vm\"`, `\"lxc\"`, `\"container\"`, `\"stack\"`.")]
     pub kind: String,
     pub provider: String,
     pub provider_instance: String,
-    #[schemars(description = "Provider-native id (proxmox vmid, docker short id, stack name).")]
+    #[orca(description = "Provider-native id (proxmox vmid, docker short id, stack name).")]
     pub native_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Hostname of the node this entity runs on, when the provider reports it."
     )]
     pub runs_on: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schemars(
+    #[orca(
+        default,
+        skip_if = "Vec::is_empty",
         description = "Endpoints (ports) this workload listens on. Passthrough from the claim."
     )]
     pub endpoints: Vec<contract::topology::ClaimEndpoint>,
-    #[serde(default, skip_serializing_if = "contract::topology::Routes::is_empty")]
-    #[schemars(
+    #[orca(
+        default,
+        skip_if = "contract::topology::Routes::is_empty",
         description = "Network addresses this entity is reachable at. Passthrough from the claim; same channel vocabulary peers carry."
     )]
     pub routes: contract::topology::Routes,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Container image / template ref, when known. Passthrough from the claim."
     )]
     pub image: Option<String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    #[schemars(description = "Provider labels/metadata. Passthrough from the claim.")]
+    #[orca(
+        default,
+        skip_if = "BTreeMap::is_empty",
+        description = "Provider labels/metadata. Passthrough from the claim."
+    )]
     pub labels: BTreeMap<String, String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Service role after correlation: a matched runtime registration wins over the provider's claim hint."
     )]
     pub service_role: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Host-scoped compose-stack correlation key (a DESCRIPTIVE attribute, not an id). Passthrough from `TopologyClaim.service_identity`; the key used to group this container under a synthesized `stack` node. `None` on a stack node itself and on claims the provider can't attribute to a stack."
     )]
     pub service_identity: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "The runtime service identity correlated to this node by `(host, port)`, when a registration matches one of its endpoints."
     )]
     pub service: Option<contract::service_identity::ServiceRegistration>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Normalized runtime run-state (`\"running\"`/`\"stopped\"`/`\"paused\"`) when the provider reports it. Passthrough from the claim; drives the topology node's `status`."
     )]
     pub state: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schemars(
+    #[orca(
+        default,
+        skip_if = "Vec::is_empty",
         description = "Every control pathway to this entity — the provider(s) that can observe and act on it. A single-provider node carries one entry; when the same logical container is reported by more than one provider on the same host (docker's socket AND unraid's GraphQL; docker AND dockge) all pathways are preserved so callers can tell whether it is controllable over docker, dockge, both, or unraid. Never collapsed to one — mirrors `unit::UnitSource`."
     )]
     pub controllers: Vec<Controller>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schemars(
+    #[orca(
+        default,
+        skip_if = "Vec::is_empty",
         description = "Container claims nested under a synthesized `stack` node. Empty on leaf (container/vm/lxc) nodes; populated only on `kind == \"stack\"` nodes, which group the container claims that share a `service_identity`."
     )]
     pub children: Vec<Self>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[schemars(description = "A node whose UUIDv7 is not assigned yet.")]
+#[derive::orca_struct(verbatim, description = "A node whose UUIDv7 is not assigned yet.")]
 pub struct IdPending {
     pub cause: IdPendingCause,
     pub remedy: contract::Remedy,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, PartialEq, Eq, Debug)]
-#[serde(rename_all = "snake_case")]
-#[schemars(description = "Why a node has no UUIDv7 yet.")]
+#[derive::orca_struct(copy, eq, description = "Why a node has no UUIDv7 yet.")]
+#[orca(rename_all = "snake_case")]
 pub enum IdPendingCause {
-    #[schemars(description = "The reporting peer sent the claim without a valid UUIDv7.")]
+    #[orca(description = "The reporting peer sent the claim without a valid UUIDv7.")]
     ClaimNotMinted,
-    #[schemars(description = "No peer has minted this stack's id yet.")]
+    #[orca(description = "No peer has minted this stack's id yet.")]
     StackNotMinted,
-    #[schemars(description = "This hub could not read its stored stack ids.")]
+    #[orca(description = "This hub could not read its stored stack ids.")]
     StackIdsUnreadable,
-    #[schemars(description = "This hub's stored id for the stack is not a UUIDv7.")]
+    #[orca(description = "This hub's stored id for the stack is not a UUIDv7.")]
     StackIdMalformed,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[schemars(
+#[derive::orca_struct(
+    verbatim,
     description = "A synthesized node's identity: `id` once it has a UUIDv7, else `idPending` with the cause and the fix. Exactly one is present."
 )]
 pub enum NodeIdentity {
-    #[serde(rename = "id")]
-    #[schemars(
+    #[orca(
+        rename = "id",
         description = "The entity's UUIDv7. A claim node takes the reporter's `TopologyClaim.uuid`; a stack node takes the id this hub holds for its `service_identity`, else the one the reporter minted."
     )]
     Assigned(utils::id::Id),
-    #[serde(rename = "idPending")]
+    #[orca(rename = "idPending")]
     Pending(IdPending),
 }
 
@@ -200,24 +200,22 @@ impl NodeIdentity {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, PartialEq, Eq, Debug)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "A single control pathway to a synthesized entity: the provider (and which instance of it) through which the entity can be observed and acted on."
 )]
 pub struct Controller {
     pub provider: String,
     pub provider_instance: String,
-    #[schemars(
+    #[orca(
         description = "Provider-native id under this pathway; may differ across providers for the same logical entity."
     )]
     pub native_id: String,
 }
 
-#[derive(
-    Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord,
-)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq)]
+#[derive(PartialOrd, Ord)]
+#[orca(rename_all = "snake_case")]
 pub enum WorkloadKind {
     Vm,
     Lxc,
@@ -249,8 +247,8 @@ impl WorkloadKind {
     }
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq)]
+#[orca(rename_all = "snake_case")]
 pub enum RunState {
     Running,
     Stopped,
@@ -307,22 +305,21 @@ impl InventoryNode {
     }
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[schemars(
+#[derive::orca_struct(
+    verbatim,
     description = "Cluster header summary. Online/total counts derived from `contract::ClusterRoster::list_clusters()`."
 )]
 pub struct ClusterSummary {
     pub name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub quorate: Option<bool>,
     pub online: u32,
     pub total: u32,
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
+#[derive::orca_struct(args, copy)]
+#[orca(default)]
 #[orca(description = "`system.topology` takes no args — it aggregates the whole fleet.")]
-#[derive(Debug, Clone, Copy)]
 pub struct SystemTopologyArgs {}
 
 async fn mesh_topology_view(ctx: &contract::ToolCtx) -> Result<MeshTopologyOutput> {

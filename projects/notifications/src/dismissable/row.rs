@@ -2,14 +2,14 @@ use anyhow::{Result, bail};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema,
-)]
-#[serde(rename_all = "lowercase")]
-#[schemars(
-    rename = "NotificationSeverity",
+#[derive::orca_struct(
+    copy,
+    eq,
     description = "Severity ladder. Ordered so `>= Error` is meaningful for audience routing."
 )]
+#[derive(PartialOrd, Ord)]
+#[orca(rename_all = "lowercase")]
+#[schemars(rename = "NotificationSeverity")]
 pub enum Severity {
     Info,
     Warn,
@@ -64,15 +64,15 @@ impl Audience {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "lowercase")]
-#[schemars(rename = "NotificationState", description = "Lifecycle state.")]
+#[derive::orca_struct(copy, eq, description = "Lifecycle state.")]
+#[orca(rename_all = "lowercase")]
+#[schemars(rename = "NotificationState")]
 pub enum State {
-    #[schemars(description = "Live and (if user-audience) shown to the user.")]
+    #[orca(description = "Live and (if user-audience) shown to the user.")]
     Active,
-    #[schemars(description = "User dismissed it. A later re-raise reactivates it.")]
+    #[orca(description = "User dismissed it. A later re-raise reactivates it.")]
     Dismissed,
-    #[schemars(description = "\"Ignore permanently\" — a later re-raise is a no-op.")]
+    #[orca(description = "\"Ignore permanently\" — a later re-raise is a no-op.")]
     Suppressed,
 }
 

@@ -5,16 +5,13 @@ use utils::op_wire::{encode_reply, op_error, op_failed};
 use anyhow::Result;
 #[cfg(feature = "in-process")]
 use anyhow::anyhow;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use utils::id::Id;
 
 use crate::BoxFuture;
 
-#[derive(
-    Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Default,
-)]
-#[serde(rename_all = "lowercase")]
+#[derive::orca_struct(copy, eq, default)]
+#[derive(PartialOrd, Ord)]
+#[orca(rename_all = "lowercase")]
 pub enum Severity {
     #[default]
     Unknown,
@@ -56,41 +53,38 @@ impl std::str::FromStr for Severity {
     }
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "One finding as a scanner reports it for a unit. `id` is a CVE or check id; `package`/`file` name what it was found in."
 )]
 pub struct ScannedFinding {
     pub id: String,
     pub severity: Severity,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub title: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub package: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub file: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub installed_version: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub fixed_version: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    default,
     description = "What a scanner returns for one unit.\n\nResolution contract — which previously-open findings from this scanner on\nthis unit are marked resolved when absent from `findings`:\n- `coverage: Some(targets)`: only findings whose `package` or `file` is in\n  `targets`. Findings outside the declared coverage are left open.\n- `coverage: None` and `complete: true`: every open finding for\n  (unit, scanner).\n- `coverage: None` and `complete: false`: none; the report only adds and\n  refreshes."
 )]
 pub struct ScanReport {
     pub findings: Vec<ScannedFinding>,
-    #[serde(default)]
+    #[orca(default)]
     pub complete: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub coverage: Option<Vec<String>>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct]
 pub struct ScanRequest {
     pub unit_id: Id,
 }

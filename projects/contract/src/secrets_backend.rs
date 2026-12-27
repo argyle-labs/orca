@@ -42,10 +42,8 @@ pub trait SecretsBackend: Send + Sync {
     }
 }
 
-#[derive(
-    serde::Serialize, serde::Deserialize, schemars::JsonSchema, Clone, Debug, PartialEq, Eq,
-)]
-#[serde(tag = "state", rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
+#[orca(tag = "state")]
 pub enum Capability {
     Available,
     Unavailable { reason: String },
@@ -59,15 +57,12 @@ impl Capability {
     }
 }
 
-#[derive(
-    serde::Serialize, serde::Deserialize, schemars::JsonSchema, Clone, Debug, PartialEq, Eq,
-)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct BackendCapabilities {
     pub resolve: Capability,
     pub put: Capability,
     pub restore: Capability,
-    #[serde(default)]
+    #[orca(default)]
     pub schemes: Vec<String>,
 }
 

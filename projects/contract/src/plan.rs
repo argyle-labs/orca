@@ -1,25 +1,21 @@
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-
 use crate::json_any::JsonAny;
 use crate::risk::Risk;
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "One thing a verb would do. `target` is the addressable thing being changed (a host, a container, a datastore path), `action` what would happen to it."
 )]
 pub struct PlannedChange {
-    #[schemars(
+    #[orca(
         description = "What would be changed — a host, unit, container, path. Addressable, so an operator can tell two otherwise-identical changes apart."
     )]
     pub target: String,
-    #[schemars(
-        description = "What would happen to it: `create`, `delete`, `overwrite`, `restart`, …"
-    )]
+    #[orca(description = "What would happen to it: `create`, `delete`, `overwrite`, `restart`, …")]
     pub action: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Optional specifics: old → new, sizes, counts.")]
+    #[orca(
+        optional,
+        description = "Optional specifics: old → new, sizes, counts."
+    )]
     pub detail: Option<String>,
 }
 
@@ -39,76 +35,82 @@ impl PlannedChange {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-#[schemars(description = "What the operator must do before `plan.apply` runs the plan.")]
+#[derive::orca_struct(
+    eq,
+    default,
+    description = "What the operator must do before `plan.apply` runs the plan."
+)]
+#[orca(tag = "kind")]
 pub enum Confirmation {
     #[default]
-    #[schemars(description = "A plain confirm.")]
+    #[orca(description = "A plain confirm.")]
     Click,
-    #[schemars(
+    #[orca(
         description = "Type `phrase` exactly and pass it to `plan.apply` as `confirmation`. The server compares; a client never does. `plan.apply` enforces it, and refusals; calling the verb directly without `dryRun` does not."
     )]
     Typed { phrase: String },
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "Why part of a plan cannot be applied. A plan with refusals can be shown but `plan.apply` refuses it."
 )]
 pub struct PlanRefusal {
-    #[schemars(description = "The target the refusal is about.")]
+    #[orca(description = "The target the refusal is about.")]
     pub item: String,
     pub reason: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
     description = "What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run.\n\n`dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes."
 )]
 pub struct ExecutionPlan {
-    #[schemars(description = "Always `true`. Nothing was changed.")]
+    #[orca(description = "Always `true`. Nothing was changed.")]
     pub dry_run: bool,
-    #[schemars(description = "Canonical `<domain>.<verb>` name of the tool that was planned.")]
+    #[orca(description = "Canonical `<domain>.<verb>` name of the tool that was planned.")]
     pub tool: String,
-    #[schemars(description = "One-line human summary of the intent.")]
+    #[orca(description = "One-line human summary of the intent.")]
     pub summary: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schemars(
+    #[orca(
+        default,
+        skip_if = "Vec::is_empty",
         description = "The changes this verb would make. **Empty means \"this verb has not implemented plan detail yet\"**, NOT \"nothing would change\" — those are very different claims and a UI must not present the first as the second. `detailed` disambiguates them."
     )]
     pub changes: Vec<PlannedChange>,
-    #[schemars(
+    #[orca(
         description = "Whether `changes` is a real enumeration. False = the generic gate response; the verb refused nothing, it simply cannot yet describe itself."
     )]
     pub detailed: bool,
-    #[schemars(
+    #[orca(
         description = "The arguments as received, echoed so an operator can confirm the inputs before opting in, with every secret-shaped field redacted (the key is kept, the value replaced — see [`ExecutionPlan::generic`]). Free-form by nature — it is whatever this verb's Args are — which is what `JsonAny` is for."
     )]
     pub inputs: JsonAny,
-    #[schemars(description = "How to actually apply it.")]
+    #[orca(description = "How to actually apply it.")]
     pub how_to_execute: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Pass to `plan.apply` to run exactly this plan. Absent when the plan was not recorded, e.g. on a nested call."
     )]
     pub plan_id: Option<utils::id::Id>,
-    #[serde(default)]
+    #[orca(default)]
     pub risk: Risk,
-    #[serde(default)]
+    #[orca(default)]
     pub confirmation: Confirmation,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Unix milliseconds after which `plan.apply` answers `plan_expired`.")]
+    #[orca(
+        optional,
+        description = "Unix milliseconds after which `plan.apply` answers `plan_expired`."
+    )]
     pub expires_at_ms: Option<i64>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[orca(default, skip_if = "Vec::is_empty")]
     pub refusals: Vec<PlanRefusal>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schemars(description = "The api-surface ops applying the plan may call.")]
+    #[orca(
+        default,
+        skip_if = "Vec::is_empty",
+        description = "The api-surface ops applying the plan may call."
+    )]
     pub reaches: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "The exact args `plan.apply` replays, for a verb that pins what it planned instead of deciding again. Absent means the call's own args."
     )]
     pub replay: Option<JsonAny>,

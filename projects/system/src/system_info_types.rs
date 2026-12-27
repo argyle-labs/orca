@@ -1,325 +1,328 @@
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    default,
     description = "Cross-platform OS / hardware / process / network snapshot. Every field is optional so the same shape works on macOS, Linux, and (eventually) Windows — a collector failure leaves the field `None` rather than breaking the whole report."
 )]
 pub struct SystemInfoReport {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub os_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub os_version: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub kernel_version: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Linux distro long name (`Ubuntu 24.04.2 LTS`). `None` on macOS.")]
+    #[orca(
+        optional,
+        description = "Linux distro long name (`Ubuntu 24.04.2 LTS`). `None` on macOS."
+    )]
     pub distro: Option<String>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Hypervisor / container kind: `kvm`, `qemu`, `vmware`, `lxc`, `docker`, `none`, etc. Linux-only. Container signals (`container=` in `/proc/1/environ`, `/run/systemd/container`, `/.dockerenv`, `/proc/1/cgroup`, lxcfs mounted over `/proc`) win over DMI (`/sys/class/dmi/id/`), which inside a container describes the host. macOS reports `None`."
     )]
     pub virtualization: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "DMI system vendor (`QEMU`, `Dell Inc.`, `LENOVO`, ...). Linux-only."
     )]
     pub dmi_vendor: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "DMI product name (`Standard PC (i440FX + PIIX, 1996)`, ...). Linux-only."
     )]
     pub dmi_product: Option<String>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Cluster this host belongs to, when it is a member of one (e.g. the proxmox corosync `cluster_name` from `/etc/pve/corosync.conf`). Self-reported and mesh-propagated, so ANY daemon can group peers by cluster without the cluster's plugin loaded locally — the inventory layer buckets by this in addition to the local `ClusterRoster`. `None` for standalone hosts. NEVER set by user config."
     )]
     pub cluster: Option<String>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Canonical system-type tag for this host. Exactly one value per host. Drives expected-capability lookup and service-discovery class selection. Values: `\"unraid\"`, `\"proxmox-ve\"`, `\"proxmox-backup-server\"`, `\"macos\"`, `\"debian\"`, `\"alpine\"`, `\"nixos\"`, `\"truenas-scale\"`, `\"truenas-core\"`, `\"linux\"` (fallback). `None` only when the detector failed to run."
     )]
     pub system_type: Option<String>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Human-readable label for `system_type` (e.g. `\"Proxmox VE\"` for `\"proxmox-ve\"`). Server-owned so every surface renders identical text without re-implementing the switch per client. `None` when `system_type` is also `None`; unknown tags pass through verbatim."
     )]
     pub system_type_label: Option<String>,
 
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schemars(
+    #[orca(
+        default,
+        skip_if = "Vec::is_empty",
         description = "Capabilities the detector observed on this host (e.g. `\"docker\"`, `\"vm-host\"`, `\"lxc-host\"`, `\"backup-target\"`, `\"gpu-nvidia\"`). Empty when none were detected. Compared against `expected_capabilities(system_type)` (a static table in the server crate) to produce anomaly badges in the UI."
     )]
     pub detected_capabilities: Vec<String>,
 
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schemars(
+    #[orca(
+        default,
+        skip_if = "Vec::is_empty",
         description = "Parallel-indexed human labels for `detected_capabilities`. Same length and ordering as `detected_capabilities`; empty when that vector is empty. Server-owned for the same reason as `system_type_label`."
     )]
     pub capability_labels: Vec<String>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub arch: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub cpu_logical: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub cpu_physical: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub cpu_model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Aggregate CPU utilisation 0–100 %. Requires two sysinfo refreshes; always `None` on the very first CLI snapshot."
     )]
     pub cpu_usage_percent: Option<f32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Memory usage as a percent 0–100. Computed server-side as `min(100, mem_used_mb / mem_total_mb * 100)`. `None` when either numerator or denominator is missing, or when `mem_total_mb == 0`. Numerator: `mem_used_mb` (total − available). Denominator: `mem_total_mb`."
     )]
     pub mem_percent: Option<f32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "1-minute load average normalised against logical CPU count, expressed as a percent 0–100. Computed server-side as `min(100, load_avg_1 / cpu_logical * 100)`. `None` when either field is missing or `cpu_logical == 0` (no load average on Windows). Numerator: `load_avg_1`. Denominator: `cpu_logical`."
     )]
     pub load_percent: Option<f32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub mem_total_mb: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub mem_used_mb: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub mem_available_mb: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub swap_total_mb: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub swap_used_mb: Option<u64>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schemars(description = "GPUs detected on this host (NVIDIA via nvidia-smi; AMD via sysfs).")]
+    #[orca(
+        default,
+        skip_if = "Vec::is_empty",
+        description = "GPUs detected on this host (NVIDIA via nvidia-smi; AMD via sysfs)."
+    )]
     pub gpus: Vec<GpuInfo>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schemars(
+    #[orca(
+        default,
+        skip_if = "Vec::is_empty",
         description = "Host GIDs owning `/dev/kfd` and `/dev/dri/renderD*`, for AMD ROCm container `group_add`. Numeric because containers resolve group names against the image's `/etc/group`."
     )]
     pub amd_gpu_device_gids: Vec<u32>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub hostname: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub fqdn: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub boot_time_unix: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub system_uptime_secs: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Unix load averages (1/5/15 min). `None` on Windows.")]
+    #[orca(
+        optional,
+        description = "Unix load averages (1/5/15 min). `None` on Windows."
+    )]
     pub load_avg_1: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub load_avg_5: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub load_avg_15: Option<f64>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub process_pid: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub process_started_at_unix: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub process_uptime_secs: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub process_rss_mb: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub process_threads: Option<u32>,
 
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schemars(
+    #[orca(
+        default,
+        skip_if = "Vec::is_empty",
         description = "Top processes by CPU usage at snapshot time. Capped at 10 entries (drawer renders them as a click-to-histogram table; widening the list is cheap server-side but wastes wire bytes the UI can't usefully render). Empty when sysinfo failed to enumerate."
     )]
     pub top_processes: Vec<TopProcess>,
 
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schemars(
+    #[orca(
+        default,
+        skip_if = "Vec::is_empty",
         description = "Rolling time-series — last N samples from this host's history ring (`~/.orca/history/system.jsonl`). Capped at ~720 points (≈1 h at the 5 s refresh cadence). Empty until the background refresher has written at least one tick."
     )]
     pub history: Vec<SystemHistoryPoint>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub orca_dir: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub orca_fs_total_gb: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub orca_fs_avail_gb: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub orca_fs_total_mb: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub orca_fs_avail_mb: Option<u64>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub mesh_peer_count: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub mesh_paired_count: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Tier-2 secrets-storage permission (`secure`) for this host. `true` = this host is authorized to hold encrypted secrets replicated from other mesh members. Surfaced in the host drawer as a SECURE toggle, independent of cert trust."
     )]
     pub secure: Option<bool>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "`true` when this host's mesh accept loop (plugin host, default port 12002) currently holds a TCP listener. `false` when the bind failed at startup, the host was stopped, or it has not yet started. Surfaces silent mesh-port bind failures that previously rendered a host as \"healthy\" in `system_detail` while it was invisible to peers. See [[project-system-detail-hides-mesh-bind-failure]]."
     )]
     pub mesh_listening: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Port the mesh accept loop is configured to bind. Paired with `mesh_listening` so operators can see *which* port is (or isn't) open without cross-referencing config."
     )]
     pub mesh_port: Option<u16>,
 
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[orca(default, skip_if = "Vec::is_empty")]
     pub interfaces: Vec<NetIfaceDto>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub primary_ipv4: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub primary_ipv6: Option<String>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Wall-clock when this snapshot was collected. Cached snapshots may be up to ~30s stale; consumers use this to decide whether to trust a metric like load average."
     )]
     pub snapshot_at_unix: Option<i64>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Inferred parent in the physical/virtual/container hierarchy. Set by the inference task (mac-match on peers' `claims`), never by user config. `None` until a claim matches one of this host's interface MACs."
     )]
     pub parent_peer_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Kind of parent edge: `\"hypervisor\"` (VM under a host), `\"host\"` (container under its docker host), or `None`."
     )]
     pub parent_kind: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schemars(
+    #[orca(
+        default,
+        skip_if = "Vec::is_empty",
         description = "Things this host claims to host (VMs it runs, containers under its docker socket, LXCs, etc.). Populated by colocated provider plugins (proxmox, unraid, docker, ...). Each entry's `macs` is the join key the inference layer matches against other peers' `interfaces[].mac`. `TopologyClaim` lives in `contract` so plugins can emit it without depending on `system`."
     )]
     pub claims: Vec<contract::TopologyClaim>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[derive::orca_struct(verbatim)]
 pub struct NetIfaceDto {
     pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub mac: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[orca(default, skip_if = "Vec::is_empty")]
     pub ipv4: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[orca(default, skip_if = "Vec::is_empty")]
     pub ipv6: Vec<String>,
-    #[serde(default)]
-    #[schemars(description = "True for loopback interfaces (lo / lo0).")]
+    #[orca(default, description = "True for loopback interfaces (lo / lo0).")]
     pub loopback: bool,
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    default,
     description = "One process in the host's top-N-by-CPU snapshot. Names are basenames (e.g. `plex-media-server`), not full argv. Memory is RSS in MiB."
 )]
 pub struct TopProcess {
     pub pid: u32,
     pub name: String,
-    #[schemars(
+    #[orca(
         description = "Aggregate CPU% across all cores (0..=100*N_cores in sysinfo's units; the collector normalises to a 0..=100 single-core scale before emitting)."
     )]
     pub cpu_percent: f32,
-    #[schemars(description = "Resident set size in MiB.")]
+    #[orca(description = "Resident set size in MiB.")]
     pub mem_mb: u64,
 }
 
 #[derive::camel_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
-#[serde(rename_all = "snake_case")]
-#[schemars(
+#[derive::orca_struct(
+    default,
     description = "One sample in the per-host rolling history ring. Written every refresh tick by the daemon, read back as `SystemInfoReport.history`."
 )]
+#[orca(rename_all = "snake_case")]
 pub struct SystemHistoryPoint {
-    #[schemars(description = "Unix seconds at sample time.")]
+    #[orca(description = "Unix seconds at sample time.")]
     pub ts: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub cpu_percent: Option<f32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub mem_used_mb: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub mem_total_mb: Option<u64>,
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "RSS of this orca process at sample time, in MiB. Lets the history ring carry the daemon's own memory footprint alongside host memory so a leak in orca is distinguishable from host-wide pressure."
     )]
     pub process_rss_mb: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Capacity of the filesystem hosting `~/.orca`, in GiB. Sampled into the ring so capacity can be judged by TREND rather than by a current-level threshold — see [`storage::capacity_trend`]. Without a series there is nothing to fit, and \"85% and climbing fast\" is indistinguishable from \"85% for two years\"."
     )]
     pub fs_total_gb: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Used space on that filesystem, in GiB (`total - avail`). Stored as used rather than avail so it shares the monotonic-growth orientation of every other `*_used_*` field in this struct."
     )]
     pub fs_used_gb: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub fs_total_mb: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub fs_used_mb: Option<u64>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[orca(default, skip_if = "Vec::is_empty")]
     pub gpus: Vec<GpuPoint>,
 }
 
 #[derive::camel_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
-#[serde(rename_all = "snake_case")]
-#[schemars(
+#[derive::orca_struct(
+    default,
     description = "One GPU's reading inside a `SystemHistoryPoint`. Matched to a live `GpuInfo` by `name` (driver-stable across ticks)."
 )]
+#[orca(rename_all = "snake_case")]
 pub struct GpuPoint {
     pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub utilization_percent: Option<f32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub vram_used_mb: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub vram_total_mb: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub temperature_c: Option<f32>,
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "One GPU detected on the host.")]
+#[derive::orca_struct(default, description = "One GPU detected on the host.")]
 pub struct GpuInfo {
-    #[schemars(description = "Display name from driver (e.g. `NVIDIA GeForce RTX 4090`).")]
+    #[orca(description = "Display name from driver (e.g. `NVIDIA GeForce RTX 4090`).")]
     pub name: String,
-    #[schemars(description = "Source driver: `\"nvidia\"`, `\"amd\"`, `\"intel\"`.")]
+    #[orca(description = "Source driver: `\"nvidia\"`, `\"amd\"`, `\"intel\"`.")]
     pub vendor: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub vram_total_mb: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub vram_used_mb: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "GPU core utilisation 0–100 %.")]
+    #[orca(optional, description = "GPU core utilisation 0–100 %.")]
     pub utilization_percent: Option<f32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "GPU temperature in °C.")]
+    #[orca(optional, description = "GPU temperature in °C.")]
     pub temperature_c: Option<f32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Driver/tool availability: `\"ok\"` when metrics are live, `\"no_driver\"` when the GPU was detected via sysfs/PCI but the user-space driver or query tool is absent, `\"no_metrics\"` when the driver is loaded but doesn't expose utilization (e.g. Intel iGPU without `intel_gpu_top`)."
     )]
     pub driver_status: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Suggested package to install to get full metrics. Distro-specific; only populated when `driver_status = \"no_driver\"` or `\"no_metrics\"`."
     )]
     pub driver_install_hint: Option<String>,
@@ -372,47 +375,55 @@ mod tests {
 }
 
 #[derive::camel_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
-#[schemars(
+#[derive::orca_struct(
+    default,
+    verbatim,
     description = "Lean topology facts surfaced on the roster's `system.detail` and carried through the mesh roster (`MeshPeerDto`/`MeshInstance`) so parent-inference, cluster grouping, and host-card rendering work without fetching the fat `SystemInfoReport`. Every field here is one the roster/topology consumers actually read — the heavy host facts (hardware, processes, interfaces, history, charts) live on `system.info.detail` and are never dialed on a read path. Projected from a collected `SystemInfoReport` via `From`."
 )]
 pub struct TopologyFacts {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "OS hostname (`System::host_name`).")]
+    #[orca(optional, description = "OS hostname (`System::host_name`).")]
     pub hostname: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub fqdn: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Canonical system-type tag (`proxmox-ve`, `unraid`, `macos`, ...).")]
+    #[orca(
+        optional,
+        description = "Canonical system-type tag (`proxmox-ve`, `unraid`, `macos`, ...)."
+    )]
     pub system_type: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Human label for `system_type` (server-owned).")]
+    #[orca(
+        optional,
+        description = "Human label for `system_type` (server-owned)."
+    )]
     pub system_type_label: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Cluster membership (self-reported, mesh-propagated).")]
+    #[orca(
+        optional,
+        description = "Cluster membership (self-reported, mesh-propagated)."
+    )]
     pub cluster: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Hypervisor / container kind (`kvm`, `lxc`, `docker`, `none`, ...).")]
+    #[orca(
+        optional,
+        description = "Hypervisor / container kind (`kvm`, `lxc`, `docker`, `none`, ...)."
+    )]
     pub virtualization: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Inferred parent peer id (mac-match on claims). Written by the mesh inference pass."
     )]
     pub parent_peer_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Kind of parent edge (`hypervisor` / `host`).")]
+    #[orca(optional, description = "Kind of parent edge (`hypervisor` / `host`).")]
     pub parent_kind: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub primary_ipv4: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub primary_ipv6: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schemars(
+    #[orca(
+        default,
+        skip_if = "Vec::is_empty",
         description = "This host's interface MACs — the join key inference matches against other peers' claims."
     )]
     pub macs: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Things this host claims to run (VMs/containers/LXCs). Each claim's `macs` is matched against peers' `macs` to build the topology tree. Absent when the answering verb does not report claims (`system.list`); an empty list means the host reported none."
     )]
     pub claims: Option<Vec<contract::TopologyClaim>>,

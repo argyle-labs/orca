@@ -113,9 +113,10 @@ Current crates on this path, split so that editing the tool macro or the
 dispatcher rebuilds only the crates that use them:
 
 - `derive` — the stable macros: `snake_aliases`/`camel_aliases`,
-  `orca_struct`, `orca_error`, `orca_async`. `pki` depends on it; `utils` does not.
-- `derive-tool` — `#[orca_tool]`, `#[endpoint_tool]` and the deprecated
-  `plugin_struct`/`plugin_error` aliases.
+  `orca_struct` (every data type), `orca_error`, `orca_async`. It sits below
+  `utils`, so every crate can depend on it.
+- `derive-tool` — `#[orca_tool]` and `#[endpoint_tool]`. The deprecated
+  `plugin_error` alias lives in `derive`.
 - `derive-resource` — `#[endpoint_resource]` and `#[derive(Replicated)]`.
 - `derive-support` — the expansion helpers the three macro crates share.
 - `tool-registry` — what `#[orca_tool]` expands into: `ToolRegistration`,

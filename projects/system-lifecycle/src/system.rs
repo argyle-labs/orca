@@ -1,6 +1,3 @@
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-
 use system::system_info_types::TopologyFacts;
 
 use crate::daemon::{self, DaemonRuntimeStatus};
@@ -18,28 +15,26 @@ use system::system_info::current_or_collect;
 use system::update_state::{self, read_channel_marker};
 
 #[derive::camel_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[schemars(
+#[derive::orca_struct(
+    verbatim,
     description = "Storage footprint snapshot — surfaces orca.db and log-dir sizes so operators can spot bloat. Per project_db_size_and_retention: orca.db stays small, logs go to files with size+retention."
 )]
 pub struct StorageReport {
-    #[schemars(
-        description = "Size of `orca.db` (including SQLite WAL/SHM if alongside) in bytes."
-    )]
+    #[orca(description = "Size of `orca.db` (including SQLite WAL/SHM if alongside) in bytes.")]
     pub db_size_bytes: u64,
     pub db_path: String,
-    #[schemars(description = "Recursive size of `{home}/.orca/logs/` in bytes.")]
+    #[orca(description = "Recursive size of `{home}/.orca/logs/` in bytes.")]
     pub logs_dir_bytes: u64,
     pub logs_dir_path: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "UNIX epoch seconds of the last retention sweep. `None` until the sweep job lands."
     )]
     pub last_retention_sweep_at: Option<i64>,
 }
 
 #[derive::camel_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[derive::orca_struct(verbatim, no_debug)]
 pub struct SystemStatusReport {
     pub binary: BinaryStatus,
     pub claude_md: ClaudeMdStatus,
@@ -48,71 +43,78 @@ pub struct SystemStatusReport {
     pub pki: PkiStatus,
     pub mcp: McpStatus,
 
-    #[schemars(description = "Orca version from `utils::build_info::version()`.")]
+    #[orca(description = "Orca version from `utils::build_info::version()`.")]
     pub version: String,
-    #[schemars(description = "Build target triple of this binary (e.g. `aarch64-apple-darwin`).")]
+    #[orca(description = "Build target triple of this binary (e.g. `aarch64-apple-darwin`).")]
     pub target: String,
-    #[schemars(
+    #[orca(
         description = "\"embedded\" when this binary was built with the `ui` feature on, \"disabled\" otherwise."
     )]
     pub frontend: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Daemon operating mode: \"daemon\" | \"parked\" | \"dev\". `None` when the state file is absent (binary not running as the registered daemon)."
     )]
     pub mode: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Release channel marker (`stable` | `beta`). `None` when no channel marker has been written. (Legacy `rc`/`prerelease` markers read as `beta`; a legacy `dev` marker reads as `stable`.)"
     )]
     pub channel: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Active version pin if any (`orca update --pin`).")]
+    #[orca(
+        optional,
+        description = "Active version pin if any (`orca update --pin`)."
+    )]
     pub pinned_to: Option<String>,
-    #[schemars(
+    #[orca(
         description = "Lean topology facts for roster/inference/host-card rendering. The fat host snapshot (hardware/process/interfaces/history) lives on `system.info.detail`, fetched on demand — never embedded here, so this report stays small enough to traverse the mesh and never dials on a read path."
     )]
     pub topology: TopologyFacts,
-    #[schemars(description = "orca.db + logs dir footprint. Used by UI host drawer + alerts.")]
+    #[orca(description = "orca.db + logs dir footprint. Used by UI host drawer + alerts.")]
     pub storage: StorageReport,
-    #[schemars(
+    #[orca(
         description = "Doctor entries (ok/warn/error) covering vault, agents, logs dir, memory root, and auth config. Was a standalone `system.diagnostic` tool; folded in here per the flat-namespace consolidation."
     )]
     pub diagnostic: Vec<DoctorEntry>,
-    #[schemars(
+    #[orca(
         description = "Operator-visible host name (from the `display_name` addressing channel, falling back to OS `hostname`)."
     )]
     pub display_name: String,
-    #[schemars(description = "Stable machine identifier persisted to `~/.orca/machine_id`.")]
+    #[orca(description = "Stable machine identifier persisted to `~/.orca/machine_id`.")]
     pub machine_id: String,
-    #[schemars(
+    #[orca(
         description = "Every addressing channel for this host (LAN, Tailscale, manual overrides, etc.). Was `system.host.detail.channels`."
     )]
     pub channels: Vec<HostChannel>,
-    #[schemars(
+    #[orca(
         description = "Runtime snapshot of the orca daemon: running / pid / port / uptime_seconds. Was `system.daemon.status`. The `mode` and `version` of the running daemon are sourced into the parent fields above."
     )]
     pub daemon: DaemonRuntimeStatus,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Fullest local volume with its tone under this system's own `disk.guard` free-space thresholds."
     )]
     pub disk: Option<DiskPressure>,
-    #[serde(default)]
-    #[schemars(description = "Active user-audience notifications on this system.")]
+    #[orca(
+        default,
+        description = "Active user-audience notifications on this system."
+    )]
     pub alerts: u32,
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "True when the system answering is the one the caller is connected to; false when the report was fetched from another system over the mesh."
     )]
     pub is_local: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[schemars(
+    #[orca(
+        default,
+        skip_if = "std::ops::Not::not",
         description = "True when this report was served from cache past its freshness window; a refresh is already running."
     )]
     pub stale: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Milliseconds since this report was collected.")]
+    #[orca(
+        optional,
+        description = "Milliseconds since this report was collected."
+    )]
     pub age_ms: Option<u64>,
 }
 
@@ -126,9 +128,7 @@ impl std::fmt::Debug for SystemStatusReport {
     }
 }
 
-#[derive::orca_struct(args)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, copy, eq, default)]
 #[orca(
     description = "Which lean, read-only facet `system.detail` reports. All are cheap (local DB / on-disk state only) and never dial. The fat host snapshot stays on `system.info.detail`; the paginated log/metric streams stay on `system.logs` / `system.history` — none of those fold in here. Host liveness moved out to its own first-class verb `system.health`."
 )]
@@ -144,12 +144,11 @@ pub enum SystemDetailView {
     Retention,
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct SystemDetailArgs {
     #[arg(long, value_enum, default_value = "summary")]
-    #[serde(default)]
+    #[orca(default)]
     #[orca(description = "Which facet to report. Defaults to `summary`.")]
     pub view: SystemDetailView,
     #[arg(long)]
@@ -159,56 +158,55 @@ pub struct SystemDetailArgs {
     pub id: Option<SystemId>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
     description = "Lean host liveness/health probe returned by `system.health`. Cheap enough to answer at memory speed on any host, and peer-dispatchable so a controller can probe a remote host's health over the mesh (`orca --peer <host> system health`). This is the reframed replacement for the retired user-facing `mesh ping` (\"ping applies to a host, not the mesh\"); the same daemon liveness + identity/version signals the wire probe reported, surfaced as a first-class typed host-health verb."
 )]
 pub struct HealthReport {
-    #[schemars(description = "True when the orca daemon is running on this host.")]
+    #[orca(description = "True when the orca daemon is running on this host.")]
     pub healthy: bool,
-    #[schemars(description = "Orca version from `utils::build_info::version()`.")]
+    #[orca(description = "Orca version from `utils::build_info::version()`.")]
     pub version: String,
-    #[schemars(
+    #[orca(
         description = "Operator-visible host name (display_name channel, falling back to OS hostname)."
     )]
     pub display_name: String,
-    #[schemars(description = "Stable machine identifier persisted to `~/.orca/machine_id`.")]
+    #[orca(description = "Stable machine identifier persisted to `~/.orca/machine_id`.")]
     pub machine_id: String,
-    #[schemars(description = "Runtime snapshot: running / pid / port / uptime_seconds.")]
+    #[orca(description = "Runtime snapshot: running / pid / port / uptime_seconds.")]
     pub daemon: DaemonRuntimeStatus,
-    #[schemars(description = "Unix epoch milliseconds this probe was taken.")]
+    #[orca(description = "Unix epoch milliseconds this probe was taken.")]
     pub checked_at_ms: i64,
-    #[schemars(
+    #[orca(
         description = "Headroom of the filesystem hosting `~/.orca`. `None` when the probe fails or no mount matches — a disk probe error never fails the health call, and older decoders ignore the field."
     )]
     pub disk: Option<DiskHealth>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schemars(description = "What on this system needs attention, and the fixes.")]
+    #[orca(
+        default,
+        skip_if = "Vec::is_empty",
+        description = "What on this system needs attention, and the fixes."
+    )]
     pub remedies: Vec<contract::Remedy>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
     description = "Disk headroom for the filesystem hosting `~/.orca`, so a near-full host or CI runner is visible over `--peer` before it wedges."
 )]
 pub struct DiskHealth {
-    #[schemars(description = "Mount point of the filesystem hosting `~/.orca`.")]
+    #[orca(description = "Mount point of the filesystem hosting `~/.orca`.")]
     pub path: String,
     pub total_gb: u64,
     pub avail_gb: u64,
-    #[schemars(description = "Percent used, round((total-avail)/total*100); 0 when total is 0.")]
+    #[orca(description = "Percent used, round((total-avail)/total*100); 0 when total is 0.")]
     pub used_pct: u8,
 }
 
 pub use system::host::{DiskPressure, DiskTone};
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[serde(untagged)]
-#[schemars(
+#[derive::orca_struct(
+    verbatim,
     description = "Untagged so the default `view=summary` serializes as a bare `SystemStatusReport` — preserving every existing wire decoder (the mesh `peer_detail` cache decodes `SystemStatusReport` straight from a `{}` call)."
 )]
+#[orca(untagged)]
 pub enum SystemDetailOutput {
     Summary(Box<SystemStatusReport>),
     Capabilities(CapabilityListOutput),
@@ -276,12 +274,11 @@ async fn system_detail(
     }
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 #[orca(
     description = "Which system(s) to report on.\n\nThe system is the RESOURCE, never a host selector: `--id` names the thing being asked about, and orca resolves that id to a route internally. There is no way — and no need — for a caller to say *where* to run the probe (#647)."
 )]
-#[derive(Debug)]
 pub struct SystemHealthArgs {
     #[arg(long)]
     #[orca(
@@ -290,45 +287,44 @@ pub struct SystemHealthArgs {
     pub id: Option<SystemId>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "One system's row in a mesh-wide health report.")]
+#[derive::orca_struct(description = "One system's row in a mesh-wide health report.")]
 pub struct MeshHealthRow {
-    #[schemars(description = "Display hostname of the system.")]
+    #[orca(description = "Display hostname of the system.")]
     pub host: String,
-    #[schemars(
+    #[orca(
         description = "The system's id (the local row carries this host's machine id). Empty only on the row reporting a roster read failure, which names no system."
     )]
     pub id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        skip_if_none,
         description = "The system's own health report. `None` when it could not be reached."
     )]
     pub health: Option<HealthReport>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        skip_if_none,
         description = "Why this system could not be reported on. The sweep continues past it, so one unreachable system never hides the health of the rest."
     )]
     pub error: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schemars(description = "The fixes for `error`, when orca knows them.")]
+    #[orca(
+        default,
+        skip_if = "Vec::is_empty",
+        description = "The fixes for `error`, when orca knows them."
+    )]
     pub remedies: Vec<contract::Remedy>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
     description = "Health of every system in the mesh — what a bare `orca system health` answers."
 )]
 pub struct MeshHealthReport {
     pub systems: Vec<MeshHealthRow>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[serde(untagged)]
-#[schemars(
+#[derive::orca_struct(
+    verbatim,
     description = "Untagged so ONE system's health still serializes as a bare [`HealthReport`], preserving every existing decoder of this verb.\n\n`Mesh` is ordered FIRST: its `systems` field is required, so a single-system payload can never decode as `Mesh`, whereas the reverse is not guaranteed."
 )]
+#[orca(untagged)]
 pub enum SystemHealthResult {
     Mesh(Box<MeshHealthReport>),
     One(Box<HealthReport>),
@@ -853,39 +849,37 @@ inventory::submit! {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
     description = "One registered web-route path and who serves it. Surfaces contested paths so the user can see e.g. \"path `/` is served by peacock, contested by otherui\"."
 )]
 pub struct WebRouteStatus {
-    #[schemars(description = "The exact route path.")]
+    #[orca(description = "The exact route path.")]
     pub path: String,
-    #[schemars(description = "Provider currently serving it (the active owner).")]
+    #[orca(description = "Provider currently serving it (the active owner).")]
     pub active_owner: String,
-    #[schemars(
+    #[orca(
         description = "Other providers that also claimed this exact path, set aside non-fatally until the user chooses. Empty when the path is uncontested."
     )]
     pub contenders: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[schemars(
+#[derive::orca_struct(
+    verbatim,
     description = "Result of the `web` tool: the full route table plus, when a selection was made, which path/owner was applied."
 )]
 pub struct WebRouteReport {
-    #[schemars(description = "Every registered exact path and its active owner + contenders.")]
+    #[orca(description = "Every registered exact path and its active owner + contenders.")]
     pub routes: Vec<WebRouteStatus>,
-    #[schemars(description = "Set when this call assigned an owner (`path` was provided).")]
+    #[orca(description = "Set when this call assigned an owner (`path` was provided).")]
     pub selected: Option<WebRouteStatus>,
-    #[schemars(description = "Human-readable notes (e.g. why a selection was refused).")]
+    #[orca(description = "Human-readable notes (e.g. why a selection was refused).")]
     pub notes: Vec<String>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct WebRouteArgs {
     #[arg(long)]
-    #[schemars(
+    #[orca(
         description = "Exact route path to assign an owner for (e.g. `/`). Omit to read-only probe the route table."
     )]
     #[arg(
@@ -893,9 +887,7 @@ pub struct WebRouteArgs {
     )]
     pub path: Option<String>,
     #[arg(long)]
-    #[schemars(
-        description = "Provider name to make the active owner of `--path`. Requires `--path`."
-    )]
+    #[orca(description = "Provider name to make the active owner of `--path`. Requires `--path`.")]
     #[arg(help = "Provider name to make the active owner of `--path`. Requires `--path`.")]
     pub owner: Option<String>,
 }

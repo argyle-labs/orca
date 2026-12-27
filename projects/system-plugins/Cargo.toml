@@ -10,7 +10,6 @@ name = "system_plugins"
 path = "src/lib.rs"
 
 [dependencies]
-schemars = { workspace = true }
 system = { workspace = true }
 plugin-toolkit = { workspace = true, features = ["tools", "db-incore"] }
 dispatch = { workspace = true, default-features = true, features = ["core"] }
@@ -53,6 +52,3 @@ libc = { workspace = true }
 
 [lints]
 workspace = true
-
-[package.metadata.cargo-machete]
-ignored = ["schemars"]

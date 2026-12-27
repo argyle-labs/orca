@@ -7,8 +7,6 @@ use contract::guest_exec::{
 };
 use contract::{BoxFuture, ToolCtx};
 use derive_tool::orca_tool;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
 use crate::lxc_exec::{
     LxcExecOp, LxcExecResult, LxcPushOp, run_privileged_lxc, run_privileged_lxc_push,
@@ -144,9 +142,8 @@ impl GuestExec for ProxmoxGuestExec {
     }
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct GuestExecArgs {
     #[arg(long)]
     #[orca(
@@ -212,9 +209,8 @@ const PACKAGE_SOURCES: &[&[&str]] = &[
     &["rpm", "-qa", "--qf", crate::lxc_exec::RPM_QA_FORMAT],
 ];
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct GuestReadPackagesArgs {
     #[arg(long)]
     #[orca(description = "Target guest id (a Proxmox vmid — LXC or VM).")]
@@ -229,8 +225,7 @@ pub struct GuestReadPackagesArgs {
     pub node: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq, default)]
 pub struct GuestPackagesOutput {
     pub os_release: Option<String>,
     pub dpkg_status: Option<String>,
@@ -293,8 +288,8 @@ async fn guest_read_packages(
     })
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
+#[derive::orca_struct(args, no_clone, no_debug)]
+#[orca(default)]
 pub struct GuestWriteFileArgs {
     #[arg(long)]
     #[orca(

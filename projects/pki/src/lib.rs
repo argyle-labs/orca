@@ -1035,9 +1035,7 @@ pub fn should_rotate(cert_pem: &str, threshold_days: i64) -> Result<bool> {
 }
 
 #[derive::snake_aliases]
-#[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema, Clone, Debug, Default)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "One cert's expiry summary.")]
+#[derive::orca_struct(default, description = "One cert's expiry summary.")]
 pub struct CertInfo {
     pub cn: String,
     pub fingerprint: String,
@@ -1047,39 +1045,36 @@ pub struct CertInfo {
 }
 
 #[derive::snake_aliases]
-#[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema, Clone, Debug, Default)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    default,
     description = "Mesh cert + trust status for a host: founder/member flags, each mesh cert's days-remaining, and the running orca version."
 )]
 pub struct MeshCertStatus {
-    #[serde(flatten)]
+    #[orca(flatten)]
     pub membership: MeshMembership,
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "Running orca version of the host this status describes. For a peer-dispatched (`--peer`) call this is the *remote* host's version, since the handler executes on that host."
     )]
     pub version: String,
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "Tier-2 secrets-storage permission. Independent of cert trust — a fully paired host can still refuse to be a secrets sink. Left at its default by [`mesh_cert_status`]; the caller fills it from the DB policy."
     )]
     pub secure: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub mesh_ca: Option<CertInfo>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub leaf_server: Option<CertInfo>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub leaf_client: Option<CertInfo>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub ca_previous: Option<CertInfo>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub bootstrap: Option<CertInfo>,
 }
 
-#[derive(
-    serde::Serialize, serde::Deserialize, schemars::JsonSchema, Clone, Copy, Debug, Default,
-)]
+#[derive::orca_struct(copy, default, verbatim)]
 pub struct MeshMembership {
     pub founder: bool,
     pub member: bool,

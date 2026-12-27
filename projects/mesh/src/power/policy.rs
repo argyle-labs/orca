@@ -3,37 +3,34 @@ use std::time::Duration;
 
 use anyhow::Result;
 use derive_tool::orca_tool;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
 use system::policy_scope::{Scope, ScopeWrite, member_classes, trusted_by_name, writer_is_admin};
 
 pub const CONFIG_NOUN: &str = "system.power";
 
-#[derive::orca_struct(args)]
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", default)]
+#[derive::orca_struct(args, eq)]
+#[orca(default)]
 pub struct PowerConfig {
     #[arg(long)]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     #[orca(
         description = "Suspend this system once its user and orca have both been idle this long. Absent inherits the broader scope; 0 never sleeps. Default: never."
     )]
     pub sleep_after_idle_secs: Option<u64>,
     #[arg(long, value_delimiter = ',')]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     #[orca(
         description = "Work another member may wake this system for while it sleeps, e.g. `model`. Absent inherits the broader scope; empty wakes for nothing. Default: nothing."
     )]
     pub wake_for: Option<Vec<String>>,
     #[arg(long)]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     #[orca(
         description = "How long this member waits for a system it woke to say it is awake. Default: 90."
     )]
     pub wake_wait_secs: Option<u64>,
     #[arg(long, value_delimiter = ',')]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     #[orca(
         description = "Ports this system serves models on. Other members send model requests only to these. Absent inherits the broader scope. Default: none."
     )]
@@ -117,13 +114,12 @@ fn merge_layers(layers: &[(String, PowerConfig)]) -> PowerConfig {
         })
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(default)]
 pub struct ResolvedPolicy {
     pub config: PowerConfig,
-    #[schemars(description = "Scopes that contributed, broadest first.")]
+    #[orca(description = "Scopes that contributed, broadest first.")]
     pub layers: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[orca(default, skip_if = "Vec::is_empty")]
     pub ignored: Vec<String>,
 }
 
@@ -145,27 +141,25 @@ pub fn resolve() -> Result<ResolvedPolicy> {
     })
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct PowerConfigUpsertArgs {
     #[arg(long)]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     #[orca(
         description = "`fleet`, `class:<name>` or `member:<id>`; the most specific scope wins. Defaults to this member."
     )]
     pub scope: Option<String>,
     #[command(flatten)]
-    #[serde(flatten)]
+    #[orca(flatten)]
     pub config: PowerConfig,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct PowerConfigUpsertOutput {
     pub scope: String,
     pub config: PowerConfig,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub warning: Option<String>,
 }
 

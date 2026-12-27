@@ -3,8 +3,6 @@ use contract::notification_source::{self, FixLink, Ingested, Severity as SourceS
 use notifications::dismissable::{
     self as store, Fix, RaiseInput, Severity as NotifySeverity, State,
 };
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 const fn map_severity(s: SourceSeverity) -> NotifySeverity {
@@ -44,22 +42,21 @@ fn raise_input_for(source: &str, ing: Ingested) -> RaiseInput {
     }
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Default, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "Per-source ingestion outcome.")]
+#[derive::orca_struct(eq, default, no_clone, description = "Per-source ingestion outcome.")]
 pub struct SourceIngestReport {
     pub source: String,
-    #[schemars(description = "Keys raised (created/reactivated) this pass.")]
+    #[orca(description = "Keys raised (created/reactivated) this pass.")]
     pub raised: Vec<String>,
-    #[schemars(description = "Keys auto-dismissed because the source no longer reports them.")]
+    #[orca(description = "Keys auto-dismissed because the source no longer reports them.")]
     pub cleared: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Set when the source's poll failed; its rows were left untouched.")]
+    #[orca(
+        skip_if_none,
+        description = "Set when the source's poll failed; its rows were left untouched."
+    )]
     pub error: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Default, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq, default, no_clone)]
 pub struct IngestReport {
     pub sources: Vec<SourceIngestReport>,
 }

@@ -1,12 +1,10 @@
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use utils::secret::SecretRef;
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "Pass a secret by reference instead of by value: core resolves the reference before the verb runs, so the plaintext never crosses the client."
 )]
+#[orca(deny_unknown)]
 pub struct SecretRefArg {
     pub secret_ref: SecretRef,
 }

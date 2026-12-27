@@ -1,29 +1,24 @@
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-
 use crate::system_detail_view::{DEFAULT_POINTS, SystemChartsView, build_view};
 use crate::system_info::{current_or_collect, history::read_tail};
 use crate::system_info_types::SystemInfoReport;
 use derive_tool::orca_tool;
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
-#[schemars(
+#[derive::orca_struct(
+    verbatim,
     description = "Fat host snapshot plus optional SVG-projected metric charts. The report carries the full hardware/process/interface/GPU/history detail; `charts` is filled only when the caller supplies both chart dimensions (native/UI clients) — CLI/automation callers omit them and read the raw `history` ring on the report or the cursor-paginated `system.history`."
 )]
-#[derive(Debug)]
 pub struct SystemInfoDetailOutput {
-    #[schemars(description = "Cross-platform OS / hardware / process / network snapshot.")]
+    #[orca(description = "Cross-platform OS / hardware / process / network snapshot.")]
     pub host: SystemInfoReport,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Chart-ready SVG-space metric series (CPU/mem/GPU history), projected to the caller's `chartWidth`/`chartHeight`. Absent unless both dimensions are supplied. Folded in from the former `system.detail_view` tool."
     )]
     pub charts: Option<SystemChartsView>,
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Clone, Copy, Debug)]
+#[derive::orca_struct(args, copy)]
+#[orca(default)]
 pub struct SystemInfoDetailArgs {
     #[arg(long)]
     #[orca(
@@ -63,23 +58,21 @@ fn system_info_detail(
     SystemInfoDetailOutput { host, charts }
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema, Clone)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "One page of a host's topology claims.")]
+#[derive::orca_struct(description = "One page of a host's topology claims.")]
 pub struct SystemInfoClaimsOutput {
-    #[schemars(description = "Claims on this page (VMs/containers/LXCs this host runs).")]
+    #[orca(description = "Claims on this page (VMs/containers/LXCs this host runs).")]
     pub claims: Vec<contract::TopologyClaim>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Opaque cursor for the next page, or absent on the last page.")]
+    #[orca(
+        optional,
+        description = "Opaque cursor for the next page, or absent on the last page."
+    )]
     pub next_cursor: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Total claims across all pages.")]
+    #[orca(optional, description = "Total claims across all pages.")]
     pub total: Option<u64>,
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct SystemInfoClaimsArgs {
     #[arg(long)]
     #[orca(description = "Max items to return this page. Clamped to `[1, 200]`; defaults to 50.")]

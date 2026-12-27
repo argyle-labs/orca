@@ -1,8 +1,5 @@
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-
 #[derive::camel_aliases]
-#[derive(Debug, Serialize, Deserialize, JsonSchema, Clone)]
+#[derive::orca_struct(verbatim)]
 pub struct HostChannel {
     pub kind: String,
     pub value: String,
@@ -58,11 +55,12 @@ pub async fn warm_local_summary(ctx: &contract::ToolCtx) -> anyhow::Result<()> {
     Ok(())
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-#[schemars(
+#[derive::orca_struct(
+    copy,
+    eq,
     description = "Disk pressure tone: `ok` above the warn free-space floor, `warn` below it, `critical` below the critical floor."
 )]
+#[orca(rename_all = "lowercase")]
 pub enum DiskTone {
     Ok,
     Warn,
@@ -70,15 +68,13 @@ pub enum DiskTone {
 }
 
 #[derive::camel_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
-#[schemars(description = "The fullest volume on a system.")]
+#[derive::orca_struct(eq, verbatim, description = "The fullest volume on a system.")]
 pub struct DiskPressure {
-    #[schemars(description = "Mount point of the fullest volume.")]
+    #[orca(description = "Mount point of the fullest volume.")]
     pub path: String,
     pub used_pct: u8,
     pub tone: DiskTone,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Free space on that volume, whole GB.")]
+    #[orca(optional, description = "Free space on that volume, whole GB.")]
     pub avail_gb: Option<u64>,
 }
 

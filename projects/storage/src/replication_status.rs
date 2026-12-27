@@ -1,28 +1,26 @@
 use crate::StorageError;
 use derive::orca_async;
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "Observed sync health of one replication relationship, measured host-local and on-demand (never a poll-cache). The failover-safety gate consults `healthy`; `last_sync_ms` / `detail` are for surfacing (\"nas-11↔nas-12 100%, synced 2m ago\")."
 )]
 pub struct ReplicationStatus {
-    #[schemars(description = "Backend that produced this reading (`syncthing`).")]
+    #[orca(description = "Backend that produced this reading (`syncthing`).")]
     pub provider: String,
-    #[schemars(
+    #[orca(
         description = "Whether every member of the relationship is currently in sync — the one signal the failover gate requires before permitting an active-route swap."
     )]
     pub healthy: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Epoch-millis of the last confirmed sync across members, when the provider tracks it ([[time-values-in-milliseconds]])."
     )]
     pub last_sync_ms: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Human-readable state for display / diagnostics, when the provider offers one. Never secrets."
     )]
     pub detail: Option<String>,

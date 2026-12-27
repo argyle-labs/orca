@@ -5,40 +5,36 @@ use utils::op_wire::{encode_reply, op_error, op_failed};
 use anyhow::Result;
 #[cfg(feature = "in-process")]
 use anyhow::anyhow;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::BoxFuture;
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "One release on a forge, named by its repo URL and tag.")]
+#[derive::orca_struct(
+    eq,
+    description = "One release on a forge, named by its repo URL and tag."
+)]
 pub struct ForgeRelease {
-    #[schemars(description = "Web URL of the repository, e.g. `https://gitea.example/org/repo`.")]
+    #[orca(description = "Web URL of the repository, e.g. `https://gitea.example/org/repo`.")]
     pub repo_url: String,
-    #[schemars(description = "Release tag, e.g. `v0.3.1`.")]
+    #[orca(description = "Release tag, e.g. `v0.3.1`.")]
     pub tag: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct SetPrerelease {
-    #[serde(flatten)]
+    #[orca(flatten)]
     pub release: ForgeRelease,
-    #[schemars(
-        description = "`true` puts the release on beta only; `false` promotes it to stable."
-    )]
+    #[orca(description = "`true` puts the release on beta only; `false` promotes it to stable.")]
     pub prerelease: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct ReleaseState {
-    #[serde(flatten)]
+    #[orca(flatten)]
     pub release: ForgeRelease,
     pub prerelease: bool,
     pub draft: bool,
-    #[schemars(description = "Number of assets attached to the release.")]
+    #[orca(description = "Number of assets attached to the release.")]
     pub assets: u32,
 }
 

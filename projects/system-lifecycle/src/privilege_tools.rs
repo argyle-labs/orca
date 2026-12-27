@@ -1,73 +1,62 @@
 use derive_tool::orca_tool;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "One parsed privilege rule, from either sudoers or doas.")]
+#[derive::orca_struct(description = "One parsed privilege rule, from either sudoers or doas.")]
 pub struct PrivilegeRule {
-    #[schemars(description = "File the rule came from.")]
+    #[orca(description = "File the rule came from.")]
     pub source: String,
-    #[schemars(description = "1-indexed line within that file.")]
+    #[orca(description = "1-indexed line within that file.")]
     pub line: usize,
-    #[schemars(description = "`sudoers` or `doas`.")]
+    #[orca(description = "`sudoers` or `doas`.")]
     pub system: String,
-    #[schemars(
+    #[orca(
         description = "Who the rule grants to: a username, or `%group` / `:group` for a group."
     )]
     pub principal: String,
-    #[schemars(description = "True when `principal` names a group rather than a user.")]
+    #[orca(description = "True when `principal` names a group rather than a user.")]
     pub is_group: bool,
-    #[schemars(
-        description = "Whether the rule skips password entry (`NOPASSWD:` / doas `nopass`)."
-    )]
+    #[orca(description = "Whether the rule skips password entry (`NOPASSWD:` / doas `nopass`).")]
     pub nopasswd: bool,
-    #[schemars(description = "Commands granted. `[\"ALL\"]` means unrestricted.")]
+    #[orca(description = "Commands granted. `[\"ALL\"]` means unrestricted.")]
     pub commands: Vec<String>,
-    #[schemars(description = "Verbatim line, for operator context.")]
+    #[orca(description = "Verbatim line, for operator context.")]
     pub raw: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "A finding worth acting on.")]
+#[derive::orca_struct(description = "A finding worth acting on.")]
 pub struct PrivilegeFinding {
-    #[schemars(
+    #[orca(
         description = "Machine-readable class: `dangling_target`, `sole_grant`, `nopasswd_all`, or `no_group_grant`."
     )]
     pub kind: String,
-    #[schemars(description = "`high` | `medium` | `info`.")]
+    #[orca(description = "`high` | `medium` | `info`.")]
     pub severity: String,
     pub principal: String,
-    #[schemars(description = "Where it was found, when tied to a specific rule.")]
+    #[orca(description = "Where it was found, when tied to a specific rule.")]
     pub source: Option<String>,
     pub line: Option<usize>,
-    #[schemars(description = "What is wrong, in one sentence.")]
+    #[orca(description = "What is wrong, in one sentence.")]
     pub detail: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Default)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "Result of an audit on one host.")]
+#[derive::orca_struct(default, description = "Result of an audit on one host.")]
 pub struct PrivilegeAudit {
     pub host: String,
-    #[schemars(description = "Every rule parsed, in discovery order.")]
+    #[orca(description = "Every rule parsed, in discovery order.")]
     pub rules: Vec<PrivilegeRule>,
-    #[schemars(description = "Findings, most severe first.")]
+    #[orca(description = "Findings, most severe first.")]
     pub findings: Vec<PrivilegeFinding>,
-    #[schemars(
+    #[orca(
         description = "Files that exist but could not be read (usually `0440 root:root` while the daemon runs unprivileged). Coverage is PARTIAL whenever this is non-empty."
     )]
     pub unreadable: Vec<String>,
-    #[schemars(description = "True when every discovered file was readable.")]
+    #[orca(description = "True when every discovered file was readable.")]
     pub complete: bool,
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct IdentityPrivilegeAuditArgs {
     #[arg(long)]
     #[orca(
@@ -419,9 +408,8 @@ fn identity_privilege_audit(
     audit
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct IdentityPrivilegeRepairArgs {
     #[arg(long)]
     pub service_user: Option<String>,

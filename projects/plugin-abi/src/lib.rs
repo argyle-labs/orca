@@ -1,4 +1,4 @@
-use schemars::{JsonSchema, Schema};
+use schemars::Schema;
 
 fn present<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
 where
@@ -16,19 +16,9 @@ fn non_empty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error>
     Ok(value)
 }
 
-#[derive(
-    serde::Serialize,
-    serde::Deserialize,
-    JsonSchema,
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-)]
-#[serde(rename_all = "kebab-case")]
+#[derive::orca_struct(copy, eq)]
+#[derive(PartialOrd, Ord)]
+#[orca(rename_all = "kebab-case")]
 pub enum ToolRole {
     Any,
     Read,
@@ -111,34 +101,32 @@ pub struct BackendDef {
     pub backup_exclude: Vec<String>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "A typed, per-runtime provisioning profile a deploy target advertises: the \"where/how\" a workload is placed and sized on that runtime, orthogonal to a [`WorkloadSpec`]'s \"what\". Core owns this shape — a variant per runtime, so a plugin never smuggles an opaque JSON blob or a plugin-owned kind through `BackendDef`. The `deploy_target` crate re-exports these types as its domain config (no duplicate shape); the loader threads a plugin's advertised value straight through registration to the registered target."
 )]
+#[orca(rename_all = "snake_case")]
 pub enum ProvisioningConfig {
-    #[schemars(description = "Provisioning parameters for a Proxmox VM/LXC target (`pct`/`qm`).")]
+    #[orca(description = "Provisioning parameters for a Proxmox VM/LXC target (`pct`/`qm`).")]
     Proxmox(ProxmoxProvisioning),
 }
 
-#[derive(
-    serde::Serialize, serde::Deserialize, JsonSchema, Debug, Clone, Default, PartialEq, Eq,
-)]
-#[schemars(
+#[derive::orca_struct(
+    eq,
+    default,
+    verbatim,
     description = "Placement + sizing for a Proxmox VM/LXC deploy target. Carries exactly what a Proxmox provision needs beyond the generic [`WorkloadSpec`]: which node and endpoint to provision on, which storage to allocate the rootfs/disk from, and the CPU/memory sizing profile."
 )]
 pub struct ProxmoxProvisioning {
-    #[schemars(description = "Proxmox node the guest is provisioned on (e.g. `pve`).")]
+    #[orca(description = "Proxmox node the guest is provisioned on (e.g. `pve`).")]
     pub node: String,
-    #[schemars(description = "Cluster/API endpoint the node is reached through (non-secret).")]
+    #[orca(description = "Cluster/API endpoint the node is reached through (non-secret).")]
     pub endpoint: String,
-    #[schemars(
-        description = "Storage pool the rootfs / disk is allocated from (e.g. `local-lvm`)."
-    )]
+    #[orca(description = "Storage pool the rootfs / disk is allocated from (e.g. `local-lvm`).")]
     pub storage: String,
-    #[schemars(description = "CPU cores to allocate.")]
+    #[orca(description = "CPU cores to allocate.")]
     pub cores: u32,
-    #[schemars(description = "Memory to allocate, in megabytes.")]
+    #[orca(description = "Memory to allocate, in megabytes.")]
     pub memory_mb: u64,
 }
 

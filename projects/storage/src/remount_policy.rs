@@ -1,37 +1,38 @@
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[schemars(
+#[derive::orca_struct(
+    copy,
+    eq,
+    default,
     description = "How aggressively a re-election is allowed to disrupt an *actively-held* mount when failing (back) to the elected source.\n\nRemounting under live container I/O can interrupt Plex/Jellyfin mid-stream, so the aggressiveness is a policy, and the default is [`Safe`](Self::Safe)."
 )]
+#[orca(rename_all = "snake_case")]
 pub enum RemountAggression {
     #[default]
-    #[schemars(
+    #[orca(
         description = "Never disturb a busy mount. If the elected source differs from the live one and the mount is busy, re-render and log a *pending* failback; the swap happens on the next idle re-trigger. A not-busy mount is remounted immediately. This is the default."
     )]
     Safe,
-    #[schemars(
+    #[orca(
         description = "Prefer a clean remount, but if the mount is busy escalate to a lazy force-unmount + retrigger (and, only as a clearly-logged last resort, killing holders). Opt-in per mount — it can disrupt live I/O."
     )]
     Force,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[schemars(
+#[derive::orca_struct(
+    copy,
+    eq,
+    default,
     description = "Which transport-liveness probe a source election runs against a candidate source. [`Auto`](Self::Auto) resolves to [`Nfs`](Self::Nfs) for NFS filesystem types (an RPC NULL that a *hung* nfsd will not answer even when TCP is up) and [`Tcp`](Self::Tcp) otherwise (a bare TCP connect)."
 )]
+#[orca(rename_all = "snake_case")]
 pub enum SourceProbe {
-    #[schemars(description = "A bare TCP connect to the source's transport port.")]
+    #[orca(description = "A bare TCP connect to the source's transport port.")]
     Tcp,
-    #[schemars(
+    #[orca(
         description = "An RPC NULL to the NFS program — returns down when TCP is up but nfsd does not answer, so election will not fail back onto a hung primary."
     )]
     Nfs,
     #[default]
-    #[schemars(
+    #[orca(
         description = "Resolve per filesystem type: [`Nfs`](Self::Nfs) for `nfs*`, else [`Tcp`](Self::Tcp)."
     )]
     Auto,
@@ -62,27 +63,32 @@ const fn default_confirm_ticks() -> u32 {
 }
 
 #[derive::camel_aliases]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Copy)]
-#[serde(rename_all = "snake_case")]
-#[schemars(description = "Fail-over / fail-back policy between a mount's ordered sources.")]
+#[derive::orca_struct(
+    copy,
+    eq,
+    description = "Fail-over / fail-back policy between a mount's ordered sources."
+)]
+#[orca(rename_all = "snake_case")]
 pub struct Failover {
-    #[serde(default = "default_true")]
-    #[schemars(
+    #[orca(
+        default = "default_true",
         description = "Whether ordered-source fail-over is performed at all. When `false` the mount stays pinned to its primary source and is never re-elected."
     )]
     pub enabled: bool,
-    #[serde(default = "default_true")]
-    #[schemars(
+    #[orca(
+        default = "default_true",
         description = "Whether to fail *back* to a higher-priority source once it is live again (index 0 = primary wins the next election). When `false`, a mount that degraded to a secondary stays there until it too fails."
     )]
     pub return_to_primary: bool,
-    #[serde(default = "default_confirm_ticks")]
-    #[schemars(
+    #[orca(
+        default = "default_confirm_ticks",
         description = "Consecutive confirming ticks a transition must persist before it is acted on — the blip filter that rides out a briefly-slow server."
     )]
     pub confirm_ticks: u32,
-    #[serde(default)]
-    #[schemars(description = "Which transport-liveness probe the election uses.")]
+    #[orca(
+        default,
+        description = "Which transport-liveness probe the election uses."
+    )]
     pub probe: SourceProbe,
 }
 
@@ -97,16 +103,18 @@ impl Default for Failover {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[schemars(description = "How a coordinated drain releases every client placement of a source.")]
+#[derive::orca_struct(
+    copy,
+    eq,
+    default,
+    description = "How a coordinated drain releases every client placement of a source."
+)]
+#[orca(rename_all = "snake_case")]
 pub enum DrainMode {
     #[default]
-    #[schemars(description = "`umount -l` (lazy): detach the mount, letting in-flight I/O finish.")]
+    #[orca(description = "`umount -l` (lazy): detach the mount, letting in-flight I/O finish.")]
     Lazy,
-    #[schemars(
-        description = "`umount -l -f` (lazy + force): detach even under a wedged/held handle."
-    )]
+    #[orca(description = "`umount -l -f` (lazy + force): detach even under a wedged/held handle.")]
     Force,
 }
 
@@ -115,20 +123,22 @@ const fn default_settle_secs() -> u32 {
 }
 
 #[derive::camel_aliases]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Copy)]
-#[serde(rename_all = "snake_case")]
-#[schemars(
+#[derive::orca_struct(
+    copy,
+    eq,
     description = "Drain policy — how a source is released from every client before a coordinated operation (a source reboot) that will take it offline."
 )]
+#[orca(rename_all = "snake_case")]
 pub struct Drain {
-    #[serde(default = "default_true")]
-    #[schemars(description = "Whether a coordinated drain is performed at all.")]
+    #[orca(
+        default = "default_true",
+        description = "Whether a coordinated drain is performed at all."
+    )]
     pub enabled: bool,
-    #[serde(default)]
-    #[schemars(description = "Lazy vs lazy-force unmount.")]
+    #[orca(default, description = "Lazy vs lazy-force unmount.")]
     pub mode: DrainMode,
-    #[serde(default = "default_settle_secs")]
-    #[schemars(
+    #[orca(
+        default = "default_settle_secs",
         description = "Seconds to wait after the lazy unmount before the forced one, letting in-flight I/O settle."
     )]
     pub settle_secs: u32,
@@ -144,17 +154,19 @@ impl Default for Drain {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case", default)]
-#[schemars(
+#[derive::orca_struct(
+    copy,
+    eq,
+    default,
     description = "The typed per-mount remount policy — the whole engine's behaviour axis in one serde object, replacing the opaque `remount_policy` string."
 )]
+#[orca(rename_all = "snake_case", default)]
 pub struct RemountPolicy {
-    #[schemars(description = "How aggressively a re-election may disrupt a busy mount.")]
+    #[orca(description = "How aggressively a re-election may disrupt a busy mount.")]
     pub aggression: RemountAggression,
-    #[schemars(description = "Ordered-source fail-over / fail-back policy.")]
+    #[orca(description = "Ordered-source fail-over / fail-back policy.")]
     pub failover: Failover,
-    #[schemars(description = "Coordinated-drain policy.")]
+    #[orca(description = "Coordinated-drain policy.")]
     pub drain: Drain,
 }
 

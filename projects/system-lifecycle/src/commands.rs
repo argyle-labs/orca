@@ -1,6 +1,4 @@
 use anyhow::{Context, Result};
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
 use crate::dev::{
     apply_update_dev, check_for_update_dev, clear_dev_source_in, read_dev_source_in,
@@ -21,9 +19,8 @@ use system::update::{
 };
 use system::update_state::{Channel, read_channel_marker, write_channel_marker};
 
-#[derive::orca_struct(args)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(args, copy, eq, default)]
+#[orca(rename_all = "snake_case")]
 #[orca(
     description = "The `system.install` action. Only `install` today; the enum keeps the six-verb `create{action=…}` shape and room to grow."
 )]
@@ -34,36 +31,34 @@ pub enum SystemCreateAction {
 }
 
 #[derive::snake_aliases]
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, no_clone)]
 #[orca(
     description = "Args for [`system_create`]. `action` defaults to `install`; the rest do the user-level install. Pass `service_user` (and optional `home_dir` / `admin_pubkey`) to also provision a system service user with SSH access (Linux, root)."
 )]
-#[derive(Debug)]
 pub struct SystemInstallArgs {
-    #[serde(default)]
+    #[orca(default)]
     #[arg(long, value_enum, default_value = "install")]
     #[orca(description = "Which create action to run. Defaults to `install`.")]
     pub action: SystemCreateAction,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     #[arg(long)]
     #[orca(
         description = "Service user name. When set, also runs the service-user bootstrap (`useradd`, group membership, linger, optional SSH key). Linux-only; no-op on macOS."
     )]
     pub service_user: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     #[arg(long)]
     #[orca(
         description = "Home directory for the service user (default: `/var/lib/orca`). Ignored when `service_user` is unset."
     )]
     pub home_dir: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     #[arg(long)]
     #[orca(
         description = "SSH pubkey to append to the service user's `authorized_keys`. Ignored when `service_user` is unset."
     )]
     pub admin_pubkey: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     #[arg(long)]
     #[orca(
         description = "HTTP port the daemon supervisor should bind. Defaults to the workspace-wide `APP_REST_HTTP_PORT`."
@@ -107,9 +102,8 @@ fn system_create(args: SystemInstallArgs, ctx: &contract::ToolCtx) -> InstallRep
     report
 }
 
-#[derive::orca_struct(args)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(args, copy, eq, default)]
+#[orca(rename_all = "snake_case")]
 #[orca(description = "The `system.uninstall` action.")]
 pub enum SystemDeleteAction {
     #[default]
@@ -119,18 +113,20 @@ pub enum SystemDeleteAction {
     Kill,
 }
 
-#[derive::orca_struct(args)]
-#[derive(Clone, Copy, Debug)]
+#[derive::orca_struct(args, copy, verbatim)]
 pub struct SystemDeleteArgs {
-    #[serde(default)]
+    #[orca(default)]
     #[arg(long, value_enum, default_value = "remove")]
     #[orca(description = "Which delete action to run. Defaults to `remove` (full uninstall).")]
     pub action: SystemDeleteAction,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(untagged)]
-#[schemars(description = "Untagged so each variant serializes as its bare payload.")]
+#[derive::orca_struct(
+    verbatim,
+    no_clone,
+    description = "Untagged so each variant serializes as its bare payload."
+)]
+#[orca(untagged)]
 pub enum SystemDeleteOutput {
     Remove(InstallReport),
     Kill(SystemKillOutput),
@@ -159,11 +155,10 @@ fn system_delete(args: SystemDeleteArgs, ctx: &contract::ToolCtx) -> SystemDelet
     }
 }
 
-#[derive::orca_struct(args)]
+#[derive::orca_struct(args, verbatim, no_clone)]
 #[orca(description = "Args for [`system_fetch_release_asset`].")]
-#[derive(Debug)]
 pub struct FetchReleaseAssetArgs {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     #[arg(long)]
     #[orca(
         description = "Release tag to fetch, with or without `v` prefix (e.g. `0.0.6-rc.15` or `v0.0.6-rc.15`). Optional — when omitted the holder resolves the channel's latest tag using its own GitHub token."
@@ -174,7 +169,7 @@ pub struct FetchReleaseAssetArgs {
         description = "Rust target triple of the requester (e.g. `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`). The holder may be on a different arch, so the caller MUST specify the asset they need."
     )]
     pub target: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     #[arg(long)]
     #[orca(
         description = "Channel the requester wants the latest of (`stable` | `rc`). Required when `version` is omitted; ignored when `version` is present."
@@ -183,8 +178,10 @@ pub struct FetchReleaseAssetArgs {
 }
 
 #[derive::camel_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Default, Debug)]
-#[schemars(
+#[derive::orca_struct(
+    default,
+    verbatim,
+    no_clone,
     description = "Result of [`system_fetch_release_asset`]. `asset_b64` is base64-STANDARD of the raw binary bytes; `sha256` is the hex digest the holder verified against the release `.sha256` blob (callers MUST re-verify after decode before swapping)."
 )]
 pub struct FetchReleaseAssetOutput {
@@ -263,189 +260,187 @@ fn page_slice<T: Clone>(full: &[T], page: usize, per_page: usize) -> Vec<T> {
 }
 
 #[derive::camel_aliases]
-#[derive::orca_struct(args)]
+#[derive::orca_struct(args, verbatim, no_clone)]
 #[orca(
     description = "Args for [`system_update`]. Every field is optional; omit-all APPLIES the channel-latest update fleet-wide (every joined system, then every installed plugin on every one) — fire by default, `dryRun`/`--dry-run` is the opt-in preview (returns current_version / channel / channels / pinned_to / available_versions + pagination without changing anything).\n\nOne tool, many surfaces:\n  - orca binary: `channel`, `version` (one-shot, no pin), `dev_source`, `host_actions: [clear_dev_source]`\n  - system identity: `hostname`, `fqdn`\n  - addressing overrides: `lan_v4`, `lan_v6`, `tailscale_v4`, `tailscale_v6`\n  - OS package upgrade: `host_actions: [os_packages]`"
 )]
-#[derive(Debug)]
 pub struct SystemUpdateArgs {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     #[arg(long)]
     #[orca(
         description = "The system to update. Omit to update them ALL — every joined system's daemon, then every installed plugin on every one. Pass a system id to update exactly that one; orca resolves it and routes there itself, so this names the RESOURCE and is never a host selector (#647).\n\nHost-only args (hostname/fqdn/addressing/daemon/action/channel/ dev-source/release-source/…) configure THIS system and are rejected on a fleet-wide update rather than silently ignored."
     )]
     pub id: Option<system::system_id::SystemId>,
 
-    #[serde(default)]
+    #[orca(default)]
     #[arg(long, hide = true)]
     #[orca(
         description = "Act on THIS system only: never fan out, never forward. Internal — it is how the fan-out drives each of its legs, how the mesh liveness probe asks one system about itself, and the terminal spelling an id-addressed call is forwarded as. Because the hop carries it, a forwarded update cannot bounce onward, so no resolution loop is possible."
     )]
     pub self_only: bool,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     #[arg(skip)]
     #[orca(
         description = "Transitional: `--scope` is gone. It was a caller-chosen mode standing in for addressing — omit `--id` for every system, pass one for a single system (#647). Rejected rather than ignored, because these args carry no `deny_unknown_fields`: a stale client sending `{\"scope\":\"host\"}` would otherwise be silently promoted from \"just me\" to \"the whole fleet\"."
     )]
     pub scope: Option<String>,
 
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[orca(default, skip_if = "Vec::is_empty")]
     #[arg(long = "fleet-option", value_enum)]
     #[orca(description = "Fleet scope only: roll modifiers. Repeat the flag to combine them.")]
     pub fleet_options: Vec<FleetOption>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     #[arg(long)]
     #[orca(
         description = "Switch update channel: stable | beta. On change, applies latest on the new channel. (For local hot-reload dev builds use `orca dev enable` — that is a separate mechanism, not an update channel.)"
     )]
     pub channel: Option<String>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     #[arg(long)]
     #[orca(
         description = "Apply a specific version (semver, leading `v` optional) as a one-shot — it does not pin, and never blocks a later update to latest. Omit to update to the channel latest. A daemon never updates itself; updates come from an operator, or from the rollout controller under the meerkat policy."
     )]
     pub version: Option<String>,
 
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[orca(default, skip_if = "Vec::is_empty")]
     #[arg(skip)]
     #[orca(
         description = "The sha256 digests `version` was verified with on the rollout controller. When set, the downloaded binary must match one of them, on the direct and the delegated fetch alike, and `version` is required."
     )]
     pub expected_digests: Vec<system::update::AssetDigest>,
 
-    #[serde(default)]
+    #[orca(default)]
     #[arg(long)]
     #[orca(
         description = "Leg-level apply signal. A direct call (`self_only` unset) applies by default and ignores this; a `self_only` leg applies only when this (or `version`) is set, because every controller, old or new, spells it explicitly on its legs and an old controller's probes send `false` without a wire `dryRun`. `dryRun` still overrides it."
     )]
     pub execute: bool,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     #[arg(long)]
     #[orca(
         description = "Set the dev-source URL (orca fetches binaries from there instead of GitHub)."
     )]
     pub dev_source: Option<String>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     #[arg(long)]
     #[orca(
         description = "Set the release SOURCE the daemon lists + downloads updates from — for both the daemon self-update AND plugin installs (which derive their host from this same override). Pass a repo API base URL — GitHub `https://api.github.com/repos/<org>/<repo>` or a Gitea `http(s)://<host>/api/v1/repos/<org>/<repo>` — to pull from the canonical Gitea origin instead of the GitHub mirror (kills mirror-sync lag; every daemon can reach the Gitea origin, and its release reads are public). `http://` is allowed for an internal Gitea over the trusted LAN/mesh. The literal `github` (or `default`) clears the override back to the compiled-in GitHub default. Distinct from `dev_source` (hot-reload dev binaries) — this selects the RELEASE origin."
     )]
     pub release_source: Option<String>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     #[arg(long)]
     #[orca(
         description = "Set the fleet plugin signature policy: `enforce` refuses a plugin release published without a `.minisig`; `warn` (the default) installs it with a warning, untrusted for privileged ops. A signature that does not verify is refused under both."
     )]
     pub plugin_signatures: Option<String>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     #[arg(long)]
     #[orca(
         description = "Zero-based page of the version list to return in `available_versions`. The list is channel-scoped and ordered most-recent-first; page 0 is the newest `versions_per_page` releases. `versions_total` reports the full count so callers can drive a pager. Omit → page 0."
     )]
     pub versions_page: Option<usize>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     #[arg(long)]
     #[orca(
         description = "Page size for the version list (default 20, capped at 100 — the GitHub listing window). Omit → 20."
     )]
     pub versions_per_page: Option<usize>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     #[arg(long, value_enum)]
     #[orca(
         description = "`channels` returns only the set of selectable channels (in `channels`) plus the host's current channel/version — skips the GitHub version listing entirely. Cheap, cacheable, no network. Ignored if a mutating arg is also present."
     )]
     pub view: Option<UpdateView>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     #[arg(long)]
     #[orca(
         description = "Change this host's OS hostname. Also updates `host.display_name` setting."
     )]
     pub hostname: Option<String>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     #[arg(long)]
     #[orca(description = "Set the host's FQDN setting (no DNS write — UI/peer-display only).")]
     pub fqdn: Option<String>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     #[arg(long)]
     #[orca(
         description = "Toggle local (loopback) operator login on THIS host. `true` (default when unset) accepts `orca auth login`/MCP/REST login over loopback; `false` refuses it so only browser/remote signin remains. Per-instance security control — disabling it on a host with no browser signin path can lock you out, so re-enable requires an existing session."
     )]
     pub local_login: Option<bool>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     #[arg(long)]
     #[orca(description = "Manual LAN IPv4 override.")]
     pub lan_v4: Option<String>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     #[arg(long)]
     #[orca(description = "Manual LAN IPv6 override.")]
     pub lan_v6: Option<String>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     #[arg(long)]
     #[orca(description = "Manual Tailscale IPv4 override.")]
     pub tailscale_v4: Option<String>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     #[arg(long)]
     #[orca(description = "Manual Tailscale IPv6 override.")]
     pub tailscale_v6: Option<String>,
 
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[orca(default, skip_if = "Vec::is_empty")]
     #[arg(long = "host-action", value_enum)]
     #[orca(
         description = "THIS-system maintenance actions to run. Repeat the flag to combine them."
     )]
     pub host_actions: Vec<HostAction>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     #[arg(long)]
     #[orca(
         description = "Daemon action: \"stop\" (SIGTERM), \"park\" (SIGUSR1, release port), or \"reclaim\" (SIGUSR2, take port back). Was the `system.daemon.{stop,park,reclaim}` family."
     )]
     pub daemon: Option<String>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     #[arg(long, value_enum)]
     #[orca(
         description = "Discrete update action. Omit for the default binary/host update flow. `enable_cap` / `disable_cap` / `recheck_cap` drive the per-host capability registry (was `system.capability_{enable,disable,recheck}`); `set_retention` writes retention knobs (was `system.retention_set`)."
     )]
     pub action: Option<SystemUpdateAction>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     #[arg(long)]
     #[orca(
         description = "Capability provider name for `enable_cap` / `disable_cap` / `recheck_cap` (e.g. `docker`, `proxmox`)."
     )]
     pub name: Option<String>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     #[arg(long)]
     #[orca(description = "Operator-visible reason for `disable_cap`.")]
     pub reason: Option<String>,
 
     #[command(flatten)]
-    #[serde(flatten)]
+    #[orca(flatten)]
     #[orca(description = "Retention knobs for `action=set_retention`.")]
     pub retention: RetentionSetArgs,
 }
 
-#[derive::orca_struct(args)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(args, copy, eq)]
+#[orca(rename_all = "snake_case")]
 #[orca(description = "Modifiers for an update of every system.")]
 pub enum FleetOption {
     #[orca(
@@ -462,9 +457,8 @@ pub enum FleetOption {
     DaemonsOnly,
 }
 
-#[derive::orca_struct(args)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(args, copy, eq)]
+#[orca(rename_all = "snake_case")]
 #[orca(description = "Maintenance actions that act on THIS system.")]
 pub enum HostAction {
     #[orca(
@@ -479,9 +473,8 @@ pub enum HostAction {
     ClearDevSource,
 }
 
-#[derive::orca_struct(args)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(args, copy, eq)]
+#[orca(rename_all = "snake_case")]
 #[orca(description = "Narrowed response views for `system.update`.")]
 pub enum UpdateView {
     #[orca(description = "Only the selectable channels plus the current channel/version.")]
@@ -545,9 +538,8 @@ fn fleet_incompatible_arg(args: &SystemUpdateArgs) -> Option<&'static str> {
     .find_map(|(name, present)| present.then_some(name))
 }
 
-#[derive::orca_struct(args)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(args, copy, eq)]
+#[orca(rename_all = "snake_case")]
 #[orca(
     description = "Discrete `system.update` actions folded in from the retired imperative verbs. `None` (the default) runs the binary/host update flow."
 )]
@@ -562,13 +554,14 @@ pub enum SystemUpdateAction {
     SetRetention,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(untagged)]
-#[schemars(
+#[derive::orca_struct(
+    verbatim,
+    no_clone,
     description = "Untagged so the default (`action` omitted) `Update` variant serializes as a bare `SystemUpdateOutput` — preserving every existing wire decoder (the mesh `peer_update_state` cache decodes `SystemUpdateOutput` straight from a `{}` call)."
 )]
+#[orca(untagged)]
 pub enum SystemUpdateResult {
-    #[schemars(
+    #[orca(
         description = "Every system (no `--id`). Ordered BEFORE `Update`: every `FleetUpdateOutput` field is required, so a single-system payload can never decode as `Fleet`, whereas `SystemUpdateOutput` is all-`default` and would swallow a fleet payload if it came first."
     )]
     Fleet(Box<system::fleet::FleetUpdateOutput>),

@@ -1,7 +1,5 @@
 use contract::config::{APP_DAEMON_JSONL_FILE, APP_LOGS_SUBDIR, APP_STATE_DIR};
 use derive_tool::orca_tool;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use std::io::{Read, Seek, SeekFrom};
 
 const DEFAULT_TAIL: usize = 200;
@@ -133,20 +131,18 @@ fn resolve_log_path(home: &std::path::Path) -> String {
     format!("{logs_dir}/{APP_DAEMON_JSONL_FILE}")
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct]
 pub struct LogLine {
-    #[schemars(
+    #[orca(
         description = "Best-effort parsed severity (`error`|`warn`|`info`|`debug`|`trace`), or `None` for lines with no recognizable level token."
     )]
     pub level: Option<String>,
-    #[schemars(description = "The full raw line, trailing newline trimmed.")]
+    #[orca(description = "The full raw line, trailing newline trimmed.")]
     pub message: String,
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct LogsArgs {
     #[arg(long)]
     #[orca(
@@ -173,18 +169,17 @@ pub struct LogsArgs {
     pub cursor: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct LogsOutput {
-    #[schemars(description = "The resolved log path that was read.")]
+    #[orca(description = "The resolved log path that was read.")]
     pub path: String,
-    #[schemars(description = "The returned window, oldest first.")]
+    #[orca(description = "The returned window, oldest first.")]
     pub lines: Vec<LogLine>,
-    #[schemars(
+    #[orca(
         description = "Cursor to pass back as `cursor` for the next-older window, continuing into the rotated `daemon.jsonl.N` files. `None` when the oldest kept log was fully read."
     )]
     pub next_cursor: Option<String>,
-    #[schemars(
+    #[orca(
         description = "True if the `max_bytes` scan cap stopped the read before `tail` lines were gathered."
     )]
     pub truncated: bool,

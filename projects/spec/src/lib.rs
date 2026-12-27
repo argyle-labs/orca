@@ -3,8 +3,6 @@ pub mod surfaces;
 
 use anyhow::{Context, Result, anyhow};
 use derive_tool::orca_tool;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
 use db::openapi_specs_registry::{
     self as registry, RegisterSpecResult, SpecMetaRow, SyncMcpSpecsResult,
@@ -15,9 +13,8 @@ use graphql::introspection::{
 };
 use graphql::shopify_proxy::GraphqlProxyResult;
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct ListSpecsArgs {
     #[arg(long)]
     #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
@@ -30,35 +27,35 @@ pub struct ListSpecsArgs {
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct ListSpecsOutput {
     pub specs: Vec<SpecMetaRow>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Opaque cursor for the next page, or absent on the last page.")]
+    #[orca(
+        skip_if_none,
+        description = "Opaque cursor for the next page, or absent on the last page."
+    )]
     pub next_cursor: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Total rows across all pages.")]
+    #[orca(skip_if_none, description = "Total rows across all pages.")]
     pub total: Option<u64>,
 }
 
-#[derive(Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct RegisterSpecArgs {
     pub name: String,
     pub url: String,
 }
 
-#[derive(Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct UnregisterSpecArgs {
     pub name: String,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[derive::orca_struct(copy, verbatim)]
 pub struct UnregisterSpecOutput {
     pub removed: bool,
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct GraphQlInfoData {
     pub repo: String,
     pub queries: Vec<GqlOp>,
@@ -276,9 +273,7 @@ pub fn graphql_detail(specs_dir: &SpecsDir, repo: &str) -> Result<GraphQlInfoDat
     Ok(map_info(info))
 }
 
-#[derive::orca_struct(args)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, copy, eq, default)]
 #[orca(
     description = "Which spec surface `spec.update` mutates. `openapi` (default) drives the registry-backed `action`s; `graphql` runs the Shopify GraphQL proxy."
 )]
@@ -288,9 +283,8 @@ pub enum SpecFormat {
     Graphql,
 }
 
-#[derive::orca_struct(args)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(args, copy, eq)]
+#[orca(rename_all = "snake_case")]
 #[orca(description = "The `spec.update` action (for `format=openapi`).")]
 pub enum SpecUpdateAction {
     #[orca(description = "Re-fetch a previously-registered spec from its stored URL.")]
@@ -307,52 +301,51 @@ mod spec_update_args_mod {
     use super::{SpecFormat, SpecUpdateAction};
     use serde_json::Value;
 
-    #[derive::orca_struct(args)]
-    #[serde(rename_all = "camelCase", default)]
-    #[derive(Debug)]
+    #[derive::orca_struct(args, no_clone)]
+    #[orca(default)]
     pub struct SpecUpdateArgs {
         #[arg(long, value_enum, default_value = "openapi")]
-        #[serde(default)]
+        #[orca(default)]
         #[orca(description = "Which spec surface to mutate. Defaults to `openapi`.")]
         pub format: SpecFormat,
         #[arg(long, value_enum)]
-        #[serde(default)]
+        #[orca(default)]
         #[orca(
             description = "`format=openapi`: which registry action to run (`refresh`|`sync_mcp`)."
         )]
         pub action: Option<SpecUpdateAction>,
         #[arg(long)]
-        #[serde(default)]
+        #[orca(default)]
         #[orca(description = "`action=refresh`: the registered spec name to re-fetch.")]
         pub name: Option<String>,
         #[arg(long)]
-        #[serde(default)]
+        #[orca(default)]
         #[orca(description = "`action=sync_mcp`: the MCP server to sync specs from.")]
         pub server: Option<String>,
         #[arg(long)]
-        #[serde(default)]
+        #[orca(default)]
         #[orca(
             description = "`format=graphql`: the repo whose `<repo>.graphql` schema to proxy against."
         )]
         pub repo: Option<String>,
         #[arg(long)]
-        #[serde(default)]
+        #[orca(default)]
         #[orca(description = "`format=graphql`: the Shopify shop domain.")]
         pub shop: Option<String>,
         #[arg(long)]
-        #[serde(default)]
+        #[orca(default)]
         #[orca(description = "`format=graphql`: the Shopify Admin API token.")]
         pub token: Option<String>,
         #[arg(long)]
-        #[serde(default)]
+        #[orca(default)]
         #[orca(description = "`format=graphql`: the GraphQL query to send.")]
         pub query: Option<String>,
         #[arg(skip)]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[orca(optional)]
         #[orca(description = "`format=graphql`: GraphQL variables (JSON object). MCP/REST only.")]
         pub variables: Option<Value>,
         #[arg(long)]
-        #[serde(default)]
+        #[orca(default)]
         #[orca(description = "`format=graphql`: the GraphQL operation name.")]
         pub operation_name: Option<String>,
     }
@@ -360,9 +353,13 @@ mod spec_update_args_mod {
 
 pub use spec_update_args_mod::SpecUpdateArgs;
 
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(untagged)]
-#[schemars(description = "`spec.update` payload — one variant per format/action.")]
+#[derive::orca_struct(
+    verbatim,
+    no_clone,
+    no_debug,
+    description = "`spec.update` payload — one variant per format/action."
+)]
+#[orca(untagged)]
 pub enum SpecUpdateOutput {
     Registry(RegisterSpecResult),
     SyncMcp(SyncMcpSpecsResult),

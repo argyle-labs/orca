@@ -3,8 +3,6 @@ pub mod store;
 use contract::paging::{Page, PageParams};
 use contract::security::Severity;
 use derive_tool::orca_tool;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use utils::id::Id;
 
 use store::{DAY_MS, DetailQuery, Finding, ListQuery, Retention, ScanSummary};
@@ -81,13 +79,12 @@ fn require_verified_dispatch() -> anyhow::Result<()> {
     Ok(())
 }
 
-#[derive(Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, no_clone, no_default)]
 pub struct SecurityScanArgs {
     #[arg(long)]
     pub unit_id: Id,
     #[arg(long)]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub scanner: Option<String>,
 }
 
@@ -118,26 +115,25 @@ async fn security_scan(
     .await
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct SecurityFindingsListArgs {
     #[arg(long)]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub unit_id: Option<Id>,
     #[arg(long)]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub scanner: Option<String>,
     #[arg(long, value_parser = severity_parser())]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub min_severity: Option<String>,
     #[arg(long)]
     pub include_resolved: bool,
     #[arg(long)]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub limit: Option<u32>,
     #[arg(long)]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub cursor: Option<String>,
 }
 
@@ -166,8 +162,7 @@ fn security_findings_list(
     store::FindingsStore::load(&store::store_path()?)?.list(&query)
 }
 
-#[derive(Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, no_clone, no_default)]
 pub struct SecurityFindingsDetailArgs {
     #[arg(long)]
     pub unit_id: Id,
@@ -176,7 +171,7 @@ pub struct SecurityFindingsDetailArgs {
     #[arg(long)]
     pub id: String,
     #[arg(long)]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub package: Option<String>,
 }
 

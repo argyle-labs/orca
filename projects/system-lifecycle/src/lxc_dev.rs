@@ -129,9 +129,8 @@ pub async fn execute_privileged_dev_passthrough(
     }
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct LxcDevPassthroughArgs {
     #[arg(long)]
     #[orca(description = "Target Proxmox LXC vmid.")]

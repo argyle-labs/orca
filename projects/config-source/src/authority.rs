@@ -1,47 +1,48 @@
 use anyhow::Result;
 pub use contract::config_format::RequiredAuthority;
 use rusqlite::Connection;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
 use crate::git::{CommitMeta, Signature};
 
 #[derive::snake_aliases]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "An orca user a signed commit or an operator maps to.")]
+#[derive::orca_struct(
+    eq,
+    description = "An orca user a signed commit or an operator maps to."
+)]
 pub struct Approver {
     pub user_id: String,
     pub username: String,
     pub role: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq)]
+#[orca(rename_all = "snake_case")]
 pub enum SignatureState {
-    #[schemars(description = "The signature verified against the configured allowed signers.")]
+    #[orca(description = "The signature verified against the configured allowed signers.")]
     Verified,
     Unsigned,
-    #[schemars(description = "Signed, but the signature did not verify.")]
+    #[orca(description = "Signed, but the signature did not verify.")]
     Unverified,
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "Who a commit maps to in orca, and how much it can authorize.")]
+#[derive::orca_struct(
+    eq,
+    description = "Who a commit maps to in orca, and how much it can authorize."
+)]
 pub struct CommitIdentity {
     pub commit: String,
     pub author_email: String,
     pub signature: SignatureState,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "The verified signing principal.")]
+    #[orca(optional, description = "The verified signing principal.")]
     pub signer: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "The orca user the verified signer is bound to.")]
+    #[orca(
+        optional,
+        description = "The orca user the verified signer is bound to."
+    )]
     pub user: Option<Approver>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "The highest authority this commit carries on its own; absent when it carries none."
     )]
     pub authorizes: Option<RequiredAuthority>,

@@ -1,21 +1,18 @@
 use derive_tool::orca_tool;
 use notifications::dismissable as store;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use store::{Audience, Fix, RaiseInput, Severity, State};
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct FixView {
-    #[serde(skip_serializing_if = "Option::is_none", default)]
+    #[orca(optional)]
     pub url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
+    #[orca(optional)]
     pub provider: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
+    #[orca(optional)]
     pub repair_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
+    #[orca(optional)]
     pub unit: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
+    #[orca(optional)]
     pub action: Option<String>,
 }
 
@@ -43,30 +40,29 @@ impl From<FixView> for Fix {
     }
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct]
 pub struct NotificationView {
     pub key: String,
     pub source: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub source_ref: Option<String>,
-    #[schemars(description = "`info` | `warn` | `error` | `critical`.")]
+    #[orca(description = "`info` | `warn` | `error` | `critical`.")]
     pub severity: Severity,
     pub actionable: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub fix: Option<FixView>,
     pub title: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub body: Option<String>,
-    #[schemars(description = "`user` | `system`.")]
+    #[orca(description = "`user` | `system`.")]
     pub audience: String,
-    #[schemars(description = "`active` | `dismissed` | `suppressed`.")]
+    #[orca(description = "`active` | `dismissed` | `suppressed`.")]
     pub state: State,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub user_id: Option<String>,
-    #[schemars(description = "Unix milliseconds.")]
+    #[orca(description = "Unix milliseconds.")]
     pub created_at: i64,
-    #[schemars(description = "Unix milliseconds.")]
+    #[orca(description = "Unix milliseconds.")]
     pub updated_at: i64,
 }
 
@@ -90,9 +86,8 @@ impl From<store::Notification> for NotificationView {
     }
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct NotifyRaiseArgs {
     #[arg(long)]
     #[orca(
@@ -173,9 +168,8 @@ async fn fan_ephemeral(n: &store::Notification) {
     drop(notifications::emit(&event).await);
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct NotifyListArgs {
     #[arg(long)]
     #[orca(
@@ -195,15 +189,15 @@ pub struct NotifyListArgs {
     pub cursor: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct NotifyListOutput {
     pub notifications: Vec<NotificationView>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Opaque cursor for the next page, or absent on the last page.")]
+    #[orca(
+        skip_if_none,
+        description = "Opaque cursor for the next page, or absent on the last page."
+    )]
     pub next_cursor: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Total notifications across all pages.")]
+    #[orca(skip_if_none, description = "Total notifications across all pages.")]
     pub total: Option<u64>,
 }
 
@@ -232,38 +226,39 @@ fn notify_list(args: NotifyListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result
     })
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct NotifyKeyArgs {
     #[arg(long)]
     #[orca(description = "Key of the notification to act on.")]
     pub key: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "Outcome of pushing a dismiss back to the originating external source.")]
+#[derive::orca_struct(
+    no_clone,
+    description = "Outcome of pushing a dismiss back to the originating external source."
+)]
 pub struct SourceDismissResult {
-    #[schemars(description = "The source the dismiss was routed to.")]
+    #[orca(description = "The source the dismiss was routed to.")]
     pub source: String,
-    #[schemars(description = "Whether the source acknowledged the dismiss.")]
+    #[orca(description = "Whether the source acknowledged the dismiss.")]
     pub ok: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Failure detail when `ok == false`. The local dismiss still stands.")]
+    #[orca(
+        skip_if_none,
+        description = "Failure detail when `ok == false`. The local dismiss still stands."
+    )]
     pub error: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct NotifyMutateOutput {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        skip_if_none,
         description = "The updated notification, or `null` if no notification had that key."
     )]
     pub notification: Option<NotificationView>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        skip_if_none,
         description = "Present when the dismissed notification was pushed back to its external source (the source is registered, supports dismiss-at-source, and the row carries a `source_ref`). Absent for local-only dismisses."
     )]
     pub source_dismiss: Option<SourceDismissResult>,
@@ -306,9 +301,8 @@ fn notify_suppress(args: &NotifyKeyArgs) -> anyhow::Result<NotifyMutateOutput> {
     })
 }
 
-#[derive::orca_struct(args)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(args, copy, eq)]
+#[orca(rename_all = "snake_case")]
 #[orca(description = "The `notify.create` action.")]
 pub enum NotifyCreateAction {
     #[orca(description = "Raise (create or reactivate) a stateful dismissable notification.")]
@@ -319,9 +313,8 @@ pub enum NotifyCreateAction {
     Send,
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct NotifyCreateArgs {
     #[arg(long, value_enum)]
     #[orca(description = "Which create action to run: `raise`, `ingest`, or `send`.")]
@@ -368,9 +361,12 @@ pub struct NotifyCreateArgs {
     pub click: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(untagged)]
-#[schemars(description = "`notify.create` payload — one variant per `action`.")]
+#[derive::orca_struct(
+    verbatim,
+    no_clone,
+    description = "`notify.create` payload — one variant per `action`."
+)]
+#[orca(untagged)]
 pub enum NotifyCreateOutput {
     Raise(Box<NotificationView>),
     Ingest(crate::notify_ingest::IngestReport),
@@ -435,9 +431,8 @@ async fn notify_create(
     }
 }
 
-#[derive::orca_struct(args)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(args, copy, eq)]
+#[orca(rename_all = "snake_case")]
 #[orca(description = "The `notify.update` action.")]
 pub enum NotifyUpdateAction {
     #[orca(description = "Dismiss a notification (user acknowledged it).")]
@@ -448,9 +443,8 @@ pub enum NotifyUpdateAction {
     SyncDiagnostics,
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct NotifyUpdateArgs {
     #[arg(long, value_enum)]
     #[orca(description = "Which update action to run.")]
@@ -460,9 +454,12 @@ pub struct NotifyUpdateArgs {
     pub key: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(untagged)]
-#[schemars(description = "`notify.update` payload — one variant per `action`.")]
+#[derive::orca_struct(
+    verbatim,
+    no_clone,
+    description = "`notify.update` payload — one variant per `action`."
+)]
+#[orca(untagged)]
 pub enum NotifyUpdateOutput {
     Mutate(Box<NotifyMutateOutput>),
     SyncDiagnostics(crate::notify_bridge::BridgeReport),

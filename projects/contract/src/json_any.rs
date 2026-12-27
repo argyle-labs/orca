@@ -1,12 +1,11 @@
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use utils::json::UpstreamJson;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(transparent)]
-#[schemars(
+#[derive::orca_struct(
+    eq,
+    verbatim,
     description = "Opaque JSON passthrough wrapper for genuinely free-form upstream payloads (e.g. Home Assistant entity dumps, Proxmox cluster listings, MCP structuredContent). Using `Value` here is intentional — the upstream schema is not owned by orca."
 )]
+#[orca(transparent)]
 pub struct JsonAny(pub UpstreamJson);
 
 impl From<UpstreamJson> for JsonAny {

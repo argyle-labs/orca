@@ -8,7 +8,6 @@ use contract::paging::{Page, PageParams};
 use contract::security::{
     ScanReport, ScanRequest, ScannedFinding, Severity, resolve_scanners, scanners,
 };
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use utils::id::Id;
 
@@ -16,32 +15,30 @@ pub const DAY_MS: i64 = 86_400_000;
 pub const DEFAULT_RESOLVED_RETENTION_DAYS: i64 = 30;
 pub const DEFAULT_MAX_RESOLVED_PER_UNIT: usize = 500;
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct Finding {
     pub member_id: String,
     pub unit_id: Id,
     pub scanner: String,
-    #[serde(flatten)]
+    #[orca(flatten)]
     pub finding: ScannedFinding,
     pub first_seen_ms: i64,
     pub last_seen_ms: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub resolved_ms: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub reopened_ms: Option<i64>,
-    #[serde(default)]
+    #[orca(default)]
     pub reopen_count: u32,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq, default)]
 pub struct MergeCounts {
     pub new: usize,
     pub updated: usize,
     pub resolved: usize,
     pub reopened: usize,
-    #[serde(skip)]
+    #[orca(skip)]
     #[schemars(skip)]
     _not_copy: utils::marker::NotCopy,
 }
@@ -61,19 +58,17 @@ impl Default for Retention {
     }
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct]
 pub struct ScannerOutcome {
     pub scanner: String,
     pub ok: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub error: Option<String>,
-    #[serde(flatten)]
+    #[orca(flatten)]
     pub counts: MergeCounts,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct]
 pub struct ScanSummary {
     pub member_id: String,
     pub unit_id: Id,

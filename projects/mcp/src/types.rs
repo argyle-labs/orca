@@ -3,11 +3,9 @@
     reason = "MCP JSON-RPC envelopes and tool args/results are free-form JSON"
 )]
 
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct McpServerEntry {
     pub name: String,
     pub command: String,
@@ -16,116 +14,113 @@ pub struct McpServerEntry {
     pub enabled: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct MappingEntry {
     pub orca_tool: String,
     pub mcp_name: String,
     pub external_tool: String,
     pub match_type: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub confidence: Option<f64>,
     pub enabled: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct SyncToolsServerEntry {
     pub server: String,
     pub added: u32,
     pub skipped: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub error: Option<String>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug, Clone, Copy)]
+#[derive::orca_struct(args, copy, verbatim, no_default)]
 pub struct ListMcpServersArgs {}
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct ListMcpServersOutput {
     pub servers: Vec<McpServerEntry>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct AddMcpServerArgs {
     pub name: String,
     pub command: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub args: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     #[arg(skip)]
     pub env: Option<HashMap<String, String>>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct McpServerMutationResult {
     pub name: String,
     pub changed: bool,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct RemoveMcpServerArgs {
     pub name: String,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct MapToolArgs {
     pub name: String,
     pub orca_tool: String,
     pub external_tool: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct MapToolResult {
     pub orca_tool: String,
     pub mcp_name: String,
     pub external_tool: String,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct UnmapToolArgs {
     pub orca_tool: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct UnmapToolResult {
     pub orca_tool: String,
     pub changed: bool,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct SyncToolsArgs {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub all: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub threshold: Option<f64>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct SyncToolsOutput {
     pub results: Vec<SyncToolsServerEntry>,
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct ListToolMappingsArgs {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Filter by server name (omit for all).")]
+    #[orca(optional, description = "Filter by server name (omit for all).")]
     #[arg(help = "Filter by server name (omit for all)")]
     pub name: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct ListToolMappingsOutput {
     pub mappings: Vec<MappingEntry>,
 }
 
 mod mcp_fed {
-    use super::{Deserialize, JsonSchema, Serialize};
     use ::wire::json_schema::JsonSchemaNode;
     use serde_json::Value;
 
-    #[derive(Serialize, Deserialize, JsonSchema, Debug)]
-    #[serde(rename_all = "camelCase")]
+    #[derive::orca_struct(no_clone)]
     pub struct McpToolEntry {
         pub server: String,
         pub name: String,
@@ -133,43 +128,41 @@ mod mcp_fed {
         pub input_schema: JsonSchemaNode,
     }
 
-    #[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug, Clone, Copy)]
+    #[derive::orca_struct(args, copy, verbatim, no_default)]
     pub struct ListMcpToolsArgs {}
 
-    #[derive(Serialize, Deserialize, JsonSchema, Debug)]
+    #[derive::orca_struct(verbatim, no_clone)]
     pub struct ListMcpToolsOutput {
         pub tools: Vec<McpToolEntry>,
     }
 
-    #[derive(Serialize, Deserialize, JsonSchema, Debug)]
+    #[derive::orca_struct(verbatim, no_clone)]
     pub struct RunMcpToolArgs {
         pub server: String,
         pub tool: String,
-        #[serde(default)]
+        #[orca(default)]
         pub args: Option<serde_json::Map<String, Value>>,
     }
 
-    #[derive(Serialize, Deserialize, JsonSchema, Debug)]
-    #[serde(rename_all = "camelCase")]
+    #[derive::orca_struct(no_clone)]
     pub struct McpContent {
-        #[serde(rename = "type")]
+        #[orca(rename = "type")]
         pub kind: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[orca(optional)]
         pub text: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[orca(optional)]
         pub data: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[orca(optional)]
         pub mime_type: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[orca(optional)]
         pub resource: Option<Value>,
     }
 
-    #[derive(Serialize, Deserialize, JsonSchema, Debug)]
-    #[serde(rename_all = "camelCase")]
+    #[derive::orca_struct(no_clone)]
     pub struct RunMcpToolOutput {
         pub content: Vec<McpContent>,
         pub is_error: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[orca(optional)]
         pub structured_content: Option<Value>,
     }
 }

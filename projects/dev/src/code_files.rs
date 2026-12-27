@@ -3,8 +3,6 @@ use std::time::Instant;
 
 use anyhow::{Result, ensure};
 use derive_tool::orca_tool;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use utils::time::Timestamp;
 
 use crate::file_filter::{EntryType, FileFilter, facts, facts_of};
@@ -17,8 +15,7 @@ use crate::search_roots::{
 const DEFAULT_MAX_RESULTS: u32 = 500;
 
 #[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug, Clone)]
+#[orca(default)]
 pub struct CodeFilesArgs {
     #[orca(
         description = "Glob over root-relative paths, gitignore syntax: `*.rs` matches at any depth, `projects/**/lib.rs` is anchored. Omit to match every entry."
@@ -31,29 +28,28 @@ pub struct CodeFilesArgs {
     #[orca(description = "`file` (default), `dir` or `any`.")]
     pub entry_type: EntryType,
     #[command(flatten)]
-    #[serde(flatten)]
+    #[orca(flatten)]
     pub filter: FileFilter,
     #[arg(long)]
     #[orca(description = "Maximum entries to return (1-2000, default 500).")]
     pub max_results: Option<u32>,
     #[command(flatten)]
-    #[serde(flatten)]
+    #[orca(flatten)]
     pub roots: RootSelection,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct CodeFile {
     pub root: String,
-    #[schemars(description = "Path relative to the root, `/`-separated.")]
+    #[orca(description = "Path relative to the root, `/`-separated.")]
     pub path: String,
     pub entry_type: EntryType,
     pub size: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub modified: Option<Timestamp>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub kind: Option<FileKind>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub kind_mismatch: Option<KindMismatch>,
 }
 
