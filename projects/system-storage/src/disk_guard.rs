@@ -101,6 +101,12 @@ pub struct DiskGuardConfig {
         description = "CI slot cache root. Default `~/Library/Caches/orca-ci` on macOS, `~/.cache/orca-ci` elsewhere."
     )]
     pub ci_cache: Option<String>,
+    #[arg(long = "ci-cache-root")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[orca(
+        description = "Extra CI slot cache roots, absolute paths that may lie outside the home directory (e.g. a runner's dedicated cache volume). Used by the `ci-cache` class only; system directories are refused."
+    )]
+    pub ci_cache_roots: Vec<String>,
     #[arg(long)]
     #[orca(skip_if_none)]
     #[orca(
@@ -121,6 +127,12 @@ pub struct DiskGuardConfig {
         description = "Apply the safe cleanup classes on its own when a volume turns critical. Default false: the cleanup is offered and an operator approves it."
     )]
     pub auto_cleanup: Option<bool>,
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(
+        description = "Prune the `ci-cache` class to its budget every hour, skipping locked slots, and notify what it freed. Default false."
+    )]
+    pub ci_cache_auto_prune: Option<bool>,
     #[arg(long)]
     #[serde(skip_serializing_if = "Option::is_none")]
     #[orca(
@@ -232,6 +244,11 @@ impl DiskGuardConfig {
     #[must_use]
     pub fn auto_cleanup(&self) -> bool {
         self.auto_cleanup.unwrap_or(false)
+    }
+
+    #[must_use]
+    pub fn ci_cache_auto_prune(&self) -> bool {
+        self.ci_cache_auto_prune.unwrap_or(false)
     }
 
     #[must_use]
@@ -348,6 +365,20 @@ pub fn load() -> DiskGuardConfig {
     }
 }
 
+fn check_ci_root(root: &Path, home: Option<&Path>) -> Result<(), &'static str> {
+    if !root.is_absolute() {
+        return Err("is not an absolute path");
+    }
+    storage_quota::check_base_structure(root.to_str().ok_or("is not valid UTF-8")?, home)?;
+    if storage_quota::SYSTEM_DIRS
+        .iter()
+        .any(|s| root.starts_with(s))
+    {
+        return Err("lies under a system directory");
+    }
+    Ok(())
+}
+
 fn validate(cfg: &DiskGuardConfig, home: Option<&Path>) -> anyhow::Result<()> {
     for (name, pct) in [
         ("warnFreePct", cfg.warn_free_pct),
@@ -368,6 +399,11 @@ fn validate(cfg: &DiskGuardConfig, home: Option<&Path>) -> anyhow::Result<()> {
     for root in &roots {
         if let Err(reason) = storage_quota::check_base_structure(root, home) {
             anyhow::bail!("`{root}` {reason}");
+        }
+    }
+    for root in &cfg.ci_cache_roots {
+        if let Err(reason) = check_ci_root(Path::new(root), home) {
+            anyhow::bail!("ciCacheRoots `{root}` {reason}");
         }
     }
     Ok(())
@@ -597,6 +633,25 @@ impl CleanupEnv {
         let canon = std::fs::canonicalize(expanded).ok()?;
         (canon.starts_with(&self.home) && canon != self.home && !touches_vm(&canon))
             .then_some(canon)
+    }
+
+    fn resolve_ci_root(&self, raw: &str) -> Option<PathBuf> {
+        let canon = std::fs::canonicalize(raw).ok()?;
+        (check_ci_root(&canon, Some(&self.home)).is_ok() && !touches_vm(&canon)).then_some(canon)
+    }
+
+    fn ci_roots(&self, cfg: &DiskGuardConfig) -> Vec<PathBuf> {
+        let mut roots: Vec<PathBuf> = self.resolve(cfg.ci_cache()).into_iter().collect();
+        for root in cfg
+            .ci_cache_roots
+            .iter()
+            .filter_map(|r| self.resolve_ci_root(r))
+        {
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+        roots
     }
 
     fn command(&self, program: &str) -> std::process::Command {
@@ -974,19 +1029,25 @@ fn quota_config(
             max_age_secs: Some(cfg.idle_secs()),
         });
     }
-    if classes.contains(&CleanupClass::CiCache)
-        && let Some(ci) = env.resolve(cfg.ci_cache())
-    {
+    let ci_roots = if classes.contains(&CleanupClass::CiCache) {
+        env.ci_roots(cfg)
+    } else {
+        Vec::new()
+    };
+    if !ci_roots.is_empty() {
         budgets.push(ClassBudget {
             class: PathClass::CiCache,
             budget_bytes: cfg
                 .ci_cache_budget_gb
                 .unwrap_or(DEFAULT_CI_CACHE_BUDGET_GB)
                 .saturating_mul(GIB),
-            roots: vec![format!("{}/target/*/*", escape(&ci))],
+            roots: ci_roots
+                .iter()
+                .map(|ci| format!("{}/target/*/*", escape(ci)))
+                .collect(),
             max_age_secs: None,
         });
-        bases.push(ci.display().to_string());
+        bases.extend(ci_roots.iter().map(|ci| ci.display().to_string()));
     }
     if classes.contains(&CleanupClass::Sccache)
         && let Some(sccache) = env.resolve(cfg.sccache_dir())
@@ -1530,6 +1591,54 @@ mod tests {
         assert!(validate(&cfg_json(r#"{"critFreeGb":40}"#), Some(home)).is_err());
         assert!(validate(&cfg_json(r#"{"devRoots":["/Users/me"]}"#), Some(home)).is_err());
         assert!(validate(&cfg_json(r#"{"devRoots":["/Users/me/code"]}"#), Some(home)).is_ok());
+    }
+
+    #[test]
+    fn ci_cache_roots_refuse_system_dirs_and_relative_paths() {
+        let home = Path::new("/home/orca");
+        let with = |roots: &str| cfg_json(&format!(r#"{{"ciCacheRoots":{roots}}}"#));
+        for refused in [
+            "/",
+            "/etc",
+            "/usr",
+            "/var",
+            "/var/lib/docker/orca-ci",
+            "/boot",
+            "/home",
+        ] {
+            assert!(
+                validate(&with(&format!(r#"["{refused}"]"#)), Some(home)).is_err(),
+                "{refused}"
+            );
+        }
+        assert!(validate(&with(r#"["srv/ci-cache"]"#), Some(home)).is_err());
+        assert!(validate(&with(r#"["/srv/ci-cache/cargo"]"#), Some(home)).is_ok());
+    }
+
+    #[test]
+    fn a_named_ci_root_outside_home_serves_only_the_ci_cache_class() {
+        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let (home, outside) = (base.join("home"), base.join("ci"));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let env = env_at(&home);
+        let cfg = cfg_json(&format!(
+            r#"{{"ciCacheRoots":["{}"],"sccacheDir":"{}","devRoots":["{}"]}}"#,
+            outside.display(),
+            outside.display(),
+            outside.display()
+        ));
+        assert_eq!(env.ci_roots(&cfg), vec![outside.clone()]);
+        assert_eq!(env.resolve(&outside.display().to_string()), None);
+        let q = quota_config(&CleanupClass::SAFE, &cfg, &env, &[], &[]).unwrap();
+        assert_eq!(q.budgets.len(), 1);
+        assert_eq!(q.budgets[0].class, PathClass::CiCache);
+        assert_eq!(
+            q.budgets[0].roots,
+            vec![format!("{}/target/*/*", escape(&outside))]
+        );
+        assert!(quota_config(&[CleanupClass::Sccache], &cfg, &env, &[], &[]).is_none());
     }
 
     #[test]
