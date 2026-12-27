@@ -305,6 +305,40 @@
               "account"
             ],
             "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "open_url",
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "url"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "copy",
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "value"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -11318,6 +11352,82 @@
           "hostPort",
           "containerPort",
           "protocol"
+        ],
+        "type": "object"
+      },
+      "QuickIcon": {
+        "enum": [
+          "attention",
+          "system",
+          "app",
+          "mesh",
+          "plugin"
+        ],
+        "type": "string"
+      },
+      "QuickItem": {
+        "additionalProperties": false,
+        "properties": {
+          "badge": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "icon": {
+            "$ref": "#/components/schemas/QuickIcon"
+          },
+          "key": {
+            "$ref": "#/components/schemas/ItemKey"
+          },
+          "label": {
+            "type": "string"
+          },
+          "offers": {
+            "items": {
+              "$ref": "#/components/schemas/AllowedAction"
+            },
+            "type": "array"
+          },
+          "status": {
+            "$ref": "#/components/schemas/HealthLevel"
+          },
+          "subtitle": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "subtitle",
+          "icon",
+          "status",
+          "offers"
+        ],
+        "type": "object"
+      },
+      "QuickSection": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/QuickItem"
+            },
+            "type": "array"
+          },
+          "key": {
+            "$ref": "#/components/schemas/ItemKey"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "title",
+          "items"
         ],
         "type": "object"
       },
@@ -38177,6 +38287,118 @@
         "x-orca-sensitive": false
       }
     },
+    "/api/v1/quick.view": {
+      "post": {
+        "description": "A compact panel for thin clients: ordered sections of items, each with a status, an optional badge and the offers it allows (open-url, copy, run-plan through plan/apply, navigate). Admins see what needs attention and every system; everyone sees their apps and this mesh. Plugins add sections with a `<plugin>.quick.contribute` tool; core mints their offers and checks the caller's role. Answers from a cache refreshed every 15 seconds.",
+        "operationId": "quickView",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "title": "NoArgs",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "attentionCount": {
+                      "format": "uint32",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "highest": {
+                      "$ref": "#/components/schemas/HealthLevel"
+                    },
+                    "refreshedAt": {
+                      "format": "int64",
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "sections": {
+                      "items": {
+                        "$ref": "#/components/schemas/QuickSection"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "attentionCount",
+                    "highest",
+                    "sections"
+                  ],
+                  "title": "QuickView",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Tool result"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Unknown tool"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Tool execution failed"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "The call failed; `kind` sets the status"
+          }
+        },
+        "summary": "quick.view",
+        "tags": [
+          "quick"
+        ],
+        "x-codeSamples": [
+          {
+            "label": "CLI",
+            "lang": "shell",
+            "source": "orca quick view '<args-json>'"
+          },
+          {
+            "label": "MCP",
+            "lang": "json",
+            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"quick_view\",\n    \"arguments\": {}\n  }\n}"
+          }
+        ],
+        "x-orca-local-only": false,
+        "x-orca-mutates": true,
+        "x-orca-risk": "medium",
+        "x-orca-role": "read",
+        "x-orca-second-factor": false,
+        "x-orca-sensitive": false
+      }
+    },
     "/api/v1/rollout.control": {
       "post": {
         "description": "Pause, resume, skip or force a roll plan. `pause` stops after the system in flight; `resume` continues in maintenance windows and retries the failed systems of a halted ring; `skip` abandons the release; `force` rolls the next ring now, ignoring windows, and needs `confirm`. Changes the recorded plan only; the controller acts on it within a minute. `dryRun` checks the action without changing anything.",
@@ -57169,6 +57391,9 @@
       "name": "plugin.data"
     },
     {
+      "name": "quick"
+    },
+    {
       "name": "rollout"
     },
     {
@@ -57459,6 +57684,12 @@
       "tags": [
         "plugin",
         "plugin.data"
+      ]
+    },
+    {
+      "name": "Quick",
+      "tags": [
+        "quick"
       ]
     },
     {

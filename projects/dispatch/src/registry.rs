@@ -156,6 +156,14 @@ pub fn dynamic_tool_defs() -> Vec<Value> {
 }
 
 #[must_use]
+pub fn dynamic_tool_names() -> Vec<String> {
+    dynamic_tool_defs()
+        .iter()
+        .filter_map(|d| d.get("name").and_then(|n| n.as_str()).map(str::to_owned))
+        .collect()
+}
+
+#[must_use]
 pub fn dynamic_owns(name: &str) -> bool {
     dynamic_tool_defs()
         .iter()

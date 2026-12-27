@@ -901,7 +901,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     }
     mesh::power_state::spawn_expiry();
     system_lifecycle::maintenance::spawn_periodic();
-    rollout::watch::spawn(crate::mcp::build_tool_ctx);
+    spawn_ctx_watchers();
     system_storage::storage_quota::spawn_periodic(env.home.clone());
     mesh::power::idle::spawn();
     drop(config_source::watcher::spawn());
@@ -1020,6 +1020,13 @@ fn applied_fleet_document(env: &contract::config::OrcaEnv) -> Option<String> {
     })
     .ok()
     .map(|doc| doc.text)
+}
+
+fn spawn_ctx_watchers() {
+    rollout::watch::spawn(crate::mcp::build_tool_ctx);
+    drop(views::quick::spawn_refresher(Arc::new(|| {
+        Ok(crate::mcp::build_tool_ctx(db::startup::shared_config()?))
+    })));
 }
 
 fn spawn_discovery_refresher(
