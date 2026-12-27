@@ -210,16 +210,17 @@ pub fn is_dev_build(version: &str) -> bool {
         .starts_with("0.0.0-dev")
 }
 
+fn without_dev_suffix(v: &str) -> &str {
+    let v = v.strip_suffix(".dirty").unwrap_or(v);
+    v.split_once("-dev+").map_or(v, |(base, _)| base)
+}
+
 #[must_use]
 pub fn is_update_available(current: &str, latest: &str) -> bool {
     if is_dev_build(current) {
         return false;
     }
-    fn strip_dev(v: &str) -> &str {
-        let v = v.strip_suffix(".dirty").unwrap_or(v);
-        v.split_once("-dev+").map_or(v, |(base, _)| base)
-    }
-    let cur = strip_dev(current.trim().trim_start_matches('v'));
+    let cur = without_dev_suffix(current.trim().trim_start_matches('v'));
     let lat = latest.trim().trim_start_matches('v');
     if cur.is_empty() || lat.is_empty() {
         return false;
