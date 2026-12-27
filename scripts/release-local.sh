@@ -92,7 +92,7 @@ cmd_draft() {
   id=$(jq -n --arg tag "$tag" --arg name "${RELEASE_REPO##*/} ${tag}" --arg body "$body" --arg target "$commit" \
       '{tag_name:$tag, target_commitish:$target, name:$name, body:$body, prerelease:true, draft:true}' \
     | gitea POST "$RELEASES_API" -d @- | jq -r '.id')
-  [ -n "$id" ] && [ "$id" != null ] || die "draft ${tag} was not created"
+  if [ -z "$id" ] || [ "$id" = null ]; then die "draft ${tag} was not created"; fi
   log "draft ${tag} id=${id}"
 }
 
