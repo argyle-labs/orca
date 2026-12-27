@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Published tag to mirror: vX.Y.Z-rc.N or vX.Y.Z'
+        description: 'Published tag to mirror: vX.Y.Z'
         type: string
         required: true
 
@@ -25,7 +25,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] || { echo "::error::invalid version '$TAG'"; exit 1; }
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::invalid version '$TAG'"; exit 1; }
       - name: Fetch release assets
         id: rel
         shell: bash

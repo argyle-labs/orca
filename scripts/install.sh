@@ -258,7 +258,7 @@ else
       VERSION="$(http_get_json "https://api.github.com/repos/${REPO}/releases?per_page=30" \
         | grep '"tag_name":' \
         | sed -E 's/.*"tag_name": *"([^"]+)".*/\1/' \
-        | grep -m1 -- '-rc\.')"
+        | head -n1)"
       [ -n "$VERSION" ] || die "no prerelease found for ${REPO}"
     else
       VERSION="$(http_get_json "https://api.github.com/repos/${REPO}/releases/latest" \

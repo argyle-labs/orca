@@ -329,8 +329,12 @@ async fn resolve_release(
 const RELEASES_PER_PAGE: usize = 100;
 const MAX_RELEASE_PAGES: usize = 5;
 
+const fn is_installable(r: &PluginRelease) -> bool {
+    !r.draft && !r.assets.is_empty()
+}
+
 const fn is_published_stable(r: &PluginRelease) -> bool {
-    !r.draft && !r.prerelease
+    is_installable(r) && !r.prerelease
 }
 
 fn pick_release(
@@ -338,7 +342,7 @@ fn pick_release(
     prereleases: Prereleases,
     complete: bool,
 ) -> Option<PluginRelease> {
-    let published: Vec<PluginRelease> = list.into_iter().filter(|r| !r.draft).collect();
+    let published: Vec<PluginRelease> = list.into_iter().filter(is_installable).collect();
     if prereleases == Prereleases::Include {
         return published.into_iter().next();
     }
@@ -588,7 +592,25 @@ mod tests {
             tag_name: tag.to_owned(),
             prerelease: tag.contains('-'),
             draft: false,
+            assets: vec![PluginAsset {
+                name: format!("p-{tag}-x86_64-unknown-linux-gnu"),
+                url: String::new(),
+                browser_download_url: String::new(),
+            }],
+        }
+    }
+
+    fn prerelease(tag: &str) -> PluginRelease {
+        PluginRelease {
+            prerelease: true,
+            ..release(tag)
+        }
+    }
+
+    fn asset_less(tag: &str) -> PluginRelease {
+        PluginRelease {
             assets: Vec::new(),
+            ..release(tag)
         }
     }
 
@@ -623,6 +645,48 @@ mod tests {
     #[test]
     fn drafts_are_never_picked() {
         let list = || vec![draft("v0.4.0"), draft("v0.4.0-rc.1"), release("v0.3.0")];
+        assert_eq!(
+            picked(list(), Prereleases::Exclude, true).as_deref(),
+            Some("v0.3.0")
+        );
+        assert_eq!(
+            picked(list(), Prereleases::Include, true).as_deref(),
+            Some("v0.3.0")
+        );
+    }
+
+    #[test]
+    fn the_prerelease_flag_not_the_tag_picks_the_channel() {
+        let list = || {
+            vec![
+                prerelease("v0.3.0"),
+                release("v0.2.1"),
+                release("v0.2.1-rc.4"),
+            ]
+        };
+        assert_eq!(
+            picked(list(), Prereleases::Include, true).as_deref(),
+            Some("v0.3.0")
+        );
+        assert_eq!(
+            picked(list(), Prereleases::Exclude, true).as_deref(),
+            Some("v0.2.1")
+        );
+    }
+
+    #[test]
+    fn an_asset_less_release_or_draft_is_never_picked() {
+        let list = || {
+            vec![
+                PluginRelease {
+                    draft: true,
+                    ..asset_less("v0.5.0")
+                },
+                asset_less("v0.4.0"),
+                draft("v0.3.1"),
+                release("v0.3.0"),
+            ]
+        };
         assert_eq!(
             picked(list(), Prereleases::Exclude, true).as_deref(),
             Some("v0.3.0")

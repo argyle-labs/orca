@@ -345,6 +345,7 @@ fn the_plugin_manifest_carries_each_tools_policy() {
 const AWARE_WITHOUT_NEUTRALIZE: &[&str] = &[
     "config.source.apply",
     "disk.cleanup",
+    "release.promote",
     "rollout.control",
     "rollout.policy.apply",
     "service.instance.endpoint.delete",

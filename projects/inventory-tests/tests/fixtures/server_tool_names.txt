@@ -147,6 +147,7 @@ plugin.view
 quick.update.apply
 quick.update.skip
 quick.view
+release.promote
 rollout.control
 rollout.detail
 rollout.list

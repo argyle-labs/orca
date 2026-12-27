@@ -33,10 +33,10 @@ pub fn clear_version_pin_at(path: &Path) -> Result<()> {
 )]
 #[serde(rename_all = "lowercase")]
 pub enum Channel {
-    #[schemars(description = "Released tags with no pre-release suffix (e.g. `v0.0.4`).")]
+    #[schemars(description = "Releases not flagged prerelease, with plain tags (e.g. `v0.0.4`).")]
     Stable,
     #[schemars(
-        description = "Stable + prerelease tags. The prerelease tag scheme stays `-rc.N` (cosmetic: the *channel* is named \"beta\", the *tags* are unchanged), so this accepts both `-rc.` and `-beta.` suffixes."
+        description = "Every release, flagged prerelease or not. Legacy `-rc.N` / `-beta.N` tags still resolve here."
     )]
     Beta,
 }
@@ -75,10 +75,11 @@ impl Channel {
     }
 
     #[must_use]
-    pub fn accepts(&self, tag: &str) -> bool {
+    pub fn accepts(&self, tag: &str, prerelease: bool) -> bool {
+        let plain = !tag.contains('-');
         match self {
-            Self::Stable => !tag.contains('-'),
-            Self::Beta => !tag.contains('-') || tag.contains("-rc.") || tag.contains("-beta."),
+            Self::Stable => plain && !prerelease,
+            Self::Beta => plain || tag.contains("-rc.") || tag.contains("-beta."),
         }
     }
 }
@@ -273,17 +274,21 @@ mod tests {
     }
 
     #[test]
-    fn stable_accepts_only_clean_tags() {
-        assert!(Channel::Stable.accepts("v1.0.0"));
-        assert!(!Channel::Stable.accepts("v1.0.0-rc.1"));
+    fn stable_accepts_only_unflagged_plain_tags() {
+        assert!(Channel::Stable.accepts("v1.0.0", false));
+        assert!(!Channel::Stable.accepts("v1.0.0", true));
+        assert!(!Channel::Stable.accepts("v1.0.0-rc.1", false));
+        assert!(!Channel::Stable.accepts("v1.0.0-rc.1", true));
     }
 
     #[test]
-    fn beta_accepts_stable_and_prerelease() {
-        assert!(Channel::Beta.accepts("v1.0.0"));
-        assert!(Channel::Beta.accepts("v1.0.0-rc.1"));
-        assert!(Channel::Beta.accepts("v1.0.0-rc.99"));
-        assert!(Channel::Beta.accepts("v1.0.0-beta.1"));
+    fn beta_accepts_stable_prerelease_and_legacy_rc() {
+        assert!(Channel::Beta.accepts("v1.0.0", false));
+        assert!(Channel::Beta.accepts("v1.0.0", true));
+        assert!(Channel::Beta.accepts("v1.0.0-rc.1", true));
+        assert!(Channel::Beta.accepts("v1.0.0-rc.99", true));
+        assert!(Channel::Beta.accepts("v1.0.0-beta.1", true));
+        assert!(!Channel::Beta.accepts("v1.0.0-alpha.1", true));
     }
 
     #[test]
