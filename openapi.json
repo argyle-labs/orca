@@ -3763,6 +3763,13 @@
               "null"
             ]
           },
+          "ciCacheAutoPrune": {
+            "description": "Prune the `ci-cache` class to its budget every hour, skipping locked slots, and notify what it freed. Default false.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "ciCacheBudgetGb": {
             "description": "Size budget of the CI slot cache in GB; slots beyond it go oldest first. Default 40.",
             "format": "uint64",
@@ -3771,6 +3778,13 @@
               "integer",
               "null"
             ]
+          },
+          "ciCacheRoots": {
+            "description": "Extra CI slot cache roots, absolute paths that may lie outside the home directory (e.g. a runner's dedicated cache volume). Used by the `ci-cache` class only; system directories are refused.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "critFreeGb": {
             "description": "Critical when a volume has less than this many GB free. Default 10.",
@@ -28339,6 +28353,13 @@
                       "null"
                     ]
                   },
+                  "ciCacheAutoPrune": {
+                    "description": "Prune the `ci-cache` class to its budget every hour, skipping locked slots, and notify what it freed. Default false.",
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  },
                   "ciCacheBudgetGb": {
                     "description": "Size budget of the CI slot cache in GB; slots beyond it go oldest first. Default 40.",
                     "format": "uint64",
@@ -28347,6 +28368,13 @@
                       "integer",
                       "null"
                     ]
+                  },
+                  "ciCacheRoots": {
+                    "description": "Extra CI slot cache roots, absolute paths that may lie outside the home directory (e.g. a runner's dedicated cache volume). Used by the `ci-cache` class only; system directories are refused.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
                   },
                   "critFreeGb": {
                     "description": "Critical when a volume has less than this many GB free. Default 10.",
