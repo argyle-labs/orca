@@ -13,6 +13,7 @@ use system_storage::disk_guard::Thresholds;
 const SWEEP_INTERVAL: Duration = Duration::from_hours(1);
 const DB_SIZE_INTERVAL: Duration = Duration::from_mins(10);
 const DISK_CHECK_INTERVAL: Duration = Duration::from_mins(10);
+const CI_CACHE_PRUNE_INTERVAL: Duration = Duration::from_hours(1);
 const BASELINE_PLUGIN_INTERVAL: Duration = Duration::from_mins(15);
 
 const BASELINE_PLUGIN_NAME: &str = "peacock";
@@ -79,6 +80,14 @@ pub fn spawn_periodic() {
             interval: DISK_CHECK_INTERVAL,
         },
         periodic::boxed(guest_disk_tick),
+    ));
+    drop(periodic::spawn(
+        PeriodicSpec {
+            name: "system.maintenance.ci_cache_prune",
+            initial_delay: Duration::from_mins(2),
+            interval: CI_CACHE_PRUNE_INTERVAL,
+        },
+        periodic::boxed(ci_cache_prune_tick),
     ));
     drop(periodic::spawn(
         PeriodicSpec {
@@ -768,34 +777,77 @@ fn auto_cleanup_due(now: Instant) -> bool {
     due
 }
 
-fn auto_cleanup_event(host: &str, r: &system_storage::disk_guard::DiskCleanupReport) -> Event {
-    use system_storage::disk_guard::CleanupOutcome;
-    let removed: Vec<&str> = r
-        .items
+fn removed_paths(r: &system_storage::disk_guard::DiskCleanupReport) -> Vec<&str> {
+    r.items
         .iter()
-        .filter(|i| i.outcome == CleanupOutcome::Removed)
+        .filter(|i| i.outcome == system_storage::disk_guard::CleanupOutcome::Removed)
         .map(|i| i.path.as_str())
-        .collect();
+        .collect()
+}
+
+fn cleanup_body(r: &system_storage::disk_guard::DiskCleanupReport, off: &str) -> String {
+    let removed = removed_paths(r);
     let kept = r.items.len() - removed.len();
     let shown: Vec<&str> = removed.iter().take(10).copied().collect();
     let more = removed.len().saturating_sub(shown.len());
-    Event::new(
-        EventClass::Alert,
-        Severity::Warn,
-        format!(
-            "Auto cleanup freed {} GB on {host}",
-            r.freed_bytes / GIB
-        ),
-        LOW_DISK_SOURCE,
-    )
-    .with_host(host.to_owned())
-    .with_body(format!(
-        "Removed {} item(s), freeing {} MiB: {}{}; {kept} skipped or failed. Turn this off with `orca disk guard config upsert --auto-cleanup false`.",
+    format!(
+        "Removed {} item(s), freeing {} MiB: {}{}; {kept} skipped or failed. Turn this off with `orca disk guard config upsert {off} false`.",
         removed.len(),
         r.freed_bytes / 1_048_576,
         shown.join(", "),
-        if more > 0 { format!(" and {more} more") } else { String::new() },
-    ))
+        if more > 0 {
+            format!(" and {more} more")
+        } else {
+            String::new()
+        },
+    )
+}
+
+fn auto_cleanup_event(host: &str, r: &system_storage::disk_guard::DiskCleanupReport) -> Event {
+    Event::new(
+        EventClass::Alert,
+        Severity::Warn,
+        format!("Auto cleanup freed {} GB on {host}", r.freed_bytes / GIB),
+        LOW_DISK_SOURCE,
+    )
+    .with_host(host.to_owned())
+    .with_body(cleanup_body(r, "--auto-cleanup"))
+}
+
+fn ci_cache_prune_event(host: &str, r: &system_storage::disk_guard::DiskCleanupReport) -> Event {
+    Event::new(
+        EventClass::Alert,
+        Severity::Info,
+        format!("CI cache prune freed {} GB on {host}", r.freed_bytes / GIB),
+        LOW_DISK_SOURCE,
+    )
+    .with_host(host.to_owned())
+    .with_body(cleanup_body(r, "--ci-cache-auto-prune"))
+}
+
+async fn ci_cache_prune_tick() -> anyhow::Result<()> {
+    let cfg = tokio::task::spawn_blocking(system_storage::disk_guard::load).await?;
+    if !cfg.ci_cache_auto_prune() {
+        return Ok(());
+    }
+    let Some(env) = db::startup::shared_config()
+        .ok()
+        .and_then(|c| system_storage::disk_guard::CleanupEnv::from_ctx(&contract::ToolCtx::new(c)))
+    else {
+        return Ok(());
+    };
+    let ci = vec![system_storage::disk_guard::CleanupClass::CiCache];
+    let r = system_storage::disk_guard::clean(ci, cfg, env).await?;
+    tracing::info!(
+        "[maintenance] ci-cache prune freed {} MiB in {} item(s)",
+        r.freed_bytes / 1_048_576,
+        r.items.len()
+    );
+    if !removed_paths(&r).is_empty() {
+        let host = system::host_identity::display_hostname();
+        drop(notifications::emit(&ci_cache_prune_event(host, &r)).await);
+    }
+    Ok(())
 }
 
 async fn auto_cleanup(cfg: system_storage::disk_guard::DiskGuardConfig) {

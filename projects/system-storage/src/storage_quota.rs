@@ -41,7 +41,7 @@ const SCCACHE_DIR_NAMES: &[&str] = &["sccache", "Mozilla.sccache"];
 const GIB: u64 = 1024 * 1024 * 1024;
 const DAY_SECS: u64 = 86_400;
 const DOCKER_DATA_ROOT: &str = "/var/lib/docker";
-const SYSTEM_DIRS: &[&str] = &[
+pub(crate) const SYSTEM_DIRS: &[&str] = &[
     "/Applications",
     "/Library",
     "/System",

@@ -133,7 +133,7 @@ exits on a full disk starts again once space is free.
 | Class | What goes |
 | --- | --- |
 | `rust-targets` | Build output (`target/<profile>`) under the dev roots untouched for `idleDays`. A `target/` needs `CACHEDIR.TAG` or `.rustc_info.json`, and a symlinked `target/` is never followed. Skipped while its cargo lock is held, while a cargo, rustc, clippy-driver, rust-analyzer, cargo-nextest, xcodebuild or gradle process has its working directory or a path argument inside the checkout (matched on path components), and while the checkout (`git rev-parse --show-toplevel`, so nested crates count) has uncommitted changes. |
-| `ci-cache` | CI slots under `<ciCache>/target/<scope>/<target>/s<k>` beyond `ciCacheBudgetGb`, least recently used first; a slot whose `.lock` is held stays. The slot base needs an `.orca-quota-ok` marker; `mint-cargo-slot` writes it. |
+| `ci-cache` | CI slots under `<root>/target/<scope>/<target>/s<k>` beyond `ciCacheBudgetGb`, least recently used first across every root; a slot whose `.lock` is held stays. The roots are `ciCache` plus each `ciCacheRoots` entry. The slot base needs an `.orca-quota-ok` marker; `mint-cargo-slot` and `cargo-target-cache` write it. |
 | `sccache` | sccache shards, oldest first, down to `sccacheBudgetGb`. |
 | `go-cache` | `go clean -cache`. |
 | `package-caches` | `npm cache clean --force` and `pnpm store prune`. The pnpm line shows the store's whole size; prune removes only unreferenced packages. |
@@ -143,7 +143,12 @@ The path classes run through `storage.quota`'s eviction engine (locks,
 tombstones, roots inside declared bases), restricted to the pinned items. Nothing
 outside the dev roots and the configured cache directories is touched. Every
 path must resolve strictly inside the home directory, so a symlinked dev root
-counts only when it lands there, and anything under `.lima`, `.colima`,
+counts only when it lands there. The one exception is `ciCacheRoots`: named
+absolute roots the `ci-cache` class alone may prune outside the home directory,
+such as a runner's dedicated cache volume. Each is refused when it is, contains
+or lies under a system directory (`/`, `/etc`, `/usr`, `/var`, `/boot`, ...).
+Jobs create those slots setgid and group-writable for orca's group
+(`cargo-target-cache` `cache-gid`), so orca prunes them as its own user. Anything under `.lima`, `.colima`,
 `.docker`, `.orbstack` or `.vagrant.d` is never considered. The verb refuses to
 run as root.
 
@@ -153,6 +158,13 @@ With `autoCleanup: true`, while any volume is critical the monitor surveys and
 executes the safe classes, at most once an hour. Each run pushes a
 notification naming what it removed and how much it freed. It is off by
 default.
+
+With `ciCacheAutoPrune: true`, `system.maintenance.ci_cache_prune` prunes the
+`ci-cache` class alone to `ciCacheBudgetGb` every hour (first run 2 minutes
+after start), whatever the free space. Locked slots stay, nothing outside the
+CI slot roots is touched, and a run that removed anything pushes a notification
+naming the slots and the space freed. It is independent of `autoCleanup` and
+off by default.
 
 ## Configuration
 
@@ -167,7 +179,9 @@ whole). Every field is optional:
 | `devRoots` (`--dev-root`, repeatable) | `~/code` |
 | `idleDays` | 7 |
 | `ciCache` | `~/Library/Caches/orca-ci` (macOS), `~/.cache/orca-ci` |
+| `ciCacheRoots` (`--ci-cache-root`, repeatable) | none |
 | `ciCacheBudgetGb` | 40 |
+| `ciCacheAutoPrune` | false |
 | `sccacheDir` | `~/Library/Caches/Mozilla.sccache` (macOS), `~/.cache/sccache` |
 | `sccacheBudgetGb` | 20 |
 | `autoCleanup` | false |
