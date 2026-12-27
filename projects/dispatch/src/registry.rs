@@ -1206,13 +1206,11 @@ mod tests {
     use anyhow::Result;
     use async_trait::async_trait;
     use contract::{OrcaTool, OrcaToolDef, ToolCtx};
-    use schemars::JsonSchema;
-    use serde::{Deserialize, Serialize};
     use std::marker::PhantomData;
     use std::sync::Arc;
     use tool_registry::ToolWrapper;
 
-    #[derive(Deserialize, Serialize, JsonSchema)]
+    #[derive::orca_struct(verbatim, no_clone, no_debug)]
     struct EchoArgs {
         message: String,
     }
@@ -1237,7 +1235,7 @@ mod tests {
 
     use tool_registry::test_ctx as make_ctx;
 
-    #[derive(Deserialize, Serialize, JsonSchema)]
+    #[derive::orca_struct(verbatim, no_clone, no_debug)]
     struct AddArgs {
         a: i64,
         b: i64,

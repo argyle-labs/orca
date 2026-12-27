@@ -3,126 +3,128 @@ use utils::json::JsonRpcValue;
 use utils::op_wire::{decode_args, encode_reply, op_error, op_failed};
 
 use anyhow::Result;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::BoxFuture;
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-#[schemars(description = "How serious a [`Finding`] is. Ordered least→most severe.")]
+#[derive::orca_struct(
+    copy,
+    eq,
+    description = "How serious a [`Finding`] is. Ordered least→most severe."
+)]
+#[orca(rename_all = "lowercase")]
 pub enum Severity {
-    #[schemars(description = "Healthy — the checked state matches known-good.")]
+    #[orca(description = "Healthy — the checked state matches known-good.")]
     Ok,
-    #[schemars(description = "Informational nudge; nothing wrong, an optional improvement.")]
+    #[orca(description = "Informational nudge; nothing wrong, an optional improvement.")]
     Info,
-    #[schemars(description = "Degraded — works but should be fixed (the common actionable case).")]
+    #[orca(description = "Degraded — works but should be fixed (the common actionable case).")]
     Warn,
-    #[schemars(description = "Broken — needs attention.")]
+    #[orca(description = "Broken — needs attention.")]
     Crit,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[schemars(
+#[derive::orca_struct(
+    verbatim,
     description = "A repair fulfilled by invoking a managed-unit action on another capability — possibly a *different* provider than the one that diagnosed the finding — rather than the diagnosing provider's own `repair(id)`.\n\nThis is how a service provider proposes a fix that only its *runtime* can apply: e.g. the Plex plugin detects its transcode scratch is undersized and suggests growing the RAM of the LXC/VM that runs it, targeting that unit's [`crate::unit::ACTION_SET_RESOURCES`] action. The service provider only *proposes*; it never dispatches the runtime change itself. The surface layer gates on [`RepairSpec::automatic`] / [`RepairSpec::privileged`] and, on approval, dispatches this managed-unit action instead of calling `repair`. Keeps \"orca defines what, plugins define how\": the proposer names a typed capability call; core routes it to whichever provider owns the unit."
 )]
 pub struct DelegatedRepair {
-    #[schemars(
+    #[orca(
         description = "The managed unit the action targets (e.g. the LXC/VM running the service)."
     )]
     pub unit: crate::unit::UnitId,
-    #[schemars(
+    #[orca(
         description = "The [`crate::unit::Verb::Update`] action to invoke on it (e.g. [`crate::unit::ACTION_SET_RESOURCES`])."
     )]
     pub action: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Schema-validated JSON payload for the action, matching the target provider's declared schema. Carried as a JSON string across the FFI boundary (the same convention as [`crate::unit::UpdateArgs::payload`]). `None` = no payload."
     )]
     pub payload: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[schemars(
+#[derive::orca_struct(
+    verbatim,
     description = "How to remediate a [`Finding`]. The `id` is passed back to `repair` to run it."
 )]
 pub struct RepairSpec {
-    #[schemars(
+    #[orca(
         description = "Stable id for this repair, unique within its provider. Passed to `repair` to execute it (e.g. `\"alsa-headroom\"`, `\"cpu-mode\"`)."
     )]
     pub id: String,
-    #[schemars(description = "Human-readable description of what running the repair does.")]
+    #[orca(description = "Human-readable description of what running the repair does.")]
     pub description: String,
-    #[schemars(
+    #[orca(
         description = "Safe to run automatically (no privilege, no destructive side effects). `false` = surface it but require an explicit user action (confirmation)."
     )]
     pub automatic: bool,
-    #[schemars(description = "Needs elevated privilege (admin / sudo / root) to apply.")]
+    #[orca(description = "Needs elevated privilege (admin / sudo / root) to apply.")]
     pub privileged: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "When set, this repair is fulfilled by dispatching a managed-unit action on another capability (see [`DelegatedRepair`]) rather than the diagnosing provider's own `repair(id)`. `None` = the provider repairs it in-place."
     )]
     pub delegate: Option<DelegatedRepair>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[schemars(
+#[derive::orca_struct(
+    verbatim,
     description = "One diagnosed condition. Providers return a `Vec<Finding>` from `diagnose`."
 )]
 pub struct Finding {
-    #[schemars(
+    #[orca(
         description = "Stable check id, unique within its provider (e.g. `\"scx\"`, `\"cpu-mode\"`)."
     )]
     pub id: String,
-    #[schemars(
-        description = "Provider that emitted this finding (registry key, e.g. `\"raccoon\"`)."
-    )]
+    #[orca(description = "Provider that emitted this finding (registry key, e.g. `\"raccoon\"`).")]
     pub provider: String,
     pub severity: Severity,
     pub title: String,
     pub detail: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "How to fix it, when fixable. `None` for `Ok`/`Info` or unfixable states."
     )]
     pub repair: Option<RepairSpec>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[schemars(description = "Result of running a repair.")]
+#[derive::orca_struct(verbatim, description = "Result of running a repair.")]
 pub struct RepairOutcome {
-    #[schemars(description = "The `RepairSpec.id` that was run.")]
+    #[orca(description = "The `RepairSpec.id` that was run.")]
     pub id: String,
-    #[schemars(description = "Provider that ran it.")]
+    #[orca(description = "Provider that ran it.")]
     pub provider: String,
-    #[schemars(description = "Whether the repair applied successfully.")]
+    #[orca(description = "Whether the repair applied successfully.")]
     pub ok: bool,
-    #[schemars(description = "Human-readable result (what was done, or why it couldn't be).")]
+    #[orca(description = "Human-readable result (what was done, or why it couldn't be).")]
     pub message: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
-#[schemars(description = "Filter for a `diagnose` fan-out. Empty = diagnose everything.")]
+#[derive::orca_struct(
+    default,
+    verbatim,
+    description = "Filter for a `diagnose` fan-out. Empty = diagnose everything."
+)]
 pub struct DiagnoseArgs {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "Restrict to a single provider by registry name. `None` = all providers."
     )]
     pub provider: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-#[schemars(
+#[derive::orca_struct(
+    verbatim,
     description = "Arguments to run one repair, routed to the provider that owns `repair_id`."
 )]
 pub struct RepairArgs {
-    #[schemars(description = "Provider registry name that owns the repair.")]
+    #[orca(description = "Provider registry name that owns the repair.")]
     pub provider: String,
-    #[schemars(description = "The `RepairSpec.id` to run.")]
+    #[orca(description = "The `RepairSpec.id` to run.")]
     pub repair_id: String,
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "Explicit confirmation to execute a repair that is not `automatic` (the suggest-then-confirm gate). Required only for a [`DelegatedRepair`] whose spec has `automatic == false`; ignored for automatic and in-place repairs. Without it, such a repair returns a plan-only outcome describing the pending action instead of executing."
     )]
     pub confirm: bool,

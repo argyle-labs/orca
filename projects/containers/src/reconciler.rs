@@ -4,91 +4,86 @@ use crate::{
     registered_adapters,
 };
 use notifications::{Dispatcher, EmitOutcome, Event, EventClass, Severity};
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[schemars(
+#[derive::orca_struct(
+    copy,
+    eq,
     description = "Closed enum of actions the reconciler can take per container. The reconciler stamps exactly one of these per candidate row; opaque blob variants are deliberately absent ([[feedback-no-serde-json-value]])."
 )]
+#[orca(rename_all = "snake_case")]
 pub enum ReconcileAction {
-    #[schemars(
+    #[orca(
         description = "Container was successfully started (or, in dry mode, would have been started)."
     )]
     Started,
-    #[schemars(description = "Restart policy is `no`/`on-failure`; reconciler left it alone.")]
+    #[orca(description = "Restart policy is `no`/`on-failure`; reconciler left it alone.")]
     SkippedPolicy,
-    #[schemars(
+    #[orca(
         description = "Container carries `orca.skip=true` or `orca.heal=manual`; reconciler left it alone."
     )]
     SkippedLabel,
-    #[schemars(
+    #[orca(
         description = "At least one bind mount source returned ESTALE; the start was gated and the container left in its observed state."
     )]
     BlockedStaleMount,
-    #[schemars(
+    #[orca(
         description = "Container was a tentative start (exited non-zero) and the breaker returned [`BreakerDecision::Hold`]. C3 wires this but the stub breaker never returns it; C4 flips it on."
     )]
     HeldPendingBreaker,
-    #[schemars(
+    #[orca(
         description = "Candidate not eligible — already running, paused, mid- transition, or in an unknown state."
     )]
     NoOp,
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    rename_all = "snake_case",
-    rename_all_fields = "camelCase",
-    tag = "kind"
-)]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "Typed reason field on a [`ReconcileRow`]. Each variant carries exactly the context the operator needs to understand the action."
 )]
+#[orca(rename_all = "snake_case", tag = "kind")]
+#[serde(rename_all_fields = "camelCase")]
 pub enum ReconcileReason {
-    #[schemars(description = "Started, no breaker involvement.")]
+    #[orca(description = "Started, no breaker involvement.")]
     StartedClean,
-    #[schemars(
-        description = "Started after a non-zero exit; breaker armed and returned `Proceed`."
-    )]
+    #[orca(description = "Started after a non-zero exit; breaker armed and returned `Proceed`.")]
     StartedTentative { exit_code: Option<i32> },
-    #[schemars(description = "Restart policy is `no`/`on-failure`.")]
+    #[orca(description = "Restart policy is `no`/`on-failure`.")]
     PolicyNotAutoStart { policy: RestartPolicy },
-    #[schemars(description = "`orca.skip=true` or `orca.heal=manual` label override.")]
+    #[orca(description = "`orca.skip=true` or `orca.heal=manual` label override.")]
     LabelOverride { reason: SkipLabelReason },
-    #[schemars(description = "Stale mount(s) blocked the start.")]
+    #[orca(description = "Stale mount(s) blocked the start.")]
     StaleMount { blocked_sources: Vec<PathBuf> },
-    #[schemars(description = "Breaker returned `Hold` for a tentative start.")]
+    #[orca(description = "Breaker returned `Hold` for a tentative start.")]
     BreakerHeld { exit_code: Option<i32> },
-    #[schemars(description = "Container is in a state the reconciler does not act on.")]
+    #[orca(description = "Container is in a state the reconciler does not act on.")]
     NotACandidate { state: ContainerState },
-    #[schemars(
+    #[orca(
         description = "Renamed leftover of a compose recreate (`<old-id-prefix>_<name>`); a live container with the same compose project and service replaced it."
     )]
     SupersededByCompose { live_id: String },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[schemars(
+#[derive::orca_struct(
+    copy,
+    eq,
     description = "Which label triggered a skip. Closed — there are exactly two label gates in C3."
 )]
+#[orca(rename_all = "snake_case")]
 pub enum SkipLabelReason {
-    #[schemars(description = "`orca.skip=true` — operator escape hatch, never touch.")]
+    #[orca(description = "`orca.skip=true` — operator escape hatch, never touch.")]
     Skip,
-    #[schemars(description = "`orca.heal=manual` — notify-only, never act.")]
+    #[orca(description = "`orca.heal=manual` — notify-only, never act.")]
     Manual,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "One row in [`ReconcileOutput::rows`]: the action the reconciler took (or would have taken in dry mode) for one container."
 )]
 pub struct ReconcileRow {
@@ -100,9 +95,8 @@ pub struct ReconcileRow {
     pub reason: ReconcileReason,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "Per-adapter `list()` failure surfaced alongside the rows from the adapters that succeeded. Mirrors [`crate::AdapterListError`] but carries [`RuntimeKind`] typed so the reconciler can reason about it without re-parsing the string."
 )]
 pub struct AdapterFailure {
@@ -110,31 +104,29 @@ pub struct AdapterFailure {
     pub message: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Default)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    default,
     description = "Result of one reconcile pass — typed, exhaustively enumerated, no opaque JSON value types anywhere on the surface."
 )]
 pub struct ReconcileOutput {
-    #[schemars(
+    #[orca(
         description = "True when the call ran in dry mode (no `.start()` calls, no breaker arming). Stale-mount probes still ran — they're read- only."
     )]
     pub dry_run: bool,
-    #[schemars(description = "One row per container the reconciler considered.")]
+    #[orca(description = "One row per container the reconciler considered.")]
     pub rows: Vec<ReconcileRow>,
-    #[schemars(
+    #[orca(
         description = "Adapter `list()` failures. An adapter erroring on `list` does not fail the whole reconcile."
     )]
     pub adapter_errors: Vec<AdapterFailure>,
-    #[schemars(
+    #[orca(
         description = "Adapter `start()` failures captured during execution. Empty in dry mode."
     )]
     pub start_errors: Vec<StartFailure>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "A `.start()` call that the adapter rejected. The row that triggered the call is still in [`ReconcileOutput::rows`] with action [`ReconcileAction::Started`] because the reconciler's *decision* was to start it; the failure to actually start is recorded separately so consumers can pair the two."
 )]
 pub struct StartFailure {
@@ -1144,9 +1136,8 @@ fn render_held_pending_breaker_body(p: &HeldPendingBreakerPayload) -> String {
     )
 }
 
-#[derive::orca_struct(args, crate = ::macro_runtime)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(args, copy, eq, crate = ::macro_runtime)]
+#[orca(rename_all = "snake_case")]
 #[orca(
     description = "The `container.update` action. Folds the former imperative container verbs (`containers.reconcile` / `reconcile_dry` / `unhold` / `unwedge`) onto the six-verb `update{action=…}` shape."
 )]
@@ -1161,12 +1152,11 @@ pub enum ContainerUpdateAction {
     Unwedge,
 }
 
-#[derive::orca_struct(args, crate = ::macro_runtime)]
-#[serde(rename_all = "camelCase", default)]
+#[derive::orca_struct(args, no_clone, crate = ::macro_runtime)]
+#[orca(default)]
 #[orca(
     description = "Arguments for `container.update`. Fields are validated per action: `runtime` alone (optional) for `reconcile`/`reconcile_dry`; `(host, runtime, container_id)` all required for `unhold`/`unwedge`."
 )]
-#[derive(Debug)]
 pub struct ContainerUpdateArgs {
     #[arg(long, value_enum)]
     #[orca(description = "Which update action to run.")]
@@ -1186,9 +1176,12 @@ pub struct ContainerUpdateArgs {
     pub container_id: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(untagged)]
-#[schemars(description = "Untagged so each variant serializes as its bare payload.")]
+#[derive::orca_struct(
+    verbatim,
+    no_clone,
+    description = "Untagged so each variant serializes as its bare payload."
+)]
+#[orca(untagged)]
 pub enum ContainerUpdateOutput {
     Reconcile(ReconcileOutput),
     Unhold(ContainersUnholdOutput),
@@ -1318,41 +1311,39 @@ fn require_record_keys<'a>(
     Ok((host, runtime, container_id))
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    no_clone,
     description = "Tool-facing view of a cleared `BreakerRecord`. Flattened to the fields an operator cares about; timestamps are RFC 3339 strings (`Container` uses the same string-projection pattern at `lib.rs:220-240`)."
 )]
 pub struct ContainersUnholdOutput {
     pub host: String,
     pub runtime: String,
     pub container_id: String,
-    #[schemars(description = "Status after the unhold — always `\"watching\"`.")]
+    #[orca(description = "Status after the unhold — always `\"watching\"`.")]
     pub status: String,
-    #[schemars(
+    #[orca(
         description = "`held_since` from the cleared record, RFC 3339. `None` if the record's prior held_since was unset (shouldn't happen for a real Held record, but the type doesn't enforce that)."
     )]
     pub previously_held_since: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    no_clone,
     description = "Outcome of one `unwedge` action. Flat — `Liveness` is projected to strings at the boundary just like the runtime field."
 )]
 pub struct ContainersUnwedgeOutput {
     pub host: String,
     pub runtime: String,
     pub container_id: String,
-    #[schemars(description = "True iff the post-attempt liveness probe came back `Live`.")]
+    #[orca(description = "True iff the post-attempt liveness probe came back `Live`.")]
     pub recovered: bool,
-    #[schemars(description = "Wall-clock seconds from start of the attempt to post-probe.")]
+    #[orca(description = "Wall-clock seconds from start of the attempt to post-probe.")]
     pub attempt_duration_secs: f64,
-    #[schemars(
+    #[orca(
         description = "`live` / `wedged` / `unknown` / `not_applicable` — what liveness reported after the recovery call returned."
     )]
     pub post_probe: String,
-    #[schemars(
+    #[orca(
         description = "Adapter error message when the recovery call itself failed. `None` when the recovery call returned Ok, regardless of `recovered`."
     )]
     pub error: Option<String>,

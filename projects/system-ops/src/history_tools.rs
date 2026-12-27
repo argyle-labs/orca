@@ -1,12 +1,9 @@
 use derive_tool::orca_tool;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use system::system_info::history::SERIES;
 use system::system_info_types::SystemHistoryPoint;
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Clone, Copy, Debug)]
+#[derive::orca_struct(args, copy)]
+#[orca(default)]
 pub struct SystemHistoryArgs {
     #[arg(long)]
     #[orca(description = "Max samples to return (clamped to [1, 5000]; default 200).")]
@@ -23,13 +20,12 @@ pub struct SystemHistoryArgs {
     pub since: Option<i64>,
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct SystemHistoryOutput {
-    #[schemars(description = "Samples, newest-first.")]
+    #[orca(description = "Samples, newest-first.")]
     pub points: Vec<SystemHistoryPoint>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        skip_if_none,
         description = "Cursor for the next (older) page, or `None` when the window is exhausted. Pass back as `cursor`."
     )]
     pub next_cursor: Option<i64>,

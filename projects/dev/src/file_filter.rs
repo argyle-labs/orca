@@ -5,9 +5,8 @@ use utils::time::Timestamp;
 
 use crate::file_kind::{FileKind, KindReport};
 
-#[derive::orca_struct(args)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(args, copy, eq, default)]
+#[orca(rename_all = "snake_case")]
 #[orca(description = "Which entries to return.")]
 pub enum EntryType {
     #[default]
@@ -24,8 +23,7 @@ fn timestamp_arg(raw: &str) -> Result<Timestamp, utils::time::ParseError> {
 }
 
 #[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug, Clone)]
+#[orca(default)]
 pub struct FileFilter {
     #[arg(long)]
     #[orca(description = "Only files of at least this many bytes.")]

@@ -1,6 +1,5 @@
 use anyhow::{Context, Result};
 use derive_tool::orca_tool;
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -19,50 +18,52 @@ const REFRESH_EVERY: Duration = Duration::from_mins(1);
 pub const MAX_STATEMENT_AGE_SECS: i64 = 600;
 pub const MAX_FUTURE_SKEW_SECS: i64 = 60;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, utoipa::ToSchema)]
+#[derive::orca_struct(eq, verbatim)]
+#[derive(utoipa::ToSchema)]
 pub struct MeshIdentity {
     pub mesh_id: String,
     pub mesh_fp: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub mesh_name: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, utoipa::ToSchema)]
+#[derive::orca_struct(eq, verbatim)]
+#[derive(utoipa::ToSchema)]
 pub struct DiscoveryFacts {
     pub txtvers: u8,
     pub peer_id: String,
     pub hostname: String,
     pub pubkey_fp: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub api: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub ui: Option<String>,
     pub endpoints: Vec<ReachableEndpoint>,
     pub fqdn_configured: bool,
     pub signin: String,
     pub api_version: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub tls_fp: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub mesh: Option<MeshIdentity>,
 }
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, utoipa::ToSchema,
-)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq)]
+#[derive(utoipa::ToSchema)]
+#[orca(rename_all = "snake_case")]
 pub enum EndpointKind {
     Fqdn,
     Tailscale,
     Ip,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, utoipa::ToSchema)]
+#[derive::orca_struct(eq, verbatim)]
+#[derive(utoipa::ToSchema)]
 pub struct ReachableEndpoint {
     pub kind: EndpointKind,
     pub url: String,
     pub secure: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub tls_fp: Option<String>,
 }
 
@@ -804,60 +805,57 @@ pub fn own_mesh() -> Option<MeshIdentity> {
     read_view().and_then(|v| v.signed.statement.facts.mesh.clone())
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq)]
+#[orca(rename_all = "snake_case")]
 pub enum NeighbourKind {
     Unjoined,
     ForeignMember,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct ForeignMeshRecord {
     pub id: String,
     pub mesh_id: String,
     pub mesh_fp: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub mesh_name: Option<String>,
-    #[schemars(
-        description = "True once a member's signed discovery statement chained to this mesh."
-    )]
+    #[orca(description = "True once a member's signed discovery statement chained to this mesh.")]
     pub verified: bool,
     pub first_seen_at: i64,
     pub last_seen_at: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct Neighbour {
     pub kind: NeighbourKind,
-    #[schemars(description = "The UUIDv7 this host minted for the instance when it first saw it.")]
+    #[orca(description = "The UUIDv7 this host minted for the instance when it first saw it.")]
     pub id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub peer_id: Option<String>,
     pub hostname: String,
     pub addr: String,
     pub port: u16,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub api: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub tls_fp: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "The `id` of the foreign mesh record this member belongs to.")]
+    #[orca(
+        optional,
+        description = "The `id` of the foreign mesh record this member belongs to."
+    )]
     pub foreign_mesh_id: Option<String>,
-    #[schemars(
+    #[orca(
         description = "True for an unjoined instance this host could invite. Foreign members are shown only; they are never offered or joined."
     )]
     pub can_offer_invite: bool,
-    #[schemars(
+    #[orca(
         description = "False until this host fetched the instance's `/api/discovery` and its signed statement matched the mDNS advert."
     )]
     pub verified: bool,
     pub last_seen_at: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct NeighboursOutput {
     pub neighbours: Vec<Neighbour>,
     pub foreign_meshes: Vec<ForeignMeshRecord>,
@@ -918,8 +916,7 @@ pub fn neighbours(
     })
 }
 
-#[derive::orca_struct(args)]
-#[derive(Clone, Copy, Debug)]
+#[derive::orca_struct(args, copy, verbatim)]
 pub struct NeighbourListArgs {}
 
 #[orca_tool(

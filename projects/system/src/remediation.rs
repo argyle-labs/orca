@@ -1,10 +1,7 @@
 use derive_tool::orca_tool;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
-#[derive::orca_struct(args)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(args, copy, eq, default)]
+#[orca(rename_all = "snake_case")]
 #[orca(
     description = "Whether orca's self-healing controllers may act automatically on this host.\n\nVariants order from most to least autonomous. `Default` is `Notify` (via `#[default]`, so the derived impl satisfies the workspace `derivable_impls` lint rather than a hand-written `impl Default`)."
 )]
@@ -71,11 +68,10 @@ pub fn policy(conn: &db::Conn) -> anyhow::Result<RemediationPolicy> {
         .unwrap_or_default())
 }
 
-#[derive::orca_struct(args)]
-#[derive(Clone, Copy, Debug)]
+#[derive::orca_struct(args, copy, verbatim)]
 pub struct RemediationGetArgs {}
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive::orca_struct(copy, verbatim)]
 pub struct RemediationGetOutput {
     pub policy: RemediationPolicy,
 }
@@ -98,15 +94,15 @@ fn remediation_get(
     })
 }
 
-#[derive(Clone, Copy, Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
+#[derive::orca_struct(args, copy, verbatim, no_default)]
 pub struct RemediationSetArgs {
     #[arg(long, value_enum)]
-    #[schemars(description = "New remediation policy for this host.")]
+    #[orca(description = "New remediation policy for this host.")]
     #[arg(help = "New remediation policy for this host")]
     pub policy: RemediationPolicy,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive::orca_struct(copy, verbatim)]
 pub struct RemediationSetOutput {
     pub policy: RemediationPolicy,
 }

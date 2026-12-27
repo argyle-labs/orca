@@ -4,8 +4,7 @@ use contract::{JsonAny, OrcaError, ToolCtx};
 use derive_tool::orca_tool;
 use rollout::policy::UpdateMode;
 use rollout::tools::PolicyView;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use system::update_state::Channel;
 
 use crate::actions::{Offered, offer};
@@ -23,8 +22,8 @@ const ORCA_KEY: &str = "orca";
 const PLUGIN_PREFIX: &str = "plugin/";
 const MAX_KEY_LEN: usize = 96;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct UpdatesContribution {
     pub items: Vec<QuickItemRequest>,
 }
@@ -110,9 +109,8 @@ impl UpdateTarget {
     }
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive::orca_struct(args, eq)]
+#[orca(default)]
 pub struct UpdateApplyArgs {
     #[arg(long = "target")]
     #[orca(
@@ -121,16 +119,14 @@ pub struct UpdateApplyArgs {
     pub targets: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct UpdateApplyResult {
     pub target: String,
     pub ok: bool,
     pub note: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct UpdateApplyOutput {
     pub results: Vec<UpdateApplyResult>,
 }
@@ -193,17 +189,14 @@ async fn update_apply(args: UpdateApplyArgs, ctx: &ToolCtx) -> anyhow::Result<Up
     Ok(UpdateApplyOutput { results })
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive::orca_struct(args, eq)]
 pub struct UpdateSkipArgs {
     #[arg(long)]
     #[orca(description = "The version to stop offering, as `<target>@<version>`.")]
     pub target: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct UpdateSkipOutput {
     pub skipped: String,
 }

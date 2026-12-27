@@ -2,15 +2,12 @@ use anyhow::Result;
 use colored::Colorize;
 use contract::ToolCtx;
 use derive_tool::orca_tool;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use sha2::Digest;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
-#[derive::orca_struct(args)]
-#[derive(Clone, Debug, PartialEq, Eq, Copy)]
-#[serde(rename_all = "lowercase")]
+#[derive::orca_struct(args, copy, eq)]
+#[orca(rename_all = "lowercase")]
 pub enum PackageFormat {
     #[orca(description = "Debian/Ubuntu — requires dpkg-deb")]
     Deb,
@@ -31,11 +28,10 @@ pub enum PackageFormat {
 }
 
 #[derive::snake_aliases]
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(args, no_clone, no_default)]
 pub struct PackageBuildArgs {
     #[arg(long, value_enum)]
-    #[schemars(
+    #[orca(
         description = "Package format: deb / rpm / apk / pkgbuild / pkg / homebrew. Auto-detected when omitted."
     )]
     #[arg(
@@ -43,39 +39,39 @@ pub struct PackageBuildArgs {
     )]
     pub format: Option<PackageFormat>,
     #[arg(long, default_value = ".")]
-    #[serde(default = "default_out_dir")]
-    #[schemars(description = "Write the finished package into this directory.")]
+    #[orca(
+        default = "default_out_dir",
+        description = "Write the finished package into this directory."
+    )]
     #[arg(help = "Write the finished package into this directory")]
     pub out_dir: PathBuf,
     #[arg(long)]
-    #[schemars(description = "Binary to package (default: running executable).")]
+    #[orca(description = "Binary to package (default: running executable).")]
     #[arg(help = "Binary to package (default: running executable)")]
     pub binary: Option<PathBuf>,
     #[arg(long)]
-    #[schemars(
+    #[orca(
         description = "CPU architecture override for cross-compiled binaries (x86_64 or aarch64)."
     )]
     #[arg(help = "CPU architecture override for cross-compiled binaries (x86_64 or aarch64)")]
     pub arch: Option<String>,
     #[arg(long, default_value = "Orca <noreply@orca.local>")]
-    #[serde(default = "default_maintainer")]
-    #[schemars(description = "Maintainer string embedded in deb/rpm package metadata.")]
+    #[orca(
+        default = "default_maintainer",
+        description = "Maintainer string embedded in deb/rpm package metadata."
+    )]
     #[arg(help = "Maintainer string embedded in deb/rpm package metadata")]
     pub maintainer: String,
     #[arg(long)]
-    #[schemars(
-        description = "macOS Developer ID Application identity for codesign (binary signing)."
-    )]
+    #[orca(description = "macOS Developer ID Application identity for codesign (binary signing).")]
     #[arg(help = "macOS Developer ID Application identity for codesign (binary signing)")]
     pub codesign_identity: Option<String>,
     #[arg(long)]
-    #[schemars(
-        description = "macOS Developer ID Installer identity for productsign (.pkg signing)."
-    )]
+    #[orca(description = "macOS Developer ID Installer identity for productsign (.pkg signing).")]
     #[arg(help = "macOS Developer ID Installer identity for productsign (.pkg signing)")]
     pub pkg_sign_identity: Option<String>,
     #[arg(long)]
-    #[schemars(
+    #[orca(
         description = "`.plg` only — URL where the published `.plg` file itself will live (Unraid uses this to check for plugin updates). Defaults to the github-releases convention for this version."
     )]
     #[arg(
@@ -83,7 +79,7 @@ pub struct PackageBuildArgs {
     )]
     pub plg_url: Option<String>,
     #[arg(long)]
-    #[schemars(
+    #[orca(
         description = "`.plg` only — URL where the binary payload will live. Defaults to the github-releases convention for the current arch."
     )]
     #[arg(
@@ -100,8 +96,7 @@ fn default_maintainer() -> String {
 }
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct PackageBuildOutput {
     pub format: PackageFormat,
     pub version: String,

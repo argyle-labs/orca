@@ -1,5 +1,4 @@
 use derive_tool::orca_tool;
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 #[cfg(unix)]
@@ -417,16 +416,14 @@ async fn read_crontab(user: &str) -> anyhow::Result<String> {
     Ok(r.text)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "One job line, enabled or commented out.")]
+#[derive::orca_struct(eq, description = "One job line, enabled or commented out.")]
 pub struct CronEntry {
-    #[schemars(description = "1-based line number in the crontab text.")]
+    #[orca(description = "1-based line number in the crontab text.")]
     pub line_no: usize,
-    #[schemars(description = "Five time fields or an `@keyword`, single-space joined.")]
+    #[orca(description = "Five time fields or an `@keyword`, single-space joined.")]
     pub schedule: String,
     pub command: String,
-    #[schemars(description = "False when the job line is commented out.")]
+    #[orca(description = "False when the job line is commented out.")]
     pub enabled: bool,
     pub raw: String,
 }
@@ -506,9 +503,8 @@ pub fn content_hash(text: &str) -> String {
     utils::hash::sha256_hex(text.as_bytes())
 }
 
-#[derive::orca_struct(args)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(args, copy, eq)]
+#[orca(rename_all = "snake_case")]
 pub enum CronAction {
     #[orca(description = "Uncomment a job.")]
     Enable,
@@ -707,27 +703,23 @@ pub fn line_diff(before: &str, after: &str) -> Vec<String> {
     out
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct SystemCronListArgs {
     #[arg(long)]
     #[orca(description = "Login name whose crontab to read.")]
     pub user: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct SystemCronListOutput {
     pub user: String,
-    #[schemars(
+    #[orca(
         description = "Job lines, enabled and commented out. Env, comment and blank lines are only in `raw`."
     )]
     pub entries: Vec<CronEntry>,
     pub raw: String,
-    #[schemars(
-        description = "sha256 of `raw`; pass as `expectedCurrent` to `system.cron.update`."
-    )]
+    #[orca(description = "sha256 of `raw`; pass as `expectedCurrent` to `system.cron.update`.")]
     pub hash: String,
 }
 
@@ -753,9 +745,8 @@ async fn system_cron_list(
     })
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct CronEditArgs {
     #[arg(long)]
     #[orca(description = "Login name whose crontab to edit.")]
@@ -827,21 +818,18 @@ impl CronEditArgs {
     }
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct CronChangeOutput {
     pub user: String,
-    #[schemars(description = "False when the edit was a no-op.")]
+    #[orca(description = "False when the edit was a no-op.")]
     pub changed: bool,
-    #[schemars(
-        description = "True only when the new crontab was installed and read back identical."
-    )]
+    #[orca(description = "True only when the new crontab was installed and read back identical.")]
     pub applied: bool,
     pub before: String,
     pub after: String,
-    #[schemars(description = "Changed lines, `-` removed / `+` added.")]
+    #[orca(description = "Changed lines, `-` removed / `+` added.")]
     pub diff: Vec<String>,
-    #[schemars(description = "sha256 of `before`.")]
+    #[orca(description = "sha256 of `before`.")]
     pub expected_current: String,
 }
 

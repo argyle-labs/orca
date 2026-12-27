@@ -1,119 +1,106 @@
 use crate::registry::{HookDef, HookEvent};
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
-#[schemars(
+#[derive::orca_struct(
+    default,
+    verbatim,
     description = "The subset of Claude Code `settings.json` orca models. Unmodeled keys are dropped on write — orca only rewrites this file when it has hooks to materialize, so a hand-edited settings file is left alone otherwise. Every field is `Option`/collection with `skip_serializing_if` so a round trip emits only what is actually set."
 )]
 pub struct ClaudeSettings {
-    #[serde(rename = "$schema", skip_serializing_if = "Option::is_none")]
+    #[orca(rename = "$schema", skip_if_none)]
     pub schema: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub model: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub agent: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub language: Option<String>,
-    #[serde(
-        rename = "alwaysThinkingEnabled",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[orca(rename = "alwaysThinkingEnabled", skip_if_none)]
     pub always_thinking_enabled: Option<bool>,
-    #[serde(rename = "cleanupPeriodDays", skip_serializing_if = "Option::is_none")]
+    #[orca(rename = "cleanupPeriodDays", skip_if_none)]
     pub cleanup_period_days: Option<u64>,
-    #[serde(rename = "respectGitignore", skip_serializing_if = "Option::is_none")]
+    #[orca(rename = "respectGitignore", skip_if_none)]
     pub respect_gitignore: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub permissions: Option<Permissions>,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
+    #[orca(skip_if = "BTreeMap::is_empty", default)]
     pub env: BTreeMap<String, String>,
-    #[serde(
-        rename = "enabledPlugins",
-        skip_serializing_if = "BTreeMap::is_empty",
-        default
-    )]
+    #[orca(rename = "enabledPlugins", skip_if = "BTreeMap::is_empty", default)]
     pub enabled_plugins: BTreeMap<String, bool>,
-    #[serde(
-        rename = "enableAllProjectMcpServers",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[orca(rename = "enableAllProjectMcpServers", skip_if_none)]
     pub enable_all_project_mcp_servers: Option<bool>,
-    #[serde(
-        rename = "enabledMcpjsonServers",
-        skip_serializing_if = "Vec::is_empty",
-        default
-    )]
+    #[orca(rename = "enabledMcpjsonServers", skip_if = "Vec::is_empty", default)]
     pub enabled_mcpjson_servers: Vec<String>,
-    #[serde(
-        rename = "disabledMcpjsonServers",
-        skip_serializing_if = "Vec::is_empty",
-        default
-    )]
+    #[orca(rename = "disabledMcpjsonServers", skip_if = "Vec::is_empty", default)]
     pub disabled_mcpjson_servers: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub attribution: Option<Attribution>,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
-    #[schemars(
+    #[orca(
+        skip_if = "BTreeMap::is_empty",
+        default,
         description = "Hook bindings keyed by lifecycle event. This is the subtree orca owns."
     )]
     pub hooks: BTreeMap<HookEvent, Vec<HookMatcherGroup>>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
-#[schemars(description = "`permissions` block. Rules are plain strings (e.g. `\"Bash(git *)\"`).")]
+#[derive::orca_struct(
+    default,
+    verbatim,
+    description = "`permissions` block. Rules are plain strings (e.g. `\"Bash(git *)\"`)."
+)]
 pub struct Permissions {
-    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    #[orca(skip_if = "Vec::is_empty", default)]
     pub allow: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    #[orca(skip_if = "Vec::is_empty", default)]
     pub deny: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    #[orca(skip_if = "Vec::is_empty", default)]
     pub ask: Vec<String>,
-    #[serde(rename = "defaultMode", skip_serializing_if = "Option::is_none")]
+    #[orca(rename = "defaultMode", skip_if_none)]
     pub default_mode: Option<String>,
-    #[serde(
-        rename = "additionalDirectories",
-        skip_serializing_if = "Vec::is_empty",
-        default
-    )]
+    #[orca(rename = "additionalDirectories", skip_if = "Vec::is_empty", default)]
     pub additional_directories: Vec<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
-#[schemars(description = "`attribution` block — controls commit/PR trailers.")]
+#[derive::orca_struct(
+    default,
+    verbatim,
+    description = "`attribution` block — controls commit/PR trailers."
+)]
 pub struct Attribution {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub commit: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub pr: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[schemars(
+#[derive::orca_struct(
+    verbatim,
     description = "One matcher group under a hook event: a tool matcher plus the commands that run for it. An empty `matcher` means \"all tools\"."
 )]
 pub struct HookMatcherGroup {
-    #[serde(skip_serializing_if = "String::is_empty", default)]
+    #[orca(skip_if = "String::is_empty", default)]
     pub matcher: String,
     pub hooks: Vec<HookCommand>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[schemars(
+#[derive::orca_struct(
+    verbatim,
     description = "A single command hook. Only the `command` type is emitted by composition — `prompt`/`agent` hook types are authored by the user, not orca."
 )]
 pub struct HookCommand {
-    #[serde(rename = "type")]
+    #[orca(rename = "type")]
     pub kind: HookCommandKind,
     pub command: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub timeout: Option<u64>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-#[schemars(description = "Hook execution type. Composition only emits `command`.")]
+#[derive::orca_struct(
+    copy,
+    eq,
+    description = "Hook execution type. Composition only emits `command`."
+)]
+#[orca(rename_all = "lowercase")]
 pub enum HookCommandKind {
     Command,
 }

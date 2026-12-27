@@ -4,8 +4,7 @@ use std::time::Duration;
 use contract::remediation::{ActionItem, ActionState};
 use contract::{JsonAny, ToolCtx};
 use derive_tool::orca_tool;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use system_services::service_instance::ServiceInstanceView;
 use tool_registry::NoArgs;
 
@@ -29,8 +28,8 @@ const ADDRESS_ORDER: [&str; 5] = [
     "tailscale_v4",
 ];
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(tag = "kind", rename_all = "snake_case", deny_unknown)]
 pub enum QuickOfferSpec {
     OpenUrl { url: String },
     Copy { value: String },
@@ -38,35 +37,37 @@ pub enum QuickOfferSpec {
     RunPlan { verb: String, args: JsonAny },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct QuickOfferRequest {
     pub key: String,
     pub label: String,
     pub spec: QuickOfferSpec,
-    #[serde(default)]
+    #[orca(default)]
     pub destructive: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct QuickItemRequest {
     pub key: String,
     pub label: String,
-    #[serde(default)]
+    #[orca(default)]
     pub subtitle: String,
     pub status: HealthLevel,
-    #[serde(default)]
+    #[orca(default)]
     pub badge: Option<u32>,
-    #[serde(default)]
+    #[orca(default)]
     pub offers: Vec<QuickOfferRequest>,
-    #[schemars(description = "The least role that sees this item; absent means everyone.")]
-    #[serde(default)]
+    #[orca(
+        default,
+        description = "The least role that sees this item; absent means everyone."
+    )]
     pub role: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(eq)]
+#[orca(deny_unknown)]
 pub struct QuickContribution {
     pub key: String,
     pub title: String,

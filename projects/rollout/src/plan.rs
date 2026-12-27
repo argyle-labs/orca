@@ -1,5 +1,3 @@
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use system::system_id::SystemId;
 use system::update_state::Channel;
 use system_lifecycle::target_roll::at_or_past;
@@ -10,27 +8,26 @@ use crate::policy::{
 };
 use crate::release::{Artifact, SignatureCheck, Verification, toolkit_compatible};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[schemars(description = "Where a roll plan is in its life.")]
+#[derive::orca_struct(copy, eq, description = "Where a roll plan is in its life.")]
+#[orca(rename_all = "snake_case")]
 pub enum PlanState {
-    #[schemars(
+    #[orca(
         description = "Recorded; the current ring rolls when its UTC maintenance window opens and the previous ring has soaked."
     )]
     Scheduled,
-    #[schemars(description = "A ring is being applied right now.")]
+    #[orca(description = "A ring is being applied right now.")]
     Rolling,
-    #[schemars(description = "An operator paused it; nothing rolls until it is resumed.")]
+    #[orca(description = "An operator paused it; nothing rolls until it is resumed.")]
     Paused,
-    #[schemars(
+    #[orca(
         description = "A system failed; it was rolled back where possible and nothing further rolls until an operator resumes or skips."
     )]
     Halted,
-    #[schemars(description = "Every automatic target is done.")]
+    #[orca(description = "Every automatic target is done.")]
     Completed,
-    #[schemars(description = "An operator skipped this release; it will not roll.")]
+    #[orca(description = "An operator skipped this release; it will not roll.")]
     Skipped,
-    #[schemars(
+    #[orca(
         description = "A newer release on the same channel, or a new policy revision, replaced it before any ring started."
     )]
     Superseded,
@@ -66,23 +63,23 @@ impl PlanState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq)]
+#[orca(rename_all = "snake_case")]
 pub enum RollTargetStatus {
     Pending,
-    #[schemars(description = "The update was sent; its health gate has not answered yet.")]
+    #[orca(description = "The update was sent; its health gate has not answered yet.")]
     Applying,
-    #[schemars(description = "Updated and confirmed running the release.")]
+    #[orca(description = "Updated and confirmed running the release.")]
     Healthy,
-    #[schemars(
+    #[orca(
         description = "Not applied after all: the current policy no longer rolls it automatically, or it already runs this release or newer."
     )]
     Withdrawn,
-    #[schemars(description = "The update or its health gate failed; no rollback was possible.")]
+    #[orca(description = "The update or its health gate failed; no rollback was possible.")]
     Failed,
-    #[schemars(description = "Failed, then restored to the version it ran before.")]
+    #[orca(description = "Failed, then restored to the version it ran before.")]
     RolledBack,
-    #[schemars(description = "Failed, and restoring the previous version failed too.")]
+    #[orca(description = "Failed, and restoring the previous version failed too.")]
     RollbackFailed,
 }
 
@@ -98,30 +95,28 @@ impl RollTargetStatus {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct PlanTarget {
     pub system_id: SystemId,
     pub host: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "The version it ran when planned, and the rollback target. Absent for a plugin the system does not have yet."
     )]
     pub from: Option<String>,
-    #[schemars(description = "The UTC window that gates this system.")]
+    #[orca(description = "The UTC window that gates this system.")]
     pub window: MaintenanceWindow,
     pub status: RollTargetStatus,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub reason: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub updated_at: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct PlanRing {
     pub name: String,
-    #[schemars(description = "Minutes this ring must stay healthy before the next ring starts.")]
+    #[orca(description = "Minutes this ring must stay healthy before the next ring starts.")]
     pub soak_minutes: u32,
     pub targets: Vec<PlanTarget>,
 }
@@ -143,42 +138,43 @@ impl PlanRing {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[schemars(description = "Why a system in scope is not rolled automatically by this plan.")]
+#[derive::orca_struct(
+    copy,
+    eq,
+    description = "Why a system in scope is not rolled automatically by this plan."
+)]
+#[orca(rename_all = "snake_case")]
 pub enum PlanHold {
-    #[schemars(
+    #[orca(
         description = "The policy sets it to `manual` or does not name it: orca asks, an operator applies."
     )]
     Manual,
-    #[schemars(description = "The policy marks it `protected`: orca never applies anything to it.")]
+    #[orca(description = "The policy marks it `protected`: orca never applies anything to it.")]
     Protected,
-    #[schemars(description = "It already runs this release or a newer one.")]
+    #[orca(description = "It already runs this release or a newer one.")]
     AlreadyCurrent,
-    #[schemars(description = "The policy names it but the fleet roster does not know it.")]
+    #[orca(description = "The policy names it but the fleet roster does not know it.")]
     NotInFleet,
-    #[schemars(description = "It did not answer when the plan was made; the watcher retries it.")]
+    #[orca(description = "It did not answer when the plan was made; the watcher retries it.")]
     Unreachable,
-    #[schemars(description = "The plugin was built for a toolkit its orca version cannot load.")]
+    #[orca(description = "The plugin was built for a toolkit its orca version cannot load.")]
     Incompatible,
-    #[schemars(description = "The release is not fully signed, so nothing rolls automatically.")]
+    #[orca(description = "The release is not fully signed, so nothing rolls automatically.")]
     Unsigned,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct HeldSystem {
     pub system_id: SystemId,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub host: Option<String>,
     pub reason: PlanHold,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub detail: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "A recorded roll of one verified release to the systems that follow its channel, ring by ring."
 )]
 pub struct RolloutPlan {
@@ -187,22 +183,22 @@ pub struct RolloutPlan {
     pub channel: Channel,
     pub version: String,
     pub verification: Verification,
-    #[schemars(description = "Revision of the policy the plan was computed from.")]
+    #[orca(description = "Revision of the policy the plan was computed from.")]
     pub policy_revision: String,
     pub state: PlanState,
-    #[serde(default)]
-    #[schemars(
+    #[orca(
+        default,
         description = "Set by a confirmed `force`: the current ring ignores maintenance windows and soak time."
     )]
     pub forced: bool,
     pub created_at: String,
     pub updated_at: String,
-    #[schemars(
+    #[orca(
         description = "Rings in roll order: the canary first, then named rings, `fleet`, and `controller` last."
     )]
     pub rings: Vec<PlanRing>,
     pub held: Vec<HeldSystem>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub halt_reason: Option<String>,
 }
 

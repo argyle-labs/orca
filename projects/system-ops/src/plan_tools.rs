@@ -1,20 +1,20 @@
 use derive_tool::orca_tool;
 use dispatch::plan_store::PlanApplied;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
-#[derive(Debug, clap::Args, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(args, no_clone, no_default)]
+#[orca(deny_unknown)]
 pub struct PlanApplyArgs {
     #[arg(long, help = "The `planId` a dry run returned.")]
-    #[schemars(description = "The `planId` a dry run returned.")]
+    #[orca(description = "The `planId` a dry run returned.")]
     pub plan_id: utils::id::Id,
     #[arg(
         long,
         help = "The phrase the plan's `confirmation` asks for, when it is `typed`."
     )]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "The phrase the plan's `confirmation` asks for, when it is `typed`.")]
+    #[orca(
+        optional,
+        description = "The phrase the plan's `confirmation` asks for, when it is `typed`."
+    )]
     pub confirmation: Option<String>,
 }
 

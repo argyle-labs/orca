@@ -3,7 +3,6 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub const MESH_POWER_STATE_METHOD: &str = "mesh/power-state";
@@ -96,27 +95,24 @@ pub fn self_fenced() -> bool {
     })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(copy, eq)]
 pub enum PowerState {
     Asleep,
     Awake,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", default)]
+#[derive::orca_struct(eq, default)]
+#[orca(default)]
 pub struct WakeTarget {
-    #[schemars(description = "MACs of the member's interfaces armed for magic-packet wake.")]
+    #[orca(description = "MACs of the member's interfaces armed for magic-packet wake.")]
     pub macs: Vec<String>,
-    #[schemars(
+    #[orca(
         description = "Its LAN IPv4 addresses. The waking member also broadcasts on each of its own networks that holds one of them."
     )]
     pub lan_v4: Vec<String>,
-    #[schemars(description = "Work the member agreed to be woken for (its `wakeFor` policy).")]
+    #[orca(description = "Work the member agreed to be woken for (its `wakeFor` policy).")]
     pub wake_for: Vec<String>,
-    #[schemars(
-        description = "Ports the member serves models on; absent leaves the recorded ones."
-    )]
+    #[orca(description = "Ports the member serves models on; absent leaves the recorded ones.")]
     pub model_ports: Option<Vec<u16>>,
 }
 
@@ -388,11 +384,10 @@ pub fn wake_target(peer_id: &str) -> Result<Option<WakeTarget>> {
         .transpose()
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct]
 pub struct AnnounceResult {
     pub id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub error: Option<String>,
 }
 

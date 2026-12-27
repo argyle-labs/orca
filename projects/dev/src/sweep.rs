@@ -1,16 +1,12 @@
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct SweepOrganizationArgs {
-    #[schemars(
-        description = "Cargo workspace root. Defaults to `cargo locate-project --workspace`."
-    )]
+    #[orca(description = "Cargo workspace root. Defaults to `cargo locate-project --workspace`.")]
     pub workspace_root: Option<PathBuf>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct SweepOrganizationOutput {
     pub workspace_root: String,
     pub machete: MacheteReport,
@@ -19,49 +15,49 @@ pub struct SweepOrganizationOutput {
     pub duration_ms: u64,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy)]
+#[orca(rename_all = "snake_case")]
 pub enum ToolStatus {
-    #[schemars(description = "Tool ran successfully.")]
+    #[orca(description = "Tool ran successfully.")]
     Ok,
-    #[schemars(description = "Tool binary not found on PATH; sweep was skipped for this tool.")]
+    #[orca(description = "Tool binary not found on PATH; sweep was skipped for this tool.")]
     NotInstalled,
-    #[schemars(description = "Tool ran but exited non-zero or output failed to parse.")]
+    #[orca(description = "Tool ran but exited non-zero or output failed to parse.")]
     Errored,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy)]
+#[orca(rename_all = "snake_case")]
 pub enum DependencyKind {
     Normal,
     Dev,
     Build,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct UnusedDependency {
-    #[schemars(description = "Workspace crate that declared the unused dep.")]
+    #[orca(description = "Workspace crate that declared the unused dep.")]
     pub crate_name: String,
     pub dependency: String,
     pub kind: DependencyKind,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct MacheteReport {
     pub status: ToolStatus,
     pub findings: Vec<UnusedDependency>,
     pub error: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct UdepsReport {
     pub status: ToolStatus,
     pub findings: Vec<UnusedDependency>,
     pub error: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy)]
+#[orca(rename_all = "snake_case")]
 pub enum AdvisorySeverity {
     Critical,
     High,
@@ -70,7 +66,7 @@ pub enum AdvisorySeverity {
     None,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct DenyAdvisory {
     pub id: String,
     pub package: String,
@@ -80,7 +76,7 @@ pub struct DenyAdvisory {
     pub url: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+#[derive::orca_struct(verbatim, no_clone)]
 pub struct DenyReport {
     pub status: ToolStatus,
     pub advisories: Vec<DenyAdvisory>,

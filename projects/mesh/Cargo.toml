@@ -10,6 +10,7 @@ name = "mesh"
 path = "src/lib.rs"
 
 [dependencies]
+clap = { workspace = true }
 tls = { workspace = true }
 system = { workspace = true }
 plugin-toolkit = { workspace = true, features = ["tools", "db-incore"] }
@@ -18,7 +19,6 @@ contract = { workspace = true }
 derive = { workspace = true }
 derive-tool = { workspace = true }
 inventory = { workspace = true }
-schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
@@ -50,7 +50,6 @@ anyhow = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "io-util", "net"] }
 tracing = { workspace = true }
-clap = { workspace = true }
 if-addrs = { workspace = true }
 zeroize = { workspace = true, features = ["serde"] }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
@@ -75,3 +74,6 @@ libc = { workspace = true }
 
 [lints]
 workspace = true
+
+[package.metadata.cargo-machete]
+ignored = ["clap"]

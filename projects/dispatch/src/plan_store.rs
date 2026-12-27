@@ -10,8 +10,6 @@ use std::time::Duration;
 use anyhow::Result;
 use contract::plan::{Confirmation, DRY_RUN_FIELD, ExecutionPlan, PlanRefusal, PlannedChange};
 use contract::{OrcaError, Risk, ToolCtx};
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utils::id::Id;
 
@@ -37,13 +35,11 @@ struct RecordedPlan {
 
 static PLANS: LazyLock<Mutex<HashMap<Id, RecordedPlan>>> = LazyLock::new(Default::default);
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "The outcome of applying a reviewed plan.")]
+#[derive::orca_struct(description = "The outcome of applying a reviewed plan.")]
 pub struct PlanApplied {
     pub plan_id: Id,
     pub tool: String,
-    #[schemars(description = "The verb's own output.")]
+    #[orca(description = "The verb's own output.")]
     pub result: contract::JsonAny,
 }
 

@@ -11,6 +11,7 @@ path = "src/lib.rs"
 
 
 [dependencies]
+clap = { workspace = true }
 macro-runtime = { workspace = true }
 contract = { workspace = true }
 derive = { workspace = true }
@@ -25,7 +26,6 @@ dispatch = { workspace = true }
 plugin-abi = { workspace = true }
 
 
-schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 anyhow = { workspace = true }
@@ -33,7 +33,6 @@ tracing = { workspace = true }
 utils = { workspace = true, features = ["reactor"] }
 net = { workspace = true }
 scrub = { workspace = true }
-clap = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
@@ -46,4 +45,4 @@ utils = { workspace = true, features = ["test-scope"] }
 workspace = true
 
 [package.metadata.cargo-machete]
-ignored = ["macro-runtime"]
+ignored = ["clap", "macro-runtime"]

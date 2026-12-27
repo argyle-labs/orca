@@ -3,49 +3,48 @@ use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 use utils::json::JsonRpcValue;
 
 use anyhow::Result;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
 use crate::BoxFuture;
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "A typed capability a service exposes from the core, declared at registration. \"Primitives from core\" — the generic building blocks core owns, never opaque JSON."
 )]
+#[orca(tag = "kind", rename_all = "snake_case")]
 pub enum ServicePrimitive {
-    #[schemars(description = "A reachable HTTP(S) API surface. `path` e.g. `\"/api/v3\"`.")]
+    #[orca(description = "A reachable HTTP(S) API surface. `path` e.g. `\"/api/v3\"`.")]
     HttpApi { path: String },
-    #[schemars(description = "A webhook/callback the service can emit.")]
+    #[orca(description = "A webhook/callback the service can emit.")]
     Webhook { event: String },
-    #[schemars(description = "A metrics endpoint (prometheus etc). `path` e.g. `\"/metrics\"`.")]
+    #[orca(description = "A metrics endpoint (prometheus etc). `path` e.g. `\"/metrics\"`.")]
     Metrics { path: String },
-    #[schemars(description = "A health/readiness probe. `path` e.g. `\"/ping\"`.")]
+    #[orca(description = "A health/readiness probe. `path` e.g. `\"/ping\"`.")]
     Health { path: String },
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
-#[schemars(
+#[derive::orca_struct(
+    eq,
+    verbatim,
     description = "One service identity a plugin registers at runtime, bound to an endpoint.\n\nThis is a wire + FFI shape (crosses the JSON proxy and, later, gossip) — keep it additive: every non-essential field is `#[serde(default, …)]` so an older peer's payload still deserializes."
 )]
 pub struct ServiceRegistration {
-    #[schemars(
+    #[orca(
         description = "Logical role/type, e.g. `\"sonarr\"`, `\"adguard\"`. A free string owned by the plugin; core does not enumerate roles."
     )]
     pub role: String,
-    #[schemars(
+    #[orca(
         description = "Host or IP the service is reached at. Correlated against a peer's hostname and every known network address, the same resolution [`crate::topology::TopologyClaim::runs_on`] gets."
     )]
     pub host: String,
-    #[schemars(
+    #[orca(
         description = "Port the service listens on — the join key against a claim's endpoints."
     )]
     pub port: u16,
-    #[schemars(description = "Provider that registered this (registry key component + display).")]
+    #[orca(description = "Provider that registered this (registry key component + display).")]
     pub provider: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub version: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[orca(default, skip_if = "Vec::is_empty")]
     pub primitives: Vec<ServicePrimitive>,
 }
 

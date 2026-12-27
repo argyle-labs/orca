@@ -3,16 +3,13 @@ use anyhow::Context;
 use anyhow::Result;
 use colored::Colorize;
 use contract::config::APP_NAME;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 #[cfg(any(target_os = "linux", test))]
 use std::fmt::Write;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 #[derive::snake_aliases]
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct SystemKillOutput {
     pub killed_patterns: Vec<String>,
 }
@@ -367,8 +364,7 @@ fn check_binary_trust(binary: &std::path::Path) -> Result<()> {
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(copy, eq, default)]
 pub enum Freshness {
     Current,
     #[default]
@@ -387,8 +383,7 @@ impl Freshness {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(copy, eq, default)]
 pub struct UnraidPersistence {
     pub flash_copy: Freshness,
     pub go_block: Freshness,
@@ -401,16 +396,14 @@ impl UnraidPersistence {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(copy, eq, default)]
 pub enum SudoersRepairOutcome {
     #[default]
     Planned,
     Executed,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Default)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(default)]
 pub struct SudoersRepairPlan {
     pub user: String,
     pub path: String,

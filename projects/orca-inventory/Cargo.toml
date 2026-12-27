@@ -21,8 +21,6 @@ system = { workspace = true }
 utils = { workspace = true }
 scrub = { workspace = true }
 
-schemars = { workspace = true }
-serde = { workspace = true }
 
 anyhow = { workspace = true }
 clap = { workspace = true }

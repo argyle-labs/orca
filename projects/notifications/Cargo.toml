@@ -34,7 +34,6 @@ tokio-rustls = { workspace = true, optional = true }
 tracing = { workspace = true }
 
 derive = { workspace = true }
-schemars = { workspace = true }
 
 clap = { workspace = true }
 

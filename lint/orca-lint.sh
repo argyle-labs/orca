@@ -29,6 +29,7 @@ rust_checks() {
   check rustfmt env -u RUSTFMT cargo fmt --all -- --check --config-path "$ORCA_ROOT/rustfmt.toml"
   check rustfmt-attributes rustfmt_attributes
   check doc-descriptions doc_descriptions
+  check data-derives data_derives
   check clippy env CLIPPY_CONF_DIR="$ORCA_ROOT" cargo clippy --workspace --all-targets --locked -- -D warnings "${flags[@]}" -A clippy::multiple_crate_versions
   check dup-crates plugin_dup_crates
   local deny_config
@@ -59,6 +60,10 @@ plugin_dup_crates() {
 
 rustfmt_attributes() {
   tracked_files '*.rs' | xargs -0 node --experimental-strip-types --no-warnings "$ORCA_ROOT/lint/rustfmt-attributes.ts"
+}
+
+data_derives() {
+  tracked_files '*.rs' | xargs -0 node --experimental-strip-types --no-warnings "$ORCA_ROOT/lint/data-derives.ts"
 }
 
 doc_descriptions() {

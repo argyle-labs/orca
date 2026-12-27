@@ -46,20 +46,6 @@ pub fn orca_error(_attr: TokenStream, item: TokenStream) -> TokenStream {
 
 #[cfg(not(test))]
 #[proc_macro_attribute]
-pub fn plugin_struct(attr: TokenStream, item: TokenStream) -> TokenStream {
-    let attr = parse_macro_input!(attr as plugin_struct::PluginStructAttr);
-    let item = parse_macro_input!(item as DeriveInput);
-    let span = item.ident.span();
-    let mut out = plugin_struct::expand(&attr, item);
-    out.extend(deprecation_shim(
-        span,
-        "`#[plugin_struct]` is deprecated — rename it to `#[orca_struct]` (and any `#[plugin(...)]` field attributes to `#[orca(...)]`) as soon as possible as this will go away in a near-term release.",
-    ));
-    out.into()
-}
-
-#[cfg(not(test))]
-#[proc_macro_attribute]
 pub fn plugin_error(_attr: TokenStream, item: TokenStream) -> TokenStream {
     let item = parse_macro_input!(item as DeriveInput);
     let span = item.ident.span();

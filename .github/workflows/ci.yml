@@ -542,6 +542,7 @@ jobs:
           set -euo pipefail
           node --experimental-strip-types --no-warnings lint/duplication.ts
           node --experimental-strip-types --no-warnings lint/shared-types.ts
+          node --experimental-strip-types --no-warnings lint/data-derives.ts
       - name: Record pass (duplication)
         if: ${{ !cancelled() && steps.duplication-run.outcome == 'success' }}
         uses: argyle-labs/.github/.github/actions/ci-pass-cache@main

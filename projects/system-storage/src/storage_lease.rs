@@ -1,8 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use derive_tool::orca_tool;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::storage_quota::now_unix;
 
@@ -11,8 +10,7 @@ pub const DEFAULT_MAX_LEASE_SECS: u64 = 24 * 3600;
 const LEASES_FILE: &str = "storage_leases.json";
 const LEASES_LOCK_FILE: &str = "storage_leases.lock";
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(eq)]
 pub struct Lease {
     pub id: utils::id::Id,
     pub path: String,
@@ -283,9 +281,8 @@ pub(crate) fn refuse_covering(path: &Path, janitor_roots: &[PathBuf]) -> anyhow:
     }
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct StorageLockArgs {
     #[arg(long)]
     pub path: String,
@@ -293,7 +290,7 @@ pub struct StorageLockArgs {
     #[orca(description = "Who holds the lease, e.g. a job or user name.")]
     pub holder: String,
     #[arg(long)]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     #[orca(
         description = "Lease length. Default 1h; capped by the quota config's `maxLeaseSecs` (default 24h)."
     )]
@@ -322,8 +319,6 @@ async fn storage_lock(args: StorageLockArgs, ctx: &contract::ToolCtx) -> anyhow:
 }
 
 #[derive::orca_struct(args, no_default)]
-#[serde(rename_all = "camelCase")]
-#[derive(Clone, Debug)]
 pub struct StorageUnlockArgs {
     #[arg(long)]
     #[orca(description = "The lease id, from `storage lock`.")]
@@ -344,15 +339,13 @@ async fn storage_unlock(
     tokio::task::spawn_blocking(move || LeaseStore::local()?.release(&args.id)).await?
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Clone, Copy, Debug)]
+#[derive::orca_struct(args, copy)]
+#[orca(default)]
 pub struct StorageLockResetArgs {}
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct StorageLockResetOutput {
-    #[schemars(description = "Where the unreadable lease file now lives.")]
+    #[orca(description = "Where the unreadable lease file now lives.")]
     pub moved_to: String,
 }
 
@@ -374,21 +367,20 @@ async fn storage_lock_reset(
     })
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Clone, Copy, Debug)]
+#[derive::orca_struct(args, copy)]
+#[orca(default)]
 pub struct StorageLockListArgs {}
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 pub struct StorageLockListOutput {
     pub active: Vec<Lease>,
-    #[schemars(
+    #[orca(
         description = "Leases past their expiry; they protect nothing and are dropped by the next executing quota run."
     )]
     pub expired: Vec<Lease>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schemars(
+    #[orca(
+        default,
+        skip_if = "Vec::is_empty",
         description = "Active leases at or above a quota root; they protect nothing. Empty when the quota config cannot be loaded."
     )]
     pub covering_root: Vec<Lease>,

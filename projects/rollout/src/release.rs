@@ -1,6 +1,5 @@
 use anyhow::Context;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use system::update::AssetDigest;
 use system::update_state::{Channel, is_newer_full};
 use system_plugins::release_targets::TARGET_TRIPLES;
@@ -10,9 +9,12 @@ const TOOLKIT_PACKAGE: &str = "orca-plugin-toolkit";
 const ORCA_ARTIFACT: &str = "orca";
 const GITHUB_PREFIX: &str = "https://github.com/";
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-#[schemars(description = "What a release ships: the orca daemon, or one registry plugin.")]
+#[derive::orca_struct(
+    eq,
+    hash,
+    description = "What a release ships: the orca daemon, or one registry plugin."
+)]
+#[orca(tag = "kind", rename_all = "snake_case")]
 pub enum Artifact {
     Orca,
     Plugin { name: String },
@@ -68,32 +70,31 @@ impl Artifact {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq)]
+#[orca(rename_all = "snake_case")]
 pub enum SignatureCheck {
-    #[schemars(
+    #[orca(
         description = "Every binary in the release carries a minisign signature that verified against a trusted key. Required for any automatic roll."
     )]
     Verified,
-    #[schemars(
+    #[orca(
         description = "At least one binary has no signature; checksums were verified, but nothing rolls automatically."
     )]
     NotPublished,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
+#[derive::orca_struct(
+    eq,
     description = "What was checked about a release, for every target build, before any plan was made."
 )]
 pub struct Verification {
-    #[schemars(
+    #[orca(
         description = "The sha256 of every binary in the release. Each system's update is pinned to these and refuses other bytes."
     )]
     pub digests: Vec<AssetDigest>,
     pub signature: SignatureCheck,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(
+    #[orca(
+        optional,
         description = "For a plugin: the plugin-toolkit version it was built against, from its Cargo.lock at the release tag."
     )]
     pub toolkit: Option<String>,

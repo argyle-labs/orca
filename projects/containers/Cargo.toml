@@ -24,7 +24,6 @@ deploy-target = { workspace = true }
 contract = { workspace = true, features = ["in-process"] }
 derive = { workspace = true }
 derive-tool = { workspace = true }
-schemars = { workspace = true }
 
 notifications = { workspace = true }
 

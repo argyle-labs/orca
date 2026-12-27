@@ -4,7 +4,7 @@ Load the `FRONTEND` config doc for frontend conventions via the `config_detail` 
 
 Working directory: `~/code/argyle-labs/orca`. Parallel work uses in-repo worktrees at `.worktrees/<branch>` (git-ignored) with `git config --worktree core.hooksPath $PWD/.githooks`; remove the worktree and delete its branch when done.
 
-Nothing compiles locally. The pre-push hook runs static checks only (fmt, duplicate-code, shared-types, test-scope, dup-crates, shellcheck/actionlint). Push and read CI, which does all building, clippy and tests; `make ci-local` is opt-in. See [CONTRIBUTING.md](CONTRIBUTING.md#before-you-open-a-pr).
+Nothing compiles locally. The pre-push hook runs static checks only (fmt, duplicate-code, shared-types, test-scope, dup-crates, workspace-hack, shellcheck/actionlint). Push and read CI, which does all building, clippy and tests; `make ci-local` is opt-in. See [CONTRIBUTING.md](CONTRIBUTING.md#before-you-open-a-pr).
 
 MCP server: `orca` (HTTP, served by the daemon at `/api/mcp`; port in `~/.orca/http.port`).
 

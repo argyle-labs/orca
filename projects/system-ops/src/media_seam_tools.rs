@@ -8,32 +8,27 @@ use plugin_toolkit::media::{
     ParityRequest, QualityPolicy, ReleaseRef, RenumberRequest, RequestStatus, Scope,
     SeriesAuditRequest, SeriesGapReport, SkipRequest, WantedSearchRequest,
 };
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
 use crate::media_tools::{parse_external_id, parse_media_type};
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
-#[schemars(
-    rename = "MediaBackendResult_{T}",
+#[derive::orca_struct(
+    no_clone,
     description = "One backend's answer to a fanned-out media verb."
 )]
+#[schemars(rename = "MediaBackendResult_{T}")]
 pub struct MediaBackendResult<T> {
     pub provider: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[orca(skip_if_none)]
     pub result: Option<T>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Non-fatal failure from this one backend.")]
+    #[orca(optional, description = "Non-fatal failure from this one backend.")]
     pub error: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_clone)]
 #[schemars(rename = "MediaFanOut_{T}")]
 pub struct MediaFanOut<T> {
     pub media_type: String,
-    #[schemars(
+    #[orca(
         description = "One row per backend asked. Empty is a legitimate answer: no backend of this type advertises the verb."
     )]
     pub results: Vec<MediaBackendResult<T>>,
@@ -135,9 +130,8 @@ fn parse_kind(s: &str) -> anyhow::Result<CollectionKind> {
     }
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct MediaScopeArgs {
     #[arg(long)]
     #[orca(description = "Media type whose backends are asked.")]
@@ -207,9 +201,8 @@ async fn media_library_dedupe(
     fan_out!(args, [Dedupe], |b| b.dedupe(&req))
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct MediaCollectionListArgs {
     #[arg(long)]
     #[orca(description = "Media type whose servers are asked.")]
@@ -242,9 +235,8 @@ async fn media_collection_list(
     fan_out!(args, [Collections], |b| b.collection_get(&query))
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct MediaCollectionSetArgs {
     #[arg(long)]
     #[orca(description = "Media type whose servers are asked.")]
@@ -295,9 +287,8 @@ async fn media_collection_set(
     fan_out!(args, [Collections], |b| b.collection_set(&req))
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct MediaItemArgs {
     #[arg(long)]
     #[orca(description = "Media type whose backends are asked.")]
@@ -327,9 +318,8 @@ async fn media_metadata_get(
     fan_out!(args, [Metadata], |b| b.metadata_get(&who))
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct MediaMetadataSetArgs {
     #[arg(long)]
     #[orca(description = "Media type whose servers are asked.")]
@@ -379,12 +369,11 @@ async fn media_metadata_set(
     fan_out!(args, [Metadata], |b| b.metadata_set(&req))
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct MediaWantArgs {
     #[command(flatten)]
-    #[serde(flatten)]
+    #[orca(flatten)]
     pub item: MediaItemArgs,
     #[arg(long)]
     #[orca(description = "Search immediately instead of only monitoring.")]
@@ -437,9 +426,8 @@ async fn media_unit_skip(
     fan_out!(args, [Skip], |b| b.skip(&req))
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct MediaOptionalItemArgs {
     #[arg(long)]
     #[orca(description = "Media type whose acquirers are asked.")]
@@ -476,12 +464,11 @@ async fn media_unit_import(
     fan_out!(args, [ImportTrigger], |b| b.import_trigger(&req))
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct MediaBlocklistArgs {
     #[command(flatten)]
-    #[serde(flatten)]
+    #[orca(flatten)]
     pub item: MediaItemArgs,
     #[arg(long)]
     #[orca(description = "Acquirer-local id of the bad release.")]
@@ -516,9 +503,8 @@ async fn media_unit_blocklist(
     fan_out!(args.item, [Blocklist], |b| b.blocklist(&req))
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct MediaTypeArgs {
     #[arg(long)]
     #[orca(description = "Media type whose backends are asked.")]
@@ -541,9 +527,8 @@ async fn media_wanted_list(
     fan_out!(args, [WantedList], |b| b.wanted_list())
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct MediaWantedSearchArgs {
     #[arg(long)]
     #[orca(description = "Media type whose acquirers are asked.")]
@@ -581,9 +566,8 @@ async fn media_wanted_search(
     fan_out!(args, [WantedSearch], |b| b.wanted_search(&req))
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct MediaSeriesArgs {
     #[arg(long)]
     #[orca(description = "Media type whose backends are asked.")]
@@ -631,9 +615,8 @@ async fn media_series_renumber(
     fan_out!(args, [Renumber], |b| b.renumber(&req))
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
-#[derive(Debug)]
+#[derive::orca_struct(args, no_clone)]
+#[orca(default)]
 pub struct MediaParityArgs {
     #[arg(long)]
     #[orca(description = "Media type whose backends are asked.")]

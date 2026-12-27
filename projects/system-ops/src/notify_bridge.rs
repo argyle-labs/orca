@@ -3,8 +3,6 @@ use contract::diagnostics::{self, Finding, RepairSpec, Severity as DiagSeverity}
 use notifications::dismissable::{
     self as store, Fix, RaiseInput, Severity as NotifySeverity, State,
 };
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 const SOURCE_PREFIX: &str = "diagnostics:";
@@ -55,13 +53,16 @@ fn raise_input_for(f: &Finding) -> Option<RaiseInput> {
     })
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Debug, Default, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-#[schemars(description = "Outcome of a bridge reconcile pass.")]
+#[derive::orca_struct(
+    eq,
+    default,
+    no_clone,
+    description = "Outcome of a bridge reconcile pass."
+)]
 pub struct BridgeReport {
-    #[schemars(description = "Keys of notifications raised (created or reactivated) this pass.")]
+    #[orca(description = "Keys of notifications raised (created or reactivated) this pass.")]
     pub raised: Vec<String>,
-    #[schemars(description = "Keys auto-dismissed because their finding cleared.")]
+    #[orca(description = "Keys auto-dismissed because their finding cleared.")]
     pub cleared: Vec<String>,
 }
 
