@@ -1,6 +1,5 @@
 use contract::{ManualSteps, Remedy};
 pub use plugin_toolkit::storage::HostPlatform;
-use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -18,7 +17,7 @@ pub fn host_ledger_path() -> PathBuf {
     Path::new(RUN_DIR).join("mount-attempts.json")
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, copy, eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AttemptOp {
     Mount,
@@ -26,7 +25,7 @@ pub enum AttemptOp {
     Daemon,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 pub struct Leader {
     pub pgid: u32,
     pub start_time: Option<u64>,
@@ -61,7 +60,7 @@ pub fn start_time_of(pid: u32) -> Option<u64> {
     utils::procs::get(pid).ok().flatten()?.start_time
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 pub struct Attempt {
     pub id: uuid::Uuid,
     pub target: String,
@@ -70,13 +69,13 @@ pub struct Attempt {
     pub deadline: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, copy, eq, verbatim)]
 pub struct DaemonRestart {
     pub at: u64,
     pub count: u32,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, default, verbatim)]
 pub struct AttemptLedger {
     pub attempts: Vec<Attempt>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

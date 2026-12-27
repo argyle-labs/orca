@@ -5,12 +5,11 @@ pub mod shopify_proxy;
 
 #[cfg(feature = "http")]
 use net::http::{Client as HttpClient, HttpError};
-use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use thiserror::Error;
 use utils::json::GraphqlValue;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim)]
 pub struct GraphQlResponse {
     #[serde(default)]
     pub data: GraphqlValue,
@@ -20,7 +19,7 @@ pub struct GraphQlResponse {
     pub extensions: Option<GraphqlValue>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim)]
 pub struct GraphQlError {
     pub message: String,
     #[serde(default)]
@@ -212,7 +211,7 @@ impl<'a> QueryRequest<'a> {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, copy)]
 #[serde(rename_all = "camelCase")]
 pub struct QueryPayload<'a> {
     pub query: &'a str,

@@ -1988,7 +1988,7 @@ async fn tick(counters: &Counters, state_dir: Option<&Path>) -> anyhow::Result<(
     Ok(())
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 struct GuestLedgerEntry {
     guest: String,
     target: String,

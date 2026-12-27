@@ -8,7 +8,7 @@ pub fn hash_code(raw: &str) -> String {
 
 use utils::time::now_secs_since_epoch as now_secs;
 
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, verbatim)]
 pub struct DiscoveryRow {
     pub pubkey_fp: String,
     pub candidate_id: String,
@@ -222,7 +222,7 @@ pub fn list_unclaimed_discovery(conn: &Connection) -> Result<Vec<DiscoveryRow>> 
         .collect())
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, verbatim)]
 pub struct PendingOffer {
     pub offer_id: String,
     pub direction: String,
@@ -497,7 +497,7 @@ pub(crate) const PRIMARY_ROUTE: &str = "\
         ) AS rn FROM mesh_peer_addresses\
     ) WHERE rn = 1";
 
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, verbatim)]
 pub struct PeerRow {
     pub peer_id: String,
     pub peer_hostname: String,

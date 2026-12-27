@@ -6,7 +6,6 @@ use plugin_toolkit::storage::{
     MountDrivers, MountHealth, MountInvocation, MountPlan, MountRequest, MountTarget, ProgramCall,
     RootGrants, ServiceOwner, StorageLocation, TargetContext, UnmountPlan, kernel_not_mounted,
 };
-use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -25,13 +24,13 @@ pub const DEFAULT_MOUNT_ROOT: &str = "/mnt/orca";
 pub const MOUNT_ROOTS_FILE: &str = "/etc/orca/mount-roots";
 pub const S3_OWNER_FILE: &str = "/etc/orca/s3-owner";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 pub struct SecretFile {
     pub path: String,
     pub contents: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 #[serde(deny_unknown_fields)]
 pub struct MountReq {
     pub source: String,

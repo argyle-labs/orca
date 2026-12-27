@@ -8,7 +8,6 @@ use contract::paging::{Page, PageParams};
 use contract::security::{
     ScanReport, ScanRequest, ScannedFinding, Severity, resolve_scanners, scanners,
 };
-use serde::{Deserialize, Serialize};
 use utils::id::Id;
 
 pub const DAY_MS: i64 = 86_400_000;
@@ -116,7 +115,7 @@ pub struct ScanSource<'a> {
     pub scanner: &'a str,
 }
 
-#[derive(Serialize, Deserialize, Debug, Default)]
+#[derive::orca_struct(no_schema, default, verbatim, no_clone)]
 pub struct FindingsStore {
     findings: Vec<Finding>,
 }

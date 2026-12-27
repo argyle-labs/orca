@@ -4,7 +4,6 @@ use plugin_toolkit::storage::{
     MountEntry, MountHealth, RecoveryAction, mount_table, mount_table_of, probe_health,
     probe_source,
 };
-use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::time::Duration;
 use tokio::process::Command;
@@ -25,14 +24,14 @@ const HEADER: &str =
 const BLOCK_BEGIN: &str = "# >>> orca managed (autofs) >>>";
 const BLOCK_END: &str = "# <<< orca managed (autofs) <<<";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, copy, eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AutofsInit {
     Systemd,
     OpenRc,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 pub struct FileWrite {
     pub path: String,
     pub contents: String,
@@ -40,7 +39,7 @@ pub struct FileWrite {
     pub mode: Option<u32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum PrivilegedOp {
     Apply {
@@ -78,15 +77,25 @@ pub enum PrivilegedOp {
         #[serde(default)]
         recursive: bool,
     },
+    LogSurvey {
+        request: crate::log_guard::LogSurveyRequest,
+    },
+    LogRepair {
+        actions: Vec<crate::log_guard::LogAction>,
+    },
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, default, verbatim)]
 pub struct PrivilegedResult {
     pub changed: Vec<String>,
     pub restarted: bool,
     pub errors: Vec<String>,
     #[serde(default)]
     pub deferred: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_survey: Option<Box<crate::log_guard::LogSurvey>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub log_repair: Vec<crate::log_guard::LogRepairItem>,
 }
 
 pub fn render_map(mounts: &[ManagedMount]) -> String {
@@ -382,7 +391,9 @@ async fn apply_op(op: PrivilegedOp) -> ApplyOutcome {
         | PrivilegedOp::Reload { .. }
         | PrivilegedOp::SecretFiles { .. }
         | PrivilegedOp::SetShareMode { .. }
-        | PrivilegedOp::SetShareOwner { .. }) => {
+        | PrivilegedOp::SetShareOwner { .. }
+        | PrivilegedOp::LogSurvey { .. }
+        | PrivilegedOp::LogRepair { .. }) => {
             let r = run_privileged(&op).await;
             ApplyOutcome {
                 changed: r.changed,
@@ -484,6 +495,14 @@ pub async fn execute_privileged(op: PrivilegedOp) -> PrivilegedResult {
             gid,
             recursive,
         } => set_share_owner(&path, uid, gid, recursive),
+        PrivilegedOp::LogSurvey { request } => PrivilegedResult {
+            log_survey: Some(Box::new(crate::log_guard_root::survey(&request))),
+            ..PrivilegedResult::default()
+        },
+        PrivilegedOp::LogRepair { actions } => PrivilegedResult {
+            log_repair: crate::log_guard_root::execute_privileged(actions).await,
+            ..PrivilegedResult::default()
+        },
     }
 }
 
@@ -1942,7 +1961,9 @@ mod tests {
             | PrivilegedOp::Reload { .. }
             | PrivilegedOp::SecretFiles { .. }
             | PrivilegedOp::SetShareMode { .. }
-            | PrivilegedOp::SetShareOwner { .. }) => panic!("expected Apply, got {other:?}"),
+            | PrivilegedOp::SetShareOwner { .. }
+            | PrivilegedOp::LogSurvey { .. }
+            | PrivilegedOp::LogRepair { .. }) => panic!("expected Apply, got {other:?}"),
         }
     }
 
@@ -1997,6 +2018,7 @@ mod tests {
             restarted: true,
             errors: vec!["mount /mnt/c: boom".into()],
             deferred: vec!["/mnt/d".into()],
+            ..PrivilegedResult::default()
         };
         let s = serde_json::to_string(&r).unwrap();
         assert!(s.contains("\"restarted\":true"));
@@ -2308,7 +2330,9 @@ mod tests {
             | PrivilegedOp::Reload { .. }
             | PrivilegedOp::SecretFiles { .. }
             | PrivilegedOp::SetShareMode { .. }
-            | PrivilegedOp::SetShareOwner { .. }) => panic!("expected Apply, got {other:?}"),
+            | PrivilegedOp::SetShareOwner { .. }
+            | PrivilegedOp::LogSurvey { .. }
+            | PrivilegedOp::LogRepair { .. }) => panic!("expected Apply, got {other:?}"),
         }
     }
 
@@ -2341,7 +2365,9 @@ mod tests {
             | PrivilegedOp::Reload { .. }
             | PrivilegedOp::SecretFiles { .. }
             | PrivilegedOp::SetShareMode { .. }
-            | PrivilegedOp::SetShareOwner { .. }) => panic!("expected Apply, got {other:?}"),
+            | PrivilegedOp::SetShareOwner { .. }
+            | PrivilegedOp::LogSurvey { .. }
+            | PrivilegedOp::LogRepair { .. }) => panic!("expected Apply, got {other:?}"),
         }
     }
 

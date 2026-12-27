@@ -45,7 +45,7 @@ impl ToolRole {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
+#[derive::orca_struct(no_schema, verbatim)]
 pub struct ToolDef {
     #[serde(deserialize_with = "non_empty")]
     pub id: String,
@@ -67,7 +67,7 @@ impl ToolDef {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive::orca_struct(no_schema, copy, eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolFlag {
     Ungated,
@@ -79,7 +79,7 @@ pub enum ToolFlag {
     Sensitive,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default)]
+#[derive::orca_struct(no_schema, default, verbatim)]
 pub struct BackendDef {
     pub domain: String,
     pub name: String,
@@ -130,7 +130,7 @@ pub struct ProxmoxProvisioning {
     pub memory_mb: u64,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+#[derive::orca_struct(no_schema, eq, default, verbatim)]
 pub struct ColumnDef {
     pub name: String,
     pub sql_type: String,
@@ -141,34 +141,35 @@ pub struct ColumnDef {
     pub secret: bool,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive::orca_struct(no_schema, copy, eq, default, verbatim)]
 pub struct ColumnConstraints {
     pub not_null: bool,
     pub primary_key: bool,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+#[derive::orca_struct(no_schema, eq, default, verbatim)]
 pub struct IndexDef {
     pub name: String,
     pub columns: Vec<String>,
     pub unique: bool,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+#[derive::orca_struct(no_schema, eq, default, verbatim)]
 pub struct TableDef {
     pub table: String,
     pub columns: Vec<ColumnDef>,
     pub indexes: Vec<IndexDef>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 pub struct SchemaDecl {
     #[serde(deserialize_with = "non_empty")]
     pub namespace: String,
     pub tables: Vec<TableDef>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
+#[derive::orca_struct(no_schema)]
+#[derive(PartialEq)]
 #[serde(tag = "t", content = "v", rename_all = "snake_case")]
 pub enum DbValue {
     Null,
@@ -181,7 +182,7 @@ pub enum DbValue {
 
 pub type DbRow = std::collections::BTreeMap<String, DbValue>;
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
+#[derive::orca_struct(no_schema)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum DbOp {
     List {
@@ -244,13 +245,13 @@ impl DbOp {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default)]
+#[derive::orca_struct(no_schema, default, verbatim)]
 pub struct DbReply {
     pub rows: Vec<DbRow>,
     pub affected: u64,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
+#[derive::orca_struct(no_schema)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum SecretOp {
     Get {
@@ -291,14 +292,14 @@ impl SecretOp {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default)]
+#[derive::orca_struct(no_schema, default, verbatim)]
 pub struct SecretReply {
     #[serde(deserialize_with = "present")]
     pub value: Option<String>,
     pub found: bool,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
+#[derive::orca_struct(no_schema, verbatim)]
 pub struct HttpRequest {
     pub method: String,
     pub url: String,
@@ -329,7 +330,7 @@ pub const TOOL_CALL: &str = "tool.call";
 
 pub const REQUIRED_CAPABILITIES: &[&str] = &[LXC_EXEC, LXC_PUSH, PRIVILEGED_APPLY, TOOL_CALL];
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+#[derive::orca_struct(no_schema, eq, default, verbatim)]
 pub struct HelperOutput {
     pub success: bool,
     pub code: Option<i32>,
@@ -337,7 +338,7 @@ pub struct HelperOutput {
     pub stderr: String,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default)]
+#[derive::orca_struct(no_schema, default, verbatim)]
 pub struct HttpResponse {
     pub status: u16,
     pub headers: Vec<(String, String)>,
@@ -345,7 +346,7 @@ pub struct HttpResponse {
     pub body: Vec<u8>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
+#[derive::orca_struct(no_schema, verbatim)]
 pub struct HttpStreamRequest {
     pub method: String,
     pub url: String,
@@ -357,7 +358,7 @@ pub struct HttpStreamRequest {
     pub follow_redirects: bool,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
+#[derive::orca_struct(no_schema)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum HttpStreamChunk {
     Head {
@@ -369,7 +370,7 @@ pub enum HttpStreamChunk {
     },
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default)]
+#[derive::orca_struct(no_schema, default, verbatim)]
 pub struct AgentRegistration {
     pub name: String,
     pub agents_json: String,
@@ -379,7 +380,7 @@ pub struct AgentRegistration {
     pub prompt_fragments_json: String,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 pub struct WsOpen {
     pub url: String,
     pub headers: Vec<(String, String)>,
@@ -390,7 +391,7 @@ pub struct WsOpen {
     pub max_message_bytes: Option<u64>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive::orca_struct(no_schema, eq)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum WsChunk {
     Open {
@@ -405,28 +406,28 @@ pub enum WsChunk {
     },
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq, Copy)]
+#[derive::orca_struct(no_schema, copy, eq, verbatim)]
 pub struct WsRecv {
     pub session: u64,
     #[serde(deserialize_with = "present")]
     pub timeout_ms: Option<u64>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive::orca_struct(no_schema, eq)]
 #[serde(rename_all = "snake_case")]
 pub enum WsPayload {
     Text(String),
     Binary(#[serde(with = "b64")] Vec<u8>),
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 pub struct WsSend {
     pub session: u64,
     #[serde(flatten)]
     pub payload: WsPayload,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq, Copy)]
+#[derive::orca_struct(no_schema, copy, eq, verbatim)]
 pub struct WsClose {
     pub session: u64,
     #[serde(deserialize_with = "present")]

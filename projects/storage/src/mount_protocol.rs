@@ -1,4 +1,3 @@
-use serde::{Deserialize, Serialize};
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,7 +17,7 @@ impl HostPlatform {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, copy, eq, verbatim)]
 pub enum MountProgram {
     LinuxMount,
     LinuxUmount,
@@ -48,7 +47,7 @@ impl MountProgram {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 pub struct ProgramCall {
     pub program: MountProgram,
     pub argv: Vec<String>,
@@ -63,7 +62,7 @@ impl ProgramCall {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 pub enum MountInvocation {
     OneShot(ProgramCall),
     Daemon(ProgramCall),
@@ -78,7 +77,7 @@ impl MountInvocation {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, copy, eq, verbatim)]
 pub enum CredentialDelivery {
     None,
     SealedFile,
@@ -90,7 +89,7 @@ pub struct MountCapabilities {
     pub credentials: CredentialDelivery,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, copy, eq, verbatim)]
 pub enum MountFeature {
     ReadOnly,
     LazyUnmount,

@@ -1,13 +1,12 @@
-use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 pub struct FailureRow {
     pub identity_key: String,
     pub release_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Copy)]
+#[derive::orca_struct(no_schema, copy, eq, verbatim)]
 pub struct BlocklistPolicy {
     pub max_failures: u32,
 }
@@ -18,7 +17,7 @@ impl Default for BlocklistPolicy {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 pub struct BlocklistRecommendation {
     pub identity_key: String,
     pub release_id: String,

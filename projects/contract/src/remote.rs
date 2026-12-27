@@ -1,7 +1,7 @@
 use anyhow::Result;
 use utils::json::JsonRpcValue;
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive::orca_struct(no_schema, verbatim)]
 pub struct CallerIdentity {
     pub user_id: String,
     pub username: String,

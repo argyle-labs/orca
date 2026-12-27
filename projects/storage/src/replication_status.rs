@@ -1,6 +1,5 @@
 use crate::StorageError;
 use derive::orca_async;
-use serde::{Deserialize, Serialize};
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 #[derive::orca_struct(
@@ -85,7 +84,7 @@ pub async fn resolve(
 
 pub const STATUS_OP: &str = "status";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim)]
 struct StatusArgs {
     folder: String,
     members: Vec<String>,

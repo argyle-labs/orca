@@ -150,6 +150,7 @@ fn domain_register(domain: &str) -> Option<DomainConstructor> {
         "permissions" => register_permissions_backend,
         "notification_source" => register_notification_source_backend,
         "ups" => register_ups_backend,
+        "app_logs" => register_app_logs_backend,
         "tunnel" => register_tunnel_backend,
         "vpn" => register_vpn_backend,
         "security" => register_security_backend,
@@ -287,6 +288,11 @@ fn register_notification_source_backend(def: &BackendDef, invoke: BackendInvoke)
 fn register_ups_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
     contract::ups::register_from_def(def.name.clone(), invoke)
         .map_err(|e| anyhow!("register ups backend '{}': {e}", def.name))
+}
+
+fn register_app_logs_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
+    contract::app_logs::register_from_def(def.name.clone(), invoke)
+        .map_err(|e| anyhow!("register app_logs backend '{}': {e}", def.name))
 }
 
 fn register_tunnel_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
@@ -502,6 +508,7 @@ fn deregister_builtin(domain: &str, name: &str) -> Option<bool> {
         "permissions" => contract::permissions::deregister_provider(name),
         "notification_source" => contract::notification_source::deregister_source(name),
         "ups" => contract::ups::deregister_provider(name),
+        "app_logs" => contract::app_logs::deregister_provider(name),
         "tunnel" => contract::tunnel::deregister_provider(name),
         "vpn" => contract::vpn::deregister_provider(name),
         "security" => contract::security::deregister_scanner(name),
@@ -612,6 +619,7 @@ const BUILTIN_BACKEND_DOMAINS: &[&str] = &[
     "permissions",
     "notification_source",
     "ups",
+    "app_logs",
     "tunnel",
     "vpn",
     "security",

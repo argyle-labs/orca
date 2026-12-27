@@ -1,6 +1,5 @@
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::{Deserialize, Serialize};
 
 pub const RETAIN_PER_JOB: i64 = 1440;
 
@@ -15,7 +14,7 @@ pub fn retain_per_job(conn: &Connection) -> i64 {
         .unwrap_or(RETAIN_PER_JOB)
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 pub struct SchedulerRun {
     pub id: i64,
     pub job_name: String,

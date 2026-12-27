@@ -579,12 +579,12 @@ fn rest_server_config(pki_dir: &std::path::Path) -> Result<rustls::ServerConfig>
     Ok(config)
 }
 
-#[derive(serde::Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct BootstrapStatus {
     available: bool,
 }
 
-#[derive(serde::Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct Health {
     ok: bool,
 }
@@ -2200,11 +2200,11 @@ mod tests {
 
     #[tokio::test]
     async fn mcp_catalog_handler_hides_tools_above_the_callers_role() {
-        #[derive(serde::Deserialize)]
+        #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
         struct Tool {
             name: String,
         }
-        #[derive(serde::Deserialize)]
+        #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
         struct Catalog {
             tools: Vec<Tool>,
         }

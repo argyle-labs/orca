@@ -1,7 +1,7 @@
 pub mod publish;
 
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 use thiserror::Error;
@@ -240,7 +240,7 @@ pub struct GpuRequest {
     pub count: Option<std::num::NonZeroU32>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, eq, default, verbatim)]
 pub struct ComposeGpuFields {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deploy: Option<ComposeDeploy>,
@@ -255,22 +255,22 @@ pub struct GpuHostFacts {
     pub amd_gids: Vec<u32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, eq, verbatim)]
 pub struct ComposeDeploy {
     pub resources: ComposeResources,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, eq, verbatim)]
 pub struct ComposeResources {
     pub reservations: ComposeReservations,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, eq, verbatim)]
 pub struct ComposeReservations {
     pub devices: Vec<ComposeDeviceRequest>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, eq, verbatim)]
 pub struct ComposeDeviceRequest {
     pub driver: String,
     pub count: ComposeGpuCount,
@@ -1582,22 +1582,22 @@ impl DeployTarget for DeployProxy {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
 struct LaunchArgs {
     spec: WorkloadSpec,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
 struct ProvisionArgs {
     spec: WorkloadSpec,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
 struct AdoptArgs {
     req: AdoptRequest,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
 struct WorkloadArg {
     workload: String,
 }

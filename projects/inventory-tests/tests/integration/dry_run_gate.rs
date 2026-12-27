@@ -303,7 +303,7 @@ fn find_leaf<'a>(root: &'a clap::Command, tool: &str) -> Option<&'a clap::Comman
     Some(cur)
 }
 
-#[derive(serde::Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct ManifestEntry {
     name: String,
     role: String,
@@ -345,6 +345,7 @@ fn the_plugin_manifest_carries_each_tools_policy() {
 const AWARE_WITHOUT_NEUTRALIZE: &[&str] = &[
     "config.source.apply",
     "disk.cleanup",
+    "disk.logs.repair",
     "release.promote",
     "rollout.control",
     "rollout.policy.apply",

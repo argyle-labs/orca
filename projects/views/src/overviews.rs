@@ -8,7 +8,6 @@ use notifications::dismissable::{Severity, State};
 use rollout::plan::PlanState;
 use rollout::release::Artifact;
 use rollout::tools::{PlanSummary, ReleaseWatch, RolloutListOutput};
-use serde::Serialize;
 use system_ops::notify_tools::NotificationView;
 use system_plugins::plugin_manager::{PluginListRow, PluginLoadStatus};
 use tool_registry::NoArgs;
@@ -46,7 +45,7 @@ fn when(ms: i64) -> String {
         .map_or_else(String::new, |t| t.format("%Y-%m-%d %H:%M UTC").to_string())
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, verbatim)]
 struct BackupRun<'a> {
     kind: &'a str,
     instance: &'a str,
@@ -765,7 +764,7 @@ pub(crate) fn rollouts(r: &RolloutListOutput, ctx: &ToolCtx) -> SeamPage {
     out
 }
 
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, copy, verbatim)]
 struct AllRollouts {
     scope: &'static str,
 }

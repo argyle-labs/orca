@@ -1,7 +1,6 @@
 use anyhow::Result;
 use rusqlite::Connection;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 #[derive::orca_struct(eq, default)]
 #[orca(tag = "mode", rename_all = "snake_case")]
@@ -20,7 +19,7 @@ pub enum DbTlsCa {
     File(CaPemFile),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive::orca_struct(serialize_only, eq, verbatim)]
 #[serde(transparent)]
 pub struct CaPemFile(String);
 

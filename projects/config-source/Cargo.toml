@@ -23,7 +23,6 @@ plugin-abi = { workspace = true }
 rusqlite = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tracing = { workspace = true }
-serde = { workspace = true }
 serde_json = { workspace = true }
 utils = { workspace = true }
 scrub = { workspace = true }

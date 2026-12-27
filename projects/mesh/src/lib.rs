@@ -196,7 +196,7 @@ mod legacy_id {
         T: LegacyPeerId,
         S: serde::Serializer,
     {
-        #[derive(Serialize)]
+        #[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
         struct WithLegacyId<'a, T> {
             #[serde(skip_serializing_if = "Option::is_none")]
             peer_id: Option<&'a str>,
@@ -2532,9 +2532,8 @@ mod replicate_wire {
         clippy::disallowed_types,
         reason = "the replication bundle maps each entity to free-form JSON rows, typed inside each entity's merge"
     )]
-    use serde::{Deserialize, Serialize};
 
-    #[derive(Debug, Clone, Serialize, Deserialize)]
+    #[derive::orca_struct(no_schema, verbatim)]
     pub struct ReplicateBundle {
         pub peer_id: String,
         pub issued_at: i64,
@@ -2545,7 +2544,7 @@ mod replicate_wire {
 pub use replicate_wire::ReplicateBundle;
 
 #[derive::camel_aliases]
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim)]
 pub struct MeshPingResult {
     pub peer_id: String,
     pub version: String,
@@ -2559,13 +2558,13 @@ pub struct MeshPingResult {
 }
 
 #[derive::camel_aliases]
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim)]
 pub struct HostAddressingSnapshot {
     pub display_name: String,
     pub channels: Vec<AddressChannel>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim)]
 pub struct AddressChannel {
     pub kind: String,
     #[serde(default)]
@@ -2573,7 +2572,7 @@ pub struct AddressChannel {
     pub value: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim)]
 pub struct MeshDevSyncResult {
     pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2768,7 +2767,7 @@ pub async fn ping(host: &str) -> Result<MeshPingResult> {
     Ok(pong)
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim)]
 pub struct MeshDevEnableResult {
     pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2781,7 +2780,7 @@ pub struct MeshDevEnableResult {
     pub daemon_parked: Option<bool>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim)]
 pub struct MeshDevDisableResult {
     pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2817,9 +2816,8 @@ mod exec_wire {
         clippy::disallowed_types,
         reason = "mesh/exec params and results carry free-form tool args and outputs"
     )]
-    use serde::{Deserialize, Serialize};
 
-    #[derive(Debug, Clone, Serialize, Deserialize)]
+    #[derive::orca_struct(no_schema, verbatim)]
     pub struct MeshExecParams {
         pub tool: String,
         #[serde(default)]
@@ -2834,7 +2832,7 @@ mod exec_wire {
         pub correlation_id: Option<String>,
     }
 
-    #[derive(Debug, Clone, Serialize, Deserialize)]
+    #[derive::orca_struct(no_schema, verbatim)]
     pub struct MeshExecResult {
         pub tool: String,
         pub result: serde_json::Value,
@@ -2996,12 +2994,12 @@ pub async fn push_replicate_bundle(host: &str, envelope: &pki::SignedEnvelope) -
     Ok(result.merged)
 }
 
-#[derive(Copy, Debug, Clone, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, copy, verbatim)]
 pub struct ReplicatePushResult {
     pub merged: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim)]
 pub struct ReplicateRootsResult {
     pub roots: std::collections::BTreeMap<String, String>,
 }
@@ -6184,10 +6182,9 @@ mod rc14_roster_compat_tests {
         reason = "frozen rc.14 decode shapes mirror that wire, keeping unread fields so decoding fails where rc.14 would"
     )]
     mod rc14 {
-        use serde::Deserialize;
 
         #[derive::camel_aliases]
-        #[derive(Deserialize)]
+        #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
         pub(super) struct MeshPeerDto {
             pub peer_id: String,
             pub hostname: String,
@@ -6232,7 +6229,7 @@ mod rc14_roster_compat_tests {
             pub pubkey_fp: Option<String>,
         }
 
-        #[derive(Deserialize)]
+        #[derive::orca_struct(deserialize_only, no_schema, no_clone, no_debug)]
         #[serde(tag = "state", rename_all = "lowercase")]
         pub(super) enum MeshMember {
             Joined(Box<MeshPeerDto>),
@@ -6241,7 +6238,7 @@ mod rc14_roster_compat_tests {
         }
 
         #[derive::camel_aliases]
-        #[derive(Deserialize)]
+        #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
         pub(super) struct MeshListOutput {
             pub members: Vec<MeshMember>,
             pub next_cursor: Option<String>,
@@ -6249,7 +6246,7 @@ mod rc14_roster_compat_tests {
         }
 
         #[derive::camel_aliases]
-        #[derive(Deserialize)]
+        #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
         pub(super) struct MeshDiscoveryRowDto {
             pub pubkey_fp: String,
             pub peer_id: Option<String>,
@@ -6263,7 +6260,7 @@ mod rc14_roster_compat_tests {
         }
 
         #[derive::camel_aliases]
-        #[derive(Deserialize)]
+        #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
         pub(super) struct MeshPendingOfferDto {
             pub offer_id: String,
             pub direction: String,

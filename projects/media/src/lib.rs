@@ -1,5 +1,5 @@
 use derive::orca_async;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 use thiserror::Error;
 use utils::op_wire::{decode_args, encode_reply, op_failed};
@@ -1272,36 +1272,36 @@ impl MediaBackend for MediaProxy {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
 struct CredentialsArgs {
     user: String,
 }
-#[derive(Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
 struct SearchArgs {
     query: String,
 }
-#[derive(Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
 struct ItemRefArg {
     item_ref: String,
 }
-#[derive(Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
 struct ItemIdArg {
     item_id: String,
 }
-#[derive(Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
 struct FixMatchArgs {
     item_id: String,
     target_ref: String,
 }
-#[derive(Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
 struct RescanArgs {
     target: RescanTarget,
 }
-#[derive(Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
 struct IdentityArg {
     identity: MediaIdentity,
 }
-#[derive(Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
 struct ScopeArg {
     scope: Scope,
 }

@@ -119,7 +119,7 @@ pub fn internal_error(subject: &str, detail: &str) -> String {
 
 #[must_use]
 pub fn is_audit_record(line: &str) -> bool {
-    #[derive(serde::Deserialize)]
+    #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
     struct Target<'a> {
         #[serde(borrow)]
         target: Option<std::borrow::Cow<'a, str>>,

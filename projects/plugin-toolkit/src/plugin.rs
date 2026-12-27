@@ -265,6 +265,14 @@ impl Plugin {
                 adapter.wedge_recoverer().is_some(),
                 crate::containers::CAP_WEDGE_RECOVER,
             ),
+            (
+                adapter.supports_engine_log_policy(),
+                crate::containers::CAP_ENGINE_LOG_POLICY,
+            ),
+            (
+                adapter.supports_container_recreate(),
+                crate::containers::CAP_CONTAINER_RECREATE,
+            ),
         ]
         .into_iter()
         .filter(|(supported, _)| *supported)
@@ -369,6 +377,30 @@ impl Plugin {
                     .strip_prefix(&prefix)
                     .and_then(|r| r.strip_prefix('.'))?;
                 Some(crate::reactor::block_on(contract::ups::dispatch_op(
+                    &provider, op, args,
+                )))
+            }));
+        self
+    }
+
+    #[must_use]
+    pub fn app_logs<P: contract::app_logs::AppLogProvider + 'static>(
+        mut self,
+        provider: P,
+    ) -> Self {
+        let prefix = format!("app_logs.__backend.{}", provider.name());
+        self.defs.push(BackendDef {
+            domain: "app_logs".to_owned(),
+            name: provider.name().to_owned(),
+            invoke_prefix: prefix.clone(),
+            ..Default::default()
+        });
+        self.dispatchers
+            .push(Box::new(move |tool: &str, args: JsonRpcValue| {
+                let op = tool
+                    .strip_prefix(&prefix)
+                    .and_then(|r| r.strip_prefix('.'))?;
+                Some(crate::reactor::block_on(contract::app_logs::dispatch_op(
                     &provider, op, args,
                 )))
             }));

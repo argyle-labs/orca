@@ -3,7 +3,6 @@ use utils::json::ReplicaJson;
 
 use anyhow::{Result, anyhow, bail};
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use serde::{Deserialize, Serialize};
 
 const TABLE: &str = "service_endpoints";
 const COLUMNS: &[&str] = &[
@@ -19,7 +18,7 @@ const COLUMNS: &[&str] = &[
 ];
 const SELECT_LIVE: &str = "SELECT id, instance_id, url, protocol, tags, label, origin_system_id FROM service_endpoints WHERE deleted_at IS NULL";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 pub struct ServiceEndpointRow {
     pub id: String,
     pub instance_id: String,

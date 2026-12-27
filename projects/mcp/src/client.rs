@@ -107,7 +107,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::Mutex;
 
-#[derive(Clone, serde::Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_debug)]
 pub struct McpServerConfig {
     pub command: String,
     pub args: Vec<String>,
@@ -188,7 +188,7 @@ pub struct McpClient {
     pub tools: Vec<McpTool>,
 }
 
-#[derive(Clone, serde::Serialize, serde::Deserialize, Debug)]
+#[derive::orca_struct(no_schema, verbatim)]
 pub struct McpTool {
     pub name: String,
     pub description: String,

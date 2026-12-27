@@ -1,5 +1,4 @@
 use anyhow::{Context, Result, bail, ensure};
-use serde::Deserialize;
 use url::Url;
 
 use crate::web_search::{
@@ -14,7 +13,7 @@ pub struct SearxngConfig {
     base_url: Url,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, no_clone)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SearxngRow {
     base_url: String,
@@ -61,12 +60,12 @@ impl SearxngConfig {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
 struct SearxngResponse {
     results: Vec<SearxngResult>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
 struct SearxngResult {
     url: String,
     title: String,

@@ -1,7 +1,6 @@
 use chrono::DateTime;
 use contract::ToolCtx;
 use derive_tool::orca_tool;
-use serde::{Deserialize, Serialize};
 use system_ops::logs_tools::{LogLine, LogsOutput};
 
 use crate::args::LogArgs;
@@ -11,12 +10,12 @@ use crate::source::{NoFilter, fetch, fetch_all, is_local, not_built, roster, sub
 
 const TAIL: usize = 200;
 
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, copy, verbatim)]
 struct Tail {
     tail: usize,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
 struct LogJson {
     #[serde(default)]
     timestamp: Option<String>,

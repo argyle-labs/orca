@@ -1,6 +1,5 @@
 use contract::ToolCtx;
 use derive_tool::orca_tool;
-use serde::Serialize;
 use storage::MountHealth;
 use system::host::DiskTone;
 use system_storage::shares::EndpointEntry as ShareEntry;
@@ -63,7 +62,7 @@ const fn mount_state(h: MountHealth) -> (&'static str, Tone, HealthLevel) {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone)]
 struct Remount<'a> {
     id: &'a str,
     trigger: bool,
@@ -247,7 +246,7 @@ fn usage(d: &system::host::DiskPressure) -> Progress {
 
 pub(crate) const FREE_UP_SPACE: &str = "Free up space\u{2026}";
 
-#[derive(Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, no_clone, no_debug)]
 #[serde(rename_all = "camelCase")]
 struct CleanupArgs<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -569,7 +568,7 @@ pub(crate) fn replication_list(
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, copy, verbatim)]
 struct History {
     limit: usize,
 }
