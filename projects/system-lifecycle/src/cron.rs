@@ -27,7 +27,7 @@ const SCHEDULE_KEYWORDS: &[&str] = &[
     "@hourly",
 ];
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum CronOp {
     Read {
@@ -57,7 +57,7 @@ impl CronOp {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, default, verbatim)]
 pub struct CronOpResult {
     pub success: bool,
     pub text: String,

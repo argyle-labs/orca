@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use crate::time::Timestamp;
 use std::path::{Path, PathBuf};
 
-#[derive(Copy, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive::orca_struct(no_schema, copy, eq)]
 #[serde(rename_all = "lowercase")]
 pub enum DaemonMode {
     Daemon,
@@ -12,7 +12,7 @@ pub enum DaemonMode {
     Dev,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim)]
 pub struct DaemonState {
     pub daemon_pid: u32,
     pub active_pid: u32,

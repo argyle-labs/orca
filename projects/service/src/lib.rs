@@ -578,27 +578,27 @@ impl ServiceBackend for ServiceProxy {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
 struct RuntimeArgs {
     runtime: Runtime,
     instance: String,
     routes: Routes,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
 struct ReachArgs {
     instance: String,
     routes: Routes,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
 struct BackupArgs {
     instance: String,
     runtime: Option<Runtime>,
     method: Option<String>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
 struct RestoreArgs {
     instance: String,
     runtime: Option<Runtime>,
@@ -606,7 +606,7 @@ struct RestoreArgs {
     from: BackupArtifact,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
 struct ConfigureArgs {
     instance: String,
     routes: Routes,

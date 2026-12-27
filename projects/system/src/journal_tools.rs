@@ -163,7 +163,7 @@ pub fn journalctl_args(args: &JournalReadArgs) -> anyhow::Result<Vec<String>> {
     Ok(flags)
 }
 
-#[derive(Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct ExportRecord {
     #[serde(rename = "__REALTIME_TIMESTAMP")]
     realtime: Option<String>,
@@ -177,7 +177,7 @@ struct ExportRecord {
     message: Option<ExportMessage>,
 }
 
-#[derive(Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 #[serde(untagged)]
 enum ExportMessage {
     Text(String),

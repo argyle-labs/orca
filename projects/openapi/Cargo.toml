@@ -11,6 +11,7 @@ path = "src/lib.rs"
 
 
 [dependencies]
+derive = { workspace = true }
 anyhow = { workspace = true }
 plugin-abi = { workspace = true }
 serde = { workspace = true }

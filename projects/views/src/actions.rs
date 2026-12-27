@@ -151,7 +151,7 @@ fn person(ctx: &ToolCtx) -> String {
         .unwrap_or_default()
 }
 
-#[derive(Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct DryRunArgs<'a> {
     #[serde(flatten)]
     args: &'a JsonAny,

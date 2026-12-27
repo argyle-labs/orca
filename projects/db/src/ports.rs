@@ -8,7 +8,7 @@ const PORTS_NAME: &str = "rest";
 
 static CACHE: OnceLock<Ports> = OnceLock::new();
 
-#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+#[derive::orca_struct(no_schema, copy, default, verbatim)]
 pub struct PortsRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub http: Option<u16>,

@@ -15,7 +15,7 @@ pub fn retain_per_job(conn: &Connection) -> i64 {
         .unwrap_or(RETAIN_PER_JOB)
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 pub struct SchedulerRun {
     pub id: i64,
     pub job_name: String,

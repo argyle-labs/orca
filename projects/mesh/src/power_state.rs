@@ -116,7 +116,7 @@ pub struct WakeTarget {
     pub model_ports: Option<Vec<u16>>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema)]
 #[serde(rename_all = "camelCase")]
 pub struct PowerStateParams {
     pub state: PowerState,

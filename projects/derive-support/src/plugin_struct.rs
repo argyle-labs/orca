@@ -16,6 +16,9 @@ pub enum OrcaStructFlag {
     Verbatim,
     NoClone,
     NoDebug,
+    SerializeOnly,
+    DeserializeOnly,
+    NoSchema,
 }
 
 #[derive(Debug, Default)]
@@ -25,7 +28,7 @@ pub struct PluginStructAttr {
     pub crate_path: Option<syn::Path>,
 }
 
-const FLAGS: &str = "args|output|no_default|eq|hash|copy|default|verbatim|no_clone|no_debug";
+const FLAGS: &str = "args|output|no_default|eq|hash|copy|default|verbatim|no_clone|no_debug|serialize_only|deserialize_only|no_schema";
 
 impl PluginStructAttr {
     #[must_use]
@@ -44,6 +47,9 @@ impl PluginStructAttr {
             "verbatim" => OrcaStructFlag::Verbatim,
             "no_clone" => OrcaStructFlag::NoClone,
             "no_debug" => OrcaStructFlag::NoDebug,
+            "serialize_only" => OrcaStructFlag::SerializeOnly,
+            "deserialize_only" => OrcaStructFlag::DeserializeOnly,
+            "no_schema" => OrcaStructFlag::NoSchema,
             "output" => return Ok(()),
             other => {
                 return Err(syn::Error::new(
@@ -100,6 +106,12 @@ impl Parse for PluginStructAttr {
                     ));
                 }
             }
+        }
+        if out.has(OrcaStructFlag::SerializeOnly) && out.has(OrcaStructFlag::DeserializeOnly) {
+            return Err(syn::Error::new(
+                input.span(),
+                "`serialize_only` and `deserialize_only` are mutually exclusive",
+            ));
         }
         Ok(out)
     }
@@ -297,6 +309,10 @@ fn names_rename_all(attr: &Attribute) -> bool {
     attr.path().is_ident("serde") && walk(attr.meta.to_token_stream())
 }
 
+fn is_schemars_attr(attr: &Attribute) -> bool {
+    attr.path().is_ident("schemars")
+}
+
 struct DependencyPath {
     path: TokenStream2,
     crate_attr: Option<String>,
@@ -332,6 +348,11 @@ pub fn expand(attr: &PluginStructAttr, mut item: DeriveInput) -> TokenStream2 {
     if let Err(e) = translate_item(&mut item, args) {
         return e.to_compile_error();
     }
+    let schema = !attr.has(OrcaStructFlag::NoSchema);
+    if !schema && (attr.description.is_some() || item.attrs.iter().any(is_schemars_attr)) {
+        return syn::Error::new_spanned(&item.ident, "`no_schema` types take no `description`")
+            .to_compile_error();
+    }
     if let Some(d) = &attr.description {
         item.attrs
             .push(parse_quote! { #[schemars(description = #d)] });
@@ -355,9 +376,15 @@ pub fn expand(attr: &PluginStructAttr, mut item: DeriveInput) -> TokenStream2 {
             quote! { #clap::Args }
         });
     }
-    derives.push(quote! { #serde_path::Serialize });
-    derives.push(quote! { #serde_path::Deserialize });
-    derives.push(quote! { #schemars_path::JsonSchema });
+    if !attr.has(OrcaStructFlag::DeserializeOnly) {
+        derives.push(quote! { #serde_path::Serialize });
+    }
+    if !attr.has(OrcaStructFlag::SerializeOnly) {
+        derives.push(quote! { #serde_path::Deserialize });
+    }
+    if schema {
+        derives.push(quote! { #schemars_path::JsonSchema });
+    }
     let args_default = args && !is_enum && !attr.has(OrcaStructFlag::NoDefault);
     let wants = [
         (
@@ -390,6 +417,7 @@ pub fn expand(attr: &PluginStructAttr, mut item: DeriveInput) -> TokenStream2 {
     let serde_crate = serde.crate_attr.map(|p| quote! { #[serde(crate = #p)] });
     let schemars_crate = schemars
         .crate_attr
+        .filter(|_| schema)
         .map(|p| quote! { #[schemars(crate = #p)] });
 
     quote! {
@@ -649,5 +677,65 @@ mod tests {
             out.contains("schemars (description = \"A thing.\")"),
             "{out}"
         );
+    }
+
+    #[test]
+    fn one_direction_flags_derive_only_that_direction() {
+        let item = quote! { pub struct A { pub x: u32 } };
+        let ser = expand_str(&with(&[OrcaStructFlag::SerializeOnly]), item.clone());
+        assert!(
+            ser.contains("Serialize") && !ser.contains("Deserialize"),
+            "{ser}"
+        );
+        assert!(ser.contains("JsonSchema"), "{ser}");
+        let de = expand_str(&with(&[OrcaStructFlag::DeserializeOnly]), item);
+        assert!(
+            de.contains("Deserialize") && !de.contains("Serialize"),
+            "{de}"
+        );
+        assert!(de.contains("JsonSchema"), "{de}");
+    }
+
+    #[test]
+    fn one_direction_flags_parse_and_exclude_each_other() {
+        let attr: PluginStructAttr = syn::parse2(quote! { serialize_only, no_schema }).unwrap();
+        assert!(attr.has(OrcaStructFlag::SerializeOnly) && attr.has(OrcaStructFlag::NoSchema));
+        let attr: PluginStructAttr = syn::parse2(quote! { deserialize_only }).unwrap();
+        assert!(attr.has(OrcaStructFlag::DeserializeOnly));
+        assert!(
+            syn::parse2::<PluginStructAttr>(quote! { serialize_only, deserialize_only }).is_err()
+        );
+    }
+
+    #[test]
+    fn no_schema_drops_json_schema_and_its_crate_attr() {
+        let out = expand_str(
+            &with(&[OrcaStructFlag::NoSchema]),
+            quote! { pub struct A { pub x: u32 } },
+        );
+        assert!(
+            !out.contains("JsonSchema") && !out.contains("schemars"),
+            "{out}"
+        );
+        assert!(
+            out.contains("Serialize") && out.contains("Deserialize"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn no_schema_rejects_descriptions() {
+        let attr: PluginStructAttr =
+            syn::parse2(quote! { no_schema, description = "A thing." }).unwrap();
+        let typed = expand_str(&attr, quote! { pub struct A { pub x: u32 } });
+        assert!(typed.contains("compile_error"), "{typed}");
+        let item_attr = expand_str(
+            &with(&[OrcaStructFlag::NoSchema]),
+            quote! {
+                #[orca(description = "X.")]
+                pub struct A { pub x: u32 }
+            },
+        );
+        assert!(item_attr.contains("compile_error"), "{item_attr}");
     }
 }

@@ -85,7 +85,7 @@ pub fn compute_gaps(expected: &[MediaIdentity], owned: &[MediaIdentity]) -> Vec<
         .collect()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, copy, eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SkipReason {
     BudgetExhausted,
@@ -93,7 +93,7 @@ pub enum SkipReason {
     DeadlineReached,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 pub struct GapAction {
     pub identity: MediaIdentity,
     #[serde(default)]
@@ -118,7 +118,7 @@ impl GapAction {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 pub struct ReconcileOutcome {
     pub media_type: MediaType,
     pub server: String,

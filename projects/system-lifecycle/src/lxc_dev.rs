@@ -8,13 +8,13 @@ const DEV_PASSTHROUGH_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub const DEV_PASSTHROUGH_ALLOWLIST: &[&str] = &["/dev/net/tun"];
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 pub struct LxcDevPassthroughOp {
     pub vmid: u32,
     pub dev_path: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, default, verbatim)]
 pub struct LxcDevPassthroughResult {
     pub ok: bool,
     pub error: String,

@@ -23,11 +23,11 @@ fn shopify_admin_version() -> String {
 }
 
 fn shopify_admin_version_from(config_path: &std::path::Path) -> String {
-    #[derive(Deserialize, Default)]
+    #[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
     struct SpecsSection {
         shopify_admin_version: Option<String>,
     }
-    #[derive(Deserialize, Default)]
+    #[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
     struct OrcaConfig {
         specs: Option<SpecsSection>,
     }

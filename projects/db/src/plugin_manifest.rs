@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use crate::PluginSearchTool;
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 pub struct NavLink {
     pub href: String,
     pub label: String,
@@ -12,12 +12,12 @@ pub struct NavLink {
     pub section: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim)]
 pub struct Manifest {
     pub plugin: PluginSection,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim)]
 pub struct PluginSection {
     pub id: String,
     pub version: String,
@@ -38,7 +38,7 @@ pub struct PluginSection {
     pub uses: Vec<UsesSection>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, default, verbatim)]
 pub struct McpSection {
     #[serde(default)]
     pub command: String,
@@ -52,12 +52,12 @@ pub struct McpSection {
     pub urls: Vec<String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, default, verbatim)]
 pub struct SpecsSection {
     pub dir: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim)]
 pub struct UsesSection {
     pub path: String,
     pub id: Option<String>,

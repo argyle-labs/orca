@@ -39,7 +39,7 @@ impl Severity {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, copy, eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Audience {
     User,
@@ -96,7 +96,7 @@ impl State {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, default)]
 #[serde(rename_all = "camelCase")]
 pub struct Fix {
     #[serde(skip_serializing_if = "Option::is_none", default)]

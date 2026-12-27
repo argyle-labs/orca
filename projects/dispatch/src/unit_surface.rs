@@ -14,7 +14,7 @@ use contract::unit::{
     Verb, VerbArgs,
 };
 
-#[derive(serde::Serialize, serde::Deserialize, Debug)]
+#[derive::orca_struct(no_schema, verbatim, no_clone)]
 pub struct UnitOp {
     pub name: String,
     pub kind: String,
@@ -753,7 +753,7 @@ async fn delete_plan(kind: &str, target: Target, resolve_wait: Duration) -> Resu
 }
 
 fn parse_id(tool: &str, args: &Value) -> Result<UnitId> {
-    #[derive(serde::Deserialize)]
+    #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
     struct IdArg {
         id: UnitId,
     }

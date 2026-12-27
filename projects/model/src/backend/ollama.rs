@@ -10,13 +10,13 @@ use net::http::StreamResponse;
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
-#[derive(Debug, Default, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone)]
 #[serde(default)]
 struct Tags {
     models: Option<Vec<TagEntry>>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone)]
 #[serde(default)]
 struct TagEntry {
     name: Option<String>,

@@ -25,14 +25,14 @@ const HEADER: &str =
 const BLOCK_BEGIN: &str = "# >>> orca managed (autofs) >>>";
 const BLOCK_END: &str = "# <<< orca managed (autofs) <<<";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, copy, eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AutofsInit {
     Systemd,
     OpenRc,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 pub struct FileWrite {
     pub path: String,
     pub contents: String,
@@ -40,7 +40,7 @@ pub struct FileWrite {
     pub mode: Option<u32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum PrivilegedOp {
     Apply {
@@ -80,7 +80,7 @@ pub enum PrivilegedOp {
     },
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, default, verbatim)]
 pub struct PrivilegedResult {
     pub changed: Vec<String>,
     pub restarted: bool,

@@ -116,7 +116,7 @@ pub struct ScanSource<'a> {
     pub scanner: &'a str,
 }
 
-#[derive(Serialize, Deserialize, Debug, Default)]
+#[derive::orca_struct(no_schema, default, verbatim, no_clone)]
 pub struct FindingsStore {
     findings: Vec<Finding>,
 }

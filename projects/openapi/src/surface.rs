@@ -10,7 +10,7 @@ pub use plugin_proto::API_SURFACE_FORMAT as FORMAT;
 
 const MAX_DEPTH: usize = 128;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 #[serde(deny_unknown_fields)]
 pub struct ApiSurface {
     pub format: String,
@@ -29,14 +29,14 @@ pub struct ApiSurface {
     pub ops: Vec<ApiOp>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, copy, eq)]
 #[serde(rename_all = "lowercase")]
 pub enum SurfaceKind {
     Openapi,
     Graphql,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, default, verbatim)]
 #[serde(deny_unknown_fields)]
 pub struct Base {
     #[serde(default)]
@@ -45,7 +45,7 @@ pub struct Base {
     pub graphql_path: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 #[serde(deny_unknown_fields)]
 pub struct EndpointBinding {
     #[serde(default = "default_endpoint_table")]
@@ -80,7 +80,7 @@ fn default_endpoint_key() -> String {
     "name".to_owned()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 #[serde(deny_unknown_fields)]
 pub struct EndpointFields {
     #[serde(default = "default_routes_field")]
@@ -113,14 +113,14 @@ fn default_enabled_field() -> String {
     "enabled".to_owned()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, copy, eq)]
 #[serde(rename_all = "lowercase")]
 pub enum AuthScheme {
     Header,
     Query,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 #[serde(deny_unknown_fields)]
 pub struct Auth {
     pub scheme: AuthScheme,
@@ -147,7 +147,7 @@ fn default_template() -> String {
     "{secret}".to_owned()
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, default, verbatim)]
 #[serde(deny_unknown_fields)]
 pub struct ResponseRules {
     #[serde(
@@ -164,7 +164,7 @@ pub struct ResponseRules {
     pub lenient_number: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 #[serde(deny_unknown_fields)]
 pub struct ApiOp {
     pub tool: String,
@@ -183,7 +183,7 @@ pub struct ApiOp {
     pub internal: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, copy, eq)]
 #[serde(rename_all = "lowercase")]
 pub enum ParamIn {
     Path,
@@ -192,7 +192,7 @@ pub enum ParamIn {
     Body,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 #[serde(deny_unknown_fields)]
 pub struct Param {
     pub name: String,
@@ -217,7 +217,7 @@ fn open_schema() -> Value {
     Value::Object(Map::new())
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 #[serde(deny_unknown_fields)]
 pub struct OpBody {
     #[serde(default = "open_schema")]
@@ -232,13 +232,13 @@ fn default_content_type() -> String {
     "application/json".to_owned()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 #[serde(deny_unknown_fields)]
 pub struct OpOutput {
     pub schema: Value,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, default)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum ResponseKind {
     #[default]
@@ -256,7 +256,7 @@ impl ResponseKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Copy)]
+#[derive::orca_struct(no_schema, copy, eq, verbatim)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
     pub role: ToolRole,
@@ -265,7 +265,7 @@ pub struct Policy {
     pub local_only: Reach,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, copy, eq, default, verbatim)]
 #[serde(from = "bool", into = "bool")]
 pub enum Reach {
     #[default]

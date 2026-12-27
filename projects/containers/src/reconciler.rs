@@ -137,7 +137,7 @@ pub struct StartFailure {
     pub message: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim)]
 pub struct StartedPayload {
     pub host: String,
     pub runtime: RuntimeKind,
@@ -148,7 +148,7 @@ pub struct StartedPayload {
     pub tentative: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim)]
 pub struct SkippedPolicyPayload {
     pub host: String,
     pub runtime: RuntimeKind,
@@ -158,7 +158,7 @@ pub struct SkippedPolicyPayload {
     pub state: ContainerState,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim)]
 pub struct SkippedLabelPayload {
     pub host: String,
     pub runtime: RuntimeKind,
@@ -167,7 +167,7 @@ pub struct SkippedLabelPayload {
     pub reason: SkipLabelReason,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim)]
 pub struct StaleMountBlockedPayload {
     pub host: String,
     pub runtime: RuntimeKind,
@@ -177,7 +177,7 @@ pub struct StaleMountBlockedPayload {
 }
 
 #[derive::snake_aliases]
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema)]
 #[serde(rename_all = "camelCase")]
 pub struct HeldPendingBreakerPayload {
     pub host: String,

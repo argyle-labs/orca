@@ -38,13 +38,13 @@ mod tests {
     use super::*;
     use serde::Deserialize;
 
-    #[derive(Deserialize)]
+    #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
     struct HasBool {
         #[serde(deserialize_with = "bool_lenient")]
         flag: bool,
     }
 
-    #[derive(Deserialize)]
+    #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
     struct HasOptBool {
         #[serde(default, deserialize_with = "opt_bool_lenient")]
         flag: Option<bool>,
@@ -85,12 +85,12 @@ mod tests {
         assert_eq!(opt(r#"{"flag":0}"#), Some(false));
     }
 
-    #[derive(Deserialize)]
+    #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
     struct HasNum {
         #[serde(deserialize_with = "f64_lenient")]
         n: f64,
     }
-    #[derive(Deserialize)]
+    #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
     struct HasOptNum {
         #[serde(default, deserialize_with = "opt_f64_lenient")]
         n: Option<f64>,

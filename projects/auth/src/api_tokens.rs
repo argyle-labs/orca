@@ -2,7 +2,7 @@ use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 pub struct ApiToken {
     pub id: String,
     pub name: String,

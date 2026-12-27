@@ -24,7 +24,8 @@ impl NumberRange {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, copy, verbatim)]
+#[derive(PartialEq)]
 pub enum SeqNumber {
     Whole(NumberRange),
     Fraction(f64),
@@ -37,27 +38,27 @@ impl SeqNumber {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, copy, eq, default, verbatim)]
 pub struct SeriesSize {
     pub entries: usize,
     pub expected: Option<usize>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, copy, eq, default, verbatim)]
 pub enum Fractional {
     #[default]
     Ignore,
     Truncate,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, copy, eq, default, verbatim)]
 pub enum GapStart {
     #[default]
     Lowest,
     FromOneWithin(i64),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, copy, eq, verbatim)]
 pub struct SparsePolicy {
     pub slack: u64,
     pub small_series: usize,
@@ -76,7 +77,7 @@ impl Default for SparsePolicy {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Copy)]
+#[derive::orca_struct(no_schema, copy, eq, default, verbatim)]
 pub struct GapPolicy {
     pub min_entries: usize,
     pub below: Option<i64>,

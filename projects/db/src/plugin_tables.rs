@@ -7,7 +7,7 @@ pub use plugin_abi::{
     TableDef as TableSchema,
 };
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive::orca_struct(no_schema, eq, default, verbatim)]
 pub struct MigrationReport {
     pub physical_table: String,
     pub created_table: bool,

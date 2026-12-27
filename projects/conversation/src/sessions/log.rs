@@ -4,7 +4,7 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, default, verbatim)]
 #[serde(default)]
 pub struct LogRecord {
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]

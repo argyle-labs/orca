@@ -122,7 +122,7 @@ impl From<db::schema_databases::SchemaDbRow> for DbConfig {
     }
 }
 
-#[derive(Deserialize, Clone)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_debug)]
 struct TomlDbConfig {
     name: String,
     #[serde(default)]
@@ -139,12 +139,12 @@ struct TomlDbConfig {
     tls: DbTls,
 }
 
-#[derive(Deserialize, Default)]
+#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
 struct TomlSchemaSection {
     databases: Vec<TomlDbConfig>,
 }
 
-#[derive(Deserialize, Default)]
+#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
 struct TomlOrcaConfig {
     schema: Option<TomlSchemaSection>,
 }

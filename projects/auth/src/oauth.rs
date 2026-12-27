@@ -70,7 +70,7 @@ pub fn update_atlassian_access_token(access_token: &str) -> Result<()> {
     store_oauth("atlassian", access_token, refresh.as_deref())
 }
 
-#[derive(Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct DeviceCodeResponse {
     device_code: String,
     user_code: String,
@@ -79,7 +79,7 @@ struct DeviceCodeResponse {
     interval: u64,
 }
 
-#[derive(Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct DeviceTokenResponse {
     access_token: Option<String>,
     error: Option<String>,
@@ -163,7 +163,7 @@ const ATLASSIAN_AUTH_URL: &str = "https://auth.atlassian.com/authorize";
 const ATLASSIAN_TOKEN_URL: &str = "https://auth.atlassian.com/oauth/token";
 const ATLASSIAN_SCOPES: &str = "read:jira-work write:jira-work read:confluence-space.summary read:confluence-content.all offline_access";
 
-#[derive(Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct AtlassianTokenResponse {
     access_token: String,
     refresh_token: Option<String>,

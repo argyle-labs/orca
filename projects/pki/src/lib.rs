@@ -215,7 +215,7 @@ fn set_validity_days(params: &mut CertificateParams, days: i64) {
     params.not_after = now + time::Duration::days(days);
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive::orca_struct(no_schema, copy, eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Capability {
     General,
@@ -1965,7 +1965,8 @@ fn ed25519_key_of(cert_der: &[u8]) -> Result<ed25519_dalek::VerifyingKey> {
     ed25519_dalek::VerifyingKey::from_bytes(&pk).context("parse Ed25519 pubkey")
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
+#[derive(utoipa::ToSchema)]
 pub struct MemberSignature {
     pub member_cert_pem: String,
     pub mesh_ca_cert_pem: String,
@@ -2016,7 +2017,8 @@ pub fn verify_member_signature(
     .context("member signature did not verify")
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
+#[derive(utoipa::ToSchema)]
 pub struct BootstrapSignature {
     pub pubkey_b64: String,
     pub signature_b64: String,
@@ -2176,7 +2178,7 @@ pub fn spki_fingerprint_der(cert_der: &[u8]) -> Result<String> {
     Ok(hex_prefix(&h.finalize()))
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive::orca_struct(no_schema, verbatim)]
 pub struct SignedEnvelope {
     pub payload: String,
     pub signer_pubkey_b64: String,
@@ -2188,7 +2190,7 @@ pub struct SignedEnvelope {
 pub const BOUND_ENVELOPE_MAX_TTL_SECS: i64 = 300;
 pub const BOUND_ENVELOPE_SKEW_SECS: i64 = 30;
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 pub struct BoundEnvelope {
     pub method: String,
     pub sender: String,
@@ -2944,7 +2946,8 @@ mod tests {
 
     #[test]
     fn signed_envelope_roundtrip() {
-        #[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
+        #[derive::orca_struct(no_schema, verbatim, no_clone)]
+        #[derive(PartialEq)]
         struct Body {
             code_hash: String,
             ttl: u32,

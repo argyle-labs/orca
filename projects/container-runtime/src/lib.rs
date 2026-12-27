@@ -222,7 +222,8 @@ impl Container {
     }
 }
 
-#[derive(Debug, Error, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim, no_clone)]
+#[derive(Error)]
 pub enum AdapterError {
     #[error("container `{0}` not found")]
     NotFound(String),
@@ -422,7 +423,7 @@ fn strip_mdns_collision_suffix(name: &str) -> &str {
     trimmed
 }
 
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive::orca_struct(no_schema, default, verbatim)]
 pub struct HostObservation {
     pub lxc_journal_tail: Option<String>,
     pub lxc_previous_state: Option<ContainerState>,
@@ -434,31 +435,31 @@ pub const CAP_BUILD_CACHE_PRUNE: &str = "build_cache_prune";
 
 pub const CAP_DANGLING_IMAGE_PRUNE: &str = "dangling_image_prune";
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive::orca_struct(no_schema, verbatim, no_clone)]
 pub struct IdArg {
     pub id: String,
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive::orca_struct(no_schema, verbatim, no_clone)]
 pub struct LogsArg {
     pub id: String,
     pub tail: LogTail,
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive::orca_struct(no_schema, verbatim, no_clone)]
 pub struct ExecArg {
     pub id: String,
     pub cmd: Vec<String>,
     pub stdin: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, Copy)]
+#[derive::orca_struct(no_schema, copy, verbatim)]
 pub struct PruneBuildCacheArg {
     pub keep_bytes: u64,
     pub dry_run: bool,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, Copy)]
+#[derive::orca_struct(no_schema, copy, verbatim)]
 pub struct PruneDanglingImagesArg {
     pub dry_run: bool,
 }

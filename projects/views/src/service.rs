@@ -15,7 +15,7 @@ use crate::model::{
 };
 use crate::source::{Member, subject, system_ref};
 
-#[derive(Debug, Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, no_clone)]
 #[serde(rename_all = "camelCase")]
 struct Enable<'a> {
     name: &'a str,

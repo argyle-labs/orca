@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio_util::sync::CancellationToken;
 
-#[derive(Debug, Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone)]
 struct MessagesRequest<'a, M, T> {
     model: &'a str,
     max_tokens: u32,
@@ -20,7 +20,7 @@ struct MessagesRequest<'a, M, T> {
     tools: Option<T>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, no_clone)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum StreamEvent {
     MessageStart {
@@ -53,31 +53,31 @@ enum StreamEvent {
     Other,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone)]
 #[serde(default)]
 struct MessageStart {
     usage: Option<InputUsage>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone)]
 #[serde(default)]
 struct InputUsage {
     input_tokens: Option<u64>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone)]
 #[serde(default)]
 struct OutputUsage {
     output_tokens: Option<u64>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone)]
 #[serde(default)]
 struct MessageDeltaBody {
     stop_reason: Option<String>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone)]
 #[serde(default)]
 struct ClaudeContentBlock {
     #[serde(rename = "type")]
@@ -86,7 +86,7 @@ struct ClaudeContentBlock {
     name: Option<String>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone)]
 #[serde(default)]
 struct BlockDelta {
     #[serde(rename = "type")]

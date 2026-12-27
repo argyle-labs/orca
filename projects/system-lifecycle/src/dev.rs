@@ -41,7 +41,7 @@ pub fn clear_dev_source_in(home: &Path) -> Result<()> {
     Ok(())
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim, no_clone)]
 pub struct DevVersionInfo {
     pub sha256: String,
 }

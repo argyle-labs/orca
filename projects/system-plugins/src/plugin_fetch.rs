@@ -5,7 +5,7 @@ use system::update;
 
 const GITHUB_API_VERSION: &str = "2022-11-28";
 
-#[derive(Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct PluginRelease {
     tag_name: String,
     #[serde(default)]
@@ -16,7 +16,7 @@ struct PluginRelease {
     assets: Vec<PluginAsset>,
 }
 
-#[derive(Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct PluginAsset {
     name: String,
     #[serde(default)]
@@ -471,7 +471,7 @@ pub struct FetchedFile {
     pub blob_sha: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct ContentsFile {
     content: String,
     #[serde(default)]

@@ -252,11 +252,11 @@ mod native {
     }
 
     fn parse_deny_output(stderr: &str) -> Vec<DenyAdvisory> {
-        #[derive(serde::Deserialize)]
+        #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
         struct Line {
             fields: Option<Fields>,
         }
-        #[derive(serde::Deserialize)]
+        #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
         struct Fields {
             advisory: Option<AdvisoryFields>,
             severity: Option<String>,
@@ -264,12 +264,12 @@ mod native {
             #[serde(default)]
             labels: Vec<Label>,
         }
-        #[derive(serde::Deserialize)]
+        #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
         struct AdvisoryFields {
             id: String,
             url: Option<String>,
         }
-        #[derive(serde::Deserialize)]
+        #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
         struct Label {
             message: Option<String>,
         }

@@ -1,20 +1,9 @@
 use proc_macro2::{Span, TokenStream as TokenStream2};
 use syn::{Expr, ExprLit, Lit, LitStr};
 
-pub mod plugin_error;
+pub mod orca_error;
 pub mod plugin_struct;
 pub mod snake_aliases;
-
-#[must_use]
-pub fn deprecation_shim(span: Span, note: &str) -> TokenStream2 {
-    quote::quote_spanned! {span=>
-        const _: () = {
-            #[deprecated(note = #note)]
-            struct OrcaDeprecatedNaming;
-            let _ = OrcaDeprecatedNaming;
-        };
-    }
-}
 
 #[must_use]
 pub fn derived_tool_id(tool: &str) -> String {

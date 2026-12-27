@@ -72,7 +72,7 @@ pub const MESH_DOCUMENT: &str = "mesh.toml";
 const FLEET_ROUTE_SOURCE: &str = "fleet_config";
 const MAX_FQDN_LEN: usize = 253;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, eq, default, verbatim)]
 #[serde(deny_unknown_fields)]
 pub struct MeshDocument {
     #[serde(default)]
@@ -265,27 +265,31 @@ fn endpoint_list_txt(endpoints: &[ReachableEndpoint]) -> Option<String> {
     (!csv.is_empty()).then_some(csv)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
+#[derive(utoipa::ToSchema)]
 pub struct DiscoveryStatement {
     pub facts: DiscoveryFacts,
     pub issued_at: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive::orca_struct(no_schema, eq)]
+#[derive(utoipa::ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DiscoveryProof {
     Member(pki::MemberSignature),
     Bootstrap(pki::BootstrapSignature),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
+#[derive(utoipa::ToSchema)]
 pub struct SignedDiscovery {
     pub statement: DiscoveryStatement,
     pub payload: String,
     pub proof: DiscoveryProof,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
+#[derive(utoipa::ToSchema)]
 pub struct PublicDiscovery {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mesh: Option<MeshIdentity>,
@@ -294,7 +298,8 @@ pub struct PublicDiscovery {
     pub endpoint: Option<ReachableEndpoint>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
+#[derive(utoipa::ToSchema)]
 #[serde(untagged)]
 pub enum DiscoveryAnswer {
     Full(Box<SignedDiscovery>),

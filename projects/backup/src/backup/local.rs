@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::store::BackupStore;
 use super::target::{BackupTargetProvider, TargetLocation};
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, default, verbatim)]
 pub struct LocalTargetConfig {
     #[serde(default)]
     pub path: Option<String>,

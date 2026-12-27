@@ -4178,10 +4178,10 @@ version = "0.2.1-rc.21"
 dependencies = [
  "anyhow",
  "orca-db",
+ "orca-derive",
  "orca-utils",
  "orca-workspace-hack",
  "rusqlite",
- "serde",
  "serde_json",
 ]
 
@@ -4192,6 +4192,7 @@ dependencies = [
  "anyhow",
  "orca-contract",
  "orca-db",
+ "orca-derive",
  "orca-derive-resource",
  "orca-macro-runtime",
  "orca-replicate",
@@ -4239,6 +4240,7 @@ dependencies = [
  "orca-contract",
  "orca-conversation",
  "orca-db",
+ "orca-derive",
  "orca-dev",
  "orca-dispatch",
  "orca-files",
@@ -4263,7 +4265,6 @@ dependencies = [
  "orca-utils",
  "orca-views",
  "orca-workspace-hack",
- "serde",
  "serde_json",
  "tempfile",
  "tokio",
@@ -4273,6 +4274,7 @@ dependencies = [
 name = "orca-lint-ratchet"
 version = "0.2.1-rc.21"
 dependencies = [
+ "orca-derive",
  "orca-env",
  "orca-workspace-hack",
  "serde",
@@ -4446,6 +4448,7 @@ dependencies = [
  "anyhow",
  "futures-util",
  "hyper",
+ "orca-derive",
  "orca-pki",
  "orca-scrub",
  "orca-tls",
@@ -4495,6 +4498,7 @@ dependencies = [
  "indexmap",
  "oas3",
  "openapiv3",
+ "orca-derive",
  "orca-plugin-abi",
  "orca-plugin-proto",
  "orca-scrub",
@@ -4588,6 +4592,7 @@ dependencies = [
 name = "orca-plugin-proto"
 version = "0.2.1-rc.21"
 dependencies = [
+ "orca-derive",
  "orca-plugin-abi",
  "serde",
  "serde_json",
@@ -4764,9 +4769,9 @@ dependencies = [
 name = "orca-scrub"
 version = "0.2.1-rc.21"
 dependencies = [
+ "orca-derive",
  "orca-utils",
  "regex-lite",
- "serde",
  "serde_json",
 ]
 

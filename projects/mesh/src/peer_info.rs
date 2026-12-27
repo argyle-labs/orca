@@ -24,7 +24,7 @@ fn is_fresh(fetched_at: Instant, now: Instant, ttl: Duration) -> bool {
 }
 
 #[derive::camel_aliases]
-#[derive(serde::Deserialize, Clone, Debug)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim)]
 pub struct PeerDetail {
     pub version: String,
     pub target: String,
@@ -44,7 +44,7 @@ pub struct PeerDetail {
 }
 
 #[derive::camel_aliases]
-#[derive(serde::Deserialize, Clone, Copy, Debug)]
+#[derive::orca_struct(deserialize_only, no_schema, copy, verbatim)]
 pub struct PeerDaemon {
     pub running: bool,
     #[serde(default)]

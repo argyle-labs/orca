@@ -2,17 +2,17 @@ use net::http::Client;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-#[derive(Debug, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
 struct ModelList {
     data: Vec<ModelEntry>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
 struct ModelEntry {
     id: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone)]
 struct CompletionRequest<'a> {
     model: &'a str,
     messages: [ChatMessage<'a>; 1],
@@ -21,28 +21,28 @@ struct CompletionRequest<'a> {
     temperature: f32,
 }
 
-#[derive(Debug, Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone)]
 struct ChatMessage<'a> {
     role: &'a str,
     content: &'a str,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
 struct CompletionResponse {
     choices: Vec<CompletionChoice>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
 struct CompletionChoice {
     message: CompletionMessage,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
 struct CompletionMessage {
     content: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 #[serde(deny_unknown_fields)]
 pub struct RerankHit {
     pub root: String,

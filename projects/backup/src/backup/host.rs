@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::provider::{BackupOutcome, BackupProvider};
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, default, verbatim)]
 pub struct HostBackupConfig {
     #[serde(default)]
     pub include: Vec<String>,

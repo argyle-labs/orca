@@ -452,7 +452,7 @@ pub enum VerbOutcome {
     Action(ActionOutcome),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim)]
 pub struct ActionDecl {
     pub action: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -461,7 +461,7 @@ pub struct ActionDecl {
     pub response_schema: Option<Schema>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim)]
 pub struct VerbDecl {
     pub verb: Verb,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -600,7 +600,7 @@ impl VerbDecl {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim)]
 pub struct KindDeclaration {
     pub kind: String,
     pub verbs: Vec<VerbDecl>,
@@ -686,7 +686,7 @@ pub async fn all_units() -> Vec<UnitDescriptor> {
     out
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim)]
 pub struct CatalogEntry {
     pub provider: String,
     pub kind: String,
@@ -867,7 +867,7 @@ pub const UNITS_OP: &str = "units";
 pub const DECLARATIONS_OP: &str = "declarations";
 pub const INVOKE_OP: &str = "invoke";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim)]
 pub struct InvokeCall {
     pub args: VerbArgs,
 }

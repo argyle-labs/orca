@@ -694,28 +694,28 @@ pub mod wire {
 
     pub const CAP_SYNCABLE: &str = "syncable";
 
-    #[derive(Debug, Clone, Serialize, Deserialize)]
+    #[derive::orca_struct(no_schema, verbatim)]
     pub struct InstanceArgs {
         pub instance: String,
     }
 
-    #[derive(Debug, Clone, Serialize, Deserialize)]
+    #[derive::orca_struct(no_schema, verbatim)]
     pub struct PayloadArgs {
         pub payload_dir: String,
         pub instance: String,
     }
 
-    #[derive(Debug, Clone, Serialize, Deserialize)]
+    #[derive::orca_struct(no_schema, verbatim)]
     pub struct NameArgs {
         pub name: String,
     }
 
-    #[derive(Debug, Clone, Serialize, Deserialize)]
+    #[derive::orca_struct(no_schema, verbatim)]
     pub struct FitsArgs {
         pub placement: Placement,
     }
 
-    #[derive(Debug, Clone, Serialize, Deserialize)]
+    #[derive::orca_struct(no_schema, verbatim)]
     pub struct OpenReply {
         pub root: String,
     }

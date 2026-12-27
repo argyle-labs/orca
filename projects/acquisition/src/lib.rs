@@ -149,7 +149,7 @@ impl Indexer {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, eq, verbatim, no_debug)]
 pub struct ResolvedConnection {
     pub url: String,
     pub username: Option<String>,
@@ -168,7 +168,7 @@ impl fmt::Debug for ResolvedConnection {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, eq, verbatim)]
 pub struct ResolvedDownloadClient {
     pub id: Id,
     pub name: String,
@@ -180,7 +180,7 @@ pub struct ResolvedDownloadClient {
     pub priority: Option<u32>,
 }
 
-#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, eq, verbatim, no_debug)]
 pub struct ResolvedIndexer {
     pub id: Id,
     pub name: String,

@@ -12,7 +12,7 @@ use system::periodic;
 
 const TICK_INTERVAL: Duration = Duration::from_mins(1);
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim)]
 struct ScheduleRow {
     job: String,
     cron: String,

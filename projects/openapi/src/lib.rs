@@ -12,7 +12,7 @@ pub mod lower_31;
 pub mod normalize;
 pub mod surface;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, verbatim)]
 pub struct OperationSummary {
     pub method: String,
     pub path: String,

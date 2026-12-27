@@ -26,7 +26,7 @@ pub(crate) trait Paged: DeserializeOwned {
     fn take_page(&mut self) -> (Vec<Self::Item>, Option<String>);
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive::orca_struct(serialize_only, no_schema)]
 #[serde(rename_all = "camelCase")]
 struct PageRequest<'a, F> {
     #[serde(flatten)]
@@ -125,7 +125,7 @@ paged!(
     system_storage::replication::EndpointEntry
 );
 
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, copy, verbatim)]
 pub(crate) struct NoFilter {}
 
 #[must_use]
@@ -161,7 +161,7 @@ pub(crate) fn subject(kind: RefKind, raw_id: &str, name: &str) -> Option<Ref> {
 
 pub(crate) type Member = mesh::MeshInstance;
 
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, copy, verbatim)]
 struct Instances {
     instances: bool,
 }

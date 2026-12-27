@@ -17,7 +17,7 @@ const MAX_PLUGIN_BYTES: u64 = 512 * 1024 * 1024;
 
 const MAX_SIGNATURE_BYTES: u64 = 4096;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim)]
 #[serde(deny_unknown_fields)]
 pub struct PluginApplyRequest {
     pub plugin: String,
@@ -26,14 +26,14 @@ pub struct PluginApplyRequest {
     pub payload: Option<Box<RawValue>>,
 }
 
-#[derive(Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct PluginOp<'a> {
     op: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     payload: Option<&'a RawValue>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim, no_clone)]
 pub struct SeamReply {
     pub ok: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -767,7 +767,7 @@ esac
 
     #[test]
     fn the_unraid_request_shape_parses_with_and_without_payload() {
-        #[derive(Deserialize)]
+        #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
         struct Autostart {
             name: String,
         }

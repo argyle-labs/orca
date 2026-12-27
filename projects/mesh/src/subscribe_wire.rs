@@ -31,17 +31,17 @@ pub fn is_heartbeat_method(m: &str) -> bool {
 
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim, no_clone)]
 pub struct SubscribeParams {
     pub topic: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim, no_clone)]
 pub struct SubscribeOk {
     pub topic: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim, no_clone)]
 pub struct EventFrame {
     pub peer_id: String,
     pub snapshot_at_unix: i64,

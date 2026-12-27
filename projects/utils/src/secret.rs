@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, Serializer};
 use zeroize::Zeroize;
 
-#[derive(Serialize, JsonSchema, Clone, Debug, PartialEq, Eq, Hash)]
+#[derive::orca_struct(serialize_only, eq, hash, verbatim)]
 #[serde(transparent)]
 #[schemars(extend("x-orca-ref" = "secret"))]
 pub struct SecretRef(String);
@@ -193,7 +193,7 @@ mod tests {
 
     #[test]
     fn zeroizing_json_is_written_into_one_exact_allocation() {
-        #[derive(Serialize)]
+        #[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
         struct Wire {
             key: String,
         }
@@ -214,7 +214,7 @@ mod tests {
 
     #[test]
     fn serialize_requires_opt_in() {
-        #[derive(Serialize)]
+        #[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
         struct Wire {
             #[serde(serialize_with = "Secret::serialize_exposed")]
             v: Secret<String>,

@@ -19,7 +19,7 @@ type Registry = BTreeMap<String, BTreeMap<String, Arc<ApiSurface>>>;
 
 static SURFACES: RwLock<Registry> = RwLock::new(BTreeMap::new());
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
     pub method: String,
@@ -30,7 +30,7 @@ pub struct Plan {
     pub route: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, eq)]
 #[serde(tag = "mode", content = "result", rename_all = "camelCase")]
 pub enum Outcome {
     Plan(Plan),

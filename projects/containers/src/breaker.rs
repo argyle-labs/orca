@@ -18,7 +18,7 @@ pub const LXC_TRANSITION_THRESHOLD: u32 = 3;
 
 pub const LXC_JOURNAL_FAILURE_THRESHOLD: u32 = 3;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 pub struct BreakerRecord {
     pub host: String,
     pub runtime: RuntimeKind,
@@ -58,7 +58,7 @@ impl BreakerRecord {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, copy, eq)]
 #[serde(rename_all = "snake_case")]
 pub enum BreakerStatus {
     Watching,
@@ -67,7 +67,7 @@ pub enum BreakerStatus {
 }
 
 #[derive::camel_aliases]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Copy)]
+#[derive::orca_struct(no_schema, copy, eq)]
 #[serde(
     tag = "kind",
     rename_all = "snake_case",
@@ -163,7 +163,7 @@ impl RecordKey {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize, Default)]
+#[derive::orca_struct(no_schema, default, verbatim, no_clone)]
 struct FileLayout {
     records: Vec<BreakerRecord>,
 }

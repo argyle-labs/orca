@@ -599,13 +599,13 @@ pub fn deregister_guest_applier(name: &str) -> bool {
 }
 
 #[cfg(feature = "in-process")]
-#[derive(Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct GuestApplyArgs {
     spec: GuestMountSpec,
 }
 
 #[cfg(feature = "in-process")]
-#[derive(Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct GuestRemoveArgs {
     guest: String,
     target: String,
@@ -947,41 +947,41 @@ impl StorageBackend for StorageProxy {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
 struct MountArgs {
     id: String,
     target: String,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
 struct UnmountArgs {
     target: String,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
 struct UpsertExportArgs {
     entry: ExportEntry,
     #[serde(default)]
     allow_unsafe: bool,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
 struct RemoveExportArgs {
     path: String,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
 struct IdArg {
     id: String,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
 struct RecoverArgs {
     watch: Vec<String>,
     health_timeout_secs: f64,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
 struct ValidateSpecArgs {
     spec: MountSpec,
 }

@@ -1,6 +1,6 @@
 use serde::Serialize;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, copy, eq, verbatim)]
 pub struct GrantDef {
     pub id: &'static str,
     pub preview: &'static str,

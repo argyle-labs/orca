@@ -3,7 +3,8 @@ extern crate macro_runtime as plugin_toolkit;
 use derive_resource::Replicated;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Serialize, Deserialize, Replicated)]
+#[derive::orca_struct(no_schema, verbatim, no_clone)]
+#[derive(Replicated)]
 #[replicate(table = "replicated_derive_probe", lww = "updated_at")]
 pub struct ReplicatedDeriveProbe {
     pub id: String,

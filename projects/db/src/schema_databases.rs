@@ -20,7 +20,7 @@ pub enum DbTlsCa {
     File(CaPemFile),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive::orca_struct(serialize_only, eq, verbatim)]
 #[serde(transparent)]
 pub struct CaPemFile(String);
 

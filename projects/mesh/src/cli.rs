@@ -162,7 +162,7 @@ pub async fn rejoin(
     mesh_join_core(addr, port_override, None, token).await
 }
 
-#[derive(serde::Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct RequestOfferBody<'a> {
     joiner_peer_id: String,
     joiner_hostname: String,
@@ -186,7 +186,7 @@ impl<'a> RequestOfferBody<'a> {
     }
 }
 
-#[derive(serde::Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct RequestOfferReply {
     inviter_pubkey_fp: String,
     inviter_peer_id: String,
@@ -960,7 +960,7 @@ async fn call_mesh_frame(host: &str, port: u16, request: &[u8]) -> Result<serde_
     dial_mesh_mtls(host, port, crate::mesh_client_tls(&bundle)?, request).await
 }
 
-#[derive(serde::Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct CaPushRequest<'a, P> {
     jsonrpc: &'static str,
     id: u64,

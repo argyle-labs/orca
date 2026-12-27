@@ -25,13 +25,13 @@ pub const DEFAULT_MOUNT_ROOT: &str = "/mnt/orca";
 pub const MOUNT_ROOTS_FILE: &str = "/etc/orca/mount-roots";
 pub const S3_OWNER_FILE: &str = "/etc/orca/s3-owner";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 pub struct SecretFile {
     pub path: String,
     pub contents: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 #[serde(deny_unknown_fields)]
 pub struct MountReq {
     pub source: String,

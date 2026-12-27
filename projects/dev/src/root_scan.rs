@@ -301,17 +301,17 @@ impl<T> RootScan<T> {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone)]
 struct MountDetailRequest<'a> {
     id: &'a str,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, eq, verbatim)]
 pub struct HostRef {
     pub id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, eq)]
 #[serde(rename_all = "camelCase")]
 pub struct MountPlacement {
     pub host: HostRef,

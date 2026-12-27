@@ -410,7 +410,7 @@ pub const MAX_START_FAILURES: u32 = 5;
 
 pub const NO_RESTORE_LABEL: &str = "orca.mount_recover.no-restore";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, verbatim)]
 pub struct StoppedConsumer {
     pub runtime: String,
     pub container_id: String,

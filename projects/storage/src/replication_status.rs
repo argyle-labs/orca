@@ -85,7 +85,7 @@ pub async fn resolve(
 
 pub const STATUS_OP: &str = "status";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, verbatim)]
 struct StatusArgs {
     folder: String,
     members: Vec<String>,

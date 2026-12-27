@@ -115,8 +115,7 @@ dispatcher rebuilds only the crates that use them:
 - `derive` — the stable macros: `snake_aliases`/`camel_aliases`,
   `orca_struct` (every data type), `orca_error`, `orca_async`. It sits below
   `utils`, so every crate can depend on it.
-- `derive-tool` — `#[orca_tool]` and `#[endpoint_tool]`. The deprecated
-  `plugin_error` alias lives in `derive`.
+- `derive-tool` — `#[orca_tool]` and `#[endpoint_tool]`.
 - `derive-resource` — `#[endpoint_resource]` and `#[derive(Replicated)]`.
 - `derive-support` — the expansion helpers the three macro crates share.
 - `tool-registry` — what `#[orca_tool]` expands into: `ToolRegistration`,

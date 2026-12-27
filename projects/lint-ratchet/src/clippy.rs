@@ -15,7 +15,7 @@ const FEATURE_SETS: &[&[&str]] = &[&[], &["--all-features"]];
 const HAKARI_PACKAGE: &str = "orca-workspace-hack";
 const HAKARI_UNIFIED_LINT: &str = "clippy::multiple_crate_versions";
 
-#[derive(Debug, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
 struct CargoMessage {
     reason: String,
     package_id: Option<String>,
@@ -23,7 +23,7 @@ struct CargoMessage {
     success: Option<bool>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
 struct Diagnostic {
     level: String,
     message: String,
@@ -32,12 +32,12 @@ struct Diagnostic {
     rendered: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
 struct Code {
     code: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
 struct Span {
     file_name: String,
     line_start: u64,
@@ -48,12 +48,12 @@ struct Span {
     expansion: Option<Box<Expansion>>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
 struct Expansion {
     span: Span,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
 struct SpanLine {
     text: String,
     highlight_start: usize,

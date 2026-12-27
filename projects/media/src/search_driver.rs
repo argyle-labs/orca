@@ -2,7 +2,7 @@ use crate::{MediaError, MediaIdentity};
 use serde::{Deserialize, Serialize};
 use utils::time::Deadline;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Copy)]
+#[derive::orca_struct(no_schema, copy, eq, verbatim)]
 pub struct SearchPolicy {
     pub min_interval_secs: u64,
     pub cooldown_secs: u64,
@@ -111,7 +111,7 @@ impl Budget {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, copy, eq, default, verbatim)]
 pub struct RateState {
     #[serde(default)]
     pub last_search_at: Option<u64>,
@@ -137,14 +137,14 @@ impl RateState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, copy, eq)]
 #[serde(rename_all = "snake_case")]
 pub enum WaitReason {
     Throttled,
     MinInterval,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq)]
 #[serde(rename_all = "snake_case", tag = "action")]
 pub enum SearchDecision {
     Idle,

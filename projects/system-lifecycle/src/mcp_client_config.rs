@@ -16,7 +16,7 @@ impl Reconciled {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, verbatim, no_debug)]
 pub struct McpEntry {
     #[serde(rename = "type")]
     pub transport: String,
@@ -25,7 +25,7 @@ pub struct McpEntry {
     pub headers: Option<McpHeaders>,
 }
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, eq, verbatim, no_debug)]
 pub struct McpHeaders {
     #[serde(rename = "Authorization")]
     pub authorization: String,
@@ -49,12 +49,12 @@ impl std::fmt::Debug for McpHeaders {
     }
 }
 
-#[derive(Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct EntryAuth {
     headers: Option<EntryAuthHeaders>,
 }
 
-#[derive(Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct EntryAuthHeaders {
     #[serde(rename = "Authorization")]
     authorization: Option<String>,

@@ -25,7 +25,7 @@ pub struct Registration {
     pub address: String,
 }
 
-#[derive(Deserialize)]
+#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct RunnerFile {
     id: i64,
     name: String,
@@ -49,7 +49,7 @@ pub fn parse_registration(raw: &str) -> Result<Registration> {
     })
 }
 
-#[derive(Deserialize, Default)]
+#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
 struct CacheSection {
     #[serde(default)]
     enabled: Option<bool>,
@@ -57,13 +57,13 @@ struct CacheSection {
     dir: Option<String>,
 }
 
-#[derive(Deserialize, Default)]
+#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
 struct WorkdirSection {
     #[serde(default)]
     workdir_parent: Option<String>,
 }
 
-#[derive(Deserialize, Default)]
+#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
 struct RunnerSection {
     #[serde(default)]
     envs: HashMap<String, String>,
@@ -71,7 +71,7 @@ struct RunnerSection {
     env_file: Option<String>,
 }
 
-#[derive(Deserialize, Default)]
+#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
 struct ConfigFile {
     #[serde(default)]
     runner: RunnerSection,
