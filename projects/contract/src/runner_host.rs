@@ -33,7 +33,7 @@ pub enum RunnerActivity {
     Offline,
 }
 
-#[derive::orca_struct(eq)]
+#[derive::orca_struct(copy, eq)]
 pub struct RunnerStatus {
     pub runner_id: i64,
     pub activity: RunnerActivity,

@@ -198,6 +198,10 @@ fn is_content(line: &str) -> bool {
     !t.is_empty() && !t.starts_with('#')
 }
 
+fn at(lines: &[String], i: usize) -> &str {
+    lines.get(i).map_or("", String::as_str)
+}
+
 fn key_and_rest(line: &str) -> Option<(&str, &str)> {
     let (key, rest) = line.trim_start().split_once(':')?;
     if !(rest.is_empty() || rest.starts_with(' ')) {
@@ -210,21 +214,27 @@ fn key_of(line: &str) -> Option<&str> {
     key_and_rest(line).map(|(k, _)| k)
 }
 
+fn after_double_quoted(body: &str) -> Option<&str> {
+    let mut escaped = false;
+    let (close, _) = body.char_indices().find(|&(_, c)| {
+        let closes = c == '"' && !escaped;
+        escaped = c == '\\' && !escaped;
+        closes
+    })?;
+    body.get(close + 1..)
+}
+
 fn trailing_comment(rest: &str) -> Option<&str> {
     let r = rest.trim_start();
-    let after = match r.as_bytes().first() {
-        Some(b'"') => {
-            let mut escaped = false;
-            let close = r.char_indices().skip(1).find(|&(_, c)| {
-                let closes = c == '"' && !escaped;
-                escaped = c == '\\' && !escaped;
-                closes
-            })?;
-            &r[close.0 + 1..]
-        }
-        Some(b'\'') => &r[r[1..].find('\'')? + 2..],
-        Some(b'#') => return Some(r),
-        _ => &r[r.find(" #")? + 1..],
+    if r.starts_with('#') {
+        return Some(r);
+    }
+    let after = if let Some(body) = r.strip_prefix('"') {
+        after_double_quoted(body)?
+    } else if let Some(body) = r.strip_prefix('\'') {
+        body.split_once('\'')?.1
+    } else {
+        return r.find(" #").and_then(|i| r.get(i + 1..));
     };
     let after = after.trim_start();
     after.starts_with('#').then_some(after)
@@ -249,19 +259,38 @@ fn runner_block(lines: &[String]) -> Option<(usize, usize, usize)> {
     let start = lines
         .iter()
         .position(|l| indent(l) == 0 && key_of(l) == Some("runner"))?;
-    let end = lines[start + 1..]
-        .iter()
-        .position(|l| is_content(l) && indent(l) == 0)
-        .map_or(lines.len(), |i| start + 1 + i);
-    let child = lines[start + 1..end]
-        .iter()
+    let end = (start + 1..lines.len())
+        .find(|&i| is_content(at(lines, i)) && indent(at(lines, i)) == 0)
+        .unwrap_or(lines.len());
+    let child = (start + 1..end)
+        .map(|i| at(lines, i))
         .find(|l| is_content(l))
-        .map_or(2, |l| indent(l));
+        .map_or(2, indent);
     Some((start, end, child))
 }
 
 fn last_content(lines: &[String], range: std::ops::Range<usize>) -> Option<usize> {
-    range.rev().find(|&i| is_content(&lines[i]))
+    range.rev().find(|&i| is_content(at(lines, i)))
+}
+
+fn flow_envs_rewrite(line: &str, child: usize) -> Result<Option<String>> {
+    let rest = key_and_rest(line).map_or("", |(_, r)| r);
+    let comment = trailing_comment(rest);
+    let value = comment
+        .and_then(|c| rest.strip_suffix(c))
+        .unwrap_or(rest)
+        .trim();
+    match value {
+        "" => Ok(None),
+        "{}" => Ok(Some(format!(
+            "{}envs:{}",
+            " ".repeat(child),
+            comment.map(|c| format!(" {c}")).unwrap_or_default()
+        ))),
+        _ => anyhow::bail!(
+            "runner.envs is written inline; rewrite it as one `KEY: value` per line first"
+        ),
+    }
 }
 
 fn envs_block(lines: &mut Vec<String>, create: bool) -> Result<Option<EnvsBlock>> {
@@ -277,45 +306,32 @@ fn envs_block(lines: &mut Vec<String>, create: bool) -> Result<Option<EnvsBlock>
     let Some((start, end, child)) = runner_block(lines) else {
         return Ok(None);
     };
-    let envs_at =
-        (start + 1..end).find(|&i| indent(&lines[i]) == child && key_of(&lines[i]) == Some("envs"));
-    let envs_at = match envs_at {
+    let found = (start + 1..end)
+        .find(|&i| indent(at(lines, i)) == child && key_of(at(lines, i)) == Some("envs"));
+    let envs_at = match found {
         Some(i) => {
-            let rest = key_and_rest(&lines[i]).map_or("", |(_, r)| r);
-            let comment = trailing_comment(rest);
-            let value = comment
-                .map_or(rest, |c| &rest[..rest.len() - c.len()])
-                .trim();
-            match value {
-                "" => {}
-                "{}" => {
-                    lines[i] = format!(
-                        "{}envs:{}",
-                        " ".repeat(child),
-                        comment.map(|c| format!(" {c}")).unwrap_or_default()
-                    );
-                }
-                _ => anyhow::bail!(
-                    "runner.envs is written inline; rewrite it as one `KEY: value` per line first"
-                ),
+            if let Some(line) = flow_envs_rewrite(at(lines, i), child)?
+                && let Some(slot) = lines.get_mut(i)
+            {
+                *slot = line;
             }
             i
         }
         None if create => {
-            let at = last_content(lines, start..end).map_or(start + 1, |i| i + 1);
-            lines.insert(at, format!("{}envs:", " ".repeat(child)));
-            at
+            let at_line = last_content(lines, start..end).map_or(start + 1, |i| i + 1);
+            lines.insert(at_line, format!("{}envs:", " ".repeat(child)));
+            at_line
         }
         None => return Ok(None),
     };
-    let (_, end, _) = runner_block(lines).unwrap_or((start, lines.len(), child));
+    let end = runner_block(lines).map_or(lines.len(), |(_, e, _)| e);
     let stop = (envs_at + 1..end)
-        .find(|&i| is_content(&lines[i]) && indent(&lines[i]) <= child)
+        .find(|&i| is_content(at(lines, i)) && indent(at(lines, i)) <= child)
         .unwrap_or(end);
-    let entry_indent = lines[envs_at + 1..stop]
-        .iter()
+    let entry_indent = (envs_at + 1..stop)
+        .map(|i| at(lines, i))
         .find(|l| is_content(l))
-        .map_or(child + 2, |l| indent(l));
+        .map_or(child + 2, indent);
     Ok(Some(EnvsBlock {
         entry_indent,
         entries: envs_at + 1..stop,
@@ -324,15 +340,22 @@ fn envs_block(lines: &mut Vec<String>, create: bool) -> Result<Option<EnvsBlock>
 
 fn entry_span(lines: &[String], block: &EnvsBlock, key: &str) -> Option<(usize, usize)> {
     let start = block.entries.clone().find(|&i| {
-        indent(&lines[i]) == block.entry_indent
-            && is_content(&lines[i])
-            && key_of(&lines[i]) == Some(key)
+        let line = at(lines, i);
+        indent(line) == block.entry_indent && is_content(line) && key_of(line) == Some(key)
     })?;
     let next = (start + 1..block.entries.end)
-        .find(|&i| is_content(&lines[i]) && indent(&lines[i]) <= block.entry_indent)
+        .find(|&i| is_content(at(lines, i)) && indent(at(lines, i)) <= block.entry_indent)
         .unwrap_or(block.entries.end);
     let end = last_content(lines, start..next).map_or(start + 1, |i| i + 1);
     Some((start, end))
+}
+
+fn entry_line(block: &EnvsBlock, key: &str, value: &str, comment: &str) -> String {
+    format!(
+        "{}{key}: {}{comment}",
+        " ".repeat(block.entry_indent),
+        quote(value)
+    )
 }
 
 pub fn edit_envs(yaml: &str, changes: &[EnvChange]) -> Result<String> {
@@ -348,30 +371,17 @@ pub fn edit_envs(yaml: &str, changes: &[EnvChange]) -> Result<String> {
             }
             (None, None) => {}
             (Some(value), Some((start, end))) => {
-                let comment = key_and_rest(&lines[start])
+                let comment = key_and_rest(at(&lines, start))
                     .and_then(|(_, rest)| trailing_comment(rest))
                     .map(|c| format!(" {c}"))
                     .unwrap_or_default();
-                let line = format!(
-                    "{}{}: {}{comment}",
-                    " ".repeat(block.entry_indent),
-                    change.key,
-                    quote(value)
-                );
+                let line = entry_line(&block, &change.key, value, &comment);
                 lines.splice(start..end, [line]);
             }
             (Some(value), None) => {
-                let at = last_content(&lines, block.entries.clone())
+                let insert_at = last_content(&lines, block.entries.clone())
                     .map_or(block.entries.start, |i| i + 1);
-                lines.insert(
-                    at,
-                    format!(
-                        "{}{}: {}",
-                        " ".repeat(block.entry_indent),
-                        change.key,
-                        quote(value)
-                    ),
-                );
+                lines.insert(insert_at, entry_line(&block, &change.key, value, ""));
             }
         }
     }
@@ -635,7 +645,7 @@ where
     }
 }
 
-fn pending(service: Option<String>, detail: String) -> RunnerRestart {
+const fn pending(service: Option<String>, detail: String) -> RunnerRestart {
     RunnerRestart {
         state: RestartState::PendingRestart,
         service,
@@ -914,14 +924,12 @@ mod tests {
         let restarts = AtomicUsize::new(0);
         let settled = restart_when_idle(
             || {
-                let n = polls.fetch_add(1, Ordering::SeqCst);
-                async move {
-                    Ok(if n < 2 {
-                        RunnerActivity::Active
-                    } else {
-                        RunnerActivity::Idle
-                    })
-                }
+                let seen = if polls.fetch_add(1, Ordering::SeqCst) < 2 {
+                    RunnerActivity::Active
+                } else {
+                    RunnerActivity::Idle
+                };
+                async move { Ok(seen) }
             },
             || async {
                 restarts.fetch_add(1, Ordering::SeqCst);
