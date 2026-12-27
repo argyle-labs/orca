@@ -1265,8 +1265,7 @@ mod tests {
         };
         let p = plan(&args).unwrap();
         assert_eq!(p.changes.len(), 1);
-        let replay: DiskLogsRepairArgs =
-            serde_json::from_value(p.replay.clone().unwrap().0).unwrap();
+        let replay: DiskLogsRepairArgs = serde_json::from_value(p.replay.unwrap().0).unwrap();
         assert_eq!(replay.actions, args.actions);
         assert_eq!(
             plan(&DiskLogsRepairArgs::default()).unwrap().refusals.len(),

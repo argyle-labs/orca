@@ -601,9 +601,9 @@ mod tests {
             container_logs: vec![ContainerLogRef {
                 runtime: RuntimeKind::Docker,
                 file: ContainerLogFile {
-                    id: a.clone(),
+                    id: a,
                     name: "bazarr".into(),
-                    path: path.clone(),
+                    path,
                     bounded: false,
                 },
             }],
