@@ -187,9 +187,9 @@ gate() {
   "${snapshot_git[@]}" node --experimental-strip-types --no-warnings lint/shared-types.ts
 
   echo "==> test-scope guard"
-  ./scripts/check-no-test-scope.sh
+  "${snapshot_git[@]}" ./scripts/check-no-test-scope.sh
   echo "==> duplicate crate ratchet"
-  ./scripts/check-dup-crates.sh
+  "${snapshot_git[@]}" ./scripts/check-dup-crates.sh
 
   local ratchet_scope=() test_scope=()
   case "$(printf '%s\n' "$selection" | head -1)" in
