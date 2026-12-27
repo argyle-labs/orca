@@ -59830,10 +59830,7 @@
         ],
         "responses": {
           "200": {
-            "description": "No session: the sign-in page, which signs in through `POST /api/auth/web/signin` with these parameters as `native` and follows the returned `redirect`"
-          },
-          "303": {
-            "description": "Signed in by session cookie: `Location` is `redirect_uri` with a one-time `code` and the `state`; redeem it at `POST /api/auth/native/token` with the PKCE verifier within one minute"
+            "description": "Signed in by session cookie: a confirmation page, \"Sign in to <client> as <user>?\", naming the client and `redirect_uri`, whose Allow and Deny buttons post to `POST /signin`. No code is ever issued by this GET. Without a session: the sign-in page, which signs in through `POST /api/auth/web/signin` with these parameters as `native` and follows the returned `redirect`"
           },
           "400": {
             "content": {
@@ -59844,6 +59841,37 @@
               }
             },
             "description": "Native sign-in parameters refused; nothing is redirected"
+          }
+        },
+        "tags": [
+          "auth"
+        ]
+      },
+      "post": {
+        "operationId": "authNativeSigninDecide",
+        "responses": {
+          "303": {
+            "description": "`decision=allow`: `Location` is `redirect_uri` with a one-time `code` and the `state`; redeem it at `POST /api/auth/native/token` with the PKCE verifier within one minute. `decision=deny`: `Location` is `redirect_uri` with `error=access_denied` and the `state`"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthErrorResponse"
+                }
+              }
+            },
+            "description": "Native sign-in parameters or decision refused; nothing is redirected"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthErrorResponse"
+                }
+              }
+            },
+            "description": "No session, a `Sec-Fetch-Site` other than `same-origin` or `none`, or a CSRF token not minted for this session and these parameters"
           },
           "429": {
             "content": {
