@@ -3996,6 +3996,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "orca-db-shared"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "mysql_async",
+ "orca-workspace-hack",
+ "rusqlite",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-postgres",
+ "tracing",
+]
+
+[[package]]
 name = "orca-deploy-target"
 version = "0.0.0"
 dependencies = [
