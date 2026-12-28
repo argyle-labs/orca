@@ -57,17 +57,16 @@ fn collect_keys(root: &Value, node: &Value, keys: &mut std::collections::HashSet
             return false;
         }
     }
-    if obj
-        .get("additionalProperties")
-        .is_some_and(|a| a != &Value::Bool(false))
-    {
-        return false;
-    }
+    let closed = match obj.get("additionalProperties") {
+        None => false,
+        Some(Value::Bool(false)) => true,
+        Some(_) => return false,
+    };
     let properties = obj.get("properties").and_then(Value::as_object);
     if let Some(props) = properties {
         keys.extend(props.keys().map(|k| canonical_key(k)));
     }
-    let mut constrained = obj.contains_key("$ref") || properties.is_some();
+    let mut constrained = closed || obj.contains_key("$ref") || properties.is_some();
     for combinator in ["allOf", "anyOf", "oneOf"] {
         if let Some(variants) = obj.get(combinator).and_then(Value::as_array) {
             for variant in variants {
@@ -1049,6 +1048,18 @@ mod tests {
     }
 
     #[test]
+    fn switches_are_stripped_before_a_no_args_decode() {
+        let keys = keys_of(&schemars::schema_for!(crate::NoArgs).to_value());
+        assert_eq!(keys, Some(std::collections::HashSet::new()));
+        let mut args = serde_json::json!({"execute": true, "dryRun": true});
+        assert!(reject_unknown_keys("t", &args, &keys).is_ok());
+        strip_undeclared_switches(&mut args, &keys);
+        assert!(parse_named_args::<crate::NoArgs>("t", args).is_ok());
+        let stray = serde_json::json!({"limit": 1});
+        assert!(reject_unknown_keys("t", &stray, &keys).is_err());
+    }
+
+    #[test]
     fn execute_is_tolerated_on_an_ungated_tool() {
         let keys = keys_of(&schemars::schema_for!(Args).to_value());
         assert!(
@@ -1217,7 +1228,11 @@ mod tests {
     async fn assert_misspelled_switches_refused(tool: &dyn ErasedTool) {
         for key in MISSPELLED_SWITCHES {
             let target = format!("{}-{key}", tool.name());
-            let args = serde_json::json!({ "target": target, key: true });
+            let args = if tool.name() == NoArgsGatedTool::NAME {
+                serde_json::json!({ key: true })
+            } else {
+                serde_json::json!({ "target": target, key: true })
+            };
             let err = tool.run_json(args, &ctx()).await.unwrap_err();
             let oe = err
                 .downcast_ref::<contract::OrcaError>()
@@ -1236,6 +1251,32 @@ mod tests {
     async fn misspelled_switches_are_refused_on_a_strict_args_type() {
         assert_misspelled_switches_refused(&gated()).await;
         assert_misspelled_switches_refused(&ToolWrapper::<UngatedStrictTool>(PhantomData)).await;
+    }
+
+    struct NoArgsGatedTool;
+
+    impl OrcaToolDef for NoArgsGatedTool {
+        const ID: &'static str = "019b6a2e-7c41-7d3a-9f5e-2a6b8c1d4e71";
+        const NAME: &'static str = "test.no_args_gated";
+        const DESCRIPTION: &'static str = "applies a change without args";
+        const EXECUTE_GATED: bool = true;
+        type Args = crate::NoArgs;
+        type Output = GatedOut;
+    }
+
+    #[async_trait]
+    impl OrcaTool for NoArgsGatedTool {
+        async fn run(_args: crate::NoArgs, _ctx: &ToolCtx) -> Result<GatedOut> {
+            let applied = Self::NAME.to_owned();
+            RAN_TARGETS.lock().unwrap().push(applied.clone());
+            Ok(GatedOut { applied })
+        }
+    }
+
+    #[tokio::test]
+    async fn misspelled_switches_are_refused_on_a_no_args_type() {
+        assert_misspelled_switches_refused(&ToolWrapper::<NoArgsGatedTool>(PhantomData)).await;
+        assert!(!ran(NoArgsGatedTool::NAME));
     }
 
     #[tokio::test]

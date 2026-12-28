@@ -147,13 +147,15 @@ Core crates write `#[derive::orca_struct]`; plugins write `#[orca_struct]` from 
 
 These are compile errors, each naming the fix:
 
-- a `#[derive(...)]` listing a trait the macro derives or can derive: `Serialize`, `Deserialize`, `JsonSchema`, `Clone`, `Debug` (always derived), or `Copy`, `PartialEq`, `Eq`, `Hash`, `Default`, `PartialOrd`, `Ord`, `clap::Args`, `clap::ValueEnum` (use the matching argument). Other derives (`utoipa::ToSchema`, `thiserror::Error`) stay on their own `#[derive(...)]` line, placed after `#[orca_struct]` so the macro sees them;
+- a `#[derive(...)]` listing a trait the macro derives or can derive: `Serialize`, `Deserialize`, `JsonSchema`, `Clone`, `Debug` (always derived), or `Copy`, `PartialEq`, `Eq`, `Hash`, `Default`, `PartialOrd`, `Ord`, `clap::Args`, `clap::ValueEnum` (use the matching argument). Other derives (`utoipa::ToSchema`, `thiserror::Error`) stay on their own `#[derive(...)]` line. The macro sees only the attributes after it, so `lint/data-derives.ts` (pre-push and `orca-lint`) refuses a covered derive on either side of `#[orca_struct]`;
 - `description` or `rename_all` in a type-level `#[orca(...)]`, or a type-level `#[serde(rename_all = "...")]`: move it into `#[orca_struct(...)]`;
 - `deny_unknown` on an `args` struct that already denies unknown fields.
 
 Tool args decode strictly: an unknown key, including a snake_case spelling of a camelCase field, is refused with the field named and, when the camelCase spelling exists, `did you mean` it. The dispatcher strips the `execute` / `dryRun` switches before decoding unless the args type declares them, and removes `peer` and an undeclared `systemId` while routing, so injected keys never reach a strict type.
 
 The switches have one spelling each: `dryRun` and `execute`. Any other spelling (`dry_run`, `DRY_RUN`, `dry-run`, `DryRun`, `Execute`, …) is refused with code `args.switch_spelling`, the key as `field`, and a message naming the canonical key, on strict and flatten args types alike. `contract::plan::dry_run_requested` is the single check; every entry point runs it before routing: CLI, REST, MCP, plugin `tool.call`, peer-forwarded calls, plan replays and scheduled calls all pass through `dispatch`, and registered tools check again in `run_json`. The account provider protocol carries the switch as `dryRun` and reads it through the same check.
+
+A strict type read back from storage (a `config_store` row, a setting, a file) decodes through `wire::stored::decode`: a field the build no longer reads, or one a newer member wrote, is dropped with a warning instead of failing the read. Aliases still apply and a known field with a bad value is still refused.
 
 `#[orca(...)]` on the type, a field or a variant carries the serde and schema attributes:
 

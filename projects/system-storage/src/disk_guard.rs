@@ -341,7 +341,7 @@ fn pick(by_name: &HashMap<String, String>, preference: &[String]) -> DiskGuardCo
         .iter()
         .find_map(|name| by_name.get(name))
         .and_then(|json| {
-            serde_json::from_str(json)
+            wire::stored::decode(CONFIG_NOUN, json)
                 .map_err(|e| tracing::warn!("disk.guard config row is unreadable: {e}"))
                 .ok()
         })
@@ -1580,6 +1580,17 @@ mod tests {
         assert_eq!(pick(&rows, &pref).idle_days, Some(3));
         rows.insert("member:m1".to_owned(), r#"{"idleDays":1}"#.to_owned());
         assert_eq!(pick(&rows, &pref).idle_days, Some(1));
+    }
+
+    #[test]
+    fn a_stored_row_with_a_removed_field_still_applies() {
+        let pref = scope_preference("m1", &[]);
+        let mut rows = HashMap::new();
+        rows.insert(
+            "member:m1".to_owned(),
+            r#"{"idleDays":4,"retiredKnob":true}"#.to_owned(),
+        );
+        assert_eq!(pick(&rows, &pref).idle_days, Some(4));
     }
 
     #[test]
