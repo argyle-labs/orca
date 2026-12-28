@@ -370,10 +370,10 @@ if [ "$RUN_AS_ORCA" = "1" ]; then
   echo "→ bootstrapping daemon as ${ORCA_USER} via system service"
   if [ -n "$ADMIN_PUBKEY" ]; then
     orca_system_install --service-user "$ORCA_USER" --admin-pubkey "$ADMIN_PUBKEY" \
-      || warn "daemon install failed — re-run: ${INSTALL_DIR}/orca system install --execute --service-user $ORCA_USER"
+      || warn "daemon install failed — re-run: ${INSTALL_DIR}/orca system install --service-user $ORCA_USER"
   else
     orca_system_install --service-user "$ORCA_USER" \
-      || warn "daemon install failed — re-run: ${INSTALL_DIR}/orca system install --execute --service-user $ORCA_USER"
+      || warn "daemon install failed — re-run: ${INSTALL_DIR}/orca system install --service-user $ORCA_USER"
   fi
   chown -R "$ORCA_USER" "$ORCA_HOME_DIR/.local" "$ORCA_HOME_TARGET" 2>/dev/null \
     || warn "chown to ${ORCA_USER} failed — check service user/group exist"

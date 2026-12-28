@@ -1063,12 +1063,26 @@ pub enum PluginCreateOutput {
     Plan(Box<contract::plan::ExecutionPlan>),
 }
 
+fn mark_invoke_dry_run(args: &mut JsonRpcValue) {
+    if let Some(obj) = args.as_object_mut() {
+        obj.insert(
+            contract::plan::DRY_RUN_FIELD.to_owned(),
+            JsonRpcValue::Bool(true),
+        );
+    }
+}
+
+fn neutralize_plugin_create(args: &mut PluginCreateArgs) {
+    mark_invoke_dry_run(&mut args.args);
+}
+
 #[orca_tool(
     id = "18542d87-6fff-78a8-aab9-af965a7d2699",
     domain = "plugin",
     verb = "create",
     core_planned = false,
     dry_run_aware = true,
+    dry_run_neutralize = neutralize_plugin_create,
     description = "Create a plugin artifact. `action=install` sideloads (`--file`) or catalog-installs (`--name`) a plugin, registering its tools live. `action=invoke` runs a loaded plugin verb by name — the static `remote_ok` core seam that makes any peer's dynamically-loaded plugin verbs reachable over the mesh: call it with `peer: <host>` and the universal peer-dispatch stanza relays it to the peer, which dispatches the named verb through its own loaded-plugin registry. Discover verb names with `plugin.detail`/`plugin.list`. `dryRun` returns an ExecutionPlan for `install` and forwards `dryRun` to the invoked verb."
 )]
 async fn plugin_create(args: PluginCreateArgs, ctx: &ToolCtx) -> Result<PluginCreateOutput> {
@@ -1100,13 +1114,8 @@ async fn plugin_create(args: PluginCreateArgs, ctx: &ToolCtx) -> Result<PluginCr
                 tool,
                 args: args.args,
             };
-            if ctx.dry_run()
-                && let Some(obj) = invoke.args.as_object_mut()
-            {
-                obj.insert(
-                    contract::plan::DRY_RUN_FIELD.to_owned(),
-                    JsonRpcValue::Bool(true),
-                );
+            if ctx.dry_run() {
+                mark_invoke_dry_run(&mut invoke.args);
             }
             Ok(PluginCreateOutput::Invoke(
                 plugin_invoke(invoke, ctx).await?,
@@ -1685,12 +1694,15 @@ fn sideloaded_update_output(
     }
 }
 
+const fn neutralize_plugin_update(_args: &mut PluginUpdateArgs) {}
+
 #[orca_tool(
     id = "70cc8d12-ff1c-7b7d-b877-6ed9ab64c208",
     domain = "plugin",
     verb = "update",
     core_planned = false,
     dry_run_aware = true,
+    dry_run_neutralize = neutralize_plugin_update,
     description = "Update ONE installed plugin to the newest release (or a pinned `--version`). Installs by default; `dryRun` resolves installed→target and reports whether an update is available without touching disk. Peer-dispatchable: call with `peer: <host>` to update the plugin on that host. The install path is the same catalog-fetch `plugin.install` uses."
 )]
 async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUpdateOutput> {

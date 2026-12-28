@@ -1340,7 +1340,7 @@ async fn run_build_outputs(
 }
 
 fn refuse_root() -> anyhow::Result<()> {
-    if rustix::process::geteuid().is_root() {
+    if utils::privileged::is_root() {
         return Err(contract::OrcaError::forbidden(
             "disk cleanup runs as the user who owns the files, never as root",
         )
