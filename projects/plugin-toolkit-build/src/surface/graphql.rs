@@ -891,6 +891,19 @@ mod tests {
             "{rendered}"
         );
 
+        let mut hand = items("pub enum E { A, B }");
+        anchor_module(&mut hand);
+        let Some(syn::Item::Enum(first_enum)) = hand.first() else {
+            panic!("expected an enum");
+        };
+        let hattrs = &first_enum.attrs;
+        let hderives = derive_list(hattrs);
+        assert!(hderives.iter().any(|d| d == "JsonSchema"));
+        assert!(!hderives.iter().any(|d| d == "Serialize"));
+    }
+
+    #[test]
+    fn anchor_module_folds_covered_derives_into_flags() {
         let mut derived = items(
             "#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::plugin_toolkit::serde::Serialize, Copy)]\n#[serde(crate = \"x\")]\npub enum F { A }",
         );
@@ -910,16 +923,6 @@ mod tests {
                     .to_owned()
             ]
         );
-
-        let mut hand = items("pub enum E { A, B }");
-        anchor_module(&mut hand);
-        let Some(syn::Item::Enum(first_enum)) = hand.first() else {
-            panic!("expected an enum");
-        };
-        let hattrs = &first_enum.attrs;
-        let hderives = derive_list(hattrs);
-        assert!(hderives.iter().any(|d| d == "JsonSchema"));
-        assert!(!hderives.iter().any(|d| d == "Serialize"));
     }
 
     fn op(module: &str, marker: &str, is_mutation: bool, vars: Vec<(&str, &str)>) -> Op {
