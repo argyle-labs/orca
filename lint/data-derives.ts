@@ -6,6 +6,23 @@ import { rustCode } from "./comment-lexers.ts";
 import { capture } from "./parse.ts";
 
 const SERDE_TRAITS = new Set(["Serialize", "Deserialize"]);
+const ORCA_STRUCT_TRAITS = new Set([
+  "Serialize",
+  "Deserialize",
+  "JsonSchema",
+  "Clone",
+  "Debug",
+  "Copy",
+  "PartialEq",
+  "Eq",
+  "Hash",
+  "Default",
+  "PartialOrd",
+  "Ord",
+  "Args",
+  "ValueEnum",
+]);
+const ORCA_STRUCT = /^\s*(?:::)?(?:derive\s*::\s*)?orca_struct\b/;
 const RENAMED_IMPORT = /\b(Serialize|Deserialize)\s+as\s+([A-Za-z_]\w*)/g;
 const DERIVE_LIST = /\bderive\s*\(([^()]*)\)/g;
 const TOKEN_MACRO = /\b(?:quote|quote_spanned|parse_quote)\s*!\s*[({[]/g;
@@ -87,13 +104,13 @@ function outerAttributeBlocks(code: string): AttributeBlock[] {
   return blocks;
 }
 
-function derivesSerde(bodies: string[], aliases: Set<string>): boolean {
+function derivesAny(bodies: string[], traits: Set<string>): boolean {
   return bodies.some((body) =>
     [...body.matchAll(DERIVE_LIST)].some((match) =>
       capture(match, 1)
         .split(",")
         .map((path) => path.trim().split("::").pop()?.trim() ?? "")
-        .some((name) => aliases.has(name)),
+        .some((name) => traits.has(name)),
     ),
   );
 }
@@ -102,7 +119,14 @@ export function handWrittenDataDeriveLines(source: string): number[] {
   const code = withoutTokenMacroBodies(rustCode(source));
   const aliases = serdeAliases(code);
   return outerAttributeBlocks(code)
-    .filter((block) => derivesSerde(block.bodies, aliases))
+    .filter((block) =>
+      derivesAny(
+        block.bodies,
+        block.bodies.some((body) => ORCA_STRUCT.test(body))
+          ? new Set([...aliases, ...ORCA_STRUCT_TRAITS])
+          : aliases,
+      ),
+    )
     .map((block) => code.slice(0, block.start).split("\n").length);
 }
 
@@ -117,7 +141,7 @@ function run(paths: string[]): number {
   let found = 0;
   for (const path of files) {
     for (const line of handWrittenDataDeriveLines(readFileSync(path, "utf8"))) {
-      console.error(`${path}:${line}: hand-written Serialize/Deserialize derive; use #[derive::orca_struct]`);
+      console.error(`${path}:${line}: hand-written derive that #[derive::orca_struct] owns; use orca_struct or its flag`);
       found += 1;
     }
   }
