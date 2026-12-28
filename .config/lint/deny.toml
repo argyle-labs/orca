@@ -12,9 +12,6 @@ ignore = [
     { id = "RUSTSEC-2026-0206", reason = "rustybuzz via typst, unmaintained with no known vulnerability; cleared by #1402" },
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser via typst, unmaintained with no known vulnerability; cleared by #1402" },
     { id = "RUSTSEC-2024-0449", reason = "unsafe-libyaml via serde_yaml, unmaintained with no known vulnerability; replaced in #1402" },
-    { id = "RUSTSEC-2026-0371", reason = "zbus_names via zbus, unmaintained with no known vulnerability; cleared by #1402" },
-    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive via zbus, unmaintained with no known vulnerability; cleared by #1402" },
-    { id = "RUSTSEC-2026-0370", reason = "zvariant via zbus, unmaintained with no known vulnerability; cleared by #1402" },
 ]
 
 [bans]
