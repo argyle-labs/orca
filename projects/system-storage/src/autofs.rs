@@ -523,7 +523,9 @@ async fn apply_writes(writes: &[FileWrite], init: AutofsInit) -> PrivilegedResul
                 .push(format!("refused non-allowlisted path: {}", w.path));
             continue;
         }
-        match write_atomic(&w.path, &w.contents, w.mode).await {
+        match utils::atomic::write_mode_async(Path::new(&w.path), w.contents.as_bytes(), w.mode)
+            .await
+        {
             Ok(()) => res.changed.push(w.path.clone()),
             Err(e) => res.errors.push(format!("write {}: {e}", w.path)),
         }
@@ -740,51 +742,6 @@ fn set_mode_tree(path: &str, mode: u32, recursive: bool) -> std::io::Result<usiz
         }
     }
     Ok(changed)
-}
-
-pub(crate) async fn write_atomic(
-    path: &str,
-    contents: &str,
-    mode: Option<u32>,
-) -> std::io::Result<()> {
-    use tokio::io::AsyncWriteExt;
-    let p = Path::new(path);
-    if let Some(dir) = p.parent() {
-        tokio::fs::create_dir_all(dir).await?;
-    }
-    let tmp = format!("{path}.orca.tmp");
-    tokio::fs::remove_file(&tmp).await.ok();
-    let mut open = tokio::fs::OpenOptions::new();
-    open.write(true).create_new(true);
-    if let Some(m) = mode {
-        open.mode(m);
-    }
-    let mut f = open.open(&tmp).await?;
-    let written = async {
-        if let Some(m) = mode {
-            use std::os::unix::fs::PermissionsExt;
-            f.set_permissions(std::fs::Permissions::from_mode(m))
-                .await?;
-        }
-        f.write_all(contents.as_bytes()).await?;
-        f.sync_all().await?;
-        drop(f);
-        tokio::fs::rename(&tmp, path).await
-    }
-    .await;
-    if let Err(e) = written {
-        tokio::fs::remove_file(&tmp).await.ok();
-        return Err(e);
-    }
-    if let Some(dir) = p.parent() {
-        let dir = if dir.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            dir
-        };
-        tokio::fs::File::open(dir).await?.sync_all().await?;
-    }
-    Ok(())
 }
 
 async fn reap_orphan_secret_files(keep: &[String], res: &mut PrivilegedResult) {
@@ -1675,27 +1632,6 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
-    async fn write_atomic_creates_parent_and_leaves_no_tmp() {
-        let tmp = tempfile::tempdir().unwrap();
-        let target = tmp.path().join("deep/nested/auto.orca");
-        let path = target.to_str().unwrap().to_owned();
-        write_atomic(&path, "body\n", None).await.unwrap();
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), "body\n");
-        assert!(!Path::new(&format!("{path}.orca.tmp")).exists());
-    }
-
-    #[tokio::test]
-    async fn write_atomic_overwrites_existing() {
-        let tmp = tempfile::tempdir().unwrap();
-        let target = tmp.path().join("f");
-        std::fs::write(&target, "old").unwrap();
-        write_atomic(target.to_str().unwrap(), "new", None)
-            .await
-            .unwrap();
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
-    }
-
     #[test]
     fn allowlist_accepts_valid_secret_file_rejects_traversal() {
         use plugin_toolkit::storage::secret_file_path;
@@ -1704,41 +1640,6 @@ mod tests {
         assert!(!is_allowed_write("/etc/orca/secret-files/../../shadow"));
         assert!(!is_allowed_write("/etc/orca/secret-files/sub/x.secret"));
         assert!(!is_allowed_write("/etc/shadow"));
-    }
-
-    #[tokio::test]
-    async fn write_atomic_secret_temp_is_never_wider_than_its_mode() {
-        use std::os::unix::fs::PermissionsExt;
-        let tmp = tempfile::tempdir().unwrap();
-        let target = tmp.path().join("mnt_media.secret");
-        let path = target.to_str().unwrap();
-        std::fs::write(format!("{path}.orca.tmp"), "stale").unwrap();
-        std::fs::set_permissions(
-            format!("{path}.orca.tmp"),
-            std::fs::Permissions::from_mode(0o666),
-        )
-        .unwrap();
-        write_atomic(path, "password=p\n", Some(0o600))
-            .await
-            .unwrap();
-        let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), "password=p\n");
-        assert!(!Path::new(&format!("{path}.orca.tmp")).exists());
-    }
-
-    #[tokio::test]
-    async fn write_atomic_enforces_0600_on_secret_file() {
-        use std::os::unix::fs::PermissionsExt;
-        let tmp = tempfile::tempdir().unwrap();
-        let target = tmp.path().join("mnt_media.secret");
-        let path = target.to_str().unwrap();
-        write_atomic(path, "username=svc\npassword=p\n", Some(0o600))
-            .await
-            .unwrap();
-        let mode = std::fs::metadata(&target).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600, "secret-file must be 0600");
-        assert!(!Path::new(&format!("{path}.orca.tmp")).exists());
     }
 
     #[tokio::test]

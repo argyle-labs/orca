@@ -1,6 +1,5 @@
 use std::collections::HashSet;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -44,7 +43,6 @@ impl PruneReport {
 const MANIFEST: &str = "manifest.json";
 const PAYLOAD: &str = "payload";
 const RESERVED_PREFIX: &str = ".orca-";
-const MANIFEST_TMP: &str = ".orca-manifest.json.tmp";
 const VERIFICATION: &str = ".orca-verification.json";
 const LOCK_TIMEOUT: Duration = Duration::from_mins(10);
 const LOCK_POLL: Duration = Duration::from_millis(250);
@@ -508,7 +506,7 @@ impl BackupSlot {
             writer: Some(self.writer),
         };
         let json = serde_json::to_string_pretty(&rec).context("serialize backup manifest")?;
-        write_atomic(&self.dir, &json)?;
+        utils::atomic::write_mode(&self.dir.join(MANIFEST), json.as_bytes(), 0o644)?;
         rec.path = self.payload.to_string_lossy().into_owned();
         Ok(rec)
     }
@@ -520,23 +518,6 @@ impl BackupSlot {
         }
         Ok(())
     }
-}
-
-fn write_atomic(dir: &Path, json: &str) -> Result<()> {
-    let tmp = dir.join(MANIFEST_TMP);
-    let manifest = dir.join(MANIFEST);
-    let mut f =
-        fs::File::create(&tmp).with_context(|| format!("create manifest {}", tmp.display()))?;
-    f.write_all(json.as_bytes())
-        .and_then(|()| f.sync_all())
-        .with_context(|| format!("write manifest {}", tmp.display()))?;
-    drop(f);
-    fs::rename(&tmp, &manifest)
-        .with_context(|| format!("commit manifest {}", manifest.display()))?;
-    if let Ok(d) = fs::File::open(dir) {
-        drop(d.sync_all());
-    }
-    Ok(())
 }
 
 fn retained(records: &[&BackupRecord], retention: &Retention) -> HashSet<usize> {
@@ -986,7 +967,11 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(dir.join(MANIFEST)).unwrap()).unwrap();
         assert_eq!(on_disk.path, PAYLOAD, "the manifest stores a relative path");
         assert!(
-            !dir.join(MANIFEST_TMP).exists(),
+            fs::read_dir(&dir).unwrap().all(|e| !e
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with('.')),
             "no temp file is left behind"
         );
         let writer = rec.writer.expect("writer stamped");

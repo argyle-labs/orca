@@ -11,7 +11,7 @@ static LOCAL: LazyLock<LocalLocks> = LazyLock::new(Default::default);
 pub struct RotationGuard {
     keys: Vec<String>,
     local: Vec<tokio::sync::OwnedMutexGuard<()>>,
-    _files: Vec<std::fs::File>,
+    _files: Vec<utils::fs::FileLock>,
 }
 
 impl Drop for RotationGuard {
@@ -54,17 +54,6 @@ fn lock_path(key: &str) -> Option<std::path::PathBuf> {
     })
 }
 
-fn open_lock_file(path: &std::path::Path) -> Result<std::fs::File> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    Ok(std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(path)?)
-}
-
 pub async fn lock_rotation(account_id: &str, secret_ref: &str) -> Result<RotationGuard> {
     let keys = keys(account_id, secret_ref);
     let mut local = Vec::with_capacity(keys.len());
@@ -73,13 +62,9 @@ pub async fn lock_rotation(account_id: &str, secret_ref: &str) -> Result<Rotatio
         local.push(local_lock(key).lock_owned().await);
         if let Some(path) = lock_path(key) {
             files.push(
-                tokio::task::spawn_blocking(move || -> Result<std::fs::File> {
-                    let file = open_lock_file(&path)?;
-                    file.lock()?;
-                    Ok(file)
-                })
-                .await
-                .map_err(|e| anyhow!("rotation lock task failed: {e}"))??,
+                tokio::task::spawn_blocking(move || utils::fs::FileLock::acquire(&path))
+                    .await
+                    .map_err(|e| anyhow!("rotation lock task failed: {e}"))??,
             );
         }
     }
@@ -100,10 +85,9 @@ pub fn try_lock_rotation(account_id: &str, secret_ref: &str) -> Result<RotationG
         };
         local.push(guard);
         if let Some(path) = lock_path(key) {
-            let file = open_lock_file(&path)?;
-            if file.try_lock().is_err() {
+            let Some(file) = utils::fs::FileLock::try_acquire(&path)? else {
                 bail!("a rotation of this account is in progress in another orca process");
-            }
+            };
             files.push(file);
         }
     }

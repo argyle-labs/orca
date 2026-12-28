@@ -347,11 +347,6 @@ pub fn verified_binary(
     Ok(bytes)
 }
 
-#[must_use]
-pub fn is_root() -> bool {
-    rustix::process::geteuid().is_root()
-}
-
 #[derive(Debug, Clone, Copy)]
 pub enum Signing<'a> {
     Required(&'a [&'a str]),

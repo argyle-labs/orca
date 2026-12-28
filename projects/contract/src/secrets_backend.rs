@@ -201,6 +201,15 @@ pub async fn registered_schemes() -> Vec<(String, String)> {
     out
 }
 
+pub async fn secret_ref_schemes() -> scrub::SchemeSet {
+    scrub::SchemeSet::new(
+        registered_schemes()
+            .await
+            .into_iter()
+            .map(|(scheme, _)| scheme),
+    )
+}
+
 pub async fn find_by_scheme(scheme: &str) -> Result<Arc<dyn SecretsBackend>> {
     validate_scheme(scheme)?;
     for provider in providers() {

@@ -86,26 +86,9 @@ pub fn install_status_report(env: &contract::config::OrcaEnv) -> Result<InstallS
     })
 }
 
-fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars();
-    while let Some(c) = chars.next() {
-        if c == '\u{1b}' {
-            for c in chars.by_ref() {
-                if c.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
 fn mcp_list_has_entry(stdout: &str, name: &str) -> bool {
     stdout.lines().any(|line| {
-        let line = strip_ansi(line);
+        let line = utils::text::strip_ansi(line);
         matches!(line.split_once(':'), Some((entry, _)) if entry.trim() == name)
     })
 }
