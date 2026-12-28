@@ -92,7 +92,7 @@ fn layers_for(
         let Some(raw) = stored.get(&token) else {
             continue;
         };
-        match serde_json::from_str(raw) {
+        match wire::stored::decode(CONFIG_NOUN, raw) {
             Ok(cfg) => layers.push((token, cfg)),
             Err(e) => {
                 tracing::warn!(error = %e, "power policy layer {token} skipped");
@@ -227,6 +227,15 @@ mod tests {
             ["fleet", "class:workstation", &format!("member:{member}")]
         );
         assert_eq!(merge_layers(&layers), secs(1800));
+    }
+
+    #[test]
+    fn a_stored_layer_with_a_removed_field_still_applies() {
+        let member = "0190a000-0000-7000-8000-000000000009";
+        let rows = stored(&[("fleet", r#"{"sleepAfterIdleSecs":60,"retiredKnob":1}"#)]);
+        let (layers, ignored) = layers_for(&rows, member, &[]);
+        assert!(ignored.is_empty(), "{ignored:?}");
+        assert_eq!(merge_layers(&layers), secs(60));
     }
 
     #[test]
