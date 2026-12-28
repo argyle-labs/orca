@@ -30,6 +30,7 @@ scrub = { workspace = true }
 croner = { workspace = true }
 chrono = { workspace = true }
 files = { workspace = true }
+wire = { workspace = true }
 db = { workspace = true, default-features = true }
 hosts = { workspace = true }
 identities = { workspace = true }

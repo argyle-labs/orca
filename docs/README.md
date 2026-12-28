@@ -34,6 +34,7 @@ doesn't exist. How docs are written: [`DOCUMENTATION-GUIDELINES.md`](DOCUMENTATI
 - [`auth.md`](auth.md) — sessions, API tokens, native client sign-in.
 - [`quick-view.md`](quick-view.md) — the compact panel thin clients render.
 - [`disk-guard.md`](disk-guard.md) — the low-disk monitor and the `disk.cleanup` plan.
+- [`host-reclaim.md`](host-reclaim.md) — reclaiming engine disk: inventory, policy, plan, apply and monitor.
 - [`mesh.md`](mesh.md) — the mesh: mutual-trust group of orca systems.
 - [`BACKUP-SUBSYSTEM.md`](BACKUP-SUBSYSTEM.md) — the as-built backup subsystem (living doc).
 - [`storage-seam.md`](storage-seam.md) — the provider-neutral share, replication and backup-safety seam.

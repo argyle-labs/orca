@@ -1,11 +1,10 @@
-use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use contract::plan::{ExecutionPlan, PlannedChange};
 use derive_tool::orca_tool;
 use system::host::DiskTone;
-use system::policy_scope::{Scope, ScopeWrite, member_classes, trusted_by_name, writer_is_admin};
+use system::policy_scope::ScopeWrite;
 
 use crate::storage_quota::{
     self, ClassBudget, EvictionOutcome, PathClass, QuotaConfig, StorageQuotaEnforceOutput,
@@ -329,40 +328,9 @@ impl DiskGuardConfig {
     }
 }
 
-fn scope_preference(local: &str, classes: &[String]) -> Vec<String> {
-    std::iter::once(Scope::Member(local.to_owned()).token())
-        .chain(classes.iter().map(|c| Scope::Class(c.clone()).token()))
-        .chain(std::iter::once(Scope::Fleet.token()))
-        .collect()
-}
-
-fn pick(by_name: &HashMap<String, String>, preference: &[String]) -> DiskGuardConfig {
-    preference
-        .iter()
-        .find_map(|name| by_name.get(name))
-        .and_then(|json| {
-            wire::stored::decode(CONFIG_NOUN, json)
-                .map_err(|e| tracing::warn!("disk.guard config row is unreadable: {e}"))
-                .ok()
-        })
-        .unwrap_or_default()
-}
-
 #[must_use]
 pub fn load() -> DiskGuardConfig {
-    let local = system::host_identity::machine_id().to_owned();
-    let classes = member_classes(files::ops::orca_home().as_deref());
-    let stored = db::pool::with_pooled_or_open(|conn| {
-        let rows = db::config_store::list(conn, Some(CONFIG_NOUN), None)?;
-        Ok(trusted_by_name(rows, &local, |w| writer_is_admin(conn, w)).0)
-    });
-    match stored {
-        Ok(by_name) => pick(&by_name, &scope_preference(&local, &classes)),
-        Err(e) => {
-            tracing::warn!("disk.guard config read failed, using defaults: {e:#}");
-            DiskGuardConfig::default()
-        }
-    }
+    system::policy_scope::load_most_specific(CONFIG_NOUN)
 }
 
 fn check_ci_root(root: &Path, home: Option<&Path>) -> Result<(), &'static str> {
@@ -1568,29 +1536,6 @@ mod tests {
         assert_eq!(t.tone(tb, 40 * GIB), DiskTone::Critical);
         assert_eq!(t.tone(100 * GIB, 25 * GIB), DiskTone::Warn);
         assert_eq!(t.tone(100 * GIB, 9 * GIB), DiskTone::Critical);
-    }
-
-    #[test]
-    fn the_member_row_wins_over_class_and_fleet() {
-        let pref = scope_preference("m1", &["ci-runner".to_owned()]);
-        assert_eq!(pref, ["member:m1", "class:ci-runner", "fleet"]);
-        let mut rows = HashMap::new();
-        rows.insert("fleet".to_owned(), r#"{"idleDays":30}"#.to_owned());
-        rows.insert("class:ci-runner".to_owned(), r#"{"idleDays":3}"#.to_owned());
-        assert_eq!(pick(&rows, &pref).idle_days, Some(3));
-        rows.insert("member:m1".to_owned(), r#"{"idleDays":1}"#.to_owned());
-        assert_eq!(pick(&rows, &pref).idle_days, Some(1));
-    }
-
-    #[test]
-    fn a_stored_row_with_a_removed_field_still_applies() {
-        let pref = scope_preference("m1", &[]);
-        let mut rows = HashMap::new();
-        rows.insert(
-            "member:m1".to_owned(),
-            r#"{"idleDays":4,"retiredKnob":true}"#.to_owned(),
-        );
-        assert_eq!(pick(&rows, &pref).idle_days, Some(4));
     }
 
     #[test]

@@ -861,6 +861,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     system_ops::config_parse_diagnostics::register(&env);
     system_ops::capacity_diagnostics::register();
     system_storage::mount_diagnostics::register();
+    system_storage::reclaim::monitor::register();
     system_ops::dns_diagnostics::register(&env);
     system_storage::share_permissions::register_builtin();
     notifications::smtp::register_from_settings();

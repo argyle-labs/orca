@@ -11,6 +11,7 @@ pub mod mount_exec;
 pub mod mount_guard;
 pub mod mount_managers;
 pub mod mounts;
+pub mod reclaim;
 pub mod replication;
 pub mod share_permissions;
 #[cfg(test)]

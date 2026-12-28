@@ -16,6 +16,7 @@ dispatch = { workspace = true, default-features = true, features = ["core"] }
 contract = { workspace = true }
 derive = { workspace = true }
 derive-tool = { workspace = true }
+tool-registry = { workspace = true }
 inventory = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -32,6 +33,7 @@ containers = { workspace = true }
 container-runtime = { workspace = true }
 uuid = { workspace = true }
 anyhow = { workspace = true }
+num-traits = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync", "time", "fs", "io-util", "process"] }
 tracing = { workspace = true }

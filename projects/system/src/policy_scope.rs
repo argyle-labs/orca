@@ -147,3 +147,76 @@ pub fn scope_write_check(scope: &Scope, local: &str) -> anyhow::Result<Option<St
         ))),
     }
 }
+
+fn scope_preference(local: &str, classes: &[String]) -> Vec<String> {
+    std::iter::once(Scope::Member(local.to_owned()).token())
+        .chain(classes.iter().map(|c| Scope::Class(c.clone()).token()))
+        .chain(std::iter::once(Scope::Fleet.token()))
+        .collect()
+}
+
+fn pick<T: serde::de::DeserializeOwned + Default>(
+    noun: &str,
+    by_name: &HashMap<String, String>,
+    preference: &[String],
+) -> T {
+    preference
+        .iter()
+        .find_map(|name| by_name.get(name))
+        .and_then(|json| {
+            wire::stored::decode(noun, json)
+                .map_err(|e| tracing::warn!("{noun} config row is unreadable: {e}"))
+                .ok()
+        })
+        .unwrap_or_default()
+}
+
+#[must_use]
+pub fn load_most_specific<T: serde::de::DeserializeOwned + Default>(noun: &str) -> T {
+    let local = crate::host_identity::machine_id().to_owned();
+    let classes = member_classes(files::ops::orca_home().as_deref());
+    let stored = db::pool::with_pooled_or_open(|conn| {
+        let rows = db::config_store::list(conn, Some(noun), None)?;
+        Ok(trusted_by_name(rows, &local, |w| writer_is_admin(conn, w)).0)
+    });
+    match stored {
+        Ok(by_name) => pick(noun, &by_name, &scope_preference(&local, &classes)),
+        Err(e) => {
+            tracing::warn!("{noun} config read failed, using defaults: {e:#}");
+            T::default()
+        }
+    }
+}
+
+#[cfg(test)]
+mod most_specific_tests {
+    use super::*;
+
+    #[derive::orca_struct(eq, default)]
+    struct Knob {
+        idle_days: Option<u64>,
+    }
+
+    #[test]
+    fn the_member_row_wins_over_class_and_fleet() {
+        let pref = scope_preference("m1", &["ci-runner".to_owned()]);
+        assert_eq!(pref, ["member:m1", "class:ci-runner", "fleet"]);
+        let mut rows = HashMap::new();
+        rows.insert("fleet".to_owned(), r#"{"idleDays":30}"#.to_owned());
+        rows.insert("class:ci-runner".to_owned(), r#"{"idleDays":3}"#.to_owned());
+        assert_eq!(pick::<Knob>("t", &rows, &pref).idle_days, Some(3));
+        rows.insert("member:m1".to_owned(), r#"{"idleDays":1}"#.to_owned());
+        assert_eq!(pick::<Knob>("t", &rows, &pref).idle_days, Some(1));
+    }
+
+    #[test]
+    fn a_stored_row_with_a_removed_field_still_applies() {
+        let pref = scope_preference("m1", &[]);
+        let mut rows = HashMap::new();
+        rows.insert(
+            "member:m1".to_owned(),
+            r#"{"idleDays":4,"retiredKnob":true}"#.to_owned(),
+        );
+        assert_eq!(pick::<Knob>("t", &rows, &pref).idle_days, Some(4));
+    }
+}

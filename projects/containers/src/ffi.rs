@@ -6,11 +6,10 @@
 use std::sync::Arc;
 
 use container_runtime::{
-    AdapterError, CAP_BUILD_CACHE_PRUNE, CAP_CONTAINER_RECREATE, CAP_DANGLING_IMAGE_PRUNE,
-    CAP_ENGINE_LOG_POLICY, CAP_WEDGE_RECOVER, Container, ContainerExecOutput, ContainerLogFile,
-    EngineLogPolicy, EngineLogPolicyChange, EngineLogPolicySetArg, ExecArg, HostObservation, IdArg,
-    ListFilter, Liveness, LogTail, LogsArg, PruneBuildCacheArg, PruneDanglingImagesArg,
-    PruneReport, RuntimeAdapter, RuntimeKind, WedgeRecoverer,
+    AdapterError, CAP_CONTAINER_RECREATE, CAP_ENGINE_LOG_POLICY, CAP_WEDGE_RECOVER, Container,
+    ContainerExecOutput, ContainerLogFile, EngineLogPolicy, EngineLogPolicyChange,
+    EngineLogPolicySetArg, ExecArg, HostObservation, IdArg, ListFilter, Liveness, LogTail, LogsArg,
+    RuntimeAdapter, RuntimeKind, WedgeRecoverer,
 };
 use derive::orca_async;
 use serde::Serialize;
@@ -76,8 +75,6 @@ fn changes_containers(op: &str) -> bool {
             | "restart"
             | "exec"
             | "attempt_unwedge"
-            | "prune_build_cache"
-            | "prune_dangling_images"
             | "set_engine_log_policy"
             | "recreate"
     )
@@ -135,44 +132,6 @@ impl RuntimeAdapter for ContainerRuntimeProxy {
             },
         )
         .await
-    }
-
-    fn supports_build_cache_prune(&self) -> bool {
-        self.advertises(CAP_BUILD_CACHE_PRUNE)
-    }
-
-    async fn prune_build_cache(
-        &self,
-        keep_bytes: u64,
-        dry_run: bool,
-    ) -> Result<PruneReport, AdapterError> {
-        if !self.supports_build_cache_prune() {
-            return Err(AdapterError::Refused(
-                "build-cache prune not supported by this runtime adapter".into(),
-            ));
-        }
-        self.call(
-            "prune_build_cache",
-            PruneBuildCacheArg {
-                keep_bytes,
-                dry_run,
-            },
-        )
-        .await
-    }
-
-    fn supports_dangling_image_prune(&self) -> bool {
-        self.advertises(CAP_DANGLING_IMAGE_PRUNE)
-    }
-
-    async fn prune_dangling_images(&self, dry_run: bool) -> Result<PruneReport, AdapterError> {
-        if !self.supports_dangling_image_prune() {
-            return Err(AdapterError::Refused(
-                "dangling-image prune not supported by this runtime adapter".into(),
-            ));
-        }
-        self.call("prune_dangling_images", PruneDanglingImagesArg { dry_run })
-            .await
     }
 
     async fn observe(&self, container: &Container) -> HostObservation {
@@ -278,12 +237,7 @@ mod tests {
         for op in ["start", "stop", "restart", "exec", "attempt_unwedge"] {
             assert!(changes_containers(op), "{op}");
         }
-        for op in [
-            "prune_build_cache",
-            "prune_dangling_images",
-            "set_engine_log_policy",
-            "recreate",
-        ] {
+        for op in ["set_engine_log_policy", "recreate"] {
             assert!(changes_containers(op), "{op}");
         }
         for op in ["list", "inspect", "logs", "observe", "probe_liveness"] {

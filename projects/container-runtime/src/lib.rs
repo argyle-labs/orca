@@ -282,17 +282,6 @@ pub struct ContainerExecOutput {
 #[derive::orca_struct(
     eq,
     default,
-    description = "Result of [`RuntimeAdapter::prune_build_cache`] and [`RuntimeAdapter::prune_dangling_images`]: bytes reclaimed (or that would be, on a dry run) and the runtime-native ids of the entries removed or planned."
-)]
-pub struct PruneReport {
-    pub reclaimed_bytes: u64,
-    pub items: Vec<String>,
-}
-
-#[derive::snake_aliases]
-#[derive::orca_struct(
-    eq,
-    default,
     description = "The engine-wide default for container logs: whether new containers get a size-bounded log."
 )]
 pub struct EngineLogPolicy {
@@ -370,30 +359,6 @@ pub trait RuntimeAdapter: Send + Sync {
     ) -> Result<ContainerExecOutput, AdapterError> {
         Err(AdapterError::Refused(
             "exec not supported by this runtime adapter".into(),
-        ))
-    }
-
-    fn supports_build_cache_prune(&self) -> bool {
-        false
-    }
-
-    async fn prune_build_cache(
-        &self,
-        _keep_bytes: u64,
-        _dry_run: bool,
-    ) -> Result<PruneReport, AdapterError> {
-        Err(AdapterError::Refused(
-            "build-cache prune not supported by this runtime adapter".into(),
-        ))
-    }
-
-    fn supports_dangling_image_prune(&self) -> bool {
-        false
-    }
-
-    async fn prune_dangling_images(&self, _dry_run: bool) -> Result<PruneReport, AdapterError> {
-        Err(AdapterError::Refused(
-            "dangling-image prune not supported by this runtime adapter".into(),
         ))
     }
 
@@ -521,10 +486,6 @@ pub struct HostObservation {
 
 pub const CAP_WEDGE_RECOVER: &str = "wedge_recover";
 
-pub const CAP_BUILD_CACHE_PRUNE: &str = "build_cache_prune";
-
-pub const CAP_DANGLING_IMAGE_PRUNE: &str = "dangling_image_prune";
-
 pub const CAP_ENGINE_LOG_POLICY: &str = "engine_log_policy";
 
 pub const CAP_CONTAINER_RECREATE: &str = "container_recreate";
@@ -547,17 +508,6 @@ pub struct ExecArg {
     pub stdin: Option<String>,
 }
 
-#[derive::orca_struct(no_schema, copy, verbatim)]
-pub struct PruneBuildCacheArg {
-    pub keep_bytes: u64,
-    pub dry_run: bool,
-}
-
-#[derive::orca_struct(no_schema, copy, verbatim)]
-pub struct PruneDanglingImagesArg {
-    pub dry_run: bool,
-}
-
 pub async fn dispatch_op(
     adapter: &dyn RuntimeAdapter,
     op: &str,
@@ -576,14 +526,6 @@ pub async fn dispatch_op(
         "exec" => {
             let a: ExecArg = decode(op, args)?;
             respond(adapter.exec(&a.id, &a.cmd, a.stdin).await)
-        }
-        "prune_build_cache" => {
-            let a: PruneBuildCacheArg = decode(op, args)?;
-            respond(adapter.prune_build_cache(a.keep_bytes, a.dry_run).await)
-        }
-        "prune_dangling_images" => {
-            let a: PruneDanglingImagesArg = decode(op, args)?;
-            respond(adapter.prune_dangling_images(a.dry_run).await)
         }
         "engine_log_policy" => respond(adapter.engine_log_policy().await),
         "set_engine_log_policy" => {
