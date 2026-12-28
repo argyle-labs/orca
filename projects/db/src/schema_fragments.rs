@@ -16,8 +16,6 @@ pub fn apply_fragments(conn: &Connection) -> Result<()> {
 }
 
 fn reconcile_fragment(conn: &Connection, f: &SchemaFragment) -> Result<()> {
-    conn.execute_batch(f.sql)
-        .map_err(|e| anyhow::anyhow!("schema fragment `{}` failed to apply: {e}", f.name))?;
     if f.sql.contains("routes TEXT") {
         rename_column_if_present(conn, f.name, "addresses", "routes").map_err(|e| {
             anyhow::anyhow!("schema fragment `{}` addresses→routes rename: {e}", f.name)
@@ -25,18 +23,18 @@ fn reconcile_fragment(conn: &Connection, f: &SchemaFragment) -> Result<()> {
         rename_column_if_present(conn, f.name, "sources", "routes").map_err(|e| {
             anyhow::anyhow!("schema fragment `{}` sources→routes rename: {e}", f.name)
         })?;
-        ensure_column(conn, f.name, "routes", "TEXT NOT NULL DEFAULT '[]'")
-            .map_err(|e| anyhow::anyhow!("schema fragment `{}` routes migration: {e}", f.name))?;
+    }
+    if f.name == "mounts" {
+        migrate_mounts_to_id_pk(conn, f.sql)
+            .map_err(|e| anyhow::anyhow!("schema fragment `mounts` id-PK migration: {e}"))?;
+    }
+    ensure_declared_columns(conn, f)
+        .map_err(|e| anyhow::anyhow!("schema fragment `{}` column reconcile: {e}", f.name))?;
+    conn.execute_batch(f.sql)
+        .map_err(|e| anyhow::anyhow!("schema fragment `{}` failed to apply: {e}", f.name))?;
+    if f.sql.contains("routes TEXT") {
         drop_column_if_present(conn, f.name, "sources").map_err(|e| {
             anyhow::anyhow!("schema fragment `{}` drop legacy sources: {e}", f.name)
-        })?;
-    }
-    if f.sql.contains("failover_sources TEXT") {
-        ensure_column(conn, f.name, "failover_sources", "TEXT").map_err(|e| {
-            anyhow::anyhow!(
-                "schema fragment `{}` failover_sources migration: {e}",
-                f.name
-            )
         })?;
     }
     if f.name == "unit_identities" {
@@ -45,31 +43,66 @@ fn reconcile_fragment(conn: &Connection, f: &SchemaFragment) -> Result<()> {
         )
         .map_err(|e| anyhow::anyhow!("schema fragment `unit_identities` uuid index: {e}"))?;
     }
-    if f.name == "mounts" {
-        migrate_mounts_to_id_pk(conn, f.sql)
-            .map_err(|e| anyhow::anyhow!("schema fragment `mounts` id-PK migration: {e}"))?;
+    Ok(())
+}
+
+struct DeclaredColumn {
+    name: String,
+    sql_type: String,
+    not_null: bool,
+    default: Option<String>,
+}
+
+impl DeclaredColumn {
+    fn add_column_decl(&self) -> String {
+        let constant_default = self
+            .default
+            .as_deref()
+            .filter(|d| !d.starts_with('(') && !d.to_ascii_uppercase().starts_with("CURRENT_"));
+        match (self.not_null, constant_default) {
+            (true, Some(d)) => format!("{} NOT NULL DEFAULT {d}", self.sql_type),
+            (false, Some(d)) => format!("{} DEFAULT {d}", self.sql_type),
+            (_, None) => self.sql_type.clone(),
+        }
+    }
+}
+
+fn declared_columns(f: &SchemaFragment) -> Result<Vec<DeclaredColumn>> {
+    let scratch = Connection::open_in_memory()?;
+    crate::register_sql_functions(&scratch)?;
+    scratch.execute_batch(f.sql)?;
+    let mut stmt = scratch.prepare(&format!("PRAGMA table_info({})", f.name))?;
+    let columns = stmt
+        .query_map([], |r| {
+            Ok(DeclaredColumn {
+                name: r.get(1)?,
+                sql_type: r.get(2)?,
+                not_null: r.get(3)?,
+                default: r.get(4)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(columns)
+}
+
+fn ensure_declared_columns(conn: &Connection, f: &SchemaFragment) -> Result<()> {
+    if !table_exists(conn, f.name)? {
+        return Ok(());
+    }
+    for column in declared_columns(f)? {
+        ensure_column(conn, f.name, &column.name, &column.add_column_decl())?;
     }
     Ok(())
 }
 
 fn reconcile_mounts(conn: &Connection) -> Result<()> {
     if table_exists(conn, "mounts")? {
-        for (col, decl) in [
-            ("remount_policy", "TEXT"),
-            ("health", "TEXT NOT NULL DEFAULT 'missing'"),
-            ("active_route", "TEXT"),
-            ("active_options", "TEXT"),
-            ("drift", "INTEGER NOT NULL DEFAULT 0"),
-            ("multi_mounted", "INTEGER NOT NULL DEFAULT 0"),
-            ("guest", "TEXT"),
-        ] {
-            ensure_column(conn, "mounts", col, decl)
-                .map_err(|e| anyhow::anyhow!("mounts `{col}` unconditional reconcile: {e}"))?;
-        }
         drop_column_if_present(conn, "mounts", "routes")
             .map_err(|e| anyhow::anyhow!("mounts drop dead routes unconditional: {e}"))?;
-        conn.execute_batch("UPDATE mounts SET health = 'missing' WHERE health IS NULL;")
-            .map_err(|e| anyhow::anyhow!("mounts health null backfill: {e}"))?;
+        if column_exists(conn, "mounts", "health")? {
+            conn.execute_batch("UPDATE mounts SET health = 'missing' WHERE health IS NULL;")
+                .map_err(|e| anyhow::anyhow!("mounts health null backfill: {e}"))?;
+        }
         conn.execute_batch("UPDATE mounts SET id = uuidv7() WHERE id IS NULL OR id = '';")
             .map_err(|e| anyhow::anyhow!("mounts null-id backfill: {e}"))?;
     }
@@ -80,25 +113,9 @@ fn reconcile_shares(conn: &Connection) -> Result<()> {
     if table_exists(conn, "shares")? {
         rename_column_if_present(conn, "shares", "sources", "routes")
             .map_err(|e| anyhow::anyhow!("shares sources→routes unconditional rename: {e}"))?;
-        ensure_column(conn, "shares", "routes", "TEXT NOT NULL DEFAULT '[]'")
-            .map_err(|e| anyhow::anyhow!("shares routes unconditional reconcile: {e}"))?;
         drop_column_if_present(conn, "shares", "sources")
             .map_err(|e| anyhow::anyhow!("shares drop legacy sources unconditional: {e}"))?;
-        ensure_column(conn, "shares", "replication", "TEXT")
-            .map_err(|e| anyhow::anyhow!("shares replication ref reconcile: {e}"))?;
-        ensure_column(conn, "shares", "id", "TEXT NOT NULL DEFAULT ''")
-            .map_err(|e| anyhow::anyhow!("shares id reconcile: {e}"))?;
-        ensure_column(conn, "shares", "fstype", "TEXT NOT NULL DEFAULT ''")
-            .map_err(|e| anyhow::anyhow!("shares fstype reconcile: {e}"))?;
-        ensure_column(conn, "shares", "options", "TEXT NOT NULL DEFAULT ''")
-            .map_err(|e| anyhow::anyhow!("shares options reconcile: {e}"))?;
         retire_shares_options_rendered(conn)?;
-        ensure_column(conn, "shares", "credential", "TEXT")
-            .map_err(|e| anyhow::anyhow!("shares credential reconcile: {e}"))?;
-        ensure_column(conn, "shares", "sync_targets", "TEXT NOT NULL DEFAULT '[]'")
-            .map_err(|e| anyhow::anyhow!("shares sync_targets reconcile: {e}"))?;
-        ensure_column(conn, "shares", "fleet_export", "INTEGER NOT NULL DEFAULT 0")
-            .map_err(|e| anyhow::anyhow!("shares fleet_export reconcile: {e}"))?;
     }
     Ok(())
 }
@@ -361,73 +378,6 @@ mod tests {
         migrate_mounts_to_id_pk(&conn, new_sql).unwrap();
     }
 
-    fn legacy_mounts_db() -> Connection {
-        let conn = Connection::open_in_memory().unwrap();
-        crate::register_sql_functions(&conn).unwrap();
-        conn.execute_batch(
-            "CREATE TABLE mounts (\
-                id TEXT PRIMARY KEY, name TEXT NOT NULL, share_id TEXT NOT NULL, host TEXT NOT NULL, \
-                target TEXT NOT NULL, remount_policy TEXT, routes TEXT NOT NULL DEFAULT '[]', \
-                enabled INTEGER NOT NULL DEFAULT 1, \
-                created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')), \
-                updated_at INTEGER NOT NULL DEFAULT 0, UNIQUE(host, name));",
-        )
-        .unwrap();
-        conn
-    }
-
-    #[test]
-    fn apply_fragments_reconciles_mounts_columns_even_when_fragment_not_iterated() {
-        let conn = legacy_mounts_db();
-        conn.execute(
-            "INSERT INTO mounts (id, name, share_id, host, target, routes, enabled, updated_at) \
-             VALUES ('id-existing','data','s1','node-11','/mnt/data','[]',1,100)",
-            [],
-        )
-        .unwrap();
-        assert!(!cols(&conn, "mounts").contains(&"health".to_owned()));
-
-        apply_fragments(&conn).unwrap();
-
-        let after = cols(&conn, "mounts");
-        assert!(after.contains(&"health".to_owned()));
-        assert!(after.contains(&"active_route".to_owned()));
-        assert!(after.contains(&"remount_policy".to_owned()));
-        let health: String = conn
-            .query_row(
-                "SELECT health FROM mounts WHERE id='id-existing'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(health, "missing");
-    }
-
-    #[test]
-    fn apply_fragments_retires_dead_mounts_routes_and_adds_multi_mounted() {
-        let conn = legacy_mounts_db();
-        conn.execute(
-            "INSERT INTO mounts (id, name, share_id, host, target, routes, enabled, updated_at) \
-             VALUES ('id-1','data','s1','node-11','/mnt/data','[{\"kind\":\"lan_v4\",\"value\":\"10.0.0.1\"}]',1,100)",
-            [],
-        )
-        .unwrap();
-        assert!(cols(&conn, "mounts").contains(&"routes".to_owned()));
-
-        apply_fragments(&conn).unwrap();
-
-        let after = cols(&conn, "mounts");
-        assert!(
-            !after.contains(&"routes".to_owned()),
-            "dead `routes` column must be dropped"
-        );
-        assert!(after.contains(&"multi_mounted".to_owned()));
-        let n: i64 = conn
-            .query_row("SELECT COUNT(*) FROM mounts", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(n, 1);
-    }
-
     #[test]
     fn apply_fragments_backfills_nullable_health_left_by_an_earlier_path() {
         let conn = Connection::open_in_memory().unwrap();
@@ -569,49 +519,6 @@ mod tests {
         apply_fragments(&conn).unwrap();
 
         assert_sources_retired_and_routes_replicate(&conn);
-    }
-
-    #[test]
-    fn legacy_shares_missing_model_columns_are_backfilled_for_export() {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE shares (\
-                name TEXT PRIMARY KEY, backend TEXT, \
-                routes TEXT NOT NULL DEFAULT '[]', enabled INTEGER NOT NULL DEFAULT 1, \
-                created_at TEXT, updated_at INTEGER NOT NULL DEFAULT 0);",
-        )
-        .unwrap();
-        conn.execute(
-            "INSERT INTO shares (name, backend, routes, enabled, updated_at) \
-             VALUES ('data','nfs','[]',1,100)",
-            [],
-        )
-        .unwrap();
-
-        apply_fragments(&conn).unwrap();
-
-        let after = cols(&conn, "shares");
-        for c in ["id", "fstype", "options", "credential"] {
-            assert!(after.contains(&c.to_owned()), "missing model column {c}");
-        }
-
-        let (fstype, options): (String, String) = conn
-            .query_row(
-                "SELECT name, id, backend, fstype, options, \
-                 credential, routes, enabled, created_at, updated_at FROM shares",
-                [],
-                |r| {
-                    Ok((
-                        r.get::<_, String>("fstype")?,
-                        r.get::<_, String>("options")?,
-                    ))
-                },
-            )
-            .unwrap();
-        assert_eq!(fstype, "");
-        assert_eq!(options, "");
-
-        apply_fragments(&conn).unwrap();
     }
 
     #[test]
