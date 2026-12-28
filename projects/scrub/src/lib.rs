@@ -3,6 +3,12 @@ use std::fmt::Write as _;
 
 pub const REDACTED: &str = "***";
 
+pub mod secret_refs;
+pub mod url;
+
+pub use secret_refs::{SchemeSet, secret_refs};
+pub use url::{is_sensitive_param, redact_url, redact_urls};
+
 #[derive(Clone, Copy)]
 enum Scope {
     Whole,
@@ -160,6 +166,15 @@ fn redact_free_text(s: &mut String) {
 pub fn redact_json(mut value: serde_json::Value) -> serde_json::Value {
     redact_json_in_place(&mut value);
     value
+}
+
+pub fn scrub_json<T>(value: &T) -> Result<T, serde_json::Error>
+where
+    T: serde::Serialize + serde::de::DeserializeOwned,
+{
+    let mut json = serde_json::to_value(value)?;
+    redact_json_in_place(&mut json);
+    serde_json::from_value(json)
 }
 
 fn is_token_like(segment: &str) -> bool {
@@ -484,6 +499,7 @@ struct Learned {
 
 pub struct Scrubber {
     secrets: Vec<String>,
+    schemes: SchemeSet,
     learned: std::sync::RwLock<Learned>,
 }
 
@@ -497,11 +513,18 @@ impl Scrubber {
         let matchers = Self::build(&secrets, std::iter::empty());
         Self {
             secrets,
+            schemes: SchemeSet::default(),
             learned: std::sync::RwLock::new(Learned {
                 values: std::collections::VecDeque::new(),
                 matchers,
             }),
         }
+    }
+
+    #[must_use]
+    pub fn with_secret_schemes(mut self, schemes: SchemeSet) -> Self {
+        self.schemes = schemes;
+        self
     }
 
     fn build<'a>(secrets: &'a [String], learned: impl Iterator<Item = &'a String>) -> Matchers {
@@ -545,7 +568,7 @@ impl Scrubber {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .matchers
             .redact(text);
-        scrub_line(&out).into_owned()
+        secret_refs(&scrub_line(&out), &self.schemes)
     }
 }
 
@@ -555,6 +578,7 @@ impl std::fmt::Debug for Scrubber {
         f.debug_struct("Scrubber")
             .field("secrets", &self.secrets.len())
             .field("learned", &learned)
+            .field("schemes", &self.schemes)
             .finish()
     }
 }
@@ -887,6 +911,36 @@ pub use text::{redact_text, scrub_line};
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn scrubber_redacts_references_of_its_registered_schemes() {
+        let scrubber =
+            Scrubber::new(Vec::<String>::new()).with_secret_schemes(SchemeSet::new(["test"]));
+        assert_eq!(
+            scrubber.scrub("ref test://v/i/f other://v/i/f"),
+            format!("ref {REDACTED} other://v/i/f")
+        );
+        assert_eq!(
+            Scrubber::new(Vec::<String>::new()).scrub("ref test://v/i/f"),
+            "ref test://v/i/f"
+        );
+    }
+
+    #[test]
+    fn scrub_json_redacts_a_typed_value_and_keeps_its_shape() {
+        let endpoint: std::collections::BTreeMap<String, String> = [
+            ("url", "postgres://app:hunter2@db/app"),
+            ("api_token", "tok-123456"),
+            ("name", "primary"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+        let clean = scrub_json(&endpoint).unwrap();
+        assert_eq!(clean["url"], REDACTED);
+        assert_eq!(clean["api_token"], REDACTED);
+        assert_eq!(clean["name"], "primary");
+    }
 
     #[test]
     fn redact_json_redacts_credential_urls() {

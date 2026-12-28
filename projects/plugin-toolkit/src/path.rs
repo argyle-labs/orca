@@ -1,15 +1,4 @@
-#[must_use]
-pub fn expand_tilde(path: &str) -> String {
-    path.strip_prefix("~/").map_or_else(
-        || path.to_owned(),
-        |rest| {
-            let home = utils::env::var("HOME").unwrap_or_default();
-            format!("{home}/{rest}")
-        },
-    )
-}
-
-pub use ::utils::path::{is_executable_file, resolve_bin, which};
+pub use ::utils::path::{expand_tilde, is_executable_file, resolve_bin, which};
 
 #[must_use]
 pub fn segments(path: &str) -> Vec<&str> {
@@ -37,7 +26,7 @@ pub fn normalize(path: &str) -> Option<String> {
 }
 
 #[must_use]
-pub fn normalize_saturating(path: &str) -> Option<String> {
+pub fn normalize_abs(path: &str) -> Option<String> {
     if !path.starts_with('/') {
         return None;
     }
@@ -66,11 +55,16 @@ pub fn contained_under(path: &str, root: &str) -> bool {
 }
 
 #[must_use]
-pub fn contained_under_normalized(path: &str, root: &str) -> bool {
-    match (normalize_saturating(path), normalize_saturating(root)) {
+pub fn under(path: &str, root: &str) -> bool {
+    match (normalize_abs(path), normalize_abs(root)) {
         (Some(p), Some(r)) => segments(&p).starts_with(&segments(&r)),
         _ => false,
     }
+}
+
+#[must_use]
+pub fn under_any<R: AsRef<str>>(path: &str, roots: &[R]) -> bool {
+    roots.iter().any(|r| under(path, r.as_ref()))
 }
 
 #[must_use]
@@ -116,15 +110,12 @@ mod tests {
     }
 
     #[test]
-    fn normalize_saturating_clamps_at_root() {
-        assert_eq!(normalize_saturating("/../etc").as_deref(), Some("/etc"));
-        assert_eq!(
-            normalize_saturating("/a/../../b//c/").as_deref(),
-            Some("/b/c")
-        );
-        assert_eq!(normalize_saturating("/").as_deref(), Some("/"));
-        assert_eq!(normalize_saturating("a/b"), None);
-        assert_eq!(normalize_saturating(""), None);
+    fn normalize_abs_clamps_at_root() {
+        assert_eq!(normalize_abs("/../etc").as_deref(), Some("/etc"));
+        assert_eq!(normalize_abs("/a/../../b//c/").as_deref(), Some("/b/c"));
+        assert_eq!(normalize_abs("/").as_deref(), Some("/"));
+        assert_eq!(normalize_abs("a/b"), None);
+        assert_eq!(normalize_abs(""), None);
     }
 
     #[test]
@@ -155,14 +146,23 @@ mod tests {
     }
 
     #[test]
-    fn contained_under_normalized_resolves_dots_first() {
-        assert!(contained_under_normalized("/a/b/../b/c", "/a/b"));
-        assert!(!contained_under_normalized("/a/b/../../etc", "/a/b"));
-        assert!(contained_under_normalized("/../a/b", "/a"));
-        assert!(!contained_under_normalized("/a/bc", "/a/b"));
-        assert!(contained_under_normalized("/a/b/", "//a/b"));
-        assert!(!contained_under_normalized("a/b", "a"));
-        assert!(!contained_under_normalized("/a/b", "a"));
+    fn under_resolves_dots_first() {
+        assert!(under("/a/b/../b/c", "/a/b"));
+        assert!(!under("/a/b/../../etc", "/a/b"));
+        assert!(under("/../a/b", "/a"));
+        assert!(!under("/a/bc", "/a/b"));
+        assert!(under("/a/b/", "//a/b"));
+        assert!(!under("a/b", "a"));
+        assert!(!under("/a/b", "a"));
+    }
+
+    #[test]
+    fn under_any_matches_when_any_root_contains_the_path() {
+        let roots = ["/mnt/user", "/data/incomplete"];
+        assert!(under_any("/data/incomplete/../incomplete/x", &roots));
+        assert!(under_any("/mnt/user/media", &roots));
+        assert!(!under_any("/mnt/username", &roots));
+        assert!(!under_any("/tmp", &Vec::<String>::new()));
     }
 
     #[test]
@@ -179,7 +179,7 @@ mod tests {
         for root in ["", "."] {
             assert!(!contained_under("a", root), "{root:?}");
             assert!(!contained_under("", root), "{root:?}");
-            assert!(!contained_under_normalized("a", root), "{root:?}");
+            assert!(!under("a", root), "{root:?}");
             assert!(!may_be_under("a", root), "{root:?}");
             assert!(!overlaps("a", root), "{root:?}");
         }
@@ -194,10 +194,10 @@ mod tests {
     }
 
     #[test]
-    fn contained_under_normalized_resolves_dots_in_root() {
-        assert!(contained_under_normalized("/a/c/d", "/a/b/../c"));
-        assert!(!contained_under_normalized("/a/b/d", "/a/b/../c"));
-        assert!(contained_under_normalized("/etc/x", "/../etc"));
+    fn under_resolves_dots_in_root() {
+        assert!(under("/a/c/d", "/a/b/../c"));
+        assert!(!under("/a/b/d", "/a/b/../c"));
+        assert!(under("/etc/x", "/../etc"));
     }
 
     #[test]

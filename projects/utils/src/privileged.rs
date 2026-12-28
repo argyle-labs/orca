@@ -2,6 +2,12 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
+#[cfg(unix)]
+#[must_use]
+pub fn is_root() -> bool {
+    rustix::process::geteuid().is_root()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrivilegedCall {
     pub argv: Vec<String>,

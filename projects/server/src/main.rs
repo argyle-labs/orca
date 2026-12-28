@@ -1414,7 +1414,7 @@ fn cmd_admin_plugin_trust_signed(config: &Config) -> Result<()> {
 fn cmd_admin_plugin_trust(name: &str, unsigned: bool, config: &Config) -> Result<()> {
     use system_plugins::plugin_apply::{self, Signing};
     anyhow::ensure!(
-        plugin_apply::is_root(),
+        utils::privileged::is_root(),
         "plugin-trust must run as root (sudo orca admin plugin-trust {name})"
     );
     let home = plugin_apply::invoking_orca_home(config.env.sudo_uid, &config.app_dir)
