@@ -931,11 +931,11 @@ impl StorageBackend for StorageProxy {
     }
 
     async fn list_shares(&self) -> Result<Vec<Share>, StorageError> {
-        self.call("list_shares", wire::json_wire::NoArgs {}).await
+        self.call("list_shares", ListArgs {}).await
     }
 
     async fn list_exports(&self) -> Result<Vec<ExportEntry>, StorageError> {
-        self.call("list_exports", wire::json_wire::NoArgs {}).await
+        self.call("list_exports", ListArgs {}).await
     }
 
     async fn upsert_export(&self, entry: &ExportEntry) -> Result<ExportEntry, StorageError> {
@@ -1043,6 +1043,9 @@ struct RecoverArgs {
     watch: Vec<String>,
     health_timeout_secs: f64,
 }
+
+#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
+struct ListArgs {}
 
 #[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
 struct ValidateSpecArgs {

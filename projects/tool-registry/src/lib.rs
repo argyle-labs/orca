@@ -17,7 +17,8 @@ pub use erased::{invalid_message, test_ctx};
 use contract::config::DevMode;
 use contract::roles::satisfies;
 
-pub use wire::json_wire::NoArgs;
+#[derive::orca_struct(args, copy, eq, default, verbatim)]
+pub struct NoArgs {}
 
 #[derive(Debug, Clone, Copy)]
 pub struct ToolRegistration {
