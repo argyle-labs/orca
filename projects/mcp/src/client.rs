@@ -554,24 +554,36 @@ pub trait McpRegistry: Send + Sync + std::fmt::Debug {
     fn enabled_plugins(&self) -> Vec<PluginMcp>;
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct PluginMcpManifest {
+    pub urls: Vec<String>,
+    pub command: Option<String>,
+    pub args: Vec<String>,
+    pub env: HashMap<String, String>,
+    pub token_env: Option<String>,
+}
+
 impl McpServerConfig {
     #[must_use]
     pub fn from_plugin_manifest(
-        urls: Vec<String>,
-        command: Option<&str>,
-        args: Vec<String>,
-        mut env: HashMap<String, String>,
-        token_env: Option<&str>,
+        manifest: PluginMcpManifest,
         creds: impl IntoIterator<Item = (String, String)>,
     ) -> Option<Self> {
+        let PluginMcpManifest {
+            urls,
+            command,
+            args,
+            mut env,
+            token_env,
+        } = manifest;
         let mut urls = urls.into_iter();
         let (command, fallback_urls) = match urls.next() {
             Some(primary) => (primary, urls.collect()),
-            None => (command?.to_owned(), vec![]),
+            None => (command?, vec![]),
         };
         let mut token = None;
         for (key, value) in creds {
-            if token_env == Some(key.as_str()) {
+            if token_env.as_deref() == Some(key.as_str()) {
                 token = Some(value.clone());
             }
             env.insert(key, value);
@@ -628,19 +640,18 @@ impl McpRegistry for DbRegistry {
                     .ok()
                     .and_then(|(manifest, _)| manifest.plugin.mcp)
                     .and_then(|mcp| {
-                        let command = mcp.command_nonempty().map(str::to_owned);
+                        let manifest = PluginMcpManifest {
+                            urls: mcp.urls(),
+                            command: mcp.command_nonempty().map(str::to_owned),
+                            args: mcp.args,
+                            env: mcp.env,
+                            token_env: mcp.token_env,
+                        };
                         let creds = db::plugin_creds::list(&conn, &p.id)
                             .unwrap_or_default()
                             .into_iter()
                             .map(|c| (c.key, c.value));
-                        McpServerConfig::from_plugin_manifest(
-                            mcp.urls(),
-                            command.as_deref(),
-                            mcp.args,
-                            mcp.env,
-                            mcp.token_env.as_deref(),
-                            creds,
-                        )
+                        McpServerConfig::from_plugin_manifest(manifest, creds)
                     });
                 PluginMcp {
                     id: p.id,
@@ -2172,11 +2183,12 @@ for line in sys.stdin:
     #[test]
     fn plugin_manifest_prefers_urls_and_lifts_token_cred() {
         let cfg = McpServerConfig::from_plugin_manifest(
-            vec!["https://a".to_owned(), "https://b".to_owned()],
-            Some("ignored"),
-            vec![],
-            HashMap::new(),
-            Some("TOKEN"),
+            PluginMcpManifest {
+                urls: vec!["https://a".to_owned(), "https://b".to_owned()],
+                command: Some("ignored".to_owned()),
+                token_env: Some("TOKEN".to_owned()),
+                ..PluginMcpManifest::default()
+            },
             [
                 ("TOKEN".to_owned(), "secret".to_owned()),
                 ("OTHER".to_owned(), "v".to_owned()),
@@ -2191,9 +2203,6 @@ for line in sys.stdin:
 
     #[test]
     fn plugin_manifest_without_urls_or_command_is_none() {
-        assert!(
-            McpServerConfig::from_plugin_manifest(vec![], None, vec![], HashMap::new(), None, [])
-                .is_none()
-        );
+        assert!(McpServerConfig::from_plugin_manifest(PluginMcpManifest::default(), []).is_none());
     }
 }
