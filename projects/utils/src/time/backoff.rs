@@ -41,7 +41,7 @@ impl Backoff {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Entry {
+struct BackoffEntry {
     failures: u32,
     until: Instant,
 }
@@ -49,7 +49,7 @@ struct Entry {
 #[derive(Clone, Debug)]
 pub struct BackoffMap<K> {
     policy: Backoff,
-    entries: HashMap<K, Entry>,
+    entries: HashMap<K, BackoffEntry>,
 }
 
 impl<K: Eq + Hash> BackoffMap<K> {
@@ -62,7 +62,7 @@ impl<K: Eq + Hash> BackoffMap<K> {
     }
 
     pub fn fail(&mut self, key: K, now: Instant) -> (Duration, bool) {
-        let entry = self.entries.entry(key).or_insert(Entry {
+        let entry = self.entries.entry(key).or_insert(BackoffEntry {
             failures: 0,
             until: now,
         });
