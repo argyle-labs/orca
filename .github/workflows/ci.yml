@@ -769,8 +769,8 @@ jobs:
           --health-cmd "mysqladmin ping -h 127.0.0.1 -porca-ci" --health-interval 2s
           --health-timeout 5s --health-retries 60
     env:
-      ORCA_DB_SHARED_TEST_POSTGRES: postgres://postgres:orca-ci@postgres:5432/orca
-      ORCA_DB_SHARED_TEST_MYSQL: mysql://root:orca-ci@mysql:3306/orca
+      DB_SHARED_TEST_POSTGRES: postgres://postgres:orca-ci@postgres:5432/orca
+      DB_SHARED_TEST_MYSQL: mysql://root:orca-ci@mysql:3306/orca
     steps:
       - uses: actions/checkout@v4
       - name: Input hash

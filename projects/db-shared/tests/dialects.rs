@@ -48,7 +48,7 @@ async fn sqlite_runs_every_migration() {
 
 #[tokio::test]
 async fn postgres_runs_every_migration() {
-    let Some(url) = option_env!("ORCA_DB_SHARED_TEST_POSTGRES") else {
+    let Some(url) = option_env!("DB_SHARED_TEST_POSTGRES") else {
         return;
     };
     let config = url.parse::<tokio_postgres::Config>().ok();
@@ -62,7 +62,7 @@ async fn postgres_runs_every_migration() {
 
 #[tokio::test]
 async fn mysql_runs_every_migration() {
-    let Some(url) = option_env!("ORCA_DB_SHARED_TEST_MYSQL") else {
+    let Some(url) = option_env!("DB_SHARED_TEST_MYSQL") else {
         return;
     };
     let opts = mysql_async::Opts::from_url(url).ok();
