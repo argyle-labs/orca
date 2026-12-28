@@ -155,7 +155,7 @@ pub(crate) fn bootstrap(admin_pubkey: Option<String>, user: &str, home_dir: &str
 #[cfg(target_os = "linux")]
 fn install_autofs_sudoers(user: &str) -> Result<()> {
     require_service_user(user)?;
-    if !is_root() {
+    if !utils::privileged::is_root() {
         anyhow::bail!("must be root to write /etc/sudoers.d");
     }
 
@@ -280,7 +280,7 @@ fn privileged_copy_after_update(bytes: &[u8]) {
     if !bin.exists() {
         return;
     }
-    if !is_root() {
+    if !utils::privileged::is_root() {
         if std::fs::read(bin).ok().as_deref() != Some(bytes) {
             crate::console::say!(
                 "[orca] privileged copy {} stale — run `sudo orca identity privilege repair`",
@@ -533,7 +533,7 @@ pub(crate) fn sudoers_repair(user: Option<String>, execute: bool) -> Result<Sudo
     if !execute || !plan.needs_repair() {
         return Ok(plan);
     }
-    if !is_root() {
+    if !utils::privileged::is_root() {
         anyhow::bail!("must be root to write /etc/sudoers.d");
     }
     refresh_privileged_copy()?;
@@ -938,7 +938,7 @@ fn install_ssh_key(user: &str, home_dir: &str, pubkey: &str) -> Result<()> {
     }
 
     #[cfg(target_os = "linux")]
-    if !user.is_empty() && is_root() {
+    if !user.is_empty() && utils::privileged::is_root() {
         let chown = utils::privileged::host_command_sync("chown")?
             .args(["-R", user])
             .arg(&ssh_dir)
@@ -954,11 +954,6 @@ fn install_ssh_key(user: &str, home_dir: &str, pubkey: &str) -> Result<()> {
 
     crate::console::say!("{} installed SSH key for '{user}'", "✓".green());
     Ok(())
-}
-
-#[cfg(target_os = "linux")]
-fn is_root() -> bool {
-    rustix::process::geteuid().is_root()
 }
 
 #[cfg(target_os = "linux")]
