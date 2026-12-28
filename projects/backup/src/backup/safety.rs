@@ -46,7 +46,7 @@ pub struct BackupVerifyOutput {
     domain = "backup",
     verb = "verify",
     role = "admin",
-    execute_gated = false,
+    core_planned = false,
     local_only = true,
     description = "Test-restore the newest backup of every kind/instance on THIS host: copy its payload from each configured target into scratch, compare the copy's digest with the `payloadDigest` recorded at commit, record the result beside the backup and remove the scratch copy. Live state is never touched. Schedule it with a `schedule` row whose job is `backup.verify`; `backup.audit` reports the last result."
 )]
@@ -169,7 +169,7 @@ pub struct BackupAuditOutput {
     domain = "backup",
     verb = "audit",
     role = "admin",
-    execute_gated = false,
+    core_planned = false,
     data_mutation = false,
     local_only = true,
     description = "Audit backup safety for every kind/instance on THIS host: on shared storage, replication healthy (via `storage.replication.audit`), checksum recorded, last test restore passed, and 3-2-1 (3 copies, 2 storage members, 1 offsite). Offsite is reported as a `gap` until an offsite storage provider exists."

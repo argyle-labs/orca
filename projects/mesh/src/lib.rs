@@ -2209,7 +2209,7 @@ pub struct UpdateRoleProbeArgs {}
     domain = "system",
     verb = "update",
     role = "admin",
-    execute_gated = false,
+    core_planned = false,
     description = "Update-verb role fixture."
 )]
 async fn update_role_probe(_args: UpdateRoleProbeArgs, _ctx: &contract::ToolCtx) -> Result<()> {

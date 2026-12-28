@@ -177,7 +177,7 @@ async fn inputs(ctx: &ToolCtx) -> anyhow::Result<(Vec<ServiceInstanceView>, Vec<
     domain = "service",
     verb = "overview",
     role = "admin",
-    execute_gated = false,
+    core_planned = false,
     data_mutation = false,
     tool_calls = ["service.instance.list", "system.list"],
     description = "Every service instance orca manages and where it runs, counted by runtime and system, with any turned-off service as attention."
@@ -192,7 +192,7 @@ async fn service_overview_verb(_args: NoArgs, ctx: &ToolCtx) -> anyhow::Result<S
     domain = "service",
     verb = "view",
     role = "admin",
-    execute_gated = false,
+    core_planned = false,
     data_mutation = false,
     tool_calls = ["service.instance.list", "system.list"],
     description = "One service: where it runs, its state, and how many routes it has, by seam. Its addresses are on its routes page."

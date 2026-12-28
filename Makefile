@@ -75,7 +75,7 @@ deploy:
 	ORCA_RELEASE_VERSION=$$ver $(MAKE) build
 	@$(MAKE) kill-dev
 	bash scripts/install-binary.sh $(CARGO_TARGET)/$(HOST_TARGET)/$(RELEASE_PROFILE)/orca $(INSTALL_PATH)
-	$(INSTALL_PATH) system install --execute
+	$(INSTALL_PATH) system install
 	@echo "daemon installed"
 
 HOST ?=
@@ -112,11 +112,11 @@ run:
 	$(OP_RUN) $(INSTALL_PATH) serve
 
 daemon-install: deploy
-	$(INSTALL_PATH) system install --execute
+	$(INSTALL_PATH) system install
 	@echo "daemon installed — check status with: orca system detail"
 
 daemon-uninstall:
-	$(INSTALL_PATH) system uninstall --execute
+	$(INSTALL_PATH) system uninstall
 
 MIGRATIONS_DIR := projects/db/migrations
 MIGRATION_VERBS := up down status

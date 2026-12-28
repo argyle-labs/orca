@@ -2372,7 +2372,7 @@ mod tests {
             dispatch::tool_roles::PluginToolPolicy::from_manifest(
                 dispatch::tool_roles::ToolRole::Admin,
             )
-            .execute_gated(true),
+            .core_planned(true),
         )]);
         let path = format!("{TOOLS_PREFIX}{tool}");
         assert_admin_only(tool, &path);

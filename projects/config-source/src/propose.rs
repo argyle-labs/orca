@@ -348,7 +348,7 @@ pub async fn refresh_open() -> Result<()> {
     verb = "propose",
     role = "admin",
     local_only = true,
-    execute_gated = false,
+    core_planned = false,
     dry_run_aware = true,
     description = "Propose a change to a fleet document under `config/_fleet/` for review: validate the new document against its typed schema, commit it on a new `orca/propose/<id>` branch from `base` as orca's own unsigned, non-admin identity, push the branch, and open a change request on the config repo's forge through the registered change host. Nothing changes until a person with `admin` authority merges it with a signed commit and the config pipeline applies it. `dryRun` validates and plans without writing."
 )]

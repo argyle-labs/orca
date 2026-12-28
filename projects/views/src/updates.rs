@@ -147,7 +147,6 @@ struct OrcaUpdateCall<'a> {
 struct PluginUpdateCall<'a> {
     name: &'a str,
     version: &'a str,
-    execute: bool,
 }
 
 async fn apply_one(target: &UpdateTarget, ctx: &ToolCtx) -> UpdateApplyResult {
@@ -155,12 +154,9 @@ async fn apply_one(target: &UpdateTarget, ctx: &ToolCtx) -> UpdateApplyResult {
         UpdateTarget::Orca { version } => {
             serde_json::to_value(OrcaUpdateCall { version }).map(|a| ("system.update", a))
         }
-        UpdateTarget::Plugin { name, version } => serde_json::to_value(PluginUpdateCall {
-            name,
-            version,
-            execute: true,
-        })
-        .map(|a| ("plugin.update", a)),
+        UpdateTarget::Plugin { name, version } => {
+            serde_json::to_value(PluginUpdateCall { name, version }).map(|a| ("plugin.update", a))
+        }
     };
     let outcome = match call {
         Ok((verb, args)) => dispatch::dispatch(verb, args, ctx).await.map(drop),
@@ -178,7 +174,7 @@ async fn apply_one(target: &UpdateTarget, ctx: &ToolCtx) -> UpdateApplyResult {
     domain = "quick.update",
     verb = "apply",
     role = "admin",
-    execute_gated = true,
+    core_planned = true,
     description = "Apply the listed updates: `orca@<version>` rolls every system to that orca version through `system.update`; `plugin/<name>@<version>` installs that plugin version on this system through `plugin.update`. Each target runs with the caller's own role checks. Plan it first; the quick view offers it as a plan."
 )]
 async fn update_apply(args: UpdateApplyArgs, ctx: &ToolCtx) -> anyhow::Result<UpdateApplyOutput> {
@@ -212,7 +208,7 @@ pub struct UpdateSkipOutput {
     domain = "quick.update",
     verb = "skip",
     role = "admin",
-    execute_gated = true,
+    core_planned = true,
     description = "Stop offering one version of an update target in the quick view. A newer version is offered again."
 )]
 fn update_skip(args: UpdateSkipArgs, _ctx: &ToolCtx) -> anyhow::Result<UpdateSkipOutput> {

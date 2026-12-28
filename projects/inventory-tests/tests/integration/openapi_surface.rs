@@ -450,7 +450,7 @@ fn every_output_renamed_since_rc11_is_an_accepted_controller_limit() {
 fn dry_run_query_parameter_is_documented_exactly_where_it_is_honoured() {
     let mut spec = serde_json::json!({});
     dispatch::openapi::inject_tool_paths(&mut spec);
-    let honoured: BTreeSet<&str> = dispatch::execute_gated_names()
+    let honoured: BTreeSet<&str> = dispatch::core_planned_names()
         .into_iter()
         .chain(dispatch::dry_run_aware_names())
         .collect();

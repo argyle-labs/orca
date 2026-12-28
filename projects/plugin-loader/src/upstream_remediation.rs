@@ -12,7 +12,12 @@ pub const HOOK_VERB: &str = "upstream_remediation";
 
 pub const NEVER_STRIPPED: &[&str] = &["unprivileged", "firewall", "protection", "hookscript"];
 
-pub const ROUTING_KEYS: &[&str] = &["endpoint", "node", "system", "execute"];
+pub const ROUTING_KEYS: &[&str] = &[
+    "endpoint",
+    "node",
+    "system",
+    contract::plan::APPLY_CONFIRMED_FIELD,
+];
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct UpstreamAction {
@@ -195,6 +200,9 @@ fn take_sensitive(v: &mut JsonRpcValue, prefix: &str, out: &mut Vec<String>) {
 
 pub fn with_retry(mut steps: ManualSteps, tool: &str, args: &JsonRpcValue) -> ManualSteps {
     let mut kept = args.clone();
+    if let Some(obj) = kept.as_object_mut() {
+        obj.remove(contract::plan::APPLY_CONFIRMED_FIELD);
+    }
     let mut removed = Vec::new();
     take_sensitive(&mut kept, "", &mut removed);
     let before = kept.clone();
@@ -339,7 +347,7 @@ mod tests {
         let a = parse_reply(&reply(&json!({}))).unwrap();
         let args = json!({
             "endpoint": "node-14",
-            "execute": true,
+            "applyConfirmed": true,
             "password": "top",
             "body": { "node": "node-14", "cipassword": "hunter2", "nested": { "api_token": "t" } }
         });
@@ -355,7 +363,7 @@ mod tests {
         for secret in ["top", "hunter2", "\"t\""] {
             assert!(!stored.contains(secret), "{stored}");
         }
-        assert_eq!(retry.args.0.get("execute"), Some(&json!(true)));
+        assert!(retry.args.0.get("applyConfirmed").is_none());
         let mut paths: Vec<&str> = c.inputs.iter().filter_map(|i| i.arg.as_deref()).collect();
         paths.sort_unstable();
         assert_eq!(

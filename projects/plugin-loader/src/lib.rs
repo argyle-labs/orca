@@ -1293,7 +1293,7 @@ fn evict_surfaces(software: &str) {
 
 fn policy_flags(policy: dispatch::tool_roles::PluginToolPolicy) -> Vec<ToolFlag> {
     [
-        (!policy.is_execute_gated(), ToolFlag::Ungated),
+        (!policy.is_core_planned(), ToolFlag::Ungated),
         (policy.is_dry_run_aware(), ToolFlag::DryRunAware),
         (policy.is_data_mutation(), ToolFlag::DataMutation),
         (!policy.is_local_only(), ToolFlag::RemoteDispatchable),
@@ -1358,7 +1358,7 @@ fn surface_tools(
             let policy = dispatch::tool_roles::PluginToolPolicy::from_manifest(
                 spec::surfaces::required_role(surface.kind, op),
             )
-            .execute_gated(surface.execute_gated(op))
+            .core_planned(surface.core_planned(op))
             .data_mutation(op.policy.data_mutation)
             .local_only(op.policy.local_only.is_local_only());
             derived.push(SurfaceTool {
@@ -1758,6 +1758,13 @@ fn dry_run_args(args: &JsonRpcValue) -> bool {
     args.get(contract::plan::DRY_RUN_FIELD) == Some(&JsonRpcValue::Bool(true))
 }
 
+fn without_apply_confirmation(mut args: JsonRpcValue) -> JsonRpcValue {
+    if let Some(obj) = args.as_object_mut() {
+        obj.remove(contract::plan::APPLY_CONFIRMED_FIELD);
+    }
+    args
+}
+
 fn invocation_for(
     ctx: &ToolCtx,
     name: &str,
@@ -1767,7 +1774,7 @@ fn invocation_for(
         spec::surfaces::Invocation::from_ctx(ctx)
             .ok()?
             .for_plugin_invoke(
-                dispatch::tool_roles::plugin_execute_gated(name),
+                dispatch::tool_roles::plugin_core_planned(name),
                 dispatch::tool_roles::required_role(name),
                 &tool_reaches(name),
                 args,
@@ -1840,6 +1847,7 @@ pub async fn dispatch(name: &str, args: JsonRpcValue, ctx: &ToolCtx) -> Result<J
         let owned = name.to_owned();
         let inv = invocation_for(ctx, name, &args);
         let dry_run = dry_run_args(&args);
+        let args = without_apply_confirmation(args);
         let result =
             tokio::task::spawn_blocking(move || backing.invoke(&owned, args, inv.as_ref()))
                 .await
@@ -1868,7 +1876,7 @@ pub fn invoke_plugin(
         return Some(Err(e));
     }
     let inv = invocation_for(ctx, name, args);
-    let result = backing.invoke(name, args.clone(), inv.as_ref());
+    let result = backing.invoke(name, without_apply_confirmation(args.clone()), inv.as_ref());
     Some(plan_with_reaches(
         parse_invoke_result(result, name, &software),
         name,
@@ -1939,7 +1947,7 @@ fn test_tool_def(name: &str, overrides: &JsonRpcValue) -> ToolDef {
     for (key, value) in overrides.as_object().unwrap() {
         let on = value.as_bool();
         match (key.as_str(), on) {
-            ("execute_gated", Some(gated)) => set_flag(&mut flags, "ungated", !gated),
+            ("core_planned", Some(gated)) => set_flag(&mut flags, "ungated", !gated),
             ("local_only", Some(local)) => set_flag(&mut flags, "remote_dispatchable", !local),
             (
                 flag @ ("dry_run_aware" | "data_mutation" | "tool_callable" | "remote_admin"),
@@ -1975,13 +1983,13 @@ mod surface_tests {
                     "tool": format!("{plugin}.get"),
                     "method": "GET",
                     "path": "/x",
-                    "policy": {"role": "read", "execute_gated": false, "data_mutation": false, "local_only": false}
+                    "policy": {"role": "read", "core_planned": false, "data_mutation": false, "local_only": false}
                 },
                 {
                     "tool": format!("{plugin}.make"),
                     "method": "POST",
                     "path": "/x",
-                    "policy": {"role": "read", "data_mutation": true, "local_only": true, "execute_gated": false}
+                    "policy": {"role": "read", "data_mutation": true, "local_only": true, "core_planned": false}
                 }
             ]
         })
@@ -2207,7 +2215,7 @@ mod surface_tests {
                 "tool": tool,
                 "method": method,
                 "path": path,
-                "policy": {"role": role, "execute_gated": false, "data_mutation": false, "local_only": false},
+                "policy": {"role": role, "core_planned": false, "data_mutation": false, "local_only": false},
                 "internal": true
             })
         };
@@ -2237,7 +2245,7 @@ mod surface_tests {
                 can_mutate: true,
             },
             role,
-            contract::invocation_scope::VerbGates::NONE.execute_gated(gated),
+            contract::invocation_scope::VerbGates::NONE.core_planned(gated),
         )
     }
 
@@ -2415,18 +2423,18 @@ mod extra_domain_tests {
         .unwrap();
         policies_for(test_tool_def(
             "policyprobe.update",
-            &sj::json!({ "role": "any", "execute_gated": true }),
+            &sj::json!({ "role": "any", "core_planned": true }),
         ))
         .unwrap();
     }
 
     #[test]
-    fn a_tool_with_no_flags_is_local_only_and_execute_gated() {
+    fn a_tool_with_no_flags_is_local_only_and_core_planned() {
         let mut def = test_tool_def("policyprobe.bare", &sj::json!({ "role": "admin" }));
         def.flags.clear();
         let policies = policies_for(def).expect("a flagless admin tool loads");
         let (_, policy) = policies.first().expect("one policy");
-        assert!(policy.is_execute_gated());
+        assert!(policy.is_core_planned());
         assert!(policy.is_local_only());
         assert!(!policy.is_dry_run_aware());
         assert!(!policy.is_remote_admin());
@@ -2438,7 +2446,7 @@ mod extra_domain_tests {
         let name = "policyprobe.aware";
         install_policy(test_tool_def(
             name,
-            &sj::json!({ "role": "any", "execute_gated": true, "dry_run_aware": true }),
+            &sj::json!({ "role": "any", "core_planned": true, "dry_run_aware": true }),
         ));
         assert!(dispatch::tool_roles::plugin_dry_run_aware(name));
         assert_eq!(dispatch::tool_roles::known_role(name), Some("admin"));
@@ -2456,7 +2464,7 @@ mod extra_domain_tests {
         for bad in [
             sj::json!({ "role": "admin" }),
             sj::json!({ "role": "read", "data_mutation": true }),
-            sj::json!({ "role": "read", "execute_gated": true }),
+            sj::json!({ "role": "read", "core_planned": true }),
             sj::json!({ "role": "any", "dry_run_aware": true }),
         ] {
             assert!(check(def(bad.clone())).is_err(), "{bad}");
@@ -2478,7 +2486,7 @@ mod extra_domain_tests {
         );
         policies_for(test_tool_def(
             "policyprobe.list",
-            &sj::json!({ "role": "any", "execute_gated": true, "data_mutation": true }),
+            &sj::json!({ "role": "any", "core_planned": true, "data_mutation": true }),
         ))
         .unwrap();
     }

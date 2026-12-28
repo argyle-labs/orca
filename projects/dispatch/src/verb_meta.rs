@@ -84,7 +84,7 @@ impl VerbMeta {
             second_factor: tool.requires_second_factor(),
             sensitive: tool.sensitive(),
             effect: VerbEffect::of(
-                tool.execute_gated()
+                tool.core_planned()
                     || tool.dry_run_aware()
                     || tool.data_mutation()
                     || !verb_shape::is_read_shaped(tool.name()),
@@ -135,7 +135,7 @@ impl VerbMeta {
     #[must_use]
     pub fn of_plugin(decl: &PluginVerbDecl) -> Self {
         let policy = PluginToolPolicy::from_flags(decl.role, &decl.flags);
-        let mutates = policy.is_execute_gated()
+        let mutates = policy.is_core_planned()
             || policy.is_dry_run_aware()
             || policy.is_data_mutation()
             || !verb_shape::is_read_shaped(&decl.name);

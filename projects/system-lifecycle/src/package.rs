@@ -345,13 +345,13 @@ fn write_deb_metadata(
     write_script(
         &debian.join("postinst"),
         "#!/bin/sh\nset -e\n\
-         /usr/local/bin/orca system install --execute --service-user orca 2>/dev/null || true\n",
+         /usr/local/bin/orca system install --service-user orca 2>/dev/null || true\n",
     )?;
     write_script(
         &debian.join("prerm"),
         "#!/bin/sh\nset -e\n\
          case \"$1\" in\n\
-         remove|purge) /usr/local/bin/orca system uninstall --execute 2>/dev/null || true ;;\n\
+         remove|purge) /usr/local/bin/orca system uninstall 2>/dev/null || true ;;\n\
          esac\n",
     )?;
     Ok(())
@@ -445,10 +445,10 @@ fn write_rpm_spec(staging: &Path, rpm_ver: &str, rpm_rel: &str, maintainer: &str
              mkdir -p %{{buildroot}}/usr/local/bin\n\
              install -m 755 orca %{{buildroot}}/usr/local/bin/orca\n\n\
              %post\n\
-             /usr/local/bin/orca system install --execute --service-user orca 2>/dev/null || true\n\n\
+             /usr/local/bin/orca system install --service-user orca 2>/dev/null || true\n\n\
              %preun\n\
              if [ \"$1\" -eq 0 ]; then\n\
-             /usr/local/bin/orca system uninstall --execute 2>/dev/null || true\n\
+             /usr/local/bin/orca system uninstall 2>/dev/null || true\n\
              fi\n\n\
              %files\n\
              /usr/local/bin/orca\n"
@@ -481,10 +481,10 @@ fn build_apk(binary: &Path, version: &str, arch: &str, out_dir: &Path) -> Result
              \tinstall -Dm755 \"$srcdir/orca\" \"$pkgdir/usr/local/bin/orca\"\n\
              }}\n\n\
              post_install() {{\n\
-             \t/usr/local/bin/orca system install --execute --service-user orca 2>/dev/null || true\n\
+             \t/usr/local/bin/orca system install --service-user orca 2>/dev/null || true\n\
              }}\n\n\
              pre_deinstall() {{\n\
-             \t/usr/local/bin/orca system uninstall --execute 2>/dev/null || true\n\
+             \t/usr/local/bin/orca system uninstall 2>/dev/null || true\n\
              }}\n"
         ),
     )?;
@@ -542,10 +542,10 @@ fn build_pkgbuild(version: &str, arch: &str, out_dir: &Path) -> Result<()> {
                  install -Dm755 \"$pkgname-$_ver-${{CARCH}}\" \"$pkgdir/usr/local/bin/orca\"\n\
              }}\n\n\
              post_install() {{\n\
-                 /usr/local/bin/orca system install --execute --service-user orca 2>/dev/null || true\n\
+                 /usr/local/bin/orca system install --service-user orca 2>/dev/null || true\n\
              }}\n\n\
              pre_remove() {{\n\
-                 /usr/local/bin/orca system uninstall --execute 2>/dev/null || true\n\
+                 /usr/local/bin/orca system uninstall 2>/dev/null || true\n\
              }}\n"
         ),
     )?;
@@ -595,9 +595,9 @@ set -e
 # Detect the actual logged-in user (the installer runs as root).
 REAL_USER=$(stat -f \"%Su\" /dev/console 2>/dev/null || echo \"$USER\")
 if [ -n \"$REAL_USER\" ] && [ \"$REAL_USER\" != \"root\" ]; then
-   sudo -u \"$REAL_USER\" /usr/local/bin/orca system install --execute 2>/dev/null || true
+   sudo -u \"$REAL_USER\" /usr/local/bin/orca system install 2>/dev/null || true
 else
-   /usr/local/bin/orca system install --execute 2>/dev/null || true
+   /usr/local/bin/orca system install 2>/dev/null || true
 fi
 ",
     )
@@ -752,7 +752,7 @@ fn build_homebrew(binary: &Path, version: &str, out_dir: &Path) -> Result<()> {
   end
 
   def post_install
-    system bin/\"orca\", \"system\", \"install\", \"--execute\"
+    system bin/\"orca\", \"system\", \"install\"
   rescue StandardError
     nil
   end
@@ -1018,7 +1018,7 @@ start() {
   ln -sf "$APPDATA/bin/orca" /usr/local/bin/orca
 
   # Bootstrap-only: creates user dirs + PKI, no lifecycle. Idempotent.
-  "$APPDATA/bin/orca" system install --execute --service-user "$USER" --port "$PORT" \
+  "$APPDATA/bin/orca" system install --service-user "$USER" --port "$PORT" \
     || echo "orca: system install reported errors (continuing)" >&2
 
   # Respawn wrapper. Inner `orca daemon` self-SIGTERMs on `system update`;
@@ -1271,8 +1271,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         build_pkgbuild("0.0.4", "x86_64", dir.path()).unwrap();
         let s = std::fs::read_to_string(dir.path().join("PKGBUILD")).unwrap();
-        assert!(s.contains("orca system install --execute --service-user orca"));
-        assert!(s.contains("orca system uninstall --execute"));
+        assert!(s.contains("orca system install --service-user orca"));
+        assert!(s.contains("orca system uninstall"));
         assert!(!s.contains("system bootstrap"));
     }
 
@@ -1329,7 +1329,7 @@ mod tests {
         assert!(s.contains("/etc/rc.d/rc.orca start"));
         assert!(s.contains("/etc/rc.d/rc.orca stop"));
         assert!(s.contains("useradd"));
-        assert!(s.contains("system install --execute --service-user"));
+        assert!(s.contains("system install --service-user"));
         assert!(s.contains("runuser -u $USER -- env HOME="));
         assert!(s.contains("while true"));
         assert!(s.contains("respawning in 1s"));
@@ -1419,11 +1419,13 @@ mod tests {
         assert!(control.contains("Version: 0.0.4"));
 
         let postinst = std::fs::read_to_string(staged.join("DEBIAN/postinst")).unwrap();
-        assert!(postinst.contains("system install --execute --service-user orca"));
+        assert!(postinst.contains("system install --service-user orca"));
         let prerm = std::fs::read_to_string(staged.join("DEBIAN/prerm")).unwrap();
-        assert!(prerm.contains(
-            "remove|purge) /usr/local/bin/orca system uninstall --execute 2>/dev/null || true ;;"
-        ));
+        assert!(
+            prerm.contains(
+                "remove|purge) /usr/local/bin/orca system uninstall 2>/dev/null || true ;;"
+            )
+        );
         assert!(!prerm.contains("\n/usr/local/bin/orca system uninstall"));
 
         assert!(staged.join("usr/local/bin/orca").exists());
@@ -1453,7 +1455,7 @@ mod tests {
         assert!(spec.contains("%global debug_package %{nil}"));
         assert!(spec.contains("%global __os_install_post %{nil}"));
         assert!(spec.contains("Packager:    Pkgr"));
-        assert!(spec.contains("system install --execute --service-user orca"));
+        assert!(spec.contains("system install --service-user orca"));
     }
 
     #[test]
@@ -1717,7 +1719,7 @@ mod tests {
         );
         if staging.exists() {
             let post = std::fs::read_to_string(staging.join("scripts/postinstall")).unwrap();
-            assert!(post.contains("orca system install --execute"));
+            assert!(post.contains("orca system install"));
             assert!(staging.join("root/usr/local/bin/orca").exists());
         }
     }
@@ -1968,7 +1970,7 @@ mod tests {
         assert!(spec.contains("%post"));
         assert!(spec.contains("%preun"));
         assert!(spec.contains(
-            "%preun\nif [ \"$1\" -eq 0 ]; then\n/usr/local/bin/orca system uninstall --execute 2>/dev/null || true\nfi\n"
+            "%preun\nif [ \"$1\" -eq 0 ]; then\n/usr/local/bin/orca system uninstall 2>/dev/null || true\nfi\n"
         ));
         assert!(spec.contains("%files"));
         assert!(!spec.contains("system bootstrap"));
@@ -1992,9 +1994,9 @@ mod tests {
         assert!(a.contains("source=\"orca\""));
         assert!(a.contains("install -Dm755 \"$srcdir/orca\" \"$pkgdir/usr/local/bin/orca\""));
         assert!(a.contains("post_install()"));
-        assert!(a.contains("system install --execute --service-user orca"));
+        assert!(a.contains("system install --service-user orca"));
         assert!(a.contains("pre_deinstall()"));
-        assert!(a.contains("system uninstall --execute"));
+        assert!(a.contains("system uninstall"));
     }
 
     #[test]
@@ -2027,7 +2029,7 @@ mod tests {
         assert!(s.contains("aarch64-unknown-linux-gnu"));
         assert!(s.contains("install -Dm755"));
         assert!(s.contains("pre_remove()"));
-        assert!(s.contains("orca system uninstall --execute"));
+        assert!(s.contains("orca system uninstall"));
     }
 
     #[test]
@@ -2043,54 +2045,48 @@ mod tests {
         assert!(s.contains("keep_alive true"));
         assert!(s.contains("log_path"));
         assert!(s.contains("def post_install"));
-        assert!(s.contains("\"orca\", \"system\", \"install\", \"--execute\""));
+        assert!(s.contains("\"orca\", \"system\", \"install\""));
     }
 
-    fn assert_lifecycle_calls_execute(what: &str, s: &str) {
+    fn assert_lifecycle_calls_apply_by_default(what: &str, s: &str) {
         let mut calls = 0;
         for line in s.lines().filter(|l| !l.contains("echo")) {
             for verb in ["system install", "system uninstall"] {
-                for (i, _) in line.match_indices(verb) {
-                    calls += 1;
-                    assert!(
-                        line.get(i + verb.len()..)
-                            .is_some_and(|rest| rest.starts_with(" --execute")),
-                        "{what}: `{verb}` without --execute: {line}"
-                    );
-                }
+                calls += line.matches(verb).count();
             }
+            assert!(!line.contains("--execute"), "{what}: {line}");
         }
         assert!(calls > 0, "{what}: no lifecycle call found");
     }
 
     #[test]
-    fn generated_package_scripts_pass_execute_to_lifecycle_calls() {
+    fn generated_package_scripts_call_lifecycle_verbs_without_execute() {
         let dir = tempfile::tempdir().unwrap();
         let bin = fake_binary(dir.path());
 
         build_pkgbuild("1.0.0", "x86_64", dir.path()).unwrap();
-        assert_lifecycle_calls_execute(
+        assert_lifecycle_calls_apply_by_default(
             "PKGBUILD",
             &std::fs::read_to_string(dir.path().join("PKGBUILD")).unwrap(),
         );
 
         build_homebrew(&bin, "1.0.0", dir.path()).unwrap();
         let rb = std::fs::read_to_string(dir.path().join("orca.rb")).unwrap();
-        assert!(rb.contains("\"orca\", \"system\", \"install\", \"--execute\"\n"));
+        assert!(rb.contains("\"orca\", \"system\", \"install\"\n"));
 
-        assert_lifecycle_calls_execute("plg start()", RC_ORCA_SCRIPT);
+        assert_lifecycle_calls_apply_by_default("plg start()", RC_ORCA_SCRIPT);
 
         if utils::path::which("dpkg-deb").is_none() {
             build_deb(&bin, "1.0.0", "x86_64", "M", dir.path()).unwrap();
             let debian = dir.path().join("orca-deb-staging/DEBIAN");
             for script in ["postinst", "prerm"] {
                 let s = std::fs::read_to_string(debian.join(script)).unwrap();
-                assert_lifecycle_calls_execute(script, &s);
+                assert_lifecycle_calls_apply_by_default(script, &s);
             }
         }
         if utils::path::which("rpmbuild").is_none() {
             build_rpm(&bin, "1.0.0", "x86_64", "M", dir.path()).unwrap();
-            assert_lifecycle_calls_execute(
+            assert_lifecycle_calls_apply_by_default(
                 "orca.spec",
                 &std::fs::read_to_string(dir.path().join("orca-rpm-staging/SPECS/orca.spec"))
                     .unwrap(),
@@ -2098,7 +2094,7 @@ mod tests {
         }
         if utils::path::which("abuild").is_none() {
             build_apk(&bin, "1.0.0", "x86_64", dir.path()).unwrap();
-            assert_lifecycle_calls_execute(
+            assert_lifecycle_calls_apply_by_default(
                 "APKBUILD",
                 &std::fs::read_to_string(dir.path().join("orca-apk-staging/APKBUILD")).unwrap(),
             );
@@ -2149,7 +2145,7 @@ mod tests {
             "[ -e \"$app_bin\" ] || install -m 0755 -o \"$USER\" -g \"$USER\" \"$usb_bin\" \"$app_bin\""
         ));
         assert!(s.contains("ln -sf \"$APPDATA/bin/orca\" /usr/local/bin/orca"));
-        assert!(s.contains("system install --execute --service-user \"$USER\" --port \"$PORT\""));
+        assert!(s.contains("system install --service-user \"$USER\" --port \"$PORT\""));
     }
 
     #[test]
@@ -2543,7 +2539,7 @@ mod tests {
             let scripts = out.join("orca-pkg-staging/scripts/postinstall");
             let s = std::fs::read_to_string(&scripts).unwrap();
             assert!(s.contains("REAL_USER=$(stat -f"));
-            assert!(s.contains("system install --execute"));
+            assert!(s.contains("system install"));
         }
     }
 

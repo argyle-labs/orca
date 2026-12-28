@@ -82,13 +82,13 @@ of the daemon's build or libc.
 ### Roles and the caller
 
 Each manifest entry carries the tool's `id` (its committed UUIDv7), `role`
-(`any`/`read`/`admin`/`super-admin`), `execute_gated`, `risk`,
+(`any`/`read`/`admin`/`super-admin`), `core_planned`, `risk`,
 `dry_run_aware`, `data_mutation`, `local_only`, `reaches`, `tool_calls`,
 `tool_callable` and `remote_admin`, as `#[orca_tool]` declared them; all are
 required. The daemon installs these into `dispatch::tool_roles` at load, so
 REST, MCP and `mesh/exec` gate plugin tools exactly like core ones. A `Hello`
 whose tool names any other role fails to decode. The daemon refuses a role-`any`
-tool that opts out of the execute gate when it declares a data mutation or its
+tool that is not `core_planned` when it declares a data mutation or its
 verb is not read-shaped.
 
 Api-surface ops declare `policy.role` as `read`, `admin` or `super-admin`; a

@@ -493,7 +493,7 @@ pub struct PluginVerbOp {
     pub verb: String,
     pub description: String,
     pub input_schema: JsonRpcValue,
-    pub execute_gated: bool,
+    pub core_planned: bool,
 }
 
 pub async fn fetch_plugin_verb_ops(daemon: &DaemonEndpoint) -> Vec<PluginVerbOp> {
@@ -527,8 +527,8 @@ pub async fn fetch_plugin_verb_ops(daemon: &DaemonEndpoint) -> Vec<PluginVerbOp>
             .or_else(|| t.get("input_schema"))
             .cloned()
             .unwrap_or_else(|| serde_json::json!({}));
-        let execute_gated = t
-            .get("execute_gated")
+        let core_planned = t
+            .get("core_planned")
             .and_then(JsonRpcValue::as_bool)
             .unwrap_or(false);
         ops.push(PluginVerbOp {
@@ -536,7 +536,7 @@ pub async fn fetch_plugin_verb_ops(daemon: &DaemonEndpoint) -> Vec<PluginVerbOp>
             verb: verb.to_owned(),
             description,
             input_schema,
-            execute_gated,
+            core_planned,
         });
     }
     ops
@@ -584,7 +584,7 @@ pub fn plugin_verb_cli_commands_from(ops: Vec<PluginVerbOp>) -> Vec<Command> {
         let mut leaf = Command::new(leak(op.verb.clone()))
             .about(summary)
             .long_about(help);
-        if op.execute_gated {
+        if op.core_planned {
             leaf = leaf.arg(
                 clap::Arg::new(contract::plan::DRY_RUN_FIELD)
                     .long(DRY_RUN_FLAG)
@@ -882,7 +882,7 @@ mod tests {
             verb: verb.to_owned(),
             description: format!("{domain}.{verb}"),
             input_schema: serde_json::json!({}),
-            execute_gated: false,
+            core_planned: false,
         }
     }
 
@@ -1058,7 +1058,7 @@ mod tests {
             type Output = ();
             const NAME: &'static str = "ex.gated";
             const DESCRIPTION: &'static str = "gated";
-            const EXECUTE_GATED: bool = true;
+            const CORE_PLANNED: bool = true;
             fn neutralize_for_dry_run(args: &mut Args) {
                 args.apply = false;
             }
@@ -1092,10 +1092,7 @@ mod tests {
             .await
             .unwrap();
         let calls = spy.0.lock().unwrap().clone();
-        assert_eq!(
-            calls[0],
-            serde_json::json!({ "apply": true, "execute": true })
-        );
+        assert_eq!(calls[0], serde_json::json!({ "apply": true }));
         assert_eq!(
             calls[1],
             serde_json::json!({ "apply": false, "dryRun": true })
@@ -1110,10 +1107,7 @@ mod tests {
             .await
             .unwrap();
         let calls = spy.0.lock().unwrap();
-        assert_eq!(
-            calls[2],
-            serde_json::json!({ "apply": true, "execute": true })
-        );
+        assert_eq!(calls[2], serde_json::json!({ "apply": true }));
         assert_eq!(
             calls[3],
             serde_json::json!({ "apply": false, "dryRun": true })
@@ -2022,7 +2016,7 @@ mod tests {
     #[test]
     fn plugin_verb_args_dry_run_fails_closed_on_non_object_body() {
         let mut gated = plugin_op("garage", "update");
-        gated.execute_gated = true;
+        gated.core_planned = true;
         let mut root = Command::new("orca");
         for c in plugin_verb_cli_commands_from(vec![gated]) {
             root = root.subcommand(c);
@@ -2048,7 +2042,7 @@ mod tests {
     #[test]
     fn plugin_verb_leaf_dry_run_flag_only_when_gated() {
         let mut gated = plugin_op("garage", "update");
-        gated.execute_gated = true;
+        gated.core_planned = true;
         let ungated = plugin_op("garage", "list");
         let mut root = Command::new("orca");
         for c in plugin_verb_cli_commands_from(vec![gated, ungated]) {

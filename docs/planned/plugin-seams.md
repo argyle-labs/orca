@@ -106,7 +106,7 @@ rules apply to all of them.
 4. **Plan, then apply.** Every mutating verb has two phases: `plan(desired) ->
    Plan<Change>` reads current state and returns a typed diff, and `apply(plan)`
    executes exactly that plan, refusing it if the state hash moved. Core owns
-   dry-run, the execute gate, the backup-before-change, rollback, audit and
+   dry-run, the core plan, the backup-before-change, rollback, audit and
    step-up. A plugin implements `observe` and `write`; it never implements a
    dry-run flag. `contract::plan::ExecutionPlan` is the wire form, extended with
    a typed `Change` per seam instead of `target: String, action: String`.
@@ -117,7 +117,7 @@ rules apply to all of them.
    `MissingAccess`. Every `*.status`/`*.sync`, `*_check`/`*_repair` and
    `health`/`heal` pair across the plugins collapses into this.
 6. **Roles derive from the verb class** (read < request < buy < manage <
-   admin, per #535). There is no per-tool `role =`/`execute_gated =`.
+   admin, per #535). There is no per-tool `role =`/`core_planned =`.
 
 ```rust
 pub trait Seam {
@@ -624,7 +624,7 @@ That is three ways to do one thing today.
   audiobookshelf (`gaps.rs`, `audit.rs`), komga, lazylibrarian, plex and
   jellyfin.
 - Plan/apply: metadata and collection edits diff against current state. A
-  delete with `files: Delete` is admin plus execute-gated.
+  delete with `files: Delete` is admin plus `core_planned`.
 - Providers: audiobookshelf, plex, jellyfin, komga, navidrome, immich,
   calibre-web, lazylibrarian and libation. LazyLibrarian and Libation also
   implement `acquire`.

@@ -1306,7 +1306,7 @@ mod tests {
             dispatch::required_role("service.instance.endpoint.list"),
             Some("read")
         );
-        let gated = dispatch::execute_gated_names();
+        let gated = dispatch::core_planned_names();
         for verb in ["create", "update", "delete"] {
             let name = format!("service.instance.endpoint.{verb}");
             assert_eq!(dispatch::required_role(&name), Some("admin"), "{name}");
@@ -1317,7 +1317,7 @@ mod tests {
 
     #[test]
     fn instance_delete_is_admin_gated_and_accepts_dry_run() {
-        let gated = dispatch::execute_gated_names();
+        let gated = dispatch::core_planned_names();
         assert_eq!(
             dispatch::required_role("service.instance.delete"),
             Some("admin")

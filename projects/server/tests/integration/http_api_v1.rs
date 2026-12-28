@@ -419,7 +419,7 @@ async fn read_token_forbidden_on_a_percent_encoded_admin_tool() -> anyhow::Resul
             "POST",
             path,
             Some(&token),
-            Some(serde_json::json!({ "name": "x", "role": "admin", "execute": true })),
+            Some(serde_json::json!({ "name": "x", "role": "admin" })),
         )
         .await
         .unwrap();
@@ -445,7 +445,7 @@ async fn double_encoded_or_mixed_case_tool_names_are_unknown() -> anyhow::Result
             "POST",
             path,
             Some(&token),
-            Some(serde_json::json!({ "name": "x", "role": "admin", "execute": true })),
+            Some(serde_json::json!({ "name": "x", "role": "admin" })),
         )
         .await
         .unwrap();
@@ -466,7 +466,7 @@ async fn admin_token_still_reaches_admin_tools() -> anyhow::Result<()> {
         "POST",
         "/api/v1/auth.token.create",
         Some(&token),
-        Some(serde_json::json!({ "name": "x", "role": "read", "execute": true })),
+        Some(serde_json::json!({ "name": "x", "role": "read" })),
     )
     .await
     .unwrap();
@@ -501,7 +501,7 @@ fn install_fake_plugin() {
             dispatch::tool_roles::PluginToolPolicy::from_manifest(
                 dispatch::tool_roles::ToolRole::Any,
             )
-            .execute_gated(true),
+            .core_planned(true),
         ),
         (
             PLUGIN_ADMIN_TOOL.to_owned(),
@@ -688,7 +688,7 @@ async fn can_mutate_read_token_forbidden_on_secrets_upsert() -> anyhow::Result<(
         "POST",
         "/api/v1/secrets.upsert",
         Some(&token),
-        Some(serde_json::json!({ "name": "s", "value": "v", "execute": true })),
+        Some(serde_json::json!({ "name": "s", "value": "v" })),
     )
     .await
     .unwrap();
@@ -749,16 +749,13 @@ async fn admin_token_cannot_write_secrets() -> anyhow::Result<()> {
     for (tool, args) in [
         (
             "secrets.upsert",
-            serde_json::json!({ "name": "s", "value": "v", "execute": true }),
+            serde_json::json!({ "name": "s", "value": "v" }),
         ),
         (
             "secrets.put",
-            serde_json::json!({ "name": "s", "value": "v", "execute": true }),
+            serde_json::json!({ "name": "s", "value": "v" }),
         ),
-        (
-            "secrets.restore",
-            serde_json::json!({ "name": "s", "execute": true }),
-        ),
+        ("secrets.restore", serde_json::json!({ "name": "s" })),
     ] {
         let (status, bytes) = oneshot_raw(
             env.router().unwrap(),

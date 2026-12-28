@@ -28,7 +28,7 @@ pub(super) fn classify_gets(
                 let attrs = line
                     .strip_suffix(")]")
                     .unwrap_or_else(|| panic!("multi-line orca_tool attribute: {line}"));
-                for key in ["execute_gated", "data_mutation"] {
+                for key in ["core_planned", "data_mutation"] {
                     assert!(
                         !attrs.contains(&format!("{key} =")),
                         "GET {path} already sets {key}: {line}"
@@ -43,7 +43,7 @@ pub(super) fn classify_gets(
                     !(spec_admin && allow.contains(path)),
                     "GET {path} is x-orca-admin in the spec and read-allowlisted"
                 );
-                let (role, execute_gated) = if allow.contains(path) {
+                let (role, core_planned) = if allow.contains(path) {
                     ("read", false)
                 } else {
                     ("admin", gated.contains(path))
@@ -55,7 +55,7 @@ pub(super) fn classify_gets(
                 }
                 _ = writeln!(
                     source,
-                    ", execute_gated = {execute_gated}, data_mutation = false)]"
+                    ", core_planned = {core_planned}, data_mutation = false)]"
                 );
                 continue;
             }

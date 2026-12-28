@@ -1476,7 +1476,7 @@ mod tests {
                     "tool": "apip.make",
                     "method": "GET",
                     "path": "/x",
-                    "policy": {"role": "admin", "execute_gated": false, "data_mutation": false, "local_only": false},
+                    "policy": {"role": "admin", "core_planned": false, "data_mutation": false, "local_only": false},
                     "internal": true
                 }]
             })

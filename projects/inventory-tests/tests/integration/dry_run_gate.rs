@@ -2,10 +2,10 @@ use dispatch::ToolRegistration;
 
 #[test]
 fn the_gated_set_is_not_empty() {
-    let gated = dispatch::execute_gated_names();
+    let gated = dispatch::core_planned_names();
     assert!(
         !gated.is_empty(),
-        "no tool is execute_gated — either the inventory is not linked or the \
+        "no tool is core_planned — either the inventory is not linked or the \
          attribute stopped being emitted; every assertion in this file would \
          otherwise pass vacuously"
     );
@@ -13,18 +13,18 @@ fn the_gated_set_is_not_empty() {
 
 #[test]
 fn destructive_backup_verbs_are_gated() {
-    let gated = dispatch::execute_gated_names();
+    let gated = dispatch::core_planned_names();
     for must in ["backup.run", "backup.restore"] {
         assert!(
             gated.contains(&must),
-            "{must} is not execute_gated; gated set = {gated:?}"
+            "{must} is not core_planned; gated set = {gated:?}"
         );
     }
 }
 
 #[test]
 fn profile_is_a_gated_admin_write_and_privilege_audit_is_a_read() {
-    let gated = dispatch::execute_gated_names();
+    let gated = dispatch::core_planned_names();
     let mutations = dispatch::data_mutation_names();
 
     assert!(gated.contains(&"system.profile"), "gated set = {gated:?}");
@@ -42,7 +42,7 @@ fn profile_is_a_gated_admin_write_and_privilege_audit_is_a_read() {
 #[test]
 fn publish_audit_is_an_ungated_read() {
     let tool = "container.publish.audit";
-    assert!(!dispatch::execute_gated_names().contains(&tool));
+    assert!(!dispatch::core_planned_names().contains(&tool));
     assert!(!dispatch::data_mutation_names().contains(&tool));
     assert_eq!(dispatch::required_role(tool), Some("read"));
 }
@@ -50,7 +50,7 @@ fn publish_audit_is_an_ungated_read() {
 #[test]
 fn service_instance_audit_is_an_ungated_read() {
     let tool = "service.instance.audit";
-    assert!(!dispatch::execute_gated_names().contains(&tool));
+    assert!(!dispatch::core_planned_names().contains(&tool));
     assert!(!dispatch::data_mutation_names().contains(&tool));
     for peer in ["service.instance.list", "service.instance.detail"] {
         assert_eq!(dispatch::required_role(tool), dispatch::required_role(peer));
@@ -59,7 +59,7 @@ fn service_instance_audit_is_an_ungated_read() {
 
 #[test]
 fn cron_verbs_are_admin_and_only_update_is_gated() {
-    let gated = dispatch::execute_gated_names();
+    let gated = dispatch::core_planned_names();
     for tool in ["system.cron.list", "system.cron.diff", "system.cron.update"] {
         assert_eq!(dispatch::required_role(tool), Some("admin"), "{tool}");
     }
@@ -87,7 +87,7 @@ fn cron_verbs_are_admin_and_only_update_is_gated() {
 
 #[test]
 fn model_backends_check_is_an_ungated_read() {
-    assert!(!dispatch::execute_gated_names().contains(&"model.backends_check"));
+    assert!(!dispatch::core_planned_names().contains(&"model.backends_check"));
     assert!(!dispatch::data_mutation_names().contains(&"model.backends_check"));
     assert_eq!(
         dispatch::required_role("model.backends_check"),
@@ -105,11 +105,11 @@ const ALLOWED_DATA_MUTATIONS: &[&str] = &[
 
 #[test]
 fn every_gated_verb_is_at_least_admin() {
-    for name in dispatch::execute_gated_names() {
+    for name in dispatch::core_planned_names() {
         let role = dispatch::required_role(name).unwrap_or("any");
         assert!(
             dispatch::tool_roles::role_rank(role) >= dispatch::tool_roles::role_rank("admin"),
-            "{name} is execute_gated but requires `{role}` — mutation without authorization"
+            "{name} is core_planned but requires `{role}` — mutation without authorization"
         );
     }
 }
@@ -142,29 +142,27 @@ fn only_allowed_verbs_are_data_mutations() {
 
 #[test]
 fn no_gated_verb_declares_its_own_gate_field() {
-    let gated = dispatch::execute_gated_names();
+    let gated = dispatch::core_planned_names();
     for entry in inventory::iter::<ToolRegistration> {
         if !gated.contains(&entry.name) {
             continue;
         }
         let schema = (entry.make_erased)().input_schema();
-        for (field, marker) in [("dryRun", "ExecutionPlan"), ("execute", "Deprecated no-op")] {
-            let desc = schema["properties"][field]["description"]
-                .as_str()
-                .unwrap_or_default();
-            assert!(
-                desc.contains(marker),
-                "{} appears to declare its own `{field}` field — the gate would \
-                 swallow it. Migrate the verb or drop execute_gated.",
-                entry.name
-            );
-        }
+        let desc = schema["properties"]["dryRun"]["description"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(
+            desc.contains("ExecutionPlan"),
+            "{} appears to declare its own `dryRun` field — the gate would \
+             swallow it. Migrate the verb or drop core_planned.",
+            entry.name
+        );
     }
 }
 
 #[test]
 fn every_gated_verb_advertises_the_opt_in() {
-    let gated = dispatch::execute_gated_names();
+    let gated = dispatch::core_planned_names();
     for entry in inventory::iter::<ToolRegistration> {
         if !gated.contains(&entry.name) {
             continue;
@@ -217,7 +215,7 @@ fn every_gated_verb_offers_dry_run_on_the_cli() {
     let root = dispatch::cli::build_root(clap::Command::new("orca"));
 
     let mut checked = 0usize;
-    for name in dispatch::execute_gated_names() {
+    for name in dispatch::core_planned_names() {
         let Some(cmd) = find_leaf(&root, name) else {
             continue;
         };
@@ -226,28 +224,23 @@ fn every_gated_verb_offers_dry_run_on_the_cli() {
             .find(|a| a.get_long() == Some(dispatch::cli::DRY_RUN_FLAG))
             .unwrap_or_else(|| panic!("gated verb `{name}` has no --dry-run flag"));
         assert_eq!(dry_run.get_id(), contract::plan::DRY_RUN_FIELD, "{name}");
-        let execute = cmd
-            .get_arguments()
-            .find(|a| a.get_long() == Some(contract::plan::EXECUTE_FIELD))
-            .unwrap_or_else(|| panic!("gated verb `{name}` dropped the --execute no-op"));
-        assert!(execute.is_hide_set(), "{name}: --execute must be hidden");
+        assert!(
+            cmd.get_arguments().all(|a| a.get_long() != Some("execute")),
+            "{name}: --execute was removed"
+        );
         checked += 1;
     }
     assert!(checked > 0, "no gated verbs were reachable on the CLI tree");
 }
 
 #[test]
-fn the_dry_run_flag_selects_the_plan_and_execute_does_not() {
+fn the_dry_run_flag_selects_the_plan() {
     let root = dispatch::cli::build_root(clap::Command::new("orca"));
-    let leaf = dispatch::execute_gated_names()
+    let leaf = dispatch::core_planned_names()
         .into_iter()
         .find_map(|n| find_leaf(&root, n))
         .expect("a gated verb on the CLI tree");
-    for (flags, want) in [
-        (&["--dry-run"][..], true),
-        (&[][..], false),
-        (&["--execute"][..], false),
-    ] {
+    for (flags, want) in [(&["--dry-run"][..], true), (&[][..], false)] {
         let m = leaf
             .clone()
             .ignore_errors(true)
@@ -321,7 +314,7 @@ fn the_plugin_manifest_carries_each_tools_policy() {
     let manifest: Vec<ManifestEntry> =
         serde_json::from_str(&dispatch::tool_manifest_json()).expect("manifest parses");
     assert!(!manifest.is_empty());
-    let gated = dispatch::execute_gated_names();
+    let gated = dispatch::core_planned_names();
     let mutations = dispatch::data_mutation_names();
     let local_only = dispatch::local_only_names();
     assert!(manifest.iter().any(|e| !e.has("remote_dispatchable")));

@@ -72,7 +72,7 @@ impl std::error::Error for Forbidden {}
 pub struct Invocation {
     caller: CallerIdentity,
     gates: VerbGates,
-    execute_confirmed: bool,
+    apply_confirmed: bool,
     reaches: Vec<String>,
     system: bool,
     call_chain: Vec<String>,
@@ -95,7 +95,7 @@ impl Invocation {
                 .dry_run(ctx.dry_run())
                 .local(ctx.local_transport())
                 .second_factor(ctx.second_factor()),
-            execute_confirmed: false,
+            apply_confirmed: false,
             reaches: Vec::new(),
             system: false,
             call_chain: ctx.call_chain().to_vec(),
@@ -121,7 +121,7 @@ impl Invocation {
                 can_mutate: false,
             },
             gates: VerbGates::NONE,
-            execute_confirmed: false,
+            apply_confirmed: false,
             reaches: Vec::new(),
             system: true,
             call_chain: Vec::new(),
@@ -142,8 +142,8 @@ impl Invocation {
     }
 
     #[must_use]
-    pub const fn child_may_execute(&self) -> bool {
-        self.execute_gated() && self.execute_confirmed && !self.dry_run()
+    pub const fn child_may_apply(&self) -> bool {
+        self.core_planned() && self.apply_confirmed && !self.dry_run()
     }
 
     const fn dry_run(&self) -> bool {
@@ -158,8 +158,8 @@ impl Invocation {
         self.gates.has(VerbGate::SecondFactor)
     }
 
-    const fn execute_gated(&self) -> bool {
-        self.gates.has(VerbGate::ExecuteGated)
+    const fn core_planned(&self) -> bool {
+        self.gates.has(VerbGate::CorePlanned)
     }
 
     #[must_use]
@@ -191,7 +191,7 @@ impl Invocation {
     #[must_use]
     pub fn for_plugin_invoke(
         mut self,
-        outer_execute_gated: bool,
+        outer_core_planned: bool,
         outer_role: &str,
         outer_reaches: &[String],
         args: &UpstreamJson,
@@ -202,11 +202,11 @@ impl Invocation {
         let second_factor = self.second_factor() && outer_role == "super-admin";
         self.gates = self
             .gates
-            .execute_gated(outer_execute_gated)
+            .core_planned(outer_core_planned)
             .dry_run(dry_run)
             .second_factor(second_factor);
-        self.execute_confirmed =
-            outer_execute_gated && !dry_run && flag(contract::plan::EXECUTE_FIELD);
+        self.apply_confirmed =
+            outer_core_planned && !dry_run && flag(contract::plan::APPLY_CONFIRMED_FIELD);
         self
     }
 
@@ -231,7 +231,7 @@ impl Invocation {
             .second_factor(verb.second_factor() && role == "super-admin")
             .dry_run(verb.dry_run())
             .local(verb.local())
-            .execute_gated(verb.execute_gated());
+            .core_planned(verb.core_planned());
         let inv = Self {
             gates,
             caller: CallerIdentity {
@@ -240,7 +240,7 @@ impl Invocation {
                 role,
                 can_mutate: verb.caller().can_mutate,
             },
-            execute_confirmed: verb.execute_gated() && !verb.dry_run(),
+            apply_confirmed: verb.core_planned() && !verb.dry_run(),
             reaches: Vec::new(),
             system: false,
             call_chain: verb.call_chain().to_vec(),
@@ -263,7 +263,7 @@ impl Invocation {
 
     #[must_use]
     pub fn unconfirmed(mut self) -> Self {
-        self.execute_confirmed = false;
+        self.apply_confirmed = false;
         self.reaches = Vec::new();
         self
     }
@@ -382,7 +382,7 @@ fn gate(surface: &ApiSurface, op: &ApiOp, inv: &Invocation, mode: RunMode) -> Re
         .into())
     };
     let refuse = |detail: &str| deny(contract::refusal::reason(&op.tool, detail));
-    if inv.system && (required != SYSTEM_ROLE || surface.execute_gated(op)) {
+    if inv.system && (required != SYSTEM_ROLE || surface.core_planned(op)) {
         return refuse("system callers may only read");
     }
     if !dispatch::tool_roles::satisfies(&inv.caller.role, required) {
@@ -394,8 +394,8 @@ fn gate(surface: &ApiSurface, op: &ApiOp, inv: &Invocation, mode: RunMode) -> Re
     if required == "super-admin" && !inv.second_factor() {
         return refuse("requires a verified second factor");
     }
-    if surface.execute_gated(op) && mode == RunMode::Unconfirmed {
-        return deny("requires explicit execute confirmation".into());
+    if surface.core_planned(op) && mode == RunMode::Unconfirmed {
+        return deny("requires core confirmation to apply".into());
     }
     Ok(())
 }
@@ -456,7 +456,7 @@ pub async fn call(target: OpTarget<'_>, args: UpstreamJson, inv: &Invocation) ->
         bail!("plugin `{plugin}` has no api-surface op `{op}`");
     };
     let sensitive =
-        found.execute_gated(target) || required_role(found.kind, target) == ToolRole::SuperAdmin;
+        found.core_planned(target) || required_role(found.kind, target) == ToolRole::SuperAdmin;
     if sensitive && !inv.reaches.contains(&target.tool) {
         return Err(Forbidden {
             tool: target.tool.clone(),
@@ -467,11 +467,8 @@ pub async fn call(target: OpTarget<'_>, args: UpstreamJson, inv: &Invocation) ->
     let UpstreamJson::Object(mut args) = args else {
         bail!("{op}: arguments must be an object");
     };
-    for reserved in [
-        ENDPOINT_ARG,
-        contract::plan::EXECUTE_FIELD,
-        contract::plan::DRY_RUN_FIELD,
-    ] {
+    contract::plan::refuse_non_canonical_switches(&UpstreamJson::Object(args.clone()))?;
+    for reserved in [ENDPOINT_ARG, contract::plan::DRY_RUN_FIELD] {
         if args.contains_key(reserved) {
             bail!("{op}: `{reserved}` is set by core, not the caller");
         }
@@ -480,9 +477,9 @@ pub async fn call(target: OpTarget<'_>, args: UpstreamJson, inv: &Invocation) ->
         ENDPOINT_ARG.into(),
         UpstreamJson::String(endpoint.to_owned()),
     );
-    if inv.execute_confirmed {
+    if inv.apply_confirmed {
         args.insert(
-            contract::plan::EXECUTE_FIELD.into(),
+            contract::plan::APPLY_CONFIRMED_FIELD.into(),
             UpstreamJson::Bool(true),
         );
     }
@@ -524,13 +521,13 @@ async fn run(
 }
 
 fn run_mode(args: &mut serde_json::Map<String, UpstreamJson>, inv: &Invocation) -> RunMode {
-    let execute_confirmed =
-        args.remove(contract::plan::EXECUTE_FIELD) == Some(UpstreamJson::Bool(true));
+    let apply_confirmed =
+        args.remove(contract::plan::APPLY_CONFIRMED_FIELD) == Some(UpstreamJson::Bool(true));
     let dry_run = inv.dry_run()
         || args.remove(contract::plan::DRY_RUN_FIELD) == Some(UpstreamJson::Bool(true));
     if dry_run {
         RunMode::DryRun
-    } else if execute_confirmed {
+    } else if apply_confirmed {
         RunMode::Confirmed
     } else {
         RunMode::Unconfirmed
@@ -877,7 +874,7 @@ mod tests {
             "tool": "p.t",
             "method": method,
             "path": "/",
-            "policy": {"role": role, "data_mutation": data_mutation, "execute_gated": false, "local_only": false}
+            "policy": {"role": role, "data_mutation": data_mutation, "core_planned": false, "local_only": false}
         }))
         .unwrap()
     }
@@ -902,7 +899,7 @@ mod tests {
                         "method": "GET",
                         "path": "/items/{id}",
                         "params": [{"name": "id", "in": "path", "schema": {"type": "integer"}}],
-                        "policy": {"role": "read", "execute_gated": false, "data_mutation": false, "local_only": false}
+                        "policy": {"role": "read", "core_planned": false, "data_mutation": false, "local_only": false}
                     },
                     {
                         "tool": format!("{plugin}.create"),
@@ -912,7 +909,7 @@ mod tests {
                             {"name": "name", "in": "body", "required": true},
                             {"name": "password", "in": "body"}
                         ],
-                        "policy": {"role": "read", "data_mutation": true, "execute_gated": false, "local_only": false}
+                        "policy": {"role": "read", "data_mutation": true, "core_planned": false, "local_only": false}
                     }
                 ]
             })
@@ -974,7 +971,7 @@ mod tests {
         let s = surface("g", "g.{endpoint}.token");
         let admin = caller("admin", false);
         let mut gated = op("POST", "admin", false);
-        gated.policy.execute_gated = true;
+        gated.policy.core_planned = true;
         assert!(gate(&s, &gated, &inv(&admin, false), RunMode::DryRun).is_ok());
         assert!(gate(&s, &gated, &inv(&admin, false), RunMode::Unconfirmed).is_err());
         assert!(gate(&s, &gated, &inv(&admin, false), RunMode::Confirmed).is_ok());
@@ -1043,7 +1040,7 @@ mod tests {
             .is_err()
         );
         let mut gated_read = op("GET", "read", false);
-        gated_read.policy.execute_gated = true;
+        gated_read.policy.core_planned = true;
         assert!(gate(&s, &gated_read, &sys, RunMode::Confirmed).is_err());
         assert!(gate(&s, &gated_read, &sys, RunMode::DryRun).is_err());
         for method in ["POST", "PUT", "DELETE"] {
@@ -1079,7 +1076,7 @@ mod tests {
         let admin = caller("admin", false);
         for method in ["POST", "PUT", "DELETE", "PATCH"] {
             let write = op(method, "admin", false);
-            assert!(!write.policy.execute_gated);
+            assert!(!write.policy.core_planned);
             assert!(gate(&s, &write, &inv(&admin, false), RunMode::Unconfirmed).is_err());
             assert!(gate(&s, &write, &inv(&admin, false), RunMode::Confirmed).is_ok());
         }
@@ -1575,11 +1572,11 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn call_runs_gated_ops_only_under_a_confirmed_gated_outer_tool() {
         let mut s = surface("gatep", "gatep.{endpoint}.token");
-        s.ops[1].policy.execute_gated = true;
+        s.ops[1].policy.core_planned = true;
         register("gatep", s).unwrap();
         let admin = caller("admin", false);
         let args = || json!({"name": "n"});
-        let executing = json!({"execute": true});
+        let executing = json!({"applyConfirmed": true});
         let reach = vec!["gatep.create".to_owned()];
 
         let plain = inv(&admin, false).for_plugin_invoke(false, "admin", &reach, &executing);
@@ -1604,9 +1601,9 @@ mod tests {
             true,
             "admin",
             &reach,
-            &json!({"execute": true, "dryRun": true}),
+            &json!({"applyConfirmed": true, "dryRun": true}),
         );
-        assert!(dry.dry_run() && !dry.execute_confirmed);
+        assert!(dry.dry_run() && !dry.apply_confirmed);
 
         let outside = vec!["gatep.item".to_owned()];
         let unreached = inv(&admin, false).for_plugin_invoke(true, "admin", &outside, &executing);
@@ -1708,7 +1705,7 @@ mod tests {
                 .to_string()
                 .contains("no api-surface tool")
         );
-        for reserved in ["endpoint", "execute", "dryRun"] {
+        for reserved in ["endpoint", "applyConfirmed", "dryRun"] {
             let mut args = json!({"name": "n"});
             args[reserved] = json!(true);
             let err = call(
@@ -1830,7 +1827,7 @@ mod tests {
                     can_mutate: true,
                 },
                 "admin",
-                VerbGates::NONE.execute_gated(true),
+                VerbGates::NONE.core_planned(true),
             );
             contract::invocation_scope::testing::chained(v, chain, budget)
         };

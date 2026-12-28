@@ -177,7 +177,7 @@ pub(crate) fn search(admin: bool, query: &str) -> NavResults {
     domain = "nav",
     verb = "view",
     role = "read",
-    execute_gated = false,
+    core_planned = false,
     data_mutation = false,
     description = "The app navigation for the caller: sections, items and area tabs. A member sees their media; admins also see the fleet, access and delivery."
 )]
@@ -192,7 +192,7 @@ fn nav_view_verb(_args: NoArgs, ctx: &contract::ToolCtx) -> NavView {
     domain = "nav",
     verb = "search",
     role = "read",
-    execute_gated = false,
+    core_planned = false,
     data_mutation = false,
     description = "Pages and tabs the caller may open, ranked for what they typed: label prefix first, then substring."
 )]

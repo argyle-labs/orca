@@ -67,24 +67,17 @@ pub async fn exec_remote<T: OrcaToolDef>(
     mut args: T::Args,
     ctx: &ToolCtx,
 ) -> Result<T::Output> {
-    let dry_run = ctx.dry_run() && (T::EXECUTE_GATED || T::DRY_RUN_AWARE);
+    let dry_run = ctx.dry_run() && (T::CORE_PLANNED || T::DRY_RUN_AWARE);
     if dry_run {
         T::neutralize_for_dry_run(&mut args);
     }
     let mut args_value =
         serde_json::to_value(&args).map_err(|e| anyhow::anyhow!("serialize args: {e}"))?;
-    if let Some(obj) = args_value.as_object_mut() {
-        if dry_run {
-            obj.insert(
-                contract::plan::DRY_RUN_FIELD.into(),
-                serde_json::Value::Bool(true),
-            );
-        } else if T::EXECUTE_GATED {
-            obj.insert(
-                contract::plan::EXECUTE_FIELD.into(),
-                serde_json::Value::Bool(true),
-            );
-        }
+    if dry_run && let Some(obj) = args_value.as_object_mut() {
+        obj.insert(
+            contract::plan::DRY_RUN_FIELD.into(),
+            serde_json::Value::Bool(true),
+        );
     }
     let svc = ctx.service::<Arc<dyn RemoteExec>>()?;
     let outgoing = ctx.outgoing();
@@ -129,15 +122,6 @@ pub async fn exec_gated<T: OrcaToolDef>(
         );
     }
     if let Some(peer) = peer {
-        if !dry_run
-            && T::EXECUTE_GATED
-            && let Some(obj) = body.as_object_mut()
-        {
-            obj.insert(
-                contract::plan::EXECUTE_FIELD.to_owned(),
-                serde_json::Value::Bool(true),
-            );
-        }
         let svc = ctx.service::<Arc<dyn RemoteExec>>()?;
         return svc
             .exec(
@@ -307,7 +291,7 @@ where
     let mut cmd = Command::new(verb)
         .about(summary.split("\n\n").next().unwrap_or(summary))
         .long_about(summary);
-    if T::EXECUTE_GATED || T::DRY_RUN_AWARE {
+    if T::CORE_PLANNED || T::DRY_RUN_AWARE {
         cmd = cmd.arg(
             clap::Arg::new(contract::plan::DRY_RUN_FIELD)
                 .long(DRY_RUN_FLAG)
@@ -316,14 +300,6 @@ where
                     "Report what WOULD change and change nothing. Omitted, the \
                      change is applied.",
                 ),
-        );
-    }
-    if T::EXECUTE_GATED {
-        cmd = cmd.arg(
-            clap::Arg::new(contract::plan::EXECUTE_FIELD)
-                .long(contract::plan::EXECUTE_FIELD)
-                .action(clap::ArgAction::SetTrue)
-                .hide(true),
         );
     }
     <T::Args as clap::Args>::augment_args(cmd)
@@ -350,10 +326,10 @@ where
         let peer = ctx.peer().map(str::to_owned);
         let args = parse_op_args::<T>(&m)?;
         let dry_run =
-            (T::EXECUTE_GATED || T::DRY_RUN_AWARE) && m.get_flag(contract::plan::DRY_RUN_FIELD);
-        if T::EXECUTE_GATED || dry_run {
+            (T::CORE_PLANNED || T::DRY_RUN_AWARE) && m.get_flag(contract::plan::DRY_RUN_FIELD);
+        if T::CORE_PLANNED || dry_run {
             let value = exec_gated::<T>(dispatcher, args, dry_run, peer.as_deref(), &ctx).await?;
-            if dry_run && T::EXECUTE_GATED {
+            if dry_run && T::CORE_PLANNED {
                 let plan =
                     serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string());
                 writeln!(std::io::stdout().lock(), "{plan}")?;

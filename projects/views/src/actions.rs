@@ -159,8 +159,8 @@ struct DryRunArgs<'a> {
 }
 
 fn plannable(verb: &str) -> bool {
-    dispatch::execute_gated_names().contains(&verb)
-        || dispatch::tool_roles::plugin_execute_gated(verb)
+    dispatch::core_planned_names().contains(&verb)
+        || dispatch::tool_roles::plugin_core_planned(verb)
 }
 
 #[derive(Debug)]
@@ -303,7 +303,7 @@ pub(crate) fn view_plan(plan: ExecutionPlan) -> anyhow::Result<PlanView> {
     verb = "plan",
     role = "read",
     local_only = true,
-    execute_gated = false,
+    core_planned = false,
     data_mutation = false,
     description = "Plans a fix a view offered to the caller: runs that fix's verb as a dry run and answers the plan plan.apply runs. Only the person it was offered to can plan it, and the verb's own role and ownership checks apply."
 )]

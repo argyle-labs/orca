@@ -704,10 +704,7 @@ fn resolve_value_from_stdin<A: StdinValue, R: std::io::Read>(
 macro_rules! stdin_value_cli {
     ($tool:ident, $verb:literal) => {
 const _: () = {
-    use ::contract::{
-        OrcaToolDef,
-        plan::{DRY_RUN_FIELD, EXECUTE_FIELD},
-    };
+    use ::contract::{OrcaToolDef, plan::DRY_RUN_FIELD};
     use ::clap::ArgMatches;
     use ::contract::ToolCtx;
     use ::tool_registry::ToolDispatcher;
@@ -722,12 +719,6 @@ const _: () = {
                     .long(::tool_registry::cli::DRY_RUN_FLAG)
                     .action(::clap::ArgAction::SetTrue)
                     .help("Report what WOULD change and change nothing. Omitted, the change is applied."),
-            )
-            .arg(
-                ::clap::Arg::new(EXECUTE_FIELD)
-                    .long(EXECUTE_FIELD)
-                    .action(::clap::ArgAction::SetTrue)
-                    .hide(true),
             );
         <<$tool as OrcaToolDef>::Args as ::clap::Args>::augment_args(cmd)
     }
@@ -933,15 +924,15 @@ mod tests {
         const { assert!(!<SecretPut as OrcaToolDef>::REMOTE_OK) };
         const { assert!(!<SecretRestore as OrcaToolDef>::REMOTE_OK) };
         const { assert!(!<SecretDelete as OrcaToolDef>::REMOTE_OK) };
-        const { assert!(<SecretPut as OrcaToolDef>::EXECUTE_GATED) };
-        const { assert!(<SecretRestore as OrcaToolDef>::EXECUTE_GATED) };
+        const { assert!(<SecretPut as OrcaToolDef>::CORE_PLANNED) };
+        const { assert!(<SecretRestore as OrcaToolDef>::CORE_PLANNED) };
         const { assert!(!<SecretPut as OrcaToolDef>::DATA_MUTATION) };
         const { assert!(!<SecretRestore as OrcaToolDef>::DATA_MUTATION) };
         const { assert!(!<SecretGrantCreate as OrcaToolDef>::DATA_MUTATION) };
         const { assert!(!<SecretGrantDelete as OrcaToolDef>::DATA_MUTATION) };
         const { assert!(!<SecretGrantList as OrcaToolDef>::DATA_MUTATION) };
-        const { assert!(<SecretGrantCreate as OrcaToolDef>::EXECUTE_GATED) };
-        const { assert!(<SecretGrantDelete as OrcaToolDef>::EXECUTE_GATED) };
+        const { assert!(<SecretGrantCreate as OrcaToolDef>::CORE_PLANNED) };
+        const { assert!(<SecretGrantDelete as OrcaToolDef>::CORE_PLANNED) };
         const { assert!(!<SecretList as OrcaToolDef>::DATA_MUTATION) };
         const { assert!(!<SecretDetail as OrcaToolDef>::DATA_MUTATION) };
         const { assert!(!<SecretUpsert as OrcaToolDef>::DATA_MUTATION) };
