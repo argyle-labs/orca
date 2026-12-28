@@ -634,6 +634,9 @@ jobs:
     needs: [lint, build, package]
     if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ci-large
+    permissions:
+      contents: read
+      actions: write
     container:
       image: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/ci-rust:1.95.0
       credentials:
@@ -831,6 +834,9 @@ jobs:
   coverage:
     needs: coverage-build
     runs-on: ci-large
+    permissions:
+      contents: read
+      actions: write
     container:
       image: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/ci-rust:1.95.0
       credentials:
