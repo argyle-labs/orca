@@ -4,8 +4,10 @@ use ::time::format_description::well_known::{Iso8601, Rfc3339};
 use ::time::{Date, OffsetDateTime, PrimitiveDateTime, Time, UtcOffset};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+mod backoff;
 #[cfg(feature = "reactor")]
 mod poll;
+pub use backoff::{Backoff, BackoffMap};
 #[cfg(feature = "reactor")]
 pub use poll::{Deadline, Polled, Probe, poll_until};
 

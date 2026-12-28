@@ -56,11 +56,10 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<()>>,
 {
-    let mut wait = Duration::from_secs(1);
+    let mut backoff = utils::time::Backoff::new(Duration::from_secs(1), TICK_INTERVAL);
     while let Err(e) = attempt().await {
         tracing::warn!("mesh.scheduler system.detail warm failed: {e:#}");
-        tokio::time::sleep(wait).await;
-        wait = (wait * 2).min(TICK_INTERVAL);
+        tokio::time::sleep(backoff.next()).await;
     }
 }
 
