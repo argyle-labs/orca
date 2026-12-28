@@ -31,6 +31,7 @@ use views as _;
 mod account_gate;
 mod bucket_links;
 mod container_surface;
+mod db_latency_budget;
 mod doc_paths;
 mod dry_run_gate;
 mod id_args;
