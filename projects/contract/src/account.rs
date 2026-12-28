@@ -289,7 +289,7 @@ pub struct CreateRequest {
     #[serde(serialize_with = "utils::secret::serialize_exposed")]
     #[schemars(with = "Option<String>")]
     pub secret: Option<Secret<String>>,
-    #[orca(default)]
+    #[orca(default, rename = "dryRun")]
     pub dry_run: bool,
 }
 
@@ -300,14 +300,14 @@ pub struct UpdateRequest {
     pub roles: Option<Vec<String>>,
     #[orca(default)]
     pub enabled: Option<bool>,
-    #[orca(default)]
+    #[orca(default, rename = "dryRun")]
     pub dry_run: bool,
 }
 
 #[derive::orca_struct(eq, verbatim)]
 pub struct DeleteRequest {
     pub account: AccountRef,
-    #[orca(default)]
+    #[orca(default, rename = "dryRun")]
     pub dry_run: bool,
 }
 
@@ -318,7 +318,7 @@ pub struct SetSecretRequest {
     #[serde(serialize_with = "utils::secret::serialize_exposed")]
     #[schemars(with = "Option<String>")]
     pub secret: Option<Secret<String>>,
-    #[orca(default)]
+    #[orca(default, rename = "dryRun")]
     pub dry_run: bool,
     #[orca(default)]
     pub rollback: bool,
@@ -378,7 +378,7 @@ pub struct ConsumerApplyRequest {
     #[serde(serialize_with = "utils::secret::serialize_exposed")]
     #[schemars(with = "Option<String>")]
     pub secret: Option<Secret<String>>,
-    #[orca(default)]
+    #[orca(default, rename = "dryRun")]
     pub dry_run: bool,
     #[orca(default)]
     pub rollback: bool,
@@ -395,7 +395,7 @@ pub struct ConsumerVerifyRequest {
 #[derive::orca_struct(eq, verbatim)]
 pub struct RegenerateRequest {
     pub account: AccountRef,
-    #[orca(default)]
+    #[orca(default, rename = "dryRun")]
     pub dry_run: bool,
     #[orca(default = "min_secret_len")]
     pub min_len: usize,
@@ -612,10 +612,8 @@ pub const APPLY_CONSUMER_OP: &str = "apply_consumer";
 pub const VERIFY_CONSUMER_OP: &str = "verify_consumer";
 
 fn gate_dry_run_secret(op: &str, args: &mut JsonRpcValue) -> std::result::Result<(), String> {
-    let dry_run = args
-        .get("dry_run")
-        .and_then(JsonRpcValue::as_bool)
-        .unwrap_or(false);
+    let dry_run =
+        crate::plan::dry_run_requested(args).map_err(|e| format!("{} ({op})", e.message))?;
     let rollback = args
         .get("rollback")
         .and_then(JsonRpcValue::as_bool)
@@ -630,7 +628,7 @@ fn gate_dry_run_secret(op: &str, args: &mut JsonRpcValue) -> std::result::Result
     } else if matches!(op, SET_SECRET_OP | APPLY_CONSUMER_OP)
         && args.get("secret").is_none_or(JsonRpcValue::is_null)
     {
-        return Err(format!("{op} requires a secret unless dry_run is set"));
+        return Err(format!("{op} requires a secret unless dryRun is set"));
     }
     if args
         .get("secret")
@@ -1445,7 +1443,7 @@ mod tests {
         let updated = dispatch_op(
             &p,
             UPDATE_OP,
-            serde_json::json!({"account": a, "enabled": false, "dry_run": true}),
+            serde_json::json!({"account": a, "enabled": false, "dryRun": true}),
         )
         .await
         .unwrap();
@@ -1496,7 +1494,7 @@ mod tests {
         let applied = dispatch_op(
             &c,
             APPLY_CONSUMER_OP,
-            serde_json::json!({"holding": h, "secret": VALUE, "dry_run": true}),
+            serde_json::json!({"holding": h, "secret": VALUE, "dryRun": true}),
         )
         .await
         .unwrap();
@@ -1732,7 +1730,7 @@ mod tests {
         let dry = dispatch_op(
             &owner(),
             REGENERATE_OP,
-            serde_json::json!({"account": acct(), "dry_run": true}),
+            serde_json::json!({"account": acct(), "dryRun": true}),
         )
         .await
         .unwrap();
@@ -2027,15 +2025,15 @@ mod tests {
         for (op, args) in [
             (
                 CREATE_OP,
-                serde_json::json!({"account": a, "kind": "api_key", "secret": VALUE, "dry_run": true}),
+                serde_json::json!({"account": a, "kind": "api_key", "secret": VALUE, "dryRun": true}),
             ),
             (
                 SET_SECRET_OP,
-                serde_json::json!({"account": a, "secret": VALUE, "dry_run": true}),
+                serde_json::json!({"account": a, "secret": VALUE, "dryRun": true}),
             ),
             (
                 APPLY_CONSUMER_OP,
-                serde_json::json!({"holding": h, "secret": VALUE, "dry_run": true}),
+                serde_json::json!({"holding": h, "secret": VALUE, "dryRun": true}),
             ),
         ] {
             let out = dispatch_op(&SeesSecret, op, args).await.unwrap();
@@ -2047,6 +2045,22 @@ mod tests {
         ] {
             let err = dispatch_op(&SeesSecret, op, args).await.unwrap_err();
             assert!(err.as_str().unwrap().contains("requires a secret"), "{op}");
+        }
+    }
+
+    #[tokio::test]
+    async fn account_misspelled_dry_run_is_refused_not_executed() {
+        let a = serde_json::to_value(acct()).unwrap();
+        for key in ["dry_run", "DRY_RUN", "dry-run", "Execute"] {
+            let err = dispatch_op(
+                &SeesSecret,
+                DELETE_OP,
+                serde_json::json!({"account": a, key: true}),
+            )
+            .await
+            .unwrap_err();
+            let msg = err.as_str().unwrap();
+            assert!(msg.contains(&format!("`{key}`")), "{key}: {msg}");
         }
     }
 
@@ -2545,11 +2559,11 @@ mod tests {
         for (op, args) in [
             (
                 SET_SECRET_OP,
-                serde_json::json!({"account": acct(), "secret": VALUE, "dry_run": true, "rollback": true}),
+                serde_json::json!({"account": acct(), "secret": VALUE, "dryRun": true, "rollback": true}),
             ),
             (
                 APPLY_CONSUMER_OP,
-                serde_json::json!({"holding": holding(), "secret": VALUE, "dry_run": true, "rollback": true}),
+                serde_json::json!({"holding": holding(), "secret": VALUE, "dryRun": true, "rollback": true}),
             ),
         ] {
             let err = dispatch_op(&FakeConsumer, op, args).await.unwrap_err();
@@ -2993,7 +3007,7 @@ mod tests {
             dispatch_op(
                 &SeesSecret,
                 SET_SECRET_OP,
-                serde_json::json!({"account": a, "secret": "ab1", "dry_run": true}),
+                serde_json::json!({"account": a, "secret": "ab1", "dryRun": true}),
             )
             .await
             .is_ok()
