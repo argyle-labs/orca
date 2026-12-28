@@ -221,6 +221,7 @@ members = [
     "projects/verb-shape",
     "projects/db",
     "projects/db-remote",
+    "projects/db-shared",
     "projects/server",
     "projects/contract",
     "projects/dispatch",

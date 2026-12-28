@@ -90,6 +90,13 @@ schema bootstrap, migrations, and the replication engine. **Owns no domain
 tables.** Domains build their CRUD on this; they do not open their own
 connections.
 
+`db-shared` is the database machinery for the shared authoritative store
+(orca#1675): the `Store` trait over SQLite, Postgres and MySQL, one migration
+source rendered per dialect, a per-member pool with acquire/statement timeouts
+and a circuit breaker, and per-member role provisioning. It is a separate crate
+so the Postgres and MySQL drivers rebuild only its users, not every `db`
+dependent. It owns no domain tables beyond its own ledger and `member_roles`.
+
 > **Never WAL.** SQLCipher runs `journal_mode=DELETE`, `synchronous=FULL`,
 > `busy_timeout=5000`, and `PRAGMA query_only=ON` on readers. WAL + multiple
 > connections yields short reads on `-shm` (error 522). The reader pool +
