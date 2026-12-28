@@ -73,7 +73,7 @@ mod tests {
     fn tight_policy() -> PoolPolicy {
         PoolPolicy {
             breaker_threshold: 2,
-            breaker_cooldown: Duration::from_secs(60),
+            breaker_cooldown: Duration::from_mins(1),
             ..PoolPolicy::default()
         }
     }
