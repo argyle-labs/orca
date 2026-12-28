@@ -177,7 +177,7 @@ hosts = { path = "projects/hosts", version = "=0.0.0", registry = "gitea", packa
 identities = { path = "projects/identities", version = "=0.0.0", registry = "gitea", package = "orca-identities" }
 inventory-tests = { path = "projects/inventory-tests", version = "=0.0.0", registry = "gitea", package = "orca-inventory-tests" }
 macro-runtime = { path = "projects/macro-runtime", version = "=0.0.0", registry = "gitea", package = "orca-macro-runtime" }
-mcp = { path = "projects/mcp", version = "=0.0.0", registry = "gitea", package = "orca-mcp" }
+mcp = { path = "projects/mcp", version = "=0.0.0", registry = "gitea", package = "orca-mcp", default-features = false }
 media = { path = "projects/media", version = "=0.0.0", registry = "gitea", package = "orca-media", default-features = false }
 model = { path = "projects/model", version = "=0.0.0", registry = "gitea", package = "orca-model" }
 namespace = { path = "projects/namespace", version = "=0.0.0", registry = "gitea", package = "orca-namespace" }
