@@ -10,12 +10,12 @@ fn all_names() -> HashSet<&'static str> {
 }
 
 #[test]
-fn execute_gated_names_are_a_subset_of_names() {
+fn core_planned_names_are_a_subset_of_names() {
     let all = all_names();
-    let gated = dispatch::execute_gated_names();
+    let gated = dispatch::core_planned_names();
     assert!(!gated.is_empty());
     for n in gated {
-        assert!(all.contains(n), "execute_gated name {n} not in names()");
+        assert!(all.contains(n), "core_planned name {n} not in names()");
     }
 }
 

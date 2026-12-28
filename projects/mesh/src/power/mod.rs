@@ -191,7 +191,7 @@ pub struct PowerWakeOutput {
     domain = "system.power",
     verb = "wake",
     role = "admin",
-    execute_gated = true,
+    core_planned = true,
     description = "Wake a sleeping system with a magic packet broadcast on this member's LAN, to the MACs that system recorded as armed when it last went to sleep. Run it on a member on the same LAN; `--peer` picks one."
 )]
 async fn system_power_wake(
@@ -242,7 +242,7 @@ pub struct PowerForgetAsleepOutput {
     domain = "system.power",
     verb = "forget_asleep",
     role = "admin",
-    execute_gated = true,
+    core_planned = true,
     description = "Stop treating a system as asleep on this member, so it is contacted again. For a member that went away without announcing it woke."
 )]
 fn system_power_forget_asleep(
@@ -275,7 +275,7 @@ pub struct PowerArmOutput {
     domain = "system.power",
     verb = "arm",
     role = "admin",
-    execute_gated = true,
+    core_planned = true,
     description = "Arm wake-on-LAN for magic packets only on this system's wired interfaces, so no other traffic can wake it, and persist the mode through NetworkManager when it manages the link or a systemd `.link` file when it does not."
 )]
 async fn system_power_arm(args: PowerArmArgs, _ctx: &contract::ToolCtx) -> Result<PowerArmOutput> {
@@ -312,7 +312,7 @@ pub struct PowerSleepOutput {
     domain = "system.power",
     verb = "sleep",
     role = "admin",
-    execute_gated = true,
+    core_planned = true,
     description = "Tell every member this system is going to sleep, then suspend it. Members send it nothing until it wakes."
 )]
 async fn system_power_sleep(
@@ -621,9 +621,9 @@ mod tests {
     }
 
     #[test]
-    fn sleep_is_an_execute_gated_admin_verb() {
+    fn sleep_is_an_core_planned_admin_verb() {
         assert_eq!(dispatch::required_role("system.power.sleep"), Some("admin"));
-        assert!(dispatch::execute_gated_names().contains(&"system.power.sleep"));
+        assert!(dispatch::core_planned_names().contains(&"system.power.sleep"));
     }
 
     #[tokio::test(flavor = "current_thread")]

@@ -177,12 +177,11 @@ pub(crate) fn prepare(
             ),
         ));
     }
-    let dry_run = !inv.child_may_execute();
+    let dry_run = !inv.child_may_apply();
     if dry_run {
         let obj = args
             .as_object_mut()
             .ok_or_else(|| anyhow!("tool.call {}: args must be a JSON object", call.tool))?;
-        obj.remove(contract::plan::EXECUTE_FIELD);
         obj.insert(
             contract::plan::DRY_RUN_FIELD.into(),
             JsonRpcValue::Bool(true),
@@ -361,7 +360,7 @@ mod tests {
     }
 
     fn executing() -> spec::surfaces::Invocation {
-        inv("admin", &[], true, &json!({ "execute": true }))
+        inv("admin", &[], true, &json!({ "applyConfirmed": true }))
     }
 
     fn call(tool: &str, args: &JsonRpcValue) -> JsonRpcValue {
@@ -412,7 +411,7 @@ mod tests {
                 (
                     name.to_owned(),
                     dispatch::tool_roles::PluginToolPolicy::from_manifest(role)
-                        .execute_gated(true)
+                        .core_planned(true)
                         .data_mutation(true)
                         .tool_callable(callable),
                 )
@@ -455,7 +454,7 @@ mod tests {
             c.register_service(contract::mesh_relay::CaProven);
         }
         c.register_service::<Arc<dyn contract::RemoteExec>>(Arc::new(NoProofRemote));
-        let args = json!({ "execute": true });
+        let args = json!({ "applyConfirmed": true });
         spec::surfaces::Invocation::from_ctx(&c)
             .unwrap()
             .for_plugin_invoke(true, "admin", &[], &args)
@@ -555,7 +554,7 @@ mod tests {
         install_roles();
         let parent = inv("read-only", &[], false, &json!({}));
         let err = refusal!(prepare(
-            call("tcall.update", &json!({ "execute": true })),
+            call("tcall.update", &json!({})),
             "mylar3",
             Some(&parent),
             ctx(),
@@ -576,7 +575,7 @@ mod tests {
     #[test]
     fn undeclared_tools_are_refused() {
         install_roles();
-        let none = inv_with("admin", &[], true, &json!({ "execute": true }), &[]);
+        let none = inv_with("admin", &[], true, &json!({ "applyConfirmed": true }), &[]);
         let err = refusal!(prepare(
             call("tcall.detail", &json!({})),
             "p",
@@ -609,7 +608,13 @@ mod tests {
     fn tools_not_marked_tool_callable_are_refused_even_when_declared() {
         install_roles();
         for tool in ["tcall.plain", "secrets.detail"] {
-            let parent = inv_with("admin", &[], true, &json!({ "execute": true }), &[tool]);
+            let parent = inv_with(
+                "admin",
+                &[],
+                true,
+                &json!({ "applyConfirmed": true }),
+                &[tool],
+            );
             let err = refusal!(prepare(call(tool, &json!({})), "p", Some(&parent), ctx()));
             assert!(err.contains("not marked tool_callable"), "{tool}: {err}");
         }
@@ -622,7 +627,7 @@ mod tests {
             "admin",
             &[],
             true,
-            &json!({ "execute": true }),
+            &json!({ "applyConfirmed": true }),
             &["*.x", "nope.*"],
         );
         let err = refusal!(prepare(
@@ -648,10 +653,10 @@ mod tests {
             "admin",
             &[],
             true,
-            &json!({ "dryRun": true, "execute": true }),
+            &json!({ "dryRun": true, "applyConfirmed": true }),
         );
         let (_, args, ctx) = prepare(
-            call("tcall.update", &json!({ "execute": true, "tag": "t" })),
+            call("tcall.update", &json!({ "tag": "t" })),
             "mylar3",
             Some(&parent),
             ctx(),
@@ -664,9 +669,9 @@ mod tests {
     #[test]
     fn an_ungated_read_parent_cannot_execute_an_admin_child() {
         install_roles();
-        let parent = inv("admin", &[], false, &json!({ "execute": true }));
+        let parent = inv("admin", &[], false, &json!({ "applyConfirmed": true }));
         let (_, args, ctx) = prepare(
-            call("tcall.update", &json!({ "execute": true })),
+            call("tcall.update", &json!({})),
             "mylar3",
             Some(&parent),
             ctx(),
@@ -681,7 +686,7 @@ mod tests {
         install_roles();
         let parent = inv("admin", &[], true, &json!({}));
         let (_, args, _) = prepare(
-            call("tcall.update", &json!({ "execute": true })),
+            call("tcall.update", &json!({})),
             "mylar3",
             Some(&parent),
             ctx(),
@@ -694,13 +699,13 @@ mod tests {
     fn a_confirmed_gated_parent_passes_child_args_through() {
         install_roles();
         let (_, args, ctx) = prepare(
-            call("tcall.update", &json!({ "execute": true, "targetId": "t" })),
+            call("tcall.update", &json!({ "targetId": "t" })),
             "mylar3",
             Some(&executing()),
             ctx(),
         )
         .unwrap();
-        assert_eq!(args, json!({ "execute": true, "targetId": "t" }));
+        assert_eq!(args, json!({ "targetId": "t" }));
         assert!(!ctx.dry_run());
     }
 

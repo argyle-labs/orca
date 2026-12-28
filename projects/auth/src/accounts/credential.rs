@@ -137,7 +137,7 @@ pub fn owned_for(ctx: &contract::ToolCtx) -> Result<OwnedCredentialList> {
     owner = "credential",
     sensitive = true,
     local_only = true,
-    execute_gated = false,
+    core_planned = false,
     data_mutation = false,
     description = "Shows a person their own credential for one app account, signed in themselves. Owning the account is the authority; a delegated token is not the owner acting. Every reveal is audited."
 )]
@@ -170,7 +170,7 @@ async fn account_credential_reveal(
     sensitive = true,
     local_only = true,
     risk = "medium",
-    execute_gated = true,
+    core_planned = true,
     data_mutation = false,
     description = "Rotate one app account's credential: a new value is stored, applied in the app, and verified. Its owner, signed in themselves, or an admin may rotate it. The new value is returned once, in this answer, and is never kept in a plan. dryRun returns the plan to pass to plan.apply."
 )]

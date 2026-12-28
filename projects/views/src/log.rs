@@ -90,7 +90,7 @@ async fn names_a_service_or_workload(id: uuid::Uuid, ctx: &ToolCtx) -> anyhow::R
     domain = "log",
     verb = "view",
     role = "admin",
-    execute_gated = false,
+    core_planned = false,
     data_mutation = false,
     tool_calls = ["system.list", "system.logs", "service.instance.list", "system.topology"],
     description = "The recent orca log of this system, newest last, each line with its time and level. Another system's log, and a service's or workload's, need a copy kept on the mesh and are not built yet."

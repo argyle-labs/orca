@@ -204,7 +204,7 @@ fn committed_policy(ctx: &contract::ToolCtx) -> Result<(String, String)> {
     domain = "rollout.policy",
     verb = "apply",
     role = "admin",
-    execute_gated = false,
+    core_planned = false,
     dry_run_aware = true,
     description = "Validate and apply the fleet update policy at the config repo commit this system last applied (`config/_fleet/rollout.toml`, read from that commit, never the unapplied head or a working tree), on the controller it names. The commit that last changed the document must carry `admin` authority. Every problem in the document is reported at once and nothing is applied unless it is all valid. Returns the revision and what changes; pass that revision back as `--revision` to apply exactly what was reviewed. The applying operator's authority is what automatic rolls act with, so re-applying an unchanged document renews it. Other systems holding a policy for a different controller drop it. `dryRun` validates and diffs without applying."
 )]
@@ -708,7 +708,7 @@ fn force_warning(plan: &RolloutPlan) -> String {
     domain = "rollout",
     verb = "control",
     role = "admin",
-    execute_gated = false,
+    core_planned = false,
     dry_run_aware = true,
     description = "Pause, resume, skip or force a roll plan. `pause` stops after the system in flight; `resume` continues in maintenance windows and retries the failed systems of a halted ring; `skip` abandons the release; `force` rolls the next ring now, ignoring windows, and needs `confirm`. Changes the recorded plan only; the controller acts on it within a minute. `dryRun` checks the action without changing anything."
 )]

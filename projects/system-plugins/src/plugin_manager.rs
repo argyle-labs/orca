@@ -569,7 +569,7 @@ fn load_failure_steps(software: &str) -> contract::ManualSteps {
         "Reinstall the plugin",
         format!("Fetch a release of {software} built for this orca."),
     )
-    .command(format!("orca plugin update {software} --execute"))
+    .command(format!("orca plugin update {software}"))
     .step(
         "Restart orca",
         "The plugin install dir is loaded when the daemon starts.",
@@ -601,7 +601,7 @@ fn load_remedy(
     } else {
         remedy.action(contract::Remediation::Automatic {
             tool: "plugin.update".to_owned(),
-            args: contract::JsonAny(serde_json::json!({ "name": software, "execute": true })),
+            args: contract::JsonAny(serde_json::json!({ "name": software })),
         })
     };
     remedy.action(load_failure_steps(software))
@@ -1049,15 +1049,6 @@ pub struct PluginCreateArgs {
         help = "`invoke`: argument object forwarded verbatim to the plugin verb. On the CLI, pass a JSON object string (`--args '{\"node\":\"node-13\"}'`)."
     )]
     pub args: JsonRpcValue,
-    #[arg(long, default_value_t = false)]
-    #[orca(
-        default,
-        description = "`install`: apply it. Omitted or false returns an ExecutionPlan and installs nothing. Ignored by `invoke`: the plugin verb gates itself, so pass its own opt-in inside `args`."
-    )]
-    #[arg(
-        help = "`install`: apply it. Omitted or false returns an ExecutionPlan and installs nothing. Ignored by `invoke`: the plugin verb gates itself, so pass its own opt-in inside `args`."
-    )]
-    pub execute: bool,
 }
 
 #[derive::orca_struct(
@@ -1076,12 +1067,13 @@ pub enum PluginCreateOutput {
     id = "18542d87-6fff-78a8-aab9-af965a7d2699",
     domain = "plugin",
     verb = "create",
-    execute_gated = false,
-    description = "Create a plugin artifact. `action=install` sideloads (`--file`) or catalog-installs (`--name`) a plugin, registering its tools live. `action=invoke` runs a loaded plugin verb by name — the static `remote_ok` core seam that makes any peer's dynamically-loaded plugin verbs reachable over the mesh: call it with `peer: <host>` and the universal peer-dispatch stanza relays it to the peer, which dispatches the named verb through its own loaded-plugin registry. Discover verb names with `plugin.detail`/`plugin.list`."
+    core_planned = false,
+    dry_run_aware = true,
+    description = "Create a plugin artifact. `action=install` sideloads (`--file`) or catalog-installs (`--name`) a plugin, registering its tools live. `action=invoke` runs a loaded plugin verb by name — the static `remote_ok` core seam that makes any peer's dynamically-loaded plugin verbs reachable over the mesh: call it with `peer: <host>` and the universal peer-dispatch stanza relays it to the peer, which dispatches the named verb through its own loaded-plugin registry. Discover verb names with `plugin.detail`/`plugin.list`. `dryRun` returns an ExecutionPlan for `install` and forwards `dryRun` to the invoked verb."
 )]
 async fn plugin_create(args: PluginCreateArgs, ctx: &ToolCtx) -> Result<PluginCreateOutput> {
     match args.action {
-        PluginCreateAction::Install if !args.execute => {
+        PluginCreateAction::Install if ctx.dry_run() => {
             let inputs = serde_json::to_value(&args)?;
             Ok(PluginCreateOutput::Plan(Box::new(
                 contract::plan::ExecutionPlan::generic("plugin.create", inputs.into()),
@@ -1104,10 +1096,18 @@ async fn plugin_create(args: PluginCreateArgs, ctx: &ToolCtx) -> Result<PluginCr
             let tool = args
                 .tool
                 .ok_or_else(|| anyhow::anyhow!("`tool` is required for action=invoke"))?;
-            let invoke = PluginInvokeArgs {
+            let mut invoke = PluginInvokeArgs {
                 tool,
                 args: args.args,
             };
+            if ctx.dry_run()
+                && let Some(obj) = invoke.args.as_object_mut()
+            {
+                obj.insert(
+                    contract::plan::DRY_RUN_FIELD.to_owned(),
+                    JsonRpcValue::Bool(true),
+                );
+            }
             Ok(PluginCreateOutput::Invoke(
                 plugin_invoke(invoke, ctx).await?,
             ))
@@ -1261,7 +1261,7 @@ async fn plugin_install(args: PluginInstallArgs, ctx: &ToolCtx) -> Result<Plugin
                 "sideload requires an explicit plugin name; nothing was installed. \
                  {file} declares name '{declared}' version {version} (probed with no \
                  capabilities). To install it: \
-                 orca plugin create --action install --file {file} --name {declared} --execute"
+                 orca plugin create --action install --file {file} --name {declared}"
             );
         };
         let dir = install_dir_in(&ctx.config.app_dir);
@@ -1539,11 +1539,6 @@ pub struct PluginUpdateArgs {
     pub name: String,
     #[arg(long)]
     #[orca(
-        description = "Actually install the resolved target version. DRY RUN by default: a bare `orca plugin update <name>` resolves installed→newest and reports whether an update is available WITHOUT installing. Pass `--execute` to apply."
-    )]
-    pub execute: bool,
-    #[arg(long)]
-    #[orca(
         description = "Explicit version/tag to move to (e.g. `0.1.1-rc.2`). Omit for the newest release on the resolved channel (same semantics as `plugin.install`)."
     )]
     pub version: Option<String>,
@@ -1571,7 +1566,7 @@ pub struct PluginUpdateOutput {
     #[orca(description = "Currently-installed semver, or `None` when not installed on this host.")]
     pub installed_version: Option<String>,
     #[orca(
-        description = "The version an `--execute` would move to (newest, or the pinned tag). Empty when the plugin has no catalog release source."
+        description = "The version an update would move to (newest, or the pinned tag). Empty when the plugin has no catalog release source."
     )]
     pub target_version: String,
     #[orca(
@@ -1619,16 +1614,16 @@ fn update_preview_note(
     match (installed, skipped) {
         (_, Some(why)) => why,
         (Some(cur), None) if update_available => {
-            format!("dry-run: update available {cur} → {target} (pass --execute to apply)")
+            format!("dry-run: update available {cur} → {target} (re-run without --dry-run to apply)")
         }
         (Some(cur), None) => {
-            format!("dry-run: would install pinned {target} over {cur} (pass --execute to apply)")
+            format!("dry-run: would install pinned {target} over {cur} (re-run without --dry-run to apply)")
         }
         (None, None) => load_error.map_or_else(
-            || format!("dry-run: not installed; would install {target} (pass --execute to apply)"),
+            || format!("dry-run: not installed; would install {target} (re-run without --dry-run to apply)"),
             |e| {
                 format!(
-                    "dry-run: installed, failed to load: {e}; would reinstall {target} (pass --execute to apply)"
+                    "dry-run: installed, failed to load: {e}; would reinstall {target} (re-run without --dry-run to apply)"
                 )
             },
         ),
@@ -1690,18 +1685,13 @@ fn sideloaded_update_output(
     }
 }
 
-const fn neutralize_plugin_update(args: &mut PluginUpdateArgs) {
-    args.execute = false;
-}
-
 #[orca_tool(
     id = "70cc8d12-ff1c-7b7d-b877-6ed9ab64c208",
     domain = "plugin",
     verb = "update",
-    execute_gated = false,
+    core_planned = false,
     dry_run_aware = true,
-    dry_run_neutralize = neutralize_plugin_update,
-    description = "Update ONE installed plugin to the newest release (or a pinned `--version`). DRY RUN by default — resolves installed→target and reports whether an update is available without touching disk; pass `--execute` to install. Peer-dispatchable: call with `peer: <host>` to update the plugin on that host. The install path is the same catalog-fetch `plugin.install` uses.",
+    description = "Update ONE installed plugin to the newest release (or a pinned `--version`). Installs by default; `dryRun` resolves installed→target and reports whether an update is available without touching disk. Peer-dispatchable: call with `peer: <host>` to update the plugin on that host. The install path is the same catalog-fetch `plugin.install` uses."
 )]
 async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUpdateOutput> {
     let entry = find_catalog_entry(catalog_resolved(ctx).await, &args.name, false);
@@ -1739,7 +1729,7 @@ async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUp
         args.version.is_some(),
     );
 
-    let execute = args.execute && !ctx.dry_run();
+    let execute = !ctx.dry_run();
     if !execute || skip.is_some() {
         let note = update_preview_note(
             installed_version.as_deref(),
@@ -2926,7 +2916,6 @@ mod tests {
             replace: false,
             tool: None,
             args: serde_json::json!({}),
-            execute: false,
         };
         let err = plugin_create(args, &ctx).await.unwrap_err();
         assert!(
@@ -3047,7 +3036,6 @@ mod tests {
             replace: false,
             tool: None,
             args: serde_json::json!({}),
-            execute: true,
         };
         let err = plugin_create(args, &ctx).await.unwrap_err();
         assert!(
@@ -3070,7 +3058,6 @@ mod tests {
             replace: false,
             tool: None,
             args: serde_json::json!({}),
-            execute: true,
         };
         let err = plugin_create(args, &ctx).await.unwrap_err();
         assert!(
@@ -3094,7 +3081,6 @@ mod tests {
             replace: false,
             tool: None,
             args: serde_json::json!({}),
-            execute: true,
         };
         let err = plugin_create(args, &ctx).await.unwrap_err();
         assert!(
@@ -3117,7 +3103,6 @@ mod tests {
             replace: false,
             tool: Some("nope-plugin.nope".to_owned()),
             args: serde_json::json!({}),
-            execute: false,
         };
         let err = plugin_create(args, &ctx).await.unwrap_err();
         assert!(
@@ -3721,7 +3706,6 @@ mod tests {
                 unsigned: crate::plugin_fetch::Unsigned::Refuse,
                 expected_digests: Vec::new(),
                 name: "wip".to_owned(),
-                execute: false,
                 version: None,
                 prereleases: crate::plugin_fetch::Prereleases::Exclude,
             },
@@ -3751,7 +3735,6 @@ mod tests {
                 unsigned: crate::plugin_fetch::Unsigned::Refuse,
                 expected_digests: Vec::new(),
                 name: "sideloaded-xyz".to_owned(),
-                execute: false,
                 version: None,
                 prereleases: crate::plugin_fetch::Prereleases::Exclude,
             },
@@ -3780,7 +3763,6 @@ mod tests {
                 unsigned: crate::plugin_fetch::Unsigned::Refuse,
                 expected_digests: Vec::new(),
                 name: "released-xyz".to_owned(),
-                execute: false,
                 version: None,
                 prereleases: crate::plugin_fetch::Prereleases::Exclude,
             },

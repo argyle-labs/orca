@@ -1065,7 +1065,7 @@ fn plan(args: &DiskLogsRepairArgs) -> anyhow::Result<ExecutionPlan> {
     domain = "disk.logs",
     verb = "repair",
     role = "admin",
-    execute_gated = false,
+    core_planned = false,
     dry_run_aware = true,
     description = "Plan, then apply, repairs for runaway logs on this system: set the engine's log default (`logMaxSizeMb` x `logMaxFiles`) and restart the engine through its runtime adapter, truncate oversized container logs in place without stopping the container, recreate containers through their runtime adapter so they take the bounded options, cap and vacuum journald, add logrotate coverage for unrotated `/var/log` files, lower a verbose app's log level through its `app_logs` provider, prune act_runner cache entries by age, and restart a runner holding deleted files open only while no `GITEA-ACTIONS-TASK-*` container runs. Without pinned actions the verb only plans; `plan.apply` replays exactly the pinned actions, and host repairs are re-checked as root."
 )]

@@ -288,7 +288,7 @@ fn config_source_pull(_args: SourceArgs, ctx: &contract::ToolCtx) -> anyhow::Res
     verb = "apply",
     role = "admin",
     local_only = true,
-    execute_gated = false,
+    core_planned = false,
     dry_run_aware = true,
     description = "Validate, plan and apply the checkout's head on this system. Every problem is reported at once and nothing applies while any remain. A change whose introducing commit lacks the authority it needs is held. An approver with that authority lifts the hold by calling this with `commit` set to the held commit; the approval covers exactly the commits that introduced the held changes. `dryRun` plans without applying."
 )]

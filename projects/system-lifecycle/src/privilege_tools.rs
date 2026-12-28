@@ -424,7 +424,7 @@ const fn neutralize_privilege_repair(_args: &mut IdentityPrivilegeRepairArgs) {}
     role = "admin",
     local_only = true,
     data_mutation = false,
-    execute_gated = false,
+    core_planned = false,
     dry_run_aware = true,
     dry_run_neutralize = neutralize_privilege_repair,
     description = "Rewrite only `/etc/sudoers.d/orca` (and its Unraid flash copy and boot block) for the service user. `dryRun` returns the current and rendered bodies and their line diff without writing.",

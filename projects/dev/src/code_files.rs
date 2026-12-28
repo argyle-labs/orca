@@ -133,7 +133,7 @@ fn validate(args: &CodeFilesArgs) -> Result<()> {
     id = "01a29bf4-3e3a-7387-87f2-60bf71de8cff",
     role = "admin",
     dev_only = true,
-    execute_gated = false,
+    core_planned = false,
     risk = "low",
     description = "Find files and directories under the configured search roots by glob, entry type, size, modification time and content-detected kind. Includes hidden files, honors .gitignore, lists only regular files and directories, never follows symlinks or crosses into another filesystem, skips /proc, /sys and /dev. Every root has a wall-clock budget. Network (mount) roots are searched on the member that mounts them, only when opted in; unhealthy mounts are reported unavailable. Dev mode only."
 )]

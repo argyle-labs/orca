@@ -24,10 +24,8 @@ fn strip_undeclared_switches(args: &mut Value, accepted: &AcceptedKeys) {
     let (Some(accepted), Some(obj)) = (accepted, args.as_object_mut()) else {
         return;
     };
-    for switch in AMBIENT_SWITCHES {
-        if !accepted.contains(&canonical_key(switch)) {
-            obj.remove(switch);
-        }
+    if !accepted.contains(&canonical_key(contract::plan::DRY_RUN_FIELD)) {
+        obj.remove(contract::plan::DRY_RUN_FIELD);
     }
 }
 
@@ -87,8 +85,6 @@ fn canonical_key(key: &str) -> String {
         .collect()
 }
 
-const AMBIENT_SWITCHES: [&str; 2] = [contract::plan::EXECUTE_FIELD, contract::plan::DRY_RUN_FIELD];
-
 fn reject_unknown_keys(tool: &str, args: &Value, accepted: &AcceptedKeys) -> Result<()> {
     let (Some(accepted), Some(obj)) = (accepted, args.as_object()) else {
         return Ok(());
@@ -97,7 +93,7 @@ fn reject_unknown_keys(tool: &str, args: &Value, accepted: &AcceptedKeys) -> Res
         .keys()
         .filter(|k| {
             let key = canonical_key(k);
-            !AMBIENT_SWITCHES.contains(&k.as_str()) && !accepted.contains(&key)
+            k != contract::plan::DRY_RUN_FIELD && !accepted.contains(&key)
         })
         .map(String::as_str)
         .collect();
@@ -222,7 +218,7 @@ pub trait ErasedTool: Send + Sync {
     fn data_mutation(&self) -> bool;
     fn requires_second_factor(&self) -> bool;
     fn sensitive(&self) -> bool;
-    fn execute_gated(&self) -> bool;
+    fn core_planned(&self) -> bool;
     fn risk(&self) -> contract::Risk;
     fn dry_run_aware(&self) -> bool;
     fn dry_run_neutralizes(&self) -> bool;
@@ -362,8 +358,8 @@ impl<T: OrcaTool> ErasedTool for ToolWrapper<T> {
         T::SENSITIVE || carries_secret_fields::<T>()
     }
 
-    fn execute_gated(&self) -> bool {
-        T::EXECUTE_GATED
+    fn core_planned(&self) -> bool {
+        T::CORE_PLANNED
     }
 
     fn risk(&self) -> contract::Risk {
@@ -404,8 +400,8 @@ impl<T: OrcaTool> ErasedTool for ToolWrapper<T> {
 
     fn input_schema(&self) -> Value {
         let schema = crate::secret_args::advertise(schema_for::<T::Args>());
-        if T::EXECUTE_GATED || T::DRY_RUN_AWARE {
-            return with_dry_run_opt_in(schema, T::EXECUTE_GATED);
+        if T::CORE_PLANNED || T::DRY_RUN_AWARE {
+            return with_dry_run_opt_in(schema, T::CORE_PLANNED);
         }
         schema
     }
@@ -418,11 +414,6 @@ impl<T: OrcaTool> ErasedTool for ToolWrapper<T> {
         Box::pin(async move {
             let dry_run = dry_run_requested(&args)?;
             let mut args = without_dry_run_field(args);
-            if T::EXECUTE_GATED
-                && let Some(obj) = args.as_object_mut()
-            {
-                obj.remove(contract::plan::EXECUTE_FIELD);
-            }
             authorize_call::<T>(&args, ctx)?;
             crate::secret_args::resolve(
                 T::NAME,
@@ -434,7 +425,7 @@ impl<T: OrcaTool> ErasedTool for ToolWrapper<T> {
             .await?;
             let dry_run_ctx;
             let mut ctx = ctx;
-            if T::EXECUTE_GATED {
+            if T::CORE_PLANNED {
                 if dry_run {
                     return execution_plan::<T>(args, ctx);
                 }
@@ -500,17 +491,6 @@ fn with_dry_run_opt_in(mut schema: Value, gated: bool) -> Value {
                 "description": description,
             })
         });
-        if !gated {
-            return schema;
-        }
-        map.entry(contract::plan::EXECUTE_FIELD)
-            .or_insert_with(|| {
-                serde_json::json!({
-                    "type": "boolean",
-                    "deprecated": true,
-                    "description": "Deprecated no-op: the change is applied by default. Use dryRun to preview.",
-                })
-            });
     }
     schema
 }
@@ -601,7 +581,7 @@ pub fn with_id(mut def: Value, id: Option<impl serde::Serialize>) -> Value {
 fn tool_flags(t: &dyn ErasedTool) -> Vec<plugin_abi::ToolFlag> {
     use plugin_abi::ToolFlag;
     [
-        (!t.execute_gated(), ToolFlag::Ungated),
+        (!t.core_planned(), ToolFlag::Ungated),
         (t.dry_run_aware(), ToolFlag::DryRunAware),
         (t.data_mutation(), ToolFlag::DataMutation),
         (t.remote_ok(), ToolFlag::RemoteDispatchable),
@@ -1039,8 +1019,7 @@ mod tests {
     #[test]
     fn undeclared_switches_are_stripped_before_strict_args_decode() {
         let keys = keys_of(&schemars::schema_for!(StrictArgs).to_value());
-        let mut args =
-            serde_json::json!({"registryMirrors": ["m"], "execute": true, "dryRun": false});
+        let mut args = serde_json::json!({"registryMirrors": ["m"], "dryRun": false});
         assert!(reject_unknown_keys("t", &args, &keys).is_ok());
         strip_undeclared_switches(&mut args, &keys);
         let parsed: StrictArgs = parse_named_args("t", args).unwrap();
@@ -1051,20 +1030,12 @@ mod tests {
     fn switches_are_stripped_before_a_no_args_decode() {
         let keys = keys_of(&schemars::schema_for!(crate::NoArgs).to_value());
         assert_eq!(keys, Some(std::collections::HashSet::new()));
-        let mut args = serde_json::json!({"execute": true, "dryRun": true});
+        let mut args = serde_json::json!({"dryRun": true});
         assert!(reject_unknown_keys("t", &args, &keys).is_ok());
         strip_undeclared_switches(&mut args, &keys);
         assert!(parse_named_args::<crate::NoArgs>("t", args).is_ok());
         let stray = serde_json::json!({"limit": 1});
         assert!(reject_unknown_keys("t", &stray, &keys).is_err());
-    }
-
-    #[test]
-    fn execute_is_tolerated_on_an_ungated_tool() {
-        let keys = keys_of(&schemars::schema_for!(Args).to_value());
-        assert!(
-            reject_unknown_keys("t", &serde_json::json!({"n": 1, "execute": true}), &keys).is_ok()
-        );
     }
 
     #[test]
@@ -1174,7 +1145,7 @@ mod tests {
         const ID: &'static str = "b85e4d99-ffa5-7922-a012-bbe2a8d56753";
         const NAME: &'static str = "test.gated";
         const DESCRIPTION: &'static str = "applies a change";
-        const EXECUTE_GATED: bool = true;
+        const CORE_PLANNED: bool = true;
         type Args = GatedArgs;
         type Output = GatedOut;
     }
@@ -1206,7 +1177,7 @@ mod tests {
         const ID: &'static str = "019b6a2e-7c41-7d3a-9f5e-2a6b8c1d4e70";
         const NAME: &'static str = "test.flatten_gated";
         const DESCRIPTION: &'static str = "applies a change with open args";
-        const EXECUTE_GATED: bool = true;
+        const CORE_PLANNED: bool = true;
         type Args = FlattenArgs;
         type Output = GatedOut;
     }
@@ -1221,8 +1192,17 @@ mod tests {
         }
     }
 
-    const MISSPELLED_SWITCHES: [&str; 8] = [
-        "dry_run", "DRY_RUN", "dry-run", "DryRun", "dryrun", "Execute", "EXECUTE", "execute_",
+    const MISSPELLED_SWITCHES: [&str; 10] = [
+        "dry_run",
+        "DRY_RUN",
+        "dry-run",
+        "DryRun",
+        "dryrun",
+        "execute",
+        "Execute",
+        "EXECUTE",
+        "execute_",
+        "applyConfirmed",
     ];
 
     async fn assert_misspelled_switches_refused(tool: &dyn ErasedTool) {
@@ -1259,7 +1239,7 @@ mod tests {
         const ID: &'static str = "019b6a2e-7c41-7d3a-9f5e-2a6b8c1d4e71";
         const NAME: &'static str = "test.no_args_gated";
         const DESCRIPTION: &'static str = "applies a change without args";
-        const EXECUTE_GATED: bool = true;
+        const CORE_PLANNED: bool = true;
         type Args = crate::NoArgs;
         type Output = GatedOut;
     }
@@ -1297,12 +1277,9 @@ mod tests {
             .unwrap();
         assert_eq!(out["dryRun"], serde_json::json!(true));
         assert!(!ran(target));
-        let target = "flatten-execute";
+        let target = "flatten-applies";
         flatten
-            .run_json(
-                serde_json::json!({ "target": target, "execute": true }),
-                &ctx(),
-            )
+            .run_json(serde_json::json!({ "target": target }), &ctx())
             .await
             .unwrap();
         assert!(ran(target));
@@ -1314,7 +1291,7 @@ mod tests {
         const ID: &'static str = "c356af8a-b89b-7276-bb96-ab72a474c35b";
         const NAME: &'static str = "test.admin_gated";
         const DESCRIPTION: &'static str = "applies an admin-only change";
-        const EXECUTE_GATED: bool = true;
+        const CORE_PLANNED: bool = true;
         const REQUIRED_ROLE: &'static str = "admin";
         const DATA_MUTATION: bool = true;
         type Args = GatedArgs;
@@ -1516,13 +1493,9 @@ mod tests {
     #[tokio::test]
     async fn gate_fields_are_stripped_before_typed_deserialization() {
         let ctx = ctx();
-        for (i, extra) in [
-            serde_json::json!({ "dryRun": false }),
-            serde_json::json!({ "execute": true }),
-            serde_json::json!({ "execute": false }),
-        ]
-        .into_iter()
-        .enumerate()
+        for (i, extra) in [serde_json::json!({ "dryRun": false })]
+            .into_iter()
+            .enumerate()
         {
             let target = format!("strip-target-{i}");
             let mut args = serde_json::json!({ "target": target });
@@ -1535,30 +1508,6 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{args} reached the verb's typed Args: {e}"));
             assert_eq!(out["applied"], serde_json::json!(target), "{args}");
         }
-    }
-
-    #[tokio::test]
-    async fn legacy_execute_is_a_no_op() {
-        let ctx = ctx();
-        let target = "legacy-execute-false";
-        gated()
-            .run_json(
-                serde_json::json!({ "target": target, "execute": false }),
-                &ctx,
-            )
-            .await
-            .unwrap();
-        assert!(ran(target));
-        let target = "legacy-execute-with-dry-run";
-        let out = gated()
-            .run_json(
-                serde_json::json!({ "target": target, "execute": true, "dryRun": true }),
-                &ctx,
-            )
-            .await
-            .unwrap();
-        assert_eq!(out["dryRun"], serde_json::json!(true));
-        assert!(!ran(target));
     }
 
     #[tokio::test]
@@ -1682,11 +1631,7 @@ mod tests {
             serde_json::json!("boolean"),
             "gated tool must document dryRun: {gated_schema}"
         );
-        assert_eq!(
-            gated_schema["properties"]["execute"]["deprecated"],
-            serde_json::json!(true),
-            "legacy execute stays documented as deprecated: {gated_schema}"
-        );
+        assert!(gated_schema["properties"].get("execute").is_none());
         assert!(gated_schema["properties"]["target"].is_object());
 
         let plain = ToolWrapper::<DoubleTool>(PhantomData).input_schema();
@@ -1698,11 +1643,11 @@ mod tests {
     }
 
     #[test]
-    fn execute_gated_is_forwarded_and_defaults_off() {
-        assert!(gated().execute_gated());
+    fn core_planned_is_forwarded_and_defaults_off() {
+        assert!(gated().core_planned());
         assert!(
-            !ToolWrapper::<DoubleTool>(PhantomData).execute_gated(),
-            "EXECUTE_GATED must default off so existing tools are unaffected"
+            !ToolWrapper::<DoubleTool>(PhantomData).core_planned(),
+            "CORE_PLANNED must default off so existing tools are unaffected"
         );
     }
 

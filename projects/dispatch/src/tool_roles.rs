@@ -10,7 +10,7 @@ pub use plugin_abi::{ToolFlag, ToolRole};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PolicyFlag {
-    ExecuteGated,
+    CorePlanned,
     DryRunAware,
     DataMutation,
     LocalOnly,
@@ -22,7 +22,7 @@ enum PolicyFlag {
 impl PolicyFlag {
     const fn bit(self) -> u8 {
         match self {
-            Self::ExecuteGated => 1,
+            Self::CorePlanned => 1,
             Self::DryRunAware => 1 << 1,
             Self::DataMutation => 1 << 2,
             Self::LocalOnly => 1 << 3,
@@ -52,7 +52,7 @@ impl PluginToolPolicy {
     pub fn from_flags(role: ToolRole, flags: &[ToolFlag]) -> Self {
         let has = |flag| flags.contains(&flag);
         Self::from_manifest(role)
-            .execute_gated(!has(ToolFlag::Ungated))
+            .core_planned(!has(ToolFlag::Ungated))
             .data_mutation(has(ToolFlag::DataMutation))
             .local_only(!has(ToolFlag::RemoteDispatchable))
             .tool_callable(has(ToolFlag::ToolCallable))
@@ -75,8 +75,8 @@ impl PluginToolPolicy {
     }
 
     #[must_use]
-    pub const fn execute_gated(self, execute_gated: bool) -> Self {
-        self.with(PolicyFlag::ExecuteGated, execute_gated)
+    pub const fn core_planned(self, core_planned: bool) -> Self {
+        self.with(PolicyFlag::CorePlanned, core_planned)
     }
 
     #[must_use]
@@ -113,8 +113,8 @@ impl PluginToolPolicy {
     }
 
     #[must_use]
-    pub const fn is_execute_gated(self) -> bool {
-        self.has(PolicyFlag::ExecuteGated)
+    pub const fn is_core_planned(self) -> bool {
+        self.has(PolicyFlag::CorePlanned)
     }
 
     #[must_use]
@@ -149,7 +149,7 @@ impl PluginToolPolicy {
 
     #[must_use]
     pub fn read_unconfirmed(self) -> bool {
-        self.role == ToolRole::Any.as_str() && !self.is_execute_gated() && self.is_data_mutation()
+        self.role == ToolRole::Any.as_str() && !self.is_core_planned() && self.is_data_mutation()
     }
 }
 
@@ -185,8 +185,8 @@ fn plugin_policy(tool: &str) -> Option<PluginToolPolicy> {
 }
 
 #[must_use]
-pub fn plugin_execute_gated(tool: &str) -> bool {
-    plugin_policy(tool).is_some_and(PluginToolPolicy::is_execute_gated)
+pub fn plugin_core_planned(tool: &str) -> bool {
+    plugin_policy(tool).is_some_and(PluginToolPolicy::is_core_planned)
 }
 
 #[must_use]
@@ -196,7 +196,7 @@ pub fn plugin_dry_run_aware(tool: &str) -> bool {
 
 #[must_use]
 pub fn plugin_dry_run_ok(tool: &str) -> bool {
-    plugin_policy(tool).is_some_and(|p| p.is_execute_gated() || p.is_dry_run_aware())
+    plugin_policy(tool).is_some_and(|p| p.is_core_planned() || p.is_dry_run_aware())
 }
 
 #[must_use]
@@ -324,7 +324,7 @@ mod tests {
     fn an_ungated_any_tool_that_mutates_is_unconfirmed() {
         let p = |eg, dm| {
             PluginToolPolicy::from_manifest(ToolRole::Any)
-                .execute_gated(eg)
+                .core_planned(eg)
                 .data_mutation(dm)
         };
         assert!(p(false, true).read_unconfirmed());
@@ -531,7 +531,7 @@ mod tests {
         install_plugin_tools([(
             name.to_owned(),
             PluginToolPolicy::from_manifest(ToolRole::Admin)
-                .execute_gated(true)
+                .core_planned(true)
                 .data_mutation(true),
         )]);
         assert_eq!(required_role(name), "admin");

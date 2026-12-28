@@ -23,7 +23,7 @@ pub struct PlanApplyArgs {
     verb = "apply",
     role = "any",
     local_only = true,
-    execute_gated = false,
+    core_planned = false,
     description = "Apply exactly the plan a dry run returned. The verb is planned again first and refused as `plan_stale` when it would now do something else; an unknown, expired or already applied plan is `plan_expired`, one with refusals is `plan_refused`, and a typed confirmation that does not match is `confirmation_mismatch`. The planned verb's own role gate applies."
 )]
 async fn plan_apply(args: PlanApplyArgs, ctx: &contract::ToolCtx) -> anyhow::Result<PlanApplied> {

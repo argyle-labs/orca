@@ -1261,7 +1261,7 @@ mod tests {
                 can_mutate: true,
             },
             "admin",
-            crate::invocation_scope::VerbGates::NONE.execute_gated(true),
+            crate::invocation_scope::VerbGates::NONE.core_planned(true),
         );
         let create = || VerbArgs::List(ListArgs::default());
         core_verb(verb, async {

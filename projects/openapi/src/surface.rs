@@ -257,7 +257,7 @@ impl ResponseKind {
 #[serde(deny_unknown_fields)]
 pub struct Policy {
     pub role: ToolRole,
-    pub execute_gated: bool,
+    pub core_planned: bool,
     pub data_mutation: bool,
     pub local_only: Reach,
 }
@@ -468,8 +468,8 @@ impl ApiSurface {
     }
 
     #[must_use]
-    pub fn execute_gated(&self, op: &ApiOp) -> bool {
-        op.policy.execute_gated || self.is_write(op)
+    pub fn core_planned(&self, op: &ApiOp) -> bool {
+        op.policy.core_planned || self.is_write(op)
     }
 
     #[must_use]
@@ -937,7 +937,7 @@ mod tests {
                             {"name": "full", "in": "query", "schema": {"type": "boolean"}}
                         ],
                         "output": {"schema": {"$ref": "#/components/schemas/VmStatus"}},
-                        "policy": {"role": "read", "execute_gated": false, "data_mutation": false, "local_only": false}
+                        "policy": {"role": "read", "core_planned": false, "data_mutation": false, "local_only": false}
                     },
                     {
                         "tool": "proxmox.list_vms",
@@ -945,7 +945,7 @@ mod tests {
                         "path": "/nodes/{node}/qemu",
                         "params": [{"name": "node", "in": "path"}],
                         "output": {"schema": {"type": "array", "items": {"$ref": "#/$defs/VmStatus"}}},
-                        "policy": {"role": "read", "execute_gated": false, "data_mutation": false, "local_only": false}
+                        "policy": {"role": "read", "core_planned": false, "data_mutation": false, "local_only": false}
                     },
                     {
                         "tool": "proxmox.create_role",
@@ -957,7 +957,7 @@ mod tests {
                         ],
                         "body": {"schema": {"type": "object"}, "content_type": "application/x-www-form-urlencoded"},
                         "output": {"schema": {"type": "object"}},
-                        "policy": {"role": "admin", "execute_gated": true, "data_mutation": true, "local_only": false}
+                        "policy": {"role": "admin", "core_planned": true, "data_mutation": true, "local_only": false}
                     }
                 ]
             })
@@ -1007,7 +1007,7 @@ mod tests {
         let op = s.find("proxmox.create_role").unwrap();
         assert_eq!(op.policy.role, ToolRole::Admin);
         assert!(
-            op.policy.execute_gated
+            op.policy.core_planned
                 && op.policy.data_mutation
                 && !op.policy.local_only.is_local_only()
         );
@@ -1045,7 +1045,7 @@ mod tests {
                 "format": FORMAT, "surface": "s", "kind": "openapi",
                 "auth": {"scheme": "header", "header": "Authorization", "template": template, "secret": "s.token"},
                 "endpoint": {"columns": columns},
-                "ops": [{"tool": "s.get", "method": "GET", "path": "/x", "policy": {"role": "read", "execute_gated": false, "data_mutation": false, "local_only": false}}]
+                "ops": [{"tool": "s.get", "method": "GET", "path": "/x", "policy": {"role": "read", "core_planned": false, "data_mutation": false, "local_only": false}}]
             })
             .to_string(),
         )
@@ -1300,14 +1300,14 @@ mod tests {
                         {"name": "body", "in": "body", "required": true}
                     ],
                     "body": {"schema": {"type": "object"}, "param": "body"},
-                    "policy": {"role": "admin", "execute_gated": false, "data_mutation": false, "local_only": false}
+                    "policy": {"role": "admin", "core_planned": false, "data_mutation": false, "local_only": false}
                 }, {
                     "tool": "g.render",
                     "method": "POST",
                     "path": "/markdown/raw",
                     "params": [{"name": "body", "in": "body", "required": true}],
                     "body": {"schema": {"type": "string"}, "content_type": "text/plain", "param": "body"},
-                    "policy": {"role": "admin", "execute_gated": false, "data_mutation": false, "local_only": false}
+                    "policy": {"role": "admin", "core_planned": false, "data_mutation": false, "local_only": false}
                 }]
             })
             .to_string(),
@@ -1363,7 +1363,7 @@ mod tests {
             one_op(&json!({
                 "tool": "s.t", "method": "GET", "path": "/",
                 "params": [{"name": "h", "wire": wire, "in": "header"}],
-                "policy": {"role": "admin", "execute_gated": false, "data_mutation": false, "local_only": false}
+                "policy": {"role": "admin", "core_planned": false, "data_mutation": false, "local_only": false}
             }))
         };
         assert!(header("X-Trace").is_ok());
@@ -1385,7 +1385,7 @@ mod tests {
                 .collect();
             one_op(&json!({
                 "tool": "s.t", "method": "GET", "path": path,
-                "params": params, "policy": {"role": "admin", "execute_gated": false, "data_mutation": false, "local_only": false}
+                "params": params, "policy": {"role": "admin", "core_planned": false, "data_mutation": false, "local_only": false}
             }))
         };
         assert!(path("/a/{x}/{y}", &["y", "x"]).is_ok());
@@ -1400,7 +1400,7 @@ mod tests {
             "tool": "s.t", "method": "POST", "path": "/",
             "params": [{"name": "body", "in": "body"}],
             "body": {"content_type": "application/x-www-form-urlencoded", "param": "body"},
-            "policy": {"role": "admin", "execute_gated": false, "data_mutation": false, "local_only": false}
+            "policy": {"role": "admin", "core_planned": false, "data_mutation": false, "local_only": false}
         }))
         .unwrap();
         let op = s.find("s.t").unwrap();
@@ -1445,7 +1445,7 @@ mod tests {
         ] {
             let err = one_op(&json!({
                 "tool": "s.t", "method": "GET", "path": "/",
-                "policy": {"role": role, "execute_gated": false, "data_mutation": false, "local_only": false}
+                "policy": {"role": role, "core_planned": false, "data_mutation": false, "local_only": false}
             }))
             .unwrap_err()
             .to_string();
@@ -1457,21 +1457,21 @@ mod tests {
     }
 
     #[test]
-    fn writes_and_mutations_are_always_execute_gated() {
+    fn writes_and_mutations_are_always_core_planned() {
         let s = one_op(&json!({
-            "tool": "s.t", "method": "DELETE", "path": "/", "policy": {"role": "admin", "execute_gated": false, "data_mutation": false, "local_only": false}
+            "tool": "s.t", "method": "DELETE", "path": "/", "policy": {"role": "admin", "core_planned": false, "data_mutation": false, "local_only": false}
         }))
         .unwrap();
-        assert!(s.execute_gated(&s.ops[0]));
+        assert!(s.core_planned(&s.ops[0]));
         let mut get = s.ops[0].clone();
         get.method = "get".into();
-        assert!(!s.execute_gated(&get));
+        assert!(!s.core_planned(&get));
         let mut g = s;
         g.kind = SurfaceKind::Graphql;
         get.path = "query Q { a }".into();
-        assert!(!g.execute_gated(&get));
+        assert!(!g.core_planned(&get));
         get.path = "mutation M { a }".into();
-        assert!(g.execute_gated(&get));
+        assert!(g.core_planned(&get));
     }
 
     #[test]
@@ -1490,7 +1490,7 @@ mod tests {
                         {"name": "id", "in": "body", "required": true},
                         {"name": "disk_id", "wire": "diskId", "in": "body"}
                     ],
-                    "policy": {"role": "read", "execute_gated": false, "data_mutation": false, "local_only": false}
+                    "policy": {"role": "read", "core_planned": false, "data_mutation": false, "local_only": false}
                 }]
             })
             .to_string(),
@@ -1747,7 +1747,7 @@ mod tests {
                     "method": "GET",
                     "path": "/x/{id}",
                     "params": [{"name": "id", "in": "path", "schema": {"$ref": "#/components/schemas/Id"}}],
-                    "policy": {"role": "read", "execute_gated": false, "data_mutation": false, "local_only": false}
+                    "policy": {"role": "read", "core_planned": false, "data_mutation": false, "local_only": false}
                 }]
             })
             .to_string(),

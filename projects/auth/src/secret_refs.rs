@@ -518,7 +518,7 @@ impl std::fmt::Debug for SecretItemReport {
     cli = manual,
     role = "admin",
     sensitive = true,
-    execute_gated = false,
+    core_planned = false,
     description = "Render a template, replacing `{{ secret \"name\" }}` with the named orca secret and `<scheme>://...` with its value from the secrets backend that declares that scheme. Every external backend ref, including the ref behind a named secret, must fall inside that backend's allowed refs."
 )]
 async fn secret_inject(
@@ -612,7 +612,7 @@ async fn secret_allowed_refs_detail(
     verb = "update",
     role = "super-admin",
     local_only = true,
-    execute_gated = true,
+    core_planned = true,
     data_mutation = false,
     description = "Replace the scope prefixes a secrets backend's refs must match. Entries are '/'-separated segments with no whitespace."
 )]
@@ -1635,10 +1635,10 @@ mod tests {
             "super-admin"
         );
         const { assert!(!<SecretInject as OrcaToolDef>::DATA_MUTATION) };
-        const { assert!(!<SecretInject as OrcaToolDef>::EXECUTE_GATED) };
+        const { assert!(!<SecretInject as OrcaToolDef>::CORE_PLANNED) };
         const { assert!(!<SecretItem as OrcaToolDef>::DATA_MUTATION) };
         const { assert!(!<SecretAllowedRefsUpdate as OrcaToolDef>::DATA_MUTATION) };
         const { assert!(!<SecretAllowedRefsUpdate as OrcaToolDef>::REMOTE_OK) };
-        const { assert!(<SecretAllowedRefsUpdate as OrcaToolDef>::EXECUTE_GATED) };
+        const { assert!(<SecretAllowedRefsUpdate as OrcaToolDef>::CORE_PLANNED) };
     }
 }

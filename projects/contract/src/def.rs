@@ -11,7 +11,7 @@ pub trait OrcaToolDef: Send + Sync + 'static {
     const REQUIRES_SECOND_FACTOR: bool = false;
     const SENSITIVE: bool = false;
     const DATA_MUTATION: bool = false;
-    const EXECUTE_GATED: bool = false;
+    const CORE_PLANNED: bool = false;
     const RISK: crate::risk::Risk = crate::risk::Risk::Medium;
     const DRY_RUN_AWARE: bool = false;
     const REACHES: &'static [&'static str] = &[];

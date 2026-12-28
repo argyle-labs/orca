@@ -88,7 +88,7 @@ The steps are `contract::ManualSteps` (re-exported by
 An item is kept only when its completion stays inside the tool that raised
 it: `retry.tool` is that tool, `check.tool` and every `saveTo` name are in
 its plugin's namespace (`proxmox.…`), and the check only reads (neither a
-data mutation nor execute-gated; `execute` is stripped from its args). For
+data mutation nor `core_planned`). For
 api-surface ops core drops the hook's check. The item records the caller and
 role of the blocked call; completing it needs at least that role, and that
 role must be enough for the retried tool. An api-surface op's output is the

@@ -164,12 +164,14 @@ impl ExecutionPlan {
     }
 }
 
-pub const EXECUTE_FIELD: &str = "execute";
-
 pub const DRY_RUN_FIELD: &str = "dryRun";
 
+pub const APPLY_CONFIRMED_FIELD: &str = "applyConfirmed";
+
+const REMOVED_EXECUTE_FIELD: &str = "execute";
+
 pub fn dry_run_requested(args: &JsonRpcValue) -> Result<bool, crate::OrcaError> {
-    refuse_misspelled_switches(args)?;
+    refuse_non_canonical_switches(args)?;
     match args.get(DRY_RUN_FIELD) {
         None => Ok(false),
         Some(JsonRpcValue::Bool(b)) => Ok(*b),
@@ -181,24 +183,33 @@ pub fn dry_run_requested(args: &JsonRpcValue) -> Result<bool, crate::OrcaError> 
     }
 }
 
-pub fn refuse_misspelled_switches(args: &JsonRpcValue) -> Result<(), crate::OrcaError> {
+pub fn refuse_non_canonical_switches(args: &JsonRpcValue) -> Result<(), crate::OrcaError> {
     let Some(obj) = args.as_object() else {
         return Ok(());
     };
-    let Some((key, canonical)) = obj.keys().find_map(|key| {
-        let folded = switch_fold(key);
-        [EXECUTE_FIELD, DRY_RUN_FIELD]
-            .into_iter()
-            .find(|switch| key != switch && switch_fold(switch) == folded)
-            .map(|canonical| (key, canonical))
-    }) else {
+    let Some((key, message)) = obj
+        .keys()
+        .find_map(|key| switch_refusal(key).map(|message| (key, message)))
+    else {
         return Ok(());
     };
-    Err(crate::OrcaError::invalid(format!(
-        "`{key}` is not a recognised switch; spell it `{canonical}`"
-    ))
-    .with_code("args.switch_spelling")
-    .with_field(key.clone()))
+    Err(crate::OrcaError::invalid(message)
+        .with_code("args.switch_spelling")
+        .with_field(key.clone()))
+}
+
+fn switch_refusal(key: &str) -> Option<String> {
+    let folded = switch_fold(key);
+    if folded == switch_fold(REMOVED_EXECUTE_FIELD) {
+        return Some(format!(
+            "`{key}` was removed: changes apply by default; pass `{DRY_RUN_FIELD}: true` to preview"
+        ));
+    }
+    if folded == switch_fold(APPLY_CONFIRMED_FIELD) {
+        return Some(format!("`{key}` is set by core, not the caller"));
+    }
+    (key != DRY_RUN_FIELD && folded == switch_fold(DRY_RUN_FIELD))
+        .then(|| format!("`{key}` is not a recognised switch; spell it `{DRY_RUN_FIELD}`"))
 }
 
 fn switch_fold(key: &str) -> String {
@@ -212,33 +223,49 @@ fn switch_fold(key: &str) -> String {
 mod tests {
     use super::*;
 
+    fn refusal(key: &str, value: bool) -> crate::OrcaError {
+        let err = dry_run_requested(&serde_json::json!({ key: value })).expect_err(key);
+        assert_eq!(err.code.as_deref(), Some("args.switch_spelling"), "{key}");
+        assert_eq!(err.field.as_deref(), Some(key));
+        err
+    }
+
     #[test]
-    fn every_misspelled_switch_is_refused_naming_the_canonical_key() {
-        for (key, canonical) in [
-            ("dry_run", DRY_RUN_FIELD),
-            ("DRY_RUN", DRY_RUN_FIELD),
-            ("dry-run", DRY_RUN_FIELD),
-            ("DryRun", DRY_RUN_FIELD),
-            ("dryrun", DRY_RUN_FIELD),
-            ("Execute", EXECUTE_FIELD),
-            ("EXECUTE", EXECUTE_FIELD),
-            ("_execute", EXECUTE_FIELD),
-        ] {
+    fn every_misspelled_dry_run_is_refused_naming_the_canonical_key() {
+        for key in ["dry_run", "DRY_RUN", "dry-run", "DryRun", "dryrun"] {
             for value in [true, false] {
-                let args = serde_json::json!({ key: value });
-                let err = dry_run_requested(&args).expect_err(key);
-                assert_eq!(err.code.as_deref(), Some("args.switch_spelling"), "{key}");
-                assert_eq!(err.field.as_deref(), Some(key));
-                assert!(err.to_string().contains(&format!("`{canonical}`")), "{err}");
+                let err = refusal(key, value);
+                assert!(err.message.contains("spell it `dryRun`"), "{err}");
             }
         }
     }
 
     #[test]
-    fn canonical_switches_are_read() {
+    fn every_spelling_of_execute_is_refused_as_removed() {
+        for key in ["execute", "Execute", "EXECUTE", "_execute", "execute-"] {
+            for value in [true, false] {
+                let err = refusal(key, value);
+                assert_eq!(
+                    err.message,
+                    format!(
+                        "`{key}` was removed: changes apply by default; pass `dryRun: true` to preview"
+                    )
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_caller_cannot_claim_core_confirmation() {
+        for key in [APPLY_CONFIRMED_FIELD, "apply_confirmed"] {
+            assert!(refusal(key, true).message.contains("set by core"));
+        }
+    }
+
+    #[test]
+    fn dry_run_is_read() {
         assert!(dry_run_requested(&serde_json::json!({ DRY_RUN_FIELD: true })).unwrap());
         assert!(!dry_run_requested(&serde_json::json!({ DRY_RUN_FIELD: false })).unwrap());
-        assert!(!dry_run_requested(&serde_json::json!({ EXECUTE_FIELD: true })).unwrap());
         assert!(!dry_run_requested(&serde_json::json!({ "n": 1 })).unwrap());
         assert!(dry_run_requested(&serde_json::json!({ DRY_RUN_FIELD: "yes" })).is_err());
     }
@@ -253,7 +280,6 @@ mod tests {
             "generic plan must not invent changes it cannot know"
         );
         assert!(p.how_to_execute.contains(DRY_RUN_FIELD));
-        assert!(!p.how_to_execute.contains("execute: true"));
     }
 
     #[test]

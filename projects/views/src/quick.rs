@@ -677,7 +677,7 @@ fn owned_apps<'a>(
     domain = "quick",
     verb = "view",
     role = "read",
-    execute_gated = false,
+    core_planned = false,
     data_mutation = false,
     description = "A compact panel for thin clients: ordered sections of items, each with a status, an optional badge and the offers it allows (open-url, copy, run-plan through plan/apply, navigate). Admins see what needs attention and every system; everyone sees their apps and this mesh. Plugins add sections with a `<plugin>.quick.contribute` tool; core mints their offers and checks the caller's role. Answers from a cache refreshed every 15 seconds."
 )]

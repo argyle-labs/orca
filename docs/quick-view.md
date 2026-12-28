@@ -82,7 +82,7 @@ the offer:
 
 * `quick.update.apply --target orca@<version> --target plugin/<name>@<version>`
   (admin, plan first): runs `system.update` for an orca target, which rolls
-  every system, and `plugin.update --execute` for a plugin target on this
+  every system, and `plugin.update` for a plugin target on this
   system. Each runs with the caller's own role checks.
 * `quick.update.skip --target <target>@<version>` (admin, plan first): stops
   offering that version; a newer one is offered again.
