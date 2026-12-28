@@ -2,7 +2,7 @@ use std::future::Future;
 use std::time::Duration;
 
 #[cfg(feature = "tools")]
-pub use ::utils::time::{Timestamp, now};
+pub use ::utils::time::{Timestamp, now, now_secs_since_epoch};
 
 pub async fn sleep(dur: Duration) {
     tokio::time::sleep(dur).await;

@@ -350,11 +350,7 @@ fn record_retired_mesh_ca(pki_dir: &Path, cert_pem: &str) -> Result<()> {
     let skip = fps.len().saturating_sub(MAX_RETIRED_MESH_CAS);
     let mut body = fps.get(skip..).unwrap_or_default().join("\n");
     body.push('\n');
-    atomic_write(
-        &mesh_ca_retired_path(pki_dir),
-        &mesh_dir(pki_dir).join("ca.retired.tmp"),
-        body.as_bytes(),
-    )
+    utils::atomic::write_mode(&mesh_ca_retired_path(pki_dir), body.as_bytes(), 0o600)
 }
 
 pub const MESH_SERVER_SAN: &str = "mesh.orca.local";
@@ -1106,30 +1102,7 @@ pub fn mesh_cert_status(pki_dir: &Path, version: &str) -> MeshCertStatus {
 }
 
 pub fn atomic_write_pem(path: &Path, contents: &str) -> Result<()> {
-    atomic_write(path, &path.with_extension("pem.tmp"), contents.as_bytes())
-}
-
-fn atomic_write(path: &Path, tmp: &Path, contents: &[u8]) -> Result<()> {
-    use std::io::Write;
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("create parent {}", parent.display()))?;
-    }
-    match std::fs::remove_file(tmp) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e).with_context(|| format!("remove stale {}", tmp.display())),
-    }
-    let mut f = key_file_options()
-        .open(tmp)
-        .with_context(|| format!("open tmp {}", tmp.display()))?;
-    f.write_all(contents)
-        .and_then(|()| f.sync_all())
-        .with_context(|| format!("write {}", tmp.display()))?;
-    drop(f);
-    std::fs::rename(tmp, path)
-        .with_context(|| format!("rename {} -> {}", tmp.display(), path.display()))?;
-    sync_parent_dir(path)
+    utils::atomic::write_mode(path, contents.as_bytes(), 0o600)
 }
 
 pub fn reissue_mesh_server_cert(pki_dir: &Path, host_cn: &str) -> Result<()> {
@@ -4423,7 +4396,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&victim).unwrap(), "untouched");
         let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
-        assert!(!dir.path().join("x.cert.pem.tmp").exists());
     }
 
     #[cfg(unix)]

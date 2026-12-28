@@ -3,6 +3,12 @@ use std::fmt::Write as _;
 
 pub const REDACTED: &str = "***";
 
+pub mod op_refs;
+pub mod url;
+
+pub use op_refs::redact_op_refs;
+pub use url::{is_sensitive_param, redact_url, redact_urls};
+
 #[derive(Clone, Copy)]
 enum Scope {
     Whole,
@@ -160,6 +166,15 @@ fn redact_free_text(s: &mut String) {
 pub fn redact_json(mut value: serde_json::Value) -> serde_json::Value {
     redact_json_in_place(&mut value);
     value
+}
+
+pub fn scrub_json<T>(value: &T) -> Result<T, serde_json::Error>
+where
+    T: serde::Serialize + serde::de::DeserializeOwned,
+{
+    let mut json = serde_json::to_value(value)?;
+    redact_json_in_place(&mut json);
+    serde_json::from_value(json)
 }
 
 fn is_token_like(segment: &str) -> bool {
@@ -887,6 +902,31 @@ pub use text::{redact_text, scrub_line};
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq, Eq)]
+    struct Endpoint {
+        url: String,
+        api_token: String,
+        name: String,
+    }
+
+    #[test]
+    fn scrub_json_redacts_a_typed_value_and_keeps_its_shape() {
+        let clean = scrub_json(&Endpoint {
+            url: "postgres://app:hunter2@db/app".to_owned(),
+            api_token: "tok-123456".to_owned(),
+            name: "primary".to_owned(),
+        })
+        .unwrap();
+        assert_eq!(
+            clean,
+            Endpoint {
+                url: REDACTED.to_owned(),
+                api_token: REDACTED.to_owned(),
+                name: "primary".to_owned(),
+            }
+        );
+    }
 
     #[test]
     fn redact_json_redacts_credential_urls() {

@@ -285,9 +285,13 @@ fn render_output(f: &mut Frame<'_>, app: &TuiApp, area: Rect) {
     let inner_width = usize::from(area.width.saturating_sub(2));
 
     let stripped: Vec<String> = {
-        let mut v: Vec<String> = app.lines.iter().map(|s| strip_ansi(s)).collect();
+        let mut v: Vec<String> = app
+            .lines
+            .iter()
+            .map(|s| utils::text::strip_ansi(s))
+            .collect();
         if !app.partial.is_empty() {
-            v.push(strip_ansi(&app.partial));
+            v.push(utils::text::strip_ansi(&app.partial));
         }
         v
     };
@@ -406,21 +410,4 @@ pub fn restore_terminal(terminal: &mut TuiTerminal) {
         crossterm::terminal::LeaveAlternateScreen
     ));
     drop(terminal.show_cursor());
-}
-
-fn strip_ansi(s: &str) -> String {
-    let mut result = String::with_capacity(s.len());
-    let mut in_escape = false;
-    for c in s.chars() {
-        if in_escape {
-            if c.is_ascii_alphabetic() {
-                in_escape = false;
-            }
-        } else if c == '\x1b' {
-            in_escape = true;
-        } else {
-            result.push(c);
-        }
-    }
-    result
 }

@@ -180,6 +180,31 @@ every plugin applies the same rules:
   `stat`-and-compare on the node; orca decides whether an uncapped bind mount on
   the hypervisor root filesystem means a guest can fill the host.
 
+## Shared helpers
+
+One implementation of each lives in core; reach it through the toolkit rather
+than copying it into a plugin.
+
+| Need | Path | Notes |
+|---|---|---|
+| Redact known secret values | `plugin_toolkit::Scrubber`, `scrub::redact_values` | also catches JSON-escaped, base64 and percent-encoded forms |
+| Redact a JSON-shaped value | `scrub::scrub_json(&T) -> Result<T, _>` | typed round trip; fails if a redacted field is not a string |
+| Redact URL userinfo and secret query params | `scrub::redact_url(token)`, `scrub::redact_urls(text)`, `scrub::is_sensitive_param` | percent-decoded names, S3 presign params; `None` when nothing changed |
+| Redact 1Password references | `scrub::redact_op_refs(text)` | `op://…` up to whitespace or a quote |
+| Comic filenames and issue numbers | `plugin_toolkit::media::filename::*`, `media::audit::{decimal, parse_number}` | |
+| Strip terminal escapes | `plugin_toolkit::text::strip_ansi` | CSI sequences and two-byte escapes |
+| Atomic file replace | `plugin_toolkit::fs::write_atomic(path, bytes, mode)`, `atomic::{write, write_mkdir, write_json, write_mode_async}` | temp file, fsync, rename, fsync dir |
+| Read without following symlinks | `plugin_toolkit::fs::read_regular_nofollow` | refuses non-regular files and a swap during open |
+| Optional file | `plugin_toolkit::fs::read_to_string_opt` | missing file is `None` |
+| Cross-process lock | `plugin_toolkit::fs::FileLock::{acquire, try_acquire}` | released on drop |
+| Hashing | `plugin_toolkit::hash::{sha256, sha256_hex, sha256_file, hmac_sha256, hex_encode}` | |
+| Path containment | `plugin_toolkit::path::{normalize_abs, under, under_any, contained_under, overlaps}` | lexical; `under` resolves `.`/`..` first |
+| Shell words | `plugin_toolkit::shell::{quote, quote_double, split}` | `split` is POSIX quoting without expansion |
+| INI / key=value config | `plugin_toolkit::ini::{parse, get, set_keys}` | section `""` is the part before any header; `Style::Spaced` or `Style::Quoted` |
+| Version ordering | `plugin_toolkit::version::{compare, Scheme, semver_compare, dpkg_compare, rpm_compare, apk_compare, pep440_compare}` | `Scheme::for_ecosystem` maps OSV ecosystems |
+| Polling | `plugin_toolkit::time::{poll_until, Deadline, Probe, Polled}` | |
+| Root check | `plugin_toolkit::is_root` | effective uid |
+
 ## Long-lived child process (`process`)
 
 Drive a line-oriented peer (e.g. a JSON-RPC subprocess) through

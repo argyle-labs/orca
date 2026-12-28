@@ -470,7 +470,7 @@ fn truncate(id: &str, path: &str) -> Result<u64, String> {
 }
 
 async fn write(path: &str, contents: &str) -> Result<(), String> {
-    crate::autofs::write_atomic(path, contents, Some(0o644))
+    utils::atomic::write_mode_async(Path::new(path), contents.as_bytes(), Some(0o644))
         .await
         .map_err(|e| format!("write {path}: {e}"))
 }

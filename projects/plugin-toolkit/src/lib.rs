@@ -277,12 +277,18 @@ pub use ::wire::json_wire;
 
 pub use ::utils::atomic;
 pub use ::utils::encoding as base64;
+pub use ::utils::fs;
 pub use ::utils::hash;
 pub use ::utils::id;
 pub use ::utils::id::new as mint_uuidv7;
+pub use ::utils::ini;
+#[cfg(unix)]
+pub use ::utils::privileged::is_root;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use ::utils::procs;
+pub use ::utils::shell;
 pub use ::utils::slug;
+pub use ::utils::text;
 pub use ::utils::time::now_millis_since_epoch;
 #[cfg(unix)]
 pub use ::utils::touch;

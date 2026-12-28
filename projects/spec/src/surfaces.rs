@@ -811,19 +811,8 @@ fn strip_userinfo(url: &str) -> String {
 }
 
 fn scrub_body(body: &[u8], secret: Option<&str>) -> String {
-    let mut text = String::from_utf8_lossy(body).into_owned();
-    if let Some(s) = secret.filter(|s| !s.is_empty()) {
-        let b64 = utils::encoding::base64_encode(s.as_bytes());
-        let b64url = utils::encoding::base64url_encode(s.as_bytes());
-        for form in [
-            s.to_owned(),
-            utils::url::encode(s),
-            b64.trim_end_matches('=').to_owned(),
-            b64url.trim_end_matches('=').to_owned(),
-        ] {
-            text = text.replace(&form, REDACTED);
-        }
-    }
+    let secrets: Vec<&str> = secret.into_iter().collect();
+    let text = scrub::redact_values(&String::from_utf8_lossy(body), &secrets);
     let text = serde_json::from_str::<UpstreamJson>(&text).map_or_else(
         |_| scrub::scrub_line(&text).into_owned(),
         |v| scrub::redact_json(v).to_string(),
