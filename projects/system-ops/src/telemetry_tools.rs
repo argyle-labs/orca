@@ -33,7 +33,7 @@ pub struct SystemTelemetryListArgs {
     #[schemars(skip)]
     #[arg(skip)]
     #[orca(
-        description = "Refused with a 400 unless null. These args carry no `deny_unknown_fields`, so an ignored `peerId` would answer with this system's rows; another system's telemetry is read with `id`. Null is accepted because clients that serialize an unset optional `peerId` send it."
+        description = "Refused with a 400 unless null: `peerId` is declared so it is never mistaken for a routing target that would answer with this system's rows; another system's telemetry is read with `id`. Null is accepted because clients that serialize an unset optional `peerId` send it."
     )]
     pub peer_id: Option<()>,
     #[arg(long)]

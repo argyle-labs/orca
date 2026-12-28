@@ -13,8 +13,7 @@ const JOURNALCTL_BUDGET: Duration = Duration::from_secs(10);
 const UNREADABLE: &str = "the system journal is not readable by orca on this host";
 const NO_JOURNAL: &str = "this host has no systemd journal (journalctl is not installed)";
 
-#[derive::orca_struct(args, copy, eq)]
-#[orca(rename_all = "lowercase")]
+#[derive::orca_struct(args, copy, eq, rename_all = "lowercase")]
 pub enum Priority {
     Emerg,
     Alert,

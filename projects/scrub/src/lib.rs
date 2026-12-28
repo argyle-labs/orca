@@ -1472,9 +1472,7 @@ mod tests {
 
     #[test]
     fn mesh_topology_shaped_result_round_trips() {
-        #[derive::orca_struct(no_schema, no_clone)]
-        #[derive(PartialEq)]
-        #[serde(rename_all = "camelCase")]
+        #[derive::orca_struct(no_schema, no_clone, partial_eq, rename_all = "camelCase")]
         struct Node {
             id: String,
             claims: Vec<String>,
@@ -1487,8 +1485,7 @@ mod tests {
             api_key: String,
         }
 
-        #[derive::orca_struct(no_schema, verbatim, no_clone)]
-        #[derive(PartialEq)]
+        #[derive::orca_struct(no_schema, verbatim, no_clone, partial_eq)]
         struct Topology {
             nodes: Vec<Node>,
         }

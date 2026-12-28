@@ -7,9 +7,12 @@ use model::buffer_sink;
 use model::resolve::{self, Resolution};
 use serde_json::json;
 
-#[derive::orca_struct(args, copy, eq, default)]
-#[orca(rename_all = "snake_case")]
-#[orca(
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    default,
+    rename_all = "snake_case",
     description = "The `agent.create` action. Only `run` today; the discriminant keeps the surface six-verb-uniform and leaves room for future create actions."
 )]
 pub enum AgentCreateAction {

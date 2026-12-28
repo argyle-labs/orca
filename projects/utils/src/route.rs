@@ -134,9 +134,14 @@ impl Route {
     }
 }
 
-#[derive::orca_struct(copy, eq, hash, description = "Where a route can be reached from.")]
-#[derive(PartialOrd, Ord)]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(
+    copy,
+    eq,
+    hash,
+    ord,
+    rename_all = "snake_case",
+    description = "Where a route can be reached from."
+)]
 pub enum RouteReach {
     Lan,
     Tailnet,
@@ -148,10 +153,10 @@ pub enum RouteReach {
     copy,
     eq,
     hash,
+    ord,
+    rename_all = "snake_case",
     description = "The kind of a route, in the order a person should try them."
 )]
-#[derive(PartialOrd, Ord)]
-#[orca(rename_all = "snake_case")]
 pub enum RouteKind {
     Fqdn,
     PublicFqdn,

@@ -115,8 +115,7 @@ pub struct WakeTarget {
     pub model_ports: Option<Vec<u16>>,
 }
 
-#[derive::orca_struct(no_schema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_schema, rename_all = "camelCase")]
 pub struct PowerStateParams {
     pub state: PowerState,
     #[serde(default)]

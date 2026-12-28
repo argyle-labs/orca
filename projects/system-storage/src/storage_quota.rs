@@ -66,8 +66,7 @@ static ENFORCE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static LIST_CACHE: Mutex<Option<(Instant, String, StorageQuotaListOutput)>> = Mutex::new(None);
 static LIST_GENERATION: AtomicU64 = AtomicU64::new(0);
 
-#[derive::orca_struct(copy, eq, hash)]
-#[orca(rename_all = "kebab-case")]
+#[derive::orca_struct(copy, eq, hash, rename_all = "kebab-case")]
 pub enum PathClass {
     CargoTarget,
     CiCache,
@@ -1065,8 +1064,7 @@ fn plan_evictions(scan: &Scan, limits: FloorLimits, now_unix: u64) -> Plan {
     state.plan
 }
 
-#[derive::orca_struct(copy, eq)]
-#[orca(rename_all = "kebab-case")]
+#[derive::orca_struct(copy, eq, rename_all = "kebab-case")]
 pub enum EvictionOutcome {
     Planned,
     Deleted,

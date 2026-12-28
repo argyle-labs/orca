@@ -270,8 +270,7 @@ pub fn validate(
     Ok(FormatRead { objects, problems })
 }
 
-#[derive::orca_struct(copy, eq)]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
 pub enum ChangeAction {
     Create,
     Update,
@@ -853,8 +852,7 @@ pub struct HeldPlan {
     pub held_at_ms: i64,
 }
 
-#[derive::orca_struct(copy, eq)]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
 pub enum RunOutcome {
     #[orca(description = "The commit changes nothing on this system.")]
     UpToDate,

@@ -519,8 +519,7 @@ pub struct StorageReplicationRepairArgs {
     pub action: StorageReplicationRepairAction,
 }
 
-#[derive::orca_struct(args, copy, eq)]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(args, copy, eq, rename_all = "snake_case")]
 pub enum StorageReplicationRepairAction {
     Rescan,
     ClearErrors,
@@ -581,8 +580,12 @@ async fn storage_replication_repair(
     })
 }
 
-#[derive::orca_struct(args, copy, eq)]
-#[orca(description = "The coordinated source operations folded onto `storage.share.update`.")]
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    description = "The coordinated source operations folded onto `storage.share.update`."
+)]
 pub enum StorageShareAction {
     #[orca(
         description = "Hold a failover route (set `enabled = false`) so convergence fails every client off it, then lazily release this host's placements of the share."
@@ -1734,8 +1737,12 @@ async fn mount_unmount(provider: &str, target: &str) -> anyhow::Result<MountOutc
     Ok(utils::invocation_scope::targeting("storage", provider, b.unmount(target)).await?)
 }
 
-#[derive::orca_struct(args, copy, eq)]
-#[orca(description = "The imperative mount actions, folded onto `storage.mount.update`.")]
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    description = "The imperative mount actions, folded onto `storage.mount.update`."
+)]
 pub enum StorageMountAction {
     #[orca(description = "Render the declared `managed_mounts` into the autofs map and reload.")]
     Apply,
@@ -2322,8 +2329,11 @@ fn storage_mount_delete(
     })
 }
 
-#[derive::orca_struct(args, copy, eq, default)]
-#[orca(
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    default,
     description = "The facet of a storage resource `storage.detail` reports. `usage` (capacity) is the first; more views (e.g. `health`) fold in here as the enum grows."
 )]
 pub enum StorageDetailView {

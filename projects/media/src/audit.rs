@@ -46,8 +46,7 @@ pub enum BoundError {
     NotANumber { what: &'static str, value: String },
 }
 
-#[derive::orca_struct(copy, default, verbatim)]
-#[derive(PartialEq)]
+#[derive::orca_struct(copy, default, verbatim, partial_eq)]
 pub struct Bounds {
     pub from: Option<f64>,
     pub to: Option<f64>,

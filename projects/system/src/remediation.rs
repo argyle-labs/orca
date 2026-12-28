@@ -1,8 +1,11 @@
 use derive_tool::orca_tool;
 
-#[derive::orca_struct(args, copy, eq, default)]
-#[orca(rename_all = "snake_case")]
-#[orca(
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    default,
+    rename_all = "snake_case",
     description = "Whether orca's self-healing controllers may act automatically on this host.\n\nVariants order from most to least autonomous. `Default` is `Notify` (via `#[default]`, so the derived impl satisfies the workspace `derivable_impls` lint rather than a hand-written `impl Default`)."
 )]
 pub enum RemediationPolicy {

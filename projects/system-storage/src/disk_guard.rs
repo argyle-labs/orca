@@ -456,9 +456,7 @@ fn disk_guard_config_upsert(
     })
 }
 
-#[derive::orca_struct(copy, eq, hash)]
-#[derive(PartialOrd, Ord, clap::ValueEnum)]
-#[orca(rename_all = "kebab-case")]
+#[derive::orca_struct(copy, eq, hash, ord, args, rename_all = "kebab-case")]
 pub enum CleanupClass {
     RustTargets,
     CiCache,
@@ -507,8 +505,7 @@ impl CleanupClass {
     }
 }
 
-#[derive::orca_struct(copy, eq)]
-#[orca(rename_all = "kebab-case")]
+#[derive::orca_struct(copy, eq, rename_all = "kebab-case")]
 pub enum ItemKind {
     BuildOutput,
     GoCache,

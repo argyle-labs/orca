@@ -28,8 +28,8 @@ const ADDRESS_ORDER: [&str; 5] = [
     "tailscale_v4",
 ];
 
-#[derive::orca_struct(eq)]
-#[orca(tag = "kind", rename_all = "snake_case", deny_unknown)]
+#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca(tag = "kind", deny_unknown)]
 pub enum QuickOfferSpec {
     OpenUrl { url: String },
     Copy { value: String },

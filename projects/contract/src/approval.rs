@@ -1,8 +1,7 @@
 use crate::risk::Risk;
 use crate::step_up::Factor;
 
-#[derive::orca_struct(copy, eq, hash)]
-#[orca(rename_all = "lowercase")]
+#[derive::orca_struct(copy, eq, hash, rename_all = "lowercase")]
 pub enum ApprovalState {
     Pending,
     Approved,
@@ -104,8 +103,7 @@ impl ApprovalRequest {
     }
 }
 
-#[derive::orca_struct(copy, eq, hash)]
-#[orca(rename_all = "lowercase")]
+#[derive::orca_struct(copy, eq, hash, rename_all = "lowercase")]
 pub enum ApprovalVerdict {
     Approve,
     Deny,

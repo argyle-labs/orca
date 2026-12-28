@@ -12,9 +12,9 @@ use std::sync::Arc;
 #[derive::orca_struct(
     copy,
     eq,
+    rename_all = "snake_case",
     description = "Closed enum of actions the reconciler can take per container. The reconciler stamps exactly one of these per candidate row; opaque blob variants are deliberately absent ([[feedback-no-serde-json-value]])."
 )]
-#[orca(rename_all = "snake_case")]
 pub enum ReconcileAction {
     #[orca(
         description = "Container was successfully started (or, in dry mode, would have been started)."
@@ -43,9 +43,10 @@ pub enum ReconcileAction {
 #[derive::snake_aliases]
 #[derive::orca_struct(
     eq,
+    rename_all = "snake_case",
     description = "Typed reason field on a [`ReconcileRow`]. Each variant carries exactly the context the operator needs to understand the action."
 )]
-#[orca(rename_all = "snake_case", tag = "kind")]
+#[orca(tag = "kind")]
 #[serde(rename_all_fields = "camelCase")]
 pub enum ReconcileReason {
     #[orca(description = "Started, no breaker involvement.")]
@@ -71,9 +72,9 @@ pub enum ReconcileReason {
 #[derive::orca_struct(
     copy,
     eq,
+    rename_all = "snake_case",
     description = "Which label triggered a skip. Closed — there are exactly two label gates in C3."
 )]
-#[orca(rename_all = "snake_case")]
 pub enum SkipLabelReason {
     #[orca(description = "`orca.skip=true` — operator escape hatch, never touch.")]
     Skip,
@@ -176,8 +177,7 @@ pub struct StaleMountBlockedPayload {
 }
 
 #[derive::snake_aliases]
-#[derive::orca_struct(no_schema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_schema, rename_all = "camelCase")]
 pub struct HeldPendingBreakerPayload {
     pub host: String,
     pub runtime: RuntimeKind,
@@ -1135,11 +1135,7 @@ fn render_held_pending_breaker_body(p: &HeldPendingBreakerPayload) -> String {
     )
 }
 
-#[derive::orca_struct(args, copy, eq, crate = ::macro_runtime)]
-#[orca(rename_all = "snake_case")]
-#[orca(
-    description = "The `container.update` action. Folds the former imperative container verbs (`containers.reconcile` / `reconcile_dry` / `unhold` / `unwedge`) onto the six-verb `update{action=…}` shape."
-)]
+#[derive::orca_struct(args, copy, eq, rename_all = "snake_case", description = "The `container.update` action. Folds the former imperative container verbs (`containers.reconcile` / `reconcile_dry` / `unhold` / `unwedge`) onto the six-verb `update{action=…}` shape.", crate = ::macro_runtime)]
 pub enum ContainerUpdateAction {
     #[orca(description = "One reconcile pass across every registered adapter.")]
     Reconcile,
@@ -1151,11 +1147,8 @@ pub enum ContainerUpdateAction {
     Unwedge,
 }
 
-#[derive::orca_struct(args, no_clone, crate = ::macro_runtime)]
+#[derive::orca_struct(args, no_clone, description = "Arguments for `container.update`. Fields are validated per action: `runtime` alone (optional) for `reconcile`/`reconcile_dry`; `(host, runtime, container_id)` all required for `unhold`/`unwedge`.", crate = ::macro_runtime)]
 #[orca(default)]
-#[orca(
-    description = "Arguments for `container.update`. Fields are validated per action: `runtime` alone (optional) for `reconcile`/`reconcile_dry`; `(host, runtime, container_id)` all required for `unhold`/`unwedge`."
-)]
 pub struct ContainerUpdateArgs {
     #[arg(long, value_enum)]
     #[orca(description = "Which update action to run.")]

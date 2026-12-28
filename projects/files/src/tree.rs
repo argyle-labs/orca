@@ -18,9 +18,8 @@ pub struct TreeNode {
     pub children: Option<Vec<Self>>,
 }
 
-#[derive::orca_struct(no_schema, copy, eq)]
+#[derive::orca_struct(no_schema, copy, eq, rename_all = "lowercase")]
 #[derive(ToSchema)]
-#[serde(rename_all = "lowercase")]
 pub enum NodeType {
     File,
     Dir,

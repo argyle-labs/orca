@@ -5,9 +5,14 @@ use utils::time::Timestamp;
 
 use crate::file_kind::{FileKind, KindReport};
 
-#[derive::orca_struct(args, copy, eq, default)]
-#[orca(rename_all = "snake_case")]
-#[orca(description = "Which entries to return.")]
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    default,
+    rename_all = "snake_case",
+    description = "Which entries to return."
+)]
 pub enum EntryType {
     #[default]
     #[orca(description = "Regular files only.")]

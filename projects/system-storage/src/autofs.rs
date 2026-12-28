@@ -24,8 +24,7 @@ const HEADER: &str =
 const BLOCK_BEGIN: &str = "# >>> orca managed (autofs) >>>";
 const BLOCK_END: &str = "# <<< orca managed (autofs) <<<";
 
-#[derive::orca_struct(no_schema, copy, eq)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(no_schema, copy, eq, rename_all = "snake_case")]
 pub enum AutofsInit {
     Systemd,
     OpenRc,
@@ -39,8 +38,8 @@ pub struct FileWrite {
     pub mode: Option<u32>,
 }
 
-#[derive::orca_struct(no_schema, eq)]
-#[serde(tag = "op", rename_all = "snake_case")]
+#[derive::orca_struct(no_schema, eq, rename_all = "snake_case")]
+#[serde(tag = "op")]
 pub enum PrivilegedOp {
     Apply {
         writes: Vec<FileWrite>,

@@ -109,9 +109,8 @@ fn builtin_adapters_for(_detected: &[RuntimeKind]) -> Vec<Arc<dyn RuntimeAdapter
     Vec::new()
 }
 
-#[derive::orca_struct(args, no_clone, crate = ::macro_runtime)]
+#[derive::orca_struct(args, no_clone, description = "Arguments for `containers.list`.", crate = ::macro_runtime)]
 #[orca(default)]
-#[orca(description = "Arguments for `containers.list`.")]
 pub struct ContainersListArgs {
     #[arg(long)]
     #[orca(
@@ -705,18 +704,14 @@ fn adapter_for(runtime: Option<&str>) -> anyhow::Result<Arc<dyn RuntimeAdapter>>
     }
 }
 
-#[derive::orca_struct(args, copy, eq, default, crate = ::macro_runtime)]
-#[orca(
-    description = "Which facet `container.detail` reports. `logs` (tail) is the first; more views fold in here as the enum grows."
-)]
+#[derive::orca_struct(args, copy, eq, default, description = "Which facet `container.detail` reports. `logs` (tail) is the first; more views fold in here as the enum grows.", crate = ::macro_runtime)]
 pub enum ContainerDetailView {
     #[default]
     Logs,
 }
 
-#[derive::orca_struct(args, no_clone, crate = ::macro_runtime)]
+#[derive::orca_struct(args, no_clone, description = "Arguments for `container.detail{view=logs}`.", crate = ::macro_runtime)]
 #[orca(default)]
-#[orca(description = "Arguments for `container.detail{view=logs}`.")]
 pub struct ContainerDetailArgs {
     #[arg(long, value_enum, default_value = "logs")]
     #[orca(default)]
@@ -856,19 +851,14 @@ async fn exec_detail_at(
     Ok(serde_json::from_value(value)?)
 }
 
-#[derive::orca_struct(args, copy, eq, crate = ::macro_runtime)]
-#[orca(rename_all = "snake_case")]
-#[orca(
-    description = "The `container.create` action. `exec` is the only one — it keeps the six-verb `create{action=…}` shape and the exec-specific deny-by-default gating unchanged (this tool is admin-gated and mesh-exec dispatchable exactly as `containers.exec` was; renaming the verb does not weaken either axis)."
-)]
+#[derive::orca_struct(args, copy, eq, rename_all = "snake_case", description = "The `container.create` action. `exec` is the only one — it keeps the six-verb `create{action=…}` shape and the exec-specific deny-by-default gating unchanged (this tool is admin-gated and mesh-exec dispatchable exactly as `containers.exec` was; renaming the verb does not weaken either axis).", crate = ::macro_runtime)]
 pub enum ContainerCreateAction {
     #[orca(description = "Run a one-shot command inside a container/CT.")]
     Exec,
 }
 
-#[derive::orca_struct(args, no_clone, crate = ::macro_runtime)]
+#[derive::orca_struct(args, no_clone, description = "Arguments for `container.create{action=exec}`.", crate = ::macro_runtime)]
 #[orca(default)]
-#[orca(description = "Arguments for `container.create{action=exec}`.")]
 pub struct ContainerCreateArgs {
     #[arg(long, value_enum)]
     #[orca(description = "Which create action to run. `exec` is currently the only one.")]

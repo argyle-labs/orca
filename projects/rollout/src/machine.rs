@@ -1,8 +1,13 @@
 use crate::plan::{PlanState, RollTargetStatus, RolloutPlan};
 
-#[derive::orca_struct(args, copy, eq, default)]
-#[orca(rename_all = "snake_case")]
-#[orca(description = "An operator control on a roll plan.")]
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    default,
+    rename_all = "snake_case",
+    description = "An operator control on a roll plan."
+)]
 pub enum ControlAction {
     #[default]
     #[orca(
@@ -21,8 +26,12 @@ pub enum ControlAction {
     Force,
 }
 
-#[derive::orca_struct(copy, eq, description = "What one audited rollout step was.")]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(
+    copy,
+    eq,
+    rename_all = "snake_case",
+    description = "What one audited rollout step was."
+)]
 pub enum AuditAction {
     Planned,
     Apply,

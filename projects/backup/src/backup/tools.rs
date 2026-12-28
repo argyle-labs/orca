@@ -53,8 +53,11 @@ pub struct ProviderInfo {
     pub system: String,
 }
 
-#[derive::orca_struct(args, copy, eq, default)]
-#[orca(
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    default,
     description = "Which facet `backup.detail` reports. `providers` = registered backup kinds + instances; `targets` = registered target kinds, placement fit, locations."
 )]
 pub enum BackupDetailView {
@@ -1592,8 +1595,7 @@ async fn open_targets_reporting(
     (out, errors)
 }
 
-#[derive::orca_struct(no_schema, default, no_clone, no_debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_schema, default, no_clone, no_debug, rename_all = "camelCase")]
 struct DestinationsRow {
     #[serde(default)]
     destinations: Vec<Destination>,

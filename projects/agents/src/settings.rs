@@ -98,9 +98,9 @@ pub struct HookCommand {
 #[derive::orca_struct(
     copy,
     eq,
+    rename_all = "lowercase",
     description = "Hook execution type. Composition only emits `command`."
 )]
-#[orca(rename_all = "lowercase")]
 pub enum HookCommandKind {
     Command,
 }

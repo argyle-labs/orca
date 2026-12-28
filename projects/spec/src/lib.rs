@@ -273,8 +273,11 @@ pub fn graphql_detail(specs_dir: &SpecsDir, repo: &str) -> Result<GraphQlInfoDat
     Ok(map_info(info))
 }
 
-#[derive::orca_struct(args, copy, eq, default)]
-#[orca(
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    default,
     description = "Which spec surface `spec.update` mutates. `openapi` (default) drives the registry-backed `action`s; `graphql` runs the Shopify GraphQL proxy."
 )]
 pub enum SpecFormat {
@@ -283,9 +286,13 @@ pub enum SpecFormat {
     Graphql,
 }
 
-#[derive::orca_struct(args, copy, eq)]
-#[orca(rename_all = "snake_case")]
-#[orca(description = "The `spec.update` action (for `format=openapi`).")]
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    rename_all = "snake_case",
+    description = "The `spec.update` action (for `format=openapi`)."
+)]
 pub enum SpecUpdateAction {
     #[orca(description = "Re-fetch a previously-registered spec from its stored URL.")]
     Refresh,

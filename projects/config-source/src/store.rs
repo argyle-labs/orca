@@ -74,8 +74,12 @@ inventory::submit! {
 const EVENT_RETENTION_MS: i64 = 90 * 24 * 60 * 60 * 1000;
 const DELIVERY_RETENTION_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
-#[derive::orca_struct(copy, eq, description = "One step of the config repo pipeline.")]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(
+    copy,
+    eq,
+    rename_all = "snake_case",
+    description = "One step of the config repo pipeline."
+)]
 pub enum PipelineStep {
     #[orca(description = "A push webhook delivery was accepted.")]
     Webhook,

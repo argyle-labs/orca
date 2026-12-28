@@ -52,9 +52,10 @@ pub struct UnitFacts {
 #[derive::orca_struct(
     copy,
     eq,
+    rename_all = "snake_case",
     description = "One way a unit fails its kind's [`UnitGuard`]. Carries the required and observed values so a caller can render a precise reason or drive remediation."
 )]
-#[orca(rename_all = "snake_case", tag = "violation")]
+#[orca(tag = "violation")]
 pub enum GuardViolation {
     #[orca(description = "Fewer CPU cores than the declared minimum (or cores unknown).")]
     UnderCpu { min: u32, actual: Option<u32> },

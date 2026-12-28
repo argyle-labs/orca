@@ -15,8 +15,7 @@ pub struct SweepOrganizationOutput {
     pub duration_ms: u64,
 }
 
-#[derive::orca_struct(copy)]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(copy, rename_all = "snake_case")]
 pub enum ToolStatus {
     #[orca(description = "Tool ran successfully.")]
     Ok,
@@ -26,8 +25,7 @@ pub enum ToolStatus {
     Errored,
 }
 
-#[derive::orca_struct(copy)]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(copy, rename_all = "snake_case")]
 pub enum DependencyKind {
     Normal,
     Dev,
@@ -56,8 +54,7 @@ pub struct UdepsReport {
     pub error: Option<String>,
 }
 
-#[derive::orca_struct(copy)]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(copy, rename_all = "snake_case")]
 pub enum AdvisorySeverity {
     Critical,
     High,
