@@ -93,7 +93,7 @@ fn reject_unknown_keys(tool: &str, args: &Value, accepted: &AcceptedKeys) -> Res
         .keys()
         .filter(|k| {
             let key = canonical_key(k);
-            k != contract::plan::DRY_RUN_FIELD && !accepted.contains(&key)
+            k.as_str() != contract::plan::DRY_RUN_FIELD && !accepted.contains(&key)
         })
         .map(String::as_str)
         .collect();
