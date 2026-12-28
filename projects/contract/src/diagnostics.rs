@@ -13,6 +13,7 @@ use crate::BoxFuture;
     rename_all = "lowercase",
     description = "How serious a [`Finding`] is. Ordered least→most severe."
 )]
+#[schemars(rename = "DiagnosticSeverity")]
 pub enum Severity {
     #[orca(description = "Healthy — the checked state matches known-good.")]
     Ok,
@@ -72,6 +73,7 @@ pub struct RepairSpec {
     verbatim,
     description = "One diagnosed condition. Providers return a `Vec<Finding>` from `diagnose`."
 )]
+#[schemars(rename = "DiagnosticFinding")]
 pub struct Finding {
     #[orca(
         description = "Stable check id, unique within its provider (e.g. `\"scx\"`, `\"cpu-mode\"`)."

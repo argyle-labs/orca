@@ -2172,53 +2172,45 @@ pub struct StorageQuotaEnforceOutput {
 pub struct BuildCachePrune {
     #[orca(
         optional,
-        description = "Runtime that ran the prune; absent when no registered runtime supports it."
+        description = "Host reclaim provider that ran the prune; absent when none is registered."
     )]
     pub runtime: Option<String>,
     pub keep_bytes: u64,
-    #[orca(description = "Runtime-native cache entry ids planned (dry run) or removed.")]
-    pub items: Vec<String>,
     pub reclaimed_bytes: u64,
     pub pruned: bool,
     #[orca(optional)]
     pub error: Option<String>,
 }
 
-const NO_BUILD_CACHE_RUNTIME: &str = "no runtime supports build-cache prune";
+const NO_RECLAIM_PROVIDER: &str = "no host reclaim provider is registered";
+
+type ReclaimProviders = [std::sync::Arc<dyn contract::host_reclaim::HostReclaimProvider>];
 
 async fn prune_build_caches(
-    adapters: &[std::sync::Arc<dyn container_runtime::RuntimeAdapter>],
+    providers: &ReclaimProviders,
     keep_bytes: u64,
     dry_run: bool,
 ) -> Vec<BuildCachePrune> {
     let mut out = Vec::new();
-    for a in adapters.iter().filter(|a| a.supports_build_cache_prune()) {
-        let mut p = BuildCachePrune {
-            runtime: Some(a.kind().as_str().to_owned()),
+    for p in providers {
+        let usage = p.usage().await.ok();
+        let step =
+            crate::reclaim::build_cache_step(p.as_ref(), keep_bytes, usage.as_ref(), dry_run).await;
+        out.push(BuildCachePrune {
+            runtime: Some(p.name().to_owned()),
             keep_bytes,
-            items: Vec::new(),
-            reclaimed_bytes: 0,
-            pruned: false,
-            error: None,
-        };
-        match a.prune_build_cache(keep_bytes, dry_run).await {
-            Ok(r) => {
-                p.items = r.items;
-                p.reclaimed_bytes = r.reclaimed_bytes;
-                p.pruned = !dry_run;
-            }
-            Err(e) => p.error = Some(e.to_string()),
-        }
-        out.push(p);
+            reclaimed_bytes: step.bytes(),
+            pruned: step.result.is_some(),
+            error: step.error,
+        });
     }
     if out.is_empty() {
         out.push(BuildCachePrune {
             runtime: None,
             keep_bytes,
-            items: Vec::new(),
             reclaimed_bytes: 0,
             pruned: false,
-            error: Some(NO_BUILD_CACHE_RUNTIME.to_owned()),
+            error: Some(NO_RECLAIM_PROVIDER.to_owned()),
         });
     }
     out
@@ -2228,10 +2220,10 @@ async fn prune_build_caches(
 pub struct DanglingImagePrune {
     #[orca(
         optional,
-        description = "Runtime that ran the prune; absent when no registered runtime supports it."
+        description = "Host reclaim provider that ran the prune; absent when none is registered."
     )]
     pub runtime: Option<String>,
-    #[orca(description = "Runtime-native image ids planned (dry run) or removed.")]
+    #[orca(description = "Image ids planned (dry run) or removed.")]
     pub items: Vec<String>,
     pub reclaimed_bytes: u64,
     pub pruned: bool,
@@ -2239,33 +2231,25 @@ pub struct DanglingImagePrune {
     pub error: Option<String>,
 }
 
-const NO_DANGLING_IMAGE_RUNTIME: &str = "no runtime supports dangling-image prune";
-
 async fn prune_dangling_images(
-    adapters: &[std::sync::Arc<dyn container_runtime::RuntimeAdapter>],
+    providers: &ReclaimProviders,
     dry_run: bool,
 ) -> Vec<DanglingImagePrune> {
+    let policy = crate::reclaim::policy::ReclaimPolicy::only_dangling_images();
     let mut out = Vec::new();
-    for a in adapters
-        .iter()
-        .filter(|a| a.supports_dangling_image_prune())
-    {
-        let mut p = DanglingImagePrune {
-            runtime: Some(a.kind().as_str().to_owned()),
-            items: Vec::new(),
-            reclaimed_bytes: 0,
-            pruned: false,
-            error: None,
-        };
-        match a.prune_dangling_images(dry_run).await {
-            Ok(r) => {
-                p.items = r.items;
-                p.reclaimed_bytes = r.reclaimed_bytes;
-                p.pruned = !dry_run;
-            }
-            Err(e) => p.error = Some(e.to_string()),
-        }
-        out.push(p);
+    for p in providers {
+        let mut report = crate::reclaim::ProviderReclaim::new(p.name(), dry_run);
+        let error = crate::reclaim::reclaim_resources(p.as_ref(), &policy, dry_run, &mut report)
+            .await
+            .err()
+            .map(|e| format!("{e:#}"));
+        out.push(DanglingImagePrune {
+            runtime: Some(report.provider),
+            items: report.reclaimed.into_iter().map(|c| c.id).collect(),
+            reclaimed_bytes: report.bytes,
+            pruned: !dry_run && error.is_none(),
+            error,
+        });
     }
     if out.is_empty() {
         out.push(DanglingImagePrune {
@@ -2273,7 +2257,7 @@ async fn prune_dangling_images(
             items: Vec::new(),
             reclaimed_bytes: 0,
             pruned: false,
-            error: Some(NO_DANGLING_IMAGE_RUNTIME.to_owned()),
+            error: Some(NO_RECLAIM_PROVIDER.to_owned()),
         });
     }
     out
@@ -2455,11 +2439,11 @@ pub(crate) async fn enforce(
     let mut out = enforce_with(cfg, home, dry_run, EnforceState::local()?).await?;
     if let Some(keep) = keep {
         out.build_cache =
-            prune_build_caches(&containers::registered_adapters(), keep, dry_run).await;
+            prune_build_caches(&contract::host_reclaim::providers(), keep, dry_run).await;
     }
     if dangling {
         out.dangling_images =
-            prune_dangling_images(&containers::registered_adapters(), dry_run).await;
+            prune_dangling_images(&contract::host_reclaim::providers(), dry_run).await;
     }
     if !dry_run {
         record(&out).await;
@@ -2516,9 +2500,8 @@ fn log_enforce_outcome(out: &StorageQuotaEnforceOutput) {
             tracing::warn!("{}", scrub::scrub_line(&line));
         } else {
             let line = format!(
-                "[storage.quota] {runtime} build cache pruned to {} MiB ({} item(s), {} MiB reclaimed)",
+                "[storage.quota] {runtime} build cache pruned to {} MiB ({} MiB reclaimed)",
                 b.keep_bytes / 1_048_576,
-                b.items.len(),
                 b.reclaimed_bytes / 1_048_576
             );
             tracing::info!("{}", scrub::scrub_line(&line));
@@ -2883,9 +2866,12 @@ fn planned_items(out: &StorageQuotaEnforceOutput) -> Vec<String> {
         .filter(|e| e.outcome == EvictionOutcome::Planned)
         .map(|e| e.path.clone())
         .collect();
-    for b in &out.build_cache {
+    for b in out.build_cache.iter().filter(|b| b.reclaimed_bytes > 0) {
         let runtime = b.runtime.as_deref().unwrap_or("-");
-        items.extend(b.items.iter().map(|i| format!("{runtime} build cache {i}")));
+        items.push(format!(
+            "{runtime} build cache down to {} MiB",
+            b.keep_bytes / 1_048_576
+        ));
     }
     for d in &out.dangling_images {
         let runtime = d.runtime.as_deref().unwrap_or("-");
@@ -5265,101 +5251,35 @@ mod tests {
         });
     }
 
-    struct PruneMock {
-        kind: container_runtime::RuntimeKind,
-        supports: bool,
-        calls: Mutex<Vec<(u64, bool)>>,
-        image_calls: Mutex<Vec<bool>>,
-    }
-
-    #[derive::orca_async]
-    impl container_runtime::RuntimeAdapter for PruneMock {
-        fn kind(&self) -> container_runtime::RuntimeKind {
-            self.kind
-        }
-        async fn list(
-            &self,
-            _f: &container_runtime::ListFilter,
-        ) -> Result<Vec<container_runtime::Container>, container_runtime::AdapterError> {
-            Ok(Vec::new())
-        }
-        async fn inspect(
-            &self,
-            id: &str,
-        ) -> Result<container_runtime::Container, container_runtime::AdapterError> {
-            Err(container_runtime::AdapterError::NotFound(id.into()))
-        }
-        async fn start(&self, _id: &str) -> Result<(), container_runtime::AdapterError> {
-            Ok(())
-        }
-        async fn stop(&self, _id: &str) -> Result<(), container_runtime::AdapterError> {
-            Ok(())
-        }
-        async fn restart(&self, _id: &str) -> Result<(), container_runtime::AdapterError> {
-            Ok(())
-        }
-        async fn logs(
-            &self,
-            _id: &str,
-            _t: container_runtime::LogTail,
-        ) -> Result<String, container_runtime::AdapterError> {
-            Ok(String::new())
-        }
-        fn supports_build_cache_prune(&self) -> bool {
-            self.supports
-        }
-        async fn prune_build_cache(
-            &self,
-            keep_bytes: u64,
-            dry_run: bool,
-        ) -> Result<container_runtime::PruneReport, container_runtime::AdapterError> {
-            self.calls.lock().unwrap().push((keep_bytes, dry_run));
-            Ok(container_runtime::PruneReport {
-                reclaimed_bytes: 42,
-                items: vec!["c1".into()],
-            })
-        }
-        fn supports_dangling_image_prune(&self) -> bool {
-            self.supports
-        }
-        async fn prune_dangling_images(
-            &self,
-            dry_run: bool,
-        ) -> Result<container_runtime::PruneReport, container_runtime::AdapterError> {
-            self.image_calls.lock().unwrap().push(dry_run);
-            Ok(container_runtime::PruneReport {
-                reclaimed_bytes: 64,
-                items: vec!["sha256:d1".into()],
-            })
-        }
-    }
-
-    fn prune_mock(
-        kind: container_runtime::RuntimeKind,
-        supports: bool,
-    ) -> std::sync::Arc<PruneMock> {
-        std::sync::Arc::new(PruneMock {
-            kind,
-            supports,
-            calls: Mutex::new(Vec::new()),
-            image_calls: Mutex::new(Vec::new()),
+    fn reclaim_fake() -> std::sync::Arc<crate::reclaim::fake::Fake> {
+        use contract::host_reclaim::{ResourceKind, ResourceState};
+        let mut tagged =
+            crate::reclaim::fake::resource(ResourceKind::Image, "tagged", ResourceState::Tagged);
+        tagged.tags = vec!["app:1".to_owned()];
+        std::sync::Arc::new(crate::reclaim::fake::Fake {
+            name: "engine",
+            resources: Mutex::new(vec![
+                crate::reclaim::fake::resource(
+                    ResourceKind::Image,
+                    "sha256:d1",
+                    ResourceState::Dangling,
+                ),
+                tagged,
+                crate::reclaim::fake::resource(
+                    ResourceKind::Container,
+                    "never",
+                    ResourceState::NeverStarted,
+                ),
+            ]),
+            refuse: Vec::new(),
+            unmeasured: false,
         })
     }
 
-    type Adapters = Vec<std::sync::Arc<dyn container_runtime::RuntimeAdapter>>;
-
-    fn docker_and_lxc() -> (
-        std::sync::Arc<PruneMock>,
-        std::sync::Arc<PruneMock>,
-        Adapters,
-    ) {
-        let docker = prune_mock(container_runtime::RuntimeKind::Docker, true);
-        let lxc = prune_mock(container_runtime::RuntimeKind::Lxc, false);
-        let adapters: Adapters = vec![
-            std::sync::Arc::<PruneMock>::clone(&docker),
-            std::sync::Arc::<PruneMock>::clone(&lxc),
-        ];
-        (docker, lxc, adapters)
+    fn providers(
+        fake: &std::sync::Arc<crate::reclaim::fake::Fake>,
+    ) -> Vec<std::sync::Arc<dyn contract::host_reclaim::HostReclaimProvider>> {
+        vec![std::sync::Arc::<crate::reclaim::fake::Fake>::clone(fake)]
     }
 
     fn block_on<F: Future>(f: F) -> F::Output {
@@ -5370,86 +5290,40 @@ mod tests {
     }
 
     #[test]
-    fn build_cache_prune_calls_the_runtime_seam_with_keep_and_execute() {
-        let (docker, lxc, adapters) = docker_and_lxc();
-        let out = block_on(prune_build_caches(&adapters, 7, false));
-        assert_eq!(*docker.calls.lock().unwrap(), vec![(7, false)]);
-        assert!(lxc.calls.lock().unwrap().is_empty());
-        assert_eq!(out.len(), 1);
-        assert_eq!(out[0].runtime.as_deref(), Some("docker"));
-        assert_eq!(out[0].items, vec!["c1".to_owned()]);
-        assert_eq!(out[0].reclaimed_bytes, 42);
+    fn build_cache_prune_goes_through_the_reclaim_seam() {
+        let fake = reclaim_fake();
+        let out = block_on(prune_build_caches(&providers(&fake), 1_000, false));
+        assert_eq!(out[0].runtime.as_deref(), Some("engine"));
+        assert_eq!(out[0].reclaimed_bytes, 2_000);
         assert!(out[0].pruned);
-        assert!(out[0].error.is_none());
-    }
-
-    #[test]
-    fn build_cache_dry_run_only_plans() {
-        let docker = prune_mock(container_runtime::RuntimeKind::Docker, true);
-        let adapters: Vec<std::sync::Arc<dyn container_runtime::RuntimeAdapter>> =
-            vec![std::sync::Arc::<PruneMock>::clone(&docker)];
-        let out = block_on(prune_build_caches(&adapters, 9, true));
-        assert_eq!(*docker.calls.lock().unwrap(), vec![(9, true)]);
-        assert!(!out[0].pruned);
-        assert_eq!(out[0].items, vec!["c1".to_owned()]);
-    }
-
-    #[test]
-    fn build_cache_without_a_supporting_runtime_is_reported() {
-        let lxc = prune_mock(container_runtime::RuntimeKind::Lxc, false);
-        let adapters: Vec<std::sync::Arc<dyn container_runtime::RuntimeAdapter>> = vec![lxc];
-        let out = block_on(prune_build_caches(&adapters, 1, false));
-        assert_eq!(out.len(), 1);
-        assert!(out[0].runtime.is_none());
-        assert!(!out[0].pruned);
-        assert_eq!(out[0].error.as_deref(), Some(NO_BUILD_CACHE_RUNTIME));
+        let planned = block_on(prune_build_caches(&providers(&fake), 1_000, true));
+        assert!(!planned[0].pruned);
+        assert_eq!(planned[0].reclaimed_bytes, 2_000);
         assert_eq!(
             block_on(prune_build_caches(&[], 1, true))[0]
                 .error
                 .as_deref(),
-            Some(NO_BUILD_CACHE_RUNTIME)
+            Some(NO_RECLAIM_PROVIDER)
         );
     }
 
     #[test]
-    fn dangling_image_prune_calls_the_runtime_seam_and_executes() {
-        let (docker, lxc, adapters) = docker_and_lxc();
-        let out = block_on(prune_dangling_images(&adapters, false));
-        assert_eq!(*docker.image_calls.lock().unwrap(), vec![false]);
-        assert!(lxc.image_calls.lock().unwrap().is_empty());
-        assert_eq!(out.len(), 1);
-        assert_eq!(out[0].runtime.as_deref(), Some("docker"));
+    fn dangling_image_prune_removes_only_dangling_images() {
+        let fake = reclaim_fake();
+        let planned = block_on(prune_dangling_images(&providers(&fake), true));
+        assert_eq!(planned[0].items, vec!["sha256:d1".to_owned()]);
+        assert!(!planned[0].pruned);
+        assert_eq!(fake.resources.lock().unwrap().len(), 3);
+        let out = block_on(prune_dangling_images(&providers(&fake), false));
         assert_eq!(out[0].items, vec!["sha256:d1".to_owned()]);
-        assert_eq!(out[0].reclaimed_bytes, 64);
+        assert_eq!(out[0].reclaimed_bytes, 100);
         assert!(out[0].pruned);
-        assert!(out[0].error.is_none());
-    }
-
-    #[test]
-    fn dangling_image_dry_run_only_plans() {
-        let docker = prune_mock(container_runtime::RuntimeKind::Docker, true);
-        let adapters: Vec<std::sync::Arc<dyn container_runtime::RuntimeAdapter>> =
-            vec![std::sync::Arc::<PruneMock>::clone(&docker)];
-        let out = block_on(prune_dangling_images(&adapters, true));
-        assert_eq!(*docker.image_calls.lock().unwrap(), vec![true]);
-        assert!(!out[0].pruned);
-        assert_eq!(out[0].items, vec!["sha256:d1".to_owned()]);
-    }
-
-    #[test]
-    fn dangling_image_without_a_supporting_runtime_is_reported() {
-        let lxc = prune_mock(container_runtime::RuntimeKind::Lxc, false);
-        let adapters: Vec<std::sync::Arc<dyn container_runtime::RuntimeAdapter>> = vec![lxc];
-        let out = block_on(prune_dangling_images(&adapters, false));
-        assert_eq!(out.len(), 1);
-        assert!(out[0].runtime.is_none());
-        assert!(!out[0].pruned);
-        assert_eq!(out[0].error.as_deref(), Some(NO_DANGLING_IMAGE_RUNTIME));
+        assert_eq!(fake.resources.lock().unwrap().len(), 2);
         assert_eq!(
             block_on(prune_dangling_images(&[], true))[0]
                 .error
                 .as_deref(),
-            Some(NO_DANGLING_IMAGE_RUNTIME)
+            Some(NO_RECLAIM_PROVIDER)
         );
     }
 

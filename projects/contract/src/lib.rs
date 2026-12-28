@@ -232,6 +232,7 @@ pub use template_kind::{
 };
 
 pub mod change_host;
+pub mod host_reclaim;
 pub mod host_registry;
 pub mod release_host;
 pub mod runner_host;

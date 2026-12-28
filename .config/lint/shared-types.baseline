@@ -45,7 +45,6 @@ PluginRow: orca-db orca-plugin-toolkit orca-plugins
 PluginUpdateArgs: orca-plugins orca-system-plugins
 PluginUpdateOutput: orca-plugins orca-system-plugins
 Provider: orca-media orca-model orca-storage
-PruneReport: orca-backup orca-container-runtime
 RecoverOutcome: orca-storage orca-system-storage
 Registry: orca-plugin-loader orca-spec
 Request: orca-plugin-toolkit orca-wire orca-wol

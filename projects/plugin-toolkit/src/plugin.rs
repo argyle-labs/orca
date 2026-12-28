@@ -250,14 +250,6 @@ impl Plugin {
         let prefix = format!("container_runtime.__backend.{kind}");
         let capabilities = [
             (
-                adapter.supports_build_cache_prune(),
-                crate::containers::CAP_BUILD_CACHE_PRUNE,
-            ),
-            (
-                adapter.supports_dangling_image_prune(),
-                crate::containers::CAP_DANGLING_IMAGE_PRUNE,
-            ),
-            (
                 adapter.wedge_recoverer().is_some(),
                 crate::containers::CAP_WEDGE_RECOVER,
             ),
@@ -558,6 +550,30 @@ impl Plugin {
                 ))
             }));
         self
+    }
+
+    #[must_use]
+    pub fn host_reclaim<P: contract::host_reclaim::HostReclaimProvider + 'static>(
+        self,
+        provider: P,
+    ) -> Self {
+        let name = provider.name().to_owned();
+        let prefix = format!("host_reclaim.__backend.{name}");
+        let def = BackendDef {
+            domain: "host_reclaim".to_owned(),
+            name,
+            invoke_prefix: prefix.clone(),
+            ..Default::default()
+        };
+        self.backend(
+            def,
+            Box::new(move |tool: &str, args: JsonRpcValue| {
+                let op = tool.strip_prefix(&prefix)?.strip_prefix('.')?;
+                Some(crate::reactor::block_on(
+                    contract::host_reclaim::dispatch_op(&provider, op, args),
+                ))
+            }),
+        )
     }
 
     #[must_use]
@@ -952,12 +968,6 @@ mod tests {
         ) -> Result<String, crate::containers::AdapterError> {
             Ok(String::new())
         }
-        fn supports_build_cache_prune(&self) -> bool {
-            self.supports(crate::containers::CAP_BUILD_CACHE_PRUNE)
-        }
-        fn supports_dangling_image_prune(&self) -> bool {
-            self.supports(crate::containers::CAP_DANGLING_IMAGE_PRUNE)
-        }
         fn wedge_recoverer(&self) -> Option<&dyn crate::containers::WedgeRecoverer> {
             let recoverer: &dyn crate::containers::WedgeRecoverer = self;
             self.supports(crate::containers::CAP_WEDGE_RECOVER)
@@ -979,29 +989,7 @@ mod tests {
     #[cfg(feature = "containers")]
     #[test]
     fn container_runtime_declares_every_capability_its_adapter_supports() {
-        use crate::containers::{
-            CAP_BUILD_CACHE_PRUNE, CAP_DANGLING_IMAGE_PRUNE, CAP_WEDGE_RECOVER,
-        };
-        assert_eq!(
-            runtime_capabilities(DemoRuntime::with(&[
-                CAP_BUILD_CACHE_PRUNE,
-                CAP_DANGLING_IMAGE_PRUNE,
-                CAP_WEDGE_RECOVER
-            ])),
-            [
-                CAP_BUILD_CACHE_PRUNE,
-                CAP_DANGLING_IMAGE_PRUNE,
-                CAP_WEDGE_RECOVER
-            ]
-        );
-        assert_eq!(
-            runtime_capabilities(DemoRuntime::with(&[CAP_BUILD_CACHE_PRUNE])),
-            [CAP_BUILD_CACHE_PRUNE]
-        );
-        assert_eq!(
-            runtime_capabilities(DemoRuntime::with(&[CAP_DANGLING_IMAGE_PRUNE])),
-            [CAP_DANGLING_IMAGE_PRUNE]
-        );
+        use crate::containers::CAP_WEDGE_RECOVER;
         assert_eq!(
             runtime_capabilities(DemoRuntime::with(&[CAP_WEDGE_RECOVER])),
             [CAP_WEDGE_RECOVER]

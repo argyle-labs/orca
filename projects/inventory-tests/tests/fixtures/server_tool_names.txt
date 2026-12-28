@@ -87,6 +87,8 @@ guest.exec
 guest.read_packages
 guest.write_file
 home.view
+host.inventory
+host.usage
 identity.privilege.audit
 identity.privilege.repair
 log.view
@@ -153,6 +155,11 @@ plugin.view
 quick.update.apply
 quick.update.skip
 quick.view
+reclaim.apply
+reclaim.monitor
+reclaim.plan
+reclaim.policy.show
+reclaim.policy.upsert
 release.promote
 rollout.control
 rollout.detail
