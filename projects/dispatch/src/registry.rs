@@ -2625,6 +2625,39 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_misspelled_dry_run_is_refused_before_any_forward_and_dry_run_is_preserved() {
+        let remote = Arc::new(RecordingRemote(std::sync::Mutex::new(Vec::new())));
+        let mut ctx = make_ctx();
+        ctx.register_service::<Arc<dyn contract::RemoteExec>>(
+            std::sync::Arc::<RecordingRemote>::clone(&remote),
+        );
+        for key in ["dry_run", "DRY_RUN", "dry-run", "Execute"] {
+            let args = json!({ "id": "a", key: true });
+            let err = dispatch(AWARE_PLUGIN_TOOL, args.clone(), &ctx)
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains(&format!("`{key}`")), "{err}");
+            assert!(
+                forward_to_peer("peer-a", AWARE_PLUGIN_TOOL, args, &ctx)
+                    .await
+                    .is_err()
+            );
+        }
+        assert!(remote.0.lock().unwrap().is_empty());
+        forward_to_peer("peer-a", "x.y", json!({ "id": "a", "dryRun": true }), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(
+            remote.0.lock().unwrap().clone(),
+            vec![(
+                "peer-a".into(),
+                "x.y".into(),
+                json!({ "id": "a", "dryRun": true })
+            )]
+        );
+    }
+
     const GATED_PLUGIN_TOOL: &str = "rest_fallback_test_plugin.gated";
 
     static GATED_SEEN: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());

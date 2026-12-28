@@ -1,5 +1,6 @@
 use crate::json_any::JsonAny;
 use crate::risk::Risk;
+use utils::json::JsonRpcValue;
 
 #[derive::orca_struct(
     eq,
@@ -167,9 +168,80 @@ pub const EXECUTE_FIELD: &str = "execute";
 
 pub const DRY_RUN_FIELD: &str = "dryRun";
 
+pub fn dry_run_requested(args: &JsonRpcValue) -> Result<bool, crate::OrcaError> {
+    refuse_misspelled_switches(args)?;
+    match args.get(DRY_RUN_FIELD) {
+        None => Ok(false),
+        Some(JsonRpcValue::Bool(b)) => Ok(*b),
+        Some(other) => Err(crate::OrcaError::invalid(format!(
+            "{DRY_RUN_FIELD} must be a boolean, got {other}"
+        ))
+        .with_code("args.invalid")
+        .with_field(DRY_RUN_FIELD)),
+    }
+}
+
+pub fn refuse_misspelled_switches(args: &JsonRpcValue) -> Result<(), crate::OrcaError> {
+    let Some(obj) = args.as_object() else {
+        return Ok(());
+    };
+    let Some((key, canonical)) = obj.keys().find_map(|key| {
+        let folded = switch_fold(key);
+        [EXECUTE_FIELD, DRY_RUN_FIELD]
+            .into_iter()
+            .find(|switch| key != switch && switch_fold(switch) == folded)
+            .map(|canonical| (key, canonical))
+    }) else {
+        return Ok(());
+    };
+    Err(crate::OrcaError::invalid(format!(
+        "`{key}` is not a recognised switch; spell it `{canonical}`"
+    ))
+    .with_code("args.switch_spelling")
+    .with_field(key.clone()))
+}
+
+fn switch_fold(key: &str) -> String {
+    key.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_misspelled_switch_is_refused_naming_the_canonical_key() {
+        for (key, canonical) in [
+            ("dry_run", DRY_RUN_FIELD),
+            ("DRY_RUN", DRY_RUN_FIELD),
+            ("dry-run", DRY_RUN_FIELD),
+            ("DryRun", DRY_RUN_FIELD),
+            ("dryrun", DRY_RUN_FIELD),
+            ("Execute", EXECUTE_FIELD),
+            ("EXECUTE", EXECUTE_FIELD),
+            ("_execute", EXECUTE_FIELD),
+        ] {
+            for value in [true, false] {
+                let args = serde_json::json!({ key: value });
+                let err = dry_run_requested(&args).expect_err(key);
+                assert_eq!(err.code.as_deref(), Some("args.switch_spelling"), "{key}");
+                assert_eq!(err.field.as_deref(), Some(key));
+                assert!(err.to_string().contains(&format!("`{canonical}`")), "{err}");
+            }
+        }
+    }
+
+    #[test]
+    fn canonical_switches_are_read() {
+        assert!(dry_run_requested(&serde_json::json!({ DRY_RUN_FIELD: true })).unwrap());
+        assert!(!dry_run_requested(&serde_json::json!({ DRY_RUN_FIELD: false })).unwrap());
+        assert!(!dry_run_requested(&serde_json::json!({ EXECUTE_FIELD: true })).unwrap());
+        assert!(!dry_run_requested(&serde_json::json!({ "n": 1 })).unwrap());
+        assert!(dry_run_requested(&serde_json::json!({ DRY_RUN_FIELD: "yes" })).is_err());
+    }
 
     #[test]
     fn generic_plan_is_honest_about_having_no_detail() {
