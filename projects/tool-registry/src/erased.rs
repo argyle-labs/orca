@@ -1493,21 +1493,12 @@ mod tests {
     #[tokio::test]
     async fn gate_fields_are_stripped_before_typed_deserialization() {
         let ctx = ctx();
-        for (i, extra) in [serde_json::json!({ "dryRun": false })]
-            .into_iter()
-            .enumerate()
-        {
-            let target = format!("strip-target-{i}");
-            let mut args = serde_json::json!({ "target": target });
-            args.as_object_mut()
-                .unwrap()
-                .extend(extra.as_object().unwrap().clone());
-            let out = gated()
-                .run_json(args.clone(), &ctx)
-                .await
-                .unwrap_or_else(|e| panic!("{args} reached the verb's typed Args: {e}"));
-            assert_eq!(out["applied"], serde_json::json!(target), "{args}");
-        }
+        let args = serde_json::json!({ "target": "strip-target", "dryRun": false });
+        let out = gated()
+            .run_json(args.clone(), &ctx)
+            .await
+            .unwrap_or_else(|e| panic!("{args} reached the verb's typed Args: {e}"));
+        assert_eq!(out["applied"], serde_json::json!("strip-target"), "{args}");
     }
 
     #[tokio::test]
