@@ -192,7 +192,7 @@ fn redact_status(mut out: StatusOutcome) -> StatusOutcome {
 }
 
 fn refuse_misspelled_switches(args: &JsonRpcValue) -> std::result::Result<(), JsonRpcValue> {
-    crate::plan::refuse_misspelled_switches(args).map_err(|e| op_error(e.message))
+    crate::plan::refuse_non_canonical_switches(args).map_err(|e| op_error(e.message))
 }
 
 pub async fn dispatch_op(
