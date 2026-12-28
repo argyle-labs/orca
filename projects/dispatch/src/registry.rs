@@ -685,7 +685,7 @@ pub(crate) async fn forward_to_peer(
         .map_err(|_| {
             anyhow::anyhow!("unknown tool: {name} (no mesh transport to reach peer {peer})")
         })?;
-    tool_registry::dry_run_requested(&args)?;
+    let dry_run = tool_registry::dry_run_requested(&args)?;
     if let Some(obj) = args.as_object_mut() {
         obj.remove(AMBIENT_PEER_KEY);
     }
