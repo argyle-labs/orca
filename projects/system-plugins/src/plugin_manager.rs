@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use utils::json::JsonRpcValue;
 
+use crate::install_guard::{self, InstallOrigin};
 use contract::RemoteExec;
 use contract::config::{Config, OrcaEnv};
 use plugin_toolkit::prelude::{Context, Result, ToolCtx, bail, orca_tool};
@@ -326,6 +327,29 @@ async fn request_trust(software: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+async fn record_trust(software: &str, sha256: &str) {
+    if install_guard::trust_ledger().already_failed(software, sha256) {
+        return;
+    }
+    match request_trust(software).await {
+        Ok(()) => install_guard::trust_ledger().note_success(software),
+        Err(e) => {
+            if install_guard::trust_ledger().note_failure(software, sha256) {
+                let detail =
+                    format!("{software} installed but not trusted for privileged ops: {e:#}");
+                tracing::warn!(plugin = %software, error = %format!("{e:#}"), "plugin installed but not recorded as trusted for privileged ops");
+                raise_plugin_finding(
+                    software,
+                    install_guard::TRUST_FAILED_CODE,
+                    &detail,
+                    &install_guard::trust_failure_steps(software),
+                );
+            }
+        }
+    }
+}
+
 #[must_use]
 pub fn scan_and_load(config: &Config) -> (Vec<String>, Vec<String>) {
     scan_and_load_in(&install_dir_in(&config.app_dir), &config.env)
@@ -620,24 +644,31 @@ fn note_load_failure(path: &Path, software: &str, e: &anyhow::Error) {
 }
 
 fn raise_load_failure(software: &str, error: &PluginLoadError) {
-    let dedup_key = format!("{LOAD_FAILED_CODE}:{software}");
-    let detail = format!("{software}: installed, failed to load: {error}");
-    let steps = load_failure_steps(software);
+    raise_plugin_finding(
+        software,
+        LOAD_FAILED_CODE,
+        &format!("{software}: installed, failed to load: {error}"),
+        &load_failure_steps(software),
+    );
+}
+
+fn raise_plugin_finding(software: &str, code: &str, detail: &str, steps: &contract::ManualSteps) {
+    let dedup_key = format!("{code}:{software}");
     let raised = db::open_default().and_then(|conn| {
         db::action_items::raise(
             &conn,
             db::action_items::Raise {
                 dedup_key: &dedup_key,
                 tool: "plugin.update",
-                code: Some(LOAD_FAILED_CODE),
-                detail: &detail,
-                steps: &steps,
+                code: Some(code),
+                detail,
+                steps,
                 caller: None,
             },
         )
     });
     if let Err(e) = raised {
-        tracing::warn!(plugin = software, error = %format!("{e:#}"), "could not raise plugin load action item");
+        tracing::warn!(plugin = software, code, error = %format!("{e:#}"), "could not raise plugin action item");
     }
 }
 
@@ -1358,6 +1389,66 @@ pub async fn install_from_catalog(
     request: CatalogInstall<'_>,
     ctx: &ToolCtx,
 ) -> Result<PluginInstallOutput> {
+    let origin = InstallOrigin::of(ctx);
+    tracing::info!(plugin = %request.name, version = ?request.version, %origin, "plugin install requested");
+    let installed = install_catalog_artifact(request, &origin, ctx).await;
+    if let Err(e) = &installed {
+        tracing::warn!(plugin = %request.name, %origin, error = %format!("{e:#}"), "plugin install failed");
+    }
+    installed
+}
+
+fn refuse_reinstall_loop(software: &str, origin: &InstallOrigin) -> Result<()> {
+    let Err(tripped) =
+        install_guard::reinstall_ledger().admit(software, origin, std::time::Instant::now())
+    else {
+        return Ok(());
+    };
+    raise_plugin_finding(
+        software,
+        install_guard::REINSTALL_LOOP_CODE,
+        &tripped.detail(),
+        &tripped.steps(),
+    );
+    Err(contract::OrcaError::conflict(tripped.detail())
+        .with_code(install_guard::REINSTALL_LOOP_CODE)
+        .into())
+}
+
+fn unchanged_install_output(
+    dir: &Path,
+    software: &str,
+    fetched: &crate::plugin_fetch::FetchedPlugin,
+) -> Option<PluginInstallOutput> {
+    let dest = dir.join(install_filename(software));
+    if !install_guard::artifact_unchanged(
+        &dest,
+        &dir.join(signature_filename(software)),
+        &fetched.bytes,
+        fetched.minisig.as_deref(),
+    ) {
+        return None;
+    }
+    let live = plugin_loader::loaded_plugins()
+        .into_iter()
+        .find(|p| p.software == software);
+    Some(PluginInstallOutput {
+        software: software.to_owned(),
+        version: live
+            .as_ref()
+            .map_or_else(|| fetched.version.clone(), |p| p.semver.clone()),
+        loaded_live: live.is_some(),
+        tools: live.map(|p| p.tools).unwrap_or_default(),
+        installed_path: dest.display().to_string(),
+        signed: fetched.minisig.is_some(),
+    })
+}
+
+async fn install_catalog_artifact(
+    request: CatalogInstall<'_>,
+    origin: &InstallOrigin,
+    ctx: &ToolCtx,
+) -> Result<PluginInstallOutput> {
     let name = request.name;
     let prereleases =
         crate::plugin_fetch::Prereleases::included(system::update_state::prerelease_for_this_host(
@@ -1378,6 +1469,7 @@ pub async fn install_from_catalog(
     db::pool::with_pooled_or_open(|c| {
         db::plugins::refuse_undotted_secret_collision(c, &entry.target_software)
     })?;
+    refuse_reinstall_loop(&entry.target_software, origin)?;
     let fetched =
         fetch_catalog_plugin(&entry, request.version, prereleases, request.unsigned, ctx).await?;
     if !request.pinned.is_empty() && request.version.is_none() {
@@ -1385,7 +1477,12 @@ pub async fn install_from_catalog(
     }
     system::update::require_pinned(&fetched.bytes, request.pinned)?;
     let dir = install_dir_in(&ctx.config.app_dir);
+    if let Some(unchanged) = unchanged_install_output(&dir, &entry.target_software, &fetched) {
+        tracing::info!(plugin = %entry.target_software, asset = %fetched.asset, %origin, "installed artifact already matches the candidate digest; nothing to install");
+        return Ok(unchanged);
+    }
     files::ops::mkdir_p(&dir)?;
+    install_guard::reinstall_ledger().record(&entry.target_software, std::time::Instant::now());
     let (dest, incumbent) = swap_in_candidate(
         &dir,
         &entry.target_software,
@@ -1405,6 +1502,7 @@ pub async fn install_from_catalog(
         incumbent.as_deref(),
         &entry.target_software,
         &fetched,
+        origin,
         ctx,
     )
     .await
@@ -1481,6 +1579,7 @@ async fn activate_candidate(
     incumbent: Option<&Path>,
     software: &str,
     fetched: &crate::plugin_fetch::FetchedPlugin,
+    origin: &InstallOrigin,
     ctx: &ToolCtx,
 ) -> Result<PluginInstallOutput> {
     let dir = install_dir_in(&ctx.config.app_dir);
@@ -1513,10 +1612,8 @@ async fn activate_candidate(
             fetched.asset
         )));
     }
-    if fetched.minisig.is_some()
-        && let Err(e) = request_trust(software).await
-    {
-        tracing::warn!(plugin = %software, error = %e, "plugin installed but not recorded as trusted for privileged ops");
+    if fetched.minisig.is_some() {
+        record_trust(software, &fetched.sha256).await;
     }
     if let Some(prev) = incumbent
         && let Err(rm) = std::fs::remove_file(prev)
@@ -1529,6 +1626,7 @@ async fn activate_candidate(
         version = %report.semver,
         asset = %fetched.asset,
         path = %dest.display(),
+        %origin,
         "installed plugin from catalog (handshake passed, registered live)"
     );
     Ok(PluginInstallOutput {
@@ -1595,11 +1693,14 @@ pub struct PluginUpdateOutput {
 
 #[must_use]
 pub fn plugin_update_available(installed: Option<&str>, target: &str) -> bool {
-    installed.is_none_or(|cur| system::update_state::is_update_available(cur, target))
+    installed.is_none_or(|cur| {
+        install_guard::is_release_version(cur)
+            && system::update_state::is_update_available(cur, target)
+    })
 }
 
 fn plugin_update_skip(installed: Option<&str>, target: &str, pinned: bool) -> Option<String> {
-    let cur = installed?;
+    let cur = installed.filter(|cur| install_guard::is_release_version(cur))?;
     if system::update_state::is_dev_build(cur) {
         return (!pinned).then(|| format!("installed {cur} is a dev build; not replacing it"));
     }
@@ -2194,6 +2295,41 @@ mod tests {
         assert!(plugin_update_available(Some("0.1.0"), "0.1.1"));
         assert!(!plugin_update_available(Some("0.1.1"), "0.1.1"));
         assert!(!plugin_update_available(Some("0.2.0"), "0.1.9"));
+        assert!(!plugin_update_available(Some("0"), "0.3.0"));
+        assert!(!plugin_update_available(Some("garbage"), "0.3.0"));
+    }
+
+    #[test]
+    fn a_same_digest_install_short_circuits_before_any_swap() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::fs::write(tmp.path().join(install_filename("p")), b"bin").expect("bin");
+        std::fs::write(tmp.path().join(signature_filename("p")), b"sig").expect("sig");
+        let fetched = crate::plugin_fetch::FetchedPlugin {
+            bytes: b"bin".to_vec(),
+            version: "0".to_owned(),
+            asset: "p-asset".to_owned(),
+            sha256: utils::hash::sha256_hex(b"bin"),
+            minisig: Some("sig".to_owned()),
+        };
+        let out = unchanged_install_output(tmp.path(), "p", &fetched).expect("no-op");
+        assert_eq!(out.version, "0");
+        assert!(!out.loaded_live);
+        assert!(
+            !tmp.path()
+                .join(format!(".{}.previous", install_filename("p")))
+                .exists()
+        );
+        let changed = crate::plugin_fetch::FetchedPlugin {
+            bytes: b"bin2".to_vec(),
+            ..fetched
+        };
+        assert!(unchanged_install_output(tmp.path(), "p", &changed).is_none());
+    }
+
+    #[test]
+    fn a_zero_version_plugin_never_skips_to_a_version_driven_update() {
+        assert!(!plugin_update_available(Some("0"), "0.3.0"));
+        assert_eq!(plugin_update_skip(Some("0"), "0.3.0", false), None);
     }
 
     #[test]
