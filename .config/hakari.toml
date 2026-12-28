@@ -26,6 +26,7 @@ workspace-members = [
     "orca-env",
     "orca-graphql",
     "orca-macro-runtime",
+    "orca-mcp",
     "orca-media",
     "orca-net",
     "orca-notifications",
