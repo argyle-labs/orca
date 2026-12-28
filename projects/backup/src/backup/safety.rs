@@ -185,7 +185,7 @@ async fn backup_audit(args: BackupSafetyArgs, ctx: &ToolCtx) -> anyhow::Result<B
                     None
                 }
             };
-        held.push(Held {
+        held.push(HeldTarget {
             label: format!("{}/{}", r.kind, r.name),
             store,
             replication,
@@ -200,19 +200,19 @@ async fn backup_audit(args: BackupSafetyArgs, ctx: &ToolCtx) -> anyhow::Result<B
     Ok(BackupAuditOutput { entries })
 }
 
-struct Held {
+struct HeldTarget {
     label: String,
     store: BackupStore,
     replication: Option<ReplicationAudit>,
 }
 
 struct HeldCopy<'a> {
-    held: &'a Held,
+    held: &'a HeldTarget,
     newest: BackupRecord,
     verification: Option<BackupVerification>,
 }
 
-fn audit_entry(held: &[Held], kind: String, instance: String) -> BackupAuditEntry {
+fn audit_entry(held: &[HeldTarget], kind: String, instance: String) -> BackupAuditEntry {
     let copies: Vec<HeldCopy<'_>> = held
         .iter()
         .filter_map(|h| {
@@ -364,7 +364,7 @@ async fn instances_or_warn(p: &Arc<dyn BackupProvider>) -> Vec<String> {
 mod tests {
     use super::*;
 
-    fn backed_up(shared: bool) -> (tempfile::TempDir, Held) {
+    fn backed_up(shared: bool) -> (tempfile::TempDir, HeldTarget) {
         let tmp = tempfile::tempdir().unwrap();
         let store = BackupStore::new(tmp.path().join("backups")).shared(shared);
         let slot = store
@@ -376,7 +376,7 @@ mod tests {
             .unwrap();
         std::fs::write(slot.payload_dir().join("data.txt"), "x").unwrap();
         slot.commit(None, None).unwrap();
-        let held = Held {
+        let held = HeldTarget {
             label: "local/default".to_owned(),
             store,
             replication: None,

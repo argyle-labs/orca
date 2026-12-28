@@ -435,20 +435,20 @@ pub const RECONCILE_OP: &str = "reconcile";
 pub const REPAIR_OP: &str = "repair";
 
 #[derive::orca_struct(no_schema, verbatim)]
-struct StatusArgs {
+struct ReplicationStatusArgs {
     folder: String,
     members: Vec<ReplicationMember>,
 }
 
 #[derive::orca_struct(no_schema, verbatim)]
-struct ReconcileArgs {
+struct ReplicationReconcileArgs {
     folder: String,
     members: Vec<ReplicationMember>,
     mode: ReplicationMode,
 }
 
 #[derive::orca_struct(no_schema, verbatim)]
-struct RepairArgs {
+struct ReplicationRepairArgs {
     folder: String,
     members: Vec<ReplicationMember>,
     action: RepairAction,
@@ -477,11 +477,11 @@ pub async fn dispatch_op(
     }
     match op {
         STATUS_OP => {
-            let a: StatusArgs = decode(op, args)?;
+            let a: ReplicationStatusArgs = decode(op, args)?;
             encode(&provider.status(&a.folder, &a.members).await.map_err(err)?)
         }
         RECONCILE_OP => {
-            let a: ReconcileArgs = decode(op, args)?;
+            let a: ReplicationReconcileArgs = decode(op, args)?;
             encode(
                 &provider
                     .reconcile(&a.folder, &a.members, &a.mode)
@@ -490,7 +490,7 @@ pub async fn dispatch_op(
             )
         }
         REPAIR_OP => {
-            let a: RepairArgs = decode(op, args)?;
+            let a: ReplicationRepairArgs = decode(op, args)?;
             encode(
                 &provider
                     .repair(&a.folder, &a.members, a.action)
@@ -547,7 +547,7 @@ impl ReplicationStatusProvider for ReplicationStatusProxy {
         folder: &str,
         members: &[ReplicationMember],
     ) -> Result<ReplicationStatus, StorageError> {
-        let args = StatusArgs {
+        let args = ReplicationStatusArgs {
             folder: folder.to_owned(),
             members: members.to_vec(),
         };
@@ -560,7 +560,7 @@ impl ReplicationStatusProvider for ReplicationStatusProxy {
         members: &[ReplicationMember],
         mode: &ReplicationMode,
     ) -> Result<ReplicationChange, StorageError> {
-        let args = ReconcileArgs {
+        let args = ReplicationReconcileArgs {
             folder: folder.to_owned(),
             members: members.to_vec(),
             mode: mode.clone(),
@@ -574,7 +574,7 @@ impl ReplicationStatusProvider for ReplicationStatusProxy {
         members: &[ReplicationMember],
         action: RepairAction,
     ) -> Result<ReplicationChange, StorageError> {
-        let args = RepairArgs {
+        let args = ReplicationRepairArgs {
             folder: folder.to_owned(),
             members: members.to_vec(),
             action,
@@ -749,7 +749,7 @@ mod proxy_tests {
         let thunk: crate::InvokeThunk =
             Arc::new(move |op: &str, args_json: String, _call| match op {
                 STATUS_OP => {
-                    let args: StatusArgs = serde_json::from_str(&args_json)
+                    let args: ReplicationStatusArgs = serde_json::from_str(&args_json)
                         .map_err(|e| StorageError::Other(e.to_string()))?;
                     let status = ReplicationStatus {
                         provider: "syncthing".to_owned(),
@@ -761,7 +761,7 @@ mod proxy_tests {
                     serde_json::to_string(&status).map_err(|e| StorageError::Other(e.to_string()))
                 }
                 REPAIR_OP => {
-                    let args: RepairArgs = serde_json::from_str(&args_json)
+                    let args: ReplicationRepairArgs = serde_json::from_str(&args_json)
                         .map_err(|e| StorageError::Other(e.to_string()))?;
                     let change = ReplicationChange {
                         provider: "syncthing".to_owned(),
