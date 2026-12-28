@@ -86,7 +86,7 @@ pub struct ApplyRequest {
     pub target: TargetDescriptor,
     pub layer: TemplateLayer,
     pub instance_id: String,
-    #[orca(default)]
+    #[orca(default, rename = "dryRun")]
     pub dry_run: bool,
 }
 
@@ -114,7 +114,7 @@ pub struct StatusOutcome {
 pub struct DestroyRequest {
     pub instance_id: String,
     pub target: TargetDescriptor,
-    #[orca(default)]
+    #[orca(default, rename = "dryRun")]
     pub dry_run: bool,
 }
 
@@ -191,6 +191,10 @@ fn redact_status(mut out: StatusOutcome) -> StatusOutcome {
     out
 }
 
+fn refuse_misspelled_switches(args: &JsonRpcValue) -> std::result::Result<(), JsonRpcValue> {
+    crate::plan::refuse_misspelled_switches(args).map_err(|e| op_error(e.message))
+}
+
 pub async fn dispatch_op(
     provider: &dyn TemplateKindProvider,
     op: &str,
@@ -210,6 +214,7 @@ pub async fn dispatch_op(
             encode_reply(&out)
         }
         APPLY_OP => {
+            refuse_misspelled_switches(&args)?;
             let req: ApplyRequest = decode_args(op, args)?;
             if req.layer == TemplateLayer::Unknown {
                 return Err(op_error(UNSUPPORTED_LAYER));
@@ -225,6 +230,7 @@ pub async fn dispatch_op(
             encode_reply(&out)
         }
         DESTROY_OP => {
+            refuse_misspelled_switches(&args)?;
             let out = provider
                 .destroy(decode_args(op, args)?)
                 .await
@@ -670,6 +676,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn template_kind_misspelled_dry_run_is_refused_not_executed() {
+        for (op, mut args) in [
+            (APPLY_OP, serde_json::to_value(apply_req(false)).unwrap()),
+            (DESTROY_OP, serde_json::to_value(destroy_req()).unwrap()),
+        ] {
+            let obj = args.as_object_mut().unwrap();
+            obj.remove("dryRun");
+            obj.insert("dry_run".to_owned(), serde_json::json!(true));
+            let err = dispatch_op(&fake(), op, args).await.unwrap_err();
+            assert!(err.as_str().unwrap().contains("`dry_run`"), "{op}: {err}");
+        }
+    }
+
+    #[tokio::test]
     async fn template_kind_dispatch_op_unknown_op() {
         let err = dispatch_op(&fake(), "explode", serde_json::json!({}))
             .await
@@ -720,7 +740,7 @@ mod tests {
         assert_eq!(calls[0].1, serde_json::json!({}));
         assert_eq!(calls[1].1, serde_json::to_value(render_req()).unwrap());
         assert_eq!(calls[2].1, serde_json::to_value(apply_req(true)).unwrap());
-        assert_eq!(calls[2].1["dry_run"], true);
+        assert_eq!(calls[2].1["dryRun"], true);
         assert_eq!(
             calls[2].1["credentials"][0]["secret_ref"],
             "op://orca/web/password"
