@@ -122,7 +122,6 @@ async fn reclaim_plan(
     domain = "reclaim",
     verb = "apply",
     role = "admin",
-    execute_gated = true,
     description = "Apply the reclaim policy on this host. Each kind is re-inventoried and re-classified right before removal, so nothing removed was decided from a stale list; then the build cache is shrunk to its cap. Reports what was removed, what the engine refused, and the bytes measured freed. Without execute it returns the plan."
 )]
 async fn reclaim_apply(
