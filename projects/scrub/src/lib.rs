@@ -3,10 +3,10 @@ use std::fmt::Write as _;
 
 pub const REDACTED: &str = "***";
 
-pub mod op_refs;
+pub mod secret_refs;
 pub mod url;
 
-pub use op_refs::redact_op_refs;
+pub use secret_refs::{SchemeSet, secret_refs};
 pub use url::{is_sensitive_param, redact_url, redact_urls};
 
 #[derive(Clone, Copy)]
@@ -499,6 +499,7 @@ struct Learned {
 
 pub struct Scrubber {
     secrets: Vec<String>,
+    schemes: SchemeSet,
     learned: std::sync::RwLock<Learned>,
 }
 
@@ -512,11 +513,18 @@ impl Scrubber {
         let matchers = Self::build(&secrets, std::iter::empty());
         Self {
             secrets,
+            schemes: SchemeSet::default(),
             learned: std::sync::RwLock::new(Learned {
                 values: std::collections::VecDeque::new(),
                 matchers,
             }),
         }
+    }
+
+    #[must_use]
+    pub fn with_secret_schemes(mut self, schemes: SchemeSet) -> Self {
+        self.schemes = schemes;
+        self
     }
 
     fn build<'a>(secrets: &'a [String], learned: impl Iterator<Item = &'a String>) -> Matchers {
@@ -560,7 +568,7 @@ impl Scrubber {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .matchers
             .redact(text);
-        scrub_line(&out).into_owned()
+        secret_refs(&scrub_line(&out), &self.schemes)
     }
 }
 
@@ -902,6 +910,20 @@ pub use text::{redact_text, scrub_line};
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn scrubber_redacts_references_of_its_registered_schemes() {
+        let scrubber =
+            Scrubber::new(Vec::<String>::new()).with_secret_schemes(SchemeSet::new(["test"]));
+        assert_eq!(
+            scrubber.scrub("ref test://v/i/f other://v/i/f"),
+            format!("ref {REDACTED} other://v/i/f")
+        );
+        assert_eq!(
+            Scrubber::new(Vec::<String>::new()).scrub("ref test://v/i/f"),
+            "ref test://v/i/f"
+        );
+    }
 
     #[test]
     fn scrub_json_redacts_a_typed_value_and_keeps_its_shape() {

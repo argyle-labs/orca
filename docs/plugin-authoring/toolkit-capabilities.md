@@ -190,7 +190,7 @@ than copying it into a plugin.
 | Redact known secret values | `plugin_toolkit::Scrubber`, `scrub::redact_values` | also catches JSON-escaped, base64 and percent-encoded forms |
 | Redact a JSON-shaped value | `scrub::scrub_json(&T) -> Result<T, _>` | typed round trip; fails if a redacted field is not a string |
 | Redact URL userinfo and secret query params | `scrub::redact_url(token)`, `scrub::redact_urls(text)`, `scrub::is_sensitive_param` | percent-decoded names, S3 presign params; `None` when nothing changed |
-| Redact 1Password references | `scrub::redact_op_refs(text)` | `op://…` up to whitespace or a quote |
+| Redact secret-backend references | `scrub::secret_refs(text, &SchemeSet)`, `Scrubber::with_secret_schemes(SchemeSet)` | a `<scheme>://…` reference is redacted up to whitespace or a quote. Schemes come from the registered secrets backends (`contract::secrets_backend::secret_ref_schemes`), and core names none of them |
 | Comic filenames and issue numbers | `plugin_toolkit::media::filename::*`, `media::audit::{decimal, parse_number}` | |
 | Strip terminal escapes | `plugin_toolkit::text::strip_ansi` | CSI sequences and two-byte escapes |
 | Atomic file replace | `plugin_toolkit::fs::write_atomic(path, bytes, mode)`, `atomic::{write, write_mkdir, write_json, write_mode_async}` | temp file, fsync, rename, fsync dir |

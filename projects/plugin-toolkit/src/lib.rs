@@ -269,7 +269,7 @@ pub mod service {
 pub use ::roxmltree;
 
 pub use ::scrub;
-pub use ::scrub::{EXCERPT_CHARS, Scrubber, excerpt};
+pub use ::scrub::{EXCERPT_CHARS, SchemeSet, Scrubber, excerpt};
 
 pub use ::storage::{capacity_trend, mount_audit};
 
