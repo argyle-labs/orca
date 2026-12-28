@@ -2,7 +2,7 @@ use mysql_async::prelude::Queryable;
 use mysql_async::{OptsBuilder, Params, Pool, PoolConstraints, PoolOpts, Value};
 
 use crate::breaker::Breaker;
-use crate::{Datum, Dialect, PoolPolicy, Row, Store, StoreError};
+use crate::{Datum, DatumRow, Dialect, PoolPolicy, Store, StoreError};
 
 #[derive(Debug)]
 pub struct MysqlStore {
@@ -49,7 +49,7 @@ impl Store for MysqlStore {
             .await
     }
 
-    async fn query(&self, sql: &str, params: &[Datum]) -> Result<Vec<Row>, StoreError> {
+    async fn query(&self, sql: &str, params: &[Datum]) -> Result<Vec<DatumRow>, StoreError> {
         let sql = Dialect::Mysql.render(sql)?;
         self.breaker
             .guard(async {
@@ -61,7 +61,7 @@ impl Store for MysqlStore {
                             .into_iter()
                             .enumerate()
                             .map(|(i, value)| datum_from(i, value))
-                            .collect::<Result<Row, _>>()
+                            .collect::<Result<DatumRow, _>>()
                     })
                     .collect()
             })

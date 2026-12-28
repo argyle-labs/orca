@@ -6,7 +6,7 @@ use rusqlite::{Connection, params_from_iter};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::breaker::Breaker;
-use crate::{Datum, Dialect, PoolPolicy, Row, Store, StoreError};
+use crate::{Datum, DatumRow, Dialect, PoolPolicy, Store, StoreError};
 
 #[derive(Debug)]
 pub struct SqliteStore {
@@ -64,7 +64,7 @@ impl Store for SqliteStore {
             .await
     }
 
-    async fn query(&self, sql: &str, params: &[Datum]) -> Result<Vec<Row>, StoreError> {
+    async fn query(&self, sql: &str, params: &[Datum]) -> Result<Vec<DatumRow>, StoreError> {
         let sql = Dialect::Sqlite.render(sql)?;
         let params = params.to_vec();
         self.breaker
@@ -77,9 +77,9 @@ impl Store for SqliteStore {
                         .query_map(params_from_iter(params.iter()), |row| {
                             (0..width)
                                 .map(|i| row.get_ref(i).and_then(|v| datum_from(i, v)))
-                                .collect::<rusqlite::Result<Row>>()
+                                .collect::<rusqlite::Result<DatumRow>>()
                         })?
-                        .collect::<rusqlite::Result<Vec<Row>>>()?;
+                        .collect::<rusqlite::Result<Vec<DatumRow>>>()?;
                     Ok(rows)
                 })
                 .await?

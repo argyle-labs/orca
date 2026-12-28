@@ -9,8 +9,8 @@ mod postgres;
 mod role;
 mod sqlite;
 
-pub use datum::{Datum, Row};
-pub use dialect::{Dialect, Migration};
+pub use datum::{Datum, DatumRow};
+pub use dialect::{Dialect, RenderedMigration};
 pub use error::StoreError;
 pub use migrate::migrate;
 pub use mysql::MysqlStore;
@@ -25,5 +25,5 @@ pub trait Store: Send + Sync {
 
     async fn execute(&self, sql: &str, params: &[Datum]) -> Result<u64, StoreError>;
 
-    async fn query(&self, sql: &str, params: &[Datum]) -> Result<Vec<Row>, StoreError>;
+    async fn query(&self, sql: &str, params: &[Datum]) -> Result<Vec<DatumRow>, StoreError>;
 }

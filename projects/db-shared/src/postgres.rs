@@ -7,7 +7,7 @@ use tokio_postgres::types::{FromSql, IsNull, ToSql, Type, to_sql_checked};
 use tokio_postgres::{Client, Config, Socket};
 
 use crate::breaker::Breaker;
-use crate::{Datum, Dialect, PoolPolicy, Row, Store, StoreError};
+use crate::{Datum, DatumRow, Dialect, PoolPolicy, Store, StoreError};
 
 type BoxError = Box<dyn Error + Sync + Send>;
 
@@ -92,7 +92,7 @@ where
             .await
     }
 
-    async fn query(&self, sql: &str, params: &[Datum]) -> Result<Vec<Row>, StoreError> {
+    async fn query(&self, sql: &str, params: &[Datum]) -> Result<Vec<DatumRow>, StoreError> {
         self.breaker
             .guard(async {
                 let (client, _permit) = self.checkout().await?;
@@ -103,9 +103,9 @@ where
                     .map(|row| {
                         (0..row.len())
                             .map(|i| row.try_get::<_, Datum>(i))
-                            .collect::<Result<Row, _>>()
+                            .collect::<Result<DatumRow, _>>()
                     })
-                    .collect::<Result<Vec<Row>, _>>()
+                    .collect::<Result<Vec<DatumRow>, _>>()
                     .map_err(StoreError::from)
             })
             .await

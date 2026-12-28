@@ -8,19 +8,19 @@ pub enum Dialect {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Migration {
+pub struct RenderedMigration {
     pub version: i64,
     pub slug: &'static str,
     pub sql: String,
 }
 
-struct Source {
+struct MigrationSource {
     version: i64,
     slug: &'static str,
     sql: &'static str,
 }
 
-const SOURCES: &[Source] = &[Source {
+const SOURCES: &[MigrationSource] = &[MigrationSource {
     version: 1,
     slug: "member_roles",
     sql: include_str!("../migrations/0001__member_roles.sql"),
@@ -28,10 +28,10 @@ const SOURCES: &[Source] = &[Source {
 
 impl Dialect {
     #[must_use]
-    pub fn migrations(self) -> Vec<Migration> {
+    pub fn migrations(self) -> Vec<RenderedMigration> {
         SOURCES
             .iter()
-            .map(|source| Migration {
+            .map(|source| RenderedMigration {
                 version: source.version,
                 slug: source.slug,
                 sql: self

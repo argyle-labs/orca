@@ -5,7 +5,7 @@ pub enum Datum {
     Text(String),
 }
 
-pub type Row = Vec<Datum>;
+pub type DatumRow = Vec<Datum>;
 
 impl Datum {
     #[must_use]
