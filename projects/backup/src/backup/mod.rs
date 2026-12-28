@@ -3,6 +3,7 @@ pub mod host;
 pub mod local;
 pub mod provider;
 pub mod proxy;
+pub mod safety;
 pub mod service_kind;
 pub mod store;
 pub mod target;

@@ -219,6 +219,11 @@ pub struct ShareRow {
         description = "Configured ordered sources (primary → failover) for this share's `target`, joined from the declarative `managed_mounts` store. `source` above is the live/active source the backend reports; this is the authored failover order. Empty when no managed mount declares this target."
     )]
     pub configured_sources: Vec<String>,
+    pub kind: storage::ShareKind,
+    pub path: Option<String>,
+    pub members: Vec<String>,
+    pub access: storage::ShareAccess,
+    pub health: storage::ShareHealth,
 }
 
 #[derive::orca_struct(no_clone)]
@@ -299,6 +304,11 @@ async fn discover_live_shares(provider: Option<&str>) -> StorageSharesOutput {
                     target: s.target,
                     fstype: s.fstype,
                     mounted: s.mounted,
+                    kind: s.kind,
+                    path: s.path,
+                    members: s.members,
+                    access: s.access,
+                    health: s.health,
                 }
             })),
             Err(e) => errors.push(StorageBackendError {
@@ -370,40 +380,204 @@ pub struct StorageReplicationDetailArgs {
 
 #[derive::orca_struct(no_clone)]
 pub struct StorageReplicationDetailOutput {
-    #[orca(description = "The relationship config row — provider/folder + member routes.")]
+    #[orca(
+        description = "The relationship config row — provider/folder, mode, members and routes."
+    )]
     pub relationship: crate::replication::EndpointEntry,
     #[orca(
         skip_if_none,
-        description = "Observed sync health, resolved on read. `None` = unknown (no provider registered, or the relationship's provider has no adapter loaded)."
+        description = "Observed sync health with per-member detail, resolved on read. `None` = unknown (no provider registered, or the relationship's provider has no adapter loaded)."
     )]
     pub status: Option<storage::ReplicationStatus>,
+}
+
+fn replication_row(name: &str) -> anyhow::Result<crate::replication::EndpointRow> {
+    crate::replication::endpoint_db::get(name)?
+        .ok_or_else(|| plugin_toolkit::runtime::missing_row_error("storage.replication", name))
 }
 
 #[orca_tool(
     id = "52923f31-71e9-76c9-88ab-d4ab9f88118e",
     domain = "storage.replication",
     verb = "detail",
-    description = "Detail for one replication relationship, folding in its observed [`ReplicationStatus`](storage::ReplicationStatus) resolved host-local on read."
+    description = "Detail for one replication relationship, folding in its observed [`ReplicationStatus`](storage::ReplicationStatus) with per-member mode, connection, state and errors, resolved host-local on read."
 )]
 async fn storage_replication_detail(
     args: StorageReplicationDetailArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<StorageReplicationDetailOutput> {
-    let row = crate::replication::endpoint_db::get(&args.name)?.ok_or_else(|| {
-        plugin_toolkit::runtime::missing_row_error("storage.replication", &args.name)
-    })?;
-    let members: Vec<String> = row.routes.iter().map(|r| r.value.clone()).collect();
-    let status = storage::resolve_replication_status(&row.provider, &row.folder, &members).await;
+    let row = replication_row(&args.name)?;
+    let status =
+        storage::resolve_replication_status(&row.provider, &row.folder, &row.replication_members())
+            .await;
     Ok(StorageReplicationDetailOutput {
         relationship: crate::replication::EndpointEntry {
             name: row.name.clone(),
             id: row.id.clone(),
             provider: row.provider.clone(),
             folder: row.folder.clone(),
+            mode: row.mode.clone(),
+            source: row.source.clone(),
+            members: row.members.clone(),
             routes: row.routes.clone(),
             enabled: row.enabled,
         },
         status,
+    })
+}
+
+pub async fn audit_relationship(
+    row: &crate::replication::EndpointRow,
+) -> anyhow::Result<storage::ReplicationAudit> {
+    let mode = row.replication_mode()?;
+    let members = row.replication_members();
+    let status = storage::resolve_replication_status(&row.provider, &row.folder, &members).await;
+    Ok(storage::audit_replication(&mode, &members, status))
+}
+
+pub async fn audit_replication_id(id: &str) -> anyhow::Result<storage::ReplicationAudit> {
+    let row = crate::replication::endpoint_db::list()?
+        .into_iter()
+        .find(|r| r.id == id || r.name == id)
+        .ok_or_else(|| plugin_toolkit::runtime::missing_row_error("storage.replication", id))?;
+    audit_relationship(&row).await
+}
+
+pub async fn replication_audit_for_path(
+    path: &std::path::Path,
+) -> anyhow::Result<Option<storage::ReplicationAudit>> {
+    let desired = crate::mount_converge::desired_for_host(system::host_identity::machine_id())?;
+    let covering = desired
+        .iter()
+        .filter(|d| path.starts_with(&d.target))
+        .max_by_key(|d| d.target.len());
+    match covering.and_then(|d| d.replication.as_deref()) {
+        Some(id) => Ok(Some(audit_replication_id(id).await?)),
+        None => Ok(None),
+    }
+}
+
+#[orca_tool(
+    id = "01a2bb38-2d39-7fe7-8f2f-514bb74137fb",
+    domain = "storage.replication",
+    verb = "audit",
+    role = "admin",
+    execute_gated = false,
+    data_mutation = false,
+    description = "Audit one replication relationship against its declared mode. `bidirectional` passes only when every member is `send_receive`, shared with every member, connected, idle, has its folder path and reports 0 errors; `one_way` expects the source `send_only` and every other member `receive_only`. Returns every failed check. The failover gate uses this audit."
+)]
+async fn storage_replication_audit(
+    args: StorageReplicationDetailArgs,
+    _ctx: &contract::ToolCtx,
+) -> anyhow::Result<storage::ReplicationAudit> {
+    audit_relationship(&replication_row(&args.name)?).await
+}
+
+#[orca_tool(
+    id = "01a2bb38-2d3b-7ae9-b8b0-dd7dd77549b1",
+    domain = "storage.replication",
+    verb = "reconcile",
+    role = "admin",
+    execute_gated = false,
+    dry_run_aware = true,
+    description = "Put the provider in the relationship's declared mode: set each member's mode, share the folder with every member and connect them. `dryRun` returns the audit findings reconcile would fix without changing anything."
+)]
+async fn storage_replication_reconcile(
+    args: StorageReplicationDetailArgs,
+    ctx: &contract::ToolCtx,
+) -> anyhow::Result<StorageReplicationChangeOutput> {
+    let row = replication_row(&args.name)?;
+    let before = audit_relationship(&row).await?;
+    if ctx.dry_run() {
+        return Ok(StorageReplicationChangeOutput {
+            change: None,
+            audit: before,
+        });
+    }
+    let change = storage::reconcile_replication(
+        &row.provider,
+        &row.folder,
+        &row.replication_members(),
+        &before.mode,
+    )
+    .await?;
+    Ok(StorageReplicationChangeOutput {
+        change: Some(change),
+        audit: audit_relationship(&row).await?,
+    })
+}
+
+#[derive::orca_struct(args, no_clone, no_default)]
+pub struct StorageReplicationRepairArgs {
+    #[arg(long)]
+    #[orca(description = "The relationship's role label (the `replications` PK).")]
+    pub name: String,
+    #[arg(long, value_enum)]
+    #[orca(
+        description = "`rescan` rescans the folder on every member; `clear_errors` retries failed pulls and clears the errors list; `recreate_path` creates the folder path where it is missing."
+    )]
+    pub action: StorageReplicationRepair,
+}
+
+#[derive::orca_struct(args, copy, eq)]
+#[orca(rename_all = "snake_case")]
+pub enum StorageReplicationRepair {
+    Rescan,
+    ClearErrors,
+    RecreatePath,
+}
+
+impl From<StorageReplicationRepair> for storage::RepairAction {
+    fn from(a: StorageReplicationRepair) -> Self {
+        match a {
+            StorageReplicationRepair::Rescan => Self::Rescan,
+            StorageReplicationRepair::ClearErrors => Self::ClearErrors,
+            StorageReplicationRepair::RecreatePath => Self::RecreatePath,
+        }
+    }
+}
+
+#[derive::orca_struct(no_clone)]
+pub struct StorageReplicationChangeOutput {
+    #[orca(
+        skip_if_none,
+        description = "What the provider changed. Absent on a dry run."
+    )]
+    pub change: Option<storage::ReplicationChange>,
+    #[orca(description = "The audit after the change (before it, on a dry run).")]
+    pub audit: storage::ReplicationAudit,
+}
+
+#[orca_tool(
+    id = "01a2bb38-2d3e-71a2-8517-91fac30719ab",
+    domain = "storage.replication",
+    verb = "repair",
+    role = "admin",
+    execute_gated = false,
+    dry_run_aware = true,
+    description = "Apply one repair to a replicated folder on every member: `rescan`, `clear_errors` (retry and clear pull errors) or `recreate_path` (create a missing folder path). Returns the change and the audit afterwards. `dryRun` returns the current audit without changing anything."
+)]
+async fn storage_replication_repair(
+    args: StorageReplicationRepairArgs,
+    ctx: &contract::ToolCtx,
+) -> anyhow::Result<StorageReplicationChangeOutput> {
+    let row = replication_row(&args.name)?;
+    if ctx.dry_run() {
+        return Ok(StorageReplicationChangeOutput {
+            change: None,
+            audit: audit_relationship(&row).await?,
+        });
+    }
+    let change = storage::repair_replication(
+        &row.provider,
+        &row.folder,
+        &row.replication_members(),
+        args.action.into(),
+    )
+    .await?;
+    Ok(StorageReplicationChangeOutput {
+        change: Some(change),
+        audit: audit_relationship(&row).await?,
     })
 }
 
@@ -2443,6 +2617,11 @@ mod tests {
             fstype: "nfs4".into(),
             mounted: true,
             configured_sources: vec!["host:/export".into(), "host2:/export".into()],
+            kind: storage::ShareKind::Export,
+            path: Some("/export".into()),
+            members: vec!["willow".into()],
+            access: storage::ShareAccess::ReadWrite,
+            health: storage::ShareHealth::Healthy,
         };
         let v = serde_json::to_value(&row).unwrap();
         assert_eq!(v["provider"], "nfs");
@@ -2453,6 +2632,9 @@ mod tests {
         assert_eq!(v["mounted"], true);
         assert_eq!(v["configuredSources"][0], "host:/export");
         assert_eq!(v["configuredSources"][1], "host2:/export");
+        assert_eq!(v["kind"], "export");
+        assert_eq!(v["access"], "read_write");
+        assert_eq!(v["members"][0], "willow");
     }
 
     #[test]
@@ -2465,6 +2647,11 @@ mod tests {
             fstype: "cifs".into(),
             mounted: false,
             configured_sources: vec![],
+            kind: storage::ShareKind::Share,
+            path: None,
+            members: vec![],
+            access: storage::ShareAccess::Unknown,
+            health: storage::ShareHealth::Unknown,
         };
         let v = serde_json::to_value(&row).unwrap();
         assert!(v["target"].is_null());
@@ -3382,6 +3569,9 @@ mod tests {
                 id: "r1".into(),
                 provider: "zfs".into(),
                 folder: "tank/data".into(),
+                mode: None,
+                source: None,
+                members: None,
                 routes: utils::route::Routes::default(),
                 enabled: true,
             },
@@ -4388,6 +4578,9 @@ mod tests {
             name: name.into(),
             provider: "syncthing".into(),
             folder: "folder-1".into(),
+            mode: None,
+            source: None,
+            members: None,
             routes: plugin_toolkit::route::Routes::from(vec![Route::new(
                 "lan_v4",
                 "nfs",
@@ -4562,6 +4755,11 @@ mod tests {
                 target: Some("/mnt/data".into()),
                 fstype: "nfs4".into(),
                 mounted: true,
+                kind: ShareKind::Export,
+                path: None,
+                members: Vec::new(),
+                access: ShareAccess::Unknown,
+                health: ShareHealth::Unknown,
             }])
         }
         async fn list_exports(&self) -> Result<Vec<ExportEntry>, storage::StorageError> {
