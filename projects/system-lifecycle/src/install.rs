@@ -690,7 +690,7 @@ fn step_mcp_registration(env: &InstallEnv, home: &Path, report: &mut InstallRepo
     }
 }
 
-fn write_json_atomic(path: &Path, value: &contract::JsonAny) -> anyhow::Result<()> {
+fn write_json_atomic(path: &Path, value: &contract::JsonAny) -> Result<()> {
     if path.exists() {
         drop(std::fs::copy(path, path.with_extension("json.orca-bak")));
     }

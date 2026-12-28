@@ -312,37 +312,36 @@ fn rpm_segments(v: &str) -> Vec<&str> {
     out
 }
 
-fn rpmvercmp(a: &str, b: &str) -> Ordering {
-    if a == b {
+fn rpm_segment_cmp(left: &str, right: &str) -> Ordering {
+    let starts_digit = |segment: &str| segment.starts_with(|c: char| c.is_ascii_digit());
+    match (starts_digit(left), starts_digit(right)) {
+        (true, true) => numeric(left, right),
+        (false, false) => left.cmp(right),
+        (true, false) => Ordering::Greater,
+        (false, true) => Ordering::Less,
+    }
+}
+
+fn rpmvercmp(left: &str, right: &str) -> Ordering {
+    if left == right {
         return Ordering::Equal;
     }
-    let (sa, sb) = (rpm_segments(a), rpm_segments(b));
-    let mut i = 0;
-    loop {
-        match (sa.get(i).copied(), sb.get(i).copied()) {
-            (Some("~"), Some("~")) | (Some("^"), Some("^")) => {}
-            (Some("~"), _) | (None, Some("^")) => return Ordering::Less,
-            (_, Some("~")) | (Some("^"), None) => return Ordering::Greater,
-            (Some("^"), _) => return Ordering::Less,
-            (_, Some("^")) => return Ordering::Greater,
+    let (lefts, rights) = (rpm_segments(left), rpm_segments(right));
+    for at in 0.. {
+        let ord = match (lefts.get(at).copied(), rights.get(at).copied()) {
+            (Some("~"), Some("~")) | (Some("^"), Some("^")) => Ordering::Equal,
+            (Some("~"), _) | (None, Some("^")) => Ordering::Less,
+            (_, Some("~")) | (Some("^"), None) => Ordering::Greater,
+            (Some("^"), _) | (None, Some(_)) => Ordering::Less,
+            (_, Some("^")) | (Some(_), None) => Ordering::Greater,
             (None, None) => return Ordering::Equal,
-            (None, Some(_)) => return Ordering::Less,
-            (Some(_), None) => return Ordering::Greater,
-            (Some(x), Some(y)) => {
-                let starts_digit = |s: &str| s.starts_with(|c: char| c.is_ascii_digit());
-                let ord = match (starts_digit(x), starts_digit(y)) {
-                    (true, true) => numeric(x, y),
-                    (false, false) => x.cmp(y),
-                    (true, false) => Ordering::Greater,
-                    (false, true) => Ordering::Less,
-                };
-                if ord != Ordering::Equal {
-                    return ord;
-                }
-            }
+            (Some(l), Some(r)) => rpm_segment_cmp(l, r),
+        };
+        if ord != Ordering::Equal {
+            return ord;
         }
-        i += 1;
     }
+    Ordering::Equal
 }
 
 #[must_use]

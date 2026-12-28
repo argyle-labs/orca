@@ -85,7 +85,7 @@ pub fn set_keys(text: &str, section: &str, settings: &[(&str, &str)], style: Sty
     for (i, line) in lines.iter_mut().enumerate() {
         let trimmed = line.trim();
         if let Some(name) = section_name(trimmed) {
-            current = name.to_owned();
+            name.clone_into(&mut current);
             if header.is_none() && current.eq_ignore_ascii_case(section) {
                 header = Some(i);
             }
