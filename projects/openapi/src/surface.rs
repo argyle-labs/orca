@@ -29,8 +29,7 @@ pub struct ApiSurface {
     pub ops: Vec<ApiOp>,
 }
 
-#[derive::orca_struct(no_schema, copy, eq)]
-#[serde(rename_all = "lowercase")]
+#[derive::orca_struct(no_schema, copy, eq, rename_all = "lowercase")]
 pub enum SurfaceKind {
     Openapi,
     Graphql,
@@ -113,8 +112,7 @@ fn default_enabled_field() -> String {
     "enabled".to_owned()
 }
 
-#[derive::orca_struct(no_schema, copy, eq)]
-#[serde(rename_all = "lowercase")]
+#[derive::orca_struct(no_schema, copy, eq, rename_all = "lowercase")]
 pub enum AuthScheme {
     Header,
     Query,
@@ -183,8 +181,7 @@ pub struct ApiOp {
     pub internal: bool,
 }
 
-#[derive::orca_struct(no_schema, copy, eq)]
-#[serde(rename_all = "lowercase")]
+#[derive::orca_struct(no_schema, copy, eq, rename_all = "lowercase")]
 pub enum ParamIn {
     Path,
     Query,
@@ -238,8 +235,8 @@ pub struct OpOutput {
     pub schema: Value,
 }
 
-#[derive::orca_struct(no_schema, eq, default)]
-#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+#[derive::orca_struct(no_schema, eq, default, rename_all = "lowercase")]
+#[serde(tag = "kind", deny_unknown_fields)]
 pub enum ResponseKind {
     #[default]
     Json,

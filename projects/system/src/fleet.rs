@@ -2,9 +2,9 @@
     copy,
     eq,
     default,
+    rename_all = "snake_case",
     description = "Outcome of one fleet-update row, daemon or plugin."
 )]
-#[orca(rename_all = "snake_case")]
 pub enum UpdateRowStatus {
     UpToDate,
     #[orca(description = "A newer version exists and this host can obtain it.")]

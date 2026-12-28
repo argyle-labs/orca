@@ -8,9 +8,14 @@ use crate::searxng::{SearxngBackend, SearxngConfig};
 pub const MAX_RESULTS_CEILING: u32 = 50;
 const DEFAULT_MAX_RESULTS: u32 = 10;
 
-#[derive::orca_struct(args, copy, eq, default)]
-#[orca(rename_all = "snake_case")]
-#[orca(description = "Search category.")]
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    default,
+    rename_all = "snake_case",
+    description = "Search category."
+)]
 pub enum WebCategory {
     #[default]
     #[orca(description = "General web results.")]
@@ -25,9 +30,14 @@ pub enum WebCategory {
     Videos,
 }
 
-#[derive::orca_struct(args, copy, eq, default)]
-#[orca(rename_all = "snake_case")]
-#[orca(description = "Restrict results to a recent period.")]
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    default,
+    rename_all = "snake_case",
+    description = "Restrict results to a recent period."
+)]
 pub enum TimeRange {
     #[default]
     #[orca(description = "The last day.")]

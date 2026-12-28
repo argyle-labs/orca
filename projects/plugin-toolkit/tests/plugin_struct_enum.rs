@@ -1,8 +1,7 @@
 use plugin_toolkit::clap::ValueEnum;
 use plugin_toolkit::prelude::*;
 
-#[derive::orca_struct(args, copy, default, verbatim)]
-#[derive(PartialEq)]
+#[derive::orca_struct(args, copy, default, verbatim, partial_eq)]
 enum Flavor {
     #[default]
     Colima,

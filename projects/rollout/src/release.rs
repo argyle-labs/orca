@@ -11,9 +11,10 @@ const GITHUB_PREFIX: &str = "https://github.com/";
 #[derive::orca_struct(
     eq,
     hash,
+    rename_all = "snake_case",
     description = "What a release ships: the orca daemon, or one registry plugin."
 )]
-#[orca(tag = "kind", rename_all = "snake_case")]
+#[orca(tag = "kind")]
 pub enum Artifact {
     Orca,
     Plugin { name: String },
@@ -69,8 +70,7 @@ impl Artifact {
     }
 }
 
-#[derive::orca_struct(copy, eq)]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
 pub enum SignatureCheck {
     #[orca(
         description = "Every binary in the release carries a minisign signature that verified against a trusted key. Required for any automatic roll."

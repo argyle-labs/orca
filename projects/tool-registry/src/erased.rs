@@ -10,10 +10,25 @@ use std::marker::PhantomData;
 
 use contract::{OrcaTool, ToolCtx};
 
-fn parse_args<T: OrcaTool>(args: Value, ctx: &ToolCtx) -> Result<T::Args> {
-    reject_unknown_keys(T::NAME, &args, &accepted_keys::<T>())
-        .and_then(|()| parse_named_args(T::NAME, args))
+fn parse_args<T: OrcaTool>(mut args: Value, ctx: &ToolCtx) -> Result<T::Args> {
+    let accepted = accepted_keys::<T>();
+    reject_unknown_keys(T::NAME, &args, &accepted)
+        .and_then(|()| {
+            strip_undeclared_switches(&mut args, &accepted);
+            parse_named_args(T::NAME, args)
+        })
         .map_err(|e| with_refusal_hint(e, ctx))
+}
+
+fn strip_undeclared_switches(args: &mut Value, accepted: &AcceptedKeys) {
+    let (Some(accepted), Some(obj)) = (accepted, args.as_object_mut()) else {
+        return;
+    };
+    for switch in AMBIENT_SWITCHES {
+        if !accepted.contains(&canonical_key(switch)) {
+            obj.remove(switch);
+        }
+    }
 }
 
 type AcceptedKeys = Option<std::collections::HashSet<String>>;
@@ -148,7 +163,8 @@ fn with_refusal_hint(err: anyhow::Error, ctx: &ToolCtx) -> anyhow::Error {
 pub fn parse_named_args<A: serde::de::DeserializeOwned>(tool: &str, args: Value) -> Result<A> {
     serde_path_to_error::deserialize(args).map_err(|e| {
         let field = e.path().to_string();
-        let err = contract::OrcaError::invalid(format!("invalid args for {tool}: {e}"))
+        let hint = camel_case_hint(&e.inner().to_string()).unwrap_or_default();
+        let err = contract::OrcaError::invalid(format!("invalid args for {tool}: {e}{hint}"))
             .with_code("args.invalid");
         if field == "." {
             err.into()
@@ -156,6 +172,30 @@ pub fn parse_named_args<A: serde::de::DeserializeOwned>(tool: &str, args: Value)
             err.with_field(field).into()
         }
     })
+}
+
+fn camel_case_hint(message: &str) -> Option<String> {
+    let unknown = message.strip_prefix("unknown field `")?.split('`').next()?;
+    let camel = camel_case(unknown);
+    (camel != unknown && message.contains(&format!("`{camel}`")))
+        .then(|| format!("; did you mean `{camel}`?"))
+}
+
+#[must_use]
+pub fn camel_case(key: &str) -> String {
+    let mut out = String::with_capacity(key.len());
+    let mut upper = false;
+    for c in key.chars() {
+        if c == '_' {
+            upper = true;
+        } else if upper {
+            out.extend(c.to_uppercase());
+            upper = false;
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 #[cfg(any(test, feature = "testing"))]
@@ -935,8 +975,7 @@ mod tests {
 
     #[test]
     fn accepted_keys_follow_flatten_refs_and_options() {
-        #[derive::orca_struct(deserialize_only, no_clone, no_debug)]
-        #[serde(rename_all = "camelCase")]
+        #[derive::orca_struct(deserialize_only, no_clone, no_debug, rename_all = "camelCase")]
         struct Inner {
             host_id: String,
         }
@@ -984,6 +1023,37 @@ mod tests {
             serde_json::from_value(serde_json::json!({"n": 1, "extra": true})).unwrap();
         assert_eq!(parsed.n, 1);
         assert_eq!(parsed.rest.get("extra"), Some(&Value::Bool(true)));
+    }
+
+    #[derive::orca_struct(deserialize_only, args, no_clone, no_debug, no_default)]
+    struct StrictArgs {
+        #[arg(long)]
+        #[orca(description = "Mirrors.")]
+        registry_mirrors: Vec<String>,
+    }
+
+    #[test]
+    fn args_types_name_the_unknown_field_and_suggest_camel_case() {
+        let err = match parse_named_args::<StrictArgs>(
+            "t",
+            serde_json::json!({"registry_mirrors": ["m"]}),
+        ) {
+            Ok(_) => panic!("snake_case field must be refused"),
+            Err(e) => e.to_string(),
+        };
+        assert!(err.contains("unknown field `registry_mirrors`"), "{err}");
+        assert!(err.contains("did you mean `registryMirrors`?"), "{err}");
+    }
+
+    #[test]
+    fn undeclared_switches_are_stripped_before_strict_args_decode() {
+        let keys = keys_of(&schemars::schema_for!(StrictArgs).to_value());
+        let mut args =
+            serde_json::json!({"registryMirrors": ["m"], "execute": true, "dryRun": false});
+        assert!(reject_unknown_keys("t", &args, &keys).is_ok());
+        strip_undeclared_switches(&mut args, &keys);
+        let parsed: StrictArgs = parse_named_args("t", args).unwrap();
+        assert_eq!(parsed.registry_mirrors, vec!["m".to_owned()]);
     }
 
     #[test]

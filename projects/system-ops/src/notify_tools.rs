@@ -301,9 +301,13 @@ fn notify_suppress(args: &NotifyKeyArgs) -> anyhow::Result<NotifyMutateOutput> {
     })
 }
 
-#[derive::orca_struct(args, copy, eq)]
-#[orca(rename_all = "snake_case")]
-#[orca(description = "The `notify.create` action.")]
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    rename_all = "snake_case",
+    description = "The `notify.create` action."
+)]
 pub enum NotifyCreateAction {
     #[orca(description = "Raise (create or reactivate) a stateful dismissable notification.")]
     Raise,
@@ -431,9 +435,13 @@ async fn notify_create(
     }
 }
 
-#[derive::orca_struct(args, copy, eq)]
-#[orca(rename_all = "snake_case")]
-#[orca(description = "The `notify.update` action.")]
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    rename_all = "snake_case",
+    description = "The `notify.update` action."
+)]
 pub enum NotifyUpdateAction {
     #[orca(description = "Dismiss a notification (user acknowledged it).")]
     Dismiss,

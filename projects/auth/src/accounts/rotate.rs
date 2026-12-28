@@ -13,15 +13,13 @@ use utils::secret::Secret;
 use super::lock;
 use super::store::{self, Account, AccountState, JournalStatus, JournalStep};
 
-#[derive::orca_struct(copy, eq)]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
 pub enum HolderRole {
     Owner,
     Consumer,
 }
 
-#[derive::orca_struct(copy, eq)]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
 pub enum RotateStatus {
     Planned,
     Rotated,
@@ -31,8 +29,7 @@ pub enum RotateStatus {
     Recovered,
 }
 
-#[derive::orca_struct(copy, eq)]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
 pub enum RotateStep {
     Store,
     ApplyOwner,

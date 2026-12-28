@@ -4,9 +4,10 @@ use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 #[derive::orca_struct(
     eq,
+    rename_all = "snake_case",
     description = "Which way a replication relationship moves data. `bidirectional` = every member sends and receives; `one_way` = only `source` sends and every other member receives."
 )]
-#[orca(tag = "mode", rename_all = "snake_case")]
+#[orca(tag = "mode")]
 pub enum ReplicationMode {
     Bidirectional,
     OneWay {
@@ -73,17 +74,21 @@ impl ReplicationMember {
 #[derive::orca_struct(
     copy,
     eq,
+    rename_all = "snake_case",
     description = "How one member takes part in replication, in provider-neutral terms (Syncthing `sendreceive` / `sendonly` / `receiveonly`)."
 )]
-#[orca(rename_all = "snake_case")]
 pub enum MemberMode {
     SendReceive,
     SendOnly,
     ReceiveOnly,
 }
 
-#[derive::orca_struct(copy, eq, description = "What one member is doing right now.")]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(
+    copy,
+    eq,
+    rename_all = "snake_case",
+    description = "What one member is doing right now."
+)]
 pub enum MemberState {
     Idle,
     Scanning,
@@ -156,9 +161,9 @@ pub struct ReplicationStatus {
 #[derive::orca_struct(
     copy,
     eq,
+    rename_all = "snake_case",
     description = "One repair a provider applies to a replicated folder."
 )]
-#[orca(rename_all = "snake_case")]
 pub enum RepairAction {
     #[orca(description = "Rescan the folder on every member.")]
     Rescan,
@@ -177,8 +182,12 @@ pub struct ReplicationChange {
     pub detail: Option<String>,
 }
 
-#[derive::orca_struct(copy, eq, description = "Which audit check failed.")]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(
+    copy,
+    eq,
+    rename_all = "snake_case",
+    description = "Which audit check failed."
+)]
 pub enum AuditCheck {
     NoProvider,
     ProviderUnhealthy,

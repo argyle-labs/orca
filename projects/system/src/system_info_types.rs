@@ -248,9 +248,9 @@ pub struct TopProcess {
 #[derive::camel_aliases]
 #[derive::orca_struct(
     default,
+    rename_all = "snake_case",
     description = "One sample in the per-host rolling history ring. Written every refresh tick by the daemon, read back as `SystemInfoReport.history`."
 )]
-#[orca(rename_all = "snake_case")]
 pub struct SystemHistoryPoint {
     #[orca(description = "Unix seconds at sample time.")]
     pub ts: i64,
@@ -286,9 +286,9 @@ pub struct SystemHistoryPoint {
 #[derive::camel_aliases]
 #[derive::orca_struct(
     default,
+    rename_all = "snake_case",
     description = "One GPU's reading inside a `SystemHistoryPoint`. Matched to a live `GpuInfo` by `name` (driver-stable across ticks)."
 )]
-#[orca(rename_all = "snake_case")]
 pub struct GpuPoint {
     pub name: String,
     #[orca(optional)]

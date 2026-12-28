@@ -6,9 +6,9 @@ use crate::risk::Risk;
     copy,
     eq,
     hash,
+    rename_all = "lowercase",
     description = "Which factor satisfied a step-up; recorded on the decision."
 )]
-#[orca(rename_all = "lowercase")]
 pub enum Factor {
     None,
     Totp,
@@ -44,9 +44,9 @@ impl Factor {
     eq,
     hash,
     default,
+    rename_all = "snake_case",
     description = "Org-wide policy, set by a super-admin."
 )]
-#[orca(rename_all = "snake_case")]
 pub enum RequireTwoFactor {
     #[default]
     Off,

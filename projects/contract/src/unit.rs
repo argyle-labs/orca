@@ -49,10 +49,10 @@ impl UnitId {
     copy,
     eq,
     hash,
+    ord,
+    rename_all = "snake_case",
     description = "The complete canonical verb vocabulary. Six verbs cover every domain:\n\n- [`List`]   — GET collection with query params (search, filter, log tail, …)\n- [`Detail`] — GET one item (unit state, metadata, logs with query params)\n- [`Create`] — POST something new; fails if it already exists (provision, add)\n- [`Update`] — PATCH existing state; fails if absent (start/stop/migrate/…)\n- [`Delete`] — DELETE (destroy, remove)\n- [`Upsert`] — PUT by key: create if absent, replace if present (idempotent\n  set-by-key, e.g. `config upsert`). Distinct from Create/Update precisely\n  because it does not care whether the item already exists.\n\nThe args carry all domain semantics; the verb is just the CRUD axis. No kind is owned by core — kind strings are plugin-declared."
 )]
-#[derive(PartialOrd, Ord)]
-#[orca(rename_all = "snake_case")]
 pub enum Verb {
     List,
     Detail,
@@ -205,9 +205,10 @@ fn default_upsert_action() -> String {
 }
 
 #[derive::orca_struct(
+    rename_all = "snake_case",
     description = "Typed args for one canonical verb. The variant IS the verb ([`Verb::of`])."
 )]
-#[orca(rename_all = "snake_case", tag = "verb", content = "args")]
+#[orca(tag = "verb", content = "args")]
 pub enum VerbArgs {
     List(ListArgs),
     Detail(DetailArgs),
@@ -438,9 +439,10 @@ pub struct ActionOutcome {
 }
 
 #[derive::orca_struct(
+    rename_all = "snake_case",
     description = "Typed outcome of a verb. Callers match the variant for the verb they issued."
 )]
-#[orca(rename_all = "snake_case", tag = "outcome", content = "value")]
+#[orca(tag = "outcome", content = "value")]
 pub enum VerbOutcome {
     #[orca(description = "[`Verb::List`] result.")]
     Items(ItemsOutcome),

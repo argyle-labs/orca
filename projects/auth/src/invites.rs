@@ -14,8 +14,8 @@ const MAX_USES: u32 = 100;
 const PUBLIC_URL_SETTING: &str = "web.public_url";
 const MAX_NOTE_CHARS: usize = 500;
 
-#[derive::orca_struct(eq)]
-#[orca(tag = "kind", rename_all = "snake_case")]
+#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca(tag = "kind")]
 pub enum SendTo {
     Email { address: String },
     Phone { number: String },
@@ -79,9 +79,9 @@ fn valid_device_word(s: &str) -> bool {
 #[derive::orca_struct(
     copy,
     eq,
+    rename_all = "snake_case",
     description = "State of a seam this slice records but cannot act on yet."
 )]
-#[orca(rename_all = "snake_case")]
 pub enum SeamStatus {
     NotAvailable,
 }
@@ -115,8 +115,7 @@ pub struct Delivery {
     pub status: SeamStatus,
 }
 
-#[derive::orca_struct(copy, eq)]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
 pub enum InviteStatus {
     Pending,
     Used,

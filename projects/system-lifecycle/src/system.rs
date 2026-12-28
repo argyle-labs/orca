@@ -128,8 +128,11 @@ impl std::fmt::Debug for SystemStatusReport {
     }
 }
 
-#[derive::orca_struct(args, copy, eq, default)]
-#[orca(
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    default,
     description = "Which lean, read-only facet `system.detail` reports. All are cheap (local DB / on-disk state only) and never dial. The fat host snapshot stays on `system.info.detail`; the paginated log/metric streams stay on `system.logs` / `system.history` — none of those fold in here. Host liveness moved out to its own first-class verb `system.health`."
 )]
 pub enum SystemDetailView {
@@ -274,11 +277,12 @@ async fn system_detail(
     }
 }
 
-#[derive::orca_struct(args, no_clone)]
-#[orca(default)]
-#[orca(
+#[derive::orca_struct(
+    args,
+    no_clone,
     description = "Which system(s) to report on.\n\nThe system is the RESOURCE, never a host selector: `--id` names the thing being asked about, and orca resolves that id to a route internally. There is no way — and no need — for a caller to say *where* to run the probe (#647)."
 )]
+#[orca(default)]
 pub struct SystemHealthArgs {
     #[arg(long)]
     #[orca(

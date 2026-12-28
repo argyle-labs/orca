@@ -191,9 +191,7 @@ async fn download_public(client: &net::http::Client, url: &str) -> Result<Vec<u8
     Ok(resp.body)
 }
 
-#[derive::orca_struct(copy, eq, default)]
-#[derive(clap::ValueEnum)]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq, default, args, rename_all = "snake_case")]
 pub enum Prereleases {
     #[default]
     Exclude,
@@ -207,9 +205,7 @@ impl Prereleases {
     }
 }
 
-#[derive::orca_struct(copy, eq, default)]
-#[derive(clap::ValueEnum)]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq, default, args, rename_all = "snake_case")]
 pub enum Unsigned {
     #[default]
     Refuse,

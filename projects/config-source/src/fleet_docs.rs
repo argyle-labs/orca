@@ -84,9 +84,9 @@ pub fn applied_document(
 #[derive::orca_struct(
     copy,
     eq,
+    rename_all = "snake_case",
     description = "Outcome of validating one fleet-wide document under `config/_fleet/`."
 )]
-#[orca(rename_all = "snake_case")]
 pub enum FleetDocumentStatus {
     #[orca(description = "The document parsed and passed every check.")]
     Valid,

@@ -8,9 +8,10 @@ use crate::BoxFuture;
 
 #[derive::orca_struct(
     eq,
+    rename_all = "snake_case",
     description = "A typed capability a service exposes from the core, declared at registration. \"Primitives from core\" — the generic building blocks core owns, never opaque JSON."
 )]
-#[orca(tag = "kind", rename_all = "snake_case")]
+#[orca(tag = "kind")]
 pub enum ServicePrimitive {
     #[orca(description = "A reachable HTTP(S) API surface. `path` e.g. `\"/api/v3\"`.")]
     HttpApi { path: String },

@@ -12,7 +12,7 @@ path = "src/lib.rs"
 [features]
 default = ["full"]
 full = ["in-process"]
-in-process = ["dep:tokio", "dep:wire"]
+in-process = ["dep:tokio"]
 
 [dependencies]
 utils = { workspace = true, features = ["reactor"] }
@@ -21,7 +21,6 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 uuid = { workspace = true }
 thiserror = { workspace = true }
-wire = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["macros", "rt"], optional = true }
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]

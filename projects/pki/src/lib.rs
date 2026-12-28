@@ -215,8 +215,7 @@ fn set_validity_days(params: &mut CertificateParams, days: i64) {
     params.not_after = now + time::Duration::days(days);
 }
 
-#[derive::orca_struct(no_schema, copy, eq)]
-#[serde(rename_all = "lowercase")]
+#[derive::orca_struct(no_schema, copy, eq, rename_all = "lowercase")]
 pub enum Capability {
     General,
     Sensitive,
@@ -2946,8 +2945,7 @@ mod tests {
 
     #[test]
     fn signed_envelope_roundtrip() {
-        #[derive::orca_struct(no_schema, verbatim, no_clone)]
-        #[derive(PartialEq)]
+        #[derive::orca_struct(no_schema, verbatim, no_clone, partial_eq)]
         struct Body {
             code_hash: String,
             ttl: u32,

@@ -69,9 +69,9 @@ pub use sequence::{
     copy,
     eq,
     hash,
+    rename_all = "snake_case",
     description = "The media *type* axis — carried on `BackendDef::kind`. This is the primary axis the aggregation surface groups by (`media.detail --media-type audiobooks`)."
 )]
-#[orca(rename_all = "snake_case")]
 pub enum MediaType {
     Movies,
     Tv,
@@ -101,9 +101,9 @@ impl MediaType {
     copy,
     eq,
     hash,
+    rename_all = "snake_case",
     description = "The role a backend plays *for a given media type* — the second axis of the domain. A backend may play both (rare, e.g. plex serves and can request)."
 )]
-#[orca(rename_all = "snake_case")]
 pub enum MediaRole {
     #[orca(description = "Acquirer: searches for and downloads/queues this media type.")]
     DownloadedBy,
@@ -125,9 +125,9 @@ impl MediaRole {
     copy,
     eq,
     hash,
+    rename_all = "snake_case",
     description = "Capability strings a backend advertises (domain-interpreted). Carries both the role markers and the concrete verbs; the media crate parses them off `BackendDef::capabilities`. Role markers (`DownloadedBy`/`ServedBy`) double as capabilities so a backend's role set is derivable from `capabilities()` alone, mirroring how the `web` domain rides existing `BackendDef` axes with no new ABI field."
 )]
-#[orca(rename_all = "snake_case")]
 pub enum MediaCapability {
     DownloadedBy,
     ServedBy,
@@ -246,9 +246,10 @@ pub struct MediaProvider {
 
 #[derive::orca_struct(
     eq,
+    rename_all = "snake_case",
     description = "One step of signing in to a media app. orca words each step."
 )]
-#[orca(tag = "step", rename_all = "snake_case")]
+#[orca(tag = "step")]
 pub enum SignInStep {
     OpenInBrowser,
     OpenApp { app: String },
@@ -327,9 +328,9 @@ pub struct MediaMutation {
 #[derive::orca_struct(
     copy,
     eq,
+    rename_all = "snake_case",
     description = "How an acquirer mutated the file — enough for a server to decide whether to re-read, re-locate, or forget the item."
 )]
-#[orca(rename_all = "snake_case")]
 pub enum PathChange {
     #[orca(description = "Upgraded in place under a new name (the PROPER/REPACK case).")]
     Replaced,
@@ -452,8 +453,12 @@ pub struct MediaIdentity {
     pub series: Option<SeriesRef>,
 }
 
-#[derive::orca_struct(copy, eq, description = "Kind of a media track within a variant.")]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(
+    copy,
+    eq,
+    rename_all = "snake_case",
+    description = "Kind of a media track within a variant."
+)]
 pub enum TrackKind {
     Video,
     Audio,
@@ -524,8 +529,12 @@ pub struct Variant {
     pub locations: Vec<Location>,
 }
 
-#[derive::orca_struct(copy, eq, description = "How a unit is served.")]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(
+    copy,
+    eq,
+    rename_all = "snake_case",
+    description = "How a unit is served."
+)]
 pub enum SourceKind {
     #[orca(
         description = "Streamed/transcoded by a media-server app (Plex/Jellyfin/Navidrome/ABS/…)."

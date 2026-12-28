@@ -49,5 +49,8 @@ wiremock = { workspace = true }
 db = { workspace = true, features = ["test-util"] }
 libc = { workspace = true }
 
+[package.metadata.cargo-machete]
+ignored = ["clap"]
+
 [lints]
 workspace = true

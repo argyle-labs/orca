@@ -84,8 +84,7 @@ pub fn compute_gaps(expected: &[MediaIdentity], owned: &[MediaIdentity]) -> Vec<
         .collect()
 }
 
-#[derive::orca_struct(no_schema, copy, eq)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(no_schema, copy, eq, rename_all = "snake_case")]
 pub enum SkipReason {
     BudgetExhausted,
     Unrequestable,

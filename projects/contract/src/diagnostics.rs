@@ -10,9 +10,9 @@ use crate::BoxFuture;
 #[derive::orca_struct(
     copy,
     eq,
+    rename_all = "lowercase",
     description = "How serious a [`Finding`] is. Ordered least→most severe."
 )]
-#[orca(rename_all = "lowercase")]
 pub enum Severity {
     #[orca(description = "Healthy — the checked state matches known-good.")]
     Ok,

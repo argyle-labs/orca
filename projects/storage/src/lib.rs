@@ -49,9 +49,9 @@ pub use replication_status::{
     copy,
     eq,
     default,
+    rename_all = "snake_case",
     description = "How a backend's mounts are realized on the host. Network shares (nfs, smb) are kernel mounts driven through autofs; a future object-store backend runs a userspace helper process (e.g. a FUSE/gateway daemon) instead. The default is [`MountStyle::KernelMount`] so every existing backend keeps today's behavior."
 )]
-#[orca(rename_all = "snake_case")]
 pub enum MountStyle {
     #[default]
     #[orca(
@@ -113,9 +113,10 @@ pub struct SecretFile {
 
 #[derive::orca_struct(
     eq,
+    rename_all = "snake_case",
     description = "The validated option set core carries between a backend's `validate_spec` and `render_options`. Core is fstype-agnostic: it holds only the opaque, already comma-joined option string a backend produced — every backend owns the grammar of its own options entirely inside its plugin (parsing at declare time, rendering — including any safety floor — locally). Core neither parses nor interprets these bytes; it round-trips them verbatim."
 )]
-#[orca(rename_all = "snake_case", tag = "fs")]
+#[orca(tag = "fs")]
 pub enum OptionSet {
     #[orca(
         description = "The raw comma string a backend rendered (or the declared string verbatim for an un-migrated backend). The only form core knows."
@@ -194,9 +195,9 @@ pub struct NormalizedSpec {
 #[derive::orca_struct(
     copy,
     eq,
+    rename_all = "snake_case",
     description = "The flavour of storage a backend provides. Deliberately coarse — consumers branch on capability, not kind. Kind exists for display + topology grouping."
 )]
-#[orca(rename_all = "snake_case")]
 pub enum StorageKind {
     #[orca(
         description = "Network file share mounted over the network (NFS export, SMB/CIFS share)."
@@ -214,9 +215,9 @@ pub enum StorageKind {
     copy,
     eq,
     hash,
+    rename_all = "snake_case",
     description = "A capability a backend supports. Consumers check these before invoking an operation so an unsupported call fails fast rather than at the transport."
 )]
-#[orca(rename_all = "snake_case")]
 pub enum StorageCapability {
     #[orca(description = "Enumerate the shares/volumes this backend exposes.")]
     List,
@@ -331,9 +332,9 @@ pub struct Share {
     copy,
     eq,
     default,
+    rename_all = "snake_case",
     description = "What a [`Share`] is in its provider's terms: a Syncthing `folder`, an NFS `export`, an SMB `share` or an S3/garage `bucket`."
 )]
-#[orca(rename_all = "snake_case")]
 pub enum ShareKind {
     Folder,
     #[default]
@@ -346,9 +347,9 @@ pub enum ShareKind {
     copy,
     eq,
     default,
+    rename_all = "snake_case",
     description = "Access mode a [`Share`] grants its members."
 )]
-#[orca(rename_all = "snake_case")]
 pub enum ShareAccess {
     ReadWrite,
     ReadOnly,
@@ -360,9 +361,9 @@ pub enum ShareAccess {
     copy,
     eq,
     default,
+    rename_all = "snake_case",
     description = "Provider-reported health of a [`Share`]."
 )]
-#[orca(rename_all = "snake_case")]
 pub enum ShareHealth {
     Healthy,
     Degraded,
@@ -930,11 +931,11 @@ impl StorageBackend for StorageProxy {
     }
 
     async fn list_shares(&self) -> Result<Vec<Share>, StorageError> {
-        self.call("list_shares", wire::json_wire::NoArgs {}).await
+        self.call("list_shares", EmptyProviderArgs {}).await
     }
 
     async fn list_exports(&self) -> Result<Vec<ExportEntry>, StorageError> {
-        self.call("list_exports", wire::json_wire::NoArgs {}).await
+        self.call("list_exports", EmptyProviderArgs {}).await
     }
 
     async fn upsert_export(&self, entry: &ExportEntry) -> Result<ExportEntry, StorageError> {
@@ -1042,6 +1043,9 @@ struct RecoverArgs {
     watch: Vec<String>,
     health_timeout_secs: f64,
 }
+
+#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
+struct EmptyProviderArgs {}
 
 #[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
 struct ValidateSpecArgs {

@@ -137,8 +137,13 @@ struct OrcaUpdateCall<'a> {
     version: &'a str,
 }
 
-#[derive::orca_struct(serialize_only, no_schema, no_clone, no_debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(
+    serialize_only,
+    no_schema,
+    no_clone,
+    no_debug,
+    rename_all = "camelCase"
+)]
 struct PluginUpdateCall<'a> {
     name: &'a str,
     version: &'a str,

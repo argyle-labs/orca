@@ -43,8 +43,7 @@ pub struct SeriesAddPlan {
     pub quality: QualityPolicy,
 }
 
-#[derive::orca_struct(no_schema, copy, eq)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(no_schema, copy, eq, rename_all = "snake_case")]
 pub enum Pending {
     MaxNew,
     DeadlineReached,

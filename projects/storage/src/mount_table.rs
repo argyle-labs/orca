@@ -25,9 +25,9 @@ pub struct MountEntry {
 #[derive::orca_struct(
     copy,
     eq,
+    rename_all = "snake_case",
     description = "Liveness classification for a mountpoint. Shared so the nfs/smb dashboards speak one language."
 )]
-#[orca(rename_all = "snake_case")]
 pub enum MountHealth {
     #[orca(description = "Path is a live mount and answers I/O within the budget.")]
     Ok,

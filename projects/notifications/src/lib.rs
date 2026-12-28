@@ -11,9 +11,9 @@ pub mod smtp;
 #[derive::orca_struct(
     copy,
     eq,
+    rename_all = "lowercase",
     description = "Coarse event taxonomy. Routing rules (§9.3) match on this plus [`Severity`] plus optional host scope."
 )]
-#[orca(rename_all = "lowercase")]
 pub enum EventClass {
     #[orca(description = "Low-priority \"still alive\" ping. Default routing keeps these on ntfy.")]
     Heartbeat,
@@ -32,10 +32,10 @@ pub enum EventClass {
 #[derive::orca_struct(
     copy,
     eq,
+    ord,
+    rename_all = "lowercase",
     description = "Severity ladder. Backends map this to their native primitive (color, priority header, subject prefix) per the rendering table in the planned doc."
 )]
-#[derive(PartialOrd, Ord)]
-#[orca(rename_all = "lowercase")]
 pub enum Severity {
     Info,
     Warn,
@@ -58,8 +58,7 @@ pub struct Action {
     pub correlation: String,
 }
 
-#[derive::orca_struct(no_schema, copy, eq)]
-#[serde(rename_all = "lowercase")]
+#[derive::orca_struct(no_schema, copy, eq, rename_all = "lowercase")]
 pub enum ActionStyle {
     Primary,
     Danger,

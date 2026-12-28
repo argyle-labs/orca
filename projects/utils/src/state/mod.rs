@@ -3,8 +3,7 @@ use anyhow::Result;
 use crate::time::Timestamp;
 use std::path::{Path, PathBuf};
 
-#[derive::orca_struct(no_schema, copy, eq)]
-#[serde(rename_all = "lowercase")]
+#[derive::orca_struct(no_schema, copy, eq, rename_all = "lowercase")]
 pub enum DaemonMode {
     Daemon,
     Parked,

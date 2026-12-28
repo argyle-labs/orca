@@ -19,8 +19,8 @@ struct MessagesRequest<'a, M, T> {
     tools: Option<T>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, no_clone)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[derive::orca_struct(deserialize_only, no_schema, no_clone, rename_all = "snake_case")]
+#[serde(tag = "type")]
 enum StreamEvent {
     MessageStart {
         #[serde(default)]

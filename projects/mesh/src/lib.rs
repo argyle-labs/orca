@@ -145,9 +145,10 @@ pub struct MeshPeerDto {
 
 #[derive::orca_struct(
     no_clone,
+    rename_all = "lowercase",
     description = "Unified mesh-membership view. Every row carries a `state` discriminant so callers see joined members, in-flight handshakes, and mDNS-discovered candidates in one shape. Replaces the previous trio of `system.peer.list`, `system.peer.discovery.list`, and `system.peer.handshake.list` (2026-05-28 consolidation)."
 )]
-#[orca(tag = "state", rename_all = "lowercase")]
+#[orca(tag = "state")]
 pub enum MeshMember {
     #[orca(
         with = "legacy_id",
@@ -711,9 +712,9 @@ pub struct MeshInstanceAddress {
     copy,
     eq,
     default,
+    rename_all = "lowercase",
     description = "Liveness of a roster row as orca sees it. `up`: answering. `asleep`: announced it is suspending, so nothing dials it. `busy`: a wake is in flight. `unreachable`: the last probe failed. `stale`: no fresh observation; `last_seen_at` says when it was last seen."
 )]
-#[orca(rename_all = "lowercase")]
 pub enum SystemState {
     #[default]
     Up,
@@ -1005,9 +1006,14 @@ fn reachable_addrs(
     vec![origin.to_owned()]
 }
 
-#[derive::orca_struct(args, copy, eq, default)]
-#[orca(rename_all = "snake_case")]
-#[orca(description = "Pairing path for `system.join`.")]
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    default,
+    rename_all = "snake_case",
+    description = "Pairing path for `system.join`."
+)]
 pub enum MeshCreateAction {
     #[default]
     #[orca(
@@ -1020,11 +1026,12 @@ pub enum MeshCreateAction {
     Accept,
 }
 
-#[derive::orca_struct(args, no_clone)]
-#[orca(default)]
-#[orca(
+#[derive::orca_struct(
+    args,
+    no_clone,
     description = "Union of args across the three pairing paths. Required fields are validated per `action` at dispatch (`join`/`offer` need `addr`; `accept` needs `code`)."
 )]
+#[orca(default)]
 pub struct MeshCreateArgs {
     #[arg(long, default_value = "join")]
     #[orca(description = "`join` (default), `offer`, or `accept`.")]
@@ -1195,9 +1202,14 @@ impl std::fmt::Debug for MeshJoinTokenOutput {
     }
 }
 
-#[derive::orca_struct(args, copy, eq, default)]
-#[orca(rename_all = "snake_case")]
-#[orca(description = "Target selector for `system.mesh.delete`.")]
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    default,
+    rename_all = "snake_case",
+    description = "Target selector for `system.mesh.delete`."
+)]
 pub enum MeshDeleteAction {
     #[default]
     #[orca(description = "Evict a paired peer (needs `id`).")]
@@ -1308,9 +1320,14 @@ pub struct MeshCancelOfferOutput {
 
 pub use pki::{CertInfo, MeshCertStatus as MeshCertStatusOutput};
 
-#[derive::orca_struct(args, copy, eq, default)]
-#[orca(rename_all = "snake_case")]
-#[orca(description = "Operation selector for `system.mesh.update`.")]
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    default,
+    rename_all = "snake_case",
+    description = "Operation selector for `system.mesh.update`."
+)]
 pub enum MeshUpdateAction {
     #[default]
     #[orca(
@@ -1337,9 +1354,14 @@ pub enum MeshUpdateAction {
     RequireBound,
 }
 
-#[derive::orca_struct(args, copy, eq, default)]
-#[orca(rename_all = "snake_case")]
-#[orca(description = "Operation selector for `system.mesh.tier.update`.")]
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    default,
+    rename_all = "snake_case",
+    description = "Operation selector for `system.mesh.tier.update`."
+)]
 pub enum MeshTierAction {
     #[default]
     #[orca(
@@ -1352,11 +1374,12 @@ pub enum MeshTierAction {
     Demote,
 }
 
-#[derive::orca_struct(args, no_clone)]
-#[orca(default)]
-#[orca(
+#[derive::orca_struct(
+    args,
+    no_clone,
     description = "Args for `system.mesh.tier.update`; required fields are validated per `action` at dispatch."
 )]
+#[orca(default)]
 pub struct MeshTierArgs {
     #[arg(long, default_value = "promote")]
     #[orca(description = "`promote` (default) or `demote`.")]
@@ -1377,11 +1400,12 @@ pub enum MeshTierOutput {
     Settings(MeshSettingsOutput),
 }
 
-#[derive::orca_struct(args, no_clone)]
-#[orca(default)]
-#[orca(
+#[derive::orca_struct(
+    args,
+    no_clone,
     description = "Union of args across the mesh-update operations; required fields are validated per `action` at dispatch."
 )]
+#[orca(default)]
 pub struct MeshUpdateArgs {
     #[arg(long, default_value = "settings")]
     #[orca(
@@ -6229,8 +6253,14 @@ mod rc14_roster_compat_tests {
             pub pubkey_fp: Option<String>,
         }
 
-        #[derive::orca_struct(deserialize_only, no_schema, no_clone, no_debug)]
-        #[serde(tag = "state", rename_all = "lowercase")]
+        #[derive::orca_struct(
+            deserialize_only,
+            no_schema,
+            no_clone,
+            no_debug,
+            rename_all = "lowercase"
+        )]
+        #[serde(tag = "state")]
         pub(super) enum MeshMember {
             Joined(Box<MeshPeerDto>),
             Handshaking(MeshPendingOfferDto),

@@ -2,9 +2,9 @@
     copy,
     eq,
     default,
+    rename_all = "snake_case",
     description = "How aggressively a re-election is allowed to disrupt an *actively-held* mount when failing (back) to the elected source.\n\nRemounting under live container I/O can interrupt Plex/Jellyfin mid-stream, so the aggressiveness is a policy, and the default is [`Safe`](Self::Safe)."
 )]
-#[orca(rename_all = "snake_case")]
 pub enum RemountAggression {
     #[default]
     #[orca(
@@ -21,9 +21,9 @@ pub enum RemountAggression {
     copy,
     eq,
     default,
+    rename_all = "snake_case",
     description = "Which transport-liveness probe a source election runs against a candidate source. [`Auto`](Self::Auto) resolves to [`Nfs`](Self::Nfs) for NFS filesystem types (an RPC NULL that a *hung* nfsd will not answer even when TCP is up) and [`Tcp`](Self::Tcp) otherwise (a bare TCP connect)."
 )]
-#[orca(rename_all = "snake_case")]
 pub enum SourceProbe {
     #[orca(description = "A bare TCP connect to the source's transport port.")]
     Tcp,
@@ -66,9 +66,9 @@ const fn default_confirm_ticks() -> u32 {
 #[derive::orca_struct(
     copy,
     eq,
+    rename_all = "snake_case",
     description = "Fail-over / fail-back policy between a mount's ordered sources."
 )]
-#[orca(rename_all = "snake_case")]
 pub struct Failover {
     #[orca(
         default = "default_true",
@@ -107,9 +107,9 @@ impl Default for Failover {
     copy,
     eq,
     default,
+    rename_all = "snake_case",
     description = "How a coordinated drain releases every client placement of a source."
 )]
-#[orca(rename_all = "snake_case")]
 pub enum DrainMode {
     #[default]
     #[orca(description = "`umount -l` (lazy): detach the mount, letting in-flight I/O finish.")]
@@ -126,9 +126,9 @@ const fn default_settle_secs() -> u32 {
 #[derive::orca_struct(
     copy,
     eq,
+    rename_all = "snake_case",
     description = "Drain policy — how a source is released from every client before a coordinated operation (a source reboot) that will take it offline."
 )]
-#[orca(rename_all = "snake_case")]
 pub struct Drain {
     #[orca(
         default = "default_true",
@@ -158,9 +158,10 @@ impl Default for Drain {
     copy,
     eq,
     default,
+    rename_all = "snake_case",
     description = "The typed per-mount remount policy — the whole engine's behaviour axis in one serde object, replacing the opaque `remount_policy` string."
 )]
-#[orca(rename_all = "snake_case", default)]
+#[orca(default)]
 pub struct RemountPolicy {
     #[orca(description = "How aggressively a re-election may disrupt a busy mount.")]
     pub aggression: RemountAggression,

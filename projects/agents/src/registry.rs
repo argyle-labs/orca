@@ -19,10 +19,10 @@ pub struct AgentDef {
     copy,
     eq,
     hash,
+    ord,
+    rename_all = "PascalCase",
     description = "The Claude Code lifecycle events a hook can bind to. Typed — never a raw string — so composition can validate and group by event."
 )]
-#[derive(PartialOrd, Ord)]
-#[orca(rename_all = "PascalCase")]
 pub enum HookEvent {
     PreToolUse,
     PostToolUse,

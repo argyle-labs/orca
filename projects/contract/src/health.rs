@@ -2,9 +2,9 @@
     copy,
     eq,
     default,
+    rename_all = "snake_case",
     description = "Operational health of a thing (container, service, host, …). Populated per the layered precedence rule documented on this module."
 )]
-#[orca(rename_all = "snake_case")]
 pub enum Health {
     #[orca(description = "Working as intended — the native check or declared probe passes.")]
     Healthy,

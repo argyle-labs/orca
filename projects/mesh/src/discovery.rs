@@ -49,9 +49,8 @@ pub struct DiscoveryFacts {
     pub mesh: Option<MeshIdentity>,
 }
 
-#[derive::orca_struct(copy, eq)]
+#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
 #[derive(utoipa::ToSchema)]
-#[orca(rename_all = "snake_case")]
 pub enum EndpointKind {
     Fqdn,
     Tailscale,
@@ -273,9 +272,9 @@ pub struct DiscoveryStatement {
     pub issued_at: i64,
 }
 
-#[derive::orca_struct(no_schema, eq)]
+#[derive::orca_struct(no_schema, eq, rename_all = "snake_case")]
 #[derive(utoipa::ToSchema)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind")]
 pub enum DiscoveryProof {
     Member(pki::MemberSignature),
     Bootstrap(pki::BootstrapSignature),
@@ -812,8 +811,7 @@ pub fn own_mesh() -> Option<MeshIdentity> {
     read_view().and_then(|v| v.signed.statement.facts.mesh.clone())
 }
 
-#[derive::orca_struct(copy, eq)]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
 pub enum NeighbourKind {
     Unjoined,
     ForeignMember,

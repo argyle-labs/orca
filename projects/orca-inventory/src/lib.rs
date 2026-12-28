@@ -24,9 +24,10 @@ pub struct InventoryNode {
 }
 
 #[derive::orca_struct(
+    rename_all = "snake_case",
     description = "A node's identity. Either an orca **peer** (runs the daemon, has a full `system` snapshot) or a **claim** — a non-peer entity (guest VM/LXC, container, compose stack) that a host reports running but which does not itself run orca. Claim nodes are synthesized from `system.claims[]`."
 )]
-#[orca(tag = "nodeType", rename_all = "snake_case")]
+#[orca(tag = "nodeType")]
 pub enum NodeSource {
     Peer(Box<MeshInstance>),
     Claim(Box<ClaimNode>),
@@ -115,8 +116,12 @@ pub struct IdPending {
     pub remedy: contract::Remedy,
 }
 
-#[derive::orca_struct(copy, eq, description = "Why a node has no UUIDv7 yet.")]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(
+    copy,
+    eq,
+    rename_all = "snake_case",
+    description = "Why a node has no UUIDv7 yet."
+)]
 pub enum IdPendingCause {
     #[orca(description = "The reporting peer sent the claim without a valid UUIDv7.")]
     ClaimNotMinted,
@@ -213,9 +218,7 @@ pub struct Controller {
     pub native_id: String,
 }
 
-#[derive::orca_struct(copy, eq)]
-#[derive(PartialOrd, Ord)]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq, ord, rename_all = "snake_case")]
 pub enum WorkloadKind {
     Vm,
     Lxc,
@@ -247,8 +250,7 @@ impl WorkloadKind {
     }
 }
 
-#[derive::orca_struct(copy, eq)]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
 pub enum RunState {
     Running,
     Stopped,
@@ -317,9 +319,12 @@ pub struct ClusterSummary {
     pub total: u32,
 }
 
-#[derive::orca_struct(args, copy)]
+#[derive::orca_struct(
+    args,
+    copy,
+    description = "`system.topology` takes no args — it aggregates the whole fleet."
+)]
 #[orca(default)]
-#[orca(description = "`system.topology` takes no args — it aggregates the whole fleet.")]
 pub struct SystemTopologyArgs {}
 
 async fn mesh_topology_view(ctx: &contract::ToolCtx) -> Result<MeshTopologyOutput> {

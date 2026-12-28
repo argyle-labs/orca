@@ -1210,8 +1210,7 @@ mod tests {
 
         #[derive::orca_struct(verbatim, no_clone, no_debug)]
         struct A;
-        #[derive::orca_struct(verbatim, no_clone)]
-        #[derive(PartialEq)]
+        #[derive::orca_struct(verbatim, no_clone, partial_eq)]
         struct Out {
             ran_local: bool,
         }
