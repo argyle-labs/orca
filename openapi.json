@@ -3435,6 +3435,49 @@
         ],
         "type": "object"
       },
+      "DaemonLatency": {
+        "description": "How fast this daemon answers, measured over its most recent requests. A breach of the latency budget also raises a `daemon.slow` remedy.",
+        "properties": {
+          "dbLockWaitP95Ms": {
+            "description": "95th-percentile wait for the database write lock, in milliseconds.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "pluginRestarts": {
+            "description": "Plugin processes restarted in the last 10 minutes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "requestP50Ms": {
+            "description": "Median time to handle one API request, in milliseconds.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "requestP95Ms": {
+            "description": "95th-percentile time to handle one API request, in milliseconds.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "requestsSampled": {
+            "description": "How many recent requests the request percentiles cover.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "requestP50Ms",
+          "requestP95Ms",
+          "requestsSampled",
+          "dbLockWaitP95Ms",
+          "pluginRestarts"
+        ],
+        "type": "object"
+      },
       "DaemonRuntimeStatus": {
         "description": "Runtime snapshot of the orca daemon (pid/port/uptime + liveness).\n\nSurfaced as `system.detail.daemon`. The `version`, `mode`, and binary path fields callers might expect already live on the parent `SystemStatusReport` (sourced from the daemon state file) — don't duplicate them here.",
         "properties": {
@@ -6315,6 +6358,17 @@
           "healthy": {
             "description": "True when the orca daemon is running on this host.",
             "type": "boolean"
+          },
+          "latency": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DaemonLatency"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Request latency, database lock wait, and plugin restarts measured by this daemon. `None` from systems that do not measure it."
           },
           "machineId": {
             "description": "Stable machine identifier persisted to `~/.orca/machine_id`.",

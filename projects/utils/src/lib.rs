@@ -18,6 +18,7 @@ pub mod id;
 pub mod ini;
 pub mod invocation_scope;
 pub mod json;
+pub mod latency;
 pub mod marker;
 pub mod op_wire;
 pub mod path;

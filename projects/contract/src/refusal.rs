@@ -101,9 +101,43 @@ pub fn reason(subject: &str, detail: &str) -> String {
     render(detail_enabled(), subject, detail)
 }
 
+type RefusalThrottle = std::sync::Mutex<utils::time::Throttle<(String, String)>>;
+
+const REFUSAL_WINDOW: std::time::Duration = std::time::Duration::from_mins(1);
+
+static REFUSALS: std::sync::LazyLock<RefusalThrottle> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(utils::time::Throttle::new(REFUSAL_WINDOW)));
+
 fn render(detailed: bool, subject: &str, detail: &str) -> String {
+    render_into(
+        &REFUSALS,
+        std::time::Instant::now(),
+        detailed,
+        subject,
+        detail,
+    )
+}
+
+fn render_into(
+    throttle: &RefusalThrottle,
+    now: std::time::Instant,
+    detailed: bool,
+    subject: &str,
+    detail: &str,
+) -> String {
     let id = utils::id::new();
-    tracing::warn!(target: "audit", correlation_id = %id, subject, detail, "authorization refused");
+    let admitted = throttle
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .admit((subject.to_owned(), detail.to_owned()), 1, now);
+    match admitted {
+        Some(count) => {
+            tracing::warn!(target: "audit", correlation_id = %id, subject, detail, count, "authorization refused")
+        }
+        None => {
+            tracing::debug!(correlation_id = %id, subject, detail, "authorization refused (repeat)")
+        }
+    }
     if detailed {
         format!("permission denied: {detail} (ref {id})")
     } else {
@@ -245,13 +279,43 @@ mod tests {
             .with_writer(move || writer.clone())
             .with_ansi(false)
             .finish();
+        let throttle = std::sync::Mutex::new(utils::time::Throttle::new(REFUSAL_WINDOW));
         let msg = tracing::subscriber::with_default(subscriber, || {
             tracing::callsite::rebuild_interest_cache();
-            render(false, "t", DETAIL)
+            render_into(&throttle, std::time::Instant::now(), false, "t", DETAIL)
         });
         let log = sink.contents();
         let id = msg.rsplit("(ref ").next().unwrap().trim_end_matches(')');
         assert!(log.contains("audit") && log.contains(id), "{log}");
         assert!(log.contains("requires role 'admin'"), "{log}");
+    }
+
+    #[test]
+    fn a_repeated_refusal_is_audited_once_per_window_with_its_count() {
+        let sink = utils::shared_buffer::SharedBuffer::default();
+        let writer = sink.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .finish();
+        let throttle = std::sync::Mutex::new(utils::time::Throttle::new(REFUSAL_WINDOW));
+        let now = std::time::Instant::now();
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::callsite::rebuild_interest_cache();
+            for _ in 0..50 {
+                drop(render_into(&throttle, now, false, "t", DETAIL));
+            }
+            drop(render_into(
+                &throttle,
+                now + REFUSAL_WINDOW,
+                false,
+                "t",
+                DETAIL,
+            ));
+        });
+        let log = sink.contents();
+        assert_eq!(log.matches("authorization refused").count(), 2, "{log}");
+        assert!(log.contains("count=50"), "{log}");
     }
 }

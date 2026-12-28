@@ -74,7 +74,9 @@ pub async fn log_requests(req: Request, next: Next) -> Response {
     req.extensions_mut().insert(CorrelationId(cid.clone()));
 
     let span = tracing::info_span!("request", correlation_id = %cid);
+    let started = std::time::Instant::now();
     let response = next.run(req).instrument(span).await;
+    utils::latency::record(utils::latency::Probe::Request, started.elapsed());
     let status = response.status().as_u16();
 
     let (mut parts, body) = response.into_parts();

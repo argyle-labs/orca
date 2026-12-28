@@ -1119,13 +1119,23 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path, env: &contract::config::O
 
     db::reachability::set_on_peer_reachable(|peer_id| {
         let peer = peer_id.to_owned();
+        if !db::sync_guard::admit_catch_up(&peer) {
+            tracing::debug!(
+                "[reachability] {peer} back — catch-up already ran this window or is backing off"
+            );
+            return;
+        }
         tokio::spawn(async move {
-            info!("[reachability] {peer} back — forcing catch-up sync");
-            if let Err(e) = db::replicate_engine::sync_now(Some(&peer)).await {
-                tracing::warn!("[reachability] catch-up replicate sync for {peer} failed: {e:#}");
-            }
-            if let Err(e) = mesh::roster_sync::resync().await {
-                tracing::warn!("[reachability] catch-up roster resync failed: {e:#}");
+            info!("[reachability] {peer} back — catch-up sync");
+            let failure = match db::replicate_engine::sync_now(Some(&peer)).await {
+                Ok(reports) => reports.into_iter().find_map(|r| r.error),
+                Err(e) => Some(format!("{e:#}")),
+            };
+            match failure {
+                Some(error) => {
+                    db::sync_guard::failed(db::sync_guard::Stream::CatchUp, &peer, &error);
+                }
+                None => db::sync_guard::succeeded(db::sync_guard::Stream::CatchUp, &peer),
             }
         });
     });

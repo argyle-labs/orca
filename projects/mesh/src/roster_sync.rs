@@ -54,8 +54,16 @@ pub async fn resync() -> Result<()> {
             );
             continue;
         }
+        if !db::sync_guard::ready(db::sync_guard::Stream::Roster, &src.peer_id) {
+            tracing::debug!(
+                "[roster-sync] {} suppressed by sync backoff",
+                src.peer_hostname
+            );
+            continue;
+        }
         match fetch_roster_multi(&src.peer_id, &targets).await {
             Ok(mut out) => {
+                db::sync_guard::succeeded(db::sync_guard::Stream::Roster, &src.peer_id);
                 record_plugin_tools(&src.peer_id, &mut out);
                 if db::reachability::record_probe(&src.peer_id, true, Instant::now())
                     .became_reachable
@@ -78,19 +86,12 @@ pub async fn resync() -> Result<()> {
             }
             Err(e) => {
                 dispatch::peer_tools::forget(&src.peer_id);
-                let _outcome = db::reachability::record_probe(&src.peer_id, false, Instant::now());
-                let fails = db::reachability::reachability(&src.peer_id)
-                    .map_or(1, |s| s.consecutive_failures);
-                if fails <= 1 {
-                    warn!(
-                        "[roster-sync] fetch from {} failed: {e:#} — backing off",
-                        src.peer_hostname
-                    );
-                } else {
-                    tracing::debug!(
-                        "[roster-sync] {} still failing — {fails} consecutive failures",
-                        src.peer_hostname
-                    );
+                let error = format!("{e:#}");
+                let verdict =
+                    db::sync_guard::failed(db::sync_guard::Stream::Roster, &src.peer_id, &error);
+                if verdict.failure == db::sync_guard::Failure::Transient {
+                    let _outcome =
+                        db::reachability::record_probe(&src.peer_id, false, Instant::now());
                 }
             }
         }
