@@ -106,8 +106,7 @@ impl Snapshot {
 }
 
 fn backoff_delay(streak: u32) -> Duration {
-    let shift = streak.saturating_sub(1).min(4);
-    BACKOFF_BASE.saturating_mul(1u32 << shift).min(BACKOFF_MAX)
+    utils::time::Backoff::new(BACKOFF_BASE, BACKOFF_MAX).delay(streak)
 }
 
 pub fn set_class(peer_id: &str, class: PeerClass, now: Instant) {

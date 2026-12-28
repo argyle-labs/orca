@@ -1343,8 +1343,7 @@ fn with_connect_timeout(ms: u64) -> Client {
 }
 
 fn backoff(attempt: u32) -> Duration {
-    let exp = RETRY_BASE_DELAY.saturating_mul(1 << attempt.saturating_sub(1).min(16));
-    let capped = exp.min(RETRY_MAX_DELAY);
+    let capped = utils::time::Backoff::new(RETRY_BASE_DELAY, RETRY_MAX_DELAY).delay(attempt);
     let ms = u64::try_from(capped.as_millis()).unwrap_or(u64::MAX);
     Duration::from_millis(ms / 2 + rand::random_range(0..=ms / 2))
 }
