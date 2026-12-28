@@ -51,7 +51,7 @@ pub fn below(version: &str, minimum: &str) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Scheme {
+pub enum VersionScheme {
     Dpkg,
     Apk,
     Rpm,
@@ -72,7 +72,7 @@ const RPM_ECOSYSTEMS: &[&str] = &[
     "amazon",
 ];
 
-impl Scheme {
+impl VersionScheme {
     #[must_use]
     pub fn for_ecosystem(ecosystem: &str) -> Self {
         let e = ecosystem.to_ascii_lowercase();
@@ -87,13 +87,13 @@ impl Scheme {
 }
 
 #[must_use]
-pub fn compare(scheme: Scheme, a: &str, b: &str) -> Ordering {
+pub fn compare(scheme: VersionScheme, a: &str, b: &str) -> Ordering {
     match scheme {
-        Scheme::Dpkg => dpkg_compare(a, b),
-        Scheme::Apk => apk_compare(a, b),
-        Scheme::Rpm => rpm_compare(a, b),
-        Scheme::Semver => semver_compare(a, b),
-        Scheme::Pep440 => pep440_compare(a, b),
+        VersionScheme::Dpkg => dpkg_compare(a, b),
+        VersionScheme::Apk => apk_compare(a, b),
+        VersionScheme::Rpm => rpm_compare(a, b),
+        VersionScheme::Semver => semver_compare(a, b),
+        VersionScheme::Pep440 => pep440_compare(a, b),
     }
 }
 
@@ -524,14 +524,26 @@ mod tests {
 
     #[test]
     fn picks_scheme_by_ecosystem_and_dispatches() {
-        assert_eq!(Scheme::for_ecosystem("Alpine:v3.19"), Scheme::Apk);
-        assert_eq!(Scheme::for_ecosystem("Rocky Linux:9"), Scheme::Rpm);
-        assert_eq!(Scheme::for_ecosystem("Ubuntu:22.04:LTS"), Scheme::Dpkg);
         assert_eq!(
-            compare(Scheme::Semver, "1.0.0-rc.1", "1.0.0"),
+            VersionScheme::for_ecosystem("Alpine:v3.19"),
+            VersionScheme::Apk
+        );
+        assert_eq!(
+            VersionScheme::for_ecosystem("Rocky Linux:9"),
+            VersionScheme::Rpm
+        );
+        assert_eq!(
+            VersionScheme::for_ecosystem("Ubuntu:22.04:LTS"),
+            VersionScheme::Dpkg
+        );
+        assert_eq!(
+            compare(VersionScheme::Semver, "1.0.0-rc.1", "1.0.0"),
             Ordering::Less
         );
-        assert_eq!(compare(Scheme::Pep440, "1.0rc1", "1.0"), Ordering::Less);
+        assert_eq!(
+            compare(VersionScheme::Pep440, "1.0rc1", "1.0"),
+            Ordering::Less
+        );
     }
 
     #[test]

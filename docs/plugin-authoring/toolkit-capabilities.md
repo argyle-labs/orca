@@ -201,7 +201,7 @@ than copying it into a plugin.
 | Path containment | `plugin_toolkit::path::{normalize_abs, under, under_any, contained_under, overlaps}` | lexical; `under` resolves `.`/`..` first |
 | Shell words | `plugin_toolkit::shell::{quote, quote_double, split}` | `split` is POSIX quoting without expansion |
 | INI / key=value config | `plugin_toolkit::ini::{parse, get, set_keys}` | section `""` is the part before any header; `Style::Spaced` or `Style::Quoted` |
-| Version ordering | `plugin_toolkit::version::{compare, Scheme, semver_compare, dpkg_compare, rpm_compare, apk_compare, pep440_compare}` | `Scheme::for_ecosystem` maps OSV ecosystems |
+| Version ordering | `plugin_toolkit::version::{compare, VersionScheme, semver_compare, dpkg_compare, rpm_compare, apk_compare, pep440_compare}` | `VersionScheme::for_ecosystem` maps OSV ecosystems |
 | Polling | `plugin_toolkit::time::{poll_until, Deadline, Probe, Polled}` | |
 | Root check | `plugin_toolkit::is_root` | effective uid |
 
