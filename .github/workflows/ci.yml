@@ -791,6 +791,12 @@ jobs:
           cargo check --locked -p orca-plugin-toolkit --no-default-features --features tools,notify
           cargo check --locked -p orca-plugin-toolkit --no-default-features --features tools,db,containers
           cargo check --locked -p orca-plugin-toolkit --no-default-features --features mcp
+          mcp_tree=$(cargo tree --locked -p orca-plugin-toolkit --no-default-features --features mcp \
+            -e normal --prefix none)
+          if grep -q '^orca-db ' <<<"$mcp_tree"; then
+            echo "plugin-toolkit's mcp feature must not pull orca-db" >&2
+            exit 1
+          fi
           cargo check --locked -p orca-utils --no-default-features --all-targets
           cargo check --locked -p orca-utils --no-default-features --features reactor --all-targets
       - name: Record pass
