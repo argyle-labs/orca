@@ -174,7 +174,6 @@ use jellyfin as _; // force-link so #[orca_tool] registrations aren't dead-strip
 
 fn main() -> plugin_toolkit::anyhow::Result<()> {
     Plugin::named("jellyfin")
-        .version(plugin_toolkit::plugin_version!())
         .tools(["jellyfin."])
         .serve()
     // service/storage/replication backends add .service(..)/.storage(..)/.replication(..) facets.
