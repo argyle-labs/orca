@@ -1610,13 +1610,6 @@
               "null"
             ]
           },
-          "items": {
-            "description": "Runtime-native cache entry ids planned (dry run) or removed.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
           "keepBytes": {
             "format": "uint64",
             "minimum": 0,
@@ -1631,7 +1624,7 @@
             "type": "integer"
           },
           "runtime": {
-            "description": "Runtime that ran the prune; absent when no registered runtime supports it.",
+            "description": "Host reclaim provider that ran the prune; absent when none is registered.",
             "type": [
               "string",
               "null"
@@ -1640,9 +1633,96 @@
         },
         "required": [
           "keepBytes",
-          "items",
           "reclaimedBytes",
           "pruned"
+        ],
+        "type": "object"
+      },
+      "BuildCachePruneResult": {
+        "description": "A build cache prune, measured before and after.",
+        "properties": {
+          "afterBytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "beforeBytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "bytesFreed": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "heldBytes": {
+            "description": "Cache bytes a prune cannot free because images or running builds still hold them.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "beforeBytes",
+          "afterBytes",
+          "bytesFreed",
+          "heldBytes"
+        ],
+        "type": "object"
+      },
+      "BuildCacheStep": {
+        "description": "The build cache step of a reclaim.",
+        "properties": {
+          "currentBytes": {
+            "description": "Cache size the engine reports before the step.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "keepBytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BuildCachePruneResult"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Measured result of the prune; absent on a dry run."
+          },
+          "wouldFreeBytes": {
+            "description": "Upper bound a dry run expects to free.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "keepBytes"
         ],
         "type": "object"
       },
@@ -2312,6 +2392,55 @@
           "usedBytes",
           "overBudget",
           "roots"
+        ],
+        "type": "object"
+      },
+      "Classified": {
+        "description": "One resource and what the policy decided for it.",
+        "properties": {
+          "bytes": {
+            "description": "Bytes removing it frees; absent when the provider could not measure.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "keptBecause": {
+            "description": "Why it is kept; absent when it is reclaimed.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ResourceKind"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rule": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReclaimRule"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The rule that reclaims it; absent when it is kept."
+          }
+        },
+        "required": [
+          "kind",
+          "id"
         ],
         "type": "object"
       },
@@ -3351,7 +3480,7 @@
             ]
           },
           "items": {
-            "description": "Runtime-native image ids planned (dry run) or removed.",
+            "description": "Image ids planned (dry run) or removed.",
             "items": {
               "type": "string"
             },
@@ -3366,7 +3495,7 @@
             "type": "integer"
           },
           "runtime": {
-            "description": "Runtime that ran the prune; absent when no registered runtime supports it.",
+            "description": "Host reclaim provider that ran the prune; absent when none is registered.",
             "type": [
               "string",
               "null"
@@ -3597,6 +3726,37 @@
             "type": "string"
           }
         ]
+      },
+      "DelegatedRepair": {
+        "description": "A repair fulfilled by invoking a managed-unit action on another capability — possibly a *different* provider than the one that diagnosed the finding — rather than the diagnosing provider's own `repair(id)`.\n\nThis is how a service provider proposes a fix that only its *runtime* can apply: e.g. the Plex plugin detects its transcode scratch is undersized and suggests growing the RAM of the LXC/VM that runs it, targeting that unit's [`crate::unit::ACTION_SET_RESOURCES`] action. The service provider only *proposes*; it never dispatches the runtime change itself. The surface layer gates on [`RepairSpec::automatic`] / [`RepairSpec::privileged`] and, on approval, dispatches this managed-unit action instead of calling `repair`. Keeps \"orca defines what, plugins define how\": the proposer names a typed capability call; core routes it to whichever provider owns the unit.",
+        "properties": {
+          "action": {
+            "description": "The [`crate::unit::Verb::Update`] action to invoke on it (e.g. [`crate::unit::ACTION_SET_RESOURCES`]).",
+            "type": "string"
+          },
+          "payload": {
+            "description": "Schema-validated JSON payload for the action, matching the target provider's declared schema. Carried as a JSON string across the FFI boundary (the same convention as [`crate::unit::UpdateArgs::payload`]). `None` = no payload.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "unit": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/UnitId"
+              },
+              {
+                "description": "The managed unit the action targets (e.g. the LXC/VM running the service)."
+              }
+            ]
+          }
+        },
+        "required": [
+          "unit",
+          "action"
+        ],
+        "type": "object"
       },
       "Delivery": {
         "properties": {
@@ -3847,6 +4007,72 @@
           "enabled"
         ],
         "type": "object"
+      },
+      "DiagnosticFinding": {
+        "description": "One diagnosed condition. Providers return a `Vec<Finding>` from `diagnose`.",
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "id": {
+            "description": "Stable check id, unique within its provider (e.g. `\"scx\"`, `\"cpu-mode\"`).",
+            "type": "string"
+          },
+          "provider": {
+            "description": "Provider that emitted this finding (registry key, e.g. `\"raccoon\"`).",
+            "type": "string"
+          },
+          "repair": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RepairSpec"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How to fix it, when fixable. `None` for `Ok`/`Info` or unfixable states."
+          },
+          "severity": {
+            "$ref": "#/components/schemas/DiagnosticSeverity"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "provider",
+          "severity",
+          "title",
+          "detail"
+        ],
+        "type": "object"
+      },
+      "DiagnosticSeverity": {
+        "description": "How serious a [`Finding`] is. Ordered least→most severe.",
+        "oneOf": [
+          {
+            "const": "ok",
+            "description": "Healthy — the checked state matches known-good.",
+            "type": "string"
+          },
+          {
+            "const": "info",
+            "description": "Informational nudge; nothing wrong, an optional improvement.",
+            "type": "string"
+          },
+          {
+            "const": "warn",
+            "description": "Degraded — works but should be fixed (the common actionable case).",
+            "type": "string"
+          },
+          {
+            "const": "crit",
+            "description": "Broken — needs attention.",
+            "type": "string"
+          }
+        ]
       },
       "DiscoveryAnswer": {
         "oneOf": [
@@ -4521,6 +4747,42 @@
           "ip"
         ],
         "type": "string"
+      },
+      "EngineUsage": {
+        "description": "Engine totals for one resource kind.",
+        "properties": {
+          "active": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "count": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ResourceKind"
+          },
+          "reclaimableBytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "totalBytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "count",
+          "active",
+          "totalBytes",
+          "reclaimableBytes"
+        ],
+        "type": "object"
       },
       "EnvAssignment": {
         "description": "One `KEY=VALUE` to write into `runner.envs`.",
@@ -6227,6 +6489,89 @@
           "value",
           "source",
           "last_seen_at"
+        ],
+        "type": "object"
+      },
+      "HostFilesystem": {
+        "description": "Capacity of one filesystem the provider stores data on.",
+        "properties": {
+          "availableBytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "path": {
+            "type": "string"
+          },
+          "totalBytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "usedBytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "path",
+          "totalBytes",
+          "usedBytes",
+          "availableBytes"
+        ],
+        "type": "object"
+      },
+      "HostInventory": {
+        "description": "Every reclaimable resource one provider sees on its host.",
+        "properties": {
+          "provider": {
+            "type": "string"
+          },
+          "resources": {
+            "items": {
+              "$ref": "#/components/schemas/ReclaimResource"
+            },
+            "type": "array"
+          },
+          "warnings": {
+            "default": [],
+            "description": "Partial failures that did not stop the inventory.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "provider",
+          "resources"
+        ],
+        "type": "object"
+      },
+      "HostUsage": {
+        "description": "Disk use of a provider's host and engine.",
+        "properties": {
+          "engine": {
+            "items": {
+              "$ref": "#/components/schemas/EngineUsage"
+            },
+            "type": "array"
+          },
+          "filesystems": {
+            "items": {
+              "$ref": "#/components/schemas/HostFilesystem"
+            },
+            "type": "array"
+          },
+          "provider": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "filesystems",
+          "engine"
         ],
         "type": "object"
       },
@@ -10839,6 +11184,31 @@
         ],
         "type": "object"
       },
+      "OwnerKind": {
+        "description": "Who owns a reclaim entry, as far as its provider could resolve.",
+        "oneOf": [
+          {
+            "const": "unowned",
+            "description": "Nothing claims it.",
+            "type": "string"
+          },
+          {
+            "const": "stack",
+            "description": "A stack orca manages.",
+            "type": "string"
+          },
+          {
+            "const": "project",
+            "description": "A project the engine knows about that orca does not manage.",
+            "type": "string"
+          },
+          {
+            "const": "unknown",
+            "description": "The provider could not tell; the entry is protected rather than guessed at.",
+            "type": "string"
+          }
+        ]
+      },
       "OwnerlessSchedule": {
         "properties": {
           "job": {
@@ -12433,6 +12803,22 @@
         ],
         "type": "object"
       },
+      "ProviderError": {
+        "description": "A provider that could not answer.",
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "error"
+        ],
+        "type": "object"
+      },
       "ProviderHealth": {
         "additionalProperties": false,
         "properties": {
@@ -12480,6 +12866,92 @@
           "kind",
           "title",
           "instances"
+        ],
+        "type": "object"
+      },
+      "ProviderReclaim": {
+        "description": "One provider's reclaim, planned or applied.",
+        "properties": {
+          "buildCache": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BuildCacheStep"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "bytes": {
+            "description": "Measured bytes freed (applied) or reclaimable (planned).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "dryRun": {
+            "type": "boolean"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "filesystemFreedBytes": {
+            "description": "Free space the provider's filesystems gained across the apply.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "kept": {
+            "description": "Resources the policy keeps, each with its reason.",
+            "items": {
+              "$ref": "#/components/schemas/Classified"
+            },
+            "type": "array"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "reclaimed": {
+            "description": "Resources the policy reclaims: planned on a dry run, removed otherwise.",
+            "items": {
+              "$ref": "#/components/schemas/Classified"
+            },
+            "type": "array"
+          },
+          "skipped": {
+            "default": [],
+            "description": "Reclaimable resources the engine refused or failed to remove.",
+            "items": {
+              "$ref": "#/components/schemas/RemovalResult"
+            },
+            "type": "array"
+          },
+          "unmeasured": {
+            "description": "Reclaimed resources whose size the provider could not measure.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "warnings": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "provider",
+          "dryRun",
+          "reclaimed",
+          "kept",
+          "bytes",
+          "unmeasured"
         ],
         "type": "object"
       },
@@ -12852,6 +13324,248 @@
           "internal_dns",
           "public_dns",
           "tailnet_dns"
+        ],
+        "type": "string"
+      },
+      "ReclaimPolicy": {
+        "additionalProperties": false,
+        "description": "What a host reclaim may remove and when the monitor speaks up. Every absent field takes its default.",
+        "properties": {
+          "buildCacheKeepBytes": {
+            "description": "Shrink the build cache to this many bytes. Default 10 GiB.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "critFreePct": {
+            "description": "Critical when a filesystem has less than this percent free. Default 5.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "danglingImages": {
+            "description": "Remove untagged images. Default true.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "danglingVolumes": {
+            "description": "Remove anonymous volumes nothing mounts. Default true.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "keepTagsPerRepo": {
+            "description": "Newest tagged images kept per repository regardless of age. Default 2.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "neverStartedHours": {
+            "description": "Remove containers created but never started once this many hours old. 0 turns the rule off. Default 24.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "orphanVolumeDays": {
+            "description": "Remove named volumes nothing owns or mounts once this many days old. 0 turns the rule off. Default 7.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "protect": {
+            "description": "Ids, names, image references or owner names never removed.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "scheduleHours": {
+            "description": "Run this policy on its own every this many hours. Absent or 0: never runs unattended.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "unusedContainerDays": {
+            "description": "Remove stopped containers nothing owns once unused this many days. 0 turns the rule off. Default 14.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "unusedImageDays": {
+            "description": "Remove tagged images no container uses once unused this many days, beyond the newest kept per repository. 0 turns the rule off. Default 30.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "unusedNetworks": {
+            "description": "Remove networks nothing owns or uses. Default true.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "warnFreePct": {
+            "description": "Warn when a filesystem has less than this percent free. Default 15.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "warnReclaimableBytes": {
+            "description": "Warn when the policy could reclaim at least this many bytes. Default 20 GiB.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "ReclaimResource": {
+        "description": "One engine resource a host could reclaim space from.",
+        "properties": {
+          "createdAt": {
+            "description": "Creation time, unix seconds.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "Provider-native id used to remove it.",
+            "type": "string"
+          },
+          "inUseBy": {
+            "default": [],
+            "description": "Ids or names of the resources that use this one.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ResourceKind"
+          },
+          "labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "type": "object"
+          },
+          "lastUsedAt": {
+            "description": "Last time the resource was used (started, tagged or pulled, or hit as cache), unix seconds.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "owner": {
+            "$ref": "#/components/schemas/OwnerKind"
+          },
+          "ownerName": {
+            "description": "Stack or project name when `owner` names one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "protectedReason": {
+            "description": "Why the provider itself refuses to let this be reclaimed, e.g. its owner could not be read.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sharedBytes": {
+            "description": "Bytes shared with other resources; removing this one alone frees none of them.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/ResourceState"
+          },
+          "tags": {
+            "default": [],
+            "description": "Image references as `repository:tag`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "uniqueBytes": {
+            "description": "Bytes only this resource holds; removing it frees them. Absent when the provider could not measure.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "state",
+          "owner"
+        ],
+        "type": "object"
+      },
+      "ReclaimRule": {
+        "description": "The policy rule that makes a resource reclaimable.",
+        "enum": [
+          "dangling_image",
+          "dangling_volume",
+          "never_started",
+          "unused_container",
+          "unused_image",
+          "orphan_volume",
+          "unused_network"
         ],
         "type": "string"
       },
@@ -13499,6 +14213,101 @@
         },
         "type": "object"
       },
+      "RemovalResult": {
+        "description": "What happened to one resource in a remove.",
+        "properties": {
+          "bytesFreed": {
+            "description": "Measured bytes the removal freed; absent when the provider could not measure.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ResourceKind"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/RemoveOutcome"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "outcome"
+        ],
+        "type": "object"
+      },
+      "RemoveOutcome": {
+        "oneOf": [
+          {
+            "enum": [
+              "removed",
+              "failed"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "gone",
+            "description": "Already gone when removal ran.",
+            "type": "string"
+          },
+          {
+            "const": "refused",
+            "description": "The engine refused, typically because something now uses it.",
+            "type": "string"
+          }
+        ]
+      },
+      "RepairSpec": {
+        "description": "How to remediate a [`Finding`]. The `id` is passed back to `repair` to run it.",
+        "properties": {
+          "automatic": {
+            "description": "Safe to run automatically (no privilege, no destructive side effects). `false` = surface it but require an explicit user action (confirmation).",
+            "type": "boolean"
+          },
+          "delegate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DelegatedRepair"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When set, this repair is fulfilled by dispatching a managed-unit action on another capability (see [`DelegatedRepair`]) rather than the diagnosing provider's own `repair(id)`. `None` = the provider repairs it in-place."
+          },
+          "description": {
+            "description": "Human-readable description of what running the repair does.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Stable id for this repair, unique within its provider. Passed to `repair` to execute it (e.g. `\"alsa-headroom\"`, `\"cpu-mode\"`).",
+            "type": "string"
+          },
+          "privileged": {
+            "description": "Needs elevated privilege (admin / sudo / root) to apply.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "description",
+          "automatic",
+          "privileged"
+        ],
+        "type": "object"
+      },
       "ReplicationAudit": {
         "description": "Result of auditing a replication relationship against its declared mode. `passed` is true only when there are no findings.",
         "properties": {
@@ -13919,6 +14728,45 @@
           "layers"
         ],
         "type": "object"
+      },
+      "ResourceKind": {
+        "description": "What kind of engine resource a reclaim entry is.",
+        "enum": [
+          "container",
+          "image",
+          "volume",
+          "network",
+          "build_cache"
+        ],
+        "type": "string"
+      },
+      "ResourceState": {
+        "description": "Lifecycle state of a reclaim entry as its provider sees it.",
+        "oneOf": [
+          {
+            "enum": [
+              "running",
+              "stopped",
+              "present"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "never_started",
+            "description": "Created but never started: the provider has no start time for it.",
+            "type": "string"
+          },
+          {
+            "const": "dangling",
+            "description": "An image with no tag, or an anonymous volume.",
+            "type": "string"
+          },
+          {
+            "const": "tagged",
+            "description": "An image with at least one tag.",
+            "type": "string"
+          }
+        ]
       },
       "RestartPolicy": {
         "description": "Restart policy as declared by the runtime, normalized across docker / lxc / podman / nspawn.\n\nThe reconciler treats `UnlessStopped` and `Always` as \"desired = running\" (§2.1 source of truth). `No` and `OnFailure` are read-only signals — the reconciler will not auto-restart these.",
@@ -19135,6 +19983,34 @@
         "required": [
           "kind",
           "instance"
+        ],
+        "type": "object"
+      },
+      "UnitId": {
+        "description": "A unit's four-axis identity. `kind` is a free string — core never enumerates or branches on it; plugins do.",
+        "properties": {
+          "id": {
+            "description": "Manager-native identifier (vmid, slug, library id, …).",
+            "type": "string"
+          },
+          "kind": {
+            "description": "`vm` / `lxc` / `container` / `service` / `tv_show` / … Free string.",
+            "type": "string"
+          },
+          "manager": {
+            "description": "Who exposes it (e.g. `proxmox@cluster-a`, `docker@host-b`, `local`).",
+            "type": "string"
+          },
+          "name": {
+            "description": "Human label.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "manager",
+          "kind",
+          "id",
+          "name"
         ],
         "type": "object"
       },
@@ -32196,6 +33072,266 @@
         "x-orca-sensitive": false
       }
     },
+    "/api/v1/host.inventory": {
+      "post": {
+        "description": "Every container, image, volume, network and build cache record on this host's engines: state (including never started), age, unique and shared size, owner, what uses it, and why a provider protects it.",
+        "operationId": "hostInventory",
+        "parameters": [
+          {
+            "description": "Describe the change without applying it. Omitted or false applies the change; only `true` and `false` are accepted. Equivalent to `dryRun` in the body; the two must agree when both are given.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "description": "Which host reclaim providers to ask.",
+                "properties": {
+                  "provider": {
+                    "description": "Ask only this provider. Omit to ask every provider on this host.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "title": "ProviderArgs",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "properties": {
+                        "errors": {
+                          "items": {
+                            "$ref": "#/components/schemas/ProviderError"
+                          },
+                          "type": "array"
+                        },
+                        "inventories": {
+                          "items": {
+                            "$ref": "#/components/schemas/HostInventory"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "inventories"
+                      ],
+                      "title": "HostInventoryOutput",
+                      "type": "object"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExecutionPlan"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Tool result"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Unknown tool"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Tool execution failed"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "The call failed; `kind` sets the status"
+          }
+        },
+        "summary": "host.inventory",
+        "tags": [
+          "host"
+        ],
+        "x-codeSamples": [
+          {
+            "label": "CLI",
+            "lang": "shell",
+            "source": "orca host inventory '<args-json>'"
+          },
+          {
+            "label": "MCP",
+            "lang": "json",
+            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"host_inventory\",\n    \"arguments\": {}\n  }\n}"
+          }
+        ],
+        "x-orca-dry-run": "plan",
+        "x-orca-local-only": false,
+        "x-orca-mutates": true,
+        "x-orca-risk": "medium",
+        "x-orca-role": "admin",
+        "x-orca-second-factor": false,
+        "x-orca-sensitive": false
+      }
+    },
+    "/api/v1/host.usage": {
+      "post": {
+        "description": "Filesystem capacity and per-kind engine totals (count, active, size, reclaimable) for this host's engines.",
+        "operationId": "hostUsage",
+        "parameters": [
+          {
+            "description": "Describe the change without applying it. Omitted or false applies the change; only `true` and `false` are accepted. Equivalent to `dryRun` in the body; the two must agree when both are given.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "description": "Which host reclaim providers to ask.",
+                "properties": {
+                  "provider": {
+                    "description": "Ask only this provider. Omit to ask every provider on this host.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "title": "ProviderArgs",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "properties": {
+                        "errors": {
+                          "items": {
+                            "$ref": "#/components/schemas/ProviderError"
+                          },
+                          "type": "array"
+                        },
+                        "usage": {
+                          "items": {
+                            "$ref": "#/components/schemas/HostUsage"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "usage"
+                      ],
+                      "title": "HostUsageOutput",
+                      "type": "object"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExecutionPlan"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Tool result"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Unknown tool"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Tool execution failed"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "The call failed; `kind` sets the status"
+          }
+        },
+        "summary": "host.usage",
+        "tags": [
+          "host"
+        ],
+        "x-codeSamples": [
+          {
+            "label": "CLI",
+            "lang": "shell",
+            "source": "orca host usage '<args-json>'"
+          },
+          {
+            "label": "MCP",
+            "lang": "json",
+            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"host_usage\",\n    \"arguments\": {}\n  }\n}"
+          }
+        ],
+        "x-orca-dry-run": "plan",
+        "x-orca-local-only": false,
+        "x-orca-mutates": true,
+        "x-orca-risk": "medium",
+        "x-orca-role": "admin",
+        "x-orca-second-factor": false,
+        "x-orca-sensitive": false
+      }
+    },
     "/api/v1/identity.privilege.audit": {
       "post": {
         "description": "Report every sudo/doas grant on the host this runs on, flagging dangling targets and sole grants. Pure filesystem read: `audit` is a read-shaped verb, so it is neither gated nor a mutation. `role = \"read\"` because the grant list maps out which accounts can become root.",
@@ -41533,6 +42669,881 @@
         "x-orca-mutates": true,
         "x-orca-risk": "medium",
         "x-orca-role": "read",
+        "x-orca-second-factor": false,
+        "x-orca-sensitive": false
+      }
+    },
+    "/api/v1/reclaim.apply": {
+      "post": {
+        "description": "Apply the reclaim policy on this host. Each kind is re-inventoried and re-classified right before removal, so nothing removed was decided from a stale list; then the build cache is shrunk to its cap. Reports what was removed, what the engine refused, and the bytes measured freed. With dryRun it returns the plan and removes nothing.",
+        "operationId": "reclaimApply",
+        "parameters": [
+          {
+            "description": "Describe the change without applying it. Omitted or false applies the change; only `true` and `false` are accepted. Equivalent to `dryRun` in the body; the two must agree when both are given.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "description": "Which host reclaim providers to ask.",
+                "properties": {
+                  "provider": {
+                    "description": "Ask only this provider. Omit to ask every provider on this host.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "title": "ProviderArgs",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "properties": {
+                        "policy": {
+                          "$ref": "#/components/schemas/ReclaimPolicy"
+                        },
+                        "providers": {
+                          "items": {
+                            "$ref": "#/components/schemas/ProviderReclaim"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "policy",
+                        "providers"
+                      ],
+                      "title": "ReclaimOutput",
+                      "type": "object"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExecutionPlan"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Tool result"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Unknown tool"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Tool execution failed"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "The call failed; `kind` sets the status"
+          }
+        },
+        "summary": "reclaim.apply",
+        "tags": [
+          "reclaim"
+        ],
+        "x-codeSamples": [
+          {
+            "label": "CLI",
+            "lang": "shell",
+            "source": "orca reclaim apply '<args-json>'"
+          },
+          {
+            "label": "MCP",
+            "lang": "json",
+            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"reclaim_apply\",\n    \"arguments\": {}\n  }\n}"
+          }
+        ],
+        "x-orca-dry-run": "plan",
+        "x-orca-local-only": false,
+        "x-orca-mutates": true,
+        "x-orca-risk": "medium",
+        "x-orca-role": "admin",
+        "x-orca-second-factor": false,
+        "x-orca-sensitive": false
+      }
+    },
+    "/api/v1/reclaim.monitor": {
+      "post": {
+        "description": "Findings for this host: filesystems below the free-space thresholds and engines holding more reclaimable space than the policy allows, each with the reclaim that fixes it, plus whether and when the policy runs on its own.",
+        "operationId": "reclaimMonitor",
+        "parameters": [
+          {
+            "description": "Describe the change without applying it. Omitted or false applies the change; only `true` and `false` are accepted. Equivalent to `dryRun` in the body; the two must agree when both are given.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "description": "Which host reclaim providers to ask.",
+                "properties": {
+                  "provider": {
+                    "description": "Ask only this provider. Omit to ask every provider on this host.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "title": "ProviderArgs",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "description": "Reclaim findings for this host and its schedule.",
+                      "properties": {
+                        "findings": {
+                          "items": {
+                            "$ref": "#/components/schemas/DiagnosticFinding"
+                          },
+                          "type": "array"
+                        },
+                        "lastRunAt": {
+                          "description": "When the policy last ran on its own since the daemon started, unix seconds.",
+                          "format": "int64",
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        },
+                        "scheduleHours": {
+                          "description": "Hours between unattended runs; absent when the host has not opted in.",
+                          "format": "uint64",
+                          "minimum": 0,
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "findings"
+                      ],
+                      "title": "MonitorReport",
+                      "type": "object"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExecutionPlan"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Tool result"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Unknown tool"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Tool execution failed"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "The call failed; `kind` sets the status"
+          }
+        },
+        "summary": "reclaim.monitor",
+        "tags": [
+          "reclaim"
+        ],
+        "x-codeSamples": [
+          {
+            "label": "CLI",
+            "lang": "shell",
+            "source": "orca reclaim monitor '<args-json>'"
+          },
+          {
+            "label": "MCP",
+            "lang": "json",
+            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"reclaim_monitor\",\n    \"arguments\": {}\n  }\n}"
+          }
+        ],
+        "x-orca-dry-run": "plan",
+        "x-orca-local-only": false,
+        "x-orca-mutates": true,
+        "x-orca-risk": "medium",
+        "x-orca-role": "admin",
+        "x-orca-second-factor": false,
+        "x-orca-sensitive": false
+      }
+    },
+    "/api/v1/reclaim.plan": {
+      "post": {
+        "description": "Classify every resource on this host against the reclaim policy: what it would remove under which rule, what it keeps and why, and the bytes it expects to free. Resources a removed container frees are reconsidered when the policy is applied.",
+        "operationId": "reclaimPlan",
+        "parameters": [
+          {
+            "description": "Describe the change without applying it. Omitted or false applies the change; only `true` and `false` are accepted. Equivalent to `dryRun` in the body; the two must agree when both are given.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "description": "Which host reclaim providers to ask.",
+                "properties": {
+                  "provider": {
+                    "description": "Ask only this provider. Omit to ask every provider on this host.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "title": "ProviderArgs",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "properties": {
+                        "policy": {
+                          "$ref": "#/components/schemas/ReclaimPolicy"
+                        },
+                        "providers": {
+                          "items": {
+                            "$ref": "#/components/schemas/ProviderReclaim"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "policy",
+                        "providers"
+                      ],
+                      "title": "ReclaimOutput",
+                      "type": "object"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExecutionPlan"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Tool result"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Unknown tool"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Tool execution failed"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "The call failed; `kind` sets the status"
+          }
+        },
+        "summary": "reclaim.plan",
+        "tags": [
+          "reclaim"
+        ],
+        "x-codeSamples": [
+          {
+            "label": "CLI",
+            "lang": "shell",
+            "source": "orca reclaim plan '<args-json>'"
+          },
+          {
+            "label": "MCP",
+            "lang": "json",
+            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"reclaim_plan\",\n    \"arguments\": {}\n  }\n}"
+          }
+        ],
+        "x-orca-dry-run": "plan",
+        "x-orca-local-only": false,
+        "x-orca-mutates": true,
+        "x-orca-risk": "medium",
+        "x-orca-role": "admin",
+        "x-orca-second-factor": false,
+        "x-orca-sensitive": false
+      }
+    },
+    "/api/v1/reclaim.policy.show": {
+      "post": {
+        "description": "The reclaim policy in effect on this host: the most specific stored scope's policy, absent fields taking their defaults.",
+        "operationId": "reclaimPolicyShow",
+        "parameters": [
+          {
+            "description": "Describe the change without applying it. Omitted or false applies the change; only `true` and `false` are accepted. Equivalent to `dryRun` in the body; the two must agree when both are given.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "title": "NoArgs",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "description": "What a host reclaim may remove and when the monitor speaks up. Every absent field takes its default.",
+                      "properties": {
+                        "buildCacheKeepBytes": {
+                          "description": "Shrink the build cache to this many bytes. Default 10 GiB.",
+                          "format": "uint64",
+                          "minimum": 0,
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        },
+                        "critFreePct": {
+                          "description": "Critical when a filesystem has less than this percent free. Default 5.",
+                          "format": "uint8",
+                          "maximum": 255,
+                          "minimum": 0,
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        },
+                        "danglingImages": {
+                          "description": "Remove untagged images. Default true.",
+                          "type": [
+                            "boolean",
+                            "null"
+                          ]
+                        },
+                        "danglingVolumes": {
+                          "description": "Remove anonymous volumes nothing mounts. Default true.",
+                          "type": [
+                            "boolean",
+                            "null"
+                          ]
+                        },
+                        "keepTagsPerRepo": {
+                          "description": "Newest tagged images kept per repository regardless of age. Default 2.",
+                          "format": "uint64",
+                          "minimum": 0,
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        },
+                        "neverStartedHours": {
+                          "description": "Remove containers created but never started once this many hours old. 0 turns the rule off. Default 24.",
+                          "format": "uint64",
+                          "minimum": 0,
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        },
+                        "orphanVolumeDays": {
+                          "description": "Remove named volumes nothing owns or mounts once this many days old. 0 turns the rule off. Default 7.",
+                          "format": "uint64",
+                          "minimum": 0,
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        },
+                        "protect": {
+                          "description": "Ids, names, image references or owner names never removed.",
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "scheduleHours": {
+                          "description": "Run this policy on its own every this many hours. Absent or 0: never runs unattended.",
+                          "format": "uint64",
+                          "minimum": 0,
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        },
+                        "unusedContainerDays": {
+                          "description": "Remove stopped containers nothing owns once unused this many days. 0 turns the rule off. Default 14.",
+                          "format": "uint64",
+                          "minimum": 0,
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        },
+                        "unusedImageDays": {
+                          "description": "Remove tagged images no container uses once unused this many days, beyond the newest kept per repository. 0 turns the rule off. Default 30.",
+                          "format": "uint64",
+                          "minimum": 0,
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        },
+                        "unusedNetworks": {
+                          "description": "Remove networks nothing owns or uses. Default true.",
+                          "type": [
+                            "boolean",
+                            "null"
+                          ]
+                        },
+                        "warnFreePct": {
+                          "description": "Warn when a filesystem has less than this percent free. Default 15.",
+                          "format": "uint8",
+                          "maximum": 255,
+                          "minimum": 0,
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        },
+                        "warnReclaimableBytes": {
+                          "description": "Warn when the policy could reclaim at least this many bytes. Default 20 GiB.",
+                          "format": "uint64",
+                          "minimum": 0,
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        }
+                      },
+                      "title": "ReclaimPolicy",
+                      "type": "object"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExecutionPlan"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Tool result"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Unknown tool"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Tool execution failed"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "The call failed; `kind` sets the status"
+          }
+        },
+        "summary": "reclaim.policy.show",
+        "tags": [
+          "reclaim.policy"
+        ],
+        "x-codeSamples": [
+          {
+            "label": "CLI",
+            "lang": "shell",
+            "source": "orca reclaim policy show '<args-json>'"
+          },
+          {
+            "label": "MCP",
+            "lang": "json",
+            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"reclaim_policy_show\",\n    \"arguments\": {}\n  }\n}"
+          }
+        ],
+        "x-orca-dry-run": "plan",
+        "x-orca-local-only": false,
+        "x-orca-mutates": true,
+        "x-orca-risk": "medium",
+        "x-orca-role": "admin",
+        "x-orca-second-factor": false,
+        "x-orca-sensitive": false
+      }
+    },
+    "/api/v1/reclaim.policy.upsert": {
+      "post": {
+        "description": "Replace the reclaim policy at one scope. Setting `scheduleHours` opts this host into reclaiming on its own on that interval.",
+        "operationId": "reclaimPolicyUpsert",
+        "parameters": [
+          {
+            "description": "Describe the change without applying it. Omitted or false applies the change; only `true` and `false` are accepted. Equivalent to `dryRun` in the body; the two must agree when both are given.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "description": "What a host reclaim may remove and when the monitor speaks up. Every absent field takes its default.",
+                "properties": {
+                  "buildCacheKeepBytes": {
+                    "description": "Shrink the build cache to this many bytes. Default 10 GiB.",
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "critFreePct": {
+                    "description": "Critical when a filesystem has less than this percent free. Default 5.",
+                    "format": "uint8",
+                    "maximum": 255,
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "danglingImages": {
+                    "description": "Remove untagged images. Default true.",
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  },
+                  "danglingVolumes": {
+                    "description": "Remove anonymous volumes nothing mounts. Default true.",
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  },
+                  "keepTagsPerRepo": {
+                    "description": "Newest tagged images kept per repository regardless of age. Default 2.",
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "neverStartedHours": {
+                    "description": "Remove containers created but never started once this many hours old. 0 turns the rule off. Default 24.",
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "orphanVolumeDays": {
+                    "description": "Remove named volumes nothing owns or mounts once this many days old. 0 turns the rule off. Default 7.",
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "protect": {
+                    "description": "Ids, names, image references or owner names never removed.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "scheduleHours": {
+                    "description": "Run this policy on its own every this many hours. Absent or 0: never runs unattended.",
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "scope": {
+                    "description": "`fleet`, `class:<name>` or `member:<id>`; the most specific scope's policy applies whole. Defaults to this member.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "unusedContainerDays": {
+                    "description": "Remove stopped containers nothing owns once unused this many days. 0 turns the rule off. Default 14.",
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "unusedImageDays": {
+                    "description": "Remove tagged images no container uses once unused this many days, beyond the newest kept per repository. 0 turns the rule off. Default 30.",
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "unusedNetworks": {
+                    "description": "Remove networks nothing owns or uses. Default true.",
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  },
+                  "warnFreePct": {
+                    "description": "Warn when a filesystem has less than this percent free. Default 15.",
+                    "format": "uint8",
+                    "maximum": 255,
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "warnReclaimableBytes": {
+                    "description": "Warn when the policy could reclaim at least this many bytes. Default 20 GiB.",
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  }
+                },
+                "title": "ReclaimPolicyUpsertArgs",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "properties": {
+                        "policy": {
+                          "$ref": "#/components/schemas/ReclaimPolicy"
+                        },
+                        "scope": {
+                          "type": "string"
+                        },
+                        "warning": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "scope",
+                        "policy"
+                      ],
+                      "title": "ReclaimPolicyUpsertOutput",
+                      "type": "object"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExecutionPlan"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Tool result"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Unknown tool"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Tool execution failed"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "The call failed; `kind` sets the status"
+          }
+        },
+        "summary": "reclaim.policy.upsert",
+        "tags": [
+          "reclaim.policy"
+        ],
+        "x-codeSamples": [
+          {
+            "label": "CLI",
+            "lang": "shell",
+            "source": "orca reclaim policy upsert '<args-json>'"
+          },
+          {
+            "label": "MCP",
+            "lang": "json",
+            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"reclaim_policy_upsert\",\n    \"arguments\": {}\n  }\n}"
+          }
+        ],
+        "x-orca-dry-run": "plan",
+        "x-orca-local-only": false,
+        "x-orca-mutates": true,
+        "x-orca-risk": "medium",
+        "x-orca-role": "admin",
         "x-orca-second-factor": false,
         "x-orca-sensitive": false
       }
@@ -61439,6 +63450,9 @@
       "name": "home"
     },
     {
+      "name": "host"
+    },
+    {
       "name": "identity.privilege"
     },
     {
@@ -61503,6 +63517,12 @@
     },
     {
       "name": "quick.update"
+    },
+    {
+      "name": "reclaim"
+    },
+    {
+      "name": "reclaim.policy"
     },
     {
       "name": "release"
@@ -61743,6 +63763,12 @@
       ]
     },
     {
+      "name": "Host",
+      "tags": [
+        "host"
+      ]
+    },
+    {
       "name": "Identity",
       "tags": [
         "identity.privilege"
@@ -61822,6 +63848,13 @@
       "tags": [
         "quick",
         "quick.update"
+      ]
+    },
+    {
+      "name": "Reclaim",
+      "tags": [
+        "reclaim",
+        "reclaim.policy"
       ]
     },
     {
