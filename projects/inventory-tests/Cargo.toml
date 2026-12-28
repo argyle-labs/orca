@@ -51,7 +51,7 @@ rollout = { workspace = true }
 views = { workspace = true }
 containers = { workspace = true }
 dev = { workspace = true }
-mcp = { workspace = true }
+mcp = { workspace = true, features = ["db"] }
 plugin-toolkit = { workspace = true, features = ["tools"] }
 orca = { workspace = true }
 
