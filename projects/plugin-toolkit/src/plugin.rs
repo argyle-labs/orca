@@ -48,28 +48,13 @@ fn is_namespace_prefix(prefix: &str) -> bool {
     })
 }
 
-#[macro_export]
-macro_rules! plugin_version {
-    () => {
-        $crate::plugin::release_version(
-            option_env!("ORCA_RELEASE_VERSION"),
-            env!("CARGO_PKG_VERSION"),
-        )
-    };
-}
-
-#[must_use]
-pub fn release_version(pinned: Option<&'static str>, fallback: &'static str) -> &'static str {
-    pinned
-        .and_then(build_env::normalize_release)
-        .unwrap_or(fallback)
-}
+pub(crate) const PLUGIN_VERSION: &str = env!("ORCA_PLUGIN_RELEASE_VERSION");
 
 impl Plugin {
     pub fn named(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
-            version: "0".to_owned(),
+            version: PLUGIN_VERSION.to_owned(),
             prefixes: Vec::new(),
             defs: Vec::new(),
             dispatchers: Vec::new(),
@@ -78,12 +63,6 @@ impl Plugin {
             tool_calls: Vec::new(),
             invalid: Vec::new(),
         }
-    }
-
-    #[must_use]
-    pub fn version(mut self, version: impl Into<String>) -> Self {
-        self.version = version.into();
-        self
     }
 
     #[must_use]
@@ -1056,17 +1035,14 @@ mod tests {
     }
 
     #[test]
-    fn the_release_version_is_normalized_and_falls_back_to_the_package() {
-        assert_eq!(release_version(Some(" v1.2.3 "), "0.0.0"), "1.2.3");
-        assert_eq!(release_version(Some("1.2.3-rc.1"), "0.0.0"), "1.2.3-rc.1");
-        assert_eq!(release_version(Some("  "), "0.0.0"), "0.0.0");
-        assert_eq!(release_version(None, "0.0.0"), "0.0.0");
+    fn a_plugin_is_stamped_with_the_build_release_version() {
+        assert_eq!(Plugin::named("x").version, PLUGIN_VERSION);
+        assert_ne!(PLUGIN_VERSION, "0");
     }
 
     #[test]
     fn one_plugin_advertises_service_and_two_media_facets() {
         let spec = Plugin::named("audiobookshelf")
-            .version("1.2.3")
             .service(DemoService)
             .media(DemoMedia {
                 media_type: MediaType::Audiobooks,

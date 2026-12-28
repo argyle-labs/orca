@@ -21,7 +21,6 @@ use plugin_toolkit::plugin::Plugin;
 
 fn main() -> plugin_toolkit::anyhow::Result<()> {
     Plugin::named("docker")
-        .version(plugin_toolkit::plugin_version!())
         .tools(["docker."])
         .unit(docker::registration::unit_provider())
         .serve()

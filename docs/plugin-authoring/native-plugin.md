@@ -55,7 +55,6 @@ use docker as _;
 
 fn main() -> plugin_toolkit::anyhow::Result<()> {
     Plugin::named("docker")
-        .version(plugin_toolkit::plugin_version!())
         .tools(["docker."])
         .serve()
 }
@@ -66,7 +65,6 @@ e.g. `.service(..)`, `.secrets(..)`, `.unit(..)`, `.container_runtime(..)`:
 
 ```rust
 Plugin::named("docker")
-    .version(plugin_toolkit::plugin_version!())
     .tools(["docker."])
     .schema_json(docker::registration::schema_json())
     .container_runtime(docker::runtime_adapter::DockerAdapter::new())
