@@ -105,7 +105,7 @@ pub(crate) fn setting_offer(ctx: &ToolCtx, state: SettingState<'_>) -> Option<Al
     verb = "plan",
     role = "read",
     local_only = true,
-    execute_gated = false,
+    core_planned = false,
     data_mutation = false,
     description = "Plans changing a setting a view offered (`opens.kind = setting`): checks `value` is one of its choices, runs the setting's verb as a dry run and answers the same plan `action.plan` does, which `plan.apply` runs. Settings are declared by the server; the verb's own role checks apply. `updates.auto` proposes the change to `config/_fleet/rollout.toml` as a change request on the config repo's forge; its value changes only once that is merged with an admin-signed commit and applied."
 )]

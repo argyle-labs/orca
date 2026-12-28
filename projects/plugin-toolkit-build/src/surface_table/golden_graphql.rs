@@ -30,7 +30,7 @@ fn diff(schemas: &Path, queries: &Path, name: &str) -> (Vec<String>, BTreeSet<St
         .collect();
     for op in &table.ops {
         let mutation = table.is_write(op);
-        if mutation && (op.policy.role != ToolRole::Admin || !op.policy.execute_gated) {
+        if mutation && (op.policy.role != ToolRole::Admin || !op.policy.core_planned) {
             problems.push(format!(
                 "{}: mutation is not admin+gated: {:?}",
                 op.tool, op.policy
@@ -44,7 +44,7 @@ fn diff(schemas: &Path, queries: &Path, name: &str) -> (Vec<String>, BTreeSet<St
                 "admin"
             };
             if op.policy.role.as_str() != role
-                || op.policy.execute_gated != (mutation || !read_shaped)
+                || op.policy.core_planned != (mutation || !read_shaped)
             {
                 problems.push(format!("{}: new tool policy {:?}", op.tool, op.policy));
             }
@@ -61,7 +61,7 @@ fn diff(schemas: &Path, queries: &Path, name: &str) -> (Vec<String>, BTreeSet<St
     for (tool, old) in &existing {
         let Some(op) = table.find(tool) else { continue };
         let mut expected = old.policy;
-        expected.execute_gated |= table.is_write(op);
+        expected.core_planned |= table.is_write(op);
         if expected != op.policy {
             problems.push(format!(
                 "{tool}: policy {:?} != {:?}",

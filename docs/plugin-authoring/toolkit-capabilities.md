@@ -47,7 +47,7 @@ to stay compatible.)
 A plugin calls another tool through `tool.call` **as the user who invoked it** —
 never as itself. The target must be marked `tool_callable`, declared in the
 plugin's `tool_calls`, and allowed for that user's role. A parent invocation that
-was not execute-confirmed forces the child into `dryRun`, so a tool without
+runs under `dryRun` forces the child into `dryRun`, so a tool without
 dry-run support refuses.
 
 Every successful result is passed through `scrub::redact_result` before it

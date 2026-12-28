@@ -1968,8 +1968,8 @@ mod tests {
     }
 
     #[test]
-    fn container_update_is_execute_gated() {
-        const { assert!(<ContainerUpdate as contract::OrcaToolDef>::EXECUTE_GATED) };
+    fn container_update_is_core_planned() {
+        const { assert!(<ContainerUpdate as contract::OrcaToolDef>::CORE_PLANNED) };
     }
 
     #[tokio::test]

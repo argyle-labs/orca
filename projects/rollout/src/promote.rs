@@ -150,7 +150,7 @@ async fn targets(ctx: &contract::ToolCtx, plugins: &[String]) -> Result<Vec<Prom
     domain = "release",
     verb = "promote",
     role = "admin",
-    execute_gated = false,
+    core_planned = false,
     dry_run_aware = true,
     description = "Promote one plain version from beta to stable by clearing the prerelease flag on its orca release and on the same version of each named plugin, through the registered release host. Nothing rebuilds: stable gets the assets beta already has. Every release must be published with assets before anything changes. `dryRun` returns the plan without changing anything."
 )]

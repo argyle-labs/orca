@@ -581,7 +581,7 @@ pub struct BackupRunArgs {
     verb = "run",
     data_mutation = true,
     role = "admin",
-    execute_gated = true,
+    core_planned = true,
     description = "Run backups. `--kind` backs up that kind; `--all` fans out over every registered kind (log-and-skip on failure). All-kinds is opt-in: with neither, the run refuses and lists the kinds so the caller chooses explicitly. Each kind is written to every configured target that accepts it (this host's `backup`/`targets` config, or the built-in `local` fallback); old backups beyond the retention policy are pruned per instance, per target."
 )]
 async fn backup_run(args: BackupRunArgs, ctx: &ToolCtx) -> anyhow::Result<BackupRunOutput> {
@@ -871,7 +871,7 @@ pub enum BackupRestoreOutput {
     verb = "restore",
     data_mutation = true,
     role = "admin",
-    execute_gated = true,
+    core_planned = true,
     description = "Restore a kind/instance from a dated backup. Destructive: without `--id` or `--approve-all` it lists the available backups and restores nothing."
 )]
 async fn backup_restore(
@@ -1052,7 +1052,7 @@ pub struct BackupSyncOutput {
     verb = "sync",
     data_mutation = true,
     role = "admin",
-    execute_gated = true,
+    core_planned = true,
     local_only = true,
     description = "Sync one opted-in kind with the other hosts sharing its targets, on THIS host only. For each instance: pull the targets, restore the newest backup if another host wrote it, back up (a kind reporting nothing changed commits nothing), prune, then push the targets that changed. Restoring overwrites live state, so only kinds advertising `syncable` run, never `host`. A failing instance is reported and the rest still sync."
 )]

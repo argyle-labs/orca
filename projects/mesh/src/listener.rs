@@ -611,10 +611,10 @@ fn inbound_is_work(method: &str, params: Option<&Value>) -> bool {
 
 fn is_mutating_tool(tool: &str) -> bool {
     dispatch::tool_roles::is_data_mutation(tool)
-        || dispatch::tool_roles::plugin_execute_gated(tool)
+        || dispatch::tool_roles::plugin_core_planned(tool)
         || dispatch::tool_roles::plugin_dry_run_aware(tool)
         || dispatch::tool_roles::plugin_read_unconfirmed(tool)
-        || dispatch::execute_gated_names().contains(&tool)
+        || dispatch::core_planned_names().contains(&tool)
 }
 
 fn remote_role_gate(
@@ -4094,7 +4094,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn exec_refuses_an_any_role_plugin_tool_that_is_execute_gated() {
+    async fn exec_refuses_an_any_role_plugin_tool_that_is_core_planned() {
         install_fake_plugin();
         let tool = "listener_test_plugin.any_apply";
         dispatch::tool_roles::install_plugin_tools([(
@@ -4102,7 +4102,7 @@ mod tests {
             dispatch::tool_roles::PluginToolPolicy::from_manifest(
                 dispatch::tool_roles::ToolRole::Any,
             )
-            .execute_gated(true),
+            .core_planned(true),
         )]);
         let params = serde_json::json!({ "tool": tool, "args": {} });
         let err = handle_exec(req_with_params(MESH_EXEC_METHOD, params), "peer-a")

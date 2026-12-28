@@ -5307,7 +5307,7 @@
             "type": "array"
           },
           "runRecord": {
-            "description": "Absolute path of the run record this fan-out writes after every host. Surfaced as a field, not only as a note, because it is the ONLY way a caller recovers the outcome of an `execute` roll: the last act of the roll restarts the local daemon and severs the caller's connection (#625). `None` when no orca home was resolvable.",
+            "description": "Absolute path of the run record this fan-out writes after every host. Surfaced as a field, not only as a note, because it is the ONLY way a caller recovers the outcome of an applying roll: the last act of the roll restarts the local daemon and severs the caller's connection (#625). `None` when no orca home was resolvable.",
             "type": [
               "string",
               "null"
@@ -39109,8 +39109,20 @@
     },
     "/api/v1/plugin.create": {
       "post": {
-        "description": "Create a plugin artifact. `action=install` sideloads (`--file`) or catalog-installs (`--name`) a plugin, registering its tools live. `action=invoke` runs a loaded plugin verb by name — the static `remote_ok` core seam that makes any peer's dynamically-loaded plugin verbs reachable over the mesh: call it with `peer: <host>` and the universal peer-dispatch stanza relays it to the peer, which dispatches the named verb through its own loaded-plugin registry. Discover verb names with `plugin.detail`/`plugin.list`.",
+        "description": "Create a plugin artifact. `action=install` sideloads (`--file`) or catalog-installs (`--name`) a plugin, registering its tools live. `action=invoke` runs a loaded plugin verb by name — the static `remote_ok` core seam that makes any peer's dynamically-loaded plugin verbs reachable over the mesh: call it with `peer: <host>` and the universal peer-dispatch stanza relays it to the peer, which dispatches the named verb through its own loaded-plugin registry. Discover verb names with `plugin.detail`/`plugin.list`. `dryRun` returns an ExecutionPlan for `install` and forwards `dryRun` to the invoked verb.",
         "operationId": "pluginCreate",
+        "parameters": [
+          {
+            "description": "Describe the change without applying it. Omitted or false applies the change; only `true` and `false` are accepted. Equivalent to `dryRun` in the body; the two must agree when both are given.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -39130,11 +39142,6 @@
                   "args": {
                     "default": null,
                     "description": "`invoke`: argument object forwarded verbatim to the plugin verb. On the CLI, pass a JSON object string (`--args '{\"node\":\"node-13\"}'`)."
-                  },
-                  "execute": {
-                    "default": false,
-                    "description": "`install`: apply it. Omitted or false returns an ExecutionPlan and installs nothing. Ignored by `invoke`: the plugin verb gates itself, so pass its own opt-in inside `args`.",
-                    "type": "boolean"
                   },
                   "file": {
                     "default": null,
@@ -39276,6 +39283,7 @@
             "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"plugin_create\",\n    \"arguments\": {}\n  }\n}"
           }
         ],
+        "x-orca-dry-run": "report",
         "x-orca-local-only": false,
         "x-orca-mutates": true,
         "x-orca-risk": "medium",
@@ -40835,7 +40843,7 @@
     },
     "/api/v1/plugin.update": {
       "post": {
-        "description": "Update ONE installed plugin to the newest release (or a pinned `--version`). DRY RUN by default — resolves installed→target and reports whether an update is available without touching disk; pass `--execute` to install. Peer-dispatchable: call with `peer: <host>` to update the plugin on that host. The install path is the same catalog-fetch `plugin.install` uses.",
+        "description": "Update ONE installed plugin to the newest release (or a pinned `--version`). Installs by default; `dryRun` resolves installed→target and reports whether an update is available without touching disk. Peer-dispatchable: call with `peer: <host>` to update the plugin on that host. The install path is the same catalog-fetch `plugin.install` uses.",
         "operationId": "pluginUpdate",
         "parameters": [
           {
@@ -40855,11 +40863,6 @@
               "schema": {
                 "additionalProperties": false,
                 "properties": {
-                  "execute": {
-                    "default": false,
-                    "description": "Actually install the resolved target version. DRY RUN by default: a bare `orca plugin update <name>` resolves installed→newest and reports whether an update is available WITHOUT installing. Pass `--execute` to apply.",
-                    "type": "boolean"
-                  },
                   "expectedDigests": {
                     "default": [],
                     "description": "The sha256 digests `version` was verified with on the rollout controller. When set, the downloaded plugin must match one of them.",
@@ -40948,7 +40951,7 @@
                       "type": "string"
                     },
                     "targetVersion": {
-                      "description": "The version an `--execute` would move to (newest, or the pinned tag). Empty when the plugin has no catalog release source.",
+                      "description": "The version an update would move to (newest, or the pinned tag). Empty when the plugin has no catalog release source.",
                       "type": "string"
                     },
                     "updateAvailable": {
@@ -59839,9 +59842,9 @@
                       "null"
                     ]
                   },
-                  "execute": {
+                  "dry_run_leg": {
                     "default": false,
-                    "description": "Leg-level apply signal. A direct call (`self_only` unset) applies by default and ignores this; a `self_only` leg applies only when this (or `version`) is set, because every controller, old or new, spells it explicitly on its legs and an old controller's probes send `false` without a wire `dryRun`. `dryRun` still overrides it.",
+                    "description": "Set by a controller that previews its legs with `dryRun`. A direct call (`self_only` unset) applies unless `dryRun`; a `self_only` leg applies only when this (or `version`) is set and `dryRun` is not, so a bare `self_only` probe never applies.",
                     "type": "boolean"
                   },
                   "expected_digests": {

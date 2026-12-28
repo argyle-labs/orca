@@ -226,7 +226,7 @@ async fn inputs(ctx: &ToolCtx) -> anyhow::Result<(Vec<ServiceInstanceView>, Vec<
     domain = "route",
     verb = "overview",
     role = "admin",
-    execute_gated = false,
+    core_planned = false,
     data_mutation = false,
     tool_calls = ["service.instance.list", "system.list"],
     description = "Every entity with routes and its default address, routes counted by kind, and the realizers registered for each kind."
@@ -246,7 +246,7 @@ async fn route_overview_verb(_args: NoArgs, ctx: &ToolCtx) -> anyhow::Result<Rou
     domain = "route",
     verb = "view",
     role = "admin",
-    execute_gated = false,
+    core_planned = false,
     data_mutation = false,
     tool_calls = ["service.instance.list", "system.list"],
     description = "One entity's routes, each with the realizers that can publish it."

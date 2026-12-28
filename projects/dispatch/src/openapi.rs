@@ -206,7 +206,7 @@ enum DryRun {
 
 impl DryRun {
     fn of_tool(tool: &dyn tool_registry::ErasedTool) -> Self {
-        if tool.execute_gated() {
+        if tool.core_planned() {
             Self::Plans
         } else if tool.dry_run_aware() {
             Self::Reports

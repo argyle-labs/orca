@@ -49,8 +49,8 @@ pub fn admissible(tool: &str, steps: &ManualSteps) -> bool {
 
 fn read_only(tool: &str) -> bool {
     !dispatch::tool_roles::is_data_mutation(tool)
-        && !dispatch::tool_roles::plugin_execute_gated(tool)
-        && !dispatch::execute_gated_names().contains(&tool)
+        && !dispatch::tool_roles::plugin_core_planned(tool)
+        && !dispatch::core_planned_names().contains(&tool)
 }
 
 fn raise(
@@ -468,11 +468,7 @@ async fn run_completion(
         .cloned()
         .unwrap_or_default();
     if let Some(check) = &completion.check {
-        let mut args = check.args.0.clone();
-        if let Some(obj) = args.as_object_mut() {
-            obj.remove(contract::plan::EXECUTE_FIELD);
-        }
-        dispatch::dispatch(&check.tool, args, ctx)
+        dispatch::dispatch(&check.tool, check.args.0.clone(), ctx)
             .await
             .map_err(|e| e.context("check"))?;
     }
@@ -638,7 +634,7 @@ mod tests {
                 }),
                 retry: Some(FollowUpCall {
                     tool: retry_tool.into(),
-                    args: json!({ "endpoint": "node-14", "node": "node-14", "execute": true, "body": { "vmid": 9 } }).into(),
+                    args: json!({ "endpoint": "node-14", "node": "node-14", "body": { "vmid": 9 } }).into(),
                 }),
             })
     }
@@ -702,7 +698,13 @@ mod tests {
         let args = retry_args(&steps(), &values).unwrap();
         assert_eq!(args["body"]["password"], "pw");
         assert_eq!(args["node"], "node-14");
-        for arg in ["node", "endpoint", "body.vmid", "execute", "body.node"] {
+        for arg in [
+            "node",
+            "endpoint",
+            "body.vmid",
+            "applyConfirmed",
+            "body.node",
+        ] {
             let s = steps_with(vec![input("v", false, Some(arg))], CREATE, None);
             let e = retry_args(&s, &map(&[("v", "x")])).unwrap_err();
             assert!(e.to_string().contains("may not set"), "{arg}: {e}");
@@ -805,7 +807,7 @@ mod tests {
             dispatch::tool_roles::PluginToolPolicy::from_manifest(
                 dispatch::tool_roles::ToolRole::Admin,
             )
-            .execute_gated(true)
+            .core_planned(true)
             .data_mutation(true),
         )]);
         assert!(!admissible(

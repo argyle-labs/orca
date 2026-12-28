@@ -239,7 +239,7 @@ pub struct GuestPackagesOutput {
     domain = "guest",
     verb = "read_packages",
     role = "admin",
-    execute_gated = false,
+    core_planned = false,
     tool_callable = true,
     description = "Read a guest's OS release and installed-package databases through a fixed command set."
 )]
@@ -410,7 +410,7 @@ mod tests {
 
     fn plugin_parent(role: &str, execute: bool) -> spec::surfaces::Invocation {
         let args = if execute {
-            json!({ "execute": true })
+            json!({ "applyConfirmed": true })
         } else {
             json!({})
         };

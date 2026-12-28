@@ -464,7 +464,7 @@ pub struct LoginOutput {
     verb = "login",
     role = "any",
     cli = manual,
-    execute_gated = false,
+    core_planned = false,
     description = "Authenticate the operator on THIS host and persist a CLI session at `$ORCA_HOME/session` (mode 0600). Replaces the legacy `first_admin` ambient-identity fallback on CLI + MCP-stdio. Omitting `username`/`password` is reserved for the CLI's browser flow; the daemon body refuses missing creds so an unauth'd REST caller can't trip the side effect.",
 )]
 fn auth_login(
@@ -682,7 +682,7 @@ pub struct LogoutOutput {
     id = "21d8cb08-6e45-7525-929b-176fce4d23bc",
     domain = "auth",
     verb = "logout",
-    execute_gated = false,
+    core_planned = false,
     data_mutation = false,
     description = "Revoke the on-disk CLI session and remove `$ORCA_HOME/session`. Idempotent — `revoked=false` means there was no active session to clear."
 )]

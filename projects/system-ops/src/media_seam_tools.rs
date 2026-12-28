@@ -548,7 +548,7 @@ pub struct MediaWantedSearchArgs {
     domain = "media.wanted",
     verb = "search",
     role = "admin",
-    execute_gated = true,
+    core_planned = true,
     description = "Run a search for wanted items on every acquirer of the media type (or `--backend` only): the listed items, or everything wanted."
 )]
 async fn media_wanted_search(

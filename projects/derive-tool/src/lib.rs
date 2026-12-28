@@ -63,7 +63,7 @@ struct ToolAttr {
     remote: RemotePolicy,
     refresh_runtime: bool,
     data_mutation: Option<bool>,
-    execute_gated: Option<bool>,
+    core_planned: Option<bool>,
     dry_run: DryRunPolicy,
     reaches: Vec<LitStr>,
     tool_calls: Vec<LitStr>,
@@ -85,7 +85,7 @@ struct ToolAttrBuilder {
     remote: RemotePolicy,
     refresh_runtime: bool,
     data_mutation: Option<bool>,
-    execute_gated: Option<bool>,
+    core_planned: Option<bool>,
     dry_run: DryRunPolicy,
     reaches: Vec<LitStr>,
     tool_calls: Vec<LitStr>,
@@ -118,7 +118,7 @@ impl ToolAttrBuilder {
             }
             "refresh_runtime" => self.refresh_runtime = lit_bool(value, "refresh_runtime")?,
             "data_mutation" => self.data_mutation = Some(lit_bool(value, "data_mutation")?),
-            "execute_gated" => self.execute_gated = Some(lit_bool(value, "execute_gated")?),
+            "core_planned" => self.core_planned = Some(lit_bool(value, "core_planned")?),
             "dry_run_aware" => self.dry_run.aware = lit_bool(value, "dry_run_aware")?,
             "dry_run_neutralize" => self.dry_run.neutralize = Some(parse_path(value)?),
             "reaches" => push_reaches(&mut self.reaches, value)?,
@@ -184,7 +184,7 @@ impl ToolAttrBuilder {
             remote: self.remote,
             refresh_runtime: self.refresh_runtime,
             data_mutation: self.data_mutation,
-            execute_gated: self.execute_gated,
+            core_planned: self.core_planned,
             dry_run: self.dry_run,
             reaches: self.reaches,
             tool_calls: self.tool_calls,
@@ -401,7 +401,7 @@ struct ToolFn {
 struct ToolFacts {
     tool_name: String,
     read_shaped: bool,
-    execute_gated: bool,
+    core_planned: bool,
 }
 
 struct ArgsBinding {
@@ -485,7 +485,7 @@ fn expand(attr: &ToolAttr, item: &ItemFn) -> syn::Result<TokenStream2> {
     let facts = ToolFacts {
         tool_name: format!("{}.{}", attr.domain.value(), attr.verb.value()),
         read_shaped,
-        execute_gated: attr.execute_gated.unwrap_or(!read_shaped),
+        core_planned: attr.core_planned.unwrap_or(!read_shaped),
     };
     let binding = args_binding(&tool.args_pat, &tool.args_ty);
     let crate_path = &attr.crate_path;
@@ -557,7 +557,7 @@ fn tool_def_impl(attr: &ToolAttr, tool: &ToolFn, facts: &ToolFacts) -> TokenStre
         ..
     } = tool;
     let tool_name = &facts.tool_name;
-    let execute_gated = facts.execute_gated;
+    let core_planned = facts.core_planned;
     let description = &attr.description;
     let id = &attr.id;
     let remote_ok = attr.remote.ok;
@@ -602,7 +602,7 @@ fn tool_def_impl(attr: &ToolAttr, tool: &ToolFn, facts: &ToolFacts) -> TokenStre
             const REMOTE_OK: bool = #remote_ok;
             const LOCAL_ONLY: bool = !#remote_ok;
             const DATA_MUTATION: bool = #data_mutation;
-            const EXECUTE_GATED: bool = #execute_gated;
+            const CORE_PLANNED: bool = #core_planned;
             const RISK: #crate_path::contract::Risk = #crate_path::contract::Risk::#risk_variant;
             const DRY_RUN_AWARE: bool = #dry_run_aware;
             const REACHES: &'static [&'static str] = &[#(#reaches),*];
@@ -684,9 +684,9 @@ fn refresh_runtime_stanza(attr: &ToolAttr) -> TokenStream2 {
 fn forward_dry_run_stanzas(
     attr: &ToolAttr,
     zst_ident: &Ident,
-    execute_gated: bool,
+    core_planned: bool,
 ) -> (TokenStream2, TokenStream2) {
-    if !execute_gated && !attr.dry_run.aware {
+    if !core_planned && !attr.dry_run.aware {
         return (quote! {}, quote! {});
     }
     let crate_path = &attr.crate_path;
@@ -696,22 +696,12 @@ fn forward_dry_run_stanzas(
             <#zst_ident as #crate_path::contract::OrcaToolDef>::neutralize_for_dry_run(&mut __fwd_args);
         }
     };
-    let field = if execute_gated {
-        quote! { if #ctx.dry_run() { #crate_path::contract::plan::DRY_RUN_FIELD } else { #crate_path::contract::plan::EXECUTE_FIELD } }
-    } else {
-        quote! { #crate_path::contract::plan::DRY_RUN_FIELD }
-    };
-    let guard = if execute_gated {
-        quote! {}
-    } else {
-        quote! { #ctx.dry_run() && }
-    };
     let flag = quote! {
         let mut __args_value = __args_value;
-        if #guard let ::core::option::Option::Some(__obj) = __args_value.as_object_mut()
+        if #ctx.dry_run() && let ::core::option::Option::Some(__obj) = __args_value.as_object_mut()
         {
             __obj.insert(
-                ::std::string::ToString::to_string(#field),
+                ::std::string::ToString::to_string(#crate_path::contract::plan::DRY_RUN_FIELD),
                 #crate_path::serde_json::Value::Bool(true),
             );
         }
@@ -733,7 +723,7 @@ fn peer_dispatch_stanza(
     let tool_name = &facts.tool_name;
     let output_ty = &tool.output_ty;
     let (forward_dry_run, forward_flag) =
-        forward_dry_run_stanzas(attr, &tool.zst_ident, facts.execute_gated);
+        forward_dry_run_stanzas(attr, &tool.zst_ident, facts.core_planned);
     let fwd_args_mutability = if forward_dry_run.is_empty() {
         quote! {}
     } else {
@@ -1239,7 +1229,7 @@ mod tests {
     fn a_write_shaped_verb_is_gated_and_admin_but_not_a_data_mutation() {
         let attr = parse_attr(quote!(description = "d", domain = "h", verb = "delete")).unwrap();
         let out = expand(&attr, &ok_fn()).unwrap().to_string();
-        assert!(out.contains("EXECUTE_GATED : bool = true"), "got: {out}");
+        assert!(out.contains("CORE_PLANNED : bool = true"), "got: {out}");
         assert!(out.contains("DATA_MUTATION : bool = false"), "got: {out}");
         assert!(
             out.contains("REQUIRED_ROLE : & 'static str = \"admin\""),
@@ -1411,7 +1401,7 @@ mod tests {
             let attr = parse_attr(quote!(description = "d", domain = "h", verb = #verb)).unwrap();
             let out = expand(&attr, &ok_fn()).unwrap().to_string();
             assert!(
-                out.contains("EXECUTE_GATED : bool = false"),
+                out.contains("CORE_PLANNED : bool = false"),
                 "verb={verb} must not gate a read: {out}"
             );
             assert!(
@@ -1440,7 +1430,7 @@ mod tests {
             out.contains("REQUIRED_ROLE : & 'static str = \"admin\""),
             "got: {out}"
         );
-        assert!(out.contains("EXECUTE_GATED : bool = true"), "got: {out}");
+        assert!(out.contains("CORE_PLANNED : bool = true"), "got: {out}");
     }
 
     #[test]
@@ -1500,11 +1490,11 @@ mod tests {
             description = "d",
             domain = "h",
             verb = "login",
-            execute_gated = false
+            core_planned = false
         ))
         .unwrap();
         let out = expand(&attr, &ok_fn()).unwrap().to_string();
-        assert!(out.contains("EXECUTE_GATED : bool = false"), "got: {out}");
+        assert!(out.contains("CORE_PLANNED : bool = false"), "got: {out}");
     }
 
     #[test]
@@ -1518,7 +1508,7 @@ mod tests {
         .unwrap();
         let out = expand(&attr, &ok_fn()).unwrap().to_string();
         assert!(out.contains("DATA_MUTATION : bool = false"), "got: {out}");
-        assert!(out.contains("EXECUTE_GATED : bool = true"), "got: {out}");
+        assert!(out.contains("CORE_PLANNED : bool = true"), "got: {out}");
     }
 
     #[test]

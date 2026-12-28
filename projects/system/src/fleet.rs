@@ -79,7 +79,7 @@ pub struct FleetUpdateOutput {
     pub errors: Vec<String>,
     #[orca(
         skip_if_none,
-        description = "Absolute path of the run record this fan-out writes after every host. Surfaced as a field, not only as a note, because it is the ONLY way a caller recovers the outcome of an `execute` roll: the last act of the roll restarts the local daemon and severs the caller's connection (#625). `None` when no orca home was resolvable."
+        description = "Absolute path of the run record this fan-out writes after every host. Surfaced as a field, not only as a note, because it is the ONLY way a caller recovers the outcome of an applying roll: the last act of the roll restarts the local daemon and severs the caller's connection (#625). `None` when no orca home was resolvable."
     )]
     pub run_record: Option<String>,
 }

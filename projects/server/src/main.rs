@@ -1598,7 +1598,7 @@ mod tests {
             verb: verb.into(),
             description: format!("{domain} {verb}"),
             input_schema: serde_json::json!({}),
-            execute_gated: false,
+            core_planned: false,
         }
     }
 

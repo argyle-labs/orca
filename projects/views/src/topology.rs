@@ -451,7 +451,7 @@ async fn topology(ctx: &ToolCtx) -> anyhow::Result<MeshTopologyOutput> {
     domain = "topology",
     verb = "view",
     role = "admin",
-    execute_gated = false,
+    core_planned = false,
     data_mutation = false,
     tool_calls = ["system.topology"],
     description = "The fleet as one tree: clusters, systems and what each runs, filtered to any system, with what needs attention in the part shown."
@@ -465,7 +465,7 @@ async fn topology_view_verb(args: FilterArgs, ctx: &ToolCtx) -> anyhow::Result<T
     domain = "topology",
     verb = "node",
     role = "admin",
-    execute_gated = false,
+    core_planned = false,
     data_mutation = false,
     tool_calls = ["system.topology"],
     description = "One system or workload in the topology: its details and where to go from it."
@@ -480,7 +480,7 @@ async fn topology_node_verb(args: NodeArgs, ctx: &ToolCtx) -> anyhow::Result<Sea
     domain = "workload",
     verb = "overview",
     role = "admin",
-    execute_gated = false,
+    core_planned = false,
     data_mutation = false,
     tool_calls = ["system.topology"],
     description = "Every VM, LXC, container and stack the fleet reports, grouped by the system that runs it, with counts by state and provider."
@@ -494,7 +494,7 @@ async fn workload_overview_verb(args: ScopeArgs, ctx: &ToolCtx) -> anyhow::Resul
     domain = "workload",
     verb = "view",
     role = "admin",
-    execute_gated = false,
+    core_planned = false,
     data_mutation = false,
     tool_calls = ["system.topology"],
     description = "One workload: where it runs, as what, from which image, and its state."

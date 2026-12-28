@@ -462,7 +462,7 @@ pub async fn replication_audit_for_path(
     domain = "storage.replication",
     verb = "audit",
     role = "admin",
-    execute_gated = false,
+    core_planned = false,
     data_mutation = false,
     description = "Audit one replication relationship against its declared mode. `bidirectional` passes only when every member is `send_receive`, shared with every member, connected, idle, has its folder path and reports 0 errors; `one_way` expects the source `send_only` and every other member `receive_only`. Returns every failed check. The failover gate uses this audit."
 )]
@@ -478,7 +478,7 @@ async fn storage_replication_audit(
     domain = "storage.replication",
     verb = "reconcile",
     role = "admin",
-    execute_gated = false,
+    core_planned = false,
     dry_run_aware = true,
     description = "Put the provider in the relationship's declared mode: set each member's mode, share the folder with every member and connect them. `dryRun` returns the audit findings reconcile would fix without changing anything."
 )]
@@ -552,7 +552,7 @@ pub struct StorageReplicationChangeOutput {
     domain = "storage.replication",
     verb = "repair",
     role = "admin",
-    execute_gated = false,
+    core_planned = false,
     dry_run_aware = true,
     description = "Apply one repair to a replicated folder on every member: `rescan`, `clear_errors` (retry and clear pull errors) or `recreate_path` (create a missing folder path). Returns the change and the audit afterwards. `dryRun` returns the current audit without changing anything."
 )]
@@ -1107,7 +1107,7 @@ const fn neutralize_repair_permissions(args: &mut StorageShareRepairPermsArgs) {
     domain = "storage.share",
     verb = "repair-permissions",
     data_mutation = true,
-    execute_gated = false,
+    core_planned = false,
     dry_run_aware = true,
     dry_run_neutralize = neutralize_repair_permissions,
     description = "Repair a share's permissions. Without `--apply` it detects mode and ownership drift against sibling shares and changes nothing; with `--apply` it writes the confirmed mode/owner onto the path.",
@@ -1408,7 +1408,7 @@ async fn current_export(
     domain = "storage.export",
     verb = "update",
     role = "admin",
-    execute_gated = false,
+    core_planned = false,
     dry_run_aware = true,
     description = "Create or replace the export at `path` on `provider`. Clients must be IP addresses or CIDRs no wider than /24 (v4) or /64 (v6) unless `allowUnsafe`; options come from an allowlist. `dryRun` returns the before/after without writing."
 )]
@@ -1459,7 +1459,7 @@ async fn storage_export_update(
     domain = "storage.export",
     verb = "delete",
     role = "admin",
-    execute_gated = false,
+    core_planned = false,
     dry_run_aware = true,
     description = "Withdraw the export at `path` on `provider`; the data is left untouched. `dryRun` returns the before/after without writing."
 )]

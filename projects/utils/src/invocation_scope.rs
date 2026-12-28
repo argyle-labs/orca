@@ -22,7 +22,7 @@ pub struct CoreVerb {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VerbGate {
-    ExecuteGated,
+    CorePlanned,
     DryRun,
     Local,
     SecondFactor,
@@ -31,7 +31,7 @@ pub enum VerbGate {
 impl VerbGate {
     const fn bit(self) -> u8 {
         match self {
-            Self::ExecuteGated => 1,
+            Self::CorePlanned => 1,
             Self::DryRun => 1 << 1,
             Self::Local => 1 << 2,
             Self::SecondFactor => 1 << 3,
@@ -59,8 +59,8 @@ impl VerbGates {
     }
 
     #[must_use]
-    pub const fn execute_gated(self, on: bool) -> Self {
-        self.with(VerbGate::ExecuteGated, on)
+    pub const fn core_planned(self, on: bool) -> Self {
+        self.with(VerbGate::CorePlanned, on)
     }
 
     #[must_use]
@@ -181,8 +181,8 @@ impl CoreVerb {
     }
 
     #[must_use]
-    pub const fn execute_gated(&self) -> bool {
-        self.gates.has(VerbGate::ExecuteGated)
+    pub const fn core_planned(&self) -> bool {
+        self.gates.has(VerbGate::CorePlanned)
     }
 
     #[must_use]
@@ -334,7 +334,7 @@ mod tests {
                 can_mutate: true,
             },
             "admin",
-            VerbGates::NONE.execute_gated(true),
+            VerbGates::NONE.core_planned(true),
         )
     }
 
@@ -367,7 +367,7 @@ mod tests {
         let v = core.verb(
             verb().caller().clone(),
             "admin",
-            VerbGates::NONE.execute_gated(true),
+            VerbGates::NONE.core_planned(true),
         );
         let call = core.scope(v, async { capture("unit", "a") }).await;
         assert!(call.unwrap().verb().is_some());

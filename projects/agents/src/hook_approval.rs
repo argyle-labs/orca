@@ -139,7 +139,7 @@ pub fn list_hooks(
     domain = "agent_hook",
     verb = "approve",
     role = "admin",
-    execute_gated = true,
+    core_planned = true,
     description = "Approve a plugin hook so it is materialized into Claude settings. Must name a currently registered `(origin, hash)` pair."
 )]
 fn approve_hook(

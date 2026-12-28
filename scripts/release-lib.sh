@@ -216,7 +216,7 @@ build_os_packages() {
     fi
     log "package ${fmt}/${arch} (binary: orca-${triple})"
     marker="$(mktemp)"
-    out="$("$runner" system build --execute \
+    out="$("$runner" system build \
       --format "$fmt" \
       --binary "$bin" \
       --arch "$arch" \

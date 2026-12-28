@@ -429,8 +429,17 @@ fn plugin_finding(x: &PluginListRow) -> Option<Concern> {
             "How to load it again",
             "A plugin that fails to load serves none of its tools until it loads again.",
             &[
-                ("Read why", "Open this system's log and find the plugin's load error."),
-                ("Reinstall it", &format!("Run `orca plugin update --name {} --execute` to reinstall the newest release.", x.name)),
+                (
+                    "Read why",
+                    "Open this system's log and find the plugin's load error.",
+                ),
+                (
+                    "Reinstall it",
+                    &format!(
+                        "Run `orca plugin update --name {}` to reinstall the newest release.",
+                        x.name
+                    ),
+                ),
             ],
         ),
     })
@@ -769,7 +778,7 @@ struct AllRollouts {
     scope: &'static str,
 }
 
-#[orca_tool(id = "019b5810-4055-7bf2-94db-5ee457bb93c5", domain = "backup", verb = "overview", role = "admin", execute_gated = false, data_mutation = false, tool_calls = ["backup.list"], description = "Every recorded backup across the fleet, counted by checksum and kind, with any system that did not answer and any backup that cannot be verified as attention.")]
+#[orca_tool(id = "019b5810-4055-7bf2-94db-5ee457bb93c5", domain = "backup", verb = "overview", role = "admin", core_planned = false, data_mutation = false, tool_calls = ["backup.list"], description = "Every recorded backup across the fleet, counted by checksum and kind, with any system that did not answer and any backup that cannot be verified as attention.")]
 async fn backup_overview_verb(_args: NoArgs, ctx: &ToolCtx) -> anyhow::Result<SeamPage> {
     let (records, last_page) =
         fetch_pages::<_, backup::backup::tools::BackupListOutput>("backup.list", &NoFilter {}, ctx)
@@ -777,7 +786,7 @@ async fn backup_overview_verb(_args: NoArgs, ctx: &ToolCtx) -> anyhow::Result<Se
     Ok(backups(&records, &last_page.system_errors, ctx))
 }
 
-#[orca_tool(id = "019b57ab-72a5-7d0d-8b71-28135eda9052", domain = "account", verb = "overview", role = "admin", execute_gated = false, data_mutation = false, tool_calls = ["account.list"], description = "Every account orca manages, counted by kind and app, with its roles.")]
+#[orca_tool(id = "019b57ab-72a5-7d0d-8b71-28135eda9052", domain = "account", verb = "overview", role = "admin", core_planned = false, data_mutation = false, tool_calls = ["account.list"], description = "Every account orca manages, counted by kind and app, with its roles.")]
 async fn account_overview_verb(_args: NoArgs, ctx: &ToolCtx) -> anyhow::Result<SeamPage> {
     Ok(accounts(
         &fetch_all::<_, auth::accounts::AccountListOutput>("account.list", &NoFilter {}, ctx)
@@ -785,7 +794,7 @@ async fn account_overview_verb(_args: NoArgs, ctx: &ToolCtx) -> anyhow::Result<S
     ))
 }
 
-#[orca_tool(id = "019b5804-8c4a-7f50-9d94-83345fa5806f", domain = "media", verb = "overview", role = "read", execute_gated = false, data_mutation = false, tool_calls = ["media.list"], description = "Which app serves or fetches each kind of media, counted by media type.")]
+#[orca_tool(id = "019b5804-8c4a-7f50-9d94-83345fa5806f", domain = "media", verb = "overview", role = "read", core_planned = false, data_mutation = false, tool_calls = ["media.list"], description = "Which app serves or fetches each kind of media, counted by media type.")]
 async fn media_overview_verb(_args: NoArgs, ctx: &ToolCtx) -> anyhow::Result<SeamPage> {
     Ok(media_apps(
         &fetch_all::<_, system_ops::media_tools::MediaListOutput>("media.list", &NoFilter {}, ctx)
@@ -793,7 +802,7 @@ async fn media_overview_verb(_args: NoArgs, ctx: &ToolCtx) -> anyhow::Result<Sea
     ))
 }
 
-#[orca_tool(id = "019b5805-13d3-7a4c-8df5-32f450c6bace", domain = "notify", verb = "overview", role = "admin", execute_gated = false, data_mutation = false, tool_calls = ["notify.list"], description = "What orca has raised, counted by severity, with active warnings and errors as attention.")]
+#[orca_tool(id = "019b5805-13d3-7a4c-8df5-32f450c6bace", domain = "notify", verb = "overview", role = "admin", core_planned = false, data_mutation = false, tool_calls = ["notify.list"], description = "What orca has raised, counted by severity, with active warnings and errors as attention.")]
 async fn notify_overview_verb(_args: NoArgs, ctx: &ToolCtx) -> anyhow::Result<SeamPage> {
     Ok(notifications(
         &fetch_all::<_, system_ops::notify_tools::NotifyListOutput>(
@@ -806,7 +815,7 @@ async fn notify_overview_verb(_args: NoArgs, ctx: &ToolCtx) -> anyhow::Result<Se
     ))
 }
 
-#[orca_tool(id = "019b579b-9535-75b7-a5a8-8a4550798bf0", domain = "secret", verb = "overview", role = "admin", execute_gated = false, data_mutation = false, tool_calls = ["secrets.list"], description = "Secret references counted by the store that keeps each; values never leave the store.")]
+#[orca_tool(id = "019b579b-9535-75b7-a5a8-8a4550798bf0", domain = "secret", verb = "overview", role = "admin", core_planned = false, data_mutation = false, tool_calls = ["secrets.list"], description = "Secret references counted by the store that keeps each; values never leave the store.")]
 async fn secret_overview_verb(_args: NoArgs, ctx: &ToolCtx) -> anyhow::Result<SeamPage> {
     Ok(secrets(
         &fetch_all::<_, auth::secrets::SecretListReport>("secrets.list", &NoFilter {}, ctx).await?,
@@ -822,19 +831,19 @@ pub(crate) async fn plugin_rows(ctx: &ToolCtx) -> anyhow::Result<Vec<PluginListR
     .await
 }
 
-#[orca_tool(id = "019b5794-f21a-7daa-8e7d-6fec5c4e99f7", domain = "plugin", verb = "overview", role = "admin", execute_gated = false, data_mutation = false, tool_calls = ["plugin.list"], description = "Installed and available plugins, counted by state, with any that did not load as attention.")]
+#[orca_tool(id = "019b5794-f21a-7daa-8e7d-6fec5c4e99f7", domain = "plugin", verb = "overview", role = "admin", core_planned = false, data_mutation = false, tool_calls = ["plugin.list"], description = "Installed and available plugins, counted by state, with any that did not load as attention.")]
 async fn plugin_overview_verb(_args: NoArgs, ctx: &ToolCtx) -> anyhow::Result<SeamPage> {
     Ok(plugins(&plugin_rows(ctx).await?, ctx))
 }
 
-#[orca_tool(id = "019b57a5-32e1-7349-b84d-a82d58c99404", domain = "plugin", verb = "view", role = "admin", execute_gated = false, data_mutation = false, tool_calls = ["plugin.list"], description = "One plugin: version, state and tool count, with what to do when it did not load.")]
+#[orca_tool(id = "019b57a5-32e1-7349-b84d-a82d58c99404", domain = "plugin", verb = "view", role = "admin", core_planned = false, data_mutation = false, tool_calls = ["plugin.list"], description = "One plugin: version, state and tool count, with what to do when it did not load.")]
 async fn plugin_view_verb(args: PluginNameArgs, ctx: &ToolCtx) -> anyhow::Result<SeamPage> {
     plugin(&plugin_rows(ctx).await?, &args.name, ctx).ok_or_else(|| {
         contract::OrcaError::not_found("This plugin is not installed or available").into()
     })
 }
 
-#[orca_tool(id = "019b57a9-c6a2-703f-a2f7-de175bd4a362", domain = "change", verb = "overview", role = "admin", execute_gated = false, data_mutation = false, tool_calls = ["config.source.status"], description = "The config repo this system follows, what it applied, and any commit held for approval.")]
+#[orca_tool(id = "019b57a9-c6a2-703f-a2f7-de175bd4a362", domain = "change", verb = "overview", role = "admin", core_planned = false, data_mutation = false, tool_calls = ["config.source.status"], description = "The config repo this system follows, what it applied, and any commit held for approval.")]
 async fn change_overview_verb(_args: NoArgs, ctx: &ToolCtx) -> anyhow::Result<SeamPage> {
     Ok(changes(
         &fetch("config.source.status", &NoFilter {}, ctx).await?,
@@ -842,7 +851,7 @@ async fn change_overview_verb(_args: NoArgs, ctx: &ToolCtx) -> anyhow::Result<Se
     ))
 }
 
-#[orca_tool(id = "019b57ff-5a26-7f37-bf27-b3fe56b0aac2", domain = "rollout", verb = "overview", role = "admin", execute_gated = false, data_mutation = false, tool_calls = ["rollout.list"], description = "Every rollout plan and watched release, counted by state, with halted rollouts as attention.")]
+#[orca_tool(id = "019b57ff-5a26-7f37-bf27-b3fe56b0aac2", domain = "rollout", verb = "overview", role = "admin", core_planned = false, data_mutation = false, tool_calls = ["rollout.list"], description = "Every rollout plan and watched release, counted by state, with halted rollouts as attention.")]
 async fn rollout_overview_verb(_args: NoArgs, ctx: &ToolCtx) -> anyhow::Result<SeamPage> {
     Ok(rollouts(
         &fetch("rollout.list", &AllRollouts { scope: "all" }, ctx).await?,
@@ -855,7 +864,7 @@ async fn rollout_overview_verb(_args: NoArgs, ctx: &ToolCtx) -> anyhow::Result<S
     domain = "acquire",
     verb = "overview",
     role = "read",
-    execute_gated = false,
+    core_planned = false,
     data_mutation = false,
     description = "The download queue, wanted items and download clients. Not built yet: the acquire and download seams do not exist."
 )]

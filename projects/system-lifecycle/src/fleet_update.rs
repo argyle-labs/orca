@@ -299,6 +299,14 @@ pub async fn health_gate(
 
 const ASLEEP_SKIPPED: &str = "asleep, skipped";
 
+fn leg_ctx(ctx: &contract::ToolCtx, execute: bool) -> contract::ToolCtx {
+    let mut leg = ctx.clone();
+    if !execute {
+        leg.set_dry_run(true);
+    }
+    leg
+}
+
 async fn run_system(t: &Target, execute: bool, ctx: &contract::ToolCtx) -> FleetSystemResult {
     let mut row = FleetSystemResult {
         host: t.host.clone(),
@@ -311,11 +319,11 @@ async fn run_system(t: &Target, execute: bool, ctx: &contract::ToolCtx) -> Fleet
         return row;
     }
     let args = SystemUpdateArgs {
-        execute,
         self_only: true,
+        dry_run_leg: true,
         ..Default::default()
     };
-    match dispatch_at::<crate::commands::SystemUpdate>(t, args, ctx).await {
+    match dispatch_at::<crate::commands::SystemUpdate>(t, args, &leg_ctx(ctx, execute)).await {
         Ok(SystemUpdateResult::Update(out)) => {
             row.current = Some(out.current_version.clone());
             row.target.clone_from(&out.latest);
@@ -451,7 +459,6 @@ async fn probe_or_apply(
         unsigned: system_plugins::plugin_fetch::Unsigned::Refuse,
         expected_digests: Vec::new(),
         name: name.to_owned(),
-        execute: mode.execute,
         version: None,
         prereleases: system_plugins::plugin_fetch::Prereleases::included(mode.prerelease),
     };
@@ -461,7 +468,13 @@ async fn probe_or_apply(
         installed,
         ..Default::default()
     };
-    match dispatch_at::<system_plugins::plugin_manager::PluginUpdate>(t, args, ctx).await {
+    match dispatch_at::<system_plugins::plugin_manager::PluginUpdate>(
+        t,
+        args,
+        &leg_ctx(ctx, mode.execute),
+    )
+    .await
+    {
         Ok(out) => {
             (row.status, row.reason, row.applied) = plugin_row_outcome(&out);
             row.target = (!out.target_version.is_empty()).then_some(out.target_version);
@@ -1275,17 +1288,16 @@ mod tests {
                 .is_err(),
             "`--scope` must no longer parse"
         );
+        assert!(
+            root.clone()
+                .try_get_matches_from(["orca", "update", "--execute"])
+                .is_err(),
+            "`--execute` must no longer parse"
+        );
         let m = root
-            .try_get_matches_from([
-                "orca",
-                "update",
-                "--execute",
-                "--fleet-option",
-                "prerelease",
-            ])
-            .expect("`orca update --execute` must parse");
+            .try_get_matches_from(["orca", "update", "--fleet-option", "prerelease"])
+            .expect("`orca update --fleet-option` must parse");
         let (_, sub) = m.subcommand().unwrap();
-        assert!(sub.get_flag("execute"));
         assert!(
             sub.get_many::<crate::commands::FleetOption>("fleet_options")
                 .is_some_and(|mut o| o.any(|f| *f == crate::commands::FleetOption::Prerelease))

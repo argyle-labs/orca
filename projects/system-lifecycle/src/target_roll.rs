@@ -98,7 +98,7 @@ pub async fn restore(ops: &dyn TargetOps, from: Option<&str>, failure: String) -
 pub fn daemon_apply_args(version: &str, digests: &[AssetDigest]) -> SystemUpdateArgs {
     SystemUpdateArgs {
         self_only: true,
-        execute: true,
+        dry_run_leg: true,
         version: Some(version.to_owned()),
         expected_digests: digests.to_vec(),
         ..Default::default()
@@ -109,7 +109,6 @@ pub fn daemon_apply_args(version: &str, digests: &[AssetDigest]) -> SystemUpdate
 pub fn plugin_apply_args(name: &str, version: &str, digests: &[AssetDigest]) -> PluginUpdateArgs {
     PluginUpdateArgs {
         name: name.to_owned(),
-        execute: true,
         version: Some(version.to_owned()),
         prereleases: system_plugins::plugin_fetch::Prereleases::Include,
         unsigned: system_plugins::plugin_fetch::Unsigned::Refuse,
@@ -490,7 +489,7 @@ mod tests {
     fn the_apply_args_pin_exactly_the_verified_release() {
         let d = digests();
         let args = daemon_apply_args("0.3.0", &d);
-        assert!(args.self_only && args.execute);
+        assert!(args.self_only && args.dry_run_leg);
         assert_eq!(args.version.as_deref(), Some("0.3.0"));
         assert_eq!(args.expected_digests, d);
         assert!(

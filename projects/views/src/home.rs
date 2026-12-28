@@ -378,7 +378,7 @@ async fn instances(ctx: &ToolCtx) -> anyhow::Result<Vec<ServiceInstanceView>> {
     verb = "overview",
     role = "read",
     local_only = true,
-    execute_gated = false,
+    core_planned = false,
     data_mutation = false,
     tool_calls = ["service.instance.list", "media.list"],
     description = "For the signed-in person: each app login that is theirs, how to sign in to it, every way they can reach it ranked, and the reveal and change-password actions. Never carries a credential value."
@@ -401,7 +401,7 @@ async fn account_credential_overview_verb(
     verb = "view",
     role = "read",
     local_only = true,
-    execute_gated = false,
+    core_planned = false,
     data_mutation = false,
     tool_calls = ["service.instance.list", "system.list", "action.list", "config.source.status"],
     description = "The one home for everyone: the person's own apps, and for admins what waits for their approval and how many systems answer."

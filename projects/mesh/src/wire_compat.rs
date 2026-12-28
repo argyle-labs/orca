@@ -71,7 +71,7 @@ pub fn incompatibility(
         Ok(false) => Some(format!(
             "refusing to forward `{tool}` to {peer}: it predates the camelCase wire and would \
              silently ignore {keys}. Update that host first \
-             (`orca system update --id {peer} --execute`), then retry."
+             (`orca system update --id {peer}`), then retry."
         )),
         Err(e) => Some(format!(
             "refusing to forward `{tool}` to {peer}: could not confirm it reads the camelCase \

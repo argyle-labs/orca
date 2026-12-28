@@ -305,7 +305,7 @@ fn classify_gets(
             } else {
                 ToolRole::Admin
             },
-            execute_gated: gated,
+            core_planned: gated,
             data_mutation: false,
             local_only: ::openapi::surface::Reach::Mesh,
         };
@@ -652,13 +652,13 @@ mod tests {
         let t = table(None);
         let create = &t.find("pve.create_vm").unwrap().policy;
         assert_eq!(create.role, ToolRole::Admin);
-        assert!(create.execute_gated && create.data_mutation);
+        assert!(create.core_planned && create.data_mutation);
         let list = &t.find("pve.list_v_ms").unwrap().policy;
         assert_eq!(list.role, ToolRole::Admin);
-        assert!(list.execute_gated && !list.data_mutation);
+        assert!(list.core_planned && !list.data_mutation);
         let get = &t.find("pve.get").unwrap().policy;
         assert_eq!(get.role, ToolRole::Read);
-        assert!(!get.execute_gated);
+        assert!(!get.core_planned);
         assert!(t.find("pve.secrets").unwrap().internal);
     }
 
@@ -670,15 +670,15 @@ mod tests {
         };
         let (t, warnings) = build(&spec(), "pve", &Options::default(), Some(&lists)).unwrap();
         let list = &t.find("pve.list_v_ms").unwrap().policy;
-        assert_eq!((list.role.as_str(), list.execute_gated), ("read", false));
+        assert_eq!((list.role.as_str(), list.core_planned), ("read", false));
         let version = &t.find("pve.get").unwrap().policy;
         assert_eq!(
-            (version.role.as_str(), version.execute_gated),
+            (version.role.as_str(), version.core_planned),
             ("admin", false)
         );
         let secrets = &t.find("pve.secrets").unwrap().policy;
         assert_eq!(
-            (secrets.role.as_str(), secrets.execute_gated),
+            (secrets.role.as_str(), secrets.core_planned),
             ("admin", true)
         );
         assert!(warnings.iter().any(|w| w.contains("gate kept")));

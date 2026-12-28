@@ -328,11 +328,11 @@ pub struct SystemUpdateArgs {
     pub expected_digests: Vec<system::update::AssetDigest>,
 
     #[orca(default)]
-    #[arg(long)]
+    #[arg(skip)]
     #[orca(
-        description = "Leg-level apply signal. A direct call (`self_only` unset) applies by default and ignores this; a `self_only` leg applies only when this (or `version`) is set, because every controller, old or new, spells it explicitly on its legs and an old controller's probes send `false` without a wire `dryRun`. `dryRun` still overrides it."
+        description = "Set by a controller that previews its legs with `dryRun`. A direct call (`self_only` unset) applies unless `dryRun`; a `self_only` leg applies only when this (or `version`) is set and `dryRun` is not, so a bare `self_only` probe never applies."
     )]
-    pub execute: bool,
+    pub dry_run_leg: bool,
 
     #[orca(optional)]
     #[arg(long)]
@@ -519,13 +519,12 @@ impl SystemUpdateArgs {
 }
 
 fn neutralize_system_update(args: &mut SystemUpdateArgs) {
-    args.execute = false;
     args.version = None;
 }
 
-const fn forwarded_leg(mut args: SystemUpdateArgs, ctx: &contract::ToolCtx) -> SystemUpdateArgs {
+const fn forwarded_leg(mut args: SystemUpdateArgs) -> SystemUpdateArgs {
     args.self_only = true;
-    args.execute = !ctx.dry_run();
+    args.dry_run_leg = true;
     args
 }
 
@@ -604,7 +603,7 @@ pub enum SystemUpdateResult {
     domain = "system",
     verb = "update",
     refresh_runtime = true,
-    execute_gated = false,
+    core_planned = false,
     dry_run_aware = true,
     dry_run_neutralize = neutralize_system_update,
     description = "The single system-update tool. Covers orca binary updates, host identity (hostname/fqdn/addressing), and OS package upgrades. Fires by default — omit every arg to apply the channel-latest update; pass `dryRun`/`--dry-run` for a read-only preview instead.",
@@ -635,7 +634,7 @@ async fn system_update(
         (_, true) => true,
         (Some(id), false) => {
             if !crate::system::addresses_this_system(id, ctx)? {
-                let leg = forwarded_leg(args, ctx);
+                let leg = forwarded_leg(args);
                 return dispatch::cli::exec_remote::<SystemUpdate>(id, leg, ctx).await;
             }
             true
@@ -768,7 +767,7 @@ async fn run_system_update(
     let os_package_result = apply_os_packages(&args, &mut log).await;
 
     let binary_intent =
-        !ctx.dry_run() && (!args.self_only || args.execute || args.version.is_some());
+        !ctx.dry_run() && (!args.self_only || args.dry_run_leg || args.version.is_some());
     let ch_marker = effective_channel();
     let token = resolve_github_token(&ctx.config.env);
     let dev_gate_skip = ctx.config.dev_mode.is_on() && args.version.is_none();
@@ -787,7 +786,7 @@ async fn run_system_update(
         log.notes.push(if ctx.dry_run() {
             format!("dry-run: update available {current} → {l} (re-run without --dry-run to apply)")
         } else {
-            format!("self_only leg without execute: probe only, update available {current} → {l}")
+            format!("self_only probe: update available {current} → {l}")
         });
     }
 
@@ -2582,17 +2581,55 @@ mod tests {
     }
 
     #[test]
-    fn a_forwarded_leg_spells_execute_from_dry_run() {
-        let mut ctx = serve_ctx();
-        let leg = forwarded_leg(SystemUpdateArgs::default(), &ctx);
-        assert!(leg.self_only && leg.execute);
-        ctx.set_dry_run(true);
-        let leg = forwarded_leg(SystemUpdateArgs::default(), &ctx);
-        assert!(leg.self_only && !leg.execute);
+    fn a_forwarded_leg_speaks_the_dry_run_protocol() {
+        let leg = forwarded_leg(SystemUpdateArgs::default());
+        assert!(leg.self_only && leg.dry_run_leg);
     }
 
     #[tokio::test]
-    async fn a_self_only_leg_without_execute_only_probes() {
+    async fn a_new_controller_leg_applies_unless_dry_run() {
+        let ctx = unreachable_dev_source_ctx();
+        let leg = SystemUpdateArgs {
+            view: Some(UpdateView::Channels),
+            ..forwarded_leg(SystemUpdateArgs::default())
+        };
+        let SystemUpdateResult::Update(out) = system_update(leg, &ctx).await.unwrap() else {
+            panic!("a single-system update returns the update shape");
+        };
+        assert!(attempted_apply(&out), "a new leg must apply: {out:?}");
+
+        let mut dry = unreachable_dev_source_ctx();
+        dry.set_dry_run(true);
+        let leg = SystemUpdateArgs {
+            view: Some(UpdateView::Channels),
+            ..forwarded_leg(SystemUpdateArgs::default())
+        };
+        let SystemUpdateResult::Update(out) = system_update(leg, &dry).await.unwrap() else {
+            panic!("a single-system update returns the update shape");
+        };
+        assert!(
+            !attempted_apply(&out) && out.applied.is_none(),
+            "a dry-run leg must not apply: {out:?}"
+        );
+    }
+
+    #[test]
+    fn an_old_controller_leg_is_refused_before_it_can_apply() {
+        for leg in [
+            serde_json::json!({ "self_only": true, "execute": true }),
+            serde_json::json!({ "self_only": true, "execute": false }),
+            serde_json::json!({ "self_only": true, "execute": true, "version": "9.9.9" }),
+        ] {
+            let err = contract::plan::dry_run_requested(&leg).unwrap_err();
+            assert!(
+                err.to_string().contains("`execute` was removed"),
+                "{leg}: {err}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_bare_self_only_leg_only_probes() {
         let ctx = unreachable_dev_source_ctx();
         let args = SystemUpdateArgs {
             self_only: true,
@@ -2918,7 +2955,7 @@ mod tests {
         }
 
         let args = SystemUpdateArgs {
-            execute: true,
+            dry_run_leg: true,
             fleet_options: vec![FleetOption::Prerelease],
             host_actions: vec![HostAction::OsPackages],
             ..Default::default()

@@ -93,7 +93,7 @@ pub struct SecurityScanArgs {
     domain = "security",
     verb = "scan",
     role = "admin",
-    execute_gated = true,
+    core_planned = true,
     description = "Run registered security scanners against one unit and record their findings on this system. Requires the daemon."
 )]
 async fn security_scan(
@@ -218,7 +218,7 @@ mod tests {
             },
             "admin",
             utils::invocation_scope::VerbGates::NONE
-                .execute_gated(true)
+                .core_planned(true)
                 .local(true),
         )
     }
@@ -274,7 +274,7 @@ mod tests {
 
     #[tokio::test]
     async fn scan_dry_run_plans_without_running() {
-        const _: () = assert!(<SecurityScan as contract::OrcaToolDef>::EXECUTE_GATED);
+        const _: () = assert!(<SecurityScan as contract::OrcaToolDef>::CORE_PLANNED);
         let dir = tempfile::tempdir().unwrap();
         let ctx = contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config {
             anthropic_api_key: None,

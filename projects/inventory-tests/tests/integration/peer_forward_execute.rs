@@ -54,12 +54,7 @@ async fn a_gated_verb_executes_on_the_peer_by_default() {
     let calls = spy.calls.lock().unwrap();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].0, "config.delete");
-    assert_eq!(
-        calls[0].1["execute"],
-        serde_json::json!(true),
-        "forwarded args lost the legacy opt-in for older peers: {}",
-        calls[0].1
-    );
+    assert!(calls[0].1.get("execute").is_none(), "{}", calls[0].1);
     assert!(calls[0].1.get("dryRun").is_none(), "{}", calls[0].1);
 }
 
@@ -162,7 +157,7 @@ async fn an_ungated_verb_forwards_without_execute() {
 
 #[tokio::test]
 async fn plugin_create_invoke_runs_a_read_verb_without_execute() {
-    let gated = dispatch::execute_gated_names();
+    let gated = dispatch::core_planned_names();
     assert!(!gated.contains(&"plugin.create"));
     assert!(!gated.contains(&"plugin.update"));
 
@@ -193,7 +188,7 @@ async fn plugin_create_invoke_forwards_the_inner_args_verbatim() {
         serde_json::json!({
             "action": "invoke",
             "tool": "docker.stack_allow",
-            "args": { "stack": "s", "execute": true },
+            "args": { "stack": "s" },
         }),
         &ctx,
     )
@@ -201,23 +196,20 @@ async fn plugin_create_invoke_forwards_the_inner_args_verbatim() {
     .expect("forwarded");
 
     let calls = spy.calls.lock().unwrap();
-    assert_eq!(
-        calls[0].1["args"],
-        serde_json::json!({ "stack": "s", "execute": true })
-    );
+    assert_eq!(calls[0].1["args"], serde_json::json!({ "stack": "s" }));
     drop(calls);
 }
 
 #[tokio::test]
-async fn plugin_create_install_without_execute_asks_the_peer_for_a_plan() {
+async fn plugin_create_install_dry_run_asks_the_peer_for_a_plan() {
     let (ctx, spy) = peered_ctx(serde_json::json!({
         "dryRun": true, "tool": "plugin.create", "summary": "s", "detailed": false,
-        "inputs": {}, "howToExecute": "re-invoke plugin.create with `execute: true` to apply",
+        "inputs": {}, "howToExecute": "re-invoke plugin.create without `dryRun`",
     }));
 
     let out = dispatch::dispatch(
         "plugin.create",
-        serde_json::json!({ "action": "install", "name": "docker" }),
+        serde_json::json!({ "action": "install", "name": "docker", "dryRun": true }),
         &ctx,
     )
     .await
@@ -226,8 +218,8 @@ async fn plugin_create_install_without_execute_asks_the_peer_for_a_plan() {
     assert_eq!(out["dryRun"], serde_json::json!(true), "{out}");
     let calls = spy.calls.lock().unwrap();
     assert_eq!(
-        calls[0].1["execute"],
-        serde_json::json!(false),
+        calls[0].1["dryRun"],
+        serde_json::json!(true),
         "{}",
         calls[0].1
     );
@@ -235,13 +227,13 @@ async fn plugin_create_install_without_execute_asks_the_peer_for_a_plan() {
 }
 
 #[tokio::test]
-async fn plugin_create_install_without_execute_plans_locally() {
+async fn plugin_create_install_dry_run_plans_locally() {
     let cfg = Arc::new(contract::config::Config::sandboxed());
     let ctx = contract::ToolCtx::new(cfg);
 
     let out = dispatch::dispatch(
         "plugin.create",
-        serde_json::json!({ "action": "install", "name": "no-such-plugin" }),
+        serde_json::json!({ "action": "install", "name": "no-such-plugin", "dryRun": true }),
         &ctx,
     )
     .await
@@ -252,7 +244,7 @@ async fn plugin_create_install_without_execute_plans_locally() {
 }
 
 #[tokio::test]
-async fn plugin_create_install_with_execute_forwards_the_opt_in() {
+async fn plugin_create_install_applies_on_the_peer_by_default() {
     let (ctx, spy) = peered_ctx(serde_json::json!({
         "software": "docker", "version": "1", "tools": [],
         "installedPath": "/x", "loadedLive": true,
@@ -260,7 +252,7 @@ async fn plugin_create_install_with_execute_forwards_the_opt_in() {
 
     dispatch::dispatch(
         "plugin.create",
-        serde_json::json!({ "action": "install", "name": "docker", "execute": true }),
+        serde_json::json!({ "action": "install", "name": "docker" }),
         &ctx,
     )
     .await
@@ -268,13 +260,35 @@ async fn plugin_create_install_with_execute_forwards_the_opt_in() {
 
     let calls = spy.calls.lock().unwrap();
     assert_eq!(calls.len(), 1);
-    assert_eq!(
-        calls[0].1["execute"],
-        serde_json::json!(true),
-        "{}",
-        calls[0].1
-    );
+    assert!(calls[0].1.get("dryRun").is_none(), "{}", calls[0].1);
+    assert!(calls[0].1.get("execute").is_none(), "{}", calls[0].1);
     drop(calls);
+}
+
+#[tokio::test]
+async fn an_execute_switch_is_refused_and_never_forwards() {
+    let (ctx, spy) = peered_ctx(serde_json::json!({}));
+    for (tool, args) in [
+        (
+            "plugin.create",
+            serde_json::json!({ "action": "install", "name": "docker", "execute": true }),
+        ),
+        (
+            "config.delete",
+            serde_json::json!({ "noun": "orca-gate-probe", "name": "x", "execute": false }),
+        ),
+        (
+            "system.update",
+            serde_json::json!({ "self_only": true, "execute": true }),
+        ),
+    ] {
+        let err = dispatch::dispatch(tool, args, &ctx).await.unwrap_err();
+        assert!(
+            err.to_string().contains("`execute` was removed"),
+            "{tool}: {err}"
+        );
+    }
+    assert!(spy.calls.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -282,11 +296,11 @@ async fn a_dry_run_forwards_dry_run_and_neutralized_args() {
     let cases = [
         (
             "system.update",
-            serde_json::json!({ "version": "9.9.9", "execute": true, "dryRun": true }),
+            serde_json::json!({ "version": "9.9.9", "dryRun": true }),
         ),
         (
             "plugin.update",
-            serde_json::json!({ "name": "docker", "execute": true, "dryRun": true }),
+            serde_json::json!({ "name": "docker", "dryRun": true }),
         ),
         (
             "storage.share.repair-permissions",
@@ -301,7 +315,7 @@ async fn a_dry_run_forwards_dry_run_and_neutralized_args() {
         assert_eq!(calls.len(), 1, "{tool}");
         let fwd = &calls[0].1;
         assert_eq!(fwd["dryRun"], serde_json::json!(true), "{tool}: {fwd}");
-        for opt_in in ["execute", "apply"] {
+        for opt_in in ["applyConfirmed", "apply"] {
             assert_ne!(
                 fwd[opt_in],
                 serde_json::json!(true),

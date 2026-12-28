@@ -334,7 +334,7 @@ pub fn mcp_definitions() -> Vec<Value> {
                 "name": d.get("name").cloned().unwrap_or(Value::Null),
                 "description": d.get("description").cloned().unwrap_or(Value::Null),
                 "inputSchema": advertise_system(d.get("input_schema").cloned().unwrap_or_else(|| json!({ "type": "object" }))),
-                "execute_gated": name.is_some_and(crate::tool_roles::plugin_execute_gated),
+                "core_planned": name.is_some_and(crate::tool_roles::plugin_core_planned),
                 "annotations": crate::verb_meta::PluginVerbDecl::parse(&d)
                     .map_or_else(|_| json!({}), |decl| decl.meta().mcp_annotations()),
             }),
@@ -452,8 +452,8 @@ fn core_verb(
     ctx: &ToolCtx,
 ) -> Option<contract::invocation_scope::CoreVerb> {
     let caller = ctx.verified_caller()?;
-    let execute_gated = find(name).is_some_and(ErasedTool::execute_gated)
-        || crate::tool_roles::plugin_execute_gated(name);
+    let core_planned = find(name).is_some_and(ErasedTool::core_planned)
+        || crate::tool_roles::plugin_core_planned(name);
     let dry_run = ctx.dry_run() || tool_registry::dry_run_requested(args).unwrap_or(true);
     let verb = key.verb(
         contract::invocation_scope::VerbCaller {
@@ -464,7 +464,7 @@ fn core_verb(
         },
         crate::tool_roles::required_role(name),
         contract::invocation_scope::VerbGates::NONE
-            .execute_gated(execute_gated)
+            .core_planned(core_planned)
             .dry_run(dry_run)
             .local(ctx.local_transport())
             .second_factor(ctx.second_factor()),
@@ -497,11 +497,12 @@ async fn dispatch_verb(name: &str, mut args: Value, ctx: &ToolCtx) -> Result<Val
     }
     authorize_fallback(name, ctx)?;
     let dry_run = tool_registry::dry_run_requested(&args)?;
-    mark_plugin_execution(name, &mut args, dry_run);
     if dry_run && !crate::tool_roles::plugin_dry_run_ok(name) && !fixed_surface_dry_run_ok(name) {
         return Err(unverifiable_dry_run(name, ctx).into());
     }
-    if let Some(result) = dynamic_dispatch(name, &args, ctx).await {
+    if let Some(result) =
+        dynamic_dispatch(name, &confirmed_plugin_args(name, &args, dry_run), ctx).await
+    {
         return if dry_run && crate::tool_roles::plugin_dry_run_aware(name) {
             tool_registry::require_dry_run_marked(name, result?)
         } else {
@@ -525,21 +526,19 @@ fn refuse_unverifiable_remote_dry_run(name: &str, system: &str, args: &Value) ->
         .into())
 }
 
-fn mark_plugin_execution(name: &str, args: &mut Value, dry_run: bool) {
-    if crate::tool_roles::plugin_execute_gated(name)
+fn confirmed_plugin_args(name: &str, args: &Value, dry_run: bool) -> Value {
+    let mut args = args.clone();
+    if !dry_run
+        && crate::tool_roles::plugin_core_planned(name)
         && let Some(obj) = args.as_object_mut()
     {
-        obj.remove(contract::plan::EXECUTE_FIELD);
-        if !dry_run {
-            obj.remove(contract::plan::DRY_RUN_FIELD);
-            obj.insert(contract::plan::EXECUTE_FIELD.into(), Value::Bool(true));
-        }
-    } else if dry_run
-        && crate::tool_roles::plugin_dry_run_aware(name)
-        && let Some(obj) = args.as_object_mut()
-    {
-        obj.remove(contract::plan::EXECUTE_FIELD);
+        obj.remove(contract::plan::DRY_RUN_FIELD);
+        obj.insert(
+            contract::plan::APPLY_CONFIRMED_FIELD.into(),
+            Value::Bool(true),
+        );
     }
+    args
 }
 
 fn unverifiable_dry_run(name: &str, ctx: &ToolCtx) -> contract::OrcaError {
@@ -689,15 +688,6 @@ pub(crate) async fn forward_to_peer(
     let dry_run = tool_registry::dry_run_requested(&args)?;
     if let Some(obj) = args.as_object_mut() {
         obj.remove(AMBIENT_PEER_KEY);
-        if crate::tool_roles::plugin_execute_gated(name) {
-            obj.remove(contract::plan::EXECUTE_FIELD);
-            if !dry_run {
-                obj.remove(contract::plan::DRY_RUN_FIELD);
-                obj.insert(contract::plan::EXECUTE_FIELD.into(), Value::Bool(true));
-            }
-        } else if dry_run && crate::tool_roles::plugin_dry_run_aware(name) {
-            obj.remove(contract::plan::EXECUTE_FIELD);
-        }
     }
     let result = svc
         .exec(
@@ -1000,11 +990,11 @@ pub fn second_factor_names() -> Vec<&'static str> {
 }
 
 #[must_use]
-pub fn execute_gated_names() -> Vec<&'static str> {
+pub fn core_planned_names() -> Vec<&'static str> {
     cache()
         .ordered
         .iter()
-        .filter(|t| t.execute_gated())
+        .filter(|t| t.core_planned())
         .map(|t| t.name())
         .collect()
 }
@@ -2062,14 +2052,14 @@ mod tests {
     }
 
     #[test]
-    fn mcp_definitions_carry_execute_gated_for_plugin_tools() {
+    fn mcp_definitions_carry_core_planned_for_plugin_tools() {
         let _registry = crate::UNIT_REGISTRY_LOCK.blocking_lock();
         install_fake_plugin();
         let defs = mcp_definitions();
         let gate = |n: &str| {
             defs.iter()
                 .find(|d| d["name"] == n)
-                .map(|d| d["execute_gated"].clone())
+                .map(|d| d["core_planned"].clone())
         };
         assert_eq!(gate(GATED_PLUGIN_TOOL), Some(json!(true)));
         assert_eq!(gate(FAKE_PLUGIN_TOOL), Some(json!(false)));
@@ -2117,14 +2107,14 @@ mod tests {
     }
 
     #[test]
-    fn catalog_execute_gated_follows_the_installed_policy() {
+    fn catalog_core_planned_follows_the_installed_policy() {
         let _registry = crate::UNIT_REGISTRY_LOCK.blocking_lock();
         install_fake_plugin();
         let defs = mcp_definitions();
         let gate = |n: &str| {
             defs.iter()
                 .find(|d| d["name"] == n)
-                .map(|d| d["execute_gated"].clone())
+                .map(|d| d["core_planned"].clone())
         };
         assert_eq!(gate(ANY_GATED_PLUGIN_TOOL), Some(json!(true)));
         assert_eq!(gate(ANY_UNGATED_PLUGIN_TOOL), Some(json!(false)));
@@ -2282,25 +2272,25 @@ mod tests {
 
     fn fake_plugin_defs() -> Vec<Value> {
         vec![
-            json!({ "name": FAKE_PLUGIN_TOOL, "id": FAKE_PLUGIN_TOOL_ID, "execute_gated": false }),
-            json!({ "name": GATED_PLUGIN_TOOL, "execute_gated": true }),
+            json!({ "name": FAKE_PLUGIN_TOOL, "id": FAKE_PLUGIN_TOOL_ID, "core_planned": false }),
+            json!({ "name": GATED_PLUGIN_TOOL, "core_planned": true }),
             json!({ "name": PLAN_PLUGIN_TOOL, "role": "admin", "risk": "high" }),
             json!({
                 "name": SECRET_PLAN_PLUGIN_TOOL,
                 "role": "admin",
                 "input_schema": { "properties": { "pin": { "type": "string", "x-orca-secret": true } } }
             }),
-            json!({ "name": AWARE_PLUGIN_TOOL, "execute_gated": false }),
-            json!({ "name": ANY_GATED_PLUGIN_TOOL, "execute_gated": true }),
-            json!({ "name": ANY_UNGATED_PLUGIN_TOOL, "execute_gated": false }),
-            json!({ "name": ANY_READ_PLUGIN_TOOL, "execute_gated": false }),
-            json!({ "name": SHADOW_TUNNEL_TOOL, "execute_gated": false }),
-            json!({ "name": SHADOW_VPN_SESSION_TOOL, "execute_gated": false }),
-            json!({ "name": SHADOW_VPN_PORT_FORWARD_TOOL, "execute_gated": false }),
-            json!({ "name": SHADOW_UNIT_TOOL, "execute_gated": false }),
+            json!({ "name": AWARE_PLUGIN_TOOL, "core_planned": false }),
+            json!({ "name": ANY_GATED_PLUGIN_TOOL, "core_planned": true }),
+            json!({ "name": ANY_UNGATED_PLUGIN_TOOL, "core_planned": false }),
+            json!({ "name": ANY_READ_PLUGIN_TOOL, "core_planned": false }),
+            json!({ "name": SHADOW_TUNNEL_TOOL, "core_planned": false }),
+            json!({ "name": SHADOW_VPN_SESSION_TOOL, "core_planned": false }),
+            json!({ "name": SHADOW_VPN_PORT_FORWARD_TOOL, "core_planned": false }),
+            json!({ "name": SHADOW_UNIT_TOOL, "core_planned": false }),
             json!({
                 "name": OWN_SYSTEM_TOOL,
-                "execute_gated": false,
+                "core_planned": false,
                 "input_schema": { "properties": { "systemId": { "type": "string" } } }
             }),
         ]
@@ -2310,17 +2300,17 @@ mod tests {
         crate::tool_roles::install_plugin_tools([(
             SECRET_PLAN_PLUGIN_TOOL.to_owned(),
             crate::tool_roles::PluginToolPolicy::from_manifest(crate::tool_roles::ToolRole::Admin)
-                .execute_gated(true),
+                .core_planned(true),
         )]);
         crate::tool_roles::install_plugin_tools([(
             PLAN_PLUGIN_TOOL.to_owned(),
             crate::tool_roles::PluginToolPolicy::from_manifest(crate::tool_roles::ToolRole::Admin)
-                .execute_gated(true),
+                .core_planned(true),
         )]);
         crate::tool_roles::install_plugin_tools([(
             GATED_PLUGIN_TOOL.to_owned(),
             crate::tool_roles::PluginToolPolicy::from_manifest(crate::tool_roles::ToolRole::Admin)
-                .execute_gated(true),
+                .core_planned(true),
         )]);
         crate::tool_roles::install_plugin_tools([
             (
@@ -2328,7 +2318,7 @@ mod tests {
                 crate::tool_roles::PluginToolPolicy::from_manifest(
                     crate::tool_roles::ToolRole::Any,
                 )
-                .execute_gated(true),
+                .core_planned(true),
             ),
             (
                 ANY_UNGATED_PLUGIN_TOOL.to_owned(),
@@ -2426,7 +2416,7 @@ mod tests {
         assert_eq!(applied.result.0, json!({ "formatted": true }));
         assert_eq!(
             WIDGET_APPLIED.lock().unwrap().clone(),
-            vec![json!({ "disk": "a", "execute": true })]
+            vec![json!({ "disk": "a", "applyConfirmed": true })]
         );
         let again = crate::plan_store::apply(&id, Some("frigg/nvme1n1@this-system"), &ctx)
             .await
@@ -2501,27 +2491,19 @@ mod tests {
     static AWARE_SEEN: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
 
     #[tokio::test]
-    async fn a_dry_run_aware_plugin_receives_dry_run_without_execute() {
+    async fn a_dry_run_aware_plugin_receives_dry_run() {
         let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
         let _serial = SEEN_TESTS.lock().await;
         install_fake_plugin();
         AWARE_SEEN.lock().unwrap().clear();
         let ctx = make_ctx();
-        for args in [
-            json!({ "id": "a" }),
-            json!({ "id": "a", "dryRun": true }),
-            json!({ "id": "a", "dryRun": true, "execute": true }),
-        ] {
+        for args in [json!({ "id": "a" }), json!({ "id": "a", "dryRun": true })] {
             dispatch(AWARE_PLUGIN_TOOL, args, &ctx).await.unwrap();
         }
         let seen = AWARE_SEEN.lock().unwrap().clone();
         assert_eq!(
             seen,
-            vec![
-                json!({ "id": "a" }),
-                json!({ "id": "a", "dryRun": true }),
-                json!({ "id": "a", "dryRun": true }),
-            ]
+            vec![json!({ "id": "a" }), json!({ "id": "a", "dryRun": true })]
         );
     }
 
@@ -2600,7 +2582,7 @@ mod tests {
         install_fake_plugin();
         let out = dispatch(
             AWARE_PLUGIN_TOOL,
-            json!({ "systemId": REMOTE_ID, "id": "a", "dryRun": true, "execute": true }),
+            json!({ "systemId": REMOTE_ID, "id": "a", "dryRun": true }),
             &roster_ctx(),
         )
         .await
@@ -2744,7 +2726,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_gated_plugin_is_told_to_execute_unless_it_is_a_dry_run() {
+    async fn a_gated_plugin_is_confirmed_unless_it_is_a_dry_run() {
         let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
         let _serial = SEEN_TESTS.lock().await;
         install_fake_plugin();
@@ -2753,7 +2735,7 @@ mod tests {
         for args in [
             json!({ "id": "a" }),
             json!({ "id": "a", "dryRun": false }),
-            json!({ "id": "a", "dryRun": true, "execute": true }),
+            json!({ "id": "a", "dryRun": true }),
         ] {
             dispatch(GATED_PLUGIN_TOOL, args, &ctx).await.unwrap();
         }
@@ -2761,8 +2743,8 @@ mod tests {
         assert_eq!(
             seen,
             vec![
-                json!({ "id": "a", "execute": true }),
-                json!({ "id": "a", "execute": true }),
+                json!({ "id": "a", "applyConfirmed": true }),
+                json!({ "id": "a", "applyConfirmed": true }),
                 json!({ "id": "a", "dryRun": true }),
             ]
         );
@@ -2887,7 +2869,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_normal_call_forwarded_to_a_peer_carries_execute_only_when_gated() {
+    async fn a_normal_call_forwarded_to_a_peer_carries_no_apply_switch() {
         let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
         let _serial = SEEN_TESTS.lock().await;
         install_fake_plugin();
@@ -2911,7 +2893,7 @@ mod tests {
                 (
                     "peer-a".into(),
                     GATED_PLUGIN_TOOL.into(),
-                    json!({ "id": "a", "execute": true })
+                    json!({ "id": "a" })
                 ),
             ]
         );
@@ -2943,13 +2925,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dispatch_system_id_dry_run_of_gated_tool_forwards_without_execute() {
+    async fn dispatch_system_id_dry_run_of_gated_tool_forwards_dry_run() {
         let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
         let _serial = SEEN_TESTS.lock().await;
         install_fake_plugin();
         let out = dispatch(
             GATED_PLUGIN_TOOL,
-            json!({ "systemId": REMOTE_ID, "id": "a", "dryRun": true, "execute": true }),
+            json!({ "systemId": REMOTE_ID, "id": "a", "dryRun": true }),
             &roster_ctx(),
         )
         .await
@@ -2963,7 +2945,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(out["args"], json!({ "id": "a", "execute": true }));
+        assert_eq!(out["args"], json!({ "id": "a", "dryRun": false }));
     }
 
     #[tokio::test]
@@ -3149,7 +3131,7 @@ mod tests {
         ctx.set_verified_caller(Some(identity("ann")));
         let verb = core_verb(key, "anything", &json!({"dryRun": true}), &ctx).unwrap();
         assert_eq!(verb.caller().username, "ann");
-        assert!(verb.dry_run() && !verb.execute_gated());
+        assert!(verb.dry_run() && !verb.core_planned());
         assert_eq!(verb.role(), crate::tool_roles::required_role("anything"));
     }
 
