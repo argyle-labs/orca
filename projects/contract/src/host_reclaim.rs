@@ -136,7 +136,7 @@ pub struct HostFilesystem {
     pub available_bytes: u64,
 }
 
-#[derive::orca_struct(eq, description = "Engine totals for one resource kind.")]
+#[derive::orca_struct(copy, eq, description = "Engine totals for one resource kind.")]
 pub struct EngineUsage {
     pub kind: ResourceKind,
     pub count: u64,
