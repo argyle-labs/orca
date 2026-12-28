@@ -93,25 +93,8 @@ impl Level {
     }
 }
 
-fn strip_ansi(line: &str) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut chars = line.chars();
-    while let Some(c) = chars.next() {
-        if c == '\u{1b}' {
-            for n in chars.by_ref() {
-                if n.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
 fn parse_level(line: &str) -> Option<Level> {
-    let clean = strip_ansi(line);
+    let clean = utils::text::strip_ansi(line);
     for tok in clean.split(|c: char| !c.is_ascii_alphabetic()) {
         match tok {
             "ERROR" => return Some(Level::Error),

@@ -23,6 +23,24 @@ pub fn write_mode(path: &Path, contents: &[u8], mode: u32) -> Result<()> {
     replace_via_temp(path, contents, Some(mode))
 }
 
+pub fn write_json<T: serde::Serialize + ?Sized>(path: &Path, value: &T, mode: u32) -> Result<()> {
+    let mut body = serde_json::to_vec_pretty(value)
+        .with_context(|| format!("serialize {}", path.display()))?;
+    body.push(b'\n');
+    write_mode(path, &body, mode)
+}
+
+#[cfg(feature = "reactor")]
+pub async fn write_mode_async(path: &Path, contents: &[u8], mode: Option<u32>) -> Result<()> {
+    let (path, contents) = (path.to_owned(), contents.to_owned());
+    tokio::task::spawn_blocking(move || {
+        mkdir_parent(&path)?;
+        replace_via_temp(&path, &contents, mode)
+    })
+    .await
+    .map_err(|e| anyhow!("atomic write task: {e}"))?
+}
+
 pub fn fsync_dir(dir: &Path) -> Result<()> {
     File::open(dir)
         .and_then(|d| d.sync_all())
@@ -114,7 +132,7 @@ pub fn verify_copy_private(src: &Path, expected_sha256: &str) -> Result<PrivateC
         path: dir.join("copy"),
         dir,
     };
-    let mut from = open_regular(src)?;
+    let mut from = crate::fs::read_regular_nofollow(src)?;
     let mut to = open_new(&copy.path, Some(0o600))?;
     std::io::copy(&mut from, &mut to).with_context(|| format!("copy {}", src.display()))?;
     to.sync_all()?;
@@ -129,7 +147,7 @@ pub fn verify_copy_private(src: &Path, expected_sha256: &str) -> Result<PrivateC
 }
 
 pub fn read_regular_capped(path: &Path, cap: u64) -> Result<Vec<u8>> {
-    let f = open_regular(path)?;
+    let f = crate::fs::read_regular_nofollow(path)?;
     let mut bytes = Vec::new();
     f.take(cap.saturating_add(1))
         .read_to_end(&mut bytes)
@@ -138,35 +156,6 @@ pub fn read_regular_capped(path: &Path, cap: u64) -> Result<Vec<u8>> {
         bail!("{} is over {cap} bytes", path.display());
     }
     Ok(bytes)
-}
-
-fn open_regular(path: &Path) -> Result<File> {
-    let before = fs::symlink_metadata(path).with_context(|| format!("stat {}", path.display()))?;
-    if !before.is_file() {
-        bail!("{} is not a regular file", path.display());
-    }
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    let f = opts
-        .open(path)
-        .with_context(|| format!("open {}", path.display()))?;
-    let after = f.metadata()?;
-    if !after.is_file() {
-        bail!("{} is not a regular file", path.display());
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if (after.dev(), after.ino()) != (before.dev(), before.ino()) {
-            bail!("{} changed while opening it", path.display());
-        }
-    }
-    Ok(f)
 }
 
 fn replace_via_temp(path: &Path, contents: &[u8], mode: Option<u32>) -> Result<()> {
@@ -239,6 +228,33 @@ fn create_private_dir() -> Result<PathBuf> {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn write_json_writes_pretty_json_with_the_given_mode() {
+        let dir = tempdir().unwrap();
+        let p = dir.path().join("nested").join("a.json");
+        write_json(&p, &std::collections::BTreeMap::from([("a", 1)]), 0o600).unwrap();
+        assert_eq!(fs::read_to_string(&p).unwrap(), "{\n  \"a\": 1\n}\n");
+    }
+
+    #[cfg(feature = "reactor")]
+    #[tokio::test]
+    async fn write_mode_async_creates_parents_and_leaves_one_file() {
+        let dir = tempdir().unwrap();
+        let p = dir.path().join("deep").join("f");
+        write_mode_async(&p, b"old", Some(0o600)).await.unwrap();
+        write_mode_async(&p, b"new", Some(0o600)).await.unwrap();
+        assert_eq!(fs::read(&p).unwrap(), b"new");
+        assert_eq!(fs::read_dir(p.parent().unwrap()).unwrap().count(), 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+    }
 
     #[test]
     fn write_then_read_round_trips() {
