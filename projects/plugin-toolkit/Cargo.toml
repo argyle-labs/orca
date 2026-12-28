@@ -39,10 +39,12 @@ jemalloc-stats = ["jemalloc", "dep:tikv-jemalloc-ctl"]
 ui = ["dep:contract", "dep:rust-embed", "dep:mime_guess"]
 testing = []
 
+[build-dependencies]
+build_env = { workspace = true }
+
 [dependencies]
 anyhow = { workspace = true }
 async-trait = { workspace = true }
-build_env = { workspace = true }
 clap = { workspace = true }
 inventory = { workspace = true }
 plugin-abi = { workspace = true }

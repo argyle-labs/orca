@@ -163,9 +163,9 @@ rebuilds on HEAD/ref changes. A non-release build reports `0.0.0-dev+local`
 and does not watch git, so commits never rebuild it. A `0.0.0-dev*` build is
 never treated as older than a release: self-update, fleet update and the
 "update available" views leave it alone, and only an explicit `--version`
-replaces it. Plugins pass `plugin_toolkit::plugin_version!()` to
-`Plugin::version`; it expands in the plugin's own crate to the same normalized
-`ORCA_RELEASE_VERSION`, falling back to the plugin's `CARGO_PKG_VERSION`. Crate
+replaces it. `plugin-toolkit`'s build script stamps every plugin with the same normalized
+`ORCA_RELEASE_VERSION` (through `orca-build-env`, rebuilt when it changes), or
+`0.0.0-dev` when unset; `Plugin::named` applies it and plugins never set a version. Crate
 publishing writes the tag version into `Cargo.toml` in `job-release-crates`
 only, after the release build.
 `orca openapi emit` writes the version without the `-dev+g<sha>` suffix so the

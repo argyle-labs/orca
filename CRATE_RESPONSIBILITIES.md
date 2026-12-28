@@ -190,7 +190,7 @@ first in `main`; otherwise it reports `0.0.0-dev`.
 
 Build scripts read environment only through `orca-build-env`, a crate with no
 dependencies that owns the one sanctioned build-time `std::env::var` read and the
-release-version normalization that `plugin_toolkit::plugin_version!()` shares.
+release-version normalization that `plugin-toolkit`'s build script shares.
 
 ### `configs`  🔌 seam  *(⟵ `config_store` + `config-source`)*
 Declarative configuration: a per-noun **schema registry** + **reconcile**
