@@ -516,23 +516,23 @@ pub struct StorageReplicationRepairArgs {
     #[orca(
         description = "`rescan` rescans the folder on every member; `clear_errors` retries failed pulls and clears the errors list; `recreate_path` creates the folder path where it is missing."
     )]
-    pub action: StorageReplicationRepair,
+    pub action: StorageReplicationRepairAction,
 }
 
 #[derive::orca_struct(args, copy, eq)]
 #[orca(rename_all = "snake_case")]
-pub enum StorageReplicationRepair {
+pub enum StorageReplicationRepairAction {
     Rescan,
     ClearErrors,
     RecreatePath,
 }
 
-impl From<StorageReplicationRepair> for storage::RepairAction {
-    fn from(a: StorageReplicationRepair) -> Self {
+impl From<StorageReplicationRepairAction> for storage::RepairAction {
+    fn from(a: StorageReplicationRepairAction) -> Self {
         match a {
-            StorageReplicationRepair::Rescan => Self::Rescan,
-            StorageReplicationRepair::ClearErrors => Self::ClearErrors,
-            StorageReplicationRepair::RecreatePath => Self::RecreatePath,
+            StorageReplicationRepairAction::Rescan => Self::Rescan,
+            StorageReplicationRepairAction::ClearErrors => Self::ClearErrors,
+            StorageReplicationRepairAction::RecreatePath => Self::RecreatePath,
         }
     }
 }
