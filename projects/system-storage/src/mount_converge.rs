@@ -8,8 +8,8 @@ use contract::{ManualSteps, Remedy};
 use notifications::dismissable::{RaiseInput, Severity, State};
 use plugin_toolkit::route::Route;
 use plugin_toolkit::storage::{
-    MountHealth, RemountAggression, RemountPolicy, ServiceOwner, SourceProbe, probe_source,
-    probe_source_nfs, resolve_replication_status,
+    MountHealth, RemountAggression, RemountPolicy, ServiceOwner, SourceProbe, audit_replication,
+    probe_source, probe_source_nfs, resolve_replication_status,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -190,10 +190,7 @@ async fn replication_health_by_target(desired: &[DesiredMount]) -> HashMap<Strin
             *cached
         } else {
             let h = if let Some(rel) = by_id.get(rep_id) {
-                let members: Vec<String> = rel.routes.iter().map(|r| r.value.clone()).collect();
-                resolve_replication_status(&rel.provider, &rel.folder, &members)
-                    .await
-                    .map(|s| s.healthy)
+                gate_audit(rel).await
             } else {
                 warn!(
                     "replication: share references unknown relationship `{rep_id}`; failover gate holds"
@@ -206,6 +203,29 @@ async fn replication_health_by_target(desired: &[DesiredMount]) -> HashMap<Strin
         out.insert(d.target.clone(), healthy);
     }
     out
+}
+
+async fn gate_audit(rel: &replication::EndpointRow) -> Option<bool> {
+    let mode = match rel.replication_mode() {
+        Ok(mode) => mode,
+        Err(e) => {
+            warn!(
+                "replication: `{}` has an invalid mode; failover gate holds: {e}",
+                rel.name
+            );
+            return Some(false);
+        }
+    };
+    let members = rel.replication_members();
+    let status = resolve_replication_status(&rel.provider, &rel.folder, &members).await?;
+    let audit = audit_replication(&mode, &members, Some(status));
+    if !audit.passed {
+        warn!(
+            "replication: `{}` fails its audit; failover gate holds: {:?}",
+            rel.name, audit.findings
+        );
+    }
+    Some(audit.passed)
 }
 
 fn should_swap(d: &DesiredMount, sig: &FailoverSignal) -> bool {
@@ -4840,6 +4860,9 @@ mod tests {
                 name: "media-replica".to_owned(),
                 provider: "syncthing".to_owned(),
                 folder: "folder-1".to_owned(),
+                mode: None,
+                source: None,
+                members: None,
                 routes: plugin_toolkit::route::Routes::from(vec![Route::new(
                     "lan_v4",
                     "nfs",

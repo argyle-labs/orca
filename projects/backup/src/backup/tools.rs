@@ -18,13 +18,15 @@ use super::target::{self, TargetLocation};
 
 const DEFAULT_INSTANCE: &str = "default";
 
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> anyhow::Result<T> {
+pub(crate) async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+) -> anyhow::Result<T> {
     tokio::task::spawn_blocking(f)
         .await
         .map_err(|e| anyhow::anyhow!("blocking backup call panicked: {e}"))
 }
 
-async fn instances_of(p: &Arc<dyn BackupProvider>) -> anyhow::Result<Vec<String>> {
+pub(crate) async fn instances_of(p: &Arc<dyn BackupProvider>) -> anyhow::Result<Vec<String>> {
     let p = Arc::clone(p);
     blocking(move || p.instances()).await?
 }
@@ -857,7 +859,7 @@ pub enum BackupRestoreOutput {
         available: Vec<BackupRecord>,
     },
     #[orca(description = "The restore ran from `record`.")]
-    Restored { record: BackupRecord },
+    Restored { record: Box<BackupRecord> },
 }
 
 #[orca_tool(
@@ -1488,7 +1490,9 @@ async fn restore_one(
         let (store, record) =
             best.ok_or_else(|| anyhow::anyhow!("no matching backup for {kind}/{instance}"))?;
         let record = restore_from(&p, store, instance, &record.id, ctx).await?;
-        Ok(BackupRestoreOutput::Restored { record })
+        Ok(BackupRestoreOutput::Restored {
+            record: Box::new(record),
+        })
     })
     .await
 }
@@ -1510,7 +1514,7 @@ async fn restore_from(
     Ok(record)
 }
 
-fn configured_target_refs() -> Vec<BackupTargetRef> {
+pub(crate) fn configured_target_refs() -> Vec<BackupTargetRef> {
     #[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
     struct TargetsRow {
         #[serde(default)]
@@ -1540,7 +1544,7 @@ fn configured_target_refs() -> Vec<BackupTargetRef> {
     }
 }
 
-async fn open_targets(
+pub(crate) async fn open_targets(
     refs: &[BackupTargetRef],
     ctx: &ToolCtx,
     refresh: bool,
@@ -1930,7 +1934,7 @@ mod tests {
         assert_eq!(v["status"], "awaitingSelection");
 
         let restored = BackupRestoreOutput::Restored {
-            record: BackupRecord {
+            record: Box::new(BackupRecord {
                 system: String::new(),
                 id: "20260101-000000".into(),
                 kind: "host".into(),
@@ -1940,9 +1944,10 @@ mod tests {
                 size_bytes: 0,
                 file_count: 0,
                 checksum: None,
+                payload_digest: None,
                 note: None,
                 writer: None,
-            },
+            }),
         };
         let v = serde_json::to_value(&restored).unwrap();
         assert_eq!(v["status"], "restored");
@@ -2001,6 +2006,7 @@ mod tests {
             size_bytes: 0,
             file_count: 0,
             checksum: None,
+            payload_digest: None,
             note: None,
             system: system.into(),
             writer: None,
@@ -2540,6 +2546,7 @@ mod tests {
                 size_bytes: 0,
                 file_count: 0,
                 checksum: None,
+                payload_digest: None,
                 note: None,
                 writer: None,
             }],
@@ -3268,6 +3275,7 @@ mod tests {
             size_bytes: 6,
             file_count: 1,
             checksum: None,
+            payload_digest: None,
             note: None,
             system: String::new(),
             writer: Some(BackupWriter {

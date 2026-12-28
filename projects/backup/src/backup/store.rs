@@ -45,8 +45,21 @@ const MANIFEST: &str = "manifest.json";
 const PAYLOAD: &str = "payload";
 const RESERVED_PREFIX: &str = ".orca-";
 const MANIFEST_TMP: &str = ".orca-manifest.json.tmp";
+const VERIFICATION: &str = ".orca-verification.json";
 const LOCK_TIMEOUT: Duration = Duration::from_mins(10);
 const LOCK_POLL: Duration = Duration::from_millis(250);
+
+#[derive::orca_struct(
+    eq,
+    description = "Result of the last test restore of one backup: its payload was copied into scratch and the copy's digest compared with the `payload_digest` recorded at commit."
+)]
+pub struct BackupVerification {
+    pub id: String,
+    pub verified_ms: i64,
+    pub passed: bool,
+    #[orca(optional)]
+    pub detail: Option<String>,
+}
 
 #[derive(Debug, Clone)]
 pub struct BackupStore {
@@ -88,6 +101,49 @@ impl BackupStore {
     #[must_use]
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    #[must_use]
+    pub const fn is_shared(&self) -> bool {
+        self.shared
+    }
+
+    pub fn verify_latest(
+        &self,
+        domain: &str,
+        instance: &str,
+        scratch: &Path,
+    ) -> Result<BackupVerification> {
+        let latest = self
+            .located(Some(domain), Some(instance))?
+            .into_iter()
+            .next()
+            .ok_or_else(|| anyhow!("no backups exist for {domain}/{instance}"))?;
+        let verification = verify_into(&latest.rec, scratch);
+        if let Err(e) = fs::remove_dir_all(scratch)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!("[backup] scratch cleanup {}: {e}", scratch.display());
+        }
+        let json = serde_json::to_string_pretty(&verification).context("serialize verification")?;
+        fs::write(latest.slot.join(VERIFICATION), json)
+            .with_context(|| format!("record verification in {}", latest.slot.display()))?;
+        Ok(verification)
+    }
+
+    pub fn last_verification(
+        &self,
+        domain: &str,
+        instance: &str,
+    ) -> Result<Option<BackupVerification>> {
+        for l in self.located(Some(domain), Some(instance))? {
+            match fs::read_to_string(l.slot.join(VERIFICATION)) {
+                Ok(raw) => return Ok(serde_json::from_str(&raw).ok()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e).context("read verification"),
+            }
+        }
+        Ok(None)
     }
 
     pub async fn lock_async(&self) -> Result<StageLock> {
@@ -436,6 +492,7 @@ impl BackupSlot {
 
     pub fn commit(self, checksum: Option<String>, note: Option<String>) -> Result<BackupRecord> {
         let (size_bytes, file_count) = dir_size(&self.payload)?;
+        let payload_digest = Some(digest_tree(&self.payload)?);
         let mut rec = BackupRecord {
             system: String::new(),
             id: self.id,
@@ -446,6 +503,7 @@ impl BackupSlot {
             size_bytes,
             file_count,
             checksum,
+            payload_digest,
             note,
             writer: Some(self.writer),
         };
@@ -591,22 +649,107 @@ fn load_manifest(path: &Path) -> Result<Located> {
     Ok(Located { rec, slot })
 }
 
-fn dir_size(dir: &Path) -> Result<(u64, u64)> {
-    let mut bytes = 0u64;
-    let mut count = 0u64;
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(d) = stack.pop() {
-        for entry in fs::read_dir(&d).with_context(|| format!("walk {}", d.display()))? {
+fn verify_into(rec: &BackupRecord, scratch: &Path) -> BackupVerification {
+    let restored = copy_tree(Path::new(&rec.path), scratch).and_then(|()| digest_tree(scratch));
+    let (passed, detail) = match (restored, rec.payload_digest.as_deref()) {
+        (Err(e), _) => (false, Some(format!("test restore failed: {e:#}"))),
+        (Ok(_), None) => (
+            false,
+            Some("no payload digest recorded at commit".to_owned()),
+        ),
+        (Ok(got), Some(want)) if got == want => (true, None),
+        (Ok(got), Some(want)) => (false, Some(format!("digest {got} != recorded {want}"))),
+    };
+    BackupVerification {
+        id: rec.id.clone(),
+        verified_ms: utils::time::now().unix_millis(),
+        passed,
+        detail,
+    }
+}
+
+enum Visit {
+    Dir,
+    File,
+    Link(PathBuf),
+}
+
+fn walk(dir: &Path, mut visit: impl FnMut(&Path, Visit) -> Result<()>) -> Result<()> {
+    let mut stack = vec![PathBuf::new()];
+    while let Some(rel) = stack.pop() {
+        for entry in
+            fs::read_dir(dir.join(&rel)).with_context(|| format!("walk {}", rel.display()))?
+        {
             let entry = entry?;
+            let child = rel.join(entry.file_name());
             let ft = entry.file_type()?;
-            if ft.is_dir() {
-                stack.push(entry.path());
+            let kind = if ft.is_symlink() {
+                Visit::Link(fs::read_link(entry.path())?)
+            } else if ft.is_dir() {
+                stack.push(child.clone());
+                Visit::Dir
             } else {
-                bytes += entry.metadata()?.len();
-                count += 1;
-            }
+                Visit::File
+            };
+            visit(&child, kind)?;
         }
     }
+    Ok(())
+}
+
+fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
+    fs::create_dir_all(dst).with_context(|| format!("create {}", dst.display()))?;
+    walk(src, |rel, kind| {
+        let to = dst.join(rel);
+        match kind {
+            Visit::Dir => fs::create_dir_all(&to),
+            Visit::File => fs::copy(src.join(rel), &to).map(|_| ()),
+            Visit::Link(link) => link_to(&link, &to),
+        }
+        .with_context(|| format!("copy {}", rel.display()))
+    })
+}
+
+#[cfg(unix)]
+fn link_to(link: &Path, to: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(link, to)
+}
+
+#[cfg(not(unix))]
+fn link_to(link: &Path, _to: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::other(format!(
+        "cannot restore symlink to {}",
+        link.display()
+    )))
+}
+
+fn digest_tree(dir: &Path) -> Result<String> {
+    let mut lines = Vec::new();
+    walk(dir, |rel, kind| {
+        let digest = match kind {
+            Visit::Dir => return Ok(()),
+            Visit::File => utils::hash::sha256_file(&dir.join(rel))?,
+            Visit::Link(link) => format!("link:{}", link.to_string_lossy()),
+        };
+        lines.push(format!("{}\t{digest}\n", rel.to_string_lossy()));
+        Ok(())
+    })?;
+    lines.sort();
+    Ok(format!(
+        "sha256:{}",
+        utils::hash::sha256_hex(lines.concat().as_bytes())
+    ))
+}
+
+fn dir_size(dir: &Path) -> Result<(u64, u64)> {
+    let (mut bytes, mut count) = (0u64, 0u64);
+    walk(dir, |rel, kind| {
+        if !matches!(kind, Visit::Dir) {
+            bytes += fs::symlink_metadata(dir.join(rel))?.len();
+            count += 1;
+        }
+        Ok(())
+    })?;
     Ok((bytes, count))
 }
 
@@ -631,6 +774,66 @@ mod tests {
             .unwrap();
         fs::write(slot.payload_dir().join("data.txt"), body).unwrap();
         slot.commit(None, Some("test".into())).unwrap()
+    }
+
+    #[test]
+    fn verify_latest_restores_into_scratch_and_matches_the_digest() {
+        let (tmp, store) = store();
+        let rec = write_backup(&store, "host", "default", "payload");
+        assert!(
+            rec.payload_digest
+                .as_deref()
+                .is_some_and(|d| d.starts_with("sha256:"))
+        );
+        let scratch = tmp.path().join("scratch");
+        let v = store.verify_latest("host", "default", &scratch).unwrap();
+        assert!(v.passed, "{:?}", v.detail);
+        assert_eq!(v.id, rec.id);
+        assert!(
+            !scratch.exists(),
+            "scratch is removed after the test restore"
+        );
+        assert_eq!(store.last_verification("host", "default").unwrap(), Some(v));
+    }
+
+    #[test]
+    fn verify_latest_fails_when_the_payload_changed() {
+        let (tmp, store) = store();
+        let rec = write_backup(&store, "host", "default", "payload");
+        fs::write(Path::new(&rec.path).join("data.txt"), "tampered").unwrap();
+        let v = store
+            .verify_latest("host", "default", &tmp.path().join("scratch"))
+            .unwrap();
+        assert!(!v.passed);
+        assert!(v.detail.unwrap().contains("!= recorded"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn payload_symlinks_commit_and_verify_without_being_followed() {
+        let (tmp, store) = store();
+        let slot = store
+            .new_slot(
+                &["host".to_owned(), "default".to_owned()],
+                "host",
+                "default",
+            )
+            .unwrap();
+        fs::write(slot.payload_dir().join("data.txt"), "x").unwrap();
+        std::os::unix::fs::symlink("/nonexistent/target", slot.payload_dir().join("dangling"))
+            .unwrap();
+        slot.commit(None, None).unwrap();
+        let v = store
+            .verify_latest("host", "default", &tmp.path().join("scratch"))
+            .unwrap();
+        assert!(v.passed, "{:?}", v.detail);
+    }
+
+    #[test]
+    fn last_verification_is_none_before_any_test_restore() {
+        let (_tmp, store) = store();
+        write_backup(&store, "host", "default", "payload");
+        assert_eq!(store.last_verification("host", "default").unwrap(), None);
     }
 
     #[test]
@@ -963,6 +1166,7 @@ mod tests {
             size_bytes: 0,
             file_count: 0,
             checksum: None,
+            payload_digest: None,
             note: None,
             writer: None,
         };
@@ -1009,6 +1213,7 @@ mod tests {
                 size_bytes: 0,
                 file_count: 0,
                 checksum: None,
+                payload_digest: None,
                 note: None,
                 writer: None,
             };
@@ -1036,6 +1241,7 @@ mod tests {
             size_bytes: 0,
             file_count: 0,
             checksum: None,
+            payload_digest: None,
             note: None,
             writer: None,
         }
@@ -1255,6 +1461,7 @@ mod tests {
             size_bytes,
             file_count: 0,
             checksum: None,
+            payload_digest: None,
             note: None,
             writer: None,
         };

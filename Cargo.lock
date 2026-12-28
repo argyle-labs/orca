@@ -3801,6 +3801,7 @@ dependencies = [
  "orca-plugin-toolkit",
  "orca-system",
  "orca-system-services",
+ "orca-system-storage",
  "orca-utils",
  "orca-workspace-hack",
  "rusqlite",

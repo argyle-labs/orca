@@ -29,6 +29,8 @@ the `local` file-path target. **Everything else is plugin-exposed**
 | `backup.run` | Back up one `--kind`, or every kind with `--all` (opt-in — neither refuses and lists the kinds). `orca backup` on the CLI prompts for the choice. Fans out to every configured target; prunes per (per-target) retention; then runs the collision check. |
 | `backup.restore` | Date-selected restore (`--id`/`latest`), searching across targets, with a surface-safe selection gate. |
 | `backup.check` | Fleet-wide same-folder collision detection (see below). |
+| `backup.verify` | Test restore on this host: copies the newest backup of each kind/instance from every configured target into scratch, compares the copy's digest with the `payloadDigest` recorded at commit, records the result beside the backup and removes the scratch copy. Never touches live state. Scheduled by a `schedule` row whose job is `backup.verify`. |
+| `backup.audit` | Backup safety per kind/instance on this host: on shared storage, replication healthy, checksum recorded, last test restore passed, and 3-2-1. Offsite is a `gap` until an offsite provider exists. See [storage-seam.md](storage-seam.md#backup-safety). |
 
 ## Axis 1 — KIND (what to back up)
 

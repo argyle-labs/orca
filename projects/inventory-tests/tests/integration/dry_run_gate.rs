@@ -355,6 +355,8 @@ const AWARE_WITHOUT_NEUTRALIZE: &[&str] = &[
     "storage.export.delete",
     "storage.export.update",
     "storage.quota.enforce",
+    "storage.replication.reconcile",
+    "storage.replication.repair",
 ];
 
 #[test]

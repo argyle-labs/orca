@@ -36,6 +36,7 @@ auth.token.delete
 auth.token.list
 auth.trusted_proxies.detail
 auth.trusted_proxies.update
+backup.audit
 backup.check
 backup.detail
 backup.list
@@ -43,6 +44,7 @@ backup.overview
 backup.restore
 backup.run
 backup.sync
+backup.verify
 change.overview
 ci.runner.env.set
 config.delete
@@ -230,11 +232,14 @@ storage.overview
 storage.quota.config.upsert
 storage.quota.enforce
 storage.quota.list
+storage.replication.audit
 storage.replication.create
 storage.replication.delete
 storage.replication.detail
 storage.replication.list
 storage.replication.overview
+storage.replication.reconcile
+storage.replication.repair
 storage.replication.update
 storage.share.create
 storage.share.delete

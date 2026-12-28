@@ -36,6 +36,7 @@ doesn't exist. How docs are written: [`DOCUMENTATION-GUIDELINES.md`](DOCUMENTATI
 - [`disk-guard.md`](disk-guard.md) — the low-disk monitor and the `disk.cleanup` plan.
 - [`mesh.md`](mesh.md) — the mesh: mutual-trust group of orca systems.
 - [`BACKUP-SUBSYSTEM.md`](BACKUP-SUBSYSTEM.md) — the as-built backup subsystem (living doc).
+- [`storage-seam.md`](storage-seam.md) — the provider-neutral share, replication and backup-safety seam.
 - [`icon-system.md`](icon-system.md) — the argyle-labs icon-as-metadata system.
 - [`planned/`](planned/README.md) — forward-looking work (the roadmap): initiatives, research, phased plans. `docs/` top-level is current state only.
 - [`coverage-baseline.md`](coverage-baseline.md) — test-coverage policy and the workspace floor.

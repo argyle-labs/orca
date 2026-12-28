@@ -63,6 +63,10 @@ Plugin::named("smb")
     .serve()
 ```
 
+Shares (`StorageBackend::list_shares`) and replication
+(`ReplicationStatusProvider`: `status`, `reconcile`, `repair`) are described in
+[storage-seam.md](../storage-seam.md).
+
 ## `BackendDef` identity and capabilities
 
 - `kind` is domain-interpreted. Storage uses `network_share`, `disk_storage`, or

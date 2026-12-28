@@ -38,8 +38,11 @@ pub use remount_policy::{
     Drain, DrainMode, Failover, RemountAggression, RemountPolicy, SourceProbe,
 };
 pub use replication_status::{
-    ReplicationStatus, ReplicationStatusProvider, deregister_status_provider,
-    register_status_provider, resolve as resolve_replication_status, status_providers,
+    AuditCheck, AuditFinding, MemberError, MemberMode, MemberState, MemberStatus, RepairAction,
+    ReplicationAudit, ReplicationChange, ReplicationMember, ReplicationMode, ReplicationStatus,
+    ReplicationStatusProvider, audit as audit_replication, deregister_status_provider,
+    reconcile as reconcile_replication, register_status_provider, repair as repair_replication,
+    resolve as resolve_replication_status, status_providers,
 };
 
 #[derive::orca_struct(
@@ -306,6 +309,65 @@ pub struct Share {
         description = "Whether the share is currently mounted at `target` (probed, not assumed)."
     )]
     pub mounted: bool,
+    #[orca(default)]
+    pub kind: ShareKind,
+    #[orca(
+        default,
+        description = "Path the share holds on the serving side (export path, folder root, bucket prefix), when known."
+    )]
+    pub path: Option<String>,
+    #[orca(
+        default,
+        description = "Endpoint ids or names that hold or are granted this share (Syncthing devices, allowed NFS clients, SMB hosts, bucket replicas)."
+    )]
+    pub members: Vec<String>,
+    #[orca(default)]
+    pub access: ShareAccess,
+    #[orca(default)]
+    pub health: ShareHealth,
+}
+
+#[derive::orca_struct(
+    copy,
+    eq,
+    default,
+    description = "What a [`Share`] is in its provider's terms: a Syncthing `folder`, an NFS `export`, an SMB `share` or an S3/garage `bucket`."
+)]
+#[orca(rename_all = "snake_case")]
+pub enum ShareKind {
+    Folder,
+    #[default]
+    Export,
+    Share,
+    Bucket,
+}
+
+#[derive::orca_struct(
+    copy,
+    eq,
+    default,
+    description = "Access mode a [`Share`] grants its members."
+)]
+#[orca(rename_all = "snake_case")]
+pub enum ShareAccess {
+    ReadWrite,
+    ReadOnly,
+    #[default]
+    Unknown,
+}
+
+#[derive::orca_struct(
+    copy,
+    eq,
+    default,
+    description = "Provider-reported health of a [`Share`]."
+)]
+#[orca(rename_all = "snake_case")]
+pub enum ShareHealth {
+    Healthy,
+    Degraded,
+    #[default]
+    Unknown,
 }
 
 #[derive::orca_struct(
@@ -1139,6 +1201,11 @@ mod tests {
                 target: Some("/mnt/pool".into()),
                 fstype: "nfs4".into(),
                 mounted: true,
+                kind: ShareKind::Export,
+                path: None,
+                members: Vec::new(),
+                access: ShareAccess::Unknown,
+                health: ShareHealth::Unknown,
             }])
         }
         async fn unmount(&self, target: &str) -> Result<MountOutcome, StorageError> {
@@ -1258,6 +1325,11 @@ mod tests {
                     target: Some("/mnt/pool".into()),
                     fstype: "nfs4".into(),
                     mounted: true,
+                    kind: ShareKind::Export,
+                    path: None,
+                    members: Vec::new(),
+                    access: ShareAccess::Unknown,
+                    health: ShareHealth::Unknown,
                 }];
                 Ok(serde_json::to_string(&shares).unwrap())
             }

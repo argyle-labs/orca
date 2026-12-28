@@ -367,6 +367,11 @@ pub struct BackupRecord {
     pub checksum: Option<String>,
     #[orca(
         optional,
+        description = "`sha256:<hex>` digest core computes over the payload tree at commit (sorted relative paths and each file's sha256). `backup.verify` restores the payload into scratch and compares against it. Absent on backups committed before core recorded it."
+    )]
+    pub payload_digest: Option<String>,
+    #[orca(
+        optional,
         description = "Free-form provider note (e.g. which strategy/paths were captured)."
     )]
     pub note: Option<String>,
@@ -922,6 +927,7 @@ mod tests {
             size_bytes: 4096,
             file_count: 3,
             checksum: Some("sha256:deadbeef".into()),
+            payload_digest: None,
             note: Some("paths: ~/.claude/memory".into()),
             writer: None,
         }
