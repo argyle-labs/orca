@@ -221,7 +221,9 @@ pub(crate) async fn reclaim_resources(
         let (candidates, kept) = reclaimable(policy::classify(policy, &inventory.resources, now()));
         out.kept = kept;
         if dry_run {
-            candidates.into_iter().for_each(|c| out.count(c));
+            for c in candidates {
+                out.count(c);
+            }
             return Ok(());
         }
         let stage_items = candidates.into_iter().filter(|c| c.kind == kind).collect();
@@ -281,7 +283,7 @@ pub(crate) mod fake {
     use contract::host_reclaim::{
         BuildCachePruneRequest, BuildCachePruneResult, EngineUsage, HostFilesystem, HostInventory,
         HostReclaimProvider, HostUsage, OwnerKind, ReclaimResource, RemovalResult, RemoveOutcome,
-        RemoveRequest, ResourceKind, ResourceState,
+        RemoveRequest, ResourceKind, ResourceRef, ResourceState,
     };
 
     pub(crate) struct Fake {
@@ -311,6 +313,32 @@ pub(crate) mod fake {
     }
 
     impl Fake {
+        fn remove_one(&self, held: &mut Vec<ReclaimResource>, r: ResourceRef) -> RemovalResult {
+            let refused = self.refuse.contains(&r.id);
+            let bytes = held
+                .iter()
+                .find(|x| x.id == r.id)
+                .and_then(|x| x.unique_bytes)
+                .unwrap_or(0);
+            if !refused {
+                held.retain(|x| x.id != r.id);
+                for other in held.iter_mut() {
+                    other.in_use_by.retain(|u| *u != r.id);
+                }
+            }
+            RemovalResult {
+                kind: r.kind,
+                id: r.id,
+                outcome: if refused {
+                    RemoveOutcome::Refused
+                } else {
+                    RemoveOutcome::Removed
+                },
+                bytes_freed: (!refused && !self.unmeasured).then_some(bytes),
+                message: None,
+            }
+        }
+
         fn free(&self) -> u64 {
             let held: u64 = self
                 .resources
@@ -368,31 +396,7 @@ pub(crate) mod fake {
                 Ok(request
                     .resources
                     .into_iter()
-                    .map(|r| {
-                        let refused = self.refuse.contains(&r.id);
-                        let bytes = held
-                            .iter()
-                            .find(|x| x.id == r.id)
-                            .and_then(|x| x.unique_bytes)
-                            .unwrap_or(0);
-                        if !refused {
-                            held.retain(|x| x.id != r.id);
-                            for other in held.iter_mut() {
-                                other.in_use_by.retain(|u| *u != r.id);
-                            }
-                        }
-                        RemovalResult {
-                            kind: r.kind,
-                            id: r.id,
-                            outcome: if refused {
-                                RemoveOutcome::Refused
-                            } else {
-                                RemoveOutcome::Removed
-                            },
-                            bytes_freed: (!refused && !self.unmeasured).then_some(bytes),
-                            message: None,
-                        }
-                    })
+                    .map(|r| self.remove_one(&mut held, r))
                     .collect())
             })
         }

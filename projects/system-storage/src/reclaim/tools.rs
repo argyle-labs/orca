@@ -152,11 +152,8 @@ async fn reclaim_monitor(
     verb = "show",
     description = "The reclaim policy in effect on this host: the most specific stored scope's policy, absent fields taking their defaults."
 )]
-fn reclaim_policy_show(
-    _args: tool_registry::NoArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<ReclaimPolicy> {
-    Ok(policy::load())
+fn reclaim_policy_show(_args: tool_registry::NoArgs, _ctx: &contract::ToolCtx) -> ReclaimPolicy {
+    policy::load()
 }
 
 #[derive::orca_struct(args, default)]

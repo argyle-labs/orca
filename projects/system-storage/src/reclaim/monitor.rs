@@ -15,8 +15,8 @@ use super::{ProviderReclaim, run, targets};
 
 pub const PROVIDER_NAME: &str = "reclaim";
 pub const REPAIR_ID: &str = "reclaim-apply";
-const TICK: Duration = Duration::from_secs(15 * 60);
-const FIRST_TICK: Duration = Duration::from_secs(10 * 60);
+const TICK: Duration = Duration::from_mins(15);
+const FIRST_TICK: Duration = Duration::from_mins(10);
 const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
 
 static LAST_RUN: AtomicI64 = AtomicI64::new(0);

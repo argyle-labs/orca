@@ -269,9 +269,10 @@ fn protection(policy: &ReclaimPolicy, r: &ReclaimResource) -> Option<String> {
 
 fn repository(tag: &str) -> &str {
     let name_start = tag.rfind('/').map_or(0, |i| i + 1);
-    tag[name_start..]
-        .rfind(':')
-        .map_or(tag, |i| &tag[..name_start + i])
+    tag.get(name_start..)
+        .and_then(|name| name.rfind(':'))
+        .and_then(|i| tag.get(..name_start + i))
+        .unwrap_or(tag)
 }
 
 fn retained_images(policy: &ReclaimPolicy, resources: &[ReclaimResource]) -> Vec<String> {
@@ -324,13 +325,17 @@ fn container_rule(
             Some(_) => Err("never started, but younger than the cut-off".to_owned()),
             None => Err("the never-started rule is off".to_owned()),
         },
-        _ => match unused {
+        ResourceState::Stopped => match unused {
             Some(s) if older_than(r.last_used_at.or(r.created_at), now, s) => {
                 Ok(ReclaimRule::UnusedContainer)
             }
             Some(_) => Err("used recently".to_owned()),
             None => Err("the unused-container rule is off".to_owned()),
         },
+        ResourceState::Running
+        | ResourceState::Dangling
+        | ResourceState::Tagged
+        | ResourceState::Present => Err("not a stopped container".to_owned()),
     }
 }
 
