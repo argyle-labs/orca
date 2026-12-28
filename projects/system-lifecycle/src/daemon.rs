@@ -110,7 +110,7 @@ pub(crate) fn install(
             install_service(&binary, port, env)
         }
         Some(user) => {
-            if !is_root() {
+            if !utils::privileged::is_root() {
                 anyhow::bail!("--service-user requires running as root");
             }
             validate_shell_safe("--service-user", &user)?;
@@ -139,10 +139,6 @@ fn ensure_pki_for_home(home: &str) -> Result<()> {
         .join(contract::config::APP_PKI_DIR);
     pki::init(&pki_dir)?;
     Ok(())
-}
-
-fn is_root() -> bool {
-    rustix::process::geteuid().is_root()
 }
 
 fn home_var(env: &contract::config::OrcaEnv) -> Result<String> {
@@ -662,7 +658,7 @@ fn migrate_legacy_unit(
 
 #[cfg(target_os = "linux")]
 pub fn admin_unit_migrate() -> Result<()> {
-    if !is_root() {
+    if !utils::privileged::is_root() {
         anyhow::bail!("admin unit-migrate must run as root");
     }
     if migrate_unit_dir(SYSTEM_UNIT_DIR, false, &mut run_command)? {
@@ -705,7 +701,13 @@ pub fn migrate_legacy_unit_on_startup(home: Option<&std::path::Path>) {
         .and_then(std::path::Path::to_str)
         .map(canonical_path)
         .unwrap_or_default();
-    match migrate_legacy_unit(&cgroup, &home, is_root(), &mut run_command, &mut elevate) {
+    match migrate_legacy_unit(
+        &cgroup,
+        &home,
+        utils::privileged::is_root(),
+        &mut run_command,
+        &mut elevate,
+    ) {
         Ok(true) => tracing::info!(
             "handed {APP_SYSTEMD_SERVICE_LEGACY}.service -> {APP_SYSTEMD_SERVICE}.service switch to systemd"
         ),
@@ -930,7 +932,7 @@ pub(crate) fn uninstall_service(env: &contract::config::OrcaEnv) -> Result<()> {
         true,
         &mut run_command,
     )?;
-    if is_root() {
+    if utils::privileged::is_root() {
         remove_owned_units(SYSTEM_UNIT_DIR, false, &mut run_command)?;
     }
     crate::console::say!("{} {APP_NAME} daemon uninstalled", "✓".green());
