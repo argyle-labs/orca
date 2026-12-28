@@ -9,8 +9,8 @@ pub struct ProvisionRequest {
     pub email: Option<String>,
 }
 
-#[derive::orca_struct(eq)]
-#[orca(tag = "status", rename_all = "snake_case")]
+#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca(tag = "status")]
 pub enum ProvisionOutcome {
     NotAvailable,
     #[orca(description = "The link is shown to the invitee once and never stored by orca.")]

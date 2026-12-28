@@ -11,10 +11,10 @@ pub const SECRET_REF_KEY: &str = "x-orca-secret-ref";
     copy,
     eq,
     hash,
+    ord,
+    rename_all = "snake_case",
     description = "The authority a change to a declared object needs. A noun declares it in its registered schema under `x-orca-authority`; a noun that declares none, or an unknown value, needs `elevated`."
 )]
-#[derive(PartialOrd, Ord)]
-#[orca(rename_all = "snake_case")]
 pub enum RequiredAuthority {
     #[orca(description = "An `admin`.")]
     Admin,
@@ -58,9 +58,9 @@ impl RequiredAuthority {
 #[derive::orca_struct(
     eq,
     hash,
+    ord,
     description = "The identity of one declared object: the system that owns it, its noun and its name."
 )]
-#[derive(PartialOrd, Ord)]
 pub struct ObjectKey {
     #[orca(description = "Id of the owning system.")]
     pub host_owner: String,

@@ -26,8 +26,8 @@ const SCHEDULE_KEYWORDS: &[&str] = &[
     "@hourly",
 ];
 
-#[derive::orca_struct(no_schema, eq)]
-#[serde(tag = "op", rename_all = "snake_case")]
+#[derive::orca_struct(no_schema, eq, rename_all = "snake_case")]
+#[serde(tag = "op")]
 pub enum CronOp {
     Read {
         user: String,
@@ -502,8 +502,7 @@ pub fn content_hash(text: &str) -> String {
     utils::hash::sha256_hex(text.as_bytes())
 }
 
-#[derive::orca_struct(args, copy, eq)]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(args, copy, eq, rename_all = "snake_case")]
 pub enum CronAction {
     #[orca(description = "Uncomment a job.")]
     Enable,

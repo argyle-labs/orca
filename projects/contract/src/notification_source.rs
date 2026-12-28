@@ -6,9 +6,9 @@ use crate::BoxFuture;
 #[derive::orca_struct(
     copy,
     eq,
+    rename_all = "lowercase",
     description = "Severity ladder for an ingested notification. Matches the store's ladder (`info < warn < error < critical`); the `system` reconcile maps across."
 )]
-#[orca(rename_all = "lowercase")]
 pub enum Severity {
     Info,
     Warn,

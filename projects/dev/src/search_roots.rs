@@ -10,8 +10,8 @@ pub const SOURCE_CHECKOUT_ROOT: &str = "orca";
 pub const MAX_RESULTS_CEILING: u32 = 2000;
 const VIRTUAL_FILESYSTEMS: [&str; 3] = ["/proc", "/sys", "/dev"];
 
-#[derive::orca_struct(deserialize_only, no_schema, no_clone)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(deserialize_only, no_schema, no_clone, rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct SearchRootRow {
     name: String,
     #[serde(default)]
@@ -22,8 +22,8 @@ struct SearchRootRow {
     network: bool,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, no_clone)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive::orca_struct(deserialize_only, no_schema, no_clone, rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct SearchRootsRow {
     roots: Vec<SearchRootRow>,
 }

@@ -76,8 +76,7 @@ pub struct PolicyApplyArgs {
     pub revision: Option<String>,
 }
 
-#[derive::orca_struct(copy, eq)]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
 pub enum PolicyApplyOutcome {
     #[orca(description = "Dry run: the document is valid and would be applied.")]
     Validated,
@@ -89,8 +88,7 @@ pub enum PolicyApplyOutcome {
     Unchanged,
 }
 
-#[derive::orca_struct(copy, eq)]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
 pub enum PolicyChangeKind {
     Added,
     Removed,
@@ -113,8 +111,7 @@ pub struct PolicyChange {
     pub change: PolicyChangeKind,
 }
 
-#[derive::orca_struct(copy, eq)]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
 pub enum HandoverOutcome {
     #[orca(description = "The system held a policy naming another controller and dropped it.")]
     Retired,
@@ -444,9 +441,14 @@ pub(crate) fn policy_view(applied: &AppliedPolicy, roster: &[RosterEntry]) -> Po
     }
 }
 
-#[derive::orca_struct(args, copy, eq, default)]
-#[orca(rename_all = "snake_case")]
-#[orca(description = "Which plans to list.")]
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    default,
+    rename_all = "snake_case",
+    description = "Which plans to list."
+)]
 pub enum PlanScope {
     #[default]
     #[orca(description = "Plans still in play: scheduled, rolling, paused or halted.")]
@@ -665,8 +667,7 @@ pub struct RolloutControlArgs {
     pub confirm: bool,
 }
 
-#[derive::orca_struct(copy, eq)]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
 pub enum ControlOutcome {
     #[orca(description = "The plan changed; the controller acts on it within a minute.")]
     Applied,

@@ -5,6 +5,8 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use graphql_parser::query::{Definition, OperationDefinition};
 
+use derive_support::plugin_struct::{DeriveCoverage, derive_coverage};
+
 use crate::surface::common::{
     GENERATED_HEADER, Marker, Markers, ToolPolicy, collect_doc, derive_list, has_serde_crate_attr,
     push_jsonschema_anchor, tool_policy,
@@ -363,7 +365,7 @@ fn anchor_module(items: &mut [syn::Item]) -> usize {
         };
         if has_serde_crate_attr(attrs) {
             on_orca_struct(attrs);
-            docs_to_descriptions(it);
+            members_docs_to_descriptions(it);
         } else if !derive_list(attrs).iter().any(|d| d == "JsonSchema") {
             push_jsonschema_anchor(attrs);
         }
@@ -372,14 +374,18 @@ fn anchor_module(items: &mut [syn::Item]) -> usize {
     n
 }
 
-const ORCA_STRUCT_DERIVES: [&str; 3] = ["Serialize", "Deserialize", "JsonSchema"];
-
 fn on_orca_struct(attrs: &mut Vec<syn::Attribute>) {
+    let derived = derive_list(attrs);
+    let description = take_doc(attrs);
+    let mut rename_all = None;
     for a in attrs
         .iter_mut()
         .filter(|a| a.path().is_ident("serde") || a.path().is_ident("schemars"))
     {
-        drop_crate_meta(a);
+        take_meta(a, "crate");
+        if a.path().is_ident("serde") {
+            rename_all = take_meta(a, "rename_all").or(rename_all);
+        }
     }
     for a in attrs.iter_mut().filter(|a| a.path().is_ident("derive")) {
         let Ok(paths) = a.parse_args_with(
@@ -390,7 +396,7 @@ fn on_orca_struct(attrs: &mut Vec<syn::Attribute>) {
         let kept = paths.into_iter().filter(|p| {
             p.segments
                 .last()
-                .is_none_or(|s| !ORCA_STRUCT_DERIVES.contains(&s.ident.to_string().as_str()))
+                .is_none_or(|s| derive_coverage(&s.ident.to_string()).is_none())
         });
         *a = syn::parse_quote!(#[derive( #( #kept ),* )]);
     }
@@ -400,39 +406,74 @@ fn on_orca_struct(attrs: &mut Vec<syn::Attribute>) {
             || a.path().is_ident("schemars"))
             || a.meta.require_list().is_ok_and(|l| !l.tokens.is_empty())
     });
+    let args = orca_struct_args(&derived, rename_all, description);
     attrs.insert(
         0,
         syn::parse_quote!(
-            #[::plugin_toolkit::prelude::orca_struct(verbatim, no_clone, no_debug, crate = ::plugin_toolkit)]
+            #[::plugin_toolkit::prelude::orca_struct( #( #args, )* crate = ::plugin_toolkit)]
         ),
     );
 }
 
-fn drop_crate_meta(attr: &mut syn::Attribute) {
-    let Ok(metas) = attr.parse_args_with(
-        syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
-    ) else {
-        return;
-    };
-    if !metas.iter().any(|m| m.path().is_ident("crate")) {
-        return;
+fn orca_struct_args(
+    derived: &[String],
+    rename_all: Option<syn::Expr>,
+    description: Option<String>,
+) -> Vec<proc_macro2::TokenStream> {
+    let has = |name: &str| derived.iter().any(|d| d == name);
+    let mut flags: Vec<&str> = Vec::new();
+    if rename_all.is_none() {
+        flags.push("verbatim");
     }
-    let path = attr.path().clone();
-    let kept = metas.into_iter().filter(|m| !m.path().is_ident("crate"));
-    *attr = syn::parse_quote!(#[#path( #( #kept ),* )]);
+    if !has("Clone") {
+        flags.push("no_clone");
+    }
+    if !has("Debug") {
+        flags.push("no_debug");
+    }
+    for name in derived {
+        if let Some(DeriveCoverage::Flag(flag)) = derive_coverage(name)
+            && !flags.contains(&flag)
+            && !(flag == "partial_eq" && has("Eq"))
+        {
+            flags.push(flag);
+        }
+    }
+    let mut args: Vec<proc_macro2::TokenStream> = flags
+        .into_iter()
+        .map(|f| {
+            let ident = syn::Ident::new(f, proc_macro2::Span::call_site());
+            quote::quote!(#ident)
+        })
+        .collect();
+    args.extend(rename_all.map(|case| quote::quote!(rename_all = #case)));
+    args.extend(description.map(|text| quote::quote!(description = #text)));
+    args
 }
 
-fn docs_to_descriptions(item: &mut syn::Item) {
+fn take_meta(attr: &mut syn::Attribute, key: &str) -> Option<syn::Expr> {
+    let metas = attr
+        .parse_args_with(syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated)
+        .ok()?;
+    let taken = metas.iter().find(|m| m.path().is_ident(key)).cloned()?;
+    let path = attr.path().clone();
+    let kept = metas.into_iter().filter(|m| !m.path().is_ident(key));
+    *attr = syn::parse_quote!(#[#path( #( #kept ),* )]);
+    match taken {
+        syn::Meta::NameValue(nv) => Some(nv.value),
+        syn::Meta::Path(_) | syn::Meta::List(_) => None,
+    }
+}
+
+fn members_docs_to_descriptions(item: &mut syn::Item) {
     let fields_to_descriptions = |fields: &mut syn::Fields| {
         for f in fields.iter_mut() {
             doc_to_description(&mut f.attrs);
         }
     };
     if let syn::Item::Struct(s) = item {
-        doc_to_description(&mut s.attrs);
         fields_to_descriptions(&mut s.fields);
     } else if let syn::Item::Enum(e) = item {
-        doc_to_description(&mut e.attrs);
         for v in &mut e.variants {
             doc_to_description(&mut v.attrs);
             fields_to_descriptions(&mut v.fields);
@@ -440,7 +481,7 @@ fn docs_to_descriptions(item: &mut syn::Item) {
     }
 }
 
-fn doc_to_description(attrs: &mut Vec<syn::Attribute>) {
+fn take_doc(attrs: &mut Vec<syn::Attribute>) -> Option<String> {
     let text = collect_doc(attrs)
         .lines()
         .map(str::trim)
@@ -449,7 +490,11 @@ fn doc_to_description(attrs: &mut Vec<syn::Attribute>) {
         .trim()
         .to_owned();
     attrs.retain(|a| !(a.path().is_ident("doc") && matches!(a.meta, syn::Meta::NameValue(_))));
-    if !text.is_empty() {
+    (!text.is_empty()).then_some(text)
+}
+
+fn doc_to_description(attrs: &mut Vec<syn::Attribute>) {
+    if let Some(text) = take_doc(attrs) {
         attrs.push(syn::parse_quote!(#[orca(description = #text)]));
     }
 }
@@ -814,10 +859,14 @@ mod tests {
             .iter()
             .map(|a| a.to_token_stream().to_string())
             .collect();
-        assert!(
-            kept.contains(&"# [serde (rename_all = \"camelCase\")]".to_owned()),
+        assert_eq!(
+            kept.first().map(String::as_str),
+            Some(
+                "# [:: plugin_toolkit :: prelude :: orca_struct (no_clone , no_debug , rename_all = \"camelCase\" , crate = :: plugin_toolkit)]"
+            ),
             "{kept:?}"
         );
+        assert!(!kept.iter().any(|a| a.contains("serde")), "{kept:?}");
         assert!(!has_serde_crate_attr(&c.attrs), "{kept:?}");
 
         let mut documented = items(
@@ -830,7 +879,7 @@ mod tests {
         let rendered = d.to_token_stream().to_string();
         assert!(!rendered.contains("# [doc"), "{rendered}");
         assert!(
-            rendered.contains("# [orca (description = \"A response.\")]"),
+            rendered.contains("description = \"A response.\" , crate"),
             "{rendered}"
         );
         assert!(
@@ -840,6 +889,26 @@ mod tests {
         assert!(
             rendered.contains("# [orca (description = \"Inner.\")]"),
             "{rendered}"
+        );
+
+        let mut derived = items(
+            "#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::plugin_toolkit::serde::Serialize, Copy)]\n#[serde(crate = \"x\")]\npub enum F { A }",
+        );
+        anchor_module(&mut derived);
+        let Some(syn::Item::Enum(f)) = derived.first() else {
+            panic!("expected an enum");
+        };
+        let fattrs: Vec<String> = f
+            .attrs
+            .iter()
+            .map(|a| a.to_token_stream().to_string())
+            .collect();
+        assert_eq!(
+            fattrs,
+            vec![
+                "# [:: plugin_toolkit :: prelude :: orca_struct (verbatim , eq , hash , ord , copy , crate = :: plugin_toolkit)]"
+                    .to_owned()
+            ]
         );
 
         let mut hand = items("pub enum E { A, B }");

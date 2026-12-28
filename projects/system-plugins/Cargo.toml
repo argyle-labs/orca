@@ -31,7 +31,6 @@ uuid = { workspace = true }
 anyhow = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "time", "io-util", "process"] }
 tracing = { workspace = true }
-clap = { workspace = true }
 minisign-verify = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 

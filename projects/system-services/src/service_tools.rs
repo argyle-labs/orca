@@ -157,9 +157,13 @@ fn backend_for(name: &str) -> anyhow::Result<Arc<dyn service::ServiceBackend>> {
     service::backend(name).ok_or_else(|| anyhow::anyhow!("no service backend named `{name}`"))
 }
 
-#[derive::orca_struct(args, copy, eq)]
-#[orca(rename_all = "snake_case")]
-#[orca(description = "The `service.create` action.")]
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    rename_all = "snake_case",
+    description = "The `service.create` action."
+)]
 pub enum ServiceCreateAction {
     #[orca(description = "Build the backend's `WorkloadSpec` and place it on a deploy target.")]
     Deploy,
@@ -478,9 +482,13 @@ fn deploy_list(_args: DeployListArgs, _ctx: &contract::ToolCtx) -> DeployListOut
     DeployListOutput { targets }
 }
 
-#[derive::orca_struct(args, copy, eq)]
-#[orca(rename_all = "snake_case")]
-#[orca(description = "The `service.update` action.")]
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    rename_all = "snake_case",
+    description = "The `service.update` action."
+)]
 pub enum ServiceUpdateAction {
     #[orca(description = "Apply service-specific configuration to an instance idempotently.")]
     Configure,
@@ -565,8 +573,11 @@ async fn service_update(
     .await
 }
 
-#[derive::orca_struct(args, copy, eq, default)]
-#[orca(
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    default,
     description = "Which facet `service.detail` reports. `status` (health/diagnostics) is the first; more views fold in here as the enum grows."
 )]
 pub enum ServiceDetailView {

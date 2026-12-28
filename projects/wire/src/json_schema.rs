@@ -48,8 +48,12 @@ impl<'de> Deserialize<'de> for JsonSchemaNode {
     }
 }
 
-#[derive::orca_struct(copy, eq, description = "Primitive JSON Schema instance types.")]
-#[orca(rename_all = "lowercase")]
+#[derive::orca_struct(
+    copy,
+    eq,
+    rename_all = "lowercase",
+    description = "Primitive JSON Schema instance types."
+)]
 pub enum InstanceType {
     Null,
     Boolean,
@@ -73,9 +77,9 @@ pub enum SchemaType {
 
 #[derive::orca_struct(
     verbatim,
+    partial_eq,
     description = "`additionalProperties` is either a bool gate or a nested schema."
 )]
-#[derive(PartialEq)]
 #[orca(untagged)]
 pub enum AdditionalProperties {
     Bool(bool),
@@ -84,9 +88,9 @@ pub enum AdditionalProperties {
 
 #[derive::orca_struct(
     verbatim,
+    partial_eq,
     description = "`items` (draft-07) is either a single schema or a tuple of schemas. In 2020-12 the tuple form is `prefixItems` instead — kept separately below."
 )]
-#[derive(PartialEq)]
 #[orca(untagged)]
 pub enum Items {
     Single(Box<JsonSchemaNode>),
@@ -95,9 +99,9 @@ pub enum Items {
 
 #[derive::orca_struct(
     verbatim,
+    partial_eq,
     description = "`dependencies` (draft-07) — either a list of required keys or a sub-schema."
 )]
-#[derive(PartialEq)]
 #[orca(untagged)]
 pub enum Dependency {
     Keys(Vec<String>),
@@ -107,9 +111,9 @@ pub enum Dependency {
 #[derive::orca_struct(
     copy,
     verbatim,
+    partial_eq,
     description = "`exclusiveMinimum`/`exclusiveMaximum`: numeric in draft-06+, boolean in draft-4."
 )]
-#[derive(PartialEq)]
 #[orca(untagged)]
 pub enum ExclusiveLimit {
     Number(f64),
@@ -121,9 +125,9 @@ pub enum ExclusiveLimit {
 
 #[derive::orca_struct(
     verbatim,
+    partial_eq,
     description = "A JSON-typed literal usable as `default`, `const`, or an `enum` entry.\n\nClosed over JSON's six primitive kinds plus recursion. No `Value` leak."
 )]
-#[derive(PartialEq)]
 #[orca(untagged)]
 pub enum JsonLiteral {
     Null,

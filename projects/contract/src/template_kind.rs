@@ -6,8 +6,7 @@ use utils::json::JsonRpcValue;
 use crate::BoxFuture;
 use utils::op_wire::{decode_args, encode_reply, op_error, op_failed};
 
-#[derive::orca_struct(copy, eq)]
-#[orca(rename_all = "lowercase")]
+#[derive::orca_struct(copy, eq, rename_all = "lowercase")]
 pub enum TemplateLayer {
     Workload,
     Host,

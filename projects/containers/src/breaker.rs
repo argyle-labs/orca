@@ -57,8 +57,7 @@ impl BreakerRecord {
     }
 }
 
-#[derive::orca_struct(no_schema, copy, eq)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(no_schema, copy, eq, rename_all = "snake_case")]
 pub enum BreakerStatus {
     Watching,
     TentativeHold,
@@ -66,12 +65,8 @@ pub enum BreakerStatus {
 }
 
 #[derive::camel_aliases]
-#[derive::orca_struct(no_schema, copy, eq)]
-#[serde(
-    tag = "kind",
-    rename_all = "snake_case",
-    rename_all_fields = "snake_case"
-)]
+#[derive::orca_struct(no_schema, copy, eq, rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all_fields = "snake_case")]
 pub enum HoldReason {
     RestartStormIn5Min {
         count: u32,

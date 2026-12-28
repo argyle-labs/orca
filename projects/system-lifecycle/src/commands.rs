@@ -19,9 +19,12 @@ use system::update::{
 };
 use system::update_state::{Channel, read_channel_marker, write_channel_marker};
 
-#[derive::orca_struct(args, copy, eq, default)]
-#[orca(rename_all = "snake_case")]
-#[orca(
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    default,
+    rename_all = "snake_case",
     description = "The `system.install` action. Only `install` today; the enum keeps the six-verb `create{action=…}` shape and room to grow."
 )]
 pub enum SystemCreateAction {
@@ -31,8 +34,9 @@ pub enum SystemCreateAction {
 }
 
 #[derive::snake_aliases]
-#[derive::orca_struct(args, no_clone)]
-#[orca(
+#[derive::orca_struct(
+    args,
+    no_clone,
     description = "Args for [`system_create`]. `action` defaults to `install`; the rest do the user-level install. Pass `service_user` (and optional `home_dir` / `admin_pubkey`) to also provision a system service user with SSH access (Linux, root)."
 )]
 pub struct SystemInstallArgs {
@@ -102,9 +106,14 @@ fn system_create(args: SystemInstallArgs, ctx: &contract::ToolCtx) -> InstallRep
     report
 }
 
-#[derive::orca_struct(args, copy, eq, default)]
-#[orca(rename_all = "snake_case")]
-#[orca(description = "The `system.uninstall` action.")]
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    default,
+    rename_all = "snake_case",
+    description = "The `system.uninstall` action."
+)]
 pub enum SystemDeleteAction {
     #[default]
     #[orca(description = "Uninstall orca from this host (binary, MCP, symlinks, supervisor unit).")]
@@ -155,8 +164,12 @@ fn system_delete(args: SystemDeleteArgs, ctx: &contract::ToolCtx) -> SystemDelet
     }
 }
 
-#[derive::orca_struct(args, verbatim, no_clone)]
-#[orca(description = "Args for [`system_fetch_release_asset`].")]
+#[derive::orca_struct(
+    args,
+    verbatim,
+    no_clone,
+    description = "Args for [`system_fetch_release_asset`]."
+)]
 pub struct FetchReleaseAssetArgs {
     #[orca(optional)]
     #[arg(long)]
@@ -260,9 +273,11 @@ fn page_slice<T: Clone>(full: &[T], page: usize, per_page: usize) -> Vec<T> {
 }
 
 #[derive::camel_aliases]
-#[derive::orca_struct(args, verbatim, no_clone)]
-#[orca(
-    description = "Args for [`system_update`]. Every field is optional; omit-all APPLIES the channel-latest update fleet-wide (every joined system, then every installed plugin on every one) — fire by default, `dryRun`/`--dry-run` is the opt-in preview (returns current_version / channel / channels / pinned_to / available_versions + pagination without changing anything).\n\nOne tool, many surfaces:\n  - orca binary: `channel`, `version` (one-shot, no pin), `dev_source`, `host_actions: [clear_dev_source]`\n  - system identity: `hostname`, `fqdn`\n  - addressing overrides: `lan_v4`, `lan_v6`, `tailscale_v4`, `tailscale_v6`\n  - OS package upgrade: `host_actions: [os_packages]`"
+#[derive::orca_struct(
+    args,
+    verbatim,
+    no_clone,
+    description = "Args for [`system_update`]. Every field is optional; omit-all APPLIES the channel-latest update fleet-wide (every joined system, then every installed plugin on every one) — fire by default, `dryRun`/`--dry-run` is the opt-in preview (returns current_version / channel / channels / pinned_to / available_versions + pagination without changing anything).\n\nOne tool, many surfaces:\n - orca binary: `channel`, `version` (one-shot, no pin), `dev_source`, `host_actions: [clear_dev_source]`\n - system identity: `hostname`, `fqdn`\n - addressing overrides: `lan_v4`, `lan_v6`, `tailscale_v4`, `tailscale_v6`\n - OS package upgrade: `host_actions: [os_packages]`"
 )]
 pub struct SystemUpdateArgs {
     #[orca(optional)]
@@ -439,9 +454,13 @@ pub struct SystemUpdateArgs {
     pub retention: RetentionSetArgs,
 }
 
-#[derive::orca_struct(args, copy, eq)]
-#[orca(rename_all = "snake_case")]
-#[orca(description = "Modifiers for an update of every system.")]
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    rename_all = "snake_case",
+    description = "Modifiers for an update of every system."
+)]
 pub enum FleetOption {
     #[orca(
         description = "Resolve plugins to their newest PRERELEASE (`-rc`) rather than newest stable. Unset defaults to the daemon's update channel — a beta-channel host resolves prereleases automatically (#450) so a fleet already on `-rc` plugins isn't a no-op."
@@ -457,9 +476,13 @@ pub enum FleetOption {
     DaemonsOnly,
 }
 
-#[derive::orca_struct(args, copy, eq)]
-#[orca(rename_all = "snake_case")]
-#[orca(description = "Maintenance actions that act on THIS system.")]
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    rename_all = "snake_case",
+    description = "Maintenance actions that act on THIS system."
+)]
 pub enum HostAction {
     #[orca(
         description = "Run the OS package upgrade (apt / apk / brew / unraid plugin). Stays a THIS-SYSTEM action even on a fleet-wide update (the fan-out updates orca daemons and plugins, not every peer's distro)."
@@ -473,9 +496,13 @@ pub enum HostAction {
     ClearDevSource,
 }
 
-#[derive::orca_struct(args, copy, eq)]
-#[orca(rename_all = "snake_case")]
-#[orca(description = "Narrowed response views for `system.update`.")]
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    rename_all = "snake_case",
+    description = "Narrowed response views for `system.update`."
+)]
 pub enum UpdateView {
     #[orca(description = "Only the selectable channels plus the current channel/version.")]
     Channels,
@@ -538,9 +565,11 @@ fn fleet_incompatible_arg(args: &SystemUpdateArgs) -> Option<&'static str> {
     .find_map(|(name, present)| present.then_some(name))
 }
 
-#[derive::orca_struct(args, copy, eq)]
-#[orca(rename_all = "snake_case")]
-#[orca(
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    rename_all = "snake_case",
     description = "Discrete `system.update` actions folded in from the retired imperative verbs. `None` (the default) runs the binary/host update flow."
 )]
 pub enum SystemUpdateAction {

@@ -9,8 +9,7 @@ use utils::secret::Secret;
 
 use crate::BoxFuture;
 
-#[derive::orca_struct(copy, eq)]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
 pub enum AccountKind {
     OsUser,
     AppUser,
@@ -44,8 +43,7 @@ pub struct KindCapabilities {
     pub secret_policy: Option<SecretPolicy>,
 }
 
-#[derive::orca_struct(copy, eq)]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
 pub enum SecretCharset {
     Alphanumeric,
     UrlSafe,

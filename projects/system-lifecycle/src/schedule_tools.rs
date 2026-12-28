@@ -56,8 +56,11 @@ pub struct JobStatus {
     pub last_run_duration_ms: Option<i64>,
 }
 
-#[derive::orca_struct(args, copy, eq, default)]
-#[orca(
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    default,
     description = "Which facet `schedule.detail` reports. `status` (per-job last-run history) is the only view today; more fold in here as the enum grows."
 )]
 pub enum ScheduleDetailView {
@@ -95,9 +98,12 @@ pub struct ScheduleOwnerListOutput {
     pub ownerless: Vec<OwnerlessSchedule>,
 }
 
-#[derive::orca_struct(args, copy, eq, default)]
-#[orca(rename_all = "snake_case")]
-#[orca(
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    default,
+    rename_all = "snake_case",
     description = "The `schedule.create` action. Only `run` today; the discriminant keeps the surface six-verb-uniform."
 )]
 pub enum ScheduleCreateAction {

@@ -31,9 +31,11 @@ prints the exact line to add, derived from `<domain>.<verb>` with
 `derive_support::derived_tool_id`, the same id that generated tools (GraphQL and
 OpenAPI surfaces, `#[endpoint_resource]` CRUD) carry. Commit that literal and
 keep it. Describe args and output fields the same way:
-`#[orca_struct]` types take `#[orca(description = "...")]`, which feeds both the
-JSON schema and the clap `--help`; a doc comment on an `#[orca_struct]` item is a
-compile error.
+an `#[orca_struct]` type takes `description = "..."` in its one
+`#[orca_struct(...)]` line, and its fields and variants take
+`#[orca(description = "...")]`; both feed the JSON schema and the clap `--help`.
+A doc comment on an `#[orca_struct]` item is a compile error. `#[orca_struct(args)]`
+structs refuse unknown fields; see [data types](../dev/02-patterns.md#8-data-types-orca_struct).
 
 The macro emits an `OrcaTool` impl and an `inventory::submit!` registration named
 `jellyfin.server_info`. That signature is compile-pinned by the

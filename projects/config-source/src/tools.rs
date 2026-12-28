@@ -107,7 +107,6 @@ pub struct SignerListOutput {
 }
 
 #[derive::orca_struct(args, no_default)]
-#[orca(deny_unknown)]
 pub struct SignerUpsertArgs {
     #[arg(
         long,

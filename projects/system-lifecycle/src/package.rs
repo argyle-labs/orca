@@ -6,8 +6,7 @@ use sha2::Digest;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
-#[derive::orca_struct(args, copy, eq)]
-#[orca(rename_all = "lowercase")]
+#[derive::orca_struct(args, copy, eq, rename_all = "lowercase")]
 pub enum PackageFormat {
     #[orca(description = "Debian/Ubuntu — requires dpkg-deb")]
     Deb,

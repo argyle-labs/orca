@@ -8,8 +8,12 @@ use crate::policy::{
 };
 use crate::release::{Artifact, SignatureCheck, Verification, toolkit_compatible};
 
-#[derive::orca_struct(copy, eq, description = "Where a roll plan is in its life.")]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(
+    copy,
+    eq,
+    rename_all = "snake_case",
+    description = "Where a roll plan is in its life."
+)]
 pub enum PlanState {
     #[orca(
         description = "Recorded; the current ring rolls when its UTC maintenance window opens and the previous ring has soaked."
@@ -63,8 +67,7 @@ impl PlanState {
     }
 }
 
-#[derive::orca_struct(copy, eq)]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
 pub enum RollTargetStatus {
     Pending,
     #[orca(description = "The update was sent; its health gate has not answered yet.")]
@@ -141,9 +144,9 @@ impl PlanRing {
 #[derive::orca_struct(
     copy,
     eq,
+    rename_all = "snake_case",
     description = "Why a system in scope is not rolled automatically by this plan."
 )]
-#[orca(rename_all = "snake_case")]
 pub enum PlanHold {
     #[orca(
         description = "The policy sets it to `manual` or does not name it: orca asks, an operator applies."
