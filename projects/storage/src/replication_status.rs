@@ -251,6 +251,22 @@ fn findings_of(
                 .unwrap_or_else(|| "provider reports the relationship unhealthy".to_owned()),
         });
     }
+    if members.is_empty() {
+        out.push(AuditFinding {
+            check: AuditCheck::MemberMissing,
+            member: None,
+            detail: "the relationship declares no members".to_owned(),
+        });
+    }
+    if let ReplicationMode::OneWay { source } = mode
+        && !members.iter().any(|m| m.is(source))
+    {
+        out.push(finding(
+            AuditCheck::MemberMissing,
+            source,
+            "the one_way source is not a declared member",
+        ));
+    }
     for wanted in members {
         let label = wanted.label().to_owned();
         let Some(seen) = status
@@ -669,6 +685,29 @@ mod audit_tests {
             Some(status(Vec::new())),
         );
         assert_eq!(empty.findings[0].check, AuditCheck::MemberMissing);
+    }
+
+    #[test]
+    fn no_members_or_a_source_outside_the_members_fail() {
+        let none = audit(
+            &ReplicationMode::Bidirectional,
+            &[],
+            Some(status(Vec::new())),
+        );
+        assert_eq!(none.findings[0].check, AuditCheck::MemberMissing);
+        assert!(!none.passed);
+        let mode = ReplicationMode::OneWay {
+            source: "thor".to_owned(),
+        };
+        let members = [member("willow"), member("maple")];
+        let s = status(vec![
+            idle("willow", MemberMode::ReceiveOnly),
+            idle("maple", MemberMode::ReceiveOnly),
+        ]);
+        let a = audit(&mode, &members, Some(s));
+        assert_eq!(a.findings[0].check, AuditCheck::MemberMissing);
+        assert_eq!(a.findings[0].member.as_deref(), Some("thor"));
+        assert!(!a.passed);
     }
 
     #[test]

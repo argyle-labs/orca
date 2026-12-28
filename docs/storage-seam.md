@@ -52,7 +52,7 @@ Verbs:
 | Verb | What it does |
 |---|---|
 | `storage.replication.detail` | The row plus the live `ReplicationStatus`. |
-| `storage.replication.audit` | Checks the status against the declared mode. `bidirectional` passes only when every member is `send_receive`, shared with every member, connected, idle, has its folder path and has 0 errors. `one_way` expects the source `send_only` and every other member `receive_only`. Returns every failed check. |
+| `storage.replication.audit` | Checks the status against the declared mode. `bidirectional` passes only when every member is `send_receive`, shared with every member, connected, idle, has its folder path and has 0 errors. `one_way` expects the source `send_only` and every other member `receive_only`; the source must be a declared member. A relationship with no members, no answering provider or a member the provider does not report fails. Returns every failed check. |
 | `storage.replication.reconcile` | Calls the provider's `reconcile`, then returns the new audit. `dryRun` returns the current audit only. |
 | `storage.replication.repair` | Calls the provider's `repair` with `--action`, then returns the new audit. `dryRun` returns the current audit only. |
 

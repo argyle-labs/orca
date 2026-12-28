@@ -668,29 +668,13 @@ fn verify_into(rec: &BackupRecord, scratch: &Path) -> BackupVerification {
     }
 }
 
-fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
-    let mut stack = vec![PathBuf::new()];
-    while let Some(rel) = stack.pop() {
-        fs::create_dir_all(dst.join(&rel))
-            .with_context(|| format!("create {}", dst.join(&rel).display()))?;
-        for entry in
-            fs::read_dir(src.join(&rel)).with_context(|| format!("walk {}", rel.display()))?
-        {
-            let entry = entry?;
-            let child = rel.join(entry.file_name());
-            if entry.file_type()?.is_dir() {
-                stack.push(child);
-            } else {
-                fs::copy(entry.path(), dst.join(&child))
-                    .with_context(|| format!("copy {}", child.display()))?;
-            }
-        }
-    }
-    Ok(())
+enum Visit {
+    Dir,
+    File,
+    Link(PathBuf),
 }
 
-fn digest_tree(dir: &Path) -> Result<String> {
-    let mut lines = Vec::new();
+fn walk(dir: &Path, mut visit: impl FnMut(&Path, Visit) -> Result<()>) -> Result<()> {
     let mut stack = vec![PathBuf::new()];
     while let Some(rel) = stack.pop() {
         for entry in
@@ -698,14 +682,58 @@ fn digest_tree(dir: &Path) -> Result<String> {
         {
             let entry = entry?;
             let child = rel.join(entry.file_name());
-            if entry.file_type()?.is_dir() {
-                stack.push(child);
+            let ft = entry.file_type()?;
+            let kind = if ft.is_symlink() {
+                Visit::Link(fs::read_link(entry.path())?)
+            } else if ft.is_dir() {
+                stack.push(child.clone());
+                Visit::Dir
             } else {
-                let digest = utils::hash::sha256_file(&entry.path())?;
-                lines.push(format!("{}\t{digest}\n", child.to_string_lossy()));
-            }
+                Visit::File
+            };
+            visit(&child, kind)?;
         }
     }
+    Ok(())
+}
+
+fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
+    fs::create_dir_all(dst).with_context(|| format!("create {}", dst.display()))?;
+    walk(src, |rel, kind| {
+        let to = dst.join(rel);
+        match kind {
+            Visit::Dir => fs::create_dir_all(&to),
+            Visit::File => fs::copy(src.join(rel), &to).map(|_| ()),
+            Visit::Link(link) => link_to(&link, &to),
+        }
+        .with_context(|| format!("copy {}", rel.display()))
+    })
+}
+
+#[cfg(unix)]
+fn link_to(link: &Path, to: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(link, to)
+}
+
+#[cfg(not(unix))]
+fn link_to(link: &Path, _to: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::other(format!(
+        "cannot restore symlink to {}",
+        link.display()
+    )))
+}
+
+fn digest_tree(dir: &Path) -> Result<String> {
+    let mut lines = Vec::new();
+    walk(dir, |rel, kind| {
+        let digest = match kind {
+            Visit::Dir => return Ok(()),
+            Visit::File => utils::hash::sha256_file(&dir.join(rel))?,
+            Visit::Link(link) => format!("link:{}", link.to_string_lossy()),
+        };
+        lines.push(format!("{}\t{digest}\n", rel.to_string_lossy()));
+        Ok(())
+    })?;
     lines.sort();
     Ok(format!(
         "sha256:{}",
@@ -714,21 +742,14 @@ fn digest_tree(dir: &Path) -> Result<String> {
 }
 
 fn dir_size(dir: &Path) -> Result<(u64, u64)> {
-    let mut bytes = 0u64;
-    let mut count = 0u64;
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(d) = stack.pop() {
-        for entry in fs::read_dir(&d).with_context(|| format!("walk {}", d.display()))? {
-            let entry = entry?;
-            let ft = entry.file_type()?;
-            if ft.is_dir() {
-                stack.push(entry.path());
-            } else {
-                bytes += entry.metadata()?.len();
-                count += 1;
-            }
+    let (mut bytes, mut count) = (0u64, 0u64);
+    walk(dir, |rel, kind| {
+        if !matches!(kind, Visit::Dir) {
+            bytes += fs::symlink_metadata(dir.join(rel))?.len();
+            count += 1;
         }
-    }
+        Ok(())
+    })?;
     Ok((bytes, count))
 }
 
@@ -785,6 +806,27 @@ mod tests {
             .unwrap();
         assert!(!v.passed);
         assert!(v.detail.unwrap().contains("!= recorded"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn payload_symlinks_commit_and_verify_without_being_followed() {
+        let (tmp, store) = store();
+        let slot = store
+            .new_slot(
+                &["host".to_owned(), "default".to_owned()],
+                "host",
+                "default",
+            )
+            .unwrap();
+        fs::write(slot.payload_dir().join("data.txt"), "x").unwrap();
+        std::os::unix::fs::symlink("/nonexistent/target", slot.payload_dir().join("dangling"))
+            .unwrap();
+        slot.commit(None, None).unwrap();
+        let v = store
+            .verify_latest("host", "default", &tmp.path().join("scratch"))
+            .unwrap();
+        assert!(v.passed, "{:?}", v.detail);
     }
 
     #[test]
