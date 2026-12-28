@@ -97,7 +97,7 @@ fn reject_unknown_keys(tool: &str, args: &Value, accepted: &AcceptedKeys) -> Res
         .keys()
         .filter(|k| {
             let key = canonical_key(k);
-            !AMBIENT_SWITCHES.iter().any(|s| canonical_key(s) == key) && !accepted.contains(&key)
+            !AMBIENT_SWITCHES.contains(&k.as_str()) && !accepted.contains(&key)
         })
         .map(String::as_str)
         .collect();
@@ -455,15 +455,7 @@ impl<T: OrcaTool> ErasedTool for ToolWrapper<T> {
 }
 
 pub fn dry_run_requested(args: &Value) -> Result<bool> {
-    match args.get(contract::plan::DRY_RUN_FIELD) {
-        None => Ok(false),
-        Some(Value::Bool(b)) => Ok(*b),
-        Some(other) => Err(contract::OrcaError::invalid(format!(
-            "dryRun must be a boolean, got {other}"
-        ))
-        .with_code("args.invalid")
-        .into()),
-    }
+    contract::plan::dry_run_requested(args).map_err(Into::into)
 }
 
 #[must_use]
@@ -1078,12 +1070,9 @@ mod tests {
     #[test]
     fn dry_run_is_tolerated_on_an_ungated_tool() {
         let keys = keys_of(&schemars::schema_for!(Args).to_value());
-        for args in [
-            serde_json::json!({"n": 1, "dryRun": true}),
-            serde_json::json!({"n": 1, "dry_run": true}),
-        ] {
-            assert!(reject_unknown_keys("t", &args, &keys).is_ok(), "{args}");
-        }
+        assert!(
+            reject_unknown_keys("t", &serde_json::json!({"n": 1, "dryRun": true}), &keys).is_ok()
+        );
     }
 
     #[test]
@@ -1202,6 +1191,121 @@ mod tests {
 
     fn gated() -> ToolWrapper<GatedTool> {
         ToolWrapper(PhantomData)
+    }
+
+    #[derive::orca_struct(verbatim, no_clone, no_debug)]
+    struct FlattenArgs {
+        target: String,
+        #[serde(flatten)]
+        rest: std::collections::HashMap<String, Value>,
+    }
+
+    struct FlattenGatedTool;
+
+    impl OrcaToolDef for FlattenGatedTool {
+        const ID: &'static str = "019b6a2e-7c41-7d3a-9f5e-2a6b8c1d4e70";
+        const NAME: &'static str = "test.flatten_gated";
+        const DESCRIPTION: &'static str = "applies a change with open args";
+        const EXECUTE_GATED: bool = true;
+        type Args = FlattenArgs;
+        type Output = GatedOut;
+    }
+
+    #[async_trait]
+    impl OrcaTool for FlattenGatedTool {
+        async fn run(args: FlattenArgs, _ctx: &ToolCtx) -> Result<GatedOut> {
+            RAN_TARGETS.lock().unwrap().push(args.target.clone());
+            Ok(GatedOut {
+                applied: args.target,
+            })
+        }
+    }
+
+    const MISSPELLED_SWITCHES: [&str; 8] = [
+        "dry_run", "DRY_RUN", "dry-run", "DryRun", "dryrun", "Execute", "EXECUTE", "execute_",
+    ];
+
+    async fn assert_misspelled_switches_refused(tool: &dyn ErasedTool) {
+        for key in MISSPELLED_SWITCHES {
+            let target = format!("{}-{key}", tool.name());
+            let args = if tool.name() == NoArgsGatedTool::NAME {
+                serde_json::json!({ key: true })
+            } else {
+                serde_json::json!({ "target": target, key: true })
+            };
+            let err = tool.run_json(args, &ctx()).await.unwrap_err();
+            let oe = err
+                .downcast_ref::<contract::OrcaError>()
+                .unwrap_or_else(|| panic!("not an OrcaError: {err}"));
+            assert_eq!(
+                oe.code.as_deref(),
+                Some("args.switch_spelling"),
+                "{key}: {oe}"
+            );
+            assert_eq!(oe.field.as_deref(), Some(key));
+            assert!(!ran(&target), "{key} ran the body");
+        }
+    }
+
+    #[tokio::test]
+    async fn misspelled_switches_are_refused_on_a_strict_args_type() {
+        assert_misspelled_switches_refused(&gated()).await;
+        assert_misspelled_switches_refused(&ToolWrapper::<UngatedStrictTool>(PhantomData)).await;
+    }
+
+    struct NoArgsGatedTool;
+
+    impl OrcaToolDef for NoArgsGatedTool {
+        const ID: &'static str = "019b6a2e-7c41-7d3a-9f5e-2a6b8c1d4e71";
+        const NAME: &'static str = "test.no_args_gated";
+        const DESCRIPTION: &'static str = "applies a change without args";
+        const EXECUTE_GATED: bool = true;
+        type Args = crate::NoArgs;
+        type Output = GatedOut;
+    }
+
+    #[async_trait]
+    impl OrcaTool for NoArgsGatedTool {
+        async fn run(_args: crate::NoArgs, _ctx: &ToolCtx) -> Result<GatedOut> {
+            let applied = Self::NAME.to_owned();
+            RAN_TARGETS.lock().unwrap().push(applied.clone());
+            Ok(GatedOut { applied })
+        }
+    }
+
+    #[tokio::test]
+    async fn misspelled_switches_are_refused_on_a_no_args_type() {
+        assert_misspelled_switches_refused(&ToolWrapper::<NoArgsGatedTool>(PhantomData)).await;
+        assert!(!ran(NoArgsGatedTool::NAME));
+    }
+
+    #[tokio::test]
+    async fn misspelled_switches_are_refused_on_a_flatten_args_type() {
+        assert_misspelled_switches_refused(&ToolWrapper::<FlattenGatedTool>(PhantomData)).await;
+    }
+
+    #[tokio::test]
+    async fn a_canonical_dry_run_on_a_flatten_args_type_never_executes() {
+        let flatten = ToolWrapper::<FlattenGatedTool>(PhantomData);
+        let target = "flatten-dry-run";
+        let out = flatten
+            .run_json(
+                serde_json::json!({ "target": target, "dryRun": true }),
+                &ctx(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out["dryRun"], serde_json::json!(true));
+        assert!(!ran(target));
+        let target = "flatten-execute";
+        flatten
+            .run_json(
+                serde_json::json!({ "target": target, "execute": true }),
+                &ctx(),
+            )
+            .await
+            .unwrap();
+        assert!(ran(target));
     }
 
     struct AdminGatedTool;
