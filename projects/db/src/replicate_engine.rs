@@ -61,53 +61,37 @@ const PULL_INTERVAL: Duration = Duration::from_secs(30);
 const INITIAL_DELAY: Duration = Duration::from_secs(3);
 const PUSH_COALESCE_WINDOW: Duration = Duration::from_millis(50);
 
-const STUCK_BACKOFF_BASE: Duration = Duration::from_secs(30);
+const STUCK_BACKOFF_FIRST: Duration = Duration::from_mins(1);
 const STUCK_BACKOFF_MAX: Duration = Duration::from_mins(10);
 
-#[derive(Clone, Copy)]
-struct BackoffState {
-    until: Instant,
-    streak: u32,
+type PeerBackoff = std::sync::Mutex<utils::time::BackoffMap<String>>;
+
+fn peer_backoff() -> &'static PeerBackoff {
+    static BACKOFF: OnceLock<PeerBackoff> = OnceLock::new();
+    BACKOFF.get_or_init(|| {
+        std::sync::Mutex::new(utils::time::BackoffMap::new(utils::time::Backoff::new(
+            STUCK_BACKOFF_FIRST,
+            STUCK_BACKOFF_MAX,
+        )))
+    })
 }
 
-fn peer_backoff() -> &'static std::sync::Mutex<std::collections::HashMap<String, BackoffState>> {
-    static BACKOFF: OnceLock<std::sync::Mutex<std::collections::HashMap<String, BackoffState>>> =
-        OnceLock::new();
-    BACKOFF.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+fn with_peer_backoff<T>(f: impl FnOnce(&mut utils::time::BackoffMap<String>) -> T) -> T {
+    f(&mut peer_backoff()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner))
 }
 
 fn clear_backoff(peer_id: &str) {
-    peer_backoff()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .remove(peer_id);
+    with_peer_backoff(|m| m.forget(&peer_id.to_owned()));
 }
 
 fn bump_backoff(peer_id: &str, now: Instant) -> (Duration, bool) {
-    let mut map = peer_backoff()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let entry = map.entry(peer_id.to_owned()).or_insert(BackoffState {
-        until: now,
-        streak: 0,
-    });
-    let first = entry.streak == 0;
-    entry.streak = entry.streak.saturating_add(1);
-    let delay = STUCK_BACKOFF_BASE
-        .saturating_mul(1u32 << entry.streak.min(5))
-        .min(STUCK_BACKOFF_MAX);
-    entry.until = now + delay;
-    drop(map);
-    (delay, first)
+    with_peer_backoff(|m| m.fail(peer_id.to_owned(), now))
 }
 
 fn backoff_remaining(peer_id: &str, now: Instant) -> Option<Duration> {
-    let map = peer_backoff()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    map.get(peer_id)
-        .filter(|s| s.until > now)
-        .map(|s| s.until - now)
+    with_peer_backoff(|m| m.remaining(&peer_id.to_owned(), now))
 }
 
 #[derive(Debug)]
