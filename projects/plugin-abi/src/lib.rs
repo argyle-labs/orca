@@ -16,9 +16,7 @@ fn non_empty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error>
     Ok(value)
 }
 
-#[derive::orca_struct(copy, eq)]
-#[derive(PartialOrd, Ord)]
-#[orca(rename_all = "kebab-case")]
+#[derive::orca_struct(copy, eq, ord, rename_all = "kebab-case")]
 pub enum ToolRole {
     Any,
     Read,
@@ -67,8 +65,7 @@ impl ToolDef {
     }
 }
 
-#[derive::orca_struct(no_schema, copy, eq)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(no_schema, copy, eq, rename_all = "snake_case")]
 pub enum ToolFlag {
     Ungated,
     DryRunAware,
@@ -103,9 +100,9 @@ pub struct BackendDef {
 
 #[derive::orca_struct(
     eq,
+    rename_all = "snake_case",
     description = "A typed, per-runtime provisioning profile a deploy target advertises: the \"where/how\" a workload is placed and sized on that runtime, orthogonal to a [`WorkloadSpec`]'s \"what\". Core owns this shape — a variant per runtime, so a plugin never smuggles an opaque JSON blob or a plugin-owned kind through `BackendDef`. The `deploy_target` crate re-exports these types as its domain config (no duplicate shape); the loader threads a plugin's advertised value straight through registration to the registered target."
 )]
-#[orca(rename_all = "snake_case")]
 pub enum ProvisioningConfig {
     #[orca(description = "Provisioning parameters for a Proxmox VM/LXC target (`pct`/`qm`).")]
     Proxmox(ProxmoxProvisioning),
@@ -168,9 +165,8 @@ pub struct SchemaDecl {
     pub tables: Vec<TableDef>,
 }
 
-#[derive::orca_struct(no_schema)]
-#[derive(PartialEq)]
-#[serde(tag = "t", content = "v", rename_all = "snake_case")]
+#[derive::orca_struct(no_schema, partial_eq, rename_all = "snake_case")]
+#[serde(tag = "t", content = "v")]
 pub enum DbValue {
     Null,
     Int(i64),
@@ -182,8 +178,8 @@ pub enum DbValue {
 
 pub type DbRow = std::collections::BTreeMap<String, DbValue>;
 
-#[derive::orca_struct(no_schema)]
-#[serde(tag = "op", rename_all = "snake_case")]
+#[derive::orca_struct(no_schema, rename_all = "snake_case")]
+#[serde(tag = "op")]
 pub enum DbOp {
     List {
         namespace: String,
@@ -251,8 +247,8 @@ pub struct DbReply {
     pub affected: u64,
 }
 
-#[derive::orca_struct(no_schema)]
-#[serde(tag = "op", rename_all = "snake_case")]
+#[derive::orca_struct(no_schema, rename_all = "snake_case")]
+#[serde(tag = "op")]
 pub enum SecretOp {
     Get {
         name: String,
@@ -358,8 +354,8 @@ pub struct HttpStreamRequest {
     pub follow_redirects: bool,
 }
 
-#[derive::orca_struct(no_schema)]
-#[serde(tag = "t", rename_all = "snake_case")]
+#[derive::orca_struct(no_schema, rename_all = "snake_case")]
+#[serde(tag = "t")]
 pub enum HttpStreamChunk {
     Head {
         status: u16,
@@ -391,8 +387,8 @@ pub struct WsOpen {
     pub max_message_bytes: Option<u64>,
 }
 
-#[derive::orca_struct(no_schema, eq)]
-#[serde(tag = "t", rename_all = "snake_case")]
+#[derive::orca_struct(no_schema, eq, rename_all = "snake_case")]
+#[serde(tag = "t")]
 pub enum WsChunk {
     Open {
         session: u64,
@@ -413,8 +409,7 @@ pub struct WsRecv {
     pub timeout_ms: Option<u64>,
 }
 
-#[derive::orca_struct(no_schema, eq)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(no_schema, eq, rename_all = "snake_case")]
 pub enum WsPayload {
     Text(String),
     Binary(#[serde(with = "b64")] Vec<u8>),

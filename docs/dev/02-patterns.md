@@ -125,33 +125,44 @@ pub struct Mount {
 }
 ```
 
-Core crates write `#[derive::orca_struct]`; plugins write `#[orca_struct]` from the toolkit prelude. By default the type derives `Serialize`, `Deserialize`, `JsonSchema`, `Clone` and `Debug`, and gets `#[serde(rename_all = "camelCase")]`.
+Core crates write `#[derive::orca_struct]`; plugins write `#[orca_struct]` from the toolkit prelude. The type carries exactly one attribute line for its derives, description and rename. By default it derives `Serialize`, `Deserialize`, `JsonSchema`, `Clone` and `Debug`, and gets `#[serde(rename_all = "camelCase")]`.
 
-| Type flag | Effect |
+| Argument | Effect |
 |---|---|
 | `eq` | also derive `PartialEq`, `Eq` |
+| `partial_eq` | also derive `PartialEq` only, for types holding floats; excludes `eq` |
+| `ord` | also derive `PartialOrd`, `Ord`; requires `eq` |
 | `hash` | also derive `Hash` |
 | `copy` | also derive `Copy` |
 | `default` | also derive `Default` |
-| `verbatim` | adds no rename: fields and variants keep their Rust names |
+| `verbatim` | adds no rename: fields and variants keep their Rust names; excludes `rename_all` |
+| `rename_all = "<serde case>"` | `#[serde(rename_all = "...")]` in place of the camelCase default |
 | `no_clone` / `no_debug` | drop the `Clone` / `Debug` derive |
 | `serialize_only` / `deserialize_only` | derive only `Serialize` / only `Deserialize` |
 | `no_schema` | drop the `JsonSchema` derive, for types whose fields have no schema; no `description` on the type, its fields or its variants |
-| `args` | CLI type: `clap::Args` on a struct (plus `Default` unless `no_default`), `clap::ValueEnum` on an enum; descriptions become `--help` |
+| `args` | CLI type: `clap::Args` on a struct (plus `Default` unless `no_default`), `clap::ValueEnum` on an enum; descriptions become `--help`. An `args` struct also gets `#[serde(deny_unknown_fields)]`, unless a field is `flatten` (serde cannot combine the two) |
+| `no_default` | with `args` on a struct, skip the `Default` derive |
 | `description = "..."` | the type's JSON-schema description |
 | `crate = ::path` | resolve serde/schemars/clap through `path` |
 
-An explicit `#[orca(rename_all = "...")]` replaces the camelCase default. Any other derive (`PartialOrd`, `Ord`, `utoipa::ToSchema`) stays on its own `#[derive(...)]` line.
+These are compile errors, each naming the fix:
+
+- a `#[derive(...)]` listing a trait the macro derives or can derive: `Serialize`, `Deserialize`, `JsonSchema`, `Clone`, `Debug` (always derived), or `Copy`, `PartialEq`, `Eq`, `Hash`, `Default`, `PartialOrd`, `Ord`, `clap::Args`, `clap::ValueEnum` (use the matching argument). Other derives (`utoipa::ToSchema`, `thiserror::Error`) stay on their own `#[derive(...)]` line, placed after `#[orca_struct]` so the macro sees them;
+- `description` or `rename_all` in a type-level `#[orca(...)]`, or a type-level `#[serde(rename_all = "...")]`: move it into `#[orca_struct(...)]`;
+- `deny_unknown` on an `args` struct that already denies unknown fields.
+
+Tool args decode strictly: an unknown key, including a snake_case spelling of a camelCase field, is refused with the field named and, when the camelCase spelling exists, `did you mean` it. The dispatcher strips the `execute` / `dryRun` switches before decoding unless the args type declares them, and removes `peer` and an undeclared `systemId` while routing, so injected keys never reach a strict type.
 
 `#[orca(...)]` on the type, a field or a variant carries the serde and schema attributes:
 
 | Key | serde / schemars |
 |---|---|
-| `description = "..."` | `schemars(description)` (and clap help under `args`) |
+| `description = "..."` | `schemars(description)` (and clap help under `args`); fields and variants only |
 | `optional` | `default, skip_serializing_if = "Option::is_none"` |
 | `default`, `default = "fn"` | `default` |
 | `skip_if_none`, `skip_if = "fn"` | `skip_serializing_if` |
-| `rename`, `rename_all`, `alias`, `with` | the same key |
+| `rename`, `alias`, `with` | the same key |
+| `rename_all` | the same key; variants only |
 | `tag`, `content`, `untagged`, `transparent`, `flatten`, `skip` | the same key |
 | `deny_unknown` | `deny_unknown_fields` |
 

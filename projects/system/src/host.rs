@@ -58,9 +58,9 @@ pub async fn warm_local_summary(ctx: &contract::ToolCtx) -> anyhow::Result<()> {
 #[derive::orca_struct(
     copy,
     eq,
+    rename_all = "lowercase",
     description = "Disk pressure tone: `ok` above the warn free-space floor, `warn` below it, `critical` below the critical floor."
 )]
-#[orca(rename_all = "lowercase")]
 pub enum DiskTone {
     Ok,
     Warn,

@@ -22,9 +22,9 @@ pub const OP_STATUS: &str = "status";
     copy,
     eq,
     hash,
+    rename_all = "snake_case",
     description = "What actually executes a workload. Orthogonal to [`TargetKind`] (the management surface) and to the host. This is the axis the migration engine's per-runtime translators key on."
 )]
-#[orca(rename_all = "snake_case")]
 pub enum Runtime {
     #[orca(description = "Docker engine.")]
     Docker,
@@ -52,9 +52,9 @@ impl Runtime {
     copy,
     eq,
     hash,
+    rename_all = "snake_case",
     description = "How orca provisions and manages a workload on a given [`Runtime`]. Orthogonal to the runtime: e.g. a `Docker` runtime can be driven via `Dockge`, a raw `Compose` file, or the plain `Cli`. An `Lxc`/`Vm` runtime is driven via `Proxmox`. Kept open-ended so new management surfaces don't force a runtime change."
 )]
-#[orca(rename_all = "snake_case")]
 pub enum TargetKind {
     #[orca(
         description = "Driven directly via the runtime's own CLI/API (plain `docker`/`podman`)."
@@ -87,9 +87,9 @@ impl TargetKind {
     copy,
     eq,
     hash,
+    rename_all = "snake_case",
     description = "A capability a target supports. Consumers check these before invoking an operation so an unsupported call fails fast rather than at the transport."
 )]
-#[orca(rename_all = "snake_case")]
 pub enum DeployCapability {
     #[orca(description = "Provision + start a workload on this target.")]
     Launch,
@@ -223,8 +223,7 @@ pub struct WorkloadSpec {
     pub gpu: Option<GpuRequest>,
 }
 
-#[derive::orca_struct(copy, eq)]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
 pub enum GpuVendor {
     Nvidia,
     Amd,
@@ -363,9 +362,9 @@ impl EnvVar {
     copy,
     eq,
     default,
+    rename_all = "snake_case",
     description = "What kind of thing is being mounted.\n\nA tmpfs is not a bind with a special source — it has no source at all, which is why this is a kind rather than a flag on [`Mount::source`]."
 )]
-#[orca(rename_all = "snake_case")]
 pub enum MountKind {
     #[default]
     #[orca(description = "Bind a host path or NAS export (`host:/path`) into the workload.")]

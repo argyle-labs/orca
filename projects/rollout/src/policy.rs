@@ -22,9 +22,9 @@ const RESERVED_RINGS: [&str; 3] = [CANARY_RING, FLEET_RING, CONTROLLER_RING];
     copy,
     eq,
     default,
+    rename_all = "snake_case",
     description = "Whether orca applies a release to a system by itself. `manual` plans and notifies but never applies. `protected` is for systems whose loss cuts the management path (gateway, DNS, mesh anchor): orca never applies anything to them, not even on `force`."
 )]
-#[orca(rename_all = "snake_case")]
 pub enum UpdateMode {
     #[default]
     Manual,
@@ -32,8 +32,13 @@ pub enum UpdateMode {
     Protected,
 }
 
-#[derive::orca_struct(copy, eq, hash, description = "Day of the week, evaluated in UTC.")]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(
+    copy,
+    eq,
+    hash,
+    rename_all = "snake_case",
+    description = "Day of the week, evaluated in UTC."
+)]
 pub enum Weekday {
     Mon,
     Tue,

@@ -2,8 +2,8 @@ use anyhow::Result;
 use rusqlite::Connection;
 use serde::Deserialize;
 
-#[derive::orca_struct(eq, default)]
-#[orca(tag = "mode", rename_all = "snake_case")]
+#[derive::orca_struct(eq, default, rename_all = "snake_case")]
+#[orca(tag = "mode")]
 pub enum DbTls {
     #[default]
     Verify,
@@ -13,8 +13,7 @@ pub enum DbTls {
     Disabled,
 }
 
-#[derive::orca_struct(eq)]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(eq, rename_all = "snake_case")]
 pub enum DbTlsCa {
     File(CaPemFile),
 }

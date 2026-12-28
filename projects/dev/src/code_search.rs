@@ -23,9 +23,14 @@ const HEAP_LIMIT_BYTES: usize = 8 * 1024 * 1024;
 pub const DEFAULT_MAX_FILE_SIZE: u64 = 16 * 1024 * 1024;
 pub const MAX_FILE_SIZE_CEILING: u64 = 256 * 1024 * 1024;
 
-#[derive::orca_struct(args, copy, eq, default)]
-#[orca(rename_all = "snake_case")]
-#[orca(description = "How `pattern` is interpreted.")]
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    default,
+    rename_all = "snake_case",
+    description = "How `pattern` is interpreted."
+)]
 pub enum PatternMode {
     #[default]
     #[orca(description = "Match the pattern text exactly.")]
@@ -34,9 +39,14 @@ pub enum PatternMode {
     Regex,
 }
 
-#[derive::orca_struct(args, copy, eq, default)]
-#[orca(rename_all = "snake_case")]
-#[orca(description = "Case matching.")]
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    default,
+    rename_all = "snake_case",
+    description = "Case matching."
+)]
 pub enum CaseMode {
     #[default]
     #[orca(description = "Insensitive unless the pattern contains an uppercase letter.")]

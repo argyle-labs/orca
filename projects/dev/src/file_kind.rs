@@ -3,9 +3,15 @@ use std::path::Path;
 
 const HEADER_BYTES: u64 = 8192;
 
-#[derive::orca_struct(args, copy, eq, hash, default)]
-#[orca(rename_all = "snake_case")]
-#[orca(description = "What a file is, judged by its content.")]
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    hash,
+    default,
+    rename_all = "snake_case",
+    description = "What a file is, judged by its content."
+)]
 pub enum FileKind {
     #[orca(description = "EPUB, MOBI/AZW and similar books.")]
     Ebook,

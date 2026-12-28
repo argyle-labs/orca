@@ -81,9 +81,9 @@ async fn backup_verify(
 #[derive::orca_struct(
     copy,
     eq,
+    rename_all = "snake_case",
     description = "Outcome of one backup safety check. `gap` is a known shortfall with no provider to close it yet; it is never reported as satisfied."
 )]
-#[orca(rename_all = "snake_case")]
 pub enum SafetyState {
     Pass,
     Fail,

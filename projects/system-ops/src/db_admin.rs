@@ -40,8 +40,11 @@ pub struct DbMigrateReport {
     pub direction: String,
 }
 
-#[derive::orca_struct(args, copy, eq, default)]
-#[orca(
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    default,
     description = "Which facet `db.detail` reports. `summary` (schema version + pending count) is the default; `stats` returns per-table storage cost."
 )]
 pub enum DbDetailView {
@@ -108,9 +111,13 @@ fn db_detail(args: DbDetailArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<DbD
     }
 }
 
-#[derive::orca_struct(args, copy, eq)]
-#[orca(rename_all = "snake_case")]
-#[orca(description = "The `db.update` action.")]
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    rename_all = "snake_case",
+    description = "The `db.update` action."
+)]
 pub enum DbUpdateAction {
     #[orca(description = "Apply all pending migrations.")]
     Migrate,

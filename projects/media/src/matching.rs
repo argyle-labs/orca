@@ -1,5 +1,4 @@
-#[derive::orca_struct(no_schema, copy, eq)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(no_schema, copy, eq, rename_all = "snake_case")]
 pub enum Check {
     Enforced,
     Skipped,
@@ -44,8 +43,7 @@ pub struct MatchCandidate {
     pub creator: Option<String>,
 }
 
-#[derive::orca_struct(no_schema, copy, eq)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(no_schema, copy, eq, rename_all = "snake_case")]
 pub enum RejectReason {
     CreatorMismatch,
     TitleMismatch,

@@ -23,8 +23,7 @@ impl NumberRange {
     }
 }
 
-#[derive::orca_struct(no_schema, copy, verbatim)]
-#[derive(PartialEq)]
+#[derive::orca_struct(no_schema, copy, verbatim, partial_eq)]
 pub enum SeqNumber {
     Whole(NumberRange),
     Fraction(f64),

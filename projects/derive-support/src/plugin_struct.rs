@@ -10,6 +10,8 @@ pub enum OrcaStructFlag {
     Args,
     NoDefault,
     Eq,
+    PartialEq,
+    Ord,
     Hash,
     Copy,
     Default,
@@ -25,10 +27,11 @@ pub enum OrcaStructFlag {
 pub struct PluginStructAttr {
     pub flags: std::collections::HashSet<OrcaStructFlag>,
     pub description: Option<syn::LitStr>,
+    pub rename_all: Option<syn::LitStr>,
     pub crate_path: Option<syn::Path>,
 }
 
-const FLAGS: &str = "args|output|no_default|eq|hash|copy|default|verbatim|no_clone|no_debug|serialize_only|deserialize_only|no_schema";
+const FLAGS: &str = "args|output|no_default|eq|partial_eq|ord|hash|copy|default|verbatim|no_clone|no_debug|serialize_only|deserialize_only|no_schema";
 
 impl PluginStructAttr {
     #[must_use]
@@ -41,6 +44,8 @@ impl PluginStructAttr {
             "args" => OrcaStructFlag::Args,
             "no_default" => OrcaStructFlag::NoDefault,
             "eq" => OrcaStructFlag::Eq,
+            "partial_eq" => OrcaStructFlag::PartialEq,
+            "ord" => OrcaStructFlag::Ord,
             "hash" => OrcaStructFlag::Hash,
             "copy" => OrcaStructFlag::Copy,
             "default" => OrcaStructFlag::Default,
@@ -60,6 +65,25 @@ impl PluginStructAttr {
         };
         self.flags.insert(flag);
         Ok(())
+    }
+}
+
+impl PluginStructAttr {
+    fn check_combinations(&self, span: proc_macro2::Span) -> syn::Result<()> {
+        let conflict = if self.has(OrcaStructFlag::SerializeOnly)
+            && self.has(OrcaStructFlag::DeserializeOnly)
+        {
+            Some("`serialize_only` and `deserialize_only` are mutually exclusive")
+        } else if self.has(OrcaStructFlag::Eq) && self.has(OrcaStructFlag::PartialEq) {
+            Some("`eq` already derives `PartialEq`; drop `partial_eq`")
+        } else if self.has(OrcaStructFlag::Ord) && !self.has(OrcaStructFlag::Eq) {
+            Some("`ord` requires `eq`")
+        } else if self.has(OrcaStructFlag::Verbatim) && self.rename_all.is_some() {
+            Some("`verbatim` and `rename_all` are mutually exclusive; keep `rename_all`")
+        } else {
+            None
+        };
+        conflict.map_or(Ok(()), |msg| Err(syn::Error::new(span, msg)))
     }
 }
 
@@ -89,6 +113,9 @@ impl Parse for PluginStructAttr {
                             out.description =
                                 Some(description_lit(&nv, out.description.is_some())?);
                         }
+                        "rename_all" => {
+                            out.rename_all = Some(rename_all_lit(&nv, out.rename_all.is_some())?);
+                        }
                         other => {
                             return Err(syn::Error::new_spanned(
                                 &nv.path,
@@ -101,18 +128,13 @@ impl Parse for PluginStructAttr {
                     return Err(syn::Error::new_spanned(
                         other,
                         format!(
-                            "expected a flag ({FLAGS}), `description = \"...\"`, or `crate = ::path`"
+                            "expected a flag ({FLAGS}), `description = \"...\"`, `rename_all = \"...\"`, or `crate = ::path`"
                         ),
                     ));
                 }
             }
         }
-        if out.has(OrcaStructFlag::SerializeOnly) && out.has(OrcaStructFlag::DeserializeOnly) {
-            return Err(syn::Error::new(
-                input.span(),
-                "`serialize_only` and `deserialize_only` are mutually exclusive",
-            ));
-        }
+        out.check_combinations(input.span())?;
         Ok(out)
     }
 }
@@ -191,7 +213,7 @@ fn translate_attrs(attrs: &mut Vec<Attribute>, clap_help: ClapHelp) -> syn::Resu
         if crate::is_doc_comment(attr) {
             return Err(syn::Error::new_spanned(
                 attr,
-                "doc comments are not descriptions; use `#[orca(description = \"...\")]`",
+                "doc comments are not descriptions; use `description = \"...\"` in `#[orca_struct(...)]` on the item or `#[orca(...)]` on fields and variants",
             ));
         }
         if !is_orca_field_attr(attr) {
@@ -229,8 +251,19 @@ fn translate_attrs(attrs: &mut Vec<Attribute>, clap_help: ClapHelp) -> syn::Resu
 }
 
 fn description_lit(nv: &syn::MetaNameValue, duplicate: bool) -> syn::Result<syn::LitStr> {
+    non_empty_lit(nv, duplicate, "description")
+}
+
+fn rename_all_lit(nv: &syn::MetaNameValue, duplicate: bool) -> syn::Result<syn::LitStr> {
+    non_empty_lit(nv, duplicate, "rename_all")
+}
+
+fn non_empty_lit(nv: &syn::MetaNameValue, duplicate: bool, key: &str) -> syn::Result<syn::LitStr> {
     if duplicate {
-        return Err(syn::Error::new_spanned(&nv.path, "duplicate `description`"));
+        return Err(syn::Error::new_spanned(
+            &nv.path,
+            format!("duplicate `{key}`"),
+        ));
     }
     if let Expr::Lit(syn::ExprLit {
         lit: syn::Lit::Str(s),
@@ -242,9 +275,78 @@ fn description_lit(nv: &syn::MetaNameValue, duplicate: bool) -> syn::Result<syn:
     } else {
         Err(syn::Error::new_spanned(
             &nv.value,
-            "`description` must be a non-empty string literal",
+            format!("`{key}` must be a non-empty string literal"),
         ))
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeriveCoverage {
+    Always,
+    Flag(&'static str),
+}
+
+#[must_use]
+pub fn derive_coverage(trait_name: &str) -> Option<DeriveCoverage> {
+    Some(match trait_name {
+        "Serialize" | "Deserialize" | "JsonSchema" | "Clone" | "Debug" => DeriveCoverage::Always,
+        "Copy" => DeriveCoverage::Flag("copy"),
+        "PartialEq" => DeriveCoverage::Flag("partial_eq"),
+        "Eq" => DeriveCoverage::Flag("eq"),
+        "Hash" => DeriveCoverage::Flag("hash"),
+        "Default" => DeriveCoverage::Flag("default"),
+        "PartialOrd" | "Ord" => DeriveCoverage::Flag("ord"),
+        "Args" | "ValueEnum" => DeriveCoverage::Flag("args"),
+        _ => return None,
+    })
+}
+
+fn reject_covered_derives(attrs: &[Attribute]) -> syn::Result<()> {
+    for attr in attrs.iter().filter(|a| a.path().is_ident("derive")) {
+        let paths = attr.parse_args_with(Punctuated::<syn::Path, Token![,]>::parse_terminated)?;
+        for path in &paths {
+            let Some(name) = path.segments.last().map(|s| s.ident.to_string()) else {
+                continue;
+            };
+            let fix = match derive_coverage(&name) {
+                None => continue,
+                Some(DeriveCoverage::Always) => format!(
+                    "`#[orca_struct]` already derives `{name}`; remove it from `#[derive(...)]`"
+                ),
+                Some(DeriveCoverage::Flag(flag)) => format!(
+                    "`#[orca_struct]` derives `{name}`; remove it from `#[derive(...)]` and add the `{flag}` flag"
+                ),
+            };
+            return Err(syn::Error::new_spanned(path, fix));
+        }
+    }
+    Ok(())
+}
+
+fn reject_item_level_keys(attrs: &[Attribute]) -> syn::Result<()> {
+    for attr in attrs {
+        let metas = if is_orca_field_attr(attr) {
+            attr.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)?
+        } else if attr.path().is_ident("serde") && names_rename_all(attr) {
+            return Err(syn::Error::new_spanned(
+                attr,
+                "move `rename_all` into `#[orca_struct(rename_all = \"...\")]`",
+            ));
+        } else {
+            continue;
+        };
+        for m in &metas {
+            for key in ["description", "rename_all"] {
+                if m.path().is_ident(key) {
+                    return Err(syn::Error::new_spanned(
+                        m,
+                        format!("move `{key}` into `#[orca_struct({key} = \"...\")]`"),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn is_clap_group(attrs: &[Attribute]) -> bool {
@@ -298,15 +400,42 @@ fn translate_fields(fields: &mut Fields, clap_help: ClapHelp) -> syn::Result<()>
     Ok(())
 }
 
-fn names_rename_all(attr: &Attribute) -> bool {
-    fn walk(tokens: TokenStream2) -> bool {
+fn serde_names(attr: &Attribute, key: &str) -> bool {
+    fn walk(tokens: TokenStream2, key: &str) -> bool {
         tokens.into_iter().any(|t| match t {
-            proc_macro2::TokenTree::Ident(i) => i == "rename_all",
-            proc_macro2::TokenTree::Group(g) => walk(g.stream()),
+            proc_macro2::TokenTree::Ident(i) => i == key,
+            proc_macro2::TokenTree::Group(g) => walk(g.stream(), key),
             proc_macro2::TokenTree::Punct(_) | proc_macro2::TokenTree::Literal(_) => false,
         })
     }
-    attr.path().is_ident("serde") && walk(attr.meta.to_token_stream())
+    attr.path().is_ident("serde") && walk(attr.meta.to_token_stream(), key)
+}
+
+fn names_rename_all(attr: &Attribute) -> bool {
+    serde_names(attr, "rename_all")
+}
+
+fn denies_unknown_fields(item: &DeriveInput) -> syn::Result<bool> {
+    let Data::Struct(s) = &item.data else {
+        return Ok(false);
+    };
+    if s.fields
+        .iter()
+        .any(|f| f.attrs.iter().any(|a| serde_names(a, "flatten")))
+    {
+        return Ok(false);
+    }
+    if let Some(explicit) = item
+        .attrs
+        .iter()
+        .find(|a| serde_names(a, "deny_unknown_fields"))
+    {
+        return Err(syn::Error::new_spanned(
+            explicit,
+            "`args` structs already deny unknown fields; remove `deny_unknown`",
+        ));
+    }
+    Ok(true)
 }
 
 fn is_schemars_attr(attr: &Attribute) -> bool {
@@ -360,25 +489,43 @@ fn dependency_path(attr: &PluginStructAttr, dependency: &str) -> DependencyPath 
     }
 }
 
-#[must_use]
-pub fn expand(attr: &PluginStructAttr, mut item: DeriveInput) -> TokenStream2 {
+fn prepare_item(attr: &PluginStructAttr, item: &mut DeriveInput) -> syn::Result<()> {
     let args = attr.has(OrcaStructFlag::Args);
-    if let Err(e) = translate_item(&mut item, args) {
-        return e.to_compile_error();
+    reject_covered_derives(&item.attrs)?;
+    reject_item_level_keys(&item.attrs)?;
+    translate_item(item, args)?;
+    if args && denies_unknown_fields(item)? {
+        item.attrs
+            .push(parse_quote! { #[serde(deny_unknown_fields)] });
     }
-    let schema = !attr.has(OrcaStructFlag::NoSchema);
-    if !schema && (attr.description.is_some() || carries_schemars(&item)) {
-        return syn::Error::new_spanned(&item.ident, "`no_schema` types take no `description`")
-            .to_compile_error();
+    if attr.has(OrcaStructFlag::NoSchema) && (attr.description.is_some() || carries_schemars(item))
+    {
+        return Err(syn::Error::new_spanned(
+            &item.ident,
+            "`no_schema` types take no `description`",
+        ));
     }
     if let Some(d) = &attr.description {
         item.attrs
             .push(parse_quote! { #[schemars(description = #d)] });
     }
-    if !attr.has(OrcaStructFlag::Verbatim) && !item.attrs.iter().any(names_rename_all) {
+    if let Some(case) = &attr.rename_all {
+        item.attrs
+            .push(parse_quote! { #[serde(rename_all = #case)] });
+    } else if !attr.has(OrcaStructFlag::Verbatim) {
         item.attrs
             .push(parse_quote! { #[serde(rename_all = "camelCase")] });
     }
+    Ok(())
+}
+
+#[must_use]
+pub fn expand(attr: &PluginStructAttr, mut item: DeriveInput) -> TokenStream2 {
+    if let Err(e) = prepare_item(attr, &mut item) {
+        return e.to_compile_error();
+    }
+    let args = attr.has(OrcaStructFlag::Args);
+    let schema = !attr.has(OrcaStructFlag::NoSchema);
     let serde = dependency_path(attr, "serde");
     let schemars = dependency_path(attr, "schemars");
     let serde_path = &serde.path;
@@ -418,10 +565,15 @@ pub fn expand(attr: &PluginStructAttr, mut item: DeriveInput) -> TokenStream2 {
             quote! { ::core::marker::Copy },
         ),
         (
-            attr.has(OrcaStructFlag::Eq),
+            attr.has(OrcaStructFlag::Eq) || attr.has(OrcaStructFlag::PartialEq),
             quote! { ::core::cmp::PartialEq },
         ),
         (attr.has(OrcaStructFlag::Eq), quote! { ::core::cmp::Eq }),
+        (
+            attr.has(OrcaStructFlag::Ord),
+            quote! { ::core::cmp::PartialOrd },
+        ),
+        (attr.has(OrcaStructFlag::Ord), quote! { ::core::cmp::Ord }),
         (
             attr.has(OrcaStructFlag::Hash),
             quote! { ::core::hash::Hash },
@@ -621,13 +773,8 @@ mod tests {
             quote! { pub struct A { pub x: u32 } },
         );
         assert!(!verbatim.contains("rename_all"), "{verbatim}");
-        let explicit = expand_str(
-            &PluginStructAttr::default(),
-            quote! {
-                #[orca(rename_all = "snake_case")]
-                pub enum E { A }
-            },
-        );
+        let attr: PluginStructAttr = syn::parse2(quote! { rename_all = "snake_case" }).unwrap();
+        let explicit = expand_str(&attr, quote! { pub enum E { A } });
         assert!(!explicit.contains("camelCase"), "{explicit}");
         assert!(
             explicit.contains("rename_all = \"snake_case\""),
@@ -755,6 +902,186 @@ mod tests {
             },
         );
         assert!(item_attr.contains("compile_error"), "{item_attr}");
+    }
+
+    fn assert_rejected(attr: &PluginStructAttr, item: TokenStream2, message: &str) {
+        let out = expand_str(attr, item);
+        assert!(out.contains("compile_error"), "{out}");
+        assert!(out.contains(message), "{message}: {out}");
+    }
+
+    #[test]
+    fn rename_all_argument_emits_serde_rename_all() {
+        let attr: PluginStructAttr = syn::parse2(quote! { eq, rename_all = "kebab-case" }).unwrap();
+        let out = expand_str(&attr, quote! { pub enum E { SomeVariant } });
+        assert!(out.contains("serde (rename_all = \"kebab-case\")"), "{out}");
+        assert!(!out.contains("camelCase"), "{out}");
+    }
+
+    #[test]
+    fn rename_all_argument_rejects_bad_values_and_verbatim() {
+        for bad in [
+            quote! { rename_all = "" },
+            quote! { rename_all = 3 },
+            quote! { rename_all = "a", rename_all = "b" },
+            quote! { verbatim, rename_all = "snake_case" },
+        ] {
+            assert!(syn::parse2::<PluginStructAttr>(bad).is_err());
+        }
+    }
+
+    #[test]
+    fn item_level_rename_all_is_rejected() {
+        let move_it = "move `rename_all` into `#[orca_struct(rename_all";
+        for item in [
+            quote! {
+                #[serde(rename_all = "snake_case")]
+                pub enum E { A }
+            },
+            quote! {
+                #[orca(rename_all = "snake_case")]
+                pub enum E { A }
+            },
+        ] {
+            assert_rejected(&PluginStructAttr::default(), item, move_it);
+        }
+        let attr: PluginStructAttr = syn::parse2(quote! { rename_all = "snake_case" }).unwrap();
+        assert_rejected(
+            &attr,
+            quote! {
+                #[serde(rename_all = "snake_case")]
+                pub enum E { A }
+            },
+            move_it,
+        );
+    }
+
+    #[test]
+    fn item_level_description_is_rejected() {
+        let item = quote! {
+            #[orca(deny_unknown, description = "X.")]
+            pub struct A { pub x: u32 }
+        };
+        let move_it = "move `description` into `#[orca_struct(description";
+        assert_rejected(&PluginStructAttr::default(), item.clone(), move_it);
+        let both: PluginStructAttr = syn::parse2(quote! { description = "Y." }).unwrap();
+        assert_rejected(&both, item, move_it);
+    }
+
+    #[test]
+    fn item_level_orca_keys_other_than_description_and_rename_all_stay() {
+        let out = expand_str(
+            &PluginStructAttr::default(),
+            quote! {
+                #[orca(deny_unknown)]
+                pub struct A { pub x: u32 }
+            },
+        );
+        assert!(out.contains("serde (deny_unknown_fields)"), "{out}");
+    }
+
+    #[test]
+    fn ord_and_partial_eq_flags_derive_their_traits() {
+        let attr: PluginStructAttr = syn::parse2(quote! { eq, ord }).unwrap();
+        let out = expand_str(&attr, quote! { pub enum E { A } });
+        for d in [
+            "cmp :: PartialEq",
+            "cmp :: Eq",
+            "cmp :: PartialOrd",
+            "cmp :: Ord",
+        ] {
+            assert!(out.contains(d), "{d}: {out}");
+        }
+        let attr: PluginStructAttr = syn::parse2(quote! { partial_eq }).unwrap();
+        let out = expand_str(&attr, quote! { pub struct A { pub x: f64 } });
+        assert!(out.contains("cmp :: PartialEq"), "{out}");
+        assert!(!out.contains("cmp :: Eq") && !out.contains("Ord"), "{out}");
+    }
+
+    #[test]
+    fn ord_requires_eq_and_partial_eq_excludes_eq() {
+        for bad in [
+            quote! { ord },
+            quote! { partial_eq, ord },
+            quote! { eq, partial_eq },
+        ] {
+            assert!(syn::parse2::<PluginStructAttr>(bad).is_err());
+        }
+    }
+
+    #[test]
+    fn covered_derives_are_rejected_naming_the_fix() {
+        for (derive, message) in [
+            (quote!(Clone), "already derives `Clone`"),
+            (quote!(serde::Serialize), "already derives `Serialize`"),
+            (quote!(schemars::JsonSchema), "already derives `JsonSchema`"),
+            (quote!(Copy), "add the `copy` flag"),
+            (quote!(PartialEq), "add the `partial_eq` flag"),
+            (quote!(Eq), "add the `eq` flag"),
+            (quote!(Hash), "add the `hash` flag"),
+            (quote!(Default), "add the `default` flag"),
+            (quote!(PartialOrd), "add the `ord` flag"),
+            (quote!(Ord), "add the `ord` flag"),
+            (quote!(clap::ValueEnum), "add the `args` flag"),
+            (quote!(clap::Args), "add the `args` flag"),
+        ] {
+            assert_rejected(
+                &PluginStructAttr::default(),
+                quote! {
+                    #[derive(Other, #derive)]
+                    pub struct A { pub x: u32 }
+                },
+                message,
+            );
+        }
+    }
+
+    #[test]
+    fn args_structs_deny_unknown_fields_unless_flattened() {
+        let strict = expand_str(&args(), quote! { pub struct A { pub x: u32 } });
+        assert!(strict.contains("serde (deny_unknown_fields)"), "{strict}");
+        let open = expand_str(
+            &args(),
+            quote! {
+                pub struct A {
+                    #[orca(flatten)]
+                    pub inner: Inner,
+                }
+            },
+        );
+        assert!(!open.contains("deny_unknown_fields"), "{open}");
+        let plain = expand_str(
+            &PluginStructAttr::default(),
+            quote! { pub struct A { pub x: u32 } },
+        );
+        assert!(!plain.contains("deny_unknown_fields"), "{plain}");
+        let value_enum = expand_str(&args(), quote! { pub enum E { A } });
+        assert!(!value_enum.contains("deny_unknown_fields"), "{value_enum}");
+    }
+
+    #[test]
+    fn args_structs_reject_a_redundant_deny_unknown() {
+        assert_rejected(
+            &args(),
+            quote! {
+                #[orca(deny_unknown)]
+                pub struct A { pub x: u32 }
+            },
+            "`args` structs already deny unknown fields",
+        );
+    }
+
+    #[test]
+    fn uncovered_derives_stay() {
+        let out = expand_str(
+            &PluginStructAttr::default(),
+            quote! {
+                #[derive(utoipa::ToSchema)]
+                pub struct A { pub x: u32 }
+            },
+        );
+        assert!(!out.contains("compile_error"), "{out}");
+        assert!(out.contains("derive (utoipa :: ToSchema)"), "{out}");
     }
 
     #[test]

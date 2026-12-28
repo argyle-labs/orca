@@ -6,8 +6,7 @@ fn pki_dir() -> PathBuf {
     contract::config::pki_dir().unwrap_or_default()
 }
 
-#[derive::orca_struct(args, copy, eq, default)]
-#[orca(rename_all = "lowercase")]
+#[derive::orca_struct(args, copy, eq, default, rename_all = "lowercase")]
 pub enum PkiKind {
     #[default]
     Ca,
