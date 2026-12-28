@@ -578,6 +578,7 @@ impl std::fmt::Debug for Scrubber {
         f.debug_struct("Scrubber")
             .field("secrets", &self.secrets.len())
             .field("learned", &learned)
+            .field("schemes", &self.schemes)
             .finish()
     }
 }
