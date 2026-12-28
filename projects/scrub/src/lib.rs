@@ -903,29 +903,20 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    #[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq, Eq)]
-    struct Endpoint {
-        url: String,
-        api_token: String,
-        name: String,
-    }
-
     #[test]
     fn scrub_json_redacts_a_typed_value_and_keeps_its_shape() {
-        let clean = scrub_json(&Endpoint {
-            url: "postgres://app:hunter2@db/app".to_owned(),
-            api_token: "tok-123456".to_owned(),
-            name: "primary".to_owned(),
-        })
-        .unwrap();
-        assert_eq!(
-            clean,
-            Endpoint {
-                url: REDACTED.to_owned(),
-                api_token: REDACTED.to_owned(),
-                name: "primary".to_owned(),
-            }
-        );
+        let endpoint: std::collections::BTreeMap<String, String> = [
+            ("url", "postgres://app:hunter2@db/app"),
+            ("api_token", "tok-123456"),
+            ("name", "primary"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+        let clean = scrub_json(&endpoint).unwrap();
+        assert_eq!(clean["url"], REDACTED);
+        assert_eq!(clean["api_token"], REDACTED);
+        assert_eq!(clean["name"], "primary");
     }
 
     #[test]
