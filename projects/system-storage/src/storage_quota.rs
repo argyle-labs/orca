@@ -5272,6 +5272,7 @@ mod tests {
                 ),
             ]),
             refuse: Vec::new(),
+            unmeasured: false,
         })
     }
 

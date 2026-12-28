@@ -122,7 +122,7 @@ async fn reclaim_plan(
     domain = "reclaim",
     verb = "apply",
     role = "admin",
-    description = "Apply the reclaim policy on this host. Each kind is re-inventoried and re-classified right before removal, so nothing removed was decided from a stale list; then the build cache is shrunk to its cap. Reports what was removed, what the engine refused, and the bytes measured freed. Without execute it returns the plan."
+    description = "Apply the reclaim policy on this host. Each kind is re-inventoried and re-classified right before removal, so nothing removed was decided from a stale list; then the build cache is shrunk to its cap. Reports what was removed, what the engine refused, and the bytes measured freed. With dryRun it returns the plan and removes nothing."
 )]
 async fn reclaim_apply(
     args: ProviderArgs,
@@ -193,8 +193,10 @@ fn reclaim_policy_upsert(
 ) -> anyhow::Result<ReclaimPolicyUpsertOutput> {
     let write = ScopeWrite::resolve(args.scope.as_deref())?;
     args.policy.validate()?;
-    let json = serde_json::to_string(&args.policy)?;
-    db::pool::with_pooled_or_open(|conn| write.store(conn, CONFIG_NOUN, &json, ctx).map(drop))?;
+    if !ctx.dry_run() {
+        let json = serde_json::to_string(&args.policy)?;
+        db::pool::with_pooled_or_open(|conn| write.store(conn, CONFIG_NOUN, &json, ctx).map(drop))?;
+    }
     Ok(ReclaimPolicyUpsertOutput {
         scope: write.scope.token(),
         policy: args.policy,

@@ -42,7 +42,7 @@ pub struct MonitorReport {
 fn repair() -> RepairSpec {
     RepairSpec {
         id: REPAIR_ID.to_owned(),
-        description: "Apply the reclaim policy (`orca reclaim apply --execute`).".to_owned(),
+        description: "Apply the reclaim policy (`orca reclaim apply`).".to_owned(),
         automatic: false,
         privileged: true,
         delegate: None,

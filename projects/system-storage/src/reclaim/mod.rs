@@ -193,8 +193,12 @@ async fn remove_stage(
             continue;
         };
         match result.outcome {
-            RemoveOutcome::Removed | RemoveOutcome::Gone => {
-                item.bytes = (result.bytes_freed > 0).then_some(result.bytes_freed);
+            RemoveOutcome::Removed => {
+                item.bytes = result.bytes_freed;
+                out.count(item);
+            }
+            RemoveOutcome::Gone => {
+                item.bytes = Some(0);
                 out.count(item);
             }
             RemoveOutcome::Refused | RemoveOutcome::Failed => out.skipped.push(result.clone()),
@@ -284,6 +288,7 @@ pub(crate) mod fake {
         pub name: &'static str,
         pub resources: Mutex<Vec<ReclaimResource>>,
         pub refuse: Vec<String>,
+        pub unmeasured: bool,
     }
 
     pub(crate) fn resource(kind: ResourceKind, id: &str, state: ResourceState) -> ReclaimResource {
@@ -384,7 +389,7 @@ pub(crate) mod fake {
                             } else {
                                 RemoveOutcome::Removed
                             },
-                            bytes_freed: if refused { 0 } else { bytes },
+                            bytes_freed: (!refused && !self.unmeasured).then_some(bytes),
                             message: None,
                         }
                     })
@@ -438,6 +443,7 @@ mod tests {
                 resource(ResourceKind::Image, "dangling", ResourceState::Dangling),
             ]),
             refuse: refuse.iter().map(|s| (*s).to_owned()).collect(),
+            unmeasured: false,
         }
     }
 
@@ -483,5 +489,17 @@ mod tests {
         reclaim_one(&p, &policy(), false, &mut out).await.unwrap();
         assert_eq!(out.skipped.len(), 1);
         assert_eq!(out.skipped[0].id, "dangling");
+    }
+
+    #[tokio::test]
+    async fn an_unmeasured_removal_is_counted_as_unmeasured_not_as_zero() {
+        let mut p = provider(&[]);
+        p.unmeasured = true;
+        let mut out = ProviderReclaim::new("fake", false);
+        reclaim_resources(&p, &policy(), false, &mut out)
+            .await
+            .unwrap();
+        assert_eq!(out.bytes, 0);
+        assert_eq!(out.unmeasured, 3);
     }
 }

@@ -312,16 +312,18 @@ fn container_rule(
             .unwrap_or(DEFAULT_UNUSED_CONTAINER_DAYS),
         DAY_SECS,
     );
+    if r.owner == OwnerKind::Project {
+        return Err(format!(
+            "container of project {}",
+            r.owner_name.as_deref().unwrap_or("?")
+        ));
+    }
     match r.state {
         ResourceState::NeverStarted => match never {
             Some(s) if older_than(r.created_at, now, s) => Ok(ReclaimRule::NeverStarted),
             Some(_) => Err("never started, but younger than the cut-off".to_owned()),
             None => Err("the never-started rule is off".to_owned()),
         },
-        _ if r.owner == OwnerKind::Project => Err(format!(
-            "stopped container of project {}",
-            r.owner_name.as_deref().unwrap_or("?")
-        )),
         _ => match unused {
             Some(s) if older_than(r.last_used_at.or(r.created_at), now, s) => {
                 Ok(ReclaimRule::UnusedContainer)
@@ -393,6 +395,20 @@ fn volume_rule(
     }
 }
 
+fn network_rule(policy: &ReclaimPolicy, r: &ReclaimResource) -> Result<ReclaimRule, String> {
+    if r.owner != OwnerKind::Unowned {
+        return Err(format!(
+            "network of project {}",
+            r.owner_name.as_deref().unwrap_or("?")
+        ));
+    }
+    if policy.unused_networks.unwrap_or(true) {
+        Ok(ReclaimRule::UnusedNetwork)
+    } else {
+        Err("the unused-network rule is off".to_owned())
+    }
+}
+
 fn rule_for(
     policy: &ReclaimPolicy,
     r: &ReclaimResource,
@@ -403,10 +419,7 @@ fn rule_for(
         ResourceKind::Container => container_rule(policy, r, now),
         ResourceKind::Image => image_rule(policy, r, now, retained),
         ResourceKind::Volume => volume_rule(policy, r, now),
-        ResourceKind::Network if policy.unused_networks.unwrap_or(true) => {
-            Ok(ReclaimRule::UnusedNetwork)
-        }
-        ResourceKind::Network => Err("the unused-network rule is off".to_owned()),
+        ResourceKind::Network => network_rule(policy, r),
         ResourceKind::BuildCache => Err("governed by the build cache cap".to_owned()),
     }
 }
@@ -582,5 +595,33 @@ mod tests {
         );
         assert_eq!(c.iter().filter(|x| x.rule.is_some()).count(), 1);
         assert_eq!(rule(&c, "d"), Some(ReclaimRule::DanglingImage));
+    }
+
+    #[test]
+    fn every_project_container_and_network_is_kept() {
+        let mut fresh = res(
+            ResourceKind::Container,
+            "created",
+            ResourceState::NeverStarted,
+        );
+        fresh.owner = OwnerKind::Project;
+        let mut stopped = res(ResourceKind::Container, "stopped", ResourceState::Stopped);
+        stopped.owner = OwnerKind::Project;
+        let mut net = res(ResourceKind::Network, "net", ResourceState::Present);
+        net.owner = OwnerKind::Project;
+        let c = classify(
+            &ReclaimPolicy::default(),
+            &[
+                fresh,
+                stopped,
+                net,
+                res(ResourceKind::Network, "loose", ResourceState::Present),
+            ],
+            NOW,
+        );
+        assert_eq!(rule(&c, "created"), None);
+        assert_eq!(rule(&c, "stopped"), None);
+        assert_eq!(rule(&c, "net"), None);
+        assert_eq!(rule(&c, "loose"), Some(ReclaimRule::UnusedNetwork));
     }
 }

@@ -12,7 +12,7 @@ seam and only reports and removes what it is told to.
 | `host.inventory` | any | Every resource on the host's engines: kind, state (`running`, `stopped`, `never_started`, `dangling`, `tagged`, `present`), age, unique and shared bytes, owner, users, labels, and any protection the provider reports. |
 | `host.usage` | any | Filesystem capacity and per-kind engine totals. |
 | `reclaim.plan` | any | Classifies every resource against the policy: what would go under which rule, what stays and why, and the bytes expected. |
-| `reclaim.apply` | admin | Applies the policy. Dry run by default, where it returns the plan; `--execute` removes. |
+| `reclaim.apply` | admin | Applies the policy. With `--dry-run` it returns the plan and removes nothing. |
 | `reclaim.monitor` | any | Free-space and reclaimable-space findings with the reclaim that fixes them, and the schedule. |
 | `reclaim.policy.show` | any | The policy in effect on this host. |
 | `reclaim.policy.upsert` | admin | Stores the policy at `fleet`, `class:<name>` or `member:<id>`; the most specific scope applies whole. |
@@ -43,8 +43,8 @@ A `0` age turns that rule off.
 Always kept, with the reason reported: anything on the protect list or
 protected by its provider, anything whose owner the provider could not
 resolve, anything belonging to a managed stack, anything with an `orca.*`
-label, anything running, and anything another resource uses. Stopped
-containers and named volumes of an unmanaged project also stay. An owner the
+label, anything running, and anything another resource uses. Containers,
+named volumes and networks of an unmanaged project also stay. An owner the
 provider cannot resolve protects only that resource; it never stops the rest
 of the run.
 
@@ -55,7 +55,8 @@ volumes, networks) it takes a fresh inventory, classifies it, and removes
 that kind's candidates. A container removed first frees its image for the
 image pass. The engine's refusals are reported as skipped. Then the build
 cache is pruned to its cap. Bytes freed are the provider's measured bytes
-per removal plus the measured build cache change, and the report adds the
+per removal (a removal it could not measure is counted as unmeasured, one
+already gone counts as zero) plus the measured build cache change, and the report adds the
 free space each filesystem gained.
 
 ## Monitor

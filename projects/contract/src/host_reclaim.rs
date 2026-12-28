@@ -181,8 +181,11 @@ pub struct RemovalResult {
     pub kind: ResourceKind,
     pub id: String,
     pub outcome: RemoveOutcome,
-    #[orca(description = "Measured bytes the removal freed; 0 when unmeasured or not removed.")]
-    pub bytes_freed: u64,
+    #[orca(
+        optional,
+        description = "Measured bytes the removal freed; absent when the provider could not measure."
+    )]
+    pub bytes_freed: Option<u64>,
     #[orca(optional)]
     pub message: Option<String>,
 }
@@ -375,7 +378,7 @@ mod tests {
                         kind: r.kind,
                         id: r.id,
                         outcome: RemoveOutcome::Removed,
-                        bytes_freed: 7,
+                        bytes_freed: Some(7),
                         message: None,
                     })
                     .collect())
@@ -410,7 +413,7 @@ mod tests {
         .unwrap();
         let removed: Vec<RemovalResult> = serde_json::from_value(removed).unwrap();
         assert_eq!(removed[0].kind, ResourceKind::BuildCache);
-        assert_eq!(removed[0].bytes_freed, 7);
+        assert_eq!(removed[0].bytes_freed, Some(7));
         let pruned = dispatch_op(
             &p,
             PRUNE_BUILD_CACHE_OP,
