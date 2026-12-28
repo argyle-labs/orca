@@ -1,6 +1,6 @@
 [package]
 name = "orca-mcp"
-publish = false
+publish = ["gitea"]
 version.workspace = true
 edition.workspace = true
 license.workspace = true
