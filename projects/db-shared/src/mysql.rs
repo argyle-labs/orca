@@ -1,5 +1,5 @@
 use mysql_async::prelude::Queryable;
-use mysql_async::{OptsBuilder, Params, Pool, PoolConstraints, PoolOpts, Value};
+use mysql_async::{Opts, OptsBuilder, Params, Pool, PoolConstraints, PoolOpts, Value};
 
 use crate::breaker::Breaker;
 use crate::{Datum, DatumRow, Dialect, PoolPolicy, Store, StoreError};
@@ -12,11 +12,12 @@ pub struct MysqlStore {
 }
 
 impl MysqlStore {
-    pub fn new(opts: OptsBuilder, policy: PoolPolicy) -> Result<Self, StoreError> {
+    pub fn new(opts: Opts, policy: PoolPolicy) -> Result<Self, StoreError> {
         let constraints = PoolConstraints::new(0, policy.max_connections)
             .filter(|_| policy.max_connections > 0)
             .ok_or(StoreError::PoolSize(policy.max_connections))?;
-        let opts = opts.pool_opts(PoolOpts::default().with_constraints(constraints));
+        let opts = OptsBuilder::from_opts(opts)
+            .pool_opts(PoolOpts::default().with_constraints(constraints));
         Ok(Self {
             pool: Pool::new(opts),
             breaker: Breaker::new(policy),

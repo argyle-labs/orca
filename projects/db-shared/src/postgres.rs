@@ -1,4 +1,5 @@
 use std::error::Error;
+use std::fmt;
 
 use bytes::BytesMut;
 use tokio::sync::{Mutex, Semaphore, SemaphorePermit};
@@ -18,6 +19,14 @@ pub struct PostgresStore<T> {
     breaker: Breaker,
     permits: Semaphore,
     idle: Mutex<Vec<Client>>,
+}
+
+impl<T> fmt::Debug for PostgresStore<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PostgresStore")
+            .field("policy", &self.policy)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<T> PostgresStore<T>

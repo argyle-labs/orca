@@ -66,7 +66,7 @@ async fn mysql_runs_every_migration() {
         return;
     };
     let opts = mysql_async::Opts::from_url(url).ok();
-    let store = opts.and_then(|o| MysqlStore::new(o.into(), PoolPolicy::default()).ok());
+    let store = opts.and_then(|o| MysqlStore::new(o, PoolPolicy::default()).ok());
     assert!(store.is_some());
     if let Some(store) = store {
         exercise(&store).await;
