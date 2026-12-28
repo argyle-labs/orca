@@ -5273,7 +5273,6 @@ name = "orca-wire"
 version = "0.0.0"
 dependencies = [
  "anyhow",
- "clap",
  "orca-derive",
  "orca-utils",
  "schemars 1.2.1",
