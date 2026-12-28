@@ -203,7 +203,7 @@ pub fn refuse_misspelled_switches(args: &JsonRpcValue) -> Result<(), crate::Orca
 
 fn switch_fold(key: &str) -> String {
     key.chars()
-        .filter(|c| c.is_ascii_alphanumeric())
+        .filter(char::is_ascii_alphanumeric)
         .map(|c| c.to_ascii_lowercase())
         .collect()
 }
