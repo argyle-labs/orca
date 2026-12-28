@@ -173,10 +173,6 @@ fn has_control(s: &str) -> bool {
     s.chars().any(char::is_control)
 }
 
-fn shell_quoted(s: &str) -> String {
-    format!("'{}'", s.replace('\'', r"'\''"))
-}
-
 impl<'a> Git<'a> {
     #[must_use]
     pub const fn new(
@@ -251,7 +247,7 @@ impl<'a> Git<'a> {
             |hosts| {
                 format!(
                     "{SSH_BASE} -o UserKnownHostsFile={}",
-                    shell_quoted(&hosts.display().to_string())
+                    utils::shell::quote(&hosts.display().to_string())
                 )
             },
         )

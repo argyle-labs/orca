@@ -320,16 +320,6 @@ fn trailing_comment(rest: &str) -> Option<&str> {
     after.starts_with('#').then_some(after)
 }
 
-fn quote(value: &str) -> String {
-    let escaped = value
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('\n', "\\n")
-        .replace('\r', "\\r")
-        .replace('\t', "\\t");
-    format!("\"{escaped}\"")
-}
-
 struct EnvsBlock {
     entry_indent: usize,
     entries: std::ops::Range<usize>,
@@ -434,7 +424,7 @@ fn entry_line(block: &EnvsBlock, key: &str, value: &str, comment: &str) -> Strin
     format!(
         "{}{key}: {}{comment}",
         " ".repeat(block.entry_indent),
-        quote(value)
+        utils::shell::quote_double(value)
     )
 }
 
@@ -628,10 +618,6 @@ fn run_argv(argv: &[String]) -> Result<(), String> {
     ))
 }
 
-fn is_root() -> bool {
-    rustix::process::geteuid().is_root()
-}
-
 fn root_config_path() -> PathBuf {
     Path::new(DEFAULT_CONFIG_DIR).join(CONFIG_FILE)
 }
@@ -690,7 +676,7 @@ fn helper_outcome(r: PrivilegedResult) -> Result<Vec<String>, String> {
 
 async fn write_config(path: &Path, edits: Vec<EnvEdit>) -> Result<()> {
     let meta = std::fs::metadata(path).with_context(|| format!("stat {}", path.display()))?;
-    if is_root() || meta.uid() == rustix::process::geteuid().as_raw() {
+    if utils::privileged::is_root() || meta.uid() == rustix::process::geteuid().as_raw() {
         let path = path.to_path_buf();
         return tokio::task::spawn_blocking(move || rewrite_in_place(&path, &edits)).await?;
     }
@@ -706,7 +692,7 @@ async fn write_config(path: &Path, edits: Vec<EnvEdit>) -> Result<()> {
 }
 
 async fn restart_service(init: Init, service: String) -> Result<Vec<String>, String> {
-    if matches!(init, Init::Openrc | Init::Systemd) && !is_root() {
+    if matches!(init, Init::Openrc | Init::Systemd) && !utils::privileged::is_root() {
         return helper_outcome(crate::autofs::run_privileged(&PrivilegedOp::RunnerRestart).await);
     }
     check_service(&service)?;

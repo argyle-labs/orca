@@ -12,6 +12,7 @@ path = "src/lib.rs"
 [dependencies]
 derive = { workspace = true }
 utils = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 regex-lite = { workspace = true }
 

@@ -690,17 +690,11 @@ fn step_mcp_registration(env: &InstallEnv, home: &Path, report: &mut InstallRepo
     }
 }
 
-fn write_json_atomic(path: &Path, value: &contract::JsonAny) -> std::io::Result<()> {
-    let body = serde_json::to_string_pretty(value)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-
+fn write_json_atomic(path: &Path, value: &contract::JsonAny) -> Result<()> {
     if path.exists() {
         drop(std::fs::copy(path, path.with_extension("json.orca-bak")));
     }
-
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, body)?;
-    std::fs::rename(&tmp, path)
+    utils::atomic::write_json(path, value, 0o600)
 }
 
 fn step_remove_mcp(home: &Path, report: &mut InstallReport) {

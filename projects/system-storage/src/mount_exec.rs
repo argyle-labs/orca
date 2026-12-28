@@ -114,7 +114,7 @@ pub(crate) async fn materialize_secret_file(sf: &SecretFile) -> Result<(), Strin
 async fn materialize_secret_file_under(root: &Path, sf: &SecretFile) -> Result<(), String> {
     sf.check_path()?;
     let path = root.join(sf.path.trim_start_matches('/'));
-    crate::autofs::write_atomic(&path.display().to_string(), &sf.contents, Some(0o600))
+    utils::atomic::write_mode_async(&path, sf.contents.as_bytes(), Some(0o600))
         .await
         .map_err(|e| format!("write secret-file {}: {e}", sf.path))
 }
