@@ -120,6 +120,9 @@ pub use ::macro_runtime::allow_peer_delete;
 pub use ::macro_runtime::replicate_table;
 pub use ::tracing;
 
+#[cfg(feature = "mcp")]
+pub use ::mcp;
+
 #[cfg(feature = "http")]
 pub mod http {
     pub use net::http::*;

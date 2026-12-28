@@ -53,7 +53,7 @@ spec = { workspace = true }
 agents = { workspace = true, default-features = true }
 plugins = { workspace = true }
 files = { workspace = true }
-mcp = { workspace = true }
+mcp = { workspace = true, features = ["db"] }
 model = { workspace = true }
 conversation = { workspace = true }
 

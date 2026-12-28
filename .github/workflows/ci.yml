@@ -790,6 +790,7 @@ jobs:
           cargo check --locked -p orca-notifications --no-default-features
           cargo check --locked -p orca-plugin-toolkit --no-default-features --features tools,notify
           cargo check --locked -p orca-plugin-toolkit --no-default-features --features tools,db,containers
+          cargo check --locked -p orca-plugin-toolkit --no-default-features --features mcp
           cargo check --locked -p orca-utils --no-default-features --all-targets
           cargo check --locked -p orca-utils --no-default-features --features reactor --all-targets
       - name: Record pass

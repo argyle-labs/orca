@@ -542,38 +542,114 @@ fn universal_tool_name(name: &str, prefix: &str, inverse: &HashMap<String, Strin
     )
 }
 
-fn plugin_server_config(
-    conn: &rusqlite::Connection,
-    p: db::plugins::PluginRow,
-) -> Option<(String, McpServerConfig)> {
-    if !p.enabled {
-        return None;
-    }
-    let (manifest, _) = db::plugin_manifest::parse_path(&p.manifest_path).ok()?;
-    let mcp = manifest.plugin.mcp?;
-    let mut urls = mcp.urls().into_iter();
-    let (command, fallback_urls) = match urls.next() {
-        Some(primary) => (primary, urls.collect::<Vec<_>>()),
-        None => (mcp.command_nonempty()?.to_owned(), vec![]),
-    };
-    let mut env = mcp.env;
-    let mut token: Option<String> = None;
-    for c in db::plugin_creds::list(conn, &p.id).unwrap_or_default() {
-        if mcp.token_env.as_deref() == Some(c.key.as_str()) {
-            token = Some(c.value.clone());
+#[derive(Debug, Clone)]
+pub struct PluginMcp {
+    pub id: String,
+    pub command_map: HashMap<String, String>,
+    pub server: Option<McpServerConfig>,
+}
+
+pub trait McpRegistry: Send + Sync + std::fmt::Debug {
+    fn servers(&self) -> Vec<(String, McpServerConfig)>;
+    fn enabled_plugins(&self) -> Vec<PluginMcp>;
+}
+
+impl McpServerConfig {
+    #[must_use]
+    pub fn from_plugin_manifest(
+        urls: Vec<String>,
+        command: Option<&str>,
+        args: Vec<String>,
+        mut env: HashMap<String, String>,
+        token_env: Option<&str>,
+        creds: impl IntoIterator<Item = (String, String)>,
+    ) -> Option<Self> {
+        let mut urls = urls.into_iter();
+        let (command, fallback_urls) = match urls.next() {
+            Some(primary) => (primary, urls.collect()),
+            None => (command?.to_owned(), vec![]),
+        };
+        let mut token = None;
+        for (key, value) in creds {
+            if token_env == Some(key.as_str()) {
+                token = Some(value.clone());
+            }
+            env.insert(key, value);
         }
-        env.insert(c.key, c.value);
-    }
-    Some((
-        p.id,
-        McpServerConfig {
+        Some(Self {
             command,
-            args: mcp.args,
+            args,
             env,
             token,
             fallback_urls,
-        },
-    ))
+        })
+    }
+}
+
+#[cfg(feature = "db")]
+#[derive(Debug)]
+struct DbRegistry {
+    db_path: std::path::PathBuf,
+}
+
+#[cfg(feature = "db")]
+impl McpRegistry for DbRegistry {
+    fn servers(&self) -> Vec<(String, McpServerConfig)> {
+        db::open(&self.db_path)
+            .ok()
+            .and_then(|conn| crate::servers::list(&conn).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|row| {
+                (
+                    row.name,
+                    McpServerConfig {
+                        command: row.command,
+                        args: row.args,
+                        env: row.env,
+                        token: None,
+                        fallback_urls: vec![],
+                    },
+                )
+            })
+            .collect()
+    }
+
+    fn enabled_plugins(&self) -> Vec<PluginMcp> {
+        let Ok(conn) = db::open(&self.db_path) else {
+            return vec![];
+        };
+        db::plugins::list(&conn)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| p.enabled)
+            .map(|p| {
+                let server = db::plugin_manifest::parse_path(&p.manifest_path)
+                    .ok()
+                    .and_then(|(manifest, _)| manifest.plugin.mcp)
+                    .and_then(|mcp| {
+                        let command = mcp.command_nonempty().map(str::to_owned);
+                        let creds = db::plugin_creds::list(&conn, &p.id)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|c| (c.key, c.value));
+                        McpServerConfig::from_plugin_manifest(
+                            mcp.urls(),
+                            command.as_deref(),
+                            mcp.args,
+                            mcp.env,
+                            mcp.token_env.as_deref(),
+                            creds,
+                        )
+                    });
+                PluginMcp {
+                    id: p.id,
+                    command_map: p.command_map,
+                    server,
+                }
+            })
+            .collect()
+    }
 }
 
 const DEFAULT_FEDERATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
@@ -581,7 +657,7 @@ const DEFAULT_FEDERATION_TIMEOUT: std::time::Duration = std::time::Duration::fro
 #[derive(Debug)]
 pub struct McpPool {
     clients: Mutex<HashMap<String, Arc<McpClient>>>,
-    db_path: Option<std::path::PathBuf>,
+    registry: Option<Arc<dyn McpRegistry>>,
     launch: Launch,
     fed_timeout: std::time::Duration,
 }
@@ -591,20 +667,22 @@ impl McpPool {
     pub fn new(env: &contract::config::OrcaEnv) -> Self {
         Self {
             clients: Mutex::new(HashMap::new()),
-            db_path: None,
+            registry: None,
             launch: Launch::from_env(env),
             fed_timeout: DEFAULT_FEDERATION_TIMEOUT,
         }
     }
 
+    #[cfg(feature = "db")]
     #[must_use]
     pub fn new_with_db(db_path: std::path::PathBuf, env: &contract::config::OrcaEnv) -> Self {
-        Self {
-            clients: Mutex::new(HashMap::new()),
-            db_path: Some(db_path),
-            launch: Launch::from_env(env),
-            fed_timeout: DEFAULT_FEDERATION_TIMEOUT,
-        }
+        Self::new(env).with_registry(Arc::new(DbRegistry { db_path }))
+    }
+
+    #[must_use]
+    pub fn with_registry(mut self, registry: Arc<dyn McpRegistry>) -> Self {
+        self.registry = Some(registry);
+        self
     }
 
     #[must_use]
@@ -620,31 +698,26 @@ impl McpPool {
     }
 
     pub fn read_configs(&self) -> HashMap<String, McpServerConfig> {
+        self.configs_from(&self.enabled_plugins())
+    }
+
+    fn enabled_plugins(&self) -> Vec<PluginMcp> {
+        self.registry
+            .as_ref()
+            .map(|registry| registry.enabled_plugins())
+            .unwrap_or_default()
+    }
+
+    fn configs_from(&self, plugins: &[PluginMcp]) -> HashMap<String, McpServerConfig> {
         let mut configs = Self::claude_configs_in(self.launch.home.as_deref().unwrap_or_default());
-        if let Some(db_path) = &self.db_path
-            && let Ok(conn) = db::open(db_path)
-        {
-            if let Ok(rows) = crate::servers::list(&conn) {
-                for row in rows {
-                    configs.insert(
-                        row.name.clone(),
-                        McpServerConfig {
-                            command: row.command,
-                            args: row.args,
-                            env: row.env,
-                            token: None,
-                            fallback_urls: vec![],
-                        },
-                    );
-                }
-            }
-            if let Ok(plugins) = db::plugins::list(&conn) {
-                for (id, cfg) in plugins
-                    .into_iter()
-                    .filter_map(|p| plugin_server_config(&conn, p))
-                {
-                    configs.entry(id).or_insert(cfg);
-                }
+        if let Some(registry) = &self.registry {
+            configs.extend(registry.servers());
+        }
+        for plugin in plugins {
+            if let Some(server) = &plugin.server {
+                configs
+                    .entry(plugin.id.clone())
+                    .or_insert_with(|| server.clone());
             }
         }
         configs
@@ -739,22 +812,16 @@ impl McpPool {
             inverse: HashMap<String, String>,
         }
 
-        let plugin_meta: HashMap<String, PluginMeta> = self
-            .db_path
-            .as_ref()
-            .and_then(|p| db::open(p).ok())
-            .and_then(|conn| db::plugins::list(&conn).ok())
-            .unwrap_or_default()
+        let plugins = self.enabled_plugins();
+        let configs = self.configs_from(&plugins);
+        let plugin_meta: HashMap<String, PluginMeta> = plugins
             .into_iter()
-            .filter(|p| p.enabled)
             .map(|p| {
                 let prefix = format!("{}_", p.id);
                 let inverse = p.command_map.into_iter().map(|(u, t)| (t, u)).collect();
                 (p.id, PluginMeta { prefix, inverse })
             })
             .collect();
-
-        let configs = self.read_configs();
 
         let attempts = configs
             .keys()
@@ -2048,5 +2115,85 @@ for line in sys.stdin:
             panic!("all URLs unreachable must error")
         };
         assert!(!err.to_string().is_empty(), "error should be non-empty");
+    }
+
+    fn stdio_config(command: &str) -> McpServerConfig {
+        McpServerConfig {
+            command: command.to_owned(),
+            args: vec![],
+            env: HashMap::new(),
+            token: None,
+            fallback_urls: vec![],
+        }
+    }
+
+    #[derive(Debug)]
+    struct FixedRegistry;
+
+    impl McpRegistry for FixedRegistry {
+        fn servers(&self) -> Vec<(String, McpServerConfig)> {
+            vec![("shared".to_owned(), stdio_config("registered"))]
+        }
+
+        fn enabled_plugins(&self) -> Vec<PluginMcp> {
+            vec![
+                PluginMcp {
+                    id: "shared".to_owned(),
+                    command_map: HashMap::new(),
+                    server: Some(stdio_config("from-plugin")),
+                },
+                PluginMcp {
+                    id: "plug".to_owned(),
+                    command_map: HashMap::new(),
+                    server: Some(stdio_config("plugin-only")),
+                },
+                PluginMcp {
+                    id: "bare".to_owned(),
+                    command_map: HashMap::new(),
+                    server: None,
+                },
+            ]
+        }
+    }
+
+    #[test]
+    fn registry_servers_take_precedence_over_plugins() {
+        let dir = unique_tmpdir();
+        let configs = McpPool::new(&contract::config::OrcaEnv::default())
+            .with_home(&dir)
+            .with_registry(Arc::new(FixedRegistry))
+            .read_configs();
+        assert_eq!(configs.len(), 2);
+        assert_eq!(configs["shared"].command, "registered");
+        assert_eq!(configs["plug"].command, "plugin-only");
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn plugin_manifest_prefers_urls_and_lifts_token_cred() {
+        let cfg = McpServerConfig::from_plugin_manifest(
+            vec!["https://a".to_owned(), "https://b".to_owned()],
+            Some("ignored"),
+            vec![],
+            HashMap::new(),
+            Some("TOKEN"),
+            [
+                ("TOKEN".to_owned(), "secret".to_owned()),
+                ("OTHER".to_owned(), "v".to_owned()),
+            ],
+        )
+        .expect("urls yield a config");
+        assert_eq!(cfg.command, "https://a");
+        assert_eq!(cfg.fallback_urls, vec!["https://b".to_owned()]);
+        assert_eq!(cfg.token.as_deref(), Some("secret"));
+        assert_eq!(cfg.env.len(), 2);
+    }
+
+    #[test]
+    fn plugin_manifest_without_urls_or_command_is_none() {
+        assert!(
+            McpServerConfig::from_plugin_manifest(vec![], None, vec![], HashMap::new(), None, [])
+                .is_none()
+        );
     }
 }

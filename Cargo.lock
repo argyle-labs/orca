@@ -4626,6 +4626,7 @@ dependencies = [
  "orca-derive-tool",
  "orca-graphql",
  "orca-macro-runtime",
+ "orca-mcp",
  "orca-media",
  "orca-net",
  "orca-notifications",

@@ -9,6 +9,10 @@ license.workspace = true
 name = "mcp"
 path = "src/lib.rs"
 
+[features]
+default = ["db"]
+db = ["dep:db", "dep:rusqlite"]
+
 [dependencies]
 contract = { workspace = true }
 derive = { workspace = true }
@@ -18,9 +22,9 @@ serde_json = { workspace = true }
 utils = { workspace = true }
 net = { workspace = true }
 wire = { workspace = true, features = ["framing"] }
-db = { workspace = true, default-features = true }
+db = { workspace = true, default-features = true, optional = true }
 anyhow = { workspace = true }
-rusqlite = { workspace = true }
+rusqlite = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["sync", "time", "io-util", "process"] }
 futures-util = { workspace = true }
 tracing = { workspace = true }
