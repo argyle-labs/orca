@@ -62,6 +62,7 @@ impl<K: Eq + Hash> BackoffMap<K> {
     }
 
     pub fn fail(&mut self, key: K, now: Instant) -> (Duration, bool) {
+        self.forget_idle(now);
         let entry = self.entries.entry(key).or_insert(BackoffEntry {
             failures: 0,
             until: now,
@@ -71,6 +72,22 @@ impl<K: Eq + Hash> BackoffMap<K> {
         let delay = self.policy.delay(entry.failures);
         entry.until = now.checked_add(delay).unwrap_or(now);
         (delay, first)
+    }
+
+    fn forget_idle(&mut self, now: Instant) {
+        let idle_for = self.policy.cap;
+        self.entries
+            .retain(|_, e| now.saturating_duration_since(e.until) < idle_for);
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
     }
 
     pub fn forget(&mut self, key: &K) {
@@ -135,5 +152,21 @@ mod tests {
         assert_eq!(m.fail("a", now), (Duration::from_secs(30), true));
         m.clear();
         assert_eq!(m.remaining(&"a", now), None);
+    }
+
+    #[test]
+    fn keys_idle_a_full_cap_past_their_window_are_dropped() {
+        let cap = Duration::from_mins(10);
+        let mut m = BackoffMap::new(Backoff::new(Duration::from_secs(30), cap));
+        let now = Instant::now();
+        m.fail("gone", now);
+        m.fail("stuck", now);
+        let retry = now + Duration::from_secs(30);
+        assert_eq!(m.fail("stuck", retry), (Duration::from_mins(1), false));
+        assert_eq!(m.len(), 2);
+        let later = now + Duration::from_secs(30) + cap;
+        assert_eq!(m.fail("stuck", later), (Duration::from_mins(2), false));
+        assert_eq!(m.len(), 1);
+        assert_eq!(m.ready_at(&"gone"), None);
     }
 }

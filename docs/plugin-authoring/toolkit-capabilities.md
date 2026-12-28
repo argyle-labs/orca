@@ -190,9 +190,9 @@ than copying it into a plugin.
 | Redact known secret values | `plugin_toolkit::Scrubber`, `scrub::redact_values` | also catches JSON-escaped, base64 and percent-encoded forms |
 | Redact a JSON-shaped value | `scrub::scrub_json(&T) -> Result<T, _>` | typed round trip; fails if a redacted field is not a string |
 | Redact URL userinfo and secret query params | `scrub::redact_url(token)`, `scrub::redact_urls(text)`, `scrub::is_sensitive_param` | percent-decoded names, S3 presign params; `None` when nothing changed |
-| Redact secret-backend references | `scrub::secret_refs(text, &SchemeSet)`, `Scrubber::with_secret_schemes(SchemeSet)` | a `<scheme>://…` reference is redacted up to whitespace or a quote. Schemes come from the registered secrets backends (`contract::secrets_backend::secret_ref_schemes`), and core names none of them |
+| Redact secret-backend references | `scrub::secret_refs(text, &SchemeSet)`, `Scrubber::with_secret_schemes(SchemeSet)` | a `<scheme>://…` reference is redacted up to whitespace or a quote. Schemes come from the registered secrets backends (`contract::secrets_backend::secret_ref_schemes`), and core names none of them. An empty `SchemeSet` redacts nothing, so a scrubber built without schemes leaves references in place |
 | Comic filenames and issue numbers | `plugin_toolkit::media::filename::*`, `media::audit::{decimal, parse_number}` | |
-| Strip terminal escapes | `plugin_toolkit::text::strip_ansi` | CSI sequences and two-byte escapes |
+| Strip terminal escapes | `plugin_toolkit::text::strip_ansi` | CSI sequences, OSC/DCS/APC/PM/SOS strings (ended by BEL or ESC `\`) and two-byte escapes |
 | Atomic file replace | `plugin_toolkit::fs::write_atomic(path, bytes, mode)`, `atomic::{write, write_mkdir, write_json, write_mode_async}` | temp file, fsync, rename, fsync dir |
 | Read without following symlinks | `plugin_toolkit::fs::read_regular_nofollow` | refuses non-regular files and a swap during open |
 | Optional file | `plugin_toolkit::fs::read_to_string_opt` | missing file is `None` |
@@ -200,7 +200,7 @@ than copying it into a plugin.
 | Hashing | `plugin_toolkit::hash::{sha256, sha256_hex, sha256_file, hmac_sha256, hex_encode}` | |
 | Path containment | `plugin_toolkit::path::{normalize_abs, under, under_any, contained_under, overlaps}` | lexical; `under` resolves `.`/`..` first |
 | Shell words | `plugin_toolkit::shell::{quote, quote_double, split}` | `split` is POSIX quoting without expansion |
-| INI / key=value config | `plugin_toolkit::ini::{parse, get, set_keys}` | section `""` is the part before any header; `Style::Spaced` or `Style::Quoted` |
+| INI / key=value config | `plugin_toolkit::ini::{parse, get, set_keys}` | section `""` is the part before any header; `Style::Spaced` or `Style::Quoted`. `set_keys` returns `Err(InvalidEntry)` for a section, key or value that would add or break a line (control characters, `=`/`[`/`;`/`#` in a key, `"` in a quoted value) |
 | Version ordering | `plugin_toolkit::version::{compare, VersionScheme, semver_compare, dpkg_compare, rpm_compare, apk_compare, pep440_compare}` | `VersionScheme::for_ecosystem` maps OSV ecosystems |
 | Polling | `plugin_toolkit::time::{poll_until, Deadline, Probe, Polled}` | |
 | Root check | `plugin_toolkit::is_root` | effective uid |
