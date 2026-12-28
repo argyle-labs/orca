@@ -5056,6 +5056,7 @@ name = "orca-system-plugins"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "clap",
  "futures",
  "libc",
  "minisign-verify",

@@ -489,28 +489,21 @@ fn dependency_path(attr: &PluginStructAttr, dependency: &str) -> DependencyPath 
     }
 }
 
-#[must_use]
-pub fn expand(attr: &PluginStructAttr, mut item: DeriveInput) -> TokenStream2 {
+fn prepare_item(attr: &PluginStructAttr, item: &mut DeriveInput) -> syn::Result<()> {
     let args = attr.has(OrcaStructFlag::Args);
-    if let Err(e) = reject_covered_derives(&item.attrs)
-        .and_then(|()| reject_item_level_keys(&item.attrs))
-        .and_then(|()| translate_item(&mut item, args))
+    reject_covered_derives(&item.attrs)?;
+    reject_item_level_keys(&item.attrs)?;
+    translate_item(item, args)?;
+    if args && denies_unknown_fields(item)? {
+        item.attrs
+            .push(parse_quote! { #[serde(deny_unknown_fields)] });
+    }
+    if attr.has(OrcaStructFlag::NoSchema) && (attr.description.is_some() || carries_schemars(item))
     {
-        return e.to_compile_error();
-    }
-    if args {
-        match denies_unknown_fields(&item) {
-            Ok(true) => item
-                .attrs
-                .push(parse_quote! { #[serde(deny_unknown_fields)] }),
-            Ok(false) => {}
-            Err(e) => return e.to_compile_error(),
-        }
-    }
-    let schema = !attr.has(OrcaStructFlag::NoSchema);
-    if !schema && (attr.description.is_some() || carries_schemars(&item)) {
-        return syn::Error::new_spanned(&item.ident, "`no_schema` types take no `description`")
-            .to_compile_error();
+        return Err(syn::Error::new_spanned(
+            &item.ident,
+            "`no_schema` types take no `description`",
+        ));
     }
     if let Some(d) = &attr.description {
         item.attrs
@@ -523,6 +516,16 @@ pub fn expand(attr: &PluginStructAttr, mut item: DeriveInput) -> TokenStream2 {
         item.attrs
             .push(parse_quote! { #[serde(rename_all = "camelCase")] });
     }
+    Ok(())
+}
+
+#[must_use]
+pub fn expand(attr: &PluginStructAttr, mut item: DeriveInput) -> TokenStream2 {
+    if let Err(e) = prepare_item(attr, &mut item) {
+        return e.to_compile_error();
+    }
+    let args = attr.has(OrcaStructFlag::Args);
+    let schema = !attr.has(OrcaStructFlag::NoSchema);
     let serde = dependency_path(attr, "serde");
     let schemars = dependency_path(attr, "schemars");
     let serde_path = &serde.path;
