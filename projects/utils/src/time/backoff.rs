@@ -73,8 +73,12 @@ impl<K: Eq + Hash> BackoffMap<K> {
         (delay, first)
     }
 
-    pub fn clear(&mut self, key: &K) {
+    pub fn forget(&mut self, key: &K) {
         self.entries.remove(key);
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
     }
 
     #[must_use]
@@ -122,12 +126,14 @@ mod tests {
         ));
         let now = Instant::now();
         assert_eq!(m.fail("a", now), (Duration::from_secs(30), true));
-        assert_eq!(m.fail("a", now), (Duration::from_secs(60), false));
-        assert_eq!(m.remaining(&"a", now), Some(Duration::from_secs(60)));
+        assert_eq!(m.fail("a", now), (Duration::from_mins(1), false));
+        assert_eq!(m.remaining(&"a", now), Some(Duration::from_mins(1)));
         assert_eq!(m.remaining(&"a", now + Duration::from_secs(61)), None);
         assert_eq!(m.remaining(&"b", now), None);
-        assert_eq!(m.ready_at(&"a"), Some(now + Duration::from_secs(60)));
-        m.clear(&"a");
+        assert_eq!(m.ready_at(&"a"), Some(now + Duration::from_mins(1)));
+        m.forget(&"a");
         assert_eq!(m.fail("a", now), (Duration::from_secs(30), true));
+        m.clear();
+        assert_eq!(m.remaining(&"a", now), None);
     }
 }

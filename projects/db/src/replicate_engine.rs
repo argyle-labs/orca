@@ -83,7 +83,7 @@ fn with_peer_backoff<T>(f: impl FnOnce(&mut utils::time::BackoffMap<String>) -> 
 }
 
 fn clear_backoff(peer_id: &str) {
-    with_peer_backoff(|m| m.clear(&peer_id.to_owned()));
+    with_peer_backoff(|m| m.forget(&peer_id.to_owned()));
 }
 
 fn bump_backoff(peer_id: &str, now: Instant) -> (Duration, bool) {
