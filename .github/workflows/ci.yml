@@ -68,7 +68,7 @@ jobs:
         run: echo "sha=$(printf '%s' "$ORCA_FORBIDDEN_IP_PATTERNS" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Input hash (tree)
         id: tree-hash
-        uses: argyle-labs/.github/.github/actions/source-hash@main
+        uses: argyle-labs/.github/.github/actions/source-hash@ci/speed-pass-2-proof
         with:
           image: "ci-rust:1.95.0 base=${{ steps.base.outputs.sha }} ip=${{ steps.ip.outputs.sha }}"
           workflow-file: .github/workflows/ci.yml
@@ -79,7 +79,7 @@ jobs:
           paths: .
       - name: Pass cache (tree)
         id: tree
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@ci/speed-pass-2-proof
         with:
           mode: check
           job: tree
@@ -101,7 +101,7 @@ jobs:
       - name: Input hash (comments)
         id: comments-hash
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/source-hash@main
+        uses: argyle-labs/.github/.github/actions/source-hash@ci/speed-pass-2-proof
         with:
           image: "ci-rust:1.95.0 base=${{ steps.comment-base.outputs.sha }}"
           workflow-file: .github/workflows/ci.yml
@@ -110,7 +110,7 @@ jobs:
       - name: Pass cache (comments)
         id: comments-pass
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@ci/speed-pass-2-proof
         with:
           mode: check
           job: lint-comments
@@ -131,7 +131,7 @@ jobs:
           node --experimental-strip-types --no-warnings lint/comments.ts diff --base "$COMMENT_BASE" --head HEAD
       - name: Record pass (comments)
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' && steps.comments-run.outcome == 'success' }}
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@ci/speed-pass-2-proof
         with:
           mode: record
           job: lint-comments
@@ -142,7 +142,7 @@ jobs:
       - name: Input hash (architecture)
         id: architecture-hash
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/source-hash@main
+        uses: argyle-labs/.github/.github/actions/source-hash@ci/speed-pass-2-proof
         with:
           image: ci-rust:1.95.0
           workflow-file: .github/workflows/ci.yml
@@ -151,7 +151,7 @@ jobs:
       - name: Pass cache (architecture)
         id: architecture-pass
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@ci/speed-pass-2-proof
         with:
           mode: check
           job: lint-architecture
@@ -166,7 +166,7 @@ jobs:
         run: node --experimental-strip-types --no-warnings lint/architecture.ts
       - name: Record pass (architecture)
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' && steps.architecture-run.outcome == 'success' }}
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@ci/speed-pass-2-proof
         with:
           mode: record
           job: lint-architecture
@@ -177,7 +177,7 @@ jobs:
       - name: Input hash (duplication)
         id: duplication-hash
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/source-hash@main
+        uses: argyle-labs/.github/.github/actions/source-hash@ci/speed-pass-2-proof
         with:
           image: ci-rust:1.95.0
           workflow-file: .github/workflows/ci.yml
@@ -186,7 +186,7 @@ jobs:
       - name: Pass cache (duplication)
         id: duplication-pass
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@ci/speed-pass-2-proof
         with:
           mode: check
           job: lint-duplication
@@ -206,7 +206,7 @@ jobs:
           node --experimental-strip-types --no-warnings lint/data-derives.ts
       - name: Record pass (duplication)
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' && steps.duplication-run.outcome == 'success' }}
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@ci/speed-pass-2-proof
         with:
           mode: record
           job: lint-duplication
@@ -217,7 +217,7 @@ jobs:
       - name: Input hash (no-compile)
         id: no-compile-hash
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/source-hash@main
+        uses: argyle-labs/.github/.github/actions/source-hash@ci/speed-pass-2-proof
         with:
           image: ci-rust:1.95.0
           workflow-file: .github/workflows/ci.yml
@@ -226,7 +226,7 @@ jobs:
       - name: Pass cache (no-compile)
         id: no-compile-pass
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@ci/speed-pass-2-proof
         with:
           mode: check
           job: lint-no-compile
@@ -238,10 +238,10 @@ jobs:
       - name: No-compile lint
         id: no-compile-run
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' && steps.no-compile-pass.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/job-lint-no-compile@main
+        uses: argyle-labs/.github/.github/actions/job-lint-no-compile@ci/speed-pass-2-proof
       - name: Record pass (no-compile)
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' && steps.no-compile-run.outcome == 'success' }}
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@ci/speed-pass-2-proof
         with:
           mode: record
           job: lint-no-compile
@@ -252,7 +252,7 @@ jobs:
       - name: Input hash (shell)
         id: shell-hash
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/source-hash@main
+        uses: argyle-labs/.github/.github/actions/source-hash@ci/speed-pass-2-proof
         with:
           image: ci-rust:1.95.0
           workflow-file: .github/workflows/ci.yml
@@ -261,7 +261,7 @@ jobs:
       - name: Pass cache (shell)
         id: shell-pass
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@ci/speed-pass-2-proof
         with:
           mode: check
           job: lint-shell
@@ -287,7 +287,7 @@ jobs:
           exit "$rc"
       - name: Record pass (shell)
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' && steps.shell-run.outcome == 'success' }}
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@ci/speed-pass-2-proof
         with:
           mode: record
           job: lint-shell
@@ -298,7 +298,7 @@ jobs:
       - name: Input hash (yaml)
         id: yaml-hash
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/source-hash@main
+        uses: argyle-labs/.github/.github/actions/source-hash@ci/speed-pass-2-proof
         with:
           image: ci-rust:1.95.0
           workflow-file: .github/workflows/ci.yml
@@ -307,7 +307,7 @@ jobs:
       - name: Pass cache (yaml)
         id: yaml-pass
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@ci/speed-pass-2-proof
         with:
           mode: check
           job: lint-yaml
@@ -319,10 +319,10 @@ jobs:
       - name: YAML lint
         id: yaml-run
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' && steps.yaml-pass.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/job-lint-yaml@main
+        uses: argyle-labs/.github/.github/actions/job-lint-yaml@ci/speed-pass-2-proof
       - name: Record pass (yaml)
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' && steps.yaml-run.outcome == 'success' }}
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@ci/speed-pass-2-proof
         with:
           mode: record
           job: lint-yaml
@@ -333,7 +333,7 @@ jobs:
       - name: Input hash (actionlint)
         id: actionlint-hash
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/source-hash@main
+        uses: argyle-labs/.github/.github/actions/source-hash@ci/speed-pass-2-proof
         with:
           image: ci-rust:1.95.0
           workflow-file: .github/workflows/ci.yml
@@ -342,7 +342,7 @@ jobs:
       - name: Pass cache (actionlint)
         id: actionlint-pass
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@ci/speed-pass-2-proof
         with:
           mode: check
           job: lint-actionlint
@@ -354,10 +354,10 @@ jobs:
       - name: actionlint
         id: actionlint-run
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' && steps.actionlint-pass.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/actionlint@main
+        uses: argyle-labs/.github/.github/actions/actionlint@ci/speed-pass-2-proof
       - name: Record pass (actionlint)
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' && steps.actionlint-run.outcome == 'success' }}
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@ci/speed-pass-2-proof
         with:
           mode: record
           job: lint-actionlint
@@ -368,7 +368,7 @@ jobs:
       - name: Input hash (deps-policy)
         id: deps-policy-hash
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/source-hash@main
+        uses: argyle-labs/.github/.github/actions/source-hash@ci/speed-pass-2-proof
         with:
           image: ci-rust:1.95.0
           workflow-file: .github/workflows/ci.yml
@@ -377,7 +377,7 @@ jobs:
       - name: Pass cache (deps-policy)
         id: deps-policy-pass
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@ci/speed-pass-2-proof
         with:
           mode: check
           job: lint-deps-policy
@@ -389,10 +389,10 @@ jobs:
       - name: Plugin deps policy
         id: deps-policy-run
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' && steps.deps-policy-pass.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/plugin-deps-policy@main
+        uses: argyle-labs/.github/.github/actions/plugin-deps-policy@ci/speed-pass-2-proof
       - name: Record pass (deps-policy)
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' && steps.deps-policy-run.outcome == 'success' }}
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@ci/speed-pass-2-proof
         with:
           mode: record
           job: lint-deps-policy
@@ -403,7 +403,7 @@ jobs:
       - name: Input hash (deny)
         id: deny-hash
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/source-hash@main
+        uses: argyle-labs/.github/.github/actions/source-hash@ci/speed-pass-2-proof
         with:
           image: ci-rust:1.95.0
           workflow-file: .github/workflows/ci.yml
@@ -414,7 +414,7 @@ jobs:
       - name: Pass cache (deny)
         id: deny-pass
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@ci/speed-pass-2-proof
         with:
           mode: check
           job: lint-deny
@@ -426,7 +426,7 @@ jobs:
       - name: cargo-deny
         id: deny-run
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' && steps.deny-pass.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/job-lint-deny@main
+        uses: argyle-labs/.github/.github/actions/job-lint-deny@ci/speed-pass-2-proof
       - name: Unused dependencies (cargo-machete)
         id: machete-run
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' && steps.deny-pass.outputs.hit != 'true' }}
@@ -439,7 +439,7 @@ jobs:
         if: >-
           ${{ !cancelled() && steps.tree.outputs.hit != 'true' && steps.deny-run.outcome == 'success'
           && steps.machete-run.outcome == 'success' }}
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@ci/speed-pass-2-proof
         with:
           mode: record
           job: lint-deny
@@ -450,7 +450,7 @@ jobs:
       - name: Input hash (fmt)
         id: fmt-hash
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/source-hash@main
+        uses: argyle-labs/.github/.github/actions/source-hash@ci/speed-pass-2-proof
         with:
           image: "ci-rust:1.95.0 ip=${{ steps.ip.outputs.sha }}"
           workflow-file: .github/workflows/ci.yml
@@ -459,7 +459,7 @@ jobs:
       - name: Pass cache (fmt)
         id: fmt-pass
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@ci/speed-pass-2-proof
         with:
           mode: check
           job: lint-fmt
@@ -483,11 +483,11 @@ jobs:
       - name: Format (cargo fmt)
         id: fmt-run
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' && steps.fmt-pass.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/cargo-fmt@main
+        uses: argyle-labs/.github/.github/actions/cargo-fmt@ci/speed-pass-2-proof
       - name: Workspace-hack (cargo hakari)
         id: hakari-run
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' && steps.fmt-pass.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/cargo-hakari-check@main
+        uses: argyle-labs/.github/.github/actions/cargo-hakari-check@ci/speed-pass-2-proof
       - name: Restore committed Cargo files
         id: restore-run
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' && steps.fmt-pass.outputs.hit != 'true' }}
@@ -496,13 +496,13 @@ jobs:
       - name: Lock file check
         id: lock-run
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' && steps.fmt-pass.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/cargo-lock-check@main
+        uses: argyle-labs/.github/.github/actions/cargo-lock-check@ci/speed-pass-2-proof
       - name: Record pass (fmt)
         if: >-
           ${{ !cancelled() && steps.tree.outputs.hit != 'true' && steps.repo-scripts-run.outcome == 'success'
           && steps.fmt-run.outcome == 'success' && steps.hakari-run.outcome == 'success'
           && steps.restore-run.outcome == 'success' && steps.lock-run.outcome == 'success' }}
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@ci/speed-pass-2-proof
         with:
           mode: record
           job: lint-fmt
@@ -546,7 +546,7 @@ jobs:
       - name: Build
         id: build
         timeout-minutes: 30
-        uses: argyle-labs/.github/.github/actions/job-rust-build@main
+        uses: argyle-labs/.github/.github/actions/job-rust-build@ci/speed-pass-2-proof
         with:
           extra-paths: "orca-inventory-tests: README.md CRATE_RESPONSIBILITIES.md projects docs"
           slices: ".config/lint-baseline.json: [.[][$crate]]"
@@ -583,7 +583,7 @@ jobs:
 
       - name: Set up Rust (toolchain, sccache)
         if: ${{ hashFiles('nextest-archive.tar.zst') == '' }}
-        uses: argyle-labs/.github/.github/actions/rust-setup@main
+        uses: argyle-labs/.github/.github/actions/rust-setup@ci/speed-pass-2-proof
         with:
           drop-cargo-config: 'false'
           fast-linker: 'true'
@@ -644,7 +644,7 @@ jobs:
         password: ${{ secrets.CI_REGISTRY_TOKEN }}
     steps:
       - name: Test
-        uses: argyle-labs/.github/.github/actions/job-rust-test@main
+        uses: argyle-labs/.github/.github/actions/job-rust-test@ci/speed-pass-2-proof
         with:
           extra-paths: "orca-inventory-tests: README.md CRATE_RESPONSIBILITIES.md projects docs"
           force: ${{ inputs.force == true }}
@@ -663,7 +663,7 @@ jobs:
         if: >-
           ${{ success() && github.event_name == 'pull_request' && needs.lint.result == 'success'
           && needs.package.result == 'success' }}
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@ci/speed-pass-2-proof
         with:
           mode: record
           job: tree
@@ -684,7 +684,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Crate hashes
         id: crates
-        uses: argyle-labs/.github/.github/actions/crate-hashes@main
+        uses: argyle-labs/.github/.github/actions/crate-hashes@ci/speed-pass-2-proof
         with:
           image: ci-rust:1.95.0
           workflow-file: .github/workflows/ci.yml
@@ -705,7 +705,7 @@ jobs:
           echo "hash=$key" | tee -a "$GITHUB_OUTPUT"
       - name: Pass cache
         id: pass
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@ci/speed-pass-2-proof
         with:
           mode: check
           job: package
@@ -716,7 +716,7 @@ jobs:
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
       - name: Set up Rust (toolchain)
         if: ${{ steps.pass.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/rust-setup@main
+        uses: argyle-labs/.github/.github/actions/rust-setup@ci/speed-pass-2-proof
         with:
           drop-cargo-config: 'false'
           env: |
@@ -733,7 +733,7 @@ jobs:
           cargo package --no-verify --locked --registry gitea "${pkgs[@]}"
       - name: Record pass
         if: ${{ success() && steps.pass.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@ci/speed-pass-2-proof
         with:
           mode: record
           job: package
@@ -755,7 +755,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Input hash
         id: inputs
-        uses: argyle-labs/.github/.github/actions/source-hash@main
+        uses: argyle-labs/.github/.github/actions/source-hash@ci/speed-pass-2-proof
         with:
           image: ci-rust:1.95.0
           workflow-file: .github/workflows/ci.yml
@@ -763,7 +763,7 @@ jobs:
           paths: .
       - name: Pass cache
         id: pass
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@ci/speed-pass-2-proof
         with:
           mode: check
           job: feature-checks
@@ -774,7 +774,7 @@ jobs:
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
       - name: Set up Rust (toolchain, sccache)
         if: ${{ steps.pass.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/rust-setup@main
+        uses: argyle-labs/.github/.github/actions/rust-setup@ci/speed-pass-2-proof
         with:
           drop-cargo-config: 'false'
           sccache-endpoint: ${{ vars.SCCACHE_ENDPOINT }}
@@ -794,7 +794,7 @@ jobs:
           cargo check --locked -p orca-utils --no-default-features --features reactor --all-targets
       - name: Record pass
         if: ${{ success() && steps.pass.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@ci/speed-pass-2-proof
         with:
           mode: record
           job: feature-checks
@@ -814,7 +814,7 @@ jobs:
     steps:
       - name: Build
         timeout-minutes: 60
-        uses: argyle-labs/.github/.github/actions/job-rust-build@main
+        uses: argyle-labs/.github/.github/actions/job-rust-build@ci/speed-pass-2-proof
         with:
           extra-paths: "orca-inventory-tests: README.md CRATE_RESPONSIBILITIES.md projects docs"
           slices: ".config/lint-baseline.json: [.[][$crate]]"
@@ -844,7 +844,7 @@ jobs:
         password: ${{ secrets.CI_REGISTRY_TOKEN }}
     steps:
       - name: Test with coverage
-        uses: argyle-labs/.github/.github/actions/job-rust-test@main
+        uses: argyle-labs/.github/.github/actions/job-rust-test@ci/speed-pass-2-proof
         with:
           extra-paths: "orca-inventory-tests: README.md CRATE_RESPONSIBILITIES.md projects docs"
           force: ${{ inputs.force == true }}
