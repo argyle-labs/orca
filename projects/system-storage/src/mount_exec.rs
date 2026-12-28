@@ -1969,7 +1969,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn real_util_linux_unmounts_a_bind_mount_under_the_root() {
-        if !cfg!(target_os = "linux") || !rustix::process::geteuid().is_root() {
+        if !cfg!(target_os = "linux") || !utils::privileged::is_root() {
             eprintln!("skipped: needs root on Linux");
             return;
         }
