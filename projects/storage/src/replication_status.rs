@@ -88,6 +88,8 @@ pub enum MemberState {
     Idle,
     Scanning,
     Syncing,
+    #[orca(description = "The folder path does not exist on this member.")]
+    PathMissing,
     Error,
     Unknown,
 }
@@ -119,8 +121,6 @@ pub struct MemberStatus {
         description = "Epoch-millis the member entered `state`, when the provider reports it."
     )]
     pub state_since_ms: Option<i64>,
-    #[orca(description = "Whether the folder path exists on this member.")]
-    pub path_present: bool,
     #[orca(default)]
     pub errors: Vec<MemberError>,
 }
@@ -301,7 +301,13 @@ fn member_findings(
             "not connected to every member",
         ));
     }
-    if seen.state != MemberState::Idle {
+    if seen.state == MemberState::PathMissing {
+        out.push(finding(
+            AuditCheck::PathMissing,
+            label,
+            "folder path is missing",
+        ));
+    } else if seen.state != MemberState::Idle {
         out.push(finding(
             AuditCheck::NotIdle,
             label,
@@ -313,13 +319,6 @@ fn member_findings(
             AuditCheck::Errors,
             label,
             &format!("{} errors", seen.errors.len()),
-        ));
-    }
-    if !seen.path_present {
-        out.push(finding(
-            AuditCheck::PathMissing,
-            label,
-            "folder path is missing",
         ));
     }
 }
@@ -518,7 +517,7 @@ struct ReplicationStatusProxy {
 
 #[cfg(feature = "in-process")]
 impl ReplicationStatusProxy {
-    async fn call<A: serde::Serialize, R: serde::de::DeserializeOwned>(
+    async fn call<A: serde::Serialize + Sync, R: serde::de::DeserializeOwned>(
         &self,
         op: &'static str,
         args: &A,
@@ -602,7 +601,6 @@ mod audit_tests {
             shared: true,
             state: MemberState::Idle,
             state_since_ms: None,
-            path_present: true,
             errors: Vec::new(),
         }
     }

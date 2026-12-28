@@ -4755,11 +4755,11 @@ mod tests {
                 target: Some("/mnt/data".into()),
                 fstype: "nfs4".into(),
                 mounted: true,
-                kind: ShareKind::Export,
+                kind: storage::ShareKind::Export,
                 path: None,
                 members: Vec::new(),
-                access: ShareAccess::Unknown,
-                health: ShareHealth::Unknown,
+                access: storage::ShareAccess::Unknown,
+                health: storage::ShareHealth::Unknown,
             }])
         }
         async fn list_exports(&self) -> Result<Vec<ExportEntry>, storage::StorageError> {

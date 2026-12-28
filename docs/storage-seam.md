@@ -43,7 +43,7 @@ A plugin implements `ReplicationStatusProvider` and registers with
 
 | Method | What it does |
 |---|---|
-| `status(folder, members)` | Returns `ReplicationStatus` with one `MemberStatus` per member: `mode` (`send_receive`, `send_only`, `receive_only`), `connected`, `shared`, `state` (`idle`, `scanning`, `syncing`, `error`, `unknown`), `state_since_ms`, `path_present` and `errors` (path and message). |
+| `status(folder, members)` | Returns `ReplicationStatus` with one `MemberStatus` per member: `mode` (`send_receive`, `send_only`, `receive_only`), `connected`, `shared`, `state` (`idle`, `scanning`, `syncing`, `path_missing`, `error`, `unknown`), `state_since_ms` and `errors` (path and message). |
 | `reconcile(folder, members, mode)` | Puts the provider in the declared mode: sets each member's mode, shares the folder with every member and connects them. |
 | `repair(folder, members, action)` | `rescan`, `clear_errors` (retry failed pulls and clear the errors list) or `recreate_path` (create a missing folder path). |
 

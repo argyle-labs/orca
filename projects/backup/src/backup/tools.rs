@@ -859,7 +859,7 @@ pub enum BackupRestoreOutput {
         available: Vec<BackupRecord>,
     },
     #[orca(description = "The restore ran from `record`.")]
-    Restored { record: BackupRecord },
+    Restored { record: Box<BackupRecord> },
 }
 
 #[orca_tool(
@@ -1490,7 +1490,9 @@ async fn restore_one(
         let (store, record) =
             best.ok_or_else(|| anyhow::anyhow!("no matching backup for {kind}/{instance}"))?;
         let record = restore_from(&p, store, instance, &record.id, ctx).await?;
-        Ok(BackupRestoreOutput::Restored { record })
+        Ok(BackupRestoreOutput::Restored {
+            record: Box::new(record),
+        })
     })
     .await
 }
@@ -1932,7 +1934,7 @@ mod tests {
         assert_eq!(v["status"], "awaitingSelection");
 
         let restored = BackupRestoreOutput::Restored {
-            record: BackupRecord {
+            record: Box::new(BackupRecord {
                 system: String::new(),
                 id: "20260101-000000".into(),
                 kind: "host".into(),
@@ -1945,7 +1947,7 @@ mod tests {
                 payload_digest: None,
                 note: None,
                 writer: None,
-            },
+            }),
         };
         let v = serde_json::to_value(&restored).unwrap();
         assert_eq!(v["status"], "restored");

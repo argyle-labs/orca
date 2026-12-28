@@ -299,21 +299,21 @@ fn replicated(shared: &[&HeldCopy<'_>]) -> SafetyCheck {
     }
     let reasons: Vec<String> = shared
         .iter()
-        .map(|c| match &c.held.replication {
-            None => format!(
-                "{}: no replicated share covers {}",
-                c.held.label,
-                c.held.store.root().display()
-            ),
-            Some(a) => format!(
-                "{}: {}",
-                c.held.label,
-                a.findings
-                    .iter()
-                    .map(|f| f.detail.as_str())
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            ),
+        .map(|c| {
+            c.held.replication.as_ref().map_or_else(
+                || {
+                    format!(
+                        "{}: no replicated share covers {}",
+                        c.held.label,
+                        c.held.store.root().display()
+                    )
+                },
+                |a| {
+                    let findings: Vec<&str> =
+                        a.findings.iter().map(|f| f.detail.as_str()).collect();
+                    format!("{}: {}", c.held.label, findings.join("; "))
+                },
+            )
         })
         .collect();
     SafetyCheck::fail(reasons.join(" | "))
