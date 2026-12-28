@@ -1639,13 +1639,13 @@ pub(crate) fn now_unix() -> anyhow::Result<u64> {
 }
 
 fn parse_stored(scope: &str, raw: &str, local: &str) -> anyhow::Result<QuotaConfig> {
-    let invalid = |e: serde_json::Error| {
+    let invalid = |e: anyhow::Error| {
         anyhow::anyhow!(
             "stored storage quota config for {scope} is invalid ({e}); rewrite it with storage.quota.config.upsert"
         )
     };
-    let mut cfg: QuotaConfig = serde_json::from_str(raw).map_err(invalid)?;
-    let legacy: LegacyBudgetMembers = serde_json::from_str(raw).map_err(invalid)?;
+    let mut cfg: QuotaConfig = wire::stored::decode(CONFIG_NOUN, raw).map_err(invalid)?;
+    let legacy: LegacyBudgetMembers = serde_json::from_str(raw).map_err(|e| invalid(e.into()))?;
     drop_legacy_budget_members(&mut cfg, &legacy, scope, local);
     Ok(cfg)
 }
@@ -4749,6 +4749,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(c.bases, vec!["~/a".to_owned()]);
+    }
+
+    #[test]
+    fn a_stored_row_with_a_removed_field_still_applies() {
+        let raw = r#"{"floorPct":7,"retiredKnob":true,"dockerBuildCacheKeepBytes":9}"#;
+        let cfg = parse_stored("fleet", raw, "m").unwrap();
+        assert_eq!(cfg.floor_pct, Some(7));
+        assert_eq!(cfg.build_cache_keep_bytes, Some(9));
     }
 
     #[test]

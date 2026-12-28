@@ -57,17 +57,16 @@ fn collect_keys(root: &Value, node: &Value, keys: &mut std::collections::HashSet
             return false;
         }
     }
-    if obj
-        .get("additionalProperties")
-        .is_some_and(|a| a != &Value::Bool(false))
-    {
-        return false;
-    }
+    let closed = match obj.get("additionalProperties") {
+        None => false,
+        Some(Value::Bool(false)) => true,
+        Some(_) => return false,
+    };
     let properties = obj.get("properties").and_then(Value::as_object);
     if let Some(props) = properties {
         keys.extend(props.keys().map(|k| canonical_key(k)));
     }
-    let mut constrained = obj.contains_key("$ref") || properties.is_some();
+    let mut constrained = closed || obj.contains_key("$ref") || properties.is_some();
     for combinator in ["allOf", "anyOf", "oneOf"] {
         if let Some(variants) = obj.get(combinator).and_then(Value::as_array) {
             for variant in variants {
@@ -1054,6 +1053,18 @@ mod tests {
         strip_undeclared_switches(&mut args, &keys);
         let parsed: StrictArgs = parse_named_args("t", args).unwrap();
         assert_eq!(parsed.registry_mirrors, vec!["m".to_owned()]);
+    }
+
+    #[test]
+    fn switches_are_stripped_before_a_no_args_decode() {
+        let keys = keys_of(&schemars::schema_for!(crate::NoArgs).to_value());
+        assert_eq!(keys, Some(std::collections::HashSet::new()));
+        let mut args = serde_json::json!({"execute": true, "dryRun": true});
+        assert!(reject_unknown_keys("t", &args, &keys).is_ok());
+        strip_undeclared_switches(&mut args, &keys);
+        assert!(parse_named_args::<crate::NoArgs>("t", args).is_ok());
+        let stray = serde_json::json!({"limit": 1});
+        assert!(reject_unknown_keys("t", &stray, &keys).is_err());
     }
 
     #[test]
