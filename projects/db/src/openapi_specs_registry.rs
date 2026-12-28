@@ -167,8 +167,7 @@ pub mod scaffold {
         pub description: String,
     }
 
-    #[derive::orca_struct(serialize_only, no_schema)]
-    #[serde(rename_all = "camelCase")]
+    #[derive::orca_struct(serialize_only, no_schema, rename_all = "camelCase")]
     pub struct ScaffoldOrigin {
         pub repo: String,
         pub project: String,
@@ -186,8 +185,7 @@ pub mod scaffold {
     #[derive::orca_struct(serialize_only, no_schema, copy, default, verbatim)]
     pub struct EmptyObject {}
 
-    #[derive::orca_struct(serialize_only, no_schema, copy, default)]
-    #[serde(rename_all = "camelCase")]
+    #[derive::orca_struct(serialize_only, no_schema, copy, default, rename_all = "camelCase")]
     pub struct ScaffoldComponents {
         pub schemas: EmptyObject,
         pub security_schemes: EmptyObject,

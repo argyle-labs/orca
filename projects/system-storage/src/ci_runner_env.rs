@@ -105,8 +105,7 @@ pub struct EnvEdit {
     pub value: Option<String>,
 }
 
-#[derive::orca_struct(copy, eq)]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
 pub enum EnvChangeKind {
     #[orca(description = "The key is new.")]
     Set,
@@ -141,8 +140,7 @@ impl EnvChange {
     }
 }
 
-#[derive::orca_struct(copy, eq)]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
 pub enum RestartState {
     #[orca(description = "Nothing changed, so the runner keeps running.")]
     NotNeeded,

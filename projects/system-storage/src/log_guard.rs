@@ -114,9 +114,10 @@ pub struct LogSurvey {
 
 #[derive::orca_struct(
     eq,
+    rename_all = "kebab-case",
     description = "One repair a plan pinned; executing re-checks it first."
 )]
-#[orca(tag = "action", rename_all = "kebab-case")]
+#[orca(tag = "action")]
 pub enum LogAction {
     #[orca(rename_all = "camelCase")]
     SetEngineLogDefaults {
@@ -273,9 +274,7 @@ fn parse_action(s: &str) -> Result<LogAction, String> {
     serde_json::from_str(s).map_err(|e| format!("invalid action JSON: {e}"))
 }
 
-#[derive::orca_struct(copy, eq, hash)]
-#[derive(PartialOrd, Ord)]
-#[orca(rename_all = "kebab-case")]
+#[derive::orca_struct(copy, eq, hash, ord, rename_all = "kebab-case")]
 pub enum LogFindingKind {
     EngineLogDefaultsMissing,
     ContainerLogLarge,
@@ -1026,8 +1025,8 @@ async fn disk_logs_audit(
     Ok(audit(&cfg).await)
 }
 
-#[derive::orca_struct(args)]
-#[serde(rename_all = "camelCase", default)]
+#[derive::orca_struct(args, rename_all = "camelCase")]
+#[serde(default)]
 pub struct DiskLogsRepairArgs {
     #[arg(long = "action", value_parser = parse_action)]
     #[serde(skip_serializing_if = "Vec::is_empty")]

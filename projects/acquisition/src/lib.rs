@@ -3,15 +3,13 @@ use std::fmt;
 use thiserror::Error;
 use utils::id::Id;
 
-#[derive::orca_struct(copy, eq, hash)]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq, hash, rename_all = "snake_case")]
 pub enum Protocol {
     Torrent,
     Usenet,
 }
 
-#[derive::orca_struct(copy, eq)]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
 pub enum IndexerProtocol {
     Newznab,
     Torznab,

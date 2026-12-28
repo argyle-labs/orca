@@ -1,7 +1,6 @@
 use derive_tool::orca_tool;
 
-#[derive::orca_struct(copy)]
-#[orca(rename_all = "lowercase")]
+#[derive::orca_struct(copy, rename_all = "lowercase")]
 pub enum FsNodeKind {
     File,
     Dir,

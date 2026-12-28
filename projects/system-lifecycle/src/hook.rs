@@ -334,15 +334,25 @@ fn record_is_first_of_session(path: &Path, record: &impl Serialize) -> Result<bo
     Ok(first_event_of_session)
 }
 
-#[derive::orca_struct(serialize_only, no_schema, no_clone, no_debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(
+    serialize_only,
+    no_schema,
+    no_clone,
+    no_debug,
+    rename_all = "camelCase"
+)]
 struct HookSpecificOutput<'a> {
     hook_event_name: &'a str,
     additional_context: String,
 }
 
-#[derive::orca_struct(serialize_only, no_schema, no_clone, no_debug)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(
+    serialize_only,
+    no_schema,
+    no_clone,
+    no_debug,
+    rename_all = "camelCase"
+)]
 struct HookContextOutput<'a> {
     hook_specific_output: HookSpecificOutput<'a>,
 }

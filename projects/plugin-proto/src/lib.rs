@@ -96,8 +96,8 @@ pub struct VerifiedCaller {
     pub can_mutate: bool,
 }
 
-#[derive::orca_struct(no_schema, eq)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[derive::orca_struct(no_schema, eq, rename_all = "snake_case")]
+#[serde(tag = "kind")]
 pub enum Frame {
     Hello {
         protocol: String,

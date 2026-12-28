@@ -6,8 +6,11 @@ pub struct SpecDetailReport {
     pub spec: String,
 }
 
-#[derive::orca_struct(args, copy, eq, default)]
-#[orca(
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    default,
     description = "Which spec surface `spec.detail` reports. `openapi` (default) dumps orca's own OpenAPI JSON; `graphql` parses a registered `<repo>.graphql` SDL."
 )]
 pub enum SpecDetailFormat {

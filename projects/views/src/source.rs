@@ -26,8 +26,7 @@ pub(crate) trait Paged: DeserializeOwned {
     fn take_page(&mut self) -> (Vec<Self::Item>, Option<String>);
 }
 
-#[derive::orca_struct(serialize_only, no_schema)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(serialize_only, no_schema, rename_all = "camelCase")]
 struct PageRequest<'a, F> {
     #[serde(flatten)]
     filter: &'a F,

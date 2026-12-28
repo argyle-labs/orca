@@ -211,8 +211,7 @@ impl<'a> QueryRequest<'a> {
     }
 }
 
-#[derive::orca_struct(serialize_only, no_schema, copy)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(serialize_only, no_schema, copy, rename_all = "camelCase")]
 pub struct QueryPayload<'a> {
     pub query: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -136,15 +136,14 @@ impl RateState {
     }
 }
 
-#[derive::orca_struct(no_schema, copy, eq)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(no_schema, copy, eq, rename_all = "snake_case")]
 pub enum WaitReason {
     Throttled,
     MinInterval,
 }
 
-#[derive::orca_struct(no_schema, eq)]
-#[serde(rename_all = "snake_case", tag = "action")]
+#[derive::orca_struct(no_schema, eq, rename_all = "snake_case")]
+#[serde(tag = "action")]
 pub enum SearchDecision {
     Idle,
     Search {

@@ -17,9 +17,9 @@ pub use utils::route::{Route, Routes};
     copy,
     eq,
     hash,
+    rename_all = "snake_case",
     description = "The lifecycle operations a backend advertises it supports. Consumers branch on capability before invoking. `Deploy` means the backend can produce a [`WorkloadSpec`] (i.e. it runs as a container/VM via a deploy target); device/host-only services (mikrotik, a host UPS daemon) omit it."
 )]
-#[orca(rename_all = "snake_case")]
 pub enum ServiceCapability {
     Deploy,
     Backup,
@@ -108,9 +108,10 @@ pub struct ServiceStatus {
 #[derive::orca_struct(
     copy,
     default,
+    rename_all = "snake_case",
     description = "Typed, plugin-specific `service.status` detail.\n\nHARD RULE: no opaque JSON anywhere — every plugin's rich data is modeled as a concrete typed variant here, owned centrally, so the full schema is always known. A variant is added as each rich plugin (jellyfin/plex media, homeassistant entities, arr indexers, …) is converted to the single surface. `None` is the default for backends that report only health."
 )]
-#[orca(tag = "kind", rename_all = "snake_case")]
+#[orca(tag = "kind")]
 pub enum ServiceInfo {
     #[default]
     #[orca(description = "Backend reported only health — no structured detail.")]

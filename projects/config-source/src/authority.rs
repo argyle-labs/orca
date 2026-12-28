@@ -18,8 +18,7 @@ pub struct Approver {
     pub role: String,
 }
 
-#[derive::orca_struct(copy, eq)]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
 pub enum SignatureState {
     #[orca(description = "The signature verified against the configured allowed signers.")]
     Verified,

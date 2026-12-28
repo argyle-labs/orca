@@ -998,13 +998,11 @@ mod tests {
         use contract::{OrcaToolDef, RemoteExec};
         use std::sync::Arc;
 
-        #[derive::orca_struct(verbatim)]
-        #[derive(PartialEq)]
+        #[derive::orca_struct(verbatim, partial_eq)]
         struct Args {
             x: u32,
         }
-        #[derive::orca_struct(verbatim)]
-        #[derive(PartialEq)]
+        #[derive::orca_struct(verbatim, partial_eq)]
         struct Out {
             y: u32,
         }
@@ -1557,8 +1555,7 @@ mod tests {
         struct Args {
             x: u32,
         }
-        #[derive::orca_struct(verbatim, no_clone)]
-        #[derive(PartialEq)]
+        #[derive::orca_struct(verbatim, no_clone, partial_eq)]
         struct Out {
             y: u32,
         }

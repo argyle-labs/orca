@@ -9,9 +9,7 @@ use utils::id::Id;
 
 use crate::BoxFuture;
 
-#[derive::orca_struct(copy, eq, default)]
-#[derive(PartialOrd, Ord)]
-#[orca(rename_all = "lowercase")]
+#[derive::orca_struct(copy, eq, default, ord, rename_all = "lowercase")]
 pub enum Severity {
     #[default]
     Unknown,

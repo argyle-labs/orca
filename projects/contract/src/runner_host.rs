@@ -25,9 +25,9 @@ pub struct RunnerStatusRequest {
 #[derive::orca_struct(
     copy,
     eq,
+    rename_all = "snake_case",
     description = "What the forge says a runner is doing right now."
 )]
-#[orca(rename_all = "snake_case")]
 pub enum RunnerActivity {
     #[orca(description = "Polling for work and running none.")]
     Idle,

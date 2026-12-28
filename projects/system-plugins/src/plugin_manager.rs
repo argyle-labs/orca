@@ -961,9 +961,13 @@ fn installed_software_in(dir: &Path) -> Vec<String> {
     }
 }
 
-#[derive::orca_struct(args, copy, eq)]
-#[orca(rename_all = "snake_case")]
-#[orca(description = "The `plugin.create` action.")]
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    rename_all = "snake_case",
+    description = "The `plugin.create` action."
+)]
 pub enum PluginCreateAction {
     #[orca(description = "Install a plugin (sideload `--file` or catalog `--name`).")]
     Install,
@@ -1789,8 +1793,12 @@ async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUp
 }
 
 #[derive::camel_aliases]
-#[derive::orca_struct(args, verbatim, no_clone)]
-#[orca(description = "Args for [`plugin_serve_asset`].")]
+#[derive::orca_struct(
+    args,
+    verbatim,
+    no_clone,
+    description = "Args for [`plugin_serve_asset`]."
+)]
 pub struct PluginServeAssetArgs {
     #[arg(long)]
     #[orca(description = "Plugin name (also its `target_software` and release-asset prefix).")]
@@ -1947,9 +1955,14 @@ fn asset_label(name: &str, triple: &str) -> String {
     format!("{name}-<peer-served>-{triple}")
 }
 
-#[derive::orca_struct(args, copy, eq, default)]
-#[orca(rename_all = "snake_case")]
-#[orca(description = "The `plugin.delete` action.")]
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    default,
+    rename_all = "snake_case",
+    description = "The `plugin.delete` action."
+)]
 pub enum PluginDeleteAction {
     #[default]
     #[orca(description = "Remove a plugin: delete its executable and unregister its tools.")]

@@ -51,9 +51,9 @@ pub struct ReleaseRef {
     copy,
     eq,
     hash,
+    rename_all = "snake_case",
     description = "Edition/state-normalized request state. This enum is the seam's defense against the sibling-edition trap (#497): the adapter aggregates every edition/row it holds for one identity down to a SINGLE state here, so a caller never sees a false `Skipped` because status landed on a sibling row."
 )]
-#[orca(rename_all = "snake_case")]
 pub enum RequestState {
     #[orca(description = "Monitored, not yet searched.")]
     Wanted,
@@ -154,9 +154,10 @@ pub struct SearchHit {
 
 #[derive::orca_struct(
     eq,
+    rename_all = "snake_case",
     description = "The target of a scan/refresh or library-state read. Uniform across every library backend — the adapter maps it onto native section/path semantics."
 )]
-#[orca(rename_all = "snake_case", tag = "kind", content = "value")]
+#[orca(tag = "kind", content = "value")]
 pub enum Scope {
     #[orca(description = "The whole library for this media type on this backend.")]
     All,
@@ -173,9 +174,9 @@ pub enum Scope {
 #[derive::orca_struct(
     copy,
     eq,
+    rename_all = "snake_case",
     description = "A grouping the server organizes: a collection, a series, or an ordered readlist. One uniform shape; `kind` distinguishes them."
 )]
-#[orca(rename_all = "snake_case")]
 pub enum CollectionKind {
     #[orca(description = "An arbitrary curated set.")]
     Collection,

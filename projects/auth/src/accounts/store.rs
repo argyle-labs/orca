@@ -4,8 +4,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use utils::id::Id;
 
-#[derive::orca_struct(copy, eq)]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
 pub enum AccountState {
     Pending,
     Active,
@@ -262,8 +261,7 @@ pub fn delete_holder(conn: &Connection, account_id: &Id, unit: &Id, setting: &st
     )? > 0)
 }
 
-#[derive::orca_struct(copy, eq)]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
 pub enum JournalStep {
     Started,
     Stored,
@@ -273,8 +271,7 @@ pub enum JournalStep {
     Done,
 }
 
-#[derive::orca_struct(copy, eq)]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
 pub enum JournalStatus {
     Running,
     Rotated,

@@ -2,7 +2,6 @@ use derive_tool::orca_tool;
 use dispatch::plan_store::PlanApplied;
 
 #[derive::orca_struct(args, no_clone, no_default)]
-#[orca(deny_unknown)]
 pub struct PlanApplyArgs {
     #[arg(long, help = "The `planId` a dry run returned.")]
     #[orca(description = "The `planId` a dry run returned.")]

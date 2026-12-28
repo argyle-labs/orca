@@ -30,8 +30,7 @@ pub struct ChangeRef {
     pub number: u64,
 }
 
-#[derive::orca_struct(copy, eq)]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
 pub enum ChangeStatus {
     Open,
     Merged,

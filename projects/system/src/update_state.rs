@@ -28,8 +28,7 @@ pub fn clear_version_pin_at(path: &Path) -> Result<()> {
     Ok(())
 }
 
-#[derive::orca_struct(copy, eq)]
-#[orca(rename_all = "lowercase")]
+#[derive::orca_struct(copy, eq, rename_all = "lowercase")]
 pub enum Channel {
     #[orca(description = "Releases not flagged prerelease, with plain tags (e.g. `v0.0.4`).")]
     Stable,

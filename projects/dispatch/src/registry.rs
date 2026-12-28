@@ -1073,7 +1073,7 @@ pub(crate) fn pair_value(schema: Option<&Value>, key: &str, raw: &str) -> Value 
         let props = resolve_ref(root, root)?.get("properties")?;
         let prop = props
             .get(key)
-            .or_else(|| props.get(camel_case(key)))
+            .or_else(|| props.get(tool_registry::camel_case(key)))
             .or_else(|| props.get(snake_case(key)))?;
         Some((root, prop))
     });
@@ -1169,22 +1169,6 @@ fn admits_null(root: &Value, schema: &Value) -> bool {
             .and_then(Value::as_array)
             .is_some_and(|values| values.iter().any(Value::is_null))
         || branches(schema).is_some_and(|b| b.iter().any(|b| is_null_schema(root, b)))
-}
-
-fn camel_case(key: &str) -> String {
-    let mut out = String::with_capacity(key.len());
-    let mut upper = false;
-    for c in key.chars() {
-        if c == '_' {
-            upper = true;
-        } else if upper {
-            out.extend(c.to_uppercase());
-            upper = false;
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }
 
 fn snake_case(key: &str) -> String {

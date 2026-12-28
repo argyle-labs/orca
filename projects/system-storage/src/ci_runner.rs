@@ -190,9 +190,9 @@ pub fn config_dirs(orca_home: Option<&Path>) -> Vec<PathBuf> {
 
 #[derive::orca_struct(
     eq,
+    rename_all = "snake_case",
     description = "State of the cache directory — the signal that was missing."
 )]
-#[orca(rename_all = "snake_case")]
 pub enum CacheHealth {
     #[orca(description = "Caching is switched off; there is nothing to break.")]
     Disabled,

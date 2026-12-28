@@ -1,5 +1,4 @@
-#[derive::orca_struct(no_schema, eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_schema, eq, rename_all = "camelCase")]
 pub struct Destination {
     pub kind: String,
     pub instance: String,

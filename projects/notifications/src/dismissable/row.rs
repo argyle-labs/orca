@@ -4,10 +4,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 #[derive::orca_struct(
     copy,
     eq,
+    ord,
+    rename_all = "lowercase",
     description = "Severity ladder. Ordered so `>= Error` is meaningful for audience routing."
 )]
-#[derive(PartialOrd, Ord)]
-#[orca(rename_all = "lowercase")]
 #[schemars(rename = "NotificationSeverity")]
 pub enum Severity {
     Info,
@@ -38,8 +38,7 @@ impl Severity {
     }
 }
 
-#[derive::orca_struct(no_schema, copy, eq)]
-#[serde(rename_all = "lowercase")]
+#[derive::orca_struct(no_schema, copy, eq, rename_all = "lowercase")]
 pub enum Audience {
     User,
     System,
@@ -63,8 +62,7 @@ impl Audience {
     }
 }
 
-#[derive::orca_struct(copy, eq, description = "Lifecycle state.")]
-#[orca(rename_all = "lowercase")]
+#[derive::orca_struct(copy, eq, rename_all = "lowercase", description = "Lifecycle state.")]
 #[schemars(rename = "NotificationState")]
 pub enum State {
     #[orca(description = "Live and (if user-audience) shown to the user.")]
@@ -95,8 +93,7 @@ impl State {
     }
 }
 
-#[derive::orca_struct(no_schema, eq, default)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(no_schema, eq, default, rename_all = "camelCase")]
 pub struct Fix {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub url: Option<String>,

@@ -17,8 +17,7 @@ pub const WORKERS_PER_TOOL: usize = 4;
 const BLOCKING_GRACE: Duration = Duration::from_secs(2);
 const PEER_MARGIN: Duration = Duration::from_secs(5);
 
-#[derive::orca_struct(copy, eq)]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
 pub enum RootStatus {
     Searched,
     Truncated,
@@ -311,8 +310,7 @@ pub struct HostRef {
     pub id: String,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, eq)]
-#[serde(rename_all = "camelCase")]
+#[derive::orca_struct(deserialize_only, no_schema, eq, rename_all = "camelCase")]
 pub struct MountPlacement {
     pub host: HostRef,
     pub target: PathBuf,

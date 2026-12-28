@@ -4,9 +4,9 @@ use std::fmt;
     copy,
     eq,
     hash,
+    rename_all = "snake_case",
     description = "Stable classification of a failure mode. Drives HTTP status / CLI exit code / MCP error envelope. ADD new variants here — do NOT introduce parallel taxonomies elsewhere."
 )]
-#[orca(rename_all = "snake_case")]
 pub enum ErrorKind {
     NotFound,
     Invalid,

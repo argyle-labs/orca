@@ -17,7 +17,6 @@ testing = []
 anyhow = { workspace = true }
 clap = { workspace = true }
 derive = { workspace = true }
-wire = { workspace = true, features = ["cli"] }
 contract = { workspace = true }
 futures = { workspace = true }
 inventory = { workspace = true }

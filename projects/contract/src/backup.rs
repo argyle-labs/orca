@@ -2,9 +2,9 @@
     copy,
     eq,
     hash,
+    rename_all = "snake_case",
     description = "How a unit's minimal state is captured. A provider MAY compose several (e.g. a VM returns both [`BackupStrategy::Definition`] and [`BackupStrategy::Paths`])."
 )]
-#[orca(rename_all = "snake_case")]
 pub enum BackupStrategy {
     #[orca(
         description = "Archive the declared [`BackupSpec::include`] paths. The minimal default — correct for service hosts and stacks where state lives in known config directories and bulk data lives elsewhere (network storage)."
@@ -68,9 +68,9 @@ impl BackupSpec {
     eq,
     hash,
     default,
+    rename_all = "snake_case",
     description = "When a unit's scheduled backups run.\n\n`Cron` carries a full 5-field expression for anything the named cadences don't cover; the named variants map to a canonical cron via [`to_cron`]: `Hourly` at minute 0, `Daily`/`Weekly`/`Monthly` at 04:00, `Weekly` on Sunday, `Monthly` on the 1st. The clock is the schedule's resolved timezone ([`BackupPolicy::timezone`]).\n\n[`to_cron`]: BackupSchedule::to_cron"
 )]
-#[orca(rename_all = "snake_case")]
 pub enum BackupSchedule {
     #[orca(description = "No scheduled backups — on demand and pre-mutation only.")]
     Manual,
@@ -176,9 +176,9 @@ impl Retention {
     eq,
     hash,
     default,
+    rename_all = "snake_case",
     description = "Whether a mutating action must be preceded by a successful backup. Distinct from the *schedule* — this gates on-change protection, not the cadence.\n\nDefault [`BackupGate::Prompt`]: interactive callers are asked (default yes), non-interactive callers back up automatically. When a backup is taken, its failure ABORTS the mutation."
 )]
-#[orca(rename_all = "snake_case")]
 pub enum BackupGate {
     #[default]
     #[orca(description = "Ask interactively (default yes); auto-backup when non-interactive.")]
@@ -203,9 +203,9 @@ impl BackupGate {
 #[derive::orca_struct(
     copy,
     eq,
+    rename_all = "snake_case",
     description = "Where a resolved schedule/retention value came from. A surface tells the user it is \"using the default\" only for [`PolicySource::Default`]; a value set at the backup or storage level is shown plainly even when it equals the default."
 )]
-#[orca(rename_all = "snake_case")]
 pub enum PolicySource {
     #[orca(description = "The backup's own policy (the per-target binding) set this value.")]
     Backup,
@@ -435,9 +435,9 @@ impl BackupRecord {
 
 #[derive::orca_struct(
     eq,
+    rename_all = "snake_case",
     description = "Which backup a restore targets within a `(kind, instance)`.\n\nKept deliberately small: a caller either names an explicit backup `id` (the date-selected restore that MCP/REST require) or asks for the most recent."
 )]
-#[orca(rename_all = "snake_case")]
 pub enum BackupSelector {
     #[orca(description = "The most recent backup for the instance.")]
     Latest,

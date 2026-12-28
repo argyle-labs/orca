@@ -3,10 +3,10 @@
     eq,
     hash,
     default,
+    ord,
+    rename_all = "lowercase",
     description = "Ordered `Low < Medium < High`. Only `High` is ever declared explicitly; derivation never produces it."
 )]
-#[derive(PartialOrd, Ord)]
-#[orca(rename_all = "lowercase")]
 pub enum Risk {
     Low,
     #[default]

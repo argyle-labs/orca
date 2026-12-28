@@ -17,8 +17,7 @@ pub fn host_ledger_path() -> PathBuf {
     Path::new(RUN_DIR).join("mount-attempts.json")
 }
 
-#[derive::orca_struct(no_schema, copy, eq)]
-#[serde(rename_all = "snake_case")]
+#[derive::orca_struct(no_schema, copy, eq, rename_all = "snake_case")]
 pub enum AttemptOp {
     Mount,
     Unmount,

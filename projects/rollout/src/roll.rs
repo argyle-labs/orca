@@ -19,8 +19,7 @@ const ROLL_INTERVAL: Duration = Duration::from_mins(1);
 const ROLL_DELAY: Duration = Duration::from_mins(2);
 const SAVE_ATTEMPTS: usize = 5;
 
-#[derive::orca_struct(copy, eq)]
-#[orca(rename_all = "snake_case")]
+#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
 pub enum AuditOutcome {
     Ok,
     Failed,
