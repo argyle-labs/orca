@@ -59,7 +59,7 @@ where
     let mut backoff = utils::time::Backoff::new(Duration::from_secs(1), TICK_INTERVAL);
     while let Err(e) = attempt().await {
         tracing::warn!("mesh.scheduler system.detail warm failed: {e:#}");
-        tokio::time::sleep(backoff.next()).await;
+        tokio::time::sleep(backoff.fail()).await;
     }
 }
 

@@ -25,7 +25,7 @@ impl Backoff {
         self.base.saturating_mul(1u32 << doublings).min(self.cap)
     }
 
-    pub fn next(&mut self) -> Duration {
+    pub fn fail(&mut self) -> Duration {
         self.failures = self.failures.saturating_add(1);
         self.delay(self.failures)
     }
@@ -107,11 +107,11 @@ mod tests {
     #[test]
     fn next_counts_failures_until_reset() {
         let mut b = Backoff::new(Duration::from_millis(100), Duration::from_secs(1));
-        assert_eq!(b.next(), Duration::from_millis(100));
-        assert_eq!(b.next(), Duration::from_millis(200));
+        assert_eq!(b.fail(), Duration::from_millis(100));
+        assert_eq!(b.fail(), Duration::from_millis(200));
         assert_eq!(b.failures(), 2);
         b.reset();
-        assert_eq!(b.next(), Duration::from_millis(100));
+        assert_eq!(b.fail(), Duration::from_millis(100));
     }
 
     #[test]
