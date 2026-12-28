@@ -4787,6 +4787,7 @@ dependencies = [
  "orca-derive",
  "orca-utils",
  "regex-lite",
+ "serde",
  "serde_json",
 ]
 

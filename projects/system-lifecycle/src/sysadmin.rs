@@ -258,7 +258,7 @@ fn install_privileged_copy(bytes: &[u8]) -> Result<()> {
         .with_context(|| format!("chown {}", dir.display()))?;
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755))
         .with_context(|| format!("chmod {}", dir.display()))?;
-    write_atomic(bin, bytes, 0o755)?;
+    utils::atomic::write_mode(bin, bytes, 0o755)?;
     std::os::unix::fs::chown(bin, Some(0), Some(0))
         .with_context(|| format!("chown {}", bin.display()))?;
     crate::console::say!(
@@ -705,14 +705,14 @@ fn persist_sudoers_on_unraid(contents: &str) -> Result<()> {
     if let Some(dir) = copy.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     }
-    write_atomic(copy, contents, 0o600)?;
+    utils::atomic::write_mode(copy, contents.as_bytes(), 0o600)?;
     let privileged = std::fs::read(utils::path::PRIVILEGED_BIN)
         .with_context(|| format!("read {}", utils::path::PRIVILEGED_BIN))?;
     persist_privileged_on_unraid(&privileged)?;
     let go_path = std::path::Path::new(UNRAID_GO);
     let go = std::fs::read_to_string(go_path).unwrap_or_default();
     if let Some(updated) = with_go_block(&go) {
-        write_atomic(go_path, &updated, 0o755)?;
+        utils::atomic::write_mode(go_path, updated.as_bytes(), 0o755)?;
     }
     Ok(())
 }
@@ -728,7 +728,7 @@ fn persist_privileged_on_unraid(bytes: &[u8]) -> Result<()> {
     if let Err(e) = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)) {
         tracing::warn!("restrict {}: {e}", dir.display());
     }
-    write_atomic(copy, bytes, 0o700)
+    utils::atomic::write_mode(copy, bytes, 0o700)
 }
 
 #[cfg(target_os = "linux")]
@@ -736,34 +736,6 @@ fn remove_partial(path: &std::path::Path) {
     if let Err(e) = std::fs::remove_file(path) {
         tracing::debug!("remove partial {}: {e}", path.display());
     }
-}
-
-#[cfg(target_os = "linux")]
-fn write_atomic(path: &std::path::Path, contents: impl AsRef<[u8]>, mode: u32) -> Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    let dir = path.parent().context("atomic write target has no parent")?;
-    let name = path
-        .file_name()
-        .context("atomic write target has no file name")?
-        .to_string_lossy();
-    let tmp = dir.join(format!(".{name}.orca.{}", std::process::id()));
-    let written = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(mode)
-        .open(&tmp)
-        .and_then(|mut f| {
-            f.set_permissions(std::fs::Permissions::from_mode(mode))?;
-            f.write_all(contents.as_ref())?;
-            f.sync_all()
-        })
-        .and_then(|()| std::fs::rename(&tmp, path));
-    if let Err(e) = written {
-        remove_partial(&tmp);
-        return Err(e).with_context(|| format!("write {}", path.display()));
-    }
-    Ok(())
 }
 
 #[cfg(any(target_os = "linux", test))]
