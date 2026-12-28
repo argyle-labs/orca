@@ -128,7 +128,6 @@ impl ReinstallLedger {
     }
 }
 
-#[must_use]
 pub fn reinstall_ledger() -> MutexGuard<'static, ReinstallLedger> {
     static LEDGER: std::sync::OnceLock<Mutex<ReinstallLedger>> = std::sync::OnceLock::new();
     LEDGER
@@ -158,7 +157,6 @@ impl TrustLedger {
     }
 }
 
-#[must_use]
 pub fn trust_ledger() -> MutexGuard<'static, TrustLedger> {
     static LEDGER: std::sync::OnceLock<Mutex<TrustLedger>> = std::sync::OnceLock::new();
     LEDGER
@@ -190,7 +188,7 @@ pub fn is_release_version(version: &str) -> bool {
         .trim()
         .trim_start_matches('v')
         .split_once('-')
-        .map_or(version.trim().trim_start_matches('v'), |(core, _)| core);
+        .map_or_else(|| version.trim().trim_start_matches('v'), |(core, _)| core);
     let parts: Vec<&str> = core.split('.').collect();
     parts.len() == 3
         && parts

@@ -120,6 +120,15 @@ async fn contributed<T: serde::de::DeserializeOwned>(
 #[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct PluginDryRun<'a> {
     name: &'a str,
+    #[serde(rename = "dryRun")]
+    dry_run: bool,
+}
+
+const fn update_check(name: &str) -> PluginDryRun<'_> {
+    PluginDryRun {
+        name,
+        dry_run: true,
+    }
 }
 
 async fn plugin_updates(ctx: &ToolCtx) -> Vec<crate::updates::PluginUpdate> {
@@ -130,7 +139,7 @@ async fn plugin_updates(ctx: &ToolCtx) -> Vec<crate::updates::PluginUpdate> {
     for row in rows.iter().filter(|r| r.installed_version.is_some()) {
         let checked = fetch::<_, system_plugins::plugin_manager::PluginUpdateOutput>(
             "plugin.update",
-            &PluginDryRun { name: &row.name },
+            &update_check(&row.name),
             ctx,
         )
         .await;
@@ -705,6 +714,24 @@ mod tests {
 
     fn members() -> Vec<Member> {
         serde_json::from_str(MEMBERS).unwrap()
+    }
+
+    #[test]
+    fn the_plugin_update_check_is_always_a_dry_run() {
+        let args = serde_json::to_value(update_check("zwave")).unwrap();
+        assert_eq!(contract::plan::dry_run_requested(&args).ok(), Some(true));
+        let answer = serde_json::json!({
+            "name": "zwave",
+            "installedVersion": "0",
+            "targetVersion": "0.3.0",
+            "updateAvailable": false,
+            "executed": false,
+            "note": "dry-run",
+            "dryRun": true,
+        });
+        let read: system_plugins::plugin_manager::PluginUpdateOutput =
+            serde_json::from_value(answer).unwrap();
+        assert!(!read.executed);
     }
 
     #[test]
