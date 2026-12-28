@@ -5371,7 +5371,6 @@ dependencies = [
  "time",
  "time-core",
  "tinystr 0.8.3",
- "tokio",
  "tokio-rustls",
  "tokio-util",
  "toml_datetime 1.1.3+spec-1.1.0",

@@ -49,6 +49,10 @@ workspace-members = [
     "orca-wol",
 ]
 
+third-party = [
+    { name = "tokio" },
+]
+
 [traversal-excludes]
 third-party = [
     { name = "tikv-jemalloc-ctl" },
