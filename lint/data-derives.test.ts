@@ -28,7 +28,7 @@ await test("flags renamed imports", () => {
 });
 
 await test("ignores orca_struct, other derives, strings and comments", () => {
-  const src = '#[derive::orca_struct(no_schema)]\n#[derive(PartialOrd)]\nstruct A;\n#[derive(Debug, Clone)]\nstruct B;\n// #[derive(Serialize, Deserialize)]\nconst S: &str = "#[derive(Serialize, Deserialize)]";\n';
+  const src = '#[derive::orca_struct(no_schema)]\n#[derive(Zeroize)]\nstruct A;\n#[derive(Debug, Clone)]\nstruct B;\n// #[derive(Serialize, Deserialize)]\nconst S: &str = "#[derive(Serialize, Deserialize)]";\n';
   assert.deepEqual(handWrittenDataDeriveLines(src), []);
 });
 
@@ -40,4 +40,9 @@ await test("ignores token data inside quote!, quote_spanned! and parse_quote!", 
 await test("flags a hand-written serde derive next to orca_struct", () => {
   const src = "#[derive::orca_struct(deserialize_only, no_schema)]\n#[derive(Serialize)]\nstruct A;\n#[derive::orca_struct]\n#[cfg_attr(test, derive(serde::Deserialize))]\nstruct B;\n";
   assert.deepEqual(handWrittenDataDeriveLines(src), [1, 4]);
+});
+
+await test("flags a derive orca_struct owns on either side of it", () => {
+  const src = "#[derive(PartialOrd, Ord)]\n#[derive::orca_struct(eq)]\nenum A { X }\n#[derive::orca_struct]\n#[derive(Clone)]\nstruct B;\n#[orca_struct(args)]\n#[cfg_attr(test, derive(clap::Args))]\nstruct C;\n#[derive(Hash)]\nstruct D;\n";
+  assert.deepEqual(handWrittenDataDeriveLines(src), [1, 4, 7]);
 });
