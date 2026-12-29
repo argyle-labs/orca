@@ -1066,7 +1066,7 @@ fn installed_software_cached(dir: &Path) -> Vec<String> {
         return rescan_installed(dir);
     };
     if scanned_at.elapsed() >= INSTALLED_RESCAN
-        && let Some(in_flight) = INSTALLED_RESCAN_FLIGHT.claim()
+        && let Some(in_flight) = INSTALLED_RESCAN_FLIGHT.try_enter()
     {
         let dir = dir.to_owned();
         drop(tokio::task::spawn_blocking(move || {

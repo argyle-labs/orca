@@ -1241,7 +1241,7 @@ fn revalidate_listed_roster() -> bool {
     if listed_backoff().waiting() {
         return false;
     }
-    let Some(in_flight) = LISTED_REFRESH.claim() else {
+    let Some(in_flight) = LISTED_REFRESH.try_enter() else {
         return false;
     };
     let refresh = async move {
