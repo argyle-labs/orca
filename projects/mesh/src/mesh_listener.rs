@@ -553,15 +553,19 @@ mod tests {
 
     type MeshClient = tokio_rustls::client::TlsStream<tokio::net::TcpStream>;
 
-    async fn connect_and_request(server: &MeshServer) -> MeshClient {
+    async fn connect(server: &MeshServer) -> MeshClient {
         let tcp = tokio::net::TcpStream::connect(server.addr)
             .await
             .expect("connect");
         let sni = rustls::pki_types::ServerName::try_from(pki::MESH_SERVER_SAN).expect("sni");
-        let mut tls = tokio_rustls::TlsConnector::from(Arc::new(server.client.clone()))
+        tokio_rustls::TlsConnector::from(Arc::new(server.client.clone()))
             .connect(sni, tcp)
             .await
-            .expect("client handshake");
+            .expect("client handshake")
+    }
+
+    async fn connect_and_request(server: &MeshServer) -> MeshClient {
+        let mut tls = connect(server).await;
         let request = wire::jsonrpc::Request::new(1, "mesh/unsupported-test-method", None);
         write_frame(&mut tls, &serde_json::to_vec(&request).expect("serialize"))
             .await
@@ -606,14 +610,7 @@ mod tests {
             MAX_CONNECTIONS_PER_PEER,
         ))
         .await;
-        let tcp = tokio::net::TcpStream::connect(server.addr)
-            .await
-            .expect("connect");
-        let sni = rustls::pki_types::ServerName::try_from(pki::MESH_SERVER_SAN).expect("sni");
-        let mut tls = tokio_rustls::TlsConnector::from(Arc::new(server.client.clone()))
-            .connect(sni, tcp)
-            .await
-            .expect("client handshake");
+        let mut tls = connect(&server).await;
         let request = wire::jsonrpc::Request::new(1, "mesh/unsupported-test-method", None);
         let body = serde_json::to_vec(&request).expect("serialize");
         let (head, tail) = body.split_at(body.len() / 2);
