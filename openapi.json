@@ -9307,6 +9307,14 @@
               "null"
             ]
           },
+          "snapshot_at": {
+            "description": "Unix seconds when the answering member last read this roster from its store; rows are served from memory between refreshes.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "total": {
             "description": "Total rows across all pages.",
             "format": "uint64",

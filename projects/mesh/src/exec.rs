@@ -1095,9 +1095,8 @@ fn local_peer_row() -> MeshPeerDto {
         update_available: None,
         update_checked_secs: None,
         asleep: false,
-        system: Some(system::system_info_types::TopologyFacts::from(
-            &*system::system_info::current_or_collect(),
-        )),
+        system: system::system_info::current()
+            .map(|snap| system::system_info_types::TopologyFacts::from(&*snap)),
         pubkey_fp: pki::load_or_init_bootstrap_key(&pki_dir())
             .ok()
             .map(|k| pki::bootstrap_pubkey_fingerprint(&k.verifying_key())),
@@ -1136,9 +1135,55 @@ pub async fn list_raw() -> Result<Vec<MeshPeerDto>> {
     Ok(members)
 }
 
-pub async fn list_lite() -> Result<Vec<MeshPeerDto>> {
-    let mut rows = list_raw().await?;
-    for p in &mut rows {
+#[derive(Clone, Debug)]
+pub struct ListedRoster {
+    pub generation: u64,
+    pub at_unix: i64,
+    pub legacy: bool,
+    pub rows: Vec<MeshPeerDto>,
+}
+
+static LISTED: std::sync::RwLock<Option<std::sync::Arc<ListedRoster>>> =
+    std::sync::RwLock::new(None);
+
+fn listed_roster() -> Option<std::sync::Arc<ListedRoster>> {
+    let written = db::mesh::roster_generation();
+    LISTED
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .filter(|roster| roster.generation == written)
+        .cloned()
+}
+
+fn publish_listed_roster(roster: ListedRoster) -> std::sync::Arc<ListedRoster> {
+    let roster = std::sync::Arc::new(roster);
+    *LISTED
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::sync::Arc::clone(&roster));
+    roster
+}
+
+pub async fn refresh_listed_roster() -> Result<std::sync::Arc<ListedRoster>> {
+    let generation = db::mesh::roster_generation();
+    let rows = list_raw().await?;
+    let legacy = db::pool::Db::process()
+        .read(|conn| Ok(!crate::trust_registry::require_bound(conn, &pki_dir())))?;
+    Ok(publish_listed_roster(ListedRoster {
+        generation,
+        at_unix: utils::time::now().unix_seconds(),
+        legacy,
+        rows,
+    }))
+}
+
+pub async fn list_lite() -> Result<ListedRoster> {
+    let cached = match listed_roster() {
+        Some(roster) => roster,
+        None => refresh_listed_roster().await?,
+    };
+    let mut roster = ListedRoster::clone(&cached);
+    for p in &mut roster.rows {
         if p.local {
             p.system = None;
             continue;
@@ -1161,7 +1206,7 @@ pub async fn list_lite() -> Result<Vec<MeshPeerDto>> {
             p.reachable = None;
         }
     }
-    Ok(rows)
+    Ok(roster)
 }
 
 pub fn spawn_liveness_refresher() -> tokio::task::JoinHandle<()> {
@@ -1180,7 +1225,7 @@ async fn refresh_liveness_once() -> Result<()> {
     const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(750);
     const WARM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
-    let rows = list_raw().await?;
+    let rows = refresh_listed_roster().await?.rows.clone();
     let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENCY));
     let mut tasks = Vec::new();
     for p in rows.into_iter().filter(|p| !p.local) {
@@ -2594,5 +2639,82 @@ mod tests {
             assert_eq!(out.notified[0].peer_id, live);
         })
         .await;
+    }
+
+    fn roster_row(n: usize) -> MeshPeerDto {
+        MeshPeerDto {
+            peer_id: format!("019f9f7b-1176-7e40-9e30-{n:012}"),
+            hostname: format!("host-{n}"),
+            addr: "10.0.0.1".into(),
+            port: 12002,
+            last_seen_at: 0,
+            trust_wire: None,
+            status: "active".into(),
+            routes: Routes::new(),
+            local: false,
+            reachable: None,
+            latency_ms: None,
+            probe_error: None,
+            version: Some("v".into()),
+            target: Some("t".into()),
+            frontend: None,
+            mode: None,
+            channel: None,
+            pinned_to: None,
+            update_latest: Some("v2".into()),
+            update_available: Some(true),
+            update_checked_secs: Some(1),
+            asleep: false,
+            system: Some(system::system_info_types::TopologyFacts::default()),
+            pubkey_fp: None,
+            plugin_tools: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_lite_roster_answers_from_memory_thin_and_within_budget() {
+        const ROWS: usize = 500;
+        const MAX_BYTES_PER_ROW: usize = 512;
+        let generation = db::mesh::roster_generation();
+        publish_listed_roster(ListedRoster {
+            generation,
+            at_unix: 42,
+            legacy: false,
+            rows: (0..ROWS).map(roster_row).collect(),
+        });
+
+        let started = Instant::now();
+        let roster = list_lite().await.unwrap();
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed < std::time::Duration::from_millis(30),
+            "{elapsed:?}"
+        );
+        assert_eq!(db::mesh::roster_generation(), generation);
+        assert_eq!(roster.at_unix, 42);
+        assert_eq!(roster.rows.len(), ROWS);
+        assert!(
+            roster
+                .rows
+                .iter()
+                .all(|p| p.system.is_none() && p.update_latest.is_none() && p.target.is_none())
+        );
+        let bytes = serde_json::to_vec(&roster.rows).unwrap().len();
+        assert!(bytes < ROWS * MAX_BYTES_PER_ROW, "{bytes} bytes");
+    }
+
+    #[test]
+    fn a_roster_write_invalidates_the_listed_roster() {
+        let generation = db::mesh::roster_generation();
+        publish_listed_roster(ListedRoster {
+            generation,
+            at_unix: 0,
+            legacy: false,
+            rows: Vec::new(),
+        });
+        assert!(listed_roster().is_some());
+        db::mesh::roster_written();
+        assert!(listed_roster().is_none());
     }
 }

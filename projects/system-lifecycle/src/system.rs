@@ -11,7 +11,7 @@ use derive_tool::orca_tool;
 use system::capability_tools::CapabilityListOutput;
 use system::host::{HostChannel, os_hostname};
 use system::system_id::SystemId;
-use system::system_info::current_or_collect;
+use system::system_info::current;
 use system::update_state::{self, read_channel_marker};
 
 #[derive::camel_aliases]
@@ -788,7 +788,8 @@ fn system_summary(ctx: &contract::ToolCtx) -> anyhow::Result<SystemStatusReport>
             .to_owned(),
     );
     let pinned_to: Option<String> = None;
-    let topology = TopologyFacts::from(&*current_or_collect());
+    let topology =
+        current().map_or_else(TopologyFacts::default, |snap| TopologyFacts::from(&*snap));
     let diagnostic = diagnostic::collect(&ctx.config)?;
 
     let conn = db::open_default()?;
