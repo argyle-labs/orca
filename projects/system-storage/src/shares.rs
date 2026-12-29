@@ -15,6 +15,7 @@ pub struct Share {
     #[secret]
     pub credential: Option<String>,
     pub replication: Option<String>,
+    #[column_default = "'[]'"]
     pub sync_targets: String,
     pub fleet_export: bool,
 }
