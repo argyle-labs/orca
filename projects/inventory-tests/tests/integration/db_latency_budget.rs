@@ -5,7 +5,7 @@ const BUDGET: Duration = Duration::from_millis(30);
 const SAMPLES: usize = 40;
 const SEEDED_ROWS: usize = 50;
 
-async fn seed_populated_db() {
+async fn seed_populated_db() -> anyhow::Result<()> {
     let owner = ctx("super-admin", true);
     for i in 0..SEEDED_ROWS {
         dispatch::dispatch(
@@ -13,10 +13,9 @@ async fn seed_populated_db() {
             serde_json::json!({ "name": format!("latency-{i}"), "value": "v", "dryRun": false }),
             &owner,
         )
-        .await
-        .expect("seed secret");
+        .await?;
     }
-    let conn = db::open_default().expect("open db");
+    let conn = db::open_default()?;
     for i in 0..SEEDED_ROWS {
         db::mesh::upsert_peer(
             &conn,
@@ -28,14 +27,14 @@ async fn seed_populated_db() {
             },
             None,
             "",
-        )
-        .expect("seed peer");
+        )?;
     }
+    Ok(())
 }
 
 #[tokio::test]
 async fn hot_read_handlers_answer_within_the_latency_budget() {
-    seed_populated_db().await;
+    seed_populated_db().await.unwrap();
     let owner = ctx("super-admin", true);
     let mut over_budget = Vec::new();
     for (tool, args) in [
