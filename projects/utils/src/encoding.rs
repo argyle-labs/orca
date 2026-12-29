@@ -1,10 +1,16 @@
 use anyhow::{Context, Result};
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use zeroize::Zeroizing;
 
 #[must_use]
 pub fn base64_encode(bytes: &[u8]) -> String {
     STANDARD.encode(bytes)
+}
+
+pub fn base64_encode_into(bytes: &[u8], out: &mut Zeroizing<String>) {
+    out.reserve(bytes.len().div_ceil(3) * 4);
+    STANDARD.encode_string(bytes, out);
 }
 
 pub fn base64_decode(s: &str) -> Result<Vec<u8>> {
@@ -30,6 +36,13 @@ mod tests {
         let enc = base64_encode(data);
         assert_eq!(enc, "aGVsbG8sIG9yY2E=");
         assert_eq!(base64_decode(&enc).unwrap(), data);
+    }
+
+    #[test]
+    fn encode_into_appends_to_the_buffer() {
+        let mut out = Zeroizing::new("x:".to_owned());
+        base64_encode_into(b"hello, orca", &mut out);
+        assert_eq!(out.as_str(), "x:aGVsbG8sIG9yY2E=");
     }
 
     #[test]

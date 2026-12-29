@@ -790,15 +790,17 @@ pub mod progenitor_client {
 }
 
 pub mod api_client {
-    use super::header::{HeaderMap, HeaderName, HeaderValue};
+    pub use super::header::HeaderName;
+    use super::header::{HeaderMap, HeaderValue};
     use super::reqwest::{Client, Request, Response, Result};
+    use crate::authorization::{Authorization, SensitiveHeaders, reject_authorization_header};
     use ::anyhow::{Context, Result as AnyResult};
     use ::utils::secret::Secret;
 
     #[derive(Debug, Default)]
     pub struct ApiClientBuilder {
         headers: HeaderMap,
-        authorization: Option<Secret<String>>,
+        authorization: Authorization,
         insecure: bool,
         timeout: Option<::std::time::Duration>,
     }
@@ -810,18 +812,36 @@ pub mod api_client {
         }
 
         pub fn header(mut self, name: &str, value: impl AsRef<str>) -> AnyResult<Self> {
-            let name = HeaderName::from_bytes(name.as_bytes())
-                .with_context(|| format!("invalid HTTP header name: {name:?}"))?;
-            let mut v = value
-                .as_ref()
-                .parse::<HeaderValue>()
-                .with_context(|| format!("invalid HTTP header value for {}", name.as_str()))?;
-            v.set_sensitive(true);
-            self.headers.insert(name, v);
+            reject_authorization_header(name)?;
+            self.headers.insert_sensitive(name, value.as_ref())?;
             Ok(self)
         }
 
-        crate::basic_auth::authorization_setters!(HeaderName, HeaderValue);
+        #[must_use]
+        pub fn bearer(mut self, token: &Secret<String>) -> Self {
+            self.authorization.set_bearer(token);
+            self
+        }
+
+        pub fn basic_auth(
+            mut self,
+            user: &Secret<String>,
+            pass: &Secret<String>,
+        ) -> AnyResult<Self> {
+            self.authorization.set_basic(user, pass)?;
+            Ok(self)
+        }
+
+        pub fn custom_authorization(
+            mut self,
+            name: &HeaderName,
+            template: &'static str,
+            token: &Secret<String>,
+        ) -> AnyResult<Self> {
+            self.authorization
+                .set_template(name.as_str(), template, token)?;
+            Ok(self)
+        }
 
         #[must_use]
         pub const fn insecure(mut self, on: bool) -> Self {
@@ -841,7 +861,7 @@ pub mod api_client {
         }
 
         pub fn build(mut self) -> AnyResult<Client> {
-            self.apply_authorization()?;
+            self.authorization.apply(&mut self.headers)?;
             let mut b = super::reqwest::ClientBuilder::new()
                 .default_headers(self.headers)
                 .danger_accept_invalid_certs(self.insecure);
@@ -850,6 +870,19 @@ pub mod api_client {
             }
             b.build()
                 .map_err(|e| ::anyhow::anyhow!("build delegated client: {e}"))
+        }
+    }
+
+    impl SensitiveHeaders for HeaderMap {
+        fn insert_sensitive(&mut self, name: &str, value: &str) -> AnyResult<()> {
+            let name = HeaderName::from_bytes(name.as_bytes())
+                .with_context(|| format!("invalid HTTP header name: {name:?}"))?;
+            let mut value = value
+                .parse::<HeaderValue>()
+                .with_context(|| format!("invalid HTTP header value for {}", name.as_str()))?;
+            value.set_sensitive(true);
+            self.insert(name, value);
+            Ok(())
         }
     }
 
@@ -924,6 +957,7 @@ fn origin(url: &str) -> Option<String> {
 mod tests {
     use super::progenitor_client::QueryParam;
     use super::serialize::ToQuery;
+    use crate::authorization::tests::secret;
 
     fn q<T: ::serde::Serialize>(name: &str, v: &T) -> String {
         QueryParam::new(name, v).to_query_string().unwrap()
@@ -1003,7 +1037,7 @@ mod tests {
 
     fn authed_client() -> super::reqwest::Client {
         super::api_client::ApiClientBuilder::new()
-            .bearer(&::utils::secret::Secret::new("t0k".to_owned()))
+            .bearer(&secret("t0k"))
             .build()
             .unwrap()
     }
@@ -1225,10 +1259,6 @@ mod tests {
         Ok(())
     }
 
-    fn secret(s: &str) -> ::utils::secret::Secret<String> {
-        ::utils::secret::Secret::new(s.to_owned())
-    }
-
     #[test]
     fn basic_auth_sets_header_and_redacts() -> anyhow::Result<()> {
         let client = super::api_client::ApiClientBuilder::new()
@@ -1243,11 +1273,54 @@ mod tests {
         Ok(())
     }
 
+    fn built_header_is_sensitive(builder: super::api_client::ApiClientBuilder, name: &str) {
+        let client = builder.build().unwrap();
+        let req = client.get("http://x/").build().unwrap();
+        assert!(req.headers.get(name).unwrap().is_sensitive());
+    }
+
     #[test]
-    fn basic_rejects_colon_in_user() {
+    fn bearer_header_is_sensitive() {
+        built_header_is_sensitive(
+            super::api_client::ApiClientBuilder::new().bearer(&secret("tok-xyz")),
+            "authorization",
+        );
+    }
+
+    #[test]
+    fn basic_header_is_sensitive() -> anyhow::Result<()> {
+        let builder = super::api_client::ApiClientBuilder::new()
+            .basic_auth(&secret("alice"), &secret("s3cret"))?;
+        built_header_is_sensitive(builder, "authorization");
+        Ok(())
+    }
+
+    #[test]
+    fn custom_authorization_header_is_sensitive() -> anyhow::Result<()> {
+        let builder = super::api_client::ApiClientBuilder::new().custom_authorization(
+            &super::api_client::HeaderName::from_static("x-mediabrowser"),
+            "Token {}",
+            &secret("tok-xyz"),
+        )?;
+        built_header_is_sensitive(builder, "x-mediabrowser");
+        Ok(())
+    }
+
+    #[test]
+    fn header_rejects_authorization_name() {
         assert!(
             super::api_client::ApiClientBuilder::new()
-                .basic_auth(&secret("al:ice"), &secret("p"))
+                .header("AUTHORIZATION", "Bearer x")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn bearer_with_newline_fails_at_build() {
+        assert!(
+            super::api_client::ApiClientBuilder::new()
+                .bearer(&secret("tok\r\nX-Evil: 1"))
+                .build()
                 .is_err()
         );
     }

@@ -182,11 +182,7 @@ mod tests {
     use std::ffi::OsStr;
     use std::ops::Deref;
 
-    #[test]
-    fn secret_zeroizes_on_drop() {
-        fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
-        assert_zeroize_on_drop::<Secret<String>>();
-    }
+    static_assertions::assert_impl_all!(Secret<String>: ZeroizeOnDrop);
 
     static_assertions::assert_not_impl_any!(
         Secret<String>: Deref,

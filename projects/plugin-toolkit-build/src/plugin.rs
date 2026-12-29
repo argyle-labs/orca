@@ -4,6 +4,8 @@ use anyhow::{Context, Result};
 
 use crate::{openapi, surface};
 
+const TOKEN: &str = "plugin_toolkit::secrets::Secret::new(row.token.clone())";
+
 #[derive(Debug)]
 pub enum Auth<'a> {
     Bearer,
@@ -25,19 +27,15 @@ impl<'a> Auth<'a> {
 
     fn builder_step(&self) -> Option<String> {
         match self {
-            Auth::Bearer => {
-                Some(".bearer(&plugin_toolkit::secrets::Secret::new(row.token.clone()))".to_owned())
-            }
+            Auth::Bearer => Some(format!(".bearer(&{TOKEN})")),
             Auth::Header {
                 name,
                 value_template,
-            } => {
-                let fmt = value_template
-                    .replace('{', "{{")
-                    .replace('}', "}}")
-                    .replace("{{token}}", "{}");
-                Some(format!(".header({name:?}, format!({fmt:?}, row.token))?"))
-            }
+            } => Some(format!(
+                ".custom_authorization(&plugin_toolkit::api_client::HeaderName::from_static({:?}), {:?}, &{TOKEN})?",
+                name.to_ascii_lowercase(),
+                value_template.replace("{token}", "{}"),
+            )),
             Auth::None => None,
         }
     }
@@ -146,14 +144,13 @@ mod tests {
     }
 
     #[test]
-    fn header_template_becomes_format_call() {
-        let step = Auth::header("authorization", r#"MediaBrowser Token="{token}""#)
-            .builder_step()
-            .unwrap();
-        assert!(step.starts_with(".header(\"authorization\", format!("));
-        assert!(step.contains("MediaBrowser Token="));
-        assert!(step.contains("{}"));
-        assert!(step.ends_with(", row.token))?"));
+    fn header_template_becomes_custom_authorization() {
+        assert_eq!(
+            Auth::header("X-Emby-Authorization", r#"MediaBrowser Token="{token}""#)
+                .builder_step()
+                .unwrap(),
+            r#".custom_authorization(&plugin_toolkit::api_client::HeaderName::from_static("x-emby-authorization"), "MediaBrowser Token=\"{}\"", &plugin_toolkit::secrets::Secret::new(row.token.clone()))?"#
+        );
     }
 
     #[test]
