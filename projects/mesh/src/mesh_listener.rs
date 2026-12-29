@@ -1,11 +1,18 @@
 use anyhow::{Context, Result};
 use rustls::server::WebPkiClientVerifier;
 use rustls_pemfile::certs;
+use serde::Serialize;
+use std::fmt::Display;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
+use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 use tracing::{debug, info, warn};
+use wire::framing::write_frame;
+
+const TLS_CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub async fn spawn(pki_dir: &Path) -> Result<tokio::task::JoinHandle<()>> {
     let acceptor = build_acceptor(pki_dir).context("build mesh TLS acceptor")?;
@@ -116,6 +123,30 @@ fn extract_peer_cn(tls: &tokio_rustls::server::TlsStream<tokio::net::TcpStream>)
         .context("peer presented no client cert (mTLS misconfigured?)")?;
     let leaf = certs.first().context("peer cert chain empty")?;
     pki::peer_common_name(leaf.as_ref())
+}
+
+pub(crate) async fn close_tls<S: AsyncWrite + Unpin + Send>(
+    tls: &mut S,
+    peer: impl Display + Send,
+) {
+    match tokio::time::timeout(TLS_CLOSE_TIMEOUT, tls.shutdown()).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => warn!("[mesh] {peer} TLS shutdown failed: {e}"),
+        Err(_) => warn!("[mesh] {peer} TLS shutdown timed out after {TLS_CLOSE_TIMEOUT:?}"),
+    }
+}
+
+pub(crate) async fn respond_and_close<S: AsyncWrite + Unpin + Send, R: Serialize + Sync>(
+    tls: &mut S,
+    response: &R,
+    peer: impl Display + Send,
+) -> Result<()> {
+    let envelope = serde_json::to_vec(response).context("serialize mesh response")?;
+    write_frame(tls, &envelope)
+        .await
+        .context("write mesh response")?;
+    close_tls(tls, peer).await;
+    Ok(())
 }
 
 pub(crate) fn build_acceptor(pki_dir: &Path) -> Result<TlsAcceptor> {
@@ -372,8 +403,7 @@ impl rustls::server::danger::ClientCertVerifier for HotReloadClientVerifier {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
-    use tokio::io::AsyncWriteExt;
+    use tokio::io::AsyncReadExt;
     use tokio_util::sync::CancellationToken;
     use tokio_util::task::TaskTracker;
 
@@ -479,15 +509,21 @@ mod tests {
         );
     }
 
+    const HANDSHAKE_BUFFER_BYTES: usize = 64 * 1024;
+    const BACKPRESSURE_BUFFER_BYTES: usize = 4 * 1024;
+    const MULTI_MEGABYTE_BODY_BYTES: usize = 8 * 1024 * 1024;
+    const BODY_PATTERN: &str = "0123456789abcdef";
+
     async fn handshake(
         acceptor: TlsAcceptor,
         client: rustls::ClientConfig,
         sni: &'static str,
+        buffer_bytes: usize,
     ) -> (
         tokio_rustls::client::TlsStream<tokio::io::DuplexStream>,
         tokio_rustls::server::TlsStream<tokio::io::DuplexStream>,
     ) {
-        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let (client_io, server_io) = tokio::io::duplex(buffer_bytes);
         let server = tokio::spawn(async move { acceptor.accept(server_io).await });
         let sni = rustls::pki_types::ServerName::try_from(sni).expect("sni");
         let client = tokio_rustls::TlsConnector::from(Arc::new(client))
@@ -518,7 +554,13 @@ mod tests {
         let bundle = pki::load_mesh_client(pki.path()).expect("client bundle");
         let client_cfg = crate::mesh_client_tls(&bundle).expect("client config");
 
-        let (client, server) = handshake(acceptor, client_cfg, pki::MESH_SERVER_SAN).await;
+        let (client, server) = handshake(
+            acceptor,
+            client_cfg,
+            pki::MESH_SERVER_SAN,
+            HANDSHAKE_BUFFER_BYTES,
+        )
+        .await;
 
         assert_post_quantum_tls13(client.get_ref().1);
         assert_post_quantum_tls13(server.get_ref().1);
@@ -527,6 +569,42 @@ mod tests {
             pki::peer_common_name(presented[0].as_ref()).expect("cn"),
             "test-host"
         );
+    }
+
+    #[tokio::test]
+    async fn respond_and_close_delivers_a_multi_megabyte_frame_then_close_notify_under_backpressure()
+     {
+        install_provider();
+        let pki = tempfile::tempdir().expect("tempdir");
+        pki::init_mesh_ca(pki.path(), "test-host").expect("init mesh ca");
+        let acceptor = build_acceptor(pki.path()).expect("acceptor");
+        let bundle = pki::load_mesh_client(pki.path()).expect("client bundle");
+        let client_cfg = crate::mesh_client_tls(&bundle).expect("client config");
+
+        let (mut client, mut server) = handshake(
+            acceptor,
+            client_cfg,
+            pki::MESH_SERVER_SAN,
+            BACKPRESSURE_BUFFER_BYTES,
+        )
+        .await;
+        let body = BODY_PATTERN.repeat(MULTI_MEGABYTE_BODY_BYTES / BODY_PATTERN.len());
+        let sent = body.clone();
+        let server = tokio::spawn(async move {
+            respond_and_close(&mut server, &sent, "test-peer")
+                .await
+                .expect("respond and close");
+        });
+
+        let frame = wire::framing::read_frame(&mut client)
+            .await
+            .expect("read frame");
+        let received: String = serde_json::from_slice(&frame).expect("decode body");
+        let mut trailing = [0_u8; 1];
+        let after_frame = client.read(&mut trailing).await.expect("close_notify");
+        server.await.expect("server task");
+        assert_eq!(received, body);
+        assert_eq!(after_frame, 0);
     }
 
     #[tokio::test]
@@ -542,7 +620,13 @@ mod tests {
         let verifier = pki::pinned_bootstrap_verifier(fp);
         let client_cfg = crate::bootstrap_client_tls(verifier).expect("client config");
 
-        let (client, server) = handshake(acceptor, client_cfg, pki::MESH_BOOTSTRAP_SAN).await;
+        let (client, server) = handshake(
+            acceptor,
+            client_cfg,
+            pki::MESH_BOOTSTRAP_SAN,
+            HANDSHAKE_BUFFER_BYTES,
+        )
+        .await;
 
         assert_post_quantum_tls13(client.get_ref().1);
         assert_post_quantum_tls13(server.get_ref().1);

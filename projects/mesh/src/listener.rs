@@ -11,10 +11,11 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio_rustls::server::TlsStream;
 use tracing::warn;
-use wire::framing::{read_frame, write_frame};
+use wire::framing::read_frame;
 use wire::jsonrpc::{ErrorObject, Message, Request, RpcResponse};
 use zeroize::Zeroizing;
 
+use super::mesh_listener::{close_tls, respond_and_close};
 use super::{
     AddressChannel, HostAddressingSnapshot, MESH_DEV_DISABLE_METHOD, MESH_DEV_ENABLE_METHOD,
     MESH_DEV_SYNC_METHOD, MESH_EXEC_METHOD, MESH_PING_METHOD, MESH_REPLICATE_EXPORT_METHOD,
@@ -219,10 +220,7 @@ pub async fn handle_mesh_connection(
     let frame_bytes = Zeroizing::new(read_frame(&mut tls).await.context("read mesh frame")?);
     if let Some(response) = ca_push_response(&frame_bytes, &peer_cn) {
         drop(frame_bytes);
-        let envelope = serde_json::to_vec(&response).context("serialize mesh response")?;
-        return write_frame(&mut tls, &envelope)
-            .await
-            .context("write mesh response");
+        return respond_and_close(&mut tls, &response, &peer_cn).await;
     }
     let msg: Message =
         serde_json::from_slice(&frame_bytes).context("parse mesh frame as JSON-RPC")?;
@@ -230,6 +228,7 @@ pub async fn handle_mesh_connection(
         Message::Request(r) => r,
         Message::Response(_) | Message::Notification(_) => {
             warn!("[mesh] {peer_cn} sent non-request frame; closing");
+            close_tls(&mut tls, &peer_cn).await;
             return Ok(());
         }
     };
@@ -240,12 +239,7 @@ pub async fn handle_mesh_connection(
     }
 
     let response = dispatch(request, &peer_cn).await;
-
-    let envelope = serde_json::to_vec(&response).context("serialize mesh response")?;
-    write_frame(&mut tls, &envelope)
-        .await
-        .context("write mesh response")?;
-    Ok(())
+    respond_and_close(&mut tls, &response, &peer_cn).await
 }
 
 fn refuse_departed(peer_cn: &str) -> Option<ErrorObject> {
