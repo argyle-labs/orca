@@ -793,10 +793,13 @@ pub mod api_client {
     use super::header::{HeaderMap, HeaderName, HeaderValue};
     use super::reqwest::{Client, Request, Response, Result};
     use ::anyhow::{Context, Result as AnyResult};
+    use ::std::str::FromStr;
+    use ::utils::secret::Secret;
 
     #[derive(Debug, Default)]
     pub struct ApiClientBuilder {
         headers: HeaderMap,
+        authorization: Option<Secret<String>>,
         insecure: bool,
         timeout: Option<::std::time::Duration>,
     }
@@ -819,17 +822,19 @@ pub mod api_client {
             Ok(self)
         }
 
-        pub fn bearer(self, token: impl AsRef<str>) -> AnyResult<Self> {
-            self.header("authorization", format!("Bearer {}", token.as_ref()))
+        #[must_use]
+        pub fn bearer(mut self, token: &Secret<String>) -> Self {
+            self.authorization = Some(crate::basic_auth::bearer_value(token));
+            self
         }
 
-        pub fn basic(
-            self,
-            user: impl AsRef<str>,
-            password: &::utils::secret::Secret<String>,
+        pub fn basic_auth(
+            mut self,
+            user: &Secret<String>,
+            pass: &Secret<String>,
         ) -> AnyResult<Self> {
-            let value = crate::basic_auth::header_value(user.as_ref(), password)?;
-            self.header("authorization", value.expose_secret())
+            self.authorization = Some(crate::basic_auth::header_value(user, pass)?);
+            Ok(self)
         }
 
         #[must_use]
@@ -849,7 +854,19 @@ pub mod api_client {
             self
         }
 
-        pub fn build(self) -> AnyResult<Client> {
+        fn apply_authorization(&mut self) -> AnyResult<()> {
+            if let Some(authorization) = self.authorization.take() {
+                let mut value = HeaderValue::from_str(authorization.expose_secret())
+                    .context("invalid HTTP header value for authorization")?;
+                value.set_sensitive(true);
+                self.headers
+                    .insert(HeaderName::from_static("authorization"), value);
+            }
+            Ok(())
+        }
+
+        pub fn build(mut self) -> AnyResult<Client> {
+            self.apply_authorization()?;
             let mut b = super::reqwest::ClientBuilder::new()
                 .default_headers(self.headers)
                 .danger_accept_invalid_certs(self.insecure);
@@ -1011,8 +1028,7 @@ mod tests {
 
     fn authed_client() -> super::reqwest::Client {
         super::api_client::ApiClientBuilder::new()
-            .bearer("t0k")
-            .unwrap()
+            .bearer(&::utils::secret::Secret::new("t0k".to_owned()))
             .build()
             .unwrap()
     }
@@ -1234,10 +1250,14 @@ mod tests {
         Ok(())
     }
 
+    fn secret(s: &str) -> ::utils::secret::Secret<String> {
+        ::utils::secret::Secret::new(s.to_owned())
+    }
+
     #[test]
     fn basic_auth_sets_header_and_redacts() -> anyhow::Result<()> {
         let client = super::api_client::ApiClientBuilder::new()
-            .basic("alice", &::utils::secret::Secret::new("s3cret".to_owned()))?
+            .basic_auth(&secret("alice"), &secret("s3cret"))?
             .build()?;
         assert!(!format!("{client:?}").contains("s3cret"));
         assert!(!format!("{client:?}").contains("YWxpY2U6czNjcmV0"));
@@ -1252,7 +1272,7 @@ mod tests {
     fn basic_rejects_colon_in_user() {
         assert!(
             super::api_client::ApiClientBuilder::new()
-                .basic("al:ice", &::utils::secret::Secret::new("p".to_owned()))
+                .basic_auth(&secret("al:ice"), &secret("p"))
                 .is_err()
         );
     }
@@ -1260,8 +1280,8 @@ mod tests {
     #[test]
     fn repeated_authorization_yields_one_header() -> anyhow::Result<()> {
         let client = super::api_client::ApiClientBuilder::new()
-            .bearer("tok-xyz")?
-            .basic("alice", &::utils::secret::Secret::new("s3cret".to_owned()))?
+            .bearer(&secret("tok-xyz"))
+            .basic_auth(&secret("alice"), &secret("s3cret"))?
             .build()?;
         let wire = captured_wire(|| {
             block_on(client.get("http://x/").send()).unwrap();

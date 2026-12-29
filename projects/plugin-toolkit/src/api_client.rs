@@ -7,12 +7,14 @@ use reqwest::{
 };
 use std::fmt;
 use std::time::Duration;
+use utils::secret::Secret;
 
 pub const DEFAULT_TIMEOUT_SECS: u64 = 15;
 
 #[derive(Debug)]
 pub struct ApiClientBuilder {
     headers: HeaderMap,
+    authorization: Option<Secret<String>>,
     insecure: bool,
     timeout: Duration,
     cookie_store: bool,
@@ -22,6 +24,7 @@ impl Default for ApiClientBuilder {
     fn default() -> Self {
         Self {
             headers: HeaderMap::new(),
+            authorization: None,
             insecure: false,
             timeout: Duration::from_secs(DEFAULT_TIMEOUT_SECS),
             cookie_store: false,
@@ -45,17 +48,15 @@ impl ApiClientBuilder {
         Ok(self)
     }
 
-    pub fn bearer(self, token: impl AsRef<str>) -> Result<Self> {
-        self.header("authorization", format!("Bearer {}", token.as_ref()))
+    #[must_use]
+    pub fn bearer(mut self, token: &Secret<String>) -> Self {
+        self.authorization = Some(crate::basic_auth::bearer_value(token));
+        self
     }
 
-    pub fn basic(
-        self,
-        user: impl AsRef<str>,
-        password: &::utils::secret::Secret<String>,
-    ) -> Result<Self> {
-        let value = crate::basic_auth::header_value(user.as_ref(), password)?;
-        self.header("authorization", value.expose_secret())
+    pub fn basic_auth(mut self, user: &Secret<String>, pass: &Secret<String>) -> Result<Self> {
+        self.authorization = Some(crate::basic_auth::header_value(user, pass)?);
+        Ok(self)
     }
 
     #[must_use]
@@ -76,12 +77,24 @@ impl ApiClientBuilder {
         self
     }
 
-    pub fn build(self) -> Result<Client> {
+    fn apply_authorization(&mut self) -> Result<()> {
+        if let Some(authorization) = self.authorization.take() {
+            let mut value = HeaderValue::from_str(authorization.expose_secret())
+                .context("invalid HTTP header value for authorization")?;
+            value.set_sensitive(true);
+            self.headers.insert(reqwest::header::AUTHORIZATION, value);
+        }
+        Ok(())
+    }
+
+    pub fn build(mut self) -> Result<Client> {
+        self.apply_authorization()?;
         let Self {
             headers,
             insecure,
             timeout,
             cookie_store,
+            ..
         } = self;
         net::http::upstream_api_client(net::http::UpstreamApi {
             headers,
@@ -460,7 +473,7 @@ mod tests {
             std::future::pending::<()>().await;
         });
         let err = tokio::time::timeout(
-            std::time::Duration::from_secs(2),
+            Duration::from_secs(2),
             exec_within(&format!("http://{addr}/"), 8),
         )
         .await
@@ -538,8 +551,7 @@ mod tests {
             .await;
 
         let http = ApiClientBuilder::new()
-            .bearer("tok-xyz")
-            .unwrap()
+            .bearer(&Secret::new("tok-xyz".to_owned()))
             .build()
             .unwrap();
         let r = http
@@ -562,7 +574,7 @@ mod tests {
             .await;
 
         let builder = ApiClientBuilder::new()
-            .basic("alice", &::utils::secret::Secret::new("s3cret".to_owned()))
+            .basic_auth(&secret("alice"), &secret("s3cret"))
             .unwrap();
         let dbg = format!("{builder:?}");
         assert!(
@@ -582,19 +594,37 @@ mod tests {
     fn basic_rejects_colon_in_user() {
         assert!(
             ApiClientBuilder::new()
-                .basic("al:ice", &::utils::secret::Secret::new("p".to_owned()))
+                .basic_auth(&secret("al:ice"), &secret("p"))
                 .is_err()
         );
     }
 
     #[test]
     fn bearer_then_basic_yields_one_authorization() {
-        let b = ApiClientBuilder::new()
-            .bearer("tok-xyz")
-            .unwrap()
-            .basic("alice", &::utils::secret::Secret::new("s3cret".to_owned()))
+        let mut b = ApiClientBuilder::new()
+            .bearer(&secret("tok-xyz"))
+            .basic_auth(&secret("alice"), &secret("s3cret"))
             .unwrap();
+        b.apply_authorization().unwrap();
         assert_eq!(b.headers.get_all("authorization").iter().count(), 1);
         assert_eq!(b.headers["authorization"], "Basic YWxpY2U6czNjcmV0");
+    }
+
+    #[test]
+    fn authorization_header_is_sensitive() {
+        let mut b = ApiClientBuilder::new().bearer(&secret("tok-xyz"));
+        b.apply_authorization().unwrap();
+        assert!(b.headers["authorization"].is_sensitive());
+    }
+
+    #[test]
+    fn builder_debug_hides_bearer_token() {
+        let b = ApiClientBuilder::new().bearer(&secret("tok-xyz"));
+        let dbg = format!("{b:?}");
+        assert!(!dbg.contains("tok-xyz"), "{dbg}");
+    }
+
+    fn secret(s: &str) -> Secret<String> {
+        Secret::new(s.to_owned())
     }
 }
