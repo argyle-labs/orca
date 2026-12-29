@@ -285,6 +285,7 @@ members = [
     "projects/thin-plugin-fixture",
     "projects/workspace-hack",
     "projects/lint-ratchet",
+    "projects/raft-store",
 ]
 default-members = [
     "projects/db",

@@ -1,0 +1,553 @@
+use anyhow::{Context, Result};
+use raft_store::{
+    InProcessRouter, NodeConfig, RaftClient, RaftNode, RaftTls, RaftTransport, StoreCommand,
+};
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use tempfile::TempDir;
+
+const WAIT: Duration = Duration::from_secs(30);
+const POLL: Duration = Duration::from_millis(5);
+const NO_COMPACTION: (u64, u64) = (10_000, 1_000);
+const COMPACTION: (u64, u64) = (200, 50);
+
+fn report(line: &str) -> Result<()> {
+    Ok(writeln!(std::io::stdout().lock(), "[raft-trial] {line}")?)
+}
+
+fn put(key: &str) -> StoreCommand {
+    StoreCommand::Put {
+        key: key.to_owned(),
+        value: "v".repeat(64),
+    }
+}
+
+fn free_addr() -> Result<String> {
+    Ok(std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .to_string())
+}
+
+fn percentiles(mut samples: Vec<Duration>) -> String {
+    samples.sort_unstable();
+    let at = |pct: usize| {
+        samples
+            .get(samples.len().saturating_mul(pct) / 100)
+            .or_else(|| samples.last())
+            .copied()
+            .unwrap_or_default()
+    };
+    format!("n={} p50={:?} p95={:?}", samples.len(), at(50), at(95))
+}
+
+async fn timed<F: Future<Output = Result<T>>, T>(work: F) -> Result<Duration> {
+    let started = Instant::now();
+    work.await?;
+    Ok(started.elapsed())
+}
+
+fn mesh_pki(root: &Path) -> Result<PathBuf> {
+    let dir = root.join("pki");
+    pki::init_mesh_ca(&dir, "raft-trial")?;
+    Ok(dir)
+}
+
+struct Cluster {
+    transport: RaftTransport,
+    root: TempDir,
+    compaction: (u64, u64),
+    configs: BTreeMap<u64, NodeConfig>,
+    nodes: BTreeMap<u64, RaftNode>,
+}
+
+impl Cluster {
+    fn in_process(compaction: (u64, u64)) -> Result<Self> {
+        Ok(Self::with(
+            RaftTransport::InProcess(InProcessRouter::default()),
+            tempfile::tempdir()?,
+            compaction,
+        ))
+    }
+
+    fn tls(compaction: (u64, u64)) -> Result<Self> {
+        let root = tempfile::tempdir()?;
+        let transport = RaftTransport::Tls(RaftTls::from_mesh_pki(&mesh_pki(root.path())?)?);
+        Ok(Self::with(transport, root, compaction))
+    }
+
+    const fn with(transport: RaftTransport, root: TempDir, compaction: (u64, u64)) -> Self {
+        Self {
+            transport,
+            root,
+            compaction,
+            configs: BTreeMap::new(),
+            nodes: BTreeMap::new(),
+        }
+    }
+
+    fn config(&mut self, id: u64) -> Result<NodeConfig> {
+        if !self.configs.contains_key(&id) {
+            let addr = match self.transport {
+                RaftTransport::InProcess(_) => format!("node-{id}"),
+                RaftTransport::Tls(_) => free_addr()?,
+            };
+            let dir = self.root.path().join(format!("node-{id}"));
+            let (every, keep) = self.compaction;
+            self.configs.insert(
+                id,
+                NodeConfig::new(id, addr, dir).with_compaction(every, keep),
+            );
+        }
+        self.configs.get(&id).cloned().context("config")
+    }
+
+    async fn start(&mut self, id: u64) -> Result<()> {
+        let config = self.config(id)?;
+        let node = RaftNode::start(config, self.transport.clone()).await?;
+        self.nodes.insert(id, node);
+        Ok(())
+    }
+
+    async fn stop(&mut self, id: u64) -> Result<()> {
+        self.nodes
+            .remove(&id)
+            .context("node not running")?
+            .shutdown()
+            .await
+    }
+
+    fn node(&self, id: u64) -> Result<&RaftNode> {
+        self.nodes.get(&id).context("node not running")
+    }
+
+    fn addr(&self, id: u64) -> Result<String> {
+        Ok(self.configs.get(&id).context("unknown node")?.addr.clone())
+    }
+
+    async fn bootstrap(voters: u64, learners: u64, cluster: &mut Self) -> Result<()> {
+        for id in 1..=voters + learners {
+            cluster.start(id).await?;
+        }
+        let members = (1..=voters)
+            .map(|id| Ok((id, cluster.addr(id)?)))
+            .collect::<Result<BTreeMap<_, _>>>()?;
+        cluster.node(1)?.client().initialize(members).await?;
+        let leader = cluster.leader().await?;
+        for id in voters + 1..=voters + learners {
+            cluster
+                .node(leader)?
+                .client()
+                .add_learner(id, cluster.addr(id)?)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn leader(&self) -> Result<u64> {
+        let deadline = Instant::now() + WAIT;
+        while Instant::now() < deadline {
+            let elected = self
+                .nodes
+                .values()
+                .map(RaftNode::status)
+                .find(|status| status.leader == Some(status.id));
+            if let Some(status) = elected {
+                return Ok(status.id);
+            }
+            tokio::time::sleep(POLL).await;
+        }
+        anyhow::bail!("no leader elected")
+    }
+
+    fn follower(&self, leader: u64) -> Result<u64> {
+        self.node(leader)?
+            .status()
+            .voters
+            .into_iter()
+            .find(|id| *id != leader && self.nodes.contains_key(id))
+            .context("no follower")
+    }
+
+    async fn write_many(&self, via: u64, prefix: &str, count: usize) -> Result<Vec<Duration>> {
+        let client = self.node(via)?.client();
+        let mut samples = Vec::with_capacity(count);
+        for i in 0..count {
+            samples.push(timed(client.write(put(&format!("{prefix}-{i}")))).await?);
+        }
+        Ok(samples)
+    }
+
+    async fn catch_up(&self, id: u64, leader: u64) -> Result<()> {
+        let target = self
+            .node(leader)?
+            .status()
+            .applied
+            .context("leader applied nothing")?;
+        self.node(id)?.wait_for_applied(target, WAIT).await
+    }
+}
+
+async fn commit_after_failover(clients: &[RaftClient], key: &str) -> Result<()> {
+    let deadline = Instant::now() + WAIT;
+    while Instant::now() < deadline {
+        for client in clients {
+            if client.write(put(key)).await.is_ok() {
+                return Ok(());
+            }
+        }
+        tokio::time::sleep(POLL).await;
+    }
+    anyhow::bail!("no write committed after failover")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn in_process_cluster_forwards_writes_and_serves_local_reads() -> Result<()> {
+    let mut cluster = Cluster::in_process(NO_COMPACTION)?;
+    Cluster::bootstrap(3, 1, &mut cluster).await?;
+    let leader = cluster.leader().await?;
+    let follower = cluster.follower(leader)?;
+    let applied = cluster
+        .node(follower)?
+        .client()
+        .write(put("forwarded"))
+        .await?;
+    cluster
+        .node(4)?
+        .wait_for_applied(applied.index, WAIT)
+        .await?;
+    let learner = cluster.node(4)?.client();
+    assert_eq!(learner.read("forwarded").await?, Some("v".repeat(64)));
+    assert_eq!(
+        learner.read_linearizable("forwarded").await?,
+        Some("v".repeat(64))
+    );
+    assert_eq!(cluster.node(4)?.status().learners, vec![4]);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tls_read_and_write_latency() -> Result<()> {
+    let mut cluster = Cluster::tls(NO_COMPACTION)?;
+    Cluster::bootstrap(3, 1, &mut cluster).await?;
+    let leader = cluster.leader().await?;
+    let follower = cluster.follower(leader)?;
+    cluster.write_many(leader, "warmup", 50).await?;
+    report(&format!(
+        "write via leader: {}",
+        percentiles(cluster.write_many(leader, "leader", 500).await?)
+    ))?;
+    report(&format!(
+        "write via follower (forwarded): {}",
+        percentiles(cluster.write_many(follower, "forwarded", 200).await?)
+    ))?;
+    cluster.catch_up(4, leader).await?;
+    cluster.catch_up(follower, leader).await?;
+    for (label, id) in [("learner", 4), ("voter", follower)] {
+        let client = cluster.node(id)?.client();
+        let mut local = Vec::with_capacity(2000);
+        for i in 0..2000 {
+            local.push(timed(client.read(&format!("leader-{}", i % 500))).await?);
+        }
+        report(&format!("local read on {label}: {}", percentiles(local)))?;
+        let mut linear = Vec::with_capacity(200);
+        for i in 0..200 {
+            linear.push(timed(client.read_linearizable(&format!("leader-{i}"))).await?);
+        }
+        report(&format!(
+            "linearizable read on {label}: {}",
+            percentiles(linear)
+        ))?;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tls_failover_elects_a_leader_that_commits() -> Result<()> {
+    let mut cluster = Cluster::tls(NO_COMPACTION)?;
+    Cluster::bootstrap(3, 0, &mut cluster).await?;
+    let mut samples = Vec::new();
+    for round in 0..3 {
+        let leader = cluster.leader().await?;
+        cluster
+            .write_many(leader, &format!("before-{round}"), 20)
+            .await?;
+        cluster.stop(leader).await?;
+        let survivors: Vec<RaftClient> = cluster.nodes.values().map(RaftNode::client).collect();
+        samples.push(timed(commit_after_failover(&survivors, &format!("after-{round}"))).await?);
+        cluster.start(leader).await?;
+        let new_leader = cluster.leader().await?;
+        cluster.catch_up(leader, new_leader).await?;
+    }
+    report(&format!(
+        "failover, leader stopped -> new leader commits: {samples:?}"
+    ))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tls_voter_recovers_from_log_then_from_snapshot() -> Result<()> {
+    let mut cluster = Cluster::tls(COMPACTION)?;
+    Cluster::bootstrap(3, 0, &mut cluster).await?;
+    let leader = cluster.leader().await?;
+    let follower = cluster.follower(leader)?;
+    cluster.write_many(leader, "base", 50).await?;
+    cluster.catch_up(follower, leader).await?;
+
+    cluster.stop(follower).await?;
+    cluster.write_many(leader, "missed-log", 100).await?;
+    let restarted = Instant::now();
+    cluster.start(follower).await?;
+    cluster.catch_up(follower, leader).await?;
+    report(&format!(
+        "voter restart, catch-up from log (100 entries): {:?}",
+        restarted.elapsed()
+    ))?;
+    assert_eq!(cluster.node(follower)?.status().snapshot, None);
+
+    cluster.stop(follower).await?;
+    cluster.write_many(leader, "missed-snapshot", 1000).await?;
+    let purged = cluster
+        .node(leader)?
+        .status()
+        .purged
+        .context("leader purged nothing")?;
+    let restarted = Instant::now();
+    cluster.start(follower).await?;
+    cluster.catch_up(follower, leader).await?;
+    report(&format!(
+        "voter restart, catch-up via snapshot (1000 entries, leader purged through {purged}): {:?}",
+        restarted.elapsed()
+    ))?;
+    assert!(
+        cluster
+            .node(follower)?
+            .status()
+            .snapshot
+            .is_some_and(|index| index >= purged)
+    );
+    let value = cluster
+        .node(follower)?
+        .client()
+        .read("missed-snapshot-999")
+        .await?;
+    assert_eq!(value, Some("v".repeat(64)));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tls_learner_added_later_catches_up_by_snapshot() -> Result<()> {
+    let mut cluster = Cluster::tls(COMPACTION)?;
+    Cluster::bootstrap(3, 0, &mut cluster).await?;
+    let leader = cluster.leader().await?;
+    cluster.write_many(leader, "history", 2000).await?;
+    cluster.node(leader)?.wait_for_snapshot(WAIT).await?;
+    let started = Instant::now();
+    cluster.start(4).await?;
+    cluster
+        .node(leader)?
+        .client()
+        .add_learner(4, cluster.addr(4)?)
+        .await?;
+    cluster.catch_up(4, leader).await?;
+    report(&format!(
+        "late learner, 2000 entries, catch-up via snapshot: {:?}",
+        started.elapsed()
+    ))?;
+    let learner = cluster.node(4)?;
+    assert!(learner.status().snapshot.is_some());
+    assert_eq!(
+        learner.client().read("history-0").await?,
+        Some("v".repeat(64))
+    );
+    Ok(())
+}
+
+struct Usage {
+    rss_kib: u64,
+    threads: usize,
+    fds: usize,
+}
+
+fn command_output(program: &str, args: &[&str]) -> Result<String> {
+    Ok(String::from_utf8(
+        utils::command::new(program).args(args).output()?.stdout,
+    )?)
+}
+
+#[cfg(target_os = "linux")]
+fn usage(pid: u32) -> Result<Usage> {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status"))?;
+    let field = |name: &str| -> Result<u64> {
+        let line = status
+            .lines()
+            .find(|line| line.starts_with(name))
+            .context("status field")?;
+        Ok(line
+            .split_whitespace()
+            .nth(1)
+            .context("status value")?
+            .parse()?)
+    };
+    Ok(Usage {
+        rss_kib: field("VmRSS:")?,
+        threads: usize::try_from(field("Threads:")?)?,
+        fds: std::fs::read_dir(format!("/proc/{pid}/fd"))?.count(),
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn usage(pid: u32) -> Result<Usage> {
+    let pid = pid.to_string();
+    Ok(Usage {
+        rss_kib: command_output("ps", &["-o", "rss=", "-p", &pid])?
+            .trim()
+            .parse()?,
+        threads: command_output("ps", &["-M", "-p", &pid])?
+            .lines()
+            .count()
+            .saturating_sub(1),
+        fds: command_output("lsof", &["-p", &pid])?
+            .lines()
+            .count()
+            .saturating_sub(1),
+    })
+}
+
+struct NodeProcess {
+    id: u64,
+    addr: String,
+    child: tokio::process::Child,
+}
+
+impl NodeProcess {
+    fn spawn(id: u64, root: &Path, pki_dir: &Path) -> Result<Self> {
+        let addr = free_addr()?;
+        let dir = root.join(format!("node-{id}"));
+        let (every, keep) = COMPACTION;
+        let child =
+            tokio::process::Command::from(utils::command::new(env!("CARGO_BIN_EXE_raft-node")))
+                .arg(id.to_string())
+                .arg(&addr)
+                .arg(dir)
+                .arg(pki_dir)
+                .arg(every.to_string())
+                .arg(keep.to_string())
+                .stdout(std::process::Stdio::null())
+                .kill_on_drop(true)
+                .spawn()?;
+        Ok(Self { id, addr, child })
+    }
+
+    fn usage(&self) -> Result<Usage> {
+        usage(self.child.id().context("node exited")?)
+    }
+}
+
+async fn remote_leader(clients: &BTreeMap<u64, RaftClient>) -> Result<u64> {
+    let deadline = Instant::now() + WAIT;
+    while Instant::now() < deadline {
+        for client in clients.values() {
+            if let Ok(status) = client.status().await
+                && status.leader == Some(status.id)
+            {
+                return Ok(status.id);
+            }
+        }
+        tokio::time::sleep(POLL).await;
+    }
+    anyhow::bail!("no leader elected")
+}
+
+fn report_usage(phase: &str, nodes: &[NodeProcess]) -> Result<()> {
+    for node in nodes {
+        let usage = node.usage()?;
+        report(&format!(
+            "{phase} node {}: rss={} KiB threads={} fds={}",
+            node.id, usage.rss_kib, usage.threads, usage.fds
+        ))?;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn process_cluster_resource_use_and_sigkill_failover() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let pki_dir = mesh_pki(root.path())?;
+    let transport = RaftTransport::Tls(RaftTls::from_mesh_pki(&pki_dir)?);
+    let mut nodes = (1..=4)
+        .map(|id| NodeProcess::spawn(id, root.path(), &pki_dir))
+        .collect::<Result<Vec<_>>>()?;
+    let clients: BTreeMap<u64, RaftClient> = nodes
+        .iter()
+        .map(|node| (node.id, RaftClient::remote(&transport, &node.addr)))
+        .collect();
+    let first = clients.get(&1).context("node 1")?;
+    let deadline = Instant::now() + WAIT;
+    while first.status().await.is_err() && Instant::now() < deadline {
+        tokio::time::sleep(POLL).await;
+    }
+    let voters = nodes
+        .iter()
+        .filter(|node| node.id <= 3)
+        .map(|node| (node.id, node.addr.clone()))
+        .collect();
+    first.initialize(voters).await?;
+    let leader = remote_leader(&clients).await?;
+    let learner = nodes.iter().find(|node| node.id == 4).context("node 4")?;
+    clients
+        .get(&leader)
+        .context("leader client")?
+        .add_learner(4, learner.addr.clone())
+        .await?;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    report_usage("idle", &nodes)?;
+
+    let leader_addr = nodes
+        .iter()
+        .find(|node| node.id == leader)
+        .context("leader")?
+        .addr
+        .clone();
+    let writers: Vec<_> = (0..4)
+        .map(|writer| {
+            let client = RaftClient::remote(&transport, &leader_addr);
+            tokio::spawn(async move {
+                for i in 0..500 {
+                    client.write(put(&format!("load-{writer}-{i}"))).await?;
+                }
+                anyhow::Ok(())
+            })
+        })
+        .collect();
+    let started = Instant::now();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    report_usage("under write load", &nodes)?;
+    for writer in writers {
+        writer.await??;
+    }
+    report(&format!(
+        "2000 writes from 4 concurrent clients took {:?}",
+        started.elapsed()
+    ))?;
+    report_usage("after load", &nodes)?;
+
+    let position = nodes
+        .iter()
+        .position(|node| node.id == leader)
+        .context("leader")?;
+    let mut killed = nodes.remove(position);
+    killed.child.start_kill()?;
+    let killed_at = Instant::now();
+    let survivors: Vec<RaftClient> = nodes
+        .iter()
+        .map(|node| RaftClient::remote(&transport, &node.addr))
+        .collect();
+    commit_after_failover(&survivors, "after-sigkill").await?;
+    report(&format!(
+        "failover, leader SIGKILL -> new leader commits: {:?}",
+        killed_at.elapsed()
+    ))?;
+    let status = killed.child.wait().await?;
+    report(&format!("killed leader exited with {status}"))
+}
