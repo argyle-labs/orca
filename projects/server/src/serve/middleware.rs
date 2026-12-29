@@ -1957,12 +1957,16 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
     }
 
-    #[tokio::test]
-    async fn log_requests_trace_branch_captures_and_replays_body() {
-        let _guard = tracing::subscriber::set_default(scrub::sink::text(
+    fn trace_logging() -> scrub::sink::DefaultGuard {
+        scrub::sink::scoped(scrub::sink::text(
             scrub::sink::LevelFilter::TRACE,
             std::io::sink,
-        ));
+        ))
+    }
+
+    #[tokio::test]
+    async fn log_requests_trace_branch_captures_and_replays_body() {
+        let _guard = trace_logging();
 
         let req = AxumReq::builder()
             .method("POST")
@@ -1980,10 +1984,7 @@ mod tests {
 
     #[tokio::test]
     async fn log_requests_trace_branch_with_skip_body_path() {
-        let _guard = tracing::subscriber::set_default(scrub::sink::text(
-            scrub::sink::LevelFilter::TRACE,
-            std::io::sink,
-        ));
+        let _guard = trace_logging();
         let req = AxumReq::builder()
             .method("GET")
             .uri("/docs.json")
@@ -1995,10 +1996,7 @@ mod tests {
 
     #[tokio::test]
     async fn log_requests_trace_branch_emits_body_omitted_when_skip_body() {
-        let _guard = tracing::subscriber::set_default(scrub::sink::text(
-            scrub::sink::LevelFilter::TRACE,
-            std::io::sink,
-        ));
+        let _guard = trace_logging();
         let router = axum::Router::new()
             .route(
                 "/api/specs/x",

@@ -91,6 +91,8 @@ fn is_flag_name(key: &str) -> bool {
         })
 }
 
+const FOLD_BUFFER_KEEP: usize = 64 * 1024;
+
 fn may_name_sensitive_key(text: &str) -> bool {
     thread_local! {
         static FOLDED: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
@@ -102,7 +104,12 @@ fn may_name_sensitive_key(text: &str) -> bool {
                 .filter(char::is_ascii_alphanumeric)
                 .map(|c| c.to_ascii_lowercase()),
         );
-        SENSITIVE.iter().any(|(word, _)| folded.contains(word))
+        let named = SENSITIVE.iter().any(|(word, _)| folded.contains(word));
+        if folded.capacity() > FOLD_BUFFER_KEEP {
+            folded.clear();
+            folded.shrink_to(FOLD_BUFFER_KEEP);
+        }
+        named
     })
 }
 

@@ -820,11 +820,15 @@ fn launch(
     cmd.env_clear();
     cmd.envs(env.plugin_child_env().into_vars());
     cmd.env(SOCKET_ENV, &sock_path);
+    cmd.stderr(std::process::Stdio::piped());
     configure(&mut cmd);
     let spawned = cmd
         .spawn()
         .with_context(|| format!("spawning plugin executable {}", exe.display()));
     let accepted = spawned.and_then(|mut child| {
+        if let Some(stderr) = child.stderr.take() {
+            std::thread::spawn(move || relay_redacted(stderr, std::io::stderr()));
+        }
         let stream = listener
             .accept()
             .map(|(stream, _addr)| stream)
@@ -845,6 +849,19 @@ fn launch(
     });
     drop(rendezvous);
     accepted
+}
+
+fn relay_redacted(from: impl Read, mut to: impl Write) {
+    use std::io::BufRead as _;
+    let mut lines = std::io::BufReader::new(from);
+    let mut line = Vec::new();
+    while lines.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+        let text = String::from_utf8_lossy(&line);
+        if to.write_all(scrub::redacted(&text).as_bytes()).is_err() {
+            return;
+        }
+        line.clear();
+    }
 }
 
 fn private_socket_dir() -> Result<PathBuf> {
@@ -948,6 +965,17 @@ mod tests {
     use serde_json::json;
     use std::os::unix::net::UnixStream;
     use std::thread;
+
+    #[test]
+    fn plugin_stderr_is_relayed_redacted() {
+        let token = "ghp_abcdefghijklmnopqrstuvwxyz0123";
+        let raw = format!("plugin panicked holding {token}\nsecond line\n");
+        let mut relayed = Vec::new();
+        relay_redacted(raw.as_bytes(), &mut relayed);
+        let relayed = String::from_utf8_lossy(&relayed);
+        assert!(!relayed.contains(token), "{relayed}");
+        assert!(relayed.contains("second line"), "{relayed}");
+    }
 
     fn fake_hello() -> Frame {
         Frame::Hello {

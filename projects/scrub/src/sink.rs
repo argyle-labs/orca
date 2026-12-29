@@ -1,9 +1,11 @@
 use std::io::{self, Write};
 use tracing::Subscriber;
-use tracing_subscriber::EnvFilter;
+pub use tracing::subscriber::DefaultGuard;
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::util::SubscriberInitExt as _;
+use utils::shared_buffer::SharedBuffer;
 
+pub use tracing_subscriber::EnvFilter;
 pub use tracing_subscriber::filter::LevelFilter;
 
 #[derive(Debug)]
@@ -92,6 +94,24 @@ where
         .finish()
 }
 
+#[must_use]
+pub fn capture(buffer: &SharedBuffer) -> impl Subscriber + Send + Sync + 'static {
+    text(LevelFilter::INFO, writes_into(buffer))
+}
+
+fn writes_into(buffer: &SharedBuffer) -> impl for<'a> MakeWriter<'a> + Send + Sync + 'static {
+    let writer = buffer.clone();
+    move || writer.clone()
+}
+
+pub fn scoped(subscriber: impl Subscriber + Send + Sync + 'static) -> DefaultGuard {
+    tracing::subscriber::set_default(subscriber)
+}
+
+pub fn within<T>(subscriber: impl Subscriber + Send + Sync + 'static, f: impl FnOnce() -> T) -> T {
+    tracing::subscriber::with_default(subscriber, f)
+}
+
 pub fn install(subscriber: impl Subscriber + Send + Sync + 'static) -> bool {
     subscriber.try_init().is_ok()
 }
@@ -99,7 +119,6 @@ pub fn install(subscriber: impl Subscriber + Send + Sync + 'static) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use utils::shared_buffer::SharedBuffer;
 
     const TOKEN: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123";
 
@@ -122,23 +141,18 @@ mod tests {
         );
     }
 
-    fn write_into(sink: &SharedBuffer) -> impl for<'a> MakeWriter<'a> + Send + Sync + 'static {
-        let writer = sink.clone();
-        move || writer.clone()
-    }
-
     #[test]
     fn text_output_masks_message_field_and_url_token() {
         let sink = SharedBuffer::default();
-        tracing::subscriber::with_default(text(LevelFilter::INFO, write_into(&sink)), emit_secrets);
+        within(capture(&sink), emit_secrets);
         assert_masked(&sink.contents());
     }
 
     #[test]
     fn json_output_masks_message_field_and_url_token() {
         let sink = SharedBuffer::default();
-        tracing::subscriber::with_default(
-            json(EnvFilter::new("info"), write_into(&sink)),
+        within(
+            json(EnvFilter::new("info"), writes_into(&sink)),
             emit_secrets,
         );
         assert_masked(&sink.contents());

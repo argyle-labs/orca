@@ -265,10 +265,8 @@ mod tests {
     #[test]
     fn audit_log_gets_detail_and_correlation_id() {
         let sink = utils::shared_buffer::SharedBuffer::default();
-        let writer = sink.clone();
-        let subscriber = scrub::sink::text(scrub::sink::LevelFilter::INFO, move || writer.clone());
         let throttle = RefusalThrottle::new(REFUSAL_WINDOW);
-        let msg = tracing::subscriber::with_default(subscriber, || {
+        let msg = scrub::sink::within(scrub::sink::capture(&sink), || {
             tracing::callsite::rebuild_interest_cache();
             render_into(&throttle, std::time::Instant::now(), false, "t", DETAIL)
         });
@@ -281,11 +279,9 @@ mod tests {
     #[test]
     fn every_refusal_is_audited_and_the_summary_warns_once_per_window() {
         let sink = utils::shared_buffer::SharedBuffer::default();
-        let writer = sink.clone();
-        let subscriber = scrub::sink::text(scrub::sink::LevelFilter::INFO, move || writer.clone());
         let throttle = RefusalThrottle::new(REFUSAL_WINDOW);
         let now = std::time::Instant::now();
-        tracing::subscriber::with_default(subscriber, || {
+        scrub::sink::within(scrub::sink::capture(&sink), || {
             tracing::callsite::rebuild_interest_cache();
             for _ in 0..50 {
                 drop(render_into(&throttle, now, false, "t", DETAIL));

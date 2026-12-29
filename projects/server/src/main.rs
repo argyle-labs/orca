@@ -1380,7 +1380,8 @@ async fn cmd_admin_plugin_apply(config: &Config) -> Result<()> {
                 "plugin-apply ran"
             );
             std::io::stdout().write_all(&out.stdout)?;
-            std::io::stderr().write_all(&out.stderr)?;
+            std::io::stderr()
+                .write_all(scrub::redacted(&String::from_utf8_lossy(&out.stderr)).as_bytes())?;
             Err(ExitWith(out.exit_code).into())
         }
         Err(e) => {

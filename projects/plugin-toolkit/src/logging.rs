@@ -178,7 +178,7 @@ impl StderrKind {
 }
 
 pub fn check_filter(directives: &str) -> Result<()> {
-    tracing_subscriber::EnvFilter::try_new(directives)
+    scrub::sink::EnvFilter::try_new(directives)
         .map(drop)
         .with_context(|| format!("invalid log filter {directives:?}"))
 }
@@ -189,7 +189,7 @@ pub fn init(opts: &LogInit<'_>) -> Result<()> {
 }
 
 fn subscriber(opts: &LogInit<'_>) -> Result<impl tracing::Subscriber + Send + Sync + 'static> {
-    use tracing_subscriber::EnvFilter;
+    use scrub::sink::EnvFilter;
 
     let filter = match opts.filter {
         Some(directives) => EnvFilter::try_new(directives)
@@ -463,7 +463,7 @@ mod tests {
             tee_max_bytes: None,
             tee_keep: None,
         })?;
-        tracing::subscriber::with_default(logger, || {
+        scrub::sink::within(logger, || {
             tracing::info!(
                 token = "ghp_abcdefghijklmnopqrstuvwxyz0123",
                 "plugin authenticated"

@@ -65,7 +65,6 @@ media = { workspace = true }
 acquisition = { workspace = true }
 service = { workspace = true }
 deploy-target = { workspace = true }
-tracing-subscriber = { workspace = true, features = ["env-filter", "json"] }
 
 rusqlite = { workspace = true, optional = true }
 tikv-jemalloc-ctl = { workspace = true, optional = true }
