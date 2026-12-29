@@ -7,7 +7,6 @@ CatalogEntry: orca-contract orca-system-plugins
 Client: orca-graphql orca-net orca-plugin-toolkit
 ClientBuilder: orca-net orca-plugin-toolkit
 Command: orca-plugin-toolkit orca-server
-CredentialRow: orca-db orca-plugin-toolkit
 Dispatcher: orca-notifications orca-plugin-toolkit
 Entry: orca-contract orca-deploy-target orca-plugin-toolkit
 EnvVar: orca-contract orca-deploy-target

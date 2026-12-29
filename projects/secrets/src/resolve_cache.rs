@@ -10,7 +10,7 @@ const TTL: Duration = Duration::from_secs(30);
 
 const CAPACITY: usize = 256;
 
-struct Entry {
+struct CachedSecret {
     backend: String,
     ref_path: String,
     epoch: Option<String>,
@@ -18,7 +18,7 @@ struct Entry {
     value: Secret<String>,
 }
 
-impl Entry {
+impl CachedSecret {
     fn serves(&self, row: &SecretRecord, epoch: Option<&str>, now: Instant) -> bool {
         self.backend == row.backend
             && self.ref_path == row.ref_path
@@ -29,7 +29,7 @@ impl Entry {
 
 #[derive(Default)]
 struct ResolveCache {
-    entries: HashMap<String, Entry>,
+    entries: HashMap<String, CachedSecret>,
 }
 
 impl ResolveCache {
@@ -59,7 +59,7 @@ impl ResolveCache {
         }
         self.entries.insert(
             row.name.clone(),
-            Entry {
+            CachedSecret {
                 backend: row.backend.clone(),
                 ref_path: row.ref_path.clone(),
                 epoch: epoch.map(str::to_owned),
