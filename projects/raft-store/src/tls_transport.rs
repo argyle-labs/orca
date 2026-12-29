@@ -4,11 +4,11 @@ use anyhow::Context;
 use rustls::pki_types::ServerName;
 use std::collections::HashMap;
 use std::fmt;
-use std::net::{IpAddr, Ipv6Addr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
@@ -27,10 +27,13 @@ const CLIENT_IDLE_LIMIT: Duration = Duration::from_secs(45);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const IPV6_SOURCE_PREFIX: u128 = !0 << 64;
 
+type SourceClassifier = Arc<dyn Fn(SocketAddr) -> IpAddr + Send + Sync>;
+
 #[derive(Clone)]
 pub struct RaftTls {
     connector: TlsConnector,
     acceptor: TlsAcceptor,
+    source_of: SourceClassifier,
 }
 
 impl fmt::Debug for RaftTls {
@@ -46,7 +49,17 @@ impl RaftTls {
         Ok(Self {
             connector: TlsConnector::from(Arc::new(client)),
             acceptor: TlsAcceptor::from(Arc::new(server)),
+            source_of: Arc::new(|peer: SocketAddr| source_key(peer.ip())),
         })
+    }
+
+    #[must_use]
+    pub fn with_source_classifier(
+        mut self,
+        source_of: impl Fn(SocketAddr) -> IpAddr + Send + Sync + 'static,
+    ) -> Self {
+        self.source_of = Arc::new(source_of);
+        self
     }
 
     pub(crate) fn connect(&self, addr: &str) -> TlsConn {
@@ -67,7 +80,12 @@ impl RaftTls {
             .await
             .with_context(|| format!("bind raft listener {addr}"))?;
         let bound = listener.local_addr()?.to_string();
-        let task = tokio::spawn(accept_loop(listener, self.acceptor.clone(), handler));
+        let task = tokio::spawn(accept_loop(
+            listener,
+            self.acceptor.clone(),
+            Arc::clone(&self.source_of),
+            handler,
+        ));
         Ok((task, bound))
     }
 }
@@ -89,22 +107,30 @@ impl fmt::Debug for TlsConn {
 
 impl TlsConn {
     pub(crate) async fn call(&mut self, request: RaftRequest) -> anyhow::Result<RaftResponse> {
-        let mut stream = match self.reusable() {
+        let (mut stream, reused) = match self.reusable() {
             Some(mut idle) => match write_request(&mut idle, &request).await {
-                Ok(()) => idle,
+                Ok(()) => (idle, true),
                 Err(error) => {
                     tracing::debug!(error = %format!("{error:#}"), addr = %self.addr, "[raft] idle connection failed; redialing");
-                    self.redial(&request).await?
+                    (self.redial(&request).await?, false)
                 }
             },
-            None => self.redial(&request).await?,
+            None => (self.redial(&request).await?, false),
         };
-        let response = read_response(&mut stream).await.with_context(|| {
-            format!(
-                "raft request sent to {} but its outcome is unknown",
-                self.addr
-            )
-        })?;
+        let mut answer = read_response_unless_closed(&mut stream).await;
+        if reused && matches!(answer, Ok(None)) {
+            tracing::debug!(addr = %self.addr, "[raft] reused connection closed before reading; redialing");
+            stream = self.redial(&request).await?;
+            answer = read_response_unless_closed(&mut stream).await;
+        }
+        let response = answer
+            .and_then(|response| response.context("peer closed the connection"))
+            .with_context(|| {
+                format!(
+                    "raft request sent to {} but its outcome is unknown",
+                    self.addr
+                )
+            })?;
         self.stream = Some(stream);
         self.last_used = Instant::now();
         Ok(response)
@@ -149,8 +175,15 @@ const fn source_key(ip: IpAddr) -> IpAddr {
     }
 }
 
-async fn read_response<R: AsyncRead + Unpin>(r: &mut R) -> anyhow::Result<RaftResponse> {
-    Ok(serde_json::from_slice(&read_frame(r).await?)?)
+async fn read_response_unless_closed<R: AsyncRead + Unpin>(
+    r: &mut R,
+) -> anyhow::Result<Option<RaftResponse>> {
+    let mut first = [0; 1];
+    if r.read(&mut first).await? == 0 {
+        return Ok(None);
+    }
+    let frame = read_frame(&mut first.as_slice().chain(r)).await?;
+    Ok(Some(serde_json::from_slice(&frame)?))
 }
 
 async fn write_request<W: AsyncWrite + Unpin>(
@@ -172,7 +205,12 @@ async fn read_request<R: AsyncRead + Unpin>(r: &mut R) -> anyhow::Result<RaftReq
     Ok(request)
 }
 
-async fn accept_loop(listener: TcpListener, acceptor: TlsAcceptor, handler: Arc<RaftHandler>) {
+async fn accept_loop(
+    listener: TcpListener,
+    acceptor: TlsAcceptor,
+    source_of: SourceClassifier,
+    handler: Arc<RaftHandler>,
+) {
     let limit = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let handshakes = Arc::new(Semaphore::new(MAX_HANDSHAKES));
     let sources = SourceHandshakes::default();
@@ -181,8 +219,8 @@ async fn accept_loop(listener: TcpListener, acceptor: TlsAcceptor, handler: Arc<
         tokio::select! {
             accepted = listener.accept() => {
                 let Ok((tcp, peer)) = accepted else { continue };
+                let Some(source) = sources.try_acquire(source_of(peer)) else { continue };
                 let Ok(handshake) = Arc::clone(&handshakes).try_acquire_owned() else { continue };
-                let Some(source) = sources.try_acquire(peer.ip()) else { continue };
                 connections.spawn(serve_connection(acceptor.clone(), tcp, Arc::clone(&handler), ConnectionPermits { handshake, source, connections: Arc::clone(&limit) }));
             }
             Some(_) = connections.join_next(), if !connections.is_empty() => {}
@@ -195,7 +233,6 @@ struct SourceHandshakes(Arc<Mutex<HashMap<IpAddr, usize>>>);
 
 impl SourceHandshakes {
     fn try_acquire(&self, ip: IpAddr) -> Option<SourcePermit> {
-        let ip = source_key(ip);
         let mut counts = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let count = counts.entry(ip).or_default();
         if *count >= MAX_HANDSHAKES_PER_SOURCE {
@@ -295,10 +332,26 @@ mod tests {
     use tempfile::TempDir;
     use tokio::io::AsyncWriteExt;
 
+    impl SourceHandshakes {
+        fn try_acquire_from(&self, ip: IpAddr) -> Option<SourcePermit> {
+            self.try_acquire(source_key(ip))
+        }
+    }
+
     fn exhaust(sources: &SourceHandshakes, ip: IpAddr) -> Vec<SourcePermit> {
         (0..MAX_HANDSHAKES_PER_SOURCE)
-            .filter_map(|_| sources.try_acquire(ip))
+            .filter_map(|_| sources.try_acquire_from(ip))
             .collect()
+    }
+
+    #[tokio::test]
+    async fn stream_closed_before_any_response_byte_reads_as_closed() -> anyhow::Result<()> {
+        assert!(
+            read_response_unless_closed(&mut [].as_slice())
+                .await?
+                .is_none()
+        );
+        Ok(())
     }
 
     #[test]
@@ -306,8 +359,16 @@ mod tests {
         let sources = SourceHandshakes::default();
         let held = exhaust(&sources, "10.0.0.1".parse()?);
         assert_eq!(held.len(), MAX_HANDSHAKES_PER_SOURCE);
-        assert!(sources.try_acquire("::ffff:10.0.0.1".parse()?).is_none());
-        assert!(sources.try_acquire("::ffff:10.0.0.2".parse()?).is_some());
+        assert!(
+            sources
+                .try_acquire_from("::ffff:10.0.0.1".parse()?)
+                .is_none()
+        );
+        assert!(
+            sources
+                .try_acquire_from("::ffff:10.0.0.2".parse()?)
+                .is_some()
+        );
         Ok(())
     }
 
@@ -318,10 +379,14 @@ mod tests {
         assert_eq!(held.len(), MAX_HANDSHAKES_PER_SOURCE);
         assert!(
             sources
-                .try_acquire("2001:db8:1:2:ffff::9".parse()?)
+                .try_acquire_from("2001:db8:1:2:ffff::9".parse()?)
                 .is_none()
         );
-        assert!(sources.try_acquire("2001:db8:1:3::1".parse()?).is_some());
+        assert!(
+            sources
+                .try_acquire_from("2001:db8:1:3::1".parse()?)
+                .is_some()
+        );
         Ok(())
     }
 
@@ -330,14 +395,14 @@ mod tests {
         let sources = SourceHandshakes::default();
         let flooder = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
         let held: Vec<_> = (0..MAX_HANDSHAKES_PER_SOURCE)
-            .filter_map(|_| sources.try_acquire(flooder))
+            .filter_map(|_| sources.try_acquire_from(flooder))
             .collect();
         assert_eq!(held.len(), MAX_HANDSHAKES_PER_SOURCE);
-        assert!(sources.try_acquire(flooder).is_none());
-        let peer = sources.try_acquire(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2)));
+        assert!(sources.try_acquire_from(flooder).is_none());
+        let peer = sources.try_acquire_from(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2)));
         assert!(peer.is_some());
         drop(held);
-        assert!(sources.try_acquire(flooder).is_some());
+        assert!(sources.try_acquire_from(flooder).is_some());
         drop(peer);
         assert!(
             sources

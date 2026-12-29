@@ -158,7 +158,8 @@ mod tests {
     use crate::protocol::{RaftRequest, RaftResponse, done};
     use crate::tls_transport::RaftTls;
     use crate::transport::InProcessRouter;
-    use crate::types::{MeshNode, Vote};
+    use crate::types::{MeshNode, SnapshotMeta, Vote};
+    use openraft::StoredMembership;
     use openraft::raft::{AppendEntriesRequest, VoteRequest};
 
     fn system(id: NodeId) -> String {
@@ -221,6 +222,31 @@ mod tests {
                     .contains("lacks Leader access")
             );
         }
+        node.shutdown().await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn expected_non_voter_cannot_install_a_snapshot_before_init() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let node = start(&InProcessRouter::default(), root.path(), 1).await?;
+        let done = RaftRequest::SnapshotDone {
+            transfer: 1,
+            vote: Vote::new_committed(1, 1),
+            meta: SnapshotMeta {
+                last_log_id: None,
+                last_membership: StoredMembership::default(),
+            },
+        };
+        assert!(
+            refusal(&node, "intruder", chunk())
+                .await
+                .contains("lacks Leader access")
+        );
+        assert!(
+            refusal(&node, "node-2", done)
+                .await
+                .contains("lacks LeaderClaiming(1) access")
+        );
         node.shutdown().await
     }
 
@@ -311,12 +337,10 @@ mod tests {
         let non_voter = "raft-unit";
         pki::init_mesh_ca(root.path(), non_voter)?;
         let tls = RaftTls::from_mesh_pki(root.path())?;
-        let addr = std::net::TcpListener::bind("127.0.0.1:0")?
-            .local_addr()?
-            .to_string();
-        let config = NodeConfig::new(1, addr.clone(), root.path().join(system(1)))
+        let config = NodeConfig::new(1, "127.0.0.1:0".to_owned(), root.path().join(system(1)))
             .with_expected_members([(1, system(1)), (2, non_voter.to_owned())]);
         let node = RaftNode::start(config, RaftTransport::Tls(tls.clone())).await?;
+        let addr = node.addr().to_owned();
         refuse_absent_claims_over_tls(&tls, &addr, 1).await?;
         node.client()
             .initialize(BTreeMap::from([(

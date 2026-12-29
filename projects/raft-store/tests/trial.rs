@@ -3,9 +3,11 @@ use raft_store::{
     InProcessRouter, MeshNode, NodeConfig, RaftClient, RaftNode, RaftTls, RaftTransport,
     SessionEvicted, StoreOp, Written,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
@@ -39,12 +41,6 @@ fn put_value(key: &str, value: &str) -> StoreOp {
         key: key.to_owned(),
         value: value.to_owned(),
     }
-}
-
-fn free_addr(host: &str) -> Result<String> {
-    Ok(std::net::TcpListener::bind(format!("{host}:0"))?
-        .local_addr()?
-        .to_string())
 }
 
 fn percentiles(mut samples: Vec<Duration>) -> String {
@@ -96,7 +92,6 @@ struct Cluster {
     root: TempDir,
     compaction: (u64, u64),
     max_sessions: Option<u32>,
-    listen_host: &'static str,
     configs: BTreeMap<u64, NodeConfig>,
     nodes: BTreeMap<u64, RaftNode>,
 }
@@ -122,7 +117,6 @@ impl Cluster {
             root,
             compaction,
             max_sessions: None,
-            listen_host: "127.0.0.1",
             configs: BTreeMap::new(),
             nodes: BTreeMap::new(),
         }
@@ -139,7 +133,7 @@ impl Cluster {
         if !self.configs.contains_key(&id) {
             let addr = match self.wiring {
                 Wiring::InProcess(_) => system(id),
-                Wiring::Tls => free_addr(self.listen_host)?,
+                Wiring::Tls => "127.0.0.1:0".to_owned(),
             };
             let dir = self.root.path().join(system(id));
             let (every, keep) = self.compaction;
@@ -157,6 +151,9 @@ impl Cluster {
     async fn start(&mut self, id: u64) -> Result<()> {
         let config = self.config(id)?;
         let node = RaftNode::start(config, self.transport(id)?).await?;
+        if let Some(config) = self.configs.get_mut(&id) {
+            node.addr().clone_into(&mut config.addr);
+        }
         self.nodes.insert(id, node);
         Ok(())
     }
@@ -322,18 +319,49 @@ async fn write_after_a_timed_out_write_resolves_it_first() -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn idle_unauthenticated_sockets_do_not_starve_a_peer() -> Result<()> {
-    let mut cluster = Cluster::tls(NO_COMPACTION)?;
-    cluster.listen_host = "[::]";
-    Cluster::bootstrap(1, 0, &mut cluster).await?;
-    let port = cluster.addr(1)?.parse::<std::net::SocketAddr>()?.port();
-    let mut idle = Vec::with_capacity(64);
-    for _ in 0..64 {
-        idle.push(tokio::net::TcpStream::connect(("::1", port)).await?);
+    const IDLE_SOCKETS: usize = 160;
+    let root = tempfile::tempdir()?;
+    mesh_pki(root.path())?;
+    let idle_ports = Arc::new(Mutex::new(HashSet::new()));
+    let flooding = Arc::clone(&idle_ports);
+    let tls = RaftTls::from_mesh_pki(&peer_pki(root.path(), &system(1))?)?.with_source_classifier(
+        move |peer: SocketAddr| {
+            let idle = flooding
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains(&peer.port());
+            IpAddr::V4(if idle {
+                Ipv4Addr::new(10, 0, 0, 1)
+            } else {
+                Ipv4Addr::new(10, 0, 0, 2)
+            })
+        },
+    );
+    let config = NodeConfig::new(1, "127.0.0.1:0".to_owned(), root.path().join(system(1)))
+        .with_expected_members(expected_members());
+    let node = RaftNode::start(config, RaftTransport::Tls(tls)).await?;
+    let addr: SocketAddr = node.addr().parse()?;
+    node.client()
+        .initialize(BTreeMap::from([(
+            1,
+            MeshNode::new(addr.to_string(), system(1)),
+        )]))
+        .await?;
+    node.wait_for_applied(1, WAIT).await?;
+    let mut idle = Vec::with_capacity(IDLE_SOCKETS);
+    for _ in 0..IDLE_SOCKETS {
+        let socket = tokio::net::TcpSocket::new_v4()?;
+        socket.bind("127.0.0.1:0".parse()?)?;
+        idle_ports
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(socket.local_addr()?.port());
+        idle.push(socket.connect(addr).await?);
     }
-    let peer = RaftClient::remote(&cluster.transport(1)?, &format!("127.0.0.1:{port}"));
+    let peer = RaftClient::remote(&peer_transport(root.path(), &system(1))?, &addr.to_string());
     tokio::time::timeout(Duration::from_secs(3), peer.write(put("past-idle"))).await??;
     drop(idle);
-    Ok(())
+    node.shutdown().await
 }
 
 fn copy_dir(from: &Path, to: &Path) -> Result<()> {
@@ -569,6 +597,7 @@ struct NodeProcess {
     id: u64,
     addr: String,
     child: tokio::process::Child,
+    _stdout: tokio::io::BufReader<tokio::process::ChildStdout>,
 }
 
 impl NodeProcess {
@@ -597,10 +626,11 @@ impl NodeProcess {
             .kill_on_drop(true);
         let mut child = command.spawn()?;
         let stdout = child.stdout.take().context("raft-node stdout")?;
+        let mut stdout = tokio::io::BufReader::new(stdout);
         let mut addr = String::new();
-        tokio::io::BufReader::new(stdout)
-            .read_line(&mut addr)
-            .await?;
+        tokio::time::timeout(WAIT, stdout.read_line(&mut addr))
+            .await
+            .with_context(|| format!("raft-node {id} did not report its addr within {WAIT:?}"))??;
         anyhow::ensure!(
             !addr.trim().is_empty(),
             "raft-node {id} exited before binding"
@@ -609,6 +639,7 @@ impl NodeProcess {
             id,
             addr: addr.trim().to_owned(),
             child,
+            _stdout: stdout,
         })
     }
 

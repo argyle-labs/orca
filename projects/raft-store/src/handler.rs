@@ -34,6 +34,7 @@ enum PeerAccess {
     Participant,
     Voter,
     VoterClaiming(NodeId),
+    LeaderClaiming(NodeId),
     Leader,
     Operator,
 }
@@ -55,7 +56,10 @@ impl PeerAccess {
             | RaftRequest::AtLeader(LeaderOp::AddLearner { .. } | LeaderOp::ChangeMembership(_)) => {
                 Self::Voter
             }
-            RaftRequest::SnapshotChunk { .. } | RaftRequest::SnapshotDone { .. } => Self::Leader,
+            RaftRequest::SnapshotChunk { .. } => Self::Leader,
+            RaftRequest::SnapshotDone { vote, .. } => {
+                Self::LeaderClaiming(*vote.leader_id().node_id())
+            }
         }
     }
 }
@@ -123,12 +127,11 @@ impl RaftHandler {
         let expected = |id: &NodeId| self.expected_members.get(id) == Some(system);
         let allowed = if membership.nodes().next().is_none() {
             match access {
-                PeerAccess::Operator => false,
-                PeerAccess::VoterClaiming(claimed) => expected(&claimed),
-                PeerAccess::Anyone
-                | PeerAccess::Participant
-                | PeerAccess::Voter
-                | PeerAccess::Leader => self
+                PeerAccess::Operator | PeerAccess::Voter => false,
+                PeerAccess::VoterClaiming(claimed) | PeerAccess::LeaderClaiming(claimed) => {
+                    expected(&claimed)
+                }
+                PeerAccess::Anyone | PeerAccess::Participant | PeerAccess::Leader => self
                     .expected_members
                     .values()
                     .any(|member| member == system),
@@ -141,7 +144,7 @@ impl RaftHandler {
                 PeerAccess::VoterClaiming(claimed) if membership.get_node(&claimed).is_none() => {
                     expected(&claimed)
                 }
-                PeerAccess::VoterClaiming(claimed) => {
+                PeerAccess::VoterClaiming(claimed) | PeerAccess::LeaderClaiming(claimed) => {
                     membership.voter_ids().any(|voter| voter == claimed) && is(&claimed)
                 }
                 PeerAccess::Leader => watched.current_leader.as_ref().is_some_and(is),

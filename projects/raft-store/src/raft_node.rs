@@ -6,24 +6,28 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 const USAGE: &str = "usage: raft-node <id> <addr> <data-dir> <pki-dir> <id>=<system>,... <snapshot-every> <keep-logs>; prints the bound addr, then reads [<id>=<system>@<addr>,...] from stdin";
 
-fn voters(spec: &str) -> anyhow::Result<BTreeMap<u64, MeshNode>> {
+fn members<T>(
+    spec: &str,
+    parse: impl Fn(&str) -> anyhow::Result<T>,
+) -> anyhow::Result<BTreeMap<u64, T>> {
     spec.split(',')
-        .map(|voter| {
-            let (id, node) = voter.split_once('=').context(USAGE)?;
-            let (system, addr) = node.split_once('@').context(USAGE)?;
-            Ok((id.parse()?, MeshNode::new(addr, system)))
+        .filter(|member| !member.is_empty())
+        .map(|member| {
+            let (id, value) = member.split_once('=').context(USAGE)?;
+            Ok((id.parse()?, parse(value)?))
         })
         .collect()
 }
 
+fn voters(spec: &str) -> anyhow::Result<BTreeMap<u64, MeshNode>> {
+    members(spec, |node| {
+        let (system, addr) = node.split_once('@').context(USAGE)?;
+        Ok(MeshNode::new(addr, system))
+    })
+}
+
 fn expected_members(spec: &str) -> anyhow::Result<BTreeMap<u64, String>> {
-    spec.split(',')
-        .filter(|member| !member.is_empty())
-        .map(|member| {
-            let (id, system) = member.split_once('=').context(USAGE)?;
-            Ok((id.parse()?, system.to_owned()))
-        })
-        .collect()
+    members(spec, |system| Ok(system.to_owned()))
 }
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
