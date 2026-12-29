@@ -1,0 +1,169 @@
+use crate::types::{
+    Applied, LogId, MeshNode, NodeId, SnapshotMeta, StoreCommand, TypeConfig, Vote,
+};
+use openraft::raft::{
+    AppendEntriesRequest, AppendError, AppendResult, ConflictHint, SnapshotResponse, VoteRequest,
+    VoteResponse,
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive::orca_struct(no_schema, verbatim, no_clone)]
+pub(crate) enum RaftRequest {
+    Append(AppendEntriesRequest<TypeConfig>),
+    Vote(VoteRequest<TypeConfig>),
+    PreVote(VoteRequest<TypeConfig>),
+    SnapshotChunk {
+        transfer: u64,
+        offset: u64,
+        #[orca(skip)]
+        bytes: Vec<u8>,
+    },
+    SnapshotDone {
+        transfer: u64,
+        vote: Vote,
+        meta: SnapshotMeta,
+    },
+    Lead(LeaderOp),
+    AtLeader(LeaderOp),
+    Read(String),
+    Initialize(BTreeMap<NodeId, MeshNode>),
+    Status,
+}
+
+#[derive::orca_struct(no_schema, verbatim)]
+pub(crate) enum LeaderOp {
+    Write(StoreCommand),
+    Read(String),
+    AddLearner { id: NodeId, node: MeshNode },
+    ChangeMembership(BTreeSet<NodeId>),
+}
+
+#[derive::orca_struct(no_schema, verbatim, no_clone)]
+pub(crate) enum RaftResponse {
+    Appended(AppendReply),
+    Voted(VoteResponse<TypeConfig>),
+    Installed(SnapshotResponse<TypeConfig>),
+    Written(Applied),
+    Value(Option<String>),
+    Status(NodeStatus),
+    Done,
+    Failed(String),
+}
+
+#[derive::orca_struct(no_schema, verbatim, eq)]
+pub struct NodeStatus {
+    pub id: NodeId,
+    pub term: u64,
+    pub leader: Option<NodeId>,
+    pub applied: Option<u64>,
+    pub snapshot: Option<u64>,
+    pub purged: Option<u64>,
+    pub voters: Vec<NodeId>,
+    pub learners: Vec<NodeId>,
+}
+
+impl RaftResponse {
+    pub(crate) fn expect<T>(self, pick: impl FnOnce(Self) -> Picked<T>) -> anyhow::Result<T> {
+        pick(self).map_err(|other| {
+            if let Self::Failed(error) = *other {
+                anyhow::anyhow!(error)
+            } else {
+                anyhow::anyhow!("unexpected response {other:?}")
+            }
+        })
+    }
+}
+
+pub(crate) type Picked<T> = Result<T, Box<RaftResponse>>;
+
+pub(crate) fn appended(response: RaftResponse) -> Picked<AppendReply> {
+    if let RaftResponse::Appended(reply) = response {
+        Ok(reply)
+    } else {
+        Err(Box::new(response))
+    }
+}
+
+pub(crate) fn voted(response: RaftResponse) -> Picked<VoteResponse<TypeConfig>> {
+    if let RaftResponse::Voted(vote) = response {
+        Ok(vote)
+    } else {
+        Err(Box::new(response))
+    }
+}
+
+pub(crate) fn installed(response: RaftResponse) -> Picked<SnapshotResponse<TypeConfig>> {
+    if let RaftResponse::Installed(installed) = response {
+        Ok(installed)
+    } else {
+        Err(Box::new(response))
+    }
+}
+
+pub(crate) fn written(response: RaftResponse) -> Picked<Applied> {
+    if let RaftResponse::Written(applied) = response {
+        Ok(applied)
+    } else {
+        Err(Box::new(response))
+    }
+}
+
+pub(crate) fn value(response: RaftResponse) -> Picked<Option<String>> {
+    if let RaftResponse::Value(value) = response {
+        Ok(value)
+    } else {
+        Err(Box::new(response))
+    }
+}
+
+pub(crate) fn done(response: RaftResponse) -> Picked<()> {
+    if matches!(response, RaftResponse::Done) {
+        Ok(())
+    } else {
+        Err(Box::new(response))
+    }
+}
+
+pub(crate) fn status(response: RaftResponse) -> Picked<NodeStatus> {
+    if let RaftResponse::Status(status) = response {
+        Ok(status)
+    } else {
+        Err(Box::new(response))
+    }
+}
+
+#[derive::orca_struct(no_schema, verbatim, no_clone)]
+pub(crate) enum AppendReply {
+    Accepted(Option<LogId>),
+    Conflict {
+        log_id: LogId,
+        hint: Option<Vec<LogId>>,
+    },
+    HigherVote(Vote),
+}
+
+impl From<AppendResult<TypeConfig>> for AppendReply {
+    fn from(result: AppendResult<TypeConfig>) -> Self {
+        match result {
+            Ok(log_id) => Self::Accepted(log_id),
+            Err(AppendError::Conflict { log_id, hint }) => Self::Conflict {
+                log_id,
+                hint: hint.map(|hint| hint.log_ids),
+            },
+            Err(AppendError::HigherVote(vote)) => Self::HigherVote(vote),
+        }
+    }
+}
+
+impl From<AppendReply> for AppendResult<TypeConfig> {
+    fn from(reply: AppendReply) -> Self {
+        match reply {
+            AppendReply::Accepted(log_id) => Ok(log_id),
+            AppendReply::Conflict { log_id, hint } => Err(AppendError::Conflict {
+                log_id,
+                hint: hint.map(ConflictHint::new),
+            }),
+            AppendReply::HigherVote(vote) => Err(AppendError::HigherVote(vote)),
+        }
+    }
+}

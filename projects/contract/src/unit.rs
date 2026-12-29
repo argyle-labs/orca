@@ -662,6 +662,8 @@ pub fn register_provider(provider: Arc<dyn UnitProvider>) {
     } else {
         g.push(provider);
     }
+    drop(g);
+    crate::catalog_generation::bump();
 }
 
 pub fn providers() -> Vec<Arc<dyn UnitProvider>> {
@@ -675,7 +677,12 @@ pub fn deregister_provider(name: &str) -> bool {
     let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
     g.retain(|p| p.name() != name);
-    before != g.len()
+    let removed = before != g.len();
+    drop(g);
+    if removed {
+        crate::catalog_generation::bump();
+    }
+    removed
 }
 
 pub async fn all_units() -> Vec<UnitDescriptor> {

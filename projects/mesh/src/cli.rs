@@ -952,7 +952,13 @@ async fn call_mesh_frame(host: &str, port: u16, request: &[u8]) -> Result<serde_
     let pki_d = pki_dir();
     let bundle = pki::load_mesh_client(&pki_d)
         .context("load mesh client bundle (this host is not a mesh member)")?;
-    dial_mesh_mtls(host, port, crate::mesh_client_tls(&bundle)?, request).await
+    dial_mesh_mtls(
+        host,
+        port,
+        pki::mesh_tls::mesh_client_config(&bundle)?,
+        request,
+    )
+    .await
 }
 
 #[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]

@@ -1475,6 +1475,7 @@ fn sync_tool_catalog(plugin_id: &str, tools: &HashMap<String, ToolDef>, derived:
     if let Err(e) = result {
         tracing::warn!(plugin = %plugin_id, "failed to sync plugin tools into the MCP catalog: {e:#}");
     }
+    contract::catalog_generation::bump();
 }
 
 fn wire_caller(c: &contract::CallerIdentity) -> plugin_proto::VerifiedCaller {
@@ -1621,6 +1622,7 @@ fn detach_plugins(reg: &mut Registry, software: &str) -> Vec<LoadedPlugin> {
         sync_tool_catalog(software, &HashMap::new(), &[]);
     }
     rebuild_tool_index(reg);
+    contract::catalog_generation::bump();
     detached
 }
 
@@ -1666,6 +1668,7 @@ fn attach_plugin(reg: &mut Registry, plugin: LoadedPlugin) {
         reg.by_tool.insert(name.to_owned(), idx);
     }
     reg.plugins.push(plugin);
+    contract::catalog_generation::bump();
 }
 
 fn restore_plugin(reg: &mut Registry, mut plugin: LoadedPlugin) {
@@ -4109,6 +4112,56 @@ mod loader_tests {
         unload_plugin("reloadcollider");
         unload_plugin("loaderfakeplugin");
         assert!(!fake_agents_registered());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn catalog_caches_follow_plugin_load_and_unload() {
+        if fake_plugin_socket().is_some() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        db::with_thread_db_path(
+            &dir.path().join("orca.db"),
+            catalog_caches_follow_plugin_load_and_unload_inner,
+        );
+    }
+
+    #[cfg(unix)]
+    fn catalog_caches_follow_plugin_load_and_unload_inner() {
+        let _g = FAKE_PLUGIN_LOCK.blocking_lock();
+        unload_plugin("loaderfakeplugin");
+        dispatch::set_dynamic_dispatch(Box::new(invoke_plugin), Box::new(loaded_tool_defs));
+        assert!(!dispatch::dynamic_owns("loaderfakeplugin.ping"));
+        assert_eq!(
+            dispatch::tool_roles::required_role("loaderfakeplugin.ping"),
+            "any"
+        );
+
+        let exe = std::env::current_exe().expect("test binary path");
+        spawn_plugin(&exe, "loaderfakeplugin", &OrcaEnv::default()).expect("load");
+        assert!(dispatch::dynamic_owns("loaderfakeplugin.ping"));
+        assert!(
+            dispatch::dynamic_tool_defs()
+                .get("loaderfakeplugin.ping")
+                .is_some()
+        );
+        assert_eq!(
+            dispatch::tool_roles::required_role("loaderfakeplugin.ping"),
+            "admin"
+        );
+
+        unload_plugin("loaderfakeplugin");
+        assert!(!dispatch::dynamic_owns("loaderfakeplugin.ping"));
+        assert!(
+            dispatch::dynamic_tool_defs()
+                .get("loaderfakeplugin.ping")
+                .is_none()
+        );
+        assert_eq!(
+            dispatch::tool_roles::required_role("loaderfakeplugin.ping"),
+            "any"
+        );
     }
 
     #[cfg(unix)]
