@@ -235,7 +235,7 @@ pub(crate) fn connect_keyed(
 }
 
 pub fn open(path: &Path) -> Result<pool::PooledConnection> {
-    pool::checkout(&pool::Target::Encrypted(path.to_path_buf()))
+    pool::checkout(&pool::DbTarget::Encrypted(path.to_path_buf()))
 }
 
 tokio::task_local! {
@@ -308,14 +308,14 @@ pub fn open_default_from(env_db_path: Option<String>) -> Result<pool::PooledConn
     pool::checkout(&default_target(env_db_path)?)
 }
 
-pub(crate) fn default_target(env_db_path: Option<String>) -> Result<pool::Target> {
+pub(crate) fn default_target(env_db_path: Option<String>) -> Result<pool::DbTarget> {
     if let Some(path) = unencrypted_override(env_db_path) {
         refuse_live_db(&path, live_db_allowed())?;
-        return Ok(pool::Target::Plain(path));
+        return Ok(pool::DbTarget::Plain(path));
     }
     let path = contract::config::state_dir()?.join(APP_DB_FILE);
     refuse_live_db(&path, live_db_allowed())?;
-    Ok(pool::Target::Encrypted(path))
+    Ok(pool::DbTarget::Encrypted(path))
 }
 
 fn unencrypted_override(env_db_path: Option<String>) -> Option<std::path::PathBuf> {
@@ -376,7 +376,7 @@ fn canonicalize_existing_prefix(path: &Path) -> std::path::PathBuf {
 }
 
 pub fn open_unencrypted(path: &Path) -> Result<pool::PooledConnection> {
-    pool::checkout(&pool::Target::Plain(path.to_path_buf()))
+    pool::checkout(&pool::DbTarget::Plain(path.to_path_buf()))
 }
 
 pub(crate) fn connect_unencrypted(path: &Path) -> Result<Connection> {

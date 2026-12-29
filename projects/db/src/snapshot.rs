@@ -1,4 +1,4 @@
-use crate::pool::{self, Target};
+use crate::pool::{self, DbTarget};
 use anyhow::{Context, Result};
 use rusqlite::backup::Backup;
 use std::ffi::OsString;
@@ -30,7 +30,7 @@ fn same_location(a: &Path, b: &Path) -> bool {
         )
 }
 
-fn live_target() -> Result<Target> {
+fn live_target() -> Result<DbTarget> {
     crate::default_target(utils::env::var("ORCA_DB_PATH"))
 }
 
@@ -89,7 +89,7 @@ pub fn restore_live(from: &Path) -> Result<()> {
     restored
 }
 
-fn restore_from_staged(target: &Target, staged: &Path) -> Result<()> {
+fn restore_from_staged(target: &DbTarget, staged: &Path) -> Result<()> {
     let source = target.connect_peer(staged)?;
     let mut live = pool::checkout(target)?;
     copy_pages(&source, &mut live).with_context(|| {

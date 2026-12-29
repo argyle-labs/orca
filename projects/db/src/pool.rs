@@ -10,12 +10,12 @@ use tokio::sync::{Mutex as SlotLock, OwnedMutexGuard};
 const MAX_POOLED: usize = 32;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Target {
+pub enum DbTarget {
     Encrypted(PathBuf),
     Plain(PathBuf),
 }
 
-impl Target {
+impl DbTarget {
     pub(crate) fn path(&self) -> &Path {
         match self {
             Self::Encrypted(path) | Self::Plain(path) => path,
@@ -64,14 +64,14 @@ impl FileIdentity {
 
 #[derive(Debug)]
 struct Keyed {
-    target: Target,
+    target: DbTarget,
     identity: Option<FileIdentity>,
     conn: Connection,
 }
 
-type Slot = Arc<SlotLock<Keyed>>;
+type PoolSlot = Arc<SlotLock<Keyed>>;
 
-static SLOTS: Mutex<Vec<Slot>> = Mutex::new(Vec::new());
+static SLOTS: Mutex<Vec<PoolSlot>> = Mutex::new(Vec::new());
 
 #[derive(Debug)]
 pub struct PooledConnection(OwnedMutexGuard<Keyed>);
@@ -100,13 +100,13 @@ impl Drop for PooledConnection {
     }
 }
 
-fn lock_slots() -> std::sync::MutexGuard<'static, Vec<Slot>> {
+fn lock_slots() -> std::sync::MutexGuard<'static, Vec<PoolSlot>> {
     SLOTS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn claim_idle(target: &Target) -> Option<PooledConnection> {
+fn claim_idle(target: &DbTarget) -> Option<PooledConnection> {
     let identity = FileIdentity::of(target.path());
     let mut slots = lock_slots();
     let mut claimed = None;
@@ -130,7 +130,7 @@ fn claim_idle(target: &Target) -> Option<PooledConnection> {
     claimed
 }
 
-fn admit(slot: &Slot) {
+fn admit(slot: &PoolSlot) {
     let mut slots = lock_slots();
     slots.push(Arc::clone(slot));
     while slots.len() > MAX_POOLED {
@@ -145,7 +145,7 @@ fn admit(slot: &Slot) {
     drop(slots);
 }
 
-pub(crate) fn checkout(target: &Target) -> Result<PooledConnection> {
+pub(crate) fn checkout(target: &DbTarget) -> Result<PooledConnection> {
     if let Some(conn) = claim_idle(target) {
         return Ok(conn);
     }
