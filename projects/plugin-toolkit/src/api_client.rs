@@ -1,18 +1,23 @@
+use crate::authorization::{Authorization, SensitiveHeaders, reject_authorization_header};
 use crate::envelope::{EnvelopeTooLarge, MAX_ENVELOPE_BYTES, peel_envelope};
 use crate::logging::Redacted;
 use anyhow::{Context, Result, bail};
 use reqwest::{
     Client, Url,
-    header::{HeaderMap, HeaderName, HeaderValue},
+    header::{HeaderMap, HeaderValue},
 };
 use std::fmt;
 use std::time::Duration;
+use utils::secret::Secret;
+
+pub use reqwest::header::HeaderName;
 
 pub const DEFAULT_TIMEOUT_SECS: u64 = 15;
 
 #[derive(Debug)]
 pub struct ApiClientBuilder {
     headers: HeaderMap,
+    authorization: Authorization,
     insecure: bool,
     timeout: Duration,
     cookie_store: bool,
@@ -22,6 +27,7 @@ impl Default for ApiClientBuilder {
     fn default() -> Self {
         Self {
             headers: HeaderMap::new(),
+            authorization: Authorization::default(),
             insecure: false,
             timeout: Duration::from_secs(DEFAULT_TIMEOUT_SECS),
             cookie_store: false,
@@ -36,26 +42,31 @@ impl ApiClientBuilder {
     }
 
     pub fn header(mut self, name: &str, value: impl AsRef<str>) -> Result<Self> {
-        let name = HeaderName::from_bytes(name.as_bytes())
-            .with_context(|| format!("invalid HTTP header name: {name:?}"))?;
-        let mut v = HeaderValue::from_str(value.as_ref())
-            .with_context(|| format!("invalid HTTP header value for {name}"))?;
-        v.set_sensitive(true);
-        self.headers.insert(name, v);
+        reject_authorization_header(name)?;
+        self.headers.insert_sensitive(name, value.as_ref())?;
         Ok(self)
     }
 
-    pub fn bearer(self, token: impl AsRef<str>) -> Result<Self> {
-        self.header("authorization", format!("Bearer {}", token.as_ref()))
+    #[must_use]
+    pub fn bearer(mut self, token: &Secret<String>) -> Self {
+        self.authorization.set_bearer(token);
+        self
     }
 
-    pub fn basic(
-        self,
-        user: impl AsRef<str>,
-        password: &::utils::secret::Secret<String>,
+    pub fn basic_auth(mut self, user: &Secret<String>, pass: &Secret<String>) -> Result<Self> {
+        self.authorization.set_basic(user, pass)?;
+        Ok(self)
+    }
+
+    pub fn custom_authorization(
+        mut self,
+        name: &HeaderName,
+        template: &'static str,
+        token: &Secret<String>,
     ) -> Result<Self> {
-        let value = crate::basic_auth::header_value(user.as_ref(), password)?;
-        self.header("authorization", value.expose_secret())
+        self.authorization
+            .set_template(name.as_str(), template, token)?;
+        Ok(self)
     }
 
     #[must_use]
@@ -78,11 +89,13 @@ impl ApiClientBuilder {
 
     pub fn build(self) -> Result<Client> {
         let Self {
-            headers,
+            mut headers,
+            authorization,
             insecure,
             timeout,
             cookie_store,
         } = self;
+        authorization.apply(&mut headers)?;
         net::http::upstream_api_client(net::http::UpstreamApi {
             headers,
             tls: if insecure {
@@ -94,6 +107,18 @@ impl ApiClientBuilder {
             cookie_store,
         })
         .context("build reqwest client")
+    }
+}
+
+impl SensitiveHeaders for HeaderMap {
+    fn insert_sensitive(&mut self, name: &str, value: &str) -> Result<()> {
+        let name = HeaderName::from_bytes(name.as_bytes())
+            .with_context(|| format!("invalid HTTP header name: {name:?}"))?;
+        let mut value = HeaderValue::from_str(value)
+            .with_context(|| format!("invalid HTTP header value for {name}"))?;
+        value.set_sensitive(true);
+        self.insert(name, value);
+        Ok(())
     }
 }
 
@@ -146,6 +171,7 @@ async fn envelope_too_large(status: reqwest::StatusCode) -> reqwest::Result<reqw
     rebuild(status, HeaderMap::new(), envelope_too_large_body())
         .bytes()
         .await
+        .map_err(reqwest::Error::without_url)
         .map(|_| rebuild(status, HeaderMap::new(), envelope_too_large_body()))
 }
 
@@ -264,6 +290,7 @@ pub async fn multipart_form_login(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::authorization::tests::secret;
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -282,7 +309,7 @@ mod tests {
     #[test]
     fn rejects_header_value_with_newline() {
         let err = ApiClientBuilder::new()
-            .header("authorization", "Bearer abc\nXSS")
+            .header("x-api-key", "abc\nXSS")
             .unwrap_err();
         assert!(err.to_string().contains("invalid HTTP header value"));
     }
@@ -460,7 +487,7 @@ mod tests {
             std::future::pending::<()>().await;
         });
         let err = tokio::time::timeout(
-            std::time::Duration::from_secs(2),
+            Duration::from_secs(2),
             exec_within(&format!("http://{addr}/"), 8),
         )
         .await
@@ -538,8 +565,7 @@ mod tests {
             .await;
 
         let http = ApiClientBuilder::new()
-            .bearer("tok-xyz")
-            .unwrap()
+            .bearer(&secret("tok-xyz"))
             .build()
             .unwrap();
         let r = http
@@ -562,7 +588,7 @@ mod tests {
             .await;
 
         let builder = ApiClientBuilder::new()
-            .basic("alice", &::utils::secret::Secret::new("s3cret".to_owned()))
+            .basic_auth(&secret("alice"), &secret("s3cret"))
             .unwrap();
         let dbg = format!("{builder:?}");
         assert!(
@@ -579,22 +605,73 @@ mod tests {
     }
 
     #[test]
-    fn basic_rejects_colon_in_user() {
+    fn header_rejects_authorization_name() {
+        let err = ApiClientBuilder::new()
+            .header("Authorization", "Bearer x")
+            .unwrap_err();
+        assert!(err.to_string().contains("bearer"), "{err}");
+    }
+
+    #[test]
+    fn bearer_with_newline_fails_at_build() {
+        install_crypto();
         assert!(
             ApiClientBuilder::new()
-                .basic("al:ice", &::utils::secret::Secret::new("p".to_owned()))
+                .bearer(&secret("tok\r\nX-Evil: 1"))
+                .build()
                 .is_err()
         );
     }
 
     #[test]
     fn bearer_then_basic_yields_one_authorization() {
-        let b = ApiClientBuilder::new()
-            .bearer("tok-xyz")
-            .unwrap()
-            .basic("alice", &::utils::secret::Secret::new("s3cret".to_owned()))
+        let mut headers = HeaderMap::new();
+        let mut auth = Authorization::default();
+        auth.set_bearer(&secret("tok-xyz"));
+        auth.set_basic(&secret("alice"), &secret("s3cret")).unwrap();
+        auth.apply(&mut headers).unwrap();
+        assert_eq!(headers.get_all("authorization").iter().count(), 1);
+        assert_eq!(headers["authorization"], "Basic YWxpY2U6czNjcmV0");
+    }
+
+    fn built_header_is_sensitive(builder: ApiClientBuilder, value: &str) {
+        install_crypto();
+        let dbg = format!("{:?}", builder.build().unwrap());
+        assert!(dbg.contains("Sensitive") && !dbg.contains(value), "{dbg}");
+    }
+
+    #[test]
+    fn bearer_header_is_sensitive() {
+        built_header_is_sensitive(
+            ApiClientBuilder::new().bearer(&secret("tok-xyz")),
+            "tok-xyz",
+        );
+    }
+
+    #[test]
+    fn basic_header_is_sensitive() {
+        let builder = ApiClientBuilder::new()
+            .basic_auth(&secret("alice"), &secret("s3cret"))
             .unwrap();
-        assert_eq!(b.headers.get_all("authorization").iter().count(), 1);
-        assert_eq!(b.headers["authorization"], "Basic YWxpY2U6czNjcmV0");
+        built_header_is_sensitive(builder, "YWxpY2U6czNjcmV0");
+    }
+
+    #[test]
+    fn custom_authorization_header_is_sensitive() {
+        let builder = ApiClientBuilder::new()
+            .custom_authorization(
+                &HeaderName::from_static("x-emby-token"),
+                "Token {}",
+                &secret("tok-xyz"),
+            )
+            .unwrap();
+        built_header_is_sensitive(builder, "tok-xyz");
+    }
+
+    #[test]
+    fn builder_debug_hides_bearer_token() {
+        let b = ApiClientBuilder::new().bearer(&secret("tok-xyz"));
+        let dbg = format!("{b:?}");
+        assert!(!dbg.contains("tok-xyz"), "{dbg}");
     }
 }

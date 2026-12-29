@@ -1,5 +1,4 @@
 use derive::orca_async;
-use serde::Serialize;
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 use thiserror::Error;
 use utils::op_wire::{decode_args, encode_reply, op_failed};
@@ -1114,7 +1113,7 @@ struct MediaProxy {
 impl MediaProxy {
     async fn call<A, R>(&self, op: &'static str, args: A) -> Result<R, MediaError>
     where
-        A: Serialize,
+        A: serde::Serialize,
         R: serde::de::DeserializeOwned,
     {
         let args_json = serde_json::to_string(&args)

@@ -1,4 +1,3 @@
-use serde::Serialize;
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 #[cfg(feature = "in-process")]
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -418,7 +417,7 @@ struct ServiceProxy {
 impl ServiceProxy {
     async fn call<A, R>(&self, op: &'static str, args: A) -> Result<R, ServiceError>
     where
-        A: Serialize,
+        A: serde::Serialize,
         R: serde::de::DeserializeOwned,
     {
         let args_json = serde_json::to_string(&args)

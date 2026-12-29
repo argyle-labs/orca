@@ -1,7 +1,7 @@
 use std::fmt;
 
 use serde::{Deserialize, Serialize, Serializer};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 #[derive::orca_struct(serialize_only, eq, hash, verbatim)]
 #[serde(transparent)]
@@ -139,6 +139,8 @@ impl<T: Zeroize> Drop for Secret<T> {
     }
 }
 
+impl<T: Zeroize> ZeroizeOnDrop for Secret<T> {}
+
 impl<T: Zeroize> fmt::Debug for Secret<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("<redacted>")
@@ -179,6 +181,8 @@ mod tests {
     use super::*;
     use std::ffi::OsStr;
     use std::ops::Deref;
+
+    static_assertions::assert_impl_all!(Secret<String>: ZeroizeOnDrop);
 
     static_assertions::assert_not_impl_any!(
         Secret<String>: Deref,

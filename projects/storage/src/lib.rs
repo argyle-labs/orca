@@ -1044,6 +1044,7 @@ struct RecoverArgs {
     health_timeout_secs: f64,
 }
 
+#[cfg(feature = "in-process")]
 #[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
 struct EmptyProviderArgs {}
 

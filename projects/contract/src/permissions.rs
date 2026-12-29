@@ -2,8 +2,6 @@ use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 use utils::json::JsonRpcValue;
 use utils::op_wire::{encode_reply, op_error};
 
-use serde::Deserialize;
-
 use crate::BoxFuture;
 
 #[derive::orca_struct(copy, eq, verbatim, description = "A path's POSIX permission facts.")]
@@ -231,7 +229,7 @@ struct PermissionsProxy {
 
 #[cfg(feature = "in-process")]
 impl PermissionsProxy {
-    fn call<T: for<'de> Deserialize<'de> + Default + Send + 'static>(
+    fn call<T: for<'de> serde::Deserialize<'de> + Default + Send + 'static>(
         &self,
         op: &'static str,
         path: &str,

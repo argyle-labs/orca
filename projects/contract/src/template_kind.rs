@@ -1,5 +1,4 @@
 use anyhow::Result;
-use serde::Deserialize;
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 use utils::json::JsonRpcValue;
 
@@ -255,7 +254,7 @@ struct TemplateKindProxy {
 
 #[cfg(feature = "in-process")]
 impl TemplateKindProxy {
-    fn call<T: for<'de> Deserialize<'de>>(
+    fn call<T: for<'de> serde::Deserialize<'de>>(
         &self,
         op: &'static str,
         args: serde_json::Result<JsonRpcValue>,
@@ -493,7 +492,7 @@ mod tests {
 
     fn round_trip<T>(v: &T)
     where
-        T: serde::Serialize + for<'de> Deserialize<'de> + PartialEq + std::fmt::Debug,
+        T: serde::Serialize + for<'de> serde::Deserialize<'de> + PartialEq + std::fmt::Debug,
     {
         let json = serde_json::to_value(v).unwrap();
         let back: T = serde_json::from_value(json).unwrap();
