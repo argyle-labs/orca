@@ -43,6 +43,7 @@ mod mesh_relay_ambient_caller;
 mod mesh_relay_caller;
 mod mesh_tier_gate;
 mod mutation_docs;
+mod no_connection_outside_db;
 mod openapi_surface;
 mod peer_forward_execute;
 mod plugin_authoring_doc_paths;

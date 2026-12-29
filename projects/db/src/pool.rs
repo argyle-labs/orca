@@ -86,14 +86,18 @@ struct SlotIdentity {
 }
 
 impl SlotIdentity {
-    fn of(target: &DbTarget) -> Self {
+    fn of(target: &DbTarget, key_path: Option<&Path>) -> Self {
         Self {
             file: FileIdentity::of(target.path()),
-            key: match target {
-                DbTarget::Encrypted(path) => KeyIdentity::of(&crate::db_key_path(path)),
-                DbTarget::Plain(_) => None,
-            },
+            key: key_path.and_then(KeyIdentity::of),
         }
+    }
+}
+
+fn key_path_of(target: &DbTarget) -> Option<PathBuf> {
+    match target {
+        DbTarget::Encrypted(path) => Some(crate::db_key_path(path)),
+        DbTarget::Plain(_) => None,
     }
 }
 
@@ -102,13 +106,15 @@ type SlotConn = Arc<SlotLock<Connection>>;
 #[derive(Debug)]
 struct PoolSlot {
     target: DbTarget,
+    key_path: Option<PathBuf>,
     identity: SlotIdentity,
     conn: SlotConn,
 }
 
 impl PoolSlot {
     fn file_is_current(&self) -> bool {
-        self.identity.file.is_some() && self.identity == SlotIdentity::of(&self.target)
+        self.identity.file.is_some()
+            && self.identity == SlotIdentity::of(&self.target, self.key_path.as_deref())
     }
 }
 
@@ -247,7 +253,8 @@ fn discard(conn: PooledConnection) {
 
 fn connect_slot(target: &DbTarget) -> Result<PooledConnection> {
     let conn = target.connect()?;
-    let identity = SlotIdentity::of(target);
+    let key_path = key_path_of(target);
+    let identity = SlotIdentity::of(target, key_path.as_deref());
     let mut slots = lock_slots();
     if !make_room(&mut slots) {
         drop(slots);
@@ -255,6 +262,7 @@ fn connect_slot(target: &DbTarget) -> Result<PooledConnection> {
     }
     let slot = PoolSlot {
         target: target.clone(),
+        key_path,
         identity,
         conn: Arc::new(SlotLock::new(conn)),
     };
@@ -348,7 +356,7 @@ fn checkout_default() -> Result<PooledConnection> {
     checkout(&crate::default_target(utils::env::var("ORCA_DB_PATH"))?)
 }
 
-fn run_with_path_override<R>(path: Option<PathBuf>, f: impl FnOnce() -> R) -> R {
+pub(crate) fn run_with_path_override<R>(path: Option<PathBuf>, f: impl FnOnce() -> R) -> R {
     match path {
         Some(p) => crate::with_thread_db_path(&p, f),
         None => f(),

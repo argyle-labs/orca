@@ -1,4 +1,5 @@
 pub mod action_items;
+pub mod admin;
 pub mod approvals;
 pub mod cache;
 pub mod config_store;
@@ -12,6 +13,7 @@ pub mod models;
 pub mod openapi_specs;
 #[cfg(feature = "http")]
 pub mod openapi_specs_registry;
+mod ops;
 #[cfg(feature = "http")]
 pub mod plugin_creds;
 pub mod plugin_data;
@@ -48,6 +50,11 @@ use anyhow::{Context, Result};
 use contract::config::APP_DB_FILE;
 use rusqlite::Connection;
 
+pub use derive_resource::{Entity, FromRow};
+pub use ops::{
+    Blocking, Column, Cond, Db, DbError, Entity, Exec, FromRow, FromValue, Order, Param, Row,
+    Select, Sql, Tx, Value, in_list_sql,
+};
 pub use rusqlite::Connection as Conn;
 use std::collections::HashSet;
 use std::path::Path;
@@ -506,18 +513,36 @@ pub enum MigrateDirection {
 #[derive(Debug, Clone)]
 struct Migration {
     version: i64,
+    domain: &'static str,
     slug: String,
     up: String,
     down: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct DomainMigrations {
+    pub domain: &'static str,
+    pub baseline: &'static str,
+    pub dir: &'static include_dir::Dir<'static>,
+}
+
+inventory::collect!(DomainMigrations);
+
 static MIGRATION_DIR: include_dir::Dir<'_> =
     include_dir::include_dir!("$CARGO_MANIFEST_DIR/migrations");
 
-fn discover_migrations_inner() -> Vec<Migration> {
+inventory::submit! {
+    DomainMigrations {
+        domain: "db",
+        baseline: include_str!("schema_baseline.sql"),
+        dir: &MIGRATION_DIR,
+    }
+}
+
+fn domain_migrations(set: &DomainMigrations) -> Vec<Migration> {
     use std::collections::HashMap;
     let mut groups: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
-    for f in MIGRATION_DIR.files() {
+    for f in set.dir.files() {
         let name = f.path().file_name().and_then(|s| s.to_str()).unwrap_or("");
         let (stem, kind) = if let Some(s) = name.strip_suffix(".up.sql") {
             (s.to_owned(), "up")
@@ -534,22 +559,50 @@ fn discover_migrations_inner() -> Vec<Migration> {
             _ => {}
         }
     }
-
-    let mut out: Vec<Migration> = groups
+    groups
         .into_iter()
         .filter_map(|(stem, (up, down))| {
             let (ts, slug) = stem.split_once("__")?;
             let version: i64 = ts.parse().ok()?;
             Some(Migration {
                 version,
+                domain: set.domain,
                 slug: slug.to_owned(),
                 up: up?,
                 down,
             })
         })
+        .collect()
+}
+
+fn discover_migrations_inner() -> Vec<Migration> {
+    let mut out: Vec<Migration> = inventory::iter::<DomainMigrations>
+        .into_iter()
+        .flat_map(domain_migrations)
         .collect();
-    out.sort_by_key(|m| m.version);
+    out.sort_by(|a, b| a.version.cmp(&b.version).then(a.domain.cmp(b.domain)));
+    for pair in out.windows(2) {
+        if let [a, b] = pair
+            && a.version == b.version
+        {
+            tracing::error!(
+                "migration version {} is registered by both `{}` and `{}`; only the first runs",
+                a.version,
+                a.domain,
+                b.domain
+            );
+        }
+    }
+    out.dedup_by_key(|m| m.version);
     out
+}
+
+#[must_use]
+pub fn migration_domains() -> Vec<(i64, &'static str)> {
+    discover_migrations()
+        .iter()
+        .map(|m| (m.version, m.domain))
+        .collect()
 }
 
 fn discover_migrations() -> &'static [Migration] {
@@ -864,8 +917,18 @@ fn execute_atomically(
     }
 }
 
+fn domain_baselines() -> Vec<&'static DomainMigrations> {
+    let mut sets: Vec<&DomainMigrations> =
+        inventory::iter::<DomainMigrations>.into_iter().collect();
+    sets.sort_by_key(|set| (set.domain != "db", set.domain));
+    sets
+}
+
 fn apply_schema(conn: &Connection) -> Result<()> {
-    conn.execute_batch(include_str!("schema_baseline.sql"))?;
+    for set in domain_baselines() {
+        conn.execute_batch(set.baseline)
+            .with_context(|| format!("apply the `{}` schema baseline", set.domain))?;
+    }
     schema_fragments::apply_fragments(conn)?;
     #[cfg(test)]
     conn.execute_batch(

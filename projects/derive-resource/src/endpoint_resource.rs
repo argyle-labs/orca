@@ -163,7 +163,7 @@ impl Parse for EndpointResource {
     }
 }
 
-fn pascal(s: &str) -> String {
+pub(crate) fn pascal(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut cap = true;
     for c in s.chars() {

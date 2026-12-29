@@ -17,6 +17,8 @@ use derive_support::parse_path;
 mod endpoint_resource;
 #[cfg(not(test))]
 mod endpoint_resource_attr;
+#[cfg(not(test))]
+mod entity;
 
 #[cfg(not(test))]
 #[proc_macro_attribute]
@@ -27,6 +29,24 @@ pub fn endpoint_resource(attr: TokenStream, item: TokenStream) -> TokenStream {
         Ok(ts) => ts.into(),
         Err(e) => e.to_compile_error().into(),
     }
+}
+
+#[cfg(not(test))]
+#[proc_macro_derive(FromRow, attributes(entity))]
+pub fn derive_from_row(item: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(item as DeriveInput);
+    entity::expand_from_row(&input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+#[cfg(not(test))]
+#[proc_macro_derive(Entity, attributes(entity, has_many, belongs_to))]
+pub fn derive_entity(item: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(item as DeriveInput);
+    entity::expand_entity(&input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
 }
 
 #[cfg(not(test))]
@@ -166,21 +186,46 @@ fn parse_replicate_attr(attrs: &[syn::Attribute]) -> syn::Result<ReplicateAttr> 
 }
 
 #[cfg(not(test))]
-fn named_fields(input: &DeriveInput) -> syn::Result<&Punctuated<Field, Token![,]>> {
+fn named_fields<'a>(
+    input: &'a DeriveInput,
+    derive: &str,
+) -> syn::Result<&'a Punctuated<Field, Token![,]>> {
     let ty = &input.ident;
     match &input.data {
         Data::Struct(s) => match &s.fields {
             Fields::Named(n) => Ok(&n.named),
             Fields::Unnamed(_) | Fields::Unit => Err(syn::Error::new_spanned(
                 ty,
-                "#[derive(Replicated)] requires a struct with named fields",
+                format!("#[derive({derive})] requires a struct with named fields"),
             )),
         },
         Data::Enum(_) | Data::Union(_) => Err(syn::Error::new_spanned(
             ty,
-            "#[derive(Replicated)] can only be applied to structs",
+            format!("#[derive({derive})] can only be applied to structs"),
         )),
     }
+}
+
+#[cfg(not(test))]
+fn insert_sql(table: &str, columns: &[String]) -> String {
+    let placeholders = (1..=columns.len())
+        .map(|i| format!("?{i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "INSERT INTO {table} ({}) VALUES ({placeholders})",
+        columns.join(", ")
+    )
+}
+
+#[cfg(not(test))]
+fn assignments(columns: &[String], skip: &[&String]) -> String {
+    columns
+        .iter()
+        .filter(|f| !skip.contains(f))
+        .map(|f| format!("{f} = excluded.{f}"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 #[cfg(not(test))]
@@ -240,7 +285,7 @@ impl<'a> ReplicationAttr<'a> {
     fn new(input: &'a DeriveInput) -> syn::Result<Self> {
         let mut cfg = parse_replicate_attr(&input.attrs)?;
         let ty = &input.ident;
-        let named = named_fields(input)?;
+        let named = named_fields(input, "Replicated")?;
         let field_idents: Vec<&Ident> = named.iter().filter_map(|f| f.ident.as_ref()).collect();
         let field_names: Vec<String> = field_idents.iter().map(ToString::to_string).collect();
         validate_replicate_fields(&cfg, &field_names, ty)?;
@@ -259,12 +304,7 @@ impl<'a> ReplicationAttr<'a> {
     }
 
     fn assignments_except(&self, skip: &[&String]) -> String {
-        self.field_names
-            .iter()
-            .filter(|f| !skip.contains(f))
-            .map(|f| format!("{f} = excluded.{f}"))
-            .collect::<Vec<_>>()
-            .join(", ")
+        assignments(&self.field_names, skip)
     }
 
     fn select_sql(&self) -> String {
@@ -278,11 +318,6 @@ impl<'a> ReplicationAttr<'a> {
     fn insert_sql(&self) -> String {
         let cfg = &self.cfg;
         let pk = &cfg.pk;
-        let columns_csv = self.field_names.join(", ");
-        let placeholders = (1..=self.field_idents.len())
-            .map(|i| format!("?{i}"))
-            .collect::<Vec<_>>()
-            .join(", ");
         let update_set = self.assignments_except(&[pk]);
         let conflict_clause = match &cfg.unique {
             None if cfg.immutable => format!("ON CONFLICT({pk}) DO NOTHING"),
@@ -296,8 +331,8 @@ impl<'a> ReplicationAttr<'a> {
             }
         };
         format!(
-            "INSERT INTO {} ({columns_csv}) VALUES ({placeholders}) {conflict_clause}",
-            cfg.table
+            "{} {conflict_clause}",
+            insert_sql(&cfg.table, &self.field_names)
         )
     }
 
