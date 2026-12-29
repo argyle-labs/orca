@@ -23,7 +23,11 @@ async fn main() -> anyhow::Result<()> {
     let addr = next()?;
     let dir = PathBuf::from(next()?);
     let pki_dir = PathBuf::from(next()?);
-    let expected = next()?.split(',').map(str::to_owned).collect::<Vec<_>>();
+    let expected = next()?
+        .split(',')
+        .filter(|system| !system.is_empty())
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
     let (every, keep) = (next()?.parse()?, next()?.parse()?);
     let initial = args.next().as_deref().map(voters).transpose()?;
     let config = NodeConfig::new(id, addr, dir)

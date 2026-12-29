@@ -27,7 +27,7 @@ Peers are identified by the mesh system id in their client certificate and match
 
 Local clients (`RaftNode::client`) and the in-process transport act as the operator and bypass these checks.
 
-Before a node has a membership, it accepts network requests only from peers whose system id is in `NodeConfig::expected_members` (set with `NodeConfig::with_expected_members`; burrow supplies it in production). An empty set refuses every network request until the local operator initializes the node. Node ids cannot be checked against systems before a membership exists, so the claimed-id check starts once the node is initialized.
+Before a node has a membership, it accepts network requests only from peers whose system id is in `NodeConfig::expected_members` (set with `NodeConfig::with_expected_members`; burrow supplies it in production). An empty set refuses every network request until the local operator initializes the node. Until then an expected member gets every access level except Operator, so it can append entries, vote, read, forward leader ops, change membership, and upload snapshots; only `Initialize` stays local. Node ids cannot be checked against systems before a membership exists, so the claimed-id check starts once the node is initialized. After initialization, an `Append`, `Vote`, or `PreVote` that claims a node id absent from the local membership is accepted only from an expected member, so a follower that has not yet replicated a new voter's promotion still accepts that voter as leader and catches up.
 
 ### Join tokens
 

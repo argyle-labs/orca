@@ -7,7 +7,7 @@ use crate::types::{Applied, MeshNode, NodeId, RequestId, StoreCommand, StoreOp, 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 
 pub struct RaftClient {
     target: ClientTarget,
@@ -99,30 +99,28 @@ impl RaftClient {
     pub async fn write(&self, op: StoreOp) -> anyhow::Result<Written> {
         let mut session = self.session.lock().await;
         if let Some(unresolved) = session.unresolved.clone() {
-            if self.submit(unresolved).await? == Applied::UnknownSession {
-                tracing::debug!(
-                    session = session.id,
-                    "[raft] unresolved write lost with its session"
-                );
-                *session = WriteSession::fresh();
-            }
+            let resolved = self.submit(unresolved.clone()).await?;
             session.unresolved = None;
+            if resolved == Applied::UnknownSession {
+                return Err(Self::lose(session, unresolved.op).into());
+            }
         }
         let command = session.next(op);
         let applied = self.submit(command.clone()).await?;
         session.unresolved = None;
         match applied {
             Applied::Written(written) => Ok(written),
-            Applied::UnknownSession => {
-                let lost = WriteOutcomeUnknown {
-                    op: command.op,
-                    session: session.id,
-                };
-                *session = WriteSession::fresh();
-                drop(session);
-                Err(lost.into())
-            }
+            Applied::UnknownSession => Err(Self::lose(session, command.op).into()),
         }
+    }
+
+    fn lose(mut session: MutexGuard<'_, WriteSession>, op: StoreOp) -> WriteOutcomeUnknown {
+        let lost = WriteOutcomeUnknown {
+            op,
+            session: session.id,
+        };
+        *session = WriteSession::fresh();
+        lost
     }
 
     async fn submit(&self, command: StoreCommand) -> anyhow::Result<Applied> {

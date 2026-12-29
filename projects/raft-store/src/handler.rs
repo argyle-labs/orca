@@ -127,7 +127,10 @@ impl RaftHandler {
             match access {
                 PeerAccess::Anyone => true,
                 PeerAccess::Participant => membership.nodes().any(|(id, _)| is(id)),
-                PeerAccess::Voter => membership.voter_ids().any(|id| is(&id)),
+                PeerAccess::Voter => membership.voter_ids().any(|id| is_voter(&id)),
+                PeerAccess::VoterClaiming(claimed) if membership.get_node(&claimed).is_none() => {
+                    self.expected_members.contains(system)
+                }
                 PeerAccess::VoterClaiming(claimed) => is_voter(&claimed),
                 PeerAccess::Leader => watched.current_leader.as_ref().is_some_and(is),
                 PeerAccess::Operator => false,

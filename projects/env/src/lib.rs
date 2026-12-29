@@ -189,6 +189,7 @@ declare! {
     nextest: Present = "NEXTEST" => false;
     nextest_run_id: Present = "NEXTEST_RUN_ID" => false;
     nextest_bin_exe_orca: Path = "NEXTEST_BIN_EXE_orca";
+    nextest_bin_exe_raft_node: Path = "NEXTEST_BIN_EXE_raft-node";
     jellyfin_cdylib: Path = "JELLYFIN_CDYLIB";
     orca_home: Path = "ORCA_HOME";
     config: Path = "ORCA_CONFIG";

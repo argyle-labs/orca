@@ -4709,6 +4709,7 @@ dependencies = [
  "anyhow",
  "futures-util",
  "openraft",
+ "orca-contract",
  "orca-derive",
  "orca-pki",
  "orca-utils",

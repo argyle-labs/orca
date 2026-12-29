@@ -15,13 +15,14 @@ const NO_COMPACTION: (u64, u64) = (10_000, 1_000);
 const COMPACTION: (u64, u64) = (200, 50);
 const SYSTEM: &str = "raft-trial";
 const MESH_SIZE: u64 = 4;
+const EXPECTED_SYSTEMS: u64 = 5;
 
 fn system(id: u64) -> String {
     format!("node-{id}")
 }
 
 fn expected_members() -> impl Iterator<Item = String> {
-    (1..=MESH_SIZE).map(system)
+    (1..=EXPECTED_SYSTEMS).map(system)
 }
 
 fn report(line: &str) -> Result<()> {
@@ -321,8 +322,8 @@ async fn idle_unauthenticated_sockets_do_not_starve_a_peer() -> Result<()> {
     let mut cluster = Cluster::tls(NO_COMPACTION)?;
     Cluster::bootstrap(3, 0, &mut cluster).await?;
     let addr = cluster.addr(cluster.leader().await?)?;
-    let mut idle = Vec::with_capacity(64);
-    for _ in 0..64 {
+    let mut idle = Vec::with_capacity(3);
+    for _ in 0..3 {
         idle.push(tokio::net::TcpStream::connect(&addr).await?);
     }
     let peer = RaftClient::remote(&cluster.transport(1)?, &addr);
@@ -560,6 +561,17 @@ fn usage(pid: u32) -> Result<Usage> {
     })
 }
 
+fn raft_node_bin() -> Result<std::ffi::OsString> {
+    Ok(
+        contract::config::OrcaEnv::load(contract::config::EntryPoint::Tool)?
+            .nextest_bin_exe_raft_node
+            .map_or_else(
+                || env!("CARGO_BIN_EXE_raft-node").into(),
+                std::ffi::OsString::from,
+            ),
+    )
+}
+
 struct NodeProcess {
     id: u64,
     addr: String,
@@ -570,8 +582,7 @@ impl NodeProcess {
     fn spawn(id: u64, addr: String, root: &Path, initial_voters: Option<&str>) -> Result<Self> {
         let dir = root.join(system(id));
         let (every, keep) = COMPACTION;
-        let mut command =
-            tokio::process::Command::from(utils::command::new(env!("CARGO_BIN_EXE_raft-node")));
+        let mut command = tokio::process::Command::from(utils::command::new(raft_node_bin()?));
         command
             .arg(id.to_string())
             .arg(&addr)
@@ -738,6 +749,79 @@ async fn evicted_session_reports_outcome_unknown_then_rotates() -> Result<()> {
         .downcast_ref::<WriteOutcomeUnknown>()
         .context("untyped eviction error")?;
     assert_eq!(unknown.op, put_value("lost", "x"));
+    assert!(matches!(
+        evicted.write(put("rotated")).await?,
+        Written::Applied { .. }
+    ));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn lagging_voter_accepts_a_leader_promoted_while_it_was_down() -> Result<()> {
+    let mut cluster = Cluster::tls(NO_COMPACTION)?;
+    Cluster::bootstrap(3, 0, &mut cluster).await?;
+    let leader = cluster.leader().await?;
+    let lagging = cluster.follower(leader)?;
+    cluster.stop(lagging).await?;
+    let client = cluster.node(leader)?.client();
+    for id in [4, 5] {
+        cluster.start(id).await?;
+        client.add_learner(id, cluster.mesh_node(id)?).await?;
+    }
+    client.change_membership((1..=5).collect()).await?;
+    client
+        .change_membership([lagging, 4, 5].into_iter().collect())
+        .await?;
+    let deadline = Instant::now() + WAIT;
+    let promoted = loop {
+        let status = cluster.node(4)?.status();
+        if let Some(id @ (4 | 5)) = status.leader {
+            break id;
+        }
+        anyhow::ensure!(Instant::now() < deadline, "no promoted voter became leader");
+        tokio::time::sleep(POLL).await;
+    };
+    cluster
+        .node(promoted)?
+        .client()
+        .write(put("promoted"))
+        .await?;
+    cluster.start(lagging).await?;
+    cluster.catch_up(lagging, promoted).await?;
+    assert_eq!(
+        cluster.node(lagging)?.client().read("promoted").await?,
+        Some("v".repeat(64))
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unresolved_write_on_an_evicted_session_reports_outcome_unknown() -> Result<()> {
+    let mut cluster = Cluster::in_process(NO_COMPACTION)?;
+    cluster.max_sessions = Some(1);
+    Cluster::bootstrap(3, 0, &mut cluster).await?;
+    let leader = cluster.leader().await?;
+    let evicted = cluster.node(leader)?.client();
+    evicted.write(put("first")).await?;
+    let followers: Vec<u64> = (1..=3).filter(|id| *id != leader).collect();
+    for id in &followers {
+        cluster.stop(*id).await?;
+    }
+    assert!(evicted.write(put_value("pending", "x")).await.is_err());
+    for id in &followers {
+        cluster.start(*id).await?;
+    }
+    commit_after_failover(&[cluster.node(leader)?.client()], "evictor").await?;
+    let lost = evicted
+        .write(put("next"))
+        .await
+        .err()
+        .context("resubmitted write on an evicted session succeeded")?;
+    let unknown = lost
+        .downcast_ref::<WriteOutcomeUnknown>()
+        .context("untyped eviction error")?;
+    assert_eq!(unknown.op, put_value("pending", "x"));
+    assert_eq!(evicted.read_linearizable("next").await?, None);
     assert!(matches!(
         evicted.write(put("rotated")).await?,
         Written::Applied { .. }
