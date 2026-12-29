@@ -8,6 +8,12 @@ use contract::config::{Config, OrcaEnv};
 use plugin_toolkit::prelude::{Context, Result, ToolCtx, bail, orca_tool};
 use plugin_toolkit::serde_json;
 
+static INSTALLED_PLUGINS_CHANGED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+pub async fn installed_plugins_changed() {
+    INSTALLED_PLUGINS_CHANGED.notified().await;
+}
+
 #[derive::orca_struct]
 pub struct CatalogEntry {
     pub name: String,
@@ -19,6 +25,8 @@ pub struct CatalogEntry {
 
 const CATALOG_TTL: std::time::Duration = std::time::Duration::from_mins(10);
 const CATALOG_NEGATIVE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+const CATALOG_EMPTY_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
+const CATALOG_ABORTED_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
 
 const CATALOG_FIRST_FILL_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -28,45 +36,102 @@ fn count_plugin_list_io() {
     PLUGIN_LIST_IO.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
-type CatalogSlot = std::sync::Mutex<Option<(std::time::Instant, Vec<CatalogEntry>)>>;
+#[derive(Debug, Clone)]
+struct DiscoverySource {
+    api_base: Arc<str>,
+    token: utils::secret::Secret<String>,
+}
 
-#[derive(Debug, Clone, Default)]
+impl DiscoverySource {
+    fn resolve(env: &OrcaEnv) -> Self {
+        let token = if system::update::source_is_github() {
+            system::update::resolve_github_token(env)
+        } else {
+            String::new()
+        };
+        Self {
+            api_base: system::update::release_host_api_base().into(),
+            token: utils::secret::Secret::new(token),
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+enum CatalogSlot {
+    #[default]
+    Cold,
+    Filling(Vec<CatalogEntry>),
+    Filled {
+        expires: std::time::Instant,
+        entries: Vec<CatalogEntry>,
+    },
+}
+
+#[derive(Debug, Clone)]
 pub struct PluginCatalog {
-    slot: Arc<CatalogSlot>,
+    slot: Arc<std::sync::Mutex<CatalogSlot>>,
+    filled: Arc<tokio::sync::watch::Sender<()>>,
     first_fill: Arc<tokio::sync::Mutex<()>>,
-    discovery_api_base: Option<Arc<str>>,
+    source: DiscoverySource,
 }
 
 enum CatalogState {
     Fresh(Vec<CatalogEntry>),
     Stale(Vec<CatalogEntry>),
+    Filling(Vec<CatalogEntry>),
     Cold,
 }
 
+#[derive(Clone, Copy)]
+enum FillNeed {
+    AnyKnownCatalog,
+    Discovered,
+}
+
+fn is_fresh(expires: std::time::Instant) -> bool {
+    std::time::Instant::now() < expires
+}
+
 impl PluginCatalog {
-    fn process() -> Self {
+    #[must_use]
+    pub fn new(env: &OrcaEnv) -> Self {
+        Self::with_discovery_source(DiscoverySource::resolve(env))
+    }
+
+    fn with_discovery_source(source: DiscoverySource) -> Self {
+        Self {
+            slot: Arc::default(),
+            filled: Arc::new(tokio::sync::watch::Sender::new(())),
+            first_fill: Arc::default(),
+            source,
+        }
+    }
+
+    fn process(env: &OrcaEnv) -> Self {
         static PROCESS: std::sync::OnceLock<PluginCatalog> = std::sync::OnceLock::new();
-        PROCESS.get_or_init(Self::default).clone()
+        PROCESS.get_or_init(|| Self::new(env)).clone()
     }
 
     #[must_use]
     pub fn for_ctx(ctx: &ToolCtx) -> Self {
-        ctx.service::<Self>().unwrap_or_else(|_| Self::process())
+        ctx.service::<Self>()
+            .unwrap_or_else(|_| Self::process(&ctx.config.env))
     }
 
-    fn slot(&self) -> std::sync::MutexGuard<'_, Option<(std::time::Instant, Vec<CatalogEntry>)>> {
+    fn slot(&self) -> std::sync::MutexGuard<'_, CatalogSlot> {
         self.slot
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn cached_or_stale(&self) -> CatalogState {
-        match self.slot().as_ref() {
-            Some((expires, cached)) if std::time::Instant::now() < *expires => {
-                CatalogState::Fresh(cached.clone())
+        match &*self.slot() {
+            CatalogSlot::Filled { expires, entries } if is_fresh(*expires) => {
+                CatalogState::Fresh(entries.clone())
             }
-            Some((_, cached)) => CatalogState::Stale(cached.clone()),
-            None => CatalogState::Cold,
+            CatalogSlot::Filled { entries, .. } => CatalogState::Stale(entries.clone()),
+            CatalogSlot::Filling(previous) => CatalogState::Filling(previous.clone()),
+            CatalogSlot::Cold => CatalogState::Cold,
         }
     }
 }
@@ -122,18 +187,13 @@ async fn discover_into(
     config: &Config,
 ) -> Vec<CatalogEntry> {
     count_plugin_list_io();
-    let discovered = match &catalog.discovery_api_base {
-        Some(base) => {
-            crate::plugin_discovery::discover_from(
-                base,
-                "",
-                system::update::build_target(),
-                &previous,
-            )
-            .await
-        }
-        None => crate::plugin_discovery::discover(&previous, &config.env).await,
-    };
+    let discovered = crate::plugin_discovery::discover_from(
+        &catalog.source.api_base,
+        catalog.source.token.expose_secret(),
+        system::update::build_target(),
+        &previous,
+    )
+    .await;
     let (resolved, ttl) = match discovered {
         Ok(d) if !d.entries.is_empty() => {
             if d.complete {
@@ -150,18 +210,31 @@ async fn discover_into(
             (previous, CATALOG_NEGATIVE_TTL)
         }
     };
-    *catalog.slot() = Some((std::time::Instant::now() + ttl, resolved.clone()));
+    let ttl = if resolved.is_empty() {
+        CATALOG_EMPTY_RETRY
+    } else {
+        ttl
+    };
+    *catalog.slot() = CatalogSlot::Filled {
+        expires: std::time::Instant::now() + ttl,
+        entries: resolved.clone(),
+    };
+    catalog.filled.send_replace(());
     resolved
 }
 
 async fn catalog_resolved(ctx: &ToolCtx) -> Vec<CatalogEntry> {
     let catalog = PluginCatalog::for_ctx(ctx);
-    let previous = match catalog.cached_or_stale() {
-        CatalogState::Fresh(cached) => return cached,
-        CatalogState::Stale(previous) => previous,
-        CatalogState::Cold => load_disk_catalog_off_thread(&ctx.config).await,
-    };
-    discover_into(&catalog, previous, &ctx.config).await
+    match catalog.cached_or_stale() {
+        CatalogState::Fresh(cached) => cached,
+        CatalogState::Stale(previous) => discover_into(&catalog, previous, &ctx.config).await,
+        CatalogState::Filling(_) | CatalogState::Cold => tokio::time::timeout(
+            CATALOG_FIRST_FILL_BUDGET,
+            first_catalog_fill(&catalog, &ctx.config, FillNeed::Discovered),
+        )
+        .await
+        .unwrap_or_default(),
+    }
 }
 
 async fn catalog_current(ctx: &ToolCtx) -> Vec<CatalogEntry> {
@@ -172,26 +245,45 @@ async fn catalog_current(ctx: &ToolCtx) -> Vec<CatalogEntry> {
             discover_in_background(&catalog, previous.clone(), &ctx.config);
             return previous;
         }
-        CatalogState::Cold => {}
+        CatalogState::Filling(previous) if !previous.is_empty() => return previous,
+        CatalogState::Filling(_) | CatalogState::Cold => {}
     }
     tokio::time::timeout(
         CATALOG_FIRST_FILL_BUDGET,
-        first_catalog_fill(&catalog, &ctx.config),
+        first_catalog_fill(&catalog, &ctx.config, FillNeed::AnyKnownCatalog),
     )
     .await
     .unwrap_or_default()
 }
 
-async fn first_catalog_fill(catalog: &PluginCatalog, config: &Arc<Config>) -> Vec<CatalogEntry> {
-    let _filling = catalog.first_fill.lock().await;
-    match catalog.cached_or_stale() {
-        CatalogState::Fresh(cached) | CatalogState::Stale(cached) => return cached,
-        CatalogState::Cold => {}
+async fn first_catalog_fill(
+    catalog: &PluginCatalog,
+    config: &Arc<Config>,
+    need: FillNeed,
+) -> Vec<CatalogEntry> {
+    let mut filled = catalog.filled.subscribe();
+    {
+        let _starting = catalog.first_fill.lock().await;
+        if matches!(catalog.cached_or_stale(), CatalogState::Cold) {
+            let previous = load_disk_catalog_off_thread(config).await;
+            discover_in_background(catalog, previous, config);
+        }
     }
-    let previous = load_disk_catalog_off_thread(config).await;
-    match discover_in_background(catalog, previous.clone(), config) {
-        Some(discovery) if previous.is_empty() => discovery.await.unwrap_or_default(),
-        _ => previous,
+    loop {
+        match (catalog.cached_or_stale(), need) {
+            (CatalogState::Fresh(cached) | CatalogState::Stale(cached), _) => return cached,
+            (CatalogState::Filling(previous), FillNeed::AnyKnownCatalog)
+                if !previous.is_empty() =>
+            {
+                return previous;
+            }
+            (CatalogState::Filling(_), _) => {
+                if filled.changed().await.is_err() {
+                    return Vec::new();
+                }
+            }
+            (CatalogState::Cold, _) => return Vec::new(),
+        }
     }
 }
 
@@ -199,25 +291,56 @@ fn discover_in_background(
     catalog: &PluginCatalog,
     previous: Vec<CatalogEntry>,
     config: &Arc<Config>,
-) -> Option<tokio::task::JoinHandle<Vec<CatalogEntry>>> {
+) {
+    let task_catalog = catalog.clone();
+    let task_previous = previous.clone();
+    let config = Arc::clone(config);
+    fill_in_background(catalog, previous, async move {
+        discover_into(&task_catalog, task_previous, &config).await;
+    });
+}
+
+struct FillGuard {
+    catalog: PluginCatalog,
+    previous: Vec<CatalogEntry>,
+}
+
+impl Drop for FillGuard {
+    fn drop(&mut self) {
+        let mut slot = self.catalog.slot();
+        if matches!(*slot, CatalogSlot::Filling(_)) {
+            *slot = CatalogSlot::Filled {
+                expires: std::time::Instant::now() + CATALOG_ABORTED_RETRY,
+                entries: std::mem::take(&mut self.previous),
+            };
+            drop(slot);
+            self.catalog.filled.send_replace(());
+        }
+    }
+}
+
+fn fill_in_background(
+    catalog: &PluginCatalog,
+    previous: Vec<CatalogEntry>,
+    fill: impl Future<Output = ()> + Send + 'static,
+) {
     {
         let mut slot = catalog.slot();
-        if slot
-            .as_ref()
-            .is_some_and(|(expires, _)| std::time::Instant::now() < *expires)
-        {
-            return None;
+        match &*slot {
+            CatalogSlot::Filling(_) => return,
+            CatalogSlot::Filled { expires, .. } if is_fresh(*expires) => return,
+            CatalogSlot::Filled { .. } | CatalogSlot::Cold => {}
         }
-        *slot = Some((
-            std::time::Instant::now() + CATALOG_NEGATIVE_TTL,
-            previous.clone(),
-        ));
+        *slot = CatalogSlot::Filling(previous.clone());
     }
-    let catalog = catalog.clone();
-    let config = Arc::clone(config);
-    Some(tokio::spawn(async move {
-        discover_into(&catalog, previous, &config).await
-    }))
+    let guard = FillGuard {
+        catalog: catalog.clone(),
+        previous,
+    };
+    tokio::spawn(async move {
+        let _guard = guard;
+        fill.await;
+    });
 }
 
 async fn load_disk_catalog_off_thread(config: &Config) -> Vec<CatalogEntry> {
@@ -238,7 +361,7 @@ pub fn warm_plugin_list(config: &Config) {
     tokio::spawn(async move {
         rescan_installed_off_thread(install_dir_in(&config.app_dir)).await;
         let previous = load_disk_catalog_off_thread(&config).await;
-        discover_in_background(&PluginCatalog::process(), previous, &config);
+        discover_in_background(&PluginCatalog::process(&config.env), previous, &config);
     });
 }
 
@@ -1468,6 +1591,7 @@ async fn plugin_install(args: PluginInstallArgs, ctx: &ToolCtx) -> Result<Plugin
             "sideloaded plugin (handshake passed, registered live)"
         );
         rescan_installed_off_thread(dir).await;
+        INSTALLED_PLUGINS_CHANGED.notify_one();
 
         Ok(PluginInstallOutput {
             software: report.software,
@@ -1532,13 +1656,20 @@ pub async fn install_from_catalog(
     let origin = InstallOrigin::of(ctx);
     tracing::info!(plugin = %request.name, version = ?request.version, %origin, "plugin install requested");
     let installed = install_catalog_artifact(request, &origin, ctx).await;
-    match &installed {
-        Ok(_) => rescan_installed_off_thread(install_dir_in(&ctx.config.app_dir)).await,
+    if installed.is_ok() {
+        rescan_installed_off_thread(install_dir_in(&ctx.config.app_dir)).await;
+    }
+    announce_install(&installed, request.name, &origin);
+    installed
+}
+
+fn announce_install(installed: &Result<PluginInstallOutput>, name: &str, origin: &InstallOrigin) {
+    match installed {
+        Ok(_) => INSTALLED_PLUGINS_CHANGED.notify_one(),
         Err(e) => {
-            tracing::warn!(plugin = %request.name, %origin, error = %format!("{e:#}"), "plugin install failed");
+            tracing::warn!(plugin = %name, %origin, error = %format!("{e:#}"), "plugin install failed");
         }
     }
-    installed
 }
 
 fn reserve_reinstall(
@@ -2324,6 +2455,7 @@ fn plugin_uninstall(args: PluginUninstallArgs, ctx: &ToolCtx) -> Result<PluginUn
 
     rescan_installed(&install_dir_in(&ctx.config.app_dir));
     tracing::info!(plugin = %software, removed_from_disk, unloaded, ?revoked_grants, ?dropped_tables, "uninstalled plugin");
+    INSTALLED_PLUGINS_CHANGED.notify_one();
 
     Ok(PluginUninstallOutput {
         software: software.to_owned(),
@@ -3089,11 +3221,29 @@ mod tests {
         assert!(rows[0].catalog.is_none());
     }
 
+    fn test_source(base: &str) -> DiscoverySource {
+        DiscoverySource {
+            api_base: base.into(),
+            token: utils::secret::Secret::new(String::new()),
+        }
+    }
+
+    #[test]
+    fn discovery_source_debug_redacts_token() {
+        let source = DiscoverySource {
+            api_base: "http://127.0.0.1:9".into(),
+            token: utils::secret::Secret::new("ghp_supersecret".to_owned()),
+        };
+        assert!(!format!("{source:?}").contains("ghp_supersecret"));
+    }
+
     fn guard_ctx(tmp: &tempfile::TempDir) -> ToolCtx {
         let mut ctx = ToolCtx::new(Arc::new(
             Config::under(tmp.path()).with_db_path(tmp.path().join("orca.db")),
         ));
-        ctx.register_service(PluginCatalog::default());
+        ctx.register_service(PluginCatalog::with_discovery_source(test_source(
+            "http://127.0.0.1:9",
+        )));
         ctx
     }
 
@@ -3298,6 +3448,51 @@ mod tests {
         assert!(out.removed_from_disk);
         assert!(!out.unloaded);
         assert!(!path.exists(), "artifact should be deleted from disk");
+        assert_wakes_the_update_checker().await;
+    }
+
+    async fn assert_wakes_the_update_checker() {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            installed_plugins_changed(),
+        )
+        .await
+        .expect("the update checker should be woken");
+    }
+
+    #[tokio::test]
+    async fn a_successful_catalog_install_wakes_the_update_checker() {
+        let installed = Ok(PluginInstallOutput {
+            software: "baseline".to_owned(),
+            version: "0.1.0".to_owned(),
+            tools: Vec::new(),
+            installed_path: String::new(),
+            loaded_live: true,
+            signed: true,
+        });
+        announce_install(
+            &installed,
+            "baseline",
+            &InstallOrigin::Scheduler("system.maintenance.baseline_plugin"),
+        );
+        assert_wakes_the_update_checker().await;
+    }
+
+    #[tokio::test]
+    async fn a_failed_catalog_install_does_not_wake_the_update_checker() {
+        announce_install(
+            &Err(anyhow::anyhow!("fetch failed")),
+            "baseline",
+            &InstallOrigin::Scheduler("system.maintenance.baseline_plugin"),
+        );
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(50),
+                installed_plugins_changed(),
+            )
+            .await
+            .is_err()
+        );
     }
 
     #[tokio::test]
@@ -3746,8 +3941,10 @@ mod tests {
     }
 
     fn seed_catalog(ctx: &ToolCtx, entries: Vec<CatalogEntry>) {
-        *PluginCatalog::for_ctx(ctx).slot() =
-            Some((std::time::Instant::now() + CATALOG_TTL, entries));
+        *PluginCatalog::for_ctx(ctx).slot() = CatalogSlot::Filled {
+            expires: std::time::Instant::now() + CATALOG_TTL,
+            entries,
+        };
     }
 
     #[tokio::test]
@@ -4362,8 +4559,7 @@ mod tests {
         assert_eq!(catalog[0].name, "jellyfin");
     }
 
-    #[tokio::test]
-    async fn concurrent_cold_callers_on_a_fresh_install_all_get_the_discovered_catalog() {
+    async fn slow_discovery_ctx() -> (wiremock::MockServer, tempfile::TempDir, Arc<ToolCtx>) {
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
         let server = MockServer::start().await;
@@ -4389,22 +4585,87 @@ mod tests {
             .await;
         let tmp = tempfile::tempdir().unwrap();
         let mut ctx = guard_ctx(&tmp);
-        ctx.register_service(PluginCatalog {
-            discovery_api_base: Some(server.uri().into()),
-            ..PluginCatalog::default()
-        });
-        let ctx = Arc::new(ctx);
-        let callers: Vec<_> = (0..4)
-            .map(|_| {
-                let ctx = Arc::clone(&ctx);
-                tokio::spawn(async move { catalog_current(&ctx).await })
-            })
-            .collect();
+        ctx.register_service(PluginCatalog::with_discovery_source(test_source(
+            &server.uri(),
+        )));
+        (server, tmp, Arc::new(ctx))
+    }
+
+    fn spawn_catalog_current(ctx: &Arc<ToolCtx>) -> tokio::task::JoinHandle<Vec<CatalogEntry>> {
+        let ctx = Arc::clone(ctx);
+        tokio::spawn(async move { catalog_current(&ctx).await })
+    }
+
+    async fn assert_discovered(callers: Vec<tokio::task::JoinHandle<Vec<CatalogEntry>>>) {
         for caller in callers {
             let catalog = caller.await.unwrap();
             assert_eq!(catalog.len(), 1);
             assert_eq!(catalog[0].name, "nut");
         }
+    }
+
+    #[tokio::test]
+    async fn concurrent_cold_callers_on_a_fresh_install_all_get_the_discovered_catalog() {
+        let (_server, _tmp, ctx) = slow_discovery_ctx().await;
+        assert_discovered((0..4).map(|_| spawn_catalog_current(&ctx)).collect()).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_caller_arriving_mid_fill_waits_for_the_discovered_catalog() {
+        let (_server, _tmp, ctx) = slow_discovery_ctx().await;
+        let catalog = PluginCatalog::for_ctx(&ctx);
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let opened = Arc::clone(&gate);
+        let task_catalog = catalog.clone();
+        let config = Arc::clone(&ctx.config);
+        fill_in_background(&catalog, Vec::new(), async move {
+            opened.notified().await;
+            discover_into(&task_catalog, Vec::new(), &config).await;
+        });
+        let mut callers: Vec<_> = (0..4).map(|_| spawn_catalog_current(&ctx)).collect();
+        callers.push(spawn_catalog_current(&ctx));
+        assert!(matches!(
+            catalog.cached_or_stale(),
+            CatalogState::Filling(_)
+        ));
+        gate.notify_one();
+        assert_discovered(callers).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_panicking_discovery_releases_waiters_and_retries() {
+        let (_server, _tmp, ctx) = slow_discovery_ctx().await;
+        let catalog = PluginCatalog::for_ctx(&ctx);
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let opened = Arc::clone(&gate);
+        fill_in_background(&catalog, Vec::new(), async move {
+            opened.notified().await;
+            panic!("discovery panicked");
+        });
+        let current = spawn_catalog_current(&ctx);
+        let resolve_ctx = Arc::clone(&ctx);
+        let resolved = tokio::spawn(async move { catalog_resolved(&resolve_ctx).await });
+        let started = std::time::Instant::now();
+        gate.notify_one();
+        assert!(current.await.unwrap().is_empty());
+        assert!(resolved.await.unwrap().is_empty());
+        assert!(started.elapsed() < CATALOG_FIRST_FILL_BUDGET);
+        tokio::time::sleep(CATALOG_ABORTED_RETRY * 2).await;
+        let retried = catalog_resolved(&ctx).await;
+        assert_eq!(retried.len(), 1);
+        assert_eq!(retried[0].name, "nut");
+    }
+
+    #[tokio::test]
+    async fn concurrent_cold_resolves_share_one_discovery() {
+        let (_server, _tmp, ctx) = slow_discovery_ctx().await;
+        let resolves: Vec<_> = (0..4)
+            .map(|_| {
+                let ctx = Arc::clone(&ctx);
+                tokio::spawn(async move { catalog_resolved(&ctx).await })
+            })
+            .collect();
+        assert_discovered(resolves).await;
     }
 
     fn spawn_db_writer(

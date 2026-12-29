@@ -7,7 +7,6 @@ pub mod mode;
 pub mod root_scan;
 pub mod search_roots;
 pub mod searxng;
-pub mod subscribe_tui;
 pub mod sweep;
 pub mod web_search;
 

@@ -74,8 +74,6 @@ zeroize = "1"
 ed25519-dalek = { version = "3", features = ["pkcs8", "pem"] }
 
 rustyline = "18"
-ratatui = { version = "0.30", default-features = false, features = ["crossterm", "all-widgets", "layout-cache", "macros"] }
-crossterm = { version = "0.29", features = ["event-stream"] }
 
 clap = { version = "4", default-features = false, features = ["derive", "std"] }
 inventory = "0.3"
@@ -149,7 +147,6 @@ tower-http = { version = "0.6", features = ["cors"] }
 typst = "0.14"
 typst-assets = { version = "0.14", features = ["fonts"] }
 typst-pdf = "0.14"
-unicode-width = "0.2"
 utoipa-axum = "0.2"
 wiremock = "0.6"
 x509-cert = { version = "0.3", default-features = false, features = ["std"] }

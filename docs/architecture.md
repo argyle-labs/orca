@@ -86,7 +86,7 @@ projects/
   storage/         generic storage adapter trait + registry
   system/          system base: host identity, system id/info, release + self-update, periodic jobs, policy scope, capability, fleet types (orca-system)
   system-lifecycle/  install, daemon, scheduler, cron, packages, lxc exec, config tools, the system.* tools and the fleet update fan-out (orca-system-lifecycle)
-  system-ops/      logs + log TUI, notifications, telemetry, security, certs, dns/disk/config/capacity diagnostics (orca-system-ops)
+  system-ops/      logs, notifications, telemetry, security, certs, dns/disk/config/capacity diagnostics (orca-system-ops)
   system-plugins/  plugin manager, fetch, discovery, apply, signature checks, release targets (orca-system-plugins)
   system-services/ service endpoints/instances/tools and the container reconciler (orca-system-services)
   system-storage/  quotas, mounts, shares, autofs, replication, source election, CI runner (orca-system-storage)
