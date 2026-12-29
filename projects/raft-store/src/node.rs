@@ -7,7 +7,7 @@ use crate::state_machine::StateMachine;
 use crate::transport::{RaftTransport, Serving};
 use crate::types::{NodeId, Raft};
 use openraft::{Config, SnapshotPolicy};
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,7 +21,7 @@ pub struct NodeConfig {
     pub keep_logs: u64,
     pub max_sessions: u32,
     pub max_snapshot_bytes: u64,
-    pub expected_members: BTreeSet<String>,
+    pub expected_members: BTreeMap<NodeId, String>,
 }
 
 impl NodeConfig {
@@ -35,7 +35,7 @@ impl NodeConfig {
             keep_logs: 1_000,
             max_sessions: 4_096,
             max_snapshot_bytes: 1 << 30,
-            expected_members: BTreeSet::new(),
+            expected_members: BTreeMap::new(),
         }
     }
 
@@ -54,8 +54,11 @@ impl NodeConfig {
     }
 
     #[must_use]
-    pub fn with_expected_members(mut self, systems: impl IntoIterator<Item = String>) -> Self {
-        self.expected_members = systems.into_iter().collect();
+    pub fn with_expected_members(
+        mut self,
+        members: impl IntoIterator<Item = (NodeId, String)>,
+    ) -> Self {
+        self.expected_members = members.into_iter().collect();
         self
     }
 
@@ -77,6 +80,7 @@ impl NodeConfig {
 pub struct RaftNode {
     handler: Arc<RaftHandler>,
     serving: Serving,
+    addr: String,
 }
 
 impl RaftNode {
@@ -94,8 +98,17 @@ impl RaftNode {
         )
         .await?;
         let handler = Arc::new(RaftHandler::new(raft, state, transport.clone(), &config));
-        let serving = transport.serve(&config.addr, Arc::clone(&handler)).await?;
-        Ok(Self { handler, serving })
+        let (serving, addr) = transport.serve(&config.addr, Arc::clone(&handler)).await?;
+        Ok(Self {
+            handler,
+            serving,
+            addr,
+        })
+    }
+
+    #[must_use]
+    pub fn addr(&self) -> &str {
+        &self.addr
     }
 
     #[must_use]
@@ -142,11 +155,11 @@ impl RaftNode {
 mod tests {
     use super::*;
     use crate::handler::Caller;
-    use crate::protocol::{RaftRequest, done};
+    use crate::protocol::{RaftRequest, RaftResponse, done};
+    use crate::tls_transport::RaftTls;
     use crate::transport::InProcessRouter;
     use crate::types::{MeshNode, Vote};
     use openraft::raft::{AppendEntriesRequest, VoteRequest};
-    use std::collections::BTreeMap;
 
     fn system(id: NodeId) -> String {
         format!("node-{id}")
@@ -162,7 +175,7 @@ mod tests {
         id: NodeId,
     ) -> anyhow::Result<RaftNode> {
         let config = NodeConfig::new(id, system(id), root.join(system(id)))
-            .with_expected_members((1..=2).map(system));
+            .with_expected_members((1..=2).map(|id| (id, system(id))));
         RaftNode::start(config, RaftTransport::InProcess(router.clone())).await
     }
 
@@ -262,6 +275,57 @@ mod tests {
                 .await
                 .contains("lacks Operator access")
         );
+        node.shutdown().await
+    }
+
+    async fn refuse_absent_claims_over_tls(
+        tls: &RaftTls,
+        addr: &str,
+        term: u64,
+    ) -> anyhow::Result<()> {
+        let mut peer = tls.connect(addr);
+        let absent = 9;
+        let vote = VoteRequest {
+            vote: Vote::new(term, absent),
+            last_log_id: None,
+            leadership_transfer_from: None,
+        };
+        let append = AppendEntriesRequest {
+            vote: Vote::new_committed(term, absent),
+            prev_log_id: None,
+            entries: Vec::new(),
+            leader_commit: None,
+        };
+        for request in [RaftRequest::Vote(vote), RaftRequest::Append(append)] {
+            let RaftResponse::Failed(refused) = peer.call(request).await? else {
+                anyhow::bail!("absent id claimed by an expected non-voter was accepted");
+            };
+            assert!(refused.contains("lacks VoterClaiming(9)"));
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn expected_non_voter_cannot_claim_another_absent_id_over_tls() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let non_voter = "raft-unit";
+        pki::init_mesh_ca(root.path(), non_voter)?;
+        let tls = RaftTls::from_mesh_pki(root.path())?;
+        let addr = std::net::TcpListener::bind("127.0.0.1:0")?
+            .local_addr()?
+            .to_string();
+        let config = NodeConfig::new(1, addr.clone(), root.path().join(system(1)))
+            .with_expected_members([(1, system(1)), (2, non_voter.to_owned())]);
+        let node = RaftNode::start(config, RaftTransport::Tls(tls.clone())).await?;
+        refuse_absent_claims_over_tls(&tls, &addr, 1).await?;
+        node.client()
+            .initialize(BTreeMap::from([(
+                1,
+                MeshNode::new(addr.clone(), system(1)),
+            )]))
+            .await?;
+        node.wait_for_applied(1, Duration::from_secs(10)).await?;
+        refuse_absent_claims_over_tls(&tls, &addr, node.status().term + 1).await?;
         node.shutdown().await
     }
 }

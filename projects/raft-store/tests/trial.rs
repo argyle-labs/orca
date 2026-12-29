@@ -1,13 +1,14 @@
 use anyhow::{Context, Result};
 use raft_store::{
-    InProcessRouter, MeshNode, NodeConfig, RaftClient, RaftNode, RaftTls, RaftTransport, StoreOp,
-    WriteOutcomeUnknown, Written,
+    InProcessRouter, MeshNode, NodeConfig, RaftClient, RaftNode, RaftTls, RaftTransport,
+    SessionEvicted, StoreOp, Written,
 };
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
 const WAIT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(5);
@@ -21,8 +22,8 @@ fn system(id: u64) -> String {
     format!("node-{id}")
 }
 
-fn expected_members() -> impl Iterator<Item = String> {
-    (1..=EXPECTED_SYSTEMS).map(system)
+fn expected_members() -> impl Iterator<Item = (u64, String)> {
+    (1..=EXPECTED_SYSTEMS).map(|id| (id, system(id)))
 }
 
 fn report(line: &str) -> Result<()> {
@@ -40,8 +41,8 @@ fn put_value(key: &str, value: &str) -> StoreOp {
     }
 }
 
-fn free_addr() -> Result<String> {
-    Ok(std::net::TcpListener::bind("127.0.0.1:0")?
+fn free_addr(host: &str) -> Result<String> {
+    Ok(std::net::TcpListener::bind(format!("{host}:0"))?
         .local_addr()?
         .to_string())
 }
@@ -95,6 +96,7 @@ struct Cluster {
     root: TempDir,
     compaction: (u64, u64),
     max_sessions: Option<u32>,
+    listen_host: &'static str,
     configs: BTreeMap<u64, NodeConfig>,
     nodes: BTreeMap<u64, RaftNode>,
 }
@@ -120,6 +122,7 @@ impl Cluster {
             root,
             compaction,
             max_sessions: None,
+            listen_host: "127.0.0.1",
             configs: BTreeMap::new(),
             nodes: BTreeMap::new(),
         }
@@ -136,7 +139,7 @@ impl Cluster {
         if !self.configs.contains_key(&id) {
             let addr = match self.wiring {
                 Wiring::InProcess(_) => system(id),
-                Wiring::Tls => free_addr()?,
+                Wiring::Tls => free_addr(self.listen_host)?,
             };
             let dir = self.root.path().join(system(id));
             let (every, keep) = self.compaction;
@@ -320,13 +323,14 @@ async fn write_after_a_timed_out_write_resolves_it_first() -> Result<()> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn idle_unauthenticated_sockets_do_not_starve_a_peer() -> Result<()> {
     let mut cluster = Cluster::tls(NO_COMPACTION)?;
-    Cluster::bootstrap(3, 0, &mut cluster).await?;
-    let addr = cluster.addr(cluster.leader().await?)?;
-    let mut idle = Vec::with_capacity(3);
-    for _ in 0..3 {
-        idle.push(tokio::net::TcpStream::connect(&addr).await?);
+    cluster.listen_host = "[::]";
+    Cluster::bootstrap(1, 0, &mut cluster).await?;
+    let port = cluster.addr(1)?.parse::<std::net::SocketAddr>()?.port();
+    let mut idle = Vec::with_capacity(64);
+    for _ in 0..64 {
+        idle.push(tokio::net::TcpStream::connect(("::1", port)).await?);
     }
-    let peer = RaftClient::remote(&cluster.transport(1)?, &addr);
+    let peer = RaftClient::remote(&cluster.transport(1)?, &format!("127.0.0.1:{port}"));
     tokio::time::timeout(Duration::from_secs(3), peer.write(put("past-idle"))).await??;
     drop(idle);
     Ok(())
@@ -561,17 +565,6 @@ fn usage(pid: u32) -> Result<Usage> {
     })
 }
 
-fn raft_node_bin() -> Result<std::ffi::OsString> {
-    Ok(
-        contract::config::OrcaEnv::load(contract::config::EntryPoint::Tool)?
-            .nextest_bin_exe_raft_node
-            .map_or_else(
-                || env!("CARGO_BIN_EXE_raft-node").into(),
-                std::ffi::OsString::from,
-            ),
-    )
-}
-
 struct NodeProcess {
     id: u64,
     addr: String,
@@ -579,23 +572,50 @@ struct NodeProcess {
 }
 
 impl NodeProcess {
-    fn spawn(id: u64, addr: String, root: &Path, initial_voters: Option<&str>) -> Result<Self> {
+    async fn spawn(id: u64, root: &Path) -> Result<Self> {
         let dir = root.join(system(id));
         let (every, keep) = COMPACTION;
-        let mut command = tokio::process::Command::from(utils::command::new(raft_node_bin()?));
+        let mut command = tokio::process::Command::from(utils::command::new(contract::bin_exe!(
+            nextest_bin_exe_raft_node,
+            "raft-node"
+        )?));
         command
             .arg(id.to_string())
-            .arg(&addr)
+            .arg("127.0.0.1:0")
             .arg(dir)
             .arg(peer_pki(root, &system(id))?)
-            .arg(expected_members().collect::<Vec<_>>().join(","))
+            .arg(
+                expected_members()
+                    .map(|(id, system)| format!("{id}={system}"))
+                    .collect::<Vec<_>>()
+                    .join(","),
+            )
             .arg(every.to_string())
             .arg(keep.to_string())
-            .args(initial_voters)
-            .stdout(std::process::Stdio::null())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
             .kill_on_drop(true);
-        let child = command.spawn()?;
-        Ok(Self { id, addr, child })
+        let mut child = command.spawn()?;
+        let stdout = child.stdout.take().context("raft-node stdout")?;
+        let mut addr = String::new();
+        tokio::io::BufReader::new(stdout)
+            .read_line(&mut addr)
+            .await?;
+        anyhow::ensure!(
+            !addr.trim().is_empty(),
+            "raft-node {id} exited before binding"
+        );
+        Ok(Self {
+            id,
+            addr: addr.trim().to_owned(),
+            child,
+        })
+    }
+
+    async fn initialize(&mut self, voters: &str) -> Result<()> {
+        let mut stdin = self.child.stdin.take().context("raft-node stdin")?;
+        stdin.write_all(format!("{voters}\n").as_bytes()).await?;
+        Ok(())
     }
 
     fn usage(&self) -> Result<Usage> {
@@ -634,22 +654,20 @@ async fn process_cluster_resource_use_and_sigkill_failover() -> Result<()> {
     let root = tempfile::tempdir()?;
     mesh_pki(root.path())?;
     let transport = peer_transport(root.path(), &system(1))?;
-    let addrs = (1..=MESH_SIZE)
-        .map(|id| Ok((id, free_addr()?)))
-        .collect::<Result<BTreeMap<_, _>>>()?;
-    let voters = addrs
+    let mut nodes = Vec::new();
+    for id in 1..=MESH_SIZE {
+        nodes.push(NodeProcess::spawn(id, root.path()).await?);
+    }
+    let voters = nodes
         .iter()
-        .filter(|(id, _)| **id <= 3)
-        .map(|(id, addr)| format!("{id}={}@{addr}", system(*id)))
+        .filter(|node| node.id <= 3)
+        .map(|node| format!("{}={}@{}", node.id, system(node.id), node.addr))
         .collect::<Vec<_>>()
         .join(",");
-    let mut nodes = addrs
-        .into_iter()
-        .map(|(id, addr)| {
-            let initial = (id == 1).then_some(voters.as_str());
-            NodeProcess::spawn(id, addr, root.path(), initial)
-        })
-        .collect::<Result<Vec<_>>>()?;
+    for node in &mut nodes {
+        let initial = if node.id == 1 { voters.as_str() } else { "" };
+        node.initialize(initial).await?;
+    }
     let clients: BTreeMap<u64, RaftClient> = nodes
         .iter()
         .map(|node| (node.id, RaftClient::remote(&transport, &node.addr)))
@@ -745,10 +763,13 @@ async fn evicted_session_reports_outcome_unknown_then_rotates() -> Result<()> {
         .await
         .err()
         .context("write on an evicted session succeeded")?;
-    let unknown = lost
-        .downcast_ref::<WriteOutcomeUnknown>()
+    let evicted_error = lost
+        .downcast_ref::<SessionEvicted>()
         .context("untyped eviction error")?;
-    assert_eq!(unknown.op, put_value("lost", "x"));
+    assert!(matches!(
+        evicted_error,
+        SessionEvicted::OutcomeUnknown { op, .. } if *op == put_value("lost", "x")
+    ));
     assert!(matches!(
         evicted.write(put("rotated")).await?,
         Written::Applied { .. }
@@ -817,10 +838,14 @@ async fn unresolved_write_on_an_evicted_session_reports_outcome_unknown() -> Res
         .await
         .err()
         .context("resubmitted write on an evicted session succeeded")?;
-    let unknown = lost
-        .downcast_ref::<WriteOutcomeUnknown>()
+    let evicted_error = lost
+        .downcast_ref::<SessionEvicted>()
         .context("untyped eviction error")?;
-    assert_eq!(unknown.op, put_value("pending", "x"));
+    assert!(matches!(
+        evicted_error,
+        SessionEvicted::EarlierWriteLost { lost, unsent, .. }
+            if *lost == put_value("pending", "x") && *unsent == put("next")
+    ));
     assert_eq!(evicted.read_linearizable("next").await?, None);
     assert!(matches!(
         evicted.write(put("rotated")).await?,

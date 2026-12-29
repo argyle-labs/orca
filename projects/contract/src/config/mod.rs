@@ -9,6 +9,18 @@ use anyhow::Result;
 pub use environment::{ChildEnv, EntryPoint, EnvReport, OrcaEnv};
 use std::path::{Path, PathBuf};
 
+#[macro_export]
+macro_rules! bin_exe {
+    ($nextest_field:ident, $bin:literal) => {
+        $crate::config::OrcaEnv::load($crate::config::EntryPoint::Tool).map(|env| {
+            env.$nextest_field.map_or_else(
+                || ::std::ffi::OsString::from(env!(concat!("CARGO_BIN_EXE_", $bin))),
+                ::std::ffi::OsString::from,
+            )
+        })
+    };
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub anthropic_api_key: Option<String>,

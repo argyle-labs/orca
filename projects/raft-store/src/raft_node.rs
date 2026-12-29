@@ -2,8 +2,9 @@ use anyhow::Context;
 use raft_store::{MeshNode, NodeConfig, RaftNode, RaftTls, RaftTransport};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-const USAGE: &str = "usage: raft-node <id> <addr> <data-dir> <pki-dir> <expected-systems> <snapshot-every> <keep-logs> [<id>=<system>@<addr>,...]";
+const USAGE: &str = "usage: raft-node <id> <addr> <data-dir> <pki-dir> <id>=<system>,... <snapshot-every> <keep-logs>; prints the bound addr, then reads [<id>=<system>@<addr>,...] from stdin";
 
 fn voters(spec: &str) -> anyhow::Result<BTreeMap<u64, MeshNode>> {
     spec.split(',')
@@ -11,6 +12,16 @@ fn voters(spec: &str) -> anyhow::Result<BTreeMap<u64, MeshNode>> {
             let (id, node) = voter.split_once('=').context(USAGE)?;
             let (system, addr) = node.split_once('@').context(USAGE)?;
             Ok((id.parse()?, MeshNode::new(addr, system)))
+        })
+        .collect()
+}
+
+fn expected_members(spec: &str) -> anyhow::Result<BTreeMap<u64, String>> {
+    spec.split(',')
+        .filter(|member| !member.is_empty())
+        .map(|member| {
+            let (id, system) = member.split_once('=').context(USAGE)?;
+            Ok((id.parse()?, system.to_owned()))
         })
         .collect()
 }
@@ -23,20 +34,24 @@ async fn main() -> anyhow::Result<()> {
     let addr = next()?;
     let dir = PathBuf::from(next()?);
     let pki_dir = PathBuf::from(next()?);
-    let expected = next()?
-        .split(',')
-        .filter(|system| !system.is_empty())
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
+    let expected = expected_members(&next()?)?;
     let (every, keep) = (next()?.parse()?, next()?.parse()?);
-    let initial = args.next().as_deref().map(voters).transpose()?;
     let config = NodeConfig::new(id, addr, dir)
         .with_compaction(every, keep)
         .with_expected_members(expected);
     let transport = RaftTransport::Tls(RaftTls::from_mesh_pki(&pki_dir)?);
     let node = RaftNode::start(config, transport).await?;
-    if let Some(members) = initial {
-        node.client().initialize(members).await?;
+    let mut stdout = tokio::io::stdout();
+    stdout
+        .write_all(format!("{}\n", node.addr()).as_bytes())
+        .await?;
+    stdout.flush().await?;
+    let mut initial = String::new();
+    BufReader::new(tokio::io::stdin())
+        .read_line(&mut initial)
+        .await?;
+    if !initial.trim().is_empty() {
+        node.client().initialize(voters(initial.trim())?).await?;
     }
     tokio::signal::ctrl_c().await?;
     node.shutdown().await

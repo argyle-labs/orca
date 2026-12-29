@@ -44,22 +44,34 @@ impl WriteSession {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WriteOutcomeUnknown {
-    pub op: StoreOp,
-    pub session: u64,
+pub enum SessionEvicted {
+    OutcomeUnknown {
+        op: StoreOp,
+        session: u64,
+    },
+    EarlierWriteLost {
+        lost: StoreOp,
+        unsent: StoreOp,
+        session: u64,
+    },
 }
 
-impl fmt::Display for WriteOutcomeUnknown {
+impl fmt::Display for SessionEvicted {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "write outcome unknown: session {} was evicted; a new session was started",
-            self.session
-        )
+        match self {
+            Self::OutcomeUnknown { session, .. } => write!(
+                f,
+                "write outcome unknown: session {session} was evicted; a new session was started"
+            ),
+            Self::EarlierWriteLost { session, .. } => write!(
+                f,
+                "an earlier write's outcome is unknown and this write was not sent: session {session} was evicted; a new session was started"
+            ),
+        }
     }
 }
 
-impl std::error::Error for WriteOutcomeUnknown {}
+impl std::error::Error for SessionEvicted {}
 
 enum ClientTarget {
     Local(Arc<RaftHandler>),
@@ -102,7 +114,14 @@ impl RaftClient {
             let resolved = self.submit(unresolved.clone()).await?;
             session.unresolved = None;
             if resolved == Applied::UnknownSession {
-                return Err(Self::lose(session, unresolved.op).into());
+                return Err(
+                    Self::evict(session, |session| SessionEvicted::EarlierWriteLost {
+                        lost: unresolved.op,
+                        unsent: op,
+                        session,
+                    })
+                    .into(),
+                );
             }
         }
         let command = session.next(op);
@@ -110,17 +129,25 @@ impl RaftClient {
         session.unresolved = None;
         match applied {
             Applied::Written(written) => Ok(written),
-            Applied::UnknownSession => Err(Self::lose(session, command.op).into()),
+            Applied::UnknownSession => {
+                Err(
+                    Self::evict(session, |session| SessionEvicted::OutcomeUnknown {
+                        op: command.op,
+                        session,
+                    })
+                    .into(),
+                )
+            }
         }
     }
 
-    fn lose(mut session: MutexGuard<'_, WriteSession>, op: StoreOp) -> WriteOutcomeUnknown {
-        let lost = WriteOutcomeUnknown {
-            op,
-            session: session.id,
-        };
+    fn evict(
+        mut session: MutexGuard<'_, WriteSession>,
+        evicted: impl FnOnce(u64) -> SessionEvicted,
+    ) -> SessionEvicted {
+        let error = evicted(session.id);
         *session = WriteSession::fresh();
-        lost
+        error
     }
 
     async fn submit(&self, command: StoreCommand) -> anyhow::Result<Applied> {

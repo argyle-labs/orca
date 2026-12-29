@@ -10,7 +10,7 @@ use openraft::ReadPolicy;
 use openraft::async_runtime::WatchReceiver;
 use openraft::raft::{AppendEntriesRequest, SnapshotResponse, VoteRequest};
 use openraft::vote::RaftLeaderId;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -75,7 +75,7 @@ pub(crate) struct RaftHandler {
     transport: RaftTransport,
     incoming_path: PathBuf,
     max_snapshot_bytes: u64,
-    expected_members: BTreeSet<String>,
+    expected_members: BTreeMap<NodeId, String>,
     incoming: Mutex<Option<SnapshotUpload>>,
     leader: Mutex<Option<(String, Conn)>>,
 }
@@ -120,18 +120,30 @@ impl RaftHandler {
                 .get_node(id)
                 .is_some_and(|node| node.system == *system)
         };
-        let is_voter = |id: &NodeId| membership.voter_ids().any(|voter| voter == *id) && is(id);
+        let expected = |id: &NodeId| self.expected_members.get(id) == Some(system);
         let allowed = if membership.nodes().next().is_none() {
-            access != PeerAccess::Operator && self.expected_members.contains(system)
+            match access {
+                PeerAccess::Operator => false,
+                PeerAccess::VoterClaiming(claimed) => expected(&claimed),
+                PeerAccess::Anyone
+                | PeerAccess::Participant
+                | PeerAccess::Voter
+                | PeerAccess::Leader => self
+                    .expected_members
+                    .values()
+                    .any(|member| member == system),
+            }
         } else {
             match access {
                 PeerAccess::Anyone => true,
                 PeerAccess::Participant => membership.nodes().any(|(id, _)| is(id)),
-                PeerAccess::Voter => membership.voter_ids().any(|id| is_voter(&id)),
+                PeerAccess::Voter => membership.voter_ids().any(|id| is(&id)),
                 PeerAccess::VoterClaiming(claimed) if membership.get_node(&claimed).is_none() => {
-                    self.expected_members.contains(system)
+                    expected(&claimed)
                 }
-                PeerAccess::VoterClaiming(claimed) => is_voter(&claimed),
+                PeerAccess::VoterClaiming(claimed) => {
+                    membership.voter_ids().any(|voter| voter == claimed) && is(&claimed)
+                }
                 PeerAccess::Leader => watched.current_leader.as_ref().is_some_and(is),
                 PeerAccess::Operator => false,
             }

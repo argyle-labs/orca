@@ -4,7 +4,7 @@ use anyhow::Context;
 use rustls::pki_types::ServerName;
 use std::collections::HashMap;
 use std::fmt;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -12,6 +12,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
+use tokio::time::Instant;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 use wire::framing::{read_frame, write_frame};
@@ -22,7 +23,9 @@ const MAX_HANDSHAKES_PER_SOURCE: usize = 4;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const IDLE_TIMEOUT: Duration = Duration::from_mins(1);
+const CLIENT_IDLE_LIMIT: Duration = Duration::from_secs(45);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+const IPV6_SOURCE_PREFIX: u128 = !0 << 64;
 
 #[derive(Clone)]
 pub struct RaftTls {
@@ -51,6 +54,7 @@ impl RaftTls {
             connector: self.connector.clone(),
             addr: addr.to_owned(),
             stream: None,
+            last_used: Instant::now(),
         }
     }
 
@@ -58,15 +62,13 @@ impl RaftTls {
         &self,
         addr: &str,
         handler: Arc<RaftHandler>,
-    ) -> anyhow::Result<JoinHandle<()>> {
+    ) -> anyhow::Result<(JoinHandle<()>, String)> {
         let listener = TcpListener::bind(addr)
             .await
             .with_context(|| format!("bind raft listener {addr}"))?;
-        Ok(tokio::spawn(accept_loop(
-            listener,
-            self.acceptor.clone(),
-            handler,
-        )))
+        let bound = listener.local_addr()?.to_string();
+        let task = tokio::spawn(accept_loop(listener, self.acceptor.clone(), handler));
+        Ok((task, bound))
     }
 }
 
@@ -74,6 +76,7 @@ pub(crate) struct TlsConn {
     connector: TlsConnector,
     addr: String,
     stream: Option<TlsStream<TcpStream>>,
+    last_used: Instant,
 }
 
 impl fmt::Debug for TlsConn {
@@ -86,7 +89,7 @@ impl fmt::Debug for TlsConn {
 
 impl TlsConn {
     pub(crate) async fn call(&mut self, request: RaftRequest) -> anyhow::Result<RaftResponse> {
-        let mut stream = match self.stream.take() {
+        let mut stream = match self.reusable() {
             Some(mut idle) => match write_request(&mut idle, &request).await {
                 Ok(()) => idle,
                 Err(error) => {
@@ -103,7 +106,17 @@ impl TlsConn {
             )
         })?;
         self.stream = Some(stream);
+        self.last_used = Instant::now();
         Ok(response)
+    }
+
+    fn reusable(&mut self) -> Option<TlsStream<TcpStream>> {
+        let idle = self.stream.take()?;
+        if self.last_used.elapsed() >= CLIENT_IDLE_LIMIT || peer_closed(&idle) {
+            tracing::debug!(addr = %self.addr, "[raft] idle connection stale; redialing");
+            return None;
+        }
+        Some(idle)
     }
 
     async fn redial(&self, request: &RaftRequest) -> anyhow::Result<TlsStream<TcpStream>> {
@@ -119,6 +132,20 @@ impl TlsConn {
         tcp.set_nodelay(true)?;
         let sni = ServerName::try_from(pki::MESH_SERVER_SAN)?.to_owned();
         Ok(self.connector.connect(sni, tcp).await?)
+    }
+}
+
+fn peer_closed(stream: &TlsStream<TcpStream>) -> bool {
+    !matches!(
+        stream.get_ref().0.try_read(&mut [0; 1]),
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
+    )
+}
+
+const fn source_key(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from_bits(v6.to_bits() & IPV6_SOURCE_PREFIX)),
+        v4 @ IpAddr::V4(_) => v4,
     }
 }
 
@@ -168,6 +195,7 @@ struct SourceHandshakes(Arc<Mutex<HashMap<IpAddr, usize>>>);
 
 impl SourceHandshakes {
     fn try_acquire(&self, ip: IpAddr) -> Option<SourcePermit> {
+        let ip = source_key(ip);
         let mut counts = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let count = counts.entry(ip).or_default();
         if *count >= MAX_HANDSHAKES_PER_SOURCE {
@@ -264,6 +292,38 @@ mod tests {
     use super::*;
     use std::net::Ipv4Addr;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use tempfile::TempDir;
+    use tokio::io::AsyncWriteExt;
+
+    fn exhaust(sources: &SourceHandshakes, ip: IpAddr) -> Vec<SourcePermit> {
+        (0..MAX_HANDSHAKES_PER_SOURCE)
+            .filter_map(|_| sources.try_acquire(ip))
+            .collect()
+    }
+
+    #[test]
+    fn ipv4_mapped_ipv6_shares_the_ipv4_source() -> anyhow::Result<()> {
+        let sources = SourceHandshakes::default();
+        let held = exhaust(&sources, "10.0.0.1".parse()?);
+        assert_eq!(held.len(), MAX_HANDSHAKES_PER_SOURCE);
+        assert!(sources.try_acquire("::ffff:10.0.0.1".parse()?).is_none());
+        assert!(sources.try_acquire("::ffff:10.0.0.2".parse()?).is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn ipv6_sources_are_grouped_by_64_prefix() -> anyhow::Result<()> {
+        let sources = SourceHandshakes::default();
+        let held = exhaust(&sources, "2001:db8:1:2::1".parse()?);
+        assert_eq!(held.len(), MAX_HANDSHAKES_PER_SOURCE);
+        assert!(
+            sources
+                .try_acquire("2001:db8:1:2:ffff::9".parse()?)
+                .is_none()
+        );
+        assert!(sources.try_acquire("2001:db8:1:3::1".parse()?).is_some());
+        Ok(())
+    }
 
     #[test]
     fn one_source_cannot_hold_more_than_its_handshake_share() {
@@ -336,6 +396,94 @@ mod tests {
         assert!(format!("{lost:#}").contains("outcome is unknown"));
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(received.load(Ordering::SeqCst), 2);
+        serving.abort();
+        Ok(())
+    }
+
+    async fn answer_connection(acceptor: TlsAcceptor, tcp: TcpStream, close_idle_after: Duration) {
+        let Ok(mut tls) = acceptor.accept(tcp).await else {
+            return;
+        };
+        let done = serde_json::to_vec(&RaftResponse::Done).unwrap_or_default();
+        loop {
+            match tokio::time::timeout(close_idle_after, read_request(&mut tls)).await {
+                Ok(Ok(_)) if write_frame(&mut tls, &done).await.is_ok() => {}
+                Ok(Ok(_)) => return,
+                Ok(Err(_)) => std::future::pending::<()>().await,
+                Err(_) => {
+                    drop(tls.shutdown().await);
+                    return;
+                }
+            }
+        }
+    }
+
+    async fn answer_until_idle(
+        listener: TcpListener,
+        acceptor: TlsAcceptor,
+        close_idle_after: Duration,
+        accepted: Arc<AtomicUsize>,
+    ) {
+        let mut connections = JoinSet::new();
+        while let Ok((tcp, _)) = listener.accept().await {
+            accepted.fetch_add(1, Ordering::SeqCst);
+            connections.spawn(answer_connection(acceptor.clone(), tcp, close_idle_after));
+        }
+    }
+
+    async fn idle_closing_server(
+        close_idle_after: Duration,
+    ) -> anyhow::Result<(TempDir, RaftTls, String, Arc<AtomicUsize>, JoinHandle<()>)> {
+        let root = tempfile::tempdir()?;
+        pki::init_mesh_ca(root.path(), "raft-unit")?;
+        let client = RaftTls::from_mesh_pki(root.path())?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?.to_string();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let serving = tokio::spawn(answer_until_idle(
+            listener,
+            client.acceptor.clone(),
+            close_idle_after,
+            Arc::clone(&accepted),
+        ));
+        Ok((root, client, addr, accepted, serving))
+    }
+
+    #[tokio::test]
+    async fn connection_closed_by_the_server_while_idle_is_redialed() -> anyhow::Result<()> {
+        let close_idle_after = Duration::from_millis(50);
+        let (_pki, client, addr, accepted, serving) = idle_closing_server(close_idle_after).await?;
+        let mut conn = client.connect(&addr);
+        assert!(matches!(
+            conn.call(RaftRequest::Status).await?,
+            RaftResponse::Done
+        ));
+        tokio::time::sleep(close_idle_after * 4).await;
+        assert!(matches!(
+            conn.call(RaftRequest::Status).await?,
+            RaftResponse::Done
+        ));
+        assert_eq!(accepted.load(Ordering::SeqCst), 2);
+        serving.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn failed_write_on_an_idle_connection_redials() -> anyhow::Result<()> {
+        let (_pki, client, addr, accepted, serving) = idle_closing_server(IDLE_TIMEOUT).await?;
+        let mut conn = client.connect(&addr);
+        assert!(matches!(
+            conn.call(RaftRequest::Status).await?,
+            RaftResponse::Done
+        ));
+        let idle = conn.stream.as_mut().context("no idle connection kept")?;
+        idle.get_mut().0.shutdown().await?;
+        assert!(!peer_closed(idle));
+        assert!(matches!(
+            conn.call(RaftRequest::Status).await?,
+            RaftResponse::Done
+        ));
+        assert_eq!(accepted.load(Ordering::SeqCst), 2);
         serving.abort();
         Ok(())
     }

@@ -123,16 +123,20 @@ impl RaftTransport {
         &self,
         addr: &str,
         handler: Arc<RaftHandler>,
-    ) -> anyhow::Result<Serving> {
+    ) -> anyhow::Result<(Serving, String)> {
         match self {
             Self::InProcess(router) => {
                 router.set_route(addr, Some(handler));
-                Ok(Serving::InProcess {
+                let serving = Serving::InProcess {
                     router: router.clone(),
                     addr: addr.to_owned(),
-                })
+                };
+                Ok((serving, addr.to_owned()))
             }
-            Self::Tls(tls) => Ok(Serving::Tls(tls.serve(addr, handler).await?)),
+            Self::Tls(tls) => {
+                let (task, bound) = tls.serve(addr, handler).await?;
+                Ok((Serving::Tls(task), bound))
+            }
         }
     }
 }
