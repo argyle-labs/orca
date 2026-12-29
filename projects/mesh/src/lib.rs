@@ -38,7 +38,7 @@ impl Default for MemberTrustWire {
 }
 
 #[derive::camel_aliases]
-#[derive::orca_struct(verbatim, no_clone)]
+#[derive::orca_struct(verbatim)]
 pub struct MeshPeerDto {
     #[orca(
         rename = "id",
@@ -272,6 +272,11 @@ pub struct MeshListOutput {
         description = "The answering member's mesh identity; members without a valid mesh id adopt it when the mesh_fp matches theirs."
     )]
     pub mesh: Option<discovery::MeshIdentity>,
+    #[orca(
+        skip_if_none,
+        description = "Unix seconds when the answering member last read this roster from its store; rows are served from memory between refreshes."
+    )]
+    pub snapshot_at: Option<i64>,
 }
 
 #[derive::orca_struct(
@@ -1795,10 +1800,8 @@ async fn mesh_list(args: MeshListArgs, ctx: &contract::ToolCtx) -> Result<MeshLi
         }
         return Ok(MeshListResult::Snapshot(Box::new(out)));
     }
-    let legacy = ::db::pool::with_pooled_or_open(|conn| {
-        Ok(!trust_registry::require_bound(conn, &pki_dir()))
-    })?;
-    let mut members: Vec<MeshMember> = with_trust_wire(exec::list_lite().await?, legacy)
+    let roster = exec::list_lite().await?;
+    let mut members: Vec<MeshMember> = with_trust_wire(roster.rows, roster.legacy)
         .into_iter()
         .map(|p| MeshMember::Joined(Box::new(p)))
         .collect();
@@ -1813,6 +1816,7 @@ async fn mesh_list(args: MeshListArgs, ctx: &contract::ToolCtx) -> Result<MeshLi
         next_cursor: page.next_cursor,
         total: page.total,
         mesh: discovery::own_mesh(),
+        snapshot_at: Some(roster.at_unix),
     }))
 }
 
@@ -3584,6 +3588,7 @@ mod mesh_tests {
             next_cursor: Some("c".into()),
             total: Some(3),
             mesh: None,
+            snapshot_at: None,
         }
     }
 
@@ -5281,6 +5286,7 @@ mod added_coverage {
             next_cursor: Some("cur".into()),
             total: Some(1),
             mesh: None,
+            snapshot_at: None,
         };
         let direct = serde_json::to_value(&out).unwrap();
         let wrapped = serde_json::to_value(MeshListResult::List(out)).unwrap();
@@ -6346,6 +6352,7 @@ mod rc14_roster_compat_tests {
             next_cursor: None,
             total: Some(3),
             mesh: None,
+            snapshot_at: None,
         }
     }
 

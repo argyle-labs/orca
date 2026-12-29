@@ -115,10 +115,6 @@ pub fn spawn_refresher(rss_ceiling: Option<u64>) {
         let mut cached_amd_gids: Vec<u32> = Vec::new();
         let mut claims_last_refresh: Option<tokio::time::Instant> = None;
         loop {
-            tokio::select! {
-                () = tokio::time::sleep(REFRESH_INTERVAL) => {}
-                () = shutdown.cancelled() => return,
-            }
             sys.refresh_memory();
             sys.refresh_cpu_all();
             sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
@@ -145,6 +141,10 @@ pub fn spawn_refresher(rss_ceiling: Option<u64>) {
             snap.history = history::read_tail(720);
             if let Ok(mut g) = cache().lock() {
                 *g = Some(Arc::new(snap));
+            }
+            tokio::select! {
+                () = tokio::time::sleep(REFRESH_INTERVAL) => {}
+                () = shutdown.cancelled() => return,
             }
         }
     }));
@@ -350,17 +350,18 @@ fn first_address(
 }
 
 fn fill_mesh(report: &mut SystemInfoReport) {
-    if let Ok(conn) = db::open_default()
-        && let Ok(peers) = db::mesh::list_peer_summaries(&conn)
-    {
-        report.mesh_peer_count = u32::try_from(peers.len()).ok();
-        report.mesh_paired_count =
-            u32::try_from(peers.iter().filter(|p| p.status == "active").count()).ok();
-    }
-    if let Ok(conn) = db::open_default()
-        && let Ok(v) = db::mesh::get_secure(&conn)
-    {
-        report.secure = Some(v);
+    if let Ok((peers, secure)) = db::pool::Db::process().read(|conn| {
+        Ok((
+            db::mesh::list_peer_summaries(conn).ok(),
+            db::mesh::get_secure(conn).ok(),
+        ))
+    }) {
+        if let Some(peers) = peers {
+            report.mesh_peer_count = u32::try_from(peers.len()).ok();
+            report.mesh_paired_count =
+                u32::try_from(peers.iter().filter(|p| p.status == "active").count()).ok();
+        }
+        report.secure = secure;
     }
     report.mesh_listening = Some(crate::mesh_status::is_listening());
     report.mesh_port = Some(db::ports::mesh_port());
