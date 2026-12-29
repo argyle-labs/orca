@@ -148,15 +148,19 @@ async fn lease_sources(hostname: &str, lan_v4: &[String]) -> Vec<WakeSourceTried
 }
 
 fn lease_source(query: &LeaseQuery, answer: LeaseAnswer) -> WakeSourceTried {
-    let macs = answer
+    let matching: Vec<_> = answer
         .leases
         .into_iter()
-        .filter(|l| {
-            l.hostname
-                .as_deref()
-                .is_some_and(|h| query.hostnames.iter().any(|q| q.eq_ignore_ascii_case(h)))
-                || l.ipv4.as_ref().is_some_and(|ip| query.ipv4.contains(ip))
+        .filter(|l| match (&l.hostname, &l.ipv4) {
+            (Some(h), _) => query.hostnames.iter().any(|q| q.eq_ignore_ascii_case(h)),
+            (None, Some(ip)) => query.ipv4.contains(ip),
+            (None, None) => false,
         })
+        .collect();
+    let any_reserved = matching.iter().any(|l| l.reserved);
+    let macs = matching
+        .into_iter()
+        .filter(|l| l.reserved || !any_reserved)
         .map(|l| l.mac)
         .collect();
     WakeSourceTried {
@@ -167,8 +171,39 @@ fn lease_source(query: &LeaseQuery, answer: LeaseAnswer) -> WakeSourceTried {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+enum WakeHost {
+    NotAWorkstation,
+    Virtualised,
+    BareMetalWorkstation { helper_installed: bool },
+}
+
+impl WakeHost {
+    fn this() -> Self {
+        if !super::grants::this_is_a_workstation() {
+            return Self::NotAWorkstation;
+        }
+        let virtualisation = system::system_info::current_or_collect()
+            .virtualization
+            .clone();
+        if virtualisation.is_some_and(|v| v != "none") {
+            return Self::Virtualised;
+        }
+        Self::BareMetalWorkstation {
+            helper_installed: super::grants::wol_helper_ready(std::path::Path::new(
+                super::grants::WOL_HELPER_PATH,
+            ))
+            .is_ok(),
+        }
+    }
+}
+
 #[must_use]
 pub fn wake_remedies() -> Vec<contract::Remedy> {
+    let host = WakeHost::this();
+    if !matches!(host, WakeHost::BareMetalWorkstation { .. }) {
+        return Vec::new();
+    }
     let Some(nics) = REPORTED
         .read()
         .unwrap_or_else(PoisonError::into_inner)
@@ -177,42 +212,65 @@ pub fn wake_remedies() -> Vec<contract::Remedy> {
         return Vec::new();
     };
     let armed = super::armed_macs().ok().flatten().unwrap_or_default();
-    remedies_for(&nics, &armed)
+    remedies_for(host, &nics, &armed)
 }
 
-fn remedies_for(nics: &[NicWol], armed: &[String]) -> Vec<contract::Remedy> {
+fn remedies_for(host: WakeHost, nics: &[NicWol], armed: &[String]) -> Vec<contract::Remedy> {
+    let WakeHost::BareMetalWorkstation { helper_installed } = host else {
+        return Vec::new();
+    };
     let has_mode = |n: &NicWol, field: Option<&String>| {
         field.is_some_and(|m| m.contains('g')) && !n.mac.is_empty()
     };
-    let remedy = if nics.iter().all(|n| n.mac.is_empty()) {
-        contract::Remedy::new(
-            "system.power.no_wake_mac",
-            "no member could wake this system",
-        )
-        .cause("it reports no wired interface with a MAC")
-    } else if armed.is_empty()
+    if !nics.is_empty() && nics.iter().all(|n| n.mac.is_empty()) {
+        return vec![no_wake_mac_remedy()];
+    }
+    if helper_installed
+        && armed.is_empty()
         && nics.iter().any(|n| has_mode(n, n.supported.as_ref()))
         && !nics.iter().any(|n| has_mode(n, n.enabled.as_ref()))
     {
-        contract::Remedy::new(
-            "system.power.unarmed",
-            "wake-on-LAN is supported but not armed",
-        )
-        .cause("a wired interface supports magic-packet wake, but none is armed for it")
-    } else {
-        return Vec::new();
-    };
-    vec![remedy.action(contract::Remediation::Automatic {
-        tool: ARM_TOOL.into(),
-        args: serde_json::json!({}).into(),
-    })]
+        return vec![
+            contract::Remedy::new(
+                "system.power.unarmed",
+                "wake-on-LAN is supported but not armed",
+            )
+            .cause("a wired interface supports magic-packet wake, but none is armed for it")
+            .action(contract::Remediation::Automatic {
+                tool: ARM_TOOL.into(),
+                args: serde_json::json!({}).into(),
+            }),
+        ];
+    }
+    Vec::new()
+}
+
+fn no_wake_mac_remedy() -> contract::Remedy {
+    contract::Remedy::new(
+        "system.power.no_wake_mac",
+        "no member could wake this system",
+    )
+    .cause("its wired interfaces report no MAC")
+    .action(
+        contract::ManualSteps::new("orca cannot give a wired interface a MAC it does not report")
+            .step(
+                "Check the wired interface",
+                "Confirm the wired interface is enabled and its driver exposes a hardware address.",
+            )
+            .command("ip -br link")
+            .step(
+                "Reserve its address",
+                "Add a DHCP reservation for this system on the router so a lease provider knows its MAC.",
+            )
+            .verify("orca system health"),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use contract::BoxFuture;
-    use contract::lease_lookup::{Lease, LeaseProvider};
+    use contract::lease_lookup::{AddressLease, LeaseProvider};
 
     fn with_db<T>(f: impl FnOnce() -> T) -> T {
         let dir = tempfile::tempdir().unwrap();
@@ -237,18 +295,52 @@ mod tests {
         }
     }
 
-    struct Reservations(&'static str, Vec<Lease>);
+    struct Reservations(&'static str, Vec<AddressLease>);
 
     impl LeaseProvider for Reservations {
         fn name(&self) -> &str {
             self.0
         }
 
-        fn lookup(&self, _query: LeaseQuery) -> BoxFuture<'_, Result<Vec<Lease>>> {
+        fn lookup(&self, _query: LeaseQuery) -> BoxFuture<'_, Result<Vec<AddressLease>>> {
             let leases = self.1.clone();
             Box::pin(async move { Ok(leases) })
         }
     }
+
+    struct Registered(&'static str);
+
+    impl Registered {
+        fn new(provider: Reservations) -> Self {
+            let name = provider.0;
+            lease_lookup::register_provider(Arc::new(provider));
+            Self(name)
+        }
+    }
+
+    impl Drop for Registered {
+        fn drop(&mut self) {
+            lease_lookup::deregister_provider(self.0);
+        }
+    }
+
+    fn lease(
+        mac: &str,
+        hostname: Option<&str>,
+        ipv4: Option<&str>,
+        reserved: bool,
+    ) -> AddressLease {
+        AddressLease {
+            mac: mac.into(),
+            hostname: hostname.map(Into::into),
+            ipv4: ipv4.map(Into::into),
+            reserved,
+        }
+    }
+
+    const WORKSTATION: WakeHost = WakeHost::BareMetalWorkstation {
+        helper_installed: true,
+    };
 
     #[test]
     fn wake_resolves_reported_macs_with_no_sleep_record() {
@@ -273,27 +365,21 @@ mod tests {
     #[test]
     fn wake_falls_back_to_a_lease_providers_reservation() {
         with_db(|| {
-            lease_lookup::register_provider(Arc::new(Reservations(
+            let _registered = Registered::new(Reservations(
                 "wake-lease-test",
                 vec![
-                    Lease {
-                        mac: "02:00:00:00:00:01".into(),
-                        hostname: Some("Host-A-Lease".into()),
-                        ipv4: None,
-                        reserved: true,
-                    },
-                    Lease {
-                        mac: "aa:bb:cc:dd:ee:ff".into(),
-                        hostname: Some("someone-else".into()),
-                        ipv4: Some("10.0.0.99".into()),
-                        reserved: false,
-                    },
+                    lease("02:00:00:00:00:01", Some("Host-A-Lease"), None, true),
+                    lease(
+                        "aa:bb:cc:dd:ee:ff",
+                        Some("someone-else"),
+                        Some("10.0.0.99"),
+                        false,
+                    ),
                 ],
-            )));
-            let resolved =
-                futures::executor::block_on(resolve(&subject("host-a-lease", "host-a-lease", &[])));
-            lease_lookup::deregister_provider("wake-lease-test");
-            let (target, tried) = resolved.unwrap();
+            ));
+            let (target, tried) =
+                futures::executor::block_on(resolve(&subject("host-a-lease", "host-a-lease", &[])))
+                    .unwrap();
             assert_eq!(target.macs, vec!["02:00:00:00:00:01"]);
             assert!(
                 tried
@@ -325,13 +411,77 @@ mod tests {
 
     #[test]
     fn a_capable_unarmed_nic_gets_the_arm_remedy() {
-        let remedies = remedies_for(&[nic("02:00:00:00:00:01", "pumbg", "d")], &[]);
+        let remedies = remedies_for(WORKSTATION, &[nic("02:00:00:00:00:01", "pumbg", "d")], &[]);
         assert_eq!(remedies[0].id, "system.power.unarmed");
         assert!(matches!(
             &remedies[0].actions[0],
             contract::Remediation::Automatic { tool, .. } if tool == ARM_TOOL
         ));
-        assert!(remedies_for(&[nic("02:00:00:00:00:01", "pumbg", "g")], &[]).is_empty());
-        assert_eq!(remedies_for(&[], &[])[0].id, "system.power.no_wake_mac");
+        assert!(
+            remedies_for(WORKSTATION, &[nic("02:00:00:00:00:01", "pumbg", "g")], &[]).is_empty()
+        );
+        let without_helper = WakeHost::BareMetalWorkstation {
+            helper_installed: false,
+        };
+        assert!(
+            remedies_for(
+                without_helper,
+                &[nic("02:00:00:00:00:01", "pumbg", "d")],
+                &[]
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_non_workstation_gets_no_wake_remedy() {
+        let server = WakeHost::NotAWorkstation;
+        assert!(remedies_for(server, &[nic("02:00:00:00:00:01", "pumbg", "d")], &[]).is_empty());
+        assert!(remedies_for(server, &[nic("", "pumbg", "d")], &[]).is_empty());
+    }
+
+    #[test]
+    fn no_wake_mac_is_manual_and_needs_a_wired_nic_on_bare_metal() {
+        let remedies = remedies_for(WORKSTATION, &[nic("", "pumbg", "d")], &[]);
+        assert_eq!(remedies[0].id, "system.power.no_wake_mac");
+        assert!(matches!(
+            &remedies[0].actions[0],
+            contract::Remediation::Manual(_)
+        ));
+        assert!(remedies_for(WORKSTATION, &[], &[]).is_empty());
+        let vm = WakeHost::Virtualised;
+        assert!(remedies_for(vm, &[nic("", "pumbg", "d")], &[]).is_empty());
+    }
+
+    #[test]
+    fn reserved_leases_win_and_ipv4_matches_only_without_a_hostname() {
+        let query = LeaseQuery {
+            hostnames: vec!["host-a".into()],
+            ipv4: vec!["10.0.0.40".into()],
+        };
+        let answer = |leases| LeaseAnswer {
+            provider: "p".into(),
+            leases,
+            error: None,
+        };
+        let tried = lease_source(
+            &query,
+            answer(vec![
+                lease("02:00:00:00:00:01", Some("host-a"), None, false),
+                lease("02:00:00:00:00:02", Some("host-a"), None, true),
+                lease("02:00:00:00:00:03", Some("other"), Some("10.0.0.40"), true),
+            ]),
+        );
+        assert_eq!(tried.macs, vec!["02:00:00:00:00:02"]);
+        let tried = lease_source(
+            &query,
+            answer(vec![lease(
+                "02:00:00:00:00:04",
+                None,
+                Some("10.0.0.40"),
+                false,
+            )]),
+        );
+        assert_eq!(tried.macs, vec!["02:00:00:00:00:04"]);
     }
 }

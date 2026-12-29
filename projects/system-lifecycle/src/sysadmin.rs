@@ -170,7 +170,7 @@ pub(crate) struct ReleaseHelper {
     pub asset: &'static str,
     pub path: &'static str,
     #[cfg(target_os = "linux")]
-    pub write: fn(&[u8]) -> Result<()>,
+    pub write: fn(&[u8]) -> Result<Option<String>>,
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -191,15 +191,11 @@ pub(crate) fn release_helpers(workstation: bool) -> Vec<ReleaseHelper> {
 pub(crate) async fn install_release_helpers(version: &str, token: &str) -> Result<Vec<String>> {
     let helpers = release_helpers(mesh::power::grants::this_is_a_workstation());
     if !helpers.is_empty() && !utils::privileged::is_root() {
-        return Ok(helpers
-            .iter()
-            .map(|h| {
-                format!(
-                    "{} not refreshed without root; run `sudo orca system update`",
-                    h.asset
-                )
-            })
-            .collect());
+        let names: Vec<&str> = helpers.iter().map(|h| h.asset).collect();
+        anyhow::bail!(
+            "{} not refreshed without root; run `sudo orca system update`",
+            names.join(", ")
+        );
     }
     let mut installed = Vec::new();
     for helper in helpers {
@@ -210,8 +206,12 @@ pub(crate) async fn install_release_helpers(version: &str, token: &str) -> Resul
             token,
         )
         .await?;
-        (helper.write)(&bytes).with_context(|| format!("install {}", helper.path))?;
-        installed.push(format!("{} v{version} at {}", helper.asset, helper.path));
+        let caveat = (helper.write)(&bytes).with_context(|| format!("install {}", helper.path))?;
+        let at = format!("{} v{version} at {}", helper.asset, helper.path);
+        installed.push(match caveat {
+            Some(caveat) => format!("{at} ({caveat})"),
+            None => at,
+        });
     }
     Ok(installed)
 }

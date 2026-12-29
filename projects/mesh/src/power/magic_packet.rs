@@ -10,6 +10,17 @@ const MAC_REPEATS: usize = 16;
 
 pub use wol::{Mac, parse_mac};
 
+#[must_use]
+pub fn canonical_mac(mac: &str) -> Option<String> {
+    let octets = parse_mac(mac).ok()?;
+    let canonical = octets
+        .iter()
+        .map(|o| format!("{o:02x}"))
+        .collect::<Vec<_>>()
+        .join(":");
+    (canonical != "00:00:00:00:00:00").then_some(canonical)
+}
+
 pub trait PacketSender {
     fn send(&self, packet: &[u8], to: SocketAddrV4) -> std::io::Result<()>;
 }

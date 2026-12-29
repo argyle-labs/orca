@@ -25,7 +25,7 @@ pub struct LeaseQuery {
     eq,
     description = "One DHCP lease or static reservation a network provider holds."
 )]
-pub struct Lease {
+pub struct AddressLease {
     #[orca(description = "MAC address, lowercase and colon-separated.")]
     pub mac: String,
     #[orca(optional)]
@@ -42,7 +42,7 @@ pub struct Lease {
 pub trait LeaseProvider: Send + Sync {
     fn name(&self) -> &str;
 
-    fn lookup(&self, query: LeaseQuery) -> BoxFuture<'_, Result<Vec<Lease>>>;
+    fn lookup(&self, query: LeaseQuery) -> BoxFuture<'_, Result<Vec<AddressLease>>>;
 }
 
 impl crate::host_registry::Named for dyn LeaseProvider {
@@ -73,7 +73,7 @@ pub fn deregister_provider(name: &str) -> bool {
 pub struct LeaseAnswer {
     pub provider: String,
     #[orca(default)]
-    pub leases: Vec<Lease>,
+    pub leases: Vec<AddressLease>,
     #[orca(optional)]
     pub error: Option<String>,
 }
@@ -130,7 +130,7 @@ impl LeaseProvider for LeaseProxy {
         &self.name
     }
 
-    fn lookup(&self, query: LeaseQuery) -> BoxFuture<'_, Result<Vec<Lease>>> {
+    fn lookup(&self, query: LeaseQuery) -> BoxFuture<'_, Result<Vec<AddressLease>>> {
         crate::backend_thunk::call_backend(
             &self.invoke,
             "lease_lookup",
@@ -152,12 +152,12 @@ mod tests {
             self.0
         }
 
-        fn lookup(&self, query: LeaseQuery) -> BoxFuture<'_, Result<Vec<Lease>>> {
+        fn lookup(&self, query: LeaseQuery) -> BoxFuture<'_, Result<Vec<AddressLease>>> {
             Box::pin(async move {
                 Ok(query
                     .hostnames
                     .into_iter()
-                    .map(|h| Lease {
+                    .map(|h| AddressLease {
                         mac: "02:00:00:00:00:01".into(),
                         hostname: Some(h),
                         ipv4: None,
@@ -177,12 +177,33 @@ mod tests {
         )
         .await
         .unwrap();
-        let leases: Vec<Lease> = serde_json::from_value(out).unwrap();
+        let leases: Vec<AddressLease> = serde_json::from_value(out).unwrap();
         assert_eq!(leases[0].hostname.as_deref(), Some("host-a"));
         assert!(
             dispatch_op(&Fixed("lease-wire"), "nope", serde_json::json!({}))
                 .await
                 .is_err()
         );
+    }
+
+    #[cfg(feature = "in-process")]
+    #[tokio::test]
+    async fn the_proxy_round_trips_through_dispatch_op() {
+        let backend: Arc<dyn LeaseProvider> = Arc::new(Fixed("lease-backend"));
+        let proxy = LeaseProxy {
+            name: "lease-proxy".into(),
+            invoke: Arc::new(move |op: &str, args, _call| {
+                tokio::runtime::Handle::current().block_on(dispatch_op(backend.as_ref(), op, args))
+            }),
+        };
+        let leases = proxy
+            .lookup(LeaseQuery {
+                hostnames: vec!["host-a".into()],
+                ipv4: Vec::new(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(leases[0].hostname.as_deref(), Some("host-a"));
+        assert_eq!(leases[0].mac, "02:00:00:00:00:01");
     }
 }

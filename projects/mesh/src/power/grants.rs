@@ -168,7 +168,7 @@ fn grant_wol_helper_to(target: &std::path::Path, gid: u32) -> anyhow::Result<()>
 }
 
 #[cfg(target_os = "linux")]
-pub fn write_wol_helper(bytes: &[u8]) -> anyhow::Result<()> {
+pub fn write_wol_helper(bytes: &[u8]) -> anyhow::Result<Option<String>> {
     use anyhow::Context;
     use std::os::unix::fs::MetadataExt;
     use std::path::Path;
@@ -180,12 +180,17 @@ pub fn write_wol_helper(bytes: &[u8]) -> anyhow::Result<()> {
         .filter(|gid| *gid != 0);
     if let Some(dir) = target.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+        utils::privileged::check_trusted(dir)
+            .map_err(|e| anyhow::anyhow!("refusing to write {}: {e}", target.display()))?;
     }
     utils::atomic::write_mode(target, bytes, 0o750)?;
     std::os::unix::fs::chown(target, Some(0), Some(0)).context("chown orca-wol")?;
     match granted_gid {
-        Some(gid) => grant_wol_helper_to(target, gid),
-        None => Ok(()),
+        Some(gid) => grant_wol_helper_to(target, gid).map(|()| None),
+        None => Ok(Some(
+            "no capability grant yet; `sudo orca system bootstrap` grants it to the service user"
+                .to_owned(),
+        )),
     }
 }
 

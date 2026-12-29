@@ -424,7 +424,6 @@ const PEER_AUTOMATIC_REMEDIES: &[(&str, Option<&str>)] = &[
     (system_storage::disk_guard::CLEANUP_TOOL, None),
     (system_storage::log_guard::REPAIR_TOOL, None),
     ("system.mesh.delete", Some("forget")),
-    (mesh::power::wake_sources::ARM_TOOL, None),
 ];
 
 fn peer_may_run(tool: &str, action: Option<&str>) -> bool {

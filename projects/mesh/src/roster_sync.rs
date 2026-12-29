@@ -385,6 +385,35 @@ mod tests {
     }
 
     #[test]
+    fn the_heartbeat_records_only_the_sources_own_wired_nics() {
+        let dir = tempfile::tempdir().unwrap();
+        db::with_thread_db_path(&dir.path().join("roster.db"), || {
+            let source = "0190a1b2-0000-7000-8000-0000000000c1";
+            let other = "0190a1b2-0000-7000-8000-0000000000c2";
+            let nic = |mac: &str| crate::power::provider::NicWol {
+                iface: "enp5s0".into(),
+                mac: mac.into(),
+                ..crate::power::provider::NicWol::default()
+            };
+            let mut own = entry(source, "active", true);
+            own.wired_nics = vec![nic("02:00:00:00:00:c1")];
+            let mut relayed = entry(other, "active", false);
+            relayed.wired_nics = vec![nic("02:00:00:00:00:c2")];
+
+            record_wired_nics(source, &[own, relayed]);
+            let macs = |id| {
+                crate::power_state::wired_nics(id)
+                    .unwrap()
+                    .into_iter()
+                    .map(|n| n.mac)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(macs(source), vec!["02:00:00:00:00:c1"]);
+            assert!(macs(other).is_empty());
+        });
+    }
+
+    #[test]
     fn source_active_real_peer_is_usable() {
         assert!(is_usable_source(&peer_row("real", false), "me"));
     }

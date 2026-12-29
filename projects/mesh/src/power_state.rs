@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 
+use crate::power::magic_packet::canonical_mac;
 use crate::power::provider::NicWol;
 
 pub const MESH_POWER_STATE_METHOD: &str = "mesh/power-state";
@@ -181,17 +182,6 @@ pub fn apply_announcement(peer_id: &str, params: &PowerStateParams) -> Result<()
     }
 }
 
-#[must_use]
-pub fn canonical_mac(mac: &str) -> Option<String> {
-    let octets = crate::power::magic_packet::parse_mac(mac).ok()?;
-    let canonical = octets
-        .iter()
-        .map(|o| format!("{o:02x}"))
-        .collect::<Vec<_>>()
-        .join(":");
-    (canonical != "00:00:00:00:00:00").then_some(canonical)
-}
-
 pub fn record_wired_nics(peer_id: &str, reported: &[NicWol]) -> Result<()> {
     let mut nics: Vec<NicWol> = Vec::new();
     for nic in reported {
@@ -206,13 +196,12 @@ pub fn record_wired_nics(peer_id: &str, reported: &[NicWol]) -> Result<()> {
             break;
         }
     }
+    let key = format!("{WIRED_NICS_PREFIX}{peer_id}");
     if nics.is_empty() {
-        return Ok(());
+        return db::pool::with_pooled_or_open(|conn| db::settings::delete(conn, &key).map(drop));
     }
     let json = serde_json::to_string(&nics)?;
-    db::pool::with_pooled_or_open(|conn| {
-        db::settings::set(conn, &format!("{WIRED_NICS_PREFIX}{peer_id}"), &json)
-    })
+    db::pool::with_pooled_or_open(|conn| db::settings::set(conn, &key, &json))
 }
 
 pub fn wired_nics(peer_id: &str) -> Result<Vec<NicWol>> {
@@ -498,6 +487,22 @@ mod tests {
 
     fn id() -> String {
         uuid::Uuid::now_v7().to_string()
+    }
+
+    #[test]
+    fn reporting_no_wired_nic_forgets_the_stored_macs() {
+        with_db(|| {
+            let peer = id();
+            let nic = NicWol {
+                iface: "enp5s0".into(),
+                mac: "02:00:00:00:00:01".into(),
+                ..NicWol::default()
+            };
+            record_wired_nics(&peer, &[nic]).unwrap();
+            assert_eq!(wired_nics(&peer).unwrap().len(), 1);
+            record_wired_nics(&peer, &[]).unwrap();
+            assert!(wired_nics(&peer).unwrap().is_empty());
+        });
     }
 
     #[test]
