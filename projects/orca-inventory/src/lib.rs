@@ -6,6 +6,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 #[derive::orca_struct(verbatim)]
 pub struct MeshTopologyOutput {
     pub clusters: Vec<InventoryCluster>,
+    #[orca(
+        default,
+        skip_if = "Vec::is_empty",
+        description = "Why the tree may be partial: each service-identity provider that has not answered, with its way out."
+    )]
+    pub causes: Vec<contract::Remedy>,
 }
 
 #[derive::orca_struct(verbatim)]
@@ -342,18 +348,70 @@ async fn mesh_topology_view(ctx: &contract::ToolCtx) -> Result<MeshTopologyOutpu
     augment_clusters_from_system(&instances, &mut cluster_by_peer);
     let summaries = build_cluster_summaries(&clusters);
 
-    let regs = contract::service_identity::collect_registrations()
+    let snapshot = contract::service_identity::collect_registrations()
         .await
         .ok_or_else(|| contract::swr::warming("service registrations"))?;
-    let (roots, children_of, claim_children) = build_forest(&instances, &regs);
+    Ok(assemble_topology(
+        &instances,
+        &cluster_by_peer,
+        &summaries,
+        &snapshot,
+    ))
+}
+
+fn assemble_topology(
+    instances: &[MeshInstance],
+    cluster_by_peer: &BTreeMap<String, String>,
+    summaries: &HashMap<String, ClusterSummary>,
+    snapshot: &contract::service_identity::RegistrationSnapshot,
+) -> MeshTopologyOutput {
+    let (roots, children_of, claim_children) = build_forest(instances, &snapshot.registrations);
     let bucketed = bucket_roots(
         &roots,
         &children_of,
         &claim_children,
-        &cluster_by_peer,
-        &summaries,
+        cluster_by_peer,
+        summaries,
     );
-    Ok(MeshTopologyOutput { clusters: bucketed })
+    MeshTopologyOutput {
+        clusters: bucketed,
+        causes: snapshot.lagging.iter().map(lagging_remedy).collect(),
+    }
+}
+
+fn lagging_remedy(lagging: &contract::service_identity::LaggingProvider) -> contract::Remedy {
+    use contract::service_identity::{PROVIDER_DEADLINE, ProviderLag};
+    let provider = &lagging.provider;
+    let (code, cause) = match lagging.lag {
+        ProviderLag::Warming => (
+            "service_identity.warming",
+            format!(
+                "{provider} has not answered within {}s yet; its services are not attributed",
+                PROVIDER_DEADLINE.as_secs()
+            ),
+        ),
+        ProviderLag::TimedOut => (
+            "service_identity.timed_out",
+            format!(
+                "{provider} did not answer within {}s; its last known services are shown",
+                PROVIDER_DEADLINE.as_secs()
+            ),
+        ),
+        ProviderLag::Failed => (
+            "service_identity.failed",
+            format!("{provider} returned an error; its last known services are shown"),
+        ),
+    };
+    contract::Remedy::new(code, format!("{provider} service registrations are stale"))
+        .cause(cause)
+        .action(
+            contract::ManualSteps::new(format!("{provider} is not answering service lookups"))
+                .step(
+                    "Check the plugin",
+                    format!("plugin.detail reports whether {provider} is loaded and healthy."),
+                )
+                .command(format!("orca plugin detail {provider}")),
+        )
 }
 
 #[orca_tool(
@@ -1316,6 +1374,28 @@ mod tests {
             );
             assert_eq!(labels["notify.url"], scrub::REDACTED);
         }
+    }
+
+    #[test]
+    fn a_lagging_provider_yields_a_partial_tree_with_its_cause() {
+        use contract::service_identity::{LaggingProvider, ProviderLag, RegistrationSnapshot};
+        let snapshot = RegistrationSnapshot {
+            registrations: vec![reg("sonarr", "node-12", 8989)],
+            lagging: vec![LaggingProvider {
+                provider: "radarr".to_owned(),
+                lag: ProviderLag::TimedOut,
+            }],
+        };
+        let out = assemble_topology(
+            &[inst("host", "local", "node-12")],
+            &BTreeMap::new(),
+            &HashMap::new(),
+            &snapshot,
+        );
+        assert_eq!(out.clusters.len(), 1);
+        assert_eq!(out.causes.len(), 1);
+        assert_eq!(out.causes[0].id, "service_identity.timed_out");
+        assert!(!out.causes[0].actions.is_empty());
     }
 
     fn reg(role: &str, host: &str, port: u16) -> contract::service_identity::ServiceRegistration {
