@@ -1047,10 +1047,7 @@ mod tests {
         use contract::SecretRefResolver as _;
         let captured = utils::shared_buffer::SharedBuffer::default();
         let writer = captured.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(move || writer.clone())
-            .with_ansi(false)
-            .finish();
+        let subscriber = scrub::sink::text(scrub::sink::LevelFilter::INFO, move || writer.clone());
         let _guard = tracing::subscriber::set_default(subscriber);
         let secret = utils::secret::SecretRef::parse("audit.probe.key").unwrap();
         let mut reader = refs_ctx();
@@ -1058,7 +1055,7 @@ mod tests {
         assert!(SecretRefs.resolve(&secret, &reader).await.is_err());
         let log = captured.contents();
         assert!(log.contains("secret ref resolve"), "{log}");
-        assert!(log.contains("audit.probe.key"), "{log}");
+        assert!(log.contains("secret_ref=***"), "{log}");
         assert!(log.contains("permitted=false"), "{log}");
     }
 

@@ -370,10 +370,7 @@ mod tests {
     fn audited(f: impl FnOnce() -> Result<(String, JsonRpcValue, ToolCtx)>) -> String {
         let sink = utils::shared_buffer::SharedBuffer::default();
         let writer = sink.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(move || writer.clone())
-            .with_ansi(false)
-            .finish();
+        let subscriber = scrub::sink::text(scrub::sink::LevelFilter::INFO, move || writer.clone());
         let outcome = tracing::subscriber::with_default(subscriber, f);
         assert!(outcome.is_err(), "expected a refusal");
         let msg = outcome.err().map(|e| e.to_string()).unwrap_or_default();

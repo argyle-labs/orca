@@ -79,7 +79,7 @@ notifications = { workspace = true, optional = true }
 container-runtime = { workspace = true, optional = true }
 utils = { workspace = true, features = ["reactor"] }
 wire = { workspace = true }
-scrub = { workspace = true }
+scrub = { workspace = true, features = ["sink"] }
 net = { workspace = true, optional = true }
 mcp = { workspace = true, optional = true }
 tls = { workspace = true, optional = true }

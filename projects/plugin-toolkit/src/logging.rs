@@ -53,49 +53,6 @@ pub fn scrub(line: &str) -> Cow<'_, str> {
     scrub::scrub_line(line)
 }
 
-pub(crate) struct ScrubWriter<W: Write> {
-    inner: W,
-    buf: Vec<u8>,
-}
-
-impl<W: Write> ScrubWriter<W> {
-    pub(crate) fn new(inner: W) -> Self {
-        Self {
-            inner,
-            buf: Vec::with_capacity(1024),
-        }
-    }
-}
-
-impl<W: Write> Write for ScrubWriter<W> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.buf.extend_from_slice(bytes);
-        while let Some(nl) = self.buf.iter().position(|&b| b == b'\n') {
-            let line: Vec<u8> = self.buf.drain(..=nl).collect();
-            let s = String::from_utf8_lossy(&line);
-            let cleaned = scrub(&s);
-            self.inner.write_all(cleaned.as_bytes())?;
-        }
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        if !self.buf.is_empty() {
-            let s = String::from_utf8_lossy(&self.buf);
-            let cleaned = scrub(&s);
-            self.inner.write_all(cleaned.as_bytes())?;
-            self.buf.clear();
-        }
-        self.inner.flush()
-    }
-}
-
-impl<W: Write> Drop for ScrubWriter<W> {
-    fn drop(&mut self) {
-        self.flush().ok();
-    }
-}
-
 #[derive(Clone, Copy)]
 struct ThrottleEntry {
     last: Instant,
@@ -227,6 +184,11 @@ pub fn check_filter(directives: &str) -> Result<()> {
 }
 
 pub fn init(opts: &LogInit<'_>) -> Result<()> {
+    scrub::sink::install(subscriber(opts)?);
+    Ok(())
+}
+
+fn subscriber(opts: &LogInit<'_>) -> Result<impl tracing::Subscriber + Send + Sync + 'static> {
     use tracing_subscriber::EnvFilter;
 
     let filter = match opts.filter {
@@ -243,29 +205,17 @@ pub fn init(opts: &LogInit<'_>) -> Result<()> {
             .map(|f| Arc::new(Mutex::new(f)))
     });
     let want_stderr = stderr_wanted(tee_file.is_some(), StderrKind::of_process());
-    let make_writer = move || -> ScrubWriter<Box<dyn Write + Send>> {
-        let writer: Box<dyn Write + Send> = match (&tee_file, want_stderr) {
+    let make_writer = move || -> Box<dyn Write + Send> {
+        match (&tee_file, want_stderr) {
             (Some(file), false) => Box::new(SharedFile(Arc::clone(file))),
             (Some(file), true) => {
                 Box::new(Tee(Box::new(io::stderr()), SharedFile(Arc::clone(file))))
             }
             (None, _) => Box::new(io::stderr()),
-        };
-        ScrubWriter::new(writer)
+        }
     };
 
-    let result = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .json()
-        .flatten_event(true)
-        .with_current_span(true)
-        .with_span_list(false)
-        .with_target(true)
-        .with_writer(make_writer)
-        .try_init();
-
-    result.ok();
-    Ok(())
+    Ok(scrub::sink::json(filter, make_writer))
 }
 
 struct RotatingFile {
@@ -502,6 +452,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_toolkit_logger_masks_secrets_in_its_log_file() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("plugin.jsonl");
+        let tee = path.to_string_lossy().into_owned();
+        let logger = subscriber(&LogInit {
+            filter: Some("info"),
+            default_filter: "info",
+            tee_path: Some(&tee),
+            tee_max_bytes: None,
+            tee_keep: None,
+        })?;
+        tracing::subscriber::with_default(logger, || {
+            tracing::info!(
+                token = "ghp_abcdefghijklmnopqrstuvwxyz0123",
+                "plugin authenticated"
+            );
+        });
+        let log = std::fs::read_to_string(&path)?;
+        assert!(log.contains("plugin authenticated"), "{log}");
+        assert!(!log.contains("ghp_abcdefghijklmnopqrstuvwxyz0123"), "{log}");
+        Ok(())
+    }
+
+    #[test]
     fn redacted_debug_hides_value() {
         let r = Redacted::new(String::from("topsecret"));
         assert_eq!(format!("{r:?}"), "Redacted(***)");
@@ -578,7 +552,7 @@ mod tests {
     fn scrub_writer_passes_through_clean_lines() -> Result<()> {
         let mut sink = Vec::new();
         {
-            let mut w = ScrubWriter::new(&mut sink);
+            let mut w = scrub::sink::RedactingWriter::new(&mut sink);
             writeln!(w, r#"{{"event":"ok","count":1}}"#)?;
             w.flush()?;
         }
@@ -591,7 +565,7 @@ mod tests {
     fn scrub_writer_redacts_secret_in_full_line() -> Result<()> {
         let mut sink = Vec::new();
         {
-            let mut w = ScrubWriter::new(&mut sink);
+            let mut w = scrub::sink::RedactingWriter::new(&mut sink);
             writeln!(w, r#"{{"event":"login","password":"hunter2","ok":true}}"#)?;
             w.flush()?;
         }
@@ -635,7 +609,7 @@ mod tests {
     fn scrub_writer_buffers_partial_line_until_newline() -> Result<()> {
         let mut sink = Vec::new();
         {
-            let mut w = ScrubWriter::new(&mut sink);
+            let mut w = scrub::sink::RedactingWriter::new(&mut sink);
             w.write_all(br#"{"event":"x","token":"abc"#)?;
             w.write_all(b"\"}\n")?;
         }
