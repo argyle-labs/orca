@@ -191,11 +191,7 @@ pub(crate) fn unbound_allowed(conn: &Connection, pki: &Path, peer_id: &str) -> b
 mod tests {
     use super::*;
 
-    fn fixture() -> (
-        tempfile::TempDir,
-        db::pool::PooledConnection,
-        std::path::PathBuf,
-    ) {
+    fn fixture() -> (tempfile::TempDir, Connection, std::path::PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let pki = dir.path().join("pki");
         std::fs::create_dir_all(&pki).unwrap();

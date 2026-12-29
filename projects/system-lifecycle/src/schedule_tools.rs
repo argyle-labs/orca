@@ -172,7 +172,6 @@ fn schedule_list(
 ) -> anyhow::Result<ScheduleListOutput> {
     let conn = db::open_default()?;
     let rows = db::config_store::list(&conn, Some("schedule"), args.host.as_deref())?;
-    drop(conn);
     let schedules: Vec<ScheduleEntry> = rows
         .into_iter()
         .filter_map(|row| {
@@ -217,7 +216,6 @@ fn schedule_status(
             .collect::<Vec<_>>(),
         None => db::scheduler_runs::last_per_job(&conn)?,
     };
-    drop(conn);
     let jobs = runs
         .into_iter()
         .map(|r| JobStatus {
@@ -275,13 +273,10 @@ async fn schedule_run(
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<ScheduleRunOutput> {
     let ScheduleCreateAction::Run = args.action;
-    let row = {
-        let conn = db::open_default()?;
-        let row = db::config_store::get(&conn, "schedule", &args.name)?;
-        drop(conn);
-        row
-    }
-    .ok_or_else(|| anyhow::anyhow!("no schedule named '{}'", args.name))?;
+    let conn = db::open_default()?;
+    let row = db::config_store::get(&conn, "schedule", &args.name)?
+        .ok_or_else(|| anyhow::anyhow!("no schedule named '{}'", args.name))?;
+    drop(conn);
 
     let parsed: native_support::ScheduleRow = serde_json::from_str(&row.json)
         .map_err(|e| anyhow::anyhow!("malformed schedule row: {e}"))?;

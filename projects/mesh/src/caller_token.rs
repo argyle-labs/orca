@@ -201,7 +201,7 @@ mod tests {
     const RECEIVER: &str = "019f0000-0000-7000-8000-00000000000b";
     const NOW: i64 = 1_800_000_000;
 
-    fn replay_db() -> (tempfile::TempDir, db::pool::PooledConnection) {
+    fn replay_db() -> (tempfile::TempDir, rusqlite::Connection) {
         let dir = tempfile::tempdir().unwrap();
         let conn = db::open_unencrypted(&dir.path().join("orca.db")).unwrap();
         (dir, conn)
@@ -215,7 +215,6 @@ mod tests {
         drop(conn);
         let restarted = db::open_unencrypted(&dir.path().join("orca.db")).unwrap();
         let err = check_replay(&restarted, SENDER, &nonce, NOW + 60, NOW + 10).unwrap_err();
-        drop(restarted);
         assert!(err.to_string().contains("replay rejected"), "{err}");
     }
 

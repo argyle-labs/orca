@@ -21,7 +21,6 @@ use db::mesh as pdb;
 pub fn cmd_mesh_discover() -> Result<()> {
     let conn = db::open_default()?;
     let rows = pdb::list_discovery(&conn)?;
-    drop(conn);
     if rows.is_empty() {
         writeln!(
             std::io::stdout().lock(),
@@ -54,7 +53,6 @@ pub fn cmd_mesh_discover() -> Result<()> {
 pub fn cmd_mesh_pending() -> Result<()> {
     let conn = db::open_default()?;
     let rows = pdb::list_pending_offers(&conn, "in")?;
-    drop(conn);
     if rows.is_empty() {
         writeln!(
             std::io::stdout().lock(),
@@ -359,21 +357,6 @@ pub fn resolve_offer_target(
 }
 
 pub async fn push_pairing_offer(addr: &str) -> Result<(pdb::DiscoveryRow, String)> {
-    let (target, code, mesh_id) = record_pairing_offer(addr)?;
-    crate::scheduler::push_offer(
-        &target.addr,
-        target.port,
-        &target.pubkey_fp,
-        &code,
-        &mesh_id,
-    )
-    .await
-    .context("push offer to joiner failed")?;
-
-    Ok((target, code))
-}
-
-fn record_pairing_offer(addr: &str) -> Result<(pdb::DiscoveryRow, String, String)> {
     let default_port_used = !addr.contains(':');
     let (host, port) = pki::parse_peer_addr(addr, mesh_port())?;
 
@@ -438,7 +421,18 @@ fn record_pairing_offer(addr: &str) -> Result<(pdb::DiscoveryRow, String, String
         },
     )?;
     drop(conn);
-    Ok((target, code, mesh_id))
+
+    crate::scheduler::push_offer(
+        &target.addr,
+        target.port,
+        &target.pubkey_fp,
+        &code,
+        &mesh_id,
+    )
+    .await
+    .context("push offer to joiner failed")?;
+
+    Ok((target, code))
 }
 
 fn say_offered(target: &pdb::DiscoveryRow, code: &str) -> std::io::Result<()> {
@@ -510,7 +504,6 @@ pub async fn cmd_mesh_pair(addr: &str) -> Result<()> {
 pub fn cmd_mesh_list() -> Result<()> {
     let conn = db::open_default()?;
     let peers = pdb::list_peers(&conn)?;
-    drop(conn);
     if peers.is_empty() {
         writeln!(
             std::io::stdout().lock(),
@@ -845,7 +838,8 @@ pub enum LeaveWipe {
 }
 
 pub async fn cmd_mesh_leave(wipe: LeaveWipe) -> Result<()> {
-    let peers = pdb::list_peers(&*db::open_default()?)?;
+    let conn = db::open_default()?;
+    let peers = pdb::list_peers(&conn)?;
 
     for p in &peers {
         if p.departed_at.is_some() {
@@ -868,7 +862,6 @@ pub async fn cmd_mesh_leave(wipe: LeaveWipe) -> Result<()> {
         }
     }
 
-    let conn = db::open_default()?;
     pdb::wipe_mesh_membership(&conn)?;
 
     if wipe != LeaveWipe::Membership {
@@ -889,7 +882,6 @@ pub async fn cmd_mesh_leave(wipe: LeaveWipe) -> Result<()> {
             "✓ wiped plugin_data, plugin_credentials, oauth_tokens, profile_credentials"
         )?;
     }
-    drop(conn);
 
     let pki_d = pki_dir();
     let mesh = pki::mesh_dir(&pki_d);
@@ -1732,29 +1724,28 @@ mod tests {
         let _home = set_home(home.path());
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
-            {
-                let conn = db::open_default().unwrap();
-                let pid = utils::id::new();
-                pdb::upsert_peer(
-                    &conn,
-                    pdb::PeerEndpoint {
-                        peer_id: &pid,
-                        hostname: "host-a",
-                        addr: "10.0.0.1",
-                        port: 12002,
-                    },
-                    Some("fp"),
-                    "ca",
-                )
-                .unwrap();
-                pdb::mark_peer_departed(&conn, &pid).unwrap();
-                pdb::set_mesh_id(&conn, "mesh-xyz").unwrap();
-                conn.execute(
-                    "INSERT INTO secrets (name, backend) VALUES ('keep', 'env')",
-                    [],
-                )
-                .unwrap();
-            }
+            let conn = db::open_default().unwrap();
+            let pid = utils::id::new();
+            pdb::upsert_peer(
+                &conn,
+                pdb::PeerEndpoint {
+                    peer_id: &pid,
+                    hostname: "host-a",
+                    addr: "10.0.0.1",
+                    port: 12002,
+                },
+                Some("fp"),
+                "ca",
+            )
+            .unwrap();
+            pdb::mark_peer_departed(&conn, &pid).unwrap();
+            pdb::set_mesh_id(&conn, "mesh-xyz").unwrap();
+            conn.execute(
+                "INSERT INTO secrets (name, backend) VALUES ('keep', 'env')",
+                [],
+            )
+            .unwrap();
+            drop(conn);
 
             cmd_mesh_leave(LeaveWipe::Membership).await.unwrap();
 
@@ -1765,7 +1756,6 @@ mod tests {
                 .query_row("SELECT COUNT(*) FROM secrets", [], |r| r.get(0))
                 .unwrap();
             assert_eq!(n, 1, "secrets must be preserved when no wipe requested");
-            drop(conn);
         })
         .await;
     }
@@ -1777,14 +1767,13 @@ mod tests {
         let _home = set_home(home.path());
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
-            {
-                let conn = db::open_default().unwrap();
-                conn.execute(
-                    "INSERT INTO secrets (name, backend) VALUES ('s1', 'env')",
-                    [],
-                )
-                .unwrap();
-            }
+            let conn = db::open_default().unwrap();
+            conn.execute(
+                "INSERT INTO secrets (name, backend) VALUES ('s1', 'env')",
+                [],
+            )
+            .unwrap();
+            drop(conn);
 
             cmd_mesh_leave(LeaveWipe::All).await.unwrap();
 
@@ -1793,7 +1782,6 @@ mod tests {
                 .query_row("SELECT COUNT(*) FROM secrets", [], |r| r.get(0))
                 .unwrap();
             assert_eq!(n, 0, "wipe_all must clear the secrets table");
-            drop(conn);
         })
         .await;
     }
@@ -1827,28 +1815,27 @@ mod tests {
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
             let code = "livecode";
-            {
-                let conn = db::open_default().unwrap();
-                pdb::insert_pending_offer(
-                    &conn,
-                    pdb::NewPendingOffer {
-                        offer_id: "offer-live",
-                        direction: "in",
-                        peer_pubkey_fp: "fp-in",
-                        peer_hostname: "host-in",
-                        peer_addr: "10.0.0.8",
-                        peer_port: 12002,
-                        code_hash: &pdb::hash_code(code),
-                        mesh_ca_cert_pem: None,
-                        inviter_peer_id: Some("inviter-1"),
-                        mesh_id: Some("mesh-1"),
-                        ttl_secs: 3600,
-                        code_plain: None,
-                        candidate_addrs: &[],
-                    },
-                )
-                .unwrap();
-            }
+            let conn = db::open_default().unwrap();
+            pdb::insert_pending_offer(
+                &conn,
+                pdb::NewPendingOffer {
+                    offer_id: "offer-live",
+                    direction: "in",
+                    peer_pubkey_fp: "fp-in",
+                    peer_hostname: "host-in",
+                    peer_addr: "10.0.0.8",
+                    peer_port: 12002,
+                    code_hash: &pdb::hash_code(code),
+                    mesh_ca_cert_pem: None,
+                    inviter_peer_id: Some("inviter-1"),
+                    mesh_id: Some("mesh-1"),
+                    ttl_secs: 3600,
+                    code_plain: None,
+                    candidate_addrs: &[],
+                },
+            )
+            .unwrap();
+            drop(conn);
             let err = cmd_mesh_accept(code).await.unwrap_err();
             assert!(
                 format!("{err:#}").contains("offer has no mesh CA cert"),
@@ -1897,19 +1884,18 @@ mod tests {
         let _home = set_home(home.path());
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
-            {
-                let conn = db::open_default().unwrap();
-                conn.execute(
-                    "INSERT INTO secrets (name, backend) VALUES ('s1', 'env')",
-                    [],
-                )
-                .unwrap();
-                conn.execute(
-                    "INSERT INTO plugin_data (plugin_id, key, value) VALUES ('p', 'k', 'v')",
-                    [],
-                )
-                .unwrap();
-            }
+            let conn = db::open_default().unwrap();
+            conn.execute(
+                "INSERT INTO secrets (name, backend) VALUES ('s1', 'env')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO plugin_data (plugin_id, key, value) VALUES ('p', 'k', 'v')",
+                [],
+            )
+            .unwrap();
+            drop(conn);
 
             cmd_mesh_leave(LeaveWipe::Secrets).await.unwrap();
 
@@ -1922,7 +1908,6 @@ mod tests {
                 .query_row("SELECT COUNT(*) FROM plugin_data", [], |r| r.get(0))
                 .unwrap();
             assert_eq!(plugin, 1, "plugin_data must survive a secrets-only wipe");
-            drop(conn);
         })
         .await;
     }
@@ -2236,7 +2221,6 @@ mod tests {
         let asked: Vec<String> = candidates.iter().map(|p| p.peer_id.clone()).collect();
         let proofs = candidates.into_iter().map(|p| (p, true)).collect();
         let recipients = ca_state_recipients(&conn, &pki, proofs);
-        drop(conn);
         let ids: Vec<String> = recipients.into_iter().map(|p| p.peer_id).collect();
         assert_eq!(ids, vec![kept.clone()]);
         assert_eq!(asked, vec![kept]);
@@ -2251,8 +2235,9 @@ mod tests {
         drop(system::host_identity::init(home.path()));
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
+            let conn = db::open_default().unwrap();
             pdb::upsert_peer(
-                &db::open_default().unwrap(),
+                &conn,
                 pdb::PeerEndpoint {
                     peer_id: &utils::id::new(),
                     hostname: "old",
@@ -2266,7 +2251,7 @@ mod tests {
             let err = rejoin("127.0.0.1", Some(1), "no-pin").await.err().unwrap();
             assert!(!format!("{err:#}").is_empty());
             assert_eq!(
-                pdb::list_peers(&db::open_default().unwrap()).unwrap().len(),
+                pdb::list_peers(&conn).unwrap().len(),
                 1,
                 "a bad token wipes nothing"
             );
@@ -2281,11 +2266,7 @@ mod tests {
                 format!("{err:#}").contains("stop after request-offer"),
                 "got: {err:#}"
             );
-            assert!(
-                pdb::list_peers(&db::open_default().unwrap())
-                    .unwrap()
-                    .is_empty()
-            );
+            assert!(pdb::list_peers(&conn).unwrap().is_empty());
             assert_eq!(frames.lock().unwrap().len(), 2);
         })
         .await;
@@ -2322,8 +2303,9 @@ mod tests {
             let pki = pki_dir();
             pki::init_mesh_ca(&pki, "system-y").unwrap();
             assert!(pki::has_mesh_ca_key(&pki));
-            pdb::set_secure(&db::open_default().unwrap(), true).unwrap();
-            crate::trust_registry::grant(&db::open_default().unwrap(), &pki, "system-x").unwrap();
+            let conn = db::open_default().unwrap();
+            pdb::set_secure(&conn, true).unwrap();
+            crate::trust_registry::grant(&conn, &pki, "system-x").unwrap();
             let acceptor = crate::mesh_listener::build_acceptor(&pki).unwrap();
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let port = listener.local_addr().unwrap().port();

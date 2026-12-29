@@ -2011,16 +2011,12 @@ async fn delegate_plugin_fetch(
         bail!("this daemon has no baked build target; cannot delegate a plugin fetch");
     }
 
-    let candidates: Vec<db::mesh::peerdb::PeerRow> = {
-        let conn = db::open_default().context("open orca.db for peer enumeration")?;
-        let candidates = db::mesh::peerdb::list_peers(&conn)
-            .context("list paired peers")?
-            .into_iter()
-            .filter(|p| p.departed_at.is_none())
-            .collect();
-        drop(conn);
-        candidates
-    };
+    let conn = db::open_default().context("open orca.db for peer enumeration")?;
+    let candidates: Vec<db::mesh::peerdb::PeerRow> = db::mesh::peerdb::list_peers(&conn)
+        .context("list paired peers")?
+        .into_iter()
+        .filter(|p| p.departed_at.is_none())
+        .collect();
     if candidates.is_empty() {
         bail!(system::update::no_peer_message());
     }
@@ -2698,7 +2694,6 @@ mod tests {
 
         let conn = db::open_default().unwrap();
         let items = db::action_items::list(&conn, None).unwrap();
-        drop(conn);
         assert!(
             items
                 .iter()
@@ -4075,7 +4070,6 @@ mod tests {
                 },
             )
             .expect("declared table must exist after apply");
-            drop(conn);
             assert!(
                 reply.rows.is_empty(),
                 "a freshly materialized table holds no rows"
@@ -4101,7 +4095,6 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-            drop(conn);
             assert_eq!(n, 0);
         });
     }
@@ -4122,7 +4115,6 @@ mod tests {
                 |r| r.get(0),
             )
             .expect("count plug__ tables");
-            drop(conn);
             assert_eq!(
                 plugin_tables, 0,
                 "empty declaration must materialize no plugin tables"

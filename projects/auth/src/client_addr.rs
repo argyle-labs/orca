@@ -304,7 +304,6 @@ fn auth_trusted_proxies_update(
     let conn = db::open_default()?;
     let old = db::settings::get(&conn, TRUSTED_PROXIES_SETTING)?.unwrap_or_default();
     db::settings::set(&conn, TRUSTED_PROXIES_SETTING, &value)?;
-    drop(conn);
     let caller = ctx.relay_caller().map(|c| c.username).unwrap_or_default();
     tracing::info!(target: "audit", caller = %caller, old = %old, new = %value, allow_public, "trusted proxies update");
     Ok(TrustedProxiesReport { value })

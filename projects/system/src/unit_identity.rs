@@ -427,7 +427,6 @@ mod tests {
                 )
                 .expect("plan");
             assert!(plan.contains("unit_identities_uuid"), "{plan}");
-            drop(conn);
         });
     }
 

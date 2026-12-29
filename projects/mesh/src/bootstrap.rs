@@ -294,7 +294,6 @@ fn handle_join_confirm(env: &SignedEnvelope) -> Result<JoinConfirmResult> {
         Some(id) => id,
         None => crate::discovery::mesh_id_for_invite(&conn, &pki_d)?,
     };
-    drop(conn);
 
     Ok(JoinConfirmResult {
         client_cert_pem,
@@ -424,7 +423,6 @@ fn handle_refresh_cert_bootstrap(
             "refresh refused: envelope is not bound to a receiver and nonce"
         ),
     }
-    drop(conn);
 
     let (client_cert_pem, ca_cert_pem) = pki::sign_peer_csr(
         &pki_d,
@@ -545,7 +543,6 @@ fn handle_request_offer(
             candidate_addrs: &[],
         },
     )?;
-    drop(conn);
 
     info!(
         "[mesh-bootstrap] joiner-initiated request from {} ({}, fp {}) — offer issued",
@@ -1326,7 +1323,6 @@ mod tests {
 
             let conn = db::open_default().unwrap();
             let offers = pdb::list_pending_offers(&conn, "in").unwrap();
-            drop(conn);
             assert_eq!(offers.len(), 1);
             let o = &offers[0];
             assert_eq!(o.peer_pubkey_fp, expected_fp);
@@ -1354,7 +1350,6 @@ mod tests {
             assert_eq!(offers.len(), 1);
             assert!(offers[0].code_plain.is_none());
             assert!(pdb::list_peers(&conn).unwrap().is_empty());
-            drop(conn);
         })
         .await;
     }
@@ -1391,7 +1386,6 @@ mod tests {
             handle_offer(&env, test_peer()).unwrap();
             let conn = db::open_default().unwrap();
             let offers = pdb::list_pending_offers(&conn, "in").unwrap();
-            drop(conn);
             assert_eq!(offers[0].peer_addr, "127.0.0.1");
             assert_eq!(offers[0].candidate_addrs, vec!["127.0.0.1"]);
         })
@@ -1477,7 +1471,6 @@ mod tests {
                 let conn = db::open_default().unwrap();
                 assert!(pdb::has_open_outbound_offer(&conn, &fp).unwrap());
                 let offers = pdb::list_pending_offers(&conn, "out").unwrap();
-                drop(conn);
                 assert_eq!(offers.len(), 1);
                 assert_eq!(offers[0].peer_pubkey_fp, fp);
             }));
@@ -1699,7 +1692,6 @@ mod tests {
                 assert_eq!(p.pubkey_fp.as_deref(), Some(fp.as_str()));
                 assert_eq!(p.peer_addr, "192.0.2.87");
                 assert!(pdb::list_pending_offers(&conn, "out").unwrap().is_empty());
-                drop(conn);
             }));
         });
     }
@@ -1754,7 +1746,6 @@ mod tests {
             assert!(format!("{err}").contains("--action forget"), "got: {err}");
             refuse_taken_joiner_id(&conn, &active, "fp-other", &own).unwrap();
             refuse_taken_joiner_id(&conn, &utils::id::new(), "fp-joiner", &own).unwrap();
-            drop(conn);
         })
         .await;
     }

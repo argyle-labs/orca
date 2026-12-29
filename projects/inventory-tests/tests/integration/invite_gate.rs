@@ -103,7 +103,6 @@ async fn an_invited_user_holds_exactly_the_invite_grant() {
         utils::time::now_millis_since_epoch(),
     )
     .unwrap();
-    drop(conn);
     assert_eq!(redeemed.user.role, "read-only");
 
     let err = db::with_db_path(path, async {

@@ -153,7 +153,6 @@ fn config_list(args: ConfigListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result
         limit: args.limit,
         cursor: args.cursor,
     };
-    drop(conn);
     let page = contract::paging::Page::from_slice(rows, &params);
     Ok(ConfigListOutput {
         rows: page.items,
@@ -185,7 +184,6 @@ fn config_get(args: ConfigGetArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<C
     } else {
         (None, None)
     };
-    drop(conn);
     Ok(ConfigGetOutput {
         row,
         effective_csp,
@@ -266,7 +264,6 @@ fn config_set(args: ConfigSetArgs, ctx: &contract::ToolCtx) -> anyhow::Result<Co
     let row = db::config_store::get(&conn, &args.noun, &args.name)?
         .ok_or_else(|| anyhow::anyhow!("row vanished after write"))?
         .into();
-    drop(conn);
     Ok(ConfigSetOutput { row, created })
 }
 
@@ -298,7 +295,6 @@ fn config_delete(
     if removed && args.noun == "schedule" {
         db::schedule_owners::delete(&conn, &args.name)?;
     }
-    drop(conn);
     Ok(ConfigDeleteOutput { removed })
 }
 
@@ -455,7 +451,6 @@ mod tests {
             assert_eq!(row.updated_by, "u");
             let conn = db::open_default().unwrap();
             let owner = db::schedule_owners::get(&conn, "nightly").unwrap().unwrap();
-            drop(conn);
             assert_eq!((owner.user_id.as_str(), owner.role.as_str()), ("u", "user"));
         });
     }

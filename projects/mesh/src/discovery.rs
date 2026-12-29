@@ -1276,7 +1276,6 @@ mod tests {
         .unwrap();
 
         let out = neighbours(&conn, Some(&own), true).unwrap();
-        drop(conn);
         let by_host = |h: &str| out.neighbours.iter().find(|n| n.hostname == h);
         assert_eq!(out.neighbours.len(), 3, "{out:?}");
         let new = by_host("new").unwrap();

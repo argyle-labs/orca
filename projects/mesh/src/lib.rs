@@ -2346,7 +2346,7 @@ mod tests {
     const OLD_SHORT_CN: &str = "24647a14a251";
     const NEW_FULL_CN: &str = "24647a14a251e863cdf8dcee692f2915";
 
-    fn test_db() -> ::db::pool::PooledConnection {
+    fn test_db() -> rusqlite::Connection {
         let dir = Box::leak(Box::new(tempfile::tempdir().unwrap()));
         ::db::open_unencrypted(&dir.path().join("orca.db")).unwrap()
     }
@@ -2398,7 +2398,6 @@ mod tests {
             1,
             "mesh membership must survive a leaf format migration"
         );
-        drop(conn);
     }
 
     #[test]
@@ -2413,7 +2412,6 @@ mod tests {
         assert_eq!(outcome, LeafReconcileOutcome::AlreadyCurrent);
         assert_eq!(leaf_cn(pki), NEW_FULL_CN);
         assert_eq!(db::mesh::list_peers(&conn).unwrap().len(), 1);
-        drop(conn);
     }
 
     #[test]
@@ -2421,7 +2419,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let conn = test_db();
         let outcome = reconcile_mesh_leaf_identity(dir.path(), NEW_FULL_CN, &conn).unwrap();
-        drop(conn);
         assert_eq!(outcome, LeafReconcileOutcome::NotEnrolled);
     }
 
@@ -2447,7 +2444,6 @@ mod tests {
             0,
             "stale membership is cleared so the daemon comes up ready to re-pair"
         );
-        drop(conn);
     }
 
     #[test]
@@ -2468,7 +2464,6 @@ mod tests {
             0,
             "last-resort reset clears membership (re-pair follows)"
         );
-        drop(conn);
     }
 
     #[test]
@@ -2487,7 +2482,6 @@ mod tests {
         assert_eq!(outcome, LeafReconcileOutcome::Migrated);
         assert_eq!(leaf_cn(pki), NEW_FULL_CN);
         assert_eq!(db::mesh::list_peers(&conn).unwrap().len(), 1);
-        drop(conn);
     }
 
     #[test]
@@ -2508,7 +2502,6 @@ mod tests {
             "corrupt leaf must be re-issued under the expected CN"
         );
         assert_eq!(db::mesh::list_peers(&conn).unwrap().len(), 1);
-        drop(conn);
     }
 }
 
@@ -2756,7 +2749,6 @@ pub fn reset_if_stale_mesh_identity(pki_dir: &std::path::Path) -> Result<bool> {
     let expected = system::host_identity::machine_id().to_owned();
     let conn = ::db::open_default()?;
     let outcome = reconcile_mesh_leaf_identity(pki_dir, &expected, &conn)?;
-    drop(conn);
     Ok(!matches!(
         outcome,
         LeafReconcileOutcome::AlreadyCurrent | LeafReconcileOutcome::NotEnrolled
@@ -2894,17 +2886,14 @@ pub async fn exec_peer(
     tool: &str,
     args: serde_json::Value,
 ) -> Result<MeshExecResult> {
-    let targets = {
-        let conn = db::open_default()?;
-        let peer = db::mesh::list_peers(&conn)?
-            .into_iter()
-            .find(|p| p.peer_id == peer_id)
-            .ok_or_else(|| anyhow::anyhow!("no such peer: {peer_id}"))?;
-        let targets = dialer::dial_targets_for_peer(&conn, peer_id, &peer.peer_addr)
-            .unwrap_or_else(|_| vec![peer.peer_addr.clone()]);
-        drop(conn);
-        targets
-    };
+    let conn = db::open_default()?;
+    let peer = db::mesh::list_peers(&conn)?
+        .into_iter()
+        .find(|p| p.peer_id == peer_id)
+        .ok_or_else(|| anyhow::anyhow!("no such peer: {peer_id}"))?;
+    let targets = dialer::dial_targets_for_peer(&conn, peer_id, &peer.peer_addr)
+        .unwrap_or_else(|_| vec![peer.peer_addr.clone()]);
+    drop(conn);
     wire_compat::check(peer_id, peer_id, &targets, tool, &args).await?;
     dialer::try_targets_tracked(Some(peer_id), &targets, |t| {
         let tool = tool.to_owned();
@@ -5671,7 +5660,6 @@ mod handler_dispatch_tests {
         assert!(!db::mesh::get_secure(&conn).unwrap());
         consume(&utils::id::new(), demoted_at + 600, demoted_at + 600).unwrap();
         assert!(db::mesh::get_secure(&conn).unwrap());
-        drop(conn);
     }
 
     #[tokio::test]

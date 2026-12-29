@@ -7,7 +7,22 @@ use tower::ServiceExt;
 use crate::common::IsolatedEnv;
 
 pub(crate) async fn mint_member_session_cookie(env: &IsolatedEnv) -> anyhow::Result<String> {
-    let (username, password) = create_member(env)?;
+    let conn = db::with_thread_db_path(&env.db_path, db::open_default)?;
+    let username = format!("member-{}", utils::id::new());
+    let password = "password1234";
+    let hash = auth::password::hash_password(password)?;
+    let now = utils::time::now_rfc3339();
+    identities::users::insert(
+        &conn,
+        &identities::users::NewUser {
+            id: &utils::id::new(),
+            username: &username,
+            password_hash: &hash,
+            role: "member",
+            now: &now,
+        },
+    )?;
+    drop(conn);
 
     let peer: SocketAddr = "127.0.0.1:9999".parse()?;
     let req = Request::builder()
@@ -27,24 +42,4 @@ pub(crate) async fn mint_member_session_cookie(env: &IsolatedEnv) -> anyhow::Res
         .and_then(|v| v.split(';').next())
         .map(str::to_owned)
         .ok_or_else(|| anyhow::anyhow!("signin set no session cookie"))
-}
-
-fn create_member(env: &IsolatedEnv) -> anyhow::Result<(String, &'static str)> {
-    let conn = db::with_thread_db_path(&env.db_path, db::open_default)?;
-    let username = format!("member-{}", utils::id::new());
-    let password = "password1234";
-    let hash = auth::password::hash_password(password)?;
-    let now = utils::time::now_rfc3339();
-    identities::users::insert(
-        &conn,
-        &identities::users::NewUser {
-            id: &utils::id::new(),
-            username: &username,
-            password_hash: &hash,
-            role: "member",
-            now: &now,
-        },
-    )?;
-    drop(conn);
-    Ok((username, password))
 }

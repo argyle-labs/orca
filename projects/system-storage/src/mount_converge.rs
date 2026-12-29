@@ -4091,8 +4091,9 @@ mod tests {
             }));
         let dir = tempfile::tempdir().expect("tempdir");
         db::set_thread_db_path(Some(&dir.path().join("guest_remove.db").to_string_lossy()));
-        db::schema_fragments::apply_fragments(&db::open_default().expect("open temp db"))
-            .expect("apply fragments");
+        let conn = db::open_default().expect("open temp db");
+        db::schema_fragments::apply_fragments(&conn).expect("apply fragments");
+        drop(conn);
         insert_share("sh-1", ShareSeed::Live);
         insert_guest_mount("m-guest", "sh-1", "h1", "/mnt/backups", "110");
         let ledger = dir.path().join("managed_guest_mounts.json");

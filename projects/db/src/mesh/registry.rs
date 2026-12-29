@@ -217,7 +217,7 @@ pub fn members_without_bound_envelopes(conn: &Connection) -> Result<Vec<String>>
 mod tests {
     use super::*;
 
-    fn conn() -> (tempfile::TempDir, crate::pool::PooledConnection) {
+    fn conn() -> (tempfile::TempDir, Connection) {
         let dir = tempfile::tempdir().unwrap();
         let c = crate::open_unencrypted(&dir.path().join("orca.db")).unwrap();
         (dir, c)

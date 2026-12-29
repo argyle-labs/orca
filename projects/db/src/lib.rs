@@ -314,8 +314,10 @@ pub(crate) fn promote_until_confirmed(
     Err(rejected)
 }
 
-pub fn open(path: &Path) -> Result<pool::PooledConnection> {
-    pool::checkout(&pool::DbTarget::Encrypted(path.to_path_buf()))
+pub fn open(path: &Path) -> Result<Connection> {
+    let conn = open_encrypted(path)?;
+    ensure_schema_once(&conn, path)?;
+    Ok(conn)
 }
 
 tokio::task_local! {
@@ -380,12 +382,15 @@ where
     f()
 }
 
-pub fn open_default() -> Result<pool::PooledConnection> {
+pub fn open_default() -> Result<Connection> {
     open_default_from(utils::env::var("ORCA_DB_PATH"))
 }
 
-pub fn open_default_from(env_db_path: Option<String>) -> Result<pool::PooledConnection> {
-    pool::checkout(&default_target(env_db_path)?)
+pub fn open_default_from(env_db_path: Option<String>) -> Result<Connection> {
+    match default_target(env_db_path)? {
+        pool::DbTarget::Encrypted(path) => open(&path),
+        pool::DbTarget::Plain(path) => open_unencrypted(&path),
+    }
 }
 
 pub(crate) fn default_target(env_db_path: Option<String>) -> Result<pool::DbTarget> {
@@ -478,11 +483,7 @@ pub fn ensure_rollback_journal() -> Result<()> {
     Ok(())
 }
 
-pub fn open_unencrypted(path: &Path) -> Result<pool::PooledConnection> {
-    pool::checkout(&pool::DbTarget::Plain(path.to_path_buf()))
-}
-
-pub(crate) fn connect_unencrypted(path: &Path) -> Result<Connection> {
+pub fn open_unencrypted(path: &Path) -> Result<Connection> {
     count_open();
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -1451,7 +1452,6 @@ mod registry_tests {
             let mode = mode.to_ascii_lowercase();
             assert_ne!(mode, "wal", "must have escaped WAL");
             assert_eq!(mode, expected_open_journal_mode(), "got {mode}");
-            drop(conn);
         });
     }
 
@@ -1464,7 +1464,6 @@ mod registry_tests {
             .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
             .expect("read busy_timeout");
         assert_eq!(i64::try_from(BUSY_TIMEOUT.as_millis()).unwrap(), ms);
-        drop(conn);
     }
 
     #[test]

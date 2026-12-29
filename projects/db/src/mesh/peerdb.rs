@@ -1194,7 +1194,7 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
-    fn test_conn() -> (TempDir, crate::pool::PooledConnection) {
+    fn test_conn() -> (TempDir, Connection) {
         let dir = tempfile::tempdir().expect("tempdir");
         let conn = crate::open_unencrypted(&dir.path().join("orca.db")).expect("open_unencrypted");
         (dir, conn)

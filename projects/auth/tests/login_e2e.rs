@@ -87,14 +87,13 @@ async fn login_then_logout_roundtrips() {
     let row = auth::sessions::find_active(&conn, sid.trim())
         .unwrap()
         .expect("session row");
-    drop(conn);
     assert_eq!(row.user_id, uid);
 
     let out = logout(&h).await.unwrap();
     assert!(out.revoked, "logout should revoke the active session");
     assert!(!path.exists(), "session file should be removed");
     assert!(
-        auth::sessions::find_active(&db::open_default().unwrap(), sid.trim())
+        auth::sessions::find_active(&conn, sid.trim())
             .unwrap()
             .is_none(),
         "session row should be revoked"
@@ -238,8 +237,9 @@ async fn anthropic_session_create_detail_delete_lifecycle() {
 #[tokio::test(flavor = "current_thread")]
 async fn github_oauth_session_detail_and_delete() {
     let h = fixture_home().unwrap();
+    let conn = db::open_default().unwrap();
     auth::oauth_store::upsert(
-        &db::open_default().unwrap(),
+        &conn,
         &auth::oauth_store::TokenRow {
             service: "github".into(),
             access_token: "gho_test_access_token_abcdef".into(),
@@ -629,8 +629,9 @@ async fn anthropic_session_create_overwrites_existing_key() {
 #[tokio::test(flavor = "current_thread")]
 async fn atlassian_oauth_session_detail_and_delete() {
     let h = fixture_home().unwrap();
+    let conn = db::open_default().unwrap();
     auth::oauth_store::upsert(
-        &db::open_default().unwrap(),
+        &conn,
         &auth::oauth_store::TokenRow {
             service: "atlassian".into(),
             access_token: "atl_test_access_token_1234567890".into(),

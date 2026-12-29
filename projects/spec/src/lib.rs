@@ -111,6 +111,7 @@ mod mcp_sync {
         }
 
         let schema_tool = format!("{prefix}_spec_schema");
+        let conn = db::open_default()?;
         let mut synced = 0u32;
         let mut errors: Vec<String> = Vec::new();
 
@@ -141,8 +142,7 @@ mod mcp_sync {
                         cached_at: Some(utils::time::now_rfc3339()),
                         enabled: true,
                     };
-                    match db::open_default().and_then(|conn| db::openapi_specs::upsert(&conn, &row))
-                    {
+                    match db::openapi_specs::upsert(&conn, &row) {
                         Ok(()) => synced += 1,
                         Err(e) => errors.push(format!("{repo}: db error: {e}")),
                     }

@@ -466,7 +466,7 @@ impl NamespaceManager {
 mod tests {
     use super::*;
 
-    fn test_conn() -> (db::pool::PooledConnection, tempfile::TempDir) {
+    fn test_conn() -> (Connection, tempfile::TempDir) {
         let tmp = tempfile::TempDir::new().unwrap();
         let path = tmp.path().join("test.db");
         let conn = db::open_unencrypted(&path).expect("open_unencrypted");

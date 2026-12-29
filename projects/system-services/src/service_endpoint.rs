@@ -265,16 +265,14 @@ pub async fn update(
     let owner = {
         let conn = db::open_default()?;
         let ep = find(&conn, id)?;
-        let owner = if patch.is_label_only() {
+        if patch.is_label_only() {
             Owner::Here
         } else {
             owner_of(&conn, &ep.origin_system_id)
-        };
-        drop(conn);
-        owner
+        }
     };
     match owner {
-        Owner::Here => update_here(&*db::open_default()?, id, patch),
+        Owner::Here => update_here(&db::open_default()?, id, patch),
         Owner::Origin(origin) => {
             let args = ForwardedUpdate { id, patch: &patch };
             let out: EndpointUpdateOutput =
@@ -327,7 +325,7 @@ pub async fn delete(ctx: &contract::ToolCtx, id: &str) -> Result<bool> {
     };
     match owner {
         Owner::Here if ctx.dry_run() => Ok(true),
-        Owner::Here => store::delete(&*db::open_default()?, id),
+        Owner::Here => store::delete(&db::open_default()?, id),
         Owner::Origin(origin) => {
             let out: EndpointDeleteOutput = on_origin(
                 ctx,
@@ -567,7 +565,6 @@ fn service_instance_endpoint_create(
             label: label.as_deref(),
         },
     )?;
-    drop(conn);
     Ok(EndpointOutput { endpoint })
 }
 
@@ -873,7 +870,6 @@ mod tests {
             assert!(refused.unwrap_err().to_string().contains("no id yet"));
             stamp_local_system(&conn);
             let ep = create(&conn, new("ollama/main", "https://a.example", "http", &[])).unwrap();
-            drop(conn);
             assert_eq!(ep.origin_system_id, HERE);
         });
     }

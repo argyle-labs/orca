@@ -1491,7 +1491,7 @@ mod tests {
         resolve_token_with(conn, token, now).map(|r| r.ident)
     }
 
-    fn test_db() -> (TempDir, db::pool::PooledConnection) {
+    fn test_db() -> (TempDir, db::Conn) {
         let dir = tempfile::tempdir().unwrap();
         let conn = db::open_unencrypted(&dir.path().join("orca.db")).unwrap();
         (dir, conn)
@@ -2102,7 +2102,6 @@ mod tests {
             .plus(std::time::Duration::from_hours(1))
             .to_rfc3339();
         let sid = insert_session(&conn, &uid, &expires);
-        drop(conn);
 
         let req = AxumReq::builder()
             .uri("/api/agents")
@@ -2130,14 +2129,10 @@ mod tests {
     async fn require_auth_with_db_bearer_token_passes() {
         let dir = tempfile::tempdir().unwrap();
         let db_guard = override_default_db(&dir);
+        let conn = db::open_unencrypted(&db_guard).unwrap();
         let token = "test_token_for_db_path_check";
         let hash = sha256_hex(token.as_bytes());
-        insert_token(
-            &db::open_unencrypted(&db_guard).unwrap(),
-            "admin",
-            &hash,
-            None,
-        );
+        insert_token(&conn, "admin", &hash, None);
 
         let req = AxumReq::builder()
             .uri("/api/agents")
@@ -2178,7 +2173,6 @@ mod tests {
             .to_rfc3339();
         let sid = insert_session(&conn, &uid, &expires);
         assert!(identities::users::delete_by_id(&conn, &uid).unwrap());
-        drop(conn);
 
         assert_token_and_session_refused(token, &sid).await;
     }
@@ -2187,14 +2181,10 @@ mod tests {
     async fn admin_token_of_a_demoted_user_is_capped_to_the_users_role() {
         let dir = tempfile::tempdir().unwrap();
         let db_guard = override_default_db(&dir);
-        let uid = insert_user(&db::open_unencrypted(&db_guard).unwrap(), "admin");
+        let conn = db::open_unencrypted(&db_guard).unwrap();
+        let uid = insert_user(&conn, "admin");
         let token = "admin_token_of_a_demoted_user";
-        insert_token_for_user(
-            &db::open_unencrypted(&db_guard).unwrap(),
-            "admin",
-            &sha256_hex(token.as_bytes()),
-            Some(&uid),
-        );
+        insert_token_for_user(&conn, "admin", &sha256_hex(token.as_bytes()), Some(&uid));
         let gated = format!("/api/v1/{}", dispatch::diagnostics_surface::REPAIR_TOOL);
         let router = axum::Router::new()
             .route(&gated, axum::routing::post(|| async { StatusCode::OK }))
@@ -2213,44 +2203,17 @@ mod tests {
         };
         assert_eq!(call().await.unwrap().status(), StatusCode::OK);
 
-        identities::users::set_role(
-            &db::open_unencrypted(&db_guard).unwrap(),
-            &uid,
-            "read-only",
-            &utils::time::now_rfc3339(),
-        )
-        .unwrap();
-        assert!(
-            token_ident(
-                &db::open_unencrypted(&db_guard).unwrap(),
-                token,
-                utils::time::now()
-            )
-            .is_none()
-        );
+        identities::users::set_role(&conn, &uid, "read-only", &utils::time::now_rfc3339()).unwrap();
+        assert!(token_ident(&conn, token, utils::time::now()).is_none());
         assert_eq!(call().await.unwrap().status(), StatusCode::UNAUTHORIZED);
 
-        insert_token_for_user(
-            &db::open_unencrypted(&db_guard).unwrap(),
-            "admin",
-            &sha256_hex(token.as_bytes()),
-            Some(&uid),
-        );
-        let ident = token_ident(
-            &db::open_unencrypted(&db_guard).unwrap(),
-            token,
-            utils::time::now(),
-        )
-        .unwrap();
+        insert_token_for_user(&conn, "admin", &sha256_hex(token.as_bytes()), Some(&uid));
+        let ident = token_ident(&conn, token, utils::time::now()).unwrap();
         assert_eq!(ident.role, "read-only");
         assert_eq!(
-            caller_from_token_with(
-                &db::open_unencrypted(&db_guard).unwrap(),
-                token,
-                utils::time::now()
-            )
-            .unwrap()
-            .role,
+            caller_from_token_with(&conn, token, utils::time::now())
+                .unwrap()
+                .role,
             "read-only"
         );
         assert_eq!(call().await.unwrap().status(), StatusCode::FORBIDDEN);
@@ -2280,7 +2243,6 @@ mod tests {
             },
         )
         .unwrap();
-        drop(conn);
 
         assert_token_and_session_refused(token, &sid).await;
     }
@@ -2510,18 +2472,14 @@ mod tests {
     async fn revoked_token_is_rejected_immediately_despite_the_cache() {
         let dir = tempfile::tempdir().unwrap();
         let db_guard = override_default_db(&dir);
+        let conn = db::open_unencrypted(&db_guard).unwrap();
         let token = "token_revoked_while_cached";
-        let id = insert_token(
-            &db::open_unencrypted(&db_guard).unwrap(),
-            "admin",
-            &sha256_hex(token.as_bytes()),
-            None,
-        );
+        let id = insert_token(&conn, "admin", &sha256_hex(token.as_bytes()), None);
         let bearer = || format!("Bearer {token}");
 
         assert_eq!(status_with("authorization", bearer()).await, StatusCode::OK);
         assert_eq!(status_with("authorization", bearer()).await, StatusCode::OK);
-        assert!(auth::api_tokens::revoke(&db::open_unencrypted(&db_guard).unwrap(), &id).unwrap());
+        assert!(auth::api_tokens::revoke(&conn, &id).unwrap());
         assert_eq!(
             status_with("authorization", bearer()).await,
             StatusCode::UNAUTHORIZED
@@ -2532,18 +2490,12 @@ mod tests {
     async fn revoked_session_is_rejected_immediately_despite_the_cache() {
         let dir = tempfile::tempdir().unwrap();
         let db_guard = override_default_db(&dir);
-        let (_, sid) = admin_with_live_session(&db::open_unencrypted(&db_guard).unwrap());
+        let conn = db::open_unencrypted(&db_guard).unwrap();
+        let (_, sid) = admin_with_live_session(&conn);
         let cookie = || format!("{SESSION_COOKIE}={sid}");
 
         assert_eq!(status_with("cookie", cookie()).await, StatusCode::OK);
-        assert!(
-            auth::sessions::revoke(
-                &db::open_unencrypted(&db_guard).unwrap(),
-                &sid,
-                &utils::time::now_rfc3339()
-            )
-            .unwrap()
-        );
+        assert!(auth::sessions::revoke(&conn, &sid, &utils::time::now_rfc3339()).unwrap());
         assert_eq!(
             status_with("cookie", cookie()).await,
             StatusCode::UNAUTHORIZED
@@ -2558,7 +2510,6 @@ mod tests {
         let uid = insert_user(&conn, "admin");
         let token = "bound_token_single_lookup";
         insert_token_for_user(&conn, "admin", &sha256_hex(token.as_bytes()), Some(&uid));
-        drop(conn);
         let key = format!("token:{}", sha256_hex(token.as_bytes()));
         let lookups = || {
             CREDENTIAL_LOOKUPS
@@ -2585,7 +2536,7 @@ mod tests {
         assert!(touch_due("token:throttle-b".into()));
     }
 
-    fn writer_in_another_process(db_guard: &DbPathGuard) -> db::pool::PooledConnection {
+    fn writer_in_another_process(db_guard: &DbPathGuard) -> db::Conn {
         db::open_unencrypted(db_guard).unwrap()
     }
 
@@ -2597,7 +2548,6 @@ mod tests {
         let uid = insert_user(&conn, "admin");
         let token = "token_deleted_by_cli";
         insert_token_for_user(&conn, "admin", &sha256_hex(token.as_bytes()), Some(&uid));
-        drop(conn);
         let bearer = || format!("Bearer {token}");
         assert_eq!(status_with("authorization", bearer()).await, StatusCode::OK);
 
@@ -2618,7 +2568,6 @@ mod tests {
         let uid = insert_user(&conn, "admin");
         let token = "token_of_user_demoted_by_cli";
         insert_token_for_user(&conn, "admin", &sha256_hex(token.as_bytes()), Some(&uid));
-        drop(conn);
         assert_eq!(try_token_auth(token).await.unwrap().ident.role, "admin");
 
         writer_in_another_process(&db_guard)
@@ -2631,7 +2580,8 @@ mod tests {
     async fn password_reset_by_another_writer_rejects_the_session_on_the_next_request() {
         let dir = tempfile::tempdir().unwrap();
         let db_guard = override_default_db(&dir);
-        let (uid, sid) = admin_with_live_session(&db::open_unencrypted(&db_guard).unwrap());
+        let conn = db::open_unencrypted(&db_guard).unwrap();
+        let (uid, sid) = admin_with_live_session(&conn);
         let cookie = || format!("{SESSION_COOKIE}={sid}");
         assert_eq!(status_with("cookie", cookie()).await, StatusCode::OK);
 

@@ -10,7 +10,6 @@ fn run_migrate(
     let before = db::schema_version(&conn)?;
     let after = db::migrate(&conn, direction, steps)?;
     let after_applied = db::applied_count(&conn)?;
-    drop(conn);
     let applied = after_applied.abs_diff(before_applied);
     Ok(DbMigrateReport {
         before,
@@ -82,7 +81,7 @@ pub enum DbDetailOutput {
 )]
 fn db_detail(args: DbDetailArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<DbDetailOutput> {
     let conn = db::open_default()?;
-    let detail = match args.view {
+    match args.view {
         DbDetailView::Summary => {
             let current = db::schema_version(&conn)?;
             let total = u32::try_from(db::migration_count())?;
@@ -109,9 +108,7 @@ fn db_detail(args: DbDetailArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<DbD
                 tables,
             }))
         }
-    };
-    drop(conn);
-    detail
+    }
 }
 
 #[derive::orca_struct(
@@ -232,7 +229,6 @@ fn db_sweep(table: Option<&str>, days: u32) -> anyhow::Result<DbSweepReport> {
         "session_events" => db::maintenance::sweep_session_events(&conn, days)?,
         other => anyhow::bail!("unknown sweep table '{other}' (supported: session_events)"),
     };
-    drop(conn);
     Ok(DbSweepReport {
         table: table.to_owned(),
         days,
@@ -259,7 +255,6 @@ fn db_compact(incremental: bool, pages: u32) -> anyhow::Result<DbCompactReport> 
         [],
         |r| r.get(0),
     )?;
-    drop(conn);
     Ok(DbCompactReport {
         mode,
         bytes_before,

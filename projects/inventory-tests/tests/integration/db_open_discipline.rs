@@ -37,7 +37,7 @@ fn orca_db_connections_open_only_inside_the_db_crate() -> anyhow::Result<()> {
     }
     assert!(
         offenders.is_empty(),
-        "the orca db is opened outside the db crate; go through db::open_default so the pool reuses keyed connections: {offenders:?}"
+        "the orca db is opened outside the db crate; go through db::open_default: {offenders:?}"
     );
     Ok(())
 }

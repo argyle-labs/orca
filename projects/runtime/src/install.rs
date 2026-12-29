@@ -17,9 +17,7 @@ pub fn remove_plugin(id: &str) -> Result<bool> {
             db::plugins::remove(&conn, dep_id)?;
         }
     }
-    let removed = db::plugins::remove(&conn, id);
-    drop(conn);
-    removed
+    db::plugins::remove(&conn, id)
 }
 
 fn install_manifest(
@@ -128,7 +126,7 @@ href = "/dashboard"
 label = "Dashboard"
 "#;
 
-    fn open_test_db(dir: &Path) -> db::pool::PooledConnection {
+    fn open_test_db(dir: &Path) -> rusqlite::Connection {
         db::open_unencrypted(&dir.join("test.db")).unwrap()
     }
 
@@ -147,7 +145,6 @@ label = "Dashboard"
             .to_string();
         assert!(err.contains("test-plugin"), "{err}");
         assert!(db::plugins::get(&conn, "test-plugin").unwrap().is_none());
-        drop(conn);
     }
 
     #[test]
@@ -158,7 +155,6 @@ label = "Dashboard"
         let id = install_manifest(&conn, &path, None).unwrap();
         assert_eq!(id, "test-plugin");
         let row = db::plugins::get(&conn, "test-plugin").unwrap().unwrap();
-        drop(conn);
         assert_eq!(row.tier, "personal");
         assert_eq!(row.context_injection, "minimal");
         assert!(row.enabled);
@@ -175,7 +171,6 @@ label = "Dashboard"
             .unwrap()
             .unwrap();
         assert_eq!(row.tier, "team");
-        drop(conn);
         assert_eq!(row.context_injection, "full");
         assert_eq!(row.nav_links.len(), 1);
 
@@ -218,7 +213,6 @@ path = "dep/orca-plugin.toml"
         assert!(db::plugins::get(&conn, "parent").unwrap().is_some());
         assert!(db::plugins::get(&conn, "child@parent").unwrap().is_some());
         let deps = db::plugins::list_deps(&conn, "parent").unwrap();
-        drop(conn);
         assert!(deps.contains(&"child@parent".to_owned()));
     }
 
@@ -270,7 +264,6 @@ dir = "/tmp/orca-test-specs"
         let path = write_manifest(dir.path(), content);
         install_manifest(&conn, &path, None).unwrap();
         let row = db::plugins::get(&conn, "withspecs").unwrap().unwrap();
-        drop(conn);
         assert_eq!(row.specs_dir.as_deref(), Some("/tmp/orca-test-specs"));
     }
 

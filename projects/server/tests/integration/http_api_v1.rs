@@ -785,7 +785,6 @@ async fn admin_token_reads_secret_value() -> anyhow::Result<()> {
     )
     .unwrap();
     db::settings::secret_set(&conn, "s", "v").unwrap();
-    drop(conn);
     let (status, body) = oneshot_json(
         env.router().unwrap(),
         "POST",

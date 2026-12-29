@@ -493,31 +493,27 @@ async fn action_complete(
     args: ActionCompleteArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<ActionCompleteOutput> {
-    let (item, plain, secret, values) = {
-        let conn = db::open_default()?;
-        let item = db::action_items::get(&conn, &args.id)?
-            .ok_or_else(|| OrcaError::not_found(format!("no action item '{}'", args.id)))?;
-        let plain = parse_values(&args.values)?;
-        let secret = parse_values(&args.secret_values)?;
-        let values = collect_values(&item.steps, &plain, &secret)?;
-        retry_args(&item.steps, &values)?;
-        let caller = ctx.relay_caller();
-        authorize_completer(&item, caller.as_ref())?;
-        authorize_retry(&item, caller.as_ref())?;
-        if !db::action_items::transition(
-            &conn,
-            &item.id,
-            ActionState::Pending,
-            ActionState::Running,
-            None,
-        )? {
-            return Err(
-                OrcaError::conflict(format!("action item '{}' is not pending", item.id)).into(),
-            );
-        }
-        drop(conn);
-        (item, plain, secret, values)
-    };
+    let conn = db::open_default()?;
+    let item = db::action_items::get(&conn, &args.id)?
+        .ok_or_else(|| OrcaError::not_found(format!("no action item '{}'", args.id)))?;
+    let plain = parse_values(&args.values)?;
+    let secret = parse_values(&args.secret_values)?;
+    let values = collect_values(&item.steps, &plain, &secret)?;
+    retry_args(&item.steps, &values)?;
+    let caller = ctx.relay_caller();
+    authorize_completer(&item, caller.as_ref())?;
+    authorize_retry(&item, caller.as_ref())?;
+    if !db::action_items::transition(
+        &conn,
+        &item.id,
+        ActionState::Pending,
+        ActionState::Running,
+        None,
+    )? {
+        return Err(
+            OrcaError::conflict(format!("action item '{}' is not pending", item.id)).into(),
+        );
+    }
     let result = run_completion(&item, &values, ctx).await;
     let conn = db::open_default()?;
     match result {

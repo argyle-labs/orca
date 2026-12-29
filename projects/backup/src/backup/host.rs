@@ -101,10 +101,7 @@ impl BackupProvider for HostBackupProvider {
         _instance: &'a str,
         _ctx: &'a ToolCtx,
     ) -> BoxFuture<'a, Result<()>> {
-        Box::pin(async move {
-            let payload_dir = payload_dir.to_path_buf();
-            super::tools::blocking(move || do_restore(&payload_dir)).await?
-        })
+        Box::pin(async move { do_restore(payload_dir) })
     }
 }
 
@@ -170,36 +167,13 @@ fn do_restore(payload_dir: &Path) -> Result<()> {
                     std::fs::create_dir_all(parent)
                         .with_context(|| format!("mkdir {}", parent.display()))?;
                 }
-                transfer_file(&path, &target, Transfer::Restore)?;
+                std::fs::copy(&path, &target).with_context(|| {
+                    format!("restore {} -> {}", path.display(), target.display())
+                })?;
             }
         }
     }
     Ok(())
-}
-
-#[derive(Debug, Clone, Copy)]
-enum Transfer {
-    Backup,
-    Restore,
-}
-
-fn transfer_file(src: &Path, dest: &Path, transfer: Transfer) -> Result<()> {
-    let host_path = match transfer {
-        Transfer::Backup => src,
-        Transfer::Restore => dest,
-    };
-    match (db::snapshot::classify(host_path)?, transfer) {
-        (db::snapshot::DbFile::Live, Transfer::Backup) => db::snapshot::snapshot_live(dest),
-        (db::snapshot::DbFile::Live, Transfer::Restore) => db::snapshot::restore_live(src),
-        (db::snapshot::DbFile::Sidecar, _) | (db::snapshot::DbFile::Key, Transfer::Restore) => {
-            Ok(())
-        }
-        (db::snapshot::DbFile::Key, Transfer::Backup) | (db::snapshot::DbFile::Other, _) => {
-            std::fs::copy(src, dest)
-                .map(drop)
-                .with_context(|| format!("copy {} -> {}", src.display(), dest.display()))
-        }
-    }
 }
 
 fn mirror_dest(payload_dir: &Path, src: &Path) -> Result<PathBuf> {
@@ -233,7 +207,8 @@ fn copy_path(src: &Path, dest: &Path, excludes: &[PathBuf]) -> Result<()> {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("mkdir {}", parent.display()))?;
         }
-        transfer_file(src, dest, Transfer::Backup)?;
+        std::fs::copy(src, dest)
+            .with_context(|| format!("copy {} -> {}", src.display(), dest.display()))?;
     }
     Ok(())
 }

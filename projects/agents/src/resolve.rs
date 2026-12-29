@@ -29,6 +29,5 @@ fn active_profile_agents_dir(config: &Config) -> Option<PathBuf> {
     let conn = db::open(&config.db_path).ok()?;
     let mgr = namespace::NamespaceManager::from_config(config);
     let active = mgr.resolve_active(&conn, LOCAL_USER).ok().flatten()?;
-    drop(conn);
     Some(active.agents_dir())
 }

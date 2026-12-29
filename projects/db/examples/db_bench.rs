@@ -204,7 +204,6 @@ fn main() -> Result<()> {
         let mut samples = measure(b, &shared)?;
         report(b.name, b.iters, &mut samples)?;
     }
-    drop(shared);
     Ok(())
 }
 

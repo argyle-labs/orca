@@ -1911,7 +1911,7 @@ fn assemble_router(
 fn open_router_db(
     path: &std::path::Path,
     env_db_path: Option<&std::path::Path>,
-) -> Result<db::pool::PooledConnection> {
+) -> Result<db::Conn> {
     let unencrypted =
         db::db_path_override_snapshot().or_else(|| env_db_path.map(std::path::Path::to_path_buf));
     if unencrypted.is_some_and(|p| p == path) {

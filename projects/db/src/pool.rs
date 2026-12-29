@@ -1,4 +1,3 @@
-use crate::open_default;
 use anyhow::Result;
 use parking_lot::{ArcMutexGuard, Mutex as SlotLock, RawMutex};
 use rusqlite::{Connection, Transaction, TransactionBehavior};
@@ -27,12 +26,8 @@ impl DbTarget {
 
     pub(crate) fn connect(&self) -> Result<Connection> {
         let mut conn = match self {
-            Self::Encrypted(path) => {
-                let conn = crate::open_encrypted(path)?;
-                crate::ensure_schema_once(&conn, path)?;
-                conn
-            }
-            Self::Plain(path) => crate::connect_unencrypted(path)?,
+            Self::Encrypted(path) => crate::open(path)?,
+            Self::Plain(path) => crate::open_unencrypted(path)?,
         };
         conn.execute_batch(&format!("PRAGMA cache_size = -{POOLED_CACHE_KIB};"))?;
         conn.set_transaction_behavior(TransactionBehavior::Immediate);
@@ -134,7 +129,7 @@ impl std::fmt::Debug for ConnectionLease {
 }
 
 #[derive(Debug)]
-pub struct PooledConnection(ConnectionLease);
+pub(crate) struct PooledConnection(ConnectionLease);
 
 impl std::ops::Deref for PooledConnection {
     type Target = Connection;
@@ -292,7 +287,7 @@ impl Db {
         if let Some(db) = PROCESS.get() {
             return Ok(*db);
         }
-        drop(open_default()?);
+        drop(checkout_default()?);
         Ok(*PROCESS.get_or_init(|| Self))
     }
 
@@ -304,7 +299,7 @@ impl Db {
     where
         F: FnOnce(&Connection) -> Result<R>,
     {
-        f(&*open_default()?)
+        f(&*checkout_default()?)
     }
 
     pub async fn read_async<F, R>(self, f: F) -> Result<R>
@@ -322,7 +317,7 @@ impl Db {
     where
         F: FnOnce(&Connection) -> Result<R>,
     {
-        f(&*open_default()?)
+        f(&*checkout_default()?)
     }
 
     pub async fn write_async<F, R>(self, f: F) -> Result<R>
@@ -340,13 +335,17 @@ impl Db {
     where
         F: FnOnce(&Transaction<'_>) -> Result<R>,
     {
-        let mut conn = open_default()?;
+        let mut conn = checkout_default()?;
         let tx = conn.transaction()?;
         let r = f(&tx)?;
         tx.commit()?;
         drop(conn);
         Ok(r)
     }
+}
+
+fn checkout_default() -> Result<PooledConnection> {
+    checkout(&crate::default_target(utils::env::var("ORCA_DB_PATH"))?)
 }
 
 fn run_with_path_override<R>(path: Option<PathBuf>, f: impl FnOnce() -> R) -> R {

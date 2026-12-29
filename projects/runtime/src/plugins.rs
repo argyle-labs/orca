@@ -86,7 +86,6 @@ fn plugin_list(args: PluginListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result
         }
         plugins.push(load_row(&conn, &p.id)?);
     }
-    drop(conn);
     Ok(PluginListOutput { plugins })
 }
 
@@ -134,7 +133,6 @@ fn plugin_detail(
     } else {
         None
     };
-    drop(conn);
     Ok(PluginDetailOutput { plugin, data_value })
 }
 
@@ -256,20 +254,6 @@ async fn plugin_update(
     args: PluginUpdateArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<PluginUpdateOutput> {
-    let mut out = apply_enabled_and_creds(&args)?;
-    if args.cred_sync {
-        db::plugin_creds::sync(&args.id).await?;
-        out.applied.push("cred-sync".to_owned());
-    }
-    apply_data(&args, &mut out)?;
-
-    if out.applied.is_empty() {
-        anyhow::bail!("no plugin.update operation specified");
-    }
-    Ok(out)
-}
-
-fn apply_enabled_and_creds(args: &PluginUpdateArgs) -> anyhow::Result<PluginUpdateOutput> {
     let conn = db::open_default()?;
     if !plugin_exists(&conn, &args.id)? {
         anyhow::bail!(
@@ -302,12 +286,11 @@ fn apply_enabled_and_creds(args: &PluginUpdateArgs) -> anyhow::Result<PluginUpda
         }
         (None, None) => {}
     }
-    drop(conn);
-    Ok(out)
-}
 
-fn apply_data(args: &PluginUpdateArgs, out: &mut PluginUpdateOutput) -> anyhow::Result<()> {
-    let conn = db::open_default()?;
+    if args.cred_sync {
+        db::plugin_creds::sync(&args.id).await?;
+        out.applied.push("cred-sync".to_owned());
+    }
 
     match (args.data_key.as_deref(), args.data_value.clone()) {
         (Some(k), Some(v)) => {
@@ -320,8 +303,11 @@ fn apply_data(args: &PluginUpdateArgs, out: &mut PluginUpdateOutput) -> anyhow::
         }
         (None, None) => {}
     }
-    drop(conn);
-    Ok(())
+
+    if out.applied.is_empty() {
+        anyhow::bail!("no plugin.update operation specified");
+    }
+    Ok(out)
 }
 
 #[derive::orca_struct(args, no_clone, no_default)]
@@ -389,7 +375,6 @@ fn plugin_delete(
             if changed { "yes" } else { "absent" }
         ));
     }
-    drop(conn);
     if cred_key.is_none() && data_key.is_none() {
         let changed = crate::install::remove_plugin(&id)?;
         out.applied.push(format!(
@@ -424,7 +409,7 @@ mod tests {
         contract::ToolCtx::new(Arc::new(Config::under(&PathBuf::from("/tmp"))))
     }
 
-    fn open_db(dir: &std::path::Path) -> db::pool::PooledConnection {
+    fn open_db(dir: &std::path::Path) -> rusqlite::Connection {
         db::open_unencrypted(&dir.join("plugins-test.db")).unwrap()
     }
 
@@ -461,7 +446,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let conn = open_db(dir.path());
         let err = load_row(&conn, "nope").err().unwrap().to_string();
-        drop(conn);
         assert!(err.contains("not registered"), "got: {err}");
     }
 
@@ -474,7 +458,6 @@ mod tests {
         db::plugin_data::set(&conn, "p1", "cfg", "{\"a\":1}").unwrap();
 
         let row = load_row(&conn, "p1").unwrap();
-        drop(conn);
         assert_eq!(row.id, "p1");
         assert_eq!(row.tier, "team");
         assert!(row.enabled);

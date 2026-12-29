@@ -90,7 +90,9 @@ fn is_known_provider(name: &str) -> bool {
 
 async fn probe_and_store(probe: &dyn CapabilityProbe) -> Result<HostCapability> {
     let name = probe.name();
-    if let Some(existing) = hosts::host_capabilities::get(&*db::open_default()?, name)?
+    let conn = db::open_default()?;
+
+    if let Some(existing) = hosts::host_capabilities::get(&conn, name)?
         && existing.state == CapabilityState::Disabled
     {
         return Ok(existing);
@@ -113,7 +115,7 @@ async fn probe_and_store(probe: &dyn CapabilityProbe) -> Result<HostCapability> 
             detail: None,
         },
     };
-    hosts::host_capabilities::upsert(&*db::open_default()?, &row)?;
+    hosts::host_capabilities::upsert(&conn, &row)?;
     Ok(row)
 }
 
