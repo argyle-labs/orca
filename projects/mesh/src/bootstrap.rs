@@ -5,9 +5,10 @@ use pki::SignedEnvelope;
 use serde::Serialize;
 use tokio_rustls::server::TlsStream;
 use tracing::{info, warn};
-use wire::framing::{read_frame, write_frame};
+use wire::framing::read_frame;
 use wire::jsonrpc::{ErrorObject, Message, Request, RpcResponse};
 
+use super::mesh_listener::{close_tls, respond_and_close};
 use super::pki_dir;
 use db::mesh as pdb;
 
@@ -120,17 +121,13 @@ pub(crate) async fn handle_mesh_bootstrap_connection_as(
         Message::Request(r) => r,
         Message::Response(_) | Message::Notification(_) => {
             warn!("[mesh-bootstrap] non-request frame; closing");
+            close_tls(&mut tls, peer).await;
             return Ok(());
         }
     };
 
     let response = dispatch(request, peer, own_id);
-    let envelope = serde_json::to_vec(&response).context("serialize bootstrap response")?;
-    write_frame(&mut tls, &envelope)
-        .await
-        .context("write bootstrap response")?;
-
-    Ok(())
+    respond_and_close(&mut tls, &response, peer).await
 }
 
 fn dispatch(request: Request, peer: std::net::SocketAddr, own_id: &str) -> RpcResponse {

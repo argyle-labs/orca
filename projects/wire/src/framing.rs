@@ -8,6 +8,7 @@ pub async fn write_frame<W: AsyncWrite + Unpin>(w: &mut W, body: &[u8]) -> Resul
         .map_err(|_| anyhow::anyhow!("message too large to frame: {} bytes", body.len()))?;
     w.write_all(&len.to_be_bytes()).await?;
     w.write_all(body).await?;
+    w.flush().await?;
     Ok(())
 }
 
