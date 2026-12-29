@@ -8,7 +8,6 @@ use crate::jobs::JobManager;
 use crate::sessions::context::ProjectContext;
 use crate::sessions::ledger::TokenLedger;
 use crate::sessions::log::SessionLog;
-use crate::sessions::tui::{self, TuiAction, TuiApp};
 use ::model::tools::ToolRegistry;
 use ::model::{
     Message, ModelBackend, OutputSink, build_backend, estimate_context_window, resolve_model,
@@ -17,10 +16,7 @@ use ::model::{
 use anyhow::{Context, Result};
 use colored::Colorize;
 use contract::config::{Config, Model};
-use crossterm::event::{Event, EventStream};
-use futures_util::StreamExt;
 use rustyline::DefaultEditor;
-use tokio::sync::mpsc;
 
 pub struct Session {
     pub(super) config: Config,
@@ -104,10 +100,6 @@ impl Session {
     pub fn set_output(&mut self, sink: OutputSink) {
         self.output = std::sync::Arc::clone(&sink);
         self.tools.output = sink;
-    }
-
-    pub const fn enable_tui_mode(&mut self) {
-        self.tools.permissions.auto_approve = true;
     }
 
     pub fn set_agent(&mut self, agent: &str) {
@@ -199,121 +191,6 @@ impl Session {
             }
             Ok(()) => Turn::Continue,
         }
-    }
-
-    pub async fn run_tui(&mut self) -> Result<()> {
-        let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
-        self.set_output(tui::tui_sink(out_tx));
-        self.enable_tui_mode();
-
-        let mut terminal = tui::setup_terminal()?;
-        let mut app = self.tui_app();
-        let mut event_stream = EventStream::new();
-
-        loop {
-            terminal.draw(|f| tui::render(f, &app))?;
-
-            while let Ok(chunk) = out_rx.try_recv() {
-                app.append(&chunk);
-            }
-
-            for note in self.jobs.drain_notifications() {
-                app.push_line(note);
-            }
-
-            if app.should_quit {
-                break;
-            }
-
-            app.busy = false;
-
-            tokio::select! {
-                Some(Ok(event)) = event_stream.next() => {
-                    let Event::Key(key) = event else {
-                        continue;
-                    };
-                    let turn = match app.handle_key(key) {
-                        TuiAction::Submit(input) => {
-                            self.tui_submit(&mut app, &mut terminal, &mut out_rx, input).await?
-                        }
-                        TuiAction::Cancel => {
-                            app.push_line("[cancelled]");
-                            Turn::Continue
-                        }
-                        TuiAction::Quit => Turn::Exit,
-                        TuiAction::None => Turn::Continue,
-                    };
-                    if turn == Turn::Exit {
-                        break;
-                    }
-                }
-                Some(chunk) = out_rx.recv() => {
-                    app.append(&chunk);
-                }
-            }
-        }
-
-        tui::restore_terminal(&mut terminal);
-        Ok(())
-    }
-
-    fn tui_app(&self) -> TuiApp {
-        let emoji = util::agent_emoji(&self.active_agent, &self.config);
-        let mut app = TuiApp::new(&format!("{emoji} {} ›", self.active_agent));
-        app.push_line(format!(
-            "{emoji} orca · {}",
-            self.project.as_deref().unwrap_or("general"),
-        ));
-        app.push_line(format!(
-            "@{} · {}:{}",
-            self.active_agent,
-            self.backend.name(),
-            self.backend.model_id(),
-        ));
-        app.push_line("/help · Ctrl+C to quit · PageUp/Down to scroll");
-        app.push_line("");
-        app
-    }
-
-    async fn tui_submit(
-        &mut self,
-        app: &mut TuiApp,
-        terminal: &mut tui::TuiTerminal,
-        out_rx: &mut mpsc::UnboundedReceiver<String>,
-        input: String,
-    ) -> Result<Turn> {
-        app.push_line(format!("› {input}"));
-
-        if matches!(input.as_str(), "exit" | "quit" | "q" | "bye") {
-            return Ok(Turn::Exit);
-        }
-
-        if input == "help" || input == "/help" || input == "/h" {
-            self.print_help();
-            while let Ok(chunk) = out_rx.try_recv() {
-                app.append(&chunk);
-            }
-            return Ok(Turn::Continue);
-        }
-
-        app.busy = true;
-        terminal.draw(|f| tui::render(f, app))?;
-
-        let result = if input.starts_with('/') {
-            self.handle_command(&input).await
-        } else {
-            self.chat(input).await
-        };
-        if let Err(e) = result {
-            self.out(&format!("error: {e}"));
-        }
-
-        app.busy = false;
-
-        while let Ok(chunk) = out_rx.try_recv() {
-            app.append(&chunk);
-        }
-        Ok(Turn::Continue)
     }
 }
 
@@ -482,14 +359,6 @@ mod tests {
         assert!(!session_output(&first_buf).contains("after-redirect"));
         ::model::sink_writeln(&s.tools.output, "tool-line");
         assert!(session_output(&new_buf).contains("tool-line"));
-    }
-
-    #[tokio::test]
-    async fn enable_tui_mode_sets_auto_approve() {
-        let (mut s, _buf, _tmp) = test_session().await;
-        assert!(!s.tools.permissions.auto_approve);
-        s.enable_tui_mode();
-        assert!(s.tools.permissions.auto_approve);
     }
 
     #[tokio::test]
