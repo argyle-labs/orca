@@ -1819,6 +1819,7 @@ async fn fetch_catalog_plugin(
         version,
         prereleases,
         env: &ctx.config.env,
+        lookup: crate::plugin_fetch::ReleaseLookup::Fresh,
     };
     match crate::plugin_fetch::fetch(source, unsigned).await {
         Ok(f) => Ok(f),
@@ -1962,6 +1963,11 @@ pub struct PluginUpdateArgs {
         description = "The sha256 digests `version` was verified with on the rollout controller. When set, the downloaded plugin must match one of them."
     )]
     pub expected_digests: Vec<system::update::AssetDigest>,
+    #[arg(skip)]
+    #[orca(
+        description = "`cached` resolves the target from the short-lived release cache; set only by the background update checker. Default `fresh` fetches the release index."
+    )]
+    pub release_lookup: crate::plugin_fetch::ReleaseLookup,
 }
 
 #[derive::orca_struct(no_clone)]
@@ -1987,6 +1993,26 @@ pub struct PluginUpdateOutput {
         description = "Set when the plugin is installed on this host but failed to load: `installedVersion` is then absent because nothing is running, not because nothing is installed."
     )]
     pub load_error: Option<PluginLoadError>,
+}
+
+async fn resolve_update_target(
+    entry: &CatalogEntry,
+    args: &PluginUpdateArgs,
+    ctx: &ToolCtx,
+) -> Result<String> {
+    crate::plugin_fetch::resolve_version(crate::plugin_fetch::PluginSource {
+        name: &entry.target_software,
+        repo_url: &entry.repo_url,
+        version: args.version.as_deref(),
+        prereleases: crate::plugin_fetch::Prereleases::included(
+            system::update_state::prerelease_for_this_host(
+                args.prereleases == crate::plugin_fetch::Prereleases::Include,
+            ),
+        ),
+        env: &ctx.config.env,
+        lookup: args.release_lookup,
+    })
+    .await
 }
 
 #[must_use]
@@ -2119,18 +2145,7 @@ async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUp
         .map(|l| l.semver.clone());
     let load_error = load_error_here(ctx, &entry.target_software, installed_version.is_some());
 
-    let target_version = crate::plugin_fetch::resolve_version(crate::plugin_fetch::PluginSource {
-        name: &entry.target_software,
-        repo_url: &entry.repo_url,
-        version: args.version.as_deref(),
-        prereleases: crate::plugin_fetch::Prereleases::included(
-            system::update_state::prerelease_for_this_host(
-                args.prereleases == crate::plugin_fetch::Prereleases::Include,
-            ),
-        ),
-        env: &ctx.config.env,
-    })
-    .await?;
+    let target_version = resolve_update_target(&entry, &args, ctx).await?;
 
     let update_available = plugin_update_available(installed_version.as_deref(), &target_version);
 
@@ -2261,6 +2276,7 @@ async fn plugin_serve_asset(
             version: args.version.as_deref(),
             prereleases: crate::plugin_fetch::Prereleases::included(args.prerelease),
             env: &ctx.config.env,
+            lookup: crate::plugin_fetch::ReleaseLookup::Fresh,
         },
         &args.target,
     )
@@ -4211,6 +4227,7 @@ mod tests {
                 name: "wip".to_owned(),
                 version: None,
                 prereleases: crate::plugin_fetch::Prereleases::Exclude,
+                release_lookup: crate::plugin_fetch::ReleaseLookup::Fresh,
             },
             &ctx,
         )
@@ -4240,6 +4257,7 @@ mod tests {
                 name: "sideloaded-xyz".to_owned(),
                 version: None,
                 prereleases: crate::plugin_fetch::Prereleases::Exclude,
+                release_lookup: crate::plugin_fetch::ReleaseLookup::Fresh,
             },
             &ctx,
         )
@@ -4268,6 +4286,7 @@ mod tests {
                 name: "released-xyz".to_owned(),
                 version: None,
                 prereleases: crate::plugin_fetch::Prereleases::Exclude,
+                release_lookup: crate::plugin_fetch::ReleaseLookup::Fresh,
             },
             &ctx,
         )

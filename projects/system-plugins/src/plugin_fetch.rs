@@ -222,6 +222,13 @@ impl Unsigned {
     }
 }
 
+#[derive::orca_struct(copy, eq, default, args, rename_all = "snake_case")]
+pub enum ReleaseLookup {
+    #[default]
+    Fresh,
+    Cached,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct PluginSource<'a> {
     pub name: &'a str,
@@ -229,6 +236,7 @@ pub struct PluginSource<'a> {
     pub version: Option<&'a str>,
     pub prereleases: Prereleases,
     pub env: &'a contract::config::OrcaEnv,
+    pub lookup: ReleaseLookup,
 }
 
 pub async fn resolve_version(source: PluginSource<'_>) -> Result<String> {
@@ -309,21 +317,26 @@ async fn resolve_release(
         prereleases: source.prereleases,
         authenticated: !token.is_empty(),
     };
-    if let Some(release) = cached_release(&key, Instant::now()) {
+    let how = ReleaseFetch {
+        client,
+        token,
+        timeout: RELEASE_RESOLVE_TIMEOUT,
+    };
+    look_up_release(source.name, key, source.lookup, how).await
+}
+
+async fn look_up_release(
+    name: &str,
+    key: ReleaseIndexKey,
+    lookup: ReleaseLookup,
+    how: ReleaseFetch<'_>,
+) -> Result<Arc<PluginRelease>> {
+    if lookup == ReleaseLookup::Cached
+        && let Some(release) = cached_release(&key, Instant::now())
+    {
         return Ok(release);
     }
-    let release = Arc::new(
-        fetch_release(
-            source.name,
-            &key,
-            ReleaseFetch {
-                client,
-                token,
-                timeout: RELEASE_RESOLVE_TIMEOUT,
-            },
-        )
-        .await?,
-    );
+    let release = Arc::new(fetch_release(name, &key, how).await?);
     remember_release(key, Arc::clone(&release), Instant::now());
     Ok(release)
 }
@@ -957,6 +970,7 @@ mod tests {
                 version: None,
                 prereleases: Prereleases::Exclude,
                 env: &contract::config::OrcaEnv::default(),
+                lookup: ReleaseLookup::Fresh,
             },
             "x86_64-unknown-linux-gnu",
         )
@@ -981,6 +995,7 @@ mod tests {
                 version: None,
                 prereleases: Prereleases::Exclude,
                 env: &contract::config::OrcaEnv::default(),
+                lookup: ReleaseLookup::Fresh,
             },
             "unknown-target",
         )
@@ -1046,6 +1061,7 @@ mod tests {
                 version: None,
                 prereleases: Prereleases::Exclude,
                 env: &contract::config::OrcaEnv::default(),
+                lookup: ReleaseLookup::Fresh,
             },
             Unsigned::Refuse,
         )
@@ -1109,6 +1125,7 @@ mod tests {
                 version: Some("0.1.1"),
                 prereleases: Prereleases::Include,
                 env: &contract::config::OrcaEnv::default(),
+                lookup: ReleaseLookup::Fresh,
             },
             Unsigned::Refuse,
         )
@@ -1177,6 +1194,47 @@ mod tests {
             remember_release(key.clone(), Arc::new(release("v1.0.0")), now);
             assert!(cached_release(&key, now).is_some());
             assert!(cached_release(&key, now + RELEASE_INDEX_TTL).is_none());
+        }
+
+        #[tokio::test]
+        async fn explicit_actions_bypass_the_release_cache_and_refresh_it() {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/repos/x/fresh/releases/tags/v2.0.0"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "tag_name": "v2.0.0",
+                    "assets": [{ "name": "fetched" }],
+                })))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let client = net::http::Client::new();
+            let how = ReleaseFetch {
+                client: &client,
+                token: "",
+                timeout: RELEASE_RESOLVE_TIMEOUT,
+            };
+            let key = ReleaseIndexKey {
+                api: format!("{}/repos/x/fresh", server.uri()),
+                version: Some("v2.0.0".to_owned()),
+                prereleases: Prereleases::Exclude,
+                authenticated: false,
+            };
+            remember_release(key.clone(), Arc::new(release("v2.0.0")), Instant::now());
+            let asset = |r: &PluginRelease| r.assets[0].name.clone();
+
+            let cached = look_up_release("p", key.clone(), ReleaseLookup::Cached, how)
+                .await
+                .unwrap();
+            assert_eq!(asset(&cached), "p-v2.0.0-x86_64-unknown-linux-gnu");
+
+            let fresh = look_up_release("p", key.clone(), ReleaseLookup::Fresh, how)
+                .await
+                .unwrap();
+            assert_eq!(asset(&fresh), "fetched");
+
+            let refreshed = cached_release(&key, Instant::now()).unwrap();
+            assert_eq!(asset(&refreshed), "fetched");
         }
 
         #[test]

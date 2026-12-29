@@ -5,7 +5,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use wire::framing::{read_frame, write_frame};
 
 pub(crate) const MAX_IDLE_PER_PEER: usize = 2;
@@ -85,10 +85,44 @@ impl<K: Eq + Hash, C> IdlePool<K, C> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Resend {
+    Idempotent,
+    AtMostOnce,
+}
+
+#[derive(Debug)]
+pub struct OutcomeUnknown {
+    pub method: String,
+    source: anyhow::Error,
+}
+
+impl std::fmt::Display for OutcomeUnknown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} was sent but the connection failed before a reply; outcome unknown: {:#}",
+            self.method, self.source
+        )
+    }
+}
+
+impl std::error::Error for OutcomeUnknown {}
+
 enum RoundTrip {
     Reply(Vec<u8>),
-    Broken(anyhow::Error),
+    Unsent(anyhow::Error),
+    SentThenBroken(anyhow::Error),
     TimedOut,
+}
+
+fn peer_closed_or_desynced_before_send<C: AsyncRead + Unpin>(conn: &mut C) -> bool {
+    let mut byte = [0u8; 1];
+    let mut buf = ReadBuf::new(&mut byte);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    std::pin::Pin::new(conn)
+        .poll_read(&mut cx, &mut buf)
+        .is_ready()
 }
 
 async fn round_trip<C>(conn: &mut C, request: &[u8], read_timeout: Duration) -> RoundTrip
@@ -96,11 +130,11 @@ where
     C: AsyncRead + AsyncWrite + Unpin,
 {
     if let Err(e) = write_frame(conn, request).await {
-        return RoundTrip::Broken(e.context("write request frame"));
+        return RoundTrip::Unsent(e.context("write request frame"));
     }
     match tokio::time::timeout(read_timeout, read_frame(conn)).await {
         Ok(Ok(reply)) => RoundTrip::Reply(reply),
-        Ok(Err(e)) => RoundTrip::Broken(e.context("read response")),
+        Ok(Err(e)) => RoundTrip::SentThenBroken(e.context("read response")),
         Err(_) => RoundTrip::TimedOut,
     }
 }
@@ -109,6 +143,7 @@ pub(crate) struct Exchange<'a> {
     pub(crate) method: &'a str,
     pub(crate) request: &'a [u8],
     pub(crate) read_timeout: Duration,
+    pub(crate) resend: Resend,
 }
 
 pub(crate) async fn exchange<K, C, D, F>(
@@ -124,14 +159,28 @@ where
     F: Future<Output = Result<C>>,
 {
     let timed_out = || anyhow::anyhow!("{} read timed out", call.method);
+    let outcome_unknown = |source| {
+        anyhow::Error::new(OutcomeUnknown {
+            method: call.method.to_owned(),
+            source,
+        })
+    };
     if let Some(mut conn) = pool.take(&key, Instant::now()) {
-        match round_trip(&mut conn, call.request, call.read_timeout).await {
+        let attempt = if peer_closed_or_desynced_before_send(&mut conn) {
+            RoundTrip::Unsent(anyhow::anyhow!("pooled connection closed by peer"))
+        } else {
+            round_trip(&mut conn, call.request, call.read_timeout).await
+        };
+        match attempt {
             RoundTrip::Reply(reply) => {
                 pool.put(key, conn, Instant::now());
                 return Ok(reply);
             }
             RoundTrip::TimedOut => return Err(timed_out()),
-            RoundTrip::Broken(e) => {
+            RoundTrip::SentThenBroken(e) if call.resend == Resend::AtMostOnce => {
+                return Err(outcome_unknown(e));
+            }
+            RoundTrip::Unsent(e) | RoundTrip::SentThenBroken(e) => {
                 tracing::debug!("pooled mesh connection was stale; redialling: {e:#}");
             }
         }
@@ -143,15 +192,23 @@ where
             Ok(reply)
         }
         RoundTrip::TimedOut => Err(timed_out()),
-        RoundTrip::Broken(e) => Err(e).with_context(|| format!("{} exchange", call.method)),
+        RoundTrip::SentThenBroken(e) if call.resend == Resend::AtMostOnce => {
+            Err(outcome_unknown(e))
+        }
+        RoundTrip::Unsent(e) | RoundTrip::SentThenBroken(e) => {
+            Err(e).with_context(|| format!("{} exchange", call.method))
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::pin::Pin;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{Context as TaskContext, Poll};
+    use tokio::io::DuplexStream;
     use tokio::net::{TcpListener, TcpStream};
 
     #[derive(Clone, Copy)]
@@ -192,6 +249,7 @@ mod tests {
             method: "test/echo",
             request,
             read_timeout: Duration::from_secs(5),
+            resend: Resend::Idempotent,
         }
     }
 
@@ -286,5 +344,131 @@ mod tests {
         assert_eq!(echo(&pool, &server.addr, b"two").await, b"two");
         assert_eq!(echo(&pool, &server.addr, b"three").await, b"three");
         assert_eq!(server.accepts.load(Ordering::SeqCst), 3);
+    }
+
+    struct TestConn {
+        io: DuplexStream,
+        fail_writes: bool,
+    }
+
+    impl AsyncRead for TestConn {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            cx: &mut TaskContext<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut self.io).poll_read(cx, buf)
+        }
+    }
+
+    impl AsyncWrite for TestConn {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            cx: &mut TaskContext<'_>,
+            buf: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            if self.fail_writes {
+                return Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()));
+            }
+            Pin::new(&mut self.io).poll_write(cx, buf)
+        }
+
+        fn poll_flush(
+            mut self: Pin<&mut Self>,
+            cx: &mut TaskContext<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut self.io).poll_flush(cx)
+        }
+
+        fn poll_shutdown(
+            mut self: Pin<&mut Self>,
+            cx: &mut TaskContext<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut self.io).poll_shutdown(cx)
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum Peer {
+        Echo,
+        HangUpAfterReceiving,
+    }
+
+    fn connect(peer: Peer, received: &Arc<AtomicUsize>, fail_writes: bool) -> TestConn {
+        let (io, mut remote) = tokio::io::duplex(1024);
+        let received = Arc::clone(received);
+        tokio::spawn(async move {
+            while let Ok(frame) = read_frame(&mut remote).await {
+                received.fetch_add(1, Ordering::SeqCst);
+                if matches!(peer, Peer::HangUpAfterReceiving)
+                    || write_frame(&mut remote, &frame).await.is_err()
+                {
+                    return;
+                }
+            }
+        });
+        TestConn { io, fail_writes }
+    }
+
+    async fn exchange_after(
+        pooled: TestConn,
+        received: &Arc<AtomicUsize>,
+        resend: Resend,
+        dials: &AtomicUsize,
+    ) -> Result<Vec<u8>> {
+        let pool = IdlePool::new(POOL_IDLE_TIMEOUT);
+        pool.put("peer", pooled, Instant::now());
+        exchange(
+            &pool,
+            "peer",
+            || async {
+                dials.fetch_add(1, Ordering::SeqCst);
+                Ok(connect(Peer::Echo, received, false))
+            },
+            Exchange {
+                resend,
+                ..call(b"request")
+            },
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_mutation_whose_write_failed_is_retried_on_a_fresh_dial() {
+        let received = Arc::new(AtomicUsize::new(0));
+        let dials = AtomicUsize::new(0);
+        let pooled = connect(Peer::Echo, &received, true);
+        let reply = exchange_after(pooled, &received, Resend::AtMostOnce, &dials)
+            .await
+            .unwrap();
+        assert_eq!(reply, b"request");
+        assert_eq!(dials.load(Ordering::SeqCst), 1);
+        assert_eq!(received.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_sent_mutation_whose_connection_died_is_not_resent() {
+        let received = Arc::new(AtomicUsize::new(0));
+        let dials = AtomicUsize::new(0);
+        let pooled = connect(Peer::HangUpAfterReceiving, &received, false);
+        let err = exchange_after(pooled, &received, Resend::AtMostOnce, &dials)
+            .await
+            .unwrap_err();
+        assert!(err.downcast_ref::<OutcomeUnknown>().is_some(), "{err:#}");
+        assert_eq!(dials.load(Ordering::SeqCst), 0);
+        assert_eq!(received.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_sent_idempotent_read_whose_connection_died_is_resent() {
+        let received = Arc::new(AtomicUsize::new(0));
+        let dials = AtomicUsize::new(0);
+        let pooled = connect(Peer::HangUpAfterReceiving, &received, false);
+        let reply = exchange_after(pooled, &received, Resend::Idempotent, &dials)
+            .await
+            .unwrap();
+        assert_eq!(reply, b"request");
+        assert_eq!(dials.load(Ordering::SeqCst), 1);
+        assert_eq!(received.load(Ordering::SeqCst), 2);
     }
 }

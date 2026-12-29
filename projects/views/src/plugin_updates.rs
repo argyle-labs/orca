@@ -49,12 +49,15 @@ struct PluginDryRun<'a> {
     name: &'a str,
     #[serde(rename = "dryRun")]
     dry_run: bool,
+    #[serde(rename = "releaseLookup")]
+    release_lookup: system_plugins::plugin_fetch::ReleaseLookup,
 }
 
 const fn update_check(name: &str) -> PluginDryRun<'_> {
     PluginDryRun {
         name,
         dry_run: true,
+        release_lookup: system_plugins::plugin_fetch::ReleaseLookup::Cached,
     }
 }
 

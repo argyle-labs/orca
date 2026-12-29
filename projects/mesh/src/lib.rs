@@ -2510,6 +2510,7 @@ pub mod caller_token;
 pub mod cert_rotation;
 pub(crate) mod clock_skew;
 pub(crate) mod conn_pool;
+pub use conn_pool::OutcomeUnknown;
 pub mod dialer;
 pub mod discovery;
 pub mod dispatcher;
@@ -2782,8 +2783,14 @@ pub(crate) fn purge_ca_keys_if_insecure(
 }
 
 pub async fn ping(host: &str) -> Result<MeshPingResult> {
-    let pong: MeshPingResult =
-        call_typed(host, MESH_PING_METHOD, None::<()>, Duration::from_secs(5)).await?;
+    let pong: MeshPingResult = call_typed(
+        host,
+        MESH_PING_METHOD,
+        None::<()>,
+        Duration::from_secs(5),
+        conn_pool::Resend::Idempotent,
+    )
+    .await?;
     if pong.bound_envelopes
         && let Ok(peer) = DIAL_PEER.try_with(Clone::clone)
         && let Err(e) = ::db::pool::Db::process()
@@ -2825,6 +2832,7 @@ pub async fn dev_sync(host: &str) -> Result<MeshDevSyncResult> {
         MESH_DEV_SYNC_METHOD,
         None::<()>,
         Duration::from_secs(45),
+        conn_pool::Resend::AtMostOnce,
     )
     .await
 }
@@ -2835,6 +2843,7 @@ pub async fn dev_enable(host: &str) -> Result<MeshDevEnableResult> {
         MESH_DEV_ENABLE_METHOD,
         None::<()>,
         Duration::from_mins(2),
+        conn_pool::Resend::AtMostOnce,
     )
     .await
 }
@@ -2950,6 +2959,7 @@ pub async fn exec_as_with(
                 correlation_id,
             }),
             Duration::from_mins(2),
+            resend_for(tool),
         )
         .await;
     };
@@ -2994,11 +3004,22 @@ pub async fn exec_as_with(
                 MESH_EXEC_METHOD,
                 Some(params?),
                 Duration::from_mins(2),
+                resend_for(tool),
             )
             .await
         }
     })
     .await
+}
+
+fn resend_for(tool: &str) -> conn_pool::Resend {
+    use dispatch::tool_roles::{is_data_mutation, known_role, role_rank};
+    let read_only = known_role(tool).is_some_and(|role| role_rank(role) == role_rank("read"));
+    if read_only && !is_data_mutation(tool) {
+        conn_pool::Resend::Idempotent
+    } else {
+        conn_pool::Resend::AtMostOnce
+    }
 }
 
 pub async fn fetch_replicate_bundle(host: &str, nonce: &str) -> Result<pki::SignedEnvelope> {
@@ -3007,6 +3028,7 @@ pub async fn fetch_replicate_bundle(host: &str, nonce: &str) -> Result<pki::Sign
         MESH_REPLICATE_EXPORT_METHOD,
         Some(serde_json::json!({ "nonce": nonce })),
         Duration::from_secs(30),
+        conn_pool::Resend::Idempotent,
     )
     .await
 }
@@ -3017,6 +3039,7 @@ pub async fn push_replicate_bundle(host: &str, envelope: &pki::SignedEnvelope) -
         MESH_REPLICATE_PUSH_METHOD,
         Some(envelope),
         Duration::from_secs(30),
+        conn_pool::Resend::AtMostOnce,
     )
     .await?;
     Ok(result.merged)
@@ -3038,6 +3061,7 @@ pub async fn fetch_replicate_roots(host: &str) -> Result<ReplicateRootsResult> {
         MESH_REPLICATE_ROOTS_METHOD,
         None::<()>,
         Duration::from_secs(15),
+        conn_pool::Resend::Idempotent,
     )
     .await
 }
@@ -3048,6 +3072,7 @@ pub async fn dev_disable(host: &str) -> Result<MeshDevDisableResult> {
         MESH_DEV_DISABLE_METHOD,
         None::<()>,
         Duration::from_secs(30),
+        conn_pool::Resend::AtMostOnce,
     )
     .await
 }
@@ -3256,6 +3281,7 @@ async fn call_typed<P, R>(
     method: &str,
     params: Option<P>,
     timeout: Duration,
+    resend: conn_pool::Resend,
 ) -> Result<R>
 where
     P: Serialize,
@@ -3279,6 +3305,7 @@ where
             method,
             request: &envelope,
             read_timeout: timeout,
+            resend,
         },
     )
     .await?;
