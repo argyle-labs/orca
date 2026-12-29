@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use crate::auth::say;
 
-fn open_db() -> Result<db::pool::PooledConnection> {
+fn open_db() -> Result<rusqlite::Connection> {
     db::open_default()
 }
 

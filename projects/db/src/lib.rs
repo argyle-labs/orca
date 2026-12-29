@@ -193,7 +193,7 @@ fn count_open() {
     OPENS_ON_THIS_THREAD.with(|n| n.set(n.get() + 1));
 }
 
-pub(crate) fn open_encrypted(path: &Path) -> Result<Connection> {
+pub fn open_encrypted(path: &Path) -> Result<Connection> {
     open_encrypted_keyed(path, legacy_key_path().as_deref())
 }
 
@@ -298,26 +298,18 @@ where
     f()
 }
 
-pub fn open_default() -> Result<pool::PooledConnection> {
+pub fn open_default() -> Result<Connection> {
     open_default_from(utils::env::var("ORCA_DB_PATH"))
 }
 
-pub fn open_default_from(env_db_path: Option<String>) -> Result<pool::PooledConnection> {
-    pool::checkout(default_target(env_db_path)?)
-}
-
-pub(crate) fn open_default_unpooled() -> Result<Connection> {
-    default_target(utils::env::var("ORCA_DB_PATH"))?.open()
-}
-
-fn default_target(env_db_path: Option<String>) -> Result<pool::Target> {
+pub fn open_default_from(env_db_path: Option<String>) -> Result<Connection> {
     if let Some(path) = unencrypted_override(env_db_path) {
         refuse_live_db(&path, live_db_allowed())?;
-        return Ok(pool::Target::plain(path));
+        return open_unencrypted(&path);
     }
     let path = contract::config::state_dir()?.join(APP_DB_FILE);
     refuse_live_db(&path, live_db_allowed())?;
-    Ok(pool::Target::encrypted(path))
+    open(&path)
 }
 
 fn unencrypted_override(env_db_path: Option<String>) -> Option<std::path::PathBuf> {
@@ -378,8 +370,7 @@ fn canonicalize_existing_prefix(path: &Path) -> std::path::PathBuf {
 }
 
 pub fn ensure_rollback_journal() -> Result<()> {
-    pool::drain_idle();
-    let conn = open_default_unpooled()?;
+    let conn = open_default()?;
     conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").ok();
     let mode: String = conn
         .query_row("PRAGMA journal_mode = DELETE;", [], |r| r.get(0))
