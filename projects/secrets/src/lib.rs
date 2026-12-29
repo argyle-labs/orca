@@ -1,4 +1,5 @@
 pub mod plugin_columns;
+pub mod resolve_cache;
 
 use anyhow::Result;
 use db::settings;
@@ -159,6 +160,7 @@ pub fn upsert(
         rusqlite::params![name, backend, ref_path, description],
     )?;
     clear_restore_state(conn, name)?;
+    resolve_cache::invalidate(name);
     Ok(!existed)
 }
 
@@ -180,6 +182,7 @@ pub fn delete(conn: &Connection, name: &str) -> Result<bool> {
             let _ = settings::secret_delete(conn, name)?;
         }
         clear_restore_state(conn, name)?;
+        resolve_cache::invalidate(name);
     }
     Ok(removed)
 }
@@ -224,6 +227,7 @@ fn restore_marker(record: &SecretRecord, epoch: &str) -> String {
 
 pub fn arm_external_restore(conn: &Connection, record: &SecretRecord, epoch: &str) -> Result<()> {
     ensure_write_allowed(conn, &record.name)?;
+    resolve_cache::invalidate(&record.name);
     settings::secret_restore_marker_set(conn, &record.name, &restore_marker(record, epoch))
 }
 
@@ -246,6 +250,7 @@ pub fn ensure_external_restore_armed(
 }
 
 pub fn disarm_external_restore(conn: &Connection, name: &str) -> Result<()> {
+    resolve_cache::invalidate(name);
     settings::secret_restore_marker_delete(conn, name)?;
     Ok(())
 }
@@ -476,6 +481,12 @@ fn exec_secret_op_via(
     match prepared {
         Prepared::Reply(reply) => Ok(reply),
         Prepared::External(row) => {
+            if let Some(value) = resolve_cache::lookup(&row) {
+                return Ok(plugin_abi::SecretReply {
+                    value: Some(value),
+                    found: true,
+                });
+            }
             let value = utils::reactor::off_async_worker(|| {
                 utils::reactor::block_on(contract::secrets_backend::resolve(
                     &row.backend,
@@ -485,6 +496,7 @@ fn exec_secret_op_via(
             .map_err(|e| {
                 anyhow::anyhow!("secret '{}' (backend '{}'): {e:#}", row.name, row.backend)
             })?;
+            resolve_cache::remember(&row, &value);
             Ok(plugin_abi::SecretReply {
                 value: Some(value),
                 found: true,
@@ -1346,6 +1358,47 @@ mod tests {
         assert!(get(&conn, "s3.main.key").unwrap().is_none());
         assert!(contract::secrets_backend::deregister_provider(
             "bind-refuse-vault"
+        ));
+    }
+
+    struct CountingVault(std::sync::atomic::AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl contract::secrets_backend::SecretsBackend for CountingVault {
+        fn name(&self) -> &'static str {
+            "cache-count-vault"
+        }
+        async fn resolve(&self, _ref_path: &str) -> Result<String> {
+            let n = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(format!("v{n}"))
+        }
+        async fn schemes(&self) -> Vec<String> {
+            vec!["cachecount".to_owned()]
+        }
+        async fn ref_scope(&self, ref_path: &str) -> Result<Vec<String>> {
+            Ok(vec![ref_path.to_owned()])
+        }
+    }
+
+    #[test]
+    fn external_reads_are_cached_until_the_secret_is_rebound() {
+        let vault = std::sync::Arc::new(CountingVault(std::sync::atomic::AtomicUsize::new(0)));
+        contract::secrets_backend::register_provider(vault.clone()).unwrap();
+        let conn = test_conn().unwrap();
+        let bind = bind_op("s3.cache.key", "cachecount://orca/a/b");
+        exec_secret_op(&conn, &plugin("s3"), &bind).unwrap();
+        let read = || {
+            exec_secret_op(&conn, &plugin("s3"), &get_op("s3.cache.key"))
+                .unwrap()
+                .value
+        };
+        assert_eq!(read().as_deref(), Some("v0"));
+        assert_eq!(read().as_deref(), Some("v0"));
+        exec_secret_op(&conn, &plugin("s3"), &bind).unwrap();
+        assert_eq!(read().as_deref(), Some("v1"));
+        assert_eq!(vault.0.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(contract::secrets_backend::deregister_provider(
+            "cache-count-vault"
         ));
     }
 }
