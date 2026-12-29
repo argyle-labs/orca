@@ -99,6 +99,22 @@ pub fn secret_previous_delete(conn: &Connection, name: &str) -> Result<bool> {
     delete(conn, &format!("{SECRET_PREFIX}{name}#previous"))
 }
 
+pub fn secret_migrated_at_get(conn: &Connection, name: &str) -> Result<Option<String>> {
+    get(conn, &format!("{SECRET_PREFIX}{name}#migrated"))
+}
+
+pub fn secret_migrated_at_set(conn: &Connection, name: &str, unix_secs: u64) -> Result<()> {
+    set(
+        conn,
+        &format!("{SECRET_PREFIX}{name}#migrated"),
+        &unix_secs.to_string(),
+    )
+}
+
+pub fn secret_migrated_at_delete(conn: &Connection, name: &str) -> Result<bool> {
+    delete(conn, &format!("{SECRET_PREFIX}{name}#migrated"))
+}
+
 pub fn secret_restore_marker_get(conn: &Connection, name: &str) -> Result<Option<String>> {
     get(conn, &format!("{SECRET_PREFIX}{name}#restore"))
 }

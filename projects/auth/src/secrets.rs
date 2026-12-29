@@ -277,7 +277,7 @@ type WriteLocks = std::collections::HashMap<String, std::sync::Arc<tokio::sync::
 static WRITE_LOCKS: std::sync::LazyLock<std::sync::Mutex<WriteLocks>> =
     std::sync::LazyLock::new(Default::default);
 
-struct SecretWriteGuard {
+pub(crate) struct SecretWriteGuard {
     name: String,
     local: Option<tokio::sync::OwnedMutexGuard<()>>,
     _file: Option<std::fs::File>,
@@ -298,7 +298,7 @@ impl Drop for SecretWriteGuard {
     }
 }
 
-async fn lock_secret(name: &str) -> anyhow::Result<SecretWriteGuard> {
+pub(crate) async fn lock_secret(name: &str) -> anyhow::Result<SecretWriteGuard> {
     let lock = std::sync::Arc::clone(
         WRITE_LOCKS
             .lock()

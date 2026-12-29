@@ -190,6 +190,8 @@ secrets.grant.list
 secrets.inject
 secrets.item
 secrets.list
+secrets.migrate.create
+secrets.migrate.delete
 secrets.put
 secrets.ref_scope.detail
 secrets.restore

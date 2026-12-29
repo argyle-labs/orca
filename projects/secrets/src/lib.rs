@@ -5,6 +5,8 @@ use anyhow::Result;
 use db::settings;
 use rusqlite::Connection;
 
+pub use plugin_abi::CredentialRef;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecretRecord {
     pub name: String,
@@ -199,6 +201,7 @@ pub fn write_inline_value(conn: &Connection, name: &str, value: &str) -> Result<
 fn clear_restore_state(conn: &Connection, name: &str) -> Result<()> {
     settings::secret_previous_delete(conn, name)?;
     settings::secret_restore_marker_delete(conn, name)?;
+    settings::secret_migrated_at_delete(conn, name)?;
     Ok(())
 }
 
@@ -253,6 +256,55 @@ pub fn disarm_external_restore(conn: &Connection, name: &str) -> Result<()> {
     resolve_cache::invalidate(name);
     settings::secret_restore_marker_delete(conn, name)?;
     Ok(())
+}
+
+pub const MIGRATION_RESTORE_WINDOW_SECS: u64 = 7 * 24 * 60 * 60;
+
+pub fn retain_migrated_value(
+    conn: &Connection,
+    name: &str,
+    inline_value: &str,
+    now_secs: u64,
+) -> Result<()> {
+    ensure_write_allowed(conn, name)?;
+    settings::secret_previous_set(conn, name, inline_value)?;
+    settings::secret_migrated_at_set(conn, name, now_secs)
+}
+
+fn migrated_within_window(conn: &Connection, name: &str, now_secs: u64) -> Result<Option<bool>> {
+    let Some(at) = settings::secret_migrated_at_get(conn, name)? else {
+        return Ok(None);
+    };
+    let at: u64 = at
+        .parse()
+        .map_err(|_| anyhow::anyhow!("secret '{name}' has a malformed migration marker"))?;
+    Ok(Some(
+        now_secs.saturating_sub(at) < MIGRATION_RESTORE_WINDOW_SECS,
+    ))
+}
+
+pub fn restore_migrated_value(conn: &Connection, name: &str, now_secs: u64) -> Result<()> {
+    ensure_write_allowed(conn, name)?;
+    if migrated_within_window(conn, name, now_secs)? != Some(true) {
+        anyhow::bail!("secret '{name}' has no migrated value inside its restore window");
+    }
+    let previous = settings::secret_previous_get(conn, name)?
+        .ok_or_else(|| anyhow::anyhow!("secret '{name}' kept no value from its migration"))?;
+    let description = get(conn, name)?.and_then(|r| r.description);
+    upsert(conn, name, BACKEND_INLINE, "", description.as_deref())?;
+    settings::secret_set(conn, name, &previous)
+}
+
+pub fn expire_migrated_values(conn: &Connection, now_secs: u64) -> Result<Vec<String>> {
+    let mut expired = Vec::new();
+    for record in list(conn)? {
+        if migrated_within_window(conn, &record.name, now_secs)? == Some(false) {
+            settings::secret_previous_delete(conn, &record.name)?;
+            settings::secret_migrated_at_delete(conn, &record.name)?;
+            expired.push(record.name);
+        }
+    }
+    Ok(expired)
 }
 
 pub type ProviderInstance = (String, std::collections::BTreeMap<String, String>);
@@ -464,7 +516,7 @@ enum Prepared {
     External(SecretRecord),
     Bind {
         name: String,
-        reference: plugin_abi::CredentialRef,
+        reference: CredentialRef,
         description: Option<String>,
     },
 }
@@ -518,7 +570,7 @@ fn exec_secret_op_via(
     }
 }
 
-fn backend_accepting(reference: &plugin_abi::CredentialRef) -> Result<String> {
+fn backend_accepting(reference: &CredentialRef) -> Result<String> {
     utils::reactor::off_async_worker(|| {
         utils::reactor::block_on(async {
             let backend = contract::secrets_backend::find_by_scheme(reference.scheme()).await?;
@@ -532,7 +584,7 @@ pub fn bind(
     conn: &Connection,
     name: &str,
     backend: &str,
-    reference: &plugin_abi::CredentialRef,
+    reference: &CredentialRef,
     description: Option<&str>,
 ) -> Result<bool> {
     let created = upsert(conn, name, backend, reference.as_str(), description)?;
@@ -1303,7 +1355,7 @@ mod tests {
     fn bind_op(name: &str, reference: &str) -> plugin_abi::SecretOp {
         plugin_abi::SecretOp::Bind {
             name: name.to_owned(),
-            reference: plugin_abi::CredentialRef::parse(reference).unwrap(),
+            reference: CredentialRef::parse(reference).unwrap(),
             description: None,
         }
     }
@@ -1383,7 +1435,10 @@ mod tests {
     #[test]
     fn external_reads_are_cached_until_the_secret_is_rebound() {
         let vault = std::sync::Arc::new(CountingVault(std::sync::atomic::AtomicUsize::new(0)));
-        contract::secrets_backend::register_provider(vault.clone()).unwrap();
+        contract::secrets_backend::register_provider(std::sync::Arc::<CountingVault>::clone(
+            &vault,
+        ))
+        .unwrap();
         let conn = test_conn().unwrap();
         let bind = bind_op("s3.cache.key", "cachecount://orca/a/b");
         exec_secret_op(&conn, &plugin("s3"), &bind).unwrap();
