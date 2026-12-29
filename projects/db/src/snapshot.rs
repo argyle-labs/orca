@@ -56,6 +56,8 @@ pub fn classify(path: &Path) -> Result<DbFile> {
 }
 
 fn copy_pages(from: &Connection, to: &mut Connection, deadline: Duration) -> Result<()> {
+    from.busy_timeout(Duration::ZERO)?;
+    to.busy_timeout(Duration::ZERO)?;
     let backup = Backup::new(from, to)?;
     let started = Instant::now();
     loop {

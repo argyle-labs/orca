@@ -450,18 +450,24 @@ pub(crate) fn canonicalize_existing_prefix(path: &Path) -> std::path::PathBuf {
         .find_map(|ancestor| {
             let canonical = std::fs::canonicalize(ancestor).ok()?;
             let rest = path.strip_prefix(ancestor).ok()?;
-            Some(canonical.join(rest))
+            Some(if rest.as_os_str().is_empty() {
+                canonical
+            } else {
+                canonical.join(rest)
+            })
         })
         .unwrap_or_else(|| path.to_path_buf())
 }
 
 pub fn ensure_rollback_journal() -> Result<()> {
-    let conn = open_default()?;
+    let target = default_target(utils::env::var("ORCA_DB_PATH"))?;
+    let conn = pool::checkout(&target)?;
     conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").ok();
     let mode: String = conn
         .query_row("PRAGMA journal_mode = DELETE;", [], |r| r.get(0))
         .context("convert journal_mode to DELETE")?;
     drop(conn);
+    pool::evict(&target);
     if !mode.eq_ignore_ascii_case("delete") {
         anyhow::bail!(
             "journal_mode is still {mode:?} after DELETE conversion — the db was \

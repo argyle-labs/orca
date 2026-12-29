@@ -207,7 +207,7 @@ pub(crate) fn evict(target: &DbTarget) {
 }
 
 fn claim_idle(slots: &mut Vec<PoolSlot>, target: &DbTarget) -> Option<PooledConnection> {
-    slots.retain(|slot| slot.target != *target || slot.conn.is_locked() || slot.file_is_current());
+    slots.retain(|slot| slot.conn.is_locked() || slot.file_is_current());
     slots
         .iter()
         .filter(|slot| slot.target == *target)
