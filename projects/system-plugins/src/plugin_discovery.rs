@@ -5,7 +5,6 @@ use futures::StreamExt;
 
 use crate::plugin_manager::CatalogEntry;
 use crate::release_targets::{TARGET_TRIPLES, linux_asset_candidates};
-use system::update;
 
 pub const PLUGIN_ORG: &str = "argyle-labs";
 pub const PLUGIN_TOPIC: &str = "plugin";
@@ -216,24 +215,6 @@ async fn repo_entries(
 pub struct Discovery {
     pub entries: Vec<CatalogEntry>,
     pub complete: bool,
-}
-
-pub async fn discover(
-    previous: &[CatalogEntry],
-    env: &contract::config::OrcaEnv,
-) -> Result<Discovery> {
-    let token = if update::source_is_github() {
-        update::resolve_github_token(env)
-    } else {
-        String::new()
-    };
-    discover_from(
-        &update::release_host_api_base(),
-        &token,
-        update::build_target(),
-        previous,
-    )
-    .await
 }
 
 pub async fn discover_from(
