@@ -2509,6 +2509,7 @@ mod bootstrap;
 pub mod caller_token;
 pub mod cert_rotation;
 pub(crate) mod clock_skew;
+pub(crate) mod conn_pool;
 pub mod dialer;
 pub mod discovery;
 pub mod dispatcher;
@@ -2543,7 +2544,6 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
-use wire::framing::{read_frame, write_frame};
 use wire::jsonrpc::{Message, Request, RpcResponse};
 
 pub const MESH_PING_METHOD: &str = "mesh/ping";
@@ -3241,6 +3241,16 @@ fn is_relayable_code(code: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'.')
 }
 
+#[derive(PartialEq, Eq, Hash)]
+struct MeshPeerKey {
+    host: String,
+    expected_peer: Option<String>,
+}
+
+static MESH_CONNECTIONS: std::sync::LazyLock<
+    conn_pool::IdlePool<MeshPeerKey, tokio_rustls::client::TlsStream<TcpStream>>,
+> = std::sync::LazyLock::new(|| conn_pool::IdlePool::new(conn_pool::POOL_IDLE_TIMEOUT));
+
 async fn call_typed<P, R>(
     host: &str,
     method: &str,
@@ -3251,22 +3261,27 @@ where
     P: Serialize,
     R: for<'de> Deserialize<'de>,
 {
-    let mut tls = connect_mesh_tls(host).await?;
-
     let params_value = match params {
         Some(p) => Some(serde_json::to_value(p).context("serialize request params")?),
         None => None,
     };
     let req = Request::new(1, method, params_value);
     let envelope = serde_json::to_vec(&req).context("serialize request")?;
-    write_frame(&mut tls, &envelope)
-        .await
-        .context("write request frame")?;
-
-    let raw = tokio::time::timeout(timeout, read_frame(&mut tls))
-        .await
-        .with_context(|| format!("{method} read timed out"))?
-        .context("read response")?;
+    let key = MeshPeerKey {
+        host: host.to_owned(),
+        expected_peer: DIAL_PEER.try_with(Clone::clone).ok(),
+    };
+    let raw = conn_pool::exchange(
+        &MESH_CONNECTIONS,
+        key,
+        || connect_mesh_tls(host),
+        conn_pool::Exchange {
+            method,
+            request: &envelope,
+            read_timeout: timeout,
+        },
+    )
+    .await?;
     let msg: Message =
         serde_json::from_slice(&raw).context("parse response as JSON-RPC Message")?;
     let resp: RpcResponse = match msg {

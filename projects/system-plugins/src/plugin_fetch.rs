@@ -1,3 +1,6 @@
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
 use anyhow::{Context, Result, bail};
 
 use system::update;
@@ -184,7 +187,7 @@ async fn download_public(client: &net::http::Client, url: &str) -> Result<Vec<u8
             format!("orca/{}", utils::build_info::version()),
         )
         .max_body(MAX_ASSET_BYTES)
-        .timeout(std::time::Duration::from_mins(5))
+        .timeout(Duration::from_mins(5))
         .send_bytes()
         .await
         .context("public asset download failed")?;
@@ -235,34 +238,125 @@ pub async fn resolve_version(source: PluginSource<'_>) -> Result<String> {
     Ok(release.tag_name.trim_start_matches('v').to_owned())
 }
 
+const RELEASE_RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
+const RELEASE_INDEX_TTL: Duration = Duration::from_mins(2);
+const RELEASE_INDEX_CAPACITY: usize = 64;
+
+#[derive(Clone, PartialEq, Eq)]
+struct ReleaseIndexKey {
+    api: String,
+    version: Option<String>,
+    prereleases: Prereleases,
+    authenticated: bool,
+}
+
+struct ReleaseIndexEntry {
+    key: ReleaseIndexKey,
+    fetched_at: Instant,
+    release: Arc<PluginRelease>,
+}
+
+static RELEASE_INDEX: Mutex<Vec<ReleaseIndexEntry>> = Mutex::new(Vec::new());
+
+fn release_index() -> std::sync::MutexGuard<'static, Vec<ReleaseIndexEntry>> {
+    RELEASE_INDEX
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn cached_release(key: &ReleaseIndexKey, now: Instant) -> Option<Arc<PluginRelease>> {
+    let mut index = release_index();
+    index.retain(|e| now.saturating_duration_since(e.fetched_at) < RELEASE_INDEX_TTL);
+    index
+        .iter()
+        .find(|e| e.key == *key)
+        .map(|e| Arc::clone(&e.release))
+}
+
+fn remember_release(key: ReleaseIndexKey, release: Arc<PluginRelease>, now: Instant) {
+    let mut index = release_index();
+    index.retain(|e| e.key != key);
+    if index.len() >= RELEASE_INDEX_CAPACITY
+        && let Some(oldest) = index
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, e)| e.fetched_at)
+            .map(|(i, _)| i)
+    {
+        index.swap_remove(oldest);
+    }
+    index.push(ReleaseIndexEntry {
+        key,
+        fetched_at: now,
+        release,
+    });
+}
+
 async fn resolve_release(
     source: PluginSource<'_>,
     client: &net::http::Client,
     token: &str,
+) -> Result<Arc<PluginRelease>> {
+    let api = repo_api_base(source.repo_url).with_context(|| {
+        format!(
+            "catalog repoUrl is not a github.com URL: {}",
+            source.repo_url
+        )
+    })?;
+    let key = ReleaseIndexKey {
+        api,
+        version: source.version.map(version_to_tag),
+        prereleases: source.prereleases,
+        authenticated: !token.is_empty(),
+    };
+    if let Some(release) = cached_release(&key, Instant::now()) {
+        return Ok(release);
+    }
+    let release = Arc::new(
+        fetch_release(
+            source.name,
+            &key,
+            ReleaseFetch {
+                client,
+                token,
+                timeout: RELEASE_RESOLVE_TIMEOUT,
+            },
+        )
+        .await?,
+    );
+    remember_release(key, Arc::clone(&release), Instant::now());
+    Ok(release)
+}
+
+#[derive(Clone, Copy)]
+struct ReleaseFetch<'a> {
+    client: &'a net::http::Client,
+    token: &'a str,
+    timeout: Duration,
+}
+
+async fn fetch_release(
+    name: &str,
+    key: &ReleaseIndexKey,
+    how: ReleaseFetch<'_>,
 ) -> Result<PluginRelease> {
-    let PluginSource {
-        name,
-        repo_url,
-        version,
-        prereleases,
-        ..
-    } = source;
-    let api = repo_api_base(repo_url)
-        .with_context(|| format!("catalog repoUrl is not a github.com URL: {repo_url}"))?;
+    let api = &key.api;
     let ua = format!("orca/{}", utils::build_info::version());
     let get = |url: String| {
-        let mut r = client
+        let mut r = how
+            .client
             .get(url)
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
-            .header("User-Agent", &ua);
-        if !token.is_empty() {
-            r = r.bearer(token);
+            .header("User-Agent", &ua)
+            .timeout(how.timeout)
+            .retry(false);
+        if !how.token.is_empty() {
+            r = r.bearer(how.token);
         }
         r
     };
-    if let Some(v) = version {
-        let v_tag = version_to_tag(v);
+    if let Some(v_tag) = &key.version {
         Ok(get(format!("{api}/releases/tags/{v_tag}"))
             .send()
             .await
@@ -270,6 +364,7 @@ async fn resolve_release(
             .json()
             .context("parse release json")?)
     } else {
+        let prereleases = key.prereleases;
         let mut list: Vec<PluginRelease> = Vec::new();
         let mut complete = false;
         for page in 1..=MAX_RELEASE_PAGES {
@@ -1031,6 +1126,73 @@ mod tests {
         use super::*;
         use wiremock::matchers::{header, method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        #[tokio::test]
+        async fn release_resolve_gives_up_after_its_timeout() {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/repos/x/y/releases"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_string("[]")
+                        .set_delay(Duration::from_secs(10)),
+                )
+                .mount(&server)
+                .await;
+            let client = net::http::Client::new();
+            let key = ReleaseIndexKey {
+                api: format!("{}/repos/x/y", server.uri()),
+                version: None,
+                prereleases: Prereleases::Exclude,
+                authenticated: false,
+            };
+            let started = Instant::now();
+            let res = fetch_release(
+                "p",
+                &key,
+                ReleaseFetch {
+                    client: &client,
+                    token: "",
+                    timeout: Duration::from_millis(200),
+                },
+            )
+            .await;
+            assert!(res.is_err(), "a stalled release index must time out");
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "{:?}",
+                started.elapsed()
+            );
+        }
+
+        #[test]
+        fn release_index_serves_fresh_entries_and_expires_stale_ones() {
+            let key = ReleaseIndexKey {
+                api: "https://example.invalid/repos/index/test".to_owned(),
+                version: Some("v1.0.0".to_owned()),
+                prereleases: Prereleases::Exclude,
+                authenticated: false,
+            };
+            let now = Instant::now();
+            remember_release(key.clone(), Arc::new(release("v1.0.0")), now);
+            assert!(cached_release(&key, now).is_some());
+            assert!(cached_release(&key, now + RELEASE_INDEX_TTL).is_none());
+        }
+
+        #[test]
+        fn release_index_never_grows_past_its_capacity() {
+            let now = Instant::now();
+            for i in 0..=RELEASE_INDEX_CAPACITY {
+                let key = ReleaseIndexKey {
+                    api: format!("https://example.invalid/repos/cap/{i}"),
+                    version: None,
+                    prereleases: Prereleases::Exclude,
+                    authenticated: false,
+                };
+                remember_release(key, Arc::new(release("v1.0.0")), now);
+            }
+            assert!(release_index().len() <= RELEASE_INDEX_CAPACITY);
+        }
 
         #[tokio::test]
         async fn download_public_errors_on_500_status() {

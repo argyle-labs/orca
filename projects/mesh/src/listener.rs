@@ -15,7 +15,8 @@ use wire::framing::read_frame;
 use wire::jsonrpc::{ErrorObject, Message, Request, RpcResponse};
 use zeroize::Zeroizing;
 
-use super::mesh_listener::{close_tls, respond_and_close};
+use super::conn_pool::SERVER_IDLE_TIMEOUT;
+use super::mesh_listener::{close_tls, respond_and_close, send_response};
 use super::{
     AddressChannel, HostAddressingSnapshot, MESH_DEV_DISABLE_METHOD, MESH_DEV_ENABLE_METHOD,
     MESH_DEV_SYNC_METHOD, MESH_EXEC_METHOD, MESH_PING_METHOD, MESH_REPLICATE_EXPORT_METHOD,
@@ -217,29 +218,41 @@ pub async fn handle_mesh_connection(
     mut tls: TlsStream<tokio::net::TcpStream>,
     peer_cn: String,
 ) -> Result<()> {
-    let frame_bytes = Zeroizing::new(read_frame(&mut tls).await.context("read mesh frame")?);
-    if let Some(response) = ca_push_response(&frame_bytes, &peer_cn) {
-        drop(frame_bytes);
-        return respond_and_close(&mut tls, &response, &peer_cn).await;
-    }
-    let msg: Message =
-        serde_json::from_slice(&frame_bytes).context("parse mesh frame as JSON-RPC")?;
-    let request = match msg {
-        Message::Request(r) => r,
-        Message::Response(_) | Message::Notification(_) => {
-            warn!("[mesh] {peer_cn} sent non-request frame; closing");
-            close_tls(&mut tls, &peer_cn).await;
-            return Ok(());
+    let mut frame_bytes = Zeroizing::new(read_frame(&mut tls).await.context("read mesh frame")?);
+    loop {
+        if let Some(response) = ca_push_response(&frame_bytes, &peer_cn) {
+            drop(frame_bytes);
+            return respond_and_close(&mut tls, &response, &peer_cn).await;
         }
-    };
+        let msg: Message =
+            serde_json::from_slice(&frame_bytes).context("parse mesh frame as JSON-RPC")?;
+        drop(frame_bytes);
+        let request = match msg {
+            Message::Request(r) => r,
+            Message::Response(_) | Message::Notification(_) => {
+                warn!("[mesh] {peer_cn} sent non-request frame; closing");
+                close_tls(&mut tls, &peer_cn).await;
+                return Ok(());
+            }
+        };
 
-    if request.method == crate::subscribe_wire::METHOD {
-        let own_peer_id = system::host_identity::machine_id().to_owned();
-        return crate::subscribe_wire::serve_session_with_request(tls, request, &own_peer_id).await;
+        if request.method == crate::subscribe_wire::METHOD {
+            let own_peer_id = system::host_identity::machine_id().to_owned();
+            return crate::subscribe_wire::serve_session_with_request(tls, request, &own_peer_id)
+                .await;
+        }
+
+        let response = dispatch(request, &peer_cn).await;
+        send_response(&mut tls, &response).await?;
+        match tokio::time::timeout(SERVER_IDLE_TIMEOUT, read_frame(&mut tls)).await {
+            Ok(Ok(next)) => frame_bytes = Zeroizing::new(next),
+            Ok(Err(_)) => return Ok(()),
+            Err(_) => {
+                close_tls(&mut tls, &peer_cn).await;
+                return Ok(());
+            }
+        }
     }
-
-    let response = dispatch(request, &peer_cn).await;
-    respond_and_close(&mut tls, &response, &peer_cn).await
 }
 
 fn refuse_departed(peer_cn: &str) -> Option<ErrorObject> {

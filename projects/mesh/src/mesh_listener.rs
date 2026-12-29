@@ -158,12 +158,19 @@ pub(crate) async fn respond_and_close<S: AsyncWrite + Unpin + Send, R: Serialize
     response: &R,
     peer: impl Display + Send,
 ) -> Result<()> {
+    send_response(tls, response).await?;
+    close_tls(tls, peer).await;
+    Ok(())
+}
+
+pub(crate) async fn send_response<S: AsyncWrite + Unpin + Send, R: Serialize + Sync>(
+    tls: &mut S,
+    response: &R,
+) -> Result<()> {
     let envelope = serde_json::to_vec(response).context("serialize mesh response")?;
     write_frame(tls, &envelope)
         .await
-        .context("write mesh response")?;
-    close_tls(tls, peer).await;
-    Ok(())
+        .context("write mesh response")
 }
 
 pub(crate) fn build_acceptor(pki_dir: &Path) -> Result<TlsAcceptor> {
