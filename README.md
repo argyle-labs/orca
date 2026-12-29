@@ -100,7 +100,6 @@ The binary wears three hats from one build: CLI, web server, and MCP server.
 orca serve                     # start web UI + REST + MCP-over-HTTP on :12000 / :12443
 orca mcp-serve                 # MCP stdio server (register with Claude Code)
 orca <noun> <verb>             # any capability from the CLI (see Tool surface below)
-orca logs                      # interactive daemon log viewer
 ```
 
 Register as an MCP server with Claude Code:

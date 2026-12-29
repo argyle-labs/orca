@@ -127,7 +127,7 @@ run `orca --help` for the build-current list.
 | Container reconciler (Docker/LXC via CLI — **auto-start only**, not config reconcile) | `projects/containers/src/reconciler.rs` |
 | Storage client (`storage.{list,shares,mount,unmount,recover}`) — NFS/SMB **client** side | `projects/system-storage/src/storage_tools.rs` |
 | Service backup/restore/deploy/status (`service.*`) | `projects/system-services/src/service_tools.rs` + `projects/service` |
-| Interactive TUI / REPL + background agent jobs + session logs | `projects/conversation` |
+| Interactive REPL + background agent jobs + session logs | `projects/conversation` |
 
 ### Plugin system — shipped
 

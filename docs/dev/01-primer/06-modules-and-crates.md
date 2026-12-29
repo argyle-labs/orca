@@ -121,7 +121,7 @@ projects/conversation/src/
     mod.rs               ← sessions module root
     context.rs           ← ProjectContext
     session/
-      mod.rs             ← Session struct + new/run/run_tui/one_shot
+      mod.rs             ← Session struct + new/run/one_shot
       chat.rs, ui.rs, …
 ```
 

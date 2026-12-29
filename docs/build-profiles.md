@@ -77,12 +77,12 @@ moving to `syn` 3 waits on each of them (checked 2026-12-22):
 | --- | --- | --- | --- |
 | `windows-implement`, `windows-interface` | 0.101.0 | `syn` 2 | `windows-core`, from `sysinfo` and from `chrono` → `iana-time-zone` |
 | `zerocopy-derive` | 0.9.0-alpha.0 | `syn` 2 | `zerocopy`, from `ahash`, `ppv-lite86` and `jsonschema` |
-| `strum_macros` | 0.28.0 | `syn` 2 | `strum`, from `ratatui` and `jsonschema` |
+| `strum_macros` | 0.28.0 | `syn` 2 | `strum`, from `jsonschema` |
 | `phf_macros` | 0.14.0 | `syn` 2 | `phf`, from `tokio-postgres` |
 | `rust-embed-impl` | 8.14.0 | `syn` 2 | `rust-embed` |
 | `axum-macros` | 0.5.1 | `syn` 2 | `axum`'s `macros` feature and `utoipa-axum` |
 | `curve25519-dalek-derive` | 0.1.1 | `syn` 2 | `curve25519-dalek`, from `ed25519-dalek` |
-| `derive_more-impl` | 2.1.1 | `syn` 2 | `derive_more`, from `crossterm` and `oas3` |
+| `derive_more-impl` | 2.1.1 | `syn` 2 | `derive_more`, from `oas3` |
 | `enumflags2_derive` | 0.7.12 | `syn` 2 | `enumflags2`, from `zbus` and `zvariant` |
 | `jni-sys-macros` | 0.4.1 | `syn` 2 | `jni-sys`, from `rustls-platform-verifier` (Android) |
 | `mysql-common-derive` | 0.32.2 | `syn` 2 | `mysql_common`, from `mysql_async` |
