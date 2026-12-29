@@ -14012,6 +14012,13 @@
         ],
         "type": "object"
       },
+      "ReleaseLookup": {
+        "enum": [
+          "fresh",
+          "cached"
+        ],
+        "type": "string"
+      },
       "ReleaseRef": {
         "description": "A specific release/candidate a requester found or acted on. The unit of blocklisting (#501) and the \"what's acting\" pointer inside a status.",
         "properties": {
@@ -42082,6 +42089,17 @@
                       {
                         "default": "exclude",
                         "description": "Include pre-release (`-rc`) tags when resolving the newest version. Off by default (stable only), mirroring `plugin.install`."
+                      }
+                    ]
+                  },
+                  "releaseLookup": {
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/ReleaseLookup"
+                      },
+                      {
+                        "default": "fresh",
+                        "description": "`cached` resolves the target from the short-lived release cache; set only by the background update checker. Default `fresh` fetches the release index."
                       }
                     ]
                   },
