@@ -11,7 +11,7 @@ path = "src/lib.rs"
 
 [[bin]]
 name = "raft-node"
-path = "src/bin/raft-node.rs"
+path = "src/raft_node.rs"
 
 [dependencies]
 openraft = { version = "0.10", default-features = false, features = ["serde", "tokio-rt"] }
