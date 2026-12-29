@@ -20,14 +20,14 @@ const TLS_CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_MESH_CONNECTIONS: usize = 256;
 const MAX_CONNECTIONS_PER_PEER: usize = 4;
 
-struct Admission {
+struct ConnectionAdmission {
     connections: Arc<Semaphore>,
     per_peer_limit: usize,
     per_peer: StdMutex<HashMap<String, usize>>,
 }
 
 struct PeerSlot {
-    admission: Arc<Admission>,
+    admission: Arc<ConnectionAdmission>,
     peer_cn: String,
 }
 
@@ -43,7 +43,7 @@ impl Drop for PeerSlot {
     }
 }
 
-impl Admission {
+impl ConnectionAdmission {
     fn new(total_limit: usize, per_peer_limit: usize) -> Arc<Self> {
         Arc::new(Self {
             connections: Arc::new(Semaphore::new(total_limit)),
@@ -90,7 +90,7 @@ pub async fn spawn(pki_dir: &Path) -> Result<tokio::task::JoinHandle<()>> {
         acceptor,
         utils::shutdown::token().clone(),
         utils::shutdown::tracker().clone(),
-        Admission::new(MAX_MESH_CONNECTIONS, MAX_CONNECTIONS_PER_PEER),
+        ConnectionAdmission::new(MAX_MESH_CONNECTIONS, MAX_CONNECTIONS_PER_PEER),
     ));
     Ok(handle)
 }
@@ -100,7 +100,7 @@ async fn serve(
     acceptor: TlsAcceptor,
     shutdown: tokio_util::sync::CancellationToken,
     tracker: tokio_util::task::TaskTracker,
-    admission: Arc<Admission>,
+    admission: Arc<ConnectionAdmission>,
 ) {
     loop {
         let (tcp, peer) = tokio::select! {
@@ -183,7 +183,7 @@ async fn serve_mesh_peer(
     tls: tokio_rustls::server::TlsStream<tokio::net::TcpStream>,
     peer: std::net::SocketAddr,
     connection_permit: Option<OwnedSemaphorePermit>,
-    admission: &Arc<Admission>,
+    admission: &Arc<ConnectionAdmission>,
     shutdown: &tokio_util::sync::CancellationToken,
 ) {
     let peer_cn = match extract_peer_cn(&tls) {
@@ -543,7 +543,7 @@ mod tests {
             acceptor,
             shutdown.clone(),
             tracker.clone(),
-            Admission::new(MAX_MESH_CONNECTIONS, MAX_CONNECTIONS_PER_PEER),
+            ConnectionAdmission::new(MAX_MESH_CONNECTIONS, MAX_CONNECTIONS_PER_PEER),
         ));
 
         let mut client = tokio::net::TcpStream::connect(addr).await.expect("connect");
@@ -577,7 +577,7 @@ mod tests {
         tracker: TaskTracker,
     }
 
-    async fn mesh_server(admission: Arc<Admission>) -> MeshServer {
+    async fn mesh_server(admission: Arc<ConnectionAdmission>) -> MeshServer {
         tls::ensure_crypto_provider();
         let pki = tempfile::tempdir().expect("tempdir");
         pki::init_mesh_ca(pki.path(), "test-host").expect("init mesh ca");
@@ -633,7 +633,7 @@ mod tests {
 
     #[tokio::test]
     async fn idle_kept_alive_connection_drains_on_cancel() {
-        let server = mesh_server(Admission::new(
+        let server = mesh_server(ConnectionAdmission::new(
             MAX_MESH_CONNECTIONS,
             MAX_CONNECTIONS_PER_PEER,
         ))
@@ -654,7 +654,7 @@ mod tests {
 
     #[tokio::test]
     async fn connections_over_the_global_cap_are_served_one_shot() {
-        let server = mesh_server(Admission::new(1, MAX_CONNECTIONS_PER_PEER)).await;
+        let server = mesh_server(ConnectionAdmission::new(1, MAX_CONNECTIONS_PER_PEER)).await;
         let mut admitted = connect_and_request(&server).await;
         let mut over_cap = connect_and_request(&server).await;
         assert!(server_closed(&mut over_cap).await);
@@ -663,7 +663,7 @@ mod tests {
 
     #[tokio::test]
     async fn connections_over_the_per_peer_cap_are_served_one_shot() {
-        let server = mesh_server(Admission::new(MAX_MESH_CONNECTIONS, 1)).await;
+        let server = mesh_server(ConnectionAdmission::new(MAX_MESH_CONNECTIONS, 1)).await;
         let mut admitted = connect_and_request(&server).await;
         let mut over_cap = connect_and_request(&server).await;
         assert!(server_closed(&mut over_cap).await);
