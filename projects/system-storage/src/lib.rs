@@ -13,6 +13,8 @@ pub mod mount_managers;
 pub mod mounts;
 pub mod reclaim;
 pub mod replication;
+#[cfg(test)]
+mod schema_upgrade_tests;
 pub mod share_permissions;
 #[cfg(test)]
 mod shared_endpoint_tests;
