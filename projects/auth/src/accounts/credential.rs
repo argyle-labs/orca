@@ -61,7 +61,7 @@ pub struct CredentialRotation {
 
 fn owner_of(target: &str) -> Result<Option<String>> {
     let id: Id = target.parse()?;
-    let account = db::pool::Db::process().read(|c| store::get(c, &id))?;
+    let account = db::Db::process().read(|c| store::get(c, &id))?;
     Ok(account
         .filter(|a| a.kind == AccountKind::AppUser)
         .and_then(|a| a.owner_user_id)
@@ -122,8 +122,7 @@ fn for_caller(reason: &str, ctx: &contract::ToolCtx) -> String {
 
 pub fn owned_for(ctx: &contract::ToolCtx) -> Result<OwnedCredentialList> {
     let user_id = caller_id(ctx)?;
-    let accounts =
-        db::pool::Db::process().read(|c| store::list(c, &store::AccountFilter::default()))?;
+    let accounts = db::Db::process().read(|c| store::list(c, &store::AccountFilter::default()))?;
     Ok(OwnedCredentialList {
         credentials: owned_by(accounts, &user_id),
     })

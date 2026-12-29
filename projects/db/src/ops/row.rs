@@ -11,7 +11,7 @@ impl<'r> SqlRow<'r> {
     }
 
     pub fn get<T: FromValue>(&self, index: usize) -> Result<T, DbError> {
-        let raw = self.inner.get_ref(index).map_err(|e| DbError::of(&e))?;
+        let raw = self.inner.get_ref(index).map_err(DbError::of)?;
         T::from_value(borrowed(raw)?).map_err(|reason| DbError::Decode {
             column: self
                 .inner

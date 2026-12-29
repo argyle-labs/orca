@@ -124,10 +124,10 @@ fn filters_order_and_limit_compose() {
                 .unwrap(),
             None
         );
-        assert_eq!(
+        assert!(matches!(
             ProbeOwner::filter(ProbeOwnerCol::Age.gt(&99)).one(db),
             Err(DbError::NotFound)
-        );
+        ));
     })
     .unwrap();
 }
@@ -213,26 +213,20 @@ fn tx_rolls_back_on_error_and_commits_on_ok() {
 }
 
 #[test]
-fn tx_retries_busy_three_times_then_gives_up() {
+fn a_busy_error_from_the_closure_is_never_retried() {
     with_probe_db(|db| {
         let attempts = AtomicUsize::new(0);
-        let n = db
-            .tx(|tx| {
-                if attempts.fetch_add(1, Ordering::SeqCst) < 2 {
-                    return Err(DbError::Busy.into());
-                }
-                Ok(owner("a", "ada", 1).insert(tx)?)
-            })
-            .unwrap();
-        assert_eq!((n, attempts.load(Ordering::SeqCst)), (1, 3));
-
-        let attempts = AtomicUsize::new(0);
-        let gave_up = db.tx(|_| -> anyhow::Result<()> {
+        let gave_up = db.tx(|tx| -> anyhow::Result<()> {
             attempts.fetch_add(1, Ordering::SeqCst);
-            Err(DbError::Busy.into())
+            owner("a", "ada", 1).insert(tx)?;
+            tx.write(
+                sql!("INSERT INTO probe_owners VALUES ('a', 'ada', 1, NULL)"),
+                &[],
+            )?;
+            Ok(())
         });
-        assert!(gave_up.unwrap_err().downcast_ref::<DbError>() == Some(&DbError::Busy));
-        assert_eq!(attempts.load(Ordering::SeqCst), 4);
+        assert!(gave_up.is_err());
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
 
         let attempts = AtomicUsize::new(0);
         let refused = db.tx(|_| -> anyhow::Result<()> {
@@ -245,12 +239,50 @@ fn tx_retries_busy_three_times_then_gives_up() {
     .unwrap();
 }
 
+#[test]
+fn a_contended_tx_runs_its_closure_exactly_once() {
+    with_probe_db(|db| {
+        let (held, holding) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn({
+            let db = db.clone();
+            move || {
+                db.tx(|tx| {
+                    owner("h", "holder", 1).insert(tx)?;
+                    held.send(())?;
+                    released.recv()?;
+                    Ok(())
+                })
+            }
+        });
+        holding.recv().unwrap();
+        let runs = std::sync::Arc::new(AtomicUsize::new(0));
+        let contender = std::thread::spawn({
+            let db = db.clone();
+            let runs = std::sync::Arc::clone(&runs);
+            move || {
+                db.tx(|tx| {
+                    runs.fetch_add(1, Ordering::SeqCst);
+                    Ok(owner("c", "contender", 2).insert(tx)?)
+                })
+            }
+        });
+        std::thread::park_timeout(std::time::Duration::from_millis(50));
+        release.send(()).unwrap();
+        holder.join().unwrap().unwrap();
+        assert_eq!(contender.join().unwrap().unwrap(), 1);
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+        assert_eq!(ProbeOwner::all(db).unwrap().len(), 2);
+    })
+    .unwrap();
+}
+
 #[tokio::test]
 async fn async_operations_run_off_the_runtime_and_honour_the_db_override() {
     let dir = tempfile::tempdir().unwrap();
     db::with_db_path(dir.path().join("orca.db"), async {
         let db = Db::process();
-        db.write(
+        db.execute(
             sql!("CREATE TABLE probe_kv (k TEXT PRIMARY KEY, v INTEGER NOT NULL)"),
             &[],
         )
@@ -258,7 +290,7 @@ async fn async_operations_run_off_the_runtime_and_honour_the_db_override() {
         .unwrap();
         let key = String::from("k");
         assert_eq!(
-            db.write(
+            db.execute(
                 sql!("INSERT INTO probe_kv VALUES (?1, ?2)"),
                 &db::params![key, 5_i64]
             )
@@ -280,7 +312,7 @@ async fn async_operations_run_off_the_runtime_and_honour_the_db_override() {
             .unwrap();
         assert_eq!(v, None);
         let total = db
-            .tx(|tx| {
+            .tx_async(|tx| {
                 tx.write(sql!("UPDATE probe_kv SET v = v + 1"), &[])?;
                 Ok(tx
                     .query_one::<(i64,)>(sql!("SELECT SUM(v) FROM probe_kv"), &[])?

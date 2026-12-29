@@ -876,7 +876,7 @@ fn apply_release_source(raw: &str, log: &mut UpdateLog) {
         ));
         return;
     }
-    let written = db::pool::Db::process()
+    let written = db::Db::process()
         .write(|c| db::settings::set(c, system::update::RELEASE_SOURCE_API_KEY, &store))
         .map(|()| {
             if store.is_empty() {
@@ -896,7 +896,7 @@ fn apply_plugin_signatures(raw: &str, log: &mut UpdateLog) {
         ));
         return;
     };
-    let written = db::pool::Db::process()
+    let written = db::Db::process()
         .write(|c| db::settings::set(c, SIGNATURE_POLICY_KEY, policy.as_str()))
         .map(|()| format!("plugin signature policy set to {}", policy.as_str()));
     log.record(written, "write plugin signature policy");

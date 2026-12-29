@@ -57,7 +57,7 @@ pub fn child_env(env: &OrcaEnv) -> Vec<(OsString, OsString)> {
 }
 
 pub fn open_git<'a>(repo: &'a ConfigRepo, env: &OrcaEnv) -> Result<Git<'a>> {
-    let credential = db::pool::Db::process().read(|conn| credential(conn, repo))?;
+    let credential = db::Db::process().read(|conn| credential(conn, repo))?;
     Ok(Git::new(repo, child_env(env), credential))
 }
 
@@ -95,7 +95,7 @@ pub fn pull(git: &Git<'_>, repo: &ConfigRepo, actor: &str) -> Result<String> {
             "{} -> {head}",
             before.as_deref().unwrap_or("(new checkout)")
         );
-        db::pool::Db::process()
+        db::Db::process()
             .write(|conn| store::record(conn, &head, PipelineStep::Pull, actor, &detail))?;
     }
     Ok(head)
@@ -130,7 +130,7 @@ pub fn run_pooled(
     head: &str,
     sync: Sync<'_>,
 ) -> Result<RunReport> {
-    let db = db::pool::Db::process();
+    let db = db::Db::process();
     let local = db.read(local_system)?;
     let req = request(&local, head, repo, sync);
     for _ in 0..pipeline::PLAN_ATTEMPTS {
@@ -164,7 +164,7 @@ pub fn settle_failure(conn: &Connection, head: &str, actor: &str, e: &anyhow::Er
 
 pub fn sync(actor: &str, env: &OrcaEnv) -> Result<SyncReport> {
     serialized(|| {
-        let db = db::pool::Db::process();
+        let db = db::Db::process();
         let repo = db.read(configured)?;
         let git = open_git(&repo, env)?;
         let head = pull(&git, &repo, actor)?;

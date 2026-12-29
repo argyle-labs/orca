@@ -77,10 +77,10 @@ pub fn with_default_update(source: &str, mode: UpdateMode) -> Result<String> {
 }
 
 pub fn propose_update_mode(ctx: &contract::ToolCtx, mode: UpdateMode) -> Result<ProposeArgs> {
-    let repo = db::pool::Db::process().read(config_source::sync::configured)?;
+    let repo = db::Db::process().read(config_source::sync::configured)?;
     let git =
         config_source::git::Git::new(&repo, config_source::sync::child_env(&ctx.config.env), None);
-    let applied = db::pool::Db::process()
+    let applied = db::Db::process()
         .read(|conn| {
             config_source::fleet_docs::applied_document(
                 conn,

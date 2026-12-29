@@ -869,7 +869,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
             contract::config::OrcaEnv::default()
         }
     };
-    if let Err(e) = db::pool::Db::init_process() {
+    if let Err(e) = db::Db::init_process() {
         tracing::warn!("db pool init failed at startup, falling back to per-call opens: {e:#}");
     }
     if let Err(e) = auth::loopback_token::install_at_startup() {
@@ -950,8 +950,8 @@ async fn config_source_webhook_handler(
         .filter_map(|v| v.to_str().ok().map(str::to_owned))
         .collect();
     let verdict = tokio::task::spawn_blocking(move || {
-        let trusted = db::pool::Db::process()
-            .read(|conn| Ok(auth::client_addr::TrustedProxies::load(conn)))?;
+        let trusted =
+            db::Db::process().read(|conn| Ok(auth::client_addr::TrustedProxies::load(conn)))?;
         let client = auth::client_addr::client_key(
             peer.ip(),
             forwarded_for.iter().map(String::as_str),
@@ -1017,7 +1017,7 @@ inventory::submit! {
 }
 
 fn applied_fleet_document(env: &contract::config::OrcaEnv) -> Option<String> {
-    let db = db::pool::Db::process();
+    let db = db::Db::process();
     let repo = db.read(config_source::sync::configured).ok()?;
     let git = config_source::sync::open_git(&repo, env).ok()?;
     db.read(|conn| {

@@ -1,13 +1,13 @@
 use rusqlite::ErrorCode;
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, thiserror::Error)]
 pub enum DbError {
     #[error("the database is busy")]
-    Busy,
+    Busy(#[source] rusqlite::Error),
     #[error("the query returned no row")]
     NotFound,
-    #[error("constraint violated: {0}")]
-    Constraint(String),
+    #[error("constraint violated")]
+    Constraint(#[source] rusqlite::Error),
     #[error("column {column:?} could not be decoded: {reason}")]
     Decode {
         column: String,
@@ -15,16 +15,18 @@ pub enum DbError {
     },
     #[error("no column named {0:?}")]
     NoSuchColumn(String),
-    #[error("sql failed: {0}")]
-    Sql(String),
-    #[error("the database could not be opened: {0}")]
-    Unavailable(String),
-    #[error("the database task did not finish: {0}")]
-    Task(String),
+    #[error("sql failed")]
+    Sql(#[source] rusqlite::Error),
+    #[error("a row count does not fit in u64")]
+    RowCount(#[from] std::num::TryFromIntError),
+    #[error("the database could not be opened")]
+    Unavailable(#[source] anyhow::Error),
+    #[error("the database task did not finish")]
+    Task(#[from] tokio::task::JoinError),
 }
 
 impl DbError {
-    pub(crate) fn of(e: &rusqlite::Error) -> Self {
+    pub(crate) fn of(e: rusqlite::Error) -> Self {
         let code = e.sqlite_error_code();
         if matches!(e, rusqlite::Error::QueryReturnedNoRows) {
             Self::NotFound
@@ -32,24 +34,25 @@ impl DbError {
             code,
             Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
         ) {
-            Self::Busy
+            Self::Busy(e)
         } else if code == Some(ErrorCode::ConstraintViolation) {
-            Self::Constraint(e.to_string())
+            Self::Constraint(e)
         } else if matches!(code, Some(ErrorCode::NotADatabase | ErrorCode::CannotOpen)) {
-            Self::Unavailable(e.to_string())
+            Self::Unavailable(e.into())
         } else {
-            Self::Sql(e.to_string())
+            Self::Sql(e)
         }
     }
 
-    pub(crate) fn unavailable(e: &anyhow::Error) -> Self {
-        e.chain()
-            .find_map(|cause| cause.downcast_ref::<rusqlite::Error>())
-            .map_or_else(|| Self::Unavailable(format!("{e:#}")), Self::of)
+    pub(crate) fn unavailable(e: anyhow::Error) -> Self {
+        match e.downcast::<rusqlite::Error>() {
+            Ok(sql) => Self::of(sql),
+            Err(other) => Self::Unavailable(other),
+        }
     }
 
     #[must_use]
     pub const fn is_busy(&self) -> bool {
-        matches!(self, Self::Busy)
+        matches!(self, Self::Busy(_))
     }
 }

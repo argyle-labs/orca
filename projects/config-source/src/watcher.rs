@@ -25,7 +25,7 @@ pub fn nudge() {
 }
 
 fn poll_interval() -> Duration {
-    db::pool::Db::process()
+    db::Db::process()
         .read(repo::load)
         .ok()
         .flatten()
@@ -35,11 +35,7 @@ fn poll_interval() -> Duration {
 }
 
 async fn tick() -> bool {
-    let configured = db::pool::Db::process()
-        .read(repo::load)
-        .ok()
-        .flatten()
-        .is_some();
+    let configured = db::Db::process().read(repo::load).ok().flatten().is_some();
     let Ok(config) = db::startup::shared_config() else {
         return false;
     };
@@ -340,7 +336,7 @@ pub fn check(conn: &Connection, d: WebhookDelivery<'_>) -> Result<WebhookVerdict
 }
 
 pub fn receive(client: &str, d: WebhookDelivery<'_>) -> Result<WebhookVerdict> {
-    let db = db::pool::Db::process();
+    let db = db::Db::process();
     let verdict = screened(
         &THROTTLE,
         client,

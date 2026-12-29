@@ -19,7 +19,6 @@ contract = { workspace = true }
 derive = { workspace = true }
 derive-tool = { workspace = true }
 inventory = { workspace = true }
-include_dir = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
@@ -30,6 +29,7 @@ scrub = { workspace = true }
 wol = { workspace = true }
 files = { workspace = true }
 db = { workspace = true, default-features = true }
+mesh-roster = { workspace = true }
 hosts = { workspace = true }
 identities = { workspace = true }
 notifications = { workspace = true, default-features = true }

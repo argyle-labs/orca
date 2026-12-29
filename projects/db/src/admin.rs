@@ -1,21 +1,21 @@
-use crate::{MigrateDirection, pool};
+use crate::{Db, DbError, Exec, FromRow, MigrateDirection, SqlRow, Tx, sql};
 use anyhow::Result;
 use std::path::Path;
 
-fn lease() -> Result<pool::PooledConnection> {
-    pool::checkout(&crate::default_target(utils::env::var("ORCA_DB_PATH"))?)
-}
-
 pub fn migrate(direction: MigrateDirection, steps: usize) -> Result<i64> {
-    crate::migrate(&*lease()?, direction, steps)
+    Db::process()
+        .blocking()?
+        .with_conn(|conn| crate::migrate(conn, direction, steps))
 }
 
 pub fn schema_version() -> Result<i64> {
-    crate::schema_version(&*lease()?)
+    Db::process().blocking()?.with_conn(crate::schema_version)
 }
 
 pub fn apply_fragments() -> Result<()> {
-    crate::schema_fragments::apply_fragments(&*lease()?)
+    Db::process()
+        .blocking()?
+        .with_conn(crate::schema_fragments::apply_fragments)
 }
 
 pub fn snapshot(dest: &Path) -> Result<()> {
@@ -43,25 +43,41 @@ pub struct SchemaFingerprint {
     pub applied: Vec<i64>,
 }
 
-pub fn schema_fingerprint() -> Result<SchemaFingerprint> {
-    let conn = lease()?;
-    let objects = conn
-        .prepare(
-            "SELECT type, name, COALESCE(sql, '') FROM sqlite_master
-             WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
+impl FromRow for SchemaItem {
+    fn from_row(row: &SqlRow<'_>) -> Result<Self, DbError> {
+        Ok(Self {
+            kind: row.get(0)?,
+            name: row.get(1)?,
+            sql: row.get(2)?,
+        })
+    }
+}
+
+fn fingerprint(ex: &impl Exec) -> Result<SchemaFingerprint, DbError> {
+    let objects = ex.query(
+        sql!(
+            "SELECT type, name, COALESCE(sql, '') FROM sqlite_master "
+            "WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name"
+        ),
+        &[],
+    )?;
+    let applied = ex
+        .query::<(i64,)>(
+            sql!("SELECT version FROM schema_migrations ORDER BY version"),
+            &[],
         )?
-        .query_map([], |r| {
-            Ok(SchemaItem {
-                kind: r.get(0)?,
-                name: r.get(1)?,
-                sql: r.get(2)?,
-            })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let applied = conn
-        .prepare("SELECT version FROM schema_migrations ORDER BY version")?
-        .query_map([], |r| r.get(0))?
-        .collect::<rusqlite::Result<Vec<i64>>>()?;
-    drop(conn);
+        .into_iter()
+        .map(|(v,)| v)
+        .collect();
     Ok(SchemaFingerprint { objects, applied })
+}
+
+pub fn schema_fingerprint() -> Result<SchemaFingerprint> {
+    Ok(Db::process().blocking()?.read_tx(|tx| fingerprint(tx))?)
+}
+
+pub fn file_schema_fingerprint(path: &Path) -> Result<SchemaFingerprint> {
+    let file =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    Ok(fingerprint(&Tx::over(&file))?)
 }

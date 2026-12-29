@@ -258,7 +258,7 @@ pub(crate) async fn notify_once(
     body: String,
 ) {
     let now = utils::time::now().unix_seconds();
-    let due = db::pool::Db::process()
+    let due = db::Db::process()
         .write(|conn| store::should_notify(conn, key, &body, now))
         .unwrap_or(true);
     if due {
@@ -300,13 +300,13 @@ pub fn authorize(authority: &Authority) -> Result<(), String> {
 
 pub(crate) fn current_authority()
 -> Result<Option<(RolloutPolicy, contract::CallerIdentity)>, String> {
-    let Some(applied) = db::pool::Db::process()
+    let Some(applied) = db::Db::process()
         .read(store::load_policy)
         .map_err(|e| format!("{e:#}"))?
     else {
         return Ok(None);
     };
-    let user = db::pool::Db::process()
+    let user = db::Db::process()
         .read(|conn| identities::users::find_by_id(conn, &applied.actor.user_id))
         .map_err(|e| format!("{e:#}"))?;
     authorize(&Authority {
@@ -329,7 +329,7 @@ pub(crate) fn current_authority()
 }
 
 pub(crate) async fn controller(base: &contract::ToolCtx) -> Option<ControllerSession> {
-    let held = db::pool::Db::process()
+    let held = db::Db::process()
         .read(store::load_policy)
         .ok()
         .flatten()
@@ -339,7 +339,7 @@ pub(crate) async fn controller(base: &contract::ToolCtx) -> Option<ControllerSes
     match current_authority() {
         Ok(Some((policy, caller))) => {
             if let Err(e) =
-                db::pool::Db::process().write(|conn| store::clear_notice(conn, AUTHORITY_NOTICE))
+                db::Db::process().write(|conn| store::clear_notice(conn, AUTHORITY_NOTICE))
             {
                 tracing::debug!(error = %format!("{e:#}"), "rollout notice not cleared");
             }
@@ -374,14 +374,14 @@ impl WatchBook for DbWatchBook {
         version: &str,
         revision: &str,
     ) -> bool {
-        db::pool::Db::process()
+        db::Db::process()
             .read(|conn| store::plan_exists(conn, artifact, channel, version, revision))
             .unwrap_or(true)
     }
 
     fn blocked(&self, artifact: &Artifact, version: &str) -> Option<String> {
         let now = utils::time::now().unix_seconds();
-        db::pool::Db::process()
+        db::Db::process()
             .read(|conn| store::check_blocked(conn, artifact, version, now))
             .unwrap_or_else(|e| Some(format!("{e:#}")))
     }
@@ -397,7 +397,7 @@ async fn watch_tick(base: Arc<contract::ToolCtx>) -> Result<()> {
         .into_iter()
         .map(|r| r.id)
         .collect();
-    let active = db::pool::Db::process().read(|conn| {
+    let active = db::Db::process().read(|conn| {
         store::list_plans(
             conn,
             PlanPage::every(&[
@@ -419,7 +419,7 @@ async fn watch_tick(base: Arc<contract::ToolCtx>) -> Result<()> {
     })
     .await;
     let now = utils::time::now().unix_seconds();
-    let recorded = db::pool::Db::process().write(|conn| record(conn, &outcome, now))?;
+    let recorded = db::Db::process().write(|conn| record(conn, &outcome, now))?;
     for plan in outcome
         .plans
         .iter()
@@ -434,7 +434,7 @@ async fn watch_tick(base: Arc<contract::ToolCtx>) -> Result<()> {
                 crate::roll::AuditOutcome::Ok,
             )
         };
-        if let Err(e) = db::pool::Db::process().write(|conn| store::record_audit(conn, &entry)) {
+        if let Err(e) = db::Db::process().write(|conn| store::record_audit(conn, &entry)) {
             tracing::warn!(error = %format!("{e:#}"), "rollout audit not written");
         }
         notify(

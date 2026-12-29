@@ -1,0 +1,26 @@
+[package]
+name = "orca-mesh-roster"
+publish = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "mesh_roster"
+path = "src/lib.rs"
+
+[dependencies]
+db = { workspace = true, default-features = true }
+derive = { workspace = true }
+serde = { workspace = true }
+utils = { workspace = true }
+orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
+
+[dev-dependencies]
+anyhow = { workspace = true }
+db = { workspace = true, features = ["test-util"] }
+tempfile = { workspace = true }
+utils = { workspace = true, features = ["test-scope"] }
+
+[lints]
+workspace = true

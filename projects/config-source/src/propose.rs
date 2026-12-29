@@ -216,7 +216,7 @@ struct Pushed {
 }
 
 fn push(repo: &ConfigRepo, git: &Git<'_>, args: &ProposeArgs, id: &str) -> Result<Pushed> {
-    let system = db::pool::Db::process().read(sync::local_system)?;
+    let system = db::Db::process().read(sync::local_system)?;
     let email = crate::authority::proposal_email(&system);
     let path = document_path(&args.document);
     let commit = git.commit_file(FileCommit {
@@ -325,7 +325,7 @@ pub fn set_status(conn: &Connection, id: &str, status: ChangeStatus) -> Result<(
 }
 
 pub async fn refresh_open() -> Result<()> {
-    let open = db::pool::Db::process().read(open_proposals)?;
+    let open = db::Db::process().read(open_proposals)?;
     if open.is_empty() {
         return Ok(());
     }
@@ -333,7 +333,7 @@ pub async fn refresh_open() -> Result<()> {
     for p in open {
         match host.status(p.change.change.clone()).await {
             Ok(now) if now.status != p.change.status => {
-                db::pool::Db::process().write(|c| set_status(c, &p.id, now.status))?;
+                db::Db::process().write(|c| set_status(c, &p.id, now.status))?;
             }
             Ok(_) => {}
             Err(e) => tracing::debug!(proposal = %p.id, "change request status unknown: {e:#}"),
@@ -357,7 +357,7 @@ async fn config_source_propose(
     ctx: &contract::ToolCtx,
 ) -> Result<ProposeOutput> {
     check(&args)?;
-    let repo = db::pool::Db::process().read(sync::configured)?;
+    let repo = db::Db::process().read(sync::configured)?;
     anyhow::ensure!(
         repo.require_signed,
         "proposals need a config repo that requires signed commits: with unsigned commits allowed, a merged proposal would apply without an admin's signature"
@@ -400,7 +400,7 @@ async fn config_source_propose(
         setting: args.setting,
         value: args.value,
     };
-    db::pool::Db::process().write(|c| record(c, &proposal))?;
+    db::Db::process().write(|c| record(c, &proposal))?;
     Ok(ProposeOutput::Proposed(proposal))
 }
 

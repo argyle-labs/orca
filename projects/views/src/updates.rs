@@ -221,14 +221,14 @@ fn update_skip(args: UpdateSkipArgs, _ctx: &ToolCtx) -> anyhow::Result<UpdateSki
     let UpdateSkipArgs { target } = args;
     let target = UpdateTarget::parse(&target)?;
     let key = format!("{SKIP_PREFIX}{}", target.key());
-    db::pool::Db::process().write(|conn| db::settings::set(conn, &key, target.version()))?;
+    db::Db::process().write(|conn| db::settings::set(conn, &key, target.version()))?;
     Ok(UpdateSkipOutput {
         skipped: target.spelled(),
     })
 }
 
 pub(crate) fn skipped() -> BTreeMap<String, String> {
-    db::pool::Db::process()
+    db::Db::process()
         .read(|conn| db::settings::list_prefix(conn, SKIP_PREFIX))
         .unwrap_or_default()
         .into_iter()

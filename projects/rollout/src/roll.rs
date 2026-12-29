@@ -90,15 +90,15 @@ pub struct DbBook;
 
 impl PlanBook for DbBook {
     fn load(&self, id: &str) -> Result<Option<StoredPlan>> {
-        db::pool::Db::process().read(|conn| store::get_plan(conn, id))
+        db::Db::process().read(|conn| store::get_plan(conn, id))
     }
 
     fn save(&self, stored: &StoredPlan) -> Result<bool> {
-        db::pool::Db::process().write(|conn| store::save_plan(conn, stored))
+        db::Db::process().write(|conn| store::save_plan(conn, stored))
     }
 
     fn audit(&self, entry: &AuditEntry) -> Result<()> {
-        db::pool::Db::process().write(|conn| store::record_audit(conn, entry))
+        db::Db::process().write(|conn| store::record_audit(conn, entry))
     }
 }
 
@@ -536,7 +536,7 @@ impl RollGuard for LiveGuard {
 }
 
 fn active_plans() -> Result<Vec<StoredPlan>> {
-    db::pool::Db::process().read(|conn| {
+    db::Db::process().read(|conn| {
         store::list_plans(
             conn,
             PlanPage::every(&[

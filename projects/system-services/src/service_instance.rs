@@ -113,7 +113,7 @@ fn service_instance_list(
         limit: args.limit,
         cursor: args.cursor,
     };
-    let page = contract::paging::Page::from_slice(db::pool::Db::process().read(views)?, &params);
+    let page = contract::paging::Page::from_slice(db::Db::process().read(views)?, &params);
     Ok(ServiceInstanceListOutput {
         endpoints: page.items,
         next_cursor: page.next_cursor,
@@ -146,7 +146,7 @@ fn service_instance_detail(
 ) -> Result<ServiceInstanceDetailOutput> {
     let ServiceInstanceDetailArgs { name } = args;
     let key = name.trim();
-    let endpoint = db::pool::Db::process()
+    let endpoint = db::Db::process()
         .read(views)?
         .into_iter()
         .find(|v| v.id == key || v.name == key)

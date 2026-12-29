@@ -3,13 +3,13 @@ mod error;
 mod row;
 mod value;
 
-pub use entity::{Column, Cond, Entity, Order, Select, in_list_sql};
+pub use entity::{Column, Cond, Entity, Order, Select, load_belongs_to, load_has_many};
 pub use error::DbError;
 pub use row::{FromRow, SqlRow};
 pub use value::{FromValue, ToValue, Value};
 
 use crate::pool::{self, DbTarget};
-use rusqlite::{CachedStatement, Connection};
+use rusqlite::{CachedStatement, Connection, Transaction, TransactionBehavior};
 use std::time::Duration;
 use value::OwnedValue;
 
@@ -49,27 +49,41 @@ macro_rules! params {
     };
 }
 
-pub trait Exec {
-    fn query_text<T: FromRow>(&self, sql: &str, params: &[Value<'_>]) -> Result<Vec<T>, DbError>;
+mod raw {
+    use super::{DbError, FromRow, Value};
 
-    fn query_one_text<T: FromRow>(&self, sql: &str, params: &[Value<'_>]) -> Result<T, DbError> {
-        self.query_opt_text(sql, params)?.ok_or(DbError::NotFound)
+    pub trait RawExec {
+        fn query_text<T: FromRow>(
+            &self,
+            sql: &str,
+            params: &[Value<'_>],
+        ) -> Result<Vec<T>, DbError>;
+
+        fn query_opt_text<T: FromRow>(
+            &self,
+            sql: &str,
+            params: &[Value<'_>],
+        ) -> Result<Option<T>, DbError>;
+
+        fn write_text(&self, sql: &str, params: &[Value<'_>]) -> Result<u64, DbError>;
+
+        fn explain_text(&self, sql: &str, params: &[Value<'_>]) -> Result<String, DbError> {
+            let rows: Vec<(i64, i64, i64, String)> =
+                self.query_text(&format!("EXPLAIN QUERY PLAN {sql}"), params)?;
+            Ok(rows.into_iter().map(|r| r.3).collect::<Vec<_>>().join("; "))
+        }
     }
+}
 
-    fn query_opt_text<T: FromRow>(
-        &self,
-        sql: &str,
-        params: &[Value<'_>],
-    ) -> Result<Option<T>, DbError>;
+use raw::RawExec;
 
-    fn write_text(&self, sql: &str, params: &[Value<'_>]) -> Result<u64, DbError>;
-
+pub trait Exec: RawExec {
     fn query<T: FromRow>(&self, sql: Sql, params: &[Value<'_>]) -> Result<Vec<T>, DbError> {
         self.query_text(sql.as_str(), params)
     }
 
     fn query_one<T: FromRow>(&self, sql: Sql, params: &[Value<'_>]) -> Result<T, DbError> {
-        self.query_one_text(sql.as_str(), params)
+        self.query_opt(sql, params)?.ok_or(DbError::NotFound)
     }
 
     fn query_opt<T: FromRow>(&self, sql: Sql, params: &[Value<'_>]) -> Result<Option<T>, DbError> {
@@ -79,7 +93,13 @@ pub trait Exec {
     fn write(&self, sql: Sql, params: &[Value<'_>]) -> Result<u64, DbError> {
         self.write_text(sql.as_str(), params)
     }
+
+    fn explain(&self, sql: Sql, params: &[Value<'_>]) -> Result<String, DbError> {
+        self.explain_text(sql.as_str(), params)
+    }
 }
+
+impl<E: RawExec> Exec for E {}
 
 thread_local! {
     static STATEMENTS_ON_THIS_THREAD: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -92,7 +112,7 @@ pub fn statements_on_this_thread() -> u64 {
 
 fn prepare<'c>(conn: &'c Connection, sql: &str) -> Result<CachedStatement<'c>, DbError> {
     STATEMENTS_ON_THIS_THREAD.with(|n| n.set(n.get() + 1));
-    conn.prepare_cached(sql).map_err(|e| DbError::of(&e))
+    conn.prepare_cached(sql).map_err(DbError::of)
 }
 
 fn rows<T: FromRow>(
@@ -104,8 +124,8 @@ fn rows<T: FromRow>(
     let mut stmt = prepare(conn, sql)?;
     let mut rows = stmt
         .query(rusqlite::params_from_iter(params))
-        .map_err(|e| DbError::of(&e))?;
-    while let Some(raw) = rows.next().map_err(|e| DbError::of(&e))? {
+        .map_err(DbError::of)?;
+    while let Some(raw) = rows.next().map_err(DbError::of)? {
         if !keep(T::from_row(&SqlRow::new(raw))?) {
             break;
         }
@@ -142,8 +162,8 @@ fn query_first<T: FromRow>(
 fn execute(conn: &Connection, sql: &str, params: &[Value<'_>]) -> Result<u64, DbError> {
     let changed = prepare(conn, sql)?
         .execute(rusqlite::params_from_iter(params))
-        .map_err(|e| DbError::of(&e))?;
-    u64::try_from(changed).map_err(|_| DbError::Sql("row count overflow".to_owned()))
+        .map_err(DbError::of)?;
+    u64::try_from(changed).map_err(DbError::from)
 }
 
 #[derive(Debug)]
@@ -151,7 +171,13 @@ pub struct Tx<'c> {
     conn: &'c Connection,
 }
 
-impl Exec for Tx<'_> {
+impl<'c> Tx<'c> {
+    pub(crate) const fn over(conn: &'c Connection) -> Self {
+        Self { conn }
+    }
+}
+
+impl RawExec for Tx<'_> {
     fn query_text<T: FromRow>(&self, sql: &str, params: &[Value<'_>]) -> Result<Vec<T>, DbError> {
         query_all(self.conn, sql, params)
     }
@@ -169,6 +195,19 @@ impl Exec for Tx<'_> {
     }
 }
 
+fn retry_busy<T>(mut step: impl FnMut() -> rusqlite::Result<T>) -> Result<T, DbError> {
+    let mut backoff = BUSY_BACKOFF.iter();
+    loop {
+        match step().map_err(DbError::of) {
+            Err(e) if e.is_busy() => match backoff.next() {
+                Some(wait) => std::thread::park_timeout(*wait),
+                None => return Err(e),
+            },
+            done => return done,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct BlockingDb {
     target: DbTarget,
@@ -176,50 +215,42 @@ pub struct BlockingDb {
 
 impl BlockingDb {
     fn lease(&self) -> Result<pool::PooledConnection, DbError> {
-        pool::checkout(&self.target).map_err(|e| DbError::unavailable(&e))
+        pool::checkout(&self.target).map_err(DbError::unavailable)
+    }
+
+    pub(crate) fn with_conn<R>(
+        &self,
+        f: impl FnOnce(&Connection) -> anyhow::Result<R>,
+    ) -> anyhow::Result<R> {
+        f(&*self.lease()?)
     }
 
     pub fn tx<F, R>(&self, f: F) -> anyhow::Result<R>
     where
-        F: Fn(&Tx<'_>) -> anyhow::Result<R>,
+        F: FnOnce(&Tx<'_>) -> anyhow::Result<R>,
     {
-        let mut backoff = BUSY_BACKOFF.iter();
-        loop {
-            match self.attempt(&f) {
-                Err(e) if is_busy(&e) => match backoff.next() {
-                    Some(wait) => std::thread::park_timeout(*wait),
-                    None => return Err(e),
-                },
-                done => return done,
-            }
-        }
+        self.with_conn(|conn| {
+            let tx =
+                retry_busy(|| Transaction::new_unchecked(conn, TransactionBehavior::Immediate))?;
+            let out = f(&Tx { conn: &tx })?;
+            retry_busy(|| tx.execute_batch("COMMIT"))?;
+            Ok(out)
+        })
     }
 
-    fn attempt<F, R>(&self, f: &F) -> anyhow::Result<R>
+    pub fn read_tx<F, R>(&self, f: F) -> Result<R, DbError>
     where
-        F: Fn(&Tx<'_>) -> anyhow::Result<R>,
+        F: FnOnce(&Tx<'_>) -> Result<R, DbError>,
     {
-        let mut conn = self.lease()?;
-        let tx = conn.transaction().map_err(|e| DbError::of(&e))?;
+        let conn = self.lease()?;
+        let tx = retry_busy(|| Transaction::new_unchecked(&conn, TransactionBehavior::Deferred))?;
         let out = f(&Tx { conn: &tx })?;
-        tx.commit().map_err(|e| DbError::of(&e))?;
-        drop(conn);
+        retry_busy(|| tx.execute_batch("COMMIT"))?;
         Ok(out)
     }
 }
 
-fn is_busy(e: &anyhow::Error) -> bool {
-    e.chain().any(|cause| {
-        cause
-            .downcast_ref::<DbError>()
-            .is_some_and(DbError::is_busy)
-            || cause
-                .downcast_ref::<rusqlite::Error>()
-                .is_some_and(|e| DbError::of(e).is_busy())
-    })
-}
-
-impl Exec for BlockingDb {
+impl RawExec for BlockingDb {
     fn query_text<T: FromRow>(&self, sql: &str, params: &[Value<'_>]) -> Result<Vec<T>, DbError> {
         query_all(&*self.lease()?, sql, params)
     }
@@ -237,19 +268,27 @@ impl Exec for BlockingDb {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Db;
+#[derive(Debug, Clone, Copy)]
+pub struct Db {
+    env_db_path: Option<&'static str>,
+}
 
 impl Db {
     #[must_use]
-    pub const fn process() -> Self {
-        Self
+    pub fn process() -> Self {
+        Self {
+            env_db_path: crate::env_db_path(),
+        }
+    }
+
+    pub(crate) fn target(self) -> anyhow::Result<DbTarget> {
+        crate::default_target(self.env_db_path.map(str::to_owned))
     }
 
     pub fn blocking(self) -> Result<BlockingDb, DbError> {
-        crate::default_target(utils::env::var("ORCA_DB_PATH"))
+        self.target()
             .map(|target| BlockingDb { target })
-            .map_err(|e| DbError::unavailable(&e))
+            .map_err(DbError::unavailable)
     }
 
     pub async fn run<F, R>(self, f: F) -> Result<R, DbError>
@@ -261,8 +300,15 @@ impl Db {
         tokio::task::spawn_blocking(move || {
             pool::run_with_path_override(path, || f(self.blocking()?))
         })
-        .await
-        .map_err(|e| DbError::Task(e.to_string()))?
+        .await?
+    }
+
+    pub async fn read_tx<F, R>(self, f: F) -> Result<R, DbError>
+    where
+        F: FnOnce(&Tx<'_>) -> Result<R, DbError> + Send + 'static,
+        R: Send + 'static,
+    {
+        self.run(move |db| db.read_tx(f)).await
     }
 
     pub async fn query<T>(self, sql: Sql, params: &[Value<'_>]) -> Result<Vec<T>, DbError>
@@ -291,24 +337,22 @@ impl Db {
             .await
     }
 
-    pub async fn write(self, sql: Sql, params: &[Value<'_>]) -> Result<u64, DbError> {
+    pub async fn execute(self, sql: Sql, params: &[Value<'_>]) -> Result<u64, DbError> {
         let owned = owned(params);
         self.run(move |db| db.write(sql, &borrowed(&owned))).await
     }
 
-    pub async fn tx<F, R>(self, f: F) -> anyhow::Result<R>
+    pub async fn tx_async<F, R>(self, f: F) -> anyhow::Result<R>
     where
-        F: Fn(&Tx<'_>) -> anyhow::Result<R> + Send + 'static,
+        F: FnOnce(&Tx<'_>) -> anyhow::Result<R> + Send + 'static,
         R: Send + 'static,
     {
         let path = crate::db_path_override_snapshot();
         tokio::task::spawn_blocking(move || {
-            pool::run_with_path_override(path, || {
-                self.blocking().map_err(anyhow::Error::from)?.tx(f)
-            })
+            pool::run_with_path_override(path, || self.blocking()?.tx(f))
         })
         .await
-        .map_err(|e| DbError::Task(e.to_string()))?
+        .map_err(DbError::from)?
     }
 }
 

@@ -136,7 +136,7 @@ async fn auto_pending() -> Option<config_source::propose::Proposal> {
     if let Err(e) = config_source::propose::refresh_open().await {
         tracing::debug!("change request status refresh skipped: {e:#}");
     }
-    db::pool::Db::process()
+    db::Db::process()
         .read(|conn| config_source::propose::pending_for(conn, rollout::setting::UPDATES_AUTO))
         .unwrap_or_else(|e| {
             tracing::debug!("pending setting changes unreadable: {e:#}");

@@ -1,5 +1,5 @@
 use anyhow::Result;
-use db::pool::Db;
+use db::Db;
 
 mod row;
 

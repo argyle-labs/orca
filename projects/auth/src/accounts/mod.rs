@@ -25,7 +25,7 @@ fn caller_name(ctx: &contract::ToolCtx) -> String {
 }
 
 fn load(id: &Id) -> Result<Account> {
-    db::pool::Db::process().read(|c| store::require(c, id))
+    db::Db::process().read(|c| store::require(c, id))
 }
 
 fn now() -> i64 {
@@ -53,7 +53,7 @@ async fn scrub_for(secret_ref: &str) -> Scrub {
 }
 
 fn ensure_secret_exists(secret_ref: &str) -> Result<()> {
-    if db::pool::Db::process()
+    if db::Db::process()
         .read(|c| secrets::get(c, secret_ref))?
         .is_none()
     {
@@ -172,7 +172,7 @@ fn ensure_owner_allowed(kind: AccountKind, owner: &Id) -> Result<()> {
     if kind != AccountKind::AppUser {
         bail!("only an app_user account can belong to a person");
     }
-    if db::pool::Db::process()
+    if db::Db::process()
         .read(|c| identities::users::find_by_id(c, owner.as_str()))?
         .is_none()
     {
@@ -232,7 +232,7 @@ pub struct AccountRotationListOutput {
     description = "List accounts on every unit, filtered by unit, kind or tag. Never returns a credential value."
 )]
 fn account_list(args: AccountListArgs, _ctx: &contract::ToolCtx) -> Result<AccountListOutput> {
-    let accounts = db::pool::Db::process().read(|c| {
+    let accounts = db::Db::process().read(|c| {
         store::list(
             c,
             &store::AccountFilter {
@@ -297,7 +297,7 @@ async fn create(args: AccountCreateArgs) -> Result<Account> {
         updated_at: now,
         owner_user_id: args.owner_user_id,
     };
-    db::pool::Db::process().tx(|c| {
+    db::Db::process().tx(|c| {
         secrets::ensure_write_allowed(c, &account.secret_ref)?;
         if secrets::get(c, &account.secret_ref)?.is_none() {
             bail!("no secret named '{}'", account.secret_ref);
@@ -328,7 +328,7 @@ async fn create(args: AccountCreateArgs) -> Result<Account> {
     }
     .await;
     if let Err(e) = created {
-        return match db::pool::Db::process().write(|c| store::delete(c, &account.id)) {
+        return match db::Db::process().write(|c| store::delete(c, &account.id)) {
             Ok(_) => Err(e),
             Err(db) => Err(anyhow!(
                 "{e:#}; the pending account record {} could not be removed: {db:#}",
@@ -338,7 +338,7 @@ async fn create(args: AccountCreateArgs) -> Result<Account> {
     }
     account.state = AccountState::Active;
     account.updated_at = utils::time::now_millis_since_epoch();
-    db::pool::Db::process()
+    db::Db::process()
         .write(|c| store::update(c, &account))
         .map_err(|e| {
             anyhow!(
@@ -410,7 +410,7 @@ async fn update(args: AccountUpdateArgs, ctx: &contract::ToolCtx) -> Result<Acco
         tracing::info!(target: "audit", caller = %caller_name(ctx), account_id = %account.id, owner_from = ?owner_from, owner_to = ?account.owner_user_id, "account owner change");
     }
     account.updated_at = now();
-    db::pool::Db::process()
+    db::Db::process()
         .write(|c| store::update(c, &account))
         .map_err(|e| {
             if applied_on_unit {
@@ -445,7 +445,7 @@ async fn account_update(args: AccountUpdateArgs, ctx: &contract::ToolCtx) -> Res
 
 async fn delete(id: &Id) -> Result<AccountDeleteOutput> {
     let account = load(id)?;
-    let (holders, running) = db::pool::Db::process().read(|c| {
+    let (holders, running) = db::Db::process().read(|c| {
         Ok((
             store::holders_of(c, &account.id)?,
             store::running_rotation(c, &account.id)?,
@@ -484,7 +484,7 @@ async fn delete(id: &Id) -> Result<AccountDeleteOutput> {
             .await
             .map_err(|e| anyhow!(scrub.error(&e)))?;
     }
-    let deleted = db::pool::Db::process()
+    let deleted = db::Db::process()
         .write(|c| store::delete(c, &account.id))
         .map_err(|e| {
             if account.managed {
@@ -497,7 +497,7 @@ async fn delete(id: &Id) -> Result<AccountDeleteOutput> {
                 e
             }
         })?;
-    let secret_exists = db::pool::Db::process()
+    let secret_exists = db::Db::process()
         .read(|c| secrets::get(c, &account.secret_ref))?
         .is_some();
     Ok(AccountDeleteOutput {
@@ -616,7 +616,7 @@ fn account_rotation_list(
     _ctx: &contract::ToolCtx,
 ) -> Result<AccountRotationListOutput> {
     Ok(AccountRotationListOutput {
-        rotations: db::pool::Db::process().read(|c| store::rotations_of(c, &account_id))?,
+        rotations: db::Db::process().read(|c| store::rotations_of(c, &account_id))?,
     })
 }
 
@@ -632,7 +632,7 @@ fn account_holder_list(
     _ctx: &contract::ToolCtx,
 ) -> Result<AccountHolderListOutput> {
     Ok(AccountHolderListOutput {
-        holders: db::pool::Db::process().read(|c| store::holders_of(c, &account_id))?,
+        holders: db::Db::process().read(|c| store::holders_of(c, &account_id))?,
     })
 }
 
@@ -661,7 +661,7 @@ async fn account_holder_create(
             setting: setting.to_string(),
             created_at: now(),
         };
-        db::pool::Db::process().tx(|c| {
+        db::Db::process().tx(|c| {
             let account = store::require(c, &holder.account_id)?;
             if account.unit_id == holder.consumer_unit_id {
                 bail!("the owning unit cannot also hold its own account");
@@ -695,7 +695,7 @@ fn account_holder_delete(
     }: AccountHolderArgs,
     ctx: &contract::ToolCtx,
 ) -> Result<AccountHolderDeleteOutput> {
-    let deleted = db::pool::Db::process()
+    let deleted = db::Db::process()
         .write(|c| store::delete_holder(c, &account_id, &consumer_unit_id, &setting));
     let deleted = audit_failure(ctx, "account holder delete", account_id.as_str(), deleted)?;
     tracing::info!(target: "audit", caller = %caller_name(ctx), account_id = %account_id, unit_id = %consumer_unit_id, setting = %setting, deleted, "account holder delete");

@@ -235,7 +235,7 @@ fn allowed_by(allowlist: &[String], scope: &[String]) -> bool {
 
 async fn load_allowlist(backend: &str) -> anyhow::Result<Vec<String>> {
     let setting = allowed_refs_setting(backend);
-    let raw = db::pool::Db::process()
+    let raw = db::Db::process()
         .read_async(move |c| db::settings::get(c, &setting))
         .await?
         .unwrap_or_default();
@@ -278,7 +278,7 @@ impl Renderer {
     async fn resolve(&mut self, secret_ref: &InjectRef) -> anyhow::Result<Secret<String>> {
         match secret_ref {
             InjectRef::Name(name) => {
-                let row = db::pool::Db::process()
+                let row = db::Db::process()
                     .read(|c| secrets::get(c, name))?
                     .ok_or_else(|| {
                         anyhow!(
@@ -625,7 +625,7 @@ async fn secret_allowed_refs_update(
     validate_allowlist(&entries)?;
     let setting = allowed_refs_setting(&args.backend);
     let value = entries.join(",");
-    let (old, value) = db::pool::Db::process()
+    let (old, value) = db::Db::process()
         .write_async(move |c| {
             let old = db::settings::get(c, &setting)?.unwrap_or_default();
             db::settings::set(c, &setting, &value)?;
@@ -1129,7 +1129,7 @@ mod tests {
         )
         .await
         .expect("seed alpha");
-        db::pool::Db::process()
+        db::Db::process()
             .write(|c| db::settings::set(c, &allowed_refs_setting(BACKEND), allowlist))
             .expect("seed allowlist");
     }

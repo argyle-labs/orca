@@ -384,7 +384,7 @@ fn first_address(
 }
 
 fn fill_mesh(report: &mut SystemInfoReport) {
-    if let Ok((peers, secure)) = db::pool::Db::process().read(|conn| {
+    if let Ok((peers, secure)) = db::Db::process().read(|conn| {
         Ok((
             db::mesh::list_peers(conn).ok(),
             db::mesh::get_secure(conn).ok(),

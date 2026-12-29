@@ -10,7 +10,7 @@ pub fn resolve_github_token(env: &contract::config::OrcaEnv) -> String {
 }
 
 fn resolve_github_token_from(env_token: Option<String>) -> String {
-    let from_db = db::pool::Db::process().read(|conn| {
+    let from_db = db::Db::process().read(|conn| {
         if secrets::get(conn, "orca.github_token")?.is_some()
             && let Some(v) = secrets::read_inline_value(conn, "orca.github_token")?
             && !v.is_empty()
@@ -29,8 +29,7 @@ pub const RELEASE_SOURCE_API_KEY: &str = "release_source_api";
 
 #[must_use]
 pub fn release_api_base() -> String {
-    let from_db =
-        db::pool::Db::process().read(|conn| db::settings::get(conn, RELEASE_SOURCE_API_KEY));
+    let from_db = db::Db::process().read(|conn| db::settings::get(conn, RELEASE_SOURCE_API_KEY));
     if let Ok(Some(v)) = from_db
         && !v.trim().is_empty()
     {

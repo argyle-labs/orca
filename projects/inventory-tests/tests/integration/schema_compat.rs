@@ -1,33 +1,32 @@
 use anyhow::Context as _;
 use std::path::{Path, PathBuf};
 
-const PRE_SPLIT_SCHEMA: &str = include_str!("../fixtures/pre_split_schema.sql");
+const PRE_SPLIT_SCHEMA_FROM_ORIGIN_MAIN_DDA973854: &str =
+    include_str!("../fixtures/pre_split_schema_origin_main_dda973854.sql");
+
+const ADDED_SINCE_FIXTURE: [i64; 1] = [20_261_229_000_000];
+const INDEXES_SINCE_FIXTURE: [&str; 2] =
+    ["idx_mesh_peers_bound_envelopes", "idx_mesh_peers_last_seen"];
 
 fn raw_fingerprint(path: &Path) -> anyhow::Result<db::admin::SchemaFingerprint> {
-    let file = rusqlite::Connection::open(path)?;
-    let objects = file
-        .prepare(
-            "SELECT type, name, COALESCE(sql, '') FROM sqlite_master
-             WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
-        )?
-        .query_map([], |r| {
-            Ok(db::admin::SchemaItem {
-                kind: r.get(0)?,
-                name: r.get(1)?,
-                sql: r.get(2)?,
-            })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let applied = file
-        .prepare("SELECT version FROM schema_migrations ORDER BY version")?
-        .query_map([], |r| r.get(0))?
-        .collect::<rusqlite::Result<Vec<i64>>>()?;
-    Ok(db::admin::SchemaFingerprint { objects, applied })
+    db::admin::file_schema_fingerprint(path)
+}
+
+fn without_changes_since_fixture(
+    mut fingerprint: db::admin::SchemaFingerprint,
+) -> db::admin::SchemaFingerprint {
+    fingerprint
+        .objects
+        .retain(|item| !INDEXES_SINCE_FIXTURE.contains(&item.name.as_str()));
+    fingerprint
+        .applied
+        .retain(|v| !ADDED_SINCE_FIXTURE.contains(v));
+    fingerprint
 }
 
 fn load_pre_split(path: &Path) -> anyhow::Result<()> {
     rusqlite::Connection::open(path)?
-        .execute_batch(PRE_SPLIT_SCHEMA)
+        .execute_batch(PRE_SPLIT_SCHEMA_FROM_ORIGIN_MAIN_DDA973854)
         .context("load the pre-split schema fixture")
 }
 
@@ -50,7 +49,8 @@ fn a_pre_split_database_opens_with_no_schema_change() -> anyhow::Result<()> {
     let before = raw_fingerprint(&old)?;
     let opened = db::with_thread_db_path(&old, db::admin::schema_fingerprint)?;
     assert_eq!(
-        opened, before,
+        without_changes_since_fixture(opened),
+        before,
         "opening a pre-split database changed its schema"
     );
     Ok(())
@@ -62,7 +62,7 @@ fn a_restarted_fresh_database_matches_the_pre_split_schema() -> anyhow::Result<(
     let old = dir.path().join("pre_split.sqlite");
     load_pre_split(&old)?;
     assert_eq!(
-        raw_fingerprint(&restarted_fresh(dir.path())?)?,
+        without_changes_since_fixture(raw_fingerprint(&restarted_fresh(dir.path())?)?),
         raw_fingerprint(&old)?,
         "a fresh database diverges from the pre-split schema"
     );

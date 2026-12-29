@@ -97,7 +97,7 @@ impl FakeProvider {
         self.live.lock().unwrap().attempted.push(value.to_owned());
         let faults = self.faults.lock().unwrap();
         if rollback && faults.contains(&Fault::ReplaceVaultOnRollback) {
-            db::pool::Db::process()
+            db::Db::process()
                 .write(|c| {
                     secrets::upsert(c, &self.secret, "inline", "", None)?;
                     secrets::write_inline_value(c, &self.secret, "operator-replaced-value")
@@ -347,7 +347,7 @@ impl Fixture {
     }
 
     fn journal(&self) -> Vec<store::Rotation> {
-        db::pool::Db::process()
+        db::Db::process()
             .read(|c| store::rotations_of(c, &self.account.id))
             .unwrap()
     }
@@ -606,7 +606,7 @@ async fn a_provider_error_never_carries_the_value_or_its_encodings() {
 async fn an_unrecorded_holder_blocks_rotation() {
     let f = fixture("unbound");
     db::with_db_path(f.path.clone(), async {
-        db::pool::Db::process()
+        db::Db::process()
             .write(|c| {
                 c.execute("DELETE FROM account_holders", [])?;
                 Ok(())
@@ -670,7 +670,7 @@ async fn a_cancelled_request_does_not_abandon_the_rotation() {
 async fn recover_finishes_an_interrupted_rotation() {
     let f = fixture("recover");
     db::with_db_path(f.path.clone(), async {
-        let rotation = db::pool::Db::process()
+        let rotation = db::Db::process()
             .tx(|c| store::begin_rotation(c, &f.account, 0))
             .unwrap();
         crate::secrets::put_secret(&f.account.secret_ref, "half-rotated-value")
@@ -678,7 +678,7 @@ async fn recover_finishes_an_interrupted_rotation() {
             .unwrap();
         f.owner
             .seed(&owner_key(&f.account.unit_id, "api"), "half-rotated-value");
-        db::pool::Db::process()
+        db::Db::process()
             .write(|c| {
                 store::record_rotation(
                     c,
@@ -733,13 +733,13 @@ async fn only_the_owner_signed_in_may_reveal_or_rotate_an_app_login() {
         let maria = id();
         let sam = id();
         let login_secret = "acct-secret-ownership-login";
-        db::pool::Db::process()
+        db::Db::process()
             .write(|c| secrets::upsert(c, login_secret, "inline", "", None))
             .unwrap();
         let mut login = account(&id(), "maria", f.owner.name(), login_secret);
         login.kind = AccountKind::AppUser;
         login.owner_user_id = Some(maria.clone());
-        db::pool::Db::process()
+        db::Db::process()
             .write(|c| store::insert(c, &login))
             .unwrap();
         let args = serde_json::json!({ "accountId": login.id.as_str() });

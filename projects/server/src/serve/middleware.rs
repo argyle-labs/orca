@@ -389,7 +389,7 @@ where
         .filter(|hit| !hit.resolved.expired(now));
     #[cfg(test)]
     let counted_key = key.clone();
-    let (generation, resolved, fresh) = db::pool::Db::process()
+    let (generation, resolved, fresh) = db::Db::process()
         .read_async(move |conn| {
             let generation = auth::credential_generation::current(conn)?;
             if let Some(hit) = cached
@@ -429,7 +429,7 @@ where
         return;
     }
     tokio::spawn(async move {
-        if let Err(e) = db::pool::Db::process().write_async(write).await {
+        if let Err(e) = db::Db::process().write_async(write).await {
             tracing::debug!("credential last-used touch failed: {e:#}");
         }
     });
@@ -575,7 +575,7 @@ fn resolve_token_hash_with(
 
 pub(crate) fn caller_from_token(token: &str) -> Option<contract::CallerIdentity> {
     let now = utils::time::now();
-    let db = db::pool::Db::process();
+    let db = db::Db::process();
     let resolved = db
         .read(|conn| Ok(resolve_token_with(conn, token, now)))
         .ok()??;

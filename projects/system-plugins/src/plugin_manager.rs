@@ -2427,7 +2427,7 @@ fn plugin_uninstall(args: PluginUninstallArgs, ctx: &ToolCtx) -> Result<PluginUn
         bail!("plugin '{software}' is not installed or loaded");
     }
 
-    let (revoked_grants, dropped_tables) = db::pool::Db::process()
+    let (revoked_grants, dropped_tables) = db::Db::process()
         .write(|conn| purge_plugin_data(conn, software))
         .with_context(|| {
             format!("failed to purge data for plugin '{software}'; binary left in place, re-run uninstall")

@@ -61,7 +61,7 @@ impl SignaturePolicy {
 
     #[must_use]
     pub fn current() -> Self {
-        db::pool::Db::process()
+        db::Db::process()
             .read(|conn| db::settings::get(conn, SIGNATURE_POLICY_KEY))
             .ok()
             .flatten()

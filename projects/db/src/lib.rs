@@ -53,8 +53,15 @@ use rusqlite::Connection;
 pub use derive_resource::{Entity, FromRow};
 pub use ops::{
     BlockingDb, Column, Cond, Db, DbError, Entity, Exec, FromRow, FromValue, Order, Select, Sql,
-    SqlRow, ToValue, Tx, Value, in_list_sql, statements_on_this_thread,
+    SqlRow, ToValue, Tx, Value, statements_on_this_thread,
 };
+
+#[doc(hidden)]
+pub mod __private {
+    pub use crate::ops::{load_belongs_to, load_has_many};
+
+    pub trait Sealed {}
+}
 pub use rusqlite::Connection as Conn;
 use std::collections::HashSet;
 use std::path::Path;
@@ -390,7 +397,7 @@ where
 }
 
 pub fn open_default() -> Result<Connection> {
-    open_default_from(utils::env::var("ORCA_DB_PATH"))
+    open_default_from(env_db_path().map(str::to_owned))
 }
 
 pub fn open_default_from(env_db_path: Option<String>) -> Result<Connection> {
@@ -398,6 +405,13 @@ pub fn open_default_from(env_db_path: Option<String>) -> Result<Connection> {
         pool::DbTarget::Encrypted(path) => open(&path),
         pool::DbTarget::Plain(path) => open_unencrypted(&path),
     }
+}
+
+pub(crate) fn env_db_path() -> Option<&'static str> {
+    static ENV_DB_PATH: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    ENV_DB_PATH
+        .get_or_init(|| utils::env::var("ORCA_DB_PATH"))
+        .as_deref()
 }
 
 pub(crate) fn default_target(env_db_path: Option<String>) -> Result<pool::DbTarget> {
@@ -418,7 +432,7 @@ fn unencrypted_override(env_db_path: Option<String>) -> Option<std::path::PathBu
 pub(crate) static TEST_ENV_LOCK: Mutex<()> = Mutex::new(());
 
 pub fn default_db_path() -> Result<std::path::PathBuf> {
-    default_db_path_from(utils::env::var("ORCA_DB_PATH"))
+    default_db_path_from(env_db_path().map(str::to_owned))
 }
 
 pub fn default_db_path_from(env_db_path: Option<String>) -> Result<std::path::PathBuf> {
@@ -472,7 +486,7 @@ pub(crate) fn canonicalize_existing_prefix(path: &Path) -> std::path::PathBuf {
 }
 
 pub fn ensure_rollback_journal() -> Result<()> {
-    let target = default_target(utils::env::var("ORCA_DB_PATH"))?;
+    let target = default_target(env_db_path().map(str::to_owned))?;
     let conn = pool::checkout(&target)?;
     conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").ok();
     let mode: String = conn
@@ -575,40 +589,56 @@ fn domain_migrations(set: &DomainMigrations) -> Vec<Migration> {
         .collect()
 }
 
-fn discover_migrations_inner() -> Vec<Migration> {
-    let mut out: Vec<Migration> = inventory::iter::<DomainMigrations>
-        .into_iter()
-        .flat_map(domain_migrations)
-        .collect();
-    out.sort_by(|a, b| a.version.cmp(&b.version).then(a.domain.cmp(b.domain)));
-    for pair in out.windows(2) {
-        if let [a, b] = pair
-            && a.version == b.version
-        {
-            tracing::error!(
-                "migration version {} is registered by both `{}` and `{}`; only the first runs",
-                a.version,
-                a.domain,
-                b.domain
-            );
-        }
-    }
-    out.dedup_by_key(|m| m.version);
-    out
+const EXPECTED_DOMAINS: &[&str] = &["db"];
+
+fn registered_domains() -> Vec<&'static DomainMigrations> {
+    let mut sets: Vec<&DomainMigrations> =
+        inventory::iter::<DomainMigrations>.into_iter().collect();
+    sets.sort_by_key(|set| (set.domain != "db", set.domain));
+    sets
 }
 
-#[must_use]
-pub fn migration_domains() -> Vec<(i64, &'static str)> {
-    discover_migrations()
+fn collect_migrations(
+    sets: &[&DomainMigrations],
+    expected: &[&str],
+) -> std::result::Result<Vec<Migration>, String> {
+    let mut domains: Vec<&str> = sets.iter().map(|set| set.domain).collect();
+    domains.sort_unstable();
+    let mut wanted = expected.to_vec();
+    wanted.sort_unstable();
+    if domains != wanted {
+        return Err(format!(
+            "this binary registers schema domains {domains:?} but the schema is defined by {wanted:?}"
+        ));
+    }
+    let mut out: Vec<Migration> = sets.iter().copied().flat_map(domain_migrations).collect();
+    out.sort_by(|a, b| a.version.cmp(&b.version).then(a.domain.cmp(b.domain)));
+    if let Some([a, b]) = out
+        .windows(2)
+        .find(|pair| matches!(pair, [a, b] if a.version == b.version))
+    {
+        return Err(format!(
+            "migration version {} is registered twice: `{}`/{} and `{}`/{}",
+            a.version, a.domain, a.slug, b.domain, b.slug
+        ));
+    }
+    Ok(out)
+}
+
+pub fn migration_domains() -> Result<Vec<(i64, &'static str)>> {
+    Ok(discover_migrations()?
         .iter()
         .map(|m| (m.version, m.domain))
-        .collect()
+        .collect())
 }
 
-fn discover_migrations() -> &'static [Migration] {
+fn discover_migrations() -> Result<&'static [Migration]> {
     use std::sync::OnceLock;
-    static CACHE: OnceLock<Vec<Migration>> = OnceLock::new();
-    CACHE.get_or_init(discover_migrations_inner)
+    static CACHE: OnceLock<std::result::Result<Vec<Migration>, String>> = OnceLock::new();
+    CACHE
+        .get_or_init(|| collect_migrations(&registered_domains(), EXPECTED_DOMAINS))
+        .as_deref()
+        .map_err(|e| anyhow::anyhow!("{e}"))
 }
 
 fn ensure_migrations_table(conn: &Connection) -> Result<()> {
@@ -652,9 +682,8 @@ pub fn schema_version(conn: &Connection) -> Result<i64> {
     Ok(v)
 }
 
-#[must_use]
-pub fn migration_count() -> usize {
-    discover_migrations().len()
+pub fn migration_count() -> Result<usize> {
+    Ok(discover_migrations()?.len())
 }
 
 pub fn applied_count(conn: &Connection) -> Result<u32> {
@@ -728,7 +757,7 @@ pub fn migrate(conn: &Connection, direction: MigrateDirection, steps: usize) -> 
         rows.filter_map(std::result::Result::ok).collect()
     };
 
-    let all = discover_migrations();
+    let all = discover_migrations()?;
 
     match direction {
         MigrateDirection::Up => {
@@ -917,15 +946,9 @@ fn execute_atomically(
     }
 }
 
-fn domain_baselines() -> Vec<&'static DomainMigrations> {
-    let mut sets: Vec<&DomainMigrations> =
-        inventory::iter::<DomainMigrations>.into_iter().collect();
-    sets.sort_by_key(|set| (set.domain != "db", set.domain));
-    sets
-}
-
 fn apply_schema(conn: &Connection) -> Result<()> {
-    for set in domain_baselines() {
+    discover_migrations()?;
+    for set in registered_domains() {
         conn.execute_batch(set.baseline)
             .with_context(|| format!("apply the `{}` schema baseline", set.domain))?;
     }
@@ -1579,7 +1602,7 @@ mod registry_tests {
         let conn = test_conn().unwrap();
         assert_eq!(
             usize::try_from(applied_count(&conn).unwrap()).unwrap(),
-            migration_count()
+            migration_count().unwrap()
         );
     }
 
@@ -1603,6 +1626,7 @@ mod registry_tests {
         .unwrap();
 
         let m = discover_migrations()
+            .unwrap()
             .iter()
             .find(|m| m.version == 20_260_728_000_000)
             .expect("cleanup migration present");
@@ -2049,8 +2073,11 @@ mod registry_tests {
 
     #[test]
     fn migration_count_matches_discovered() {
-        assert_eq!(migration_count(), discover_migrations().len());
-        assert!(migration_count() > 0);
+        assert_eq!(
+            migration_count().unwrap(),
+            discover_migrations().unwrap().len()
+        );
+        assert!(migration_count().unwrap() > 0);
     }
 
     #[test]
@@ -2071,11 +2098,13 @@ mod registry_tests {
 
     fn revert_through(conn: &Connection, slug: &str) {
         let target = discover_migrations()
+            .unwrap()
             .iter()
             .find(|m| m.slug == slug)
             .unwrap_or_else(|| panic!("no migration named {slug}"))
             .version;
         let steps = discover_migrations()
+            .unwrap()
             .iter()
             .filter(|m| m.version >= target)
             .count();
@@ -2314,7 +2343,7 @@ mod registry_tests {
 
     #[test]
     fn every_tolerant_migration_can_be_applied_statement_by_statement() {
-        for m in discover_migrations() {
+        for m in discover_migrations().unwrap() {
             assert!(
                 Tolerance::declared_by(&m.up).is_ok(),
                 "{} ({})",
@@ -2454,6 +2483,7 @@ mod registry_tests {
                  peer_hostname TEXT NOT NULL,
                  peer_port     INTEGER NOT NULL DEFAULT 12002,
                  peer_secure   INTEGER NOT NULL DEFAULT 0,
+                 last_seen_at  INTEGER NOT NULL DEFAULT 0,
                  departed_at   TEXT
              );
              CREATE TABLE pod_peer_addresses (
@@ -2488,7 +2518,7 @@ mod registry_tests {
              INSERT INTO pod_self (id, pod_id) VALUES (1, 'mesh-1');",
         )
         .expect("legacy schema");
-        for m in discover_migrations() {
+        for m in discover_migrations().unwrap() {
             if m.version < 20_260_927_000_000 {
                 conn.execute(
                     "INSERT INTO schema_migrations (version, slug, applied_at) VALUES (?1, ?2, 0)",
@@ -2638,5 +2668,61 @@ mod registry_tests {
         assert!(!tolerates_missing_table(
             "ALTER TABLE x RENAME TO y; -- orca:tolerate-missing-table"
         ));
+    }
+}
+
+#[cfg(test)]
+mod domain_tests {
+    use super::{DomainMigrations, EXPECTED_DOMAINS, collect_migrations, registered_domains};
+    use include_dir::{Dir, DirEntry, File};
+
+    static ONE: Dir<'static> = Dir::new(
+        "",
+        &[DirEntry::File(File::new(
+            "20990101000000__first.up.sql",
+            b"SELECT 1;",
+        ))],
+    );
+    static CLASH: Dir<'static> = Dir::new(
+        "",
+        &[DirEntry::File(File::new(
+            "20990101000000__second.up.sql",
+            b"SELECT 2;",
+        ))],
+    );
+
+    fn set(domain: &'static str, dir: &'static Dir<'static>) -> DomainMigrations {
+        DomainMigrations {
+            domain,
+            baseline: "",
+            dir,
+        }
+    }
+
+    #[test]
+    fn a_version_registered_by_two_domains_is_an_error() {
+        let db = set("db", &ONE);
+        let mesh = set("mesh", &CLASH);
+        let err = collect_migrations(&[&db, &mesh], &["db", "mesh"]).unwrap_err();
+        assert!(err.contains("20990101000000"), "{err}");
+    }
+
+    #[test]
+    fn a_missing_expected_domain_is_an_error() {
+        let db = set("db", &ONE);
+        let err = collect_migrations(&[&db], &["db", "mesh"]).unwrap_err();
+        assert!(err.contains("mesh"), "{err}");
+    }
+
+    #[test]
+    fn an_unexpected_domain_is_an_error() {
+        let db = set("db", &ONE);
+        let mesh = set("mesh", &CLASH);
+        assert!(collect_migrations(&[&db, &mesh], &["db"]).is_err());
+    }
+
+    #[test]
+    fn this_binary_registers_exactly_the_expected_domains() {
+        assert!(collect_migrations(&registered_domains(), EXPECTED_DOMAINS).is_ok());
     }
 }

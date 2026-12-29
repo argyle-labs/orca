@@ -170,7 +170,7 @@ async fn config_source_status(
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<StatusOutput> {
     let (repo, schemas, applied_commit, held, live_config_rows) =
-        db::pool::Db::process().read(|conn| {
+        db::Db::process().read(|conn| {
             Ok((
                 repo::load(conn)?,
                 db::config_store::list_schemas(conn)?.len(),
@@ -239,12 +239,12 @@ async fn checkout_state(repo: &ConfigRepo, ctx: &contract::ToolCtx) -> CheckoutS
     description = "Plan the checkout's head without applying it: every object it creates, updates, adopts or deletes on this system, the authority each needs, the commit that introduced it and whether that commit carries the authority, and every problem in the commit at once. Also validates every fleet-wide document under `config/_fleet/`. Read-only."
 )]
 fn config_source_diff(_args: SourceArgs, ctx: &contract::ToolCtx) -> anyhow::Result<DiffOutput> {
-    let repo = db::pool::Db::process().read(sync::configured)?;
+    let repo = db::Db::process().read(sync::configured)?;
     let git = Git::new(&repo, sync::child_env(&ctx.config.env), None);
     sync::serialized(|| {
         let head = git.head()?;
         let tree = git.tree(&head, crate::pipeline::CONFIG_DIR)?;
-        let report = db::pool::Db::process().read(|conn| {
+        let report = db::Db::process().read(|conn| {
             sync::run_head(
                 conn,
                 &git,
@@ -273,7 +273,7 @@ fn config_source_diff(_args: SourceArgs, ctx: &contract::ToolCtx) -> anyhow::Res
     description = "Fast-forward the checkout to the configured branch, cloning it when absent. Applies nothing; the watcher or `config.source.apply` does."
 )]
 fn config_source_pull(_args: SourceArgs, ctx: &contract::ToolCtx) -> anyhow::Result<PullOutput> {
-    let repo = db::pool::Db::process().read(sync::configured)?;
+    let repo = db::Db::process().read(sync::configured)?;
     let git = sync::open_git(&repo, &ctx.config.env)?;
     let previous = repo::checkout_present(&repo)
         .then(|| git.head().ok())
@@ -294,7 +294,7 @@ fn config_source_pull(_args: SourceArgs, ctx: &contract::ToolCtx) -> anyhow::Res
 )]
 fn config_source_apply(args: ApplyArgs, ctx: &contract::ToolCtx) -> anyhow::Result<ApplyOutput> {
     let inputs = serde_json::to_value(&args)?;
-    let repo = db::pool::Db::process().read(sync::configured)?;
+    let repo = db::Db::process().read(sync::configured)?;
     let git = Git::new(&repo, sync::child_env(&ctx.config.env), None);
     let approver = ctx.caller().map(|c| Approver {
         user_id: c.user_id,
@@ -395,7 +395,7 @@ fn config_source_signer_list(
     _args: SourceArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<SignerListOutput> {
-    let signers = db::pool::Db::process().read(signers::list)?;
+    let signers = db::Db::process().read(signers::list)?;
     Ok(SignerListOutput { signers })
 }
 
@@ -412,7 +412,7 @@ fn config_source_signer_upsert(
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<SignerBinding> {
     let SignerUpsertArgs { principal, user_id } = args;
-    db::pool::Db::process().write(|conn| signers::bind(conn, &principal, &user_id, &actor(ctx)))
+    db::Db::process().write(|conn| signers::bind(conn, &principal, &user_id, &actor(ctx)))
 }
 
 #[orca_tool(
@@ -428,8 +428,7 @@ fn config_source_signer_delete(
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<SignerDeleteOutput> {
     let SignerDeleteArgs { principal } = args;
-    let removed =
-        db::pool::Db::process().write(|conn| signers::unbind(conn, &principal, &actor(ctx)))?;
+    let removed = db::Db::process().write(|conn| signers::unbind(conn, &principal, &actor(ctx)))?;
     Ok(SignerDeleteOutput { removed })
 }
 
@@ -445,7 +444,7 @@ fn config_source_event_list(
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<EventListOutput> {
     let limit = args.limit.unwrap_or(100).clamp(1, 1000);
-    let events = db::pool::Db::process().read(|conn| store::events(conn, limit))?;
+    let events = db::Db::process().read(|conn| store::events(conn, limit))?;
     Ok(EventListOutput { events })
 }
 
@@ -460,7 +459,7 @@ fn config_source_object_list(
     _args: SourceArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<ObjectListOutput> {
-    let objects = db::pool::Db::process().read(store::objects)?;
+    let objects = db::Db::process().read(store::objects)?;
     Ok(ObjectListOutput { objects })
 }
 
@@ -475,7 +474,7 @@ fn config_source_repo_detail(
     _args: SourceArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<RepoDetailOutput> {
-    let repo = db::pool::Db::process().read(repo::load)?;
+    let repo = db::Db::process().read(repo::load)?;
     Ok(RepoDetailOutput { repo })
 }
 
@@ -493,7 +492,7 @@ fn config_source_repo_upsert(
 ) -> anyhow::Result<RepoUpsertOutput> {
     let repo = ConfigRepo::try_from(args)
         .map_err(|problems| anyhow::anyhow!("invalid config repo: {}", problems.join("; ")))?;
-    db::pool::Db::process()
+    db::Db::process()
         .write(|conn| repo::replace(conn, &repo, &actor(ctx)))
         .context("save the config repo setting")?;
     crate::watcher::nudge();

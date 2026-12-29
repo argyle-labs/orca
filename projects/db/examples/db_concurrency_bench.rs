@@ -1,5 +1,5 @@
 use anyhow::{Result, anyhow};
-use db::pool::Db;
+use db::Db;
 use std::io::Write as _;
 use std::time::{Duration, Instant};
 

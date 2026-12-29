@@ -1508,7 +1508,7 @@ mod dto_conversions {
                 port: p.port,
                 last_seen_at: p.last_seen_at,
                 trust_wire: None,
-                status: p.status,
+                status: p.status.as_str().to_owned(),
                 routes,
                 local: false,
                 reachable: None,
@@ -2331,7 +2331,7 @@ mod tests {
             addr: "1.2.3.4".into(),
             port: 12002,
             last_seen_at: 1,
-            status: "active".into(),
+            status: roster::PeerStatus::Active,
             routes: Routes::new(),
             pubkey_fp: None,
         };
@@ -2520,7 +2520,7 @@ pub mod mesh_listener;
 pub mod peer_info;
 pub mod power_state;
 pub mod refusal;
-pub mod roster;
+pub use mesh_roster as roster;
 pub mod roster_sync;
 pub mod route_health;
 pub mod scheduler;
@@ -4446,7 +4446,7 @@ mod added_coverage {
             addr: addr.into(),
             port: 12002,
             last_seen_at: 7,
-            status: "active".into(),
+            status: roster::PeerStatus::Active,
             routes,
             pubkey_fp: Some("fp".into()),
         }

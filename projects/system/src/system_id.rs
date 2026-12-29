@@ -80,8 +80,8 @@ struct KnownSystem {
 }
 
 fn known_systems() -> Vec<KnownSystem> {
-    if db::pool::Db::is_process_initialized()
-        && let Ok(known) = db::pool::Db::process().read(|c| Ok(known_systems_in(Some(c))))
+    if db::Db::is_process_initialized()
+        && let Ok(known) = db::Db::process().read(|c| Ok(known_systems_in(Some(c))))
     {
         return known;
     }
@@ -551,7 +551,7 @@ mod tests {
 
     #[test]
     fn the_hint_opens_no_database_without_a_process_pool() {
-        assert!(!db::pool::Db::is_process_initialized());
+        assert!(!db::Db::is_process_initialized());
         let err = "node-12".parse::<SystemId>().unwrap_err();
         let message = format!("invalid args for system.health: id: {err}");
         let entries = files_left_in_an_empty_home(|| {

@@ -1,3 +1,4 @@
+use crate::Db;
 use anyhow::Result;
 use parking_lot::{ArcMutexGuard, Mutex as SlotLock, RawMutex};
 use rusqlite::{Connection, Transaction, TransactionBehavior};
@@ -111,11 +112,21 @@ struct PoolSlot {
     conn: SlotConn,
 }
 
-impl PoolSlot {
-    fn file_is_current(&self) -> bool {
-        self.identity.file.is_some()
-            && self.identity == SlotIdentity::of(&self.target, self.key_path.as_deref())
+fn current_identities(slots: &[PoolSlot]) -> [Option<SlotIdentity>; MAX_POOLED] {
+    let mut current = [None; MAX_POOLED];
+    for (i, slot) in slots.iter().enumerate().take(MAX_POOLED) {
+        let seen = slots
+            .iter()
+            .zip(current.iter())
+            .take(i)
+            .find(|(earlier, _)| earlier.target == slot.target)
+            .and_then(|(_, identity)| *identity);
+        if let Some(entry) = current.get_mut(i) {
+            *entry =
+                seen.or_else(|| Some(SlotIdentity::of(&slot.target, slot.key_path.as_deref())));
+        }
     }
+    current
 }
 
 static SLOTS: Mutex<Vec<PoolSlot>> = Mutex::new(Vec::new());
@@ -208,7 +219,12 @@ pub(crate) fn evict(target: &DbTarget) {
 }
 
 fn claim_idle(slots: &mut Vec<PoolSlot>, target: &DbTarget) -> Option<PooledConnection> {
-    slots.retain(|slot| slot.conn.is_locked() || slot.file_is_current());
+    let current = current_identities(slots);
+    let mut position = current.iter();
+    slots.retain(|slot| {
+        let identity = position.next().copied().flatten();
+        slot.conn.is_locked() || (slot.identity.file.is_some() && identity == Some(slot.identity))
+    });
     slots
         .iter()
         .filter(|slot| slot.target == *target)
@@ -280,23 +296,15 @@ fn pooled_for(target: &DbTarget) -> usize {
         .count()
 }
 
-static PROCESS: OnceLock<Db> = OnceLock::new();
-
-#[derive(Debug, Clone, Copy)]
-pub struct Db;
+static PROCESS: OnceLock<()> = OnceLock::new();
 
 impl Db {
-    #[must_use]
-    pub const fn process() -> Self {
-        Self
-    }
-
     pub fn init_process() -> Result<Self> {
-        if let Some(db) = PROCESS.get() {
-            return Ok(*db);
+        if PROCESS.get().is_none() {
+            checkout_default()?;
+            PROCESS.get_or_init(|| ());
         }
-        drop(checkout_default()?);
-        Ok(*PROCESS.get_or_init(|| Self))
+        Ok(Self::process())
     }
 
     pub fn is_process_initialized() -> bool {
@@ -307,7 +315,7 @@ impl Db {
     where
         F: FnOnce(&Connection) -> Result<R>,
     {
-        f(&*checkout_default()?)
+        f(&*checkout(&self.target()?)?)
     }
 
     pub async fn read_async<F, R>(self, f: F) -> Result<R>
@@ -325,7 +333,7 @@ impl Db {
     where
         F: FnOnce(&Connection) -> Result<R>,
     {
-        f(&*checkout_default()?)
+        self.read(f)
     }
 
     pub async fn write_async<F, R>(self, f: F) -> Result<R>
@@ -333,27 +341,29 @@ impl Db {
         F: FnOnce(&Connection) -> Result<R> + Send + 'static,
         R: Send + 'static,
     {
-        let path = crate::db_path_override_snapshot();
-        tokio::task::spawn_blocking(move || run_with_path_override(path, || self.write(f)))
-            .await
-            .map_err(|e| anyhow::anyhow!("db write task join error: {e}"))?
+        self.read_async(f).await
     }
 
     pub fn tx<F, R>(self, f: F) -> Result<R>
     where
         F: FnOnce(&Transaction<'_>) -> Result<R>,
     {
-        let mut conn = checkout_default()?;
-        let tx = conn.transaction()?;
-        let r = f(&tx)?;
-        tx.commit()?;
-        drop(conn);
-        Ok(r)
+        commit(&mut *checkout(&self.target()?)?, f)
     }
 }
 
+fn commit<F, R>(conn: &mut Connection, f: F) -> Result<R>
+where
+    F: FnOnce(&Transaction<'_>) -> Result<R>,
+{
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let r = f(&tx)?;
+    tx.commit()?;
+    Ok(r)
+}
+
 fn checkout_default() -> Result<PooledConnection> {
-    checkout(&crate::default_target(utils::env::var("ORCA_DB_PATH"))?)
+    checkout(&Db::process().target()?)
 }
 
 pub(crate) fn run_with_path_override<R>(path: Option<PathBuf>, f: impl FnOnce() -> R) -> R {

@@ -1,16 +1,5 @@
-use db::{Column as _, Db, DbError, Entity, Exec, FromRow, Order};
+use db::{Column as _, Db, DbError, Entity, Exec, FromRow, Order, Select};
 use utils::route::{Route, Routes};
-
-static MIGRATIONS: include_dir::Dir<'_> =
-    include_dir::include_dir!("$CARGO_MANIFEST_DIR/migrations");
-
-inventory::submit! {
-    db::DomainMigrations {
-        domain: "mesh",
-        baseline: "",
-        dir: &MIGRATIONS,
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, FromRow, Entity)]
 #[entity(table = "mesh_peers", pk = "peer_id")]
@@ -18,7 +7,7 @@ inventory::submit! {
 pub struct MeshPeer {
     pub peer_id: String,
     pub peer_hostname: String,
-    pub peer_port: i64,
+    pub peer_port: u16,
     pub pubkey_fp: Option<String>,
     pub ca_cert_pem: String,
     pub first_seen_at: i64,
@@ -46,6 +35,23 @@ impl From<&MeshPeerAddress> for Route {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PeerStatus {
+    Active,
+    Departed,
+}
+
+impl PeerStatus {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Departed => "departed",
+        }
+    }
+}
+
 #[derive::orca_struct(no_schema, verbatim)]
 pub struct PeerSummary {
     pub peer_id: String,
@@ -53,7 +59,7 @@ pub struct PeerSummary {
     pub addr: String,
     pub port: u16,
     pub last_seen_at: i64,
-    pub status: String,
+    pub status: PeerStatus,
     #[serde(default)]
     pub routes: Routes,
     #[serde(default)]
@@ -72,13 +78,12 @@ fn summarize(peer: MeshPeer, addresses: Vec<MeshPeerAddress>) -> PeerSummary {
             .primary()
             .map(|r| r.value.clone())
             .unwrap_or_default(),
-        port: u16::try_from(peer.peer_port).unwrap_or_default(),
+        port: peer.peer_port,
         status: if peer.departed_at.is_some() {
-            "departed"
+            PeerStatus::Departed
         } else {
-            "active"
-        }
-        .to_owned(),
+            PeerStatus::Active
+        },
         peer_id: peer.peer_id,
         hostname: peer.peer_hostname,
         last_seen_at: peer.last_seen_at,
@@ -87,10 +92,18 @@ fn summarize(peer: MeshPeer, addresses: Vec<MeshPeerAddress>) -> PeerSummary {
     }
 }
 
-pub fn peer_summaries(ex: &impl Exec) -> Result<Vec<PeerSummary>, DbError> {
-    let peers = MeshPeer::select()
+fn peers_by_recency() -> Select<'static, MeshPeer> {
+    MeshPeer::select()
         .order(MeshPeerCol::LastSeenAt, Order::Desc)
-        .all(ex)?;
+        .order(MeshPeerCol::PeerId, Order::Asc)
+}
+
+pub fn peer_summaries_plan(ex: &impl Exec) -> Result<String, DbError> {
+    peers_by_recency().explain(ex)
+}
+
+pub fn peer_summaries(ex: &impl Exec) -> Result<Vec<PeerSummary>, DbError> {
+    let peers = peers_by_recency().all(ex)?;
     let addresses = MeshPeer::load_addresses(ex, &peers)?;
     Ok(peers
         .into_iter()
@@ -100,11 +113,11 @@ pub fn peer_summaries(ex: &impl Exec) -> Result<Vec<PeerSummary>, DbError> {
 }
 
 pub async fn list_peer_summaries() -> Result<Vec<PeerSummary>, DbError> {
-    Db::process().run(|db| peer_summaries(&db)).await
+    Db::process().read_tx(|tx| peer_summaries(tx)).await
 }
 
 pub fn list_peer_summaries_blocking() -> Result<Vec<PeerSummary>, DbError> {
-    peer_summaries(&Db::process().blocking()?)
+    Db::process().blocking()?.read_tx(|tx| peer_summaries(tx))
 }
 
 fn now() -> i64 {
@@ -198,24 +211,6 @@ mod tests {
     }
 
     #[test]
-    fn mesh_registers_its_roster_migrations() {
-        let mesh: Vec<i64> = db::migration_domains()
-            .into_iter()
-            .filter(|(_, domain)| *domain == "mesh")
-            .map(|(v, _)| v)
-            .collect();
-        assert_eq!(
-            mesh,
-            [
-                20_260_729_000_000,
-                20_260_803_000_025,
-                20_260_818_000_001,
-                20_261_013_000_000
-            ]
-        );
-    }
-
-    #[test]
     fn summaries_load_every_peer_with_its_routes_in_one_batch() {
         with_roster(|db| {
             peer(A, 10).insert(db).unwrap();
@@ -225,11 +220,11 @@ mod tests {
             address(A, "lan_v4", "10.0.0.9").insert(db).unwrap();
             address(A, "lan_v4", "10.0.0.1").insert(db).unwrap();
             let summaries = peer_summaries(db).unwrap();
-            let ids: Vec<(&str, &str)> = summaries
+            let ids: Vec<(&str, PeerStatus)> = summaries
                 .iter()
-                .map(|s| (s.peer_id.as_str(), s.status.as_str()))
+                .map(|s| (s.peer_id.as_str(), s.status))
                 .collect();
-            assert_eq!(ids, [(B, "departed"), (A, "active")]);
+            assert_eq!(ids, [(B, PeerStatus::Departed), (A, PeerStatus::Active)]);
             let a = summaries.iter().find(|s| s.peer_id == A).unwrap();
             let values: Vec<&str> = a.routes.iter().map(|r| r.value.as_str()).collect();
             assert_eq!(values, ["10.0.0.1", "10.0.0.9"]);
@@ -247,6 +242,33 @@ mod tests {
                     .iter()
                     .all(|p| p.as_ref().is_some_and(|p| p.peer_id == A))
             );
+        });
+    }
+
+    #[test]
+    fn a_port_out_of_range_is_a_decode_error() {
+        with_roster(|db| {
+            peer(A, 1).insert(db).unwrap();
+            db.write(
+                db::sql!("UPDATE mesh_peers SET peer_port = 70000 WHERE peer_id = ?1"),
+                &db::params![A],
+            )
+            .unwrap();
+            assert!(matches!(peer_summaries(db), Err(DbError::Decode { .. })));
+        });
+    }
+
+    #[test]
+    fn peers_with_equal_last_seen_order_by_peer_id() {
+        with_roster(|db| {
+            peer(B, 5).insert(db).unwrap();
+            peer(A, 5).insert(db).unwrap();
+            let ids: Vec<String> = peer_summaries(db)
+                .unwrap()
+                .into_iter()
+                .map(|s| s.peer_id)
+                .collect();
+            assert_eq!(ids, [A.to_owned(), B.to_owned()]);
         });
     }
 

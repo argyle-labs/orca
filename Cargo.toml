@@ -206,6 +206,7 @@ views = { path = "projects/views", version = "=0.0.0", registry = "gitea", packa
 system-storage = { path = "projects/system-storage", version = "=0.0.0", registry = "gitea", package = "orca-system-storage" }
 system-plugins = { path = "projects/system-plugins", version = "=0.0.0", registry = "gitea", package = "orca-system-plugins" }
 mesh = { path = "projects/mesh", version = "=0.0.0", registry = "gitea", package = "orca-mesh" }
+mesh-roster = { path = "projects/mesh-roster", version = "=0.0.0", registry = "gitea", package = "orca-mesh-roster" }
 system = { path = "projects/system", version = "=0.0.0", registry = "gitea", package = "orca-system" }
 verb-shape = { path = "projects/verb-shape", version = "=0.0.0", registry = "gitea", package = "orca-verb-shape" }
 net = { path = "projects/net", version = "=0.0.0", registry = "gitea", package = "orca-net", default-features = false }
@@ -257,6 +258,7 @@ members = [
     "projects/spec",
     "projects/system",
     "projects/mesh",
+    "projects/mesh-roster",
     "projects/system-plugins",
     "projects/system-storage",
     "projects/system-ops",

@@ -4241,7 +4241,6 @@ dependencies = [
  "ed25519-dalek",
  "futures",
  "if-addrs",
- "include_dir",
  "inventory",
  "libc",
  "mdns-sd",
@@ -4255,6 +4254,7 @@ dependencies = [
  "orca-files",
  "orca-hosts",
  "orca-identities",
+ "orca-mesh-roster",
  "orca-net",
  "orca-notifications",
  "orca-pki",
@@ -4285,6 +4285,19 @@ dependencies = [
  "uuid",
  "zbus",
  "zeroize",
+]
+
+[[package]]
+name = "orca-mesh-roster"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "orca-db",
+ "orca-derive",
+ "orca-utils",
+ "orca-workspace-hack",
+ "serde",
+ "tempfile",
 ]
 
 [[package]]

@@ -237,11 +237,11 @@ pub struct SecretGrantListReport {
 }
 
 pub async fn get_secret(name: &str) -> anyhow::Result<(String, utils::secret::Secret<String>)> {
-    let row = db::pool::Db::process()
+    let row = db::Db::process()
         .read(|c| secrets::get(c, name))?
         .ok_or_else(|| anyhow!("no secret named '{name}'"))?;
     let value = match row.backend.as_str() {
-        "inline" => db::pool::Db::process()
+        "inline" => db::Db::process()
             .read(|c| secrets::read_inline_value(c, &row.name))?
             .ok_or_else(|| anyhow!("inline secret '{}' has no stored value", row.name))?,
         _ => contract::secrets_backend::resolve(&row.backend, &row.ref_path).await?,
@@ -362,7 +362,7 @@ pub async fn put_secret(name: &str, value: &str) -> anyhow::Result<String> {
         bail!("refusing to write an empty value to secret '{name}'");
     }
     let _guard = lock_secret(name).await?;
-    let row = db::pool::Db::process().tx(|c| {
+    let row = db::Db::process().tx(|c| {
         let row = record_in(c, name)?;
         secrets::ensure_write_allowed(c, name)?;
         if row.backend == "inline" {
@@ -373,7 +373,7 @@ pub async fn put_secret(name: &str, value: &str) -> anyhow::Result<String> {
     if row.backend != "inline" {
         let epoch = backend_epoch(&row.backend)?;
         contract::secrets_backend::put(&row.backend, &row.ref_path, value).await?;
-        db::pool::Db::process().tx(|c| {
+        db::Db::process().tx(|c| {
             ensure_unchanged(c, &row)?;
             secrets::arm_external_restore(c, &row, &epoch)
         })?;
@@ -383,7 +383,7 @@ pub async fn put_secret(name: &str, value: &str) -> anyhow::Result<String> {
 
 pub async fn restore_secret(name: &str) -> anyhow::Result<String> {
     let _guard = lock_secret(name).await?;
-    let row = db::pool::Db::process().tx(|c| {
+    let row = db::Db::process().tx(|c| {
         let row = record_in(c, name)?;
         if row.backend == "inline" {
             secrets::restore_inline_value(c, name)?;
@@ -394,7 +394,7 @@ pub async fn restore_secret(name: &str) -> anyhow::Result<String> {
     })?;
     if row.backend != "inline" {
         contract::secrets_backend::restore_previous(&row.backend, &row.ref_path).await?;
-        db::pool::Db::process().tx(|c| {
+        db::Db::process().tx(|c| {
             secrets::disarm_external_restore(c, name)?;
             ensure_unchanged(c, &row)
         })?;
@@ -410,7 +410,7 @@ pub async fn restore_secret(name: &str) -> anyhow::Result<String> {
     description = "List configured secrets (names + backends + metadata). Never returns values."
 )]
 fn secret_list(args: SecretListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<SecretListReport> {
-    let mut rows = db::pool::Db::process().read(secrets::list)?;
+    let mut rows = db::Db::process().read(secrets::list)?;
     rows.sort_by(|a, b| a.name.cmp(&b.name));
     let secrets: Vec<SecretEntry> = rows
         .into_iter()
@@ -481,7 +481,7 @@ pub(crate) async fn write_secret(
         args.ref_path.clone().unwrap_or_default()
     };
     let _guard = lock_secret(&args.name).await?;
-    let created = db::pool::Db::process().tx(|conn| {
+    let created = db::Db::process().tx(|conn| {
         let created = secrets::upsert(
             conn,
             &args.name,
@@ -791,7 +791,7 @@ async fn secret_delete(
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<SecretDeleteReport> {
     let _guard = lock_secret(&args.name).await?;
-    let removed = db::pool::Db::process().tx(|conn| secrets::delete(conn, &args.name))?;
+    let removed = db::Db::process().tx(|conn| secrets::delete(conn, &args.name))?;
     Ok(SecretDeleteReport {
         name: args.name,
         removed,
@@ -818,7 +818,7 @@ fn secret_grant_create(
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<SecretGrantReport> {
     let by = caller_name(ctx)?;
-    let changed = db::pool::Db::process()
+    let changed = db::Db::process()
         .write(|conn| secrets::grant_checked(conn, &args.holder, &args.name, &by))?;
     tracing::info!(target: "audit", caller = %by, holder = %args.holder, secret = %args.name, changed, "secret grant");
     Ok(SecretGrantReport {
@@ -842,7 +842,7 @@ fn secret_grant_delete(
 ) -> anyhow::Result<SecretGrantReport> {
     let by = caller_name(ctx)?;
     let changed =
-        db::pool::Db::process().write(|conn| secrets::revoke(conn, &args.holder, &args.name))?;
+        db::Db::process().write(|conn| secrets::revoke(conn, &args.holder, &args.name))?;
     tracing::info!(target: "audit", caller = %by, holder = %args.holder, secret = %args.name, changed, "secret revoke");
     Ok(SecretGrantReport {
         holder: args.holder,
@@ -862,7 +862,7 @@ fn secret_grant_list(
     SecretGrantListArgs { holder }: SecretGrantListArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<SecretGrantListReport> {
-    let grants = db::pool::Db::process()
+    let grants = db::Db::process()
         .read(secrets::list_grants)?
         .into_iter()
         .filter(|g| holder.as_ref().is_none_or(|h| *h == g.holder))
@@ -1289,7 +1289,7 @@ mod tests {
     }
 
     async fn secure_mode_blocks_writes(writable: &WriteBackend) {
-        db::pool::Db::process()
+        db::Db::process()
             .write(|c| {
                 c.execute(
                     "INSERT INTO mesh_self (id, secure, set_at) VALUES (1, 0, 0)",

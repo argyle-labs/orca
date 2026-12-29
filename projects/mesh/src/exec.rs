@@ -1193,8 +1193,8 @@ where
 {
     let scoped_path = db::db_path_override_snapshot();
     tokio::task::spawn_blocking(move || match scoped_path {
-        Some(path) => db::with_thread_db_path(&path, || db::pool::Db::process().read(read)),
-        None => db::pool::Db::process().read(read),
+        Some(path) => db::with_thread_db_path(&path, || db::Db::process().read(read)),
+        None => db::Db::process().read(read),
     })
     .await?
 }

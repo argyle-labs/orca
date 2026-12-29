@@ -72,7 +72,7 @@ static OFFERS: LazyLock<Mutex<Offers>> = LazyLock::new(Mutex::default);
 fn in_background(write: impl FnOnce(&rusqlite::Connection) -> anyhow::Result<()> + Send + 'static) {
     if let Ok(runtime) = tokio::runtime::Handle::try_current() {
         drop(runtime.spawn_blocking(move || {
-            if let Err(e) = db::pool::Db::process().write(write) {
+            if let Err(e) = db::Db::process().write(write) {
                 tracing::warn!(error = %e, "a view offer was not saved");
             }
         }));
@@ -128,7 +128,7 @@ fn offered(user: &str, id: Uuid) -> anyhow::Result<Option<OfferKey>> {
     if held.is_some() {
         return Ok(held);
     }
-    db::pool::Db::process().read(|c| {
+    db::Db::process().read(|c| {
         Ok(c.query_row(
             "SELECT verb, args FROM view_offers WHERE id = ?1 AND user_id = ?2",
             params![id.to_string(), user],

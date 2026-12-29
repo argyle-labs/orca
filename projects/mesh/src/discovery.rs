@@ -729,7 +729,7 @@ pub async fn verify_neighbour(url: String, claim: NeighbourClaim) -> Result<Disc
         .json()?;
     let statement = confirm_claim(&answer, &claim)?;
     let own = own_mesh();
-    db::pool::Db::process()
+    db::Db::process()
         .write_async(move |conn| {
             db::mesh::mark_discovery_verified(conn, &claim.pubkey_fp)?;
             if let (Some(mesh_id), Some(mesh_fp)) = (&claim.mesh_id, &claim.mesh_fp)
@@ -940,7 +940,7 @@ async fn neighbour_list(
         .as_ref()
         .and_then(|v| v.signed.statement.facts.mesh.clone());
     let can_invite = view.is_some_and(|v| v.can_invite);
-    db::pool::Db::process()
+    db::Db::process()
         .read_async(move |conn| neighbours(conn, own.as_ref(), can_invite))
         .await
 }

@@ -70,6 +70,27 @@ pub(crate) fn expand_from_row(input: &DeriveInput) -> syn::Result<TokenStream2> 
     })
 }
 
+fn sql_identifier(value: &syn::Expr) -> syn::Result<String> {
+    let text = replicate_string(value)?;
+    let mut chars = text.chars();
+    let valid = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if valid {
+        Ok(text)
+    } else {
+        Err(syn::Error::new_spanned(
+            value,
+            format!("'{text}' is not a SQL identifier"),
+        ))
+    }
+}
+
+fn ident_of(value: &syn::Expr) -> syn::Result<Ident> {
+    Ok(format_ident!("{}", sql_identifier(value)?))
+}
+
 struct EntityAttr {
     table: String,
     pk: String,
@@ -81,8 +102,8 @@ fn entity_attr(input: &DeriveInput) -> syn::Result<EntityAttr> {
     for attr in input.attrs.iter().filter(|a| a.path().is_ident("entity")) {
         for nv in &name_values(attr)? {
             match key(nv).as_str() {
-                "table" => table = Some(replicate_string(&nv.value)?),
-                "pk" => pk = Some(replicate_string(&nv.value)?),
+                "table" => table = Some(sql_identifier(&nv.value)?),
+                "pk" => pk = Some(sql_identifier(&nv.value)?),
                 "crate" => {}
                 other => {
                     return Err(syn::Error::new_spanned(
@@ -116,12 +137,10 @@ fn relations(input: &DeriveInput, kind: &str) -> syn::Result<Vec<Relation>> {
         let mut references = None;
         for nv in &name_values(attr)? {
             match key(nv).as_str() {
-                "name" => name = Some(format_ident!("{}", replicate_string(&nv.value)?)),
+                "name" => name = Some(ident_of(&nv.value)?),
                 "entity" => entity = Some(parse_path(&nv.value)?),
-                "fk" => fk = Some(format_ident!("{}", replicate_string(&nv.value)?)),
-                "references" => {
-                    references = Some(format_ident!("{}", replicate_string(&nv.value)?));
-                }
+                "fk" => fk = Some(ident_of(&nv.value)?),
+                "references" => references = Some(ident_of(&nv.value)?),
                 other => {
                     return Err(syn::Error::new_spanned(
                         &nv.path,
@@ -153,35 +172,13 @@ fn has_many_loader(crate_path: &syn::Path, pk: &Ident, rel: &Relation) -> TokenS
             ex: &impl #crate_path::Exec,
             parents: &[Self],
         ) -> ::std::result::Result<::std::vec::Vec<::std::vec::Vec<#entity>>, #crate_path::DbError> {
-            let mut grouped: ::std::vec::Vec<::std::vec::Vec<#entity>> =
-                parents.iter().map(|_| ::std::vec::Vec::new()).collect();
-            if parents.is_empty() {
-                return ::std::result::Result::Ok(grouped);
-            }
-            let sql = #crate_path::in_list_sql(
-                <#entity as #crate_path::Entity>::SELECT.as_str(),
+            #crate_path::__private::load_has_many(
+                ex,
+                parents,
                 #fk_name,
-                parents.len(),
-            );
-            let keys: ::std::vec::Vec<#crate_path::Value<'_>> = parents
-                .iter()
-                .map(|p| #crate_path::ToValue::value(&p.#pk))
-                .collect();
-            let position: ::std::collections::HashMap<_, usize> = parents
-                .iter()
-                .enumerate()
-                .map(|(i, p)| (&p.#pk, i))
-                .collect();
-            for child in ex.query_text::<#entity>(&sql, &keys)? {
-                if let ::std::option::Option::Some(slot) = position
-                    .get(&child.#fk)
-                    .copied()
-                    .and_then(|i| grouped.get_mut(i))
-                {
-                    slot.push(child);
-                }
-            }
-            ::std::result::Result::Ok(grouped)
+                |p: &Self| &p.#pk,
+                |c: &#entity| &c.#fk,
+            )
         }
     }
 }
@@ -201,28 +198,12 @@ fn belongs_to_loader(crate_path: &syn::Path, rel: &Relation) -> TokenStream2 {
             ex: &impl #crate_path::Exec,
             children: &[Self],
         ) -> ::std::result::Result<::std::vec::Vec<::std::option::Option<#entity>>, #crate_path::DbError> {
-            if children.is_empty() {
-                return ::std::result::Result::Ok(::std::vec::Vec::new());
-            }
-            let sql = #crate_path::in_list_sql(
-                <#entity as #crate_path::Entity>::SELECT.as_str(),
+            #crate_path::__private::load_belongs_to(
+                ex,
+                children,
                 #parent_key_name,
-                children.len(),
-            );
-            let keys: ::std::vec::Vec<#crate_path::Value<'_>> = children
-                .iter()
-                .map(|c| #crate_path::ToValue::value(&c.#fk))
-                .collect();
-            let parents: ::std::collections::HashMap<_, #entity> = ex
-                .query_text::<#entity>(&sql, &keys)?
-                .into_iter()
-                .map(|p| (::std::clone::Clone::clone(&p.#parent_key), p))
-                .collect();
-            ::std::result::Result::Ok(
-                children
-                    .iter()
-                    .map(|c| parents.get(&c.#fk).cloned())
-                    .collect(),
+                |c: &Self| &c.#fk,
+                |p: &#entity| &p.#parent_key,
             )
         }
     }
@@ -278,6 +259,8 @@ pub(crate) fn expand_entity(input: &DeriveInput) -> syn::Result<TokenStream2> {
             #( #variants, )*
         }
 
+        impl #crate_path::__private::Sealed for #col_ty {}
+
         impl #crate_path::Column for #col_ty {
             fn name(self) -> &'static str {
                 match self {
@@ -312,4 +295,36 @@ pub(crate) fn expand_entity(input: &DeriveInput) -> syn::Result<TokenStream2> {
             #( #belongs_to )*
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::expand_entity;
+
+    #[test]
+    fn a_table_that_is_not_an_identifier_is_rejected() {
+        let input = syn::parse_quote! {
+            #[entity(table = "peers; DROP TABLE peers", pk = "id")]
+            struct Peer { id: String }
+        };
+        assert!(expand_entity(&input).is_err());
+    }
+
+    #[test]
+    fn a_pk_that_is_not_an_identifier_is_rejected() {
+        let input = syn::parse_quote! {
+            #[entity(table = "peers", pk = "id = 1 OR 1")]
+            struct Peer { id: String }
+        };
+        assert!(expand_entity(&input).is_err());
+    }
+
+    #[test]
+    fn identifier_table_and_pk_expand() {
+        let input = syn::parse_quote! {
+            #[entity(table = "mesh_peers", pk = "peer_id")]
+            struct Peer { peer_id: String }
+        };
+        assert!(expand_entity(&input).is_ok());
+    }
 }

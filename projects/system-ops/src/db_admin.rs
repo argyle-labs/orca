@@ -84,7 +84,7 @@ fn db_detail(args: DbDetailArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<DbD
     match args.view {
         DbDetailView::Summary => {
             let current = db::schema_version(&conn)?;
-            let total = u32::try_from(db::migration_count())?;
+            let total = u32::try_from(db::migration_count()?)?;
             let applied = db::applied_count(&conn)?;
             Ok(DbDetailOutput::Summary(DbStatusReport {
                 current,

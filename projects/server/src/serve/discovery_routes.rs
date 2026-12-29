@@ -75,7 +75,7 @@ pub async fn discovery(
         .iter()
         .filter_map(|v| v.to_str().ok().map(str::to_owned))
         .collect();
-    let trusted = db::pool::Db::process()
+    let trusted = db::Db::process()
         .read_async(|conn| Ok(auth::client_addr::TrustedProxies::load(conn)))
         .await
         .unwrap_or_default();

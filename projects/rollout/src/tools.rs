@@ -171,7 +171,7 @@ fn rollout_policy_detail(
     _args: PolicyDetailArgs,
     _ctx: &contract::ToolCtx,
 ) -> Result<PolicyDetailOutput> {
-    let Some(applied) = db::pool::Db::process().read(store::load_policy)? else {
+    let Some(applied) = db::Db::process().read(store::load_policy)? else {
         return Ok(PolicyDetailOutput {
             policy: None,
             note: Some(
@@ -187,10 +187,10 @@ fn rollout_policy_detail(
 }
 
 fn committed_policy(ctx: &contract::ToolCtx) -> Result<(String, String)> {
-    let repo = db::pool::Db::process().read(config_source::sync::configured)?;
+    let repo = db::Db::process().read(config_source::sync::configured)?;
     let git =
         config_source::git::Git::new(&repo, config_source::sync::child_env(&ctx.config.env), None);
-    let document = db::pool::Db::process().read(|conn| {
+    let document = db::Db::process().read(|conn| {
         config_source::fleet_docs::applied_document(conn, &git, repo.require_signed, POLICY_FILE)
     })?;
     Ok((
@@ -223,10 +223,7 @@ async fn rollout_policy_apply(
             policy.revision()
         );
     }
-    let previous = db::pool::Db::process()
-        .read(store::load_policy)
-        .ok()
-        .flatten();
+    let previous = db::Db::process().read(store::load_policy).ok().flatten();
     let changes = diff(
         previous.as_ref().map(|p| p.policy.document()),
         policy.document(),
@@ -256,7 +253,7 @@ async fn rollout_policy_apply(
         user_id: caller.user_id,
         username: caller.username,
     };
-    db::pool::Db::process().write(|conn| store::save_policy(conn, &source, &out.origin, &actor))?;
+    db::Db::process().write(|conn| store::save_policy(conn, &source, &out.origin, &actor))?;
     out.outcome = if out.previous_revision.as_deref() == Some(policy.revision()) {
         PolicyApplyOutcome::Unchanged
     } else {
@@ -278,7 +275,7 @@ fn rollout_policy_retire(
     _ctx: &contract::ToolCtx,
 ) -> Result<PolicyRetireOutput> {
     let PolicyRetireArgs { controller } = args;
-    let outcome = db::pool::Db::process().write(|conn| store::retire_policy(conn, &controller))?;
+    let outcome = db::Db::process().write(|conn| store::retire_policy(conn, &controller))?;
     Ok(PolicyRetireOutput { outcome })
 }
 
@@ -598,7 +595,7 @@ fn rollout_list(args: RolloutListArgs, _ctx: &contract::ToolCtx) -> Result<Rollo
         .clamp(1, MAX_PLAN_LIMIT);
     let offset = args.cursor.unwrap_or(0);
     let states = args.scope.states();
-    let (plans, total, releases) = db::pool::Db::process().read(|conn| {
+    let (plans, total, releases) = db::Db::process().read(|conn| {
         Ok((
             store::list_plans(
                 conn,
@@ -642,7 +639,7 @@ fn rollout_detail(
 ) -> Result<RolloutDetailOutput> {
     let RolloutDetailArgs { id } = args;
     let id = id.to_string();
-    let (stored, audit) = db::pool::Db::process()
+    let (stored, audit) = db::Db::process()
         .read(|conn| Ok((store::get_plan(conn, &id)?, store::list_audit(conn, &id)?)))?;
     let stored = stored.with_context(|| format!("no rollout plan {id}"))?;
     Ok(RolloutDetailOutput {
@@ -771,7 +768,7 @@ fn rollout_control(
 }
 
 fn book_plan(id: &str) -> Result<RolloutPlan> {
-    Ok(db::pool::Db::process()
+    Ok(db::Db::process()
         .read(|conn| store::get_plan(conn, id))?
         .with_context(|| format!("no rollout plan {id}"))?
         .plan)

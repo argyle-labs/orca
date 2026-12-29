@@ -1,4 +1,8 @@
 use super::{DbError, Exec, FromRow, Sql, ToValue, Value};
+use std::collections::HashMap;
+use std::hash::Hash;
+
+const MAX_VARIABLES: usize = 32_766;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Order {
@@ -53,7 +57,7 @@ pub struct Cond<'a> {
     value: Value<'a>,
 }
 
-pub trait Column: Copy {
+pub trait Column: Copy + crate::__private::Sealed {
     fn name(self) -> &'static str;
 
     fn eq<P: ToValue + ?Sized>(self, value: &P) -> Cond<'_> {
@@ -142,6 +146,17 @@ pub trait Entity: FromRow + Sized {
     fn delete<P: ToValue + ?Sized>(ex: &impl Exec, pk: &P) -> Result<u64, DbError> {
         ex.write(Self::DELETE, &[pk.value()])
     }
+
+    fn explain_in(
+        ex: &impl Exec,
+        column: Self::Col,
+        keys: &[Value<'_>],
+    ) -> Result<String, DbError> {
+        ex.explain_text(
+            &in_list_sql(Self::SELECT.as_str(), column.name(), keys.len()),
+            keys,
+        )
+    }
 }
 
 #[derive(Debug)]
@@ -226,11 +241,13 @@ impl<'a, E: Entity> Select<'a, E> {
     pub fn one(&self, ex: &impl Exec) -> Result<E, DbError> {
         self.opt(ex)?.ok_or(DbError::NotFound)
     }
+
+    pub fn explain(&self, ex: &impl Exec) -> Result<String, DbError> {
+        ex.explain_text(&self.sql(self.limit), &self.values())
+    }
 }
 
-#[doc(hidden)]
-#[must_use]
-pub fn in_list_sql(select: &str, column: &str, n: usize) -> String {
+pub(crate) fn in_list_sql(select: &str, column: &str, n: usize) -> String {
     let mut sql = format!("{select} WHERE {column} IN (");
     for i in 1..=n {
         if i > 1 {
@@ -241,4 +258,76 @@ pub fn in_list_sql(select: &str, column: &str, n: usize) -> String {
     }
     sql.push(')');
     sql
+}
+
+pub fn load_has_many<P, C, K>(
+    ex: &impl Exec,
+    parents: &[P],
+    fk: &'static str,
+    parent_key: fn(&P) -> &K,
+    child_fk: fn(&C) -> &K,
+) -> Result<Vec<Vec<C>>, DbError>
+where
+    C: Entity,
+    K: ToValue + Eq + Hash,
+{
+    let mut grouped: Vec<Vec<C>> = parents.iter().map(|_| Vec::new()).collect();
+    let position: HashMap<&K, usize> = parents
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (parent_key(p), i))
+        .collect();
+    for chunk in parents.chunks(MAX_VARIABLES) {
+        let keys: Vec<Value<'_>> = chunk.iter().map(|p| parent_key(p).value()).collect();
+        let sql = in_list_sql(C::SELECT.as_str(), fk, keys.len());
+        for child in ex.query_text::<C>(&sql, &keys)? {
+            if let Some(slot) = position
+                .get(child_fk(&child))
+                .copied()
+                .and_then(|i| grouped.get_mut(i))
+            {
+                slot.push(child);
+            }
+        }
+    }
+    Ok(grouped)
+}
+
+pub fn load_belongs_to<C, P, K>(
+    ex: &impl Exec,
+    children: &[C],
+    parent_key_column: &'static str,
+    child_fk: fn(&C) -> &K,
+    parent_key: fn(&P) -> &K,
+) -> Result<Vec<Option<P>>, DbError>
+where
+    P: Entity + Clone,
+    K: ToValue + Eq + Hash + Clone,
+{
+    let mut parents: HashMap<K, P> = HashMap::new();
+    for chunk in children.chunks(MAX_VARIABLES) {
+        let keys: Vec<Value<'_>> = chunk.iter().map(|c| child_fk(c).value()).collect();
+        let sql = in_list_sql(P::SELECT.as_str(), parent_key_column, keys.len());
+        for parent in ex.query_text::<P>(&sql, &keys)? {
+            parents.insert(parent_key(&parent).clone(), parent);
+        }
+    }
+    Ok(children
+        .iter()
+        .map(|c| parents.get(child_fk(c)).cloned())
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_VARIABLES, in_list_sql};
+
+    #[test]
+    fn an_in_list_binds_one_numbered_variable_per_key() {
+        assert_eq!(
+            in_list_sql("SELECT a FROM t", "k", 2),
+            "SELECT a FROM t WHERE k IN (?1, ?2)"
+        );
+        assert!(in_list_sql("S", "k", MAX_VARIABLES).ends_with(&format!("?{MAX_VARIABLES})")));
+    }
 }
