@@ -1,4 +1,5 @@
 pub mod plugin_columns;
+pub mod ref_allowlist;
 pub mod resolve_cache;
 
 use anyhow::Result;
@@ -615,6 +616,7 @@ fn prepare_secret_op(conn: &Connection, op: &plugin_abi::SecretOp) -> Result<Pre
             value,
             description,
         } => {
+            ensure_plaintext_allowed(conn, name)?;
             upsert(conn, name, BACKEND_INLINE, "", description.as_deref())?;
             write_inline_value(conn, name, value)?;
             SecretReply::default()
@@ -640,6 +642,21 @@ fn prepare_secret_op(conn: &Connection, op: &plugin_abi::SecretOp) -> Result<Pre
         },
     };
     Ok(Prepared::Reply(reply))
+}
+
+fn ensure_plaintext_allowed(conn: &Connection, name: &str) -> Result<()> {
+    let raw = settings::get(conn, &ref_allowlist::setting(BACKEND_INLINE))?.unwrap_or_default();
+    let scope: Vec<String> = name.split('.').map(str::to_owned).collect();
+    if ref_allowlist::allows(&ref_allowlist::parse(&raw), &scope) {
+        return Ok(());
+    }
+    Err(contract::OrcaError::invalid(format!(
+        "secret '{name}' takes a <scheme>://... reference, not a plaintext value; \
+         to bootstrap it inline an admin adds '{}' with \
+         `orca secrets allowed-refs update --backend {BACKEND_INLINE}`",
+        scope.join("/")
+    ))
+    .into())
 }
 
 pub fn ensure_backend_registered(backend: &str) -> Result<()> {
@@ -1455,5 +1472,28 @@ mod tests {
         assert!(contract::secrets_backend::deregister_provider(
             "cache-count-vault"
         ));
+    }
+
+    #[test]
+    fn a_plaintext_set_is_refused_unless_bootstrap_allowlisted() {
+        let conn = test_conn().unwrap();
+        let set = plugin_abi::SecretOp::Set {
+            name: "s3.main.key".to_owned(),
+            value: "hunter2".to_owned(),
+            description: None,
+        };
+        let err = exec_secret_op(&conn, &plugin("s3"), &set)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("reference, not a plaintext value"), "{err}");
+        assert!(err.contains("'s3/main/key'"), "{err}");
+        assert!(!err.contains("hunter2"), "{err}");
+        assert!(get(&conn, "s3.main.key").unwrap().is_none());
+        settings::set(&conn, &ref_allowlist::setting("inline"), "other,s3/main").unwrap();
+        exec_secret_op(&conn, &plugin("s3"), &set).unwrap();
+        assert_eq!(
+            read_inline_value(&conn, "s3.main.key").unwrap().as_deref(),
+            Some("hunter2")
+        );
     }
 }

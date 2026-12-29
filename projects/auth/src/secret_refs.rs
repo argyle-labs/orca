@@ -8,10 +8,8 @@ use tool_registry::ToolDispatcher;
 use tool_registry::cli::CliRunFuture;
 use utils::secret::Secret;
 
-#[must_use]
-pub fn allowed_refs_setting(backend: &str) -> String {
-    format!("secrets.backends.{backend}.allowed_refs")
-}
+pub use secrets::ref_allowlist::setting as allowed_refs_setting;
+use secrets::ref_allowlist::{allows as allowed_by, parse as parse_allowlist};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum InjectRef {
@@ -208,14 +206,6 @@ fn validate_backend_name(backend: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn parse_allowlist(raw: &str) -> Vec<String> {
-    raw.split(',')
-        .map(str::trim)
-        .filter(|e| !e.is_empty())
-        .map(str::to_owned)
-        .collect()
-}
-
 fn validate_allowlist(entries: &[String]) -> anyhow::Result<()> {
     if let Some(bad) = entries
         .iter()
@@ -224,13 +214,6 @@ fn validate_allowlist(entries: &[String]) -> anyhow::Result<()> {
         bail!("invalid entry '{bad}': expected '/'-separated segments with no whitespace");
     }
     Ok(())
-}
-
-fn allowed_by(allowlist: &[String], scope: &[String]) -> bool {
-    allowlist.iter().any(|entry| {
-        let segments: Vec<&str> = entry.split('/').collect();
-        segments.len() <= scope.len() && segments.iter().zip(scope).all(|(a, b)| *a == b)
-    })
 }
 
 async fn load_allowlist(backend: &str) -> anyhow::Result<Vec<String>> {

@@ -151,7 +151,12 @@ mod secretprov {
             let dir = tempfile::tempdir().expect("tempdir");
             let path = dir.path().join("secretprov.db");
             db::with_thread_db_path(&path, || {
-                drop(db::open_default().expect("open temp db"));
+                db::settings::set(
+                    &db::open_default().expect("open temp db"),
+                    &::secrets::ref_allowlist::setting("inline"),
+                    "secretprov",
+                )
+                .expect("allow plaintext bootstrap");
                 let ctx = ctx();
                 let rt = rt();
                 create_keeps_the_password_out_of_config(&rt, &ctx);
