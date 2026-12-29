@@ -962,12 +962,32 @@ pub(crate) fn mcp_tool_role_allows(
     caller_role: Option<&str>,
     can_mutate: bool,
 ) -> bool {
-    tool_role_allows(
-        tool,
-        dispatch::tool_roles::admission_role(tool).unwrap_or("any"),
-        caller_role,
-        can_mutate,
-    )
+    requirement_allows(mcp_tool_requirement(tool), caller_role, can_mutate)
+}
+
+pub(crate) fn mcp_tool_requirement(
+    tool: &str,
+) -> Option<dispatch::tool_roles::ToolRequirement<'static>> {
+    let required = dispatch::tool_roles::admission_role(tool).unwrap_or("any");
+    (required != "any").then(|| {
+        dispatch::tool_roles::ToolRequirement::new(
+            required,
+            dispatch::tool_roles::is_data_mutation(tool),
+        )
+    })
+}
+
+pub(crate) fn requirement_allows(
+    requirement: Option<dispatch::tool_roles::ToolRequirement<'_>>,
+    caller_role: Option<&str>,
+    can_mutate: bool,
+) -> bool {
+    requirement.is_none_or(|required| {
+        dispatch::tool_roles::authorize(
+            dispatch::tool_roles::CallerGrant::new(caller_role.unwrap_or(""), can_mutate),
+            required,
+        )
+    })
 }
 
 pub(crate) fn tool_role_allows(

@@ -593,15 +593,19 @@ async fn ping_handler() -> axum::Json<Health> {
     axum::Json(Health { ok: true })
 }
 
+static CORE_TOOL_CATALOG: contract::catalog_generation::GenerationCache<openapi::RenderedCatalog> =
+    contract::catalog_generation::GenerationCache::new();
+
 async fn mcp_catalog_handler(
     auth: Option<axum::Extension<middleware::AuthIdentity>>,
-) -> impl IntoResponse {
-    let mut tools = crate::mcp::core_tool_catalog();
-    openapi::retain_allowed(&mut tools, auth.as_deref());
-    axum::Json(serde_json::json!({
-        "version": utils::build_info::version(),
-        "tools": tools,
-    }))
+) -> axum::response::Response {
+    let catalog = CORE_TOOL_CATALOG
+        .get_or_build(|| openapi::RenderedCatalog::render(&crate::mcp::cached_core_tool_catalog()));
+    let version = JsonRpcValue::from(utils::build_info::version());
+    openapi::json_body(format!(
+        r#"{{"version":{version},"tools":{}}}"#,
+        catalog.allowed_json_array(auth.as_deref())
+    ))
 }
 
 fn progress_token_probe(req: &JsonRpcValue) -> Option<&'static str> {
@@ -1847,6 +1851,10 @@ fn assemble_router(
         .route("/docs.json", get(openapi::openapi_handler))
         .route("/api/catalog", get(openapi::unit_catalog_handler))
         .route("/api/mcp/catalog", get(mcp_catalog_handler))
+        .route(
+            "/api/catalog/version",
+            get(openapi::catalog_version_handler),
+        )
         .route("/api/mcp", post(mcp_jsonrpc_handler))
         .route("/api/subscribe/fleet-update", get(fleet_update_ws_handler))
         .route("/api/subscribe/systems", get(systems_ws_handler))

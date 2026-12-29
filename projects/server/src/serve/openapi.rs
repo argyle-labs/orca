@@ -245,24 +245,89 @@ fn caller_of(auth: Option<&super::middleware::AuthIdentity>) -> (Option<&str>, b
     )
 }
 
-pub(super) fn retain_allowed(
-    entries: &mut Vec<OpenApiDoc>,
-    auth: Option<&super::middleware::AuthIdentity>,
-) {
-    let (role, can_mutate) = caller_of(auth);
-    entries.retain(|e| {
-        super::middleware::mcp_tool_role_allows(e["name"].as_str().unwrap_or(""), role, can_mutate)
-    });
+struct RenderedEntry {
+    requirement: Option<dispatch::tool_roles::ToolRequirement<'static>>,
+    json: String,
 }
+
+pub(super) struct RenderedCatalog {
+    entries: Vec<RenderedEntry>,
+    rendered_len: usize,
+}
+
+impl RenderedCatalog {
+    pub(super) fn render(entries: &[OpenApiDoc]) -> Self {
+        let entries: Vec<RenderedEntry> = entries
+            .iter()
+            .map(|e| RenderedEntry {
+                requirement: super::middleware::mcp_tool_requirement(
+                    e["name"].as_str().unwrap_or(""),
+                ),
+                json: e.to_string(),
+            })
+            .collect();
+        let rendered_len = entries.iter().map(|e| e.json.len() + 1).sum();
+        Self {
+            entries,
+            rendered_len,
+        }
+    }
+
+    pub(super) fn allowed_json_array(
+        &self,
+        auth: Option<&super::middleware::AuthIdentity>,
+    ) -> String {
+        let (role, can_mutate) = caller_of(auth);
+        let mut out = String::with_capacity(self.rendered_len + 2);
+        out.push('[');
+        for entry in self
+            .entries
+            .iter()
+            .filter(|e| super::middleware::requirement_allows(e.requirement, role, can_mutate))
+        {
+            if out.len() > 1 {
+                out.push(',');
+            }
+            out.push_str(&entry.json);
+        }
+        out.push(']');
+        out
+    }
+}
+
+pub(super) fn json_body(body: String) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    (
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        body,
+    )
+        .into_response()
+}
+
+static UNIT_CATALOG: contract::catalog_generation::GenerationCache<RenderedCatalog> =
+    contract::catalog_generation::GenerationCache::new();
 
 pub async fn unit_catalog_handler(
     auth: Option<axum::Extension<super::middleware::AuthIdentity>>,
-) -> impl axum::response::IntoResponse {
-    let mut catalog = dispatch::unit_surface::unit_catalog_json();
-    if let Some(entries) = catalog.as_array_mut() {
-        retain_allowed(entries, auth.as_deref());
-    }
-    axum::Json(catalog)
+) -> axum::response::Response {
+    let catalog = UNIT_CATALOG.get_or_build(|| {
+        let ops = dispatch::unit_surface::unit_catalog_json();
+        RenderedCatalog::render(ops.as_array().map_or(&[], Vec::as_slice))
+    });
+    json_body(catalog.allowed_json_array(auth.as_deref()))
+}
+
+pub async fn catalog_version_handler(
+    auth: Option<axum::Extension<super::middleware::AuthIdentity>>,
+) -> axum::Json<dispatch::catalog_cache::CatalogVersion> {
+    let (role, can_mutate) = caller_of(auth.as_deref());
+    axum::Json(dispatch::catalog_cache::CatalogVersion {
+        epoch: contract::catalog_generation::epoch(),
+        generation: contract::catalog_generation::current(),
+        version: utils::build_info::version().to_owned(),
+        role: role.map(str::to_owned),
+        can_mutate,
+    })
 }
 
 #[cfg(test)]
@@ -270,6 +335,63 @@ mod tests {
     use super::*;
     use dispatch::tool_roles::{PluginToolPolicy, ToolRole};
     use serde_json::json;
+
+    fn caller(role: &str) -> crate::serve::middleware::AuthIdentity {
+        crate::serve::middleware::AuthIdentity {
+            kind: crate::serve::middleware::AuthKind::Token {
+                id: "t".into(),
+                name: "t".into(),
+                user_id: None,
+            },
+            role: role.into(),
+            can_mutate: false,
+        }
+    }
+
+    #[test]
+    fn role_filter_over_two_thousand_cached_tools_runs_under_a_millisecond() {
+        let names: Vec<String> = (0..2000).map(|i| format!("benchtools.t{i}.get")).collect();
+        dispatch::tool_roles::install_plugin_tools(names.iter().enumerate().map(|(i, n)| {
+            let role = if i % 2 == 0 {
+                ToolRole::Admin
+            } else {
+                ToolRole::Read
+            };
+            (n.clone(), PluginToolPolicy::from_manifest(role))
+        }));
+        let entries: Vec<OpenApiDoc> = names
+            .iter()
+            .map(|n| {
+                json!({
+                    "name": n,
+                    "description": "benchmark tool",
+                    "inputSchema": { "type": "object", "properties": { "id": { "type": "string" } } },
+                })
+            })
+            .collect();
+        let catalog = RenderedCatalog::render(&entries);
+        let reader = caller("read");
+        let admin = caller("admin");
+        let read_listing: OpenApiDoc =
+            serde_json::from_str(&catalog.allowed_json_array(Some(&reader))).unwrap();
+        assert_eq!(read_listing.as_array().map(Vec::len), Some(1000));
+        let admin_listing: OpenApiDoc =
+            serde_json::from_str(&catalog.allowed_json_array(Some(&admin))).unwrap();
+        assert_eq!(admin_listing.as_array().map(Vec::len), Some(2000));
+
+        let fastest = (0..20)
+            .map(|_| {
+                let started = std::time::Instant::now();
+                std::hint::black_box(catalog.allowed_json_array(Some(&reader)));
+                started.elapsed()
+            })
+            .min()
+            .unwrap();
+        assert!(
+            fastest < std::time::Duration::from_millis(1),
+            "role filter over 2000 tools took {fastest:?}"
+        );
+    }
 
     fn spec_with_plugin_tools() -> OpenApiDoc {
         let mut spec = json!({

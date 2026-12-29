@@ -284,7 +284,7 @@ async fn tools_list(
     caller: RpcCaller<'_>,
 ) -> JsonRpcValue {
     let all_orca: Vec<JsonRpcValue> = if caller.in_daemon {
-        core_tool_catalog()
+        cached_core_tool_catalog().as_ref().clone()
     } else {
         match fetch_daemon_catalog().await {
             Some((_version, tools)) => tools,
@@ -475,6 +475,14 @@ fn load_plugin_tool_rows() -> Vec<db::plugin_tools::PluginToolRow> {
             Vec::new()
         }
     }
+}
+
+static CORE_TOOL_CATALOG: contract::catalog_generation::GenerationCache<Vec<JsonRpcValue>> =
+    contract::catalog_generation::GenerationCache::new();
+
+#[must_use]
+pub fn cached_core_tool_catalog() -> Arc<Vec<JsonRpcValue>> {
+    CORE_TOOL_CATALOG.get_or_build(core_tool_catalog)
 }
 
 #[must_use]

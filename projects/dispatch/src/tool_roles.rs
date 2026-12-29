@@ -158,6 +158,8 @@ pub fn install_plugin_tools(entries: impl IntoIterator<Item = (String, PluginToo
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     guard.get_or_insert_with(HashMap::new).extend(entries);
+    drop(guard);
+    contract::catalog_generation::bump();
 }
 
 pub fn remove_plugin_tools<'a>(names: impl IntoIterator<Item = &'a str>) {
@@ -169,6 +171,8 @@ pub fn remove_plugin_tools<'a>(names: impl IntoIterator<Item = &'a str>) {
             map.remove(n);
         }
     }
+    drop(guard);
+    contract::catalog_generation::bump();
 }
 
 #[must_use]
@@ -213,11 +217,13 @@ pub fn plugin_read_unconfirmed(tool: &str) -> bool {
 pub fn install(pairs: impl IntoIterator<Item = (&'static str, &'static str)>) {
     let map: HashMap<&'static str, &'static str> = pairs.into_iter().collect();
     ROLES.set(map).ok();
+    contract::catalog_generation::bump();
 }
 
 pub fn install_mutations(names: impl IntoIterator<Item = &'static str>) {
     let set: HashSet<&'static str> = names.into_iter().collect();
     MUTATIONS.set(set).ok();
+    contract::catalog_generation::bump();
 }
 
 pub fn is_data_mutation(tool: &str) -> bool {
@@ -307,6 +313,47 @@ pub use tool_registry::{CallerGrant, ToolRequirement, authorize, second_factor_m
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn known_role_reuses_cached_tables_without_rebuilding() {
+        let probes = ["zzz_cachedrole.unknown", "zzz_cachedrole.list"];
+        for probe in probes {
+            std::hint::black_box(known_role(probe));
+        }
+        let dynamic = crate::registry::dynamic_tool_builds();
+        let units = crate::unit_surface::op_index_builds();
+        for _ in 0..1000 {
+            for probe in probes {
+                std::hint::black_box(known_role(probe));
+                std::hint::black_box(is_data_mutation(probe));
+            }
+        }
+        assert_eq!(crate::registry::dynamic_tool_builds(), dynamic);
+        assert_eq!(crate::unit_surface::op_index_builds(), units);
+    }
+
+    #[test]
+    fn a_generation_bump_rebuilds_the_cached_tables() {
+        std::hint::black_box(known_role("zzz_bumprole.list"));
+        let dynamic = crate::registry::dynamic_tool_builds();
+        contract::catalog_generation::bump();
+        std::hint::black_box(crate::registry::dynamic_owns("zzz_bumprole.list"));
+        assert!(crate::registry::dynamic_tool_builds() > dynamic);
+    }
+
+    #[test]
+    fn two_thousand_role_lookups_finish_under_thirty_milliseconds() {
+        std::hint::black_box(known_role("zzz_timedrole.list"));
+        let started = std::time::Instant::now();
+        for i in 0..2000 {
+            std::hint::black_box(known_role(&format!("zzz_timedrole.t{i}.list")));
+        }
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_millis(30),
+            "2000 role lookups took {elapsed:?}"
+        );
+    }
 
     #[test]
     fn role_rank_orders_the_four_tiers_above_any() {
