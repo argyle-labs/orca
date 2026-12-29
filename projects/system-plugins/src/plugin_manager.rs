@@ -20,6 +20,7 @@ pub struct CatalogEntry {
 const CATALOG_TTL: std::time::Duration = std::time::Duration::from_mins(10);
 const CATALOG_NEGATIVE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 const CATALOG_EMPTY_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
+const CATALOG_ABORTED_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
 
 const CATALOG_FIRST_FILL_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -32,7 +33,7 @@ fn count_plugin_list_io() {
 #[derive(Debug, Clone)]
 struct DiscoverySource {
     api_base: Arc<str>,
-    token: Arc<str>,
+    token: utils::secret::Secret<String>,
 }
 
 impl DiscoverySource {
@@ -44,7 +45,7 @@ impl DiscoverySource {
         };
         Self {
             api_base: system::update::release_host_api_base().into(),
-            token: token.into(),
+            token: utils::secret::Secret::new(token),
         }
     }
 }
@@ -182,7 +183,7 @@ async fn discover_into(
     count_plugin_list_io();
     let discovered = crate::plugin_discovery::discover_from(
         &catalog.source.api_base,
-        &catalog.source.token,
+        catalog.source.token.expose_secret(),
         system::update::build_target(),
         &previous,
     )
@@ -221,9 +222,12 @@ async fn catalog_resolved(ctx: &ToolCtx) -> Vec<CatalogEntry> {
     match catalog.cached_or_stale() {
         CatalogState::Fresh(cached) => cached,
         CatalogState::Stale(previous) => discover_into(&catalog, previous, &ctx.config).await,
-        CatalogState::Filling(_) | CatalogState::Cold => {
-            first_catalog_fill(&catalog, &ctx.config, FillNeed::Discovered).await
-        }
+        CatalogState::Filling(_) | CatalogState::Cold => tokio::time::timeout(
+            CATALOG_FIRST_FILL_BUDGET,
+            first_catalog_fill(&catalog, &ctx.config, FillNeed::Discovered),
+        )
+        .await
+        .unwrap_or_default(),
     }
 }
 
@@ -282,6 +286,38 @@ fn discover_in_background(
     previous: Vec<CatalogEntry>,
     config: &Arc<Config>,
 ) {
+    let task_catalog = catalog.clone();
+    let task_previous = previous.clone();
+    let config = Arc::clone(config);
+    fill_in_background(catalog, previous, async move {
+        discover_into(&task_catalog, task_previous, &config).await;
+    });
+}
+
+struct FillGuard {
+    catalog: PluginCatalog,
+    previous: Vec<CatalogEntry>,
+}
+
+impl Drop for FillGuard {
+    fn drop(&mut self) {
+        let mut slot = self.catalog.slot();
+        if matches!(*slot, CatalogSlot::Filling(_)) {
+            *slot = CatalogSlot::Filled {
+                expires: std::time::Instant::now() + CATALOG_ABORTED_RETRY,
+                entries: std::mem::take(&mut self.previous),
+            };
+            drop(slot);
+            self.catalog.filled.send_replace(());
+        }
+    }
+}
+
+fn fill_in_background(
+    catalog: &PluginCatalog,
+    previous: Vec<CatalogEntry>,
+    fill: impl Future<Output = ()> + Send + 'static,
+) {
     {
         let mut slot = catalog.slot();
         match &*slot {
@@ -291,9 +327,14 @@ fn discover_in_background(
         }
         *slot = CatalogSlot::Filling(previous.clone());
     }
-    let catalog = catalog.clone();
-    let config = Arc::clone(config);
-    tokio::spawn(async move { discover_into(&catalog, previous, &config).await });
+    let guard = FillGuard {
+        catalog: catalog.clone(),
+        previous,
+    };
+    tokio::spawn(async move {
+        let _guard = guard;
+        fill.await;
+    });
 }
 
 async fn load_disk_catalog_off_thread(config: &Config) -> Vec<CatalogEntry> {
@@ -3165,14 +3206,29 @@ mod tests {
         assert!(rows[0].catalog.is_none());
     }
 
+    fn test_source(base: &str) -> DiscoverySource {
+        DiscoverySource {
+            api_base: base.into(),
+            token: utils::secret::Secret::new(String::new()),
+        }
+    }
+
+    #[test]
+    fn discovery_source_debug_redacts_token() {
+        let source = DiscoverySource {
+            api_base: "http://127.0.0.1:9".into(),
+            token: utils::secret::Secret::new("ghp_supersecret".to_owned()),
+        };
+        assert!(!format!("{source:?}").contains("ghp_supersecret"));
+    }
+
     fn guard_ctx(tmp: &tempfile::TempDir) -> ToolCtx {
         let mut ctx = ToolCtx::new(Arc::new(
             Config::under(tmp.path()).with_db_path(tmp.path().join("orca.db")),
         ));
-        ctx.register_service(PluginCatalog::with_discovery_source(DiscoverySource {
-            api_base: "http://127.0.0.1:9".into(),
-            token: "".into(),
-        }));
+        ctx.register_service(PluginCatalog::with_discovery_source(test_source(
+            "http://127.0.0.1:9",
+        )));
         ctx
     }
 
@@ -4469,10 +4525,9 @@ mod tests {
             .await;
         let tmp = tempfile::tempdir().unwrap();
         let mut ctx = guard_ctx(&tmp);
-        ctx.register_service(PluginCatalog::with_discovery_source(DiscoverySource {
-            api_base: server.uri().into(),
-            token: "".into(),
-        }));
+        ctx.register_service(PluginCatalog::with_discovery_source(test_source(
+            &server.uri(),
+        )));
         (server, tmp, Arc::new(ctx))
     }
 
@@ -4498,10 +4553,47 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_caller_arriving_mid_fill_waits_for_the_discovered_catalog() {
         let (_server, _tmp, ctx) = slow_discovery_ctx().await;
+        let catalog = PluginCatalog::for_ctx(&ctx);
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let opened = Arc::clone(&gate);
+        let task_catalog = catalog.clone();
+        let config = Arc::clone(&ctx.config);
+        fill_in_background(&catalog, Vec::new(), async move {
+            opened.notified().await;
+            discover_into(&task_catalog, Vec::new(), &config).await;
+        });
         let mut callers: Vec<_> = (0..4).map(|_| spawn_catalog_current(&ctx)).collect();
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         callers.push(spawn_catalog_current(&ctx));
+        assert!(matches!(
+            catalog.cached_or_stale(),
+            CatalogState::Filling(_)
+        ));
+        gate.notify_one();
         assert_discovered(callers).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_panicking_discovery_releases_waiters_and_retries() {
+        let (_server, _tmp, ctx) = slow_discovery_ctx().await;
+        let catalog = PluginCatalog::for_ctx(&ctx);
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let opened = Arc::clone(&gate);
+        fill_in_background(&catalog, Vec::new(), async move {
+            opened.notified().await;
+            panic!("discovery panicked");
+        });
+        let current = spawn_catalog_current(&ctx);
+        let resolve_ctx = Arc::clone(&ctx);
+        let resolved = tokio::spawn(async move { catalog_resolved(&resolve_ctx).await });
+        let started = std::time::Instant::now();
+        gate.notify_one();
+        assert!(current.await.unwrap().is_empty());
+        assert!(resolved.await.unwrap().is_empty());
+        assert!(started.elapsed() < CATALOG_FIRST_FILL_BUDGET);
+        tokio::time::sleep(CATALOG_ABORTED_RETRY * 2).await;
+        let retried = catalog_resolved(&ctx).await;
+        assert_eq!(retried.len(), 1);
+        assert_eq!(retried[0].name, "nut");
     }
 
     #[tokio::test]
