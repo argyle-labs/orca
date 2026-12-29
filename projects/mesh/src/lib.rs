@@ -2894,14 +2894,17 @@ pub async fn exec_peer(
     tool: &str,
     args: serde_json::Value,
 ) -> Result<MeshExecResult> {
-    let conn = db::open_default()?;
-    let peer = db::mesh::list_peers(&conn)?
-        .into_iter()
-        .find(|p| p.peer_id == peer_id)
-        .ok_or_else(|| anyhow::anyhow!("no such peer: {peer_id}"))?;
-    let targets = dialer::dial_targets_for_peer(&conn, peer_id, &peer.peer_addr)
-        .unwrap_or_else(|_| vec![peer.peer_addr.clone()]);
-    drop(conn);
+    let targets = {
+        let conn = db::open_default()?;
+        let peer = db::mesh::list_peers(&conn)?
+            .into_iter()
+            .find(|p| p.peer_id == peer_id)
+            .ok_or_else(|| anyhow::anyhow!("no such peer: {peer_id}"))?;
+        let targets = dialer::dial_targets_for_peer(&conn, peer_id, &peer.peer_addr)
+            .unwrap_or_else(|_| vec![peer.peer_addr.clone()]);
+        drop(conn);
+        targets
+    };
     wire_compat::check(peer_id, peer_id, &targets, tool, &args).await?;
     dialer::try_targets_tracked(Some(peer_id), &targets, |t| {
         let tool = tool.to_owned();

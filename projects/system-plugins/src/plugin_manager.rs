@@ -2011,13 +2011,16 @@ async fn delegate_plugin_fetch(
         bail!("this daemon has no baked build target; cannot delegate a plugin fetch");
     }
 
-    let conn = db::open_default().context("open orca.db for peer enumeration")?;
-    let candidates: Vec<db::mesh::peerdb::PeerRow> = db::mesh::peerdb::list_peers(&conn)
-        .context("list paired peers")?
-        .into_iter()
-        .filter(|p| p.departed_at.is_none())
-        .collect();
-    drop(conn);
+    let candidates: Vec<db::mesh::peerdb::PeerRow> = {
+        let conn = db::open_default().context("open orca.db for peer enumeration")?;
+        let candidates = db::mesh::peerdb::list_peers(&conn)
+            .context("list paired peers")?
+            .into_iter()
+            .filter(|p| p.departed_at.is_none())
+            .collect();
+        drop(conn);
+        candidates
+    };
     if candidates.is_empty() {
         bail!(system::update::no_peer_message());
     }

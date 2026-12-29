@@ -275,10 +275,13 @@ async fn schedule_run(
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<ScheduleRunOutput> {
     let ScheduleCreateAction::Run = args.action;
-    let conn = db::open_default()?;
-    let row = db::config_store::get(&conn, "schedule", &args.name)?
-        .ok_or_else(|| anyhow::anyhow!("no schedule named '{}'", args.name))?;
-    drop(conn);
+    let row = {
+        let conn = db::open_default()?;
+        let row = db::config_store::get(&conn, "schedule", &args.name)?;
+        drop(conn);
+        row
+    }
+    .ok_or_else(|| anyhow::anyhow!("no schedule named '{}'", args.name))?;
 
     let parsed: native_support::ScheduleRow = serde_json::from_str(&row.json)
         .map_err(|e| anyhow::anyhow!("malformed schedule row: {e}"))?;

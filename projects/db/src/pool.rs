@@ -6,6 +6,7 @@ use std::ops::Not as _;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Instant, SystemTime};
 
 const MAX_POOLED: usize = 32;
 
@@ -65,18 +66,54 @@ impl FileIdentity {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct KeyIdentity {
+    inode: u64,
+    modified: SystemTime,
+    len: u64,
+}
+
+impl KeyIdentity {
+    fn of(path: &Path) -> Option<Self> {
+        let meta = std::fs::metadata(path).ok()?;
+        Some(Self {
+            inode: meta.ino(),
+            modified: meta.modified().ok()?,
+            len: meta.len(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SlotIdentity {
+    file: Option<FileIdentity>,
+    key: Option<KeyIdentity>,
+}
+
+impl SlotIdentity {
+    fn of(target: &DbTarget) -> Self {
+        Self {
+            file: FileIdentity::of(target.path()),
+            key: match target {
+                DbTarget::Encrypted(path) => KeyIdentity::of(&crate::db_key_path(path)),
+                DbTarget::Plain(_) => None,
+            },
+        }
+    }
+}
+
 type SlotConn = Arc<SlotLock<Connection>>;
 
 #[derive(Debug)]
 struct PoolSlot {
     target: DbTarget,
-    identity: Option<FileIdentity>,
+    identity: SlotIdentity,
     conn: SlotConn,
 }
 
 impl PoolSlot {
     fn file_is_current(&self) -> bool {
-        self.identity.is_some() && self.identity == FileIdentity::of(self.target.path())
+        self.identity.file.is_some() && self.identity == SlotIdentity::of(&self.target)
     }
 }
 
@@ -136,7 +173,12 @@ fn reset_for_reuse(conn: &Connection) -> bool {
         tracing::warn!("rolling back an abandoned pooled transaction failed: {e}");
         return false;
     }
-    conn.execute_batch("PRAGMA foreign_keys = ON;").is_ok() && !holds_session_state(conn)
+    conn.execute_batch(
+        "PRAGMA foreign_keys = ON; PRAGMA query_only = OFF; PRAGMA defer_foreign_keys = OFF;",
+    )
+    .is_ok()
+        && conn.busy_timeout(crate::BUSY_TIMEOUT).is_ok()
+        && !holds_session_state(conn)
 }
 
 fn holds_session_state(conn: &Connection) -> bool {
@@ -185,19 +227,29 @@ fn make_room(slots: &mut Vec<PoolSlot>) -> bool {
 }
 
 pub(crate) fn checkout(target: &DbTarget) -> Result<PooledConnection> {
-    let waited = std::time::Instant::now();
-    let conn = acquire(target);
-    utils::latency::record(utils::latency::Probe::DbLockWait, waited.elapsed());
-    conn
-}
-
-fn acquire(target: &DbTarget) -> Result<PooledConnection> {
+    let waited = Instant::now();
     let claimed = claim_idle(&mut lock_slots(), target);
     if let Some(conn) = claimed {
-        return Ok(conn);
+        let wait = waited.elapsed();
+        if crate::passes_key_check(&conn).is_ok() {
+            utils::latency::record(utils::latency::Probe::DbLockWait, wait);
+            return Ok(conn);
+        }
+        discard(conn);
     }
+    connect_slot(target)
+}
+
+fn discard(conn: PooledConnection) {
+    if let ConnectionLease::Pooled(guard) = &conn.0 {
+        evict_slot(ArcMutexGuard::mutex(guard));
+    }
+    drop(conn);
+}
+
+fn connect_slot(target: &DbTarget) -> Result<PooledConnection> {
     let conn = target.connect()?;
-    let identity = FileIdentity::of(target.path());
+    let identity = SlotIdentity::of(target);
     let mut slots = lock_slots();
     if !make_room(&mut slots) {
         drop(slots);
@@ -416,6 +468,49 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         drop(checkout(&DbTarget::Plain(dir.path().join("other.db"))).unwrap());
         assert_eq!(pooled_for(&target), 0);
+    }
+
+    fn pool_one_encrypted(dir: &Path) -> (DbTarget, PathBuf) {
+        let path = dir.join("keyed.db");
+        let target = DbTarget::Encrypted(path.clone());
+        drop(checkout(&target).unwrap());
+        assert_eq!(pooled_for(&target), 1);
+        (target, crate::db_key_path(&path))
+    }
+
+    #[test]
+    fn a_slot_whose_key_file_was_replaced_is_evicted_on_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let (target, key_path) = pool_one_encrypted(dir.path());
+        let key = std::fs::read(&key_path).unwrap();
+        let staged = dir.path().join("replacement");
+        std::fs::write(&staged, key).unwrap();
+        std::fs::rename(&staged, &key_path).unwrap();
+        drop(checkout(&DbTarget::Plain(dir.path().join("other.db"))).unwrap());
+        assert_eq!(pooled_for(&target), 0);
+    }
+
+    #[test]
+    fn a_slot_that_fails_its_key_check_is_evicted_and_reconnected() {
+        let dir = tempfile::tempdir().unwrap();
+        let (target, key_path) = pool_one_encrypted(dir.path());
+        let before = std::fs::metadata(&key_path).unwrap().modified().unwrap();
+        let new_key = "cd".repeat(32);
+        crate::connect_keyed(target.path(), &key_path, None)
+            .unwrap()
+            .execute_batch(&format!("PRAGMA rekey = \"x'{new_key}'\";"))
+            .unwrap();
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&key_path)
+            .unwrap();
+        std::io::Write::write_all(&mut &file, new_key.as_bytes()).unwrap();
+        file.set_modified(before).unwrap();
+        drop(file);
+        let conn = checkout(&target).unwrap();
+        crate::passes_key_check(&conn).unwrap();
+        drop(conn);
+        assert_eq!(pooled_for(&target), 1);
     }
 
     #[test]

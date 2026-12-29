@@ -114,11 +114,11 @@ pub fn restore_live(from: &Path) -> Result<()> {
 fn restore_from_staged(target: &DbTarget, staged: &Path, payload_key: &Path) -> Result<()> {
     match target {
         DbTarget::Encrypted(live) => restore_encrypted(live, staged, payload_key),
-        DbTarget::Plain(live) => copy_pages(
-            &Connection::open(staged)?,
-            &mut Connection::open(live)?,
-            BACKUP_BUSY_DEADLINE,
-        ),
+        DbTarget::Plain(live) => {
+            let mut dest = Connection::open(live)?;
+            dest.busy_timeout(crate::BUSY_TIMEOUT)?;
+            copy_pages(&Connection::open(staged)?, &mut dest, BACKUP_BUSY_DEADLINE)
+        }
     }
 }
 
@@ -131,11 +131,16 @@ fn restore_encrypted(live: &Path, staged: &Path, payload_key: &Path) -> Result<(
     };
     let source = crate::connect_keyed(staged, payload_key, None)?;
     if crate::read_key_file(&live_key)?.as_deref() != Some(restored_key.as_str()) {
-        dest.execute_batch(&format!("PRAGMA rekey = \"x'{restored_key}'\";"))
-            .context("rekey the live database to the restored key")?;
-        crate::replace_key(&live_key, &restored_key)?;
+        crate::stage_pending_key(&live_key, &restored_key)?;
+        rekey(&dest, &restored_key)?;
+        crate::promote_pending_key(&live_key)?;
     }
     copy_pages(&source, &mut dest, BACKUP_BUSY_DEADLINE)
+}
+
+fn rekey(conn: &Connection, key_hex: &str) -> Result<()> {
+    conn.execute_batch(&format!("PRAGMA rekey = \"x'{key_hex}'\";"))
+        .context("rekey the live database to the restored key")
 }
 
 #[cfg(test)]
@@ -216,6 +221,30 @@ mod tests {
             std::fs::read(&payload_key).expect("payload key")
         );
         assert_eq!(count_rows(&crate::open_default().expect("reopen")), 1);
+    }
+
+    #[test]
+    fn a_crash_between_rekey_and_key_promotion_recovers_with_the_pending_key() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let live = dir.path().join("orca.db");
+        let live_key = crate::db_key_path(&live);
+        let conn = crate::connect_keyed(&live, &live_key, None).expect("open");
+        conn.execute_batch(
+            "CREATE TABLE snap_kv (k TEXT PRIMARY KEY); INSERT INTO snap_kv VALUES ('a');",
+        )
+        .expect("seed");
+        let restored_key = "ab".repeat(32);
+        crate::stage_pending_key(&live_key, &restored_key).expect("stage");
+        rekey(&conn, &restored_key).expect("rekey");
+        drop(conn);
+
+        let reopened = crate::connect_keyed(&live, &live_key, None).expect("recover");
+        assert_eq!(count_rows(&reopened), 1);
+        assert_eq!(
+            crate::read_key_file(&live_key).expect("key"),
+            Some(restored_key)
+        );
+        assert!(!crate::pending_key_path(&live_key).exists());
     }
 
     #[test]

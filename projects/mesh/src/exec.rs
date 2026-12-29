@@ -870,29 +870,47 @@ pub async fn purge_insecure_ca_keys() {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CaPurgeCheck {
+    Retry,
+    Clean,
+    NeedsProof,
+}
+
 async fn purge_insecure_ca_keys_once() -> bool {
     let pki = pki_dir();
+    match check_ca_purge(&pki) {
+        CaPurgeCheck::Retry => true,
+        CaPurgeCheck::Clean => false,
+        CaPurgeCheck::NeedsProof => finish_ca_purge(&pki, another_ca_holder().await),
+    }
+}
+
+fn check_ca_purge(pki: &std::path::Path) -> CaPurgeCheck {
     let Ok(conn) = db::open_default() else {
-        return true;
+        return CaPurgeCheck::Retry;
     };
     let own_id = system::host_identity::machine_id();
-    if let Err(e) = crate::trust_registry::apply_own_revocation(&conn, &pki, own_id)
-        .and_then(|_| crate::trust_registry::ensure_self_registered(&conn, &pki, own_id))
+    if let Err(e) = crate::trust_registry::apply_own_revocation(&conn, pki, own_id)
+        .and_then(|_| crate::trust_registry::ensure_self_registered(&conn, pki, own_id))
     {
         tracing::warn!("[mesh] secure registry: {e:#}");
     }
-    if !crate::ca_keys_need_purge(&pki, &conn).unwrap_or(true) {
-        return false;
+    if crate::ca_keys_need_purge(pki, &conn).unwrap_or(true) {
+        CaPurgeCheck::NeedsProof
+    } else {
+        CaPurgeCheck::Clean
     }
-    drop(conn);
-    let proved = another_ca_holder().await;
+}
+
+fn finish_ca_purge(pki: &std::path::Path, proved: bool) -> bool {
     let Ok(conn) = db::open_default() else {
         return true;
     };
-    if let Err(e) = crate::purge_ca_keys_if_insecure(&pki, &conn, proved) {
+    if let Err(e) = crate::purge_ca_keys_if_insecure(pki, &conn, proved) {
         tracing::warn!("[mesh] insecure CA key purge failed: {e:#}");
     }
-    crate::ca_keys_need_purge(&pki, &conn).unwrap_or(true)
+    crate::ca_keys_need_purge(pki, &conn).unwrap_or(true)
 }
 
 pub(crate) const PROMOTION_GRANT_TTL_SECS: i64 = 600;

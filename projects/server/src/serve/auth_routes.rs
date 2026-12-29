@@ -492,31 +492,34 @@ async fn signup_with_invite(
     throttle: &InviteThrottle,
     (username, invite): (&str, &str),
 ) -> Response {
-    let mut conn = match db::open_default() {
-        Ok(c) => c,
-        Err(e) => return internal("auth.invite.redeem", e),
+    let redeemed = {
+        let mut conn = match db::open_default() {
+            Ok(c) => c,
+            Err(e) => return internal("auth.invite.redeem", e),
+        };
+        let key = client_key(&conn, &peer, headers);
+        let now_ms = utils::time::now_millis_since_epoch();
+        let redeemed = match auth::invites::redeem(&mut conn, invite, username, now_ms) {
+            Ok(r) => r,
+            Err(auth::invites::RedeemError::Invalid) => {
+                tracing::warn!(target: "audit", client = %key, "invite sign-up refused");
+                return invite_failure(throttle, &key)
+                    .unwrap_or_else(|| err(StatusCode::FORBIDDEN, INVITE_REFUSED));
+            }
+            Err(auth::invites::RedeemError::UsernameTaken) => {
+                return err(StatusCode::CONFLICT, "username already taken");
+            }
+            Err(auth::invites::RedeemError::InvalidUsername) => {
+                return err(
+                    StatusCode::BAD_REQUEST,
+                    "username may use only letters, digits, '.', '_' and '-'",
+                );
+            }
+            Err(auth::invites::RedeemError::Db(e)) => return internal("auth.invite.redeem", e),
+        };
+        drop(conn);
+        redeemed
     };
-    let key = client_key(&conn, &peer, headers);
-    let now_ms = utils::time::now_millis_since_epoch();
-    let redeemed = match auth::invites::redeem(&mut conn, invite, username, now_ms) {
-        Ok(r) => r,
-        Err(auth::invites::RedeemError::Invalid) => {
-            tracing::warn!(target: "audit", client = %key, "invite sign-up refused");
-            return invite_failure(throttle, &key)
-                .unwrap_or_else(|| err(StatusCode::FORBIDDEN, INVITE_REFUSED));
-        }
-        Err(auth::invites::RedeemError::UsernameTaken) => {
-            return err(StatusCode::CONFLICT, "username already taken");
-        }
-        Err(auth::invites::RedeemError::InvalidUsername) => {
-            return err(
-                StatusCode::BAD_REQUEST,
-                "username may use only letters, digits, '.', '_' and '-'",
-            );
-        }
-        Err(auth::invites::RedeemError::Db(e)) => return internal("auth.invite.redeem", e),
-    };
-    drop(conn);
     let identity =
         contract::identity_provision::provision(&contract::identity_provision::ProvisionRequest {
             user_id: redeemed.user.id.clone(),

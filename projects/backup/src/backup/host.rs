@@ -101,7 +101,10 @@ impl BackupProvider for HostBackupProvider {
         _instance: &'a str,
         _ctx: &'a ToolCtx,
     ) -> BoxFuture<'a, Result<()>> {
-        Box::pin(async move { do_restore(payload_dir) })
+        Box::pin(async move {
+            let payload_dir = payload_dir.to_path_buf();
+            super::tools::blocking(move || do_restore(&payload_dir)).await?
+        })
     }
 }
 

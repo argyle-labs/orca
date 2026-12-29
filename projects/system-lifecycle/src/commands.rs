@@ -1295,16 +1295,19 @@ async fn delegate_fetch_and_apply(
         .map(normalise_version);
     let target = build_target().to_owned();
 
-    let conn = db::open_default().context("open orca.db for peer enumeration")?;
-    let candidates: Vec<db::mesh::peerdb::PeerRow> = db::mesh::peerdb::list_peers(&conn)
-        .context("list paired peers")?
-        .into_iter()
-        .filter(|p| p.departed_at.is_none())
-        .collect();
+    let candidates: Vec<db::mesh::peerdb::PeerRow> = {
+        let conn = db::open_default().context("open orca.db for peer enumeration")?;
+        let candidates = db::mesh::peerdb::list_peers(&conn)
+            .context("list paired peers")?
+            .into_iter()
+            .filter(|p| p.departed_at.is_none())
+            .collect();
+        drop(conn);
+        candidates
+    };
     if candidates.is_empty() {
         anyhow::bail!(no_peer_message());
     }
-    drop(conn);
 
     ctx.service::<Arc<dyn RemoteExec>>()
         .context("no RemoteExec transport registered for delegate fetch")?;

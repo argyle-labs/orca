@@ -120,9 +120,12 @@ pub fn spawn(ctx: Arc<ToolCtx>) -> tokio::task::JoinHandle<()> {
 }
 
 async fn tick(ctx: &ToolCtx, daemon_start: Timestamp) -> Result<()> {
-    let conn = db::open_default().context("open db for scheduler tick")?;
-    let rows = db::config_store::list(&conn, Some("schedule"), None)?;
-    drop(conn);
+    let rows = {
+        let conn = db::open_default().context("open db for scheduler tick")?;
+        let rows = db::config_store::list(&conn, Some("schedule"), None)?;
+        drop(conn);
+        rows
+    };
 
     let now = time::now();
 

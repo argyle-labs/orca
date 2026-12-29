@@ -107,7 +107,7 @@ fn default_search_arg() -> String {
     "query".to_owned()
 }
 
-const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+pub(crate) const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn apply_tuning_pragmas(conn: &Connection) -> Result<()> {
     let durability = durability_pragmas(fast_test_mode());
@@ -221,7 +221,16 @@ pub(crate) fn connect_keyed(
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
+    let key_hex = load_or_create_key(key_path, legacy_key)?;
+    match connect_with_key(path, &key_hex) {
+        Err(rejected) if is_not_a_database(&rejected) => {
+            recover_with_pending_key(path, key_path, rejected)
+        }
+        connected => connected,
+    }
+}
 
+fn connect_with_key(path: &Path, key_hex: &str) -> Result<Connection> {
     let conn = Connection::open(path).context("failed to open database")?;
 
     conn.busy_timeout(BUSY_TIMEOUT)
@@ -229,14 +238,42 @@ pub(crate) fn connect_keyed(
 
     apply_cipher_pragmas(&conn)?;
 
-    let key_hex = load_or_create_key(key_path, legacy_key)?;
     conn.execute_batch(&format!("PRAGMA key = \"x'{key_hex}'\";"))
         .context("failed to apply SQLCipher key")?;
 
-    if let Err(e) = conn.execute_batch("PRAGMA user_version;") {
-        return Err(classify_key_check_error(e));
-    }
+    passes_key_check(&conn).map_err(classify_key_check_error)?;
 
+    Ok(conn)
+}
+
+pub(crate) fn passes_key_check(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch("PRAGMA user_version;")
+}
+
+pub(crate) fn is_not_a_database(e: &anyhow::Error) -> bool {
+    e.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<rusqlite::Error>(),
+            Some(rusqlite::Error::SqliteFailure(err, _))
+                if err.code == rusqlite::ErrorCode::NotADatabase
+        )
+    })
+}
+
+fn recover_with_pending_key(
+    path: &Path,
+    key_path: &Path,
+    rejected: anyhow::Error,
+) -> Result<Connection> {
+    let Some(pending_hex) = read_key_file(&pending_key_path(key_path))? else {
+        return Err(rejected);
+    };
+    let conn = connect_with_key(path, &pending_hex).map_err(|_| rejected)?;
+    promote_pending_key(key_path)?;
+    tracing::info!(
+        "promoted the pending db key to {} after an interrupted rekey",
+        key_path.display()
+    );
     Ok(conn)
 }
 
@@ -915,10 +952,37 @@ fn write_private(path: &Path, contents: &str) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn replace_key(key_path: &Path, hex: &str) -> Result<()> {
-    let staged = key_path.with_file_name(format!("{DB_KEY_FILE}.{}.tmp", utils::id::new()));
-    write_private(&staged, hex)?;
-    std::fs::rename(&staged, key_path).context("failed to replace .db_key")
+pub(crate) fn pending_key_path(key_path: &Path) -> std::path::PathBuf {
+    key_path.with_file_name(format!("{DB_KEY_FILE}.pending"))
+}
+
+fn sync_parent_dir(path: &Path) -> Result<()> {
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::File::open(dir)
+        .and_then(|d| d.sync_all())
+        .with_context(|| format!("failed to sync {}", dir.display()))
+}
+
+pub(crate) fn stage_pending_key(key_path: &Path, hex: &str) -> Result<()> {
+    let pending = pending_key_path(key_path);
+    match std::fs::remove_file(&pending) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(e).context("failed to clear a stale pending .db_key");
+        }
+        _ => {}
+    }
+    write_private(&pending, hex)?;
+    sync_parent_dir(&pending)
+}
+
+pub(crate) fn promote_pending_key(key_path: &Path) -> Result<()> {
+    match std::fs::rename(pending_key_path(key_path), key_path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(e).context("failed to promote the pending .db_key");
+        }
+        _ => {}
+    }
+    sync_parent_dir(key_path)
 }
 
 pub(crate) fn read_key_file(key_path: &Path) -> Result<Option<String>> {

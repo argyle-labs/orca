@@ -256,6 +256,20 @@ async fn plugin_update(
     args: PluginUpdateArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<PluginUpdateOutput> {
+    let mut out = apply_enabled_and_creds(&args)?;
+    if args.cred_sync {
+        db::plugin_creds::sync(&args.id).await?;
+        out.applied.push("cred-sync".to_owned());
+    }
+    apply_data(&args, &mut out)?;
+
+    if out.applied.is_empty() {
+        anyhow::bail!("no plugin.update operation specified");
+    }
+    Ok(out)
+}
+
+fn apply_enabled_and_creds(args: &PluginUpdateArgs) -> anyhow::Result<PluginUpdateOutput> {
     let conn = db::open_default()?;
     if !plugin_exists(&conn, &args.id)? {
         anyhow::bail!(
@@ -288,12 +302,11 @@ async fn plugin_update(
         }
         (None, None) => {}
     }
-
     drop(conn);
-    if args.cred_sync {
-        db::plugin_creds::sync(&args.id).await?;
-        out.applied.push("cred-sync".to_owned());
-    }
+    Ok(out)
+}
+
+fn apply_data(args: &PluginUpdateArgs, out: &mut PluginUpdateOutput) -> anyhow::Result<()> {
     let conn = db::open_default()?;
 
     match (args.data_key.as_deref(), args.data_value.clone()) {
@@ -308,11 +321,7 @@ async fn plugin_update(
         (None, None) => {}
     }
     drop(conn);
-
-    if out.applied.is_empty() {
-        anyhow::bail!("no plugin.update operation specified");
-    }
-    Ok(out)
+    Ok(())
 }
 
 #[derive::orca_struct(args, no_clone, no_default)]
