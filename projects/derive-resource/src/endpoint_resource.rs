@@ -861,9 +861,9 @@ impl<'a> Generator<'a> {
         let set = quote! {
             let v = v.to_string();
             if !v.is_empty() {
-                #crate_path::secrets::set(
+                #crate_path::secrets::store(
                     #crate_path::secrets::scoped_name(PROVIDER, &ep.name, #ns)?.as_str(),
-                    &v,
+                    &#crate_path::secrets::CredentialSlot::from_input(&v),
                     ::std::option::Option::None,
                 )?;
             }

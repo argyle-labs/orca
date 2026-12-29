@@ -161,6 +161,58 @@ mod secretprov {
             });
         }
 
+        struct FakeVault;
+
+        #[async_trait::async_trait]
+        impl contract::secrets_backend::SecretsBackend for FakeVault {
+            fn name(&self) -> &'static str {
+                "e2e-vault"
+            }
+            async fn resolve(&self, ref_path: &str) -> anyhow::Result<String> {
+                anyhow::ensure!(ref_path == "op://orca/x/y", "unknown ref {ref_path}");
+                Ok("resolved-from-vault".to_owned())
+            }
+            async fn schemes(&self) -> Vec<String> {
+                vec!["op".to_owned()]
+            }
+            async fn ref_scope(&self, ref_path: &str) -> anyhow::Result<Vec<String>> {
+                Ok(ref_path.split('/').skip(2).map(str::to_owned).collect())
+            }
+        }
+
+        #[test]
+        fn a_reference_is_bound_and_resolves_without_storing_a_value() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = dir.path().join("secretprov-ref.db");
+            db::with_thread_db_path(&path, || {
+                drop(db::open_default().expect("open temp db"));
+                contract::secrets_backend::register_provider(std::sync::Arc::new(FakeVault))
+                    .expect("register");
+                let out = rt()
+                    .block_on(secretprov_create(
+                        create_args("qb2", Some("op://orca/x/y")),
+                        &ctx(),
+                    ))
+                    .expect("create");
+                assert!(out.endpoint.has_password);
+                let conn = db::open_default().expect("open");
+                let row = ::secrets::get(&conn, "secretprov.qb2.password")
+                    .expect("row")
+                    .expect("some");
+                assert_eq!(row.backend, "e2e-vault");
+                assert_eq!(row.ref_path, "op://orca/x/y");
+                assert!(
+                    ::secrets::read_inline_value(&conn, "secretprov.qb2.password")
+                        .expect("inline")
+                        .is_none()
+                );
+                let resolved =
+                    secrets::resolve_scoped("secretprov", "qb2", "password").expect("resolve");
+                assert_eq!(resolved.expose_secret(), "resolved-from-vault");
+                assert!(contract::secrets_backend::deregister_provider("e2e-vault"));
+            });
+        }
+
         fn create_keeps_the_password_out_of_config(
             rt: &tokio::runtime::Runtime,
             ctx: &contract::ToolCtx,
