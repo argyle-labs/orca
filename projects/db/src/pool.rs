@@ -152,10 +152,12 @@ impl Pooled {
     where
         F: FnOnce(&Connection) -> Result<R>,
     {
+        let waited = std::time::Instant::now();
         let guard = self
             .writer
             .lock()
             .map_err(|e| anyhow::anyhow!("db writer poisoned: {e}"))?;
+        utils::latency::record(utils::latency::Probe::DbLockWait, waited.elapsed());
         f(&guard)
     }
 
@@ -163,10 +165,12 @@ impl Pooled {
     where
         F: FnOnce(&Transaction<'_>) -> Result<R>,
     {
+        let waited = std::time::Instant::now();
         let mut guard = self
             .writer
             .lock()
             .map_err(|e| anyhow::anyhow!("db writer poisoned: {e}"))?;
+        utils::latency::record(utils::latency::Probe::DbLockWait, waited.elapsed());
         let tx = guard.transaction()?;
         let r = f(&tx)?;
         tx.commit()?;

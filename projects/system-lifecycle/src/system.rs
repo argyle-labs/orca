@@ -184,6 +184,10 @@ pub struct HealthReport {
     )]
     pub disk: Option<DiskHealth>,
     #[orca(
+        description = "Request latency, database lock wait, and plugin restarts measured by this daemon. `None` from systems that do not measure it."
+    )]
+    pub latency: Option<crate::daemon_latency::DaemonLatency>,
+    #[orca(
         default,
         skip_if = "Vec::is_empty",
         description = "What on this system needs attention, and the fixes."
@@ -578,6 +582,8 @@ fn collect_health(ctx: &contract::ToolCtx) -> anyhow::Result<HealthReport> {
     let disk = probe_orca_disk(&ctx.config.app_dir);
     let mut remedies = crate::maintenance::low_disk_remedies();
     remedies.extend(scanned_id_remedies());
+    let (latency, slow) = crate::daemon_latency::current();
+    remedies.extend(slow);
     Ok(HealthReport {
         healthy: daemon.running,
         version: utils::build_info::version().into(),
@@ -587,6 +593,7 @@ fn collect_health(ctx: &contract::ToolCtx) -> anyhow::Result<HealthReport> {
         checked_at_ms: utils::time::now_millis_since_epoch(),
         remedies,
         disk,
+        latency: Some(latency),
     })
 }
 
@@ -1173,6 +1180,7 @@ mod tests {
             daemon: DaemonRuntimeStatus::default(),
             checked_at_ms: 0,
             disk: None,
+            latency: None,
             remedies: vec![kick],
         };
         assert!(peer_health(report, &id).remedies[0].actions.is_empty());
@@ -1202,6 +1210,7 @@ mod tests {
             daemon: DaemonRuntimeStatus::default(),
             checked_at_ms: 0,
             disk: None,
+            latency: None,
             remedies: id_remedies(&[id_row(
                 "mesh_peers",
                 "f47ac10b-58cc-4372-a567-0e02b2c3d479",
@@ -1243,6 +1252,7 @@ mod tests {
             daemon: DaemonRuntimeStatus::default(),
             checked_at_ms: 0,
             disk: None,
+            latency: None,
             remedies: Vec::new(),
         };
         report.remedies.push(

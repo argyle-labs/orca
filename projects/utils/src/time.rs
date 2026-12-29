@@ -7,9 +7,11 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 mod backoff;
 #[cfg(feature = "reactor")]
 mod poll;
+mod throttle;
 pub use backoff::{Backoff, BackoffMap};
 #[cfg(feature = "reactor")]
 pub use poll::{Deadline, Polled, Probe, poll_until};
+pub use throttle::{RepeatThrottle, SharedRepeatThrottle};
 
 #[must_use]
 pub fn now_secs_since_epoch() -> i64 {

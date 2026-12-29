@@ -1117,21 +1117,39 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path, env: &contract::config::O
     }
     drop(db::replicate_engine::spawn());
 
-    db::reachability::set_on_peer_reachable(|peer_id| {
-        let peer = peer_id.to_owned();
-        tokio::spawn(async move {
-            info!("[reachability] {peer} back — forcing catch-up sync");
-            if let Err(e) = db::replicate_engine::sync_now(Some(&peer)).await {
-                tracing::warn!("[reachability] catch-up replicate sync for {peer} failed: {e:#}");
-            }
-            if let Err(e) = mesh::roster_sync::resync().await {
-                tracing::warn!("[reachability] catch-up roster resync failed: {e:#}");
-            }
-        });
-    });
+    arm_peer_catch_up();
 
     drop(system::host_identity::spawn_refresh_task());
     info!("[host-addressing] refresh task armed (5m)");
+}
+
+fn arm_peer_catch_up() {
+    db::reachability::set_on_peer_reachable(|peer_id| {
+        let peer = peer_id.to_owned();
+        db::sync_guard::succeeded(db::sync_guard::Stream::Roster, &peer);
+        if !db::sync_guard::admit_catch_up(&peer) {
+            tracing::debug!(
+                "[reachability] {peer} back — catch-up already ran this window or is backing off"
+            );
+            return;
+        }
+        tokio::spawn(async move {
+            info!("[reachability] {peer} back — catch-up sync");
+            let failure = match db::replicate_engine::sync_now(Some(&peer)).await {
+                Ok(reports) => {
+                    let errors: Vec<String> = reports.into_iter().filter_map(|r| r.error).collect();
+                    (!errors.is_empty()).then(|| errors.join("; "))
+                }
+                Err(e) => Some(format!("{e:#}")),
+            };
+            match failure {
+                Some(error) => {
+                    db::sync_guard::failed(db::sync_guard::Stream::CatchUp, &peer, &error);
+                }
+                None => db::sync_guard::succeeded(db::sync_guard::Stream::CatchUp, &peer),
+            }
+        });
+    });
 }
 
 fn spawn_scheduler_runtime() {

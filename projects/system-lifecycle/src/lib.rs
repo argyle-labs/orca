@@ -5,6 +5,7 @@ mod console;
 pub mod cron;
 pub mod csp;
 pub mod daemon;
+pub mod daemon_latency;
 pub mod dev;
 pub mod diagnostic;
 pub mod fleet_update;

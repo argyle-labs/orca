@@ -10,6 +10,13 @@ use system::periodic;
 const TICK_INTERVAL: Duration = Duration::from_mins(1);
 
 pub fn spawn() -> tokio::task::JoinHandle<()> {
+    match db::pool::with_pooled_or_open(|conn| {
+        pdb::repair_undialable_peer_ports(conn, db::ports::mesh_port())
+    }) {
+        Ok(0) => {}
+        Ok(n) => info!("[roster-sync] repaired {n} peer row(s) holding an undialable port"),
+        Err(e) => warn!("[roster-sync] peer port repair failed: {e:#}"),
+    }
     periodic::spawn(
         periodic::PeriodicSpec {
             name: "mesh.roster_sync.run",
@@ -54,8 +61,16 @@ pub async fn resync() -> Result<()> {
             );
             continue;
         }
+        if !db::sync_guard::ready(db::sync_guard::Stream::Roster, &src.peer_id) {
+            tracing::debug!(
+                "[roster-sync] {} suppressed by sync backoff",
+                src.peer_hostname
+            );
+            continue;
+        }
         match fetch_roster_multi(&src.peer_id, &targets).await {
             Ok(mut out) => {
+                db::sync_guard::succeeded(db::sync_guard::Stream::Roster, &src.peer_id);
                 record_plugin_tools(&src.peer_id, &mut out);
                 if db::reachability::record_probe(&src.peer_id, true, Instant::now())
                     .became_reachable
@@ -78,20 +93,9 @@ pub async fn resync() -> Result<()> {
             }
             Err(e) => {
                 dispatch::peer_tools::forget(&src.peer_id);
-                let _outcome = db::reachability::record_probe(&src.peer_id, false, Instant::now());
-                let fails = db::reachability::reachability(&src.peer_id)
-                    .map_or(1, |s| s.consecutive_failures);
-                if fails <= 1 {
-                    warn!(
-                        "[roster-sync] fetch from {} failed: {e:#} — backing off",
-                        src.peer_hostname
-                    );
-                } else {
-                    tracing::debug!(
-                        "[roster-sync] {} still failing — {fails} consecutive failures",
-                        src.peer_hostname
-                    );
-                }
+                let error = format!("{e:#}");
+                let _verdict =
+                    db::sync_guard::failed(db::sync_guard::Stream::Roster, &src.peer_id, &error);
             }
         }
         notify_stale_routes(&own_peer_id, &src).await;
@@ -248,7 +252,7 @@ fn ingest_roster(own_peer_id: &str, source_label: &str, list: Vec<MeshPeerDto>) 
                     peer_id: &entry.peer_id,
                     hostname: &entry.hostname,
                     addr: &addr,
-                    port: entry.port,
+                    port: pdb::dialable_port(entry.port, db::ports::mesh_port()),
                 },
                 entry.pubkey_fp.as_deref(),
                 &ca_cert_pem,
@@ -591,6 +595,28 @@ mod tests {
             FAKE_CA_PEM,
         )
         .unwrap();
+    }
+
+    #[serial_test::serial(env)]
+    #[test]
+    fn ingest_never_records_a_relayed_source_port() {
+        let home = tempfile::tempdir().unwrap();
+        with_prepared_home(home.path(), |rt| {
+            let db_file = tempfile::NamedTempFile::new().unwrap();
+            rt.block_on(db::with_db_path(db_file.path().to_path_buf(), async {
+                let mut e = uuid_entry(UUID_A, "alpha");
+                e.port = 55156;
+                ingest_roster("me", "src", vec![e]).unwrap();
+
+                let conn = db::open_default().unwrap();
+                let peer = pdb::list_peers(&conn)
+                    .unwrap()
+                    .into_iter()
+                    .find(|p| p.peer_id == UUID_A)
+                    .unwrap();
+                assert_eq!(peer.peer_port, db::ports::mesh_port());
+            }));
+        });
     }
 
     #[serial_test::serial(env)]
