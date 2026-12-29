@@ -1,6 +1,5 @@
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
@@ -241,36 +240,7 @@ where
     }
 }
 
-#[derive(Default, Debug)]
-pub struct SingleFlight {
-    busy: AtomicBool,
-}
-
-#[derive(Debug)]
-pub struct FlightGuard<'a>(&'a AtomicBool);
-
-impl Drop for FlightGuard<'_> {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
-    }
-}
-
-impl SingleFlight {
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn try_enter(&self) -> Option<FlightGuard<'_>> {
-        match self
-            .busy
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        {
-            Ok(_) => Some(FlightGuard(&self.busy)),
-            Err(_) => None,
-        }
-    }
-}
+pub use utils::single_flight::{FlightGuard, SingleFlight};
 
 #[derive(Debug)]
 pub struct PollDriver {
@@ -280,7 +250,7 @@ pub struct PollDriver {
 
 impl PollDriver {
     #[must_use]
-    pub fn new(interval: Duration) -> Self {
+    pub const fn new(interval: Duration) -> Self {
         Self {
             interval,
             flight: SingleFlight::new(),
@@ -511,6 +481,7 @@ pub mod diag {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[test]
     fn reconcile_adds_replaces_and_drops_absent() {
@@ -555,16 +526,6 @@ mod tests {
                 .expect("backdate entry");
         }
         assert_eq!(inv.len(), 0, "expired entry pruned on read");
-    }
-
-    #[test]
-    fn single_flight_rejects_concurrent_entry() {
-        let sf = SingleFlight::new();
-        let g1 = sf.try_enter();
-        assert!(g1.is_some(), "first entry admitted");
-        assert!(sf.try_enter().is_none(), "second concurrent entry rejected");
-        drop(g1);
-        assert!(sf.try_enter().is_some(), "entry available after release");
     }
 
     #[tokio::test]

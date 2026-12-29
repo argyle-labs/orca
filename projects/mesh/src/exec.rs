@@ -1111,24 +1111,23 @@ pub fn local_peer_id() -> String {
 
 pub async fn list_raw() -> Result<Vec<MeshPeerDto>> {
     let own_for_blocking = local_peer_id();
-    let (mut members, saw_self) =
-        tokio::task::spawn_blocking(move || -> Result<(Vec<MeshPeerDto>, bool)> {
-            let peers = db::pool::Db::process().read(db::mesh::list_peer_summaries)?;
-            let mut saw_self = false;
-            let members = peers
-                .into_iter()
-                .map(|p| {
-                    let mut dto: MeshPeerDto = p.into();
-                    if dto.peer_id == own_for_blocking {
-                        dto.local = true;
-                        saw_self = true;
-                    }
-                    dto
-                })
-                .collect::<Vec<_>>();
-            Ok((members, saw_self))
-        })
-        .await??;
+    let (mut members, saw_self) = read_db(move |conn| -> Result<(Vec<MeshPeerDto>, bool)> {
+        let peers = db::mesh::list_peer_summaries(conn)?;
+        let mut saw_self = false;
+        let members = peers
+            .into_iter()
+            .map(|p| {
+                let mut dto: MeshPeerDto = p.into();
+                if dto.peer_id == own_for_blocking {
+                    dto.local = true;
+                    saw_self = true;
+                }
+                dto
+            })
+            .collect::<Vec<_>>();
+        Ok((members, saw_self))
+    })
+    .await?;
     if !saw_self {
         members.insert(0, local_peer_row());
     }
@@ -1146,14 +1145,75 @@ pub struct ListedRoster {
 static LISTED: std::sync::RwLock<Option<std::sync::Arc<ListedRoster>>> =
     std::sync::RwLock::new(None);
 
-fn listed_roster() -> Option<std::sync::Arc<ListedRoster>> {
-    let written = db::mesh::roster_generation();
+const FIRST_FILL_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+
+static LISTED_REFRESH: utils::single_flight::SingleFlight =
+    utils::single_flight::SingleFlight::new();
+
+static FIRST_FILL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+static INLINE_ROSTER_FILLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct RefreshBackoff {
+    backoff: utils::time::Backoff,
+    retry_at: Option<Instant>,
+}
+
+const LISTED_REFRESH_BACKOFF: utils::time::Backoff = utils::time::Backoff::new(
+    std::time::Duration::from_secs(1),
+    std::time::Duration::from_secs(30),
+);
+
+static LISTED_BACKOFF: std::sync::Mutex<RefreshBackoff> = std::sync::Mutex::new(RefreshBackoff {
+    backoff: LISTED_REFRESH_BACKOFF,
+    retry_at: None,
+});
+
+fn listed_backoff() -> std::sync::MutexGuard<'static, RefreshBackoff> {
+    LISTED_BACKOFF
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl RefreshBackoff {
+    fn waiting(&self) -> bool {
+        self.retry_at.is_some_and(|at| Instant::now() < at)
+    }
+
+    fn record(&mut self, refreshed: bool) {
+        if refreshed {
+            self.backoff.reset();
+            self.retry_at = None;
+        } else {
+            self.retry_at = Some(Instant::now() + self.backoff.fail());
+        }
+    }
+}
+
+async fn read_db<R, F>(read: F) -> Result<R>
+where
+    R: Send + 'static,
+    F: FnOnce(&rusqlite::Connection) -> Result<R> + Send + 'static,
+{
+    let scoped_path = db::db_path_override_snapshot();
+    tokio::task::spawn_blocking(move || match scoped_path {
+        Some(path) => db::with_thread_db_path(&path, || db::pool::Db::process().read(read)),
+        None => db::pool::Db::process().read(read),
+    })
+    .await?
+}
+
+fn published_roster() -> Option<std::sync::Arc<ListedRoster>> {
     LISTED
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_ref()
-        .filter(|roster| roster.generation == written)
-        .cloned()
+        .clone()
+}
+
+impl ListedRoster {
+    fn is_stale(&self) -> bool {
+        self.generation != db::mesh::roster_generation()
+    }
 }
 
 fn publish_listed_roster(roster: ListedRoster) -> std::sync::Arc<ListedRoster> {
@@ -1167,8 +1227,8 @@ fn publish_listed_roster(roster: ListedRoster) -> std::sync::Arc<ListedRoster> {
 pub async fn refresh_listed_roster() -> Result<std::sync::Arc<ListedRoster>> {
     let generation = db::mesh::roster_generation();
     let rows = list_raw().await?;
-    let legacy = db::pool::Db::process()
-        .read(|conn| Ok(!crate::trust_registry::require_bound(conn, &pki_dir())))?;
+    let pki = pki_dir();
+    let legacy = read_db(move |conn| Ok(!crate::trust_registry::require_bound(conn, &pki))).await?;
     Ok(publish_listed_roster(ListedRoster {
         generation,
         at_unix: utils::time::now().unix_seconds(),
@@ -1177,10 +1237,51 @@ pub async fn refresh_listed_roster() -> Result<std::sync::Arc<ListedRoster>> {
     }))
 }
 
+fn revalidate_listed_roster() -> bool {
+    if listed_backoff().waiting() {
+        return false;
+    }
+    let Some(in_flight) = LISTED_REFRESH.try_enter() else {
+        return false;
+    };
+    let refresh = async move {
+        let _in_flight = in_flight;
+        let refreshed = refresh_listed_roster().await;
+        if let Err(e) = &refreshed {
+            tracing::debug!(error = %format!("{e:#}"), "listed roster refresh failed; serving the last published roster");
+        }
+        listed_backoff().record(refreshed.is_ok());
+    };
+    match db::db_path_override_snapshot() {
+        Some(path) => drop(tokio::spawn(db::with_db_path(path, refresh))),
+        None => drop(tokio::spawn(refresh)),
+    }
+    true
+}
+
+async fn first_listed_roster() -> Result<std::sync::Arc<ListedRoster>> {
+    let fill = async {
+        let _filling = FIRST_FILL.lock().await;
+        if let Some(roster) = published_roster() {
+            return Ok(roster);
+        }
+        INLINE_ROSTER_FILLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        refresh_listed_roster().await
+    };
+    tokio::time::timeout(FIRST_FILL_BUDGET, fill)
+        .await
+        .map_err(|_| anyhow::anyhow!("the mesh roster did not load within {FIRST_FILL_BUDGET:?}"))?
+}
+
 pub async fn list_lite() -> Result<ListedRoster> {
-    let cached = match listed_roster() {
-        Some(roster) => roster,
-        None => refresh_listed_roster().await?,
+    let cached = match published_roster() {
+        Some(roster) => {
+            if roster.is_stale() {
+                revalidate_listed_roster();
+            }
+            roster
+        }
+        None => first_listed_roster().await?,
     };
     let mut roster = ListedRoster::clone(&cached);
     for p in &mut roster.rows {
@@ -2713,8 +2814,222 @@ mod tests {
             legacy: false,
             rows: Vec::new(),
         });
-        assert!(listed_roster().is_some());
+        assert!(!published_roster().unwrap().is_stale());
         db::mesh::roster_written();
-        assert!(listed_roster().is_none());
+        assert!(published_roster().unwrap().is_stale());
+    }
+
+    fn peer_id(n: usize) -> String {
+        format!("019f0000-0000-7000-8000-{n:012}")
+    }
+
+    fn store_peer(conn: &rusqlite::Connection, n: usize) {
+        let id = peer_id(n);
+        let hostname = format!("host-{n}");
+        pdb::upsert_peer(
+            conn,
+            pdb::PeerEndpoint {
+                peer_id: &id,
+                hostname: &hostname,
+                addr: "10.0.0.1",
+                port: 12002,
+            },
+            None,
+            "",
+        )
+        .unwrap();
+    }
+
+    async fn settle_listed_refresh() {
+        let settled = async {
+            while LISTED_REFRESH.in_flight() {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), settled)
+            .await
+            .expect("the listed roster refresh did not settle within 5s");
+    }
+
+    fn lists_host(roster: &ListedRoster, n: usize) -> bool {
+        let id = peer_id(n);
+        roster.rows.iter().any(|p| p.peer_id == id)
+    }
+
+    fn race_revalidations(racers: usize) -> usize {
+        let runtime = tokio::runtime::Handle::current();
+        let barrier = std::sync::Barrier::new(racers);
+        std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(racers);
+            for _ in 0..racers {
+                handles.push(scope.spawn(|| {
+                    let _entered = runtime.enter();
+                    barrier.wait();
+                    revalidate_listed_roster()
+                }));
+            }
+            handles
+                .into_iter()
+                .map(|racer| racer.join().is_ok_and(|won| won))
+                .filter(|won| *won)
+                .count()
+        })
+    }
+
+    fn spawn_roster_writer(
+        path: std::path::PathBuf,
+        writing: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        peers: usize,
+    ) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            db::with_thread_db_path(&path, || {
+                let conn = db::open_default().unwrap();
+                let mut n = 0;
+                while writing.load(std::sync::atomic::Ordering::Acquire) {
+                    store_peer(&conn, n % peers);
+                    n += 1;
+                }
+            });
+        })
+    }
+
+    #[tokio::test]
+    async fn a_stale_roster_answers_immediately_and_schedules_exactly_one_refresh() {
+        ensure_host_identity();
+        let tmp = tmp_db();
+        db::with_db_path(tmp.path().to_path_buf(), async move {
+            publish_listed_roster(ListedRoster {
+                generation: db::mesh::roster_generation(),
+                at_unix: 42,
+                legacy: false,
+                rows: vec![roster_row(0)],
+            });
+            db::mesh::roster_written();
+
+            for _ in 0..16 {
+                let roster = list_lite().await.unwrap();
+                assert_eq!(roster.at_unix, 42);
+                assert_eq!(roster.rows.len(), 1);
+            }
+            assert!(LISTED_REFRESH.in_flight());
+            assert!(!revalidate_listed_roster());
+
+            settle_listed_refresh().await;
+            assert!(!published_roster().unwrap().is_stale());
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn the_listed_roster_converges_after_a_roster_write() {
+        ensure_host_identity();
+        let tmp = tmp_db();
+        db::with_db_path(tmp.path().to_path_buf(), async move {
+            let before = list_lite().await.unwrap();
+            assert!(!lists_host(&before, 7));
+
+            store_peer(&db::open_default().unwrap(), 7);
+            let stale = list_lite().await.unwrap();
+            assert!(!lists_host(&stale, 7));
+
+            settle_listed_refresh().await;
+            assert!(lists_host(&list_lite().await.unwrap(), 7));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn concurrent_revalidations_start_a_single_refresh() {
+        ensure_host_identity();
+        let tmp = tmp_db();
+        db::with_db_path(tmp.path().to_path_buf(), async move {
+            let started = race_revalidations(32);
+            assert_eq!(started, 1);
+            settle_listed_refresh().await;
+            assert!(revalidate_listed_roster());
+            settle_listed_refresh().await;
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn the_listed_roster_stays_fast_while_the_roster_is_written() {
+        const PEERS: usize = 50;
+        const CALLS: usize = 400;
+        ensure_host_identity();
+        let tmp = tmp_db();
+        let path = tmp.path().to_path_buf();
+        db::with_db_path(path.clone(), async move {
+            let conn = db::open_default().unwrap();
+            for n in 0..PEERS {
+                store_peer(&conn, n);
+            }
+            drop(conn);
+            list_lite().await.unwrap();
+            let fills = INLINE_ROSTER_FILLS.load(std::sync::atomic::Ordering::Relaxed);
+
+            let writing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let writer = spawn_roster_writer(path, std::sync::Arc::clone(&writing), PEERS);
+
+            let mut samples = Vec::with_capacity(CALLS);
+            for _ in 0..CALLS {
+                let started = Instant::now();
+                let roster = list_lite().await.unwrap();
+                samples.push(started.elapsed());
+                assert!(roster.rows.len() >= PEERS);
+                tokio::task::yield_now().await;
+            }
+            writing.store(false, std::sync::atomic::Ordering::Release);
+            writer.join().unwrap();
+            settle_listed_refresh().await;
+
+            samples.sort();
+            let p95 = samples[CALLS * 95 / 100];
+            println!("system.list p95 = {p95:?}");
+            assert_eq!(
+                INLINE_ROSTER_FILLS.load(std::sync::atomic::Ordering::Relaxed),
+                fills
+            );
+            assert!(p95 < std::time::Duration::from_millis(25), "p95 {p95:?}");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn concurrent_cold_callers_share_one_roster_fill() {
+        ensure_host_identity();
+        let tmp = tmp_db();
+        db::with_db_path(tmp.path().to_path_buf(), async move {
+            let callers = (0..8).map(|_| list_lite());
+            for roster in futures::future::join_all(callers).await {
+                roster.unwrap();
+            }
+            assert_eq!(
+                INLINE_ROSTER_FILLS.load(std::sync::atomic::Ordering::Relaxed),
+                1
+            );
+        })
+        .await;
+    }
+
+    #[test]
+    fn a_failed_refresh_backs_off_doubling_to_thirty_seconds() {
+        let mut state = RefreshBackoff {
+            backoff: LISTED_REFRESH_BACKOFF,
+            retry_at: None,
+        };
+        assert!(!state.waiting());
+        let delays: Vec<std::time::Duration> = (0..7)
+            .map(|_| {
+                let before = Instant::now();
+                state.record(false);
+                state.retry_at.unwrap() - before
+            })
+            .collect();
+        assert!(state.waiting());
+        let secs: Vec<u64> = delays.iter().map(std::time::Duration::as_secs).collect();
+        assert_eq!(secs, [1, 2, 4, 8, 16, 30, 30]);
+        state.record(true);
+        assert!(!state.waiting());
     }
 }
