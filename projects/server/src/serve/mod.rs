@@ -1033,9 +1033,10 @@ fn applied_fleet_document(env: &contract::config::OrcaEnv) -> Option<String> {
 
 fn spawn_ctx_watchers() {
     rollout::watch::spawn(crate::mcp::build_tool_ctx);
-    drop(views::quick::spawn_refresher(Arc::new(|| {
-        Ok(crate::mcp::build_tool_ctx(db::startup::shared_config()?))
-    })));
+    let make_ctx: views::quick::QuickCtxFactory =
+        Arc::new(|| Ok(crate::mcp::build_tool_ctx(db::startup::shared_config()?)));
+    drop(views::quick::spawn_refresher(Arc::clone(&make_ctx)));
+    drop(views::plugin_updates::spawn_checker(make_ctx));
 }
 
 fn spawn_discovery_refresher(
