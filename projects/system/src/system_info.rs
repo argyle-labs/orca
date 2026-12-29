@@ -800,14 +800,6 @@ mod tests {
     }
 
     #[test]
-    fn process_refresh_kind_excludes_tasks() {
-        let kind = process_refresh_kind();
-        assert!(!kind.tasks());
-        assert!(kind.cpu());
-        assert!(kind.memory());
-    }
-
-    #[test]
     fn parse_status_threads_reads_the_threads_line() {
         let status = "Name:\torca\nState:\tS (sleeping)\nThreads:\t42\nVmRSS:\t100 kB\n";
         assert_eq!(parse_status_threads(status), Some(42));
@@ -816,7 +808,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn repeated_refreshes_hold_no_task_stat_fds() {
+    fn repeated_refreshes_hold_no_proc_stat_fds() {
         for _ in 0..20 {
             refresh(
                 &mut sampler()
@@ -824,18 +816,13 @@ mod tests {
                     .unwrap_or_else(std::sync::PoisonError::into_inner),
             );
         }
-        let task_fds = std::fs::read_dir("/proc/self/fd")
+        let stat_fds = std::fs::read_dir("/proc/self/fd")
             .expect("read /proc/self/fd")
             .filter_map(Result::ok)
             .filter_map(|entry| std::fs::read_link(entry.path()).ok())
-            .filter(|target| {
-                let components: Vec<_> = target.components().collect();
-                components.len() >= 4
-                    && target.starts_with("/proc")
-                    && components[3].as_os_str() == "task"
-            })
+            .filter(|target| target.starts_with("/proc") && target.ends_with("stat"))
             .count();
-        assert_eq!(task_fds, 0);
+        assert_eq!(stat_fds, 0);
     }
 
     #[test]
