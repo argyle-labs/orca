@@ -440,6 +440,7 @@ mod ops {
     pub async fn list_db_specs() -> Result<Vec<DbSpecRow>> {
         let conn = crate::open_default()?;
         let rows = openapi_specs::list(&conn)?;
+        drop(conn);
         Ok(rows
             .into_iter()
             .map(|r| DbSpecRow {
@@ -500,6 +501,7 @@ mod ops {
         let conn = crate::open_default()?;
         let row =
             openapi_specs::get(&conn, name)?.ok_or_else(|| anyhow!("no spec named '{name}'"))?;
+        drop(conn);
         let url = row
             .url
             .clone()
@@ -515,7 +517,7 @@ mod ops {
             cached_at: Some(cached_at.clone()),
             enabled: row.enabled,
         };
-        openapi_specs::upsert(&conn, &updated)?;
+        openapi_specs::upsert(&*crate::open_default()?, &updated)?;
         Ok(RegisterSpecResult {
             name: row.name,
             url: row.url,

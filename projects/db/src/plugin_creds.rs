@@ -265,7 +265,9 @@ url = "{base_url}"
         );
     }
 
-    fn open_test_path(dir: &std::path::Path) -> (std::path::PathBuf, Connection) {
+    fn open_test_path(
+        dir: &std::path::Path,
+    ) -> (std::path::PathBuf, crate::pool::PooledConnection) {
         let path = dir.join("test.db");
         let conn = crate::open_unencrypted(&path).unwrap();
         (path, conn)
@@ -369,6 +371,7 @@ args = ["server.js"]
 
         let conn = crate::open_unencrypted(&path).unwrap();
         let creds = list(&conn, "p-sync").unwrap();
+        drop(conn);
         let api = creds.iter().find(|c| c.key == "API_KEY").unwrap();
         assert!(api.synced_at.is_some(), "expected synced_at to be set");
     }
@@ -453,6 +456,7 @@ PLUGIN_TOKEN = "env-secret"
 
         let conn = crate::open_unencrypted(&path).unwrap();
         let creds = list(&conn, "p-fail").unwrap();
+        drop(conn);
         let api = creds.iter().find(|c| c.key == "API_KEY").unwrap();
         assert!(
             api.synced_at.is_none(),

@@ -87,13 +87,14 @@ async fn login_then_logout_roundtrips() {
     let row = auth::sessions::find_active(&conn, sid.trim())
         .unwrap()
         .expect("session row");
+    drop(conn);
     assert_eq!(row.user_id, uid);
 
     let out = logout(&h).await.unwrap();
     assert!(out.revoked, "logout should revoke the active session");
     assert!(!path.exists(), "session file should be removed");
     assert!(
-        auth::sessions::find_active(&conn, sid.trim())
+        auth::sessions::find_active(&db::open_default().unwrap(), sid.trim())
             .unwrap()
             .is_none(),
         "session row should be revoked"

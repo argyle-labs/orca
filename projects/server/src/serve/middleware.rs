@@ -1479,7 +1479,7 @@ mod tests {
         resolve_token_with(conn, token, now).map(|r| r.ident)
     }
 
-    fn test_db() -> (TempDir, db::Conn) {
+    fn test_db() -> (TempDir, db::pool::PooledConnection) {
         let dir = tempfile::tempdir().unwrap();
         let conn = db::open_unencrypted(&dir.path().join("orca.db")).unwrap();
         (dir, conn)
@@ -2090,6 +2090,7 @@ mod tests {
             .plus(std::time::Duration::from_hours(1))
             .to_rfc3339();
         let sid = insert_session(&conn, &uid, &expires);
+        drop(conn);
 
         let req = AxumReq::builder()
             .uri("/api/agents")
@@ -2161,6 +2162,7 @@ mod tests {
             .to_rfc3339();
         let sid = insert_session(&conn, &uid, &expires);
         assert!(identities::users::delete_by_id(&conn, &uid).unwrap());
+        drop(conn);
 
         assert_token_and_session_refused(token, &sid).await;
     }
@@ -2204,6 +2206,7 @@ mod tests {
                 .role,
             "read-only"
         );
+        drop(conn);
         assert_eq!(call().await.unwrap().status(), StatusCode::FORBIDDEN);
     }
 
@@ -2231,6 +2234,7 @@ mod tests {
             },
         )
         .unwrap();
+        drop(conn);
 
         assert_token_and_session_refused(token, &sid).await;
     }
@@ -2468,6 +2472,7 @@ mod tests {
         assert_eq!(status_with("authorization", bearer()).await, StatusCode::OK);
         assert_eq!(status_with("authorization", bearer()).await, StatusCode::OK);
         assert!(auth::api_tokens::revoke(&conn, &id).unwrap());
+        drop(conn);
         assert_eq!(
             status_with("authorization", bearer()).await,
             StatusCode::UNAUTHORIZED
@@ -2498,6 +2503,7 @@ mod tests {
         let uid = insert_user(&conn, "admin");
         let token = "bound_token_single_lookup";
         insert_token_for_user(&conn, "admin", &sha256_hex(token.as_bytes()), Some(&uid));
+        drop(conn);
         let key = format!("token:{}", sha256_hex(token.as_bytes()));
         let lookups = || {
             CREDENTIAL_LOOKUPS
@@ -2524,7 +2530,7 @@ mod tests {
         assert!(touch_due("token:throttle-b".into()));
     }
 
-    fn writer_in_another_process(db_guard: &DbPathGuard) -> db::Conn {
+    fn writer_in_another_process(db_guard: &DbPathGuard) -> db::pool::PooledConnection {
         db::open_unencrypted(db_guard).unwrap()
     }
 
@@ -2536,6 +2542,7 @@ mod tests {
         let uid = insert_user(&conn, "admin");
         let token = "token_deleted_by_cli";
         insert_token_for_user(&conn, "admin", &sha256_hex(token.as_bytes()), Some(&uid));
+        drop(conn);
         let bearer = || format!("Bearer {token}");
         assert_eq!(status_with("authorization", bearer()).await, StatusCode::OK);
 
@@ -2556,6 +2563,7 @@ mod tests {
         let uid = insert_user(&conn, "admin");
         let token = "token_of_user_demoted_by_cli";
         insert_token_for_user(&conn, "admin", &sha256_hex(token.as_bytes()), Some(&uid));
+        drop(conn);
         assert_eq!(try_token_auth(token).await.unwrap().ident.role, "admin");
 
         writer_in_another_process(&db_guard)

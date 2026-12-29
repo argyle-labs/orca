@@ -7,7 +7,7 @@ fn user_id() -> String {
     LOCAL_USER.to_owned()
 }
 
-fn open(cfg: &Config) -> Result<(rusqlite::Connection, NamespaceManager)> {
+fn open(cfg: &Config) -> Result<(db::pool::PooledConnection, NamespaceManager)> {
     let conn = db::open(&cfg.db_path).context("open orca.db")?;
     let mgr = NamespaceManager::from_config(cfg);
     Ok((conn, mgr))

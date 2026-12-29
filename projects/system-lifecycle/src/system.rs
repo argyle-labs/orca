@@ -576,6 +576,7 @@ fn collect_health(ctx: &contract::ToolCtx) -> anyhow::Result<HealthReport> {
         .map(|s| s.trim().to_owned())
         .unwrap_or_default();
     let disk = probe_orca_disk(&ctx.config.app_dir);
+    drop(conn);
     let mut remedies = crate::maintenance::low_disk_remedies();
     remedies.extend(scanned_id_remedies());
     Ok(HealthReport {
@@ -798,6 +799,7 @@ fn system_summary(ctx: &contract::ToolCtx) -> anyhow::Result<SystemStatusReport>
         .map(|s| s.trim().to_owned())
         .unwrap_or_default();
     let daemon = daemon::collect_runtime_status(&utils::state::state_path_in(&ctx.config.app_dir))?;
+    drop(conn);
 
     Ok(SystemStatusReport {
         binary: report.binary,

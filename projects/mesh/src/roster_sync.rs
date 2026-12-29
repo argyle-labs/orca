@@ -502,6 +502,7 @@ mod tests {
 
                 let conn = db::open_default().unwrap();
                 let peers = pdb::list_peers(&conn).unwrap();
+                drop(conn);
                 assert!(peers.iter().any(|p| p.peer_id == UUID_A));
                 assert!(peers.iter().any(|p| p.peer_id == UUID_B));
             }));
@@ -544,6 +545,7 @@ mod tests {
 
                 let conn = db::open_default().unwrap();
                 let peers = pdb::list_peers(&conn).unwrap();
+                drop(conn);
                 assert!(
                     !peers.iter().any(|p| p.peer_id == UUID_B),
                     "inactive entry was not persisted"

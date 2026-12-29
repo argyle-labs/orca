@@ -1369,6 +1369,7 @@ database = "legacydb"
             let migrated = load_db_configs_from(&toml_path);
             let conn = db::open_default().unwrap();
             let rows = db::schema_databases::list(&conn).unwrap();
+            drop(conn);
             (migrated, rows)
         });
         assert_eq!(configs.len(), 1);

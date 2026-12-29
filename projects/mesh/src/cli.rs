@@ -21,6 +21,7 @@ use db::mesh as pdb;
 pub fn cmd_mesh_discover() -> Result<()> {
     let conn = db::open_default()?;
     let rows = pdb::list_discovery(&conn)?;
+    drop(conn);
     if rows.is_empty() {
         writeln!(
             std::io::stdout().lock(),
@@ -53,6 +54,7 @@ pub fn cmd_mesh_discover() -> Result<()> {
 pub fn cmd_mesh_pending() -> Result<()> {
     let conn = db::open_default()?;
     let rows = pdb::list_pending_offers(&conn, "in")?;
+    drop(conn);
     if rows.is_empty() {
         writeln!(
             std::io::stdout().lock(),
@@ -504,6 +506,7 @@ pub async fn cmd_mesh_pair(addr: &str) -> Result<()> {
 pub fn cmd_mesh_list() -> Result<()> {
     let conn = db::open_default()?;
     let peers = pdb::list_peers(&conn)?;
+    drop(conn);
     if peers.is_empty() {
         writeln!(
             std::io::stdout().lock(),
@@ -882,6 +885,7 @@ pub async fn cmd_mesh_leave(wipe: LeaveWipe) -> Result<()> {
             "✓ wiped plugin_data, plugin_credentials, oauth_tokens, profile_credentials"
         )?;
     }
+    drop(conn);
 
     let pki_d = pki_dir();
     let mesh = pki::mesh_dir(&pki_d);
@@ -1756,6 +1760,7 @@ mod tests {
                 .query_row("SELECT COUNT(*) FROM secrets", [], |r| r.get(0))
                 .unwrap();
             assert_eq!(n, 1, "secrets must be preserved when no wipe requested");
+            drop(conn);
         })
         .await;
     }
@@ -1782,6 +1787,7 @@ mod tests {
                 .query_row("SELECT COUNT(*) FROM secrets", [], |r| r.get(0))
                 .unwrap();
             assert_eq!(n, 0, "wipe_all must clear the secrets table");
+            drop(conn);
         })
         .await;
     }
@@ -1908,6 +1914,7 @@ mod tests {
                 .query_row("SELECT COUNT(*) FROM plugin_data", [], |r| r.get(0))
                 .unwrap();
             assert_eq!(plugin, 1, "plugin_data must survive a secrets-only wipe");
+            drop(conn);
         })
         .await;
     }
@@ -2221,6 +2228,7 @@ mod tests {
         let asked: Vec<String> = candidates.iter().map(|p| p.peer_id.clone()).collect();
         let proofs = candidates.into_iter().map(|p| (p, true)).collect();
         let recipients = ca_state_recipients(&conn, &pki, proofs);
+        drop(conn);
         let ids: Vec<String> = recipients.into_iter().map(|p| p.peer_id).collect();
         assert_eq!(ids, vec![kept.clone()]);
         assert_eq!(asked, vec![kept]);

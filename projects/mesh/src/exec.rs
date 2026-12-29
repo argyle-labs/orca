@@ -1922,6 +1922,7 @@ mod tests {
                 })
                 .collect();
             out.sort();
+            drop(conn);
             assert_eq!(
                 out,
                 vec![
@@ -1941,6 +1942,7 @@ mod tests {
             assert_eq!(cancel_offer("127.0.0.1", Some("fp-b")).unwrap(), 1);
             let conn = db::open_default().unwrap();
             let left = pdb::list_pending_offers(&conn, "out").unwrap();
+            drop(conn);
             assert_eq!(left.len(), 1);
             assert_eq!(left[0].peer_pubkey_fp, "fp-a");
         })
@@ -2229,6 +2231,7 @@ mod tests {
                 .map(|p| p.peer_id)
                 .collect();
             assert!(!ids.contains(&target), "target must be forgotten");
+            drop(conn);
             assert!(ids.contains(&member), "member must survive");
         })
         .await;
@@ -2311,6 +2314,7 @@ mod tests {
                 .find(|p| p.peer_id == pid)
                 .unwrap();
             let targets = dial_targets(&conn, &row);
+            drop(conn);
             assert!(
                 targets.iter().any(|t| t == "10.0.9.9"),
                 "fallback must include the peer's stored addr, got: {targets:?}"

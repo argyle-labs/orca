@@ -1505,7 +1505,7 @@ mod tests {
     #[test]
     fn a_locked_secrets_lookup_is_transient_not_a_missing_secret() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("orca.db");
+        let path = dir.path().join("locked.db");
         let reader = Connection::open(&path).unwrap();
         let writer = Connection::open(&path).unwrap();
         reader.busy_timeout(std::time::Duration::ZERO).unwrap();

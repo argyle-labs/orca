@@ -172,6 +172,7 @@ fn schedule_list(
 ) -> anyhow::Result<ScheduleListOutput> {
     let conn = db::open_default()?;
     let rows = db::config_store::list(&conn, Some("schedule"), args.host.as_deref())?;
+    drop(conn);
     let schedules: Vec<ScheduleEntry> = rows
         .into_iter()
         .filter_map(|row| {
@@ -216,6 +217,7 @@ fn schedule_status(
             .collect::<Vec<_>>(),
         None => db::scheduler_runs::last_per_job(&conn)?,
     };
+    drop(conn);
     let jobs = runs
         .into_iter()
         .map(|r| JobStatus {

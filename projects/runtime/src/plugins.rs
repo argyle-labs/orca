@@ -86,6 +86,7 @@ fn plugin_list(args: PluginListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result
         }
         plugins.push(load_row(&conn, &p.id)?);
     }
+    drop(conn);
     Ok(PluginListOutput { plugins })
 }
 
@@ -133,6 +134,7 @@ fn plugin_detail(
     } else {
         None
     };
+    drop(conn);
     Ok(PluginDetailOutput { plugin, data_value })
 }
 
@@ -303,6 +305,7 @@ async fn plugin_update(
         }
         (None, None) => {}
     }
+    drop(conn);
 
     if out.applied.is_empty() {
         anyhow::bail!("no plugin.update operation specified");
@@ -375,6 +378,7 @@ fn plugin_delete(
             if changed { "yes" } else { "absent" }
         ));
     }
+    drop(conn);
     if cred_key.is_none() && data_key.is_none() {
         let changed = crate::install::remove_plugin(&id)?;
         out.applied.push(format!(
@@ -409,7 +413,7 @@ mod tests {
         contract::ToolCtx::new(Arc::new(Config::under(&PathBuf::from("/tmp"))))
     }
 
-    fn open_db(dir: &std::path::Path) -> rusqlite::Connection {
+    fn open_db(dir: &std::path::Path) -> db::pool::PooledConnection {
         db::open_unencrypted(&dir.join("plugins-test.db")).unwrap()
     }
 
@@ -446,6 +450,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let conn = open_db(dir.path());
         let err = load_row(&conn, "nope").err().unwrap().to_string();
+        drop(conn);
         assert!(err.contains("not registered"), "got: {err}");
     }
 
@@ -458,6 +463,7 @@ mod tests {
         db::plugin_data::set(&conn, "p1", "cfg", "{\"a\":1}").unwrap();
 
         let row = load_row(&conn, "p1").unwrap();
+        drop(conn);
         assert_eq!(row.id, "p1");
         assert_eq!(row.tier, "team");
         assert!(row.enabled);

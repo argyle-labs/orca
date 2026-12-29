@@ -425,6 +425,7 @@ fn fs_update(args: FsUpdateArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsUp
     if let Some(pattern) = args.add_ignore_pattern {
         let conn = db::open_default()?;
         let changed = crate::docs::add_ignore_pattern(&conn, &pattern)?;
+        drop(conn);
         out.applied.push(format!(
             "pattern-added:{pattern}:{}",
             if changed { "yes" } else { "absent" }
@@ -456,6 +457,7 @@ fn fs_delete(args: FsDeleteArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsDe
     if let Some(name) = &args.unregister_root {
         let conn = db::open_default()?;
         let changed = crate::docs::remove_root(&conn, name)?;
+        drop(conn);
         out.applied.push(format!(
             "root-removed:{name}:{}",
             if changed { "yes" } else { "absent" }
@@ -465,6 +467,7 @@ fn fs_delete(args: FsDeleteArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsDe
     if let Some(pattern) = args.remove_ignore_pattern {
         let conn = db::open_default()?;
         let changed = crate::docs::remove_ignore_pattern(&conn, &pattern)?;
+        drop(conn);
         out.applied.push(format!(
             "pattern-removed:{pattern}:{}",
             if changed { "yes" } else { "absent" }

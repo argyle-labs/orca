@@ -2017,6 +2017,7 @@ async fn delegate_plugin_fetch(
         .into_iter()
         .filter(|p| p.departed_at.is_none())
         .collect();
+    drop(conn);
     if candidates.is_empty() {
         bail!(system::update::no_peer_message());
     }
@@ -2694,6 +2695,7 @@ mod tests {
 
         let conn = db::open_default().unwrap();
         let items = db::action_items::list(&conn, None).unwrap();
+        drop(conn);
         assert!(
             items
                 .iter()
@@ -4070,6 +4072,7 @@ mod tests {
                 },
             )
             .expect("declared table must exist after apply");
+            drop(conn);
             assert!(
                 reply.rows.is_empty(),
                 "a freshly materialized table holds no rows"
@@ -4095,6 +4098,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
+            drop(conn);
             assert_eq!(n, 0);
         });
     }
@@ -4115,6 +4119,7 @@ mod tests {
                 |r| r.get(0),
             )
             .expect("count plug__ tables");
+            drop(conn);
             assert_eq!(
                 plugin_tables, 0,
                 "empty declaration must materialize no plugin tables"

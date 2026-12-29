@@ -840,9 +840,6 @@ fn render_scalar(spec_url: &str, title: &str) -> axum::response::Response {
 }
 
 async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
-    if let Err(e) = db::ensure_rollback_journal() {
-        tracing::warn!("rollback-journal conversion failed at startup: {e:#}");
-    }
     let env = match db::startup::shared_config() {
         Ok(config) => config.env.clone(),
         Err(e) => {
@@ -1888,7 +1885,7 @@ fn assemble_router(
 fn open_router_db(
     path: &std::path::Path,
     env_db_path: Option<&std::path::Path>,
-) -> Result<db::Conn> {
+) -> Result<db::pool::PooledConnection> {
     let unencrypted =
         db::db_path_override_snapshot().or_else(|| env_db_path.map(std::path::Path::to_path_buf));
     if unencrypted.is_some_and(|p| p == path) {

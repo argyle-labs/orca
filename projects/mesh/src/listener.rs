@@ -1968,6 +1968,7 @@ mod tests {
                 .unwrap()
             };
             body(&conn, &mint, &proof_for);
+            drop(conn);
         });
     }
 
@@ -2517,6 +2518,7 @@ mod tests {
 
             let conn = db::open_default().unwrap();
             let peers = pdb::list_peers(&conn).unwrap();
+            drop(conn);
             assert!(!peers.iter().any(|p| p.peer_id == cn));
         });
     }
@@ -3597,6 +3599,7 @@ mod tests {
             let scratch = db::open_unencrypted(&scratch_dir.path().join("holder.db")).unwrap();
             crate::trust_registry::revoke(&scratch, &pki, me).unwrap();
             let rows = serde_json::to_value(pdb::registry_entries(&scratch).unwrap()).unwrap();
+            drop(scratch);
             let cn = utils::id::new();
             let key = member_key(&cn);
             let env = bound_bundle_with(
@@ -3642,6 +3645,7 @@ mod tests {
                 [&cn],
             )
             .unwrap();
+            drop(conn);
             let env = bound_bundle(
                 &key,
                 &cn,
@@ -3781,6 +3785,7 @@ mod tests {
                 [&cn],
             )
             .unwrap();
+            drop(conn);
             let refused = refresh(&cn, refresh_params(&cn));
             assert!(refused.contains("not bound"), "{refused}");
         });

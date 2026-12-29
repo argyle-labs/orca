@@ -829,6 +829,7 @@ mod tests {
             assert_eq!(n, 1);
             let conn = crate::open_default().unwrap();
             let id = crate::testing::fx_find(&conn, "bob").unwrap().0;
+            drop(conn);
             assert_eq!(id, "u1");
         })
         .await;
@@ -901,6 +902,7 @@ mod tests {
 
             crate::replicate::invalidate_root("replica_fixture");
             let r3 = crate::replicate::roots(&conn).unwrap();
+            drop(conn);
             assert_ne!(
                 r1.get("replica_fixture"),
                 r3.get("replica_fixture"),

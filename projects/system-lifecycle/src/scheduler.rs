@@ -65,6 +65,7 @@ fn job_caller(row: &db::config_store::ConfigRow) -> Result<contract::CallerIdent
     let user = identities::users::find_by_id(&conn, &owner.user_id)?
         .with_context(|| format!("schedule owner '{}' no longer exists", owner.user_id))?;
     let rank = dispatch::tool_roles::role_rank;
+    drop(conn);
     let role = if rank(&user.role) < rank(&owner.role) {
         user.role
     } else {
@@ -316,6 +317,7 @@ mod tests {
             conn.execute("DELETE FROM users WHERE id = 'u-ann'", [])
                 .unwrap();
             assert!(job_caller(&saved(&conn, json, "admin")).is_err());
+            drop(conn);
         });
     }
 
@@ -362,6 +364,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(row.json, forged);
+            drop(conn);
             assert!(job_caller(&row).is_err());
         });
     }

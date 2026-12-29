@@ -1,8 +1,166 @@
 use crate::open_default;
 use anyhow::Result;
-use rusqlite::{Connection, Transaction};
+use rusqlite::{Connection, Transaction, TransactionBehavior};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use tokio::sync::{Mutex as SlotLock, OwnedMutexGuard};
+
+const MAX_POOLED: usize = 32;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    Encrypted(PathBuf),
+    Plain(PathBuf),
+}
+
+impl Target {
+    pub(crate) fn path(&self) -> &Path {
+        match self {
+            Self::Encrypted(path) | Self::Plain(path) => path,
+        }
+    }
+
+    pub(crate) fn connect(&self) -> Result<Connection> {
+        let mut conn = match self {
+            Self::Encrypted(path) => {
+                let conn = crate::open_encrypted(path)?;
+                crate::ensure_schema_once(&conn, path)?;
+                conn
+            }
+            Self::Plain(path) => crate::connect_unencrypted(path)?,
+        };
+        conn.set_transaction_behavior(TransactionBehavior::Immediate);
+        Ok(conn)
+    }
+
+    pub(crate) fn connect_peer(&self, peer: &Path) -> Result<Connection> {
+        match self {
+            Self::Encrypted(live) => crate::connect_keyed(
+                peer,
+                &crate::db_key_path(live),
+                crate::legacy_key_path().as_deref(),
+            ),
+            Self::Plain(_) => Ok(Connection::open(peer)?),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileIdentity {
+    device: u64,
+    inode: u64,
+}
+
+impl FileIdentity {
+    fn of(path: &Path) -> Option<Self> {
+        std::fs::metadata(path).ok().map(|meta| Self {
+            device: meta.dev(),
+            inode: meta.ino(),
+        })
+    }
+}
+
+#[derive(Debug)]
+struct Keyed {
+    target: Target,
+    identity: Option<FileIdentity>,
+    conn: Connection,
+}
+
+type Slot = Arc<SlotLock<Keyed>>;
+
+static SLOTS: Mutex<Vec<Slot>> = Mutex::new(Vec::new());
+
+#[derive(Debug)]
+pub struct PooledConnection(OwnedMutexGuard<Keyed>);
+
+impl std::ops::Deref for PooledConnection {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        &self.0.conn
+    }
+}
+
+impl std::ops::DerefMut for PooledConnection {
+    fn deref_mut(&mut self) -> &mut Connection {
+        &mut self.0.conn
+    }
+}
+
+impl Drop for PooledConnection {
+    fn drop(&mut self) {
+        if !self.0.conn.is_autocommit()
+            && let Err(e) = self.0.conn.execute_batch("ROLLBACK;")
+        {
+            tracing::warn!("rolling back an abandoned pooled transaction failed: {e}");
+        }
+    }
+}
+
+fn lock_slots() -> std::sync::MutexGuard<'static, Vec<Slot>> {
+    SLOTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn claim_idle(target: &Target) -> Option<PooledConnection> {
+    let identity = FileIdentity::of(target.path());
+    let mut slots = lock_slots();
+    let mut claimed = None;
+    slots.retain(|slot| {
+        if claimed.is_some() {
+            return true;
+        }
+        let Ok(guard) = Arc::clone(slot).try_lock_owned() else {
+            return true;
+        };
+        if guard.target != *target {
+            return true;
+        }
+        if guard.identity != identity || identity.is_none() {
+            return false;
+        }
+        claimed = Some(PooledConnection(guard));
+        true
+    });
+    drop(slots);
+    claimed
+}
+
+fn admit(slot: &Slot) {
+    let mut slots = lock_slots();
+    slots.push(Arc::clone(slot));
+    while slots.len() > MAX_POOLED {
+        let Some(idle) = slots
+            .iter()
+            .position(|s| !Arc::ptr_eq(s, slot) && s.try_lock().is_ok())
+        else {
+            break;
+        };
+        slots.remove(idle);
+    }
+    drop(slots);
+}
+
+pub(crate) fn checkout(target: &Target) -> Result<PooledConnection> {
+    if let Some(conn) = claim_idle(target) {
+        return Ok(conn);
+    }
+    let conn = target.connect()?;
+    let slot = Arc::new(SlotLock::new(Keyed {
+        identity: FileIdentity::of(target.path()),
+        target: target.clone(),
+        conn,
+    }));
+    let guard = Arc::clone(&slot)
+        .try_lock_owned()
+        .map_err(|e| anyhow::anyhow!("fresh pooled connection already claimed: {e}"))?;
+    admit(&slot);
+    Ok(PooledConnection(guard))
+}
 
 static PROCESS: OnceLock<Db> = OnceLock::new();
 
@@ -47,7 +205,7 @@ impl Db {
         if let Some(db) = PROCESS.get() {
             return Ok(db.clone());
         }
-        let writer = open_default()?;
+        let writer = connect_default()?;
         let n = reader_count();
         let mut readers = Vec::with_capacity(n);
         for _ in 0..n {
@@ -76,7 +234,7 @@ impl Db {
     {
         match &*self.strategy {
             Strategy::Pooled(p) => p.with_reader(f),
-            Strategy::PerCall => f(&open_default()?),
+            Strategy::PerCall => f(&*open_default()?),
         }
     }
 
@@ -98,7 +256,7 @@ impl Db {
     {
         match &*self.strategy {
             Strategy::Pooled(p) => p.with_writer(f),
-            Strategy::PerCall => f(&open_default()?),
+            Strategy::PerCall => f(&*open_default()?),
         }
     }
 
@@ -125,6 +283,7 @@ impl Db {
                 let tx = conn.transaction()?;
                 let r = f(&tx)?;
                 tx.commit()?;
+                drop(conn);
                 Ok(r)
             }
         }
@@ -175,11 +334,15 @@ impl Pooled {
     }
 }
 
-fn run_with_path_override<R>(path: Option<std::path::PathBuf>, f: impl FnOnce() -> R) -> R {
+fn run_with_path_override<R>(path: Option<PathBuf>, f: impl FnOnce() -> R) -> R {
     match path {
         Some(p) => crate::with_thread_db_path(&p, f),
         None => f(),
     }
+}
+
+fn connect_default() -> Result<Connection> {
+    crate::default_target(utils::env::var("ORCA_DB_PATH"))?.connect()
 }
 
 fn reader_count() -> usize {
@@ -188,7 +351,7 @@ fn reader_count() -> usize {
 }
 
 fn open_reader() -> Result<Connection> {
-    let conn = open_default()?;
+    let conn = connect_default()?;
     conn.execute_batch(&format!(
         "PRAGMA cache_size = -{READER_CACHE_KIB}; PRAGMA query_only = ON;"
     ))?;

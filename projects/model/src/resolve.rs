@@ -78,6 +78,7 @@ pub fn decide(row: &db::models::Model) -> Result<Resolution> {
         "anthropic" => {
             let conn = db::open_default()?;
             let key = db::settings::secret_get(&conn, &format!("model.{}.api_key", row.id))?;
+            drop(conn);
             if key.is_none() {
                 anyhow::bail!(
                     "model '{}' (anthropic) has no API key — store one with `model.update --api-key …`",

@@ -179,7 +179,7 @@ pub fn list_neighbour_rows(conn: &Connection) -> Result<Vec<NeighbourRow>> {
 mod tests {
     use super::*;
 
-    fn conn() -> (tempfile::TempDir, Connection) {
+    fn conn() -> (tempfile::TempDir, crate::pool::PooledConnection) {
         let dir = tempfile::tempdir().unwrap();
         let conn = crate::open_unencrypted(&dir.path().join("orca.db")).unwrap();
         (dir, conn)

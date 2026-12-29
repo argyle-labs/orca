@@ -295,6 +295,7 @@ pub async fn signup_status() -> Response {
         })
         .into_response();
     }
+    drop(conn);
     Json(SignupStatus {
         allowed: false,
         reason: "closed".into(),
@@ -360,6 +361,7 @@ pub async fn invite_status(
         Ok(i) => i,
         Err(e) => return internal("auth.invite.status", e),
     };
+    drop(conn);
     if inviter.is_none()
         && let Some(resp) = invite_failure(&throttle, &key)
     {
@@ -469,7 +471,7 @@ pub async fn signup(
         return internal("auth.signup", e);
     }
 
-    issue_session(
+    let result = issue_session(
         &conn,
         SessionUser {
             user_id: &user_id,
@@ -478,7 +480,9 @@ pub async fn signup(
         },
         LoginTransport::of(tls.as_ref(), &peer),
         None,
-    )
+    );
+    drop(conn);
+    result
 }
 
 async fn signup_with_invite(
@@ -519,7 +523,7 @@ async fn signup_with_invite(
             email: redeemed.email.clone(),
         })
         .await;
-    issue_session(
+    let result = issue_session(
         &conn,
         SessionUser {
             user_id: &redeemed.user.id,
@@ -534,7 +538,9 @@ async fn signup_with_invite(
             identity,
             redeemed.device_access.is_some(),
         )),
-    )
+    );
+    drop(conn);
+    result
 }
 
 #[utoipa::path(
@@ -590,7 +596,9 @@ pub async fn signin(
             },
         );
     }
-    issue_session(&conn, user, transport, None)
+    let result = issue_session(&conn, user, transport, None);
+    drop(conn);
+    result
 }
 
 fn signin_preflight(
@@ -819,6 +827,7 @@ pub fn native_signin_start(req: &Request) -> Option<Response> {
         Ok(native) => native,
         Err(e) => return Some(err(StatusCode::BAD_REQUEST, &e.to_string())),
     };
+    drop(conn);
     let (session_id, _, username) = session_of(req)?;
     let csrf = native.consent_token(&session_id);
     let page = consent_page(Consent {
@@ -903,6 +912,7 @@ pub async fn native_signin_decide(req: Request) -> Response {
         Ok(native) => native,
         Err(e) => return err(StatusCode::BAD_REQUEST, &e.to_string()),
     };
+    drop(conn);
     if !native.consent_matches(&session_id, &form.csrf) {
         return err(
             StatusCode::FORBIDDEN,
@@ -969,7 +979,7 @@ pub async fn native_token(
     let Ok(Some(user)) = identities::users::find_by_id(&conn, &grant.user_id) else {
         return err(StatusCode::BAD_REQUEST, "user no longer exists");
     };
-    issue_client_session(
+    let result = issue_client_session(
         &conn,
         SessionUser {
             user_id: &user.id,
@@ -981,7 +991,9 @@ pub async fn native_token(
             verified: true,
             insecure: grant.insecure || transport.insecure(),
         },
-    )
+    );
+    drop(conn);
+    result
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1322,7 +1334,7 @@ mod tests {
         assert_eq!(secure_attr(), "");
     }
 
-    fn test_conn() -> (tempfile::TempDir, db::Conn) {
+    fn test_conn() -> (tempfile::TempDir, db::pool::PooledConnection) {
         let dir = tempfile::tempdir().expect("tempdir");
         let conn = db::open_unencrypted(&dir.path().join("orca.db")).expect("open_unencrypted");
         (dir, conn)
@@ -2139,6 +2151,7 @@ mod tests {
         let (allowed, denied, exchanged) = db::with_db_path(db_path, async move {
             let conn = db::open_default().unwrap();
             let user = seed_user(&conn, "carol", "password1", "member");
+            drop(conn);
             let csrf = consent_csrf(&user).await;
             let denied = native_signin_decide(decide_request(
                 &decision(&csrf, "deny"),
@@ -2197,6 +2210,7 @@ mod tests {
         db::with_db_path(db_path, async move {
             let conn = db::open_default().unwrap();
             let user = seed_user(&conn, "carol", "password1", "member");
+            drop(conn);
             let csrf = consent_csrf(&user).await;
             let refused = |form: String, site: Option<&'static str>, who: Option<String>| async move {
                 native_signin_decide(decide_request(&form, site, who.as_deref()))
@@ -2296,6 +2310,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
             db::settings::set(&conn, INSECURE_LOGIN_SETTING, "true").unwrap();
+            drop(conn);
             let by_setting =
                 signin(remote(), None, HeaderMap::new(), client_signin(None, None)).await;
             let cookie = by_setting
@@ -2430,6 +2445,7 @@ mod tests {
                 .unwrap_or("")
                 .to_owned();
             let active = auth::sessions::find_active(&conn, &sid).unwrap().is_some();
+            drop(conn);
             (resp, sid, active)
         })
         .await;
@@ -2464,7 +2480,9 @@ mod tests {
             });
             let resp = signout(req).await;
             assert_eq!(resp.status(), StatusCode::OK);
-            auth::sessions::find_active(&conn, &sid).unwrap().is_some()
+            let result = auth::sessions::find_active(&conn, &sid).unwrap().is_some();
+            drop(conn);
+            result
         })
         .await;
         assert!(!still_active, "signout must revoke the session row");
@@ -2533,6 +2551,7 @@ mod tests {
             let row = identities::users::find_auth_by_username(&conn, "hank")
                 .unwrap()
                 .unwrap();
+            drop(conn);
             (resp, row.role, row.password_hash)
         })
         .await;

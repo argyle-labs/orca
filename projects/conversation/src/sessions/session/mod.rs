@@ -386,6 +386,7 @@ pub(crate) fn seed_agent_file(config: &Config, name: &str, contents: &str) {
         .unwrap();
     mgr.set_active(&conn, contract::config::LOCAL_USER, &profile.id)
         .unwrap();
+    drop(conn);
     let agents_dir = profile.agents_dir();
     std::fs::create_dir_all(&agents_dir).unwrap();
     std::fs::write(agents_dir.join(format!("{name}.md")), contents).unwrap();

@@ -167,13 +167,31 @@ fn do_restore(payload_dir: &Path) -> Result<()> {
                     std::fs::create_dir_all(parent)
                         .with_context(|| format!("mkdir {}", parent.display()))?;
                 }
-                std::fs::copy(&path, &target).with_context(|| {
-                    format!("restore {} -> {}", path.display(), target.display())
-                })?;
+                restore_file(&path, &target)?;
             }
         }
     }
     Ok(())
+}
+
+fn restore_file(payload: &Path, target: &Path) -> Result<()> {
+    match db::snapshot::classify(target) {
+        db::snapshot::DbFile::Live => db::snapshot::restore_live(payload),
+        db::snapshot::DbFile::Sidecar => Ok(()),
+        db::snapshot::DbFile::Other => std::fs::copy(payload, target)
+            .map(drop)
+            .with_context(|| format!("restore {} -> {}", payload.display(), target.display())),
+    }
+}
+
+fn copy_file(src: &Path, dest: &Path) -> Result<()> {
+    match db::snapshot::classify(src) {
+        db::snapshot::DbFile::Live => db::snapshot::snapshot_live(dest),
+        db::snapshot::DbFile::Sidecar => Ok(()),
+        db::snapshot::DbFile::Other => std::fs::copy(src, dest)
+            .map(drop)
+            .with_context(|| format!("copy {} -> {}", src.display(), dest.display())),
+    }
 }
 
 fn mirror_dest(payload_dir: &Path, src: &Path) -> Result<PathBuf> {
@@ -207,8 +225,7 @@ fn copy_path(src: &Path, dest: &Path, excludes: &[PathBuf]) -> Result<()> {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("mkdir {}", parent.display()))?;
         }
-        std::fs::copy(src, dest)
-            .with_context(|| format!("copy {} -> {}", src.display(), dest.display()))?;
+        copy_file(src, dest)?;
     }
     Ok(())
 }

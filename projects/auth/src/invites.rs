@@ -718,6 +718,7 @@ fn auth_invite_create(
         },
     )?;
     let base = db::settings::get(&conn, PUBLIC_URL_SETTING)?;
+    drop(conn);
     tracing::info!(target: "audit", caller = %caller.username, invite_id = %id, grants = ?grants, max_uses, expires_at = %expires.to_rfc3339(), send_to = send_to.is_some(), device_access = device_access.is_some(), "invite create");
     Ok(InviteCreateOutput {
         id,
@@ -765,6 +766,7 @@ fn auth_invite_list(args: InviteListArgs, ctx: &contract::ToolCtx) -> Result<Inv
         })
         .collect();
     let caller = ctx.relay_caller().map(|c| c.username).unwrap_or_default();
+    drop(conn);
     tracing::info!(target: "audit", caller = %caller, count = invites.len(), "invite list");
     let page = contract::paging::Page::from_slice(
         invites,
@@ -794,6 +796,7 @@ fn auth_invite_delete(
 ) -> Result<InviteDeleteOutput> {
     let conn = db::open_default()?;
     let revoked = revoke(&conn, &id, utils::time::now_millis_since_epoch())?;
+    drop(conn);
     let caller = ctx.relay_caller().map(|c| c.username).unwrap_or_default();
     tracing::info!(target: "audit", caller = %caller, invite_id = %id, revoked, "invite revoke");
     Ok(InviteDeleteOutput { revoked })
@@ -884,6 +887,7 @@ mod tests {
             Err(RedeemError::Invalid)
         ));
         assert_eq!(list(&conn).unwrap()[0].uses, 0);
+        drop(conn);
     }
 
     #[test]
@@ -905,6 +909,7 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+        drop(conn);
     }
 
     #[test]
@@ -921,6 +926,7 @@ mod tests {
         conn.execute("DELETE FROM users WHERE id = 'u_admin'", [])
             .unwrap();
         assert!(redeemable_inviter(&conn, &token, now()).unwrap().is_none());
+        drop(conn);
     }
 
     #[test]
@@ -933,6 +939,7 @@ mod tests {
             Err(RedeemError::InvalidUsername)
         ));
         assert_eq!(list(&conn).unwrap()[0].uses, 0);
+        drop(conn);
     }
 
     #[test]
@@ -976,6 +983,7 @@ mod tests {
                 assert_eq!(revoked, dropped, "{from} -> {to}");
             }
         }
+        drop(conn);
     }
 
     #[test]
@@ -1004,6 +1012,7 @@ mod tests {
             redeem(&mut conn, &token, "quinn", now()),
             Err(RedeemError::Invalid)
         ));
+        drop(conn);
     }
 
     #[test]
@@ -1030,6 +1039,7 @@ mod tests {
         assert!(!crate::password::verify_password("!", &auth.password_hash).unwrap_or(false));
         assert!(!contract::roles::satisfies(&auth.role, "admin"));
         let rows = list(&conn).unwrap();
+        drop(conn);
         assert_eq!(rows[0].uses, 1);
         assert_eq!(rows[0].status(now()), InviteStatus::Used);
         assert_eq!(rows[0].redemptions[0].username, "alice");
@@ -1050,6 +1060,7 @@ mod tests {
                 .is_none()
         );
         assert_eq!(list(&conn).unwrap()[0].status(now()), InviteStatus::Expired);
+        drop(conn);
     }
 
     #[test]
@@ -1064,6 +1075,7 @@ mod tests {
             Err(RedeemError::Invalid)
         ));
         assert_eq!(list(&conn).unwrap()[0].uses, 2);
+        drop(conn);
     }
 
     #[test]
@@ -1080,6 +1092,7 @@ mod tests {
         ));
         assert!(redeemable_inviter(&conn, &token, now()).unwrap().is_none());
         assert_eq!(list(&conn).unwrap()[0].status(now()), InviteStatus::Revoked);
+        drop(conn);
     }
 
     #[test]
@@ -1115,6 +1128,7 @@ mod tests {
         ));
         assert_eq!(list(&conn).unwrap()[0].uses, 0);
         redeem(&mut conn, &token, "erin2", now()).unwrap();
+        drop(conn);
     }
 
     #[test]
@@ -1127,6 +1141,7 @@ mod tests {
             Err(RedeemError::Invalid)
         ));
         assert_eq!(list(&conn).unwrap()[0].uses, 0);
+        drop(conn);
     }
 
     #[test]
@@ -1166,6 +1181,7 @@ mod tests {
         let conn = db::open_unencrypted(&path).unwrap();
         let token = seed(&conn, &["role:user"], 1, now() + HOUR_MS);
         let rows = list(&conn).unwrap();
+        drop(conn);
         let dump = format!("{rows:?}");
         assert!(!dump.contains(&token));
         assert!(!dump.contains(&token_hash(&token)));
@@ -1183,6 +1199,7 @@ mod tests {
         );
         redeem(&mut conn, &token, "gina", now()).unwrap();
         assert!(redeemable_inviter(&conn, &token, now()).unwrap().is_none());
+        drop(conn);
     }
 
     #[test]

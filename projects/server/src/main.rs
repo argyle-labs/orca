@@ -757,6 +757,7 @@ fn bootstrap_default_profile(config: &Config) -> Result<()> {
     let conn = db::open(&config.db_path)?;
     let mgr = namespace::NamespaceManager::from_config(config);
     let p = mgr.ensure_default_for(&conn, contract::config::LOCAL_USER)?;
+    drop(conn);
     tracing::trace!(profile_id = %p.id, "active profile resolved");
     Ok(())
 }
@@ -1176,6 +1177,7 @@ const fn root_deadline(action: &AdminAction) -> Option<(&'static str, std::time:
 fn cmd_admin_list_users() -> Result<()> {
     let conn = db::open_default().context("open orca.db")?;
     let users = identities::users::list_full(&conn).context("list users")?;
+    drop(conn);
     for (id, username, role, updated_at) in &users {
         say(format_args!("{id}\t{username}\t{role}\t{updated_at}"))?;
     }
@@ -1206,6 +1208,7 @@ fn cmd_admin_prune_user(id: &str, force: bool) -> Result<()> {
     }
 
     let deleted = identities::users::delete_by_id(&conn, id).context("delete user")?;
+    drop(conn);
     anyhow::ensure!(deleted, "user row vanished mid-operation");
 
     say(format_args!(
@@ -1222,6 +1225,7 @@ fn cmd_admin_set_role(id: &str, role: &str) -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!("no such user id: {id}"))?;
     let now = utils::time::now_rfc3339();
     let updated = identities::users::set_role(&conn, id, role, &now).context("set role")?;
+    drop(conn);
     anyhow::ensure!(updated, "user row vanished mid-operation");
     say(format_args!(
         "set role for {id} (username={}): {} -> {role}",
@@ -1481,6 +1485,7 @@ fn cmd_admin_reset_password(username: &str, revoke_sessions: bool) -> Result<()>
     } else {
         0
     };
+    drop(conn);
 
     say(format_args!(
         "password reset for {} (role={}, sessions_revoked={})",
@@ -1806,6 +1811,7 @@ mod tests {
             .ensure_default_for(&conn, contract::config::LOCAL_USER)
             .expect("default profile must resolve after bootstrap");
         assert!(!p.id.is_empty(), "profile id must be set");
+        drop(conn);
     }
 
     #[test]

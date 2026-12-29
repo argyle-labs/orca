@@ -1304,6 +1304,7 @@ async fn delegate_fetch_and_apply(
     if candidates.is_empty() {
         anyhow::bail!(no_peer_message());
     }
+    drop(conn);
 
     ctx.service::<Arc<dyn RemoteExec>>()
         .context("no RemoteExec transport registered for delegate fetch")?;

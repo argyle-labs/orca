@@ -82,6 +82,7 @@ fn auth_session_detail(
 ) -> anyhow::Result<AuthStatusReport> {
     let conn = db::open_default()?;
     let anthropic = db::settings::secret_get(&conn, ANTHROPIC_KEY)?;
+    drop(conn);
     let github = crate::oauth::load_github_token();
     let atlassian = crate::oauth::load_atlassian_access_token();
     Ok(AuthStatusReport {
@@ -374,6 +375,7 @@ fn auth_token_list(
 ) -> anyhow::Result<TokenListOutput> {
     let conn = db::open_default()?;
     let mut rows = crate::api_tokens::list(&conn)?;
+    drop(conn);
     rows.sort_by(|a, b| a.id.cmp(&b.id));
     let tokens: Vec<ApiTokenSummary> = rows
         .into_iter()
@@ -412,6 +414,7 @@ fn auth_token_delete(
 ) -> anyhow::Result<TokenRevokeOutput> {
     let conn = db::open_default()?;
     let revoked = crate::api_tokens::revoke(&conn, &id)?;
+    drop(conn);
     Ok(TokenRevokeOutput { revoked })
 }
 
@@ -506,6 +509,7 @@ fn auth_login(
     let now = utils::time::now();
     let exp = now.plus(std::time::Duration::from_secs(CLI_SESSION_TTL_SECS));
     crate::sessions::insert(&conn, &sid, &row.id, &now.to_rfc3339(), &exp.to_rfc3339())?;
+    drop(conn);
 
     if let Some(parent) = session_path.parent() {
         std::fs::create_dir_all(parent)?;

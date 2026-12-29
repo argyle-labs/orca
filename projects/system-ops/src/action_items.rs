@@ -514,9 +514,10 @@ async fn action_complete(
             OrcaError::conflict(format!("action item '{}' is not pending", item.id)).into(),
         );
     }
+    drop(conn);
     let result = run_completion(&item, &values, ctx).await;
     let conn = db::open_default()?;
-    match result {
+    let completed = match result {
         Ok(retried) => {
             let outcome = match &retried {
                 Some(_) => "done; call retried",
@@ -546,7 +547,9 @@ async fn action_complete(
             ))
             .into())
         }
-    }
+    };
+    drop(conn);
+    completed
 }
 
 fn release(conn: &db::Conn, id: &str, outcome: &str) {

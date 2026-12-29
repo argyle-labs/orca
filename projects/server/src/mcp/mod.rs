@@ -92,6 +92,7 @@ fn host_operator_under(orca_home: &std::path::Path) -> Option<contract::CallerId
         ::auth::auth::CLI_SESSION_TTL_SECS,
     ));
     auth::sessions::touch(&conn, sid, &now.to_rfc3339(), &new_exp.to_rfc3339()).ok();
+    drop(conn);
     Some(contract::CallerIdentity {
         user_id: row.user_id,
         username: row.username,
@@ -1071,7 +1072,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    fn wire_isolated_home(tag: &str) -> (db::Conn, std::path::PathBuf) {
+    fn wire_isolated_home(tag: &str) -> (db::pool::PooledConnection, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!(
             "orca-mcp-host-{tag}-{}-{}",
             std::process::id(),

@@ -37,6 +37,7 @@ pub mod schedule_owners;
 pub mod scheduler_runs;
 pub mod schema_databases;
 pub mod settings;
+pub mod snapshot;
 #[cfg(feature = "config")]
 pub mod startup;
 pub mod tool_mappings;
@@ -55,7 +56,7 @@ static SCHEMA_INITIALIZED: Mutex<Option<HashSet<std::path::PathBuf>>> = Mutex::n
 
 static SCHEMA_INIT_LOCK: Mutex<()> = Mutex::new(());
 
-fn ensure_schema_once(conn: &Connection, path: &Path) -> Result<()> {
+pub(crate) fn ensure_schema_once(conn: &Connection, path: &Path) -> Result<()> {
     let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let _init = SCHEMA_INIT_LOCK
         .lock()
@@ -142,15 +143,10 @@ fn fast_test_mode() -> bool {
 
 const fn durability_pragmas(fast: bool) -> &'static str {
     if fast {
-        "PRAGMA journal_mode = MEMORY; PRAGMA synchronous = OFF;"
+        "PRAGMA journal_mode = WAL; PRAGMA synchronous = OFF;"
     } else {
-        "PRAGMA journal_mode = DELETE; PRAGMA synchronous = FULL;"
+        "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;"
     }
-}
-
-#[cfg(test)]
-fn expected_open_journal_mode() -> &'static str {
-    if fast_test_mode() { "memory" } else { "delete" }
 }
 
 const fn kdf_iter_value(fast: bool) -> u32 {
@@ -193,31 +189,41 @@ fn count_open() {
     OPENS_ON_THIS_THREAD.with(|n| n.set(n.get() + 1));
 }
 
-pub fn open_encrypted(path: &Path) -> Result<Connection> {
+pub(crate) fn open_encrypted(path: &Path) -> Result<Connection> {
     open_encrypted_keyed(path, legacy_key_path().as_deref())
 }
 
-fn legacy_key_path() -> Option<std::path::PathBuf> {
+pub(crate) fn legacy_key_path() -> Option<std::path::PathBuf> {
     contract::config::state_dir()
         .ok()
         .map(|dir| dir.join(DB_KEY_FILE))
 }
 
 fn open_encrypted_keyed(path: &Path, legacy_key: Option<&Path>) -> Result<Connection> {
+    let mut conn = connect_keyed(path, &db_key_path(path), legacy_key)?;
+    mesh::watch_roster_writes(&mut conn);
+    apply_tuning_pragmas(&conn)?;
+    Ok(conn)
+}
+
+pub(crate) fn connect_keyed(
+    path: &Path,
+    key_path: &Path,
+    legacy_key: Option<&Path>,
+) -> Result<Connection> {
     count_open();
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
 
-    let mut conn = Connection::open(path).context("failed to open database")?;
-    mesh::watch_roster_writes(&mut conn);
+    let conn = Connection::open(path).context("failed to open database")?;
 
     conn.busy_timeout(BUSY_TIMEOUT)
         .context("failed to set busy_timeout")?;
 
     apply_cipher_pragmas(&conn)?;
 
-    let key_hex = load_or_create_key(&db_key_path(path), legacy_key)?;
+    let key_hex = load_or_create_key(key_path, legacy_key)?;
     conn.execute_batch(&format!("PRAGMA key = \"x'{key_hex}'\";"))
         .context("failed to apply SQLCipher key")?;
 
@@ -225,15 +231,11 @@ fn open_encrypted_keyed(path: &Path, legacy_key: Option<&Path>) -> Result<Connec
         return Err(classify_key_check_error(e));
     }
 
-    apply_tuning_pragmas(&conn)?;
-
     Ok(conn)
 }
 
-pub fn open(path: &Path) -> Result<Connection> {
-    let conn = open_encrypted(path)?;
-    ensure_schema_once(&conn, path)?;
-    Ok(conn)
+pub fn open(path: &Path) -> Result<pool::PooledConnection> {
+    pool::checkout(&pool::Target::Encrypted(path.to_path_buf()))
 }
 
 tokio::task_local! {
@@ -298,18 +300,22 @@ where
     f()
 }
 
-pub fn open_default() -> Result<Connection> {
+pub fn open_default() -> Result<pool::PooledConnection> {
     open_default_from(utils::env::var("ORCA_DB_PATH"))
 }
 
-pub fn open_default_from(env_db_path: Option<String>) -> Result<Connection> {
+pub fn open_default_from(env_db_path: Option<String>) -> Result<pool::PooledConnection> {
+    pool::checkout(&default_target(env_db_path)?)
+}
+
+pub(crate) fn default_target(env_db_path: Option<String>) -> Result<pool::Target> {
     if let Some(path) = unencrypted_override(env_db_path) {
         refuse_live_db(&path, live_db_allowed())?;
-        return open_unencrypted(&path);
+        return Ok(pool::Target::Plain(path));
     }
     let path = contract::config::state_dir()?.join(APP_DB_FILE);
     refuse_live_db(&path, live_db_allowed())?;
-    open(&path)
+    Ok(pool::Target::Encrypted(path))
 }
 
 fn unencrypted_override(env_db_path: Option<String>) -> Option<std::path::PathBuf> {
@@ -369,23 +375,11 @@ fn canonicalize_existing_prefix(path: &Path) -> std::path::PathBuf {
         .unwrap_or_else(|| path.to_path_buf())
 }
 
-pub fn ensure_rollback_journal() -> Result<()> {
-    let conn = open_default()?;
-    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").ok();
-    let mode: String = conn
-        .query_row("PRAGMA journal_mode = DELETE;", [], |r| r.get(0))
-        .context("convert journal_mode to DELETE")?;
-    if !mode.eq_ignore_ascii_case("delete") {
-        anyhow::bail!(
-            "journal_mode is still {mode:?} after DELETE conversion — the db was \
-             already open by another connection; ensure_rollback_journal must run \
-             before the pool and any background task opens the db"
-        );
-    }
-    Ok(())
+pub fn open_unencrypted(path: &Path) -> Result<pool::PooledConnection> {
+    pool::checkout(&pool::Target::Plain(path.to_path_buf()))
 }
 
-pub fn open_unencrypted(path: &Path) -> Result<Connection> {
+pub(crate) fn connect_unencrypted(path: &Path) -> Result<Connection> {
     count_open();
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -861,7 +855,7 @@ fn adopt_legacy_key(legacy: &Path, key_path: &Path) -> Result<Option<String>> {
     }
 }
 
-fn db_key_path(db_path: &Path) -> std::path::PathBuf {
+pub(crate) fn db_key_path(db_path: &Path) -> std::path::PathBuf {
     db_path
         .parent()
         .unwrap_or_else(|| Path::new(""))
@@ -1049,6 +1043,10 @@ pub mod testing {
     #[cfg(test)]
     use super::{replicate, replication_ops};
 
+    pub fn unmigrated_encrypted_conn(path: &std::path::Path) -> Result<Connection> {
+        super::open_encrypted(path)
+    }
+
     pub fn test_conn() -> Result<Connection> {
         let conn = Connection::open_in_memory()?;
         apply_tuning_pragmas(&conn)?;
@@ -1212,12 +1210,11 @@ mod registry_tests {
     #[test]
     fn durability_pragmas_selects_by_flag() {
         let prod = durability_pragmas(false);
-        assert!(prod.contains("synchronous = FULL"), "{prod}");
-        assert!(prod.contains("journal_mode = DELETE"), "{prod}");
+        assert!(prod.contains("synchronous = NORMAL"), "{prod}");
+        assert!(prod.contains("journal_mode = WAL"), "{prod}");
         let fast = durability_pragmas(true);
         assert!(fast.contains("synchronous = OFF"), "{fast}");
-        assert!(fast.contains("journal_mode = MEMORY"), "{fast}");
-        assert!(!prod.contains("WAL") && !fast.contains("WAL"));
+        assert!(fast.contains("journal_mode = WAL"), "{fast}");
     }
 
     #[test]
@@ -1295,23 +1292,15 @@ mod registry_tests {
     }
 
     #[test]
-    fn ensure_rollback_journal_escapes_wal() {
+    fn fresh_connection_runs_in_wal_mode() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("rj.db");
-        with_thread_db_path(&path, || {
-            {
-                let conn = open_default().expect("open");
-                conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get::<_, String>(0))
-                    .expect("set wal");
-            }
-            ensure_rollback_journal().expect("ensure_rollback_journal");
-            let conn = open_default().expect("reopen");
+        with_thread_db_path(&dir.path().join("wal.db"), || {
+            let conn = open_default().expect("open");
             let mode: String = conn
                 .query_row("PRAGMA journal_mode", [], |r| r.get(0))
                 .expect("read journal_mode");
-            let mode = mode.to_ascii_lowercase();
-            assert_ne!(mode, "wal", "must have escaped WAL");
-            assert_eq!(mode, expected_open_journal_mode(), "got {mode}");
+            assert_eq!(mode.to_ascii_lowercase(), "wal");
+            drop(conn);
         });
     }
 
@@ -1324,6 +1313,7 @@ mod registry_tests {
             .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
             .expect("read busy_timeout");
         assert_eq!(i64::try_from(BUSY_TIMEOUT.as_millis()).unwrap(), ms);
+        drop(conn);
     }
 
     #[test]

@@ -113,6 +113,7 @@ fn model_list(args: ModelListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<M
         }
         out.push(enrich(&conn, row)?);
     }
+    drop(conn);
     out.sort_by(|a, b| a.id.cmp(&b.id));
     let params = contract::paging::PageParams {
         limit: args.limit,
@@ -142,7 +143,9 @@ fn model_detail(args: ModelDetailArgs, _ctx: &contract::ToolCtx) -> anyhow::Resu
     let conn = db::open_default()?;
     let row =
         db::models::get(&conn, &id)?.ok_or_else(|| anyhow::anyhow!("model '{id}' not found"))?;
-    enrich(&conn, row)
+    let enriched = enrich(&conn, row);
+    drop(conn);
+    enriched
 }
 
 #[derive::orca_struct(args, no_clone, no_debug, no_default)]
@@ -319,7 +322,9 @@ fn model_update(args: ModelUpdateArgs, _ctx: &contract::ToolCtx) -> anyhow::Resu
         }
         db::settings::secret_set(&conn, &key_name(&args.id), key)?;
     }
-    enrich(&conn, row)
+    let enriched = enrich(&conn, row);
+    drop(conn);
+    enriched
 }
 
 #[derive::orca_struct(args, verbatim, no_clone, no_default)]
@@ -349,6 +354,7 @@ fn model_delete(
         anyhow::bail!("model '{}' not found", args.id);
     }
     db::settings::secret_delete(&conn, &key_name(&args.id)).ok();
+    drop(conn);
     Ok(ModelDeleteOutput {
         id: args.id,
         deleted,

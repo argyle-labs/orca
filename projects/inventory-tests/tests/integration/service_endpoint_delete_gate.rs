@@ -38,7 +38,7 @@ impl RemoteExec for OriginsExec {
 fn foreign_endpoint(instance_id: &str, origin: &str) -> anyhow::Result<String> {
     let id = utils::id::new();
     db::service_endpoints::upsert(
-        &db::open_default()?,
+        &*db::open_default()?,
         &db::service_endpoints::ServiceEndpointRow {
             id: id.clone(),
             instance_id: instance_id.into(),
@@ -111,6 +111,7 @@ async fn an_origin_that_refuses_the_delete_stops_it_before_anything_is_deleted()
         for id in &endpoints {
             assert!(db::service_endpoints::get(&conn, id).unwrap().is_some());
         }
+        drop(conn);
         assert!(endpoint_db::find_key("ollama/main").unwrap().is_some());
     })
     .await;
@@ -141,6 +142,7 @@ async fn a_wire_preview_flag_is_rejected_rather_than_turning_the_delete_into_a_n
             "{err:#}"
         );
         assert!(db::service_endpoints::get(&conn, &id).unwrap().is_some());
+        drop(conn);
     })
     .await;
 }
