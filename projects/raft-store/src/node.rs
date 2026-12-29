@@ -1,0 +1,355 @@
+use crate::client::RaftClient;
+use crate::handler::RaftHandler;
+use crate::log_store::LogStore;
+use crate::network::Network;
+use crate::protocol::NodeStatus;
+use crate::state_machine::StateMachine;
+use crate::transport::{RaftTransport, Serving};
+use crate::types::{NodeId, Raft};
+use openraft::{Config, SnapshotPolicy};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+#[derive(Debug, Clone)]
+pub struct NodeConfig {
+    pub id: NodeId,
+    pub addr: String,
+    pub dir: PathBuf,
+    pub snapshot_every: u64,
+    pub keep_logs: u64,
+    pub max_sessions: u32,
+    pub max_snapshot_bytes: u64,
+    pub expected_members: BTreeMap<NodeId, String>,
+}
+
+impl NodeConfig {
+    #[must_use]
+    pub const fn new(id: NodeId, addr: String, dir: PathBuf) -> Self {
+        Self {
+            id,
+            addr,
+            dir,
+            snapshot_every: 10_000,
+            keep_logs: 1_000,
+            max_sessions: 4_096,
+            max_snapshot_bytes: 1 << 30,
+            expected_members: BTreeMap::new(),
+        }
+    }
+
+    #[must_use]
+    pub const fn with_compaction(mut self, snapshot_every: u64, keep_logs: u64) -> Self {
+        self.snapshot_every = snapshot_every;
+        self.keep_logs = keep_logs;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_limits(mut self, max_sessions: u32, max_snapshot_bytes: u64) -> Self {
+        self.max_sessions = max_sessions;
+        self.max_snapshot_bytes = max_snapshot_bytes;
+        self
+    }
+
+    #[must_use]
+    pub fn with_expected_members(
+        mut self,
+        members: impl IntoIterator<Item = (NodeId, String)>,
+    ) -> Self {
+        self.expected_members = members.into_iter().collect();
+        self
+    }
+
+    fn raft_config(&self) -> anyhow::Result<Config> {
+        Ok(Config {
+            cluster_name: "orca".to_owned(),
+            heartbeat_interval: 100,
+            election_timeout_min: 300,
+            election_timeout_max: 600,
+            snapshot_policy: SnapshotPolicy::LogsSinceLast(self.snapshot_every),
+            max_in_snapshot_log_to_keep: self.keep_logs,
+            ..Config::default()
+        }
+        .validate()?)
+    }
+}
+
+#[derive(Debug)]
+pub struct RaftNode {
+    handler: Arc<RaftHandler>,
+    serving: Serving,
+    addr: String,
+}
+
+impl RaftNode {
+    pub async fn start(config: NodeConfig, transport: RaftTransport) -> anyhow::Result<Self> {
+        std::fs::create_dir_all(&config.dir)?;
+        let log = LogStore::open(&config.dir.join("log.db"))?;
+        let state = StateMachine::open(&config.dir, config.max_sessions)?;
+        let network = Network::new(transport.clone(), config.id);
+        let raft = Raft::new(
+            config.id,
+            Arc::new(config.raft_config()?),
+            network,
+            log,
+            state.clone(),
+        )
+        .await?;
+        let handler = Arc::new(RaftHandler::new(raft, state, transport.clone(), &config));
+        let (serving, addr) = transport.serve(&config.addr, Arc::clone(&handler)).await?;
+        Ok(Self {
+            handler,
+            serving,
+            addr,
+        })
+    }
+
+    #[must_use]
+    pub fn addr(&self) -> &str {
+        &self.addr
+    }
+
+    #[must_use]
+    pub fn client(&self) -> RaftClient {
+        RaftClient::local(Arc::clone(&self.handler))
+    }
+
+    #[must_use]
+    pub fn status(&self) -> NodeStatus {
+        self.handler.status()
+    }
+
+    pub async fn snapshot(&self) -> anyhow::Result<()> {
+        self.handler.raft.trigger().snapshot().await?;
+        Ok(())
+    }
+
+    pub async fn wait_for_applied(&self, index: u64, timeout: Duration) -> anyhow::Result<()> {
+        self.handler
+            .raft
+            .wait(Some(timeout))
+            .applied_index_at_least(Some(index), "applied")
+            .await?;
+        Ok(())
+    }
+
+    pub async fn wait_for_snapshot(&self, timeout: Duration) -> anyhow::Result<()> {
+        self.handler
+            .raft
+            .wait(Some(timeout))
+            .metrics(|metrics| metrics.snapshot.is_some(), "snapshot")
+            .await?;
+        Ok(())
+    }
+
+    pub async fn shutdown(mut self) -> anyhow::Result<()> {
+        self.serving.stop().await;
+        self.handler.raft.shutdown().await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::handler::Caller;
+    use crate::protocol::{RaftRequest, RaftResponse, done};
+    use crate::tls_transport::RaftTls;
+    use crate::transport::InProcessRouter;
+    use crate::types::{MeshNode, SnapshotMeta, Vote};
+    use openraft::StoredMembership;
+    use openraft::raft::{AppendEntriesRequest, VoteRequest};
+
+    fn system(id: NodeId) -> String {
+        format!("node-{id}")
+    }
+
+    fn member(id: NodeId) -> MeshNode {
+        MeshNode::new(system(id), system(id))
+    }
+
+    async fn start(
+        router: &InProcessRouter,
+        root: &std::path::Path,
+        id: NodeId,
+    ) -> anyhow::Result<RaftNode> {
+        let config = NodeConfig::new(id, system(id), root.join(system(id)))
+            .with_expected_members((1..=2).map(|id| (id, system(id))));
+        RaftNode::start(config, RaftTransport::InProcess(router.clone())).await
+    }
+
+    async fn refusal(node: &RaftNode, system: &str, request: RaftRequest) -> String {
+        node.handler
+            .handle(&Caller::Peer(system.to_owned()), request)
+            .await
+            .expect(done)
+            .err()
+            .map(|error| format!("{error:#}"))
+            .unwrap_or_default()
+    }
+
+    fn chunk() -> RaftRequest {
+        RaftRequest::SnapshotChunk {
+            transfer: 1,
+            offset: 0,
+            bytes: vec![0],
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn leaderless_node_refuses_snapshot_uploads() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let router = InProcessRouter::default();
+        let node = start(&router, root.path(), 1).await?;
+        node.client()
+            .initialize((1..=2).map(|id| (id, member(id))).collect())
+            .await?;
+        node.handler
+            .raft
+            .wait(Some(Duration::from_secs(10)))
+            .metrics(
+                |metrics| metrics.membership_config.membership().voter_ids().count() == 2,
+                "membership",
+            )
+            .await?;
+        assert_eq!(node.status().leader, None);
+        for peer in ["intruder", "node-2"] {
+            assert!(
+                refusal(&node, peer, chunk())
+                    .await
+                    .contains("lacks Leader access")
+            );
+        }
+        node.shutdown().await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn expected_non_voter_cannot_install_a_snapshot_before_init() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let node = start(&InProcessRouter::default(), root.path(), 1).await?;
+        let done = RaftRequest::SnapshotDone {
+            transfer: 1,
+            vote: Vote::new_committed(1, 1),
+            meta: SnapshotMeta {
+                last_log_id: None,
+                last_membership: StoredMembership::default(),
+            },
+        };
+        assert!(
+            refusal(&node, "intruder", chunk())
+                .await
+                .contains("lacks Leader access")
+        );
+        assert!(
+            refusal(&node, "node-2", done)
+                .await
+                .contains("lacks LeaderClaiming(1) access")
+        );
+        node.shutdown().await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn learner_cannot_vote_or_append() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let router = InProcessRouter::default();
+        let voter = start(&router, root.path(), 1).await?;
+        let learner = start(&router, root.path(), 2).await?;
+        voter
+            .client()
+            .initialize(BTreeMap::from([(1, member(1))]))
+            .await?;
+        voter.wait_for_applied(1, Duration::from_secs(10)).await?;
+        voter.client().add_learner(2, member(2)).await?;
+        let term = voter.status().term + 1;
+        for claimed in [2, 1] {
+            let vote = VoteRequest {
+                vote: Vote::new(term, claimed),
+                last_log_id: None,
+                leadership_transfer_from: None,
+            };
+            let append = AppendEntriesRequest {
+                vote: Vote::new_committed(term, claimed),
+                prev_log_id: None,
+                entries: Vec::new(),
+                leader_commit: None,
+            };
+            for request in [
+                RaftRequest::PreVote(vote.clone()),
+                RaftRequest::Vote(vote),
+                RaftRequest::Append(append),
+            ] {
+                assert!(
+                    refusal(&voter, "node-2", request)
+                        .await
+                        .contains("lacks VoterClaiming")
+                );
+            }
+        }
+        learner.shutdown().await?;
+        voter.shutdown().await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn initialize_is_refused_over_the_network() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let node = start(&InProcessRouter::default(), root.path(), 1).await?;
+        let members = BTreeMap::from([(1, member(1))]);
+        assert!(
+            refusal(&node, "node-1", RaftRequest::Initialize(members))
+                .await
+                .contains("lacks Operator access")
+        );
+        node.shutdown().await
+    }
+
+    async fn refuse_absent_claims_over_tls(
+        tls: &RaftTls,
+        addr: &str,
+        term: u64,
+    ) -> anyhow::Result<()> {
+        let mut peer = tls.connect(addr);
+        let absent = 9;
+        let vote = VoteRequest {
+            vote: Vote::new(term, absent),
+            last_log_id: None,
+            leadership_transfer_from: None,
+        };
+        let append = AppendEntriesRequest {
+            vote: Vote::new_committed(term, absent),
+            prev_log_id: None,
+            entries: Vec::new(),
+            leader_commit: None,
+        };
+        for request in [RaftRequest::Vote(vote), RaftRequest::Append(append)] {
+            let RaftResponse::Failed(refused) = peer.call(request).await? else {
+                anyhow::bail!("absent id claimed by an expected non-voter was accepted");
+            };
+            assert!(refused.contains("lacks VoterClaiming(9)"));
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn expected_non_voter_cannot_claim_another_absent_id_over_tls() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let non_voter = "raft-unit";
+        pki::init_mesh_ca(root.path(), non_voter)?;
+        let tls = RaftTls::from_mesh_pki(root.path())?;
+        let config = NodeConfig::new(1, "127.0.0.1:0".to_owned(), root.path().join(system(1)))
+            .with_expected_members([(1, system(1)), (2, non_voter.to_owned())]);
+        let node = RaftNode::start(config, RaftTransport::Tls(tls.clone())).await?;
+        let addr = node.addr().to_owned();
+        refuse_absent_claims_over_tls(&tls, &addr, 1).await?;
+        node.client()
+            .initialize(BTreeMap::from([(
+                1,
+                MeshNode::new(addr.clone(), system(1)),
+            )]))
+            .await?;
+        node.wait_for_applied(1, Duration::from_secs(10)).await?;
+        refuse_absent_claims_over_tls(&tls, &addr, node.status().term + 1).await?;
+        node.shutdown().await
+    }
+}
