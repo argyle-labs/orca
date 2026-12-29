@@ -146,14 +146,14 @@ async fn accept_loop(listener: TcpListener, acceptor: TlsAcceptor, handler: Arc<
             accepted = listener.accept() => {
                 let Ok((tcp, _)) = accepted else { continue };
                 let Ok(handshake) = Arc::clone(&handshakes).try_acquire_owned() else { continue };
-                connections.spawn(serve_connection(acceptor.clone(), tcp, Arc::clone(&handler), Limits { handshake, connections: Arc::clone(&limit) }));
+                connections.spawn(serve_connection(acceptor.clone(), tcp, Arc::clone(&handler), ConnectionPermits { handshake, connections: Arc::clone(&limit) }));
             }
             Some(_) = connections.join_next(), if !connections.is_empty() => {}
         }
     }
 }
 
-struct Limits {
+struct ConnectionPermits {
     handshake: OwnedSemaphorePermit,
     connections: Arc<Semaphore>,
 }
@@ -162,7 +162,7 @@ async fn serve_connection(
     acceptor: TlsAcceptor,
     tcp: TcpStream,
     handler: Arc<RaftHandler>,
-    limits: Limits,
+    limits: ConnectionPermits,
 ) {
     if let Err(error) = exchange_requests(acceptor, tcp, &handler, limits).await {
         tracing::debug!(error = %format!("{error:#}"), "[raft] connection closed");
@@ -173,7 +173,7 @@ async fn exchange_requests(
     acceptor: TlsAcceptor,
     tcp: TcpStream,
     handler: &RaftHandler,
-    limits: Limits,
+    limits: ConnectionPermits,
 ) -> anyhow::Result<()> {
     tcp.set_nodelay(true)?;
     let mut tls = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp))
