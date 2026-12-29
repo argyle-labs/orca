@@ -457,12 +457,17 @@ pub fn exec_secret_op(
 enum Prepared {
     Reply(plugin_abi::SecretReply),
     External(SecretRecord),
+    Bind {
+        name: String,
+        reference: plugin_abi::CredentialRef,
+        description: Option<String>,
+    },
 }
 
 fn exec_secret_op_via(
     principal: &Principal,
     op: &plugin_abi::SecretOp,
-    with_conn: impl FnOnce(&dyn Fn(&Connection) -> Result<Prepared>) -> Result<Prepared>,
+    with_conn: impl Fn(&dyn Fn(&Connection) -> Result<Prepared>) -> Result<Prepared>,
 ) -> Result<plugin_abi::SecretReply> {
     let prepared = with_conn(&|conn| {
         authorize(conn, principal, op)?;
@@ -485,7 +490,42 @@ fn exec_secret_op_via(
                 found: true,
             })
         }
+        Prepared::Bind {
+            name,
+            reference,
+            description,
+        } => {
+            let backend = backend_accepting(&reference)
+                .map_err(|e| anyhow::anyhow!("secret '{name}': {e:#}"))?;
+            with_conn(&|conn| {
+                bind(conn, &name, &backend, &reference, description.as_deref())?;
+                Ok(Prepared::Reply(plugin_abi::SecretReply::default()))
+            })?;
+            Ok(plugin_abi::SecretReply::default())
+        }
     }
+}
+
+fn backend_accepting(reference: &plugin_abi::CredentialRef) -> Result<String> {
+    utils::reactor::off_async_worker(|| {
+        utils::reactor::block_on(async {
+            let backend = contract::secrets_backend::find_by_scheme(reference.scheme()).await?;
+            backend.ref_scope(reference.as_str()).await?;
+            Ok(backend.name().to_owned())
+        })
+    })
+}
+
+pub fn bind(
+    conn: &Connection,
+    name: &str,
+    backend: &str,
+    reference: &plugin_abi::CredentialRef,
+    description: Option<&str>,
+) -> Result<bool> {
+    let created = upsert(conn, name, backend, reference.as_str(), description)?;
+    settings::secret_delete(conn, name)?;
+    Ok(created)
 }
 
 fn prepare_secret_op(conn: &Connection, op: &plugin_abi::SecretOp) -> Result<Prepared> {
@@ -514,6 +554,17 @@ fn prepare_secret_op(conn: &Connection, op: &plugin_abi::SecretOp) -> Result<Pre
             upsert(conn, name, BACKEND_INLINE, "", description.as_deref())?;
             write_inline_value(conn, name, value)?;
             SecretReply::default()
+        }
+        SecretOp::Bind {
+            name,
+            reference,
+            description,
+        } => {
+            return Ok(Prepared::Bind {
+                name: name.clone(),
+                reference: reference.clone(),
+                description: description.clone(),
+            });
         }
         SecretOp::Exists { name } => SecretReply {
             value: None,
@@ -1203,5 +1254,98 @@ mod tests {
             &plugin("zot"),
             &get_op("gitea.token.")
         )));
+    }
+
+    struct FakeVault {
+        name: &'static str,
+        scheme: &'static str,
+    }
+
+    #[async_trait::async_trait]
+    impl contract::secrets_backend::SecretsBackend for FakeVault {
+        fn name(&self) -> &str {
+            self.name
+        }
+        async fn resolve(&self, ref_path: &str) -> Result<String> {
+            Ok(format!("value-of:{ref_path}"))
+        }
+        async fn schemes(&self) -> Vec<String> {
+            vec![self.scheme.to_owned()]
+        }
+        async fn ref_scope(&self, ref_path: &str) -> Result<Vec<String>> {
+            ref_path
+                .strip_prefix(&format!("{}://orca/", self.scheme))
+                .map(|rest| vec!["orca".to_owned(), rest.to_owned()])
+                .ok_or_else(|| anyhow::anyhow!("only the orca vault is accepted"))
+        }
+    }
+
+    fn register_fake(name: &'static str, scheme: &'static str) {
+        contract::secrets_backend::register_provider(std::sync::Arc::new(FakeVault {
+            name,
+            scheme,
+        }))
+        .unwrap();
+    }
+
+    fn bind_op(name: &str, reference: &str) -> plugin_abi::SecretOp {
+        plugin_abi::SecretOp::Bind {
+            name: name.to_owned(),
+            reference: plugin_abi::CredentialRef::parse(reference).unwrap(),
+            description: None,
+        }
+    }
+
+    #[test]
+    fn bind_stores_the_reference_and_get_resolves_it() {
+        register_fake("bind-test-vault", "bindtest");
+        let conn = test_conn().unwrap();
+        seed(&conn, "s3.main.key", "stale");
+        exec_secret_op(
+            &conn,
+            &plugin("s3"),
+            &bind_op("s3.main.key", "bindtest://orca/s3/key"),
+        )
+        .unwrap();
+        let row = get(&conn, "s3.main.key").unwrap().unwrap();
+        assert_eq!(row.backend, "bind-test-vault");
+        assert_eq!(row.ref_path, "bindtest://orca/s3/key");
+        assert!(read_inline_value(&conn, "s3.main.key").unwrap().is_none());
+        let r = exec_secret_op(&conn, &plugin("s3"), &get_op("s3.main.key")).unwrap();
+        assert_eq!(r.value.as_deref(), Some("value-of:bindtest://orca/s3/key"));
+        assert!(contract::secrets_backend::deregister_provider(
+            "bind-test-vault"
+        ));
+    }
+
+    #[test]
+    fn bind_is_refused_outside_namespace_scope_or_known_schemes() {
+        register_fake("bind-refuse-vault", "bindrefuse");
+        let conn = test_conn().unwrap();
+        assert!(denied(exec_secret_op(
+            &conn,
+            &plugin("zot"),
+            &bind_op("gitea.main.token", "bindrefuse://orca/g/t"),
+        )));
+        let err = exec_secret_op(
+            &conn,
+            &plugin("s3"),
+            &bind_op("s3.main.key", "bindrefuse://Private/s3/key"),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("only the orca vault"), "{err}");
+        let err = exec_secret_op(
+            &conn,
+            &plugin("s3"),
+            &bind_op("s3.main.key", "nosuchscheme://orca/s3/key"),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("nosuchscheme"), "{err}");
+        assert!(get(&conn, "s3.main.key").unwrap().is_none());
+        assert!(contract::secrets_backend::deregister_provider(
+            "bind-refuse-vault"
+        ));
     }
 }

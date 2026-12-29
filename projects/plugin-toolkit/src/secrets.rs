@@ -1,6 +1,6 @@
 use anyhow::{Result, anyhow};
 
-use crate::abi::SecretOp;
+use crate::abi::{CredentialRef, SecretOp};
 use crate::runtime::secret_op;
 
 pub const BACKEND_INLINE: &str = "inline";
@@ -29,6 +29,45 @@ pub fn set(name: &str, value: &str, description: Option<&str>) -> Result<SecretR
         description: description.map(str::to_owned),
     })?;
     Ok(secret_ref)
+}
+
+pub fn bind(name: &str, reference: &CredentialRef, description: Option<&str>) -> Result<SecretRef> {
+    let secret_ref = SecretRef::parse(name).map_err(|e| anyhow!(e))?;
+    secret_op(&SecretOp::Bind {
+        name: name.to_owned(),
+        reference: reference.clone(),
+        description: description.map(str::to_owned),
+    })?;
+    Ok(secret_ref)
+}
+
+pub enum CredentialSlot {
+    Ref(CredentialRef),
+    Plaintext(Secret<String>),
+}
+
+impl CredentialSlot {
+    #[must_use]
+    pub fn from_input(raw: &str) -> Self {
+        CredentialRef::parse(raw)
+            .map_or_else(|_| Self::Plaintext(Secret::new(raw.to_owned())), Self::Ref)
+    }
+}
+
+impl std::fmt::Debug for CredentialSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Ref(reference) => f.debug_tuple("Ref").field(&reference.as_str()).finish(),
+            Self::Plaintext(_) => f.write_str("Plaintext(<redacted>)"),
+        }
+    }
+}
+
+pub fn store(name: &str, slot: &CredentialSlot, description: Option<&str>) -> Result<SecretRef> {
+    match slot {
+        CredentialSlot::Ref(reference) => bind(name, reference, description),
+        CredentialSlot::Plaintext(value) => set(name, value.expose_secret(), description),
+    }
 }
 
 pub fn get(name: &str) -> Result<Option<Secret<String>>> {
@@ -94,6 +133,17 @@ mod tests {
         );
         assert!(scoped_name("proxmox", "", "token").is_err());
         assert!(scoped_name("proxmox", "a b", "token").is_err());
+    }
+
+    #[test]
+    fn a_scheme_reference_is_a_ref_slot_and_anything_else_is_plaintext() {
+        assert!(matches!(
+            CredentialSlot::from_input("op://orca/x/y"),
+            CredentialSlot::Ref(r) if r.as_str() == "op://orca/x/y"
+        ));
+        let slot = CredentialSlot::from_input("hunter2");
+        assert!(matches!(&slot, CredentialSlot::Plaintext(v) if v.expose_secret() == "hunter2"));
+        assert_eq!(format!("{slot:?}"), "Plaintext(<redacted>)");
     }
 
     #[test]

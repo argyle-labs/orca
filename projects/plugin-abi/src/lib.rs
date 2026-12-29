@@ -247,7 +247,48 @@ pub struct DbReply {
     pub affected: u64,
 }
 
-#[derive::orca_struct(no_schema, rename_all = "snake_case")]
+#[derive::orca_struct(no_schema, serialize_only, eq, hash, verbatim)]
+#[serde(transparent)]
+pub struct CredentialRef(String);
+
+impl CredentialRef {
+    pub fn parse(s: impl Into<String>) -> Result<Self, String> {
+        let s = s.into();
+        let valid = s.split_once("://").is_some_and(|(scheme, rest)| {
+            !scheme.is_empty()
+                && scheme
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+                && !rest.is_empty()
+                && !rest.chars().any(|c| c.is_whitespace() || c.is_control())
+                && !rest.split(['/', '\\']).any(|seg| seg == "..")
+        });
+        if valid {
+            Ok(Self(s))
+        } else {
+            Err("a credential reference must be <scheme>://<path>".into())
+        }
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    #[must_use]
+    pub fn scheme(&self) -> &str {
+        self.0.split_once("://").map_or("", |(scheme, _)| scheme)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for CredentialRef {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Self::parse(<String as serde::Deserialize>::deserialize(d)?)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+#[derive::orca_struct(no_schema, no_debug, rename_all = "snake_case")]
 #[serde(tag = "op")]
 pub enum SecretOp {
     Get {
@@ -256,6 +297,11 @@ pub enum SecretOp {
     Set {
         name: String,
         value: String,
+        description: Option<String>,
+    },
+    Bind {
+        name: String,
+        reference: CredentialRef,
         description: Option<String>,
     },
     Exists {
@@ -272,6 +318,7 @@ impl SecretOp {
         match self {
             Self::Get { name }
             | Self::Set { name, .. }
+            | Self::Bind { name, .. }
             | Self::Exists { name }
             | Self::Delete { name } => name,
         }
@@ -282,9 +329,21 @@ impl SecretOp {
         match self {
             Self::Get { .. } => "get",
             Self::Set { .. } => "set",
+            Self::Bind { .. } => "bind",
             Self::Exists { .. } => "exists",
             Self::Delete { .. } => "delete",
         }
+    }
+}
+
+impl std::fmt::Debug for SecretOp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut out = f.debug_struct(self.kind());
+        out.field("name", &self.name());
+        if let Self::Bind { reference, .. } = self {
+            out.field("reference", &reference.as_str());
+        }
+        out.finish_non_exhaustive()
     }
 }
 
@@ -505,6 +564,54 @@ mod b64 {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn credential_ref_accepts_only_scheme_references() {
+        let r = CredentialRef::parse("op://orca/x/y").unwrap();
+        assert_eq!(r.scheme(), "op");
+        assert_eq!(r.as_str(), "op://orca/x/y");
+        for bad in [
+            "plain",
+            "op://",
+            "://x",
+            "OP://orca/x",
+            "op://orca/../x",
+            "op://orca/x y",
+        ] {
+            assert!(CredentialRef::parse(bad).is_err(), "{bad}");
+            assert!(
+                serde_json::from_value::<CredentialRef>(json!(bad)).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn bind_round_trips_and_carries_no_value() {
+        let op = SecretOp::Bind {
+            name: "p.main.key".into(),
+            reference: CredentialRef::parse("op://orca/x/y").unwrap(),
+            description: None,
+        };
+        let wire = serde_json::to_value(&op).unwrap();
+        assert_eq!(wire["op"], "bind");
+        assert_eq!(wire["reference"], "op://orca/x/y");
+        let back: SecretOp = serde_json::from_value(wire).unwrap();
+        assert_eq!(back.kind(), "bind");
+        assert_eq!(back.name(), "p.main.key");
+    }
+
+    #[test]
+    fn secret_op_debug_never_shows_a_value() {
+        let op = SecretOp::Set {
+            name: "p.main.key".into(),
+            value: "hunter2".into(),
+            description: None,
+        };
+        let shown = format!("{op:?}");
+        assert!(shown.contains("p.main.key"), "{shown}");
+        assert!(!shown.contains("hunter2"), "{shown}");
+    }
 
     fn tool_def() -> ToolDef {
         ToolDef {
