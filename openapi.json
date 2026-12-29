@@ -9945,6 +9945,62 @@
         ],
         "type": "object"
       },
+      "MigrationOutcome": {
+        "oneOf": [
+          {
+            "properties": {
+              "state": {
+                "const": "planned",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "state": {
+                "const": "migrated",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "state": {
+                "const": "restored",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "reason": {
+                "type": "string"
+              },
+              "state": {
+                "const": "failed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state",
+              "reason"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "MissingAccess": {
         "description": "The access the blocked call lacked.",
         "oneOf": [
@@ -16166,6 +16222,25 @@
         ],
         "type": "object"
       },
+      "SecretMigrationStep": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/MigrationOutcome"
+          },
+          "refPath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "refPath",
+          "outcome"
+        ],
+        "type": "object"
+      },
       "SecretRef": {
         "type": "string",
         "x-orca-ref": "secret"
@@ -16496,6 +16571,9 @@
           "enabled": {
             "type": "boolean"
           },
+          "hasCredential": {
+            "type": "boolean"
+          },
           "host": {
             "type": "string"
           },
@@ -16517,6 +16595,7 @@
           "host",
           "runtime",
           "method",
+          "hasCredential",
           "routes",
           "enabled"
         ],
@@ -47427,6 +47506,302 @@
         "x-orca-sensitive": false
       }
     },
+    "/api/v1/secrets.migrate.create": {
+      "post": {
+        "description": "Move inline secrets to references on a backend. Plans the move by default; with `yes` it creates each item, reads it back to verify, binds the ref and keeps the inline value for a 7-day restore window (`secrets migrate delete`).",
+        "operationId": "secretsMigrateCreate",
+        "parameters": [
+          {
+            "description": "Describe the change without applying it. Omitted or false applies the change; only `true` and `false` are accepted. Equivalent to `dryRun` in the body; the two must agree when both are given.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "backend": {
+                    "description": "Registered backend that receives the secrets.",
+                    "type": "string"
+                  },
+                  "names": {
+                    "default": [],
+                    "description": "Inline secrets to move. Omit to move every inline secret.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "refPrefix": {
+                    "description": "Reference prefix the backend accepts; `<prefix><item>/<field>` names each new item, where item is the secret name up to its last '.' and field is the rest.",
+                    "type": "string"
+                  },
+                  "yes": {
+                    "default": false,
+                    "description": "Apply the plan. Without it the plan is only shown.",
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "backend",
+                  "refPrefix"
+                ],
+                "title": "SecretMigrateArgs",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "properties": {
+                        "applied": {
+                          "type": "boolean"
+                        },
+                        "expired": {
+                          "description": "Kept inline values whose restore window closed during this run.",
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "steps": {
+                          "items": {
+                            "$ref": "#/components/schemas/SecretMigrationStep"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "applied",
+                        "steps",
+                        "expired"
+                      ],
+                      "title": "SecretMigrationReport",
+                      "type": "object"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExecutionPlan"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Tool result"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Unknown tool"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Tool execution failed"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "The call failed; `kind` sets the status"
+          }
+        },
+        "summary": "secrets.migrate.create",
+        "tags": [
+          "secrets.migrate"
+        ],
+        "x-codeSamples": [
+          {
+            "label": "CLI",
+            "lang": "shell",
+            "source": "orca secrets migrate create '<args-json>'"
+          },
+          {
+            "label": "MCP",
+            "lang": "json",
+            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"secrets_migrate_create\",\n    \"arguments\": {}\n  }\n}"
+          }
+        ],
+        "x-orca-dry-run": "plan",
+        "x-orca-local-only": true,
+        "x-orca-mutates": true,
+        "x-orca-risk": "medium",
+        "x-orca-role": "super-admin",
+        "x-orca-second-factor": false,
+        "x-orca-sensitive": false
+      }
+    },
+    "/api/v1/secrets.migrate.delete": {
+      "post": {
+        "description": "Undo a migration inside its restore window: point each named secret back at the inline value kept when it was migrated. Plans by default; `yes` applies.",
+        "operationId": "secretsMigrateDelete",
+        "parameters": [
+          {
+            "description": "Describe the change without applying it. Omitted or false applies the change; only `true` and `false` are accepted. Equivalent to `dryRun` in the body; the two must agree when both are given.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "names": {
+                    "description": "Migrated secrets to point back at their kept inline value.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "yes": {
+                    "default": false,
+                    "description": "Apply the restore. Without it the plan is only shown.",
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "names"
+                ],
+                "title": "SecretMigrateRestoreArgs",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "properties": {
+                        "applied": {
+                          "type": "boolean"
+                        },
+                        "expired": {
+                          "description": "Kept inline values whose restore window closed during this run.",
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "steps": {
+                          "items": {
+                            "$ref": "#/components/schemas/SecretMigrationStep"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "applied",
+                        "steps",
+                        "expired"
+                      ],
+                      "title": "SecretMigrationReport",
+                      "type": "object"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExecutionPlan"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Tool result"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Unknown tool"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Tool execution failed"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "The call failed; `kind` sets the status"
+          }
+        },
+        "summary": "secrets.migrate.delete",
+        "tags": [
+          "secrets.migrate"
+        ],
+        "x-codeSamples": [
+          {
+            "label": "CLI",
+            "lang": "shell",
+            "source": "orca secrets migrate delete '<args-json>'"
+          },
+          {
+            "label": "MCP",
+            "lang": "json",
+            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"secrets_migrate_delete\",\n    \"arguments\": {}\n  }\n}"
+          }
+        ],
+        "x-orca-dry-run": "plan",
+        "x-orca-local-only": true,
+        "x-orca-mutates": true,
+        "x-orca-risk": "medium",
+        "x-orca-role": "super-admin",
+        "x-orca-second-factor": false,
+        "x-orca-sensitive": false
+      }
+    },
     "/api/v1/secrets.put": {
       "post": {
         "description": "Write a new value for an existing secret through its backend, keeping the replaced value restorable with `secrets restore`. Fails cleanly when the backend reports write as unavailable.",
@@ -47577,6 +47952,116 @@
         "x-orca-role": "super-admin",
         "x-orca-second-factor": false,
         "x-orca-sensitive": true
+      }
+    },
+    "/api/v1/secrets.ref_scope.detail": {
+      "post": {
+        "description": "Ask the backend that owns `backend` whether `ref_path` is a reference it accepts, and return the scope it places it in. Fails when the backend refuses the reference.",
+        "operationId": "secretsRefScopeDetail",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "backend": {
+                    "type": "string"
+                  },
+                  "refPath": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "backend",
+                  "refPath"
+                ],
+                "title": "SecretRefScopeArgs",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "backend": {
+                      "type": "string"
+                    },
+                    "scope": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "backend",
+                    "scope"
+                  ],
+                  "title": "SecretRefScopeReport",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Tool result"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Unknown tool"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Tool execution failed"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "The call failed; `kind` sets the status"
+          }
+        },
+        "summary": "secrets.ref_scope.detail",
+        "tags": [
+          "secrets.ref_scope"
+        ],
+        "x-codeSamples": [
+          {
+            "label": "CLI",
+            "lang": "shell",
+            "source": "orca secrets ref_scope detail '<args-json>'"
+          },
+          {
+            "label": "MCP",
+            "lang": "json",
+            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"secrets_ref_scope_detail\",\n    \"arguments\": {}\n  }\n}"
+          }
+        ],
+        "x-orca-local-only": true,
+        "x-orca-mutates": false,
+        "x-orca-risk": "low",
+        "x-orca-role": "super-admin",
+        "x-orca-second-factor": false,
+        "x-orca-sensitive": false
       }
     },
     "/api/v1/secrets.restore": {
@@ -48913,6 +49398,12 @@
             "application/json": {
               "schema": {
                 "properties": {
+                  "credential": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
                   "host": {
                     "type": "string"
                   },
@@ -49934,6 +50425,13 @@
             "application/json": {
               "schema": {
                 "properties": {
+                  "credential": {
+                    "default": null,
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
                   "enabled": {
                     "default": null,
                     "type": [
@@ -63630,6 +64128,12 @@
       "name": "secrets.grant"
     },
     {
+      "name": "secrets.migrate"
+    },
+    {
+      "name": "secrets.ref_scope"
+    },
+    {
       "name": "security"
     },
     {
@@ -63970,7 +64474,9 @@
         "secrets",
         "secrets.allowed_refs",
         "secrets.backends",
-        "secrets.grant"
+        "secrets.grant",
+        "secrets.migrate",
+        "secrets.ref_scope"
       ]
     },
     {
