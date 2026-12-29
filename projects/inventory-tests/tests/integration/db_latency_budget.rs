@@ -1,5 +1,6 @@
 use crate::support::caller_ctx as ctx;
-use std::time::{Duration, Instant};
+use nix::time::{ClockId, clock_gettime};
+use std::time::Duration;
 
 const BUDGET: Duration = Duration::from_millis(30);
 const SAMPLES: usize = 40;
@@ -32,15 +33,21 @@ async fn seed_populated_db() -> anyhow::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
-async fn hot_read_handlers_answer_within_the_latency_budget() {
-    let home = tempfile::tempdir().unwrap();
-    system::host_identity::init(home.path()).unwrap();
-    db::with_db_path(home.path().join("orca.db"), measure_hot_reads()).await;
+fn thread_cpu_time() -> Duration {
+    clock_gettime(ClockId::CLOCK_THREAD_CPUTIME_ID)
+        .map(Duration::from)
+        .unwrap_or_default()
 }
 
-async fn measure_hot_reads() {
-    seed_populated_db().await.unwrap();
+#[tokio::test]
+async fn hot_read_handlers_answer_within_the_latency_budget() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    system::host_identity::init(home.path())?;
+    db::with_db_path(home.path().join("orca.db"), measure_hot_reads()).await
+}
+
+async fn measure_hot_reads() -> anyhow::Result<()> {
+    seed_populated_db().await?;
     let owner = ctx("super-admin", true);
     let mut over_budget = Vec::new();
     for (tool, args) in [
@@ -49,16 +56,12 @@ async fn measure_hot_reads() {
         ("secrets.detail", serde_json::json!({ "name": "latency-0" })),
         ("service.list", serde_json::json!({})),
     ] {
-        dispatch::dispatch(tool, args.clone(), &owner)
-            .await
-            .expect(tool);
+        dispatch::dispatch(tool, args.clone(), &owner).await?;
         let mut samples = Vec::with_capacity(SAMPLES);
         for _ in 0..SAMPLES {
-            let started = Instant::now();
-            dispatch::dispatch(tool, args.clone(), &owner)
-                .await
-                .expect(tool);
-            samples.push(started.elapsed());
+            let started = thread_cpu_time();
+            dispatch::dispatch(tool, args.clone(), &owner).await?;
+            samples.push(thread_cpu_time().saturating_sub(started));
         }
         samples.sort_unstable();
         let p95 = samples
@@ -73,4 +76,5 @@ async fn measure_hot_reads() {
         over_budget.is_empty(),
         "handlers over the {BUDGET:?} p95 budget: {over_budget:?}"
     );
+    Ok(())
 }

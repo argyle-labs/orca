@@ -12,6 +12,7 @@ use mcp as _;
 use mesh as _;
 use model as _;
 use namespace as _;
+use nix as _;
 use notifications as _;
 use orca as _;
 use orca_inventory as _;
