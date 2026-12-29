@@ -321,20 +321,32 @@ fn walk_to_verb(matches: &ArgMatches) -> Option<(String, &str, &ArgMatches)> {
     Some((domain_parts.join("."), verb, op_matches))
 }
 
+async fn catalog_json(daemon: &DaemonEndpoint, path: &str) -> Option<JsonRpcValue> {
+    let client = daemon_client()?;
+    let stamp = client
+        .get_json(daemon, crate::catalog_cache::VERSION_PATH)
+        .await
+        .ok()
+        .and_then(|v| serde_json::from_value::<crate::catalog_cache::CatalogVersion>(v).ok());
+    match (stamp, daemon.state_dir()) {
+        (Some(stamp), Some(dir)) => crate::catalog_cache::CatalogDiskCache::under_state_dir(dir)
+            .get_or_fetch(daemon.url(), path, &stamp, client.get_json(daemon, path))
+            .await
+            .ok(),
+        _ => client.get_json(daemon, path).await.ok(),
+    }
+}
+
 pub async fn fetch_unit_ops(daemon: &DaemonEndpoint) -> Vec<crate::unit_surface::UnitOp> {
     if !daemon.reachable() {
         return crate::unit_surface::unit_ops();
     }
-    let Some(client) = daemon_client() else {
-        return crate::unit_surface::unit_ops();
-    };
-    client.get_json(daemon, "/api/catalog").await.map_or_else(
-        |_| crate::unit_surface::unit_ops(),
-        |v| {
+    catalog_json(daemon, "/api/catalog")
+        .await
+        .map_or_else(crate::unit_surface::unit_ops, |v| {
             serde_json::from_value::<Vec<crate::unit_surface::UnitOp>>(v)
                 .unwrap_or_else(|_| crate::unit_surface::unit_ops())
-        },
-    )
+        })
 }
 
 pub async fn dispatch_unit<S: std::hash::BuildHasher + Sync>(
@@ -500,10 +512,7 @@ pub async fn fetch_plugin_verb_ops(daemon: &DaemonEndpoint) -> Vec<PluginVerbOp>
     if !daemon.reachable() {
         return Vec::new();
     }
-    let Some(client) = daemon_client() else {
-        return Vec::new();
-    };
-    let Ok(v) = client.get_json(daemon, "/api/mcp/catalog").await else {
+    let Some(v) = catalog_json(daemon, "/api/mcp/catalog").await else {
         return Vec::new();
     };
     let Some(tools) = v.get("tools").and_then(|t| t.as_array()) else {

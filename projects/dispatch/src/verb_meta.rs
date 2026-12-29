@@ -99,9 +99,8 @@ impl VerbMeta {
             return Some(Self::of_tool(tool));
         }
         crate::registry::dynamic_tool_defs()
-            .iter()
-            .filter(|d| d.get("name").and_then(Value::as_str) == Some(name))
-            .find_map(|d| PluginVerbDecl::parse(d).ok())
+            .get(name)
+            .and_then(|d| PluginVerbDecl::parse(d).ok())
             .map(|decl| decl.meta())
             .or_else(|| {
                 crate::unit_surface::unit_policy(name)
@@ -114,9 +113,8 @@ impl VerbMeta {
         let schema = crate::registry::find(name).map_or_else(
             || {
                 crate::registry::dynamic_tool_defs()
-                    .iter()
-                    .filter(|d| d.get("name").and_then(Value::as_str) == Some(name))
-                    .find_map(|d| PluginVerbDecl::parse(d).ok())
+                    .get(name)
+                    .and_then(|d| PluginVerbDecl::parse(d).ok())
                     .map(|decl| decl.input_schema)
             },
             |tool| Some(tool.input_schema()),

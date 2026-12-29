@@ -105,6 +105,7 @@ pub fn set_dynamic_dispatch(invoke: Box<DynamicInvoker>, defs: Box<DynamicDefs>)
     if DYNAMIC_DEFS.set(defs).is_err() {
         tracing::warn!("dynamic tool defs already installed; ignoring second install");
     }
+    contract::catalog_generation::bump();
 }
 
 async fn dynamic_dispatch(name: &str, args: &Value, ctx: &ToolCtx) -> Option<Result<Value>> {
@@ -151,23 +152,67 @@ async fn run_off_worker<T: Send + 'static>(
         .map_err(|_| anyhow::anyhow!("plugin invoke thread panicked"))
 }
 
-pub fn dynamic_tool_defs() -> Vec<Value> {
-    DYNAMIC_DEFS.get().map(|f| f()).unwrap_or_default()
+#[derive(Debug)]
+pub struct DynamicTools {
+    defs: Vec<Value>,
+    by_name: HashMap<String, usize>,
+}
+
+impl DynamicTools {
+    fn index(defs: Vec<Value>) -> Self {
+        let mut by_name = HashMap::new();
+        for (i, d) in defs.iter().enumerate() {
+            if let Some(name) = d.get("name").and_then(Value::as_str) {
+                by_name.entry(name.to_owned()).or_insert(i);
+            }
+        }
+        Self { defs, by_name }
+    }
+
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<&Value> {
+        self.by_name.get(name).and_then(|&i| self.defs.get(i))
+    }
+
+    #[must_use]
+    pub fn contains(&self, name: &str) -> bool {
+        self.by_name.contains_key(name)
+    }
+}
+
+impl std::ops::Deref for DynamicTools {
+    type Target = [Value];
+
+    fn deref(&self) -> &[Value] {
+        &self.defs
+    }
+}
+
+static DYNAMIC_TOOLS: contract::catalog_generation::GenerationCache<DynamicTools> =
+    contract::catalog_generation::GenerationCache::new();
+
+#[must_use]
+pub fn dynamic_tool_defs() -> Arc<DynamicTools> {
+    DYNAMIC_TOOLS
+        .get_or_build(|| DynamicTools::index(DYNAMIC_DEFS.get().map(|f| f()).unwrap_or_default()))
+}
+
+#[cfg(test)]
+pub(crate) fn dynamic_tool_builds() -> u64 {
+    DYNAMIC_TOOLS.builds()
 }
 
 #[must_use]
 pub fn dynamic_tool_names() -> Vec<String> {
     dynamic_tool_defs()
         .iter()
-        .filter_map(|d| d.get("name").and_then(|n| n.as_str()).map(str::to_owned))
+        .filter_map(|d| d.get("name").and_then(Value::as_str).map(str::to_owned))
         .collect()
 }
 
 #[must_use]
 pub fn dynamic_owns(name: &str) -> bool {
-    dynamic_tool_defs()
-        .iter()
-        .any(|d| d.get("name").and_then(|n| n.as_str()) == Some(name))
+    dynamic_tool_defs().contains(name)
 }
 
 pub const AMBIENT_PEER_KEY: &str = "peer";
@@ -262,10 +307,9 @@ pub(crate) fn declares_system(name: &str) -> bool {
         return has(Some(&tool.input_schema()));
     }
     dynamic_tool_defs()
-        .iter()
-        .find(|d| d.get("name").and_then(|n| n.as_str()) == Some(name))
+        .get(name)
         .is_some_and(|d| has(d.get("input_schema")))
-        || crate::unit_surface::unit_ops()
+        || crate::unit_surface::cached_unit_ops()
             .iter()
             .find(|op| op.name == name)
             .is_some_and(|op| has(Some(&op.input_schema)))
@@ -327,7 +371,7 @@ pub fn mcp_definitions() -> Vec<Value> {
             })
         })
         .collect();
-    for d in dynamic_tool_defs() {
+    for d in dynamic_tool_defs().iter() {
         let name = d.get("name").and_then(Value::as_str);
         defs.push(with_id(
             json!({
@@ -335,7 +379,7 @@ pub fn mcp_definitions() -> Vec<Value> {
                 "description": d.get("description").cloned().unwrap_or(Value::Null),
                 "inputSchema": advertise_system(d.get("input_schema").cloned().unwrap_or_else(|| json!({ "type": "object" }))),
                 "core_planned": name.is_some_and(crate::tool_roles::plugin_core_planned),
-                "annotations": crate::verb_meta::PluginVerbDecl::parse(&d)
+                "annotations": crate::verb_meta::PluginVerbDecl::parse(d)
                     .map_or_else(|_| json!({}), |decl| decl.meta().mcp_annotations()),
             }),
             d.get("id").and_then(Value::as_str),
