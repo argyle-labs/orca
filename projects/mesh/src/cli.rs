@@ -869,17 +869,12 @@ pub async fn cmd_mesh_leave(wipe: LeaveWipe) -> Result<()> {
         writeln!(std::io::stdout().lock(), "✓ wiped secrets table")?;
     }
     if wipe == LeaveWipe::All {
-        for tbl in [
-            "plugin_data",
-            "plugin_credentials",
-            "oauth_tokens",
-            "profile_credentials",
-        ] {
+        for tbl in ["plugin_data", "oauth_tokens", "profile_credentials"] {
             drop(conn.execute(&format!("DELETE FROM {tbl}"), []));
         }
         writeln!(
             std::io::stdout().lock(),
-            "✓ wiped plugin_data, plugin_credentials, oauth_tokens, profile_credentials"
+            "✓ wiped plugin_data, oauth_tokens, profile_credentials"
         )?;
     }
 

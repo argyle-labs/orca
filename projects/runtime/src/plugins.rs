@@ -29,7 +29,7 @@ fn load_row(conn: &rusqlite::Connection, id: &str) -> anyhow::Result<PluginRow> 
         .into_iter()
         .find(|p| p.id == id)
         .ok_or_else(|| anyhow::anyhow!("plugin '{id}' not registered"))?;
-    let credentials = db::plugin_creds::list(conn, &p.id)
+    let credentials = secrets::plugin_credentials::list(conn, &p.id)
         .unwrap_or_default()
         .into_iter()
         .map(|c| PluginCredEntry {
@@ -278,7 +278,7 @@ async fn plugin_update(
 
     match (args.cred_key.as_deref(), args.cred_value.as_deref()) {
         (Some(k), Some(v)) => {
-            db::plugin_creds::set(&conn, &args.id, k, v)?;
+            secrets::plugin_credentials::set(&conn, &args.id, k, v)?;
             out.applied.push(format!("cred-set:{k}"));
         }
         (Some(_), None) | (None, Some(_)) => {
@@ -288,7 +288,10 @@ async fn plugin_update(
     }
 
     if args.cred_sync {
-        db::plugin_creds::sync(&args.id).await?;
+        let pushed = secrets::plugin_credentials::values(&conn, &args.id)?;
+        if db::plugin_creds::sync(&args.id, pushed).await? {
+            secrets::plugin_credentials::mark_synced(&conn, &args.id, &utils::time::now_rfc3339())?;
+        }
         out.applied.push("cred-sync".to_owned());
     }
 
@@ -362,7 +365,7 @@ fn plugin_delete(
     };
 
     if let Some(k) = &cred_key {
-        let changed = db::plugin_creds::delete(&conn, &id, k)?;
+        let changed = secrets::plugin_credentials::delete(&conn, &id, k)?;
         out.applied.push(format!(
             "cred-removed:{k}:{}",
             if changed { "yes" } else { "absent" }
@@ -454,7 +457,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let conn = open_db(dir.path());
         seed_plugin(&conn, "p1", "team");
-        db::plugin_creds::set(&conn, "p1", "API_KEY", "secret").unwrap();
+        secrets::plugin_credentials::set(&conn, "p1", "API_KEY", "secret").unwrap();
         db::plugin_data::set(&conn, "p1", "cfg", "{\"a\":1}").unwrap();
 
         let row = load_row(&conn, "p1").unwrap();
@@ -727,7 +730,7 @@ mod tests {
         {
             let conn = db::open_unencrypted(&path).unwrap();
             seed_plugin(&conn, "del1", "personal");
-            db::plugin_creds::set(&conn, "del1", "CK", "v").unwrap();
+            secrets::plugin_credentials::set(&conn, "del1", "CK", "v").unwrap();
             db::plugin_data::set(&conn, "del1", "DK", "{}").unwrap();
         }
         let out = block_on(db::with_db_path(path, async {

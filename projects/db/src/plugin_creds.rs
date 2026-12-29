@@ -1,87 +1,34 @@
 use anyhow::{Context, Result};
 use rusqlite::Connection;
+use utils::secret::Secret;
 
 use crate::plugin_manifest;
 
-#[derive(Debug, Clone)]
-pub struct CredentialRow {
-    pub plugin_id: String,
+#[derive(Debug)]
+pub struct PushedCredential {
     pub key: String,
-    pub value: String,
-    pub synced_at: Option<String>,
-    pub updated_at: String,
+    pub value: Secret<String>,
 }
 
-pub fn set(conn: &Connection, plugin_id: &str, key: &str, value: &str) -> Result<()> {
-    conn.execute(
-        "INSERT INTO plugin_credentials (plugin_id, key, value, synced_at, updated_at)
-         VALUES (?1, ?2, ?3, NULL, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-         ON CONFLICT(plugin_id, key) DO UPDATE SET
-             value      = excluded.value,
-             synced_at  = NULL,
-             updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')",
-        rusqlite::params![plugin_id, key, value],
-    )?;
-    Ok(())
+pub async fn sync(plugin_id: &str, creds: Vec<PushedCredential>) -> Result<bool> {
+    sync_with(net::http::shared(), plugin_id, creds).await
 }
 
-pub fn list(conn: &Connection, plugin_id: &str) -> Result<Vec<CredentialRow>> {
-    let mut stmt = conn.prepare(
-        "SELECT plugin_id, key, value, synced_at, updated_at
-         FROM plugin_credentials WHERE plugin_id = ?1 ORDER BY key",
-    )?;
-    let rows = stmt.query_map(rusqlite::params![plugin_id], |row| {
-        Ok(CredentialRow {
-            plugin_id: row.get(0)?,
-            key: row.get(1)?,
-            value: row.get(2)?,
-            synced_at: row.get(3)?,
-            updated_at: row.get(4)?,
-        })
-    })?;
-    rows.collect::<std::result::Result<Vec<_>, _>>()
-        .map_err(Into::into)
-}
-
-pub fn delete(conn: &Connection, plugin_id: &str, key: &str) -> Result<bool> {
-    let n = conn.execute(
-        "DELETE FROM plugin_credentials WHERE plugin_id = ?1 AND key = ?2",
-        rusqlite::params![plugin_id, key],
-    )?;
-    Ok(n > 0)
-}
-
-pub fn mark_synced(conn: &Connection, plugin_id: &str) -> Result<()> {
-    conn.execute(
-        "UPDATE plugin_credentials SET synced_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
-         WHERE plugin_id = ?1",
-        rusqlite::params![plugin_id],
-    )?;
-    Ok(())
-}
-
-pub async fn sync(plugin_id: &str) -> Result<()> {
-    sync_with(net::http::shared(), plugin_id).await
-}
-
-async fn sync_with(client: &net::http::Client, plugin_id: &str) -> Result<()> {
-    let db_path = crate::db_path_override_snapshot();
-
+async fn sync_with(
+    client: &net::http::Client,
+    plugin_id: &str,
+    creds: Vec<PushedCredential>,
+) -> Result<bool> {
+    if creds.is_empty() {
+        tracing::info!("no credentials to sync for plugin '{plugin_id}'");
+        return Ok(true);
+    }
     let id = plugin_id.to_owned();
-    let loaded = with_conn(db_path.clone(), move |conn| {
-        let creds = list(conn, &id)?;
-        if creds.is_empty() {
-            return Ok(None);
-        }
-        let plugin = crate::plugins::get(conn, &id)?
-            .with_context(|| format!("plugin '{id}' not registered — run `orca plugin add`"))?;
-        Ok(Some((creds, plugin)))
+    let plugin = with_conn(crate::db_path_override_snapshot(), move |conn| {
+        crate::plugins::get(conn, &id)?
+            .with_context(|| format!("plugin '{id}' not registered — run `orca plugin add`"))
     })
     .await?;
-    let Some((creds, plugin)) = loaded else {
-        tracing::info!("no credentials to sync for plugin '{plugin_id}'");
-        return Ok(());
-    };
 
     let (manifest, _) = plugin_manifest::parse_path(&plugin.manifest_path)?;
 
@@ -94,7 +41,7 @@ async fn sync_with(client: &net::http::Client, plugin_id: &str) -> Result<()> {
     let bearer = creds
         .iter()
         .find(|r| r.key == "PLUGIN_TOKEN")
-        .map(|r| r.value.clone())
+        .map(|r| r.value.expose_secret().clone())
         .or_else(|| {
             manifest
                 .plugin
@@ -112,7 +59,7 @@ async fn sync_with(client: &net::http::Client, plugin_id: &str) -> Result<()> {
         if cred.key == "PLUGIN_TOKEN" {
             continue;
         }
-        let body = serde_json::json!({"key": cred.key, "value": cred.value});
+        let body = serde_json::json!({"key": cred.key, "value": cred.value.expose_secret()});
         match client.put(&url).bearer(&bearer).json(&body).send().await {
             Ok(_) => synced += 1,
             Err(e) => {
@@ -123,14 +70,11 @@ async fn sync_with(client: &net::http::Client, plugin_id: &str) -> Result<()> {
     }
 
     if failed == 0 {
-        let id = plugin_id.to_owned();
-        with_conn(db_path, move |conn| mark_synced(conn, &id)).await?;
         tracing::info!("synced {synced} credential(s) to plugin '{plugin_id}'");
     } else {
         tracing::warn!("synced {synced}, failed {failed} — credentials NOT marked as synced");
     }
-
-    Ok(())
+    Ok(failed == 0)
 }
 
 async fn with_conn<T: Send + 'static>(
@@ -167,46 +111,15 @@ fn push_error_text(e: &net::http::HttpError) -> String {
 mod tests {
     use super::*;
     use crate::plugins::PluginRow;
-    use crate::testing::test_conn;
 
-    #[test]
-    fn set_list_delete() {
-        let conn = test_conn().unwrap();
-        set(&conn, "acme", "API_KEY", "secret-val").unwrap();
-        set(&conn, "acme", "OTHER", "other-val").unwrap();
-
-        let creds = list(&conn, "acme").unwrap();
-        assert_eq!(creds.len(), 2);
-        assert!(
-            creds
-                .iter()
-                .any(|c| c.key == "API_KEY" && c.value == "secret-val")
-        );
-
-        set(&conn, "acme", "API_KEY", "new-val").unwrap();
-        let creds2 = list(&conn, "acme").unwrap();
-        let api = creds2.iter().find(|c| c.key == "API_KEY").unwrap();
-        assert_eq!(api.value, "new-val");
-        assert!(
-            api.synced_at.is_none(),
-            "synced_at should be reset on update"
-        );
-
-        assert!(delete(&conn, "acme", "API_KEY").unwrap());
-        assert!(!delete(&conn, "acme", "API_KEY").unwrap());
-        assert_eq!(list(&conn, "acme").unwrap().len(), 1);
-    }
-
-    #[test]
-    fn synced_at_set_after_mark() {
-        let conn = test_conn().unwrap();
-        set(&conn, "p", "K", "V").unwrap();
-        let before = list(&conn, "p").unwrap();
-        assert!(before[0].synced_at.is_none());
-
-        mark_synced(&conn, "p").unwrap();
-        let after = list(&conn, "p").unwrap();
-        assert!(after[0].synced_at.is_some());
+    fn creds(pairs: &[(&str, &str)]) -> Vec<PushedCredential> {
+        pairs
+            .iter()
+            .map(|(key, value)| PushedCredential {
+                key: (*key).to_owned(),
+                value: Secret::new((*value).to_owned()),
+            })
+            .collect()
     }
 
     fn write_manifest(dir: &std::path::Path, content: &str) -> String {
@@ -245,12 +158,16 @@ url = "{base_url}"
         crate::plugins::upsert(conn, &row).unwrap();
     }
 
-    fn block_sync(plugin_id: &str) -> Result<()> {
+    fn block_sync(plugin_id: &str, pushed: &[(&str, &str)]) -> Result<bool> {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap()
-            .block_on(sync_with(&net::http::Client::new(), plugin_id))
+            .block_on(sync_with(
+                &net::http::Client::new(),
+                plugin_id,
+                creds(pushed),
+            ))
     }
 
     #[test]
@@ -277,16 +194,21 @@ url = "{base_url}"
         let (path, conn) = open_test_path(dir.path());
         install_http_plugin(&conn, dir.path(), "p-nocreds", "http://127.0.0.1:1");
         drop(conn);
-        crate::with_thread_db_path(&path, || block_sync("p-nocreds").unwrap());
+        assert!(crate::with_thread_db_path(&path, || block_sync(
+            "p-nocreds",
+            &[]
+        )
+        .unwrap()));
     }
 
     #[test]
     fn sync_errors_when_plugin_unknown() {
         let dir = tempfile::tempdir().unwrap();
         let (path, conn) = open_test_path(dir.path());
-        set(&conn, "ghost", "API_KEY", "v").unwrap();
         drop(conn);
-        let err = crate::with_thread_db_path(&path, || block_sync("ghost").err().unwrap());
+        let err = crate::with_thread_db_path(&path, || {
+            block_sync("ghost", &[("API_KEY", "v")]).err().unwrap()
+        });
         assert!(
             format!("{err:#}").contains("not registered"),
             "got: {err:#}"
@@ -322,10 +244,12 @@ args = ["server.js"]
             specs_dir: None,
         };
         crate::plugins::upsert(&conn, &row).unwrap();
-        set(&conn, "stdio-plugin", "PLUGIN_TOKEN", "tok").unwrap();
-        set(&conn, "stdio-plugin", "API_KEY", "v").unwrap();
         drop(conn);
-        let err = crate::with_thread_db_path(&path, || block_sync("stdio-plugin").err().unwrap());
+        let err = crate::with_thread_db_path(&path, || {
+            block_sync("stdio-plugin", &[("PLUGIN_TOKEN", "tok"), ("API_KEY", "v")])
+                .err()
+                .unwrap()
+        });
         assert!(format!("{err:#}").contains("HTTP URL"), "got: {err:#}");
     }
 
@@ -334,9 +258,10 @@ args = ["server.js"]
         let dir = tempfile::tempdir().unwrap();
         let (path, conn) = open_test_path(dir.path());
         install_http_plugin(&conn, dir.path(), "p-notok", "http://127.0.0.1:1");
-        set(&conn, "p-notok", "API_KEY", "v").unwrap();
         drop(conn);
-        let err = crate::with_thread_db_path(&path, || block_sync("p-notok").err().unwrap());
+        let err = crate::with_thread_db_path(&path, || {
+            block_sync("p-notok", &[("API_KEY", "v")]).err().unwrap()
+        });
         assert!(format!("{err:#}").contains("PLUGIN_TOKEN"), "got: {err:#}");
     }
 
@@ -360,17 +285,17 @@ args = ["server.js"]
         let dir = tempfile::tempdir().unwrap();
         let (path, conn) = open_test_path(dir.path());
         install_http_plugin(&conn, dir.path(), "p-sync", &base_url);
-        set(&conn, "p-sync", "PLUGIN_TOKEN", "secret").unwrap();
-        set(&conn, "p-sync", "API_KEY", "v1").unwrap();
-        set(&conn, "p-sync", "OTHER", "v2").unwrap();
         drop(conn);
 
-        crate::with_thread_db_path(&path, || block_sync("p-sync").unwrap());
-
-        let conn = crate::open_unencrypted(&path).unwrap();
-        let creds = list(&conn, "p-sync").unwrap();
-        let api = creds.iter().find(|c| c.key == "API_KEY").unwrap();
-        assert!(api.synced_at.is_some(), "expected synced_at to be set");
+        let pushed = [
+            ("PLUGIN_TOKEN", "secret"),
+            ("API_KEY", "v1"),
+            ("OTHER", "v2"),
+        ];
+        assert!(crate::with_thread_db_path(&path, || block_sync(
+            "p-sync", &pushed
+        )
+        .unwrap()));
     }
 
     #[test]
@@ -420,10 +345,11 @@ PLUGIN_TOKEN = "env-secret"
             specs_dir: None,
         };
         crate::plugins::upsert(&conn, &row).unwrap();
-        set(&conn, "p-envtok", "API_KEY", "v").unwrap();
         drop(conn);
 
-        crate::with_thread_db_path(&path, || block_sync("p-envtok").unwrap());
+        assert!(crate::with_thread_db_path(&path, || {
+            block_sync("p-envtok", &[("API_KEY", "v")]).unwrap()
+        }));
     }
 
     #[test]
@@ -445,18 +371,12 @@ PLUGIN_TOKEN = "env-secret"
         let dir = tempfile::tempdir().unwrap();
         let (path, conn) = open_test_path(dir.path());
         install_http_plugin(&conn, dir.path(), "p-fail", &base_url);
-        set(&conn, "p-fail", "PLUGIN_TOKEN", "tok").unwrap();
-        set(&conn, "p-fail", "API_KEY", "v").unwrap();
         drop(conn);
 
-        crate::with_thread_db_path(&path, || block_sync("p-fail").unwrap());
-
-        let conn = crate::open_unencrypted(&path).unwrap();
-        let creds = list(&conn, "p-fail").unwrap();
-        let api = creds.iter().find(|c| c.key == "API_KEY").unwrap();
+        let pushed = [("PLUGIN_TOKEN", "tok"), ("API_KEY", "v")];
         assert!(
-            api.synced_at.is_none(),
-            "500 response must leave synced_at as None"
+            !crate::with_thread_db_path(&path, || block_sync("p-fail", &pushed).unwrap()),
+            "a 500 response must report the sync incomplete"
         );
     }
 }

@@ -115,6 +115,18 @@ pub fn secret_migrated_at_delete(conn: &Connection, name: &str) -> Result<bool> 
     delete(conn, &format!("{SECRET_PREFIX}{name}#migrated"))
 }
 
+pub fn secret_synced_at_get(conn: &Connection, name: &str) -> Result<Option<String>> {
+    get(conn, &format!("{SECRET_PREFIX}{name}#synced"))
+}
+
+pub fn secret_synced_at_set(conn: &Connection, name: &str, at: &str) -> Result<()> {
+    set(conn, &format!("{SECRET_PREFIX}{name}#synced"), at)
+}
+
+pub fn secret_synced_at_delete(conn: &Connection, name: &str) -> Result<bool> {
+    delete(conn, &format!("{SECRET_PREFIX}{name}#synced"))
+}
+
 pub fn secret_restore_marker_get(conn: &Connection, name: &str) -> Result<Option<String>> {
     get(conn, &format!("{SECRET_PREFIX}{name}#restore"))
 }

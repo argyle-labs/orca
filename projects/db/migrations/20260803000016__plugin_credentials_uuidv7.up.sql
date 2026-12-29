@@ -1,3 +1,4 @@
+-- orca:tolerate-missing-table
 -- Phase A (EXPAND) of the v7-id program for `plugin_credentials`.
 -- Adds a v7 `uuidv7` as a PASSENGER column; the existing key stays PRIMARY KEY.
 -- Non-disruptive: no FK/merge-key/cursor is repointed here (that is Phase C,

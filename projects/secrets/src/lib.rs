@@ -1,4 +1,5 @@
 pub mod plugin_columns;
+pub mod plugin_credentials;
 pub mod ref_allowlist;
 pub mod resolve_cache;
 

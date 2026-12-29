@@ -321,43 +321,6 @@ pub mod plugins {
     }
 }
 
-pub mod plugin_creds {
-    use super::{DbRow, Result, db_op, list_op, opt_text, text};
-
-    #[derive(Debug, Clone)]
-    pub struct CredentialRow {
-        pub plugin_id: String,
-        pub key: String,
-        pub value: String,
-        pub synced_at: Option<String>,
-        pub updated_at: String,
-    }
-
-    fn decode(row: &DbRow) -> Result<CredentialRow> {
-        Ok(CredentialRow {
-            plugin_id: text(row, "plugin_id")?,
-            key: text(row, "key")?,
-            value: text(row, "value")?,
-            synced_at: opt_text(row, "synced_at"),
-            updated_at: text(row, "updated_at")?,
-        })
-    }
-
-    pub fn list(plugin_id: &str) -> Result<Vec<CredentialRow>> {
-        let reply = db_op(&list_op("plugin_credentials"))?;
-        let mut out: Vec<CredentialRow> = reply
-            .rows
-            .iter()
-            .map(decode)
-            .collect::<Result<Vec<_>>>()?
-            .into_iter()
-            .filter(|c| c.plugin_id == plugin_id)
-            .collect();
-        out.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(out)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
@@ -756,36 +719,6 @@ mod tests {
         assert_eq!(out[1].tier, "official");
         assert_eq!(out[1].command_map.get("a"), Some(&"b".to_owned()));
         assert_eq!(out[1].specs_dir, Some("/specs".to_owned()));
-        Ok(())
-    }
-
-    fn cred_row(plugin_id: &str, key: &str, synced: Option<&str>) -> DbRow {
-        row(vec![
-            ("plugin_id", DbValue::Text(plugin_id.into())),
-            ("key", DbValue::Text(key.into())),
-            ("value", DbValue::Text("secret".into())),
-            (
-                "synced_at",
-                synced.map_or(DbValue::Null, |s| DbValue::Text(s.into())),
-            ),
-            ("updated_at", DbValue::Text("now".into())),
-        ])
-    }
-
-    #[test]
-    fn plugin_creds_list_filters_and_sorts() -> Result<()> {
-        let reply = rows_reply(vec![
-            cred_row("p1", "zkey", Some("t")),
-            cred_row("p1", "akey", None),
-            cred_row("p2", "other", None),
-        ]);
-        let out = with_reply(reply, || plugin_creds::list("p1"))?;
-        let keys: Vec<_> = out.iter().map(|c| c.key.as_str()).collect();
-        assert_eq!(keys, vec!["akey", "zkey"]);
-        assert_eq!(out[0].synced_at, None);
-        assert_eq!(out[1].synced_at, Some("t".to_owned()));
-        assert_eq!(out[0].value, "secret");
-        assert_eq!(out[0].updated_at, "now");
         Ok(())
     }
 }

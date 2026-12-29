@@ -647,10 +647,10 @@ impl McpRegistry for DbRegistry {
                             env: mcp.env,
                             token_env: mcp.token_env,
                         };
-                        let creds = db::plugin_creds::list(&conn, &p.id)
+                        let creds = secrets::plugin_credentials::values(&conn, &p.id)
                             .unwrap_or_default()
                             .into_iter()
-                            .map(|c| (c.key, c.value));
+                            .map(|c| (c.key, c.value.expose_secret().clone()));
                         McpServerConfig::from_plugin_manifest(manifest, creds)
                     });
                 PluginMcp {
