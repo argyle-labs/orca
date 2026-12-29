@@ -1,17 +1,15 @@
 use anyhow::{Context, Result};
-use rustls::server::WebPkiClientVerifier;
-use rustls_pemfile::certs;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fmt::Display;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_rustls::TlsAcceptor;
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 use wire::framing::write_frame;
 
 use crate::listener::ConnectionReuse;
@@ -286,222 +284,15 @@ pub(crate) async fn send_response<S: AsyncWrite + Unpin + Send, R: Serialize + S
 }
 
 pub(crate) fn build_acceptor(pki_dir: &Path) -> Result<TlsAcceptor> {
-    pki::load_or_init_bootstrap_cert(pki_dir).context("init bootstrap TLS cert")?;
-
-    let resolver = Arc::new(HotReloadResolver::new(pki_dir));
-
-    let client_cert_verifier = Arc::new(HotReloadClientVerifier::new(pki_dir)?);
-
-    let server_config = tls::server_config(tls::TlsVersions::Tls13)?
-        .with_client_cert_verifier(client_cert_verifier)
-        .with_cert_resolver(resolver);
-
-    Ok(TlsAcceptor::from(Arc::new(server_config)))
-}
-
-#[derive(Debug)]
-struct HotReloadResolver {
-    pki_dir: PathBuf,
-    mesh_server: CachedKey,
-    bootstrap: CachedKey,
-}
-
-type CachedKey = crate::file_cache::StampedCache<Arc<rustls::sign::CertifiedKey>>;
-
-impl HotReloadResolver {
-    fn new(pki_dir: &Path) -> Self {
-        Self {
-            pki_dir: pki_dir.to_path_buf(),
-            mesh_server: CachedKey::default(),
-            bootstrap: CachedKey::default(),
-        }
-    }
-
-    fn load_mesh_server_ck(&self) -> Result<Arc<rustls::sign::CertifiedKey>> {
-        let cert_path = pki::mesh_server_cert_path(&self.pki_dir);
-        let key_path = pki::mesh_server_key_path(&self.pki_dir);
-        self.mesh_server
-            .get_or_load(&[cert_path.clone(), key_path.clone()], || {
-                let cert_pem =
-                    std::fs::read_to_string(&cert_path).context("read mesh server cert")?;
-                let key_pem = pki::read_key_file(&key_path).context("read mesh server key")?;
-                pki::certified_key(&cert_pem, &key_pem)
-            })
-    }
-
-    fn load_bootstrap_ck(&self) -> Result<Arc<rustls::sign::CertifiedKey>> {
-        let cert_path = pki::bootstrap_cert_path(&self.pki_dir);
-        let key_path = pki::bootstrap_key_path(&self.pki_dir);
-        let ca_path = pki::mesh_ca_cert_path(&self.pki_dir);
-        self.bootstrap.get_or_load(
-            &[cert_path.clone(), key_path.clone(), ca_path.clone()],
-            || {
-                let mut cert_pem =
-                    std::fs::read_to_string(&cert_path).context("read bootstrap cert")?;
-                let key_pem = pki::read_key_file(&key_path).context("read bootstrap key")?;
-                if let Ok(ca_pem) = std::fs::read_to_string(&ca_path) {
-                    cert_pem.push('\n');
-                    cert_pem.push_str(&ca_pem);
-                }
-                pki::certified_key(&cert_pem, &key_pem)
-            },
-        )
-    }
-}
-
-impl rustls::server::ResolvesServerCert for HotReloadResolver {
-    fn resolve(
-        &self,
-        client_hello: rustls::server::ClientHello<'_>,
-    ) -> Option<Arc<rustls::sign::CertifiedKey>> {
-        let sni = client_hello.server_name()?;
-        match sni {
-            s if pki::mesh_compat::accepts_server_sni(s) => self.load_mesh_server_ck().ok(),
-            s if pki::mesh_compat::accepts_bootstrap_sni(s) => self.load_bootstrap_ck().ok(),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Debug)]
-struct HotReloadClientVerifier {
-    pki_dir: PathBuf,
-    state: StdMutex<VerifierState>,
-}
-
-#[derive(Debug)]
-struct VerifierState {
-    inner: Arc<dyn rustls::server::danger::ClientCertVerifier>,
-    mesh_mtime: Option<std::time::SystemTime>,
-    prev_mtime: Option<std::time::SystemTime>,
-}
-
-impl HotReloadClientVerifier {
-    fn new(pki_dir: &Path) -> Result<Self> {
-        let inner = Self::build(pki_dir)?;
-        let mesh_mtime = std::fs::metadata(pki::mesh_ca_cert_path(pki_dir))
-            .and_then(|m| m.modified())
-            .ok();
-        let prev_mtime = std::fs::metadata(pki::mesh_ca_previous_cert_path(pki_dir))
-            .and_then(|m| m.modified())
-            .ok();
-        if mesh_mtime.is_some() {
-            info!("[mesh] mesh CA detected — mesh SNI surface active");
-        }
-        Ok(Self {
-            pki_dir: pki_dir.to_path_buf(),
-            state: StdMutex::new(VerifierState {
-                inner,
-                mesh_mtime,
-                prev_mtime,
-            }),
-        })
-    }
-
-    fn build(pki_dir: &Path) -> Result<Arc<dyn rustls::server::danger::ClientCertVerifier>> {
-        let mesh = pki::mesh_ca_cert_path(pki_dir);
-        let mut roots = rustls::RootCertStore::empty();
-        if mesh.exists() {
-            let cur_ca = std::fs::read_to_string(&mesh).context("read current mesh CA cert")?;
-            for der in certs(&mut cur_ca.as_bytes()) {
-                roots.add(der.context("parsing current mesh CA cert")?)?;
-            }
-            if let Ok(prev) = std::fs::read_to_string(pki::mesh_ca_previous_cert_path(pki_dir)) {
-                for der in certs(&mut prev.as_bytes()) {
-                    roots.add(der.context("parsing previous mesh CA cert")?)?;
-                }
-            }
-        }
-        if roots.is_empty() {
-            return Ok(WebPkiClientVerifier::no_client_auth());
-        }
-        let v = WebPkiClientVerifier::builder_with_provider(
-            Arc::new(roots),
-            Arc::new(tls::crypto_provider()),
-        )
-        .allow_unauthenticated()
-        .build()
-        .context("build mesh client cert verifier")?;
-        Ok(v)
-    }
-
-    fn current(&self) -> Arc<dyn rustls::server::danger::ClientCertVerifier> {
-        let mesh_mtime = std::fs::metadata(pki::mesh_ca_cert_path(&self.pki_dir))
-            .and_then(|m| m.modified())
-            .ok();
-        let prev_mtime = std::fs::metadata(pki::mesh_ca_previous_cert_path(&self.pki_dir))
-            .and_then(|m| m.modified())
-            .ok();
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.mesh_mtime != mesh_mtime || state.prev_mtime != prev_mtime {
-            match Self::build(&self.pki_dir) {
-                Ok(v) => {
-                    state.inner = v;
-                    state.mesh_mtime = mesh_mtime;
-                    state.prev_mtime = prev_mtime;
-                    info!("[mesh] reloaded mesh client cert verifier (CA changed on disk)");
-                }
-                Err(e) => warn!("[mesh] mesh CA reload failed: {e:#}; using cached verifier"),
-            }
-        }
-        Arc::clone(&state.inner)
-    }
-}
-
-impl rustls::server::danger::ClientCertVerifier for HotReloadClientVerifier {
-    fn root_hint_subjects(&self) -> &[rustls::DistinguishedName] {
-        &[]
-    }
-
-    fn verify_client_cert(
-        &self,
-        end_entity: &rustls::pki_types::CertificateDer<'_>,
-        intermediates: &[rustls::pki_types::CertificateDer<'_>],
-        now: rustls::pki_types::UnixTime,
-    ) -> Result<rustls::server::danger::ClientCertVerified, rustls::Error> {
-        self.current()
-            .verify_client_cert(end_entity, intermediates, now)
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &rustls::pki_types::CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
-    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        self.current().verify_tls12_signature(message, cert, dss)
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &rustls::pki_types::CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
-    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        self.current().verify_tls13_signature(message, cert, dss)
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        tls::crypto_provider()
-            .signature_verification_algorithms
-            .supported_schemes()
-    }
-
-    fn offer_client_auth(&self) -> bool {
-        true
-    }
-
-    fn client_auth_mandatory(&self) -> bool {
-        false
-    }
+    Ok(TlsAcceptor::from(Arc::new(
+        pki::mesh_tls::mesh_server_config(pki_dir)?,
+    )))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustls_pemfile::certs;
     use tokio::io::AsyncReadExt;
     use tokio_util::sync::CancellationToken;
     use tokio_util::task::TaskTracker;
@@ -530,7 +321,7 @@ mod tests {
         pki::init_mesh_ca(pki.path(), "test-host").expect("init mesh ca");
         let acceptor = build_acceptor(pki.path()).expect("acceptor");
         let bundle = pki::load_mesh_client(pki.path()).expect("client bundle");
-        let client = crate::mesh_client_tls(&bundle).expect("client config");
+        let client = pki::mesh_tls::mesh_client_config(&bundle).expect("client config");
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");
         let shutdown = CancellationToken::new();
@@ -722,58 +513,8 @@ mod tests {
         assert!(!server_closed(&mut admitted).await);
     }
 
-    #[test]
-    fn supported_verify_schemes_pre_pair_does_not_panic() {
-        tls::ensure_crypto_provider();
-        let pki = tempfile::tempdir().expect("tempdir");
-        let verifier = HotReloadClientVerifier::new(pki.path()).expect("verifier");
-        let schemes =
-            rustls::server::danger::ClientCertVerifier::supported_verify_schemes(&verifier);
-        assert!(
-            !schemes.is_empty(),
-            "pre-pair verifier must advertise real signature schemes, not panic/empty"
-        );
-    }
-
     fn install_provider() {
         tls::ensure_crypto_provider();
-    }
-
-    #[test]
-    fn resolver_loads_server_and_bootstrap_certified_keys() {
-        install_provider();
-        let pki = tempfile::tempdir().expect("tempdir");
-        pki::init_mesh_ca(pki.path(), "test-host").expect("init mesh ca");
-        let _acceptor = build_acceptor(pki.path()).expect("acceptor");
-
-        let resolver = HotReloadResolver::new(pki.path());
-        let server_ck = resolver.load_mesh_server_ck().expect("server ck");
-        assert!(
-            !server_ck.cert.is_empty(),
-            "server certified key must carry a non-empty chain"
-        );
-        let boot_ck = resolver.load_bootstrap_ck().expect("bootstrap ck");
-        assert!(
-            !boot_ck.cert.is_empty(),
-            "bootstrap certified key must carry a non-empty chain"
-        );
-        let ca_pem = std::fs::read_to_string(pki::mesh_ca_cert_path(pki.path())).expect("read ca");
-        assert_eq!(boot_ck.cert.len(), 2);
-        assert_eq!(
-            pki::mesh_ca_pin_der(boot_ck.cert[1].as_ref()),
-            pki::mesh_ca_pin(&ca_pem).unwrap()
-        );
-    }
-
-    #[test]
-    fn resolver_missing_files_error() {
-        install_provider();
-        let pki = tempfile::tempdir().expect("tempdir");
-        let resolver = HotReloadResolver::new(pki.path());
-        assert!(
-            resolver.load_mesh_server_ck().is_err(),
-            "loading a server cert with no files on disk must error"
-        );
     }
 
     const HANDSHAKE_BUFFER_BYTES: usize = 64 * 1024;
@@ -819,7 +560,7 @@ mod tests {
         pki::init_mesh_ca(pki.path(), "test-host").expect("init mesh ca");
         let acceptor = build_acceptor(pki.path()).expect("acceptor");
         let bundle = pki::load_mesh_client(pki.path()).expect("client bundle");
-        let client_cfg = crate::mesh_client_tls(&bundle).expect("client config");
+        let client_cfg = pki::mesh_tls::mesh_client_config(&bundle).expect("client config");
 
         let (client, server) = handshake(
             acceptor,
@@ -846,7 +587,7 @@ mod tests {
         pki::init_mesh_ca(pki.path(), "test-host").expect("init mesh ca");
         let acceptor = build_acceptor(pki.path()).expect("acceptor");
         let bundle = pki::load_mesh_client(pki.path()).expect("client bundle");
-        let client_cfg = crate::mesh_client_tls(&bundle).expect("client config");
+        let client_cfg = pki::mesh_tls::mesh_client_config(&bundle).expect("client config");
 
         let (mut client, mut server) = handshake(
             acceptor,
@@ -897,122 +638,5 @@ mod tests {
 
         assert_post_quantum_tls13(client.get_ref().1);
         assert_post_quantum_tls13(server.get_ref().1);
-    }
-
-    #[test]
-    fn resolver_reuses_the_cached_key_until_a_file_changes() {
-        install_provider();
-        let pki = tempfile::tempdir().expect("tempdir");
-        pki::init_mesh_ca(pki.path(), "test-host").expect("init mesh ca");
-        let resolver = HotReloadResolver::new(pki.path());
-        let first = resolver.load_mesh_server_ck().expect("server ck");
-        let again = resolver.load_mesh_server_ck().expect("server ck");
-        assert!(Arc::ptr_eq(&first, &again));
-
-        pki::reissue_mesh_server_cert(pki.path(), "test-host").expect("reissue");
-        let rotated = resolver.load_mesh_server_ck().expect("server ck");
-        assert!(!Arc::ptr_eq(&first, &rotated));
-        assert_ne!(first.cert, rotated.cert);
-    }
-
-    #[test]
-    fn verifier_accepts_mesh_issued_rejects_foreign_cert() {
-        install_provider();
-        let pki = tempfile::tempdir().expect("tempdir");
-        pki::init_mesh_ca(pki.path(), "test-host").expect("init mesh ca");
-        pki::load_or_init_bootstrap_cert(pki.path()).expect("bootstrap cert");
-
-        let verifier = HotReloadClientVerifier::new(pki.path()).expect("verifier");
-        let now = rustls::pki_types::UnixTime::now();
-
-        let client_pem =
-            std::fs::read_to_string(pki::mesh_client_cert_path(pki.path())).expect("read");
-        let client_der = certs(&mut client_pem.as_bytes())
-            .next()
-            .expect("one cert")
-            .expect("der");
-        rustls::server::danger::ClientCertVerifier::verify_client_cert(
-            &verifier,
-            &client_der,
-            &[],
-            now,
-        )
-        .expect("mesh-issued client cert must verify");
-
-        let boot_pem = std::fs::read_to_string(pki::bootstrap_cert_path(pki.path())).expect("read");
-        let boot_der = certs(&mut boot_pem.as_bytes())
-            .next()
-            .expect("one cert")
-            .expect("der");
-        let rejected = rustls::server::danger::ClientCertVerifier::verify_client_cert(
-            &verifier,
-            &boot_der,
-            &[],
-            now,
-        );
-        assert!(
-            rejected.is_err(),
-            "a cert not signed by the mesh CA must be rejected"
-        );
-    }
-
-    #[test]
-    fn verifier_rejects_an_expired_mesh_issued_cert() {
-        install_provider();
-        let pki = tempfile::tempdir().expect("tempdir");
-        pki::init_mesh_ca(pki.path(), "test-host").expect("init mesh ca");
-        let verifier = HotReloadClientVerifier::new(pki.path()).expect("verifier");
-        let client_pem =
-            std::fs::read_to_string(pki::mesh_client_cert_path(pki.path())).expect("read");
-        let client_der = certs(&mut client_pem.as_bytes())
-            .next()
-            .expect("one cert")
-            .expect("der");
-        let days = pki::cert_days_remaining(&client_pem).expect("days");
-        let after_expiry = rustls::pki_types::UnixTime::since_unix_epoch(Duration::from_secs(
-            u64::try_from(utils::time::now().unix_seconds() + (days + 2) * 86_400).unwrap(),
-        ));
-        let rejected = rustls::server::danger::ClientCertVerifier::verify_client_cert(
-            &verifier,
-            &client_der,
-            &[],
-            after_expiry,
-        );
-        assert!(rejected.is_err(), "an expired mesh cert must be rejected");
-    }
-
-    #[test]
-    fn verifier_static_policy() {
-        use rustls::server::danger::ClientCertVerifier;
-        install_provider();
-        let pki = tempfile::tempdir().expect("tempdir");
-        let verifier = HotReloadClientVerifier::new(pki.path()).expect("verifier");
-        assert!(verifier.root_hint_subjects().is_empty());
-        assert!(verifier.offer_client_auth());
-        assert!(!verifier.client_auth_mandatory());
-    }
-
-    #[test]
-    fn verifier_hot_reloads_when_ca_appears() {
-        install_provider();
-        let pki = tempfile::tempdir().expect("tempdir");
-        let verifier = HotReloadClientVerifier::new(pki.path()).expect("verifier");
-        let now = rustls::pki_types::UnixTime::now();
-
-        pki::init_mesh_ca(pki.path(), "test-host").expect("init mesh ca");
-        let client_pem =
-            std::fs::read_to_string(pki::mesh_client_cert_path(pki.path())).expect("read");
-        let client_der = certs(&mut client_pem.as_bytes())
-            .next()
-            .expect("one cert")
-            .expect("der");
-
-        rustls::server::danger::ClientCertVerifier::verify_client_cert(
-            &verifier,
-            &client_der,
-            &[],
-            now,
-        )
-        .expect("verifier must hot-reload and trust the freshly-written CA");
     }
 }

@@ -6,7 +6,6 @@ use anyhow::Result;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct MetadataStamp {
-    modified: std::time::SystemTime,
     len: u64,
     inode: u64,
     ctime: i64,
@@ -18,7 +17,6 @@ type FileStamp = Option<MetadataStamp>;
 fn file_stamp(path: &Path) -> FileStamp {
     let meta = std::fs::metadata(path).ok()?;
     Some(MetadataStamp {
-        modified: meta.modified().ok()?,
         len: meta.len(),
         inode: meta.ino(),
         ctime: meta.ctime(),
@@ -27,7 +25,7 @@ fn file_stamp(path: &Path) -> FileStamp {
 }
 
 #[derive(Debug)]
-pub(crate) struct StampedCache<T>(Mutex<Option<(Vec<FileStamp>, T)>>);
+pub struct StampedCache<T>(Mutex<Option<(Vec<FileStamp>, T)>>);
 
 impl<T> Default for StampedCache<T> {
     fn default() -> Self {
@@ -36,7 +34,7 @@ impl<T> Default for StampedCache<T> {
 }
 
 impl<T> StampedCache<T> {
-    pub(crate) const fn new() -> Self {
+    pub const fn new() -> Self {
         Self(Mutex::new(None))
     }
 }
@@ -46,11 +44,7 @@ impl<T: Clone> StampedCache<T> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(crate) fn get_or_load(
-        &self,
-        files: &[PathBuf],
-        load: impl FnOnce() -> Result<T>,
-    ) -> Result<T> {
+    pub fn get_or_load(&self, files: &[PathBuf], load: impl FnOnce() -> Result<T>) -> Result<T> {
         let stamps: Vec<FileStamp> = files.iter().map(|p| file_stamp(p)).collect();
         let cached = self
             .slot()

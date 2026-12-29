@@ -2514,7 +2514,6 @@ pub use conn_pool::OutcomeUnknown;
 pub mod dialer;
 pub mod discovery;
 pub mod dispatcher;
-pub(crate) mod file_cache;
 #[cfg(test)]
 mod fresh_home;
 pub(crate) mod listener;
@@ -3080,15 +3079,6 @@ pub async fn dev_disable(host: &str) -> Result<MeshDevDisableResult> {
 
 const MESH_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
-pub(crate) fn mesh_client_tls(bundle: &pki::NodeBundle) -> Result<ClientConfig> {
-    let certified = pki::certified_key(&bundle.cert_pem, &bundle.key_pem)
-        .context("build mesh client TLS config")?;
-    let roots = pki::ca_root_store(&bundle.ca_cert_pem)?;
-    Ok(tls::client_config(tls::TlsVersions::Tls13)?
-        .with_root_certificates(roots)
-        .with_client_cert_resolver(pki::single_cert_resolver(certified)))
-}
-
 pub(crate) fn bootstrap_client_tls(
     verifier: Arc<dyn rustls::client::danger::ServerCertVerifier>,
 ) -> Result<ClientConfig> {
@@ -3111,7 +3101,7 @@ pub(crate) async fn connect_mesh_tls(
     let pki = pki_dir();
     let bundle =
         pki::load_mesh_client(&pki).context("load mesh client bundle (run `orca mesh init`)")?;
-    let connector = TlsConnector::from(Arc::new(mesh_client_tls(&bundle)?));
+    let connector = TlsConnector::from(Arc::new(pki::mesh_tls::mesh_client_config(&bundle)?));
     let addr = format!("{host}:{}", mesh_port());
 
     let dial = |name: &'static str| {
@@ -3279,7 +3269,7 @@ static MESH_CONNECTIONS: std::sync::LazyLock<
     conn_pool::IdlePool::with_trust(conn_pool::POOL_IDLE_TIMEOUT, mesh_trust_fingerprint)
 });
 
-static MESH_TRUST: file_cache::StampedCache<u64> = file_cache::StampedCache::new();
+static MESH_TRUST: pki::file_cache::StampedCache<u64> = pki::file_cache::StampedCache::new();
 
 static MESH_TRUST_FILES: std::sync::LazyLock<[PathBuf; 3]> = std::sync::LazyLock::new(|| {
     let pki = pki_dir();

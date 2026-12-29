@@ -2,13 +2,7 @@
 #[cfg(test)]
 mod daemon_signal_tests {
     fn orca_bin() -> std::ffi::OsString {
-        contract::config::OrcaEnv::load(contract::config::EntryPoint::Tool)
-            .expect("test environment")
-            .nextest_bin_exe_orca
-            .map_or_else(
-                || env!("CARGO_BIN_EXE_orca").into(),
-                std::ffi::OsString::from,
-            )
+        contract::bin_exe!(nextest_bin_exe_orca, "orca").expect("test environment")
     }
 
     use std::path::Path;

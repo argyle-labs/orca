@@ -496,7 +496,7 @@ async fn call_refresh(
 ) -> Result<(String, String)> {
     let pki_d = pki_dir();
     let bundle = pki::load_mesh_client(&pki_d)?;
-    let connector = TlsConnector::from(Arc::new(crate::mesh_client_tls(&bundle)?));
+    let connector = TlsConnector::from(Arc::new(pki::mesh_tls::mesh_client_config(&bundle)?));
     let target = format!("{host}:{port}");
     let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(&target))
         .await
