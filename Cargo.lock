@@ -5254,6 +5254,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "clap",
+ "futures",
  "inventory",
  "orca-auth",
  "orca-backup",

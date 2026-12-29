@@ -29,9 +29,15 @@ pub struct UpdatesContribution {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum InstalledVersion {
+    Release(String),
+    Unversioned,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PluginUpdate {
     pub(crate) name: String,
-    pub(crate) installed: String,
+    pub(crate) installed: InstalledVersion,
     pub(crate) target: String,
     pub(crate) repo_url: Option<String>,
 }
@@ -384,13 +390,23 @@ fn plugin_pending(
                     system::update::repo_release_url(repo, &p.target),
                 ));
             }
+            let (label, status) = match &p.installed {
+                InstalledVersion::Release(installed) => (
+                    format!("{} plugin {installed} → {}", p.name, p.target),
+                    HealthLevel::Warn,
+                ),
+                InstalledVersion::Unversioned => (
+                    format!("{} plugin unversioned build (latest {})", p.name, p.target),
+                    HealthLevel::Unknown,
+                ),
+            };
             PendingUpdate {
                 item: QuickItem {
                     key,
-                    label: format!("{} plugin {} → {}", p.name, p.installed, p.target),
+                    label,
                     subtitle: "on this system".to_owned(),
                     icon: QuickIcon::Update,
-                    status: HealthLevel::Warn,
+                    status,
                     badge: Some(1),
                     offers,
                 },
@@ -506,7 +522,7 @@ mod tests {
     fn plugin() -> PluginUpdate {
         PluginUpdate {
             name: "plex".into(),
-            installed: "0.1.5".into(),
+            installed: InstalledVersion::Release("0.1.5".into()),
             target: "0.1.6".into(),
             repo_url: Some("https://github.com/o/plex".into()),
         }
