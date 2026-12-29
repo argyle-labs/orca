@@ -390,7 +390,7 @@ impl contract::SecretRefResolver for SecretRefs {
             tracing::info!(
                 target: "audit",
                 caller = %audit_caller(ctx),
-                secret_ref = %secret,
+                ref_path = %secret,
                 permitted = permitted.is_ok(),
                 "secret ref resolve"
             );
@@ -1044,22 +1044,30 @@ mod tests {
 
     #[tokio::test]
     async fn every_resolution_attempt_is_audited() {
+        let log = audited_resolve("audit.probe.key").await;
+        assert!(log.contains("secret ref resolve"), "{log}");
+        assert!(log.contains("ref_path=audit.probe.key"), "{log}");
+        assert!(!log.contains("ref_path=***"), "{log}");
+        assert!(log.contains("permitted=false"), "{log}");
+    }
+
+    #[tokio::test]
+    async fn an_audited_template_ref_never_prints_embedded_credentials() {
+        let log = audited_resolve("fv://probe:hunter2pass@vault/item?token=s3cr3tvalue").await;
+        assert!(log.contains("vault/item"), "{log}");
+        assert!(!log.contains("hunter2pass"), "{log}");
+        assert!(!log.contains("s3cr3tvalue"), "{log}");
+    }
+
+    async fn audited_resolve(raw: &str) -> String {
         use contract::SecretRefResolver as _;
         let captured = utils::shared_buffer::SharedBuffer::default();
-        let writer = captured.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(move || writer.clone())
-            .with_ansi(false)
-            .finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
-        let secret = utils::secret::SecretRef::parse("audit.probe.key").unwrap();
+        let _guard = scrub::sink::scoped(scrub::sink::capture(&captured));
+        let secret = utils::secret::SecretRef::parse(raw).unwrap();
         let mut reader = refs_ctx();
         reader.set_verified_caller(Some(identity("read")));
         assert!(SecretRefs.resolve(&secret, &reader).await.is_err());
-        let log = captured.contents();
-        assert!(log.contains("secret ref resolve"), "{log}");
-        assert!(log.contains("audit.probe.key"), "{log}");
-        assert!(log.contains("permitted=false"), "{log}");
+        captured.contents()
     }
 
     const VALUE_A: &str = "value-a-7f3k";

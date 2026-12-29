@@ -174,10 +174,11 @@ pub async fn run(dev: bool, port: u16, config: Arc<contract::config::Config>) ->
 }
 
 pub fn install_panic_hook() {
-    let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         if !tracing::dispatcher::has_been_set() {
-            return default(info);
+            let line = scrub::redact_text(&format!("{info}\n"));
+            std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes()).ok();
+            return;
         }
         let thread = std::thread::current();
         tracing::error!(

@@ -4,6 +4,8 @@ use std::fmt::Write as _;
 pub const REDACTED: &str = "***";
 
 pub mod secret_refs;
+#[cfg(feature = "sink")]
+pub mod sink;
 pub mod url;
 
 pub use secret_refs::{SchemeSet, secret_refs};
@@ -87,6 +89,28 @@ fn is_flag_name(key: &str) -> bool {
         .is_some_and(|(first, rest)| {
             FLAG_PREFIXES.iter().any(|p| first.eq_ignore_ascii_case(p)) && is_sensitive_key(rest)
         })
+}
+
+const FOLD_BUFFER_KEEP: usize = 64 * 1024;
+
+fn may_name_sensitive_key(text: &str) -> bool {
+    thread_local! {
+        static FOLDED: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    }
+    FOLDED.with_borrow_mut(|folded| {
+        folded.clear();
+        folded.extend(
+            text.chars()
+                .filter(char::is_ascii_alphanumeric)
+                .map(|c| c.to_ascii_lowercase()),
+        );
+        let named = SENSITIVE.iter().any(|(word, _)| folded.contains(word));
+        if folded.capacity() > FOLD_BUFFER_KEEP {
+            folded.clear();
+            folded.shrink_to(FOLD_BUFFER_KEEP);
+        }
+        named
+    })
 }
 
 #[must_use]
@@ -596,12 +620,13 @@ pub fn excerpt(body: &str, scrubber: &Scrubber) -> String {
 }
 
 mod text {
-    use super::{Cow, REDACTED, SECRET_URL_HOSTS, is_sensitive_key};
+    use super::{Cow, REDACTED, SECRET_URL_HOSTS, is_sensitive_key, may_name_sensitive_key};
     use regex_lite::{Captures, Regex};
     use std::sync::LazyLock;
 
     struct Rule {
         re: Regex,
+        gate: fn(&str) -> bool,
         guard: Option<fn(&Captures<'_>) -> bool>,
     }
 
@@ -731,14 +756,22 @@ mod text {
 
     struct Spec {
         pattern: String,
+        gate: fn(&str) -> bool,
         guard: Option<fn(&Captures<'_>) -> bool>,
     }
 
-    fn rule(pattern: &str) -> Spec {
+    fn rule(gate: fn(&str) -> bool, pattern: &str) -> Spec {
         Spec {
             pattern: pattern.to_owned(),
+            gate,
             guard: None,
         }
+    }
+
+    fn contains_ignore_ascii_case(text: &str, needle: &str) -> bool {
+        text.as_bytes()
+            .windows(needle.len())
+            .any(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
     }
 
     fn sensitive_key(caps: &Captures<'_>) -> bool {
@@ -746,9 +779,10 @@ mod text {
             .is_some_and(|key| is_sensitive_key(key.as_str()))
     }
 
-    fn keyed(pattern: &str) -> Spec {
+    fn keyed(gate: fn(&str) -> bool, pattern: &str) -> Spec {
         Spec {
             pattern: pattern.to_owned(),
+            gate,
             guard: Some(sensitive_key),
         }
     }
@@ -764,6 +798,7 @@ mod text {
             .into_iter()
             .map(|spec| Rule {
                 re: compile(&spec.pattern).expect("scrub rule must compile"),
+                gate: spec.gate,
                 guard: spec.guard,
             })
             .collect()
@@ -777,36 +812,65 @@ mod text {
             .join("|");
         vec![
             rule(
+                |t| t.contains("-----BEGIN"),
                 r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z0-9 ]*-----(?:.*?-----END [A-Z0-9 ]*PRIVATE KEY[A-Z0-9 ]*-----|.*)",
             ),
-            rule(r#"(?P<pre>PVEAPIToken=)(?P<sec>[^\s"']+)"#),
             rule(
+                |t| t.contains("PVEAPIToken="),
+                r#"(?P<pre>PVEAPIToken=)(?P<sec>[^\s"']+)"#,
+            ),
+            rule(
+                |t| contains_ignore_ascii_case(t, "authorization"),
                 r#"(?i)(?P<pre>authorization\s*[:=]\s*"?)(?P<sec>(?:[A-Za-z]+\s+)?[A-Za-z0-9._\-+/=]+)"#,
             ),
             rule(
+                |t| contains_ignore_ascii_case(t, "x-"),
                 r#"(?i)(?P<pre>x-(?:api|auth)-(?:key|token)\s*[:=]\s*"?)(?P<sec>[A-Za-z0-9._\-]+)"#,
             ),
             rule(
+                |t| {
+                    ["gh", "sk-", "AKIA", "ASIA", "xox", "eyJ"]
+                        .iter()
+                        .any(|needle| t.contains(needle))
+                },
                 r"\b(?P<sec>gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_\-]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9\-]{10,}|eyJ[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]*)",
             ),
-            rule(r#"(?P<pre>://)(?P<sec>[^\s/?#@"'<>]+)(?P<post>@)"#),
             rule(
+                |t| t.contains("://") && t.contains('@'),
+                r#"(?P<pre>://)(?P<sec>[^\s/?#@"'<>]+)(?P<post>@)"#,
+            ),
+            rule(
+                |t| t.contains('@') && t.contains(':'),
                 r#"(?m)(?P<pre>^|[\s"'=(\[,;])(?P<sec>[A-Za-z0-9._\-]+:[^\s:/@"'<>]+)(?P<post>@[A-Za-z0-9])"#,
             ),
-            rule(&format!(
-                r#"(?P<pre>https?://(?:[A-Za-z0-9\-]+\.)*(?:{hosts})/)(?P<sec>[^\s"'<>]+)"#
-            )),
-            rule(r#"(?P<pre>/webhooks/)(?P<sec>[^\s"'<>?#]+)"#),
+            rule(
+                |t| t.contains("http"),
+                &format!(
+                    r#"(?P<pre>https?://(?:[A-Za-z0-9\-]+\.)*(?:{hosts})/)(?P<sec>[^\s"'<>]+)"#
+                ),
+            ),
+            rule(
+                |t| t.contains("/webhooks/"),
+                r#"(?P<pre>/webhooks/)(?P<sec>[^\s"'<>?#]+)"#,
+            ),
             keyed(
+                |t| t.contains('=') && (t.contains('?') || t.contains('&')),
+                r#"(?P<pre>[?&](?P<key>[A-Za-z0-9_.\-]+)=)(?P<sec>[^\s"'&#<>]+)"#,
+            ),
+            keyed(
+                |t| t.contains('"') && t.contains(':'),
                 r#"(?P<pre>"(?P<key>[A-Za-z0-9_.\-]+)"\s*:\s*")(?P<sec>(?:[^"\\]|\\.)*)(?P<post>")"#,
             ),
             keyed(
+                |t| t.contains('='),
                 r#"(?P<pre>(?P<key>[A-Za-z_][A-Za-z0-9_.\-]*)[ \t]*=[ \t]*)(?P<sec>"[^"]*"|'[^']*'|(?:[^\s"',;&%]|%(?:[^2]|2[^6]))+)"#,
             ),
             keyed(
+                |t| t.contains('-'),
                 r#"(?m)(?P<pre>(?:^|[\s"'])--?(?P<key>[A-Za-z][A-Za-z0-9_.\-]*)[ \t]+)(?P<sec>"[^"]*"|'[^']*'|[^\s"',;\-][^\s"',;]*)"#,
             ),
             keyed(
+                |t| t.contains(':'),
                 r#"(?P<pre>(?P<key>[A-Za-z_][A-Za-z0-9_.\-]*)[ \t]*:[ \t]+)(?P<sec>"[^"]*"|'[^']*'|[^\s"',;]+)"#,
             ),
         ]
@@ -821,6 +885,9 @@ mod text {
 
     fn apply<'a>(rule: &Rule, text: Cow<'a, str>) -> Cow<'a, str> {
         let source: &str = &text;
+        if !(rule.gate)(source) {
+            return text;
+        }
         let mut out: Option<String> = None;
         let mut last = 0;
         for caps in rule.re.captures_iter(source) {
@@ -843,35 +910,54 @@ mod text {
     }
 
     pub fn scrub_line(line: &str) -> Cow<'_, str> {
+        let keyed = may_name_sensitive_key(line);
         RULES
             .iter()
+            .filter(|rule| keyed || rule.guard.is_none())
             .fold(Cow::Borrowed(line), |text, rule| apply(rule, text))
     }
 
     fn opens_pem_block(line: &str) -> bool {
-        PEM_OPEN.find_iter(line).last().is_some_and(|open| {
-            line.get(open.end()..)
-                .is_some_and(|rest| !rest.contains("-----END"))
-        })
+        line.contains("-----BEGIN")
+            && PEM_OPEN.find_iter(line).last().is_some_and(|open| {
+                line.get(open.end()..)
+                    .is_some_and(|rest| !rest.contains("-----END"))
+            })
     }
 
     #[must_use]
     pub fn redact_text(text: &str) -> String {
-        let mut out = String::with_capacity(text.len());
+        redacted(text).into_owned()
+    }
+
+    #[must_use]
+    pub fn redacted(text: &str) -> Cow<'_, str> {
+        let mut out: Option<String> = None;
+        let mut untouched = 0;
         let mut in_pem = false;
         for line in text.split_inclusive('\n') {
             let body = line.trim_end_matches(['\r', '\n']);
             let ending = line.get(body.len()..).unwrap_or_default();
-            if in_pem {
+            let cleaned = if in_pem {
                 in_pem = !body.contains("-----END");
-                out.push_str(REDACTED);
+                Cow::Owned(REDACTED.to_owned())
             } else {
                 in_pem = opens_pem_block(body);
-                out.push_str(&scrub_line(body));
+                scrub_line(body)
+            };
+            if out.is_none() && matches!(cleaned, Cow::Borrowed(_)) {
+                untouched += line.len();
+                continue;
             }
-            out.push_str(ending);
+            let buf = out.get_or_insert_with(|| {
+                let mut buf = String::with_capacity(text.len());
+                buf.push_str(text.get(..untouched).unwrap_or_default());
+                buf
+            });
+            buf.push_str(&cleaned);
+            buf.push_str(ending);
         }
-        out
+        out.map_or(Cow::Borrowed(text), Cow::Owned)
     }
 
     #[cfg(test)]
@@ -905,7 +991,7 @@ mod text {
     }
 }
 
-pub use text::{redact_text, scrub_line};
+pub use text::{redact_text, redacted, scrub_line};
 
 #[cfg(test)]
 mod tests {
