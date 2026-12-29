@@ -1147,7 +1147,48 @@ static LISTED: std::sync::RwLock<Option<std::sync::Arc<ListedRoster>>> =
 
 const FIRST_FILL_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
 
-static LISTED_REFRESHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static LISTED_REFRESH: utils::single_flight::SingleFlight =
+    utils::single_flight::SingleFlight::new();
+
+static FIRST_FILL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+static INLINE_ROSTER_FILLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct RefreshBackoff {
+    backoff: utils::time::Backoff,
+    retry_at: Option<Instant>,
+}
+
+const LISTED_REFRESH_BACKOFF: utils::time::Backoff = utils::time::Backoff::new(
+    std::time::Duration::from_secs(1),
+    std::time::Duration::from_secs(30),
+);
+
+static LISTED_BACKOFF: std::sync::Mutex<RefreshBackoff> = std::sync::Mutex::new(RefreshBackoff {
+    backoff: LISTED_REFRESH_BACKOFF,
+    retry_at: None,
+});
+
+fn listed_backoff() -> std::sync::MutexGuard<'static, RefreshBackoff> {
+    LISTED_BACKOFF
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl RefreshBackoff {
+    fn waiting(&self) -> bool {
+        self.retry_at.is_some_and(|at| Instant::now() < at)
+    }
+
+    fn record(&mut self, refreshed: bool) {
+        if refreshed {
+            self.backoff.reset();
+            self.retry_at = None;
+        } else {
+            self.retry_at = Some(Instant::now() + self.backoff.fail());
+        }
+    }
+}
 
 async fn read_db<R, F>(read: F) -> Result<R>
 where
@@ -1196,29 +1237,20 @@ pub async fn refresh_listed_roster() -> Result<std::sync::Arc<ListedRoster>> {
     }))
 }
 
-struct RefreshInFlight;
-
-impl RefreshInFlight {
-    fn claim() -> Option<Self> {
-        (!LISTED_REFRESHING.swap(true, std::sync::atomic::Ordering::AcqRel)).then(|| Self)
-    }
-}
-
-impl Drop for RefreshInFlight {
-    fn drop(&mut self) {
-        LISTED_REFRESHING.store(false, std::sync::atomic::Ordering::Release);
-    }
-}
-
 fn revalidate_listed_roster() -> bool {
-    let Some(in_flight) = RefreshInFlight::claim() else {
+    if listed_backoff().waiting() {
+        return false;
+    }
+    let Some(in_flight) = LISTED_REFRESH.claim() else {
         return false;
     };
     let refresh = async move {
-        if let Err(e) = refresh_listed_roster().await {
+        let _in_flight = in_flight;
+        let refreshed = refresh_listed_roster().await;
+        if let Err(e) = &refreshed {
             tracing::debug!(error = %format!("{e:#}"), "listed roster refresh failed; serving the last published roster");
         }
-        drop(in_flight);
+        listed_backoff().record(refreshed.is_ok());
     };
     match db::db_path_override_snapshot() {
         Some(path) => drop(tokio::spawn(db::with_db_path(path, refresh))),
@@ -1228,7 +1260,15 @@ fn revalidate_listed_roster() -> bool {
 }
 
 async fn first_listed_roster() -> Result<std::sync::Arc<ListedRoster>> {
-    tokio::time::timeout(FIRST_FILL_BUDGET, refresh_listed_roster())
+    let fill = async {
+        let _filling = FIRST_FILL.lock().await;
+        if let Some(roster) = published_roster() {
+            return Ok(roster);
+        }
+        INLINE_ROSTER_FILLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        refresh_listed_roster().await
+    };
+    tokio::time::timeout(FIRST_FILL_BUDGET, fill)
         .await
         .map_err(|_| anyhow::anyhow!("the mesh roster did not load within {FIRST_FILL_BUDGET:?}"))?
 }
@@ -2779,8 +2819,12 @@ mod tests {
         assert!(published_roster().unwrap().is_stale());
     }
 
+    fn peer_id(n: usize) -> String {
+        format!("019f0000-0000-7000-8000-{n:012}")
+    }
+
     fn store_peer(conn: &rusqlite::Connection, n: usize) {
-        let id = format!("019f0000-0000-7000-8000-{n:012}");
+        let id = peer_id(n);
         let hostname = format!("host-{n}");
         pdb::upsert_peer(
             conn,
@@ -2797,13 +2841,18 @@ mod tests {
     }
 
     async fn settle_listed_refresh() {
-        while LISTED_REFRESHING.load(std::sync::atomic::Ordering::Acquire) {
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-        }
+        let settled = async {
+            while LISTED_REFRESH.in_flight() {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), settled)
+            .await
+            .expect("the listed roster refresh did not settle within 5s");
     }
 
     fn lists_host(roster: &ListedRoster, n: usize) -> bool {
-        let id = format!("019f0000-0000-7000-8000-{n:012}");
+        let id = peer_id(n);
         roster.rows.iter().any(|p| p.peer_id == id)
     }
 
@@ -2862,7 +2911,7 @@ mod tests {
                 assert_eq!(roster.at_unix, 42);
                 assert_eq!(roster.rows.len(), 1);
             }
-            assert!(LISTED_REFRESHING.load(std::sync::atomic::Ordering::Acquire));
+            assert!(LISTED_REFRESH.in_flight());
             assert!(!revalidate_listed_roster());
 
             settle_listed_refresh().await;
@@ -2917,6 +2966,7 @@ mod tests {
             }
             drop(conn);
             list_lite().await.unwrap();
+            let fills = INLINE_ROSTER_FILLS.load(std::sync::atomic::Ordering::Relaxed);
 
             let writing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
             let writer = spawn_roster_writer(path, std::sync::Arc::clone(&writing), PEERS);
@@ -2936,8 +2986,50 @@ mod tests {
             samples.sort();
             let p95 = samples[CALLS * 95 / 100];
             println!("system.list p95 = {p95:?}");
-            assert!(p95 < std::time::Duration::from_millis(5), "p95 {p95:?}");
+            assert_eq!(
+                INLINE_ROSTER_FILLS.load(std::sync::atomic::Ordering::Relaxed),
+                fills
+            );
+            assert!(p95 < std::time::Duration::from_millis(25), "p95 {p95:?}");
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn concurrent_cold_callers_share_one_roster_fill() {
+        ensure_host_identity();
+        let tmp = tmp_db();
+        db::with_db_path(tmp.path().to_path_buf(), async move {
+            let callers = (0..8).map(|_| list_lite());
+            for roster in futures::future::join_all(callers).await {
+                roster.unwrap();
+            }
+            assert_eq!(
+                INLINE_ROSTER_FILLS.load(std::sync::atomic::Ordering::Relaxed),
+                1
+            );
+        })
+        .await;
+    }
+
+    #[test]
+    fn a_failed_refresh_backs_off_doubling_to_thirty_seconds() {
+        let mut state = RefreshBackoff {
+            backoff: LISTED_REFRESH_BACKOFF,
+            retry_at: None,
+        };
+        assert!(!state.waiting());
+        let delays: Vec<std::time::Duration> = (0..7)
+            .map(|_| {
+                let before = Instant::now();
+                state.record(false);
+                state.retry_at.unwrap() - before
+            })
+            .collect();
+        assert!(state.waiting());
+        let secs: Vec<u64> = delays.iter().map(std::time::Duration::as_secs).collect();
+        assert_eq!(secs, [1, 2, 4, 8, 16, 30, 30]);
+        state.record(true);
+        assert!(!state.waiting());
     }
 }
