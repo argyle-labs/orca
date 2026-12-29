@@ -101,13 +101,11 @@ pub fn reason(subject: &str, detail: &str) -> String {
     render(detail_enabled(), subject, detail)
 }
 
-type RefusalThrottle = std::sync::Mutex<utils::time::RepeatThrottle<(String, String)>>;
+type RefusalThrottle = utils::time::SharedRepeatThrottle<(String, String)>;
 
 const REFUSAL_WINDOW: std::time::Duration = std::time::Duration::from_mins(1);
 
-static REFUSALS: std::sync::LazyLock<RefusalThrottle> = std::sync::LazyLock::new(|| {
-    std::sync::Mutex::new(utils::time::RepeatThrottle::new(REFUSAL_WINDOW))
-});
+static REFUSALS: RefusalThrottle = RefusalThrottle::new(REFUSAL_WINDOW);
 
 fn render(detailed: bool, subject: &str, detail: &str) -> String {
     render_into(
@@ -127,17 +125,9 @@ fn render_into(
     detail: &str,
 ) -> String {
     let id = utils::id::new();
-    let admitted = throttle
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .admit((subject.to_owned(), detail.to_owned()), 1, now);
-    match admitted {
-        Some(count) => {
-            tracing::warn!(target: "audit", correlation_id = %id, subject, detail, count, "authorization refused");
-        }
-        None => {
-            tracing::debug!(correlation_id = %id, subject, detail, "authorization refused (repeat)");
-        }
+    tracing::info!(target: "audit", correlation_id = %id, subject, detail, "authorization refused");
+    if let Some(count) = throttle.admit((subject.to_owned(), detail.to_owned()), 1, now) {
+        tracing::warn!(subject, detail, count, "authorization refusals");
     }
     if detailed {
         format!("permission denied: {detail} (ref {id})")
@@ -280,7 +270,7 @@ mod tests {
             .with_writer(move || writer.clone())
             .with_ansi(false)
             .finish();
-        let throttle = std::sync::Mutex::new(utils::time::RepeatThrottle::new(REFUSAL_WINDOW));
+        let throttle = RefusalThrottle::new(REFUSAL_WINDOW);
         let msg = tracing::subscriber::with_default(subscriber, || {
             tracing::callsite::rebuild_interest_cache();
             render_into(&throttle, std::time::Instant::now(), false, "t", DETAIL)
@@ -292,15 +282,14 @@ mod tests {
     }
 
     #[test]
-    fn a_repeated_refusal_is_audited_once_per_window_with_its_count() {
+    fn every_refusal_is_audited_and_the_summary_warns_once_per_window() {
         let sink = utils::shared_buffer::SharedBuffer::default();
         let writer = sink.clone();
         let subscriber = tracing_subscriber::fmt()
             .with_writer(move || writer.clone())
             .with_ansi(false)
-            .with_max_level(tracing::Level::WARN)
             .finish();
-        let throttle = std::sync::Mutex::new(utils::time::RepeatThrottle::new(REFUSAL_WINDOW));
+        let throttle = RefusalThrottle::new(REFUSAL_WINDOW);
         let now = std::time::Instant::now();
         tracing::subscriber::with_default(subscriber, || {
             tracing::callsite::rebuild_interest_cache();
@@ -316,7 +305,8 @@ mod tests {
             ));
         });
         let log = sink.contents();
-        assert_eq!(log.matches("authorization refused").count(), 2, "{log}");
+        assert_eq!(log.matches("authorization refused").count(), 51, "{log}");
+        assert_eq!(log.matches("authorization refusals").count(), 2, "{log}");
         assert!(log.contains("count=50"), "{log}");
     }
 }

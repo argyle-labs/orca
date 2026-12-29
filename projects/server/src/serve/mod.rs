@@ -1126,6 +1126,7 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path, env: &contract::config::O
 fn arm_peer_catch_up() {
     db::reachability::set_on_peer_reachable(|peer_id| {
         let peer = peer_id.to_owned();
+        db::sync_guard::succeeded(db::sync_guard::Stream::Roster, &peer);
         if !db::sync_guard::admit_catch_up(&peer) {
             tracing::debug!(
                 "[reachability] {peer} back — catch-up already ran this window or is backing off"
@@ -1135,7 +1136,10 @@ fn arm_peer_catch_up() {
         tokio::spawn(async move {
             info!("[reachability] {peer} back — catch-up sync");
             let failure = match db::replicate_engine::sync_now(Some(&peer)).await {
-                Ok(reports) => reports.into_iter().find_map(|r| r.error),
+                Ok(reports) => {
+                    let errors: Vec<String> = reports.into_iter().filter_map(|r| r.error).collect();
+                    (!errors.is_empty()).then(|| errors.join("; "))
+                }
                 Err(e) => Some(format!("{e:#}")),
             };
             match failure {

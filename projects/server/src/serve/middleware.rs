@@ -19,12 +19,18 @@ const SKIP_BODY_PREFIXES: &[&str] = &["/docs.json", "/api/specs"];
 
 const SKIP_LOG_PREFIXES: &[&str] = &["/api/health", "/assets/", "/favicon"];
 
+const SKIP_LATENCY_PREFIXES: &[&str] = &["/api/subscribe/"];
+
 fn skip_body(path: &str) -> bool {
     SKIP_BODY_PREFIXES.iter().any(|p| path.starts_with(p))
 }
 
 fn skip_log(path: &str) -> bool {
     SKIP_LOG_PREFIXES.iter().any(|p| path.starts_with(p))
+}
+
+fn skip_latency(path: &str) -> bool {
+    SKIP_LATENCY_PREFIXES.iter().any(|p| path.starts_with(p))
 }
 
 fn new_correlation_id() -> String {
@@ -76,7 +82,9 @@ pub async fn log_requests(req: Request, next: Next) -> Response {
     let span = tracing::info_span!("request", correlation_id = %cid);
     let started = std::time::Instant::now();
     let response = next.run(req).instrument(span).await;
-    utils::latency::record(utils::latency::Probe::Request, started.elapsed());
+    if !skip_latency(&path) {
+        utils::latency::record(utils::latency::Probe::Request, started.elapsed());
+    }
     let status = response.status().as_u16();
 
     let (mut parts, body) = response.into_parts();
@@ -990,6 +998,8 @@ mod tests {
     fn skip_body_exact_prefix_not_matches_shorter() {
         assert!(!skip_body("/api/open"));
         assert!(!skip_body("/api"));
+        assert!(skip_latency("/api/subscribe/systems"));
+        assert!(!skip_latency("/api/systems"));
     }
 
     #[test]

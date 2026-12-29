@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -6,6 +6,7 @@ use utils::time::{Backoff, BackoffMap};
 
 const RETRY_FIRST: Duration = Duration::from_secs(30);
 const RETRY_CAP: Duration = Duration::from_mins(30);
+const ESCALATE_AT_CAP: u32 = 3;
 pub const CATCH_UP_WINDOW: Duration = Duration::from_mins(5);
 
 const DETERMINISTIC_MARKERS: &[&str] = &[
@@ -55,6 +56,22 @@ pub struct SyncFailureVerdict {
     pub failure: Failure,
     pub retry_in: Duration,
     pub first: bool,
+    pub at_cap: u32,
+}
+
+impl SyncFailureVerdict {
+    #[must_use]
+    pub const fn reached_cap(&self) -> bool {
+        self.at_cap == 1
+    }
+
+    #[must_use]
+    pub const fn escalates(&self) -> bool {
+        match self.failure {
+            Failure::Deterministic => self.first,
+            Failure::Transient => self.at_cap == ESCALATE_AT_CAP,
+        }
+    }
 }
 
 type SyncKey = (Stream, String);
@@ -63,6 +80,8 @@ type SyncKey = (Stream, String);
 pub struct SyncGuard {
     backoff: BackoffMap<SyncKey>,
     catch_ups: HashMap<String, Instant>,
+    at_cap: HashMap<SyncKey, u32>,
+    raised: HashSet<SyncKey>,
 }
 
 impl Default for SyncGuard {
@@ -77,6 +96,8 @@ impl SyncGuard {
         Self {
             backoff: BackoffMap::jittered(Backoff::new(RETRY_FIRST, RETRY_CAP)),
             catch_ups: HashMap::new(),
+            at_cap: HashMap::new(),
+            raised: HashSet::new(),
         }
     }
 
@@ -97,8 +118,15 @@ impl SyncGuard {
         true
     }
 
-    pub fn succeeded(&mut self, stream: Stream, peer: &str) {
-        self.backoff.forget(&(stream, peer.to_owned()));
+    pub fn succeeded(&mut self, stream: Stream, peer: &str) -> bool {
+        let key = (stream, peer.to_owned());
+        self.backoff.forget(&key);
+        self.at_cap.remove(&key);
+        self.raised.remove(&key)
+    }
+
+    pub fn mark_raised(&mut self, stream: Stream, peer: &str) {
+        self.raised.insert((stream, peer.to_owned()));
     }
 
     pub fn failed(
@@ -111,13 +139,22 @@ impl SyncGuard {
         let failure = classify(error);
         let key = (stream, peer.to_owned());
         let (retry_in, first) = match failure {
-            Failure::Deterministic => self.backoff.fail_deterministic(key, now),
-            Failure::Transient => self.backoff.fail(key, now),
+            Failure::Deterministic => self.backoff.fail_deterministic(key.clone(), now),
+            Failure::Transient => self.backoff.fail(key.clone(), now),
+        };
+        let at_cap = if retry_in >= RETRY_CAP {
+            let n = self.at_cap.entry(key).or_default();
+            *n = n.saturating_add(1);
+            *n
+        } else {
+            self.at_cap.remove(&key);
+            0
         };
         SyncFailureVerdict {
             failure,
             retry_in,
             first,
+            at_cap,
         }
     }
 }
@@ -139,40 +176,56 @@ pub fn admit_catch_up(peer: &str) -> bool {
 }
 
 pub fn succeeded(stream: Stream, peer: &str) {
-    with_guard(|g| g.succeeded(stream, peer));
+    if with_guard(|g| g.succeeded(stream, peer)) {
+        resolve_finding(stream, peer);
+    }
 }
 
 pub fn failed(stream: Stream, peer: &str, error: &str) -> SyncFailureVerdict {
     let verdict = with_guard(|g| g.failed(stream, peer, error, Instant::now()));
+    let retry_in_secs = verdict.retry_in.as_secs();
+    let label = stream.label();
     match (verdict.failure, verdict.first) {
         (Failure::Deterministic, true) => {
             tracing::warn!(
                 peer,
-                stream = stream.label(),
+                stream = label,
                 error,
-                retry_in_secs = verdict.retry_in.as_secs(),
+                retry_in_secs,
                 "sync with peer fails the same way every time; stopped retrying"
             );
-            raise_finding(stream, peer, error);
         }
         (Failure::Transient, true) => {
             tracing::warn!(
                 peer,
-                stream = stream.label(),
+                stream = label,
                 error,
-                retry_in_secs = verdict.retry_in.as_secs(),
+                retry_in_secs,
                 "sync with peer failed; backing off"
+            );
+        }
+        (_, false) if verdict.reached_cap() => {
+            tracing::warn!(
+                peer,
+                stream = label,
+                error,
+                retry_in_secs,
+                "sync with peer still failing; backoff at its cap"
             );
         }
         (_, false) => {
             tracing::debug!(
                 peer,
-                stream = stream.label(),
+                stream = label,
                 error,
-                retry_in_secs = verdict.retry_in.as_secs(),
+                retry_in_secs,
                 "sync with peer still failing"
             );
         }
+    }
+    if verdict.escalates() {
+        raise_finding(stream, peer, error);
+        with_guard(|g| g.mark_raised(stream, peer));
     }
     verdict
 }
@@ -200,16 +253,17 @@ fn finding_steps(stream: Stream, peer: &str, error: &str) -> contract::ManualSte
     ))
 }
 
+fn finding_key(stream: Stream, peer: &str) -> String {
+    format!("{FINDING_CODE}:{}:{peer}", stream.label())
+}
+
 fn raise_finding(stream: Stream, peer: &str, error: &str) {
-    let dedup_key = format!("{FINDING_CODE}:{}:{peer}", stream.label());
+    let dedup_key = finding_key(stream, peer);
     let steps = finding_steps(stream, peer, error);
-    let detail = format!(
-        "{} with {peer} is failing deterministically: {error}",
-        stream.label()
-    );
-    let raised = crate::open_default().and_then(|conn| {
+    let detail = format!("{} with {peer} keeps failing: {error}", stream.label());
+    let raised = crate::pool::with_pooled_or_open(|conn| {
         crate::action_items::raise(
-            &conn,
+            conn,
             crate::action_items::Raise {
                 dedup_key: &dedup_key,
                 tool: "system.health",
@@ -222,6 +276,30 @@ fn raise_finding(stream: Stream, peer: &str, error: &str) {
     });
     if let Err(e) = raised {
         tracing::warn!(peer, error = %format!("{e:#}"), "could not raise the sync finding");
+    }
+}
+
+fn resolve_open_finding(conn: &rusqlite::Connection, dedup_key: &str) -> anyhow::Result<()> {
+    for item in crate::action_items::list(conn, Some(contract::ActionState::Pending))?
+        .into_iter()
+        .filter(|item| item.dedup_key == dedup_key)
+    {
+        crate::action_items::transition(
+            conn,
+            &item.id,
+            contract::ActionState::Pending,
+            contract::ActionState::Completed,
+            Some("sync with the peer succeeded"),
+        )?;
+    }
+    Ok(())
+}
+
+fn resolve_finding(stream: Stream, peer: &str) {
+    let dedup_key = finding_key(stream, peer);
+    if let Err(e) = crate::pool::with_pooled_or_open(|conn| resolve_open_finding(conn, &dedup_key))
+    {
+        tracing::warn!(peer, error = %format!("{e:#}"), "could not resolve the sync finding");
     }
 }
 
@@ -277,6 +355,56 @@ mod tests {
         assert!(second.retry_in >= RETRY_FIRST * 2);
         g.succeeded(Stream::Roster, PEER);
         assert!(g.ready(Stream::Roster, PEER, now));
+    }
+
+    #[test]
+    fn a_transient_failure_warns_at_the_cap_and_escalates_after_three_capped_attempts() {
+        let mut g = SyncGuard::new();
+        let now = Instant::now();
+        let verdicts: Vec<SyncFailureVerdict> = (0..12)
+            .map(|_| g.failed(Stream::Roster, PEER, "timed out", now))
+            .collect();
+        let first_capped = verdicts.iter().position(|v| v.at_cap > 0).unwrap();
+        assert!(verdicts[first_capped].reached_cap());
+        assert!(!verdicts[first_capped].escalates());
+        assert!(verdicts[first_capped + 2].escalates());
+        assert_eq!(verdicts.iter().filter(|v| v.escalates()).count(), 1);
+        assert!(!g.succeeded(Stream::Roster, PEER));
+        g.mark_raised(Stream::Roster, PEER);
+        assert!(g.succeeded(Stream::Roster, PEER));
+        assert_eq!(g.failed(Stream::Roster, PEER, "timed out", now).at_cap, 0);
+    }
+
+    #[test]
+    fn a_reachable_peer_is_dialed_on_the_next_roster_tick() {
+        let mut g = SyncGuard::new();
+        let now = Instant::now();
+        g.failed(Stream::Roster, PEER, "connection refused", now);
+        assert!(!g.ready(Stream::Roster, PEER, now));
+        g.succeeded(Stream::Roster, PEER);
+        assert!(g.ready(Stream::Roster, PEER, now));
+    }
+
+    #[test]
+    fn succeeding_completes_the_open_finding() {
+        let conn = crate::testing::test_conn().unwrap();
+        let key = finding_key(Stream::CatchUp, PEER);
+        let steps = finding_steps(Stream::CatchUp, PEER, "no such column");
+        let item = crate::action_items::raise(
+            &conn,
+            crate::action_items::Raise {
+                dedup_key: &key,
+                tool: "system.health",
+                code: Some(FINDING_CODE),
+                detail: "d",
+                steps: &steps,
+                caller: None,
+            },
+        )
+        .unwrap();
+        resolve_open_finding(&conn, &key).unwrap();
+        let after = crate::action_items::get(&conn, &item.id).unwrap().unwrap();
+        assert_eq!(after.state, contract::ActionState::Completed);
     }
 
     #[test]

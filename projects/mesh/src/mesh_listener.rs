@@ -115,17 +115,11 @@ async fn serve(
 
 const ACCEPT_FAILURE_WINDOW: std::time::Duration = std::time::Duration::from_mins(5);
 
-type AcceptFailures = StdMutex<utils::time::RepeatThrottle<(std::net::IpAddr, String)>>;
-
-static ACCEPT_FAILURES: std::sync::LazyLock<AcceptFailures> = std::sync::LazyLock::new(|| {
-    StdMutex::new(utils::time::RepeatThrottle::new(ACCEPT_FAILURE_WINDOW))
-});
+static ACCEPT_FAILURES: utils::time::SharedRepeatThrottle<(std::net::IpAddr, String)> =
+    utils::time::SharedRepeatThrottle::new(ACCEPT_FAILURE_WINDOW);
 
 fn admit_accept_failure(ip: std::net::IpAddr, error: &str) -> Option<u64> {
-    ACCEPT_FAILURES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .admit((ip, error.to_owned()), 1, std::time::Instant::now())
+    ACCEPT_FAILURES.admit((ip, error.to_owned()), 1, std::time::Instant::now())
 }
 
 const fn is_loopback_peer(peer: &std::net::SocketAddr) -> bool {
