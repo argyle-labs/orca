@@ -521,12 +521,7 @@ mod tests {
     #[test]
     fn a_failed_provider_with_nothing_known_reports_warming_and_logs_the_error() {
         let sink = utils::shared_buffer::SharedBuffer::default();
-        let writer = sink.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(move || writer.clone())
-            .with_ansi(false)
-            .finish();
-        let snapshot = tracing::subscriber::with_default(subscriber, || {
+        let snapshot = scrub::sink::within(scrub::sink::capture(&sink), || {
             tracing::callsite::rebuild_interest_cache();
             remember(vec![(
                 "broken".to_owned(),
@@ -563,12 +558,7 @@ mod tests {
     #[test]
     fn a_provider_error_is_redacted_before_logging() {
         let sink = utils::shared_buffer::SharedBuffer::default();
-        let writer = sink.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(move || writer.clone())
-            .with_ansi(false)
-            .finish();
-        tracing::subscriber::with_default(subscriber, || {
+        scrub::sink::within(scrub::sink::capture(&sink), || {
             tracing::callsite::rebuild_interest_cache();
             drop(remember(vec![(
                 "leaky".to_owned(),
@@ -585,12 +575,7 @@ mod tests {
     #[test]
     fn a_lagging_provider_is_logged_once_per_state_change() {
         let sink = utils::shared_buffer::SharedBuffer::default();
-        let writer = sink.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(move || writer.clone())
-            .with_ansi(false)
-            .finish();
-        tracing::subscriber::with_default(subscriber, || {
+        scrub::sink::within(scrub::sink::capture(&sink), || {
             tracing::callsite::rebuild_interest_cache();
             for _ in 0..5 {
                 drop(remember(vec![("slow".to_owned(), Answer::TimedOut)]));
