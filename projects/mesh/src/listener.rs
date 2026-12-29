@@ -9,6 +9,7 @@ use dev::mode::{cmd_dev_disable, cmd_dev_enable, cmd_dev_sync};
 use pki::PeerRole;
 use serde::Serialize;
 use serde_json::Value;
+use tokio::io::AsyncWriteExt;
 use tokio_rustls::server::TlsStream;
 use tracing::warn;
 use wire::framing::{read_frame, write_frame};
@@ -220,9 +221,11 @@ pub async fn handle_mesh_connection(
     if let Some(response) = ca_push_response(&frame_bytes, &peer_cn) {
         drop(frame_bytes);
         let envelope = serde_json::to_vec(&response).context("serialize mesh response")?;
-        return write_frame(&mut tls, &envelope)
+        write_frame(&mut tls, &envelope)
             .await
-            .context("write mesh response");
+            .context("write mesh response")?;
+        close_tls(&mut tls, &peer_cn).await;
+        return Ok(());
     }
     let msg: Message =
         serde_json::from_slice(&frame_bytes).context("parse mesh frame as JSON-RPC")?;
@@ -245,7 +248,17 @@ pub async fn handle_mesh_connection(
     write_frame(&mut tls, &envelope)
         .await
         .context("write mesh response")?;
+    close_tls(&mut tls, &peer_cn).await;
     Ok(())
+}
+
+pub(crate) async fn close_tls(
+    tls: &mut TlsStream<tokio::net::TcpStream>,
+    peer: impl std::fmt::Display,
+) {
+    if let Err(e) = tls.shutdown().await {
+        warn!("[mesh] {peer} TLS shutdown failed: {e}");
+    }
 }
 
 fn refuse_departed(peer_cn: &str) -> Option<ErrorObject> {

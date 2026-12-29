@@ -530,6 +530,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn multi_megabyte_frame_survives_an_immediate_server_drop_over_loopback() {
+        let pki = tempfile::tempdir().expect("tempdir");
+        pki::init_mesh_ca(pki.path(), "test-host").expect("init mesh ca");
+        let acceptor = build_acceptor(pki.path()).expect("acceptor");
+        let bundle = pki::load_mesh_client(pki.path()).expect("client bundle");
+        let client_cfg = crate::mesh_client_tls(&bundle).expect("client config");
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let body: Vec<u8> = (0..8 * 1024 * 1024)
+            .map(|i: u32| i.to_le_bytes()[0])
+            .collect();
+        let sent = body.clone();
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.expect("accept");
+            let mut tls = acceptor.accept(tcp).await.expect("server handshake");
+            wire::framing::write_frame(&mut tls, &sent)
+                .await
+                .expect("write frame");
+        });
+
+        let tcp = tokio::net::TcpStream::connect(addr).await.expect("connect");
+        let sni = rustls::pki_types::ServerName::try_from(pki::MESH_SERVER_SAN).expect("sni");
+        let mut client = tokio_rustls::TlsConnector::from(Arc::new(client_cfg))
+            .connect(sni, tcp)
+            .await
+            .expect("client handshake");
+        let received = wire::framing::read_frame(&mut client)
+            .await
+            .expect("read frame");
+        server.await.expect("server task");
+        assert_eq!(received, body);
+    }
+
+    #[tokio::test]
     async fn bootstrap_client_and_listener_negotiate_x25519mlkem768_over_tls13() {
         let pki = tempfile::tempdir().expect("tempdir");
         let acceptor = build_acceptor(pki.path()).expect("acceptor");

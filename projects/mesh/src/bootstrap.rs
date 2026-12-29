@@ -129,6 +129,7 @@ pub(crate) async fn handle_mesh_bootstrap_connection_as(
     write_frame(&mut tls, &envelope)
         .await
         .context("write bootstrap response")?;
+    crate::listener::close_tls(&mut tls, peer).await;
 
     Ok(())
 }
