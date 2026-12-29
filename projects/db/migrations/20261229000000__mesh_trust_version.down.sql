@@ -1,0 +1,13 @@
+DROP TRIGGER mesh_trust_registry_insert;
+DROP TRIGGER mesh_trust_registry_delete;
+DROP TRIGGER mesh_trust_registry_update;
+DROP TRIGGER mesh_trust_policy_insert;
+DROP TRIGGER mesh_trust_policy_delete;
+DROP TRIGGER mesh_trust_policy_update;
+DROP TRIGGER mesh_trust_self_insert;
+DROP TRIGGER mesh_trust_self_delete;
+DROP TRIGGER mesh_trust_self_update;
+DROP TRIGGER mesh_trust_peers_insert;
+DROP TRIGGER mesh_trust_peers_delete;
+DROP TRIGGER mesh_trust_peers_update;
+DROP TABLE mesh_trust_version;

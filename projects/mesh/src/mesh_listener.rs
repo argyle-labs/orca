@@ -195,7 +195,7 @@ async fn serve_mesh_peer(
     let reuse = if peer_slot.is_some() {
         ConnectionReuse::KeepAlive
     } else {
-        info!(peer_cn = %peer_cn, "[mesh] per-peer connection cap reached; serving one-shot");
+        debug!(peer_cn = %peer_cn, "[mesh] per-peer connection cap reached; serving one-shot");
         ConnectionReuse::OneShot
     };
     if let Err(e) = crate::listener::handle_mesh_connection(tls, peer_cn, reuse, shutdown).await {
@@ -597,6 +597,51 @@ mod tests {
             .await
             .expect("tracker drains while the client holds the socket open");
         assert!(server_closed(&mut client).await);
+    }
+
+    #[tokio::test]
+    async fn shutdown_waits_for_a_request_in_flight() {
+        let server = mesh_server(ConnectionAdmission::new(
+            MAX_MESH_CONNECTIONS,
+            MAX_CONNECTIONS_PER_PEER,
+        ))
+        .await;
+        let tcp = tokio::net::TcpStream::connect(server.addr)
+            .await
+            .expect("connect");
+        let sni = rustls::pki_types::ServerName::try_from(pki::MESH_SERVER_SAN).expect("sni");
+        let mut tls = tokio_rustls::TlsConnector::from(Arc::new(server.client.clone()))
+            .connect(sni, tcp)
+            .await
+            .expect("client handshake");
+        let request = wire::jsonrpc::Request::new(1, "mesh/unsupported-test-method", None);
+        let body = serde_json::to_vec(&request).expect("serialize");
+        let (head, tail) = body.split_at(body.len() / 2);
+        let len = u32::try_from(body.len()).expect("frame length");
+        tls.write_all(&len.to_be_bytes())
+            .await
+            .expect("write header");
+        tls.write_all(head).await.expect("write head");
+        tls.flush().await.expect("flush head");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        server.shutdown.cancel();
+        server.tracker.close();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), server.tracker.wait())
+                .await
+                .is_err(),
+            "shutdown must wait for the request in flight"
+        );
+
+        tls.write_all(tail).await.expect("write tail");
+        tls.flush().await.expect("flush tail");
+        wire::framing::read_frame(&mut tls)
+            .await
+            .expect("the in-flight request is answered");
+        tokio::time::timeout(Duration::from_secs(5), server.tracker.wait())
+            .await
+            .expect("tracker drains once the request is answered");
     }
 
     async fn stalled_socket(server: &MeshServer) -> tokio::net::TcpStream {

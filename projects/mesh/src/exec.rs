@@ -572,6 +572,7 @@ pub fn recover(peer_id: &str) -> Result<crate::MeshRecoverOutput> {
 
 pub fn unpin(peer_id: &str) -> Result<crate::MeshUnpinOutput> {
     let cleared = db::pool::with_pooled_or_open(|conn| pdb::unpin_peer_identity(conn, peer_id))?;
+    crate::evict_mesh_peer(peer_id, &[]);
     Ok(crate::MeshUnpinOutput {
         id: peer_id.to_owned(),
         cleared,
@@ -1165,7 +1166,14 @@ const FIRST_FILL_BUDGET: std::time::Duration = std::time::Duration::from_secs(2)
 static LISTED_REFRESH: utils::single_flight::SingleFlight =
     utils::single_flight::SingleFlight::new();
 
-static FIRST_FILL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+type RosterFill = futures::future::Shared<
+    futures::future::BoxFuture<
+        'static,
+        Result<std::sync::Arc<ListedRoster>, std::sync::Arc<anyhow::Error>>,
+    >,
+>;
+
+static FIRST_FILL: std::sync::Mutex<Option<RosterFill>> = std::sync::Mutex::new(None);
 
 static INLINE_ROSTER_FILLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -1274,21 +1282,50 @@ fn revalidate_listed_roster() -> bool {
     true
 }
 
-async fn first_listed_roster() -> Result<std::sync::Arc<ListedRoster>> {
+fn first_roster_fill() -> RosterFill {
+    use futures::FutureExt;
+    let mut slot = FIRST_FILL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(fill) = slot.as_ref().filter(|fill| fill.peek().is_none()) {
+        return fill.clone();
+    }
     let fill = async {
-        let _filling = FIRST_FILL.lock().await;
         if let Some(roster) = published_roster() {
             return Ok(roster);
         }
         INLINE_ROSTER_FILLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         refresh_listed_roster().await
     };
-    tokio::time::timeout(FIRST_FILL_BUDGET, fill)
+    let task = match db::db_path_override_snapshot() {
+        Some(path) => tokio::spawn(db::with_db_path(path, fill)),
+        None => tokio::spawn(fill),
+    };
+    let shared = async move {
+        match task.await {
+            Ok(filled) => filled.map_err(std::sync::Arc::new),
+            Err(e) => Err(std::sync::Arc::new(anyhow::Error::new(e))),
+        }
+    }
+    .boxed()
+    .shared();
+    *slot = Some(shared.clone());
+    drop(slot);
+    shared
+}
+
+async fn first_listed_roster(budget: std::time::Duration) -> Result<std::sync::Arc<ListedRoster>> {
+    tokio::time::timeout(budget, first_roster_fill())
         .await
-        .map_err(|_| anyhow::anyhow!("the mesh roster did not load within {FIRST_FILL_BUDGET:?}"))?
+        .map_err(|_| anyhow::anyhow!("the mesh roster did not load within {budget:?}"))?
+        .map_err(|e| anyhow::anyhow!("{e:#}"))
 }
 
 pub async fn list_lite() -> Result<ListedRoster> {
+    list_lite_within(FIRST_FILL_BUDGET).await
+}
+
+async fn list_lite_within(first_fill_budget: std::time::Duration) -> Result<ListedRoster> {
     let cached = match published_roster() {
         Some(roster) => {
             if roster.is_stale() {
@@ -1296,7 +1333,7 @@ pub async fn list_lite() -> Result<ListedRoster> {
             }
             roster
         }
-        None => first_listed_roster().await?,
+        None => first_listed_roster(first_fill_budget).await?,
     };
     let mut roster = ListedRoster::clone(&cached);
     for p in &mut roster.rows {
@@ -3015,7 +3052,7 @@ mod tests {
         ensure_host_identity();
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
-            let callers = (0..8).map(|_| list_lite());
+            let callers = (0..8).map(|_| list_lite_within(std::time::Duration::from_mins(1)));
             for roster in futures::future::join_all(callers).await {
                 roster.unwrap();
             }

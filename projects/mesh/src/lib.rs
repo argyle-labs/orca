@@ -3267,7 +3267,7 @@ fn is_relayable_code(code: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'.')
 }
 
-#[derive(PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct MeshPeerKey {
     host: String,
     expected_peer: Option<String>,
@@ -3281,23 +3281,51 @@ static MESH_CONNECTIONS: std::sync::LazyLock<
 
 static MESH_TRUST: file_cache::StampedCache<u64> = file_cache::StampedCache::new();
 
-fn mesh_trust_fingerprint() -> u64 {
-    use std::hash::{Hash, Hasher};
+static MESH_TRUST_FILES: std::sync::LazyLock<[PathBuf; 3]> = std::sync::LazyLock::new(|| {
     let pki = pki_dir();
-    let files = [
+    [
         pki::mesh_ca_cert_path(&pki),
         pki::mesh_ca_previous_cert_path(&pki),
         pki::mesh_client_cert_path(&pki),
-    ];
-    MESH_TRUST
-        .get_or_load(&files, || {
+    ]
+});
+
+const MESH_TRUST_RECHECK: Duration = Duration::from_millis(250);
+
+static MESH_TRUST_SEEN: std::sync::Mutex<Option<(std::time::Instant, u64)>> =
+    std::sync::Mutex::new(None);
+
+fn mesh_trust_fingerprint() -> u64 {
+    let now = std::time::Instant::now();
+    let mut seen = MESH_TRUST_SEEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((at, fingerprint)) = *seen
+        && now.saturating_duration_since(at) < MESH_TRUST_RECHECK
+    {
+        return fingerprint;
+    }
+    let fingerprint = read_mesh_trust_fingerprint();
+    *seen = Some((now, fingerprint));
+    fingerprint
+}
+
+fn read_mesh_trust_fingerprint() -> u64 {
+    use std::hash::{Hash, Hasher};
+    let files = &*MESH_TRUST_FILES;
+    let certs = MESH_TRUST
+        .get_or_load(files, || {
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            for file in &files {
+            for file in files {
                 std::fs::read(file).ok().hash(&mut hasher);
             }
             Ok(hasher.finish())
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let registry = ::db::pool::with_pooled_or_open(::db::mesh::trust_version).ok();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (certs, registry).hash(&mut hasher);
+    hasher.finish()
 }
 
 pub(crate) fn clear_mesh_connections() {

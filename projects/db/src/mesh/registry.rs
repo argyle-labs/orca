@@ -169,6 +169,15 @@ pub fn insert_policy_entry(conn: &Connection, e: &MeshPolicyEntry) -> Result<()>
     Ok(())
 }
 
+pub fn trust_version(conn: &Connection) -> Result<u64> {
+    let version: i64 = conn.query_row(
+        "SELECT version FROM mesh_trust_version WHERE id = 1",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(u64::try_from(version)?)
+}
+
 pub fn policy_entries(conn: &Connection) -> Result<Vec<MeshPolicyEntry>> {
     conn.prepare("SELECT id, key, value, ca_fp, updated_at, signature FROM mesh_policy")?
         .query_map([], |r| {
@@ -256,5 +265,49 @@ mod tests {
             members_without_bound_envelopes(&c).unwrap(),
             vec!["019f0000-0000-7000-8000-000000000002".to_owned()]
         );
+    }
+
+    #[test]
+    fn trust_writes_bump_the_trust_version_and_heartbeats_do_not() {
+        let (_d, c) = conn();
+        let peer = "019f0000-0000-7000-8000-000000000003";
+        crate::mesh::upsert_peer(
+            &c,
+            crate::mesh::PeerEndpoint {
+                peer_id: peer,
+                hostname: "c",
+                addr: "10.0.0.3",
+                port: 1,
+            },
+            None,
+            "",
+        )
+        .unwrap();
+        let joined = trust_version(&c).unwrap();
+        c.execute(
+            "UPDATE mesh_peers SET last_seen_at = last_seen_at + 10 WHERE peer_id = ?1",
+            params![peer],
+        )
+        .unwrap();
+        assert_eq!(trust_version(&c).unwrap(), joined);
+        crate::mesh::pin_peer_identity(&c, peer).unwrap();
+        let pinned = trust_version(&c).unwrap();
+        assert!(pinned > joined);
+        crate::mesh::unpin_peer_identity(&c, peer).unwrap();
+        let unpinned = trust_version(&c).unwrap();
+        assert!(unpinned > pinned);
+        insert_policy_entry(
+            &c,
+            &MeshPolicyEntry {
+                id: "019f0000-0000-7000-8000-000000000004".to_owned(),
+                key: POLICY_REQUIRE_BOUND.to_owned(),
+                value: "true".to_owned(),
+                ca_fp: String::new(),
+                updated_at: String::new(),
+                signature: String::new(),
+            },
+        )
+        .unwrap();
+        assert!(trust_version(&c).unwrap() > unpinned);
     }
 }

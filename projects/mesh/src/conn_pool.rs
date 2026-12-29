@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::hash::Hash;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -26,19 +25,76 @@ pub(crate) struct Generation {
     trust: u64,
 }
 
+struct Peer<C> {
+    tombstone: u64,
+    checked_out: usize,
+    conns: Vec<Idle<C>>,
+}
+
+impl<C> Peer<C> {
+    const fn is_unused(&self) -> bool {
+        self.checked_out == 0 && self.conns.is_empty()
+    }
+}
+
 struct Idles<K, C> {
+    epoch: u64,
     generation: Option<Generation>,
-    conns: HashMap<K, Vec<Idle<C>>>,
+    next_tombstone: u64,
+    peers: HashMap<K, Peer<C>>,
+}
+
+impl<K: Eq + Hash, C> Idles<K, C> {
+    fn reset(&mut self, generation: Generation) {
+        self.peers.clear();
+        self.generation = Some(generation);
+    }
+
+    fn peer(&mut self, key: &K, tombstone: u64) -> Option<&mut Peer<C>> {
+        self.peers
+            .get_mut(key)
+            .filter(|peer| peer.tombstone == tombstone)
+    }
+
+    fn check_in(&mut self, key: &K, tombstone: u64) {
+        let Some(peer) = self.peer(key, tombstone) else {
+            return;
+        };
+        peer.checked_out = peer.checked_out.saturating_sub(1);
+        if peer.is_unused() {
+            self.peers.remove(key);
+        }
+    }
 }
 
 pub(crate) struct IdlePool<K, C> {
     idle: Mutex<Idles<K, C>>,
-    epoch: AtomicU64,
     trust: fn() -> u64,
     idle_timeout: Duration,
 }
 
-impl<K: Eq + Hash, C> IdlePool<K, C> {
+pub(crate) struct Checkout<'a, K: Eq + Hash, C> {
+    pool: &'a IdlePool<K, C>,
+    key: Option<K>,
+    generation: Generation,
+    tombstone: u64,
+}
+
+impl<K: Eq + Hash, C> Drop for Checkout<'_, K, C> {
+    fn drop(&mut self) {
+        if let Some(key) = self.key.take() {
+            self.pool.lock().check_in(&key, self.tombstone);
+        }
+    }
+}
+
+impl<K, C> IdlePool<K, C> {
+    fn lock(&self) -> MutexGuard<'_, Idles<K, C>> {
+        self.idle.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl<K: Eq + Hash + Clone, C> IdlePool<K, C> {
     #[cfg(test)]
     fn new(idle_timeout: Duration) -> Self {
         Self::with_trust(idle_timeout, || 0)
@@ -47,94 +103,123 @@ impl<K: Eq + Hash, C> IdlePool<K, C> {
     pub(crate) fn with_trust(idle_timeout: Duration, trust: fn() -> u64) -> Self {
         Self {
             idle: Mutex::new(Idles {
+                epoch: 0,
                 generation: None,
-                conns: HashMap::new(),
+                next_tombstone: 0,
+                peers: HashMap::new(),
             }),
-            epoch: AtomicU64::new(0),
             trust,
             idle_timeout,
         }
-    }
-
-    pub(crate) fn generation(&self) -> Generation {
-        Generation {
-            epoch: self.epoch.load(Ordering::Acquire),
-            trust: (self.trust)(),
-        }
-    }
-
-    fn lock(&self) -> MutexGuard<'_, Idles<K, C>> {
-        self.idle.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn lock_at(&self, generation: Generation) -> MutexGuard<'_, Idles<K, C>> {
-        let mut idle = self.lock();
-        if idle.generation != Some(generation) {
-            idle.conns.clear();
-            idle.generation = Some(generation);
-        }
-        idle
     }
 
     fn is_fresh(&self, idle: &Idle<C>, now: Instant) -> bool {
         now.saturating_duration_since(idle.since) < self.idle_timeout
     }
 
-    pub(crate) fn take(&self, key: &K, now: Instant) -> Option<(C, Generation)> {
-        let generation = self.generation();
-        let mut idle = self.lock_at(generation);
-        let conns = idle.conns.get_mut(key)?;
-        conns.retain(|c| self.is_fresh(c, now));
-        let conn = conns.pop().map(|c| (c.conn, generation));
-        if conns.is_empty() {
-            idle.conns.remove(key);
+    pub(crate) fn checkout(&self, key: K, now: Instant) -> (Option<C>, Checkout<'_, K, C>) {
+        self.begin(key, now, true)
+    }
+
+    #[cfg(test)]
+    fn reserve(&self, key: K, now: Instant) -> Checkout<'_, K, C> {
+        self.begin(key, now, false).1
+    }
+
+    fn begin(&self, key: K, now: Instant, take_idle: bool) -> (Option<C>, Checkout<'_, K, C>) {
+        let trust = (self.trust)();
+        let mut idle = self.lock();
+        let generation = Generation {
+            epoch: idle.epoch,
+            trust,
+        };
+        if idle.generation != Some(generation) {
+            idle.reset(generation);
         }
-        conn
+        let unborn = idle.next_tombstone;
+        idle.next_tombstone += 1;
+        let peer = idle.peers.entry(key.clone()).or_insert_with(|| Peer {
+            tombstone: unborn,
+            checked_out: 0,
+            conns: Vec::new(),
+        });
+        peer.checked_out += 1;
+        peer.conns.retain(|c| self.is_fresh(c, now));
+        let conn = take_idle
+            .then(|| peer.conns.pop())
+            .flatten()
+            .map(|c| c.conn);
+        let checkout = Checkout {
+            pool: self,
+            key: Some(key),
+            generation,
+            tombstone: peer.tombstone,
+        };
+        drop(idle);
+        (conn, checkout)
     }
 
     pub(crate) fn clear(&self) {
-        self.epoch.fetch_add(1, Ordering::AcqRel);
-        self.lock().conns.clear();
+        let trust = (self.trust)();
+        let mut idle = self.lock();
+        idle.epoch += 1;
+        let generation = Generation {
+            epoch: idle.epoch,
+            trust,
+        };
+        idle.reset(generation);
     }
 
     pub(crate) fn evict(&self, mut doomed: impl FnMut(&K) -> bool) {
-        self.lock().conns.retain(|key, _| !doomed(key));
+        self.lock().peers.retain(|key, _| !doomed(key));
     }
 
-    pub(crate) fn put(&self, key: K, conn: C, generation: Generation, now: Instant) {
-        let rejected = self.admit(key, conn, generation, now);
+    pub(crate) fn put(&self, checkout: Checkout<'_, K, C>, conn: C, now: Instant) {
+        let rejected = self.admit(checkout, conn, now);
         drop(rejected);
     }
 
-    fn admit(&self, key: K, conn: C, generation: Generation, now: Instant) -> Option<C> {
-        if generation != self.generation() {
+    fn admit(&self, mut checkout: Checkout<'_, K, C>, conn: C, now: Instant) -> Option<C> {
+        let Some(key) = checkout.key.take() else {
+            return Some(conn);
+        };
+        let tombstone = checkout.tombstone;
+        let mut idle = self.lock();
+        if idle.generation != Some(checkout.generation) {
             return Some(conn);
         }
-        let mut idle = self.lock_at(generation);
-        idle.conns.retain(|_, conns| {
-            conns.retain(|c| self.is_fresh(c, now));
-            !conns.is_empty()
-        });
-        if !idle.conns.contains_key(&key) && idle.conns.len() >= MAX_POOLED_PEERS {
-            return Some(conn);
+        for peer in idle.peers.values_mut() {
+            peer.conns.retain(|c| self.is_fresh(c, now));
         }
-        let conns = idle.conns.entry(key).or_default();
-        if conns.len() >= MAX_IDLE_PER_PEER {
-            return Some(conn);
-        }
-        conns.push(Idle { since: now, conn });
+        let pooled_peers = idle.peers.values().filter(|p| !p.conns.is_empty()).count();
+        let rejected = match idle.peer(&key, tombstone) {
+            Some(peer)
+                if peer.conns.len() < MAX_IDLE_PER_PEER
+                    && (!peer.conns.is_empty() || pooled_peers < MAX_POOLED_PEERS) =>
+            {
+                peer.conns.push(Idle { since: now, conn });
+                None
+            }
+            _ => Some(conn),
+        };
+        idle.check_in(&key, tombstone);
+        idle.peers.retain(|_, peer| !peer.is_unused());
         drop(idle);
-        None
+        rejected
     }
 
     #[cfg(test)]
     fn idle_count(&self, key: &K) -> usize {
-        self.lock().conns.get(key).map_or(0, Vec::len)
+        self.lock().peers.get(key).map_or(0, |p| p.conns.len())
     }
 
     #[cfg(test)]
     fn peer_count(&self) -> usize {
-        self.lock().conns.len()
+        self.lock()
+            .peers
+            .values()
+            .filter(|p| !p.conns.is_empty())
+            .count()
     }
 }
 
@@ -206,7 +291,7 @@ pub(crate) async fn exchange<K, C, D, F>(
     call: Exchange<'_>,
 ) -> Result<Vec<u8>>
 where
-    K: Eq + Hash,
+    K: Eq + Hash + Clone,
     C: AsyncRead + AsyncWrite + Unpin,
     D: FnOnce() -> F,
     F: Future<Output = Result<C>>,
@@ -218,7 +303,8 @@ where
             source,
         })
     };
-    if let Some((mut conn, generation)) = pool.take(&key, Instant::now()) {
+    let (pooled, checkout) = pool.checkout(key, Instant::now());
+    if let Some(mut conn) = pooled {
         let attempt = if peer_closed_or_desynced_before_send(&mut conn) {
             RoundTrip::Unsent(anyhow::anyhow!("pooled connection closed by peer"))
         } else {
@@ -226,7 +312,7 @@ where
         };
         match attempt {
             RoundTrip::Reply(reply) => {
-                pool.put(key, conn, generation, Instant::now());
+                pool.put(checkout, conn, Instant::now());
                 return Ok(reply);
             }
             RoundTrip::TimedOut => return Err(timed_out()),
@@ -238,11 +324,10 @@ where
             }
         }
     }
-    let generation = pool.generation();
     let mut conn = dial().await?;
     match round_trip(&mut conn, call.request, call.read_timeout).await {
         RoundTrip::Reply(reply) => {
-            pool.put(key, conn, generation, Instant::now());
+            pool.put(checkout, conn, Instant::now());
             Ok(reply)
         }
         RoundTrip::TimedOut => Err(timed_out()),
@@ -260,7 +345,7 @@ mod tests {
     use super::*;
     use std::pin::Pin;
     use std::sync::Arc;
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use std::task::{Context as TaskContext, Poll};
     use tokio::io::DuplexStream;
     use tokio::net::{TcpListener, TcpStream};
@@ -296,6 +381,19 @@ mod tests {
             }
         });
         EchoServer { addr, accepts }
+    }
+
+    fn seed<K: Eq + Hash + Clone, C>(pool: &IdlePool<K, C>, key: K, conn: C, now: Instant) {
+        pool.put(pool.reserve(key, now), conn, now);
+    }
+
+    fn take<K: Eq + Hash + Clone, C>(
+        pool: &IdlePool<K, C>,
+        key: K,
+        now: Instant,
+    ) -> Option<(C, Checkout<'_, K, C>)> {
+        let (conn, checkout) = pool.checkout(key, now);
+        conn.map(|conn| (conn, checkout))
     }
 
     fn call(request: &[u8]) -> Exchange<'_> {
@@ -338,12 +436,7 @@ mod tests {
             tokio::join!(TcpStream::connect(stale_addr), stale_listener.accept());
         drop(accepted.unwrap());
         drop(stale_listener);
-        pool.put(
-            server.addr.clone(),
-            stale.unwrap(),
-            pool.generation(),
-            Instant::now(),
-        );
+        seed(&pool, server.addr.clone(), stale.unwrap(), Instant::now());
 
         let dials = AtomicUsize::new(0);
         let reply = exchange(
@@ -368,8 +461,8 @@ mod tests {
         let pool = IdlePool::new(POOL_IDLE_TIMEOUT);
         let conn = TcpStream::connect(&server.addr).await.unwrap();
         let then = Instant::now();
-        pool.put(server.addr.clone(), conn, pool.generation(), then);
-        assert!(pool.take(&server.addr, then + POOL_IDLE_TIMEOUT).is_none());
+        seed(&pool, server.addr.clone(), conn, then);
+        assert!(take(&pool, server.addr.clone(), then + POOL_IDLE_TIMEOUT).is_none());
         assert_eq!(pool.peer_count(), 0);
     }
 
@@ -380,7 +473,7 @@ mod tests {
         let now = Instant::now();
         for _ in 0..=MAX_IDLE_PER_PEER {
             let conn = TcpStream::connect(&server.addr).await.unwrap();
-            pool.put(server.addr.clone(), conn, pool.generation(), now);
+            seed(&pool, server.addr.clone(), conn, now);
         }
         assert_eq!(pool.idle_count(&server.addr), MAX_IDLE_PER_PEER);
     }
@@ -390,7 +483,7 @@ mod tests {
         let pool: IdlePool<usize, ()> = IdlePool::new(POOL_IDLE_TIMEOUT);
         let now = Instant::now();
         for peer in 0..=MAX_POOLED_PEERS {
-            pool.put(peer, (), pool.generation(), now);
+            seed(&pool, peer, (), now);
         }
         assert_eq!(pool.peer_count(), MAX_POOLED_PEERS);
     }
@@ -410,11 +503,11 @@ mod tests {
     fn a_connection_checked_out_before_a_clear_is_not_pooled_again() {
         let pool: IdlePool<&str, ()> = IdlePool::new(POOL_IDLE_TIMEOUT);
         let now = Instant::now();
-        pool.put("peer", (), pool.generation(), now);
-        let (conn, generation) = pool.take(&"peer", now).unwrap();
+        seed(&pool, "peer", (), now);
+        let (conn, checkout) = take(&pool, "peer", now).unwrap();
         pool.clear();
-        pool.put("peer", conn, generation, now);
-        assert!(pool.take(&"peer", now).is_none());
+        pool.put(checkout, conn, now);
+        assert!(take(&pool, "peer", now).is_none());
     }
 
     static TRUST: AtomicU64 = AtomicU64::new(0);
@@ -424,24 +517,47 @@ mod tests {
         let pool: IdlePool<&str, ()> =
             IdlePool::with_trust(POOL_IDLE_TIMEOUT, || TRUST.load(Ordering::SeqCst));
         let now = Instant::now();
-        pool.put("idle", (), pool.generation(), now);
-        pool.put("out", (), pool.generation(), now);
-        let (conn, generation) = pool.take(&"out", now).unwrap();
+        seed(&pool, "idle", (), now);
+        seed(&pool, "out", (), now);
+        let (conn, checkout) = take(&pool, "out", now).unwrap();
         TRUST.fetch_add(1, Ordering::SeqCst);
-        pool.put("out", conn, generation, now);
-        assert!(pool.take(&"idle", now).is_none());
-        assert!(pool.take(&"out", now).is_none());
+        pool.put(checkout, conn, now);
+        assert!(take(&pool, "idle", now).is_none());
+        assert!(take(&pool, "out", now).is_none());
     }
 
     #[test]
     fn evicting_a_peer_keeps_the_other_peers() {
         let pool: IdlePool<&str, ()> = IdlePool::new(POOL_IDLE_TIMEOUT);
         let now = Instant::now();
-        pool.put("gone", (), pool.generation(), now);
-        pool.put("kept", (), pool.generation(), now);
+        seed(&pool, "gone", (), now);
+        seed(&pool, "kept", (), now);
         pool.evict(|key| *key == "gone");
         assert_eq!(pool.idle_count(&"gone"), 0);
         assert_eq!(pool.idle_count(&"kept"), 1);
+    }
+
+    #[test]
+    fn a_connection_checked_out_before_an_eviction_is_not_pooled_again() {
+        let pool: IdlePool<&str, ()> = IdlePool::new(POOL_IDLE_TIMEOUT);
+        let now = Instant::now();
+        seed(&pool, "gone", (), now);
+        let (conn, checkout) = take(&pool, "gone", now).unwrap();
+        let dialling = pool.reserve("gone", now);
+        pool.evict(|key| *key == "gone");
+        let after = pool.reserve("gone", now);
+        pool.put(checkout, conn, now);
+        pool.put(dialling, (), now);
+        assert_eq!(pool.idle_count(&"gone"), 0);
+        pool.put(after, (), now);
+        assert_eq!(pool.idle_count(&"gone"), 1);
+    }
+
+    #[test]
+    fn an_abandoned_checkout_leaves_no_peer_behind() {
+        let pool: IdlePool<&str, ()> = IdlePool::new(POOL_IDLE_TIMEOUT);
+        drop(pool.reserve("peer", Instant::now()));
+        assert!(pool.lock().peers.is_empty());
     }
 
     #[tokio::test]
@@ -525,7 +641,7 @@ mod tests {
         dials: &AtomicUsize,
     ) -> Result<Vec<u8>> {
         let pool = IdlePool::new(POOL_IDLE_TIMEOUT);
-        pool.put("peer", pooled, pool.generation(), Instant::now());
+        seed(&pool, "peer", pooled, Instant::now());
         exchange(
             &pool,
             "peer",

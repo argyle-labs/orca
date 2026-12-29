@@ -35,7 +35,9 @@ fn record(conn: &Connection, signer: &Signer, member_id: &str, state: &str) -> R
         signature: String::new(),
     };
     entry.signature = sign(signer, &entry.signed_fields())?;
-    pdb::insert_registry_entry(conn, &entry)
+    pdb::insert_registry_entry(conn, &entry)?;
+    crate::clear_mesh_connections();
+    Ok(())
 }
 
 fn ranks(conn: &Connection, pki: &Path, member_id: &str, state: &str) -> Vec<u8> {
@@ -170,7 +172,9 @@ fn record_require_bound(conn: &Connection, signer: &Signer) -> Result<()> {
         signature: String::new(),
     };
     entry.signature = sign(signer, &entry.signed_fields())?;
-    pdb::insert_policy_entry(conn, &entry)
+    pdb::insert_policy_entry(conn, &entry)?;
+    crate::clear_mesh_connections();
+    Ok(())
 }
 
 pub(crate) fn enable_require_bound(conn: &Connection, pki: &Path) -> Result<()> {
