@@ -115,10 +115,11 @@ async fn serve(
 
 const ACCEPT_FAILURE_WINDOW: std::time::Duration = std::time::Duration::from_mins(5);
 
-type AcceptFailures = StdMutex<utils::time::Throttle<(std::net::IpAddr, String)>>;
+type AcceptFailures = StdMutex<utils::time::RepeatThrottle<(std::net::IpAddr, String)>>;
 
-static ACCEPT_FAILURES: std::sync::LazyLock<AcceptFailures> =
-    std::sync::LazyLock::new(|| StdMutex::new(utils::time::Throttle::new(ACCEPT_FAILURE_WINDOW)));
+static ACCEPT_FAILURES: std::sync::LazyLock<AcceptFailures> = std::sync::LazyLock::new(|| {
+    StdMutex::new(utils::time::RepeatThrottle::new(ACCEPT_FAILURE_WINDOW))
+});
 
 fn admit_accept_failure(ip: std::net::IpAddr, error: &str) -> Option<u64> {
     ACCEPT_FAILURES

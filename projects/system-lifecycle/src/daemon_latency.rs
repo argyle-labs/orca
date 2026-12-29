@@ -1,17 +1,17 @@
 use std::time::Duration;
 
-use utils::latency::{Percentiles, Snapshot};
+use utils::latency::{LatencySnapshot, Percentiles};
 
 const MIN_SAMPLES: u64 = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Budget {
+pub struct LatencyBudget {
     pub request_p95: Duration,
     pub db_lock_wait_p95: Duration,
     pub plugin_restarts: u64,
 }
 
-pub const BUDGET: Budget = Budget {
+pub const BUDGET: LatencyBudget = LatencyBudget {
     request_p95: Duration::from_millis(500),
     db_lock_wait_p95: Duration::from_millis(200),
     plugin_restarts: 5,
@@ -39,8 +39,8 @@ fn millis(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
-impl From<Snapshot> for DaemonLatency {
-    fn from(s: Snapshot) -> Self {
+impl From<LatencySnapshot> for DaemonLatency {
+    fn from(s: LatencySnapshot) -> Self {
         Self {
             request_p50_ms: millis(s.request.p50),
             request_p95_ms: millis(s.request.p95),
@@ -55,7 +55,7 @@ fn over(p: Percentiles, budget: Duration) -> Option<Duration> {
     (p.samples >= MIN_SAMPLES && p.p95 > budget).then_some(p.p95)
 }
 
-fn breaches(s: &Snapshot, budget: &Budget) -> Vec<String> {
+fn breaches(s: &LatencySnapshot, budget: &LatencyBudget) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(p95) = over(s.request, budget.request_p95) {
         out.push(format!(
@@ -81,7 +81,7 @@ fn breaches(s: &Snapshot, budget: &Budget) -> Vec<String> {
 }
 
 #[must_use]
-pub fn remedies(s: &Snapshot, budget: &Budget) -> Vec<contract::Remedy> {
+pub fn remedies(s: &LatencySnapshot, budget: &LatencyBudget) -> Vec<contract::Remedy> {
     let found = breaches(s, budget);
     if found.is_empty() {
         return Vec::new();
@@ -126,7 +126,7 @@ mod tests {
 
     #[test]
     fn a_daemon_inside_its_budget_raises_nothing() {
-        let s = Snapshot {
+        let s = LatencySnapshot {
             request: pct(500, 40),
             db_lock_wait: pct(500, 5),
             plugin_restarts: 1,
@@ -136,7 +136,7 @@ mod tests {
 
     #[test]
     fn each_breach_is_named_in_one_slow_daemon_remedy() {
-        let s = Snapshot {
+        let s = LatencySnapshot {
             request: pct(500, 2_000),
             db_lock_wait: pct(500, 900),
             plugin_restarts: 12,
@@ -153,7 +153,7 @@ mod tests {
 
     #[test]
     fn too_few_samples_never_breach() {
-        let s = Snapshot {
+        let s = LatencySnapshot {
             request: pct(3, 5_000),
             db_lock_wait: pct(0, 0),
             plugin_restarts: 0,
@@ -163,7 +163,7 @@ mod tests {
 
     #[test]
     fn the_report_carries_milliseconds() {
-        let s = Snapshot {
+        let s = LatencySnapshot {
             request: pct(42, 250),
             db_lock_wait: pct(10, 7),
             plugin_restarts: 2,

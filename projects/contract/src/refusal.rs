@@ -101,12 +101,13 @@ pub fn reason(subject: &str, detail: &str) -> String {
     render(detail_enabled(), subject, detail)
 }
 
-type RefusalThrottle = std::sync::Mutex<utils::time::Throttle<(String, String)>>;
+type RefusalThrottle = std::sync::Mutex<utils::time::RepeatThrottle<(String, String)>>;
 
 const REFUSAL_WINDOW: std::time::Duration = std::time::Duration::from_mins(1);
 
-static REFUSALS: std::sync::LazyLock<RefusalThrottle> =
-    std::sync::LazyLock::new(|| std::sync::Mutex::new(utils::time::Throttle::new(REFUSAL_WINDOW)));
+static REFUSALS: std::sync::LazyLock<RefusalThrottle> = std::sync::LazyLock::new(|| {
+    std::sync::Mutex::new(utils::time::RepeatThrottle::new(REFUSAL_WINDOW))
+});
 
 fn render(detailed: bool, subject: &str, detail: &str) -> String {
     render_into(
@@ -279,7 +280,7 @@ mod tests {
             .with_writer(move || writer.clone())
             .with_ansi(false)
             .finish();
-        let throttle = std::sync::Mutex::new(utils::time::Throttle::new(REFUSAL_WINDOW));
+        let throttle = std::sync::Mutex::new(utils::time::RepeatThrottle::new(REFUSAL_WINDOW));
         let msg = tracing::subscriber::with_default(subscriber, || {
             tracing::callsite::rebuild_interest_cache();
             render_into(&throttle, std::time::Instant::now(), false, "t", DETAIL)
@@ -299,7 +300,7 @@ mod tests {
             .with_ansi(false)
             .with_max_level(tracing::Level::WARN)
             .finish();
-        let throttle = std::sync::Mutex::new(utils::time::Throttle::new(REFUSAL_WINDOW));
+        let throttle = std::sync::Mutex::new(utils::time::RepeatThrottle::new(REFUSAL_WINDOW));
         let now = std::time::Instant::now();
         tracing::subscriber::with_default(subscriber, || {
             tracing::callsite::rebuild_interest_cache();

@@ -51,17 +51,17 @@ pub fn classify(error: &str) -> Failure {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Verdict {
+pub struct SyncFailureVerdict {
     pub failure: Failure,
     pub retry_in: Duration,
     pub first: bool,
 }
 
-type Key = (Stream, String);
+type SyncKey = (Stream, String);
 
 #[derive(Debug)]
 pub struct SyncGuard {
-    backoff: BackoffMap<Key>,
+    backoff: BackoffMap<SyncKey>,
     catch_ups: HashMap<String, Instant>,
 }
 
@@ -101,14 +101,20 @@ impl SyncGuard {
         self.backoff.forget(&(stream, peer.to_owned()));
     }
 
-    pub fn failed(&mut self, stream: Stream, peer: &str, error: &str, now: Instant) -> Verdict {
+    pub fn failed(
+        &mut self,
+        stream: Stream,
+        peer: &str,
+        error: &str,
+        now: Instant,
+    ) -> SyncFailureVerdict {
         let failure = classify(error);
         let key = (stream, peer.to_owned());
         let (retry_in, first) = match failure {
             Failure::Deterministic => self.backoff.fail_deterministic(key, now),
             Failure::Transient => self.backoff.fail(key, now),
         };
-        Verdict {
+        SyncFailureVerdict {
             failure,
             retry_in,
             first,
@@ -136,7 +142,7 @@ pub fn succeeded(stream: Stream, peer: &str) {
     with_guard(|g| g.succeeded(stream, peer));
 }
 
-pub fn failed(stream: Stream, peer: &str, error: &str) -> Verdict {
+pub fn failed(stream: Stream, peer: &str, error: &str) -> SyncFailureVerdict {
     let verdict = with_guard(|g| g.failed(stream, peer, error, Instant::now()));
     match (verdict.failure, verdict.first) {
         (Failure::Deterministic, true) => {

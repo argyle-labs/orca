@@ -20,7 +20,7 @@ pub struct Percentiles {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Snapshot {
+pub struct LatencySnapshot {
     pub request: Percentiles,
     pub db_lock_wait: Percentiles,
     pub plugin_restarts: u64,
@@ -64,13 +64,13 @@ impl Recorder {
     }
 
     #[must_use]
-    pub fn snapshot(&self, now: Instant) -> Snapshot {
+    pub fn snapshot(&self, now: Instant) -> LatencySnapshot {
         let plugin_restarts = {
             let mut restarts = self.restarts.lock().unwrap_or_else(PoisonError::into_inner);
             forget_before(&mut restarts, now);
             u64::try_from(restarts.len()).unwrap_or(u64::MAX)
         };
-        Snapshot {
+        LatencySnapshot {
             request: self.percentiles(Probe::Request),
             db_lock_wait: self.percentiles(Probe::DbLockWait),
             plugin_restarts,
@@ -122,7 +122,7 @@ pub fn note_plugin_restart() {
 }
 
 #[must_use]
-pub fn snapshot() -> Snapshot {
+pub fn snapshot() -> LatencySnapshot {
     DAEMON.snapshot(Instant::now())
 }
 

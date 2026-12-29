@@ -28,10 +28,11 @@ static REJECTIONS: Mutex<RejectionCounts> = Mutex::new(BTreeMap::new());
 
 const REJECTION_AUDIT_WINDOW: ::std::time::Duration = ::std::time::Duration::from_mins(5);
 
-type RejectionThrottle = Mutex<::utils::time::Throttle<(String, String, String)>>;
+type RejectionThrottle = Mutex<::utils::time::RepeatThrottle<(String, String, String)>>;
 
-static AUDITED: ::std::sync::LazyLock<RejectionThrottle> =
-    ::std::sync::LazyLock::new(|| Mutex::new(::utils::time::Throttle::new(REJECTION_AUDIT_WINDOW)));
+static AUDITED: ::std::sync::LazyLock<RejectionThrottle> = ::std::sync::LazyLock::new(|| {
+    Mutex::new(::utils::time::RepeatThrottle::new(REJECTION_AUDIT_WINDOW))
+});
 
 fn admit_rejection(
     throttle: &RejectionThrottle,
@@ -1520,7 +1521,7 @@ mod tests {
 
     #[test]
     fn a_rejection_storm_is_audited_once_per_window_with_the_total() {
-        let throttle = Mutex::new(::utils::time::Throttle::new(REJECTION_AUDIT_WINDOW));
+        let throttle = Mutex::new(::utils::time::RepeatThrottle::new(REJECTION_AUDIT_WINDOW));
         let now = ::std::time::Instant::now();
         let key = || {
             (

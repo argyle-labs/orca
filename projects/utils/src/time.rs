@@ -11,7 +11,7 @@ mod throttle;
 pub use backoff::{Backoff, BackoffMap};
 #[cfg(feature = "reactor")]
 pub use poll::{Deadline, Polled, Probe, poll_until};
-pub use throttle::Throttle;
+pub use throttle::RepeatThrottle;
 
 #[must_use]
 pub fn now_secs_since_epoch() -> i64 {

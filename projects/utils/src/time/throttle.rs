@@ -3,18 +3,18 @@ use std::hash::Hash;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Window {
+struct RepeatWindow {
     opened: Instant,
     held: u64,
 }
 
 #[derive(Clone, Debug)]
-pub struct Throttle<K> {
+pub struct RepeatThrottle<K> {
     window: Duration,
-    entries: HashMap<K, Window>,
+    entries: HashMap<K, RepeatWindow>,
 }
 
-impl<K: Eq + Hash> Throttle<K> {
+impl<K: Eq + Hash> RepeatThrottle<K> {
     #[must_use]
     pub fn new(window: Duration) -> Self {
         Self {
@@ -34,7 +34,7 @@ impl<K: Eq + Hash> Throttle<K> {
             }
             Some(w) => {
                 let total = w.held.saturating_add(count);
-                *w = Window {
+                *w = RepeatWindow {
                     opened: now,
                     held: 0,
                 };
@@ -43,7 +43,7 @@ impl<K: Eq + Hash> Throttle<K> {
             None => {
                 self.entries.insert(
                     key,
-                    Window {
+                    RepeatWindow {
                         opened: now,
                         held: 0,
                     },
@@ -70,7 +70,7 @@ mod tests {
 
     #[test]
     fn the_first_event_passes_and_repeats_are_held_until_the_window_closes() {
-        let mut t = Throttle::new(Duration::from_mins(5));
+        let mut t = RepeatThrottle::new(Duration::from_mins(5));
         let now = Instant::now();
         assert_eq!(t.admit("rejected", 3, now), Some(3));
         assert_eq!(t.admit("rejected", 2, now + Duration::from_secs(1)), None);
@@ -84,7 +84,7 @@ mod tests {
 
     #[test]
     fn keys_are_throttled_independently() {
-        let mut t = Throttle::new(Duration::from_mins(5));
+        let mut t = RepeatThrottle::new(Duration::from_mins(5));
         let now = Instant::now();
         assert_eq!(t.admit("a", 1, now), Some(1));
         assert_eq!(t.admit("b", 1, now), Some(1));
@@ -93,7 +93,7 @@ mod tests {
 
     #[test]
     fn quiet_keys_are_dropped_but_held_counts_survive() {
-        let mut t = Throttle::new(Duration::from_secs(10));
+        let mut t = RepeatThrottle::new(Duration::from_secs(10));
         let now = Instant::now();
         t.admit("quiet", 1, now);
         t.admit("held", 1, now);
