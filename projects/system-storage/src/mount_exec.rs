@@ -9,7 +9,7 @@ use plugin_toolkit::storage::{
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::process::Command;
 use utils::procs::Process;
 
@@ -581,7 +581,7 @@ impl MountRunner {
         let (mut child, pgid, id) = self
             .spawn_tracked(target, AttemptOp::Daemon, call, helpers)
             .await?;
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         while started.elapsed() < self.timeout {
             if self.is_mounted(target) {
                 return Ok(());
@@ -624,8 +624,7 @@ impl MountRunner {
         if waited.is_err() {
             kill_group(pgid);
             let grace = self.kill_grace;
-            let _exited =
-                tokio::task::spawn_blocking(move || utils::procs::wait_exit(pgid, grace)).await;
+            let _exited = tokio::task::spawn_blocking(move || wait_group_exit(pgid, grace)).await;
         }
         let mut ledger = AttemptLedger::load(&self.ledger_path);
         let lingering = ledger
@@ -1039,6 +1038,18 @@ fn signal_group(pgid: u32, signal: rustix::process::Signal) {
 
 fn kill_group(pgid: u32) {
     signal_group(pgid, rustix::process::Signal::KILL);
+}
+
+fn wait_group_exit(pgid: u32, grace: Duration) {
+    let deadline = Instant::now() + grace;
+    let mut members = vec![pgid];
+    members.extend(utils::procs::group_members(pgid).unwrap_or_default());
+    for pid in members {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if let Err(e) = utils::procs::wait_exit(pid, left) {
+            tracing::debug!(pgid, pid, error = %e, "wait for killed mount process");
+        }
+    }
 }
 
 fn reap_group(pgid: u32) {
@@ -1477,7 +1488,7 @@ mod tests {
         );
         std::fs::create_dir_all(rig.runner.ledger_path.join("blocker")).unwrap();
         std::fs::create_dir(rig.target()).unwrap();
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         let err = rig
             .runner
             .run(
@@ -1510,7 +1521,7 @@ mod tests {
     async fn an_unreadable_start_time_kills_the_child_and_fails() {
         let mut rig = Rig::new("sleep 30", crate::mount_guard::group_of);
         rig.runner.start_time_of = |_| None;
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         let err = rig.runner.mount(&rig.req()).await.unwrap_err().to_string();
         assert!(err.contains("could not read the start time"), "{err}");
         assert!(started.elapsed() < rig.runner.timeout);
