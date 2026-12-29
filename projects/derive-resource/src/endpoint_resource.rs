@@ -9,6 +9,7 @@ use syn::{
 
 pub(crate) struct EndpointField {
     pub(crate) secret: bool,
+    pub(crate) column_default: Option<String>,
     pub(crate) optional: bool,
     pub(crate) name: Ident,
     pub(crate) ty: Type,
@@ -18,13 +19,16 @@ impl Parse for EndpointField {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let attrs: Vec<Attribute> = input.call(Attribute::parse_outer)?;
         let mut secret = false;
+        let mut column_default = None;
         for attr in &attrs {
             if attr.path().is_ident("secret") {
                 secret = true;
+            } else if attr.path().is_ident("column_default") {
+                column_default = Some(parse_column_default(attr)?);
             } else {
                 return Err(syn::Error::new_spanned(
                     attr,
-                    "endpoint_resource! field attributes: only `#[secret]` is recognised",
+                    "endpoint_resource! field attributes: only `#[secret]` and `#[column_default]` are recognised",
                 ));
             }
         }
@@ -34,11 +38,32 @@ impl Parse for EndpointField {
         let (optional, ty) = unwrap_option(ty);
         Ok(Self {
             secret,
+            column_default,
             optional,
             name,
             ty,
         })
     }
+}
+
+pub(crate) fn parse_column_default(attr: &Attribute) -> syn::Result<String> {
+    let syn::Meta::NameValue(nv) = &attr.meta else {
+        return Err(syn::Error::new_spanned(
+            attr,
+            "expected `#[column_default = \"<sql literal>\"]`",
+        ));
+    };
+    let syn::Expr::Lit(syn::ExprLit {
+        lit: syn::Lit::Str(val),
+        ..
+    }) = &nv.value
+    else {
+        return Err(syn::Error::new_spanned(
+            &nv.value,
+            "expected string literal",
+        ));
+    };
+    Ok(val.value())
 }
 
 pub(crate) fn unwrap_option(ty: Type) -> (bool, Type) {
@@ -418,10 +443,10 @@ impl<'a> Generator<'a> {
         let mut create_columns = String::from("name TEXT PRIMARY KEY,\n");
         for f in &input.fields {
             let base = sql_type_for(&f.ty)?;
-            let col_type = if f.optional {
-                base.split(' ').next().unwrap_or(base)
-            } else {
-                base
+            let col_type = match (&f.column_default, f.optional) {
+                (_, true) => base.split(' ').next().unwrap_or(base).to_owned(),
+                (Some(default), false) => format!("{base} DEFAULT {default}"),
+                (None, false) => base.to_owned(),
             };
             _ = writeln!(create_columns, "    {} {},", f.name, col_type);
         }

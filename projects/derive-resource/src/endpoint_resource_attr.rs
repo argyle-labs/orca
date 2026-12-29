@@ -6,7 +6,9 @@ use syn::{
     punctuated::Punctuated,
 };
 
-use crate::endpoint_resource::{EndpointField, EndpointResource, unwrap_option};
+use crate::endpoint_resource::{
+    EndpointField, EndpointResource, parse_column_default, unwrap_option,
+};
 
 pub(crate) struct EndpointResourceAttr {
     pub(crate) plugin: LitStr,
@@ -112,19 +114,23 @@ pub(crate) fn expand(attr: EndpointResourceAttr, item: &ItemStruct) -> syn::Resu
             .clone()
             .ok_or_else(|| syn::Error::new_spanned(f, "expected named field"))?;
         let mut secret = false;
+        let mut column_default = None;
         for a in &f.attrs {
             if a.path().is_ident("secret") {
                 secret = true;
+            } else if a.path().is_ident("column_default") {
+                column_default = Some(parse_column_default(a)?);
             } else if !a.path().is_ident("doc") && !a.path().is_ident("allow") {
                 return Err(syn::Error::new_spanned(
                     a,
-                    "only `#[secret]` and `#[doc]` are recognised on endpoint_resource fields",
+                    "only `#[secret]`, `#[column_default]` and `#[doc]` are recognised on endpoint_resource fields",
                 ));
             }
         }
         let (optional, ty) = unwrap_option(f.ty.clone());
         endpoint_fields.push(EndpointField {
             secret,
+            column_default,
             optional,
             name,
             ty,
