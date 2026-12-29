@@ -90,12 +90,22 @@ impl ReinstallLoop {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reservation {
+    software: String,
+    sha256: String,
+    at: Instant,
+}
+
 #[derive(Debug, Default)]
-pub struct ReinstallLedger(HashMap<String, VecDeque<Instant>>);
+pub struct ReinstallLedger(HashMap<(String, String), VecDeque<Instant>>);
 
 impl ReinstallLedger {
-    fn recent(&mut self, software: &str, now: Instant) -> &mut VecDeque<Instant> {
-        let installs = self.0.entry(software.to_owned()).or_default();
+    fn recent(&mut self, software: &str, sha256: &str, now: Instant) -> &mut VecDeque<Instant> {
+        let installs = self
+            .0
+            .entry((software.to_owned(), sha256.to_owned()))
+            .or_default();
         while installs
             .front()
             .is_some_and(|at| now.saturating_duration_since(*at) >= REINSTALL_WINDOW)
@@ -105,26 +115,43 @@ impl ReinstallLedger {
         installs
     }
 
-    pub fn admit(
+    pub fn reserve(
         &mut self,
         software: &str,
+        sha256: &str,
         origin: &InstallOrigin,
         now: Instant,
-    ) -> Result<(), ReinstallLoop> {
-        let count = self.recent(software, now).len();
-        if count < REINSTALL_LIMIT {
-            return Ok(());
+    ) -> Result<Reservation, ReinstallLoop> {
+        let installs = self.recent(software, sha256, now);
+        let count = installs.len();
+        if count >= REINSTALL_LIMIT {
+            let tripped = ReinstallLoop {
+                software: software.to_owned(),
+                count,
+                window: REINSTALL_WINDOW,
+                origin: origin.clone(),
+            };
+            if !matches!(origin, InstallOrigin::Caller(_) | InstallOrigin::Local) {
+                return Err(tripped);
+            }
+            tracing::warn!(plugin = %software, %origin, detail = %tripped.detail(), "explicit install exceeds the reinstall limit; allowing");
         }
-        Err(ReinstallLoop {
+        installs.push_back(now);
+        Ok(Reservation {
             software: software.to_owned(),
-            count,
-            window: REINSTALL_WINDOW,
-            origin: origin.clone(),
+            sha256: sha256.to_owned(),
+            at: now,
         })
     }
 
-    pub fn record(&mut self, software: &str, now: Instant) {
-        self.recent(software, now).push_back(now);
+    pub fn release(&mut self, reservation: &Reservation) {
+        if let Some(installs) = self
+            .0
+            .get_mut(&(reservation.software.clone(), reservation.sha256.clone()))
+            && let Some(pos) = installs.iter().rposition(|at| *at == reservation.at)
+        {
+            installs.remove(pos);
+        }
     }
 }
 
@@ -264,18 +291,65 @@ mod tests {
         let origin = InstallOrigin::Peer("0190-peer".to_owned());
         let start = Instant::now();
         for _ in 0..REINSTALL_LIMIT {
-            assert!(ledger.admit("x", &origin, start).is_ok());
-            ledger.record("x", start);
+            assert!(ledger.reserve("x", "aa", &origin, start).is_ok());
         }
-        let tripped = ledger.admit("x", &origin, start).expect_err("tripped");
+        let tripped = ledger
+            .reserve("x", "aa", &origin, start)
+            .expect_err("tripped");
         assert_eq!(tripped.count, REINSTALL_LIMIT);
         assert_eq!(tripped.dedup_key(), "plugin.reinstall_loop:x");
         assert_eq!(
             tripped.detail(),
             "plugin x reinstalled 3 times in 60 min; source: mesh peer 0190-peer"
         );
-        assert!(ledger.admit("y", &origin, start).is_ok());
-        assert!(ledger.admit("x", &origin, start + REINSTALL_WINDOW).is_ok());
+        assert!(ledger.reserve("y", "aa", &origin, start).is_ok());
+        assert!(
+            ledger
+                .reserve("x", "aa", &origin, start + REINSTALL_WINDOW)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn released_reservation_does_not_count() {
+        let mut ledger = ReinstallLedger::default();
+        let origin = InstallOrigin::Scheduler("job");
+        let start = Instant::now();
+        for _ in 0..=REINSTALL_LIMIT {
+            let held = ledger.reserve("x", "aa", &origin, start).expect("admitted");
+            ledger.release(&held);
+        }
+        assert!(ledger.reserve("x", "aa", &origin, start).is_ok());
+    }
+
+    #[test]
+    fn distinct_artifacts_do_not_trip() {
+        let mut ledger = ReinstallLedger::default();
+        let origin = InstallOrigin::Peer("p".to_owned());
+        let start = Instant::now();
+        for sha in ["rc1", "rc2", "rc3", "rc4", "rc5"] {
+            assert!(ledger.reserve("x", sha, &origin, start).is_ok());
+        }
+    }
+
+    #[test]
+    fn explicit_origins_are_exempt_but_still_counted() {
+        let mut ledger = ReinstallLedger::default();
+        let start = Instant::now();
+        let caller = InstallOrigin::Caller("admin".to_owned());
+        for _ in 0..=REINSTALL_LIMIT {
+            assert!(ledger.reserve("x", "aa", &caller, start).is_ok());
+            assert!(
+                ledger
+                    .reserve("y", "aa", &InstallOrigin::Local, start)
+                    .is_ok()
+            );
+        }
+        assert!(
+            ledger
+                .reserve("x", "aa", &InstallOrigin::Peer("p".to_owned()), start)
+                .is_err()
+        );
     }
 
     #[test]

@@ -1398,11 +1398,19 @@ pub async fn install_from_catalog(
     installed
 }
 
-fn refuse_reinstall_loop(software: &str, origin: &InstallOrigin) -> Result<()> {
-    let Err(tripped) =
-        install_guard::reinstall_ledger().admit(software, origin, std::time::Instant::now())
-    else {
-        return Ok(());
+fn reserve_reinstall(
+    software: &str,
+    sha256: &str,
+    origin: &InstallOrigin,
+) -> Result<install_guard::Reservation> {
+    let tripped = match install_guard::reinstall_ledger().reserve(
+        software,
+        sha256,
+        origin,
+        std::time::Instant::now(),
+    ) {
+        Ok(reservation) => return Ok(reservation),
+        Err(tripped) => tripped,
     };
     raise_plugin_finding(
         software,
@@ -1431,14 +1439,12 @@ fn unchanged_install_output(
     }
     let live = plugin_loader::loaded_plugins()
         .into_iter()
-        .find(|p| p.software == software);
+        .find(|p| p.software == software)?;
     Some(PluginInstallOutput {
         software: software.to_owned(),
-        version: live
-            .as_ref()
-            .map_or_else(|| fetched.version.clone(), |p| p.semver.clone()),
-        loaded_live: live.is_some(),
-        tools: live.map(|p| p.tools).unwrap_or_default(),
+        version: live.semver,
+        loaded_live: true,
+        tools: live.tools,
         installed_path: dest.display().to_string(),
         signed: fetched.minisig.is_some(),
     })
@@ -1469,7 +1475,6 @@ async fn install_catalog_artifact(
     db::pool::with_pooled_or_open(|c| {
         db::plugins::refuse_undotted_secret_collision(c, &entry.target_software)
     })?;
-    refuse_reinstall_loop(&entry.target_software, origin)?;
     let fetched =
         fetch_catalog_plugin(&entry, request.version, prereleases, request.unsigned, ctx).await?;
     if !request.pinned.is_empty() && request.version.is_none() {
@@ -1481,31 +1486,32 @@ async fn install_catalog_artifact(
         tracing::info!(plugin = %entry.target_software, asset = %fetched.asset, %origin, "installed artifact already matches the candidate digest; nothing to install");
         return Ok(unchanged);
     }
-    files::ops::mkdir_p(&dir)?;
-    install_guard::reinstall_ledger().record(&entry.target_software, std::time::Instant::now());
-    let (dest, incumbent) = swap_in_candidate(
-        &dir,
-        &entry.target_software,
-        &fetched.bytes,
-        &ctx.config.env,
-    )?;
+    let reservation = reserve_reinstall(&entry.target_software, &fetched.sha256, origin)?;
+    let installed = swap_and_activate(&dir, &entry.target_software, &fetched, origin, ctx).await;
+    if installed.is_err() {
+        install_guard::reinstall_ledger().release(&reservation);
+    }
+    installed
+}
+
+async fn swap_and_activate(
+    dir: &Path,
+    software: &str,
+    fetched: &crate::plugin_fetch::FetchedPlugin,
+    origin: &InstallOrigin,
+    ctx: &ToolCtx,
+) -> Result<PluginInstallOutput> {
+    files::ops::mkdir_p(dir)?;
+    let (dest, incumbent) = swap_in_candidate(dir, software, &fetched.bytes, &ctx.config.env)?;
 
     #[cfg(not(unix))]
     {
-        drop((dest, incumbent));
+        drop((dest, incumbent, origin));
         bail!("subprocess plugins require unix");
     }
 
     #[cfg(unix)]
-    activate_candidate(
-        &dest,
-        incumbent.as_deref(),
-        &entry.target_software,
-        &fetched,
-        origin,
-        ctx,
-    )
-    .await
+    activate_candidate(&dest, incumbent.as_deref(), software, fetched, origin, ctx).await
 }
 
 async fn fetch_catalog_plugin(
@@ -2300,7 +2306,7 @@ mod tests {
     }
 
     #[test]
-    fn a_same_digest_install_short_circuits_before_any_swap() {
+    fn a_same_digest_install_that_is_not_loaded_re_activates() {
         let tmp = tempfile::tempdir().expect("tempdir");
         std::fs::write(tmp.path().join(install_filename("p")), b"bin").expect("bin");
         std::fs::write(tmp.path().join(signature_filename("p")), b"sig").expect("sig");
@@ -2311,19 +2317,7 @@ mod tests {
             sha256: utils::hash::sha256_hex(b"bin"),
             minisig: Some("sig".to_owned()),
         };
-        let out = unchanged_install_output(tmp.path(), "p", &fetched).expect("no-op");
-        assert_eq!(out.version, "0");
-        assert!(!out.loaded_live);
-        assert!(
-            !tmp.path()
-                .join(format!(".{}.previous", install_filename("p")))
-                .exists()
-        );
-        let changed = crate::plugin_fetch::FetchedPlugin {
-            bytes: b"bin2".to_vec(),
-            ..fetched
-        };
-        assert!(unchanged_install_output(tmp.path(), "p", &changed).is_none());
+        assert!(unchanged_install_output(tmp.path(), "p", &fetched).is_none());
     }
 
     #[test]
