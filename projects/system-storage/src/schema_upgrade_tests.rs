@@ -1,7 +1,7 @@
 use db::Conn;
 
 fn open_cipher_db(dir: &tempfile::TempDir) -> Conn {
-    db::open_encrypted(&dir.path().join("orca.db")).expect("open sqlcipher db")
+    db::testing::unmigrated_encrypted_conn(&dir.path().join("orca.db")).expect("open sqlcipher db")
 }
 
 fn columns(conn: &Conn, table: &str) -> Vec<String> {

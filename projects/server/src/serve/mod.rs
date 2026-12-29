@@ -850,7 +850,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
             contract::config::OrcaEnv::default()
         }
     };
-    if let Err(e) = db::pool::DbPool::init_or_get() {
+    if let Err(e) = db::pool::Db::init_process() {
         tracing::warn!("db pool init failed at startup, falling back to per-call opens: {e:#}");
     }
     if let Err(e) = auth::loopback_token::install_at_startup() {

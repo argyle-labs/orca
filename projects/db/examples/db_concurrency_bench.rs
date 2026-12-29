@@ -11,7 +11,7 @@ fn emit(line: &str) -> Result<()> {
     Ok(())
 }
 
-fn seed(db: &Db) -> Result<()> {
+fn seed(db: Db) -> Result<()> {
     db.write(|c| {
         c.execute_batch(
             "DROP TABLE IF EXISTS bench_scan;
@@ -37,12 +37,6 @@ fn one_read(conn: &rusqlite::Connection) -> Result<i64> {
     )?)
 }
 
-#[derive(Clone, Copy)]
-enum Route {
-    Writer,
-    Readers,
-}
-
 struct RunStats {
     wall: Duration,
     p50: Duration,
@@ -56,27 +50,21 @@ fn percentile(sorted: &[Duration], percent: usize) -> Duration {
     sorted.get(idx).copied().unwrap_or_default()
 }
 
-fn timed_reads(db: &Db, route: Route) -> Result<Vec<Duration>> {
+fn timed_reads(db: Db) -> Result<Vec<Duration>> {
     let mut lat = Vec::with_capacity(READS_PER_THREAD);
     for _ in 0..READS_PER_THREAD {
         let t = Instant::now();
-        let n = match route {
-            Route::Writer => db.write(one_read)?,
-            Route::Readers => db.read(one_read)?,
-        };
+        let n = db.read(one_read)?;
         std::hint::black_box(n);
         lat.push(t.elapsed());
     }
     Ok(lat)
 }
 
-fn run(db: &Db, threads: usize, route: Route) -> Result<RunStats> {
+fn run(db: Db, threads: usize) -> Result<RunStats> {
     let start = Instant::now();
     let handles: Vec<_> = (0..threads)
-        .map(|_| {
-            let db = db.clone();
-            std::thread::spawn(move || timed_reads(&db, route))
-        })
+        .map(|_| std::thread::spawn(move || timed_reads(db)))
         .collect();
     let mut all = Vec::with_capacity(threads * READS_PER_THREAD);
     for h in handles {
@@ -99,7 +87,7 @@ fn ms(d: Duration) -> f64 {
 fn main() -> Result<()> {
     let env = contract::config::OrcaEnv::load(contract::config::EntryPoint::Tool)?;
     let db = Db::init_process()?;
-    seed(&db)?;
+    seed(db)?;
 
     emit(&format!(
         "orca-db concurrency bench — {SEED_ROWS} rows, {READS_PER_THREAD} reads/thread\n\
@@ -108,22 +96,20 @@ fn main() -> Result<()> {
             .map_or_else(|| "<default>".into(), |p| p.display().to_string())
     ))?;
     emit(&format!(
-        "{:>8} | {:<7} | {:>10} {:>9} {:>9} {:>9}",
-        "threads", "route", "wall_ms", "p50_ms", "p95_ms", "max_ms"
+        "{:>8} | {:>10} {:>9} {:>9} {:>9}",
+        "threads", "wall_ms", "p50_ms", "p95_ms", "max_ms"
     ))?;
     emit(&"-".repeat(64))?;
 
     for &n in &[1usize, 10, 50, 100, 200] {
-        for (label, route) in [("writer", Route::Writer), ("readers", Route::Readers)] {
-            let stats = run(&db, n, route)?;
-            emit(&format!(
-                "{n:>8} | {label:<7} | {:>10.1} {:>9.2} {:>9.2} {:>9.2}",
-                ms(stats.wall),
-                ms(stats.p50),
-                ms(stats.p95),
-                ms(stats.max)
-            ))?;
-        }
+        let stats = run(db, n)?;
+        emit(&format!(
+            "{n:>8} | {:>10.1} {:>9.2} {:>9.2} {:>9.2}",
+            ms(stats.wall),
+            ms(stats.p50),
+            ms(stats.p95),
+            ms(stats.max)
+        ))?;
     }
     Ok(())
 }

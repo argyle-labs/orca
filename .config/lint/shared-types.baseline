@@ -52,7 +52,7 @@ RequestBuilder: orca-net orca-plugin-toolkit
 Response: orca-net orca-plugin-toolkit
 Retention: orca-contract orca-system-ops
 Risk: orca-contract orca-storage
-Route: orca-db orca-mesh orca-notifications orca-utils
+Route: orca-mesh orca-notifications orca-utils
 Sample: orca-db orca-storage
 Scope: orca-media orca-scrub orca-system
 SecretFile: orca-storage orca-system-storage
