@@ -1,5 +1,4 @@
 Action: orca-notifications orca-system-storage
-App: orca-dev orca-system-ops
 ApplyOutcome: orca-contract orca-system-plugins orca-system-storage
 Auth: orca-openapi orca-plugin-toolkit-build
 BoxFuture: orca-model orca-utils
@@ -19,7 +18,6 @@ Finding: orca-contract orca-system-ops
 Frame: orca-plugin-proto orca-system-storage
 Health: orca-contract orca-server orca-storage
 IdArg: orca-container-runtime orca-storage
-Incoming: orca-dev orca-plugin-toolkit
 Inner: orca-net orca-plugin-toolkit
 InvokeThunk: orca-agents orca-containers orca-contract orca-deploy-target orca-media orca-notifications orca-service orca-storage
 ListFilter: orca-container-runtime orca-notifications

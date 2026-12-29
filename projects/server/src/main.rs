@@ -28,21 +28,6 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    #[command(
-        about = "Interactive viewer for the daemon log (`~/.orca/logs/daemon.jsonl`).",
-        long_about = "Interactive viewer for the daemon log (`~/.orca/logs/daemon.jsonl`).\n\nToggle levels and targets live, search, and copy a line exactly."
-    )]
-    Logs {
-        #[arg(long, value_name = "FILE")]
-        #[arg(help = "Log file to open. Default: `$ORCA_HOME/logs/daemon.jsonl`.")]
-        path: Option<std::path::PathBuf>,
-        #[arg(long = "tail-bytes", value_name = "N")]
-        #[arg(
-            help = "How much of the tail to load, in bytes. The file is unrotated and can reach hundreds of MB, so the viewer reads a window, not all."
-        )]
-        tail_bytes: Option<u64>,
-    },
-
     #[command(about = "Start the MCP stdio server exposing orca tools to MCP clients")]
     McpServe,
 
@@ -162,22 +147,6 @@ enum DevAction {
     },
     #[command(about = "`git pull --ff-only` the cloned `$ORCA_HOME/dev/orca` repo")]
     Sync,
-    #[command(hide = true)]
-    #[command(
-        about = "DEV-ONLY: live terminal client for `/api/subscribe/fleet-update`, proving the wire format against a real WebSocket before any real frontend touches it. Hidden — not a first-class CLI feature."
-    )]
-    SubscribeTui {
-        #[arg(long)]
-        #[arg(
-            help = "WS endpoint. Default: `ws://127.0.0.1:<this host's REST port>/api/subscribe/fleet-update`."
-        )]
-        url: Option<String>,
-        #[arg(long)]
-        #[arg(
-            help = "Bearer token presented to `require_auth` (e.g. from `orca auth token create`)."
-        )]
-        token: String,
-    },
 }
 
 #[derive(Subcommand)]
@@ -451,7 +420,6 @@ fn log_tee_path() -> Option<String> {
 }
 
 const BUILTIN_COMMANDS: &[&str] = &[
-    "logs",
     "mcp-serve",
     "serve",
     "daemon",
@@ -562,10 +530,6 @@ async fn run() -> Result<()> {
     }
 
     match cli.command {
-        Some(Command::Logs { path, tail_bytes }) => system_ops::logs_tui::run(
-            path.unwrap_or_else(|| config.app_dir.join("logs").join("daemon.jsonl")),
-            tail_bytes,
-        ),
         Some(Command::McpServe) => {
             serve::install_panic_hook();
             mcp::serve(&config).await
@@ -782,15 +746,6 @@ async fn cmd_dev_action(
         Some(DevAction::Status) => cmd_dev_status(&config.env),
         Some(DevAction::Exec { cmd }) => cmd_dev_exec(&config.env, &cmd),
         Some(DevAction::Sync) => cmd_dev_sync(&config.env),
-        Some(DevAction::SubscribeTui { url, token }) => {
-            let url = url.unwrap_or_else(|| {
-                format!(
-                    "ws://127.0.0.1:{}/api/subscribe/fleet-update",
-                    db::ports::http_port()
-                )
-            });
-            dev::subscribe_tui::run(url, token)
-        }
     }
 }
 
@@ -1535,6 +1490,22 @@ mod tests {
         let before = serde_json::to_string_pretty(&spec).unwrap();
         inject_plugin_manifests(&mut spec, &[]).unwrap();
         assert_eq!(serde_json::to_string_pretty(&spec).unwrap(), before);
+    }
+
+    #[test]
+    fn builtin_commands_match_the_clap_subcommands() {
+        let mut declared: Vec<String> = Cli::command()
+            .get_subcommands()
+            .map(|sub| sub.get_name().to_owned())
+            .chain(std::iter::once("help".to_owned()))
+            .collect();
+        declared.sort();
+        let mut listed: Vec<String> = BUILTIN_COMMANDS
+            .iter()
+            .map(|&name| name.to_owned())
+            .collect();
+        listed.sort();
+        assert_eq!(listed, declared);
     }
 
     #[test]

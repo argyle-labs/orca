@@ -88,15 +88,15 @@ dispatch/src/registry.rs      ← axum_router() projects one route per tool
 
 ## Flow 3: A Chat Message in a Session
 
-The user types a message in the TUI (or classic readline mode). Sessions live in the `conversation` crate under [`projects/conversation/src/sessions/`](../../projects/conversation/src/sessions/).
+The user types a message at the readline prompt. Sessions live in the `conversation` crate under [`projects/conversation/src/sessions/`](../../projects/conversation/src/sessions/).
 
 ### Step 1: Session starts
 
-With no subcommand, `main.rs` resolves a `ProjectContext` (from an explicit `--project`, an auto-detected cwd, or empty) and constructs a `Session` via `Session::new` (in [`sessions/session/mod.rs`](../../projects/conversation/src/sessions/session/mod.rs)). `new` loads config, builds the model backend with `build_backend`, and prepares the system prompt through `ProjectContext::build_system_prompt`. It then runs `run_tui()` (or `run()` in classic mode).
+With no subcommand, `main.rs` resolves a `ProjectContext` (from an explicit `--project`, an auto-detected cwd, or empty) and constructs a `Session` via `Session::new` (in [`sessions/session/mod.rs`](../../projects/conversation/src/sessions/session/mod.rs)). `new` loads config, builds the model backend with `build_backend`, and prepares the system prompt through `ProjectContext::build_system_prompt`. It then runs `run()`.
 
 ### Step 2: User input read
 
-The TUI renders the split-pane UI and reads keystrokes; classic mode reads lines from stdin. Either way the user's text reaches the session's `chat()` method (in [`sessions/session/chat.rs`](../../projects/conversation/src/sessions/session/chat.rs)) as a `String`.
+`run()` reads lines from stdin with readline, and the user's text reaches the session's `chat()` method (in [`sessions/session/chat.rs`](../../projects/conversation/src/sessions/session/chat.rs)) as a `String`.
 
 ### Step 3: Message added to history
 
@@ -121,7 +121,7 @@ The model's final text is appended to the history as an assistant message, and t
 **Files touched:**
 ```
 server/src/main.rs                        ← entry point, ProjectContext + Session::new
-conversation/src/sessions/session/mod.rs  ← Session, new(), run()/run_tui()
+conversation/src/sessions/session/mod.rs  ← Session, new(), run()
 conversation/src/sessions/session/chat.rs ← conversation loop, tool dispatch
 model/src/backend/mod.rs                  ← ModelBackend trait, OutputSink
 model/src/backend/claude.rs               ← HTTP call, stream parsing

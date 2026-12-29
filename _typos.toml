@@ -25,5 +25,4 @@ extend-ignore-re = [
 
 [default.extend-words]
 WRONLY = "WRONLY"
-ratatui = "ratatui"
 unparseable = "unparseable"
