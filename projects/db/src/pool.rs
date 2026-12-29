@@ -1,14 +1,157 @@
-use crate::open_default;
+use crate::{open_default, open_default_unpooled};
 use anyhow::Result;
 use rusqlite::{Connection, Transaction};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 static PROCESS: OnceLock<Db> = OnceLock::new();
 
+static IDLE: Mutex<Vec<IdleConnection>> = Mutex::new(Vec::new());
+
 const READER_CACHE_KIB: i64 = 8192;
 
 const MAX_READERS: usize = 8;
+
+const MAX_IDLE: usize = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Keying {
+    Encrypted,
+    Plain,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Target {
+    path: PathBuf,
+    keying: Keying,
+}
+
+impl Target {
+    pub(crate) const fn encrypted(path: PathBuf) -> Self {
+        Self {
+            path,
+            keying: Keying::Encrypted,
+        }
+    }
+
+    pub(crate) const fn plain(path: PathBuf) -> Self {
+        Self {
+            path,
+            keying: Keying::Plain,
+        }
+    }
+
+    pub(crate) fn open(&self) -> Result<Connection> {
+        match self.keying {
+            Keying::Encrypted => crate::open(&self.path),
+            Keying::Plain => crate::open_unencrypted(&self.path),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileIdentity {
+    dev: u64,
+    ino: u64,
+}
+
+impl FileIdentity {
+    fn of(path: &Path) -> Option<Self> {
+        std::fs::metadata(path).ok().map(|m| Self {
+            dev: m.dev(),
+            ino: m.ino(),
+        })
+    }
+}
+
+struct IdleConnection {
+    target: Target,
+    file: FileIdentity,
+    conn: Connection,
+}
+
+pub struct PooledConnection {
+    conn: Connection,
+    home: Option<(Target, FileIdentity)>,
+}
+
+impl std::fmt::Debug for PooledConnection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PooledConnection")
+            .field("home", &self.home)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::ops::Deref for PooledConnection {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        &self.conn
+    }
+}
+
+impl std::ops::DerefMut for PooledConnection {
+    fn deref_mut(&mut self) -> &mut Connection {
+        &mut self.conn
+    }
+}
+
+impl Drop for PooledConnection {
+    fn drop(&mut self) {
+        let Some((target, file)) = self.home.take() else {
+            return;
+        };
+        if !self.conn.is_autocommit() || FileIdentity::of(&target.path) != Some(file) {
+            return;
+        }
+        let Ok(placeholder) = Connection::open_in_memory() else {
+            return;
+        };
+        let conn = std::mem::replace(&mut self.conn, placeholder);
+        let mut idle = IDLE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if idle.len() >= MAX_IDLE {
+            drop(idle.remove(0));
+        }
+        idle.push(IdleConnection { target, file, conn });
+    }
+}
+
+pub(crate) fn checkout(target: Target) -> Result<PooledConnection> {
+    if let Some(file) = FileIdentity::of(&target.path)
+        && let Some(conn) = take_idle(&target, file)
+    {
+        return Ok(PooledConnection {
+            conn,
+            home: Some((target, file)),
+        });
+    }
+    let conn = target.open()?;
+    let home = FileIdentity::of(&target.path).map(|file| (target, file));
+    Ok(PooledConnection { conn, home })
+}
+
+fn take_idle(target: &Target, file: FileIdentity) -> Option<Connection> {
+    let mut idle = IDLE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    idle.retain(|c| c.target != *target || c.file == file);
+    let slot = idle.iter().rposition(|c| c.target == *target)?;
+    Some(idle.swap_remove(slot).conn)
+}
+
+pub(crate) fn drain_idle() {
+    let drained = std::mem::take(
+        &mut *IDLE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
+    drop(drained);
+}
 
 #[derive(Clone)]
 pub struct Db {
@@ -47,7 +190,7 @@ impl Db {
         if let Some(db) = PROCESS.get() {
             return Ok(db.clone());
         }
-        let writer = open_default()?;
+        let writer = open_default_unpooled()?;
         let n = reader_count();
         let mut readers = Vec::with_capacity(n);
         for _ in 0..n {
@@ -188,7 +331,7 @@ fn reader_count() -> usize {
 }
 
 fn open_reader() -> Result<Connection> {
-    let conn = open_default()?;
+    let conn = open_default_unpooled()?;
     conn.execute_batch(&format!(
         "PRAGMA cache_size = -{READER_CACHE_KIB}; PRAGMA query_only = ON;"
     ))?;
@@ -292,6 +435,56 @@ mod tests {
             assert_eq!(n, 1);
         })
         .await;
+    }
+
+    #[test]
+    fn a_dropped_connection_is_reused_without_reopening() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::with_thread_db_path(&dir.path().join("reuse.db"), || {
+            drop(open_default().unwrap());
+            let opened = crate::opens_on_this_thread();
+            for _ in 0..5 {
+                drop(open_default().unwrap());
+            }
+            assert_eq!(crate::opens_on_this_thread(), opened);
+        });
+    }
+
+    #[test]
+    fn a_replaced_db_file_is_never_served_from_the_pool() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("replaced.db");
+        crate::with_thread_db_path(&path, || {
+            open_default()
+                .unwrap()
+                .execute_batch("CREATE TABLE marker (x INTEGER);")
+                .unwrap();
+            let fresh = dir.path().join("fresh.db");
+            drop(crate::open_unencrypted(&fresh).unwrap());
+            std::fs::rename(&fresh, &path).unwrap();
+            let tables: i64 = open_default()
+                .unwrap()
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE name = 'marker'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(tables, 0);
+        });
+    }
+
+    #[test]
+    fn a_connection_left_inside_a_transaction_is_discarded() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::with_thread_db_path(&dir.path().join("tx.db"), || {
+            let conn = open_default().unwrap();
+            conn.execute_batch("BEGIN;").unwrap();
+            drop(conn);
+            let opened = crate::opens_on_this_thread();
+            assert!(open_default().unwrap().is_autocommit());
+            assert_eq!(crate::opens_on_this_thread(), opened + 1);
+        });
     }
 
     #[test]

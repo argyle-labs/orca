@@ -34,6 +34,12 @@ async fn seed_populated_db() -> anyhow::Result<()> {
 
 #[tokio::test]
 async fn hot_read_handlers_answer_within_the_latency_budget() {
+    let home = tempfile::tempdir().unwrap();
+    system::host_identity::init(home.path()).unwrap();
+    db::with_db_path(home.path().join("orca.db"), measure_hot_reads()).await;
+}
+
+async fn measure_hot_reads() {
     seed_populated_db().await.unwrap();
     let owner = ctx("super-admin", true);
     let mut over_budget = Vec::new();

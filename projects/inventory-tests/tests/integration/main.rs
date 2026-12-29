@@ -32,6 +32,7 @@ mod account_gate;
 mod bucket_links;
 mod container_surface;
 mod db_latency_budget;
+mod db_open_discipline;
 mod doc_paths;
 mod dry_run_gate;
 mod id_args;
