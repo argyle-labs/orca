@@ -103,7 +103,6 @@ Process entrypoints, not tools:
 | Command | What |
 |---|---|
 | `orca` | print help |
-| `orca logs` | interactive viewer for the daemon log |
 | `orca serve` | web UI + REST + MCP-over-HTTP on `:12000` / `:12443` |
 | `orca mcp-serve` | MCP stdio server (register with Claude Code) |
 | `orca daemon` | run the orca daemon in the foreground (SIGUSR1 park / SIGUSR2 reclaim) |

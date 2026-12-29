@@ -19,9 +19,7 @@ clap = { version = "4", features = ["derive"] }
 clap_builder = { version = "4", default-features = false, features = ["color", "help", "std", "suggestions", "usage"] }
 const-oid = { version = "0.10", default-features = false, features = ["db"] }
 crc32fast = { version = "1" }
-derive_more = { version = "2", features = ["display", "error", "from", "is_variant"] }
 digest = { version = "0.11", features = ["alloc", "mac", "oid"] }
-either = { version = "1", features = ["use_std"] }
 fastrand = { version = "2" }
 flate2 = { version = "1", features = ["zlib-rs"] }
 form_urlencoded = { version = "1" }
@@ -67,11 +65,10 @@ slab = { version = "0.4" }
 smallvec = { version = "1", default-features = false, features = ["const_new", "union", "write"] }
 socket2 = { version = "0.6", default-features = false, features = ["all"] }
 stable_deref_trait = { version = "1", default-features = false, features = ["alloc"] }
-strum = { version = "0.28", features = ["derive"] }
 subtle = { version = "2", default-features = false, features = ["const-generics"] }
 syn-f595c2ba2a3f28df = { package = "syn", version = "2", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
 sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
-time = { version = "0.3", features = ["formatting", "large-dates", "local-offset", "macros", "parsing"] }
+time = { version = "0.3", features = ["formatting", "large-dates", "macros", "parsing"] }
 time-core = { version = "0.1", default-features = false, features = ["large-dates"] }
 tinystr = { version = "0.8", features = ["zerovec"] }
 tokio = { version = "1", features = ["full", "test-util"] }
@@ -100,10 +97,7 @@ clap = { version = "4", features = ["derive"] }
 clap_builder = { version = "4", default-features = false, features = ["color", "help", "std", "suggestions", "usage"] }
 const-oid = { version = "0.10", default-features = false, features = ["db"] }
 crc32fast = { version = "1" }
-derive_more = { version = "2", features = ["display", "error", "from", "is_variant"] }
-derive_more-impl = { version = "2", features = ["display", "error", "from", "is_variant"] }
 digest = { version = "0.11", features = ["alloc", "mac", "oid"] }
-either = { version = "1", features = ["use_std"] }
 fastrand = { version = "2" }
 flate2 = { version = "1", features = ["zlib-rs"] }
 form_urlencoded = { version = "1" }
@@ -149,11 +143,10 @@ slab = { version = "0.4" }
 smallvec = { version = "1", default-features = false, features = ["const_new", "union", "write"] }
 socket2 = { version = "0.6", default-features = false, features = ["all"] }
 stable_deref_trait = { version = "1", default-features = false, features = ["alloc"] }
-strum = { version = "0.28", features = ["derive"] }
 subtle = { version = "2", default-features = false, features = ["const-generics"] }
 syn-f595c2ba2a3f28df = { package = "syn", version = "2", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
 sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
-time = { version = "0.3", features = ["formatting", "large-dates", "local-offset", "macros", "parsing"] }
+time = { version = "0.3", features = ["formatting", "large-dates", "macros", "parsing"] }
 time-core = { version = "0.1", default-features = false, features = ["large-dates"] }
 tinystr = { version = "0.8", features = ["zerovec"] }
 tokio = { version = "1", features = ["full", "test-util"] }
@@ -180,7 +173,7 @@ hyper-util = { version = "0.1", default-features = false, features = ["client-le
 idna = { version = "1" }
 linux-raw-sys = { version = "0.12", default-features = false, features = ["auxvec", "elf", "errno", "general", "if_ether", "ioctl", "net", "netlink", "no_std", "prctl", "system", "xdp"] }
 nix = { version = "0.31", features = ["ioctl", "poll", "signal", "term"] }
-rustix = { version = "1", default-features = false, features = ["event", "net", "param", "pipe", "stdio", "termios", "thread", "time"] }
+rustix = { version = "1", default-features = false, features = ["event", "net", "param", "pipe", "thread", "time"] }
 simdutf8 = { version = "0.1", features = ["aarch64_neon", "public_imp"] }
 syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", features = ["extra-traits", "fold", "full"] }
 tower = { version = "0.5", default-features = false, features = ["log", "make", "retry", "timeout"] }
@@ -195,7 +188,7 @@ hyper-util = { version = "0.1", default-features = false, features = ["client-le
 idna = { version = "1" }
 linux-raw-sys = { version = "0.12", default-features = false, features = ["auxvec", "elf", "errno", "general", "if_ether", "ioctl", "net", "netlink", "no_std", "prctl", "system", "xdp"] }
 nix = { version = "0.31", features = ["ioctl", "poll", "signal", "term"] }
-rustix = { version = "1", default-features = false, features = ["event", "net", "param", "pipe", "stdio", "termios", "thread", "time"] }
+rustix = { version = "1", default-features = false, features = ["event", "net", "param", "pipe", "thread", "time"] }
 simdutf8 = { version = "0.1", features = ["aarch64_neon", "public_imp"] }
 syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", features = ["extra-traits", "fold", "full"] }
 tower = { version = "0.5", default-features = false, features = ["log", "make", "retry", "timeout"] }
@@ -209,7 +202,7 @@ hyper-util = { version = "0.1", default-features = false, features = ["client-le
 idna = { version = "1" }
 nix = { version = "0.31", features = ["event", "ioctl", "signal", "term"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["CFArray", "CFBase", "CFData", "CFDate", "CFDictionary", "CFError", "CFNumber", "CFPlugInCOM", "CFRunLoop", "CFString", "CFURL", "CFUUID", "std"] }
-rustix = { version = "1", default-features = false, features = ["pipe", "stdio", "termios"] }
+rustix = { version = "1", default-features = false, features = ["pipe"] }
 simdutf8 = { version = "0.1", features = ["aarch64_neon", "public_imp"] }
 tempfile = { version = "3" }
 tower = { version = "0.5", default-features = false, features = ["log", "make", "retry", "timeout"] }
@@ -223,7 +216,7 @@ hyper-util = { version = "0.1", default-features = false, features = ["client-le
 idna = { version = "1" }
 nix = { version = "0.31", features = ["event", "ioctl", "signal", "term"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["CFArray", "CFBase", "CFData", "CFDate", "CFDictionary", "CFError", "CFNumber", "CFPlugInCOM", "CFRunLoop", "CFString", "CFURL", "CFUUID", "std"] }
-rustix = { version = "1", default-features = false, features = ["pipe", "stdio", "termios"] }
+rustix = { version = "1", default-features = false, features = ["pipe"] }
 simdutf8 = { version = "0.1", features = ["aarch64_neon", "public_imp"] }
 tempfile = { version = "3" }
 tower = { version = "0.5", default-features = false, features = ["log", "make", "retry", "timeout"] }

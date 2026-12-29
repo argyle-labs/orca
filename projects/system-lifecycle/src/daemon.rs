@@ -277,7 +277,10 @@ fn install_service(binary: &str, port: u16, env: &contract::config::OrcaEnv) -> 
         "✓".green()
     );
     warn_about_the_orphaned_legacy_log(&logs_dir);
-    crate::console::say!("  logs: orca logs   (structured, filterable)");
+    crate::console::say!(
+        "  logs: {logs_dir}/{}",
+        contract::config::APP_DAEMON_JSONL_FILE
+    );
     crate::console::say!("  stderr/panics: tail -f {daemon_log}");
     Ok(())
 }
