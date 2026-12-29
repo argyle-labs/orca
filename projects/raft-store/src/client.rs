@@ -3,13 +3,19 @@ use crate::protocol::{
     LeaderOp, NodeStatus, RaftRequest, RaftResponse, done, status, value, written,
 };
 use crate::transport::{Conn, RaftTransport};
-use crate::types::{Applied, NodeId, StoreCommand};
+use crate::types::{Applied, NodeId, RequestId, StoreCommand, StoreOp};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::Mutex;
 
-pub struct RaftClient(ClientTarget);
+pub struct RaftClient {
+    target: ClientTarget,
+    id: u64,
+    serial: AtomicU64,
+    ordered: Mutex<()>,
+}
 
 enum ClientTarget {
     Local(Arc<RaftHandler>),
@@ -23,23 +29,50 @@ impl fmt::Debug for RaftClient {
 }
 
 impl RaftClient {
-    pub(crate) const fn local(handler: Arc<RaftHandler>) -> Self {
-        Self(ClientTarget::Local(handler))
+    pub(crate) fn local(handler: Arc<RaftHandler>) -> Self {
+        Self::new(ClientTarget::Local(handler))
     }
 
     #[must_use]
     pub fn remote(transport: &RaftTransport, addr: &str) -> Self {
-        Self(ClientTarget::Remote(Mutex::new(transport.connect(addr))))
+        Self::new(ClientTarget::Remote(Mutex::new(transport.connect(addr))))
+    }
+
+    fn new(target: ClientTarget) -> Self {
+        Self {
+            target,
+            id: rand::random(),
+            serial: AtomicU64::new(0),
+            ordered: Mutex::new(()),
+        }
     }
 
     async fn call(&self, request: RaftRequest) -> anyhow::Result<RaftResponse> {
-        match &self.0 {
+        match &self.target {
             ClientTarget::Local(handler) => Ok(handler.handle(request).await),
             ClientTarget::Remote(conn) => conn.lock().await.call(request).await,
         }
     }
 
-    pub async fn write(&self, command: StoreCommand) -> anyhow::Result<Applied> {
+    #[must_use]
+    pub fn command(&self, op: StoreOp) -> StoreCommand {
+        StoreCommand {
+            request: RequestId {
+                client: self.id,
+                serial: self.serial.fetch_add(1, Ordering::Relaxed) + 1,
+            },
+            op,
+        }
+    }
+
+    pub async fn write(&self, op: StoreOp) -> anyhow::Result<Applied> {
+        let ordered = self.ordered.lock().await;
+        let applied = self.submit(self.command(op)).await;
+        drop(ordered);
+        applied
+    }
+
+    pub async fn submit(&self, command: StoreCommand) -> anyhow::Result<Applied> {
         self.call(RaftRequest::Lead(LeaderOp::Write(command)))
             .await?
             .expect(written)

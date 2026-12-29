@@ -1,16 +1,29 @@
 use std::fmt;
 
+#[derive::orca_struct(no_schema, verbatim, copy, eq)]
+pub struct RequestId {
+    pub client: u64,
+    pub serial: u64,
+}
+
 #[derive::orca_struct(no_schema, verbatim, eq)]
-pub enum StoreCommand {
+pub enum StoreOp {
     Put { key: String, value: String },
     Delete { key: String },
 }
 
+#[derive::orca_struct(no_schema, verbatim, eq)]
+pub struct StoreCommand {
+    pub request: RequestId,
+    pub op: StoreOp,
+}
+
 impl fmt::Display for StoreCommand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Put { key, .. } => write!(f, "put {key}"),
-            Self::Delete { key } => write!(f, "delete {key}"),
+        let RequestId { client, serial } = self.request;
+        match &self.op {
+            StoreOp::Put { key, .. } => write!(f, "put {key} ({client}/{serial})"),
+            StoreOp::Delete { key } => write!(f, "delete {key} ({client}/{serial})"),
         }
     }
 }

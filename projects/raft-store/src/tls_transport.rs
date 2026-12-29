@@ -2,7 +2,6 @@ use crate::handler::RaftHandler;
 use crate::protocol::{RaftRequest, RaftResponse};
 use anyhow::Context;
 use rustls::pki_types::ServerName;
-use rustls::server::WebPkiClientVerifier;
 use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
@@ -32,29 +31,11 @@ impl fmt::Debug for RaftTls {
 
 impl RaftTls {
     pub fn from_mesh_pki(pki_dir: &Path) -> anyhow::Result<Self> {
-        let server = pki::load_mesh_server(pki_dir)?;
-        let client = pki::load_mesh_client(pki_dir)?;
-        let verifier = WebPkiClientVerifier::builder_with_provider(
-            Arc::new(pki::ca_root_store(&server.ca_cert_pem)?),
-            Arc::new(tls::crypto_provider()),
-        )
-        .build()
-        .context("build raft client cert verifier")?;
-        let server_config = tls::server_config(tls::TlsVersions::Tls13)?
-            .with_client_cert_verifier(verifier)
-            .with_cert_resolver(pki::single_cert_resolver(pki::certified_key(
-                &server.cert_pem,
-                &server.key_pem,
-            )?));
-        let client_config = tls::client_config(tls::TlsVersions::Tls13)?
-            .with_root_certificates(pki::ca_root_store(&client.ca_cert_pem)?)
-            .with_client_cert_resolver(pki::single_cert_resolver(pki::certified_key(
-                &client.cert_pem,
-                &client.key_pem,
-            )?));
+        let client = pki::mesh_tls::mesh_client_config(&pki::load_mesh_client(pki_dir)?)?;
+        let server = pki::mesh_tls::mesh_server_config(pki_dir)?;
         Ok(Self {
-            connector: TlsConnector::from(Arc::new(client_config)),
-            acceptor: TlsAcceptor::from(Arc::new(server_config)),
+            connector: TlsConnector::from(Arc::new(client)),
+            acceptor: TlsAcceptor::from(Arc::new(server)),
         })
     }
 
@@ -170,6 +151,13 @@ async fn exchange_requests(
 ) -> anyhow::Result<()> {
     tcp.set_nodelay(true)?;
     let mut tls = acceptor.accept(tcp).await?;
+    anyhow::ensure!(
+        tls.get_ref()
+            .1
+            .peer_certificates()
+            .is_some_and(|chain| !chain.is_empty()),
+        "raft peer presented no mesh client certificate"
+    );
     loop {
         let request = read_request(&mut tls).await?;
         let response = handler.handle(request).await;

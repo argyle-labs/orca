@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use raft_store::{
-    InProcessRouter, NodeConfig, RaftClient, RaftNode, RaftTls, RaftTransport, StoreCommand,
+    InProcessRouter, NodeConfig, RaftClient, RaftNode, RaftTls, RaftTransport, StoreOp,
 };
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -17,8 +17,8 @@ fn report(line: &str) -> Result<()> {
     Ok(writeln!(std::io::stdout().lock(), "[raft-trial] {line}")?)
 }
 
-fn put(key: &str) -> StoreCommand {
-    StoreCommand::Put {
+fn put(key: &str) -> StoreOp {
+    StoreOp::Put {
         key: key.to_owned(),
         value: "v".repeat(64),
     }
@@ -224,6 +224,36 @@ async fn in_process_cluster_forwards_writes_and_serves_local_reads() -> Result<(
         Some("v".repeat(64))
     );
     assert_eq!(cluster.node(4)?.status().learners, vec![4]);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn forwarded_write_retried_with_the_same_request_id_applies_once() -> Result<()> {
+    let mut cluster = Cluster::in_process(NO_COMPACTION)?;
+    Cluster::bootstrap(3, 0, &mut cluster).await?;
+    let leader = cluster.leader().await?;
+    let client = cluster.node(cluster.follower(leader)?)?.client();
+    let first = client.command(StoreOp::Put {
+        key: "retried".to_owned(),
+        value: "first".to_owned(),
+    });
+    client.submit(first.clone()).await?;
+    client.submit(first.clone()).await?;
+    client
+        .write(StoreOp::Put {
+            key: "retried".to_owned(),
+            value: "second".to_owned(),
+        })
+        .await?;
+    let late = client.submit(first).await?;
+    cluster
+        .node(leader)?
+        .wait_for_applied(late.index, WAIT)
+        .await?;
+    assert_eq!(
+        client.read_linearizable("retried").await?,
+        Some("second".to_owned())
+    );
     Ok(())
 }
 

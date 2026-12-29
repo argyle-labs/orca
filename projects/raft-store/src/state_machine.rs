@@ -1,6 +1,6 @@
 use crate::types::{
-    Applied, LogId, Membership, RaftSnapshot, SnapshotFile, SnapshotMeta, StoreCommand, TypeConfig,
-    io_error,
+    Applied, LogId, Membership, RaftSnapshot, SnapshotFile, SnapshotMeta, StoreCommand, StoreOp,
+    TypeConfig, io_error,
 };
 use futures_util::{Stream, TryStreamExt};
 use openraft::storage::{EntryResponder, RaftSnapshotBuilder, RaftStateMachine};
@@ -22,11 +22,18 @@ CREATE TABLE IF NOT EXISTS applied (
     log_id BLOB NOT NULL,
     membership BLOB NOT NULL
 );
+CREATE TABLE IF NOT EXISTS sessions (
+    client BLOB PRIMARY KEY,
+    serial INTEGER NOT NULL,
+    touched INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sessions_touched ON sessions (touched);
 ";
 
 const DATABASE: &str = "state.db";
 const CURRENT_SNAPSHOT: &str = "current-snapshot.json";
 const APPLY_CHUNK: usize = 256;
+const MAX_SESSIONS: i64 = 4096;
 
 #[derive(Debug, Clone)]
 pub(crate) struct StateMachine {
@@ -89,18 +96,53 @@ fn read_applied(conn: &Connection) -> anyhow::Result<(Option<LogId>, Membership)
     })
 }
 
-fn apply_command(tx: &Transaction<'_>, command: &StoreCommand) -> rusqlite::Result<usize> {
-    match command {
-        StoreCommand::Put { key, value } => tx
+fn apply_op(tx: &Transaction<'_>, op: &StoreOp) -> rusqlite::Result<usize> {
+    match op {
+        StoreOp::Put { key, value } => tx
             .prepare_cached(
                 "INSERT INTO kv (key, value) VALUES (?1, ?2)
                  ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             )?
             .execute(params![key, value]),
-        StoreCommand::Delete { key } => tx
+        StoreOp::Delete { key } => tx
             .prepare_cached("DELETE FROM kv WHERE key = ?1")?
             .execute([key]),
     }
+}
+
+fn sql_integer(n: u64) -> rusqlite::Result<i64> {
+    i64::try_from(n).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
+}
+
+fn is_duplicate(tx: &Transaction<'_>, client: &[u8], serial: i64) -> rusqlite::Result<bool> {
+    let last: Option<i64> = tx
+        .prepare_cached("SELECT serial FROM sessions WHERE client = ?1")?
+        .query_row([client], |row| row.get(0))
+        .optional()?;
+    Ok(last.is_some_and(|last| serial <= last))
+}
+
+fn apply_command(tx: &Transaction<'_>, command: &StoreCommand, index: u64) -> rusqlite::Result<()> {
+    let client = command.request.client.to_be_bytes();
+    let serial = sql_integer(command.request.serial)?;
+    if is_duplicate(tx, &client, serial)? {
+        return Ok(());
+    }
+    apply_op(tx, &command.op)?;
+    tx.prepare_cached(
+        "INSERT INTO sessions (client, serial, touched) VALUES (?1, ?2, ?3)
+         ON CONFLICT(client) DO UPDATE SET serial = excluded.serial, touched = excluded.touched",
+    )?
+    .execute(params![&client[..], serial, sql_integer(index)?])?;
+    Ok(())
+}
+
+fn evict_stale_sessions(tx: &Transaction<'_>) -> rusqlite::Result<usize> {
+    tx.prepare_cached(
+        "DELETE FROM sessions WHERE client IN
+         (SELECT client FROM sessions ORDER BY touched DESC LIMIT -1 OFFSET ?1)",
+    )?
+    .execute([MAX_SESSIONS])
 }
 
 impl StateMachine {
@@ -147,7 +189,7 @@ impl Writer {
             match &entry.payload {
                 EntryPayload::Blank => {}
                 EntryPayload::Normal(command) => {
-                    apply_command(&tx, command).map_err(io_error)?;
+                    apply_command(&tx, command, entry.log_id.index()).map_err(io_error)?;
                 }
                 EntryPayload::Membership(membership) => {
                     self.membership = Membership::new(Some(entry.log_id), membership.clone());
@@ -155,6 +197,7 @@ impl Writer {
             }
             self.last_applied = Some(entry.log_id);
         }
+        evict_stale_sessions(&tx).map_err(io_error)?;
         tx.execute(
             "INSERT INTO applied (id, log_id, membership) VALUES (1, ?1, ?2)
              ON CONFLICT(id) DO UPDATE SET log_id = excluded.log_id, membership = excluded.membership",
