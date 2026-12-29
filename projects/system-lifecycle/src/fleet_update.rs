@@ -4,6 +4,7 @@ use anyhow::{Context, Result};
 use derive_tool::orca_tool;
 
 use crate::commands::{SystemUpdateArgs, SystemUpdateResult};
+use crate::leg_encoding::{Healed, LegEncoding, send_leg};
 use mesh::fleet_targets::{Target, fleet_targets};
 use mesh::subscribe::{self, FleetUpdateEvent, FleetUpdateFrame};
 pub use system::fleet::{FleetPluginResult, FleetSystemResult, FleetUpdateOutput, UpdateRowStatus};
@@ -258,11 +259,7 @@ pub async fn health_gate(
     let mut last = String::from("no probe answered");
     for _ in 0..timing.probes {
         tokio::time::sleep(timing.poll).await;
-        let probe = SystemUpdateArgs {
-            self_only: true,
-            ..Default::default()
-        };
-        match dispatch_at::<crate::commands::SystemUpdate>(t, probe, &probe_ctx).await {
+        match crate::leg_encoding::probe_system(t, &probe_ctx).await {
             Ok(SystemUpdateResult::Update(out)) if gate_converged(&out, target) => {
                 streak += 1;
                 if streak >= timing.stable {
@@ -323,8 +320,13 @@ async fn run_system(t: &Target, execute: bool, ctx: &contract::ToolCtx) -> Fleet
         dry_run_leg: true,
         ..Default::default()
     };
-    match dispatch_at::<crate::commands::SystemUpdate>(t, args, &leg_ctx(ctx, execute)).await {
-        Ok(SystemUpdateResult::Update(out)) => {
+    let encoding = LegEncoding::of(t, ctx).await;
+    match send_leg(t, encoding, args, &leg_ctx(ctx, execute)).await {
+        Ok(Healed {
+            out: SystemUpdateResult::Update(out),
+            via,
+        }) => {
+            row.healed_via = via;
             row.current = Some(out.current_version.clone());
             row.target.clone_from(&out.latest);
             if execute {
@@ -395,6 +397,12 @@ fn system_row_outcome(
 }
 
 #[derive(Clone, Copy)]
+struct PluginLeg {
+    mode: RollMode,
+    encoding: LegEncoding,
+}
+
+#[derive(Clone, Copy)]
 struct RollMode {
     execute: bool,
     prerelease: bool,
@@ -435,16 +443,20 @@ async fn run_plugins(
         })
         .collect();
 
+    let leg = PluginLeg {
+        mode,
+        encoding: LegEncoding::of(t, ctx).await,
+    };
     if mode.execute {
         for p in installed {
-            let row = probe_or_apply(t, &p.name, p.installed_version.clone(), mode, ctx).await;
+            let row = probe_or_apply(t, &p.name, p.installed_version.clone(), leg, ctx).await;
             out.plugins.push(row);
         }
         return;
     }
     let probes = installed
         .iter()
-        .map(|p| probe_or_apply(t, &p.name, p.installed_version.clone(), mode, ctx));
+        .map(|p| probe_or_apply(t, &p.name, p.installed_version.clone(), leg, ctx));
     out.plugins.extend(futures::future::join_all(probes).await);
 }
 
@@ -452,9 +464,10 @@ async fn probe_or_apply(
     t: &Target,
     name: &str,
     installed: Option<String>,
-    mode: RollMode,
+    leg: PluginLeg,
     ctx: &contract::ToolCtx,
 ) -> FleetPluginResult {
+    let PluginLeg { mode, encoding } = leg;
     let args = PluginUpdateArgs {
         unsigned: system_plugins::plugin_fetch::Unsigned::Refuse,
         expected_digests: Vec::new(),
@@ -468,14 +481,9 @@ async fn probe_or_apply(
         installed,
         ..Default::default()
     };
-    match dispatch_at::<system_plugins::plugin_manager::PluginUpdate>(
-        t,
-        args,
-        &leg_ctx(ctx, mode.execute),
-    )
-    .await
-    {
-        Ok(out) => {
+    match send_leg(t, encoding, args, &leg_ctx(ctx, mode.execute)).await {
+        Ok(Healed { out, via }) => {
+            row.healed_via = via;
             (row.status, row.reason, row.applied) = plugin_row_outcome(&out);
             row.target = (!out.target_version.is_empty()).then_some(out.target_version);
             row.installed = out.installed_version;
@@ -966,8 +974,8 @@ mod tests {
             .expect("health_gate body");
 
         assert!(
-            body.contains("dispatch_at::<crate::commands::SystemUpdate>"),
-            "the gate must probe through `dispatch_at`, which carries the ToolCtx \
+            body.contains("probe_system(t, &probe_ctx)"),
+            "the gate must probe through `probe_system`, which carries the ToolCtx \
              the peer needs to authorize the call"
         );
         for forbidden in ["peer_update", "exec_peer"] {

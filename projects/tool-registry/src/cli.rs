@@ -67,10 +67,22 @@ pub async fn exec_remote<T: OrcaToolDef>(
     mut args: T::Args,
     ctx: &ToolCtx,
 ) -> Result<T::Output> {
-    let dry_run = ctx.dry_run() && (T::CORE_PLANNED || T::DRY_RUN_AWARE);
-    if dry_run {
+    if remote_dry_run::<T>(ctx) {
         T::neutralize_for_dry_run(&mut args);
     }
+    exec_remote_encoded::<T>(peer, args, ctx).await
+}
+
+const fn remote_dry_run<T: OrcaToolDef>(ctx: &ToolCtx) -> bool {
+    ctx.dry_run() && (T::CORE_PLANNED || T::DRY_RUN_AWARE)
+}
+
+pub async fn exec_remote_encoded<T: OrcaToolDef>(
+    peer: &str,
+    args: impl serde::Serialize + Send,
+    ctx: &ToolCtx,
+) -> Result<T::Output> {
+    let dry_run = remote_dry_run::<T>(ctx);
     let mut args_value =
         serde_json::to_value(&args).map_err(|e| anyhow::anyhow!("serialize args: {e}"))?;
     if dry_run && let Some(obj) = args_value.as_object_mut() {

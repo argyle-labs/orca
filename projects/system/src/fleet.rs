@@ -21,6 +21,17 @@ pub enum UpdateRowStatus {
     Unknown,
 }
 
+#[derive::orca_struct(
+    copy,
+    eq,
+    rename_all = "snake_case",
+    description = "How a row's leg reached a peer that runs an older wire shape."
+)]
+pub enum HealedVia {
+    #[orca(description = "The leg was sent in the args shape the peer's older version accepts.")]
+    LegacyEncoding,
+}
+
 #[derive::orca_struct(default)]
 pub struct FleetSystemResult {
     #[orca(description = "Display hostname of the host.")]
@@ -41,6 +52,11 @@ pub struct FleetSystemResult {
     pub status: UpdateRowStatus,
     #[orca(description = "Why the row is `blocked`, `failed` or `unknown`.")]
     pub reason: Option<String>,
+    #[orca(
+        skip_if_none,
+        description = "Set when the leg was carried in an older peer's wire shape."
+    )]
+    pub healed_via: Option<HealedVia>,
 }
 
 #[derive::orca_struct(default, no_clone)]
@@ -61,6 +77,11 @@ pub struct FleetPluginResult {
         description = "Why the row is `blocked`, `failed` or `unknown`, or why an `up_to_date` row was left alone (e.g. installed newer than the catalog)."
     )]
     pub reason: Option<String>,
+    #[orca(
+        skip_if_none,
+        description = "Set when the leg was carried in an older peer's wire shape."
+    )]
+    pub healed_via: Option<HealedVia>,
 }
 
 #[derive::orca_struct(default, no_clone)]

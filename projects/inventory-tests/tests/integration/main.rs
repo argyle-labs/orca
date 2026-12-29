@@ -54,4 +54,5 @@ mod secrets_write_gate;
 mod service_endpoint_delete_gate;
 mod support;
 mod system_update_args;
+mod update_leg_forward_rule;
 mod view_dispatch;

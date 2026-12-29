@@ -2,11 +2,12 @@ use mesh::fleet_targets::Target;
 use system::update::AssetDigest;
 use system::update_state::is_newer_full;
 use system_plugins::plugin_manager::{
-    PluginList, PluginListArgs, PluginLoadStatus, PluginUpdate, PluginUpdateArgs,
+    PluginList, PluginListArgs, PluginLoadStatus, PluginUpdateArgs,
 };
 
-use crate::commands::{SystemUpdate, SystemUpdateArgs, SystemUpdateResult};
+use crate::commands::{SystemUpdateArgs, SystemUpdateResult};
 use crate::fleet_update::{GateTiming, dispatch_at, health_gate};
+use crate::leg_encoding::{LegEncoding, probe_system, send_leg};
 
 const PLUGIN_PAGE: u32 = 200;
 
@@ -135,15 +136,15 @@ impl MeshTarget<'_> {
         ctx
     }
 
+    async fn encoding(&self) -> LegEncoding {
+        LegEncoding::of(self.target, self.ctx).await
+    }
+
     pub async fn daemon_version(&self) -> Result<String, String> {
         if !self.target.is_local && db::reachability::is_asleep(&self.target.peer_id) {
             return Err("asleep".to_owned());
         }
-        let probe = SystemUpdateArgs {
-            self_only: true,
-            ..Default::default()
-        };
-        match dispatch_at::<SystemUpdate>(self.target, probe, &self.probe_ctx()).await {
+        match probe_system(self.target, &self.probe_ctx()).await {
             Ok(SystemUpdateResult::Update(out)) => Ok(out.current_version),
             Ok(
                 SystemUpdateResult::Fleet(_)
@@ -233,7 +234,10 @@ impl TargetOps for MeshTarget<'_> {
         match self.artifact {
             RollArtifact::Daemon => {
                 let args = daemon_apply_args(version, digests);
-                match dispatch_at::<SystemUpdate>(self.target, args, self.ctx).await {
+                match send_leg(self.target, self.encoding().await, args, self.ctx)
+                    .await
+                    .map(|healed| healed.out)
+                {
                     Ok(SystemUpdateResult::Update(out)) if out.errors.is_empty() => Ok(()),
                     Ok(SystemUpdateResult::Update(out)) => Err(out.errors.join("; ")),
                     Ok(
@@ -246,9 +250,10 @@ impl TargetOps for MeshTarget<'_> {
             }
             RollArtifact::Plugin(name) => {
                 let args = plugin_apply_args(name, version, digests);
-                let out = dispatch_at::<PluginUpdate>(self.target, args, self.ctx)
+                let out = send_leg(self.target, self.encoding().await, args, self.ctx)
                     .await
-                    .map_err(|e| format!("{e:#}"))?;
+                    .map_err(|e| format!("{e:#}"))?
+                    .out;
                 if out.executed {
                     Ok(())
                 } else {

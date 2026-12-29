@@ -13,6 +13,7 @@ pub mod guest_exec_provider;
 pub mod hook;
 pub mod install;
 pub mod install_status;
+pub mod leg_encoding;
 pub mod lxc_dev;
 pub mod lxc_exec;
 pub mod maintenance;
