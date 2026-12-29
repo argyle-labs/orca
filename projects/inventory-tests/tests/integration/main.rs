@@ -39,6 +39,7 @@ mod id_args;
 mod id_refusal;
 mod inventory;
 mod invite_gate;
+mod log_sink_discipline;
 mod mesh_relay_ambient_caller;
 mod mesh_relay_caller;
 mod mesh_tier_gate;
