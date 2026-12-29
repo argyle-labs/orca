@@ -18,7 +18,22 @@ impl ResolveSecret for SecretRef {
 }
 
 pub fn scoped_name(provider: &str, instance: &str, field: &str) -> Result<SecretRef> {
-    SecretRef::parse(format!("{provider}.{instance}.{field}")).map_err(|e| anyhow!(e))
+    let segment = instance_segment(instance)
+        .ok_or_else(|| anyhow!("invalid instance key '{instance}' for a scoped secret"))?;
+    SecretRef::parse(format!("{provider}.{segment}.{field}")).map_err(|e| anyhow!(e))
+}
+
+fn instance_segment(instance: &str) -> Option<String> {
+    if instance.contains('.') {
+        return None;
+    }
+    match instance.split_once('/') {
+        None => Some(instance.to_owned()),
+        Some((provider, name)) if !provider.is_empty() && !name.contains('/') => {
+            Some(format!("{provider}.{name}"))
+        }
+        Some(_) => None,
+    }
 }
 
 pub fn set(name: &str, value: &str, description: Option<&str>) -> Result<SecretRef> {
@@ -133,6 +148,22 @@ mod tests {
         );
         assert!(scoped_name("proxmox", "", "token").is_err());
         assert!(scoped_name("proxmox", "a b", "token").is_err());
+    }
+
+    #[test]
+    fn a_provider_instance_key_encodes_its_slash_as_a_segment() {
+        assert_eq!(
+            scoped_name("service.instance", "ollama/main", "credential")
+                .unwrap()
+                .as_str(),
+            "service.instance.ollama.main.credential"
+        );
+        for bad in ["a/b/c", "/main", "ollama/", "a.b", "a.b/c"] {
+            assert!(
+                scoped_name("service.instance", bad, "credential").is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

@@ -663,6 +663,7 @@ mod tests {
             host: host.into(),
             runtime: String::new(),
             method: String::new(),
+            credential: None,
             routes: plugin_toolkit::route::Routes::default(),
             enabled,
         }

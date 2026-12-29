@@ -59,6 +59,7 @@ fn instance_on_this_system(conn: &db::Conn) -> anyhow::Result<String> {
         host: String::new(),
         runtime: String::new(),
         method: String::new(),
+        credential: None,
         routes: plugin_toolkit::route::Routes::default(),
         enabled: true,
     })?;

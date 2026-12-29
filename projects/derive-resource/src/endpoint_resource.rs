@@ -889,13 +889,13 @@ impl<'a> Generator<'a> {
         let secret_names: Vec<String> = shared_secrets.iter().map(|f| f.name.to_string()).collect();
         quote! {
             pub fn store_secrets(ep: &#row_ident) -> Result<()> {
-                #crate_path::runtime::validate_endpoint_name(&ep.name)?;
+                #crate_path::runtime::validate_endpoint_key(&ep.name)?;
                 #( #store_stmts )*
                 Ok(())
             }
 
             fn remove_secrets(name: &str) -> Result<()> {
-                if #crate_path::runtime::validate_endpoint_name(name).is_err() {
+                if #crate_path::runtime::validate_endpoint_key(name).is_err() {
                     return Ok(());
                 }
                 let mut first: ::std::option::Option<#crate_path::anyhow::Error> = ::std::option::Option::None;
@@ -1107,7 +1107,7 @@ impl<'a> Generator<'a> {
         }
         let crate_path = self.crate_path;
         SecretHooks {
-            create_validate: quote! { #crate_path::runtime::validate_endpoint_name(&args.name)?; },
+            create_validate: quote! { #crate_path::runtime::validate_endpoint_key(&args.name)?; },
             create_store: quote! {
                 if let ::std::result::Result::Err(e) = endpoint_db::store_secrets(&row) {
                     let _ = endpoint_db::remove(&row.name);

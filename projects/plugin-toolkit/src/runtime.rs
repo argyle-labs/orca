@@ -184,6 +184,16 @@ pub fn validate_endpoint_name(name: &str) -> Result<()> {
     Ok(())
 }
 
+pub fn validate_endpoint_key(key: &str) -> Result<()> {
+    match key.split_once('/') {
+        Some((provider, instance)) => {
+            validate_endpoint_name(provider)?;
+            validate_endpoint_name(instance)
+        }
+        None => validate_endpoint_name(key),
+    }
+}
+
 #[must_use]
 pub fn missing_row_error(plugin: &str, name: &str) -> anyhow::Error {
     anyhow!("{plugin} endpoint '{name}' not registered; use {plugin}.create")

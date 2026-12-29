@@ -17,7 +17,17 @@ pub struct ServiceInstanceRow {
     pub host: String,
     pub runtime: String,
     pub method: String,
+    #[secret]
+    pub credential: Option<String>,
     pub enabled: bool,
+}
+
+const PROVIDER: &str = "service.instance";
+
+pub fn credential(key: &str) -> Result<Option<utils::secret::Secret<String>>> {
+    plugin_toolkit::secrets::get(
+        plugin_toolkit::secrets::scoped_name(PROVIDER, key, "credential")?.as_str(),
+    )
 }
 
 #[must_use]
@@ -357,5 +367,68 @@ mod tests {
         assert_eq!(split_key("syncthing"), None);
         assert_eq!(split_key("/main"), None);
         assert_eq!(split_key("syncthing/"), None);
+    }
+
+    struct InstanceVault;
+
+    #[async_trait::async_trait]
+    impl contract::secrets_backend::SecretsBackend for InstanceVault {
+        fn name(&self) -> &'static str {
+            "instance-test-vault"
+        }
+        async fn resolve(&self, ref_path: &str) -> Result<String> {
+            Ok(format!("value-of:{ref_path}"))
+        }
+        async fn schemes(&self) -> Vec<String> {
+            vec!["op".to_owned()]
+        }
+        async fn ref_scope(&self, ref_path: &str) -> Result<Vec<String>> {
+            Ok(vec![ref_path.to_owned()])
+        }
+    }
+
+    #[test]
+    fn an_instance_credential_is_bound_under_its_provider_instance_key() {
+        let dir = tempfile::tempdir().unwrap();
+        db::with_thread_db_path(&dir.path().join("t.db"), || {
+            drop(db::open_default().unwrap());
+            contract::secrets_backend::register_provider(std::sync::Arc::new(InstanceVault))
+                .unwrap();
+            let row = EndpointRow {
+                name: "ollama/main".into(),
+                host: String::new(),
+                runtime: String::new(),
+                method: String::new(),
+                credential: Some("op://orca/ollama/key".into()),
+                routes: plugin_toolkit::route::Routes::default(),
+                enabled: true,
+            };
+            endpoint_db::insert(&row).unwrap();
+            endpoint_db::store_secrets(&row).unwrap();
+            let conn = db::open_default().unwrap();
+            let stored: (String, String) = conn
+                .query_row(
+                    "SELECT backend, ref_path FROM secrets WHERE name = ?1",
+                    ["service.instance.ollama.main.credential"],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(
+                stored,
+                (
+                    "instance-test-vault".to_owned(),
+                    "op://orca/ollama/key".to_owned()
+                )
+            );
+            assert_eq!(
+                credential("ollama/main").unwrap().unwrap().expose_secret(),
+                "value-of:op://orca/ollama/key"
+            );
+            assert!(endpoint_db::remove("ollama/main").unwrap());
+            assert!(credential("ollama/main").unwrap().is_none());
+            assert!(contract::secrets_backend::deregister_provider(
+                "instance-test-vault"
+            ));
+        });
     }
 }
