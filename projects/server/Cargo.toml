@@ -28,6 +28,7 @@ dispatch = { workspace = true, default-features = true, features = ["server"] }
 plugin-loader = { workspace = true }
 derive = { workspace = true }
 derive-tool = { workspace = true }
+scrub = { workspace = true }
 contract = { workspace = true, default-features = true }
 db = { workspace = true, default-features = true }
 identities = { workspace = true }
@@ -101,13 +102,13 @@ utoipa-axum = { workspace = true }
 
 
 tracing = { workspace = true }
-tracing-subscriber = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [build-dependencies]
 build_env = { workspace = true }
 
 [dev-dependencies]
+scrub = { workspace = true, features = ["sink"] }
 tempfile = { workspace = true }
 notify = { workspace = true }
 tower = { workspace = true }

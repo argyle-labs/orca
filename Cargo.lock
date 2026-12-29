@@ -3661,7 +3661,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
- "tracing-subscriber",
  "url",
 ]
 
@@ -3782,7 +3781,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
- "tracing-subscriber",
  "uuid",
 ]
 
@@ -4475,7 +4473,6 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite 0.29.0",
  "tracing",
- "tracing-subscriber",
  "url",
  "wiremock",
 ]
@@ -4551,7 +4548,6 @@ dependencies = [
  "tikv-jemallocator",
  "tokio",
  "tracing",
- "tracing-subscriber",
  "wiremock",
 ]
 
@@ -4668,6 +4664,8 @@ dependencies = [
  "regex-lite",
  "serde",
  "serde_json",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -4728,6 +4726,7 @@ dependencies = [
  "orca-plugin-toolkit",
  "orca-plugins",
  "orca-rollout",
+ "orca-scrub",
  "orca-spec",
  "orca-system",
  "orca-system-lifecycle",
@@ -4756,7 +4755,6 @@ dependencies = [
  "tower",
  "tower-http",
  "tracing",
- "tracing-subscriber",
  "typst",
  "typst-assets",
  "typst-pdf",

@@ -438,6 +438,7 @@ fn log_teardown_failure<T, E: std::fmt::Display>(step: &str, result: std::result
 #[derive(Debug)]
 struct Session {
     child: Child,
+    relay: RelayHandle,
     stream: std::os::unix::net::UnixStream,
     state: SessionState,
 }
@@ -454,12 +455,13 @@ impl Session {
         log_teardown_failure("shutdown", write_frame(&mut self.stream, &Frame::Shutdown));
         log_teardown_failure("kill", self.child.kill());
         log_teardown_failure("wait", self.child.wait());
+        self.relay.abort();
     }
 }
 
 impl PluginProcess {
     pub fn spawn(exe: &Path, expected_id: &str, env: &OrcaEnv) -> Result<Self> {
-        let (child, stream, hs, principal) = start(exe, expected_id, env)?;
+        let (child, relay, stream, hs, principal) = start(exe, expected_id, env)?;
         tracing::info!(
             plugin = %principal,
             version = %hs.semver,
@@ -478,6 +480,7 @@ impl PluginProcess {
             exe: exe.to_path_buf(),
             session: Mutex::new(Session {
                 child,
+                relay,
                 stream,
                 state: SessionState::Healthy,
             }),
@@ -605,10 +608,11 @@ impl PluginProcess {
         utils::latency::note_plugin_restart();
         session.stop();
         crate::ws::drop_sessions(&self.software);
-        let (child, stream, hs, _) = start(&self.exe, &self.software, &self.env)
+        let (child, relay, stream, hs, _) = start(&self.exe, &self.software, &self.env)
             .with_context(|| format!("respawning plugin '{}'", self.software))?;
         let mut fresh = Session {
             child,
+            relay,
             stream,
             state: SessionState::Broken,
         };
@@ -773,8 +777,14 @@ fn start(
     exe: &Path,
     expected_id: &str,
     env: &OrcaEnv,
-) -> Result<(Child, std::os::unix::net::UnixStream, Handshake, String)> {
-    let (mut child, mut stream) = launch(exe, env, |cmd| {
+) -> Result<(
+    Child,
+    RelayHandle,
+    std::os::unix::net::UnixStream,
+    Handshake,
+    String,
+)> {
+    let (mut child, relay, mut stream) = launch(exe, env, |cmd| {
         if let Ok(orca_bin) = utils::path::privileged_exe() {
             cmd.env(ORCA_BIN_ENV, orca_bin);
         }
@@ -793,18 +803,20 @@ fn start(
         Err(e) => {
             log_teardown_failure("kill", child.kill());
             log_teardown_failure("wait", child.wait());
+            relay.abort();
             return Err(e);
         }
     };
-    Ok((child, stream, hs, principal))
+    Ok((child, relay, stream, hs, principal))
 }
 
 pub fn probe(exe: &Path, env: &OrcaEnv) -> Result<Handshake> {
-    let (mut child, mut stream) = launch(exe, env, |_| {})?;
+    let (mut child, relay, mut stream) = launch(exe, env, |_| {})?;
     let hs = handshake(&mut stream, &[]);
     log_teardown_failure("shutdown", write_frame(&mut stream, &Frame::Shutdown));
     log_teardown_failure("kill", child.kill());
     log_teardown_failure("wait", child.wait());
+    relay.abort();
     hs
 }
 
@@ -812,7 +824,7 @@ fn launch(
     exe: &Path,
     env: &OrcaEnv,
     configure: impl FnOnce(&mut Command),
-) -> Result<(Child, std::os::unix::net::UnixStream)> {
+) -> Result<(Child, RelayHandle, std::os::unix::net::UnixStream)> {
     let (rendezvous, listener) = bind_rendezvous(private_socket_dir()?, "s.sock")?;
     let sock_path = rendezvous.sock.clone();
 
@@ -820,11 +832,20 @@ fn launch(
     cmd.env_clear();
     cmd.envs(env.plugin_child_env().into_vars());
     cmd.env(SOCKET_ENV, &sock_path);
+    cmd.stderr(std::process::Stdio::piped());
     configure(&mut cmd);
     let spawned = cmd
         .spawn()
         .with_context(|| format!("spawning plugin executable {}", exe.display()));
     let accepted = spawned.and_then(|mut child| {
+        let relay = match spawn_relay(&mut child) {
+            Ok(relay) => relay,
+            Err(e) => {
+                log_teardown_failure("kill", child.kill());
+                log_teardown_failure("wait", child.wait());
+                return Err(e);
+            }
+        };
         let stream = listener
             .accept()
             .map(|(stream, _addr)| stream)
@@ -835,16 +856,154 @@ fn launch(
                 Ok(stream)
             });
         match stream {
-            Ok(stream) => Ok((child, stream)),
+            Ok(stream) => Ok((child, relay, stream)),
             Err(e) => {
                 log_teardown_failure("kill", child.kill());
                 log_teardown_failure("wait", child.wait());
+                relay.abort();
                 Err(e)
             }
         }
     });
     drop(rendezvous);
     accepted
+}
+
+#[derive(Debug)]
+struct RelayHandle(tokio::task::JoinHandle<()>);
+
+impl RelayHandle {
+    fn abort(&self) {
+        self.0.abort();
+    }
+}
+
+impl Drop for RelayHandle {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+const MAX_RELAY_LINE: usize = 8 * 1024;
+const RELAY_READ: usize = 1024;
+const RELAY_BACKLOG: usize = 256;
+
+#[derive(Clone)]
+struct RelayChannel {
+    tx: tokio::sync::mpsc::Sender<Vec<u8>>,
+    dropped: std::sync::Arc<AtomicU64>,
+}
+
+trait RelaySink {
+    fn emit(&mut self, chunk: Vec<u8>) -> impl Future<Output = std::io::Result<()>> + Send;
+}
+
+impl RelaySink for RelayChannel {
+    async fn emit(&mut self, chunk: Vec<u8>) -> std::io::Result<()> {
+        use tokio::sync::mpsc::error::TrySendError;
+        match self.tx.try_send(chunk) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(_)) => {
+                self.dropped.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            }
+            Err(TrySendError::Closed(_)) => Err(std::io::ErrorKind::BrokenPipe.into()),
+        }
+    }
+}
+
+fn relay_channel_on(
+    runtime: &tokio::runtime::Runtime,
+    to: impl tokio::io::AsyncWrite + Unpin + Send + 'static,
+) -> RelayChannel {
+    let (tx, rx) = tokio::sync::mpsc::channel(RELAY_BACKLOG);
+    let dropped = std::sync::Arc::new(AtomicU64::new(0));
+    runtime.spawn(write_relayed(rx, std::sync::Arc::clone(&dropped), to));
+    RelayChannel { tx, dropped }
+}
+
+fn stderr_relay_channel() -> Result<RelayChannel> {
+    static CHANNEL: std::sync::OnceLock<RelayChannel> = std::sync::OnceLock::new();
+    let runtime = capability::cap_runtime()?;
+    Ok(CHANNEL
+        .get_or_init(|| relay_channel_on(runtime, tokio::io::stderr()))
+        .clone())
+}
+
+async fn write_relayed(
+    mut rx: tokio::sync::mpsc::Receiver<Vec<u8>>,
+    dropped: std::sync::Arc<AtomicU64>,
+    mut to: impl tokio::io::AsyncWrite + Unpin,
+) {
+    use tokio::io::AsyncWriteExt as _;
+    while let Some(chunk) = rx.recv().await {
+        if to.write_all(&chunk).await.is_err() {
+            continue;
+        }
+        if rx.is_empty() {
+            let lost = dropped.swap(0, Ordering::Relaxed);
+            if lost > 0 {
+                to.write_all(format!("{lost} stderr lines dropped\n").as_bytes())
+                    .await
+                    .ok();
+            }
+        }
+    }
+}
+
+fn spawn_relay(child: &mut Child) -> Result<RelayHandle> {
+    let stderr = child.stderr.take().context("plugin stderr was not piped")?;
+    let runtime = capability::cap_runtime()?;
+    let channel = stderr_relay_channel()?;
+    let _reactor = runtime.enter();
+    let pipe = tokio::net::unix::pipe::Receiver::from_owned_fd(stderr.into())
+        .context("registering plugin stderr with the I/O runtime")?;
+    Ok(RelayHandle(runtime.spawn(relay_redacted(pipe, channel))))
+}
+
+async fn relay_redacted(mut from: impl tokio::io::AsyncRead + Unpin, mut to: impl RelaySink) {
+    use tokio::io::AsyncReadExt as _;
+    let mut pending = Vec::with_capacity(RELAY_READ);
+    loop {
+        let filled = pending.len();
+        pending.resize((filled + RELAY_READ).min(MAX_RELAY_LINE), 0);
+        let read = match pending.get_mut(filled..) {
+            Some(spare) => from.read(spare).await.unwrap_or(0),
+            None => 0,
+        };
+        pending.truncate(filled + read);
+        if read == 0 {
+            emit_redacted(&pending, &mut to).await.ok();
+            return;
+        }
+        let complete = pending.iter().rposition(|&b| b == b'\n').map(|i| i + 1);
+        let emitted = match complete {
+            Some(end) => emit_redacted(pending.get(..end).unwrap_or_default(), &mut to)
+                .await
+                .map(|()| end),
+            None if pending.len() == MAX_RELAY_LINE => emit_redacted(&pending, &mut to)
+                .await
+                .map(|()| pending.len()),
+            None => Ok(0),
+        };
+        let Ok(emitted) = emitted else { return };
+        pending.drain(..emitted);
+        if pending.capacity() > RELAY_READ && pending.len() < RELAY_READ {
+            pending.shrink_to(RELAY_READ);
+        }
+    }
+}
+
+async fn emit_redacted(bytes: &[u8], to: &mut impl RelaySink) -> std::io::Result<()> {
+    if bytes.is_empty() {
+        return Ok(());
+    }
+    to.emit(
+        scrub::redacted(&String::from_utf8_lossy(bytes))
+            .into_owned()
+            .into_bytes(),
+    )
+    .await
 }
 
 fn private_socket_dir() -> Result<PathBuf> {
@@ -948,6 +1107,177 @@ mod tests {
     use serde_json::json;
     use std::os::unix::net::UnixStream;
     use std::thread;
+
+    #[test]
+    fn plugin_stderr_is_relayed_redacted() {
+        let token = "ghp_abcdefghijklmnopqrstuvwxyz0123";
+        let raw = format!("plugin panicked holding {token}\nsecond line\n");
+        let mut relayed = Vec::new();
+        block_on_relay(relay_redacted(raw.as_bytes(), WriterSink(&mut relayed)));
+        let relayed = String::from_utf8_lossy(&relayed);
+        assert!(!relayed.contains(token), "{relayed}");
+        assert!(relayed.contains("second line"), "{relayed}");
+    }
+
+    fn block_on_relay(relay: impl Future<Output = ()>) {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(relay);
+    }
+
+    struct WriterSink<W>(W);
+
+    impl<W: tokio::io::AsyncWrite + Unpin + Send> RelaySink for WriterSink<W> {
+        async fn emit(&mut self, chunk: Vec<u8>) -> std::io::Result<()> {
+            use tokio::io::AsyncWriteExt as _;
+            self.0.write_all(&chunk).await
+        }
+    }
+
+    #[derive(Default)]
+    struct ChunkSink {
+        chunks: Vec<Vec<u8>>,
+    }
+
+    impl RelaySink for &mut ChunkSink {
+        async fn emit(&mut self, chunk: Vec<u8>) -> std::io::Result<()> {
+            self.chunks.push(chunk);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_newline_free_flood_is_relayed_in_capped_redacted_chunks() {
+        let token = "ghp_abcdefghijklmnopqrstuvwxyz0123";
+        let mut raw = token.as_bytes().to_vec();
+        raw.resize(1024 * 1024, b'a');
+        let mut sink = ChunkSink::default();
+        block_on_relay(relay_redacted(raw.as_slice(), &mut sink));
+        assert!(
+            sink.chunks.len() >= raw.len() / MAX_RELAY_LINE,
+            "{}",
+            sink.chunks.len()
+        );
+        assert!(sink.chunks.iter().all(|c| c.len() <= MAX_RELAY_LINE));
+        let first = String::from_utf8_lossy(&sink.chunks[0]);
+        assert!(!first.contains(token), "{first}");
+    }
+
+    #[test]
+    fn a_stalled_writer_drops_and_counts_instead_of_blocking_the_cap_runtime() {
+        use tokio::io::AsyncReadExt as _;
+        let runtime = capability::cap_runtime().unwrap();
+        let (writer, mut reader) = tokio::io::duplex(64);
+        let channel = relay_channel_on(runtime, writer);
+        let flood = "line\n".repeat(RELAY_BACKLOG * 64);
+        let relays: Vec<_> = (0..4)
+            .map(|_| {
+                runtime.spawn(relay_redacted(
+                    std::io::Cursor::new(flood.clone()),
+                    channel.clone(),
+                ))
+            })
+            .collect();
+        for relay in relays {
+            capability::run_on_cap_runtime(relay).unwrap().unwrap();
+        }
+        assert_eq!(capability::run_on_cap_runtime(async { 7 }).unwrap(), 7);
+        assert!(channel.dropped.load(Ordering::Relaxed) > 0);
+        let drained = capability::run_on_cap_runtime(async move {
+            let mut seen = Vec::new();
+            let mut buf = [0u8; 4096];
+            while !String::from_utf8_lossy(&seen).contains("stderr lines dropped") {
+                let read = reader.read(&mut buf).await.unwrap();
+                seen.extend_from_slice(buf.get(..read).unwrap_or_default());
+            }
+            seen
+        })
+        .unwrap();
+        assert!(String::from_utf8_lossy(&drained).contains("stderr lines dropped"));
+    }
+
+    struct DropSignal(Option<tokio::sync::oneshot::Sender<()>>);
+
+    impl Drop for DropSignal {
+        fn drop(&mut self) {
+            if let Some(tx) = self.0.take() {
+                tx.send(()).ok();
+            }
+        }
+    }
+
+    fn spawn_watched_relay(child: &mut Child) -> (RelayHandle, tokio::sync::oneshot::Receiver<()>) {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let stderr = child.stderr.take().unwrap();
+        let runtime = capability::cap_runtime().unwrap();
+        let channel = stderr_relay_channel().unwrap();
+        let _reactor = runtime.enter();
+        let pipe = tokio::net::unix::pipe::Receiver::from_owned_fd(stderr.into()).unwrap();
+        let signal = DropSignal(Some(tx));
+        let relay = runtime.spawn(async move {
+            let _signal = signal;
+            relay_redacted(pipe, channel).await;
+        });
+        (RelayHandle(relay), rx)
+    }
+
+    fn assert_relay_aborted(relay: &RelayHandle, dropped: tokio::sync::oneshot::Receiver<()>) {
+        let aborted = relay.0.abort_handle();
+        capability::run_on_cap_runtime(dropped).unwrap().unwrap();
+        assert!(aborted.is_finished());
+    }
+
+    fn spawn_grandchild_holding_stderr() -> Child {
+        use std::os::unix::process::CommandExt as _;
+        utils::command::new("sh")
+            .args(["-c", "sleep 5 & echo started >&2; wait"])
+            .stderr(std::process::Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap()
+    }
+
+    fn kill_group(pid: u32) {
+        utils::command::new("kill")
+            .args(["-KILL", "--", &format!("-{pid}")])
+            .status()
+            .unwrap();
+    }
+
+    #[test]
+    fn stopping_a_session_aborts_a_relay_held_open_by_a_grandchild() {
+        let mut child = spawn_grandchild_holding_stderr();
+        let pid = child.id();
+        let (relay, dropped) = spawn_watched_relay(&mut child);
+        let (stream, _peer) = UnixStream::pair().unwrap();
+        let mut session = Session {
+            child,
+            relay,
+            stream,
+            state: SessionState::Healthy,
+        };
+        session.stop();
+        assert_relay_aborted(&session.relay, dropped);
+        kill_group(pid);
+    }
+
+    #[test]
+    fn dropping_a_session_without_stop_aborts_its_relay() {
+        let mut child = spawn_grandchild_holding_stderr();
+        let pid = child.id();
+        let (relay, dropped) = spawn_watched_relay(&mut child);
+        let (stream, _peer) = UnixStream::pair().unwrap();
+        drop(Session {
+            child,
+            relay,
+            stream,
+            state: SessionState::Healthy,
+        });
+        let finished = capability::run_on_cap_runtime(dropped).unwrap();
+        assert!(finished.is_ok());
+        kill_group(pid);
+    }
 
     fn fake_hello() -> Frame {
         Frame::Hello {
