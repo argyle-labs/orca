@@ -5,6 +5,8 @@
 
 use anyhow::Result;
 use serde_json::{Map, Value, json};
+use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::verb_meta::{schema_value, strip_meta};
@@ -27,6 +29,7 @@ pub struct UnitOp {
     pub output_schema: Value,
 }
 
+#[derive(Clone)]
 struct OpSpec {
     name: String,
     kind: String,
@@ -102,19 +105,39 @@ fn shadowed(name: &str) -> bool {
     crate::registry::find(name).is_some()
 }
 
+static OP_INDEX: contract::catalog_generation::GenerationCache<HashMap<String, OpSpec>> =
+    contract::catalog_generation::GenerationCache::new();
+
+fn op_index() -> Arc<HashMap<String, OpSpec>> {
+    OP_INDEX.get_or_build(|| {
+        op_specs()
+            .into_iter()
+            .map(|s| (s.name.clone(), s))
+            .collect()
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn op_index_builds() -> u64 {
+    OP_INDEX.builds()
+}
+
 fn resolve(name: &str) -> Option<OpSpec> {
-    op_specs().into_iter().find(|s| s.name == name)
+    op_index().get(name).cloned()
+}
+
+fn op_verb(name: &str) -> Option<Verb> {
+    op_index().get(name).map(|s| s.verb)
 }
 
 #[must_use]
 pub fn unit_owns(name: &str) -> bool {
-    op_specs().iter().any(|s| s.name == name)
+    op_index().contains_key(name)
 }
 
 #[must_use]
 pub fn unit_policy(name: &str) -> Option<(&'static str, bool)> {
-    let spec = resolve(name)?;
-    Some(match spec.verb {
+    Some(match op_verb(name)? {
         Verb::List | Verb::Detail => ("any", false),
         Verb::Create | Verb::Update | Verb::Upsert | Verb::Delete => ("admin", true),
     })
@@ -122,7 +145,15 @@ pub fn unit_policy(name: &str) -> Option<(&'static str, bool)> {
 
 #[must_use]
 pub fn unit_dry_run_ok(name: &str) -> bool {
-    resolve(name).is_some_and(|s| s.verb == Verb::Delete)
+    op_verb(name) == Some(Verb::Delete)
+}
+
+static UNIT_OPS: contract::catalog_generation::GenerationCache<Vec<UnitOp>> =
+    contract::catalog_generation::GenerationCache::new();
+
+#[must_use]
+pub fn cached_unit_ops() -> Arc<Vec<UnitOp>> {
+    UNIT_OPS.get_or_build(unit_ops)
 }
 
 #[must_use]

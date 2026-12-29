@@ -3768,7 +3768,9 @@ name = "orca-contract"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "arc-swap",
  "async-trait",
+ "getrandom 0.4.4",
  "include_dir",
  "orca-derive",
  "orca-env",
@@ -4003,6 +4005,7 @@ dependencies = [
  "schemars 1.2.1",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tower",
  "tracing",
