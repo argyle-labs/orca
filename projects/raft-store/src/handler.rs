@@ -1,3 +1,4 @@
+use crate::node::NodeConfig;
 use crate::protocol::{LeaderOp, NodeStatus, RaftRequest, RaftResponse};
 use crate::state_machine::StateMachine;
 use crate::transport::{CALL_TIMEOUT, Conn, RaftTransport};
@@ -7,8 +8,9 @@ use crate::types::{
 use anyhow::Context;
 use openraft::ReadPolicy;
 use openraft::async_runtime::WatchReceiver;
-use openraft::raft::SnapshotResponse;
-use std::collections::BTreeMap;
+use openraft::raft::{AppendEntriesRequest, SnapshotResponse, VoteRequest};
+use openraft::vote::RaftLeaderId;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -31,21 +33,25 @@ enum PeerAccess {
     Anyone,
     Participant,
     Voter,
+    VoterClaiming(NodeId),
     Leader,
+    Operator,
 }
 
 impl PeerAccess {
-    const fn required(request: &RaftRequest) -> Self {
+    fn required(request: &RaftRequest) -> Self {
         match request {
             RaftRequest::Status => Self::Anyone,
             RaftRequest::Read(_)
             | RaftRequest::Lead(LeaderOp::Write(_) | LeaderOp::Read(_))
             | RaftRequest::AtLeader(LeaderOp::Write(_) | LeaderOp::Read(_)) => Self::Participant,
-            RaftRequest::Append(_)
-            | RaftRequest::Vote(_)
-            | RaftRequest::PreVote(_)
-            | RaftRequest::Initialize(_)
-            | RaftRequest::Lead(LeaderOp::AddLearner { .. } | LeaderOp::ChangeMembership(_))
+            RaftRequest::Append(AppendEntriesRequest { vote, .. })
+            | RaftRequest::Vote(VoteRequest { vote, .. })
+            | RaftRequest::PreVote(VoteRequest { vote, .. }) => {
+                Self::VoterClaiming(*vote.leader_id().node_id())
+            }
+            RaftRequest::Initialize(_) => Self::Operator,
+            RaftRequest::Lead(LeaderOp::AddLearner { .. } | LeaderOp::ChangeMembership(_))
             | RaftRequest::AtLeader(LeaderOp::AddLearner { .. } | LeaderOp::ChangeMembership(_)) => {
                 Self::Voter
             }
@@ -69,6 +75,7 @@ pub(crate) struct RaftHandler {
     transport: RaftTransport,
     incoming_path: PathBuf,
     max_snapshot_bytes: u64,
+    expected_members: BTreeSet<String>,
     incoming: Mutex<Option<SnapshotUpload>>,
     leader: Mutex<Option<(String, Conn)>>,
 }
@@ -78,15 +85,15 @@ impl RaftHandler {
         raft: Raft,
         state: StateMachine,
         transport: RaftTransport,
-        incoming_path: PathBuf,
-        max_snapshot_bytes: u64,
+        config: &NodeConfig,
     ) -> Self {
         Self {
             raft,
             state,
             transport,
-            incoming_path,
-            max_snapshot_bytes,
+            incoming_path: config.dir.join("incoming.db"),
+            max_snapshot_bytes: config.max_snapshot_bytes,
+            expected_members: config.expected_members.clone(),
             incoming: Mutex::new(None),
             leader: Mutex::new(None),
         }
@@ -113,16 +120,18 @@ impl RaftHandler {
                 .get_node(id)
                 .is_some_and(|node| node.system == *system)
         };
-        let uninitialized = membership.nodes().next().is_none();
-        let allowed = match (access, request) {
-            (PeerAccess::Anyone, _) => true,
-            (_, RaftRequest::Initialize(members)) if uninitialized => {
-                members.values().any(|node| node.system == *system)
+        let is_voter = |id: &NodeId| membership.voter_ids().any(|voter| voter == *id) && is(id);
+        let allowed = if membership.nodes().next().is_none() {
+            access != PeerAccess::Operator && self.expected_members.contains(system)
+        } else {
+            match access {
+                PeerAccess::Anyone => true,
+                PeerAccess::Participant => membership.nodes().any(|(id, _)| is(id)),
+                PeerAccess::Voter => membership.voter_ids().any(|id| is(&id)),
+                PeerAccess::VoterClaiming(claimed) => is_voter(&claimed),
+                PeerAccess::Leader => watched.current_leader.as_ref().is_some_and(is),
+                PeerAccess::Operator => false,
             }
-            _ if uninitialized => true,
-            (PeerAccess::Participant, _) => membership.nodes().any(|(id, _)| is(id)),
-            (PeerAccess::Voter, _) => membership.voter_ids().any(|id| is(&id)),
-            (PeerAccess::Leader, _) => watched.current_leader.as_ref().is_none_or(is),
         };
         drop(watched);
         anyhow::ensure!(allowed, "peer {system} lacks {access:?} access");

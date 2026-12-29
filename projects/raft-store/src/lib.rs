@@ -9,7 +9,7 @@ mod tls_transport;
 mod transport;
 mod types;
 
-pub use client::RaftClient;
+pub use client::{RaftClient, WriteOutcomeUnknown};
 pub use node::{NodeConfig, RaftNode};
 pub use protocol::NodeStatus;
 pub use tls_transport::RaftTls;

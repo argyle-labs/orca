@@ -11,14 +11,55 @@ use tokio::sync::Mutex;
 
 pub struct RaftClient {
     target: ClientTarget,
-    id: u64,
     session: Mutex<WriteSession>,
 }
 
 struct WriteSession {
+    id: u64,
     serial: u64,
     unresolved: Option<StoreCommand>,
 }
+
+impl WriteSession {
+    fn fresh() -> Self {
+        Self {
+            id: rand::random(),
+            serial: 0,
+            unresolved: None,
+        }
+    }
+
+    fn next(&mut self, op: StoreOp) -> StoreCommand {
+        self.serial += 1;
+        let command = StoreCommand {
+            request: RequestId {
+                client: self.id,
+                serial: self.serial,
+            },
+            op,
+        };
+        self.unresolved = Some(command.clone());
+        command
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WriteOutcomeUnknown {
+    pub op: StoreOp,
+    pub session: u64,
+}
+
+impl fmt::Display for WriteOutcomeUnknown {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "write outcome unknown: session {} was evicted; a new session was started",
+            self.session
+        )
+    }
+}
+
+impl std::error::Error for WriteOutcomeUnknown {}
 
 enum ClientTarget {
     Local(Arc<RaftHandler>),
@@ -44,11 +85,7 @@ impl RaftClient {
     fn new(target: ClientTarget) -> Self {
         Self {
             target,
-            id: rand::random(),
-            session: Mutex::new(WriteSession {
-                serial: 0,
-                unresolved: None,
-            }),
+            session: Mutex::new(WriteSession::fresh()),
         }
     }
 
@@ -62,35 +99,36 @@ impl RaftClient {
     pub async fn write(&self, op: StoreOp) -> anyhow::Result<Written> {
         let mut session = self.session.lock().await;
         if let Some(unresolved) = session.unresolved.clone() {
-            if let Err(refused) = self.submit(unresolved).await? {
-                tracing::debug!(error = %format!("{refused:#}"), "[raft] unresolved write refused");
+            if self.submit(unresolved).await? == Applied::UnknownSession {
+                tracing::debug!(
+                    session = session.id,
+                    "[raft] unresolved write lost with its session"
+                );
+                *session = WriteSession::fresh();
             }
             session.unresolved = None;
         }
-        session.serial += 1;
-        let command = StoreCommand {
-            request: RequestId {
-                client: self.id,
-                serial: session.serial,
-            },
-            op,
-        };
-        session.unresolved = Some(command.clone());
-        let outcome = self.submit(command).await?;
+        let command = session.next(op);
+        let applied = self.submit(command.clone()).await?;
         session.unresolved = None;
-        drop(session);
-        outcome
+        match applied {
+            Applied::Written(written) => Ok(written),
+            Applied::UnknownSession => {
+                let lost = WriteOutcomeUnknown {
+                    op: command.op,
+                    session: session.id,
+                };
+                *session = WriteSession::fresh();
+                drop(session);
+                Err(lost.into())
+            }
+        }
     }
 
-    async fn submit(&self, command: StoreCommand) -> anyhow::Result<anyhow::Result<Written>> {
-        let applied = self
-            .call(RaftRequest::Lead(LeaderOp::Write(command)))
+    async fn submit(&self, command: StoreCommand) -> anyhow::Result<Applied> {
+        self.call(RaftRequest::Lead(LeaderOp::Write(command)))
             .await?
-            .expect(written)?;
-        Ok(match applied {
-            Applied::Written(written) => Ok(written),
-            Applied::UnknownSession => Err(anyhow::anyhow!("unknown session {}", self.id)),
-        })
+            .expect(written)
     }
 
     pub async fn read(&self, key: &str) -> anyhow::Result<Option<String>> {

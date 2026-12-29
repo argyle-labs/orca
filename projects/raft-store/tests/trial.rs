@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use raft_store::{
     InProcessRouter, MeshNode, NodeConfig, RaftClient, RaftNode, RaftTls, RaftTransport, StoreOp,
-    Written,
+    WriteOutcomeUnknown, Written,
 };
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -14,6 +14,15 @@ const POLL: Duration = Duration::from_millis(5);
 const NO_COMPACTION: (u64, u64) = (10_000, 1_000);
 const COMPACTION: (u64, u64) = (200, 50);
 const SYSTEM: &str = "raft-trial";
+const MESH_SIZE: u64 = 4;
+
+fn system(id: u64) -> String {
+    format!("node-{id}")
+}
+
+fn expected_members() -> impl Iterator<Item = String> {
+    (1..=MESH_SIZE).map(system)
+}
 
 fn report(line: &str) -> Result<()> {
     Ok(writeln!(std::io::stdout().lock(), "[raft-trial] {line}")?)
@@ -60,10 +69,31 @@ fn mesh_pki(root: &Path) -> Result<PathBuf> {
     Ok(dir)
 }
 
+fn peer_pki(root: &Path, peer: &str) -> Result<PathBuf> {
+    let dir = root.join(format!("pki-{peer}"));
+    if !dir.exists() {
+        copy_dir(&root.join("pki"), &dir)?;
+        pki::reissue_mesh_client_cert(&dir, peer)?;
+    }
+    Ok(dir)
+}
+
+fn peer_transport(root: &Path, peer: &str) -> Result<RaftTransport> {
+    Ok(RaftTransport::Tls(RaftTls::from_mesh_pki(&peer_pki(
+        root, peer,
+    )?)?))
+}
+
+enum Wiring {
+    InProcess(InProcessRouter),
+    Tls,
+}
+
 struct Cluster {
-    transport: RaftTransport,
+    wiring: Wiring,
     root: TempDir,
     compaction: (u64, u64),
+    max_sessions: Option<u32>,
     configs: BTreeMap<u64, NodeConfig>,
     nodes: BTreeMap<u64, RaftNode>,
 }
@@ -71,7 +101,7 @@ struct Cluster {
 impl Cluster {
     fn in_process(compaction: (u64, u64)) -> Result<Self> {
         Ok(Self::with(
-            RaftTransport::InProcess(InProcessRouter::default()),
+            Wiring::InProcess(InProcessRouter::default()),
             tempfile::tempdir()?,
             compaction,
         ))
@@ -79,39 +109,50 @@ impl Cluster {
 
     fn tls(compaction: (u64, u64)) -> Result<Self> {
         let root = tempfile::tempdir()?;
-        let transport = RaftTransport::Tls(RaftTls::from_mesh_pki(&mesh_pki(root.path())?)?);
-        Ok(Self::with(transport, root, compaction))
+        mesh_pki(root.path())?;
+        Ok(Self::with(Wiring::Tls, root, compaction))
     }
 
-    const fn with(transport: RaftTransport, root: TempDir, compaction: (u64, u64)) -> Self {
+    const fn with(wiring: Wiring, root: TempDir, compaction: (u64, u64)) -> Self {
         Self {
-            transport,
+            wiring,
             root,
             compaction,
+            max_sessions: None,
             configs: BTreeMap::new(),
             nodes: BTreeMap::new(),
         }
     }
 
+    fn transport(&self, id: u64) -> Result<RaftTransport> {
+        match &self.wiring {
+            Wiring::InProcess(router) => Ok(RaftTransport::InProcess(router.clone())),
+            Wiring::Tls => peer_transport(self.root.path(), &system(id)),
+        }
+    }
+
     fn config(&mut self, id: u64) -> Result<NodeConfig> {
         if !self.configs.contains_key(&id) {
-            let addr = match self.transport {
-                RaftTransport::InProcess(_) => format!("node-{id}"),
-                RaftTransport::Tls(_) => free_addr()?,
+            let addr = match self.wiring {
+                Wiring::InProcess(_) => system(id),
+                Wiring::Tls => free_addr()?,
             };
-            let dir = self.root.path().join(format!("node-{id}"));
+            let dir = self.root.path().join(system(id));
             let (every, keep) = self.compaction;
-            self.configs.insert(
-                id,
-                NodeConfig::new(id, addr, dir).with_compaction(every, keep),
-            );
+            let mut config = NodeConfig::new(id, addr, dir)
+                .with_compaction(every, keep)
+                .with_expected_members(expected_members());
+            if let Some(max_sessions) = self.max_sessions {
+                config.max_sessions = max_sessions;
+            }
+            self.configs.insert(id, config);
         }
         self.configs.get(&id).cloned().context("config")
     }
 
     async fn start(&mut self, id: u64) -> Result<()> {
         let config = self.config(id)?;
-        let node = RaftNode::start(config, self.transport.clone()).await?;
+        let node = RaftNode::start(config, self.transport(id)?).await?;
         self.nodes.insert(id, node);
         Ok(())
     }
@@ -133,7 +174,7 @@ impl Cluster {
     }
 
     fn mesh_node(&self, id: u64) -> Result<MeshNode> {
-        Ok(MeshNode::new(self.addr(id)?, SYSTEM))
+        Ok(MeshNode::new(self.addr(id)?, system(id)))
     }
 
     async fn bootstrap(voters: u64, learners: u64, cluster: &mut Self) -> Result<()> {
@@ -284,7 +325,7 @@ async fn idle_unauthenticated_sockets_do_not_starve_a_peer() -> Result<()> {
     for _ in 0..64 {
         idle.push(tokio::net::TcpStream::connect(&addr).await?);
     }
-    let peer = RaftClient::remote(&cluster.transport, &addr);
+    let peer = RaftClient::remote(&cluster.transport(1)?, &addr);
     tokio::time::timeout(Duration::from_secs(3), peer.write(put("past-idle"))).await??;
     drop(idle);
     Ok(())
@@ -309,13 +350,7 @@ async fn mesh_peer_outside_the_membership_is_refused() -> Result<()> {
     let mut cluster = Cluster::tls(NO_COMPACTION)?;
     Cluster::bootstrap(3, 0, &mut cluster).await?;
     let addr = cluster.addr(cluster.leader().await?)?;
-    let intruder_pki = cluster.root.path().join("intruder-pki");
-    copy_dir(&cluster.root.path().join("pki"), &intruder_pki)?;
-    pki::reissue_mesh_client_cert(&intruder_pki, "intruder")?;
-    let intruder = RaftClient::remote(
-        &RaftTransport::Tls(RaftTls::from_mesh_pki(&intruder_pki)?),
-        &addr,
-    );
+    let intruder = RaftClient::remote(&peer_transport(cluster.root.path(), "intruder")?, &addr);
     let refused = intruder
         .write(put("intruder"))
         .await
@@ -329,7 +364,7 @@ async fn mesh_peer_outside_the_membership_is_refused() -> Result<()> {
             .await
             .is_err()
     );
-    let member = RaftClient::remote(&cluster.transport, &addr);
+    let member = RaftClient::remote(&cluster.transport(1)?, &addr);
     assert!(matches!(
         member.write(put("member")).await?,
         Written::Applied { .. }
@@ -479,12 +514,6 @@ struct Usage {
     fds: usize,
 }
 
-fn command_output(program: &str, args: &[&str]) -> Result<String> {
-    Ok(String::from_utf8(
-        utils::command::new(program).args(args).output()?.stdout,
-    )?)
-}
-
 #[cfg(target_os = "linux")]
 fn usage(pid: u32) -> Result<Usage> {
     let status = std::fs::read_to_string(format!("/proc/{pid}/status"))?;
@@ -504,6 +533,13 @@ fn usage(pid: u32) -> Result<Usage> {
         threads: usize::try_from(field("Threads:")?)?,
         fds: std::fs::read_dir(format!("/proc/{pid}/fd"))?.count(),
     })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn command_output(program: &str, args: &[&str]) -> Result<String> {
+    Ok(String::from_utf8(
+        utils::command::new(program).args(args).output()?.stdout,
+    )?)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -531,21 +567,23 @@ struct NodeProcess {
 }
 
 impl NodeProcess {
-    fn spawn(id: u64, root: &Path, pki_dir: &Path) -> Result<Self> {
-        let addr = free_addr()?;
-        let dir = root.join(format!("node-{id}"));
+    fn spawn(id: u64, addr: String, root: &Path, initial_voters: Option<&str>) -> Result<Self> {
+        let dir = root.join(system(id));
         let (every, keep) = COMPACTION;
-        let child =
-            tokio::process::Command::from(utils::command::new(env!("CARGO_BIN_EXE_raft-node")))
-                .arg(id.to_string())
-                .arg(&addr)
-                .arg(dir)
-                .arg(pki_dir)
-                .arg(every.to_string())
-                .arg(keep.to_string())
-                .stdout(std::process::Stdio::null())
-                .kill_on_drop(true)
-                .spawn()?;
+        let mut command =
+            tokio::process::Command::from(utils::command::new(env!("CARGO_BIN_EXE_raft-node")));
+        command
+            .arg(id.to_string())
+            .arg(&addr)
+            .arg(dir)
+            .arg(peer_pki(root, &system(id))?)
+            .arg(expected_members().collect::<Vec<_>>().join(","))
+            .arg(every.to_string())
+            .arg(keep.to_string())
+            .args(initial_voters)
+            .stdout(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let child = command.spawn()?;
         Ok(Self { id, addr, child })
     }
 
@@ -583,32 +621,34 @@ fn report_usage(phase: &str, nodes: &[NodeProcess]) -> Result<()> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn process_cluster_resource_use_and_sigkill_failover() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let pki_dir = mesh_pki(root.path())?;
-    let transport = RaftTransport::Tls(RaftTls::from_mesh_pki(&pki_dir)?);
-    let mut nodes = (1..=4)
-        .map(|id| NodeProcess::spawn(id, root.path(), &pki_dir))
+    mesh_pki(root.path())?;
+    let transport = peer_transport(root.path(), &system(1))?;
+    let addrs = (1..=MESH_SIZE)
+        .map(|id| Ok((id, free_addr()?)))
+        .collect::<Result<BTreeMap<_, _>>>()?;
+    let voters = addrs
+        .iter()
+        .filter(|(id, _)| **id <= 3)
+        .map(|(id, addr)| format!("{id}={}@{addr}", system(*id)))
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut nodes = addrs
+        .into_iter()
+        .map(|(id, addr)| {
+            let initial = (id == 1).then_some(voters.as_str());
+            NodeProcess::spawn(id, addr, root.path(), initial)
+        })
         .collect::<Result<Vec<_>>>()?;
     let clients: BTreeMap<u64, RaftClient> = nodes
         .iter()
         .map(|node| (node.id, RaftClient::remote(&transport, &node.addr)))
         .collect();
-    let first = clients.get(&1).context("node 1")?;
-    let deadline = Instant::now() + WAIT;
-    while first.status().await.is_err() && Instant::now() < deadline {
-        tokio::time::sleep(POLL).await;
-    }
-    let voters = nodes
-        .iter()
-        .filter(|node| node.id <= 3)
-        .map(|node| (node.id, MeshNode::new(node.addr.clone(), SYSTEM)))
-        .collect();
-    first.initialize(voters).await?;
     let leader = remote_leader(&clients).await?;
     let learner = nodes.iter().find(|node| node.id == 4).context("node 4")?;
     clients
         .get(&leader)
         .context("leader client")?
-        .add_learner(4, MeshNode::new(learner.addr.clone(), SYSTEM))
+        .add_learner(4, MeshNode::new(learner.addr.clone(), system(4)))
         .await?;
     tokio::time::sleep(Duration::from_secs(2)).await;
     report_usage("idle", &nodes)?;
@@ -660,4 +700,47 @@ async fn process_cluster_resource_use_and_sigkill_failover() -> Result<()> {
     ))?;
     let status = killed.child.wait().await?;
     report(&format!("killed leader exited with {status}"))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn uninitialized_node_refuses_peers_outside_the_expected_members() -> Result<()> {
+    let mut cluster = Cluster::tls(NO_COMPACTION)?;
+    cluster.start(1).await?;
+    let addr = cluster.addr(1)?;
+    let intruder = RaftClient::remote(&peer_transport(cluster.root.path(), "intruder")?, &addr);
+    let refused = intruder
+        .status()
+        .await
+        .err()
+        .context("non-expected peer reached an uninitialized node")?;
+    assert!(format!("{refused:#}").contains("lacks"));
+    let expected = RaftClient::remote(&cluster.transport(2)?, &addr);
+    assert_eq!(expected.status().await?.id, 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn evicted_session_reports_outcome_unknown_then_rotates() -> Result<()> {
+    let mut cluster = Cluster::in_process(NO_COMPACTION)?;
+    cluster.max_sessions = Some(1);
+    Cluster::bootstrap(3, 0, &mut cluster).await?;
+    let leader = cluster.leader().await?;
+    let evicted = cluster.node(leader)?.client();
+    let other = cluster.node(leader)?.client();
+    evicted.write(put("first")).await?;
+    other.write(put("evictor")).await?;
+    let lost = evicted
+        .write(put_value("lost", "x"))
+        .await
+        .err()
+        .context("write on an evicted session succeeded")?;
+    let unknown = lost
+        .downcast_ref::<WriteOutcomeUnknown>()
+        .context("untyped eviction error")?;
+    assert_eq!(unknown.op, put_value("lost", "x"));
+    assert!(matches!(
+        evicted.write(put("rotated")).await?,
+        Written::Applied { .. }
+    ));
+    Ok(())
 }

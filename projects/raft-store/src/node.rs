@@ -7,6 +7,7 @@ use crate::state_machine::StateMachine;
 use crate::transport::{RaftTransport, Serving};
 use crate::types::{NodeId, Raft};
 use openraft::{Config, SnapshotPolicy};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,6 +21,7 @@ pub struct NodeConfig {
     pub keep_logs: u64,
     pub max_sessions: u32,
     pub max_snapshot_bytes: u64,
+    pub expected_members: BTreeSet<String>,
 }
 
 impl NodeConfig {
@@ -33,6 +35,7 @@ impl NodeConfig {
             keep_logs: 1_000,
             max_sessions: 4_096,
             max_snapshot_bytes: 1 << 30,
+            expected_members: BTreeSet::new(),
         }
     }
 
@@ -47,6 +50,12 @@ impl NodeConfig {
     pub const fn with_limits(mut self, max_sessions: u32, max_snapshot_bytes: u64) -> Self {
         self.max_sessions = max_sessions;
         self.max_snapshot_bytes = max_snapshot_bytes;
+        self
+    }
+
+    #[must_use]
+    pub fn with_expected_members(mut self, systems: impl IntoIterator<Item = String>) -> Self {
+        self.expected_members = systems.into_iter().collect();
         self
     }
 
@@ -84,13 +93,7 @@ impl RaftNode {
             state.clone(),
         )
         .await?;
-        let handler = Arc::new(RaftHandler::new(
-            raft,
-            state,
-            transport.clone(),
-            config.dir.join("incoming.db"),
-            config.max_snapshot_bytes,
-        ));
+        let handler = Arc::new(RaftHandler::new(raft, state, transport.clone(), &config));
         let serving = transport.serve(&config.addr, Arc::clone(&handler)).await?;
         Ok(Self { handler, serving })
     }
@@ -132,5 +135,133 @@ impl RaftNode {
         self.serving.stop().await;
         self.handler.raft.shutdown().await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::handler::Caller;
+    use crate::protocol::{RaftRequest, done};
+    use crate::transport::InProcessRouter;
+    use crate::types::{MeshNode, Vote};
+    use openraft::raft::{AppendEntriesRequest, VoteRequest};
+    use std::collections::BTreeMap;
+
+    fn system(id: NodeId) -> String {
+        format!("node-{id}")
+    }
+
+    fn member(id: NodeId) -> MeshNode {
+        MeshNode::new(system(id), system(id))
+    }
+
+    async fn start(
+        router: &InProcessRouter,
+        root: &std::path::Path,
+        id: NodeId,
+    ) -> anyhow::Result<RaftNode> {
+        let config = NodeConfig::new(id, system(id), root.join(system(id)))
+            .with_expected_members((1..=2).map(system));
+        RaftNode::start(config, RaftTransport::InProcess(router.clone())).await
+    }
+
+    async fn refusal(node: &RaftNode, system: &str, request: RaftRequest) -> String {
+        node.handler
+            .handle(&Caller::Peer(system.to_owned()), request)
+            .await
+            .expect(done)
+            .err()
+            .map(|error| format!("{error:#}"))
+            .unwrap_or_default()
+    }
+
+    fn chunk() -> RaftRequest {
+        RaftRequest::SnapshotChunk {
+            transfer: 1,
+            offset: 0,
+            bytes: vec![0],
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn leaderless_node_refuses_snapshot_uploads() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let router = InProcessRouter::default();
+        let node = start(&router, root.path(), 1).await?;
+        node.client()
+            .initialize((1..=2).map(|id| (id, member(id))).collect())
+            .await?;
+        node.handler
+            .raft
+            .wait(Some(Duration::from_secs(10)))
+            .metrics(
+                |metrics| metrics.membership_config.membership().voter_ids().count() == 2,
+                "membership",
+            )
+            .await?;
+        assert_eq!(node.status().leader, None);
+        for peer in ["intruder", "node-2"] {
+            assert!(
+                refusal(&node, peer, chunk())
+                    .await
+                    .contains("lacks Leader access")
+            );
+        }
+        node.shutdown().await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn learner_cannot_vote_or_append() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let router = InProcessRouter::default();
+        let voter = start(&router, root.path(), 1).await?;
+        let learner = start(&router, root.path(), 2).await?;
+        voter
+            .client()
+            .initialize(BTreeMap::from([(1, member(1))]))
+            .await?;
+        voter.wait_for_applied(1, Duration::from_secs(10)).await?;
+        voter.client().add_learner(2, member(2)).await?;
+        let term = voter.status().term + 1;
+        for claimed in [2, 1] {
+            let vote = VoteRequest {
+                vote: Vote::new(term, claimed),
+                last_log_id: None,
+                leadership_transfer_from: None,
+            };
+            let append = AppendEntriesRequest {
+                vote: Vote::new_committed(term, claimed),
+                prev_log_id: None,
+                entries: Vec::new(),
+                leader_commit: None,
+            };
+            for request in [
+                RaftRequest::PreVote(vote.clone()),
+                RaftRequest::Vote(vote),
+                RaftRequest::Append(append),
+            ] {
+                assert!(
+                    refusal(&voter, "node-2", request)
+                        .await
+                        .contains("lacks VoterClaiming")
+                );
+            }
+        }
+        learner.shutdown().await?;
+        voter.shutdown().await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn initialize_is_refused_over_the_network() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let node = start(&InProcessRouter::default(), root.path(), 1).await?;
+        let members = BTreeMap::from([(1, member(1))]);
+        assert!(
+            refusal(&node, "node-1", RaftRequest::Initialize(members))
+                .await
+                .contains("lacks Operator access")
+        );
+        node.shutdown().await
     }
 }
