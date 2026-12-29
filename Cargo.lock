@@ -4246,6 +4246,7 @@ dependencies = [
  "async-trait",
  "clap",
  "inventory",
+ "nix",
  "orca-agents",
  "orca-auth",
  "orca-backup",
