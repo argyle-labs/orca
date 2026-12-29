@@ -112,7 +112,7 @@ pub fn restore_live(from: &Path) -> Result<()> {
     Ok(())
 }
 
-fn lock_restore(live: &Path) -> Result<std::fs::File> {
+fn open_restore_lock(live: &Path) -> Result<(std::fs::File, PathBuf)> {
     let lock_path = with_suffix(live, ".restore.lock");
     let lock = std::fs::OpenOptions::new()
         .create(true)
@@ -120,9 +120,25 @@ fn lock_restore(live: &Path) -> Result<std::fs::File> {
         .write(true)
         .open(&lock_path)
         .with_context(|| format!("open {}", lock_path.display()))?;
+    Ok((lock, lock_path))
+}
+
+fn lock_restore(live: &Path) -> Result<std::fs::File> {
+    let (lock, lock_path) = open_restore_lock(live)?;
     lock.lock()
         .with_context(|| format!("lock {}", lock_path.display()))?;
     Ok(lock)
+}
+
+pub(crate) fn try_lock_restore(live: &Path) -> Result<Option<std::fs::File>> {
+    let (lock, lock_path) = open_restore_lock(live)?;
+    match lock.try_lock() {
+        Ok(()) => Ok(Some(lock)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => {
+            Err(e).with_context(|| format!("lock {}", lock_path.display()))
+        }
+    }
 }
 
 fn restore_from_staged(target: &DbTarget, staged: &Path, payload_key: &Path) -> Result<()> {
@@ -259,6 +275,43 @@ mod tests {
             Some(restored_key)
         );
         assert!(!crate::pending_key_path(&live_key).exists());
+    }
+
+    #[test]
+    fn a_stalled_recovery_never_promotes_a_key_superseded_by_a_later_restore() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let live = dir.path().join("orca.db");
+        let live_key = crate::db_key_path(&live);
+        let conn = crate::connect_keyed(&live, &live_key, None).expect("open");
+        conn.execute_batch(
+            "CREATE TABLE snap_kv (k TEXT PRIMARY KEY); INSERT INTO snap_kv VALUES ('a');",
+        )
+        .expect("seed");
+        let first_key = "ab".repeat(32);
+        crate::stage_pending_key(&live_key, &first_key).expect("stage first");
+        rekey(&conn, &first_key).expect("rekey first");
+        drop(conn);
+        let verified = crate::connect_with_key(&live, &first_key).expect("verify first");
+
+        let second_key = "cd".repeat(32);
+        crate::stage_pending_key(&live_key, &second_key).expect("stage second");
+        rekey(&verified, &second_key).expect("rekey second");
+        drop(verified);
+        crate::promote_pending_key(&live_key, &second_key).expect("promote second");
+
+        let rejected = anyhow::anyhow!("rejected");
+        let recovered = crate::promote_until_confirmed(&live, &live_key, first_key, rejected)
+            .expect("stalled promote");
+        assert_eq!(count_rows(&recovered), 1);
+        assert_eq!(
+            crate::read_key_file(&live_key).expect("key"),
+            Some(second_key)
+        );
+        drop(recovered);
+        assert_eq!(
+            count_rows(&crate::connect_keyed(&live, &live_key, None).expect("reopen")),
+            1
+        );
     }
 
     #[test]

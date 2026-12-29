@@ -260,6 +260,8 @@ pub(crate) fn is_not_a_database(e: &anyhow::Error) -> bool {
     })
 }
 
+const RECOVERY_ATTEMPTS: usize = 3;
+
 fn recover_with_pending_key(
     path: &Path,
     key_path: &Path,
@@ -268,13 +270,48 @@ fn recover_with_pending_key(
     let Some(pending_hex) = read_key_file(&pending_key_path(key_path))? else {
         return Err(rejected);
     };
-    let conn = connect_with_key(path, &pending_hex).map_err(|_| rejected)?;
-    promote_pending_key(key_path, &pending_hex)?;
-    tracing::info!(
-        "promoted the pending db key to {} after an interrupted rekey",
-        key_path.display()
-    );
-    Ok(conn)
+    let Ok(verified) = connect_with_key(path, &pending_hex) else {
+        return Err(rejected);
+    };
+    let Some(_restore_lock) = snapshot::try_lock_restore(path)? else {
+        return Ok(verified);
+    };
+    drop(verified);
+    promote_until_confirmed(path, key_path, pending_hex, rejected)
+}
+
+pub(crate) fn promote_until_confirmed(
+    path: &Path,
+    key_path: &Path,
+    mut verified_hex: String,
+    rejected: anyhow::Error,
+) -> Result<Connection> {
+    for _ in 0..RECOVERY_ATTEMPTS {
+        let displaced_hex = read_key_file(key_path)?;
+        promote_pending_key(key_path, &verified_hex)?;
+        let promoted_hex = read_key_file(key_path)?
+            .with_context(|| format!("{} vanished after promotion", key_path.display()))?;
+        match connect_with_key(path, &promoted_hex) {
+            Ok(confirmed) => {
+                tracing::info!(
+                    "promoted the pending db key to {} after an interrupted rekey",
+                    key_path.display()
+                );
+                return Ok(confirmed);
+            }
+            Err(stale) if is_not_a_database(&stale) => {}
+            Err(failed) => return Err(failed),
+        }
+        let Some(candidate_hex) = read_key_file(&pending_key_path(key_path))?.or(displaced_hex)
+        else {
+            break;
+        };
+        if connect_with_key(path, &candidate_hex).is_err() {
+            break;
+        }
+        verified_hex = candidate_hex;
+    }
+    Err(rejected)
 }
 
 pub fn open(path: &Path) -> Result<pool::PooledConnection> {
