@@ -36,6 +36,7 @@ hyper-util = { version = "0.1", features = ["server-auto", "service", "tokio"] }
 if-addrs = { version = "0.15", default-features = false, features = ["link-local"] }
 indexmap = { version = "2", features = ["serde"] }
 libc = { version = "0.2", features = ["extra_traits"] }
+lock_api = { version = "0.4", features = ["arc_lock"] }
 log = { version = "0.4", default-features = false, features = ["std"] }
 memchr = { version = "2" }
 mime_guess = { version = "2" }
@@ -117,6 +118,7 @@ hyper-util = { version = "0.1", features = ["server-auto", "service", "tokio"] }
 if-addrs = { version = "0.15", default-features = false, features = ["link-local"] }
 indexmap = { version = "2", features = ["serde"] }
 libc = { version = "0.2", features = ["extra_traits"] }
+lock_api = { version = "0.4", features = ["arc_lock"] }
 log = { version = "0.4", default-features = false, features = ["std"] }
 memchr = { version = "2" }
 mime_guess = { version = "2" }
