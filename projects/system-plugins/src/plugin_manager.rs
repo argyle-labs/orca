@@ -1403,12 +1403,13 @@ fn reserve_reinstall(
     sha256: &str,
     origin: &InstallOrigin,
 ) -> Result<install_guard::Reservation> {
-    let tripped = match install_guard::reinstall_ledger().reserve(
+    let reserved = install_guard::reinstall_ledger().reserve(
         software,
         sha256,
         origin,
         std::time::Instant::now(),
-    ) {
+    );
+    let tripped = match reserved {
         Ok(reservation) => return Ok(reservation),
         Err(tripped) => tripped,
     };
@@ -1511,7 +1512,24 @@ async fn swap_and_activate(
     }
 
     #[cfg(unix)]
-    activate_candidate(&dest, incumbent.as_deref(), software, fetched, origin, ctx).await
+    activate_candidate(
+        &SwappedArtifact {
+            dest: &dest,
+            incumbent: incumbent.as_deref(),
+        },
+        software,
+        fetched,
+        origin,
+        ctx,
+    )
+    .await
+}
+
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+struct SwappedArtifact<'a> {
+    dest: &'a Path,
+    incumbent: Option<&'a Path>,
 }
 
 async fn fetch_catalog_plugin(
@@ -1581,13 +1599,13 @@ fn swap_in_candidate(
 
 #[cfg(unix)]
 async fn activate_candidate(
-    dest: &Path,
-    incumbent: Option<&Path>,
+    swapped: &SwappedArtifact<'_>,
     software: &str,
     fetched: &crate::plugin_fetch::FetchedPlugin,
     origin: &InstallOrigin,
     ctx: &ToolCtx,
 ) -> Result<PluginInstallOutput> {
+    let SwappedArtifact { dest, incumbent } = *swapped;
     let dir = install_dir_in(&ctx.config.app_dir);
     let env = &ctx.config.env;
     make_executable(dest)
