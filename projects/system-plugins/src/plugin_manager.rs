@@ -333,7 +333,10 @@ async fn record_trust(software: &str, sha256: &str) {
         return;
     }
     match request_trust(software).await {
-        Ok(()) => install_guard::trust_ledger().note_success(software),
+        Ok(()) => {
+            install_guard::trust_ledger().note_success(software);
+            resolve_plugin_finding(software, install_guard::TRUST_FAILED_CODE);
+        }
         Err(e) => {
             if install_guard::trust_ledger().note_failure(software, sha256) {
                 let detail =
@@ -366,6 +369,7 @@ fn scan_and_load_in(dir: &Path, env: &OrcaEnv) -> (Vec<String>, Vec<String>) {
             return (Vec::new(), Vec::new());
         }
     };
+    let catalog = dir.parent().map_or_else(Vec::new, load_disk_catalog);
     let mut loaded = Vec::new();
     let mut failed = Vec::new();
     for entry in entries.flatten() {
@@ -374,7 +378,7 @@ fn scan_and_load_in(dir: &Path, env: &OrcaEnv) -> (Vec<String>, Vec<String>) {
             continue;
         };
         #[cfg(not(unix))]
-        let _ = (&path, fname);
+        let _ = (&path, fname, &catalog);
         #[cfg(unix)]
         if is_executable_plugin(&path) {
             match plugin_loader::spawn_plugin(&path, fname, env) {
@@ -390,7 +394,7 @@ fn scan_and_load_in(dir: &Path, env: &OrcaEnv) -> (Vec<String>, Vec<String>) {
                     loaded.push(report.software);
                 }
                 Err(e) => {
-                    note_load_failure(&path, fname, &e);
+                    note_load_failure(&path, fname, sideloaded_in(&catalog, fname), &e);
                     failed.push(fname.to_owned());
                 }
             }
@@ -576,6 +580,11 @@ fn record_load_failure(software: &str, error: PluginLoadError) {
 
 fn forget_load_failure(software: &str) {
     load_failures().0.remove(software);
+    resolve_plugin_finding(software, LOAD_FAILED_CODE);
+}
+
+fn sideloaded_in(catalog: &[CatalogEntry], software: &str) -> bool {
+    !catalog.is_empty() && !catalog.iter().any(|e| e.target_software == software)
 }
 
 #[must_use]
@@ -585,25 +594,42 @@ pub fn load_failures_snapshot() -> LoadFailures {
 
 const LOAD_FAILED_CODE: &str = "plugin.load_failed";
 
-fn load_failure_steps(software: &str) -> contract::ManualSteps {
-    contract::ManualSteps::new(format!(
+fn load_failure_steps(software: &str, sideloaded: bool) -> contract::ManualSteps {
+    let steps = contract::ManualSteps::new(format!(
         "{software} is installed but this orca could not load it"
-    ))
-    .step(
-        "Reinstall the plugin",
-        format!("Fetch a release of {software} built for this orca."),
-    )
-    .command(format!("orca plugin update {software}"))
-    .step(
-        "Restart orca",
-        "The plugin install dir is loaded when the daemon starts.",
-    )
-    .step(
-        "Confirm it loaded",
-        format!("plugin.detail reports {software} as loaded."),
-    )
-    .command(format!("orca plugin detail {software}"))
-    .unblocks(format!("{software}'s tools on this system"))
+    ));
+    let steps = if sideloaded {
+        steps
+            .step(
+                "Rebuild the plugin",
+                format!("{software} has no catalog release source; rebuild it against this orca."),
+            )
+            .step(
+                "Re-sideload the plugin",
+                format!("Install the rebuilt {software} binary over the current one."),
+            )
+            .command(format!(
+                "orca plugin create --action install --file <path> --name {software} --replace"
+            ))
+    } else {
+        steps
+            .step(
+                "Reinstall the plugin",
+                format!("Fetch a release of {software} built for this orca."),
+            )
+            .command(format!("orca plugin update {software}"))
+    };
+    steps
+        .step(
+            "Restart orca",
+            "The plugin install dir is loaded when the daemon starts.",
+        )
+        .step(
+            "Confirm it loaded",
+            format!("plugin.detail reports {software} as loaded."),
+        )
+        .command(format!("orca plugin detail {software}"))
+        .unblocks(format!("{software}'s tools on this system"))
 }
 
 fn load_remedy(
@@ -628,10 +654,10 @@ fn load_remedy(
             args: contract::JsonAny(serde_json::json!({ "name": software })),
         })
     };
-    remedy.action(load_failure_steps(software))
+    remedy.action(load_failure_steps(software, sideloaded))
 }
 
-fn note_load_failure(path: &Path, software: &str, e: &anyhow::Error) {
+fn note_load_failure(path: &Path, software: &str, sideloaded: bool, e: &anyhow::Error) {
     let error = PluginLoadError::of(e);
     tracing::warn!(
         path = %path.display(),
@@ -639,21 +665,45 @@ fn note_load_failure(path: &Path, software: &str, e: &anyhow::Error) {
         error = %error.message,
         "skipping failed subprocess plugin on startup"
     );
-    raise_load_failure(software, &error);
+    raise_load_failure(software, sideloaded, &error);
     record_load_failure(software, error);
 }
 
-fn raise_load_failure(software: &str, error: &PluginLoadError) {
+fn raise_load_failure(software: &str, sideloaded: bool, error: &PluginLoadError) {
     raise_plugin_finding(
         software,
         LOAD_FAILED_CODE,
         &format!("{software}: installed, failed to load: {error}"),
-        &load_failure_steps(software),
+        &load_failure_steps(software, sideloaded),
     );
 }
 
+fn plugin_finding_key(software: &str, code: &str) -> String {
+    format!("{code}:{software}")
+}
+
+fn resolve_plugin_finding(software: &str, code: &str) {
+    let dedup_key = plugin_finding_key(software, code);
+    let resolved = db::open_default().and_then(|conn| {
+        let Some(item) = db::action_items::find(&conn, &dedup_key, contract::ActionState::Pending)?
+        else {
+            return Ok(false);
+        };
+        db::action_items::transition(
+            &conn,
+            &item.id,
+            contract::ActionState::Pending,
+            contract::ActionState::Completed,
+            Some("plugin loaded"),
+        )
+    });
+    if let Err(e) = resolved {
+        tracing::warn!(plugin = software, code, error = %format!("{e:#}"), "could not resolve plugin action item");
+    }
+}
+
 fn raise_plugin_finding(software: &str, code: &str, detail: &str, steps: &contract::ManualSteps) {
-    let dedup_key = format!("{code}:{software}");
+    let dedup_key = plugin_finding_key(software, code);
     let raised = db::open_default().and_then(|conn| {
         db::action_items::raise(
             &conn,
@@ -1310,6 +1360,7 @@ async fn plugin_install(args: PluginInstallArgs, ctx: &ToolCtx) -> Result<Plugin
         let report = plugin_loader::spawn_plugin_for_install(src, name, &ctx.config.env)
             .map_err(|e| handshake_failure(&format!("refusing to install {file}"), &e))?;
         apply_plugin_schema(&report);
+        forget_load_failure(&report.software);
 
         let dest = persist_sideload(&dir, src, &report.software)?;
         make_executable(&dest)
@@ -1645,6 +1696,8 @@ async fn activate_candidate(
         tracing::warn!(path = %prev.display(), error = %rm, "could not remove superseded plugin artifact");
     }
     apply_plugin_schema(&report);
+    forget_load_failure(software);
+    resolve_plugin_finding(software, install_guard::REINSTALL_LOOP_CODE);
     tracing::info!(
         plugin = %report.software,
         version = %report.semver,
@@ -2671,7 +2724,7 @@ mod tests {
         let software = "load-failure-probe";
         let e = plugin_loader::HandshakeReason::CrashedOnStart
             .tag(&anyhow::anyhow!("plugin closed the socket before Hello"));
-        note_load_failure(&tmp.path().join(software), software, &e);
+        note_load_failure(&tmp.path().join(software), software, false, &e);
 
         let failures = load_failures_snapshot();
         let error = failures.get(software).cloned().expect("failure recorded");
@@ -2701,7 +2754,56 @@ mod tests {
             "{items:?}"
         );
         forget_load_failure(software);
+        let pending = db::action_items::find(
+            &conn,
+            &plugin_finding_key(software, LOAD_FAILED_CODE),
+            contract::ActionState::Pending,
+        )
+        .unwrap();
+        assert!(pending.is_none(), "{pending:?}");
         db::set_thread_db_path(None);
+    }
+
+    #[test]
+    fn a_trust_finding_resolves_once_trust_succeeds() {
+        let tmp = tempfile::tempdir().unwrap();
+        db::set_thread_db_path(Some(&tmp.path().join("orca.db").to_string_lossy()));
+        let software = "trust-probe";
+        raise_plugin_finding(
+            software,
+            install_guard::TRUST_FAILED_CODE,
+            "not trusted",
+            &install_guard::trust_failure_steps(software),
+        );
+        let key = plugin_finding_key(software, install_guard::TRUST_FAILED_CODE);
+        let conn = db::open_default().unwrap();
+        assert!(
+            db::action_items::find(&conn, &key, contract::ActionState::Pending)
+                .unwrap()
+                .is_some()
+        );
+        resolve_plugin_finding(software, install_guard::TRUST_FAILED_CODE);
+        assert!(
+            db::action_items::find(&conn, &key, contract::ActionState::Pending)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            db::action_items::find(&conn, &key, contract::ActionState::Completed)
+                .unwrap()
+                .is_some()
+        );
+        db::set_thread_db_path(None);
+    }
+
+    #[test]
+    fn sideloaded_load_failure_steps_never_suggest_update() {
+        let commands = |sideloaded| {
+            serde_json::to_string(&load_failure_steps("thirdparty", sideloaded)).unwrap()
+        };
+        assert!(!commands(true).contains("orca plugin update"));
+        assert!(commands(true).contains("--replace"));
+        assert!(commands(false).contains("orca plugin update thirdparty"));
     }
 
     #[test]
