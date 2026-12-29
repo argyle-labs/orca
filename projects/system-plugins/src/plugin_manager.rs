@@ -8,6 +8,12 @@ use contract::config::{Config, OrcaEnv};
 use plugin_toolkit::prelude::{Context, Result, ToolCtx, bail, orca_tool};
 use plugin_toolkit::serde_json;
 
+static INSTALLED_PLUGINS_CHANGED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+pub async fn installed_plugins_changed() {
+    INSTALLED_PLUGINS_CHANGED.notified().await;
+}
+
 #[derive::orca_struct]
 pub struct CatalogEntry {
     pub name: String,
@@ -1585,6 +1591,7 @@ async fn plugin_install(args: PluginInstallArgs, ctx: &ToolCtx) -> Result<Plugin
             "sideloaded plugin (handshake passed, registered live)"
         );
         rescan_installed_off_thread(dir).await;
+        INSTALLED_PLUGINS_CHANGED.notify_one();
 
         Ok(PluginInstallOutput {
             software: report.software,
@@ -1649,13 +1656,20 @@ pub async fn install_from_catalog(
     let origin = InstallOrigin::of(ctx);
     tracing::info!(plugin = %request.name, version = ?request.version, %origin, "plugin install requested");
     let installed = install_catalog_artifact(request, &origin, ctx).await;
-    match &installed {
-        Ok(_) => rescan_installed_off_thread(install_dir_in(&ctx.config.app_dir)).await,
+    if installed.is_ok() {
+        rescan_installed_off_thread(install_dir_in(&ctx.config.app_dir)).await;
+    }
+    announce_install(&installed, request.name, &origin);
+    installed
+}
+
+fn announce_install(installed: &Result<PluginInstallOutput>, name: &str, origin: &InstallOrigin) {
+    match installed {
+        Ok(_) => INSTALLED_PLUGINS_CHANGED.notify_one(),
         Err(e) => {
-            tracing::warn!(plugin = %request.name, %origin, error = %format!("{e:#}"), "plugin install failed");
+            tracing::warn!(plugin = %name, %origin, error = %format!("{e:#}"), "plugin install failed");
         }
     }
-    installed
 }
 
 fn reserve_reinstall(
@@ -2441,6 +2455,7 @@ fn plugin_uninstall(args: PluginUninstallArgs, ctx: &ToolCtx) -> Result<PluginUn
 
     rescan_installed(&install_dir_in(&ctx.config.app_dir));
     tracing::info!(plugin = %software, removed_from_disk, unloaded, ?revoked_grants, ?dropped_tables, "uninstalled plugin");
+    INSTALLED_PLUGINS_CHANGED.notify_one();
 
     Ok(PluginUninstallOutput {
         software: software.to_owned(),
@@ -3433,6 +3448,51 @@ mod tests {
         assert!(out.removed_from_disk);
         assert!(!out.unloaded);
         assert!(!path.exists(), "artifact should be deleted from disk");
+        assert_wakes_the_update_checker().await;
+    }
+
+    async fn assert_wakes_the_update_checker() {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            installed_plugins_changed(),
+        )
+        .await
+        .expect("the update checker should be woken");
+    }
+
+    #[tokio::test]
+    async fn a_successful_catalog_install_wakes_the_update_checker() {
+        let installed = Ok(PluginInstallOutput {
+            software: "baseline".to_owned(),
+            version: "0.1.0".to_owned(),
+            tools: Vec::new(),
+            installed_path: String::new(),
+            loaded_live: true,
+            signed: true,
+        });
+        announce_install(
+            &installed,
+            "baseline",
+            &InstallOrigin::Scheduler("system.maintenance.baseline_plugin"),
+        );
+        assert_wakes_the_update_checker().await;
+    }
+
+    #[tokio::test]
+    async fn a_failed_catalog_install_does_not_wake_the_update_checker() {
+        announce_install(
+            &Err(anyhow::anyhow!("fetch failed")),
+            "baseline",
+            &InstallOrigin::Scheduler("system.maintenance.baseline_plugin"),
+        );
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(50),
+                installed_plugins_changed(),
+            )
+            .await
+            .is_err()
+        );
     }
 
     #[tokio::test]
