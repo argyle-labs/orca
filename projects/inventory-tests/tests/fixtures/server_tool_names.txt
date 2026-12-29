@@ -191,6 +191,7 @@ secrets.inject
 secrets.item
 secrets.list
 secrets.put
+secrets.ref_scope.detail
 secrets.restore
 secrets.upsert
 security.findings.detail

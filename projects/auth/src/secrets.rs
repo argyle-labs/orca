@@ -187,6 +187,20 @@ pub struct SecretBackendListReport {
     pub backends: Vec<SecretBackendEntry>,
 }
 
+#[derive::orca_struct(args, no_clone, no_default)]
+pub struct SecretRefScopeArgs {
+    #[arg(long)]
+    pub backend: String,
+    #[arg(long)]
+    pub ref_path: String,
+}
+
+#[derive::orca_struct(no_clone)]
+pub struct SecretRefScopeReport {
+    pub backend: String,
+    pub scope: Vec<String>,
+}
+
 #[derive::orca_struct(args, verbatim, no_clone, no_default)]
 pub struct SecretDeleteArgs {
     pub name: String,
@@ -466,11 +480,13 @@ pub(crate) async fn write_secret(
             bail!("`value` is required for backend=inline");
         }
     } else if let Some(ref_path) = &args.ref_path {
-        ensure_ref_in_orca_vault(&args.backend, ref_path)?;
         registry.ensure_registered(&args.backend).await?;
+        registry
+            .ensure_ref_in_scope(&args.backend, ref_path)
+            .await?;
     } else {
         bail!(
-            "`ref_path` is required for backend={} (e.g. 'op://orca/Item/field')",
+            "`ref_path` is required for backend={} (e.g. '<scheme>://...')",
             args.backend
         );
     }
@@ -519,22 +535,6 @@ async fn secret_upsert(
     write_secret(args, BackendRegistry::for_this_process(&daemon)).await
 }
 
-const ONEPASSWORD_BACKEND: &str = "onepassword";
-const ORCA_VAULT_REF_PREFIX: &str = "op://orca/";
-
-fn ensure_ref_in_orca_vault(backend: &str, ref_path: &str) -> anyhow::Result<()> {
-    let in_orca_vault = ref_path
-        .strip_prefix(ORCA_VAULT_REF_PREFIX)
-        .is_some_and(|item_and_field| !item_and_field.is_empty());
-    if backend == ONEPASSWORD_BACKEND && !in_orca_vault {
-        return Err(contract::OrcaError::invalid(format!(
-            "1Password refs must live in the `orca` vault ({ORCA_VAULT_REF_PREFIX}<item>/<field>); got '{ref_path}'"
-        ))
-        .into());
-    }
-    Ok(())
-}
-
 #[derive(Clone, Copy)]
 pub(crate) enum BackendRegistry<'a> {
     ThisProcess,
@@ -559,20 +559,49 @@ impl<'a> BackendRegistry<'a> {
         if in_process.is_ok() {
             return in_process;
         }
-        let client = tool_registry::cli::daemon_client()
-            .ok_or_else(|| anyhow!("no daemon client installed to list secrets backends"))?;
-        let listed = client
-            .post_tool(
-                daemon,
-                <SecretBackendList as contract::OrcaToolDef>::NAME,
-                serde_json::to_value(SecretBackendListArgs {})?,
-                None,
-            )
-            .await?;
-        let report: SecretBackendListReport = serde_json::from_value(listed)
-            .map_err(|e| anyhow!("decode daemon secrets backends: {e}"))?;
+        let report = post_daemon::<SecretBackendList, _, SecretBackendListReport>(
+            daemon,
+            SecretBackendListArgs {},
+        )
+        .await?;
         ensure_listed(backend, &report)
     }
+
+    async fn ensure_ref_in_scope(self, backend: &str, ref_path: &str) -> anyhow::Result<()> {
+        let in_process = secrets::ensure_backend_registered(backend).is_ok();
+        match self {
+            Self::LocalDaemon(daemon) if !in_process => {
+                let args = SecretRefScopeArgs {
+                    backend: backend.to_owned(),
+                    ref_path: ref_path.to_owned(),
+                };
+                post_daemon::<SecretRefScopeDetail, _, SecretRefScopeReport>(daemon, args)
+                    .await
+                    .map(drop)
+            }
+            Self::ThisProcess | Self::LocalDaemon(_) => {
+                contract::secrets_backend::ref_scope(backend, ref_path)
+                    .await
+                    .map(drop)
+            }
+        }
+    }
+}
+
+async fn post_daemon<T, A, R>(
+    daemon: &tool_registry::cli::DaemonEndpoint,
+    args: A,
+) -> anyhow::Result<R>
+where
+    T: contract::OrcaToolDef,
+    A: serde::Serialize + Send,
+    R: serde::de::DeserializeOwned,
+{
+    let args = serde_json::to_value(args)?;
+    let client = tool_registry::cli::daemon_client()
+        .ok_or_else(|| anyhow!("no daemon client installed to reach '{}'", T::NAME))?;
+    let reply = client.post_tool(daemon, T::NAME, args, None).await?;
+    serde_json::from_value(reply).map_err(|e| anyhow!("decode daemon '{}' reply: {e}", T::NAME))
 }
 
 fn ensure_listed(backend: &str, report: &SecretBackendListReport) -> anyhow::Result<()> {
@@ -659,6 +688,25 @@ async fn secret_backend_list(
         });
     }
     Ok(SecretBackendListReport { backends })
+}
+
+#[orca_tool(
+    id = "b82f9990-7778-7bdd-9919-1d34252f59ca",
+    domain = "secrets.ref_scope",
+    verb = "detail",
+    role = "super-admin",
+    local_only = true,
+    description = "Ask the backend that owns `backend` whether `ref_path` is a reference it accepts, and return the scope it places it in. Fails when the backend refuses the reference."
+)]
+async fn secret_ref_scope_detail(
+    args: SecretRefScopeArgs,
+    _ctx: &contract::ToolCtx,
+) -> anyhow::Result<SecretRefScopeReport> {
+    let scope = contract::secrets_backend::ref_scope(&args.backend, &args.ref_path).await?;
+    Ok(SecretRefScopeReport {
+        backend: args.backend,
+        scope,
+    })
 }
 
 trait StdinValue {
@@ -1006,40 +1054,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn onepassword_refs_outside_the_orca_vault_are_refused() {
-        let args = SecretWriteArgs {
-            name: "lidarr.lidarr.api_key".into(),
-            backend: "onepassword".into(),
-            value: None,
-            value_stdin: false,
-            ref_path: Some("op://Homelab/jomfhaddllyuwp2yiibfsn4eba/api key".into()),
-            description: None,
-        };
-        let Err(err) = write_secret(args, BackendRegistry::ThisProcess).await else {
-            panic!("a ref outside the orca vault must be refused");
-        };
-        assert!(err.to_string().contains("`orca` vault"), "{err}");
-        assert!(ensure_ref_in_orca_vault("onepassword", "op://orca/lidarr/api key").is_ok());
-    }
-
-    #[test]
-    fn onepassword_refs_must_name_the_orca_vault_exactly() {
-        for near_miss in [
-            "op://orca-evil/x/y",
-            "op://ORCA/x/y",
-            "op://orca",
-            "op://orca/",
-            " op://orca/x/y",
-        ] {
-            assert!(
-                ensure_ref_in_orca_vault("onepassword", near_miss).is_err(),
-                "{near_miss}"
-            );
-        }
-        assert!(ensure_ref_in_orca_vault("vault", "kv/orca").is_ok());
-    }
-
     #[test]
     fn a_backend_the_daemon_lists_is_accepted() {
         let report = SecretBackendListReport {
@@ -1051,6 +1065,43 @@ mod tests {
         assert!(ensure_listed("onepassword", &report).is_ok());
         let err = ensure_listed("bitwarden", &report).unwrap_err().to_string();
         assert!(err.contains("registered: onepassword"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_ref_outside_the_backend_scope_is_refused_by_the_backend() {
+        struct Scoped;
+        #[async_trait::async_trait]
+        impl contract::secrets_backend::SecretsBackend for Scoped {
+            fn name(&self) -> &'static str {
+                "scope-test-backend"
+            }
+            async fn resolve(&self, _ref_path: &str) -> anyhow::Result<String> {
+                anyhow::bail!("unused")
+            }
+            async fn ref_scope(&self, ref_path: &str) -> anyhow::Result<Vec<String>> {
+                ref_path
+                    .strip_prefix("sc://allowed/")
+                    .map(|rest| vec!["allowed".to_owned(), rest.to_owned()])
+                    .ok_or_else(|| anyhow!("refs must live under sc://allowed/"))
+            }
+        }
+        contract::secrets_backend::register_provider(std::sync::Arc::new(Scoped)).unwrap();
+        let args = SecretWriteArgs {
+            name: "lidarr.lidarr.api_key".into(),
+            backend: "scope-test-backend".into(),
+            value: None,
+            value_stdin: false,
+            ref_path: Some("sc://elsewhere/item".into()),
+            description: None,
+        };
+        let result = write_secret(args, BackendRegistry::ThisProcess).await;
+        assert!(contract::secrets_backend::deregister_provider(
+            "scope-test-backend"
+        ));
+        let Err(err) = result else {
+            panic!("a ref the backend refuses must not be stored");
+        };
+        assert!(err.to_string().contains("sc://allowed/"), "{err}");
     }
 
     #[tokio::test]
@@ -1080,6 +1131,9 @@ mod tests {
             }
             async fn resolve(&self, _ref_path: &str) -> anyhow::Result<String> {
                 anyhow::bail!("unused")
+            }
+            async fn ref_scope(&self, ref_path: &str) -> anyhow::Result<Vec<String>> {
+                Ok(vec![ref_path.to_owned()])
             }
         }
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1129,6 +1183,9 @@ mod tests {
         }
         async fn resolve(&self, _ref_path: &str) -> anyhow::Result<String> {
             Ok(String::new())
+        }
+        async fn ref_scope(&self, ref_path: &str) -> anyhow::Result<Vec<String>> {
+            Ok(vec![ref_path.to_owned()])
         }
         async fn capabilities(&self) -> contract::secrets_backend::BackendCapabilities {
             self.caps.clone()
