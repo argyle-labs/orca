@@ -74,18 +74,35 @@ pub fn record(system_id: &str, tools: Vec<PeerPluginTool>) {
     if !utils::id::is_uuidv7(system_id) {
         return;
     }
-    if tools.is_empty() {
-        write().remove(system_id);
+    let mut cache = write();
+    let changed = if tools.is_empty() {
+        cache.remove(system_id).is_some()
+    } else if cache.get(system_id) == Some(&tools) {
+        false
     } else {
-        write().insert(system_id.to_owned(), tools);
+        cache.insert(system_id.to_owned(), tools);
+        true
+    };
+    drop(cache);
+    if changed {
+        contract::catalog_generation::bump();
     }
 }
 
 pub fn forget(system_id: &str) {
-    write().remove(system_id);
+    if write().remove(system_id).is_some() {
+        contract::catalog_generation::bump();
+    }
 }
 pub fn retain<S: std::hash::BuildHasher>(active: &std::collections::HashSet<String, S>) {
-    write().retain(|id, _| active.contains(id));
+    let mut cache = write();
+    let before = cache.len();
+    cache.retain(|id, _| active.contains(id));
+    let changed = cache.len() != before;
+    drop(cache);
+    if changed {
+        contract::catalog_generation::bump();
+    }
 }
 #[must_use]
 pub fn peer_tools() -> Vec<PeerTool> {

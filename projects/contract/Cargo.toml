@@ -27,6 +27,8 @@ tracing = { workspace = true }
 
 anyhow = { workspace = true }
 async-trait = { workspace = true }
+arc-swap = { workspace = true }
+getrandom = { workspace = true }
 include_dir = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync", "time"], optional = true }
 
