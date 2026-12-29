@@ -1139,9 +1139,9 @@ async fn plugin_create(args: PluginCreateArgs, ctx: &ToolCtx) -> Result<PluginCr
                 replace: args.replace,
                 unsigned: args.unsigned,
             };
-            let installed = plugin_install(install, ctx).await?;
-            INSTALLED_PLUGINS_CHANGED.notify_one();
-            Ok(PluginCreateOutput::Install(installed))
+            Ok(PluginCreateOutput::Install(
+                plugin_install(install, ctx).await?,
+            ))
         }
         PluginCreateAction::Invoke => {
             let tool = args
@@ -1334,6 +1334,7 @@ async fn plugin_install(args: PluginInstallArgs, ctx: &ToolCtx) -> Result<Plugin
             path = %dest.display(),
             "sideloaded plugin (handshake passed, registered live)"
         );
+        INSTALLED_PLUGINS_CHANGED.notify_one();
 
         Ok(PluginInstallOutput {
             software: report.software,
@@ -1391,15 +1392,6 @@ pub struct CatalogInstall<'a> {
     pub pinned: &'a [system::update::AssetDigest],
 }
 
-async fn install_and_announce(
-    request: CatalogInstall<'_>,
-    ctx: &ToolCtx,
-) -> Result<PluginInstallOutput> {
-    let installed = install_from_catalog(request, ctx).await?;
-    INSTALLED_PLUGINS_CHANGED.notify_one();
-    Ok(installed)
-}
-
 pub async fn install_from_catalog(
     request: CatalogInstall<'_>,
     ctx: &ToolCtx,
@@ -1407,10 +1399,17 @@ pub async fn install_from_catalog(
     let origin = InstallOrigin::of(ctx);
     tracing::info!(plugin = %request.name, version = ?request.version, %origin, "plugin install requested");
     let installed = install_catalog_artifact(request, &origin, ctx).await;
-    if let Err(e) = &installed {
-        tracing::warn!(plugin = %request.name, %origin, error = %format!("{e:#}"), "plugin install failed");
-    }
+    announce_install(&installed, request.name, &origin);
     installed
+}
+
+fn announce_install(installed: &Result<PluginInstallOutput>, name: &str, origin: &InstallOrigin) {
+    match installed {
+        Ok(_) => INSTALLED_PLUGINS_CHANGED.notify_one(),
+        Err(e) => {
+            tracing::warn!(plugin = %name, %origin, error = %format!("{e:#}"), "plugin install failed");
+        }
+    }
 }
 
 fn reserve_reinstall(
@@ -1907,7 +1906,7 @@ async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUp
         });
     }
 
-    let installed = install_and_announce(
+    let installed = install_from_catalog(
         CatalogInstall {
             name: &entry.name,
             version: args.version.as_deref(),
@@ -2195,6 +2194,7 @@ fn plugin_uninstall(args: PluginUninstallArgs, ctx: &ToolCtx) -> Result<PluginUn
     };
 
     tracing::info!(plugin = %software, removed_from_disk, unloaded, ?revoked_grants, ?dropped_tables, "uninstalled plugin");
+    INSTALLED_PLUGINS_CHANGED.notify_one();
 
     Ok(PluginUninstallOutput {
         software: software.to_owned(),
@@ -3169,6 +3169,51 @@ mod tests {
         assert!(out.removed_from_disk);
         assert!(!out.unloaded);
         assert!(!path.exists(), "artifact should be deleted from disk");
+        assert_wakes_the_update_checker().await;
+    }
+
+    async fn assert_wakes_the_update_checker() {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            installed_plugins_changed(),
+        )
+        .await
+        .expect("the update checker should be woken");
+    }
+
+    #[tokio::test]
+    async fn a_successful_catalog_install_wakes_the_update_checker() {
+        let installed = Ok(PluginInstallOutput {
+            software: "baseline".to_owned(),
+            version: "0.1.0".to_owned(),
+            tools: Vec::new(),
+            installed_path: String::new(),
+            loaded_live: true,
+            signed: true,
+        });
+        announce_install(
+            &installed,
+            "baseline",
+            &InstallOrigin::Scheduler("system.maintenance.baseline_plugin"),
+        );
+        assert_wakes_the_update_checker().await;
+    }
+
+    #[tokio::test]
+    async fn a_failed_catalog_install_does_not_wake_the_update_checker() {
+        announce_install(
+            &Err(anyhow::anyhow!("fetch failed")),
+            "baseline",
+            &InstallOrigin::Scheduler("system.maintenance.baseline_plugin"),
+        );
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(50),
+                installed_plugins_changed(),
+            )
+            .await
+            .is_err()
+        );
     }
 
     #[tokio::test]

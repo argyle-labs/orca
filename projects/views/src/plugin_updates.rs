@@ -12,6 +12,8 @@ use crate::updates::{InstalledVersion, PluginUpdate};
 
 const CHECK_EVERY: Duration = Duration::from_hours(6);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
+const FIRST_RETRY: Duration = Duration::from_secs(30);
+const MAX_RETRY: Duration = Duration::from_mins(30);
 const CONCURRENT_CHECKS: usize = 4;
 const MAX_CHECKED_PLUGINS: usize = 256;
 
@@ -36,7 +38,7 @@ pub(crate) struct InstalledPlugin {
 }
 
 pub(crate) trait PluginReleaseCheck: Sync {
-    fn installed(&self) -> impl Future<Output = Vec<InstalledPlugin>> + Send;
+    fn installed(&self) -> impl Future<Output = anyhow::Result<Vec<InstalledPlugin>>> + Send;
     fn check(&self, name: &str) -> impl Future<Output = anyhow::Result<PluginUpdateOutput>> + Send;
 }
 
@@ -57,21 +59,16 @@ const fn update_check(name: &str) -> PluginDryRun<'_> {
 }
 
 impl PluginReleaseCheck for ToolPluginReleaseCheck {
-    async fn installed(&self) -> Vec<InstalledPlugin> {
-        match crate::overviews::plugin_rows(&self.0).await {
-            Ok(rows) => rows
-                .into_iter()
-                .filter(|r| r.installed_version.is_some())
-                .map(|r| InstalledPlugin {
-                    repo_url: r.catalog.map(|c| c.repo_url),
-                    name: r.name,
-                })
-                .collect(),
-            Err(e) => {
-                tracing::debug!("plugin update check skipped: {e:#}");
-                Vec::new()
-            }
-        }
+    async fn installed(&self) -> anyhow::Result<Vec<InstalledPlugin>> {
+        Ok(crate::overviews::plugin_rows(&self.0)
+            .await?
+            .into_iter()
+            .filter(|r| r.installed_version.is_some())
+            .map(|r| InstalledPlugin {
+                repo_url: r.catalog.map(|c| c.repo_url),
+                name: r.name,
+            })
+            .collect())
     }
 
     async fn check(&self, name: &str) -> anyhow::Result<PluginUpdateOutput> {
@@ -98,46 +95,87 @@ fn pending(plugin: InstalledPlugin, checked: PluginUpdateOutput) -> Option<Plugi
     })
 }
 
-async fn check_all<S: PluginReleaseCheck>(source: &S) -> Vec<PluginUpdate> {
-    let plugins = source.installed().await;
-    let mut updates: Vec<PluginUpdate> =
-        futures::stream::iter(plugins.into_iter().take(MAX_CHECKED_PLUGINS))
-            .map(|plugin| async move {
-                let checked = tokio::time::timeout(CHECK_TIMEOUT, source.check(&plugin.name)).await;
-                match checked {
-                    Ok(Ok(output)) => pending(plugin, output),
-                    Ok(Err(e)) => {
-                        tracing::debug!(plugin = %plugin.name, "update check skipped: {e:#}");
-                        None
-                    }
-                    Err(_) => {
-                        tracing::debug!(plugin = %plugin.name, "update check timed out");
-                        None
-                    }
+async fn installed_within<S: PluginReleaseCheck>(source: &S) -> Option<Vec<InstalledPlugin>> {
+    let mut plugins = match tokio::time::timeout(CHECK_TIMEOUT, source.installed()).await {
+        Ok(Ok(plugins)) => plugins,
+        Ok(Err(e)) => {
+            tracing::debug!("plugin update check skipped: {e:#}");
+            return None;
+        }
+        Err(_) => {
+            tracing::debug!("listing installed plugins timed out");
+            return None;
+        }
+    };
+    if plugins.len() > MAX_CHECKED_PLUGINS {
+        tracing::debug!(
+            installed = plugins.len(),
+            checked = MAX_CHECKED_PLUGINS,
+            "plugin update check truncated"
+        );
+        plugins.truncate(MAX_CHECKED_PLUGINS);
+    }
+    Some(plugins)
+}
+
+fn previous_entry(previous: &[PluginUpdate], name: &str) -> Option<PluginUpdate> {
+    previous.iter().find(|u| u.name == name).cloned()
+}
+
+async fn check_all<S: PluginReleaseCheck>(
+    source: &S,
+    previous: &[PluginUpdate],
+) -> Vec<PluginUpdate> {
+    let Some(plugins) = installed_within(source).await else {
+        return previous.to_vec();
+    };
+    let mut updates: Vec<PluginUpdate> = futures::stream::iter(plugins)
+        .map(|plugin| async move {
+            let checked = tokio::time::timeout(CHECK_TIMEOUT, source.check(&plugin.name)).await;
+            match checked {
+                Ok(Ok(output)) => pending(plugin, output),
+                Ok(Err(e)) => {
+                    tracing::debug!(plugin = %plugin.name, "update check skipped: {e:#}");
+                    previous_entry(previous, &plugin.name)
                 }
-            })
-            .buffer_unordered(CONCURRENT_CHECKS)
-            .filter_map(std::future::ready)
-            .collect()
-            .await;
+                Err(_) => {
+                    tracing::debug!(plugin = %plugin.name, "update check timed out");
+                    previous_entry(previous, &plugin.name)
+                }
+            }
+        })
+        .buffer_unordered(CONCURRENT_CHECKS)
+        .filter_map(std::future::ready)
+        .collect()
+        .await;
     updates.sort_by(|a, b| a.name.cmp(&b.name));
     updates
 }
 
 async fn refresh<S: PluginReleaseCheck>(source: &S) {
-    store(check_all(source).await);
+    store(check_all(source, &cached()).await);
 }
 
 #[must_use]
 pub fn spawn_checker(make_ctx: QuickCtxFactory) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        let mut retry = FIRST_RETRY;
         loop {
-            match make_ctx() {
-                Ok(ctx) => refresh(&ToolPluginReleaseCheck(ctx)).await,
-                Err(e) => tracing::warn!("plugin update check failed: {e:#}"),
-            }
+            let wait = match make_ctx() {
+                Ok(ctx) => {
+                    refresh(&ToolPluginReleaseCheck(ctx)).await;
+                    retry = FIRST_RETRY;
+                    CHECK_EVERY
+                }
+                Err(e) => {
+                    tracing::warn!("plugin update check failed, retrying in {retry:?}: {e:#}");
+                    let wait = retry;
+                    retry = (retry * 2).min(MAX_RETRY);
+                    wait
+                }
+            };
             tokio::select! {
-                () = tokio::time::sleep(CHECK_EVERY) => {}
+                () = tokio::time::sleep(wait) => {}
                 () = installed_plugins_changed() => {}
             }
         }
@@ -153,22 +191,22 @@ mod tests {
     #[derive(Default)]
     struct CountingSource {
         plugins: Vec<(&'static str, &'static str)>,
+        failing: Vec<&'static str>,
         calls: AtomicUsize,
         in_flight: AtomicUsize,
         peak: AtomicUsize,
     }
 
     impl PluginReleaseCheck for CountingSource {
-        fn installed(&self) -> impl Future<Output = Vec<InstalledPlugin>> + Send {
-            std::future::ready(
-                self.plugins
-                    .iter()
-                    .map(|(name, _)| InstalledPlugin {
-                        name: (*name).to_owned(),
-                        repo_url: None,
-                    })
-                    .collect(),
-            )
+        fn installed(&self) -> impl Future<Output = anyhow::Result<Vec<InstalledPlugin>>> + Send {
+            std::future::ready(Ok(self
+                .plugins
+                .iter()
+                .map(|(name, _)| InstalledPlugin {
+                    name: (*name).to_owned(),
+                    repo_url: None,
+                })
+                .collect()))
         }
 
         async fn check(&self, name: &str) -> anyhow::Result<PluginUpdateOutput> {
@@ -177,6 +215,9 @@ mod tests {
             self.peak.fetch_max(now, Ordering::SeqCst);
             tokio::time::sleep(Duration::from_millis(5)).await;
             self.in_flight.fetch_sub(1, Ordering::SeqCst);
+            if self.failing.contains(&name) {
+                anyhow::bail!("release lookup failed");
+            }
             let installed = self
                 .plugins
                 .iter()
@@ -239,7 +280,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_version_zero_plugin_is_an_unversioned_build() {
-        let updates = check_all(&source(vec![("dev", "0")])).await;
+        let updates = check_all(&source(vec![("dev", "0")]), &[]).await;
         assert_eq!(updates.len(), 1);
         assert_eq!(updates[0].installed, InstalledVersion::Unversioned);
     }
@@ -248,7 +289,53 @@ mod tests {
     async fn checks_run_at_most_four_at_a_time() {
         let names = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"];
         let src = source(names.iter().map(|n| (*n, "0.1.0")).collect());
-        assert_eq!(check_all(&src).await.len(), names.len());
+        assert_eq!(check_all(&src, &[]).await.len(), names.len());
         assert_eq!(src.peak.load(Ordering::SeqCst), CONCURRENT_CHECKS);
+    }
+
+    fn plex_update() -> PluginUpdate {
+        PluginUpdate {
+            name: "plex".into(),
+            installed: InstalledVersion::Release("0.1.0".into()),
+            target: "0.2.0".into(),
+            repo_url: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_check_keeps_the_previous_entry_and_uninstalled_plugins_drop() {
+        let previous = vec![
+            plex_update(),
+            PluginUpdate {
+                name: "gone".into(),
+                ..plex_update()
+            },
+        ];
+        let src = CountingSource {
+            failing: vec!["plex"],
+            ..source(vec![("plex", "0.2.0")])
+        };
+        assert_eq!(check_all(&src, &previous).await, vec![plex_update()]);
+    }
+
+    struct HangingSource;
+
+    impl PluginReleaseCheck for HangingSource {
+        fn installed(&self) -> impl Future<Output = anyhow::Result<Vec<InstalledPlugin>>> + Send {
+            std::future::pending()
+        }
+
+        fn check(
+            &self,
+            _: &str,
+        ) -> impl Future<Output = anyhow::Result<PluginUpdateOutput>> + Send {
+            std::future::pending()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hanging_installed_listing_times_out_and_keeps_the_cache() {
+        let previous = vec![plex_update()];
+        assert_eq!(check_all(&HangingSource, &previous).await, previous);
     }
 }

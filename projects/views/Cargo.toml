@@ -49,6 +49,7 @@ storage = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 tool-registry = { workspace = true, features = ["testing"] }
 
 [package.metadata.cargo-machete]
