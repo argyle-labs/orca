@@ -164,7 +164,7 @@ static REGISTRATIONS: LazyLock<crate::swr::Swr<RegistrationSnapshot>> =
 struct ProviderMemory {
     last_known: Option<Vec<ServiceRegistration>>,
     lag: Option<ProviderLag>,
-    in_flight: Arc<std::sync::atomic::AtomicBool>,
+    in_flight: Arc<utils::single_flight::SingleFlight>,
 }
 
 #[cfg(feature = "in-process")]
@@ -179,7 +179,7 @@ enum Answer {
 }
 
 #[cfg(feature = "in-process")]
-fn in_flight_flag(provider: &str) -> Arc<std::sync::atomic::AtomicBool> {
+fn in_flight_flag(provider: &str) -> Arc<utils::single_flight::SingleFlight> {
     let mut memory = MEMORY.lock().unwrap_or_else(PoisonError::into_inner);
     Arc::clone(&memory.entry(provider.to_owned()).or_default().in_flight)
 }
@@ -189,25 +189,17 @@ async fn ask(
     backend: Arc<dyn ServiceIdentityProvider>,
     deadline: std::time::Duration,
 ) -> (String, Answer) {
-    use std::sync::atomic::Ordering;
     let name = backend.name().to_owned();
-    let in_flight = in_flight_flag(&name);
-    if in_flight
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        return (name, Answer::TimedOut);
-    }
+    let flight = in_flight_flag(&name);
     let call = tokio::spawn(async move {
-        let listed = backend.list_registrations().await;
-        in_flight.store(false, Ordering::Release);
-        listed
+        let _held = flight.try_enter()?;
+        Some(backend.list_registrations().await)
     });
     let answer = match tokio::time::timeout(deadline, call).await {
-        Ok(Ok(Ok(v))) => Answer::Listed(v),
-        Ok(Ok(Err(e))) => Answer::Failed(e),
+        Ok(Ok(Some(Ok(v)))) => Answer::Listed(v),
+        Ok(Ok(Some(Err(e)))) => Answer::Failed(e),
+        Ok(Ok(None)) | Err(_) => Answer::TimedOut,
         Ok(Err(e)) => Answer::Failed(anyhow::anyhow!("provider task panicked: {e}")),
-        Err(_) => Answer::TimedOut,
     };
     (name, answer)
 }
@@ -282,7 +274,7 @@ fn log_lag_change(provider: &str, lag: Option<ProviderLag>, error: Option<&anyho
         tracing::warn!(
             provider = %provider,
             ?lag,
-            error = error.map(tracing::field::display),
+            error = error.map(|e| scrub::redact_text(&format!("{e:#}"))),
             deadline_secs = PROVIDER_DEADLINE.as_secs(),
             "service_identity provider lagging",
         );
@@ -544,6 +536,50 @@ mod tests {
         assert_eq!(snapshot.lagging[0].lag, ProviderLag::Warming);
         let log = sink.contents();
         assert!(log.contains("connection refused"), "{log}");
+    }
+
+    struct Panicking(&'static str);
+
+    impl ServiceIdentityProvider for Panicking {
+        fn name(&self) -> &str {
+            self.0
+        }
+
+        fn list_registrations(&self) -> BoxFuture<'_, Result<Vec<ServiceRegistration>>> {
+            Box::pin(async { panic!("provider exploded") })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_panicking_provider_releases_its_in_flight_claim() {
+        let deadline = std::time::Duration::from_secs(3);
+        for _ in 0..2 {
+            let (_, answer) = ask(Arc::new(Panicking("panicking")), deadline).await;
+            assert!(matches!(answer, Answer::Failed(_)));
+        }
+        assert!(!in_flight_flag("panicking").in_flight());
+    }
+
+    #[test]
+    fn a_provider_error_is_redacted_before_logging() {
+        let sink = utils::shared_buffer::SharedBuffer::default();
+        let writer = sink.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::callsite::rebuild_interest_cache();
+            drop(remember(vec![(
+                "leaky".to_owned(),
+                Answer::Failed(anyhow::anyhow!(
+                    "GET https://api.example.com/v1?token=s3cr3tValue123 failed"
+                )),
+            )]));
+        });
+        let log = sink.contents();
+        assert!(!log.contains("s3cr3tValue123"), "{log}");
+        assert!(log.contains("leaky"), "{log}");
     }
 
     #[test]
