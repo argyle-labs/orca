@@ -113,6 +113,7 @@ pub fn plugin_apply_args(name: &str, version: &str, digests: &[AssetDigest]) -> 
         prereleases: system_plugins::plugin_fetch::Prereleases::Include,
         unsigned: system_plugins::plugin_fetch::Unsigned::Refuse,
         expected_digests: digests.to_vec(),
+        release_lookup: system_plugins::plugin_fetch::ReleaseLookup::Fresh,
     }
 }
 
