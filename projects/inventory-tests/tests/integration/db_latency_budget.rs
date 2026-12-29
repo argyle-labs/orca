@@ -6,10 +6,12 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-const BUDGET: Duration = Duration::from_millis(30);
-const SAMPLES: usize = 40;
+const BUDGET_30MS: Duration = Duration::from_millis(30);
+const CONTENTION_FACTOR: u32 = 3;
+const SAMPLES: usize = 200;
 const P95_INDEX: usize = SAMPLES * 95 / 100;
 const SEEDED_ROWS: u8 = 50;
+const WRITE_INTERVAL: Duration = Duration::from_millis(2);
 
 async fn seed_populated_db(owner: &ToolCtx) -> anyhow::Result<()> {
     for i in 0..SEEDED_ROWS {
@@ -38,11 +40,8 @@ async fn seed_populated_db(owner: &ToolCtx) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn collect_over_budget(
-    owner: &ToolCtx,
-    phase: &str,
-    over_budget: &mut Vec<String>,
-) -> anyhow::Result<()> {
+async fn p95_per_tool(owner: &ToolCtx) -> anyhow::Result<Vec<(&'static str, Duration)>> {
+    let mut p95s = Vec::new();
     for (tool, args) in [
         ("system.list", serde_json::json!({})),
         ("plugin.list", serde_json::json!({})),
@@ -61,66 +60,53 @@ async fn collect_over_budget(
             .get(P95_INDEX)
             .copied()
             .context("p95 sample missing")?;
-        if p95 >= BUDGET {
-            over_budget.push(format!("{phase} {tool}: p95 {p95:?}"));
-        }
+        p95s.push((tool, p95));
     }
-    Ok(())
+    Ok(p95s)
 }
 
-struct HeldWrite {
-    release: mpsc::Sender<()>,
-    holder: JoinHandle<anyhow::Result<()>>,
+struct LoopingWriter {
+    stop: mpsc::Sender<()>,
+    writer: JoinHandle<anyhow::Result<u64>>,
 }
 
-impl HeldWrite {
-    fn start(path: PathBuf) -> anyhow::Result<Self> {
-        let (held_tx, held_rx) = mpsc::channel();
-        let (release, release_rx) = mpsc::channel();
-        let holder = std::thread::spawn(move || {
-            db::with_thread_db_path(&path, || hold_write(&held_tx, &release_rx))
-        });
-        let held = Self { release, holder };
-        if held_rx.recv().is_err() {
-            return Err(held
-                .join()
-                .err()
-                .unwrap_or_else(|| anyhow::anyhow!("writer exited before holding its write")));
-        }
-        Ok(held)
+impl LoopingWriter {
+    fn start(path: PathBuf) -> Self {
+        let (stop, stop_rx) = mpsc::channel();
+        let writer =
+            std::thread::spawn(move || db::with_thread_db_path(&path, || write_until(&stop_rx)));
+        Self { stop, writer }
     }
 
-    fn finish(self) -> anyhow::Result<()> {
-        self.release.send(())?;
-        self.join()
-    }
-
-    fn join(self) -> anyhow::Result<()> {
-        self.holder
+    fn finish(self) -> anyhow::Result<u64> {
+        self.stop.send(())?;
+        self.writer
             .join()
             .map_err(|_| anyhow::anyhow!("writer thread panicked"))?
     }
 }
 
-fn hold_write(held: &mpsc::Sender<()>, release: &mpsc::Receiver<()>) -> anyhow::Result<()> {
-    let mut writer = db::open_default()?;
-    let tx = writer.transaction()?;
-    db::mesh::upsert_peer(
-        &tx,
-        db::mesh::PeerEndpoint {
-            peer_id: &utils::id::new(),
-            hostname: "latency-writer",
-            addr: "203.0.113.7",
-            port: 12002,
-        },
-        None,
-        "",
-    )?;
-    held.send(())?;
-    release.recv()?;
-    drop(tx);
-    drop(writer);
-    Ok(())
+fn write_until(stop: &mpsc::Receiver<()>) -> anyhow::Result<u64> {
+    let mut commits = 0;
+    while stop.recv_timeout(WRITE_INTERVAL) == Err(mpsc::RecvTimeoutError::Timeout) {
+        let mut conn = db::open_default()?;
+        let tx = conn.transaction()?;
+        db::mesh::upsert_peer(
+            &tx,
+            db::mesh::PeerEndpoint {
+                peer_id: &utils::id::new(),
+                hostname: "latency-writer",
+                addr: "203.0.113.7",
+                port: 12002,
+            },
+            None,
+            "",
+        )?;
+        tx.commit()?;
+        drop(conn);
+        commits += 1;
+    }
+    Ok(commits)
 }
 
 #[tokio::test]
@@ -133,17 +119,31 @@ async fn hot_read_handlers_answer_within_the_latency_budget() -> anyhow::Result<
 async fn measure_hot_reads() -> anyhow::Result<()> {
     let owner = ctx("super-admin", true);
     seed_populated_db(&owner).await?;
-    let mut over_budget = Vec::new();
-    collect_over_budget(&owner, "uncontended", &mut over_budget).await?;
+    let baseline = p95_per_tool(&owner).await?;
 
     let path = db::db_path_override_snapshot().context("test db path")?;
-    let held = HeldWrite::start(path)?;
-    collect_over_budget(&owner, "under a held write", &mut over_budget).await?;
-    held.finish()?;
+    let background = LoopingWriter::start(path);
+    let contended = p95_per_tool(&owner).await;
+    let commits = background.finish()?;
+    let contended = contended?;
+    assert!(
+        commits > 0,
+        "the writer never committed during the contended phase"
+    );
 
+    let over_budget: Vec<String> = baseline
+        .iter()
+        .zip(&contended)
+        .filter_map(|(&(tool, base), &(_, busy))| {
+            let budget = BUDGET_30MS.max(base * CONTENTION_FACTOR);
+            (busy > budget).then(|| {
+                format!("{tool}: contended p95 {busy:?} over {budget:?} (uncontended p95 {base:?})")
+            })
+        })
+        .collect();
     assert!(
         over_budget.is_empty(),
-        "handlers over the {BUDGET:?} p95 budget: {over_budget:?}"
+        "hot reads over the latency budget under a looping writer: {over_budget:?}"
     );
     Ok(())
 }

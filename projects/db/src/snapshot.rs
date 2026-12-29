@@ -1,19 +1,29 @@
 use crate::pool::{self, DbTarget};
 use anyhow::{Context, Result};
-use rusqlite::backup::Backup;
+use rusqlite::Connection;
+use rusqlite::backup::{Backup, StepResult};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-const PAGES_PER_STEP: std::ffi::c_int = 256;
+const BACKUP_BUSY_DEADLINE: Duration = Duration::from_secs(3);
+
+const BACKUP_BUSY_RETRY: Duration = Duration::from_millis(25);
 
 const SIDECAR_SUFFIXES: [&str; 3] = ["-wal", "-shm", "-journal"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DbFile {
     Live,
+    Key,
     Sidecar,
     Other,
+}
+
+#[derive(Debug, Clone, Copy, thiserror::Error)]
+pub enum SnapshotError {
+    #[error("database stayed locked for {0:?} during backup")]
+    Busy(Duration),
 }
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -22,47 +32,53 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
-fn same_location(a: &Path, b: &Path) -> bool {
-    a == b
-        || matches!(
-            (a.canonicalize(), b.canonicalize()),
-            (Ok(x), Ok(y)) if x == y
-        )
-}
-
 fn live_target() -> Result<DbTarget> {
     crate::default_target(utils::env::var("ORCA_DB_PATH"))
 }
 
-#[must_use]
-pub fn classify(path: &Path) -> DbFile {
-    let Ok(target) = live_target() else {
-        return DbFile::Other;
-    };
-    let live = target.path();
-    if same_location(path, live) {
-        return DbFile::Live;
+pub fn classify(path: &Path) -> Result<DbFile> {
+    let target = live_target().context("resolve the live database to classify a backup path")?;
+    let live = crate::canonicalize_existing_prefix(target.path());
+    let path = crate::canonicalize_existing_prefix(path);
+    if path == live {
+        return Ok(DbFile::Live);
+    }
+    if matches!(target, DbTarget::Encrypted(_)) && path == crate::db_key_path(&live) {
+        return Ok(DbFile::Key);
     }
     if SIDECAR_SUFFIXES
         .iter()
-        .any(|suffix| path == with_suffix(live, suffix))
+        .any(|suffix| path == with_suffix(&live, suffix))
     {
-        return DbFile::Sidecar;
+        return Ok(DbFile::Sidecar);
     }
-    DbFile::Other
+    Ok(DbFile::Other)
 }
 
-fn copy_pages(from: &rusqlite::Connection, to: &mut rusqlite::Connection) -> Result<()> {
-    Backup::new(from, to)?
-        .run_to_completion(PAGES_PER_STEP, Duration::ZERO, None)
-        .context("sqlite backup")
+fn copy_pages(from: &Connection, to: &mut Connection, deadline: Duration) -> Result<()> {
+    let backup = Backup::new(from, to)?;
+    let started = Instant::now();
+    loop {
+        let step = backup.step(-1).context("sqlite backup")?;
+        if step == StepResult::Done {
+            return Ok(());
+        }
+        anyhow::ensure!(
+            step == StepResult::Busy || step == StepResult::Locked,
+            "sqlite backup stopped at {step:?}"
+        );
+        if started.elapsed() >= deadline {
+            return Err(SnapshotError::Busy(deadline).into());
+        }
+        std::thread::park_timeout(BACKUP_BUSY_RETRY);
+    }
 }
 
 pub fn snapshot_live(dest: &Path) -> Result<()> {
     let target = live_target()?;
     let live = pool::checkout(&target)?;
     let mut copy = target.connect_peer(dest)?;
-    copy_pages(&live, &mut copy)
+    copy_pages(&live, &mut copy, BACKUP_BUSY_DEADLINE)
         .with_context(|| format!("snapshot {} -> {}", target.path().display(), dest.display()))
 }
 
@@ -71,7 +87,9 @@ pub fn restore_live(from: &Path) -> Result<()> {
     let staged = with_suffix(target.path(), &format!(".restore-{}", utils::id::new()));
     std::fs::copy(from, &staged)
         .with_context(|| format!("stage restore {} -> {}", from.display(), staged.display()))?;
-    let restored = restore_from_staged(&target, &staged);
+    pool::evict(&target);
+    let restored = restore_from_staged(&target, &staged, &crate::db_key_path(from));
+    pool::evict(&target);
     for leftover in std::iter::once(staged.clone()).chain(
         SIDECAR_SUFFIXES
             .iter()
@@ -87,48 +105,73 @@ pub fn restore_live(from: &Path) -> Result<()> {
         }
     }
     restored
+        .with_context(|| format!("restore {} -> {}", from.display(), target.path().display()))?;
+    crate::reset_schema_init_cache();
+    drop(pool::checkout(&target)?);
+    Ok(())
 }
 
-fn restore_from_staged(target: &DbTarget, staged: &Path) -> Result<()> {
-    let source = target.connect_peer(staged)?;
-    let mut live = pool::checkout(target)?;
-    copy_pages(&source, &mut live).with_context(|| {
-        format!(
-            "restore {} -> {}",
-            staged.display(),
-            target.path().display()
-        )
-    })?;
-    crate::reset_schema_init_cache();
-    crate::ensure_schema_once(&live, target.path())
+fn restore_from_staged(target: &DbTarget, staged: &Path, payload_key: &Path) -> Result<()> {
+    match target {
+        DbTarget::Encrypted(live) => restore_encrypted(live, staged, payload_key),
+        DbTarget::Plain(live) => copy_pages(
+            &Connection::open(staged)?,
+            &mut Connection::open(live)?,
+            BACKUP_BUSY_DEADLINE,
+        ),
+    }
+}
+
+fn restore_encrypted(live: &Path, staged: &Path, payload_key: &Path) -> Result<()> {
+    let live_key = crate::db_key_path(live);
+    let mut dest = crate::connect_keyed(live, &live_key, crate::legacy_key_path().as_deref())?;
+    let Some(restored_key) = crate::read_key_file(payload_key)? else {
+        let source = crate::connect_keyed(staged, &live_key, None)?;
+        return copy_pages(&source, &mut dest, BACKUP_BUSY_DEADLINE);
+    };
+    let source = crate::connect_keyed(staged, payload_key, None)?;
+    if crate::read_key_file(&live_key)?.as_deref() != Some(restored_key.as_str()) {
+        dest.execute_batch(&format!("PRAGMA rekey = \"x'{restored_key}'\";"))
+            .context("rekey the live database to the restored key")?;
+        crate::replace_key(&live_key, &restored_key)?;
+    }
+    copy_pages(&source, &mut dest, BACKUP_BUSY_DEADLINE)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn count_rows(conn: &rusqlite::Connection) -> i64 {
+    fn count_rows(conn: &Connection) -> i64 {
         conn.query_row("SELECT COUNT(*) FROM snap_kv", [], |r| r.get(0))
             .expect("count")
     }
 
+    fn seed(live: &Path) {
+        crate::open_default()
+            .expect("open")
+            .execute_batch(
+                "CREATE TABLE snap_kv (k TEXT PRIMARY KEY); INSERT INTO snap_kv VALUES ('a');",
+            )
+            .expect("seed");
+        assert_eq!(classify(live).expect("classify"), DbFile::Live);
+    }
+
     #[test]
-    fn snapshot_then_restore_round_trips_through_wal() {
+    fn snapshot_then_restore_round_trips() {
         let dir = tempfile::tempdir().expect("tempdir");
         let live = dir.path().join("live.db");
         let saved = dir.path().join("saved.db");
         crate::with_thread_db_path(&live, || {
-            let conn = crate::open_default().expect("open");
-            conn.execute_batch(
-                "CREATE TABLE snap_kv (k TEXT PRIMARY KEY); INSERT INTO snap_kv VALUES ('a');",
-            )
-            .expect("seed");
-            assert!(with_suffix(&live, "-wal").exists(), "live db runs in WAL");
-            assert_eq!(classify(&live), DbFile::Live);
-            assert_eq!(classify(&with_suffix(&live, "-wal")), DbFile::Sidecar);
-            assert_eq!(classify(&saved), DbFile::Other);
+            seed(&live);
+            assert_eq!(
+                classify(&with_suffix(&live, "-journal")).expect("classify"),
+                DbFile::Sidecar
+            );
+            assert_eq!(classify(&saved).expect("classify"), DbFile::Other);
 
             snapshot_live(&saved).expect("snapshot");
+            let conn = crate::open_default().expect("open");
             conn.execute("INSERT INTO snap_kv VALUES ('b')", [])
                 .expect("write after snapshot");
             assert_eq!(count_rows(&conn), 2);
@@ -143,5 +186,60 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains(".restore-"))
             .collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+
+    #[test]
+    fn restoring_a_snapshot_taken_under_another_key_adopts_that_key() {
+        let payload_dir = tempfile::tempdir().expect("tempdir");
+        let payload = payload_dir.path().join("orca.db");
+        let payload_key = crate::db_key_path(&payload);
+        crate::connect_keyed(&payload, &payload_key, None)
+            .expect("payload")
+            .execute_batch(
+                "CREATE TABLE snap_kv (k TEXT PRIMARY KEY); INSERT INTO snap_kv VALUES ('a');",
+            )
+            .expect("seed payload");
+
+        let target = live_target().expect("live target");
+        assert!(matches!(target, DbTarget::Encrypted(_)), "{target:?}");
+        let live_key = crate::db_key_path(target.path());
+        drop(crate::open_default().expect("open live"));
+        assert_eq!(classify(&live_key).expect("classify"), DbFile::Key);
+        assert_ne!(
+            std::fs::read(&live_key).expect("live key"),
+            std::fs::read(&payload_key).expect("payload key")
+        );
+
+        restore_live(&payload).expect("restore");
+        assert_eq!(
+            std::fs::read(&live_key).expect("live key"),
+            std::fs::read(&payload_key).expect("payload key")
+        );
+        assert_eq!(count_rows(&crate::open_default().expect("reopen")), 1);
+    }
+
+    #[test]
+    fn a_backup_blocked_by_a_writer_fails_with_a_bounded_busy_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let live = dir.path().join("live.db");
+        crate::with_thread_db_path(&live, || seed(&live));
+        let writer = Connection::open(&live).expect("writer");
+        writer
+            .execute_batch("BEGIN EXCLUSIVE; INSERT INTO snap_kv VALUES ('held');")
+            .expect("hold lock");
+        let source = Connection::open(&live).expect("source");
+        let mut dest = Connection::open(dir.path().join("copy.db")).expect("dest");
+        let deadline = Duration::from_millis(200);
+        let started = Instant::now();
+        let err = copy_pages(&source, &mut dest, deadline).expect_err("blocked");
+        assert!(started.elapsed() < deadline * 10, "{:?}", started.elapsed());
+        assert!(
+            matches!(
+                err.downcast_ref::<SnapshotError>(),
+                Some(SnapshotError::Busy(_))
+            ),
+            "{err:#}"
+        );
+        writer.execute_batch("ROLLBACK;").expect("release");
     }
 }

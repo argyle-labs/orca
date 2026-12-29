@@ -80,8 +80,7 @@ async fn an_origin_that_refuses_the_delete_stops_it_before_anything_is_deleted()
     ctx.register_service(svc);
 
     db::with_db_path(path, async {
-        let conn = db::open_default().unwrap();
-        let instance_id = instance_on_this_system(&conn).unwrap();
+        let instance_id = instance_on_this_system(&db::open_default().unwrap()).unwrap();
         let endpoints = [
             foreign_endpoint(&instance_id, ALLOWS).unwrap(),
             foreign_endpoint(&instance_id, REFUSES).unwrap(),
@@ -109,9 +108,12 @@ async fn an_origin_that_refuses_the_delete_stops_it_before_anything_is_deleted()
             "a delete was applied before every origin allowed it: {calls:?}"
         );
         for id in &endpoints {
-            assert!(db::service_endpoints::get(&conn, id).unwrap().is_some());
+            assert!(
+                db::service_endpoints::get(&db::open_default().unwrap(), id)
+                    .unwrap()
+                    .is_some()
+            );
         }
-        drop(conn);
         assert!(endpoint_db::find_key("ollama/main").unwrap().is_some());
     })
     .await;
@@ -125,8 +127,7 @@ async fn a_wire_preview_flag_is_rejected_rather_than_turning_the_delete_into_a_n
     let ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::sandboxed()));
 
     db::with_db_path(path, async {
-        let conn = db::open_default().unwrap();
-        let instance_id = instance_on_this_system(&conn).unwrap();
+        let instance_id = instance_on_this_system(&db::open_default().unwrap()).unwrap();
         let id = foreign_endpoint(&instance_id, HERE).unwrap();
 
         let err = dispatch::dispatch(
@@ -141,8 +142,11 @@ async fn a_wire_preview_flag_is_rejected_rather_than_turning_the_delete_into_a_n
             format!("{err:#}").contains("unknown field(s) `preview`"),
             "{err:#}"
         );
-        assert!(db::service_endpoints::get(&conn, &id).unwrap().is_some());
-        drop(conn);
+        assert!(
+            db::service_endpoints::get(&db::open_default().unwrap(), &id)
+                .unwrap()
+                .is_some()
+        );
     })
     .await;
 }

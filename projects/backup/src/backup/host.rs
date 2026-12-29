@@ -167,30 +167,35 @@ fn do_restore(payload_dir: &Path) -> Result<()> {
                     std::fs::create_dir_all(parent)
                         .with_context(|| format!("mkdir {}", parent.display()))?;
                 }
-                restore_file(&path, &target)?;
+                transfer_file(&path, &target, Transfer::Restore)?;
             }
         }
     }
     Ok(())
 }
 
-fn restore_file(payload: &Path, target: &Path) -> Result<()> {
-    match db::snapshot::classify(target) {
-        db::snapshot::DbFile::Live => db::snapshot::restore_live(payload),
-        db::snapshot::DbFile::Sidecar => Ok(()),
-        db::snapshot::DbFile::Other => std::fs::copy(payload, target)
-            .map(drop)
-            .with_context(|| format!("restore {} -> {}", payload.display(), target.display())),
-    }
+#[derive(Debug, Clone, Copy)]
+enum Transfer {
+    Backup,
+    Restore,
 }
 
-fn copy_file(src: &Path, dest: &Path) -> Result<()> {
-    match db::snapshot::classify(src) {
-        db::snapshot::DbFile::Live => db::snapshot::snapshot_live(dest),
-        db::snapshot::DbFile::Sidecar => Ok(()),
-        db::snapshot::DbFile::Other => std::fs::copy(src, dest)
-            .map(drop)
-            .with_context(|| format!("copy {} -> {}", src.display(), dest.display())),
+fn transfer_file(src: &Path, dest: &Path, transfer: Transfer) -> Result<()> {
+    let host_path = match transfer {
+        Transfer::Backup => src,
+        Transfer::Restore => dest,
+    };
+    match (db::snapshot::classify(host_path)?, transfer) {
+        (db::snapshot::DbFile::Live, Transfer::Backup) => db::snapshot::snapshot_live(dest),
+        (db::snapshot::DbFile::Live, Transfer::Restore) => db::snapshot::restore_live(src),
+        (db::snapshot::DbFile::Sidecar, _) | (db::snapshot::DbFile::Key, Transfer::Restore) => {
+            Ok(())
+        }
+        (db::snapshot::DbFile::Key, Transfer::Backup) | (db::snapshot::DbFile::Other, _) => {
+            std::fs::copy(src, dest)
+                .map(drop)
+                .with_context(|| format!("copy {} -> {}", src.display(), dest.display()))
+        }
     }
 }
 
@@ -225,7 +230,7 @@ fn copy_path(src: &Path, dest: &Path, excludes: &[PathBuf]) -> Result<()> {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("mkdir {}", parent.display()))?;
         }
-        copy_file(src, dest)?;
+        transfer_file(src, dest, Transfer::Backup)?;
     }
     Ok(())
 }

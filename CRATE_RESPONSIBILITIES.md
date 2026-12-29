@@ -85,7 +85,7 @@ Domain modules live with their owner: `contract::refusal`,
 
 ### `database`  *(rename ⟵ `db`)*
 Storage machinery **only**: the connection pool / data-access seam
-(`Db` read/write/tx + async wrappers over a reader pool and single writer),
+(`Db` read/write/tx + async wrappers over one keyed-connection pool),
 schema bootstrap, migrations, and the replication engine. **Owns no domain
 tables.** Domains build their CRUD on this; they do not open their own
 connections.
@@ -98,10 +98,17 @@ so the Postgres and MySQL drivers rebuild only its users, not every `db`
 dependent. It owns no domain tables beyond its own ledger and `member_roles`.
 
 > **Never WAL.** SQLCipher runs `journal_mode=DELETE`, `synchronous=FULL`,
-> `busy_timeout=5000`, and `PRAGMA query_only=ON` on readers. WAL + multiple
-> connections yields short reads on `-shm` (error 522). The reader pool +
-> single writer live behind the `Db` seam; all DB work goes through it via
-> `spawn_blocking`.
+> `busy_timeout=5000`. WAL + multiple connections yields short reads on `-shm`
+> (error 522), and the unraid state dir is FUSE (shfs). `open`/`open_default`
+> check out a connection from one process-wide pool keyed by database path, so
+> each connection pays the SQLCipher KDF once. The pool holds at most 32
+> connections; when every slot is busy the caller gets an unpooled connection.
+> A returned connection is rolled back and reset to `foreign_keys=ON`; it is
+> dropped instead if it holds attached databases or temp tables, and a slot is
+> dropped once its file is gone. A pooled connection is never held across
+> `.await`; async callers go through the `Db` seam via `spawn_blocking`.
+> `db::snapshot` backs up and restores the live database with the SQLite backup
+> API (bounded retry on a locked database) and restores its `.db_key` with it.
 
 ### `contracts`  *(rename ⟵ `contract`)*
 Cold shared types + service-trait **seams**, no tokio/axum/inventory. `ToolCtx`,

@@ -143,10 +143,15 @@ fn fast_test_mode() -> bool {
 
 const fn durability_pragmas(fast: bool) -> &'static str {
     if fast {
-        "PRAGMA journal_mode = WAL; PRAGMA synchronous = OFF;"
+        "PRAGMA journal_mode = MEMORY; PRAGMA synchronous = OFF;"
     } else {
-        "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;"
+        "PRAGMA journal_mode = DELETE; PRAGMA synchronous = FULL;"
     }
+}
+
+#[cfg(test)]
+fn expected_open_journal_mode() -> &'static str {
+    if fast_test_mode() { "memory" } else { "delete" }
 }
 
 const fn kdf_iter_value(fast: bool) -> u32 {
@@ -365,7 +370,7 @@ fn is_under_temp_dir(path: &Path) -> bool {
     canonicalize_existing_prefix(path).starts_with(&canonical_temp)
 }
 
-fn canonicalize_existing_prefix(path: &Path) -> std::path::PathBuf {
+pub(crate) fn canonicalize_existing_prefix(path: &Path) -> std::path::PathBuf {
     path.ancestors()
         .find_map(|ancestor| {
             let canonical = std::fs::canonicalize(ancestor).ok()?;
@@ -373,6 +378,23 @@ fn canonicalize_existing_prefix(path: &Path) -> std::path::PathBuf {
             Some(canonical.join(rest))
         })
         .unwrap_or_else(|| path.to_path_buf())
+}
+
+pub fn ensure_rollback_journal() -> Result<()> {
+    let conn = open_default()?;
+    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").ok();
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode = DELETE;", [], |r| r.get(0))
+        .context("convert journal_mode to DELETE")?;
+    drop(conn);
+    if !mode.eq_ignore_ascii_case("delete") {
+        anyhow::bail!(
+            "journal_mode is still {mode:?} after DELETE conversion — the db was \
+             already open by another connection; ensure_rollback_journal must run \
+             before the pool and any background task opens the db"
+        );
+    }
+    Ok(())
 }
 
 pub fn open_unencrypted(path: &Path) -> Result<pool::PooledConnection> {
@@ -892,7 +914,13 @@ fn write_private(path: &Path, contents: &str) -> Result<()> {
     Ok(())
 }
 
-fn read_key_file(key_path: &Path) -> Result<Option<String>> {
+pub(crate) fn replace_key(key_path: &Path, hex: &str) -> Result<()> {
+    let staged = key_path.with_file_name(format!("{DB_KEY_FILE}.{}.tmp", utils::id::new()));
+    write_private(&staged, hex)?;
+    std::fs::rename(&staged, key_path).context("failed to replace .db_key")
+}
+
+pub(crate) fn read_key_file(key_path: &Path) -> Result<Option<String>> {
     match std::fs::read_to_string(key_path) {
         Ok(raw) => {
             let key = raw.trim().to_owned();
@@ -1210,11 +1238,12 @@ mod registry_tests {
     #[test]
     fn durability_pragmas_selects_by_flag() {
         let prod = durability_pragmas(false);
-        assert!(prod.contains("synchronous = NORMAL"), "{prod}");
-        assert!(prod.contains("journal_mode = WAL"), "{prod}");
+        assert!(prod.contains("synchronous = FULL"), "{prod}");
+        assert!(prod.contains("journal_mode = DELETE"), "{prod}");
         let fast = durability_pragmas(true);
         assert!(fast.contains("synchronous = OFF"), "{fast}");
-        assert!(fast.contains("journal_mode = WAL"), "{fast}");
+        assert!(fast.contains("journal_mode = MEMORY"), "{fast}");
+        assert!(!prod.contains("WAL") && !fast.contains("WAL"));
     }
 
     #[test]
@@ -1292,14 +1321,23 @@ mod registry_tests {
     }
 
     #[test]
-    fn fresh_connection_runs_in_wal_mode() {
+    fn ensure_rollback_journal_escapes_wal() {
         let dir = tempfile::tempdir().expect("tempdir");
-        with_thread_db_path(&dir.path().join("wal.db"), || {
-            let conn = open_default().expect("open");
+        let path = dir.path().join("rj.db");
+        with_thread_db_path(&path, || {
+            {
+                let conn = open_default().expect("open");
+                conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get::<_, String>(0))
+                    .expect("set wal");
+            }
+            ensure_rollback_journal().expect("ensure_rollback_journal");
+            let conn = open_default().expect("reopen");
             let mode: String = conn
                 .query_row("PRAGMA journal_mode", [], |r| r.get(0))
                 .expect("read journal_mode");
-            assert_eq!(mode.to_ascii_lowercase(), "wal");
+            let mode = mode.to_ascii_lowercase();
+            assert_ne!(mode, "wal", "must have escaped WAL");
+            assert_eq!(mode, expected_open_journal_mode(), "got {mode}");
             drop(conn);
         });
     }

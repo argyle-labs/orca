@@ -840,6 +840,9 @@ fn render_scalar(spec_url: &str, title: &str) -> axum::response::Response {
 }
 
 async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
+    if let Err(e) = db::ensure_rollback_journal() {
+        tracing::warn!("rollback-journal conversion failed at startup: {e:#}");
+    }
     let env = match db::startup::shared_config() {
         Ok(config) => config.env.clone(),
         Err(e) => {
@@ -847,7 +850,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
             contract::config::OrcaEnv::default()
         }
     };
-    if let Err(e) = db::pool::DbPool::init_or_get() {
+    if let Err(e) = db::pool::Db::init_process() {
         tracing::warn!("db pool init failed at startup, falling back to per-call opens: {e:#}");
     }
     if let Err(e) = auth::loopback_token::install_at_startup() {

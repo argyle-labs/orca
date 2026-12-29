@@ -498,10 +498,8 @@ mod ops {
         if !validate_repo(name) {
             return Err(anyhow!("invalid spec name"));
         }
-        let conn = crate::open_default()?;
-        let row =
-            openapi_specs::get(&conn, name)?.ok_or_else(|| anyhow!("no spec named '{name}'"))?;
-        drop(conn);
+        let row = openapi_specs::get(&*crate::open_default()?, name)?
+            .ok_or_else(|| anyhow!("no spec named '{name}'"))?;
         let url = row
             .url
             .clone()
@@ -808,7 +806,6 @@ mod tests {
     #[test]
     fn refresh_spec_errors_when_spec_has_no_url() {
         with_isolated_env(|_dir| async {
-            let conn = crate::open_default().unwrap();
             let row = openapi_specs::OpenApiSpecRow {
                 name: "nourl".into(),
                 url: None,
@@ -817,7 +814,7 @@ mod tests {
                 cached_at: None,
                 enabled: true,
             };
-            openapi_specs::upsert(&conn, &row).unwrap();
+            openapi_specs::upsert(&crate::open_default().unwrap(), &row).unwrap();
             let err = refresh_spec("nourl").await.err().unwrap().to_string();
             assert!(err.contains("no URL"));
         });
@@ -829,7 +826,6 @@ mod tests {
             assert!(unregister_spec("bad/name").await.is_err());
             assert!(!unregister_spec("missing").await.unwrap());
 
-            let conn = crate::open_default().unwrap();
             let row = openapi_specs::OpenApiSpecRow {
                 name: "removable".into(),
                 url: Some("http://x".into()),
@@ -838,7 +834,7 @@ mod tests {
                 cached_at: None,
                 enabled: true,
             };
-            openapi_specs::upsert(&conn, &row).unwrap();
+            openapi_specs::upsert(&crate::open_default().unwrap(), &row).unwrap();
             assert!(unregister_spec("removable").await.unwrap());
             assert!(!unregister_spec("removable").await.unwrap());
         });
@@ -847,7 +843,6 @@ mod tests {
     #[test]
     fn list_db_specs_computes_path_count() {
         with_isolated_env(|_dir| async {
-            let conn = crate::open_default().unwrap();
             let row = openapi_specs::OpenApiSpecRow {
                 name: "counted".into(),
                 url: Some("http://x".into()),
@@ -856,7 +851,7 @@ mod tests {
                 cached_at: Some("t".into()),
                 enabled: true,
             };
-            openapi_specs::upsert(&conn, &row).unwrap();
+            openapi_specs::upsert(&crate::open_default().unwrap(), &row).unwrap();
 
             let rows = list_db_specs().await.unwrap();
             let found = rows.iter().find(|r| r.name == "counted").unwrap();
@@ -869,7 +864,6 @@ mod tests {
     #[test]
     fn list_specs_mcp_source_sets_namespace_and_source() {
         with_isolated_env(|_dir| async {
-            let conn = crate::open_default().unwrap();
             let row = openapi_specs::OpenApiSpecRow {
                 name: "mcpspec".into(),
                 url: None,
@@ -878,7 +872,7 @@ mod tests {
                 cached_at: Some("2026-01-01".into()),
                 enabled: true,
             };
-            openapi_specs::upsert(&conn, &row).unwrap();
+            openapi_specs::upsert(&crate::open_default().unwrap(), &row).unwrap();
 
             let rows = list_specs().await.unwrap();
             let m = rows.iter().find(|r| r.repo == "mcpspec").unwrap();
@@ -896,7 +890,6 @@ mod tests {
     fn list_specs_skips_db_spec_already_present_on_disk() {
         with_isolated_env(|dir| async move {
             std::fs::write(dir.join("dup.json"), r#"{"paths":{}}"#).unwrap();
-            let conn = crate::open_default().unwrap();
             let row = openapi_specs::OpenApiSpecRow {
                 name: "dup".into(),
                 url: Some("http://db".into()),
@@ -905,7 +898,7 @@ mod tests {
                 cached_at: Some("t".into()),
                 enabled: true,
             };
-            openapi_specs::upsert(&conn, &row).unwrap();
+            openapi_specs::upsert(&crate::open_default().unwrap(), &row).unwrap();
 
             let rows = list_specs().await.unwrap();
             let dups: Vec<_> = rows.iter().filter(|r| r.repo == "dup").collect();
@@ -931,7 +924,6 @@ mod tests {
             )
             .unwrap();
 
-            let conn = crate::open_default().unwrap();
             let enabled = crate::plugins::PluginRow {
                 id: "myplugin".into(),
                 manifest_path: "/m.json".into(),
@@ -943,7 +935,7 @@ mod tests {
                 search_tools: vec![],
                 specs_dir: Some(plugin_specs.path().to_string_lossy().into_owned()),
             };
-            crate::plugins::upsert(&conn, &enabled).unwrap();
+            crate::plugins::upsert(&crate::open_default().unwrap(), &enabled).unwrap();
             let disabled = crate::plugins::PluginRow {
                 id: "offplugin".into(),
                 manifest_path: "/m2.json".into(),
@@ -955,7 +947,7 @@ mod tests {
                 search_tools: vec![],
                 specs_dir: Some(plugin_specs.path().to_string_lossy().into_owned()),
             };
-            crate::plugins::upsert(&conn, &disabled).unwrap();
+            crate::plugins::upsert(&crate::open_default().unwrap(), &disabled).unwrap();
 
             let rows = list_specs().await.unwrap();
 
@@ -990,7 +982,6 @@ mod tests {
             )
             .unwrap();
 
-            let conn = crate::open_default().unwrap();
             let row = openapi_specs::OpenApiSpecRow {
                 name: "dbonly".into(),
                 url: Some("http://db".into()),
@@ -999,7 +990,7 @@ mod tests {
                 cached_at: Some("t".into()),
                 enabled: true,
             };
-            openapi_specs::upsert(&conn, &row).unwrap();
+            openapi_specs::upsert(&crate::open_default().unwrap(), &row).unwrap();
 
             let rows = list_specs().await.unwrap();
 

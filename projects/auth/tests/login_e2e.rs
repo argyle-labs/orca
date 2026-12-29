@@ -238,9 +238,8 @@ async fn anthropic_session_create_detail_delete_lifecycle() {
 #[tokio::test(flavor = "current_thread")]
 async fn github_oauth_session_detail_and_delete() {
     let h = fixture_home().unwrap();
-    let conn = db::open_default().unwrap();
     auth::oauth_store::upsert(
-        &conn,
+        &db::open_default().unwrap(),
         &auth::oauth_store::TokenRow {
             service: "github".into(),
             access_token: "gho_test_access_token_abcdef".into(),
@@ -630,9 +629,8 @@ async fn anthropic_session_create_overwrites_existing_key() {
 #[tokio::test(flavor = "current_thread")]
 async fn atlassian_oauth_session_detail_and_delete() {
     let h = fixture_home().unwrap();
-    let conn = db::open_default().unwrap();
     auth::oauth_store::upsert(
-        &conn,
+        &db::open_default().unwrap(),
         &auth::oauth_store::TokenRow {
             service: "atlassian".into(),
             access_token: "atl_test_access_token_1234567890".into(),

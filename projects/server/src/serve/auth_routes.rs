@@ -516,6 +516,7 @@ async fn signup_with_invite(
         }
         Err(auth::invites::RedeemError::Db(e)) => return internal("auth.invite.redeem", e),
     };
+    drop(conn);
     let identity =
         contract::identity_provision::provision(&contract::identity_provision::ProvisionRequest {
             user_id: redeemed.user.id.clone(),
@@ -523,6 +524,10 @@ async fn signup_with_invite(
             email: redeemed.email.clone(),
         })
         .await;
+    let conn = match db::open_default() {
+        Ok(c) => c,
+        Err(e) => return internal("auth.invite.redeem", e),
+    };
     let result = issue_session(
         &conn,
         SessionUser {
@@ -1794,8 +1799,7 @@ mod tests {
         let db_path = scratch_db_path("status-closed");
         let cleanup = db_path.clone();
         let resp = db::with_db_path(db_path, async move {
-            let conn = db::open_default().unwrap();
-            seed_user(&conn, "alice", "password1", "admin");
+            seed_user(&db::open_default().unwrap(), "alice", "password1", "admin");
             signup_status().await
         })
         .await;
@@ -1812,9 +1816,13 @@ mod tests {
         let db_path = scratch_db_path("status-public");
         let cleanup = db_path.clone();
         let resp = db::with_db_path(db_path, async move {
-            let conn = db::open_default().unwrap();
-            seed_user(&conn, "alice", "password1", "admin");
-            db::feature_flags::set(&conn, "auth.public_signup_enabled", true).unwrap();
+            seed_user(&db::open_default().unwrap(), "alice", "password1", "admin");
+            db::feature_flags::set(
+                &db::open_default().unwrap(),
+                "auth.public_signup_enabled",
+                true,
+            )
+            .unwrap();
             signup_status().await
         })
         .await;
@@ -1992,8 +2000,7 @@ mod tests {
         let db_path = scratch_db_path("signin-client");
         let cleanup = db_path.clone();
         let (status, cookie, row) = db::with_db_path(db_path, async move {
-            let conn = db::open_default().unwrap();
-            seed_user(&conn, "carol", "password1", "member");
+            seed_user(&db::open_default().unwrap(), "carol", "password1", "member");
             let resp = signin(
                 remote(),
                 TLS,
@@ -2008,7 +2015,7 @@ mod tests {
             (
                 status,
                 cookie,
-                auth::sessions::find_active(&conn, &token).unwrap(),
+                auth::sessions::find_active(&db::open_default().unwrap(), &token).unwrap(),
             )
         })
         .await;
@@ -2023,8 +2030,7 @@ mod tests {
         let db_path = scratch_db_path("signin-native");
         let cleanup = db_path.clone();
         let (redirect, first, second) = db::with_db_path(db_path, async move {
-            let conn = db::open_default().unwrap();
-            seed_user(&conn, "carol", "password1", "member");
+            seed_user(&db::open_default().unwrap(), "carol", "password1", "member");
             let native = NativeSigninParams {
                 redirect_uri: auth::native_signin::DEFAULT_REDIRECT_URI.into(),
                 state: "st8".into(),
@@ -2291,8 +2297,7 @@ mod tests {
         let db_path = scratch_db_path("signin-plain");
         let cleanup = db_path.clone();
         let (refused, consented, row, by_setting) = db::with_db_path(db_path, async move {
-            let conn = db::open_default().unwrap();
-            seed_user(&conn, "carol", "password1", "member");
+            seed_user(&db::open_default().unwrap(), "carol", "password1", "member");
             let refused = signin(
                 remote(),
                 None,
@@ -2306,11 +2311,12 @@ mod tests {
             let resp = signin(remote(), None, HeaderMap::new(), req).await;
             let consented = resp.status();
             let body: TokenBody = serde_json::from_str(&body_string(resp).await).unwrap();
-            let row = auth::sessions::find_active(&conn, &body.session_token)
-                .unwrap()
+            let row =
+                auth::sessions::find_active(&db::open_default().unwrap(), &body.session_token)
+                    .unwrap()
+                    .unwrap();
+            db::settings::set(&db::open_default().unwrap(), INSECURE_LOGIN_SETTING, "true")
                 .unwrap();
-            db::settings::set(&conn, INSECURE_LOGIN_SETTING, "true").unwrap();
-            drop(conn);
             let by_setting =
                 signin(remote(), None, HeaderMap::new(), client_signin(None, None)).await;
             let cookie = by_setting
@@ -2461,13 +2467,18 @@ mod tests {
         let db_path = scratch_db_path("signout-revoke");
         let cleanup = db_path.clone();
         let still_active = db::with_db_path(db_path, async move {
-            let conn = db::open_default().unwrap();
-            let uid = seed_user(&conn, "gina", "password1", "member");
+            let uid = seed_user(&db::open_default().unwrap(), "gina", "password1", "member");
             let sid = new_session_id();
             let now = utils::time::now();
             let exp = now.plus(SESSION_TTL);
-            auth::sessions::insert(&conn, &sid, &uid, &now.to_rfc3339(), &exp.to_rfc3339())
-                .unwrap();
+            auth::sessions::insert(
+                &db::open_default().unwrap(),
+                &sid,
+                &uid,
+                &now.to_rfc3339(),
+                &exp.to_rfc3339(),
+            )
+            .unwrap();
             let mut req = Request::new(axum::body::Body::empty());
             req.extensions_mut().insert(AuthIdentity {
                 kind: AuthKind::Session {
@@ -2480,9 +2491,9 @@ mod tests {
             });
             let resp = signout(req).await;
             assert_eq!(resp.status(), StatusCode::OK);
-            let result = auth::sessions::find_active(&conn, &sid).unwrap().is_some();
-            drop(conn);
-            result
+            auth::sessions::find_active(&db::open_default().unwrap(), &sid)
+                .unwrap()
+                .is_some()
         })
         .await;
         assert!(!still_active, "signout must revoke the session row");

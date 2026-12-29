@@ -841,8 +841,7 @@ pub enum LeaveWipe {
 }
 
 pub async fn cmd_mesh_leave(wipe: LeaveWipe) -> Result<()> {
-    let conn = db::open_default()?;
-    let peers = pdb::list_peers(&conn)?;
+    let peers = pdb::list_peers(&*db::open_default()?)?;
 
     for p in &peers {
         if p.departed_at.is_some() {
@@ -865,6 +864,7 @@ pub async fn cmd_mesh_leave(wipe: LeaveWipe) -> Result<()> {
         }
     }
 
+    let conn = db::open_default()?;
     pdb::wipe_mesh_membership(&conn)?;
 
     if wipe != LeaveWipe::Membership {
@@ -2243,9 +2243,8 @@ mod tests {
         drop(system::host_identity::init(home.path()));
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
-            let conn = db::open_default().unwrap();
             pdb::upsert_peer(
-                &conn,
+                &db::open_default().unwrap(),
                 pdb::PeerEndpoint {
                     peer_id: &utils::id::new(),
                     hostname: "old",
@@ -2259,7 +2258,7 @@ mod tests {
             let err = rejoin("127.0.0.1", Some(1), "no-pin").await.err().unwrap();
             assert!(!format!("{err:#}").is_empty());
             assert_eq!(
-                pdb::list_peers(&conn).unwrap().len(),
+                pdb::list_peers(&db::open_default().unwrap()).unwrap().len(),
                 1,
                 "a bad token wipes nothing"
             );
@@ -2274,7 +2273,11 @@ mod tests {
                 format!("{err:#}").contains("stop after request-offer"),
                 "got: {err:#}"
             );
-            assert!(pdb::list_peers(&conn).unwrap().is_empty());
+            assert!(
+                pdb::list_peers(&db::open_default().unwrap())
+                    .unwrap()
+                    .is_empty()
+            );
             assert_eq!(frames.lock().unwrap().len(), 2);
         })
         .await;
@@ -2311,9 +2314,8 @@ mod tests {
             let pki = pki_dir();
             pki::init_mesh_ca(&pki, "system-y").unwrap();
             assert!(pki::has_mesh_ca_key(&pki));
-            let conn = db::open_default().unwrap();
-            pdb::set_secure(&conn, true).unwrap();
-            crate::trust_registry::grant(&conn, &pki, "system-x").unwrap();
+            pdb::set_secure(&db::open_default().unwrap(), true).unwrap();
+            crate::trust_registry::grant(&db::open_default().unwrap(), &pki, "system-x").unwrap();
             let acceptor = crate::mesh_listener::build_acceptor(&pki).unwrap();
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let port = listener.local_addr().unwrap().port();

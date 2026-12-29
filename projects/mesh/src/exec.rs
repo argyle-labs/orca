@@ -884,7 +884,11 @@ async fn purge_insecure_ca_keys_once() -> bool {
     if !crate::ca_keys_need_purge(&pki, &conn).unwrap_or(true) {
         return false;
     }
+    drop(conn);
     let proved = another_ca_holder().await;
+    let Ok(conn) = db::open_default() else {
+        return true;
+    };
     if let Err(e) = crate::purge_ca_keys_if_insecure(&pki, &conn, proved) {
         tracing::warn!("[mesh] insecure CA key purge failed: {e:#}");
     }

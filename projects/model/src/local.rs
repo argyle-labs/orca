@@ -108,9 +108,7 @@ pub async fn discover_local_llm(config: &contract::config::Config) -> Option<Loc
 }
 
 async fn first_registered_provider() -> Option<LocalLlm> {
-    let conn = db::open_default().ok()?;
-    let providers = crate::llm::list(&conn).ok()?;
-    drop(conn);
+    let providers = crate::llm::list(&*db::open_default().ok()?).ok()?;
     let probes = providers
         .into_iter()
         .filter(|p| p.enabled)

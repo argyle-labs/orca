@@ -289,10 +289,12 @@ async fn plugin_update(
         (None, None) => {}
     }
 
+    drop(conn);
     if args.cred_sync {
         db::plugin_creds::sync(&args.id).await?;
         out.applied.push("cred-sync".to_owned());
     }
+    let conn = db::open_default()?;
 
     match (args.data_key.as_deref(), args.data_value.clone()) {
         (Some(k), Some(v)) => {
