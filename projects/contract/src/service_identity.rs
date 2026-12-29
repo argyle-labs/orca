@@ -546,7 +546,7 @@ mod tests {
         }
 
         fn list_registrations(&self) -> BoxFuture<'_, Result<Vec<ServiceRegistration>>> {
-            Box::pin(async { panic!("provider exploded") })
+            Box::pin(async { std::panic::resume_unwind(Box::new("provider exploded")) })
         }
     }
 
