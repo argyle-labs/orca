@@ -511,13 +511,25 @@ struct Migration {
     down: Option<String>,
 }
 
-static MIGRATION_DIR: include_dir::Dir<'_> =
+#[derive(Debug, Clone, Copy)]
+pub struct MigrationSet {
+    pub owner: &'static str,
+    pub dir: &'static include_dir::Dir<'static>,
+}
+
+inventory::collect!(MigrationSet);
+
+static DB_MIGRATIONS: include_dir::Dir<'_> =
     include_dir::include_dir!("$CARGO_MANIFEST_DIR/migrations");
 
-fn discover_migrations_inner() -> Vec<Migration> {
+inventory::submit! {
+    MigrationSet { owner: "db", dir: &DB_MIGRATIONS }
+}
+
+fn migrations_in(dir: &include_dir::Dir<'_>) -> Vec<Migration> {
     use std::collections::HashMap;
     let mut groups: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
-    for f in MIGRATION_DIR.files() {
+    for f in dir.files() {
         let name = f.path().file_name().and_then(|s| s.to_str()).unwrap_or("");
         let (stem, kind) = if let Some(s) = name.strip_suffix(".up.sql") {
             (s.to_owned(), "up")
@@ -535,7 +547,7 @@ fn discover_migrations_inner() -> Vec<Migration> {
         }
     }
 
-    let mut out: Vec<Migration> = groups
+    groups
         .into_iter()
         .filter_map(|(stem, (up, down))| {
             let (ts, slug) = stem.split_once("__")?;
@@ -547,15 +559,35 @@ fn discover_migrations_inner() -> Vec<Migration> {
                 down,
             })
         })
-        .collect();
-    out.sort_by_key(|m| m.version);
-    out
+        .collect()
 }
 
-fn discover_migrations() -> &'static [Migration] {
+fn merge_migration_sets<'a>(
+    sets: impl IntoIterator<Item = &'a MigrationSet>,
+) -> std::result::Result<Vec<Migration>, String> {
+    use std::collections::BTreeMap;
+    let mut by_version: BTreeMap<i64, (&'static str, Migration)> = BTreeMap::new();
+    for set in sets {
+        for m in migrations_in(set.dir) {
+            if let Some((owner, existing)) = by_version.get(&m.version) {
+                return Err(format!(
+                    "migration version {} is declared twice: `{}` ({}) and `{}` ({}); every version must be unique across migration sets",
+                    m.version, owner, existing.slug, set.owner, m.slug
+                ));
+            }
+            by_version.insert(m.version, (set.owner, m));
+        }
+    }
+    Ok(by_version.into_values().map(|(_, m)| m).collect())
+}
+
+fn discover_migrations() -> Result<&'static [Migration]> {
     use std::sync::OnceLock;
-    static CACHE: OnceLock<Vec<Migration>> = OnceLock::new();
-    CACHE.get_or_init(discover_migrations_inner)
+    static CACHE: OnceLock<std::result::Result<Vec<Migration>, String>> = OnceLock::new();
+    CACHE
+        .get_or_init(|| merge_migration_sets(inventory::iter::<MigrationSet>))
+        .as_deref()
+        .map_err(|e| anyhow::anyhow!("{e}"))
 }
 
 fn ensure_migrations_table(conn: &Connection) -> Result<()> {
@@ -599,9 +631,8 @@ pub fn schema_version(conn: &Connection) -> Result<i64> {
     Ok(v)
 }
 
-#[must_use]
-pub fn migration_count() -> usize {
-    discover_migrations().len()
+pub fn migration_count() -> Result<usize> {
+    Ok(discover_migrations()?.len())
 }
 
 pub fn applied_count(conn: &Connection) -> Result<u32> {
@@ -675,7 +706,7 @@ pub fn migrate(conn: &Connection, direction: MigrateDirection, steps: usize) -> 
         rows.filter_map(std::result::Result::ok).collect()
     };
 
-    let all = discover_migrations();
+    let all = discover_migrations()?;
 
     match direction {
         MigrateDirection::Up => {
@@ -1516,7 +1547,7 @@ mod registry_tests {
         let conn = test_conn().unwrap();
         assert_eq!(
             usize::try_from(applied_count(&conn).unwrap()).unwrap(),
-            migration_count()
+            migration_count().unwrap()
         );
     }
 
@@ -1540,6 +1571,7 @@ mod registry_tests {
         .unwrap();
 
         let m = discover_migrations()
+            .unwrap()
             .iter()
             .find(|m| m.version == 20_260_728_000_000)
             .expect("cleanup migration present");
@@ -1984,10 +2016,98 @@ mod registry_tests {
         assert!(!has_baseline);
     }
 
+    const fn migration_file(path: &'static str) -> include_dir::DirEntry<'static> {
+        include_dir::DirEntry::File(include_dir::File::new(path, b"SELECT 1;"))
+    }
+
+    static ALPHA_SET: include_dir::Dir<'static> = include_dir::Dir::new(
+        "alpha",
+        &[
+            migration_file("1__alpha_one.up.sql"),
+            migration_file("3__alpha_three.up.sql"),
+        ],
+    );
+
+    static BETA_SET: include_dir::Dir<'static> = include_dir::Dir::new(
+        "beta",
+        &[
+            migration_file("2__beta_two.up.sql"),
+            migration_file("4__beta_four.up.sql"),
+        ],
+    );
+
+    static CLASHING_SET: include_dir::Dir<'static> =
+        include_dir::Dir::new("clash", &[migration_file("3__clash_three.up.sql")]);
+
+    #[test]
+    fn migration_sets_interleave_in_version_order() {
+        let sets = [
+            MigrationSet {
+                owner: "beta",
+                dir: &BETA_SET,
+            },
+            MigrationSet {
+                owner: "alpha",
+                dir: &ALPHA_SET,
+            },
+        ];
+        let merged = merge_migration_sets(&sets).unwrap();
+        let order: Vec<(i64, &str)> = merged
+            .iter()
+            .map(|m| (m.version, m.slug.as_str()))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                (1, "alpha_one"),
+                (2, "beta_two"),
+                (3, "alpha_three"),
+                (4, "beta_four")
+            ]
+        );
+    }
+
+    #[test]
+    fn duplicate_version_across_migration_sets_is_rejected() {
+        let sets = [
+            MigrationSet {
+                owner: "alpha",
+                dir: &ALPHA_SET,
+            },
+            MigrationSet {
+                owner: "clash",
+                dir: &CLASHING_SET,
+            },
+        ];
+        let err = merge_migration_sets(&sets).unwrap_err();
+        assert!(err.contains("migration version 3"), "{err}");
+        assert!(err.contains("`alpha` (alpha_three)"), "{err}");
+        assert!(err.contains("`clash` (clash_three)"), "{err}");
+    }
+
+    #[test]
+    fn already_migrated_db_reapplies_nothing() {
+        let conn = test_conn().unwrap();
+        let history = |c: &Connection| -> Vec<(i64, String, i64)> {
+            c.prepare("SELECT version, slug, applied_at FROM schema_migrations ORDER BY version")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        let before = history(&conn);
+        migrate(&conn, MigrateDirection::Up, usize::MAX).unwrap();
+        assert_eq!(history(&conn), before);
+    }
+
     #[test]
     fn migration_count_matches_discovered() {
-        assert_eq!(migration_count(), discover_migrations().len());
-        assert!(migration_count() > 0);
+        assert_eq!(
+            migration_count().unwrap(),
+            discover_migrations().unwrap().len()
+        );
+        assert!(migration_count().unwrap() > 0);
     }
 
     #[test]
@@ -2008,11 +2128,13 @@ mod registry_tests {
 
     fn revert_through(conn: &Connection, slug: &str) {
         let target = discover_migrations()
+            .unwrap()
             .iter()
             .find(|m| m.slug == slug)
             .unwrap_or_else(|| panic!("no migration named {slug}"))
             .version;
         let steps = discover_migrations()
+            .unwrap()
             .iter()
             .filter(|m| m.version >= target)
             .count();
@@ -2251,7 +2373,7 @@ mod registry_tests {
 
     #[test]
     fn every_tolerant_migration_can_be_applied_statement_by_statement() {
-        for m in discover_migrations() {
+        for m in discover_migrations().unwrap() {
             assert!(
                 Tolerance::declared_by(&m.up).is_ok(),
                 "{} ({})",
@@ -2425,7 +2547,7 @@ mod registry_tests {
              INSERT INTO pod_self (id, pod_id) VALUES (1, 'mesh-1');",
         )
         .expect("legacy schema");
-        for m in discover_migrations() {
+        for m in discover_migrations().unwrap() {
             if m.version < 20_260_927_000_000 {
                 conn.execute(
                     "INSERT INTO schema_migrations (version, slug, applied_at) VALUES (?1, ?2, 0)",
