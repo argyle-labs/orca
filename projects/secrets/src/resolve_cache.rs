@@ -33,17 +33,28 @@ struct ResolveCache {
 }
 
 impl ResolveCache {
-    fn lookup(&mut self, row: &SecretRecord, epoch: Option<&str>, now: Instant) -> Option<String> {
+    fn lookup(
+        &mut self,
+        row: &SecretRecord,
+        epoch: Option<&str>,
+        now: Instant,
+    ) -> Option<Secret<String>> {
         if let Some(entry) = self.entries.get(&row.name)
             && entry.serves(row, epoch, now)
         {
-            return Some(entry.value.expose_secret().clone());
+            return Some(entry.value.clone());
         }
         self.entries.remove(&row.name);
         None
     }
 
-    fn remember(&mut self, row: &SecretRecord, epoch: Option<&str>, value: &str, now: Instant) {
+    fn remember(
+        &mut self,
+        row: &SecretRecord,
+        epoch: Option<&str>,
+        value: &Secret<String>,
+        now: Instant,
+    ) {
         if self.entries.len() >= CAPACITY && !self.entries.contains_key(&row.name) {
             self.entries
                 .retain(|_, e| now.saturating_duration_since(e.resolved_at) < TTL);
@@ -64,7 +75,7 @@ impl ResolveCache {
                 ref_path: row.ref_path.clone(),
                 epoch: epoch.map(str::to_owned),
                 resolved_at: now,
-                value: Secret::new(value.to_owned()),
+                value: value.clone(),
             },
         );
     }
@@ -76,12 +87,12 @@ fn with_cache<T>(f: impl FnOnce(&mut ResolveCache) -> T) -> T {
     f(&mut CACHE.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
-pub(crate) fn lookup(row: &SecretRecord) -> Option<String> {
+pub(crate) fn lookup(row: &SecretRecord) -> Option<Secret<String>> {
     let epoch = contract::secrets_backend::provider_epoch(&row.backend);
     with_cache(|c| c.lookup(row, epoch.as_deref(), Instant::now()))
 }
 
-pub(crate) fn remember(row: &SecretRecord, value: &str) {
+pub(crate) fn remember(row: &SecretRecord, value: &Secret<String>) {
     let epoch = contract::secrets_backend::provider_epoch(&row.backend);
     with_cache(|c| c.remember(row, epoch.as_deref(), value, Instant::now()));
 }
@@ -105,21 +116,37 @@ mod tests {
         }
     }
 
+    fn v() -> Secret<String> {
+        Secret::new("v".to_owned())
+    }
+
+    fn exposed(s: &Secret<String>) -> String {
+        s.expose_secret().clone()
+    }
+
     #[test]
     fn a_hit_needs_the_same_ref_and_epoch_within_the_ttl() {
         let mut cache = ResolveCache::default();
         let now = Instant::now();
         let r = row("p.main.key", "x://orca/a/b");
-        cache.remember(&r, Some("e1"), "v", now);
-        assert_eq!(cache.lookup(&r, Some("e1"), now).as_deref(), Some("v"));
-        assert_eq!(cache.lookup(&r, Some("e2"), now), None);
-        cache.remember(&r, Some("e1"), "v", now);
+        cache.remember(&r, Some("e1"), &v(), now);
         assert_eq!(
-            cache.lookup(&row("p.main.key", "x://orca/a/c"), Some("e1"), now),
-            None
+            cache
+                .lookup(&r, Some("e1"), now)
+                .as_ref()
+                .map(exposed)
+                .as_deref(),
+            Some("v")
         );
-        cache.remember(&r, Some("e1"), "v", now);
-        assert_eq!(cache.lookup(&r, Some("e1"), now + TTL), None);
+        assert!(cache.lookup(&r, Some("e2"), now).is_none());
+        cache.remember(&r, Some("e1"), &v(), now);
+        assert!(
+            cache
+                .lookup(&row("p.main.key", "x://orca/a/c"), Some("e1"), now)
+                .is_none()
+        );
+        cache.remember(&r, Some("e1"), &v(), now);
+        assert!(cache.lookup(&r, Some("e1"), now + TTL).is_none());
         assert!(cache.entries.is_empty());
     }
 
@@ -129,7 +156,7 @@ mod tests {
         let start = Instant::now();
         for i in 0..CAPACITY + 10 {
             let at = start + Duration::from_millis(u64::try_from(i).unwrap());
-            cache.remember(&row(&format!("p.e{i}.key"), "x://a/b"), None, "v", at);
+            cache.remember(&row(&format!("p.e{i}.key"), "x://a/b"), None, &v(), at);
         }
         assert_eq!(cache.entries.len(), CAPACITY);
         assert!(!cache.entries.contains_key("p.e0.key"));
@@ -143,9 +170,35 @@ mod tests {
     #[test]
     fn invalidate_drops_the_entry() {
         let r = row("cache-test.main.key", "x://orca/a/b");
-        remember(&r, "v");
-        assert_eq!(lookup(&r).as_deref(), Some("v"));
+        remember(&r, &v());
+        assert_eq!(lookup(&r).as_ref().map(exposed).as_deref(), Some("v"));
         invalidate(&r.name);
-        assert_eq!(lookup(&r), None);
+        assert!(lookup(&r).is_none());
+    }
+
+    struct Backend;
+
+    #[async_trait::async_trait]
+    impl contract::secrets_backend::SecretsBackend for Backend {
+        fn name(&self) -> &'static str {
+            "cache-epoch-vault"
+        }
+        async fn resolve(&self, _ref_path: &str) -> anyhow::Result<String> {
+            Ok("v".into())
+        }
+    }
+
+    #[test]
+    fn re_registering_the_backend_bumps_its_epoch_and_misses_the_cache() {
+        use contract::secrets_backend::{deregister_provider, register_provider};
+        let mut r = row("cache-epoch.main.key", "x://orca/a/b");
+        r.backend = "cache-epoch-vault".to_owned();
+        register_provider(std::sync::Arc::new(Backend)).unwrap();
+        remember(&r, &v());
+        assert_eq!(lookup(&r).as_ref().map(exposed).as_deref(), Some("v"));
+        assert!(deregister_provider("cache-epoch-vault"));
+        register_provider(std::sync::Arc::new(Backend)).unwrap();
+        assert!(lookup(&r).is_none());
+        assert!(deregister_provider("cache-epoch-vault"));
     }
 }

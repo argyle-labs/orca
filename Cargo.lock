@@ -4889,6 +4889,7 @@ dependencies = [
  "orca-plugin-loader",
  "orca-plugin-toolkit",
  "orca-scrub",
+ "orca-secrets",
  "orca-spec",
  "orca-system",
  "orca-system-plugins",

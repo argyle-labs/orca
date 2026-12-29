@@ -22,8 +22,12 @@ async fn exercise(store: &dyn Store) {
     );
     assert_eq!(migrate(store).await.ok(), Some(Vec::new()));
 
-    let role = provision_member_role(store, SYSTEM_ID).await.ok();
-    let again = provision_member_role(store, SYSTEM_ID).await.ok();
+    let role = provision_member_role(store, SYSTEM_ID, "vault://orca/")
+        .await
+        .ok();
+    let again = provision_member_role(store, SYSTEM_ID, "vault://orca/")
+        .await
+        .ok();
     assert!(role.is_some());
     assert_eq!(role, again);
 

@@ -853,7 +853,7 @@ fn the_push_webhook_checks_signature_repository_and_delivery() {
     ));
 
     secrets::upsert(&h.conn, "config-repo.webhook", "inline", "", None).unwrap();
-    secrets::write_inline_value(&h.conn, "config-repo.webhook", "doc-key-1").unwrap();
+    secrets::write_inline_value_as_admin(&h.conn, "config-repo.webhook", "doc-key-1").unwrap();
     h.repo.webhook_secret = Some(utils::secret::SecretRef::parse("config-repo.webhook").unwrap());
     config_source::repo::save(&h.conn, &h.repo).unwrap();
     let sign = |body: &[u8]| utils::hash::hex_encode(&utils::hash::hmac_sha256(b"doc-key-1", body));

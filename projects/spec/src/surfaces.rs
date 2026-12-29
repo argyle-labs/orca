@@ -934,9 +934,9 @@ mod tests {
             )?;
             let name = format!("{plugin}.main.token");
             secrets::upsert(conn, &name, "inline", "", None)?;
-            secrets::write_inline_value(conn, &name, secret_value)?;
+            secrets::write_inline_value_as_admin(conn, &name, secret_value)?;
             secrets::upsert(conn, "other.main.token", "inline", "", None)?;
-            secrets::write_inline_value(conn, "other.main.token", "foreign")?;
+            secrets::write_inline_value_as_admin(conn, "other.main.token", "foreign")?;
             Ok(())
         })
         .unwrap();

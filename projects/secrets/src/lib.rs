@@ -164,6 +164,11 @@ pub fn upsert(
         rusqlite::params![name, backend, ref_path, description],
     )?;
     clear_restore_state(conn, name)?;
+    if backend == BACKEND_INLINE {
+        settings::secret_bound_by_delete(conn, name)?;
+    } else {
+        settings::secret_bound_by_set(conn, name, BOUND_BY_CORE)?;
+    }
     resolve_cache::invalidate(name);
     Ok(!existed)
 }
@@ -186,6 +191,7 @@ pub fn delete(conn: &Connection, name: &str) -> Result<bool> {
             let _ = settings::secret_delete(conn, name)?;
         }
         clear_restore_state(conn, name)?;
+        settings::secret_bound_by_delete(conn, name)?;
         resolve_cache::invalidate(name);
     }
     Ok(removed)
@@ -196,6 +202,11 @@ pub fn read_inline_value(conn: &Connection, name: &str) -> Result<Option<String>
 }
 
 pub fn write_inline_value(conn: &Connection, name: &str, value: &str) -> Result<()> {
+    ensure_plaintext_allowed(conn, name)?;
+    write_inline_value_as_admin(conn, name, value)
+}
+
+pub fn write_inline_value_as_admin(conn: &Connection, name: &str, value: &str) -> Result<()> {
     ensure_write_allowed(conn, name)?;
     settings::secret_set(conn, name, value)
 }
@@ -204,6 +215,7 @@ fn clear_restore_state(conn: &Connection, name: &str) -> Result<()> {
     settings::secret_previous_delete(conn, name)?;
     settings::secret_restore_marker_delete(conn, name)?;
     settings::secret_migrated_at_delete(conn, name)?;
+    settings::secret_migrated_value_delete(conn, name)?;
     Ok(())
 }
 
@@ -269,7 +281,7 @@ pub fn retain_migrated_value(
     now_secs: u64,
 ) -> Result<()> {
     ensure_write_allowed(conn, name)?;
-    settings::secret_previous_set(conn, name, inline_value)?;
+    settings::secret_migrated_value_set(conn, name, inline_value)?;
     settings::secret_migrated_at_set(conn, name, now_secs)
 }
 
@@ -290,18 +302,18 @@ pub fn restore_migrated_value(conn: &Connection, name: &str, now_secs: u64) -> R
     if migrated_within_window(conn, name, now_secs)? != Some(true) {
         anyhow::bail!("secret '{name}' has no migrated value inside its restore window");
     }
-    let previous = settings::secret_previous_get(conn, name)?
+    let kept = settings::secret_migrated_value_get(conn, name)?
         .ok_or_else(|| anyhow::anyhow!("secret '{name}' kept no value from its migration"))?;
     let description = get(conn, name)?.and_then(|r| r.description);
     upsert(conn, name, BACKEND_INLINE, "", description.as_deref())?;
-    settings::secret_set(conn, name, &previous)
+    settings::secret_set(conn, name, &kept)
 }
 
 pub fn expire_migrated_values(conn: &Connection, now_secs: u64) -> Result<Vec<String>> {
     let mut expired = Vec::new();
     for record in list(conn)? {
         if migrated_within_window(conn, &record.name, now_secs)? == Some(false) {
-            settings::secret_previous_delete(conn, &record.name)?;
+            settings::secret_migrated_value_delete(conn, &record.name)?;
             settings::secret_migrated_at_delete(conn, &record.name)?;
             expired.push(record.name);
         }
@@ -347,6 +359,8 @@ pub fn list_provider_instances(conn: &Connection, provider: &str) -> Result<Vec<
 }
 
 pub(crate) const BACKEND_INLINE: &str = "inline";
+
+const BOUND_BY_CORE: &str = "core";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Principal {
@@ -515,7 +529,11 @@ pub fn exec_secret_op(
 
 enum Prepared {
     Reply(plugin_abi::SecretReply),
-    External(SecretRecord),
+    External {
+        row: SecretRecord,
+        bound_by: Principal,
+        allowlist: Vec<String>,
+    },
     Bind {
         name: String,
         reference: CredentialRef,
@@ -534,37 +552,53 @@ fn exec_secret_op_via(
     })?;
     match prepared {
         Prepared::Reply(reply) => Ok(reply),
-        Prepared::External(row) => {
+        Prepared::External {
+            row,
+            bound_by,
+            allowlist,
+        } => {
             if let Some(value) = resolve_cache::lookup(&row) {
-                return Ok(plugin_abi::SecretReply {
-                    value: Some(value),
-                    found: true,
-                });
+                return Ok(found_reply(&value));
             }
             let value = utils::reactor::off_async_worker(|| {
-                utils::reactor::block_on(contract::secrets_backend::resolve(
-                    &row.backend,
-                    &row.ref_path,
-                ))
+                utils::reactor::block_on(async {
+                    if matches!(bound_by, Principal::Plugin(_)) {
+                        let scope =
+                            contract::secrets_backend::ref_scope(&row.backend, &row.ref_path)
+                                .await?;
+                        ensure_ref_permitted(
+                            &bound_by,
+                            &row.backend,
+                            &allowlist,
+                            &row.ref_path,
+                            &scope,
+                        )?;
+                    }
+                    contract::secrets_backend::resolve(&row.backend, &row.ref_path)
+                        .await
+                        .map(utils::secret::Secret::new)
+                })
             })
             .map_err(|e| {
                 anyhow::anyhow!("secret '{}' (backend '{}'): {e:#}", row.name, row.backend)
             })?;
             resolve_cache::remember(&row, &value);
-            Ok(plugin_abi::SecretReply {
-                value: Some(value),
-                found: true,
-            })
+            Ok(found_reply(&value))
         }
         Prepared::Bind {
             name,
             reference,
             description,
         } => {
-            let backend = backend_accepting(&reference)
+            let (backend, scope) = backend_accepting(&reference)
                 .map_err(|e| anyhow::anyhow!("secret '{name}': {e:#}"))?;
             with_conn(&|conn| {
+                let allowlist = allowlist(conn, &backend)?;
+                ensure_ref_permitted(principal, &backend, &allowlist, reference.as_str(), &scope)?;
                 bind(conn, &name, &backend, &reference, description.as_deref())?;
+                if let Principal::Plugin(plugin) = principal {
+                    settings::secret_bound_by_set(conn, &name, plugin)?;
+                }
                 Ok(Prepared::Reply(plugin_abi::SecretReply::default()))
             })?;
             Ok(plugin_abi::SecretReply::default())
@@ -572,13 +606,68 @@ fn exec_secret_op_via(
     }
 }
 
-fn backend_accepting(reference: &CredentialRef) -> Result<String> {
+fn found_reply(value: &utils::secret::Secret<String>) -> plugin_abi::SecretReply {
+    plugin_abi::SecretReply {
+        value: Some(value.expose_secret().clone()),
+        found: true,
+    }
+}
+
+fn backend_accepting(reference: &CredentialRef) -> Result<(String, Vec<String>)> {
     utils::reactor::off_async_worker(|| {
         utils::reactor::block_on(async {
             let backend = contract::secrets_backend::find_by_scheme(reference.scheme()).await?;
-            backend.ref_scope(reference.as_str()).await?;
-            Ok(backend.name().to_owned())
+            let scope = backend.ref_scope(reference.as_str()).await?;
+            Ok((backend.name().to_owned(), scope))
         })
+    })
+}
+
+fn allowlist(conn: &Connection, backend: &str) -> Result<Vec<String>> {
+    let raw = settings::get(conn, &ref_allowlist::setting(backend))?.unwrap_or_default();
+    Ok(ref_allowlist::parse(&raw))
+}
+
+fn ensure_ref_permitted(
+    bound_by: &Principal,
+    backend: &str,
+    allowlist: &[String],
+    ref_path: &str,
+    scope: &[String],
+) -> Result<()> {
+    if !ref_allowlist::allows(allowlist, scope) {
+        return Err(contract::OrcaError::forbidden(format!(
+            "'{ref_path}' is outside the allowed refs for backend '{backend}'; an admin adds '{}' \
+             with `orca secrets allowed-refs update --backend {backend}`",
+            scope.join("/")
+        ))
+        .into());
+    }
+    let Principal::Plugin(plugin) = bound_by else {
+        return Ok(());
+    };
+    if scope.last().is_some_and(|item| in_namespace(item, plugin)) {
+        return Ok(());
+    }
+    Err(contract::OrcaError::forbidden(format!(
+        "plugin '{plugin}' may only bind refs to its own items; '{ref_path}' names item '{}', \
+         so an admin must bind it",
+        scope.last().map_or("", String::as_str)
+    ))
+    .into())
+}
+
+fn bound_by(conn: &Connection, name: &str) -> Result<Principal> {
+    Ok(match settings::secret_bound_by_get(conn, name)? {
+        Some(p) if p == BOUND_BY_CORE => Principal::Core,
+        Some(p) => Principal::Plugin(p),
+        None => name
+            .split_once('.')
+            .map(|(owner, _)| owner)
+            .filter(|owner| {
+                valid_principal(owner) && !contract::plugin::is_reserved_plugin_id(owner)
+            })
+            .map_or(Principal::Core, |owner| Principal::Plugin(owner.to_owned())),
     })
 }
 
@@ -602,7 +691,11 @@ fn prepare_secret_op(conn: &Connection, op: &plugin_abi::SecretOp) -> Result<Pre
                 return Ok(Prepared::Reply(SecretReply::default()));
             };
             if row.backend != BACKEND_INLINE {
-                return Ok(Prepared::External(row));
+                return Ok(Prepared::External {
+                    bound_by: bound_by(conn, &row.name)?,
+                    allowlist: allowlist(conn, &row.backend)?,
+                    row,
+                });
             }
             let value = read_inline_value(conn, &row.name)?.ok_or_else(|| {
                 anyhow::anyhow!("inline secret '{}' has no stored value", row.name)
@@ -617,9 +710,8 @@ fn prepare_secret_op(conn: &Connection, op: &plugin_abi::SecretOp) -> Result<Pre
             value,
             description,
         } => {
-            ensure_plaintext_allowed(conn, name)?;
-            upsert(conn, name, BACKEND_INLINE, "", description.as_deref())?;
             write_inline_value(conn, name, value)?;
+            upsert(conn, name, BACKEND_INLINE, "", description.as_deref())?;
             SecretReply::default()
         }
         SecretOp::Bind {
@@ -646,9 +738,8 @@ fn prepare_secret_op(conn: &Connection, op: &plugin_abi::SecretOp) -> Result<Pre
 }
 
 fn ensure_plaintext_allowed(conn: &Connection, name: &str) -> Result<()> {
-    let raw = settings::get(conn, &ref_allowlist::setting(BACKEND_INLINE))?.unwrap_or_default();
     let scope: Vec<String> = name.split('.').map(str::to_owned).collect();
-    if ref_allowlist::allows(&ref_allowlist::parse(&raw), &scope) {
+    if ref_allowlist::allows(&allowlist(conn, BACKEND_INLINE)?, &scope) {
         return Ok(());
     }
     Err(contract::OrcaError::invalid(format!(
@@ -713,7 +804,7 @@ mod tests {
         join_with_tier(&conn, false);
         install_plugin(&conn, "opnsense");
         upsert(&conn, "opnsense.opnsense.api_key", "inline", "", None).unwrap();
-        write_inline_value(&conn, "opnsense.opnsense.api_key", "k").unwrap();
+        write_inline_value_as_admin(&conn, "opnsense.opnsense.api_key", "k").unwrap();
         let reply = exec_secret_op(
             &conn,
             &Principal::Plugin("opnsense".into()),
@@ -790,7 +881,7 @@ mod tests {
         join_with_tier(&conn, false);
         db::mesh::wipe_mesh_membership(&conn).unwrap();
         upsert(&conn, "orca.github_token", "inline", "", None).unwrap();
-        write_inline_value(&conn, "orca.github_token", "t").unwrap();
+        write_inline_value_as_admin(&conn, "orca.github_token", "t").unwrap();
     }
 
     #[test]
@@ -798,7 +889,7 @@ mod tests {
         let conn = test_conn().unwrap();
         join_with_tier(&conn, true);
         upsert(&conn, "proxmox.delta.api_token", "inline", "", None).unwrap();
-        write_inline_value(&conn, "proxmox.delta.api_token", "t").unwrap();
+        write_inline_value_as_admin(&conn, "proxmox.delta.api_token", "t").unwrap();
         assert_eq!(
             read_inline_value(&conn, "proxmox.delta.api_token")
                 .unwrap()
@@ -811,7 +902,7 @@ mod tests {
     fn restore_applies_previous_once_then_fails() {
         let conn = test_conn().unwrap();
         upsert(&conn, "app.pw", "inline", "", None).unwrap();
-        write_inline_value(&conn, "app.pw", "one").unwrap();
+        write_inline_value_as_admin(&conn, "app.pw", "one").unwrap();
         put_inline_value(&conn, "app.pw", "two").unwrap();
         assert_eq!(
             read_inline_value(&conn, "app.pw").unwrap().as_deref(),
@@ -841,7 +932,7 @@ mod tests {
     fn upsert_clears_the_previous_value() {
         let conn = test_conn().unwrap();
         upsert(&conn, "app.pw", "inline", "", None).unwrap();
-        write_inline_value(&conn, "app.pw", "one").unwrap();
+        write_inline_value_as_admin(&conn, "app.pw", "one").unwrap();
         put_inline_value(&conn, "app.pw", "two").unwrap();
         upsert(&conn, "app.pw", "inline", "", None).unwrap();
         assert!(
@@ -856,7 +947,7 @@ mod tests {
     fn writes_are_refused_on_a_non_secure_mesh_member() {
         let conn = test_conn().unwrap();
         upsert(&conn, "app.pw", "inline", "", None).unwrap();
-        write_inline_value(&conn, "app.pw", "one").unwrap();
+        write_inline_value_as_admin(&conn, "app.pw", "one").unwrap();
         put_inline_value(&conn, "app.pw", "two").unwrap();
         conn.execute(
             "INSERT INTO mesh_self (id, secure, set_at) VALUES (1, 0, 0)",
@@ -927,7 +1018,7 @@ mod tests {
     fn checked_grant_allows_holder_read_until_revoked() {
         let conn = test_conn().unwrap();
         upsert(&conn, "gitea.api.token", "inline", "", None).unwrap();
-        write_inline_value(&conn, "gitea.api.token", "tok").unwrap();
+        write_inline_value_as_admin(&conn, "gitea.api.token", "tok").unwrap();
         let holder = Principal::Plugin("mylar".into());
         let op = plugin_abi::SecretOp::Get {
             name: "gitea.api.token".into(),
@@ -1149,7 +1240,7 @@ mod tests {
     fn delete_removes_inline_value_too() {
         let conn = test_conn().unwrap();
         upsert(&conn, "k", "inline", "", None).unwrap();
-        write_inline_value(&conn, "k", "v").unwrap();
+        write_inline_value_as_admin(&conn, "k", "v").unwrap();
         assert_eq!(read_inline_value(&conn, "k").unwrap().as_deref(), Some("v"));
 
         let removed = delete(&conn, "k").unwrap();
@@ -1162,13 +1253,13 @@ mod tests {
     fn list_provider_instances_groups_by_instance() {
         let conn = test_conn().unwrap();
         upsert(&conn, "proxmox.delta.api_url", "inline", "", None).unwrap();
-        write_inline_value(&conn, "proxmox.delta.api_url", "https://delta:8006").unwrap();
+        write_inline_value_as_admin(&conn, "proxmox.delta.api_url", "https://delta:8006").unwrap();
         upsert(&conn, "proxmox.delta.api_token", "inline", "", None).unwrap();
-        write_inline_value(&conn, "proxmox.delta.api_token", "tok-a").unwrap();
+        write_inline_value_as_admin(&conn, "proxmox.delta.api_token", "tok-a").unwrap();
         upsert(&conn, "proxmox.lab.api_url", "inline", "", None).unwrap();
-        write_inline_value(&conn, "proxmox.lab.api_url", "https://lab:8006").unwrap();
+        write_inline_value_as_admin(&conn, "proxmox.lab.api_url", "https://lab:8006").unwrap();
         upsert(&conn, "unrelated", "inline", "", None).unwrap();
-        write_inline_value(&conn, "unrelated", "x").unwrap();
+        write_inline_value_as_admin(&conn, "unrelated", "x").unwrap();
 
         let instances = list_provider_instances(&conn, "proxmox").unwrap();
         assert_eq!(instances.len(), 2);
@@ -1190,7 +1281,7 @@ mod tests {
     fn list_provider_instances_skips_flat_legacy_keys() {
         let conn = test_conn().unwrap();
         upsert(&conn, "github_token", "inline", "", None).unwrap();
-        write_inline_value(&conn, "github_token", "tok").unwrap();
+        write_inline_value_as_admin(&conn, "github_token", "tok").unwrap();
         assert_eq!(
             list_provider_instances(&conn, "github").unwrap(),
             Vec::<ProviderInstance>::new()
@@ -1213,7 +1304,7 @@ mod tests {
 
     fn seed(conn: &Connection, name: &str, value: &str) {
         upsert(conn, name, "inline", "", None).unwrap();
-        write_inline_value(conn, name, value).unwrap();
+        write_inline_value_as_admin(conn, name, value).unwrap();
     }
 
     fn get_op(name: &str) -> plugin_abi::SecretOp {
@@ -1357,7 +1448,8 @@ mod tests {
         async fn ref_scope(&self, ref_path: &str) -> Result<Vec<String>> {
             ref_path
                 .strip_prefix(&format!("{}://orca/", self.scheme))
-                .map(|rest| vec!["orca".to_owned(), rest.to_owned()])
+                .and_then(|rest| rest.split('/').next())
+                .map(|item| vec!["orca".to_owned(), item.to_owned()])
                 .ok_or_else(|| anyhow::anyhow!("only the orca vault is accepted"))
         }
     }
@@ -1368,6 +1460,10 @@ mod tests {
             scheme,
         }))
         .unwrap();
+    }
+
+    fn allow_orca_vault(conn: &Connection, backend: &str) {
+        settings::set(conn, &ref_allowlist::setting(backend), "orca").unwrap();
     }
 
     fn bind_op(name: &str, reference: &str) -> plugin_abi::SecretOp {
@@ -1382,6 +1478,7 @@ mod tests {
     fn bind_stores_the_reference_and_get_resolves_it() {
         register_fake("bind-test-vault", "bindtest");
         let conn = test_conn().unwrap();
+        allow_orca_vault(&conn, "bind-test-vault");
         seed(&conn, "s3.main.key", "stale");
         exec_secret_op(
             &conn,
@@ -1393,10 +1490,110 @@ mod tests {
         assert_eq!(row.backend, "bind-test-vault");
         assert_eq!(row.ref_path, "bindtest://orca/s3/key");
         assert!(read_inline_value(&conn, "s3.main.key").unwrap().is_none());
+        assert_eq!(
+            settings::secret_bound_by_get(&conn, "s3.main.key")
+                .unwrap()
+                .as_deref(),
+            Some("s3")
+        );
         let r = exec_secret_op(&conn, &plugin("s3"), &get_op("s3.main.key")).unwrap();
         assert_eq!(r.value.as_deref(), Some("value-of:bindtest://orca/s3/key"));
         assert!(contract::secrets_backend::deregister_provider(
             "bind-test-vault"
+        ));
+    }
+
+    #[test]
+    fn a_plugin_cannot_bind_another_plugins_item() {
+        register_fake("bind-foreign-vault", "bindforeign");
+        let conn = test_conn().unwrap();
+        allow_orca_vault(&conn, "bind-foreign-vault");
+        let err = exec_secret_op(
+            &conn,
+            &plugin("zot"),
+            &bind_op("zot.main.k", "bindforeign://orca/gitea/token"),
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<contract::OrcaError>().map(|e| e.kind),
+            Some(contract::ErrorKind::Forbidden)
+        );
+        assert!(err.to_string().contains("its own items"), "{err}");
+        assert!(get(&conn, "zot.main.k").unwrap().is_none());
+        exec_secret_op(
+            &conn,
+            &Principal::Core,
+            &bind_op("zot.main.k", "bindforeign://orca/gitea/token"),
+        )
+        .unwrap();
+        let r = exec_secret_op(&conn, &plugin("zot"), &get_op("zot.main.k")).unwrap();
+        assert_eq!(
+            r.value.as_deref(),
+            Some("value-of:bindforeign://orca/gitea/token")
+        );
+        assert!(contract::secrets_backend::deregister_provider(
+            "bind-foreign-vault"
+        ));
+    }
+
+    #[test]
+    fn bind_needs_the_ref_on_the_backend_allowlist() {
+        register_fake("bind-allowlist-vault", "bindallow");
+        let conn = test_conn().unwrap();
+        let bind = bind_op("s3.main.key", "bindallow://orca/s3/key");
+        let err = exec_secret_op(&conn, &plugin("s3"), &bind)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("outside the allowed refs"), "{err}");
+        assert!(exec_secret_op(&conn, &Principal::Core, &bind).is_err());
+        allow_orca_vault(&conn, "bind-allowlist-vault");
+        exec_secret_op(&conn, &plugin("s3"), &bind).unwrap();
+        assert!(contract::secrets_backend::deregister_provider(
+            "bind-allowlist-vault"
+        ));
+    }
+
+    #[test]
+    fn get_refuses_a_row_its_binder_may_no_longer_hold() {
+        register_fake("bind-stale-vault", "bindstale");
+        let conn = test_conn().unwrap();
+        allow_orca_vault(&conn, "bind-stale-vault");
+        upsert(
+            &conn,
+            "zot.main.k",
+            "bind-stale-vault",
+            "bindstale://orca/gitea/token",
+            None,
+        )
+        .unwrap();
+        settings::secret_bound_by_set(&conn, "zot.main.k", "zot").unwrap();
+        for principal in [plugin("zot"), Principal::Core] {
+            let err = exec_secret_op(&conn, &principal, &get_op("zot.main.k"))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("its own items"), "{err}");
+        }
+        settings::secret_bound_by_delete(&conn, "zot.main.k").unwrap();
+        let err = exec_secret_op(&conn, &plugin("zot"), &get_op("zot.main.k"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("its own items"), "{err}");
+        upsert(
+            &conn,
+            "zot.main.k",
+            "bind-stale-vault",
+            "bindstale://orca/zot/token",
+            None,
+        )
+        .unwrap();
+        settings::secret_bound_by_set(&conn, "zot.main.k", "zot").unwrap();
+        settings::set(&conn, &ref_allowlist::setting("bind-stale-vault"), "other").unwrap();
+        let err = exec_secret_op(&conn, &plugin("zot"), &get_op("zot.main.k"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("outside the allowed refs"), "{err}");
+        assert!(contract::secrets_backend::deregister_provider(
+            "bind-stale-vault"
         ));
     }
 
@@ -1445,8 +1642,8 @@ mod tests {
         async fn schemes(&self) -> Vec<String> {
             vec!["cachecount".to_owned()]
         }
-        async fn ref_scope(&self, ref_path: &str) -> Result<Vec<String>> {
-            Ok(vec![ref_path.to_owned()])
+        async fn ref_scope(&self, _ref_path: &str) -> Result<Vec<String>> {
+            Ok(vec!["orca".to_owned(), "s3".to_owned()])
         }
     }
 
@@ -1458,6 +1655,7 @@ mod tests {
         ))
         .unwrap();
         let conn = test_conn().unwrap();
+        allow_orca_vault(&conn, "cache-count-vault");
         let bind = bind_op("s3.cache.key", "cachecount://orca/a/b");
         exec_secret_op(&conn, &plugin("s3"), &bind).unwrap();
         let read = || {
@@ -1492,6 +1690,21 @@ mod tests {
         assert!(get(&conn, "s3.main.key").unwrap().is_none());
         settings::set(&conn, &ref_allowlist::setting("inline"), "other,s3/main").unwrap();
         exec_secret_op(&conn, &plugin("s3"), &set).unwrap();
+        assert_eq!(
+            read_inline_value(&conn, "s3.main.key").unwrap().as_deref(),
+            Some("hunter2")
+        );
+    }
+
+    #[test]
+    fn write_inline_value_holds_the_plaintext_gate_and_only_admins_bypass_it() {
+        let conn = test_conn().unwrap();
+        let err = write_inline_value(&conn, "s3.main.key", "hunter2")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("reference, not a plaintext value"), "{err}");
+        assert!(read_inline_value(&conn, "s3.main.key").unwrap().is_none());
+        write_inline_value_as_admin(&conn, "s3.main.key", "hunter2").unwrap();
         assert_eq!(
             read_inline_value(&conn, "s3.main.key").unwrap().as_deref(),
             Some("hunter2")

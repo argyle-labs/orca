@@ -32,6 +32,7 @@ scrub = { workspace = true }
 files = { workspace = true }
 agents = { workspace = true }
 db = { workspace = true, default-features = true }
+secrets = { workspace = true }
 identities = { workspace = true }
 notifications = { workspace = true, default-features = true }
 futures = { workspace = true }

@@ -506,7 +506,11 @@ pub(crate) async fn write_secret(
             args.description.as_deref(),
         )?;
         if args.backend == "inline" {
-            secrets::write_inline_value(conn, &args.name, args.value.as_deref().unwrap_or(""))?;
+            secrets::write_inline_value_as_admin(
+                conn,
+                &args.name,
+                args.value.as_deref().unwrap_or(""),
+            )?;
         }
         Ok(created)
     })?;

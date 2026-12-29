@@ -22,6 +22,7 @@ pub const RESERVED_PLUGIN_IDS: &[&str] = &[
     "tunnel",
     "vpn",
     "account",
+    "service",
 ];
 
 #[must_use]

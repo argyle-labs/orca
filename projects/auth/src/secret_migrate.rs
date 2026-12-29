@@ -290,7 +290,7 @@ mod tests {
         db::pool::Db::process()
             .tx(|c| {
                 secrets::upsert(c, "lidarr.main.api_key", "inline", "", None)?;
-                secrets::write_inline_value(c, "lidarr.main.api_key", "k-123")
+                secrets::write_inline_value_as_admin(c, "lidarr.main.api_key", "k-123")
             })
             .unwrap();
     }

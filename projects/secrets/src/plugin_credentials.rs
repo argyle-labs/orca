@@ -23,7 +23,7 @@ fn secret_name(plugin_id: &str, key: &str) -> String {
 pub fn set(conn: &Connection, plugin_id: &str, key: &str, value: &str) -> Result<()> {
     let name = secret_name(plugin_id, key);
     crate::upsert(conn, &name, BACKEND_INLINE, "", None)?;
-    crate::write_inline_value(conn, &name, value)?;
+    crate::write_inline_value_as_admin(conn, &name, value)?;
     settings::secret_synced_at_delete(conn, &name)?;
     Ok(())
 }
@@ -56,7 +56,7 @@ pub fn values(
             let name = secret_name(plugin_id, &c.key);
             let value = crate::exec_secret_op(
                 conn,
-                &Principal::Core,
+                &Principal::Plugin(plugin_id.to_owned()),
                 &plugin_abi::SecretOp::Get { name: name.clone() },
             )?
             .value
@@ -157,5 +157,50 @@ mod tests {
             conn.prepare("SELECT 1 FROM plugin_credentials").is_err(),
             "the plaintext table is gone"
         );
+    }
+
+    const LEGACY_TABLE: &str = "CREATE TABLE plugin_credentials (
+        plugin_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,
+        synced_at TEXT, updated_at TEXT NOT NULL, PRIMARY KEY (plugin_id, key));
+     INSERT INTO plugin_credentials VALUES
+        ('acme', 'API_KEY', 'v1', NULL, '2026-01-01T00:00:00Z');";
+
+    const RETIRE_UP: &str =
+        include_str!("../../db/migrations/20261228000000__retire_plugin_credentials.up.sql");
+
+    #[test]
+    fn the_retire_migration_aborts_when_a_target_already_exists() {
+        for clash in [
+            "INSERT INTO secrets (name, backend) VALUES ('acme.credentials.API_KEY', 'inline')",
+            "INSERT INTO settings (key, value) VALUES ('secrets.acme.credentials.API_KEY', 'mine')",
+        ] {
+            let conn = test_conn().unwrap();
+            conn.execute_batch(LEGACY_TABLE).unwrap();
+            conn.execute(clash, []).unwrap();
+            assert!(conn.execute_batch(RETIRE_UP).is_err(), "{clash}");
+            let left: i64 = conn
+                .query_row("SELECT COUNT(*) FROM plugin_credentials", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(left, 1, "{clash}");
+        }
+    }
+
+    #[test]
+    fn the_retire_down_migration_copies_credentials_back() {
+        let conn = test_conn().unwrap();
+        conn.execute_batch(LEGACY_TABLE).unwrap();
+        conn.execute_batch(RETIRE_UP).unwrap();
+        conn.execute_batch(include_str!(
+            "../../db/migrations/20261228000000__retire_plugin_credentials.down.sql"
+        ))
+        .unwrap();
+        let row: (String, String, String) = conn
+            .query_row(
+                "SELECT plugin_id, key, value FROM plugin_credentials",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(row, ("acme".into(), "API_KEY".into(), "v1".into()));
     }
 }

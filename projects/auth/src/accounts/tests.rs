@@ -100,7 +100,7 @@ impl FakeProvider {
             db::pool::Db::process()
                 .write(|c| {
                     secrets::upsert(c, &self.secret, "inline", "", None)?;
-                    secrets::write_inline_value(c, &self.secret, "operator-replaced-value")
+                    secrets::write_inline_value_as_admin(c, &self.secret, "operator-replaced-value")
                 })
                 .unwrap();
         }
@@ -286,7 +286,7 @@ fn fixture(tag: &str) -> Fixture {
     let conn = db::open_unencrypted(&path).unwrap();
     let secret = format!("acct-secret-{tag}");
     secrets::upsert(&conn, &secret, "inline", "", None).unwrap();
-    secrets::write_inline_value(&conn, &secret, ORIGINAL).unwrap();
+    secrets::write_inline_value_as_admin(&conn, &secret, ORIGINAL).unwrap();
 
     let owner_unit = id();
     let consumer_unit = id();

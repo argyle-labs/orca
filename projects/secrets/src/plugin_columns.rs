@@ -140,7 +140,7 @@ impl ColumnMigration<'_> {
     fn move_value(&self, name: &str, value: &str, stored: bool) -> Result<()> {
         if !stored {
             crate::upsert(self.tx, name, crate::BACKEND_INLINE, "", None)?;
-            crate::write_inline_value(self.tx, name, value)?;
+            crate::write_inline_value_as_admin(self.tx, name, value)?;
         }
         Ok(())
     }
@@ -230,7 +230,7 @@ mod tests {
     fn store_value_wins_over_column() {
         let conn = seeded();
         crate::upsert(&conn, "acme.a.token", "inline", "", None).unwrap();
-        crate::write_inline_value(&conn, "acme.a.token", "kept").unwrap();
+        crate::write_inline_value_as_admin(&conn, "acme.a.token", "kept").unwrap();
         let r = migrate_secret_columns(&conn, "acme", &decl(), false).unwrap();
         assert_eq!((r.moved, r.already_stored), (0, 1));
         assert_eq!(

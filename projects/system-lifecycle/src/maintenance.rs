@@ -15,6 +15,7 @@ const DB_SIZE_INTERVAL: Duration = Duration::from_mins(10);
 const DISK_CHECK_INTERVAL: Duration = Duration::from_mins(10);
 const CI_CACHE_PRUNE_INTERVAL: Duration = Duration::from_hours(1);
 const BASELINE_PLUGIN_INTERVAL: Duration = Duration::from_mins(15);
+const MIGRATED_SECRET_EXPIRY_INTERVAL: Duration = Duration::from_hours(1);
 
 const BASELINE_PLUGIN_NAME: &str = "peacock";
 
@@ -105,6 +106,26 @@ pub fn spawn_periodic() {
         },
         periodic::boxed(baseline_plugin_tick),
     ));
+    drop(periodic::spawn(
+        PeriodicSpec {
+            name: "system.maintenance.migrated_secret_expiry",
+            initial_delay: Duration::ZERO,
+            interval: MIGRATED_SECRET_EXPIRY_INTERVAL,
+        },
+        periodic::boxed(migrated_secret_expiry_tick),
+    ));
+}
+
+async fn migrated_secret_expiry_tick() -> anyhow::Result<()> {
+    let now = u64::try_from(utils::time::now_secs_since_epoch())?;
+    let expired = db::pool::with_pooled_or_open(|c| secrets::expire_migrated_values(c, now))?;
+    if !expired.is_empty() {
+        tracing::info!(
+            "[maintenance] migrated secrets past their restore window: {}",
+            expired.join(", ")
+        );
+    }
+    Ok(())
 }
 
 const fn should_install_baseline(present: bool) -> bool {
@@ -1829,6 +1850,24 @@ mod tests {
     async fn sweep_tick_completes_on_migrated_db() {
         let res = with_temp_db_async(sweep_tick).await;
         assert!(res.is_ok(), "sweep_tick failed: {res:?}");
+    }
+
+    #[tokio::test]
+    async fn migrated_secret_expiry_tick_drops_values_past_their_window() {
+        let kept = with_temp_db_async(|| async {
+            db::pool::with_pooled_or_open(|conn| {
+                secrets::upsert(conn, "p.main.key", "inline", "", None)?;
+                secrets::retain_migrated_value(conn, "p.main.key", "v", 0)
+            })
+            .unwrap();
+            migrated_secret_expiry_tick().await.unwrap();
+            db::pool::with_pooled_or_open(|conn| {
+                db::settings::secret_migrated_value_get(conn, "p.main.key")
+            })
+            .unwrap()
+        })
+        .await;
+        assert_eq!(kept, None);
     }
 
     #[tokio::test]

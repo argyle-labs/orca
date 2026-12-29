@@ -1787,6 +1787,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn exec_refuses_ref_scope_and_migration_tools() {
+        use auth as _;
+        dispatch::remote_ok::install(dispatch::local_only_names());
+        for tool in [
+            "secrets.ref_scope.detail",
+            "secrets.migrate.create",
+            "secrets.migrate.delete",
+        ] {
+            let params =
+                serde_json::json!({ "tool": tool, "args": { "backend": "b", "ref_path": "r" } });
+            let err = handle_exec(req_with_params(MESH_EXEC_METHOD, params), "peer-a")
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains(DENIED), "{tool}: {err}");
+        }
+    }
+
+    #[tokio::test]
     async fn exec_refuses_a_local_only_plugin_tool() {
         install_fake_plugin();
         let params = serde_json::json!({ "tool": PLUGIN_LOCAL_TOOL, "args": {} });

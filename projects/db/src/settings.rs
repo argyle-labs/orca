@@ -139,6 +139,34 @@ pub fn secret_restore_marker_delete(conn: &Connection, name: &str) -> Result<boo
     delete(conn, &format!("{SECRET_PREFIX}{name}#restore"))
 }
 
+pub fn secret_migrated_value_get(conn: &Connection, name: &str) -> Result<Option<String>> {
+    get(conn, &format!("{SECRET_PREFIX}{name}#migrated_value"))
+}
+
+pub fn secret_migrated_value_set(conn: &Connection, name: &str, value: &str) -> Result<()> {
+    set(
+        conn,
+        &format!("{SECRET_PREFIX}{name}#migrated_value"),
+        value,
+    )
+}
+
+pub fn secret_migrated_value_delete(conn: &Connection, name: &str) -> Result<bool> {
+    delete(conn, &format!("{SECRET_PREFIX}{name}#migrated_value"))
+}
+
+pub fn secret_bound_by_get(conn: &Connection, name: &str) -> Result<Option<String>> {
+    get(conn, &format!("{SECRET_PREFIX}{name}#bound_by"))
+}
+
+pub fn secret_bound_by_set(conn: &Connection, name: &str, principal: &str) -> Result<()> {
+    set(conn, &format!("{SECRET_PREFIX}{name}#bound_by"), principal)
+}
+
+pub fn secret_bound_by_delete(conn: &Connection, name: &str) -> Result<bool> {
+    delete(conn, &format!("{SECRET_PREFIX}{name}#bound_by"))
+}
+
 #[must_use]
 pub fn mask_key(key: &str) -> String {
     let count = key.chars().count();

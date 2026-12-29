@@ -10,7 +10,11 @@ pub struct MemberRole {
 }
 
 impl MemberRole {
-    pub fn for_system(system_id: &str, dialect: Dialect) -> Result<Self, StoreError> {
+    pub fn for_system(
+        system_id: &str,
+        dialect: Dialect,
+        ref_prefix: &str,
+    ) -> Result<Self, StoreError> {
         let is_uuid =
             system_id.len() == 36 && system_id.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
         if !is_uuid {
@@ -28,7 +32,7 @@ impl MemberRole {
         };
         Ok(Self {
             system_id: system_id.to_ascii_lowercase(),
-            credential_ref: format!("op://orca/{full}/client-tls"),
+            credential_ref: format!("{ref_prefix}{full}/client-tls"),
             role_name,
         })
     }
@@ -48,8 +52,9 @@ impl MemberRole {
 pub async fn provision_member_role(
     store: &dyn Store,
     system_id: &str,
+    ref_prefix: &str,
 ) -> Result<MemberRole, StoreError> {
-    let role = MemberRole::for_system(system_id, store.dialect())?;
+    let role = MemberRole::for_system(system_id, store.dialect(), ref_prefix)?;
     let existing = store
         .query(
             "SELECT role_name FROM member_roles WHERE system_id = $1",
@@ -87,10 +92,11 @@ mod tests {
     use super::*;
 
     const ID: &str = "0193f1a2-7b3c-7d4e-8f90-a1b2c3d4e5f6";
+    const PREFIX: &str = "vault://orca/";
 
     #[test]
     fn names_the_role_after_the_system() {
-        let role = MemberRole::for_system(ID, Dialect::Postgres).ok();
+        let role = MemberRole::for_system(ID, Dialect::Postgres, PREFIX).ok();
         assert_eq!(
             role.map(|r| r.role_name),
             Some("orca_member_0193f1a27b3c7d4e8f90a1b2c3d4e5f6".to_owned())
@@ -98,13 +104,25 @@ mod tests {
     }
 
     #[test]
+    fn the_credential_ref_lives_under_the_given_prefix() {
+        let role = MemberRole::for_system(ID, Dialect::Postgres, PREFIX).ok();
+        assert_eq!(
+            role.map(|r| r.credential_ref),
+            Some("vault://orca/orca_member_0193f1a27b3c7d4e8f90a1b2c3d4e5f6/client-tls".to_owned())
+        );
+    }
+
+    #[test]
     fn mysql_role_fits_the_user_name_limit() {
-        let role = MemberRole::for_system(ID, Dialect::Mysql).ok();
+        let role = MemberRole::for_system(ID, Dialect::Mysql, PREFIX).ok();
         assert_eq!(role.map(|r| r.role_name.len()), Some(32));
     }
 
     #[test]
     fn refuses_ids_that_could_inject_sql() {
-        assert!(MemberRole::for_system("x'; DROP ROLE postgres; --", Dialect::Postgres).is_err());
+        assert!(
+            MemberRole::for_system("x'; DROP ROLE postgres; --", Dialect::Postgres, PREFIX)
+                .is_err()
+        );
     }
 }

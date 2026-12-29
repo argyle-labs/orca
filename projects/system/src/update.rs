@@ -2083,7 +2083,7 @@ mod tests {
                     None,
                 )
                 .expect("upsert secret metadata");
-                secrets::write_inline_value(&conn, "orca.github_token", "db-token")
+                secrets::write_inline_value_as_admin(&conn, "orca.github_token", "db-token")
                     .expect("write inline value");
             }
             assert_eq!(
@@ -2137,7 +2137,7 @@ mod tests {
                     None,
                 )
                 .expect("upsert secret metadata");
-                secrets::write_inline_value(&conn, "orca.github_token", "")
+                secrets::write_inline_value_as_admin(&conn, "orca.github_token", "")
                     .expect("write empty inline value");
             }
             assert_eq!(

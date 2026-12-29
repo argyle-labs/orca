@@ -1312,7 +1312,7 @@ mod tests {
                         None,
                     )
                     .expect("upsert secret metadata");
-                    secrets::write_inline_value(&conn, "orca.github_token", "reused-tok")
+                    secrets::write_inline_value_as_admin(&conn, "orca.github_token", "reused-tok")
                         .expect("write inline value");
                     let token = update::resolve_github_token(&contract::config::OrcaEnv::default());
                     assert_eq!(token, "reused-tok");
