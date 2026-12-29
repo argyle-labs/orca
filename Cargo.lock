@@ -3770,6 +3770,7 @@ dependencies = [
  "anyhow",
  "arc-swap",
  "async-trait",
+ "getrandom 0.4.4",
  "include_dir",
  "orca-derive",
  "orca-env",

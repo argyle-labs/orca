@@ -24,9 +24,51 @@ pub fn effective_role<'a>(user_role: &'a str, token_role: &'a str) -> &'a str {
     }
 }
 
+#[derive::orca_struct(copy, eq, rename_all = "kebab-case")]
+pub enum CallerRole {
+    Any,
+    Unranked,
+    ReadOnly,
+    User,
+    Admin,
+    SuperAdmin,
+}
+
+impl CallerRole {
+    #[must_use]
+    pub fn of(role: &str) -> Self {
+        match role_rank(role) {
+            4 => Self::SuperAdmin,
+            3 => Self::Admin,
+            2 => Self::User,
+            1 => Self::ReadOnly,
+            _ if role.is_empty() || role == "any" => Self::Any,
+            _ => Self::Unranked,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn caller_role_keeps_every_distinction_authorization_makes() {
+        let roles = ["", "any", "guest", "read", "member", "admin", "super-admin"];
+        let typed: Vec<CallerRole> = roles.iter().map(|r| CallerRole::of(r)).collect();
+        assert_eq!(
+            typed,
+            [
+                CallerRole::Any,
+                CallerRole::Any,
+                CallerRole::Unranked,
+                CallerRole::ReadOnly,
+                CallerRole::User,
+                CallerRole::Admin,
+                CallerRole::SuperAdmin,
+            ]
+        );
+    }
 
     #[test]
     fn admin_tiers_pass_admin() {

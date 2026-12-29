@@ -7,13 +7,14 @@ use utils::json::JsonRpcValue;
 pub const VERSION_PATH: &str = "/api/catalog/version";
 
 const MAX_CACHED_CATALOGS: usize = 8;
+const CACHE_EXTENSION: &str = "json";
 
 #[derive::orca_struct(no_schema, verbatim, eq)]
 pub struct CatalogVersion {
     pub epoch: u64,
     pub generation: u64,
     pub version: String,
-    pub role: Option<String>,
+    pub role: Option<contract::roles::CallerRole>,
     pub can_mutate: bool,
 }
 
@@ -65,11 +66,8 @@ impl CatalogDiskCache {
     }
 
     fn file(&self, url: &str, path: &str) -> PathBuf {
-        let key: String = format!("{url}{path}")
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-            .collect();
-        self.dir.join(format!("{key}.json"))
+        let key = utils::hash::sha256_hex(format!("{url}\0{path}").as_bytes());
+        self.dir.join(format!("{key}.{CACHE_EXTENSION}"))
     }
 
     fn read(&self, url: &str, path: &str, stamp: &CatalogVersion) -> Option<JsonRpcValue> {
@@ -80,18 +78,22 @@ impl CatalogDiskCache {
 
     fn write(&self, entry: &CachedCatalog) -> Result<()> {
         std::fs::create_dir_all(&self.dir)?;
-        let file = self.file(&entry.url, &entry.path);
-        let staging = file.with_extension("json.tmp");
-        std::fs::write(&staging, serde_json::to_vec(entry)?)?;
-        std::fs::rename(&staging, &file)?;
+        utils::path::chmod_dir_owner_only(&self.dir)?;
+        utils::atomic::write(
+            &self.file(&entry.url, &entry.path),
+            &serde_json::to_vec(entry)?,
+        )?;
         self.prune()
     }
 
     fn prune(&self) -> Result<()> {
         let mut files: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(&self.dir)?
             .filter_map(|e| {
-                let e = e.ok()?;
-                Some((e.metadata().ok()?.modified().ok()?, e.path()))
+                let path = e.ok()?.path();
+                if path.extension()? != CACHE_EXTENSION {
+                    return None;
+                }
+                Some((path.metadata().ok()?.modified().ok()?, path))
             })
             .collect();
         if files.len() <= MAX_CACHED_CATALOGS {
@@ -99,7 +101,10 @@ impl CatalogDiskCache {
         }
         files.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
         for (_, stale) in files.split_off(MAX_CACHED_CATALOGS) {
-            std::fs::remove_file(stale)?;
+            match std::fs::remove_file(stale) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
         }
         Ok(())
     }
@@ -115,7 +120,7 @@ mod tests {
             epoch: 7,
             generation,
             version: "1.2.3".into(),
-            role: Some("admin".into()),
+            role: Some(contract::roles::CallerRole::Admin),
             can_mutate: false,
         }
     }
@@ -168,5 +173,68 @@ mod tests {
             .unwrap()
             .count();
         assert!(kept <= MAX_CACHED_CATALOGS, "{kept} cached catalogs kept");
+    }
+
+    #[tokio::test]
+    async fn role_and_mutate_grant_are_part_of_the_cache_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = CatalogDiskCache::under_state_dir(dir.path());
+        let fetches = AtomicUsize::new(0);
+        fetch_counted(&cache, &stamp(1), &fetches).await;
+
+        let reader = CatalogVersion {
+            role: Some(contract::roles::CallerRole::ReadOnly),
+            ..stamp(1)
+        };
+        fetch_counted(&cache, &reader, &fetches).await;
+        assert_eq!(fetches.load(Ordering::SeqCst), 2);
+
+        let mutator = CatalogVersion {
+            can_mutate: true,
+            ..reader
+        };
+        fetch_counted(&cache, &mutator, &fetches).await;
+        assert_eq!(fetches.load(Ordering::SeqCst), 3);
+
+        let anonymous = CatalogVersion {
+            role: None,
+            ..mutator
+        };
+        fetch_counted(&cache, &anonymous, &fetches).await;
+        assert_eq!(fetches.load(Ordering::SeqCst), 4);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_cache_is_private_to_its_owner() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let cache = CatalogDiskCache::under_state_dir(dir.path());
+        fetch_counted(&cache, &stamp(1), &AtomicUsize::new(0)).await;
+        let catalog_dir = dir.path().join("cache").join("catalog");
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&catalog_dir), 0o700);
+        for entry in std::fs::read_dir(&catalog_dir).unwrap() {
+            assert_eq!(mode(&entry.unwrap().path()), 0o600);
+        }
+    }
+
+    #[tokio::test]
+    async fn prune_leaves_in_flight_temp_files_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = CatalogDiskCache::under_state_dir(dir.path());
+        fetch_counted(&cache, &stamp(1), &AtomicUsize::new(0)).await;
+        let catalog_dir = dir.path().join("cache").join("catalog");
+        let staging = catalog_dir.join(".pending.json.tmp-1");
+        std::fs::write(&staging, b"{}").unwrap();
+        for i in 0..MAX_CACHED_CATALOGS * 2 {
+            cache
+                .get_or_fetch(&format!("http://h{i}"), "/api/catalog", &stamp(1), async {
+                    Ok(serde_json::json!([]))
+                })
+                .await
+                .unwrap();
+        }
+        assert!(staging.exists());
     }
 }

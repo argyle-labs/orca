@@ -283,13 +283,17 @@ async fn tools_list(
     federated: &mut FederatedTools,
     caller: RpcCaller<'_>,
 ) -> JsonRpcValue {
-    let all_orca: Vec<JsonRpcValue> = if caller.in_daemon {
-        cached_core_tool_catalog().as_ref().clone()
+    let cached;
+    let fetched;
+    let all_orca: &[JsonRpcValue] = if caller.in_daemon {
+        cached = cached_core_tool_catalog();
+        &cached
     } else {
-        match fetch_daemon_catalog().await {
+        fetched = match fetch_daemon_catalog().await {
             Some((_version, tools)) => tools,
             None => core_tool_catalog(),
-        }
+        };
+        &fetched
     };
     let orca_names: std::collections::HashSet<&str> = all_orca
         .iter()
@@ -307,7 +311,7 @@ async fn tools_list(
                 .insert(name.to_owned(), (server.to_owned(), alias.to_owned()));
         }
     }
-    let mut all_tools = all_orca;
+    let mut kept_external = Vec::new();
     for mut tool in external {
         let name = str_field(&tool, "name").unwrap_or("").to_owned();
         if federated.0.contains_key(&name) {
@@ -315,18 +319,21 @@ async fn tools_list(
                 obj.remove("server");
                 obj.remove("alias");
             }
-            all_tools.push(tool);
+            kept_external.push(tool);
         }
     }
-    if caller.in_daemon {
-        all_tools.retain(|t| {
-            crate::serve::middleware::mcp_tool_role_allows(
-                str_field(t, "name").unwrap_or(""),
-                caller.role,
-                caller.can_mutate,
-            )
-        });
-    }
+    let all_tools: Vec<&JsonRpcValue> = all_orca
+        .iter()
+        .chain(&kept_external)
+        .filter(|t| {
+            !caller.in_daemon
+                || crate::serve::middleware::mcp_tool_role_allows(
+                    str_field(t, "name").unwrap_or(""),
+                    caller.role,
+                    caller.can_mutate,
+                )
+        })
+        .collect();
     json!({ "tools": all_tools })
 }
 

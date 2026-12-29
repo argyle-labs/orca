@@ -17,12 +17,7 @@ pub fn bump() {
 #[must_use]
 pub fn epoch() -> u64 {
     static EPOCH: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *EPOCH.get_or_init(|| {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        u64::try_from(nanos & u128::from(u64::MAX)).unwrap_or(0) ^ u64::from(std::process::id())
-    })
+    *EPOCH.get_or_init(|| getrandom::u64().unwrap_or_else(|_| u64::from(std::process::id())))
 }
 
 struct Stamped<T> {
@@ -94,5 +89,17 @@ mod tests {
         bump();
         assert_ne!(*cache.get_or_build(|| u64::MAX), *first);
         assert!(cache.builds() > builds);
+    }
+
+    #[test]
+    fn a_build_overtaken_by_a_bump_is_replaced_on_the_next_lookup() {
+        let cache: GenerationCache<&str> = GenerationCache::new();
+        let stale = cache.get_or_build(|| {
+            bump();
+            "built under the old generation"
+        });
+        assert_eq!(*stale, "built under the old generation");
+        assert_eq!(*cache.get_or_build(|| "rebuilt"), "rebuilt");
+        assert_eq!(*cache.get_or_build(|| "unused"), "rebuilt");
     }
 }

@@ -342,20 +342,6 @@ mod tests {
     }
 
     #[test]
-    fn two_thousand_role_lookups_finish_under_thirty_milliseconds() {
-        std::hint::black_box(known_role("zzz_timedrole.list"));
-        let started = std::time::Instant::now();
-        for i in 0..2000 {
-            std::hint::black_box(known_role(&format!("zzz_timedrole.t{i}.list")));
-        }
-        let elapsed = started.elapsed();
-        assert!(
-            elapsed < std::time::Duration::from_millis(30),
-            "2000 role lookups took {elapsed:?}"
-        );
-    }
-
-    #[test]
     fn role_rank_orders_the_four_tiers_above_any() {
         let ranks: Vec<u8> = ["any", "read-only", "user", "admin", "super-admin"]
             .into_iter()

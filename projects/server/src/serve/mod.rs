@@ -594,13 +594,14 @@ async fn ping_handler() -> axum::Json<Health> {
     axum::Json(Health { ok: true })
 }
 
-static CORE_TOOL_CATALOG: contract::catalog_generation::GenerationCache<openapi::RenderedCatalog> =
-    contract::catalog_generation::GenerationCache::new();
+static RENDERED_MCP_CATALOG: contract::catalog_generation::GenerationCache<
+    openapi::RenderedCatalog,
+> = contract::catalog_generation::GenerationCache::new();
 
 async fn mcp_catalog_handler(
     auth: Option<axum::Extension<middleware::AuthIdentity>>,
 ) -> axum::response::Response {
-    let catalog = CORE_TOOL_CATALOG
+    let catalog = RENDERED_MCP_CATALOG
         .get_or_build(|| openapi::RenderedCatalog::render(&crate::mcp::cached_core_tool_catalog()));
     let version = JsonRpcValue::from(utils::build_info::version());
     openapi::json_body(format!(
