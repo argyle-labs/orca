@@ -777,34 +777,6 @@ pub fn peer_pubkey_fp_raw(conn: &Connection, peer_id: &str) -> Result<Option<Opt
     Ok(row)
 }
 
-pub fn pin_peer_identity(conn: &Connection, peer_id: &str) -> Result<()> {
-    conn.execute(
-        "UPDATE mesh_peers SET identity_pinned_at = ? WHERE peer_id = ? AND identity_pinned_at IS NULL",
-        params![now_secs(), peer_id],
-    )?;
-    Ok(())
-}
-
-pub fn unpin_peer_identity(conn: &Connection, peer_id: &str) -> Result<bool> {
-    let n = conn.execute(
-        "UPDATE mesh_peers SET identity_pinned_at = NULL WHERE peer_id = ? AND identity_pinned_at IS NOT NULL",
-        params![peer_id],
-    )?;
-    Ok(n > 0)
-}
-
-pub fn is_peer_identity_pinned(conn: &Connection, peer_id: &str) -> Result<bool> {
-    let v: Option<i64> = conn
-        .query_row(
-            "SELECT identity_pinned_at FROM mesh_peers WHERE peer_id = ?",
-            params![peer_id],
-            |r| r.get(0),
-        )
-        .optional()?
-        .flatten();
-    Ok(v.is_some())
-}
-
 pub fn list_peers(conn: &Connection) -> Result<Vec<PeerRow>> {
     let mesh_port = crate::ports::mesh_port();
     let mut stmt = conn.prepare(&format!(
@@ -2891,62 +2863,6 @@ mod tests {
             pinned_pubkey_fp(&c, HOSTG).unwrap().is_none(),
             "departed peer refused"
         );
-    }
-
-    #[test]
-    fn pin_peer_identity_sticks() {
-        let (_d, conn) = test_conn();
-        let id = utils::id::new();
-        upsert_peer(
-            &conn,
-            PeerEndpoint {
-                peer_id: &id,
-                hostname: "h",
-                addr: "10.0.0.2",
-                port: 12002,
-            },
-            None,
-            "",
-        )
-        .unwrap();
-        assert!(!is_peer_identity_pinned(&conn, &id).unwrap());
-        pin_peer_identity(&conn, &id).unwrap();
-        assert!(is_peer_identity_pinned(&conn, &id).unwrap());
-        upsert_peer(
-            &conn,
-            PeerEndpoint {
-                peer_id: &id,
-                hostname: "h",
-                addr: "10.0.0.2",
-                port: 12002,
-            },
-            None,
-            "",
-        )
-        .unwrap();
-        assert!(is_peer_identity_pinned(&conn, &id).unwrap());
-    }
-
-    #[test]
-    fn unpin_peer_identity_clears_only_a_set_pin() {
-        let (_d, conn) = test_conn();
-        let id = utils::id::new();
-        upsert_peer(
-            &conn,
-            PeerEndpoint {
-                peer_id: &id,
-                hostname: "h",
-                addr: "10.0.0.2",
-                port: 12002,
-            },
-            None,
-            "",
-        )
-        .unwrap();
-        assert!(!unpin_peer_identity(&conn, &id).unwrap());
-        pin_peer_identity(&conn, &id).unwrap();
-        assert!(unpin_peer_identity(&conn, &id).unwrap());
-        assert!(!is_peer_identity_pinned(&conn, &id).unwrap());
     }
 
     #[test]

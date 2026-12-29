@@ -427,6 +427,8 @@ opt-level = 3
 opt-level = 1
 [profile.dev.package.aws-lc-sys]
 opt-level = 2
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3
 [profile.dev.package.regex-automata]
 opt-level = 1
 [profile.dev.package.regex-syntax]

@@ -1,7 +1,7 @@
 use crate::doc_paths::{repo_root, source_files};
 use anyhow::Context as _;
 
-const MIGRATED: &[&str] = &[];
+const MIGRATED: &[&str] = &["projects/mesh/src/roster.rs"];
 
 const CONNECTION_TOKENS: [&str; 7] = [
     concat!("rusq", "lite"),

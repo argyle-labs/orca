@@ -1490,8 +1490,8 @@ pub struct MeshRequireBoundOutput {
 mod dto_conversions {
     use super::{MeshPeerDto, Route, Routes, labeled};
 
-    impl From<db::mesh::PeerSummary> for MeshPeerDto {
-        fn from(p: db::mesh::PeerSummary) -> Self {
+    impl From<crate::roster::PeerSummary> for MeshPeerDto {
+        fn from(p: crate::roster::PeerSummary) -> Self {
             let mut routes: Routes = p.routes.into_iter().map(labeled).collect();
             if !p.addr.is_empty() && !routes.iter().any(|a| a.value == p.addr) {
                 routes.push(labeled(Route::learned(
@@ -2325,7 +2325,7 @@ mod tests {
 
     #[test]
     fn mesh_peer_from_db_summary_defaults_optional_fields_to_none() {
-        let row = db::mesh::PeerSummary {
+        let row = roster::PeerSummary {
             peer_id: "x".into(),
             hostname: "h".into(),
             addr: "1.2.3.4".into(),
@@ -2520,6 +2520,7 @@ pub mod mesh_listener;
 pub mod peer_info;
 pub mod power_state;
 pub mod refusal;
+pub mod roster;
 pub mod roster_sync;
 pub mod route_health;
 pub mod scheduler;
@@ -2689,7 +2690,7 @@ fn migrate_leaf_in_place(
 
 fn reset_absent_identity(conn: &rusqlite::Connection) -> Result<LeafReconcileOutcome> {
     let was_enrolled = db::mesh::get_secure(conn).unwrap_or(false)
-        || !db::mesh::list_peer_summaries(conn)?.is_empty();
+        || !roster::list_peer_summaries_blocking()?.is_empty();
     if !was_enrolled {
         return Ok(LeafReconcileOutcome::NotEnrolled);
     }
@@ -2786,8 +2787,8 @@ pub async fn ping(host: &str) -> Result<MeshPingResult> {
         call_typed(host, MESH_PING_METHOD, None::<()>, Duration::from_secs(5)).await?;
     if pong.bound_envelopes
         && let Ok(peer) = DIAL_PEER.try_with(Clone::clone)
-        && let Err(e) = ::db::pool::Db::process()
-            .write_async(move |c| ::db::mesh::mark_bound_envelopes(c, &peer))
+        && let Err(e) = ::db::Db::process()
+            .run(move |db| roster::mark_bound_envelopes(&db, &peer))
             .await
     {
         tracing::warn!("record bound-envelope support: {e:#}");
@@ -3137,13 +3138,13 @@ pub(crate) async fn verify_dialled_peer(
         .context("peer presented no server cert")?
         .to_vec();
     let id = expected.clone();
-    let pinned = ::db::pool::Db::process()
-        .read_async(move |c| ::db::mesh::is_peer_identity_pinned(c, &id))
+    let pinned = ::db::Db::process()
+        .run(move |db| roster::is_peer_identity_pinned(&db, &id))
         .await?;
     if check_peer_identity(host, &expected, &leaf, pinned)? && !pinned {
         let id = expected.clone();
-        if let Err(e) = ::db::pool::Db::process()
-            .write_async(move |c| ::db::mesh::pin_peer_identity(c, &id))
+        if let Err(e) = ::db::Db::process()
+            .run(move |db| roster::pin_peer_identity(&db, &id))
             .await
         {
             tracing::warn!(host, expected, "pin peer identity: {e:#}");
@@ -4438,8 +4439,8 @@ mod added_coverage {
         assert_eq!(wg.kind_label.as_deref(), Some("wireguard_v4"));
     }
 
-    fn summary(addr: &str, routes: Routes) -> db::mesh::PeerSummary {
-        db::mesh::PeerSummary {
+    fn summary(addr: &str, routes: Routes) -> roster::PeerSummary {
+        roster::PeerSummary {
             peer_id: "p".into(),
             hostname: "h".into(),
             addr: addr.into(),
@@ -5858,7 +5859,7 @@ mod handler_dispatch_tests {
                 "ca",
             )
             .unwrap();
-            db::mesh::pin_peer_identity(&conn, &pid).unwrap();
+            roster::pin_peer_identity(&db::Db::process().blocking().unwrap(), &pid).unwrap();
             drop(conn);
             let out = mesh_update(
                 MeshUpdateArgs {
@@ -5874,8 +5875,10 @@ mod handler_dispatch_tests {
                 panic!("expected Unpin variant");
             };
             assert!(u.cleared);
-            let conn = db::open_default().unwrap();
-            assert!(!db::mesh::is_peer_identity_pinned(&conn, &pid).unwrap());
+            assert!(
+                !roster::is_peer_identity_pinned(&db::Db::process().blocking().unwrap(), &pid)
+                    .unwrap()
+            );
         })
         .await;
     }

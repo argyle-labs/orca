@@ -4243,6 +4243,7 @@ dependencies = [
  "ed25519-dalek",
  "futures",
  "if-addrs",
+ "include_dir",
  "inventory",
  "libc",
  "mdns-sd",

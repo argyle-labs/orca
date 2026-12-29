@@ -555,7 +555,7 @@ pub fn recover(peer_id: &str) -> Result<crate::MeshRecoverOutput> {
 }
 
 pub fn unpin(peer_id: &str) -> Result<crate::MeshUnpinOutput> {
-    let cleared = db::pool::with_pooled_or_open(|conn| pdb::unpin_peer_identity(conn, peer_id))?;
+    let cleared = crate::roster::unpin_peer_identity(&db::Db::process().blocking()?, peer_id)?;
     Ok(crate::MeshUnpinOutput {
         id: peer_id.to_owned(),
         cleared,
@@ -1111,23 +1111,19 @@ pub fn local_peer_id() -> String {
 
 pub async fn list_raw() -> Result<Vec<MeshPeerDto>> {
     let own_for_blocking = local_peer_id();
-    let (mut members, saw_self) = read_db(move |conn| -> Result<(Vec<MeshPeerDto>, bool)> {
-        let peers = db::mesh::list_peer_summaries(conn)?;
-        let mut saw_self = false;
-        let members = peers
-            .into_iter()
-            .map(|p| {
-                let mut dto: MeshPeerDto = p.into();
-                if dto.peer_id == own_for_blocking {
-                    dto.local = true;
-                    saw_self = true;
-                }
-                dto
-            })
-            .collect::<Vec<_>>();
-        Ok((members, saw_self))
-    })
-    .await?;
+    let mut saw_self = false;
+    let mut members = crate::roster::list_peer_summaries()
+        .await?
+        .into_iter()
+        .map(|p| {
+            let mut dto: MeshPeerDto = p.into();
+            if dto.peer_id == own_for_blocking {
+                dto.local = true;
+                saw_self = true;
+            }
+            dto
+        })
+        .collect::<Vec<_>>();
     if !saw_self {
         members.insert(0, local_peer_row());
     }
@@ -1379,7 +1375,7 @@ async fn list_enriched_impl() -> Result<Vec<MeshPeerDto>> {
     let own_for_blocking = own.clone();
     let (active, inactive): (Vec<MeshPeerDto>, Vec<MeshPeerDto>) =
         tokio::task::spawn_blocking(move || -> Result<(Vec<MeshPeerDto>, Vec<MeshPeerDto>)> {
-            let peers = db::pool::Db::process().read(db::mesh::list_peer_summaries)?;
+            let peers = crate::roster::list_peer_summaries_blocking()?;
             Ok(peers
                 .into_iter()
                 .map(|p| {

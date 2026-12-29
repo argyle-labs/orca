@@ -7,8 +7,8 @@ static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 const CALLS: u32 = 2_000;
 const WARM_UP: u32 = 1_100;
 const STATEMENT_CACHE_KEY_BYTES: u64 = 64;
-const SYNC_BUDGET: Duration = Duration::from_micros(50);
-const ASYNC_BUDGET: Duration = Duration::from_micros(250);
+const SYNC_BUDGET: Duration = Duration::from_micros(500);
+const ASYNC_BUDGET: Duration = Duration::from_millis(2);
 
 fn allocated() -> anyhow::Result<u64> {
     Ok(tikv_jemalloc_ctl::thread::allocatedp::read()

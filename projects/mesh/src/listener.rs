@@ -757,7 +757,7 @@ fn authorize_role_gated(
     );
     crate::caller_token::check_replay(conn, peer_cn, &verified.nonce, verified.expires_at, now)?;
     if env.binding.is_some() {
-        pdb::mark_bound_envelopes(conn, peer_cn)?;
+        crate::roster::mark_bound_envelopes(&db::Db::process().blocking()?, peer_cn)?;
     }
     let role = role.to_owned();
     Ok(contract::CallerIdentity {
@@ -1174,7 +1174,7 @@ fn admit_bound_from_member<T: serde::de::DeserializeOwned>(
         )?,
         "{method} refused: envelope was already delivered (replay)"
     );
-    pdb::mark_bound_envelopes(conn, peer_cn)?;
+    crate::roster::mark_bound_envelopes(&db::Db::process().blocking()?, peer_cn)?;
     Ok(body)
 }
 
@@ -3570,7 +3570,8 @@ mod tests {
             assert!(tampered.contains(DENIED), "{tampered}");
             let mut unbound = bound_bundle(&key, &cn, me, now);
             unbound.binding = None;
-            pdb::mark_bound_envelopes(&db::open_default().unwrap(), &cn).unwrap();
+            crate::roster::mark_bound_envelopes(&db::Db::process().blocking().unwrap(), &cn)
+                .unwrap();
             let unbound = push_bundle(&cn, &unbound);
             assert!(unbound.contains(DENIED), "{unbound}");
         });
@@ -3749,7 +3750,8 @@ mod tests {
             tampered["envelope"]["binding"]["expires_at"] = serde_json::json!(now + 61);
             let tampered = refresh(&cn, tampered);
             assert!(tampered.contains(DENIED), "{tampered}");
-            pdb::mark_bound_envelopes(&db::open_default().unwrap(), &cn).unwrap();
+            crate::roster::mark_bound_envelopes(&db::Db::process().blocking().unwrap(), &cn)
+                .unwrap();
             let unbound = refresh(&cn, refresh_params(&cn));
             assert!(unbound.contains("not bound"), "{unbound}");
             let stranger = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
@@ -3768,7 +3770,8 @@ mod tests {
             member_key(&cn);
             assert_eq!(refresh(&cn, refresh_params(&cn)), "accepted");
             let conn = db::open_default().unwrap();
-            pdb::mark_bound_envelopes(&conn, &cn).unwrap();
+            crate::roster::mark_bound_envelopes(&db::Db::process().blocking().unwrap(), &cn)
+                .unwrap();
             crate::trust_registry::enable_require_bound(&conn, &pki_dir()).unwrap();
             conn.execute(
                 "UPDATE mesh_peers SET bound_envelopes = 0 WHERE peer_id = ?1",

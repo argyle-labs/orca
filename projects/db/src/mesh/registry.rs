@@ -1,5 +1,5 @@
 use anyhow::Result;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use std::path::Path;
 
 pub const SECURE_GRANTED: &str = "granted";
@@ -183,78 +183,4 @@ pub fn policy_entries(conn: &Connection) -> Result<Vec<MeshPolicyEntry>> {
         })?
         .collect::<rusqlite::Result<_>>()
         .map_err(Into::into)
-}
-
-pub fn mark_bound_envelopes(conn: &Connection, peer_id: &str) -> Result<()> {
-    conn.execute(
-        "UPDATE mesh_peers SET bound_envelopes = 1 WHERE peer_id = ?1",
-        params![peer_id],
-    )?;
-    Ok(())
-}
-
-pub fn advertises_bound_envelopes(conn: &Connection, peer_id: &str) -> Result<bool> {
-    Ok(conn
-        .query_row(
-            "SELECT bound_envelopes FROM mesh_peers WHERE peer_id = ?1",
-            params![peer_id],
-            |r| r.get::<_, i64>(0),
-        )
-        .optional()?
-        .is_some_and(|v| v != 0))
-}
-
-pub fn members_without_bound_envelopes(conn: &Connection) -> Result<Vec<String>> {
-    conn.prepare(
-        "SELECT peer_id FROM mesh_peers WHERE departed_at IS NULL AND bound_envelopes = 0",
-    )?
-    .query_map([], |r| r.get(0))?
-    .collect::<rusqlite::Result<_>>()
-    .map_err(Into::into)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn conn() -> (tempfile::TempDir, Connection) {
-        let dir = tempfile::tempdir().unwrap();
-        let c = crate::open_unencrypted(&dir.path().join("orca.db")).unwrap();
-        (dir, c)
-    }
-
-    #[test]
-    fn bound_envelope_support_is_sticky_and_listed() {
-        let (_d, c) = conn();
-        crate::mesh::upsert_peer(
-            &c,
-            crate::mesh::PeerEndpoint {
-                peer_id: "019f0000-0000-7000-8000-000000000001",
-                hostname: "a",
-                addr: "10.0.0.1",
-                port: 1,
-            },
-            None,
-            "",
-        )
-        .unwrap();
-        crate::mesh::upsert_peer(
-            &c,
-            crate::mesh::PeerEndpoint {
-                peer_id: "019f0000-0000-7000-8000-000000000002",
-                hostname: "b",
-                addr: "10.0.0.2",
-                port: 1,
-            },
-            None,
-            "",
-        )
-        .unwrap();
-        mark_bound_envelopes(&c, "019f0000-0000-7000-8000-000000000001").unwrap();
-        assert!(advertises_bound_envelopes(&c, "019f0000-0000-7000-8000-000000000001").unwrap());
-        assert_eq!(
-            members_without_bound_envelopes(&c).unwrap(),
-            vec!["019f0000-0000-7000-8000-000000000002".to_owned()]
-        );
-    }
 }

@@ -81,7 +81,17 @@ pub trait Exec {
     }
 }
 
+thread_local! {
+    static STATEMENTS_ON_THIS_THREAD: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[must_use]
+pub fn statements_on_this_thread() -> u64 {
+    STATEMENTS_ON_THIS_THREAD.with(std::cell::Cell::get)
+}
+
 fn prepare<'c>(conn: &'c Connection, sql: &str) -> Result<CachedStatement<'c>, DbError> {
+    STATEMENTS_ON_THIS_THREAD.with(|n| n.set(n.get() + 1));
     conn.prepare_cached(sql).map_err(|e| DbError::of(&e))
 }
 
@@ -242,7 +252,7 @@ impl Db {
             .map_err(|e| DbError::unavailable(&e))
     }
 
-    async fn run<F, R>(self, f: F) -> Result<R, DbError>
+    pub async fn run<F, R>(self, f: F) -> Result<R, DbError>
     where
         F: FnOnce(Blocking) -> Result<R, DbError> + Send + 'static,
         R: Send + 'static,

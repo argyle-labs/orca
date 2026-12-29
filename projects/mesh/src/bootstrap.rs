@@ -361,7 +361,7 @@ fn consume_refresh_nonce(
         )?,
         "refresh refused: envelope was already delivered (replay)"
     );
-    pdb::mark_bound_envelopes(conn, sender)?;
+    crate::roster::mark_bound_envelopes(&db::Db::process().blocking()?, sender)?;
     Ok(())
 }
 

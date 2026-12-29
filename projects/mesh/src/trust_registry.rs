@@ -174,7 +174,7 @@ fn record_require_bound(conn: &Connection, signer: &Signer) -> Result<()> {
 }
 
 pub(crate) fn enable_require_bound(conn: &Connection, pki: &Path) -> Result<()> {
-    let laggards = pdb::members_without_bound_envelopes(conn)?;
+    let laggards = crate::roster::members_without_bound_envelopes(&db::Db::process().blocking()?)?;
     anyhow::ensure!(
         laggards.is_empty(),
         "require-bound refused: these members have not advertised bound-envelope support: {}",
@@ -184,7 +184,11 @@ pub(crate) fn enable_require_bound(conn: &Connection, pki: &Path) -> Result<()> 
 }
 
 pub(crate) fn unbound_allowed(conn: &Connection, pki: &Path, peer_id: &str) -> bool {
-    !require_bound(conn, pki) && !pdb::advertises_bound_envelopes(conn, peer_id).unwrap_or(true)
+    !require_bound(conn, pki)
+        && !db::Db::process()
+            .blocking()
+            .and_then(|db| crate::roster::advertises_bound_envelopes(&db, peer_id))
+            .unwrap_or(true)
 }
 
 #[cfg(test)]
@@ -196,7 +200,9 @@ mod tests {
         let pki = dir.path().join("pki");
         std::fs::create_dir_all(&pki).unwrap();
         pki::init_mesh_ca(&pki, "holder").unwrap();
-        let conn = db::open_unencrypted(&dir.path().join("orca.db")).unwrap();
+        let path = dir.path().join("orca.db");
+        db::set_thread_db_path(path.to_str());
+        let conn = db::open_unencrypted(&path).unwrap();
         (dir, conn, pki)
     }
 
@@ -352,7 +358,7 @@ mod tests {
         assert!(unbound_allowed(&c, &pki, id));
         let err = enable_require_bound(&c, &pki).unwrap_err();
         assert!(err.to_string().contains(id), "{err}");
-        pdb::mark_bound_envelopes(&c, id).unwrap();
+        crate::roster::mark_bound_envelopes(&db::Db::process().blocking().unwrap(), id).unwrap();
         assert!(!unbound_allowed(&c, &pki, id));
         enable_require_bound(&c, &pki).unwrap();
         assert!(require_bound(&c, &pki));
