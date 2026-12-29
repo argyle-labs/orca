@@ -4158,6 +4158,7 @@ dependencies = [
  "orca-utils",
  "orca-views",
  "orca-workspace-hack",
+ "rusqlite",
  "serde_json",
  "tempfile",
  "tokio",
