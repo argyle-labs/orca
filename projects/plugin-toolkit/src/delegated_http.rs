@@ -793,7 +793,6 @@ pub mod api_client {
     use super::header::{HeaderMap, HeaderName, HeaderValue};
     use super::reqwest::{Client, Request, Response, Result};
     use ::anyhow::{Context, Result as AnyResult};
-    use ::std::str::FromStr;
     use ::utils::secret::Secret;
 
     #[derive(Debug, Default)]
@@ -822,20 +821,7 @@ pub mod api_client {
             Ok(self)
         }
 
-        #[must_use]
-        pub fn bearer(mut self, token: &Secret<String>) -> Self {
-            self.authorization = Some(crate::basic_auth::bearer_value(token));
-            self
-        }
-
-        pub fn basic_auth(
-            mut self,
-            user: &Secret<String>,
-            pass: &Secret<String>,
-        ) -> AnyResult<Self> {
-            self.authorization = Some(crate::basic_auth::header_value(user, pass)?);
-            Ok(self)
-        }
+        crate::basic_auth::authorization_setters!(HeaderName, HeaderValue);
 
         #[must_use]
         pub const fn insecure(mut self, on: bool) -> Self {
@@ -852,17 +838,6 @@ pub mod api_client {
         #[must_use]
         pub const fn cookie_store(self, _on: bool) -> Self {
             self
-        }
-
-        fn apply_authorization(&mut self) -> AnyResult<()> {
-            if let Some(authorization) = self.authorization.take() {
-                let mut value = HeaderValue::from_str(authorization.expose_secret())
-                    .context("invalid HTTP header value for authorization")?;
-                value.set_sensitive(true);
-                self.headers
-                    .insert(HeaderName::from_static("authorization"), value);
-            }
-            Ok(())
         }
 
         pub fn build(mut self) -> AnyResult<Client> {

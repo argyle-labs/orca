@@ -4,7 +4,6 @@ use utils::json::JsonRpcValue;
 use utils::op_wire::{decode_args, encode_reply, op_error, op_failed};
 
 use anyhow::Result;
-use serde::Serialize;
 
 use crate::BoxFuture;
 
@@ -297,7 +296,7 @@ struct HostReclaimProxy {
 
 #[cfg(feature = "in-process")]
 impl HostReclaimProxy {
-    fn call<A: Serialize, R: serde::de::DeserializeOwned + Send + 'static>(
+    fn call<A: serde::Serialize, R: serde::de::DeserializeOwned + Send + 'static>(
         &self,
         op: &'static str,
         args: &A,

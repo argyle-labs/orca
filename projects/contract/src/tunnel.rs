@@ -3,7 +3,6 @@ use utils::json::JsonRpcValue;
 use utils::op_wire::{decode_args, encode_reply, op_error, op_failed};
 
 use anyhow::Result;
-use serde::Deserialize;
 
 use crate::BoxFuture;
 
@@ -269,7 +268,7 @@ struct TunnelProxy {
 
 #[cfg(feature = "in-process")]
 impl TunnelProxy {
-    fn call<T: for<'de> Deserialize<'de>>(
+    fn call<T: for<'de> serde::Deserialize<'de>>(
         &self,
         op: &'static str,
         args: JsonRpcValue,

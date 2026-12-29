@@ -48,16 +48,7 @@ impl ApiClientBuilder {
         Ok(self)
     }
 
-    #[must_use]
-    pub fn bearer(mut self, token: &Secret<String>) -> Self {
-        self.authorization = Some(crate::basic_auth::bearer_value(token));
-        self
-    }
-
-    pub fn basic_auth(mut self, user: &Secret<String>, pass: &Secret<String>) -> Result<Self> {
-        self.authorization = Some(crate::basic_auth::header_value(user, pass)?);
-        Ok(self)
-    }
+    crate::basic_auth::authorization_setters!(HeaderName, HeaderValue);
 
     #[must_use]
     pub const fn insecure(mut self, on: bool) -> Self {
@@ -75,16 +66,6 @@ impl ApiClientBuilder {
     pub const fn cookie_store(mut self, on: bool) -> Self {
         self.cookie_store = on;
         self
-    }
-
-    fn apply_authorization(&mut self) -> Result<()> {
-        if let Some(authorization) = self.authorization.take() {
-            let mut value = HeaderValue::from_str(authorization.expose_secret())
-                .context("invalid HTTP header value for authorization")?;
-            value.set_sensitive(true);
-            self.headers.insert(reqwest::header::AUTHORIZATION, value);
-        }
-        Ok(())
     }
 
     pub fn build(mut self) -> Result<Client> {
@@ -159,6 +140,7 @@ async fn envelope_too_large(status: reqwest::StatusCode) -> reqwest::Result<reqw
     rebuild(status, HeaderMap::new(), envelope_too_large_body())
         .bytes()
         .await
+        .map_err(reqwest::Error::without_url)
         .map(|_| rebuild(status, HeaderMap::new(), envelope_too_large_body()))
 }
 

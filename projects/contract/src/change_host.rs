@@ -3,7 +3,6 @@ use utils::json::JsonRpcValue;
 use utils::op_wire::{encode_reply, op_error, op_failed};
 
 use anyhow::Result;
-use serde::Serialize;
 
 use crate::BoxFuture;
 
@@ -122,7 +121,7 @@ struct ChangeHostProxy {
 
 #[cfg(feature = "in-process")]
 impl ChangeHostProxy {
-    fn call<A: Serialize, R: serde::de::DeserializeOwned + Send + 'static>(
+    fn call<A: serde::Serialize, R: serde::de::DeserializeOwned + Send + 'static>(
         &self,
         op: &'static str,
         args: &A,
