@@ -2533,7 +2533,6 @@ pub(crate) mod trust_registry;
 pub mod wire_compat;
 
 pub use bootstrap::handle_mesh_bootstrap_connection;
-pub use listener::handle_mesh_connection;
 
 use ::db::ports::mesh_port;
 use anyhow::{Context, Result};
@@ -3275,6 +3274,10 @@ struct MeshPeerKey {
 static MESH_CONNECTIONS: std::sync::LazyLock<
     conn_pool::IdlePool<MeshPeerKey, tokio_rustls::client::TlsStream<TcpStream>>,
 > = std::sync::LazyLock::new(|| conn_pool::IdlePool::new(conn_pool::POOL_IDLE_TIMEOUT));
+
+pub(crate) fn clear_mesh_connections() {
+    MESH_CONNECTIONS.clear();
+}
 
 async fn call_typed<P, R>(
     host: &str,

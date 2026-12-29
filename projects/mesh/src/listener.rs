@@ -9,7 +9,9 @@ use dev::mode::{cmd_dev_disable, cmd_dev_enable, cmd_dev_sync};
 use pki::PeerRole;
 use serde::Serialize;
 use serde_json::Value;
+use std::time::Duration;
 use tokio_rustls::server::TlsStream;
+use tokio_util::sync::CancellationToken;
 use tracing::warn;
 use wire::framing::read_frame;
 use wire::jsonrpc::{ErrorObject, Message, Request, RpcResponse};
@@ -33,6 +35,7 @@ const MESH_PEER_REMOVED_METHOD: &str = "mesh/peer-removed";
 const MESH_PEER_FORGET_METHOD: &str = "mesh/peer-forget";
 const MESH_REFRESH_CERT_METHOD: &str = "mesh/refresh-cert";
 const MESH_PUSH_CA_STATE_METHOD: &str = "mesh/push-ca-state";
+const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone)]
 struct HasCaKeyResult {
@@ -214,11 +217,23 @@ fn ca_push_response(frame: &[u8], peer_cn: &str) -> Option<RpcResponse> {
     })
 }
 
-pub async fn handle_mesh_connection(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConnectionReuse {
+    KeepAlive,
+    OneShot,
+}
+
+pub(crate) async fn handle_mesh_connection(
     mut tls: TlsStream<tokio::net::TcpStream>,
     peer_cn: String,
+    reuse: ConnectionReuse,
+    shutdown: &CancellationToken,
 ) -> Result<()> {
-    let mut frame_bytes = Zeroizing::new(read_frame(&mut tls).await.context("read mesh frame")?);
+    let Ok(first) = tokio::time::timeout(FIRST_FRAME_TIMEOUT, read_frame(&mut tls)).await else {
+        close_tls(&mut tls, &peer_cn).await;
+        anyhow::bail!("no request within {FIRST_FRAME_TIMEOUT:?}");
+    };
+    let mut frame_bytes = Zeroizing::new(first.context("read mesh frame")?);
     loop {
         if let Some(response) = ca_push_response(&frame_bytes, &peer_cn) {
             drop(frame_bytes);
@@ -243,15 +258,23 @@ pub async fn handle_mesh_connection(
         }
 
         let response = dispatch(request, &peer_cn).await;
-        send_response(&mut tls, &response).await?;
-        match tokio::time::timeout(SERVER_IDLE_TIMEOUT, read_frame(&mut tls)).await {
-            Ok(Ok(next)) => frame_bytes = Zeroizing::new(next),
-            Ok(Err(_)) => return Ok(()),
-            Err(_) => {
-                close_tls(&mut tls, &peer_cn).await;
-                return Ok(());
-            }
+        if reuse == ConnectionReuse::OneShot {
+            return respond_and_close(&mut tls, &response, &peer_cn).await;
         }
+        send_response(&mut tls, &response).await?;
+        let next = tokio::select! {
+            () = shutdown.cancelled() => None,
+            read = tokio::time::timeout(SERVER_IDLE_TIMEOUT, read_frame(&mut tls)) => match read {
+                Ok(Ok(next)) => Some(next),
+                Ok(Err(_)) => return Ok(()),
+                Err(_) => None,
+            },
+        };
+        let Some(next) = next else {
+            close_tls(&mut tls, &peer_cn).await;
+            return Ok(());
+        };
+        frame_bytes = Zeroizing::new(next);
     }
 }
 
@@ -358,6 +381,7 @@ async fn dispatch(request: Request, peer_cn: &str) -> RpcResponse {
         MESH_PEER_LEAVING_METHOD => respond(id, m, handle_peer_leaving(peer_cn)),
         MESH_PEER_REMOVED_METHOD => {
             tracing::info!("[mesh] peer {peer_cn} removed us from their mesh");
+            crate::clear_mesh_connections();
             RpcResponse::ok(id, Value::Null)
         }
         MESH_PEER_FORGET_METHOD => respond(
@@ -398,6 +422,7 @@ fn handle_push_ca_key(peer_cn: &str, frame: &[u8]) -> Result<()> {
     })?;
     pki::import_mesh_ca_keypair(&pki, &params.payload.cert_pem, &params.payload.key_pem)
         .context(PeerRefusal("mesh/push-ca-key refused".into()))?;
+    crate::clear_mesh_connections();
     drop_ca_keys_if_demoted(
         &pki,
         db::pool::with_pooled_or_open(db::mesh::get_secure)?,
@@ -474,6 +499,7 @@ fn handle_keep_awake(peer_cn: &str, request: Request) -> Result<()> {
 
 fn handle_peer_leaving(peer_cn: &str) -> Result<()> {
     db::pool::with_pooled_or_open(|conn| pdb::mark_peer_departed(conn, peer_cn))?;
+    crate::clear_mesh_connections();
     Ok(())
 }
 
@@ -1010,6 +1036,7 @@ fn handle_push_ca_state(peer_cn: &str, frame: &[u8]) -> Result<()> {
             params.previous_cert_pem.as_deref(),
             params.previous_key_pem.as_deref().map(String::as_str),
         )?;
+        crate::clear_mesh_connections();
         pdb::set_ca_previous_expires_at(conn, params.previous_expires_at)?;
         drop_ca_keys_if_demoted(
             &pki_d,
@@ -1496,9 +1523,9 @@ mod tests {
                 rt.block_on(dispatch(r, &peer));
             }
             assert_eq!(crate::power::keep_awake::last_activity_unix(), 0);
-            let idle_since = std::time::SystemTime::now() - std::time::Duration::from_hours(1);
+            let idle_since = std::time::SystemTime::now() - Duration::from_hours(1);
             let decision = crate::power::idle::decide(&crate::power::idle::Inputs {
-                sleep_after_idle: Some(std::time::Duration::from_mins(30)),
+                sleep_after_idle: Some(Duration::from_mins(30)),
                 work: &[],
                 user_idle_since: Some(idle_since),
                 orca_active_unix: crate::power::keep_awake::last_activity_unix(),

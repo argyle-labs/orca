@@ -722,6 +722,7 @@ pub async fn cmd_mesh_ca_rotate(overlap_days: i64) -> Result<()> {
     let host = system::host_identity::machine_id().to_owned();
     pki::reissue_mesh_server_cert(&pki_d, &host)?;
     pki::reissue_mesh_client_cert(&pki_d, &host)?;
+    crate::clear_mesh_connections();
 
     writeln!(std::io::stdout().lock(), "✓ rotated mesh CA")?;
     writeln!(

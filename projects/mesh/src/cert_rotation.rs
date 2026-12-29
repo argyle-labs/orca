@@ -123,6 +123,7 @@ async fn renew(pki_d: &std::path::Path, due: DueLeaves) -> Result<()> {
             pki::reissue_mesh_client_cert(pki_d, &host).context("self-sign mesh client cert")?;
             info!("[cert-rotation] self-reissued mesh client cert");
         }
+        crate::clear_mesh_connections();
         Ok(())
     } else {
         refresh_via_peer(DialPolicy::live()).await
@@ -480,7 +481,9 @@ impl RefreshLeaves {
                     key: &self.server_key,
                 },
             },
-        )
+        )?;
+        crate::clear_mesh_connections();
+        Ok(())
     }
 }
 

@@ -62,6 +62,7 @@ pub(crate) async fn join_offer(
         .as_deref()
         .context("offer has no mesh CA cert")?;
     pki::install_joined_mesh_ca(&pki_d, ca_pem)?;
+    crate::clear_mesh_connections();
 
     let peer_cn = system::host_identity::machine_id().to_owned();
     let display_name = system::host_identity::display_hostname().to_owned();

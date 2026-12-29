@@ -51,6 +51,10 @@ impl<K: Eq + Hash, C> IdlePool<K, C> {
         conn
     }
 
+    pub(crate) fn clear(&self) {
+        self.lock().clear();
+    }
+
     pub(crate) fn put(&self, key: K, conn: C, now: Instant) {
         let rejected = self.admit(key, conn, now);
         drop(rejected);
@@ -334,6 +338,17 @@ mod tests {
             pool.put(peer, (), now);
         }
         assert_eq!(pool.peer_count(), MAX_POOLED_PEERS);
+    }
+
+    #[tokio::test]
+    async fn clearing_the_pool_drops_every_idle_connection() {
+        let server = echo_server(ServerStyle::Persistent).await;
+        let pool = IdlePool::new(POOL_IDLE_TIMEOUT);
+        assert_eq!(echo(&pool, &server.addr, b"one").await, b"one");
+        pool.clear();
+        assert_eq!(pool.peer_count(), 0);
+        assert_eq!(echo(&pool, &server.addr, b"two").await, b"two");
+        assert_eq!(server.accepts.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]
