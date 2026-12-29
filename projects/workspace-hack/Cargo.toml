@@ -36,15 +36,16 @@ hyper-util = { version = "0.1", features = ["server-auto", "service", "tokio"] }
 if-addrs = { version = "0.15", default-features = false, features = ["link-local"] }
 indexmap = { version = "2", features = ["serde"] }
 libc = { version = "0.2", features = ["extra_traits"] }
+lock_api = { version = "0.4", features = ["arc_lock"] }
 log = { version = "0.4", default-features = false, features = ["std"] }
 memchr = { version = "2" }
 mime_guess = { version = "2" }
 mio = { version = "1", features = ["net", "os-ext"] }
-nix = { version = "0.31", default-features = false, features = ["fs", "socket", "time", "user"] }
+nix = { version = "0.31", default-features = false, features = ["fs", "socket", "user"] }
 num-integer = { version = "0.1", features = ["i128"] }
 num-traits = { version = "0.2", features = ["i128"] }
 once_cell = { version = "1" }
-parking_lot = { version = "0.12" }
+parking_lot = { version = "0.12", features = ["arc_lock"] }
 percent-encoding = { version = "2" }
 phf = { version = "0.13", features = ["macros"] }
 phf_shared = { version = "0.13", default-features = false, features = ["std"] }
@@ -117,15 +118,16 @@ hyper-util = { version = "0.1", features = ["server-auto", "service", "tokio"] }
 if-addrs = { version = "0.15", default-features = false, features = ["link-local"] }
 indexmap = { version = "2", features = ["serde"] }
 libc = { version = "0.2", features = ["extra_traits"] }
+lock_api = { version = "0.4", features = ["arc_lock"] }
 log = { version = "0.4", default-features = false, features = ["std"] }
 memchr = { version = "2" }
 mime_guess = { version = "2" }
 mio = { version = "1", features = ["net", "os-ext"] }
-nix = { version = "0.31", default-features = false, features = ["fs", "socket", "time", "user"] }
+nix = { version = "0.31", default-features = false, features = ["fs", "socket", "user"] }
 num-integer = { version = "0.1", features = ["i128"] }
 num-traits = { version = "0.2", features = ["i128"] }
 once_cell = { version = "1" }
-parking_lot = { version = "0.12" }
+parking_lot = { version = "0.12", features = ["arc_lock"] }
 percent-encoding = { version = "2" }
 phf = { version = "0.13", features = ["macros"] }
 phf_shared = { version = "0.13", default-features = false, features = ["std"] }

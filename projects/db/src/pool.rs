@@ -1,202 +1,358 @@
-use crate::open_default;
 use anyhow::Result;
-use rusqlite::{Connection, Transaction};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use parking_lot::{ArcMutexGuard, Mutex as SlotLock, RawMutex};
+use rusqlite::{Connection, Transaction, TransactionBehavior};
+use std::ops::Not as _;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Instant, SystemTime};
+
+const MAX_POOLED: usize = 32;
+
+const POOLED_CACHE_KIB: i64 = 8192;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DbTarget {
+    Encrypted(PathBuf),
+    Plain(PathBuf),
+}
+
+impl DbTarget {
+    pub(crate) fn path(&self) -> &Path {
+        match self {
+            Self::Encrypted(path) | Self::Plain(path) => path,
+        }
+    }
+
+    pub(crate) fn connect(&self) -> Result<Connection> {
+        let mut conn = match self {
+            Self::Encrypted(path) => crate::open(path)?,
+            Self::Plain(path) => crate::open_unencrypted(path)?,
+        };
+        conn.execute_batch(&format!("PRAGMA cache_size = -{POOLED_CACHE_KIB};"))?;
+        conn.set_transaction_behavior(TransactionBehavior::Immediate);
+        Ok(conn)
+    }
+
+    pub(crate) fn connect_peer(&self, peer: &Path) -> Result<Connection> {
+        match self {
+            Self::Encrypted(live) => crate::connect_keyed(
+                peer,
+                &crate::db_key_path(live),
+                crate::legacy_key_path().as_deref(),
+            ),
+            Self::Plain(_) => Ok(Connection::open(peer)?),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileIdentity {
+    device: u64,
+    inode: u64,
+}
+
+impl FileIdentity {
+    fn of(path: &Path) -> Option<Self> {
+        std::fs::metadata(path).ok().map(|meta| Self {
+            device: meta.dev(),
+            inode: meta.ino(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct KeyIdentity {
+    inode: u64,
+    modified: SystemTime,
+    len: u64,
+}
+
+impl KeyIdentity {
+    fn of(path: &Path) -> Option<Self> {
+        let meta = std::fs::metadata(path).ok()?;
+        Some(Self {
+            inode: meta.ino(),
+            modified: meta.modified().ok()?,
+            len: meta.len(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SlotIdentity {
+    file: Option<FileIdentity>,
+    key: Option<KeyIdentity>,
+}
+
+impl SlotIdentity {
+    fn of(target: &DbTarget) -> Self {
+        Self {
+            file: FileIdentity::of(target.path()),
+            key: match target {
+                DbTarget::Encrypted(path) => KeyIdentity::of(&crate::db_key_path(path)),
+                DbTarget::Plain(_) => None,
+            },
+        }
+    }
+}
+
+type SlotConn = Arc<SlotLock<Connection>>;
+
+#[derive(Debug)]
+struct PoolSlot {
+    target: DbTarget,
+    identity: SlotIdentity,
+    conn: SlotConn,
+}
+
+impl PoolSlot {
+    fn file_is_current(&self) -> bool {
+        self.identity.file.is_some() && self.identity == SlotIdentity::of(&self.target)
+    }
+}
+
+static SLOTS: Mutex<Vec<PoolSlot>> = Mutex::new(Vec::new());
+
+enum ConnectionLease {
+    Pooled(ArcMutexGuard<RawMutex, Connection>),
+    Unpooled(Connection),
+}
+
+impl std::fmt::Debug for ConnectionLease {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Pooled(guard) => f.debug_tuple("Pooled").field(&**guard).finish(),
+            Self::Unpooled(conn) => f.debug_tuple("Unpooled").field(conn).finish(),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct PooledConnection(ConnectionLease);
+
+impl std::ops::Deref for PooledConnection {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        match &self.0 {
+            ConnectionLease::Pooled(guard) => guard,
+            ConnectionLease::Unpooled(conn) => conn,
+        }
+    }
+}
+
+impl std::ops::DerefMut for PooledConnection {
+    fn deref_mut(&mut self) -> &mut Connection {
+        match &mut self.0 {
+            ConnectionLease::Pooled(guard) => guard,
+            ConnectionLease::Unpooled(conn) => conn,
+        }
+    }
+}
+
+impl Drop for PooledConnection {
+    fn drop(&mut self) {
+        if let ConnectionLease::Pooled(guard) = &self.0
+            && !reset_for_reuse(guard)
+        {
+            evict_slot(ArcMutexGuard::mutex(guard));
+        }
+    }
+}
+
+fn reset_for_reuse(conn: &Connection) -> bool {
+    if !conn.is_autocommit()
+        && let Err(e) = conn.execute_batch("ROLLBACK;")
+    {
+        tracing::warn!("rolling back an abandoned pooled transaction failed: {e}");
+        return false;
+    }
+    conn.execute_batch(
+        "PRAGMA foreign_keys = ON; PRAGMA query_only = OFF; PRAGMA defer_foreign_keys = OFF;",
+    )
+    .is_ok()
+        && conn.busy_timeout(crate::BUSY_TIMEOUT).is_ok()
+        && !holds_session_state(conn)
+}
+
+fn holds_session_state(conn: &Connection) -> bool {
+    conn.query_row(
+        "SELECT (SELECT COUNT(*) FROM pragma_database_list WHERE name NOT IN ('main', 'temp'))
+              + (SELECT COUNT(*) FROM temp.sqlite_master)",
+        [],
+        |r| r.get::<_, i64>(0),
+    )
+    .is_ok_and(|n| n == 0)
+    .not()
+}
+
+fn lock_slots() -> std::sync::MutexGuard<'static, Vec<PoolSlot>> {
+    SLOTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn evict_slot(conn: &SlotConn) {
+    lock_slots().retain(|slot| !Arc::ptr_eq(&slot.conn, conn));
+}
+
+pub(crate) fn evict(target: &DbTarget) {
+    lock_slots().retain(|slot| slot.target != *target);
+}
+
+fn claim_idle(slots: &mut Vec<PoolSlot>, target: &DbTarget) -> Option<PooledConnection> {
+    slots.retain(|slot| slot.conn.is_locked() || slot.file_is_current());
+    slots
+        .iter()
+        .filter(|slot| slot.target == *target)
+        .find_map(|slot| SlotLock::try_lock_arc(&slot.conn))
+        .map(|guard| PooledConnection(ConnectionLease::Pooled(guard)))
+}
+
+fn make_room(slots: &mut Vec<PoolSlot>) -> bool {
+    if slots.len() < MAX_POOLED {
+        return true;
+    }
+    slots
+        .iter()
+        .position(|slot| !slot.conn.is_locked())
+        .map(|idle| slots.remove(idle))
+        .is_some()
+}
+
+pub(crate) fn checkout(target: &DbTarget) -> Result<PooledConnection> {
+    let waited = Instant::now();
+    let claimed = claim_idle(&mut lock_slots(), target);
+    if let Some(conn) = claimed {
+        let wait = waited.elapsed();
+        match crate::passes_key_check(&conn).map_err(anyhow::Error::from) {
+            Ok(()) => {
+                utils::latency::record(utils::latency::Probe::DbLockWait, wait);
+                return Ok(conn);
+            }
+            Err(e) if crate::is_not_a_database(&e) => discard(conn),
+            Err(e) => return Err(e),
+        }
+    }
+    connect_slot(target)
+}
+
+fn discard(conn: PooledConnection) {
+    if let ConnectionLease::Pooled(guard) = &conn.0 {
+        evict_slot(ArcMutexGuard::mutex(guard));
+    }
+    drop(conn);
+}
+
+fn connect_slot(target: &DbTarget) -> Result<PooledConnection> {
+    let conn = target.connect()?;
+    let identity = SlotIdentity::of(target);
+    let mut slots = lock_slots();
+    if !make_room(&mut slots) {
+        drop(slots);
+        return Ok(PooledConnection(ConnectionLease::Unpooled(conn)));
+    }
+    let slot = PoolSlot {
+        target: target.clone(),
+        identity,
+        conn: Arc::new(SlotLock::new(conn)),
+    };
+    let guard = slot.conn.lock_arc();
+    slots.push(slot);
+    drop(slots);
+    Ok(PooledConnection(ConnectionLease::Pooled(guard)))
+}
+
+#[cfg(test)]
+fn pooled_for(target: &DbTarget) -> usize {
+    lock_slots()
+        .iter()
+        .filter(|slot| slot.target == *target)
+        .count()
+}
 
 static PROCESS: OnceLock<Db> = OnceLock::new();
 
-const READER_CACHE_KIB: i64 = 8192;
-
-const MAX_READERS: usize = 8;
-
-#[derive(Clone)]
-pub struct Db {
-    strategy: Arc<Strategy>,
-}
-
-impl std::fmt::Debug for Db {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Db").finish_non_exhaustive()
-    }
-}
-
-enum Strategy {
-    Pooled(Pooled),
-    PerCall,
-}
-
-struct Pooled {
-    writer: Mutex<Connection>,
-    readers: Vec<Mutex<Connection>>,
-    next_reader: AtomicUsize,
-}
+#[derive(Debug, Clone, Copy)]
+pub struct Db;
 
 impl Db {
-    pub fn process() -> Self {
-        PROCESS.get().cloned().unwrap_or_else(Self::per_call)
-    }
-
-    pub fn per_call() -> Self {
-        Self {
-            strategy: Arc::new(Strategy::PerCall),
-        }
+    #[must_use]
+    pub const fn process() -> Self {
+        Self
     }
 
     pub fn init_process() -> Result<Self> {
         if let Some(db) = PROCESS.get() {
-            return Ok(db.clone());
+            return Ok(*db);
         }
-        let writer = open_default()?;
-        let n = reader_count();
-        let mut readers = Vec::with_capacity(n);
-        for _ in 0..n {
-            readers.push(Mutex::new(open_reader()?));
-        }
-        let db = Self {
-            strategy: Arc::new(Strategy::Pooled(Pooled {
-                writer: Mutex::new(writer),
-                readers,
-                next_reader: AtomicUsize::new(0),
-            })),
-        };
-        match PROCESS.set(db.clone()) {
-            Ok(()) => Ok(db),
-            Err(ours) => Ok(PROCESS.get().cloned().unwrap_or(ours)),
-        }
+        drop(checkout_default()?);
+        Ok(*PROCESS.get_or_init(|| Self))
     }
 
     pub fn is_process_initialized() -> bool {
         PROCESS.get().is_some()
     }
 
-    pub fn read<F, R>(&self, f: F) -> Result<R>
+    pub fn read<F, R>(self, f: F) -> Result<R>
     where
         F: FnOnce(&Connection) -> Result<R>,
     {
-        match &*self.strategy {
-            Strategy::Pooled(p) => p.with_reader(f),
-            Strategy::PerCall => f(&open_default()?),
-        }
+        f(&*checkout_default()?)
     }
 
-    pub async fn read_async<F, R>(&self, f: F) -> Result<R>
+    pub async fn read_async<F, R>(self, f: F) -> Result<R>
     where
         F: FnOnce(&Connection) -> Result<R> + Send + 'static,
         R: Send + 'static,
     {
-        let db = self.clone();
         let path = crate::db_path_override_snapshot();
-        tokio::task::spawn_blocking(move || run_with_path_override(path, || db.read(f)))
+        tokio::task::spawn_blocking(move || run_with_path_override(path, || self.read(f)))
             .await
             .map_err(|e| anyhow::anyhow!("db read task join error: {e}"))?
     }
 
-    pub fn write<F, R>(&self, f: F) -> Result<R>
+    pub fn write<F, R>(self, f: F) -> Result<R>
     where
         F: FnOnce(&Connection) -> Result<R>,
     {
-        match &*self.strategy {
-            Strategy::Pooled(p) => p.with_writer(f),
-            Strategy::PerCall => f(&open_default()?),
-        }
+        f(&*checkout_default()?)
     }
 
-    pub async fn write_async<F, R>(&self, f: F) -> Result<R>
+    pub async fn write_async<F, R>(self, f: F) -> Result<R>
     where
         F: FnOnce(&Connection) -> Result<R> + Send + 'static,
         R: Send + 'static,
     {
-        let db = self.clone();
         let path = crate::db_path_override_snapshot();
-        tokio::task::spawn_blocking(move || run_with_path_override(path, || db.write(f)))
+        tokio::task::spawn_blocking(move || run_with_path_override(path, || self.write(f)))
             .await
             .map_err(|e| anyhow::anyhow!("db write task join error: {e}"))?
     }
 
-    pub fn tx<F, R>(&self, f: F) -> Result<R>
+    pub fn tx<F, R>(self, f: F) -> Result<R>
     where
         F: FnOnce(&Transaction<'_>) -> Result<R>,
     {
-        match &*self.strategy {
-            Strategy::Pooled(p) => p.with_writer_tx(f),
-            Strategy::PerCall => {
-                let mut conn = open_default()?;
-                let tx = conn.transaction()?;
-                let r = f(&tx)?;
-                tx.commit()?;
-                Ok(r)
-            }
-        }
-    }
-}
-
-impl Pooled {
-    fn with_reader<F, R>(&self, f: F) -> Result<R>
-    where
-        F: FnOnce(&Connection) -> Result<R>,
-    {
-        let slot = self
-            .next_reader
-            .fetch_add(1, Ordering::Relaxed)
-            .checked_rem(self.readers.len())
-            .and_then(|i| self.readers.get(i))
-            .ok_or_else(|| anyhow::anyhow!("db reader pool is empty"))?;
-        let guard = slot
-            .lock()
-            .map_err(|e| anyhow::anyhow!("db reader pool poisoned: {e}"))?;
-        f(&guard)
-    }
-
-    fn with_writer<F, R>(&self, f: F) -> Result<R>
-    where
-        F: FnOnce(&Connection) -> Result<R>,
-    {
-        let waited = std::time::Instant::now();
-        let guard = self
-            .writer
-            .lock()
-            .map_err(|e| anyhow::anyhow!("db writer poisoned: {e}"))?;
-        utils::latency::record(utils::latency::Probe::DbLockWait, waited.elapsed());
-        f(&guard)
-    }
-
-    fn with_writer_tx<F, R>(&self, f: F) -> Result<R>
-    where
-        F: FnOnce(&Transaction<'_>) -> Result<R>,
-    {
-        let waited = std::time::Instant::now();
-        let mut guard = self
-            .writer
-            .lock()
-            .map_err(|e| anyhow::anyhow!("db writer poisoned: {e}"))?;
-        utils::latency::record(utils::latency::Probe::DbLockWait, waited.elapsed());
-        let tx = guard.transaction()?;
+        let mut conn = checkout_default()?;
+        let tx = conn.transaction()?;
         let r = f(&tx)?;
         tx.commit()?;
-        drop(guard);
+        drop(conn);
         Ok(r)
     }
 }
 
-fn run_with_path_override<R>(path: Option<std::path::PathBuf>, f: impl FnOnce() -> R) -> R {
+fn checkout_default() -> Result<PooledConnection> {
+    checkout(&crate::default_target(utils::env::var("ORCA_DB_PATH"))?)
+}
+
+fn run_with_path_override<R>(path: Option<PathBuf>, f: impl FnOnce() -> R) -> R {
     match path {
         Some(p) => crate::with_thread_db_path(&p, f),
         None => f(),
     }
-}
-
-fn reader_count() -> usize {
-    let par = std::thread::available_parallelism().map_or(2, std::num::NonZero::get);
-    par.clamp(2, MAX_READERS)
-}
-
-fn open_reader() -> Result<Connection> {
-    let conn = open_default()?;
-    conn.execute_batch(&format!(
-        "PRAGMA cache_size = -{READER_CACHE_KIB}; PRAGMA query_only = ON;"
-    ))?;
-    Ok(conn)
 }
 
 pub fn with_pooled_or_open<F, R>(f: F) -> Result<R>
@@ -213,22 +369,14 @@ where
     Db::process().read(f)
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct DbPool;
-impl DbPool {
-    pub fn init_or_get() -> Result<Db> {
-        Db::init_process()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn with_temp_db<R>(f: impl FnOnce(&Db) -> R) -> R {
+    fn with_temp_db<R>(f: impl FnOnce(Db) -> R) -> R {
         let tmp = tempfile::NamedTempFile::new().unwrap();
         crate::with_thread_db_path(tmp.path(), || {
-            let db = Db::per_call();
+            let db = Db::process();
             db.write(|c| {
                 c.execute_batch(
                     "CREATE TABLE IF NOT EXISTS seam_kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);",
@@ -236,7 +384,7 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-            f(&db)
+            f(db)
         })
     }
 
@@ -279,7 +427,7 @@ mod tests {
     async fn async_wrappers_run_off_thread() {
         let tmp = tempfile::NamedTempFile::new().unwrap();
         crate::with_db_path(tmp.path().to_path_buf(), async {
-            let db = Db::per_call();
+            let db = Db::process();
             db.write_async(|c| {
                 c.execute_batch(
                     "CREATE TABLE seam_a (k TEXT PRIMARY KEY);
@@ -299,8 +447,90 @@ mod tests {
     }
 
     #[test]
-    fn reader_count_is_bounded() {
-        let n = reader_count();
-        assert!((2..=MAX_READERS).contains(&n), "reader_count={n}");
+    fn a_full_pool_of_busy_slots_hands_out_unpooled_connections() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = DbTarget::Plain(dir.path().join("cap.db"));
+        let held: Vec<_> = (0..MAX_POOLED)
+            .map(|_| checkout(&target).unwrap())
+            .collect();
+        let overflow = checkout(&target).unwrap();
+        assert!(matches!(overflow.0, ConnectionLease::Unpooled(_)));
+        assert_eq!(pooled_for(&target), MAX_POOLED);
+        drop(overflow);
+        drop(held);
+    }
+
+    #[test]
+    fn a_slot_whose_file_is_gone_is_evicted_on_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gone.db");
+        let target = DbTarget::Plain(path.clone());
+        drop(checkout(&target).unwrap());
+        assert_eq!(pooled_for(&target), 1);
+        std::fs::remove_file(&path).unwrap();
+        drop(checkout(&DbTarget::Plain(dir.path().join("other.db"))).unwrap());
+        assert_eq!(pooled_for(&target), 0);
+    }
+
+    fn pool_one_encrypted(dir: &Path) -> (DbTarget, PathBuf) {
+        let path = dir.join("keyed.db");
+        let target = DbTarget::Encrypted(path.clone());
+        drop(checkout(&target).unwrap());
+        assert_eq!(pooled_for(&target), 1);
+        (target, crate::db_key_path(&path))
+    }
+
+    #[test]
+    fn a_slot_whose_key_file_was_replaced_is_evicted_on_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let (target, key_path) = pool_one_encrypted(dir.path());
+        let key = std::fs::read(&key_path).unwrap();
+        let staged = dir.path().join("replacement");
+        std::fs::write(&staged, key).unwrap();
+        std::fs::rename(&staged, &key_path).unwrap();
+        drop(checkout(&DbTarget::Plain(dir.path().join("other.db"))).unwrap());
+        assert_eq!(pooled_for(&target), 0);
+    }
+
+    #[test]
+    fn a_slot_that_fails_its_key_check_is_evicted_and_reconnected() {
+        let dir = tempfile::tempdir().unwrap();
+        let (target, key_path) = pool_one_encrypted(dir.path());
+        let before = std::fs::metadata(&key_path).unwrap().modified().unwrap();
+        let new_key = "cd".repeat(32);
+        crate::connect_keyed(target.path(), &key_path, None)
+            .unwrap()
+            .execute_batch(&format!("PRAGMA rekey = \"x'{new_key}'\";"))
+            .unwrap();
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&key_path)
+            .unwrap();
+        std::io::Write::write_all(&mut &file, new_key.as_bytes()).unwrap();
+        file.set_modified(before).unwrap();
+        drop(file);
+        let conn = checkout(&target).unwrap();
+        crate::passes_key_check(&conn).unwrap();
+        drop(conn);
+        assert_eq!(pooled_for(&target), 1);
+    }
+
+    #[test]
+    fn a_connection_with_session_state_is_not_returned_to_the_pool() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = DbTarget::Plain(dir.path().join("state.db"));
+        let conn = checkout(&target).unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = OFF; CREATE TEMP TABLE scratch (k);")
+            .unwrap();
+        drop(conn);
+        assert_eq!(pooled_for(&target), 0);
+        let conn = checkout(&target).unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+        drop(conn);
+        let fk: i64 = checkout(&target)
+            .unwrap()
+            .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(fk, 1);
     }
 }

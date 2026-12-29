@@ -99,26 +99,12 @@ pub fn spawn_refresher(rss_ceiling: Option<u64>) {
         return;
     }
     tokio::spawn(key.scope(async move {
-        let mut sys = System::new_with_specifics(
-            RefreshKind::nothing()
-                .with_memory(sysinfo::MemoryRefreshKind::everything())
-                .with_cpu(sysinfo::CpuRefreshKind::everything())
-                .with_processes(ProcessRefreshKind::everything()),
-        );
-        sys.refresh_memory();
-        sys.refresh_cpu_all();
-        sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
-
         let shutdown = crate::periodic::shutdown_token();
         let mut cached_claims: Vec<contract::TopologyClaim> = Vec::new();
         let mut cached_facts = contract::HostFacts::default();
         let mut cached_amd_gids: Vec<u32> = Vec::new();
         let mut claims_last_refresh: Option<tokio::time::Instant> = None;
         loop {
-            sys.refresh_memory();
-            sys.refresh_cpu_all();
-            sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
-
             let gpus = collect_gpus().await;
             let need_claims_refresh =
                 claims_last_refresh.is_none_or(|t| t.elapsed() >= CLAIMS_REFRESH_INTERVAL);
@@ -128,7 +114,7 @@ pub fn spawn_refresher(rss_ceiling: Option<u64>) {
                 cached_amd_gids = amd_gpu_device_gids();
                 claims_last_refresh = Some(tokio::time::Instant::now());
             }
-            let mut snap = snapshot_from_sys(&sys, gpus);
+            let mut snap = sample(gpus);
             snap.amd_gpu_device_gids.clone_from(&cached_amd_gids);
             snap.claims.clone_from(&cached_claims);
             snap.cluster.clone_from(&cached_facts.cluster);
@@ -152,16 +138,45 @@ pub fn spawn_refresher(rss_ceiling: Option<u64>) {
 
 #[must_use]
 pub fn collect_blocking() -> SystemInfoReport {
-    let mut sys = System::new_with_specifics(
-        RefreshKind::nothing()
-            .with_memory(sysinfo::MemoryRefreshKind::everything())
-            .with_cpu(sysinfo::CpuRefreshKind::everything())
-            .with_processes(ProcessRefreshKind::everything()),
-    );
+    sample(vec![])
+}
+
+fn process_refresh_kind() -> ProcessRefreshKind {
+    ProcessRefreshKind::nothing()
+        .with_memory()
+        .with_cpu()
+        .without_tasks()
+}
+
+fn sampler() -> &'static Mutex<System> {
+    static SAMPLER: OnceLock<Mutex<System>> = OnceLock::new();
+    SAMPLER.get_or_init(|| {
+        sysinfo::set_open_files_limit(0);
+        Mutex::new(System::new_with_specifics(
+            RefreshKind::nothing()
+                .with_memory(sysinfo::MemoryRefreshKind::everything())
+                .with_cpu(sysinfo::CpuRefreshKind::everything())
+                .with_processes(process_refresh_kind()),
+        ))
+    })
+}
+
+fn refresh(sys: &mut System) {
     sys.refresh_memory();
     sys.refresh_cpu_all();
-    sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
-    snapshot_from_sys(&sys, vec![])
+    sys.refresh_processes_specifics(
+        sysinfo::ProcessesToUpdate::All,
+        true,
+        process_refresh_kind(),
+    );
+}
+
+fn sample(gpus: Vec<GpuInfo>) -> SystemInfoReport {
+    let mut sys = sampler()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    refresh(&mut sys);
+    snapshot_from_sys(&sys, gpus)
 }
 
 fn snapshot_from_sys(sys: &System, gpus: Vec<GpuInfo>) -> SystemInfoReport {
@@ -240,8 +255,27 @@ fn fill_own_process(report: &mut SystemInfoReport, sys: &System) {
         report.process_started_at_unix = i64::try_from(p.start_time()).ok();
         report.process_uptime_secs = Some(p.run_time());
         report.process_rss_mb = Some(p.memory() / 1024 / 1024);
-        report.process_threads = p.tasks().and_then(|t| u32::try_from(t.len()).ok());
+        report.process_threads = own_thread_count(p);
     }
+}
+
+#[cfg(target_os = "linux")]
+fn own_thread_count(_process: &sysinfo::Process) -> Option<u32> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    parse_status_threads(&status)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn own_thread_count(process: &sysinfo::Process) -> Option<u32> {
+    process.tasks().and_then(|t| u32::try_from(t.len()).ok())
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_status_threads(status: &str) -> Option<u32> {
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("Threads:"))
+        .and_then(|count| count.trim().parse().ok())
 }
 
 fn top_processes(sys: &System) -> Vec<crate::system_info_types::TopProcess> {
@@ -763,6 +797,32 @@ mod tests {
             ..signals()
         };
         assert_eq!(classify_virtualization(&s).as_deref(), Some("kvm"));
+    }
+
+    #[test]
+    fn parse_status_threads_reads_the_threads_line() {
+        let status = "Name:\torca\nState:\tS (sleeping)\nThreads:\t42\nVmRSS:\t100 kB\n";
+        assert_eq!(parse_status_threads(status), Some(42));
+        assert_eq!(parse_status_threads("Name:\torca\n"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn repeated_refreshes_hold_no_proc_stat_fds() {
+        for _ in 0..20 {
+            refresh(
+                &mut sampler()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
+        }
+        let stat_fds = std::fs::read_dir("/proc/self/fd")
+            .expect("read /proc/self/fd")
+            .filter_map(Result::ok)
+            .filter_map(|entry| std::fs::read_link(entry.path()).ok())
+            .filter(|target| target.starts_with("/proc") && target.ends_with("stat"))
+            .count();
+        assert_eq!(stat_fds, 0);
     }
 
     #[test]

@@ -42,6 +42,8 @@ inventory = { workspace = true }
 reqwest = { workspace = true, optional = true }
 
 moka = { workspace = true }
+thiserror = { workspace = true }
+parking_lot = { workspace = true }
 
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 
