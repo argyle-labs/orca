@@ -2514,6 +2514,7 @@ pub use conn_pool::OutcomeUnknown;
 pub mod dialer;
 pub mod discovery;
 pub mod dispatcher;
+pub(crate) mod file_cache;
 #[cfg(test)]
 mod fresh_home;
 pub(crate) mod listener;
@@ -2680,6 +2681,7 @@ fn migrate_leaf_in_place(
         .context("migrate mesh leaf: re-issue server cert")?;
     pki::reissue_mesh_client_cert(pki_dir, expected_cn)
         .context("migrate mesh leaf: re-issue client cert")?;
+    clear_mesh_connections();
     tracing::info!(
         "[mesh] mesh leaf migrated in place under CN {expected_cn:?}; \
          mesh membership + peer trust preserved (no re-pair needed)."
@@ -3273,10 +3275,38 @@ struct MeshPeerKey {
 
 static MESH_CONNECTIONS: std::sync::LazyLock<
     conn_pool::IdlePool<MeshPeerKey, tokio_rustls::client::TlsStream<TcpStream>>,
-> = std::sync::LazyLock::new(|| conn_pool::IdlePool::new(conn_pool::POOL_IDLE_TIMEOUT));
+> = std::sync::LazyLock::new(|| {
+    conn_pool::IdlePool::with_trust(conn_pool::POOL_IDLE_TIMEOUT, mesh_trust_fingerprint)
+});
+
+static MESH_TRUST: file_cache::StampedCache<u64> = file_cache::StampedCache::new();
+
+fn mesh_trust_fingerprint() -> u64 {
+    use std::hash::{Hash, Hasher};
+    let pki = pki_dir();
+    let files = [
+        pki::mesh_ca_cert_path(&pki),
+        pki::mesh_ca_previous_cert_path(&pki),
+        pki::mesh_client_cert_path(&pki),
+    ];
+    MESH_TRUST
+        .get_or_load(&files, || {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            for file in &files {
+                std::fs::read(file).ok().hash(&mut hasher);
+            }
+            Ok(hasher.finish())
+        })
+        .unwrap_or_default()
+}
 
 pub(crate) fn clear_mesh_connections() {
     MESH_CONNECTIONS.clear();
+}
+
+pub(crate) fn evict_mesh_peer(peer_id: &str, hosts: &[String]) {
+    MESH_CONNECTIONS
+        .evict(|key| key.expected_peer.as_deref() == Some(peer_id) || hosts.contains(&key.host));
 }
 
 async fn call_typed<P, R>(

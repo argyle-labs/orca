@@ -517,8 +517,7 @@ fn handle_peer_forget(peer_cn: &str, request: Request) -> Result<u32> {
         &params.peer_id,
         system::host_identity::machine_id(),
     )?;
-    let removed = db::pool::with_pooled_or_open(|conn| pdb::forget_peer(conn, &params.peer_id))?;
-    crate::peer_info::remove(&params.peer_id);
+    let removed = crate::exec::forget_peer_locally(&params.peer_id)?;
     tracing::info!(
         "[mesh] peer {peer_cn} asked us to forget {} ({removed} rows removed)",
         params.peer_id

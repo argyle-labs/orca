@@ -194,6 +194,20 @@ fn dial_targets(conn: &rusqlite::Connection, peer: &pdb::PeerRow) -> Vec<String>
         .unwrap_or_else(|_| vec![peer.peer_addr.clone()])
 }
 
+pub(crate) fn forget_peer_locally(peer_id: &str) -> Result<u32> {
+    let (targets, removed) = db::pool::with_pooled_or_open(|conn| {
+        let targets = pdb::list_peers(conn)?
+            .iter()
+            .find(|p| p.peer_id == peer_id)
+            .map(|p| dial_targets(conn, p))
+            .unwrap_or_default();
+        Ok((targets, pdb::forget_peer(conn, peer_id)?))
+    })?;
+    crate::peer_info::remove(peer_id);
+    crate::evict_mesh_peer(peer_id, &targets);
+    Ok(removed)
+}
+
 #[expect(
     clippy::disallowed_types,
     reason = "JSON-RPC params and results are untyped at the wire boundary"
@@ -477,6 +491,7 @@ pub async fn leave_peer(peer_id: &str) -> Result<MeshLeaveOutput> {
         pdb::rescan_legacy_ids(conn);
         Ok(u32::try_from(removed).unwrap_or(u32::MAX))
     })?;
+    crate::evict_mesh_peer(peer_id, &targets);
 
     Ok(MeshLeaveOutput {
         peer_id: peer_id.to_owned(),
@@ -593,8 +608,7 @@ pub async fn forget(peer_id: &str) -> Result<crate::MeshForgetOutput> {
         });
     }
 
-    let rows_removed = db::pool::with_pooled_or_open(|conn| pdb::forget_peer(conn, peer_id))?;
-    crate::peer_info::remove(peer_id);
+    let rows_removed = forget_peer_locally(peer_id)?;
 
     Ok(crate::MeshForgetOutput {
         peer_id: peer_id.to_owned(),
