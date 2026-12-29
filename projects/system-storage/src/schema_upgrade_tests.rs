@@ -101,6 +101,53 @@ fn legacy_mounts_and_shares_gain_declared_columns_with_defaults() {
 }
 
 #[test]
+fn legacy_share_row_reads_every_model_column_as_non_null() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let conn = open_cipher_db(&dir);
+    conn.execute_batch(
+        "CREATE TABLE shares (\
+            name TEXT PRIMARY KEY, backend TEXT, routes TEXT NOT NULL DEFAULT '[]', \
+            enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT, updated_at INTEGER NOT NULL DEFAULT 0);\
+         INSERT INTO shares (name, backend, updated_at) VALUES ('data', 'nfs', 100);",
+    )
+    .expect("legacy shape");
+
+    db::schema_fragments::apply_fragments(&conn).expect("apply fragments");
+    db::schema_fragments::apply_fragments(&conn).expect("repeat apply");
+
+    let row: (String, String, String, String, String, i64, i64) = conn
+        .query_row(
+            "SELECT id, backend, fstype, options, sync_targets, fleet_export, updated_at \
+             FROM shares WHERE name = 'data'",
+            [],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                ))
+            },
+        )
+        .expect("legacy share reads with model types");
+    assert_eq!(
+        row,
+        (
+            String::new(),
+            "nfs".to_owned(),
+            String::new(),
+            String::new(),
+            "[]".to_owned(),
+            0,
+            100
+        )
+    );
+}
+
+#[test]
 fn every_registered_fragment_upgrades_from_a_single_column_table() {
     let dir = tempfile::tempdir().expect("tempdir");
     let conn = open_cipher_db(&dir);

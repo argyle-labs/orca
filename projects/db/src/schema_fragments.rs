@@ -55,15 +55,40 @@ struct DeclaredColumn {
 
 impl DeclaredColumn {
     fn add_column_decl(&self) -> String {
-        let constant_default = self
-            .default
-            .as_deref()
-            .filter(|d| !d.starts_with('(') && !d.to_ascii_uppercase().starts_with("CURRENT_"));
+        let constant_default = self.default.as_deref().filter(|d| is_constant_literal(d));
         match (self.not_null, constant_default) {
             (true, Some(d)) => format!("{} NOT NULL DEFAULT {d}", self.sql_type),
+            (true, None) => format!(
+                "{} NOT NULL DEFAULT {}",
+                self.sql_type,
+                zero_value_for(&self.sql_type)
+            ),
             (false, Some(d)) => format!("{} DEFAULT {d}", self.sql_type),
-            (_, None) => self.sql_type.clone(),
+            (false, None) => self.sql_type.clone(),
         }
+    }
+}
+
+fn is_constant_literal(default: &str) -> bool {
+    let upper = default.to_ascii_uppercase();
+    default.starts_with('\'')
+        || upper.starts_with("X'")
+        || default.starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '+' || c == '.')
+        || matches!(upper.as_str(), "NULL" | "TRUE" | "FALSE")
+}
+
+fn zero_value_for(sql_type: &str) -> &'static str {
+    let upper = sql_type.to_ascii_uppercase();
+    if upper.contains("INT") {
+        "0"
+    } else if upper.contains("CHAR") || upper.contains("CLOB") || upper.contains("TEXT") {
+        "''"
+    } else if upper.contains("BLOB") || upper.is_empty() {
+        "x''"
+    } else if upper.contains("REAL") || upper.contains("FLOA") || upper.contains("DOUBLE") {
+        "0.0"
+    } else {
+        "0"
     }
 }
 
