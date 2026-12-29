@@ -18,6 +18,8 @@ pub struct NodeConfig {
     pub dir: PathBuf,
     pub snapshot_every: u64,
     pub keep_logs: u64,
+    pub max_sessions: u32,
+    pub max_snapshot_bytes: u64,
 }
 
 impl NodeConfig {
@@ -29,6 +31,8 @@ impl NodeConfig {
             dir,
             snapshot_every: 10_000,
             keep_logs: 1_000,
+            max_sessions: 4_096,
+            max_snapshot_bytes: 1 << 30,
         }
     }
 
@@ -36,6 +40,13 @@ impl NodeConfig {
     pub const fn with_compaction(mut self, snapshot_every: u64, keep_logs: u64) -> Self {
         self.snapshot_every = snapshot_every;
         self.keep_logs = keep_logs;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_limits(mut self, max_sessions: u32, max_snapshot_bytes: u64) -> Self {
+        self.max_sessions = max_sessions;
+        self.max_snapshot_bytes = max_snapshot_bytes;
         self
     }
 
@@ -63,7 +74,7 @@ impl RaftNode {
     pub async fn start(config: NodeConfig, transport: RaftTransport) -> anyhow::Result<Self> {
         std::fs::create_dir_all(&config.dir)?;
         let log = LogStore::open(&config.dir.join("log.db"))?;
-        let state = StateMachine::open(&config.dir)?;
+        let state = StateMachine::open(&config.dir, config.max_sessions)?;
         let network = Network::new(transport.clone(), config.id);
         let raft = Raft::new(
             config.id,
@@ -78,6 +89,7 @@ impl RaftNode {
             state,
             transport.clone(),
             config.dir.join("incoming.db"),
+            config.max_snapshot_bytes,
         ));
         let serving = transport.serve(&config.addr, Arc::clone(&handler)).await?;
         Ok(Self { handler, serving })

@@ -2,27 +2,65 @@ use crate::protocol::{LeaderOp, NodeStatus, RaftRequest, RaftResponse};
 use crate::state_machine::StateMachine;
 use crate::transport::{CALL_TIMEOUT, Conn, RaftTransport};
 use crate::types::{
-    LogId, NodeId, Raft, RaftSnapshot, SnapshotFile, SnapshotMeta, TypeConfig, Vote,
+    LogId, MeshNode, NodeId, Raft, RaftSnapshot, SnapshotFile, SnapshotMeta, TypeConfig, Vote,
 };
 use anyhow::Context;
+use openraft::ReadPolicy;
 use openraft::async_runtime::WatchReceiver;
 use openraft::raft::SnapshotResponse;
-use openraft::{BasicNode, ReadPolicy};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex;
+use tokio::time::Instant;
 
 const LEADER_ATTEMPTS: u32 = 40;
 const LEADER_BACKOFF: Duration = Duration::from_millis(25);
+const STALE_UPLOAD: Duration = CALL_TIMEOUT;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Caller {
+    Operator,
+    Peer(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Access {
+    Anyone,
+    Participant,
+    Voter,
+    Leader,
+}
+
+impl Access {
+    const fn required(request: &RaftRequest) -> Self {
+        match request {
+            RaftRequest::Status => Self::Anyone,
+            RaftRequest::Read(_)
+            | RaftRequest::Lead(LeaderOp::Write(_) | LeaderOp::Read(_))
+            | RaftRequest::AtLeader(LeaderOp::Write(_) | LeaderOp::Read(_)) => Self::Participant,
+            RaftRequest::Append(_)
+            | RaftRequest::Vote(_)
+            | RaftRequest::PreVote(_)
+            | RaftRequest::Initialize(_)
+            | RaftRequest::Lead(LeaderOp::AddLearner { .. } | LeaderOp::ChangeMembership(_))
+            | RaftRequest::AtLeader(LeaderOp::AddLearner { .. } | LeaderOp::ChangeMembership(_)) => {
+                Self::Voter
+            }
+            RaftRequest::SnapshotChunk { .. } | RaftRequest::SnapshotDone { .. } => Self::Leader,
+        }
+    }
+}
 
 #[derive(Debug)]
 struct SnapshotUpload {
+    sender: Caller,
     transfer: u64,
     file: tokio::fs::File,
     written: u64,
+    touched: Instant,
 }
 
 pub(crate) struct RaftHandler {
@@ -30,6 +68,7 @@ pub(crate) struct RaftHandler {
     state: StateMachine,
     transport: RaftTransport,
     incoming_path: PathBuf,
+    max_snapshot_bytes: u64,
     incoming: Mutex<Option<SnapshotUpload>>,
     leader: Mutex<Option<(String, Conn)>>,
 }
@@ -40,24 +79,61 @@ impl RaftHandler {
         state: StateMachine,
         transport: RaftTransport,
         incoming_path: PathBuf,
+        max_snapshot_bytes: u64,
     ) -> Self {
         Self {
             raft,
             state,
             transport,
             incoming_path,
+            max_snapshot_bytes,
             incoming: Mutex::new(None),
             leader: Mutex::new(None),
         }
     }
 
-    pub(crate) async fn handle(&self, request: RaftRequest) -> RaftResponse {
-        self.dispatch(request)
-            .await
-            .unwrap_or_else(|error| RaftResponse::Failed(format!("{error:#}")))
+    pub(crate) async fn handle(&self, caller: &Caller, request: RaftRequest) -> RaftResponse {
+        let handled = match self.authorize(caller, &request) {
+            Ok(()) => self.dispatch(caller, request).await,
+            Err(refused) => Err(refused),
+        };
+        handled.unwrap_or_else(|error| RaftResponse::Failed(format!("{error:#}")))
     }
 
-    async fn dispatch(&self, request: RaftRequest) -> anyhow::Result<RaftResponse> {
+    fn authorize(&self, caller: &Caller, request: &RaftRequest) -> anyhow::Result<()> {
+        let Caller::Peer(system) = caller else {
+            return Ok(());
+        };
+        let access = Access::required(request);
+        let metrics = self.raft.metrics();
+        let watched = metrics.borrow_watched();
+        let membership = watched.membership_config.membership();
+        let is = |id: &NodeId| {
+            membership
+                .get_node(id)
+                .is_some_and(|node| node.system == *system)
+        };
+        let uninitialized = membership.nodes().next().is_none();
+        let allowed = match (access, request) {
+            (Access::Anyone, _) => true,
+            (_, RaftRequest::Initialize(members)) if uninitialized => {
+                members.values().any(|node| node.system == *system)
+            }
+            _ if uninitialized => true,
+            (Access::Participant, _) => membership.nodes().any(|(id, _)| is(id)),
+            (Access::Voter, _) => membership.voter_ids().any(|id| is(&id)),
+            (Access::Leader, _) => watched.current_leader.as_ref().is_none_or(is),
+        };
+        drop(watched);
+        anyhow::ensure!(allowed, "peer {system} lacks {access:?} access");
+        Ok(())
+    }
+
+    async fn dispatch(
+        &self,
+        caller: &Caller,
+        request: RaftRequest,
+    ) -> anyhow::Result<RaftResponse> {
         Ok(match request {
             RaftRequest::Append(rpc) => {
                 RaftResponse::Appended(self.raft.append_entries(rpc).await?.into())
@@ -69,14 +145,14 @@ impl RaftHandler {
                 offset,
                 bytes,
             } => {
-                self.receive_chunk(transfer, offset, &bytes).await?;
+                self.receive_chunk(caller, transfer, offset, &bytes).await?;
                 RaftResponse::Done
             }
             RaftRequest::SnapshotDone {
                 transfer,
                 vote,
                 meta,
-            } => RaftResponse::Installed(self.install(transfer, vote, meta).await?),
+            } => RaftResponse::Installed(self.install(caller, transfer, vote, meta).await?),
             RaftRequest::Lead(op) => self.lead(op).await?,
             RaftRequest::AtLeader(op) => self.at_leader(op).await?,
             RaftRequest::Read(key) => RaftResponse::Value(self.state.read(&key).await?),
@@ -114,20 +190,24 @@ impl RaftHandler {
         Ok(response)
     }
 
-    async fn lead_once(&self, op: LeaderOp) -> anyhow::Result<RaftResponse> {
-        match self.leader_addr()? {
-            None => tokio::time::timeout(CALL_TIMEOUT, self.at_leader(op))
-                .await
-                .map_err(|_| anyhow::anyhow!("leader op timed out after {CALL_TIMEOUT:?}"))?,
-            Some(addr) => self.forward(addr, op).await,
-        }
+    async fn lead_once(&self, op: LeaderOp, deadline: Instant) -> anyhow::Result<RaftResponse> {
+        let attempt = async {
+            match self.leader_addr()? {
+                None => self.at_leader(op).await,
+                Some(addr) => self.forward(addr, op).await,
+            }
+        };
+        tokio::time::timeout_at(deadline, attempt)
+            .await
+            .map_err(|_| anyhow::anyhow!("leader op timed out after {CALL_TIMEOUT:?}"))?
     }
 
     async fn lead(&self, op: LeaderOp) -> anyhow::Result<RaftResponse> {
+        let deadline = Instant::now() + CALL_TIMEOUT;
         let mut attempts = 1;
         loop {
-            match self.lead_once(op.clone()).await {
-                Err(error) if attempts < LEADER_ATTEMPTS => {
+            match self.lead_once(op.clone(), deadline).await {
+                Err(error) if attempts < LEADER_ATTEMPTS && Instant::now() < deadline => {
                     tracing::debug!(error = %format!("{error:#}"), attempts, "[raft] leader changed; retrying");
                     attempts += 1;
                     tokio::time::sleep(LEADER_BACKOFF).await;
@@ -146,10 +226,8 @@ impl RaftHandler {
                 self.raft.ensure_linearizable(ReadPolicy::ReadIndex).await?;
                 RaftResponse::Value(self.state.read(&key).await?)
             }
-            LeaderOp::AddLearner { id, addr } => {
-                self.raft
-                    .add_learner(id, BasicNode::new(addr), true)
-                    .await?;
+            LeaderOp::AddLearner { id, node } => {
+                self.raft.add_learner(id, node, true).await?;
                 RaftResponse::Done
             }
             LeaderOp::ChangeMembership(voters) => {
@@ -159,36 +237,57 @@ impl RaftHandler {
         })
     }
 
-    async fn initialize(&self, members: BTreeMap<NodeId, String>) -> anyhow::Result<()> {
-        let nodes: BTreeMap<NodeId, BasicNode> = members
-            .into_iter()
-            .map(|(id, addr)| (id, BasicNode::new(addr)))
-            .collect();
-        self.raft.initialize(nodes).await?;
+    async fn initialize(&self, members: BTreeMap<NodeId, MeshNode>) -> anyhow::Result<()> {
+        self.raft.initialize(members).await?;
         Ok(())
     }
 
-    async fn receive_chunk(&self, transfer: u64, offset: u64, bytes: &[u8]) -> anyhow::Result<()> {
+    async fn receive_chunk(
+        &self,
+        sender: &Caller,
+        transfer: u64,
+        offset: u64,
+        bytes: &[u8],
+    ) -> anyhow::Result<()> {
         let mut slot = self.incoming.lock().await;
         if offset == 0 {
+            anyhow::ensure!(
+                slot.as_ref()
+                    .is_none_or(|active| active.sender == *sender
+                        || active.touched.elapsed() >= STALE_UPLOAD),
+                "another peer's snapshot upload is in progress"
+            );
             *slot = Some(SnapshotUpload {
+                sender: sender.clone(),
                 transfer,
                 file: tokio::fs::File::create(&self.incoming_path).await?,
                 written: 0,
+                touched: Instant::now(),
             });
         }
         let incoming = slot
             .as_mut()
-            .filter(|incoming| incoming.transfer == transfer && incoming.written == offset)
+            .filter(|incoming| {
+                incoming.sender == *sender
+                    && incoming.transfer == transfer
+                    && incoming.written == offset
+            })
             .context("snapshot chunk out of order")?;
+        let written = incoming.written + u64::try_from(bytes.len())?;
+        if written > self.max_snapshot_bytes {
+            *slot = None;
+            anyhow::bail!("snapshot exceeds {} bytes", self.max_snapshot_bytes);
+        }
         incoming.file.write_all(bytes).await?;
-        incoming.written += u64::try_from(bytes.len())?;
+        incoming.written = written;
+        incoming.touched = Instant::now();
         drop(slot);
         Ok(())
     }
 
     async fn install(
         &self,
+        sender: &Caller,
         transfer: u64,
         vote: Vote,
         meta: SnapshotMeta,
@@ -197,8 +296,7 @@ impl RaftHandler {
             .incoming
             .lock()
             .await
-            .take()
-            .filter(|incoming| incoming.transfer == transfer)
+            .take_if(|incoming| incoming.sender == *sender && incoming.transfer == transfer)
             .context("unknown snapshot transfer")?;
         incoming.file.sync_all().await?;
         drop(incoming);

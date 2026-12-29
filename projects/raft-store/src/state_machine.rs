@@ -1,6 +1,6 @@
 use crate::types::{
     Applied, LogId, Membership, RaftSnapshot, SnapshotFile, SnapshotMeta, StoreCommand, StoreOp,
-    TypeConfig, io_error,
+    TypeConfig, Written, io_error,
 };
 use futures_util::{Stream, TryStreamExt};
 use openraft::storage::{EntryResponder, RaftSnapshotBuilder, RaftStateMachine};
@@ -33,7 +33,6 @@ CREATE INDEX IF NOT EXISTS sessions_touched ON sessions (touched);
 const DATABASE: &str = "state.db";
 const CURRENT_SNAPSHOT: &str = "current-snapshot.json";
 const APPLY_CHUNK: usize = 256;
-const MAX_SESSIONS: i64 = 4096;
 
 #[derive(Debug, Clone)]
 pub(crate) struct StateMachine {
@@ -48,6 +47,7 @@ struct Writer {
     last_applied: Option<LogId>,
     membership: Membership,
     current: Option<CurrentSnapshot>,
+    max_sessions: i64,
 }
 
 #[derive::orca_struct(no_schema, verbatim)]
@@ -73,10 +73,17 @@ fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> anyhow::Result<Option
     }
 }
 
-fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, serde_json::to_vec(value).map_err(io_error)?)?;
-    std::fs::rename(tmp, path)
+fn write_json_durable<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
+    utils::atomic::write(path, &serde_json::to_vec(value).map_err(io_error)?).map_err(io_error)
+}
+
+fn rename_durable(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::File::open(from)?.sync_all()?;
+    std::fs::rename(from, to)?;
+    let dir = to
+        .parent()
+        .ok_or_else(|| io_error("snapshot path has no parent"))?;
+    utils::atomic::fsync_dir(dir).map_err(io_error)
 }
 
 fn read_applied(conn: &Connection) -> anyhow::Result<(Option<LogId>, Membership)> {
@@ -114,19 +121,23 @@ fn sql_integer(n: u64) -> rusqlite::Result<i64> {
     i64::try_from(n).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
 }
 
-fn is_duplicate(tx: &Transaction<'_>, client: &[u8], serial: i64) -> rusqlite::Result<bool> {
-    let last: Option<i64> = tx
-        .prepare_cached("SELECT serial FROM sessions WHERE client = ?1")?
+fn last_serial(tx: &Transaction<'_>, client: &[u8]) -> rusqlite::Result<Option<i64>> {
+    tx.prepare_cached("SELECT serial FROM sessions WHERE client = ?1")?
         .query_row([client], |row| row.get(0))
-        .optional()?;
-    Ok(last.is_some_and(|last| serial <= last))
+        .optional()
 }
 
-fn apply_command(tx: &Transaction<'_>, command: &StoreCommand, index: u64) -> rusqlite::Result<()> {
+fn apply_command(
+    tx: &Transaction<'_>,
+    command: &StoreCommand,
+    index: u64,
+) -> rusqlite::Result<Applied> {
     let client = command.request.client.to_be_bytes();
     let serial = sql_integer(command.request.serial)?;
-    if is_duplicate(tx, &client, serial)? {
-        return Ok(());
+    match last_serial(tx, &client)? {
+        Some(last) if serial <= last => return Ok(Applied::Written(Written::Duplicate { index })),
+        None if serial > 1 => return Ok(Applied::UnknownSession),
+        _ => {}
     }
     apply_op(tx, &command.op)?;
     tx.prepare_cached(
@@ -134,19 +145,19 @@ fn apply_command(tx: &Transaction<'_>, command: &StoreCommand, index: u64) -> ru
          ON CONFLICT(client) DO UPDATE SET serial = excluded.serial, touched = excluded.touched",
     )?
     .execute(params![&client[..], serial, sql_integer(index)?])?;
-    Ok(())
+    Ok(Applied::Written(Written::Applied { index }))
 }
 
-fn evict_stale_sessions(tx: &Transaction<'_>) -> rusqlite::Result<usize> {
+fn evict_stale_sessions(tx: &Transaction<'_>, max_sessions: i64) -> rusqlite::Result<usize> {
     tx.prepare_cached(
         "DELETE FROM sessions WHERE client IN
          (SELECT client FROM sessions ORDER BY touched DESC LIMIT -1 OFFSET ?1)",
     )?
-    .execute([MAX_SESSIONS])
+    .execute([max_sessions])
 }
 
 impl StateMachine {
-    pub(crate) fn open(dir: &Path) -> anyhow::Result<Self> {
+    pub(crate) fn open(dir: &Path, max_sessions: u32) -> anyhow::Result<Self> {
         let path = dir.join(DATABASE);
         let conn = Connection::open(&path)?;
         conn.execute_batch(SCHEMA)?;
@@ -163,6 +174,7 @@ impl StateMachine {
                 last_applied,
                 membership,
                 current,
+                max_sessions: i64::from(max_sessions),
             })),
             reader: Arc::new(Mutex::new(reader)),
         })
@@ -185,19 +197,22 @@ impl Writer {
             return Ok(());
         }
         let tx = self.conn.transaction().map_err(io_error)?;
+        let mut outcomes = Vec::with_capacity(chunk.len());
         for (entry, _) in chunk.iter() {
-            match &entry.payload {
-                EntryPayload::Blank => {}
+            let index = entry.log_id.index();
+            outcomes.push(match &entry.payload {
+                EntryPayload::Blank => Applied::Written(Written::Applied { index }),
                 EntryPayload::Normal(command) => {
-                    apply_command(&tx, command, entry.log_id.index()).map_err(io_error)?;
+                    apply_command(&tx, command, index).map_err(io_error)?
                 }
                 EntryPayload::Membership(membership) => {
                     self.membership = Membership::new(Some(entry.log_id), membership.clone());
+                    Applied::Written(Written::Applied { index })
                 }
-            }
+            });
             self.last_applied = Some(entry.log_id);
         }
-        evict_stale_sessions(&tx).map_err(io_error)?;
+        evict_stale_sessions(&tx, self.max_sessions).map_err(io_error)?;
         tx.execute(
             "INSERT INTO applied (id, log_id, membership) VALUES (1, ?1, ?2)
              ON CONFLICT(id) DO UPDATE SET log_id = excluded.log_id, membership = excluded.membership",
@@ -208,11 +223,9 @@ impl Writer {
         )
         .map_err(io_error)?;
         tx.commit().map_err(io_error)?;
-        for (entry, responder) in chunk.drain(..) {
+        for ((_, responder), outcome) in chunk.drain(..).zip(outcomes) {
             if let Some(responder) = responder {
-                responder.send(Applied {
-                    index: entry.log_id.index(),
-                });
+                responder.send(outcome);
             }
         }
         Ok(())
@@ -220,7 +233,7 @@ impl Writer {
 
     fn make_current(&mut self, meta: SnapshotMeta, file: PathBuf) -> io::Result<RaftSnapshot> {
         let current = CurrentSnapshot { meta, file };
-        write_json_atomic(&self.dir.join(CURRENT_SNAPSHOT), &current)?;
+        write_json_durable(&self.dir.join(CURRENT_SNAPSHOT), &current)?;
         if let Some(previous) = self.current.replace(current.clone())
             && previous.file != current.file
         {
@@ -242,7 +255,7 @@ impl Writer {
         self.conn
             .backup(MAIN_DB, &tmp, no_progress())
             .map_err(io_error)?;
-        std::fs::rename(&tmp, &path)?;
+        rename_durable(&tmp, &path)?;
         self.make_current(meta, path)
     }
 
@@ -251,7 +264,7 @@ impl Writer {
             .restore(MAIN_DB, incoming, no_progress())
             .map_err(io_error)?;
         let path = snapshot_path(&self.dir, meta);
-        std::fs::rename(incoming, &path)?;
+        rename_durable(incoming, &path)?;
         self.last_applied = meta.last_log_id;
         self.membership.clone_from(&meta.last_membership);
         self.make_current(meta.clone(), path).map(drop)
@@ -313,5 +326,54 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
                 meta: current.meta,
                 snapshot: SnapshotFile(current.file),
             }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::RequestId;
+    use anyhow::Context;
+
+    fn command(client: u64, serial: u64) -> StoreCommand {
+        StoreCommand {
+            request: RequestId { client, serial },
+            op: StoreOp::Put {
+                key: format!("{client}"),
+                value: format!("{serial}"),
+            },
+        }
+    }
+
+    #[test]
+    fn retried_serial_is_reported_as_duplicate_and_unknown_session_is_refused() -> anyhow::Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let mut writer = StateMachine::open(dir.path(), 16)?;
+        let state = Arc::get_mut(&mut writer.writer)
+            .context("state machine shared")?
+            .get_mut();
+        let tx = state.conn.transaction()?;
+        assert_eq!(
+            apply_command(&tx, &command(1, 1), 10)?,
+            Applied::Written(Written::Applied { index: 10 })
+        );
+        assert_eq!(
+            apply_command(&tx, &command(1, 1), 11)?,
+            Applied::Written(Written::Duplicate { index: 11 })
+        );
+        assert_eq!(
+            apply_command(&tx, &command(1, 2), 12)?,
+            Applied::Written(Written::Applied { index: 12 })
+        );
+        assert_eq!(
+            apply_command(&tx, &command(2, 5), 13)?,
+            Applied::UnknownSession
+        );
+        let unknown: Option<String> = tx
+            .query_row("SELECT value FROM kv WHERE key = '2'", [], |row| row.get(0))
+            .optional()?;
+        assert_eq!(unknown, None);
+        Ok(())
     }
 }

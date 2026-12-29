@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use raft_store::{
-    InProcessRouter, NodeConfig, RaftClient, RaftNode, RaftTls, RaftTransport, StoreOp,
+    InProcessRouter, MeshNode, NodeConfig, RaftClient, RaftNode, RaftTls, RaftTransport, StoreOp,
+    Written,
 };
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -12,15 +13,20 @@ const WAIT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(5);
 const NO_COMPACTION: (u64, u64) = (10_000, 1_000);
 const COMPACTION: (u64, u64) = (200, 50);
+const SYSTEM: &str = "raft-trial";
 
 fn report(line: &str) -> Result<()> {
     Ok(writeln!(std::io::stdout().lock(), "[raft-trial] {line}")?)
 }
 
 fn put(key: &str) -> StoreOp {
+    put_value(key, &"v".repeat(64))
+}
+
+fn put_value(key: &str, value: &str) -> StoreOp {
     StoreOp::Put {
         key: key.to_owned(),
-        value: "v".repeat(64),
+        value: value.to_owned(),
     }
 }
 
@@ -50,7 +56,7 @@ async fn timed<F: Future<Output = Result<T>>, T>(work: F) -> Result<Duration> {
 
 fn mesh_pki(root: &Path) -> Result<PathBuf> {
     let dir = root.join("pki");
-    pki::init_mesh_ca(&dir, "raft-trial")?;
+    pki::init_mesh_ca(&dir, SYSTEM)?;
     Ok(dir)
 }
 
@@ -126,12 +132,16 @@ impl Cluster {
         Ok(self.configs.get(&id).context("unknown node")?.addr.clone())
     }
 
+    fn mesh_node(&self, id: u64) -> Result<MeshNode> {
+        Ok(MeshNode::new(self.addr(id)?, SYSTEM))
+    }
+
     async fn bootstrap(voters: u64, learners: u64, cluster: &mut Self) -> Result<()> {
         for id in 1..=voters + learners {
             cluster.start(id).await?;
         }
         let members = (1..=voters)
-            .map(|id| Ok((id, cluster.addr(id)?)))
+            .map(|id| Ok((id, cluster.mesh_node(id)?)))
             .collect::<Result<BTreeMap<_, _>>>()?;
         cluster.node(1)?.client().initialize(members).await?;
         let leader = cluster.leader().await?;
@@ -139,7 +149,7 @@ impl Cluster {
             cluster
                 .node(leader)?
                 .client()
-                .add_learner(id, cluster.addr(id)?)
+                .add_learner(id, cluster.mesh_node(id)?)
                 .await?;
         }
         Ok(())
@@ -215,7 +225,7 @@ async fn in_process_cluster_forwards_writes_and_serves_local_reads() -> Result<(
         .await?;
     cluster
         .node(4)?
-        .wait_for_applied(applied.index, WAIT)
+        .wait_for_applied(applied.index(), WAIT)
         .await?;
     let learner = cluster.node(4)?.client();
     assert_eq!(learner.read("forwarded").await?, Some("v".repeat(64)));
@@ -228,32 +238,102 @@ async fn in_process_cluster_forwards_writes_and_serves_local_reads() -> Result<(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn forwarded_write_retried_with_the_same_request_id_applies_once() -> Result<()> {
+async fn write_after_a_timed_out_write_resolves_it_first() -> Result<()> {
     let mut cluster = Cluster::in_process(NO_COMPACTION)?;
     Cluster::bootstrap(3, 0, &mut cluster).await?;
     let leader = cluster.leader().await?;
-    let client = cluster.node(cluster.follower(leader)?)?.client();
-    let first = client.command(StoreOp::Put {
-        key: "retried".to_owned(),
-        value: "first".to_owned(),
-    });
-    client.submit(first.clone()).await?;
-    client.submit(first.clone()).await?;
-    client
-        .write(StoreOp::Put {
-            key: "retried".to_owned(),
-            value: "second".to_owned(),
-        })
-        .await?;
-    let late = client.submit(first).await?;
+    let client = cluster.node(leader)?.client();
+    let followers: Vec<u64> = (1..=3).filter(|id| *id != leader).collect();
+    for id in &followers {
+        cluster.stop(*id).await?;
+    }
+    assert!(client.write(put_value("ordered", "first")).await.is_err());
+    for id in &followers {
+        cluster.start(*id).await?;
+    }
+    let deadline = Instant::now() + WAIT;
+    let second = loop {
+        match client.write(put_value("ordered", "second")).await {
+            Ok(written) => break written,
+            Err(error) if Instant::now() < deadline => {
+                report(&format!("retrying after {error:#}"))?;
+                tokio::time::sleep(POLL).await;
+            }
+            Err(error) => return Err(error),
+        }
+    };
+    assert!(matches!(second, Written::Applied { .. }));
+    let current = cluster.leader().await?;
     cluster
-        .node(leader)?
-        .wait_for_applied(late.index, WAIT)
+        .node(current)?
+        .wait_for_applied(second.index(), WAIT)
         .await?;
     assert_eq!(
-        client.read_linearizable("retried").await?,
+        client.read_linearizable("ordered").await?,
         Some("second".to_owned())
     );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn idle_unauthenticated_sockets_do_not_starve_a_peer() -> Result<()> {
+    let mut cluster = Cluster::tls(NO_COMPACTION)?;
+    Cluster::bootstrap(3, 0, &mut cluster).await?;
+    let addr = cluster.addr(cluster.leader().await?)?;
+    let mut idle = Vec::with_capacity(64);
+    for _ in 0..64 {
+        idle.push(tokio::net::TcpStream::connect(&addr).await?);
+    }
+    let peer = RaftClient::remote(&cluster.transport, &addr);
+    tokio::time::timeout(Duration::from_secs(3), peer.write(put("past-idle"))).await??;
+    drop(idle);
+    Ok(())
+}
+
+fn copy_dir(from: &Path, to: &Path) -> Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mesh_peer_outside_the_membership_is_refused() -> Result<()> {
+    let mut cluster = Cluster::tls(NO_COMPACTION)?;
+    Cluster::bootstrap(3, 0, &mut cluster).await?;
+    let addr = cluster.addr(cluster.leader().await?)?;
+    let intruder_pki = cluster.root.path().join("intruder-pki");
+    copy_dir(&cluster.root.path().join("pki"), &intruder_pki)?;
+    pki::reissue_mesh_client_cert(&intruder_pki, "intruder")?;
+    let intruder = RaftClient::remote(
+        &RaftTransport::Tls(RaftTls::from_mesh_pki(&intruder_pki)?),
+        &addr,
+    );
+    let refused = intruder
+        .write(put("intruder"))
+        .await
+        .err()
+        .context("non-member write accepted")?;
+    assert!(format!("{refused:#}").contains("lacks"));
+    assert!(intruder.read("intruder").await.is_err());
+    assert!(
+        intruder
+            .add_learner(9, MeshNode::new("127.0.0.1:1", "intruder"))
+            .await
+            .is_err()
+    );
+    let member = RaftClient::remote(&cluster.transport, &addr);
+    assert!(matches!(
+        member.write(put("member")).await?,
+        Written::Applied { .. }
+    ));
     Ok(())
 }
 
@@ -377,7 +457,7 @@ async fn tls_learner_added_later_catches_up_by_snapshot() -> Result<()> {
     cluster
         .node(leader)?
         .client()
-        .add_learner(4, cluster.addr(4)?)
+        .add_learner(4, cluster.mesh_node(4)?)
         .await?;
     cluster.catch_up(4, leader).await?;
     report(&format!(
@@ -520,7 +600,7 @@ async fn process_cluster_resource_use_and_sigkill_failover() -> Result<()> {
     let voters = nodes
         .iter()
         .filter(|node| node.id <= 3)
-        .map(|node| (node.id, node.addr.clone()))
+        .map(|node| (node.id, MeshNode::new(node.addr.clone(), SYSTEM)))
         .collect();
     first.initialize(voters).await?;
     let leader = remote_leader(&clients).await?;
@@ -528,7 +608,7 @@ async fn process_cluster_resource_use_and_sigkill_failover() -> Result<()> {
     clients
         .get(&leader)
         .context("leader client")?
-        .add_learner(4, learner.addr.clone())
+        .add_learner(4, MeshNode::new(learner.addr.clone(), SYSTEM))
         .await?;
     tokio::time::sleep(Duration::from_secs(2)).await;
     report_usage("idle", &nodes)?;

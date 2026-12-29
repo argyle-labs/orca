@@ -1,9 +1,9 @@
 use std::fmt;
 
 #[derive::orca_struct(no_schema, verbatim, copy, eq)]
-pub struct RequestId {
-    pub client: u64,
-    pub serial: u64,
+pub(crate) struct RequestId {
+    pub(crate) client: u64,
+    pub(crate) serial: u64,
 }
 
 #[derive::orca_struct(no_schema, verbatim, eq)]
@@ -13,9 +13,9 @@ pub enum StoreOp {
 }
 
 #[derive::orca_struct(no_schema, verbatim, eq)]
-pub struct StoreCommand {
-    pub request: RequestId,
-    pub op: StoreOp,
+pub(crate) struct StoreCommand {
+    pub(crate) request: RequestId,
+    pub(crate) op: StoreOp,
 }
 
 impl fmt::Display for StoreCommand {
@@ -28,15 +28,48 @@ impl fmt::Display for StoreCommand {
     }
 }
 
-#[derive::orca_struct(no_schema, verbatim, copy, eq, default)]
-pub struct Applied {
-    pub index: u64,
+#[derive::orca_struct(no_schema, verbatim, copy, eq)]
+pub enum Written {
+    Applied { index: u64 },
+    Duplicate { index: u64 },
+}
+
+impl Written {
+    #[must_use]
+    pub const fn index(self) -> u64 {
+        match self {
+            Self::Applied { index } | Self::Duplicate { index } => index,
+        }
+    }
+}
+
+#[derive::orca_struct(no_schema, verbatim, copy, eq)]
+pub(crate) enum Applied {
+    Written(Written),
+    UnknownSession,
+}
+
+#[derive::orca_struct(no_schema, verbatim, eq)]
+pub struct MeshNode {
+    pub addr: String,
+    pub system: String,
+}
+
+impl MeshNode {
+    #[must_use]
+    pub fn new(addr: impl Into<String>, system: impl Into<String>) -> Self {
+        Self {
+            addr: addr.into(),
+            system: system.into(),
+        }
+    }
 }
 
 openraft::declare_raft_types!(
     pub(crate) TypeConfig:
         D = StoreCommand,
         R = Applied,
+        Node = MeshNode,
 );
 
 pub(crate) type NodeId = u64;

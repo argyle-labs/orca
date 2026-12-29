@@ -1,4 +1,4 @@
-use crate::handler::RaftHandler;
+use crate::handler::{Caller, RaftHandler};
 use crate::protocol::{RaftRequest, RaftResponse};
 use anyhow::Context;
 use rustls::pki_types::ServerName;
@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::Semaphore;
 use tokio::task::{JoinHandle, JoinSet};
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
@@ -16,6 +16,8 @@ use wire::framing::{read_frame, write_frame};
 
 const MAX_CONNECTIONS: usize = 64;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+const IDLE_TIMEOUT: Duration = Duration::from_mins(1);
 
 #[derive(Clone)]
 pub struct RaftTls {
@@ -125,8 +127,7 @@ async fn accept_loop(listener: TcpListener, acceptor: TlsAcceptor, handler: Arc<
         tokio::select! {
             accepted = listener.accept() => {
                 let Ok((tcp, _)) = accepted else { continue };
-                let Ok(permit) = Arc::clone(&limit).try_acquire_owned() else { continue };
-                connections.spawn(serve_connection(acceptor.clone(), tcp, Arc::clone(&handler), permit));
+                connections.spawn(serve_connection(acceptor.clone(), tcp, Arc::clone(&handler), Arc::clone(&limit)));
             }
             Some(_) = connections.join_next(), if !connections.is_empty() => {}
         }
@@ -137,9 +138,9 @@ async fn serve_connection(
     acceptor: TlsAcceptor,
     tcp: TcpStream,
     handler: Arc<RaftHandler>,
-    _permit: OwnedSemaphorePermit,
+    limit: Arc<Semaphore>,
 ) {
-    if let Err(error) = exchange_requests(acceptor, tcp, &handler).await {
+    if let Err(error) = exchange_requests(acceptor, tcp, &handler, limit).await {
         tracing::debug!(error = %format!("{error:#}"), "[raft] connection closed");
     }
 }
@@ -148,19 +149,29 @@ async fn exchange_requests(
     acceptor: TlsAcceptor,
     tcp: TcpStream,
     handler: &RaftHandler,
+    limit: Arc<Semaphore>,
 ) -> anyhow::Result<()> {
     tcp.set_nodelay(true)?;
-    let mut tls = acceptor.accept(tcp).await?;
-    anyhow::ensure!(
-        tls.get_ref()
-            .1
-            .peer_certificates()
-            .is_some_and(|chain| !chain.is_empty()),
-        "raft peer presented no mesh client certificate"
+    let mut tls = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp))
+        .await
+        .context("raft tls handshake timed out")??;
+    let leaf = tls
+        .get_ref()
+        .1
+        .peer_certificates()
+        .and_then(<[_]>::first)
+        .context("raft peer presented no mesh client certificate")?;
+    let caller = Caller::Peer(
+        pki::mesh_server_identity(leaf)?.context("raft peer cert names no mesh system")?,
     );
+    let _permit = limit
+        .try_acquire_owned()
+        .context("raft connection limit reached")?;
     loop {
-        let request = read_request(&mut tls).await?;
-        let response = handler.handle(request).await;
+        let request = tokio::time::timeout(IDLE_TIMEOUT, read_request(&mut tls))
+            .await
+            .context("raft connection idle")??;
+        let response = handler.handle(&caller, request).await;
         write_frame(&mut tls, &serde_json::to_vec(&response)?).await?;
     }
 }

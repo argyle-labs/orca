@@ -1,4 +1,4 @@
-use crate::handler::RaftHandler;
+use crate::handler::{Caller, RaftHandler};
 use crate::protocol::{RaftRequest, RaftResponse};
 use crate::tls_transport::{RaftTls, TlsConn};
 use std::collections::HashMap;
@@ -66,7 +66,7 @@ impl Conn {
                         let handler = router
                             .route(addr)
                             .ok_or_else(|| anyhow::anyhow!("{addr} unreachable"))?;
-                        Ok(handler.handle(request).await)
+                        Ok(handler.handle(&Caller::Operator, request).await)
                     }
                     Self::Tls(conn) => conn.call(request).await,
                 }

@@ -1,4 +1,6 @@
-use crate::types::{Applied, LogId, NodeId, SnapshotMeta, StoreCommand, TypeConfig, Vote};
+use crate::types::{
+    Applied, LogId, MeshNode, NodeId, SnapshotMeta, StoreCommand, TypeConfig, Vote,
+};
 use openraft::raft::{
     AppendEntriesRequest, AppendError, AppendResult, ConflictHint, SnapshotResponse, VoteRequest,
     VoteResponse,
@@ -24,7 +26,7 @@ pub(crate) enum RaftRequest {
     Lead(LeaderOp),
     AtLeader(LeaderOp),
     Read(String),
-    Initialize(BTreeMap<NodeId, String>),
+    Initialize(BTreeMap<NodeId, MeshNode>),
     Status,
 }
 
@@ -32,7 +34,7 @@ pub(crate) enum RaftRequest {
 pub(crate) enum LeaderOp {
     Write(StoreCommand),
     Read(String),
-    AddLearner { id: NodeId, addr: String },
+    AddLearner { id: NodeId, node: MeshNode },
     ChangeMembership(BTreeSet<NodeId>),
 }
 

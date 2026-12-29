@@ -1,20 +1,23 @@
-use crate::handler::RaftHandler;
+use crate::handler::{Caller, RaftHandler};
 use crate::protocol::{
     LeaderOp, NodeStatus, RaftRequest, RaftResponse, done, status, value, written,
 };
 use crate::transport::{Conn, RaftTransport};
-use crate::types::{Applied, NodeId, RequestId, StoreCommand, StoreOp};
+use crate::types::{Applied, MeshNode, NodeId, RequestId, StoreCommand, StoreOp, Written};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::Mutex;
 
 pub struct RaftClient {
     target: ClientTarget,
     id: u64,
-    serial: AtomicU64,
-    ordered: Mutex<()>,
+    session: Mutex<Session>,
+}
+
+struct Session {
+    serial: u64,
+    unresolved: Option<StoreCommand>,
 }
 
 enum ClientTarget {
@@ -42,40 +45,52 @@ impl RaftClient {
         Self {
             target,
             id: rand::random(),
-            serial: AtomicU64::new(0),
-            ordered: Mutex::new(()),
+            session: Mutex::new(Session {
+                serial: 0,
+                unresolved: None,
+            }),
         }
     }
 
     async fn call(&self, request: RaftRequest) -> anyhow::Result<RaftResponse> {
         match &self.target {
-            ClientTarget::Local(handler) => Ok(handler.handle(request).await),
+            ClientTarget::Local(handler) => Ok(handler.handle(&Caller::Operator, request).await),
             ClientTarget::Remote(conn) => conn.lock().await.call(request).await,
         }
     }
 
-    #[must_use]
-    pub fn command(&self, op: StoreOp) -> StoreCommand {
-        StoreCommand {
+    pub async fn write(&self, op: StoreOp) -> anyhow::Result<Written> {
+        let mut session = self.session.lock().await;
+        if let Some(unresolved) = session.unresolved.clone() {
+            if let Err(refused) = self.submit(unresolved).await? {
+                tracing::debug!(error = %format!("{refused:#}"), "[raft] unresolved write refused");
+            }
+            session.unresolved = None;
+        }
+        session.serial += 1;
+        let command = StoreCommand {
             request: RequestId {
                 client: self.id,
-                serial: self.serial.fetch_add(1, Ordering::Relaxed) + 1,
+                serial: session.serial,
             },
             op,
-        }
+        };
+        session.unresolved = Some(command.clone());
+        let outcome = self.submit(command).await?;
+        session.unresolved = None;
+        drop(session);
+        outcome
     }
 
-    pub async fn write(&self, op: StoreOp) -> anyhow::Result<Applied> {
-        let ordered = self.ordered.lock().await;
-        let applied = self.submit(self.command(op)).await;
-        drop(ordered);
-        applied
-    }
-
-    pub async fn submit(&self, command: StoreCommand) -> anyhow::Result<Applied> {
-        self.call(RaftRequest::Lead(LeaderOp::Write(command)))
+    async fn submit(&self, command: StoreCommand) -> anyhow::Result<anyhow::Result<Written>> {
+        let applied = self
+            .call(RaftRequest::Lead(LeaderOp::Write(command)))
             .await?
-            .expect(written)
+            .expect(written)?;
+        Ok(match applied {
+            Applied::Written(written) => Ok(written),
+            Applied::UnknownSession => Err(anyhow::anyhow!("unknown session {}", self.id)),
+        })
     }
 
     pub async fn read(&self, key: &str) -> anyhow::Result<Option<String>> {
@@ -90,14 +105,14 @@ impl RaftClient {
             .expect(value)
     }
 
-    pub async fn initialize(&self, members: BTreeMap<NodeId, String>) -> anyhow::Result<()> {
+    pub async fn initialize(&self, members: BTreeMap<NodeId, MeshNode>) -> anyhow::Result<()> {
         self.call(RaftRequest::Initialize(members))
             .await?
             .expect(done)
     }
 
-    pub async fn add_learner(&self, id: NodeId, addr: String) -> anyhow::Result<()> {
-        self.call(RaftRequest::Lead(LeaderOp::AddLearner { id, addr }))
+    pub async fn add_learner(&self, id: NodeId, node: MeshNode) -> anyhow::Result<()> {
+        self.call(RaftRequest::Lead(LeaderOp::AddLearner { id, node }))
             .await?
             .expect(done)
     }

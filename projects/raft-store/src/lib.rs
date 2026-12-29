@@ -14,4 +14,4 @@ pub use node::{NodeConfig, RaftNode};
 pub use protocol::NodeStatus;
 pub use tls_transport::RaftTls;
 pub use transport::{InProcessRouter, RaftTransport};
-pub use types::{Applied, RequestId, StoreCommand, StoreOp};
+pub use types::{MeshNode, StoreOp, Written};

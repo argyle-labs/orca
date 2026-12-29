@@ -1,13 +1,13 @@
 use crate::protocol::{Picked, RaftRequest, RaftResponse, appended, done, installed, voted};
 use crate::transport::{Conn, RaftTransport};
-use crate::types::{NodeId, RaftSnapshot, SnapshotFile, TypeConfig, Vote};
+use crate::types::{MeshNode, NodeId, RaftSnapshot, SnapshotFile, TypeConfig, Vote};
+use openraft::OptionalSend;
 use openraft::errors::{NetworkError, RPCError, ReplicationClosed, StreamingError, Unreachable};
 use openraft::network::v2::RaftNetworkV2;
 use openraft::network::{RPCOption, RaftNetworkFactory};
 use openraft::raft::{
     AppendEntriesRequest, AppendResult, SnapshotResponse, VoteRequest, VoteResponse,
 };
-use openraft::{BasicNode, OptionalSend};
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::io::AsyncReadExt;
@@ -33,7 +33,7 @@ impl Network {
 impl RaftNetworkFactory<TypeConfig> for Network {
     type Network = Peer;
 
-    fn new_client(&mut self, _target: NodeId, node: &BasicNode) -> impl Future<Output = Peer> {
+    fn new_client(&mut self, _target: NodeId, node: &MeshNode) -> impl Future<Output = Peer> {
         std::future::ready(Peer {
             conn: self.transport.connect(&node.addr),
             id: self.id,
