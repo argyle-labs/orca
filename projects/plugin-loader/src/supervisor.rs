@@ -438,6 +438,7 @@ fn log_teardown_failure<T, E: std::fmt::Display>(step: &str, result: std::result
 #[derive(Debug)]
 struct Session {
     child: Child,
+    relay: RelayHandle,
     stream: std::os::unix::net::UnixStream,
     state: SessionState,
 }
@@ -454,12 +455,13 @@ impl Session {
         log_teardown_failure("shutdown", write_frame(&mut self.stream, &Frame::Shutdown));
         log_teardown_failure("kill", self.child.kill());
         log_teardown_failure("wait", self.child.wait());
+        self.relay.abort();
     }
 }
 
 impl PluginProcess {
     pub fn spawn(exe: &Path, expected_id: &str, env: &OrcaEnv) -> Result<Self> {
-        let (child, stream, hs, principal) = start(exe, expected_id, env)?;
+        let (child, relay, stream, hs, principal) = start(exe, expected_id, env)?;
         tracing::info!(
             plugin = %principal,
             version = %hs.semver,
@@ -478,6 +480,7 @@ impl PluginProcess {
             exe: exe.to_path_buf(),
             session: Mutex::new(Session {
                 child,
+                relay,
                 stream,
                 state: SessionState::Healthy,
             }),
@@ -605,10 +608,11 @@ impl PluginProcess {
         utils::latency::note_plugin_restart();
         session.stop();
         crate::ws::drop_sessions(&self.software);
-        let (child, stream, hs, _) = start(&self.exe, &self.software, &self.env)
+        let (child, relay, stream, hs, _) = start(&self.exe, &self.software, &self.env)
             .with_context(|| format!("respawning plugin '{}'", self.software))?;
         let mut fresh = Session {
             child,
+            relay,
             stream,
             state: SessionState::Broken,
         };
@@ -773,8 +777,14 @@ fn start(
     exe: &Path,
     expected_id: &str,
     env: &OrcaEnv,
-) -> Result<(Child, std::os::unix::net::UnixStream, Handshake, String)> {
-    let (mut child, mut stream) = launch(exe, env, |cmd| {
+) -> Result<(
+    Child,
+    RelayHandle,
+    std::os::unix::net::UnixStream,
+    Handshake,
+    String,
+)> {
+    let (mut child, relay, mut stream) = launch(exe, env, |cmd| {
         if let Ok(orca_bin) = utils::path::privileged_exe() {
             cmd.env(ORCA_BIN_ENV, orca_bin);
         }
@@ -793,18 +803,20 @@ fn start(
         Err(e) => {
             log_teardown_failure("kill", child.kill());
             log_teardown_failure("wait", child.wait());
+            relay.abort();
             return Err(e);
         }
     };
-    Ok((child, stream, hs, principal))
+    Ok((child, relay, stream, hs, principal))
 }
 
 pub fn probe(exe: &Path, env: &OrcaEnv) -> Result<Handshake> {
-    let (mut child, mut stream) = launch(exe, env, |_| {})?;
+    let (mut child, relay, mut stream) = launch(exe, env, |_| {})?;
     let hs = handshake(&mut stream, &[]);
     log_teardown_failure("shutdown", write_frame(&mut stream, &Frame::Shutdown));
     log_teardown_failure("kill", child.kill());
     log_teardown_failure("wait", child.wait());
+    relay.abort();
     hs
 }
 
@@ -812,7 +824,7 @@ fn launch(
     exe: &Path,
     env: &OrcaEnv,
     configure: impl FnOnce(&mut Command),
-) -> Result<(Child, std::os::unix::net::UnixStream)> {
+) -> Result<(Child, RelayHandle, std::os::unix::net::UnixStream)> {
     let (rendezvous, listener) = bind_rendezvous(private_socket_dir()?, "s.sock")?;
     let sock_path = rendezvous.sock.clone();
 
@@ -826,9 +838,14 @@ fn launch(
         .spawn()
         .with_context(|| format!("spawning plugin executable {}", exe.display()));
     let accepted = spawned.and_then(|mut child| {
-        if let Some(stderr) = child.stderr.take() {
-            std::thread::spawn(move || relay_redacted(stderr, std::io::stderr()));
-        }
+        let relay = match spawn_relay(&mut child) {
+            Ok(relay) => relay,
+            Err(e) => {
+                log_teardown_failure("kill", child.kill());
+                log_teardown_failure("wait", child.wait());
+                return Err(e);
+            }
+        };
         let stream = listener
             .accept()
             .map(|(stream, _addr)| stream)
@@ -839,10 +856,11 @@ fn launch(
                 Ok(stream)
             });
         match stream {
-            Ok(stream) => Ok((child, stream)),
+            Ok(stream) => Ok((child, relay, stream)),
             Err(e) => {
                 log_teardown_failure("kill", child.kill());
                 log_teardown_failure("wait", child.wait());
+                relay.abort();
                 Err(e)
             }
         }
@@ -851,17 +869,58 @@ fn launch(
     accepted
 }
 
-fn relay_redacted(from: impl Read, mut to: impl Write) {
-    use std::io::BufRead as _;
-    let mut lines = std::io::BufReader::new(from);
-    let mut line = Vec::new();
-    while lines.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
-        let text = String::from_utf8_lossy(&line);
-        if to.write_all(scrub::redacted(&text).as_bytes()).is_err() {
+type RelayHandle = tokio::task::JoinHandle<()>;
+
+const MAX_RELAY_LINE: usize = 8 * 1024;
+const RELAY_READ: usize = 1024;
+
+fn spawn_relay(child: &mut Child) -> Result<RelayHandle> {
+    let stderr = child.stderr.take().context("plugin stderr was not piped")?;
+    let runtime = capability::cap_runtime()?;
+    let _reactor = runtime.enter();
+    let pipe = tokio::net::unix::pipe::Receiver::from_owned_fd(stderr.into())
+        .context("registering plugin stderr with the I/O runtime")?;
+    Ok(runtime.spawn(relay_redacted(pipe, std::io::stderr())))
+}
+
+async fn relay_redacted(mut from: impl tokio::io::AsyncRead + Unpin, mut to: impl Write) {
+    use tokio::io::AsyncReadExt as _;
+    let mut pending = Vec::with_capacity(RELAY_READ);
+    loop {
+        let filled = pending.len();
+        pending.resize((filled + RELAY_READ).min(MAX_RELAY_LINE), 0);
+        let read = match pending.get_mut(filled..) {
+            Some(spare) => from.read(spare).await.unwrap_or(0),
+            None => 0,
+        };
+        pending.truncate(filled + read);
+        if read == 0 {
+            emit_redacted(&pending, &mut to).ok();
             return;
         }
-        line.clear();
+        let complete = pending.iter().rposition(|&b| b == b'\n').map(|i| i + 1);
+        let emitted = match complete {
+            Some(end) => {
+                emit_redacted(pending.get(..end).unwrap_or_default(), &mut to).map(|()| end)
+            }
+            None if pending.len() == MAX_RELAY_LINE => {
+                emit_redacted(&pending, &mut to).map(|()| pending.len())
+            }
+            None => Ok(0),
+        };
+        let Ok(emitted) = emitted else { return };
+        pending.drain(..emitted);
+        if pending.capacity() > RELAY_READ && pending.len() < RELAY_READ {
+            pending.shrink_to(RELAY_READ);
+        }
     }
+}
+
+fn emit_redacted(bytes: &[u8], to: &mut impl Write) -> std::io::Result<()> {
+    if bytes.is_empty() {
+        return Ok(());
+    }
+    to.write_all(scrub::redacted(&String::from_utf8_lossy(bytes)).as_bytes())
 }
 
 fn private_socket_dir() -> Result<PathBuf> {
@@ -971,10 +1030,71 @@ mod tests {
         let token = "ghp_abcdefghijklmnopqrstuvwxyz0123";
         let raw = format!("plugin panicked holding {token}\nsecond line\n");
         let mut relayed = Vec::new();
-        relay_redacted(raw.as_bytes(), &mut relayed);
+        block_on_relay(relay_redacted(raw.as_bytes(), &mut relayed));
         let relayed = String::from_utf8_lossy(&relayed);
         assert!(!relayed.contains(token), "{relayed}");
         assert!(relayed.contains("second line"), "{relayed}");
+    }
+
+    fn block_on_relay(relay: impl Future<Output = ()>) {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(relay);
+    }
+
+    #[derive(Default)]
+    struct ChunkSink {
+        chunks: Vec<Vec<u8>>,
+    }
+
+    impl Write for &mut ChunkSink {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.chunks.push(buf.to_vec());
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_newline_free_flood_is_relayed_in_capped_redacted_chunks() {
+        let token = "ghp_abcdefghijklmnopqrstuvwxyz0123";
+        let mut raw = token.as_bytes().to_vec();
+        raw.resize(1024 * 1024, b'a');
+        let mut sink = ChunkSink::default();
+        block_on_relay(relay_redacted(raw.as_slice(), &mut sink));
+        assert!(
+            sink.chunks.len() >= raw.len() / MAX_RELAY_LINE,
+            "{}",
+            sink.chunks.len()
+        );
+        assert!(sink.chunks.iter().all(|c| c.len() <= MAX_RELAY_LINE));
+        let first = String::from_utf8_lossy(&sink.chunks[0]);
+        assert!(!first.contains(token), "{first}");
+    }
+
+    #[test]
+    fn stopping_a_session_aborts_a_relay_held_open_by_a_grandchild() {
+        let mut child = utils::command::new("sh")
+            .args(["-c", "sleep 5 & echo started >&2; wait"])
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let relay = spawn_relay(&mut child).unwrap();
+        let (stream, _peer) = UnixStream::pair().unwrap();
+        let mut session = Session {
+            child,
+            relay,
+            stream,
+            state: SessionState::Healthy,
+        };
+        session.stop();
+        let Session { relay, .. } = session;
+        let ended = capability::run_on_cap_runtime(relay).unwrap();
+        assert!(ended.is_err_and(|e| e.is_cancelled()));
     }
 
     fn fake_hello() -> Frame {
