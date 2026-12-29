@@ -1,6 +1,7 @@
 pub const POLKIT_RULE_PATH: &str = "/etc/polkit-1/rules.d/50-orca-power.rules";
 
 pub const WOL_HELPER_PATH: &str = "/usr/local/libexec/orca-wol";
+pub const WOL_HELPER_ASSET: &str = "orca-wol";
 pub const SEAT0_PATH: &str = "/run/systemd/seats/seat0";
 pub const WORKSTATION_CLASS: &str = "workstation";
 pub const MEMBER_CLASSES_PATH: &str = "/etc/orca/member-classes";
@@ -148,16 +149,44 @@ pub fn install(user: &str) -> anyhow::Result<Grants> {
 #[cfg(target_os = "linux")]
 fn grant_wol_helper(user: &str) -> anyhow::Result<()> {
     use anyhow::Context;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
 
     let gid = system::user::primary_gid_for_name(user)?
         .with_context(|| format!("service user '{user}' does not exist"))?;
-    let target = Path::new(WOL_HELPER_PATH);
+    grant_wol_helper_to(Path::new(WOL_HELPER_PATH), gid)
+}
+
+#[cfg(target_os = "linux")]
+fn grant_wol_helper_to(target: &std::path::Path, gid: u32) -> anyhow::Result<()> {
+    use anyhow::Context;
+    use std::os::unix::fs::PermissionsExt;
+
     std::os::unix::fs::chown(target, Some(0), Some(gid)).context("chown orca-wol")?;
     std::fs::set_permissions(target, std::fs::Permissions::from_mode(0o750))
         .context("chmod orca-wol")?;
     set_file_capability(target, &net_admin_file_capability())
+}
+
+#[cfg(target_os = "linux")]
+pub fn write_wol_helper(bytes: &[u8]) -> anyhow::Result<()> {
+    use anyhow::Context;
+    use std::os::unix::fs::MetadataExt;
+    use std::path::Path;
+
+    let target = Path::new(WOL_HELPER_PATH);
+    let granted_gid = std::fs::metadata(target)
+        .ok()
+        .map(|m| m.gid())
+        .filter(|gid| *gid != 0);
+    if let Some(dir) = target.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+    }
+    utils::atomic::write_mode(target, bytes, 0o750)?;
+    std::os::unix::fs::chown(target, Some(0), Some(0)).context("chown orca-wol")?;
+    match granted_gid {
+        Some(gid) => grant_wol_helper_to(target, gid),
+        None => Ok(()),
+    }
 }
 
 #[cfg(target_os = "linux")]

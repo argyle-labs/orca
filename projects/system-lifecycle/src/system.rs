@@ -424,6 +424,7 @@ const PEER_AUTOMATIC_REMEDIES: &[(&str, Option<&str>)] = &[
     (system_storage::disk_guard::CLEANUP_TOOL, None),
     (system_storage::log_guard::REPAIR_TOOL, None),
     ("system.mesh.delete", Some("forget")),
+    (mesh::power::wake_sources::ARM_TOOL, None),
 ];
 
 fn peer_may_run(tool: &str, action: Option<&str>) -> bool {
@@ -584,6 +585,7 @@ fn collect_health(ctx: &contract::ToolCtx) -> anyhow::Result<HealthReport> {
     remedies.extend(scanned_id_remedies());
     let (latency, slow) = crate::daemon_latency::current();
     remedies.extend(slow);
+    remedies.extend(mesh::power::wake_remedies());
     Ok(HealthReport {
         healthy: daemon.running,
         version: utils::build_info::version().into(),

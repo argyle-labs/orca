@@ -4,9 +4,12 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 
+use crate::power::provider::NicWol;
+
 pub const MESH_POWER_STATE_METHOD: &str = "mesh/power-state";
 const ASLEEP_PREFIX: &str = "mesh.power.asleep.";
 const WAKE_TARGET_PREFIX: &str = "mesh.power.wake.";
+const WIRED_NICS_PREFIX: &str = "mesh.power.wired_nics.";
 const MODEL_PORTS_PREFIX: &str = "mesh.power.model_ports.";
 const MAX_MODEL_PORTS: usize = 16;
 const ANNOUNCE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -178,17 +181,56 @@ pub fn apply_announcement(peer_id: &str, params: &PowerStateParams) -> Result<()
     }
 }
 
+#[must_use]
+pub fn canonical_mac(mac: &str) -> Option<String> {
+    let octets = crate::power::magic_packet::parse_mac(mac).ok()?;
+    let canonical = octets
+        .iter()
+        .map(|o| format!("{o:02x}"))
+        .collect::<Vec<_>>()
+        .join(":");
+    (canonical != "00:00:00:00:00:00").then_some(canonical)
+}
+
+pub fn record_wired_nics(peer_id: &str, reported: &[NicWol]) -> Result<()> {
+    let mut nics: Vec<NicWol> = Vec::new();
+    for nic in reported {
+        let Some(mac) = canonical_mac(&nic.mac) else {
+            continue;
+        };
+        if nics.iter().any(|n| n.mac == mac) {
+            continue;
+        }
+        nics.push(NicWol { mac, ..nic.clone() });
+        if nics.len() == MAX_WAKE_MACS {
+            break;
+        }
+    }
+    if nics.is_empty() {
+        return Ok(());
+    }
+    let json = serde_json::to_string(&nics)?;
+    db::pool::with_pooled_or_open(|conn| {
+        db::settings::set(conn, &format!("{WIRED_NICS_PREFIX}{peer_id}"), &json)
+    })
+}
+
+pub fn wired_nics(peer_id: &str) -> Result<Vec<NicWol>> {
+    let raw = db::pool::with_pooled_or_open(|conn| {
+        db::settings::get(conn, &format!("{WIRED_NICS_PREFIX}{peer_id}"))
+    })?;
+    Ok(raw
+        .map(|s| serde_json::from_str(&s))
+        .transpose()?
+        .unwrap_or_default())
+}
+
 pub fn sanitize_wake(asserted: &WakeTarget, known_lan_v4: &[String]) -> WakeTarget {
     let mut macs: Vec<String> = Vec::new();
     for mac in &asserted.macs {
-        let Ok(octets) = crate::power::magic_packet::parse_mac(mac) else {
+        let Some(canonical) = canonical_mac(mac) else {
             continue;
         };
-        let canonical = octets
-            .iter()
-            .map(|o| format!("{o:02x}"))
-            .collect::<Vec<_>>()
-            .join(":");
         if !macs.contains(&canonical) {
             macs.push(canonical);
         }

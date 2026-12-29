@@ -76,6 +76,7 @@ pub async fn resync() -> Result<()> {
             Ok(mut out) => {
                 db::sync_guard::succeeded(db::sync_guard::Stream::Roster, &src.peer_id);
                 record_plugin_tools(&src.peer_id, &mut out);
+                record_wired_nics(&src.peer_id, &out);
                 if db::reachability::record_probe(&src.peer_id, true, Instant::now())
                     .became_reachable
                 {
@@ -148,6 +149,15 @@ fn record_plugin_tools(source_id: &str, roster: &mut [MeshPeerDto]) {
         .map(|m| std::mem::take(&mut m.plugin_tools))
         .unwrap_or_default();
     dispatch::peer_tools::record(source_id, tools);
+}
+
+fn record_wired_nics(source_id: &str, roster: &[MeshPeerDto]) {
+    let Some(own) = roster.iter().find(|m| m.local && m.peer_id == source_id) else {
+        return;
+    };
+    if let Err(e) = crate::power_state::record_wired_nics(source_id, &own.wired_nics) {
+        warn!("[roster-sync] recording wired interfaces of {source_id} failed: {e:#}");
+    }
 }
 
 fn is_usable_source(p: &pdb::PeerRow, own_peer_id: &str) -> bool {
@@ -341,6 +351,7 @@ mod tests {
             system: None,
             pubkey_fp: None,
             plugin_tools: Vec::new(),
+            wired_nics: Vec::new(),
         }
     }
 

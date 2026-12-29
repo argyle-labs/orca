@@ -558,9 +558,31 @@ impl Plugin {
         provider: P,
     ) -> Self {
         let name = provider.name().to_owned();
-        let prefix = format!("host_reclaim.__backend.{name}");
+        self.op_backend("host_reclaim", name, move |op, args| {
+            crate::reactor::block_on(contract::host_reclaim::dispatch_op(&provider, op, args))
+        })
+    }
+
+    #[must_use]
+    pub fn lease_lookup<P: contract::lease_lookup::LeaseProvider + 'static>(
+        self,
+        provider: P,
+    ) -> Self {
+        let name = provider.name().to_owned();
+        self.op_backend("lease_lookup", name, move |op, args| {
+            crate::reactor::block_on(contract::lease_lookup::dispatch_op(&provider, op, args))
+        })
+    }
+
+    fn op_backend(
+        self,
+        domain: &str,
+        name: String,
+        dispatch: impl Fn(&str, JsonRpcValue) -> Result<JsonRpcValue, JsonRpcValue> + 'static,
+    ) -> Self {
+        let prefix = format!("{domain}.__backend.{name}");
         let def = BackendDef {
-            domain: "host_reclaim".to_owned(),
+            domain: domain.to_owned(),
             name,
             invoke_prefix: prefix.clone(),
             ..Default::default()
@@ -569,9 +591,7 @@ impl Plugin {
             def,
             Box::new(move |tool: &str, args: JsonRpcValue| {
                 let op = tool.strip_prefix(&prefix)?.strip_prefix('.')?;
-                Some(crate::reactor::block_on(
-                    contract::host_reclaim::dispatch_op(&provider, op, args),
-                ))
+                Some(dispatch(op, args))
             }),
         )
     }

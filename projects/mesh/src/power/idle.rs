@@ -255,6 +255,7 @@ pub fn spawn() {
     let Some(provider) = super::provider::provider() else {
         return;
     };
+    super::wake_sources::spawn_report(Arc::clone(&provider));
     tokio::spawn(keep_awake::hold_while_busy(Arc::clone(&provider)));
     tokio::spawn(supervise_announcer(
         Arc::clone(&provider),

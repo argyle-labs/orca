@@ -89,6 +89,7 @@ mod tests {
             system: Some(sys),
             pubkey_fp: None,
             plugin_tools: Vec::new(),
+            wired_nics: Vec::new(),
         }
     }
 

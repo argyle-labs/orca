@@ -158,6 +158,7 @@ fn domain_register(domain: &str) -> Option<DomainConstructor> {
         "runner_host" => register_runner_host_backend,
         "change_host" => register_change_host_backend,
         "host_reclaim" => register_host_reclaim_backend,
+        "lease_lookup" => register_lease_lookup_backend,
         "guest_exec" => register_guest_exec_backend,
         "agents" => |def, invoke| {
             register_agent_provider_backend(def, invoke);
@@ -326,6 +327,11 @@ fn register_runner_host_backend(def: &BackendDef, invoke: BackendInvoke) -> Resu
 fn register_host_reclaim_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
     contract::host_reclaim::register_from_def(def.name.clone(), invoke)
         .map_err(|e| anyhow!("register host_reclaim backend '{}': {e}", def.name))
+}
+
+fn register_lease_lookup_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
+    contract::lease_lookup::register_from_def(def.name.clone(), invoke)
+        .map_err(|e| anyhow!("register lease_lookup backend '{}': {e}", def.name))
 }
 
 fn register_change_host_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
@@ -534,6 +540,7 @@ fn deregister_builtin(domain: &str, name: &str) -> Option<bool> {
         "runner_host" => contract::runner_host::deregister_runner_host(name),
         "change_host" => contract::change_host::deregister_host(name),
         "host_reclaim" => contract::host_reclaim::deregister_provider(name),
+        "lease_lookup" => contract::lease_lookup::deregister_provider(name),
         "guest_exec" => contract::guest_exec::deregister_provider(name),
         "agents" => agents::deregister_provider(name),
         "container_runtime" => containers::deregister_adapter(name),
@@ -648,6 +655,7 @@ const BUILTIN_BACKEND_DOMAINS: &[&str] = &[
     "runner_host",
     "change_host",
     "host_reclaim",
+    "lease_lookup",
     "guest_exec",
     "agents",
     "container_runtime",

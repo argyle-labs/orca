@@ -129,6 +129,18 @@ pub(crate) fn bootstrap(admin_pubkey: Option<String>, user: &str, home_dir: &str
         );
     }
 
+    match utils::reactor::block_on(install_release_helpers(utils::build_info::version(), "")) {
+        Ok(installed) => {
+            for h in installed {
+                crate::console::say!("{} helper: {h}", "✓".green());
+            }
+        }
+        Err(e) => crate::console::say_err!(
+            "{} privileged helpers NOT installed; wake-on-LAN cannot be armed: {e:#}",
+            "!".yellow()
+        ),
+    }
+
     match validate_service_user(user).and_then(|()| mesh::power::grants::install(user)) {
         Ok(grants) => {
             for g in grants.granted {
@@ -150,6 +162,58 @@ pub(crate) fn bootstrap(admin_pubkey: Option<String>, user: &str, home_dir: &str
 
     crate::console::say!("{} bootstrap: user={user}, home={home_dir}", "✓".green());
     Ok(())
+}
+
+#[cfg(any(target_os = "linux", test))]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ReleaseHelper {
+    pub asset: &'static str,
+    pub path: &'static str,
+    #[cfg(target_os = "linux")]
+    pub write: fn(&[u8]) -> Result<()>,
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn release_helpers(workstation: bool) -> Vec<ReleaseHelper> {
+    let mut helpers = Vec::new();
+    if workstation {
+        helpers.push(ReleaseHelper {
+            asset: mesh::power::grants::WOL_HELPER_ASSET,
+            path: mesh::power::grants::WOL_HELPER_PATH,
+            #[cfg(target_os = "linux")]
+            write: mesh::power::grants::write_wol_helper,
+        });
+    }
+    helpers
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) async fn install_release_helpers(version: &str, token: &str) -> Result<Vec<String>> {
+    let helpers = release_helpers(mesh::power::grants::this_is_a_workstation());
+    if !helpers.is_empty() && !utils::privileged::is_root() {
+        return Ok(helpers
+            .iter()
+            .map(|h| {
+                format!(
+                    "{} not refreshed without root; run `sudo orca system update`",
+                    h.asset
+                )
+            })
+            .collect());
+    }
+    let mut installed = Vec::new();
+    for helper in helpers {
+        let (bytes, _, version) = system::update::fetch_named_release_asset(
+            version,
+            helper.asset,
+            system::update::build_target(),
+            token,
+        )
+        .await?;
+        (helper.write)(&bytes).with_context(|| format!("install {}", helper.path))?;
+        installed.push(format!("{} v{version} at {}", helper.asset, helper.path));
+    }
+    Ok(installed)
 }
 
 #[cfg(target_os = "linux")]
@@ -976,6 +1040,17 @@ fn validate_shell_safe(label: &str, s: &str) -> Result<()> {
 #[cfg(test)]
 mod sudoers_tests {
     use super::*;
+
+    #[test]
+    fn the_installer_includes_the_wake_on_lan_helper_on_a_workstation() {
+        let helpers = release_helpers(true);
+        assert!(
+            helpers
+                .iter()
+                .any(|h| h.asset == "orca-wol" && h.path == mesh::power::grants::WOL_HELPER_PATH)
+        );
+        assert!(release_helpers(false).is_empty());
+    }
 
     #[test]
     fn only_a_workstation_may_persist_wake_on_lan_and_only_with_stdin() {

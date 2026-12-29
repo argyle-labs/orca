@@ -7,6 +7,7 @@ pub mod magic_packet;
 pub mod policy;
 pub mod provider;
 pub mod wake_on_demand;
+pub mod wake_sources;
 
 use std::sync::Arc;
 
@@ -15,6 +16,7 @@ use derive_tool::orca_tool;
 
 use crate::power_state::{self, AnnounceResult, PowerState, WakeTarget};
 use provider::{ArmReport, NicWol, PowerProvider};
+pub use wake_sources::{reported_wired_nics, wake_remedies};
 
 fn required_provider() -> Result<Arc<dyn PowerProvider>> {
     provider::provider().ok_or_else(|| anyhow::anyhow!("power control is not available on this OS"))
@@ -184,6 +186,8 @@ pub struct PowerWakeOutput {
     pub id: String,
     #[orca(flatten)]
     pub sent: magic_packet::WakeSent,
+    #[orca(description = "Every source asked for the system's wake MACs, in order.")]
+    pub sources: Vec<wake_sources::WakeSourceTried>,
 }
 
 #[orca_tool(
@@ -192,26 +196,35 @@ pub struct PowerWakeOutput {
     verb = "wake",
     role = "admin",
     core_planned = true,
-    description = "Wake a sleeping system with a magic packet broadcast on this member's LAN, to the MACs that system recorded as armed when it last went to sleep. Run it on a member on the same LAN; `--peer` picks one."
+    description = "Wake a sleeping system with a magic packet broadcast on this member's LAN. It sends to every MAC known for that system: the ones it recorded as armed when it went to sleep, the wired interfaces it reports in its heartbeat, and any registered lease provider's reservations matching its hostname or addresses. Run it on a member on the same LAN; `--peer` picks one."
 )]
 async fn system_power_wake(
     args: PowerWakeArgs,
     _ctx: &contract::ToolCtx,
 ) -> Result<PowerWakeOutput> {
     let id = args.id.to_string();
-    let known = db::pool::with_pooled_or_open(db::mesh::list_peers)?
-        .into_iter()
-        .any(|p| p.peer_id == id && p.departed_at.is_none());
-    anyhow::ensure!(known, "no system with id {id} in this mesh");
+    let (peer, lan_v4) = db::pool::with_pooled_or_open(|conn| {
+        let peer = db::mesh::list_peers(conn)?
+            .into_iter()
+            .find(|p| p.peer_id == id && p.departed_at.is_none());
+        let lan_v4: Vec<String> = db::host_addressing::list_peer_addresses(conn, &id)?
+            .into_iter()
+            .filter(|r| r.kind == crate::dialer::LAN_V4)
+            .map(|r| r.value)
+            .collect();
+        Ok((peer, lan_v4))
+    })?;
+    let peer = peer.ok_or_else(|| anyhow::anyhow!("no system with id {id} in this mesh"))?;
     anyhow::ensure!(
         id != system::host_identity::machine_id(),
         "{id} is this system; it is already awake"
     );
-    let target = power_state::wake_target(&id)?.ok_or_else(|| {
-        anyhow::anyhow!(
-            "no wake MAC is recorded for {id}; it records one when it goes to sleep with wake-on-LAN armed (system.power.arm)"
-        )
-    })?;
+    let (target, sources) = wake_sources::resolve(&wake_sources::WakeSubject {
+        id: &id,
+        hostname: &peer.peer_hostname,
+        lan_v4,
+    })
+    .await?;
     let sent = tokio::task::spawn_blocking(move || {
         magic_packet::send_wake(
             &target,
@@ -220,7 +233,7 @@ async fn system_power_wake(
         )
     })
     .await??;
-    Ok(PowerWakeOutput { id, sent })
+    Ok(PowerWakeOutput { id, sent, sources })
 }
 
 #[derive::orca_struct(args, no_clone, no_default)]
@@ -279,8 +292,10 @@ pub struct PowerArmOutput {
     description = "Arm wake-on-LAN for magic packets only on this system's wired interfaces, so no other traffic can wake it, and persist the mode through NetworkManager when it manages the link or a systemd `.link` file when it does not."
 )]
 async fn system_power_arm(args: PowerArmArgs, _ctx: &contract::ToolCtx) -> Result<PowerArmOutput> {
-    let interfaces = required_provider()?.arm_wol(args.iface.as_deref()).await?;
+    let provider = required_provider()?;
+    let interfaces = provider.arm_wol(args.iface.as_deref()).await?;
     record_armed_macs(&interfaces)?;
+    wake_sources::set_reported(provider.wol().await?);
     Ok(PowerArmOutput { interfaces })
 }
 

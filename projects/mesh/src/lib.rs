@@ -141,6 +141,12 @@ pub struct MeshPeerDto {
         description = "Plugin tools loaded on this system. Only the responder's own row carries them; peers cache them so every member lists and routes them."
     )]
     pub plugin_tools: Vec<dispatch::peer_tools::PeerPluginTool>,
+    #[orca(
+        default,
+        skip_if = "Vec::is_empty",
+        description = "Wired interfaces this system reports, with their MACs and wake-on-LAN modes. Only the responder's own row carries them; peers record them so any member can wake it."
+    )]
+    pub wired_nics: Vec<power::provider::NicWol>,
 }
 
 #[derive::orca_struct(
@@ -1527,6 +1533,7 @@ mod dto_conversions {
                 system: None,
                 pubkey_fp: p.pubkey_fp,
                 plugin_tools: Vec::new(),
+                wired_nics: Vec::new(),
             }
         }
     }
@@ -1959,6 +1966,7 @@ pub async fn collect_mesh_instances() -> Result<MeshInstancesOutput> {
             system: None,
             pubkey_fp: None,
             plugin_tools: Vec::new(),
+            wired_nics: Vec::new(),
         };
         instances.push(build_instance(&synthetic, true, now_secs));
     }
@@ -3549,6 +3557,7 @@ mod mesh_tests {
                     }),
                     pubkey_fp: Some("fp".into()),
                     plugin_tools: Vec::new(),
+                    wired_nics: Vec::new(),
                 })),
                 MeshMember::Handshaking(MeshPendingOfferDto {
                     offer_id: "o".into(),
@@ -3701,6 +3710,7 @@ mod mesh_snapshot_tests {
             system: None,
             pubkey_fp: None,
             plugin_tools: Vec::new(),
+            wired_nics: Vec::new(),
         }
     }
 
@@ -5352,6 +5362,7 @@ mod handler_dispatch_tests {
             system: None,
             pubkey_fp: None,
             plugin_tools: Vec::new(),
+            wired_nics: Vec::new(),
         }));
         assert_eq!(member_sort_key(&j), (0, "peer-j".to_owned()));
 

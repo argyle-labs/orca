@@ -1101,6 +1101,7 @@ fn local_peer_row() -> MeshPeerDto {
             .ok()
             .map(|k| pki::bootstrap_pubkey_fingerprint(&k.verifying_key())),
         plugin_tools: dispatch::peer_tools::local_plugin_tools(),
+        wired_nics: crate::power::reported_wired_nics(),
     }
 }
 
@@ -2769,6 +2770,7 @@ mod tests {
             system: Some(system::system_info_types::TopologyFacts::default()),
             pubkey_fp: None,
             plugin_tools: Vec::new(),
+            wired_nics: Vec::new(),
         }
     }
 

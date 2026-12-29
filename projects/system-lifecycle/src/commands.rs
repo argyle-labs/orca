@@ -1103,6 +1103,8 @@ async fn apply_one_shot_version(
     {
         Ok(v) => {
             log.notes.push(format!("applied v{v}"));
+            #[cfg(target_os = "linux")]
+            refresh_release_helpers(&v, token, log).await;
             Some(v)
         }
         Err(e) if can_delegate(token) => {
@@ -1120,6 +1122,18 @@ async fn apply_one_shot_version(
     }
 }
 
+#[cfg(target_os = "linux")]
+async fn refresh_release_helpers(version: &str, token: &str, log: &mut UpdateLog) {
+    match crate::sysadmin::install_release_helpers(version, token).await {
+        Ok(installed) => log
+            .notes
+            .extend(installed.into_iter().map(|h| format!("helper: {h}"))),
+        Err(e) => log
+            .errors
+            .push(format!("privileged helpers not refreshed: {e:#}")),
+    }
+}
+
 async fn apply_channel_latest(
     ch_marker: Channel,
     token: &str,
@@ -1130,6 +1144,8 @@ async fn apply_channel_latest(
         Ok(Some(info)) => match apply_update(&info, token, &ctx.config.env).await {
             Ok(()) => {
                 log.notes.push(format!("applied v{}", info.version));
+                #[cfg(target_os = "linux")]
+                refresh_release_helpers(&info.version, token, log).await;
                 Some(info.version)
             }
             Err(e) if can_delegate(token) => {
