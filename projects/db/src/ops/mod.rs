@@ -5,8 +5,8 @@ mod value;
 
 pub use entity::{Column, Cond, Entity, Order, Select, in_list_sql};
 pub use error::DbError;
-pub use row::{FromRow, Row};
-pub use value::{FromValue, Param, Value};
+pub use row::{FromRow, SqlRow};
+pub use value::{FromValue, ToValue, Value};
 
 use crate::pool::{self, DbTarget};
 use rusqlite::{CachedStatement, Connection};
@@ -45,7 +45,7 @@ macro_rules! sql {
 #[macro_export]
 macro_rules! params {
     ($($param:expr),* $(,)?) => {
-        [$($crate::Param::value(&$param)),*]
+        [$($crate::ToValue::value(&$param)),*]
     };
 }
 
@@ -106,7 +106,7 @@ fn rows<T: FromRow>(
         .query(rusqlite::params_from_iter(params))
         .map_err(|e| DbError::of(&e))?;
     while let Some(raw) = rows.next().map_err(|e| DbError::of(&e))? {
-        if !keep(T::from_row(&Row::new(raw))?) {
+        if !keep(T::from_row(&SqlRow::new(raw))?) {
             break;
         }
     }
@@ -170,11 +170,11 @@ impl Exec for Tx<'_> {
 }
 
 #[derive(Debug, Clone)]
-pub struct Blocking {
+pub struct BlockingDb {
     target: DbTarget,
 }
 
-impl Blocking {
+impl BlockingDb {
     fn lease(&self) -> Result<pool::PooledConnection, DbError> {
         pool::checkout(&self.target).map_err(|e| DbError::unavailable(&e))
     }
@@ -219,7 +219,7 @@ fn is_busy(e: &anyhow::Error) -> bool {
     })
 }
 
-impl Exec for Blocking {
+impl Exec for BlockingDb {
     fn query_text<T: FromRow>(&self, sql: &str, params: &[Value<'_>]) -> Result<Vec<T>, DbError> {
         query_all(&*self.lease()?, sql, params)
     }
@@ -246,15 +246,15 @@ impl Db {
         Self
     }
 
-    pub fn blocking(self) -> Result<Blocking, DbError> {
+    pub fn blocking(self) -> Result<BlockingDb, DbError> {
         crate::default_target(utils::env::var("ORCA_DB_PATH"))
-            .map(|target| Blocking { target })
+            .map(|target| BlockingDb { target })
             .map_err(|e| DbError::unavailable(&e))
     }
 
     pub async fn run<F, R>(self, f: F) -> Result<R, DbError>
     where
-        F: FnOnce(Blocking) -> Result<R, DbError> + Send + 'static,
+        F: FnOnce(BlockingDb) -> Result<R, DbError> + Send + 'static,
         R: Send + 'static,
     {
         let path = crate::db_path_override_snapshot();

@@ -16,7 +16,7 @@ fn allocated() -> anyhow::Result<u64> {
         .get())
 }
 
-fn seeded(path: &std::path::Path) -> anyhow::Result<db::Blocking> {
+fn seeded(path: &std::path::Path) -> anyhow::Result<db::BlockingDb> {
     db::with_thread_db_path(path, || {
         let db = Db::process().blocking()?;
         db.write(

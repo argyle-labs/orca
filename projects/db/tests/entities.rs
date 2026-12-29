@@ -37,7 +37,7 @@ fn pet(id: &str, owner_id: &str, species: &str) -> ProbePet {
     }
 }
 
-fn probe_db(path: &std::path::Path) -> anyhow::Result<db::Blocking> {
+fn probe_db(path: &std::path::Path) -> anyhow::Result<db::BlockingDb> {
     db::with_thread_db_path(path, || {
         let db = Db::process().blocking()?;
         db.write(
@@ -52,7 +52,7 @@ fn probe_db(path: &std::path::Path) -> anyhow::Result<db::Blocking> {
     })
 }
 
-fn with_probe_db(f: impl FnOnce(&db::Blocking)) -> anyhow::Result<()> {
+fn with_probe_db(f: impl FnOnce(&db::BlockingDb)) -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     f(&probe_db(&dir.path().join("orca.db"))?);
     Ok(())

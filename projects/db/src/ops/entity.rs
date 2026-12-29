@@ -1,4 +1,4 @@
-use super::{DbError, Exec, FromRow, Param, Sql, Value};
+use super::{DbError, Exec, FromRow, Sql, ToValue, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Order {
@@ -16,7 +16,7 @@ impl Order {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Op {
+enum CondOp {
     Eq,
     Ne,
     Lt,
@@ -27,7 +27,7 @@ enum Op {
     IsNotNull,
 }
 
-impl Op {
+impl CondOp {
     const fn sql(self) -> &'static str {
         match self {
             Self::Eq => "=",
@@ -49,47 +49,47 @@ impl Op {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Cond<'a> {
     column: &'static str,
-    op: Op,
+    op: CondOp,
     value: Value<'a>,
 }
 
 pub trait Column: Copy {
     fn name(self) -> &'static str;
 
-    fn eq<P: Param + ?Sized>(self, value: &P) -> Cond<'_> {
-        cond(self.name(), Op::Eq, value.value())
+    fn eq<P: ToValue + ?Sized>(self, value: &P) -> Cond<'_> {
+        cond(self.name(), CondOp::Eq, value.value())
     }
 
-    fn ne<P: Param + ?Sized>(self, value: &P) -> Cond<'_> {
-        cond(self.name(), Op::Ne, value.value())
+    fn ne<P: ToValue + ?Sized>(self, value: &P) -> Cond<'_> {
+        cond(self.name(), CondOp::Ne, value.value())
     }
 
-    fn lt<P: Param + ?Sized>(self, value: &P) -> Cond<'_> {
-        cond(self.name(), Op::Lt, value.value())
+    fn lt<P: ToValue + ?Sized>(self, value: &P) -> Cond<'_> {
+        cond(self.name(), CondOp::Lt, value.value())
     }
 
-    fn le<P: Param + ?Sized>(self, value: &P) -> Cond<'_> {
-        cond(self.name(), Op::Le, value.value())
+    fn le<P: ToValue + ?Sized>(self, value: &P) -> Cond<'_> {
+        cond(self.name(), CondOp::Le, value.value())
     }
 
-    fn gt<P: Param + ?Sized>(self, value: &P) -> Cond<'_> {
-        cond(self.name(), Op::Gt, value.value())
+    fn gt<P: ToValue + ?Sized>(self, value: &P) -> Cond<'_> {
+        cond(self.name(), CondOp::Gt, value.value())
     }
 
-    fn ge<P: Param + ?Sized>(self, value: &P) -> Cond<'_> {
-        cond(self.name(), Op::Ge, value.value())
+    fn ge<P: ToValue + ?Sized>(self, value: &P) -> Cond<'_> {
+        cond(self.name(), CondOp::Ge, value.value())
     }
 
     fn is_null(self) -> Cond<'static> {
-        cond(self.name(), Op::IsNull, Value::Null)
+        cond(self.name(), CondOp::IsNull, Value::Null)
     }
 
     fn is_not_null(self) -> Cond<'static> {
-        cond(self.name(), Op::IsNotNull, Value::Null)
+        cond(self.name(), CondOp::IsNotNull, Value::Null)
     }
 }
 
-const fn cond<'a>(column: &'static str, op: Op, value: Value<'a>) -> Cond<'a> {
+const fn cond<'a>(column: &'static str, op: CondOp, value: Value<'a>) -> Cond<'a> {
     Cond { column, op, value }
 }
 
@@ -109,7 +109,7 @@ pub trait Entity: FromRow + Sized {
 
     fn with_pk<R>(&self, f: impl FnOnce(Value<'_>) -> R) -> R;
 
-    fn find<P: Param + ?Sized>(ex: &impl Exec, pk: &P) -> Result<Option<Self>, DbError> {
+    fn find<P: ToValue + ?Sized>(ex: &impl Exec, pk: &P) -> Result<Option<Self>, DbError> {
         ex.query_opt(Self::FIND, &[pk.value()])
     }
 
@@ -139,7 +139,7 @@ pub trait Entity: FromRow + Sized {
         self.with_values(|values| ex.write(Self::UPDATE, values))
     }
 
-    fn delete<P: Param + ?Sized>(ex: &impl Exec, pk: &P) -> Result<u64, DbError> {
+    fn delete<P: ToValue + ?Sized>(ex: &impl Exec, pk: &P) -> Result<u64, DbError> {
         ex.write(Self::DELETE, &[pk.value()])
     }
 }

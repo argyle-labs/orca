@@ -1,11 +1,11 @@
 use super::{DbError, FromValue, value::borrowed};
 
 #[derive(Debug, Clone, Copy)]
-pub struct Row<'r> {
+pub struct SqlRow<'r> {
     inner: &'r rusqlite::Row<'r>,
 }
 
-impl<'r> Row<'r> {
+impl<'r> SqlRow<'r> {
     pub(crate) const fn new(inner: &'r rusqlite::Row<'r>) -> Self {
         Self { inner }
     }
@@ -33,13 +33,13 @@ impl<'r> Row<'r> {
 }
 
 pub trait FromRow: Sized {
-    fn from_row(row: &Row<'_>) -> Result<Self, DbError>;
+    fn from_row(row: &SqlRow<'_>) -> Result<Self, DbError>;
 }
 
 macro_rules! tuple_rows {
     ($(($($t:ident $i:tt),+)),+) => {$(
         impl<$($t: FromValue),+> FromRow for ($($t,)+) {
-            fn from_row(row: &Row<'_>) -> Result<Self, DbError> {
+            fn from_row(row: &SqlRow<'_>) -> Result<Self, DbError> {
                 Ok(($(row.get::<$t>($i)?,)+))
             }
         }

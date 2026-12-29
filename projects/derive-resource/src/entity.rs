@@ -61,7 +61,7 @@ pub(crate) fn expand_from_row(input: &DeriveInput) -> syn::Result<TokenStream2> 
     let indices = 0..idents.len();
     Ok(quote! {
         impl #crate_path::FromRow for #ty {
-            fn from_row(row: &#crate_path::Row<'_>) -> ::std::result::Result<Self, #crate_path::DbError> {
+            fn from_row(row: &#crate_path::SqlRow<'_>) -> ::std::result::Result<Self, #crate_path::DbError> {
                 ::std::result::Result::Ok(Self {
                     #( #idents: row.get(#indices)?, )*
                 })
@@ -165,7 +165,7 @@ fn has_many_loader(crate_path: &syn::Path, pk: &Ident, rel: &Relation) -> TokenS
             );
             let keys: ::std::vec::Vec<#crate_path::Value<'_>> = parents
                 .iter()
-                .map(|p| #crate_path::Param::value(&p.#pk))
+                .map(|p| #crate_path::ToValue::value(&p.#pk))
                 .collect();
             let position: ::std::collections::HashMap<_, usize> = parents
                 .iter()
@@ -211,7 +211,7 @@ fn belongs_to_loader(crate_path: &syn::Path, rel: &Relation) -> TokenStream2 {
             );
             let keys: ::std::vec::Vec<#crate_path::Value<'_>> = children
                 .iter()
-                .map(|c| #crate_path::Param::value(&c.#fk))
+                .map(|c| #crate_path::ToValue::value(&c.#fk))
                 .collect();
             let parents: ::std::collections::HashMap<_, #entity> = ex
                 .query_text::<#entity>(&sql, &keys)?
@@ -299,11 +299,11 @@ pub(crate) fn expand_entity(input: &DeriveInput) -> syn::Result<TokenStream2> {
             const DELETE: #crate_path::Sql = #crate_path::Sql::from_static(#delete);
 
             fn with_values<R>(&self, f: impl FnOnce(&[#crate_path::Value<'_>]) -> R) -> R {
-                f(&[ #( #crate_path::Param::value(&self.#idents), )* ])
+                f(&[ #( #crate_path::ToValue::value(&self.#idents), )* ])
             }
 
             fn with_pk<R>(&self, f: impl FnOnce(#crate_path::Value<'_>) -> R) -> R {
-                f(#crate_path::Param::value(&self.#pk_ident))
+                f(#crate_path::ToValue::value(&self.#pk_ident))
             }
         }
 

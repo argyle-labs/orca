@@ -52,8 +52,8 @@ use rusqlite::Connection;
 
 pub use derive_resource::{Entity, FromRow};
 pub use ops::{
-    Blocking, Column, Cond, Db, DbError, Entity, Exec, FromRow, FromValue, Order, Param, Row,
-    Select, Sql, Tx, Value, in_list_sql, statements_on_this_thread,
+    BlockingDb, Column, Cond, Db, DbError, Entity, Exec, FromRow, FromValue, Order, Select, Sql,
+    SqlRow, ToValue, Tx, Value, in_list_sql, statements_on_this_thread,
 };
 pub use rusqlite::Connection as Conn;
 use std::collections::HashSet;

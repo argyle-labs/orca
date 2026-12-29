@@ -22,47 +22,47 @@ impl rusqlite::ToSql for Value<'_> {
     }
 }
 
-pub trait Param {
+pub trait ToValue {
     fn value(&self) -> Value<'_>;
 }
 
-impl<T: Param + ?Sized> Param for &T {
+impl<T: ToValue + ?Sized> ToValue for &T {
     fn value(&self) -> Value<'_> {
         (**self).value()
     }
 }
 
-impl Param for str {
+impl ToValue for str {
     fn value(&self) -> Value<'_> {
         Value::Text(self)
     }
 }
 
-impl Param for String {
+impl ToValue for String {
     fn value(&self) -> Value<'_> {
         Value::Text(self)
     }
 }
 
-impl Param for [u8] {
+impl ToValue for [u8] {
     fn value(&self) -> Value<'_> {
         Value::Blob(self)
     }
 }
 
-impl Param for Vec<u8> {
+impl ToValue for Vec<u8> {
     fn value(&self) -> Value<'_> {
         Value::Blob(self)
     }
 }
 
-impl Param for f64 {
+impl ToValue for f64 {
     fn value(&self) -> Value<'_> {
         Value::Real(*self)
     }
 }
 
-impl Param for bool {
+impl ToValue for bool {
     fn value(&self) -> Value<'_> {
         Value::Integer(i64::from(*self))
     }
@@ -70,7 +70,7 @@ impl Param for bool {
 
 macro_rules! integer_params {
     ($($t:ty),+) => {$(
-        impl Param for $t {
+        impl ToValue for $t {
             fn value(&self) -> Value<'_> {
                 Value::Integer(i64::from(*self))
             }
@@ -79,13 +79,13 @@ macro_rules! integer_params {
 }
 integer_params!(i64, i32, u32, u16, u8);
 
-impl<T: Param> Param for Option<T> {
+impl<T: ToValue> ToValue for Option<T> {
     fn value(&self) -> Value<'_> {
-        self.as_ref().map_or(Value::Null, Param::value)
+        self.as_ref().map_or(Value::Null, ToValue::value)
     }
 }
 
-impl Param for Value<'_> {
+impl ToValue for Value<'_> {
     fn value(&self) -> Value<'_> {
         *self
     }

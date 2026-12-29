@@ -190,7 +190,7 @@ mod tests {
         }
     }
 
-    fn with_roster(f: impl FnOnce(&db::Blocking)) {
+    fn with_roster(f: impl FnOnce(&db::BlockingDb)) {
         let dir = tempfile::tempdir().unwrap();
         db::with_thread_db_path(&dir.path().join("orca.db"), || {
             f(&Db::process().blocking().unwrap());

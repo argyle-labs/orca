@@ -31,7 +31,7 @@ pub fn ensure_rollback_journal() -> Result<()> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SchemaObject {
+pub struct SchemaItem {
     pub kind: String,
     pub name: String,
     pub sql: String,
@@ -39,7 +39,7 @@ pub struct SchemaObject {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SchemaFingerprint {
-    pub objects: Vec<SchemaObject>,
+    pub objects: Vec<SchemaItem>,
     pub applied: Vec<i64>,
 }
 
@@ -51,7 +51,7 @@ pub fn schema_fingerprint() -> Result<SchemaFingerprint> {
              WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
         )?
         .query_map([], |r| {
-            Ok(SchemaObject {
+            Ok(SchemaItem {
                 kind: r.get(0)?,
                 name: r.get(1)?,
                 sql: r.get(2)?,

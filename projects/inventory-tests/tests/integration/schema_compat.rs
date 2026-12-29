@@ -11,7 +11,7 @@ fn raw_fingerprint(path: &Path) -> anyhow::Result<db::admin::SchemaFingerprint> 
              WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
         )?
         .query_map([], |r| {
-            Ok(db::admin::SchemaObject {
+            Ok(db::admin::SchemaItem {
                 kind: r.get(0)?,
                 name: r.get(1)?,
                 sql: r.get(2)?,
