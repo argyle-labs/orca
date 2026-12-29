@@ -120,7 +120,7 @@ async fn serve(
     }
 }
 
-const ACCEPT_FAILURE_WINDOW: std::time::Duration = std::time::Duration::from_mins(5);
+const ACCEPT_FAILURE_WINDOW: Duration = Duration::from_mins(5);
 
 static ACCEPT_FAILURES: utils::time::SharedRepeatThrottle<(std::net::IpAddr, String)> =
     utils::time::SharedRepeatThrottle::new(ACCEPT_FAILURE_WINDOW);
