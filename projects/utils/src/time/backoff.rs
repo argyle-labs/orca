@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::hash::Hash;
+use std::hash::{BuildHasher, Hash, RandomState};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +50,7 @@ struct BackoffEntry {
 pub struct BackoffMap<K> {
     policy: Backoff,
     entries: HashMap<K, BackoffEntry>,
+    jitter: Option<RandomState>,
 }
 
 impl<K: Eq + Hash> BackoffMap<K> {
@@ -58,18 +59,44 @@ impl<K: Eq + Hash> BackoffMap<K> {
         Self {
             policy,
             entries: HashMap::new(),
+            jitter: None,
+        }
+    }
+
+    #[must_use]
+    pub fn jittered(policy: Backoff) -> Self {
+        Self {
+            jitter: Some(RandomState::new()),
+            ..Self::new(policy)
         }
     }
 
     pub fn fail(&mut self, key: K, now: Instant) -> (Duration, bool) {
+        self.fail_to(key, now, |failures| failures.saturating_add(1))
+    }
+
+    pub fn fail_deterministic(&mut self, key: K, now: Instant) -> (Duration, bool) {
+        self.fail_to(key, now, |_| u32::MAX)
+    }
+
+    fn fail_to(&mut self, key: K, now: Instant, next: impl FnOnce(u32) -> u32) -> (Duration, bool) {
         self.forget_idle(now);
+        let spread = self.jitter.as_ref().map(|s| s.hash_one(&key));
         let entry = self.entries.entry(key).or_insert(BackoffEntry {
             failures: 0,
             until: now,
         });
         let first = entry.failures == 0;
-        entry.failures = entry.failures.saturating_add(1);
-        let delay = self.policy.delay(entry.failures);
+        entry.failures = next(entry.failures);
+        let delay = spread.map_or_else(
+            || self.policy.delay(entry.failures),
+            |seed| {
+                jitter(
+                    self.policy.delay(entry.failures),
+                    seed ^ u64::from(entry.failures),
+                )
+            },
+        );
         entry.until = now.checked_add(delay).unwrap_or(now);
         (delay, first)
     }
@@ -110,6 +137,12 @@ impl<K: Eq + Hash> BackoffMap<K> {
     pub fn ready_at(&self, key: &K) -> Option<Instant> {
         self.entries.get(key).map(|e| e.until)
     }
+}
+
+fn jitter(delay: Duration, seed: u64) -> Duration {
+    let span = u64::try_from(delay.as_nanos() / 4).unwrap_or(u64::MAX);
+    let extra = seed.checked_rem(span.saturating_add(1)).unwrap_or(0);
+    delay.saturating_add(Duration::from_nanos(extra))
 }
 
 #[cfg(test)]
@@ -168,5 +201,40 @@ mod tests {
         assert_eq!(m.fail("stuck", later), (Duration::from_mins(2), false));
         assert_eq!(m.len(), 1);
         assert_eq!(m.ready_at(&"gone"), None);
+    }
+
+    #[test]
+    fn jittered_delays_stay_within_a_quarter_above_the_base_delay() {
+        let policy = Backoff::new(Duration::from_secs(30), Duration::from_mins(30));
+        let now = Instant::now();
+        for peer in 0..64 {
+            let mut m = BackoffMap::jittered(policy);
+            let (first, _) = m.fail(peer, now);
+            assert!(first >= Duration::from_secs(30) && first <= Duration::from_millis(37_500));
+            let (second, _) = m.fail(peer, now);
+            assert!(second >= Duration::from_mins(1) && second <= Duration::from_secs(75));
+        }
+    }
+
+    #[test]
+    fn jitter_spreads_peers_that_fail_together() {
+        let mut m = BackoffMap::jittered(Backoff::new(
+            Duration::from_secs(30),
+            Duration::from_mins(30),
+        ));
+        let now = Instant::now();
+        let delays: std::collections::HashSet<Duration> =
+            (0..16).map(|p| m.fail(p, now).0).collect();
+        assert!(delays.len() > 1);
+    }
+
+    #[test]
+    fn a_deterministic_failure_jumps_straight_to_the_cap() {
+        let cap = Duration::from_mins(30);
+        let mut m = BackoffMap::new(Backoff::new(Duration::from_secs(30), cap));
+        let now = Instant::now();
+        assert_eq!(m.fail_deterministic("schema", now), (cap, true));
+        assert_eq!(m.fail_deterministic("schema", now), (cap, false));
+        assert_eq!(m.remaining(&"schema", now), Some(cap));
     }
 }

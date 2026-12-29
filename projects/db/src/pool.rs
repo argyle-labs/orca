@@ -82,12 +82,12 @@ impl PoolSlot {
 
 static SLOTS: Mutex<Vec<PoolSlot>> = Mutex::new(Vec::new());
 
-enum Lease {
+enum ConnectionLease {
     Pooled(ArcMutexGuard<RawMutex, Connection>),
     Unpooled(Connection),
 }
 
-impl std::fmt::Debug for Lease {
+impl std::fmt::Debug for ConnectionLease {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Pooled(guard) => f.debug_tuple("Pooled").field(&**guard).finish(),
@@ -97,15 +97,15 @@ impl std::fmt::Debug for Lease {
 }
 
 #[derive(Debug)]
-pub struct PooledConnection(Lease);
+pub struct PooledConnection(ConnectionLease);
 
 impl std::ops::Deref for PooledConnection {
     type Target = Connection;
 
     fn deref(&self) -> &Connection {
         match &self.0 {
-            Lease::Pooled(guard) => guard,
-            Lease::Unpooled(conn) => conn,
+            ConnectionLease::Pooled(guard) => guard,
+            ConnectionLease::Unpooled(conn) => conn,
         }
     }
 }
@@ -113,15 +113,15 @@ impl std::ops::Deref for PooledConnection {
 impl std::ops::DerefMut for PooledConnection {
     fn deref_mut(&mut self) -> &mut Connection {
         match &mut self.0 {
-            Lease::Pooled(guard) => guard,
-            Lease::Unpooled(conn) => conn,
+            ConnectionLease::Pooled(guard) => guard,
+            ConnectionLease::Unpooled(conn) => conn,
         }
     }
 }
 
 impl Drop for PooledConnection {
     fn drop(&mut self) {
-        if let Lease::Pooled(guard) = &self.0
+        if let ConnectionLease::Pooled(guard) = &self.0
             && !reset_for_reuse(guard)
         {
             evict_slot(ArcMutexGuard::mutex(guard));
@@ -170,7 +170,7 @@ fn claim_idle(slots: &mut Vec<PoolSlot>, target: &DbTarget) -> Option<PooledConn
         .iter()
         .filter(|slot| slot.target == *target)
         .find_map(|slot| SlotLock::try_lock_arc(&slot.conn))
-        .map(|guard| PooledConnection(Lease::Pooled(guard)))
+        .map(|guard| PooledConnection(ConnectionLease::Pooled(guard)))
 }
 
 fn make_room(slots: &mut Vec<PoolSlot>) -> bool {
@@ -185,6 +185,13 @@ fn make_room(slots: &mut Vec<PoolSlot>) -> bool {
 }
 
 pub(crate) fn checkout(target: &DbTarget) -> Result<PooledConnection> {
+    let waited = std::time::Instant::now();
+    let conn = acquire(target);
+    utils::latency::record(utils::latency::Probe::DbLockWait, waited.elapsed());
+    conn
+}
+
+fn acquire(target: &DbTarget) -> Result<PooledConnection> {
     let claimed = claim_idle(&mut lock_slots(), target);
     if let Some(conn) = claimed {
         return Ok(conn);
@@ -194,7 +201,7 @@ pub(crate) fn checkout(target: &DbTarget) -> Result<PooledConnection> {
     let mut slots = lock_slots();
     if !make_room(&mut slots) {
         drop(slots);
-        return Ok(PooledConnection(Lease::Unpooled(conn)));
+        return Ok(PooledConnection(ConnectionLease::Unpooled(conn)));
     }
     let slot = PoolSlot {
         target: target.clone(),
@@ -204,7 +211,7 @@ pub(crate) fn checkout(target: &DbTarget) -> Result<PooledConnection> {
     let guard = slot.conn.lock_arc();
     slots.push(slot);
     drop(slots);
-    Ok(PooledConnection(Lease::Pooled(guard)))
+    Ok(PooledConnection(ConnectionLease::Pooled(guard)))
 }
 
 #[cfg(test)]
@@ -393,7 +400,7 @@ mod tests {
             .map(|_| checkout(&target).unwrap())
             .collect();
         let overflow = checkout(&target).unwrap();
-        assert!(matches!(overflow.0, Lease::Unpooled(_)));
+        assert!(matches!(overflow.0, ConnectionLease::Unpooled(_)));
         assert_eq!(pooled_for(&target), MAX_POOLED);
         drop(overflow);
         drop(held);

@@ -602,6 +602,7 @@ impl PluginProcess {
 
     fn respawn(&self, session: &mut Session) -> Result<()> {
         tracing::warn!(plugin = %self.software, "respawning plugin after a broken session");
+        utils::latency::note_plugin_restart();
         session.stop();
         crate::ws::drop_sessions(&self.software);
         let (child, stream, hs, _) = start(&self.exe, &self.software, &self.env)

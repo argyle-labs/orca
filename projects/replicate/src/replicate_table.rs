@@ -26,6 +26,12 @@ type RejectionCounts = BTreeMap<(String, String, String), u64>;
 
 static REJECTIONS: Mutex<RejectionCounts> = Mutex::new(BTreeMap::new());
 
+const REJECTION_AUDIT_WINDOW: ::std::time::Duration = ::std::time::Duration::from_mins(5);
+
+type RejectionThrottle = ::utils::time::SharedRepeatThrottle<(String, String, String)>;
+
+static AUDITED: RejectionThrottle = RejectionThrottle::new(REJECTION_AUDIT_WINDOW);
+
 struct PeerGuard {
     prev: Option<String>,
     prev_pending: Pending,
@@ -36,8 +42,16 @@ impl Drop for PeerGuard {
         let peer = MERGE_PEER.with(|p| p.replace(self.prev.take()));
         let pending = PENDING.with(|p| p.replace(::std::mem::take(&mut self.prev_pending)));
         let peer = peer.unwrap_or_default();
+        let now = ::std::time::Instant::now();
         for ((table, reason), (count, sample)) in pending {
-            ::tracing::warn!(target: "audit", peer = %peer, table, reason, count, sample_key = %sample, "replicated rows rejected");
+            let key = (peer.clone(), table, reason);
+            let admitted = AUDITED.admit(key.clone(), count, now);
+            let (peer, table, reason) = key;
+            if let Some(count) = admitted {
+                ::tracing::warn!(target: "audit", peer = %peer, table, reason, count, sample_key = %sample, "replicated rows rejected");
+            } else {
+                ::tracing::debug!(target: "audit", peer = %peer, table, reason, count, sample_key = %sample, "replicated rows rejected (repeat)");
+            }
         }
     }
 }
@@ -84,9 +98,15 @@ pub fn audit_reject(table: &str, key: &dyn Debug, reason: &str) {
             .or_default() += 1;
     }
     if peer.is_none() {
-        ::tracing::warn!(target: "audit", peer = "unknown", table, key = %key, reason, "replicated row rejected");
+        let audit_key = ("unknown".to_owned(), table.to_owned(), reason.to_owned());
+        if let Some(count) = AUDITED.admit(audit_key, 1, ::std::time::Instant::now()) {
+            ::tracing::warn!(target: "audit", peer = "unknown", table, key = %key, reason, count, "replicated row rejected");
+        } else {
+            ::tracing::debug!(target: "audit", peer = "unknown", table, key = %key, reason, "replicated row rejected (repeat)");
+        }
         return;
     }
+    ::tracing::trace!(target: "audit", peer = peer.as_deref().unwrap_or_default(), table, key = %key, reason, "replicated row rejected");
     PENDING.with(|p| {
         p.borrow_mut()
             .entry((table.to_owned(), reason.to_owned()))
@@ -1489,5 +1509,26 @@ mod tests {
         )
         .unwrap();
         assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn a_rejection_storm_is_audited_once_per_window_with_the_total() {
+        let throttle = RejectionThrottle::new(REJECTION_AUDIT_WINDOW);
+        let now = ::std::time::Instant::now();
+        let key = || {
+            (
+                "peer".to_owned(),
+                "config_rows".to_owned(),
+                "noun is local-only".to_owned(),
+            )
+        };
+        assert_eq!(throttle.admit(key(), 40, now), Some(40));
+        for _ in 0..1000 {
+            assert_eq!(throttle.admit(key(), 40, now), None);
+        }
+        assert_eq!(
+            throttle.admit(key(), 40, now + REJECTION_AUDIT_WINDOW),
+            Some(40_040)
+        );
     }
 }

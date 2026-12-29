@@ -509,6 +509,28 @@ pub struct PeerRow {
     pub departed_at: Option<i64>,
 }
 
+pub const EPHEMERAL_PORT_FLOOR: u16 = 32768;
+
+#[must_use]
+pub const fn dialable_port(reported: u16, fallback: u16) -> u16 {
+    if reported != 0 && reported < EPHEMERAL_PORT_FLOOR {
+        reported
+    } else {
+        fallback
+    }
+}
+
+pub fn repair_undialable_peer_ports(conn: &Connection, mesh_port: u16) -> Result<usize> {
+    let repaired = conn.execute(
+        "UPDATE mesh_peers SET peer_port = ?1 WHERE peer_port = 0 OR peer_port >= ?2",
+        params![i64::from(mesh_port), i64::from(EPHEMERAL_PORT_FLOOR)],
+    )?;
+    if repaired > 0 {
+        crate::mesh::roster_written();
+    }
+    Ok(repaired)
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct PeerEndpoint<'a> {
     pub peer_id: &'a str,
@@ -784,6 +806,7 @@ pub fn is_peer_identity_pinned(conn: &Connection, peer_id: &str) -> Result<bool>
 }
 
 pub fn list_peers(conn: &Connection) -> Result<Vec<PeerRow>> {
+    let mesh_port = crate::ports::mesh_port();
     let mut stmt = conn.prepare(&format!(
         "SELECT p.peer_id,
                 COALESCE(d.hostname, p.peer_hostname) AS peer_hostname,
@@ -799,7 +822,10 @@ pub fn list_peers(conn: &Connection) -> Result<Vec<PeerRow>> {
             peer_id: r.get(0)?,
             peer_hostname: r.get(1)?,
             peer_addr: r.get(2)?,
-            peer_port: u16::try_from(r.get::<_, i64>(3)?).unwrap_or_default(),
+            peer_port: dialable_port(
+                u16::try_from(r.get::<_, i64>(3)?).unwrap_or_default(),
+                mesh_port,
+            ),
             pubkey_fp: r.get(4)?,
             first_seen_at: r.get(5)?,
             last_seen_at: r.get(6)?,
@@ -1182,6 +1208,46 @@ mod tests {
     const HOSTX: &str = "019e7105-0000-7000-8000-000000000011";
     const HOSTY: &str = "019e7105-0000-7000-8000-000000000012";
     const REAL: &str = "019e7105-0000-7000-8000-000000000021";
+
+    fn seed_port(c: &Connection, peer_id: &str, addr: &str, port: u16) {
+        upsert_peer(
+            c,
+            PeerEndpoint {
+                peer_id,
+                hostname: peer_id,
+                addr,
+                port,
+            },
+            None,
+            "",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn undialable_peer_ports_are_repaired_and_listen_ports_kept() {
+        let (_d, c) = test_conn();
+        seed_port(&c, NODE_1, "192.0.2.1", 12002);
+        seed_port(&c, NAS_1, "192.0.2.2", 55156);
+        seed_port(&c, HOSTG, "192.0.2.3", 0);
+        assert!(
+            list_peers(&c)
+                .unwrap()
+                .iter()
+                .all(|p| p.peer_port != 0 && p.peer_port < EPHEMERAL_PORT_FLOOR)
+        );
+        assert_eq!(repair_undialable_peer_ports(&c, 12002).unwrap(), 2);
+        assert!(list_peers(&c).unwrap().iter().all(|p| p.peer_port == 12002));
+        assert_eq!(repair_undialable_peer_ports(&c, 12002).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_source_port_is_never_dialable() {
+        assert_eq!(dialable_port(9100, 12002), 9100);
+        assert_eq!(dialable_port(0, 12002), 12002);
+        assert_eq!(dialable_port(EPHEMERAL_PORT_FLOOR, 12002), 12002);
+        assert_eq!(dialable_port(60370, 12002), 12002);
+    }
 
     fn insert_legacy_unknown_stub(c: &Connection, addr: &str) {
         c.execute(

@@ -32,11 +32,7 @@ struct RequestOfferBody {
 }
 
 fn dialable_joiner_port(reported: Option<u16>) -> u16 {
-    const EPHEMERAL_FLOOR: u16 = 32768;
-    match reported {
-        Some(p) if p != 0 && p < EPHEMERAL_FLOOR => p,
-        _ => db::ports::mesh_port(),
-    }
+    pdb::dialable_port(reported.unwrap_or_default(), db::ports::mesh_port())
 }
 
 #[derive::orca_struct(no_schema, verbatim, no_clone)]
@@ -2163,6 +2159,9 @@ mod dialable_port_tests {
     fn missing_report_falls_back_to_a_sane_port() {
         let p = dialable_joiner_port(None);
         assert_ne!(p, 0);
-        assert!(p < 32768, "fallback must not itself be ephemeral, got {p}");
+        assert!(
+            p < db::mesh::EPHEMERAL_PORT_FLOOR,
+            "fallback must not itself be ephemeral, got {p}"
+        );
     }
 }

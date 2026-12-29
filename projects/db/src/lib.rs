@@ -30,6 +30,7 @@ pub mod replicate_engine;
 pub mod replication_ops;
 pub mod schema_fragments;
 pub mod service_endpoints;
+pub mod sync_guard;
 
 mod cron_dow;
 pub mod ports;

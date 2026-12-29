@@ -8,6 +8,36 @@ const PORTS_NAME: &str = "rest";
 
 static CACHE: OnceLock<Ports> = OnceLock::new();
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EphemeralMeshPort {
+    pub port: u16,
+}
+
+impl std::fmt::Display for EphemeralMeshPort {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "mesh port {} is in the ephemeral range; pick a port below {}",
+            self.port,
+            crate::mesh::EPHEMERAL_PORT_FLOOR
+        )
+    }
+}
+
+impl std::error::Error for EphemeralMeshPort {}
+
+const fn check_mesh_port(port: Option<u16>) -> Result<(), EphemeralMeshPort> {
+    match port {
+        Some(port) if port >= crate::mesh::EPHEMERAL_PORT_FLOOR => Err(EphemeralMeshPort { port }),
+        _ => Ok(()),
+    }
+}
+
+fn with_env_overrides(base: Ports, env: &OrcaEnv) -> Result<Ports> {
+    check_mesh_port(env.mesh_port)?;
+    Ok(base.apply_env_overrides(env))
+}
+
 #[derive::orca_struct(no_schema, copy, default, verbatim)]
 pub struct PortsRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -33,16 +63,16 @@ pub fn current() -> Ports {
         let env = crate::startup::shared_config()
             .map(|config| config.env.clone())
             .unwrap_or_default();
-        resolve_uncached_from_default_db(&env)
-            .unwrap_or_else(|_| Ports::default().apply_env_overrides(&env))
+        resolve_uncached_from_default_db(&env).unwrap_or_else(|e| {
+            tracing::warn!(error = %format!("{e:#}"), "ports fall back to defaults");
+            with_env_overrides(Ports::default(), &env).unwrap_or_default()
+        })
     })
 }
 
 pub fn resolve_uncached(conn: &Connection, env: &OrcaEnv) -> Result<Ports> {
     let from_db = read_row(conn)?.unwrap_or_default();
-    Ok(from_db
-        .merge_into(Ports::default())
-        .apply_env_overrides(env))
+    with_env_overrides(from_db.merge_into(Ports::default()), env)
 }
 
 fn resolve_uncached_from_default_db(env: &OrcaEnv) -> Result<Ports> {
@@ -59,6 +89,7 @@ pub fn read_row(conn: &Connection) -> Result<Option<PortsRow>> {
 }
 
 pub fn write_row(conn: &Connection, local_host: &str, ports: PortsRow) -> Result<()> {
+    check_mesh_port(ports.mesh)?;
     let merged = read_row(conn)?.map_or(ports, |existing| PortsRow {
         http: ports.http.or(existing.http),
         https: ports.https.or(existing.https),
@@ -181,6 +212,41 @@ mod tests {
             ..OrcaEnv::default()
         };
         assert_eq!(resolve_uncached(&conn, &env).unwrap().http, 19000);
+    }
+
+    #[test]
+    fn writing_an_ephemeral_mesh_port_is_refused() {
+        let conn = open_test_db();
+        let err = write_row(
+            &conn,
+            "testhost",
+            PortsRow {
+                mesh: Some(crate::mesh::EPHEMERAL_PORT_FLOOR),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<EphemeralMeshPort>(),
+            Some(&EphemeralMeshPort {
+                port: crate::mesh::EPHEMERAL_PORT_FLOOR
+            })
+        );
+        assert!(read_row(&conn).unwrap().is_none());
+    }
+
+    #[test]
+    fn an_ephemeral_mesh_port_env_override_is_refused() {
+        let conn = open_test_db();
+        let env = OrcaEnv {
+            mesh_port: Some(55156),
+            ..OrcaEnv::default()
+        };
+        let err = resolve_uncached(&conn, &env).unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<EphemeralMeshPort>(),
+            Some(&EphemeralMeshPort { port: 55156 })
+        );
     }
 
     #[test]

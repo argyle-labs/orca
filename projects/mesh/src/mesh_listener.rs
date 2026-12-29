@@ -66,14 +66,22 @@ async fn serve(
                             error = %error,
                             "[mesh] TLS accept failed"
                         );
-                    } else {
+                    } else if let Some(count) = admit_accept_failure(peer.ip(), &error) {
                         warn!(
                             conn_id = %conn_id,
                             peer_addr = %peer,
                             peer_ip = %peer.ip(),
                             peer_port = peer.port(),
                             error = %error,
+                            count,
                             "[mesh] TLS accept failed"
+                        );
+                    } else {
+                        debug!(
+                            conn_id = %conn_id,
+                            peer_addr = %peer,
+                            error = %error,
+                            "[mesh] TLS accept failed (repeat)"
                         );
                     }
                     return;
@@ -110,6 +118,15 @@ async fn serve(
             warn!("[mesh] {peer} closed connection with unknown SNI: {sni:?}");
         });
     }
+}
+
+const ACCEPT_FAILURE_WINDOW: Duration = Duration::from_mins(5);
+
+static ACCEPT_FAILURES: utils::time::SharedRepeatThrottle<(std::net::IpAddr, String)> =
+    utils::time::SharedRepeatThrottle::new(ACCEPT_FAILURE_WINDOW);
+
+fn admit_accept_failure(ip: std::net::IpAddr, error: &str) -> Option<u64> {
+    ACCEPT_FAILURES.admit((ip, error.to_owned()), 1, std::time::Instant::now())
 }
 
 const fn is_loopback_peer(peer: &std::net::SocketAddr) -> bool {
