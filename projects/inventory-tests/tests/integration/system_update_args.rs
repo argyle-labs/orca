@@ -25,3 +25,20 @@ async fn system_update_refuses_keys_it_does_not_know() {
         );
     }
 }
+
+#[tokio::test]
+async fn system_update_accepts_id_addressed_and_fleet_leg_args() {
+    let ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::sandboxed()));
+    for args in [
+        serde_json::json!({ "id": "hemlock", "dryRun": true }),
+        serde_json::json!({ "self_only": true, "dry_run_leg": true, "dryRun": true }),
+        serde_json::json!({ "selfOnly": true, "dryRunLeg": true, "dryRun": true }),
+    ] {
+        if let Err(err) = dispatch::dispatch("system.update", args.clone(), &ctx).await {
+            assert!(
+                !format!("{err:#}").contains("unknown field(s)"),
+                "{args}: {err:#}"
+            );
+        }
+    }
+}
