@@ -17,9 +17,10 @@ derive-tool = { workspace = true }
 dispatch = { workspace = true, default-features = true }
 db = { workspace = true, default-features = true }
 inventory = { workspace = true }
+futures = { workspace = true }
 macro-runtime = { workspace = true }
 rusqlite = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["macros", "rt", "time"] }
 tracing = { workspace = true }
 anyhow = { workspace = true }
 chrono = { workspace = true }

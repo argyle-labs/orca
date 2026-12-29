@@ -29,7 +29,7 @@ url = { workspace = true }
 rusqlite = { workspace = true }
 uuid = { workspace = true }
 anyhow = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt", "time", "io-util", "process"] }
+tokio = { workspace = true, features = ["macros", "rt", "time", "io-util", "process", "sync"] }
 tracing = { workspace = true }
 clap = { workspace = true }
 minisign-verify = { workspace = true }

@@ -8,6 +8,12 @@ use contract::config::{Config, OrcaEnv};
 use plugin_toolkit::prelude::{Context, Result, ToolCtx, bail, orca_tool};
 use plugin_toolkit::serde_json;
 
+static INSTALLED_PLUGINS_CHANGED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+pub async fn installed_plugins_changed() {
+    INSTALLED_PLUGINS_CHANGED.notified().await;
+}
+
 #[derive::orca_struct]
 pub struct CatalogEntry {
     pub name: String,
@@ -1133,9 +1139,9 @@ async fn plugin_create(args: PluginCreateArgs, ctx: &ToolCtx) -> Result<PluginCr
                 replace: args.replace,
                 unsigned: args.unsigned,
             };
-            Ok(PluginCreateOutput::Install(
-                plugin_install(install, ctx).await?,
-            ))
+            let installed = plugin_install(install, ctx).await?;
+            INSTALLED_PLUGINS_CHANGED.notify_one();
+            Ok(PluginCreateOutput::Install(installed))
         }
         PluginCreateAction::Invoke => {
             let tool = args
@@ -1383,6 +1389,15 @@ pub struct CatalogInstall<'a> {
     pub prereleases: crate::plugin_fetch::Prereleases,
     pub unsigned: crate::plugin_fetch::Unsigned,
     pub pinned: &'a [system::update::AssetDigest],
+}
+
+async fn install_and_announce(
+    request: CatalogInstall<'_>,
+    ctx: &ToolCtx,
+) -> Result<PluginInstallOutput> {
+    let installed = install_from_catalog(request, ctx).await?;
+    INSTALLED_PLUGINS_CHANGED.notify_one();
+    Ok(installed)
 }
 
 pub async fn install_from_catalog(
@@ -1892,7 +1907,7 @@ async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUp
         });
     }
 
-    let installed = install_from_catalog(
+    let installed = install_and_announce(
         CatalogInstall {
             name: &entry.name,
             version: args.version.as_deref(),
