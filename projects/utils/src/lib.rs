@@ -34,6 +34,7 @@ pub mod shared_buffer;
 pub mod shell;
 #[cfg(feature = "rt")]
 pub mod shutdown;
+pub mod single_flight;
 pub mod slug;
 pub mod state;
 pub mod text;
