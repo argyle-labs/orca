@@ -23,6 +23,10 @@ pub trait SecretsBackend: Send + Sync {
         anyhow::bail!("secrets backend '{}' does not support restore", self.name())
     }
 
+    async fn create(&self, _ref_path: &str, _value: &str) -> Result<()> {
+        anyhow::bail!("secrets backend '{}' does not support create", self.name())
+    }
+
     async fn item(&self, _ref_path: &str) -> Result<BTreeMap<String, String>> {
         anyhow::bail!(
             "secrets backend '{}' does not support item reads",
@@ -237,6 +241,10 @@ pub async fn put(backend_kind: &str, ref_path: &str, value: &str) -> Result<()> 
     }
 }
 
+pub async fn create(backend_kind: &str, ref_path: &str, value: &str) -> Result<()> {
+    find(backend_kind)?.create(ref_path, value).await
+}
+
 pub async fn restore_previous(backend_kind: &str, ref_path: &str) -> Result<()> {
     let provider = find(backend_kind)?;
     match provider.capabilities().await.restore {
@@ -270,6 +278,8 @@ pub const PUT_OP: &str = "put";
 
 pub const RESTORE_OP: &str = "restore";
 
+pub const CREATE_OP: &str = "create";
+
 pub const ITEM_OP: &str = "item";
 
 pub const REF_SCOPE_OP: &str = "ref_scope";
@@ -295,16 +305,17 @@ pub async fn dispatch_op(
             }
             encode_reply(&caps)
         }
-        PUT_OP => {
+        PUT_OP | CREATE_OP => {
             let ref_path = str_arg(&args, "ref_path")
-                .ok_or_else(|| op_error("put args missing string field 'ref_path'"))?;
+                .ok_or_else(|| op_error(format!("{op} args missing string field 'ref_path'")))?;
             let value = str_arg(&args, "value")
-                .ok_or_else(|| op_error("put args missing string field 'value'"))?;
-            backend
-                .put(ref_path, value)
-                .await
-                .map(|()| JsonRpcValue::Null)
-                .map_err(op_failed)
+                .ok_or_else(|| op_error(format!("{op} args missing string field 'value'")))?;
+            let written = if op == PUT_OP {
+                backend.put(ref_path, value).await
+            } else {
+                backend.create(ref_path, value).await
+            };
+            written.map(|()| JsonRpcValue::Null).map_err(op_failed)
         }
         RESTORE_OP => {
             let ref_path = str_arg(&args, "ref_path")
@@ -377,13 +388,11 @@ impl SecretsBackend for SecretsBackendProxy {
     }
 
     async fn put(&self, ref_path: &str, value: &str) -> Result<()> {
-        self.call(
-            PUT_OP,
-            serde_json::json!({ "ref_path": ref_path, "value": value }),
-        )
-        .await
-        .map(drop)
-        .map_err(|e| anyhow::anyhow!(scrub::redact_values(&format!("{e:#}"), &[value])))
+        self.write(PUT_OP, ref_path, value).await
+    }
+
+    async fn create(&self, ref_path: &str, value: &str) -> Result<()> {
+        self.write(CREATE_OP, ref_path, value).await
     }
 
     async fn restore_previous(&self, ref_path: &str) -> Result<()> {
@@ -420,6 +429,16 @@ impl SecretsBackend for SecretsBackendProxy {
 
 #[cfg(feature = "in-process")]
 impl SecretsBackendProxy {
+    async fn write(&self, op: &'static str, ref_path: &str, value: &str) -> Result<()> {
+        self.call(
+            op,
+            serde_json::json!({ "ref_path": ref_path, "value": value }),
+        )
+        .await
+        .map(drop)
+        .map_err(|e| anyhow::anyhow!(scrub::redact_values(&format!("{e:#}"), &[value])))
+    }
+
     async fn call(&self, op: &'static str, args: JsonRpcValue) -> Result<JsonRpcValue> {
         let invoke = Arc::clone(&self.invoke);
         let name = self.name.clone();
@@ -728,6 +747,41 @@ mod tests {
             .await
             .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn create_defaults_to_unsupported_and_dispatches_to_the_backend() {
+        let err = ReadOnly.create("r", "v").await.unwrap_err().to_string();
+        assert!(err.contains("does not support create"), "{err}");
+        let err = dispatch_op(
+            &ReadOnly,
+            CREATE_OP,
+            serde_json::json!({ "ref_path": "r", "value": "v" }),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("does not support create"), "{err}");
+        assert!(
+            dispatch_op(&ReadOnly, CREATE_OP, serde_json::json!({ "ref_path": "r" }))
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("create args missing")
+        );
+    }
+
+    #[cfg(feature = "in-process")]
+    #[tokio::test]
+    async fn proxy_create_never_echoes_the_value_in_its_error() {
+        let invoke: InvokeThunk = Arc::new(|_op, args, _call| {
+            Err(serde_json::json!(format!("rejected {}", args["value"])))
+        });
+        let proxy = SecretsBackendProxy {
+            name: "contract-test-create-proxy".into(),
+            invoke,
+        };
+        let err = proxy.create("r", "hunter2").await.unwrap_err().to_string();
+        assert!(!err.contains("hunter2"), "{err}");
     }
 
     #[cfg(feature = "in-process")]
