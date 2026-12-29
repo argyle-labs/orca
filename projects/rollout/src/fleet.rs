@@ -70,11 +70,7 @@ impl MeshFleet {
     async fn observe_one(&self, t: &Target, artifact: &Artifact) -> Option<ObservedSystem> {
         let id: SystemId = t.peer_id.parse().ok()?;
         let daemon = RollArtifact::Daemon;
-        let probe = MeshTarget {
-            target: t,
-            artifact: &daemon,
-            ctx: &self.ctx,
-        };
+        let probe = MeshTarget::new(t, &daemon, &self.ctx);
         let orca = probe.daemon_version().await;
         let observed = match (artifact, &orca) {
             (_, Err(why)) => Observed::Unreachable(why.clone()),
@@ -126,11 +122,7 @@ impl Roller for MeshFleet {
     ) -> Result<Option<String>, String> {
         let t = Self::target_for(system)?;
         let artifact = roll_artifact(artifact);
-        let ops = MeshTarget {
-            target: &t,
-            artifact: &artifact,
-            ctx: &self.ctx,
-        };
+        let ops = MeshTarget::new(&t, &artifact, &self.ctx);
         ops.current().await
     }
 
@@ -145,11 +137,7 @@ impl Roller for MeshFleet {
             Err(e) => return RollResult::Refused(e),
         };
         let artifact = roll_artifact(artifact);
-        let ops = MeshTarget {
-            target: &t,
-            artifact: &artifact,
-            ctx: &self.ctx,
-        };
+        let ops = MeshTarget::new(&t, &artifact, &self.ctx);
         system_lifecycle::target_roll::roll_one_target(&ops, request).await
     }
 
@@ -162,11 +150,7 @@ impl Roller for MeshFleet {
     ) -> Result<(), String> {
         let t = Self::target_for(system)?;
         let artifact = roll_artifact(artifact);
-        let ops = MeshTarget {
-            target: &t,
-            artifact: &artifact,
-            ctx: &self.ctx,
-        };
+        let ops = MeshTarget::new(&t, &artifact, &self.ctx);
         ops.confirm(version, timing).await
     }
 
@@ -182,11 +166,7 @@ impl Roller for MeshFleet {
             Err(e) => return RollResult::RollbackFailed(format!("{failure}; {e}")),
         };
         let artifact = roll_artifact(artifact);
-        let ops = MeshTarget {
-            target: &t,
-            artifact: &artifact,
-            ctx: &self.ctx,
-        };
+        let ops = MeshTarget::new(&t, &artifact, &self.ctx);
         system_lifecycle::target_roll::restore(&ops, from, failure).await
     }
 }

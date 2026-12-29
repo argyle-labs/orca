@@ -28,8 +28,14 @@ pub enum UpdateRowStatus {
     description = "How a row's leg reached a peer that runs an older wire shape."
 )]
 pub enum HealedVia {
-    #[orca(description = "The leg was sent in the args shape the peer's older version accepts.")]
-    LegacyEncoding,
+    #[orca(
+        description = "The leg was sent in the args shape the peer's older version accepts, with every digest pin it carried."
+    )]
+    LegacyPinned,
+    #[orca(
+        description = "The leg was sent in an older args shape that cannot carry its digest pins; the operator allowed it with `--allow-unpinned-legacy`, or it was a preview."
+    )]
+    LegacyUnpinned,
 }
 
 #[derive::orca_struct(default)]
@@ -119,12 +125,20 @@ pub enum FleetUpdateScope {
     DaemonsOnly,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LegacyPins {
+    #[default]
+    Require,
+    AllowUnpinned,
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FleetUpdateRequest {
     pub execute: bool,
     pub prerelease: bool,
     pub lock: FleetLockPolicy,
     pub scope: FleetUpdateScope,
+    pub legacy_pins: LegacyPins,
 }
 
 #[async_trait::async_trait]

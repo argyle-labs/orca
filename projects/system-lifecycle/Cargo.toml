@@ -39,7 +39,7 @@ rusqlite = { workspace = true }
 uuid = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt", "time", "io-util", "process"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "io-util", "process"] }
 tracing = { workspace = true }
 clap = { workspace = true }
 sysinfo = { workspace = true }

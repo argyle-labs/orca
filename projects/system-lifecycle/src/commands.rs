@@ -474,6 +474,10 @@ pub enum FleetOption {
         description = "Skip the plugin phase entirely: roll the daemons and report their versions, leave plugins alone. Answering \"what version is every host on\" does not need the per-plugin probe that pushes the call past an MCP client's idle timeout (#626)."
     )]
     DaemonsOnly,
+    #[orca(
+        description = "Let an apply reach a peer that predates digest pinning, whose args shape cannot carry the verified digests. Without it such a leg is refused; when allowed its row reports `legacy_unpinned`."
+    )]
+    AllowUnpinnedLegacy,
 }
 
 #[derive::orca_struct(
@@ -681,6 +685,11 @@ async fn update_every_system(
         prerelease: args.has_fleet_option(FleetOption::Prerelease),
         lock,
         scope,
+        legacy_pins: if args.has_fleet_option(FleetOption::AllowUnpinnedLegacy) {
+            system::fleet::LegacyPins::AllowUnpinned
+        } else {
+            system::fleet::LegacyPins::Require
+        },
     };
     let mut out = hook.fleet_update(request, ctx).await?;
     if args.has_host_action(HostAction::OsPackages) {

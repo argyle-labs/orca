@@ -3,11 +3,19 @@ use std::collections::{BTreeMap, BTreeSet};
 use dispatch::openapi::OpenApiToolRegistration;
 use serde::de::IgnoredAny;
 
-#[derive(serde::Deserialize, Default)]
-#[serde(default, rename_all = "camelCase")]
+#[derive::orca_struct(
+    deserialize_only,
+    no_schema,
+    default,
+    no_clone,
+    rename_all = "camelCase"
+)]
 struct ObjectSchema {
+    #[orca(default)]
     properties: BTreeMap<String, Box<IgnoredAny>>,
+    #[orca(default)]
     required: BTreeSet<String>,
+    #[orca(default)]
     all_of: Vec<Self>,
 }
 

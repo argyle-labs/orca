@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use derive_tool::orca_tool;
 
 use crate::commands::{SystemUpdateArgs, SystemUpdateResult};
-use crate::leg_encoding::{Healed, LegEncoding, send_leg};
+use crate::leg_encoding::{Healed, LegRoute, send_leg};
 use mesh::fleet_targets::{Target, fleet_targets};
 use mesh::subscribe::{self, FleetUpdateEvent, FleetUpdateFrame};
 pub use system::fleet::{FleetPluginResult, FleetSystemResult, FleetUpdateOutput, UpdateRowStatus};
@@ -304,7 +304,12 @@ fn leg_ctx(ctx: &contract::ToolCtx, execute: bool) -> contract::ToolCtx {
     leg
 }
 
-async fn run_system(t: &Target, execute: bool, ctx: &contract::ToolCtx) -> FleetSystemResult {
+async fn run_system(
+    t: &Target,
+    execute: bool,
+    route: LegRoute,
+    ctx: &contract::ToolCtx,
+) -> FleetSystemResult {
     let mut row = FleetSystemResult {
         host: t.host.clone(),
         id: t.peer_id.clone(),
@@ -320,8 +325,7 @@ async fn run_system(t: &Target, execute: bool, ctx: &contract::ToolCtx) -> Fleet
         dry_run_leg: true,
         ..Default::default()
     };
-    let encoding = LegEncoding::of(t, ctx).await;
-    match send_leg(t, encoding, args, &leg_ctx(ctx, execute)).await {
+    match send_leg(t, route, args, &leg_ctx(ctx, execute)).await {
         Ok(Healed {
             out: SystemUpdateResult::Update(out),
             via,
@@ -397,9 +401,9 @@ fn system_row_outcome(
 }
 
 #[derive(Clone, Copy)]
-struct PluginLeg {
+struct PluginLegPlan {
     mode: RollMode,
-    encoding: LegEncoding,
+    route: LegRoute,
 }
 
 #[derive(Clone, Copy)]
@@ -410,7 +414,7 @@ struct RollMode {
 
 async fn run_plugins(
     t: &Target,
-    mode: RollMode,
+    leg: PluginLegPlan,
     ctx: &contract::ToolCtx,
     out: &mut FleetUpdateOutput,
 ) {
@@ -443,11 +447,7 @@ async fn run_plugins(
         })
         .collect();
 
-    let leg = PluginLeg {
-        mode,
-        encoding: LegEncoding::of(t, ctx).await,
-    };
-    if mode.execute {
+    if leg.mode.execute {
         for p in installed {
             let row = probe_or_apply(t, &p.name, p.installed_version.clone(), leg, ctx).await;
             out.plugins.push(row);
@@ -464,10 +464,10 @@ async fn probe_or_apply(
     t: &Target,
     name: &str,
     installed: Option<String>,
-    leg: PluginLeg,
+    leg: PluginLegPlan,
     ctx: &contract::ToolCtx,
 ) -> FleetPluginResult {
-    let PluginLeg { mode, encoding } = leg;
+    let PluginLegPlan { mode, route } = leg;
     let args = PluginUpdateArgs {
         unsigned: system_plugins::plugin_fetch::Unsigned::Refuse,
         expected_digests: Vec::new(),
@@ -481,7 +481,7 @@ async fn probe_or_apply(
         installed,
         ..Default::default()
     };
-    match send_leg(t, encoding, args, &leg_ctx(ctx, mode.execute)).await {
+    match send_leg(t, route, args, &leg_ctx(ctx, mode.execute)).await {
         Ok(Healed { out, via }) => {
             row.healed_via = via;
             (row.status, row.reason, row.applied) = plugin_row_outcome(&out);
@@ -554,14 +554,15 @@ pub async fn fleet_update(
     let plan = FleetPlan {
         prerelease: system::update_state::prerelease_for_this_host(req.prerelease),
         daemons_only: req.scope == system::fleet::FleetUpdateScope::DaemonsOnly,
+        legacy_pins: req.legacy_pins,
     };
     if !execute {
         probe_fleet(&targets, plan, ctx, &mut run).await;
         return Ok(run.out);
     }
-    roll_remote_daemons(&targets, ctx, &mut run).await;
+    roll_remote_daemons(&targets, plan, ctx, &mut run).await;
     roll_plugins(&targets, plan, ctx, &mut run).await;
-    roll_local_daemon(&targets, ctx, &mut run).await;
+    roll_local_daemon(&targets, plan, ctx, &mut run).await;
     Ok(run.out)
 }
 
@@ -569,6 +570,7 @@ pub async fn fleet_update(
 struct FleetPlan {
     prerelease: bool,
     daemons_only: bool,
+    legacy_pins: system::fleet::LegacyPins,
 }
 
 struct FleetRun {
@@ -630,14 +632,15 @@ async fn probe_fleet(
     run: &mut FleetRun,
 ) {
     let probes = targets.iter().map(|t| async move {
-        let row = run_system(t, false, ctx).await;
+        let route = LegRoute::probe(t, plan.legacy_pins, ctx).await;
+        let row = run_system(t, false, route, ctx).await;
         let mut plugins = FleetUpdateOutput::default();
         if !plan.daemons_only {
             let mode = RollMode {
                 execute: false,
                 prerelease: plan.prerelease,
             };
-            run_plugins(t, mode, ctx, &mut plugins).await;
+            run_plugins(t, PluginLegPlan { mode, route }, ctx, &mut plugins).await;
         }
         (row, plugins)
     });
@@ -650,9 +653,15 @@ async fn probe_fleet(
     run.checkpoint();
 }
 
-async fn roll_remote_daemons(targets: &[Target], ctx: &contract::ToolCtx, run: &mut FleetRun) {
+async fn roll_remote_daemons(
+    targets: &[Target],
+    plan: FleetPlan,
+    ctx: &contract::ToolCtx,
+    run: &mut FleetRun,
+) {
     for t in targets.iter().filter(|t| !t.is_local) {
-        let mut row = run_system(t, true, ctx).await;
+        let route = LegRoute::probe(t, plan.legacy_pins, ctx).await;
+        let mut row = run_system(t, true, route, ctx).await;
         if row.status == UpdateRowStatus::Updated
             && let Some(applied) = row.applied.clone()
         {
@@ -713,20 +722,27 @@ async fn roll_plugins(
         prerelease: plan.prerelease,
     };
     for t in targets {
-        run_plugins(t, mode, ctx, &mut run.out).await;
+        let route = LegRoute::probe(t, plan.legacy_pins, ctx).await;
+        run_plugins(t, PluginLegPlan { mode, route }, ctx, &mut run.out).await;
         run.checkpoint();
     }
 }
 
-async fn roll_local_daemon(targets: &[Target], ctx: &contract::ToolCtx, run: &mut FleetRun) {
+async fn roll_local_daemon(
+    targets: &[Target],
+    plan: FleetPlan,
+    ctx: &contract::ToolCtx,
+    run: &mut FleetRun,
+) {
     for t in targets.iter().filter(|t| t.is_local) {
+        let route = LegRoute::probe(t, plan.legacy_pins, ctx).await;
         run.note(format!(
             "{}: applying LOCALLY last — this daemon restarts, so the caller's \
              connection drops here; the run record above is the durable copy",
             t.host
         ));
         run.checkpoint();
-        let row = run_system(t, true, ctx).await;
+        let row = run_system(t, true, route, ctx).await;
         note_system_progress(&row);
         run.out.systems.push(row);
         run.checkpoint();
@@ -1056,7 +1072,7 @@ mod tests {
         );
         let local_body = fn_body(src, "async fn roll_local_daemon(");
         let apply = local_body
-            .find("let row = run_system(t, true, ctx).await")
+            .find("let row = run_system(t, true, route, ctx).await")
             .expect("local apply call present");
         assert!(
             local_body
@@ -1206,15 +1222,22 @@ mod tests {
         };
         let ctx =
             contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::sandboxed()));
-        let row = run_system(&target, true, &ctx).await;
+        let route = LegRoute {
+            encoding: crate::leg_encoding::LegEncoding::Current,
+            legacy_pins: system::fleet::LegacyPins::Require,
+        };
+        let row = run_system(&target, true, route, &ctx).await;
         assert_eq!(row.status, UpdateRowStatus::Asleep);
         assert_eq!(row.reason.as_deref(), Some("asleep, skipped"));
         let mut plugins = FleetUpdateOutput::default();
         run_plugins(
             &target,
-            RollMode {
-                execute: true,
-                prerelease: false,
+            PluginLegPlan {
+                mode: RollMode {
+                    execute: true,
+                    prerelease: false,
+                },
+                route,
             },
             &ctx,
             &mut plugins,

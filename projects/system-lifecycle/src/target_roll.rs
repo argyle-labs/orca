@@ -7,7 +7,7 @@ use system_plugins::plugin_manager::{
 
 use crate::commands::{SystemUpdateArgs, SystemUpdateResult};
 use crate::fleet_update::{GateTiming, dispatch_at, health_gate};
-use crate::leg_encoding::{LegEncoding, probe_system, send_leg};
+use crate::leg_encoding::{LegRoute, probe_system, send_leg};
 
 const PLUGIN_PAGE: u32 = 200;
 
@@ -124,20 +124,36 @@ pub fn plugin_converged(state: Option<&(String, PluginLoadStatus)>, version: &st
 
 #[derive(Debug)]
 pub struct MeshTarget<'a> {
-    pub target: &'a Target,
-    pub artifact: &'a RollArtifact,
-    pub ctx: &'a contract::ToolCtx,
+    target: &'a Target,
+    artifact: &'a RollArtifact,
+    ctx: &'a contract::ToolCtx,
+    route: tokio::sync::OnceCell<LegRoute>,
 }
 
-impl MeshTarget<'_> {
+impl<'a> MeshTarget<'a> {
+    #[must_use]
+    pub fn new(target: &'a Target, artifact: &'a RollArtifact, ctx: &'a contract::ToolCtx) -> Self {
+        Self {
+            target,
+            artifact,
+            ctx,
+            route: tokio::sync::OnceCell::new(),
+        }
+    }
+
     fn probe_ctx(&self) -> contract::ToolCtx {
         let mut ctx = self.ctx.clone();
         ctx.set_dry_run(true);
         ctx
     }
 
-    async fn encoding(&self) -> LegEncoding {
-        LegEncoding::of(self.target, self.ctx).await
+    async fn route(&self) -> LegRoute {
+        *self
+            .route
+            .get_or_init(|| {
+                LegRoute::probe(self.target, system::fleet::LegacyPins::Require, self.ctx)
+            })
+            .await
     }
 
     pub async fn daemon_version(&self) -> Result<String, String> {
@@ -234,7 +250,7 @@ impl TargetOps for MeshTarget<'_> {
         match self.artifact {
             RollArtifact::Daemon => {
                 let args = daemon_apply_args(version, digests);
-                match send_leg(self.target, self.encoding().await, args, self.ctx)
+                match send_leg(self.target, self.route().await, args, self.ctx)
                     .await
                     .map(|healed| healed.out)
                 {
@@ -250,7 +266,7 @@ impl TargetOps for MeshTarget<'_> {
             }
             RollArtifact::Plugin(name) => {
                 let args = plugin_apply_args(name, version, digests);
-                let out = send_leg(self.target, self.encoding().await, args, self.ctx)
+                let out = send_leg(self.target, self.route().await, args, self.ctx)
                     .await
                     .map_err(|e| format!("{e:#}"))?
                     .out;
