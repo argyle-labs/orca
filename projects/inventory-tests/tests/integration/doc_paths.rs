@@ -23,14 +23,14 @@ const ALLOWED_MISSING: &[(&str, &str)] = &[
     ),
 ];
 
-fn repo_root() -> Option<PathBuf> {
+pub(crate) fn repo_root() -> Option<PathBuf> {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
         .map(Path::to_path_buf)
 }
 
-fn source_files(root: &Path) -> Vec<PathBuf> {
+pub(crate) fn source_files(root: &Path) -> Vec<PathBuf> {
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;

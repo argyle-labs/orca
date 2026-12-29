@@ -38,6 +38,7 @@ pub mod schedule_owners;
 pub mod scheduler_runs;
 pub mod schema_databases;
 pub mod settings;
+pub mod snapshot;
 #[cfg(feature = "config")]
 pub mod startup;
 pub mod tool_mappings;
@@ -56,7 +57,7 @@ static SCHEMA_INITIALIZED: Mutex<Option<HashSet<std::path::PathBuf>>> = Mutex::n
 
 static SCHEMA_INIT_LOCK: Mutex<()> = Mutex::new(());
 
-fn ensure_schema_once(conn: &Connection, path: &Path) -> Result<()> {
+pub(crate) fn ensure_schema_once(conn: &Connection, path: &Path) -> Result<()> {
     let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let _init = SCHEMA_INIT_LOCK
         .lock()
@@ -106,7 +107,7 @@ fn default_search_arg() -> String {
     "query".to_owned()
 }
 
-const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+pub(crate) const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn apply_tuning_pragmas(conn: &Connection) -> Result<()> {
     let durability = durability_pragmas(fast_test_mode());
@@ -194,41 +195,123 @@ fn count_open() {
     OPENS_ON_THIS_THREAD.with(|n| n.set(n.get() + 1));
 }
 
-pub fn open_encrypted(path: &Path) -> Result<Connection> {
+pub(crate) fn open_encrypted(path: &Path) -> Result<Connection> {
     open_encrypted_keyed(path, legacy_key_path().as_deref())
 }
 
-fn legacy_key_path() -> Option<std::path::PathBuf> {
+pub(crate) fn legacy_key_path() -> Option<std::path::PathBuf> {
     contract::config::state_dir()
         .ok()
         .map(|dir| dir.join(DB_KEY_FILE))
 }
 
 fn open_encrypted_keyed(path: &Path, legacy_key: Option<&Path>) -> Result<Connection> {
+    let mut conn = connect_keyed(path, &db_key_path(path), legacy_key)?;
+    mesh::watch_roster_writes(&mut conn);
+    apply_tuning_pragmas(&conn)?;
+    Ok(conn)
+}
+
+pub(crate) fn connect_keyed(
+    path: &Path,
+    key_path: &Path,
+    legacy_key: Option<&Path>,
+) -> Result<Connection> {
     count_open();
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
+    let key_hex = load_or_create_key(key_path, legacy_key)?;
+    match connect_with_key(path, &key_hex) {
+        Err(rejected) if is_not_a_database(&rejected) => {
+            recover_with_pending_key(path, key_path, rejected)
+        }
+        connected => connected,
+    }
+}
 
-    let mut conn = Connection::open(path).context("failed to open database")?;
-    mesh::watch_roster_writes(&mut conn);
+fn connect_with_key(path: &Path, key_hex: &str) -> Result<Connection> {
+    let conn = Connection::open(path).context("failed to open database")?;
 
     conn.busy_timeout(BUSY_TIMEOUT)
         .context("failed to set busy_timeout")?;
 
     apply_cipher_pragmas(&conn)?;
 
-    let key_hex = load_or_create_key(&db_key_path(path), legacy_key)?;
     conn.execute_batch(&format!("PRAGMA key = \"x'{key_hex}'\";"))
         .context("failed to apply SQLCipher key")?;
 
-    if let Err(e) = conn.execute_batch("PRAGMA user_version;") {
-        return Err(classify_key_check_error(e));
-    }
-
-    apply_tuning_pragmas(&conn)?;
+    passes_key_check(&conn).map_err(classify_key_check_error)?;
 
     Ok(conn)
+}
+
+pub(crate) fn passes_key_check(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch("PRAGMA user_version;")
+}
+
+pub(crate) fn is_not_a_database(e: &anyhow::Error) -> bool {
+    e.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<rusqlite::Error>(),
+            Some(rusqlite::Error::SqliteFailure(err, _))
+                if err.code == rusqlite::ErrorCode::NotADatabase
+        )
+    })
+}
+
+const RECOVERY_ATTEMPTS: usize = 3;
+
+fn recover_with_pending_key(
+    path: &Path,
+    key_path: &Path,
+    rejected: anyhow::Error,
+) -> Result<Connection> {
+    let Some(pending_hex) = read_key_file(&pending_key_path(key_path))? else {
+        return Err(rejected);
+    };
+    let Ok(verified) = connect_with_key(path, &pending_hex) else {
+        return Err(rejected);
+    };
+    let Some(_restore_lock) = snapshot::try_lock_restore(path)? else {
+        return Ok(verified);
+    };
+    drop(verified);
+    promote_until_confirmed(path, key_path, pending_hex, rejected)
+}
+
+pub(crate) fn promote_until_confirmed(
+    path: &Path,
+    key_path: &Path,
+    mut verified_hex: String,
+    rejected: anyhow::Error,
+) -> Result<Connection> {
+    for _ in 0..RECOVERY_ATTEMPTS {
+        let displaced_hex = read_key_file(key_path)?;
+        promote_pending_key(key_path, &verified_hex)?;
+        let promoted_hex = read_key_file(key_path)?
+            .with_context(|| format!("{} vanished after promotion", key_path.display()))?;
+        match connect_with_key(path, &promoted_hex) {
+            Ok(confirmed) => {
+                tracing::info!(
+                    "promoted the pending db key to {} after an interrupted rekey",
+                    key_path.display()
+                );
+                return Ok(confirmed);
+            }
+            Err(stale) if is_not_a_database(&stale) => {}
+            Err(failed) => return Err(failed),
+        }
+        let Some(candidate_hex) = read_key_file(&pending_key_path(key_path))?.or(displaced_hex)
+        else {
+            break;
+        };
+        if connect_with_key(path, &candidate_hex).is_err() {
+            break;
+        }
+        verified_hex = candidate_hex;
+    }
+    Err(rejected)
 }
 
 pub fn open(path: &Path) -> Result<Connection> {
@@ -304,13 +387,20 @@ pub fn open_default() -> Result<Connection> {
 }
 
 pub fn open_default_from(env_db_path: Option<String>) -> Result<Connection> {
+    match default_target(env_db_path)? {
+        pool::DbTarget::Encrypted(path) => open(&path),
+        pool::DbTarget::Plain(path) => open_unencrypted(&path),
+    }
+}
+
+pub(crate) fn default_target(env_db_path: Option<String>) -> Result<pool::DbTarget> {
     if let Some(path) = unencrypted_override(env_db_path) {
         refuse_live_db(&path, live_db_allowed())?;
-        return open_unencrypted(&path);
+        return Ok(pool::DbTarget::Plain(path));
     }
     let path = contract::config::state_dir()?.join(APP_DB_FILE);
     refuse_live_db(&path, live_db_allowed())?;
-    open(&path)
+    Ok(pool::DbTarget::Encrypted(path))
 }
 
 fn unencrypted_override(env_db_path: Option<String>) -> Option<std::path::PathBuf> {
@@ -360,22 +450,29 @@ fn is_under_temp_dir(path: &Path) -> bool {
     canonicalize_existing_prefix(path).starts_with(&canonical_temp)
 }
 
-fn canonicalize_existing_prefix(path: &Path) -> std::path::PathBuf {
+pub(crate) fn canonicalize_existing_prefix(path: &Path) -> std::path::PathBuf {
     path.ancestors()
         .find_map(|ancestor| {
             let canonical = std::fs::canonicalize(ancestor).ok()?;
             let rest = path.strip_prefix(ancestor).ok()?;
-            Some(canonical.join(rest))
+            Some(if rest.as_os_str().is_empty() {
+                canonical
+            } else {
+                canonical.join(rest)
+            })
         })
         .unwrap_or_else(|| path.to_path_buf())
 }
 
 pub fn ensure_rollback_journal() -> Result<()> {
-    let conn = open_default()?;
+    let target = default_target(utils::env::var("ORCA_DB_PATH"))?;
+    let conn = pool::checkout(&target)?;
     conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").ok();
     let mode: String = conn
         .query_row("PRAGMA journal_mode = DELETE;", [], |r| r.get(0))
         .context("convert journal_mode to DELETE")?;
+    drop(conn);
+    pool::evict(&target);
     if !mode.eq_ignore_ascii_case("delete") {
         anyhow::bail!(
             "journal_mode is still {mode:?} after DELETE conversion — the db was \
@@ -862,7 +959,7 @@ fn adopt_legacy_key(legacy: &Path, key_path: &Path) -> Result<Option<String>> {
     }
 }
 
-fn db_key_path(db_path: &Path) -> std::path::PathBuf {
+pub(crate) fn db_key_path(db_path: &Path) -> std::path::PathBuf {
     db_path
         .parent()
         .unwrap_or_else(|| Path::new(""))
@@ -899,7 +996,45 @@ fn write_private(path: &Path, contents: &str) -> Result<()> {
     Ok(())
 }
 
-fn read_key_file(key_path: &Path) -> Result<Option<String>> {
+pub(crate) fn pending_key_path(key_path: &Path) -> std::path::PathBuf {
+    key_path.with_file_name(format!("{DB_KEY_FILE}.pending"))
+}
+
+fn sync_parent_dir(path: &Path) -> Result<()> {
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::File::open(dir)
+        .and_then(|d| d.sync_all())
+        .with_context(|| format!("failed to sync {}", dir.display()))
+}
+
+pub(crate) fn stage_pending_key(key_path: &Path, hex: &str) -> Result<()> {
+    let pending = pending_key_path(key_path);
+    match std::fs::remove_file(&pending) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(e).context("failed to clear a stale pending .db_key");
+        }
+        _ => {}
+    }
+    write_private(&pending, hex)?;
+    sync_parent_dir(&pending)
+}
+
+pub(crate) fn promote_pending_key(key_path: &Path, verified_hex: &str) -> Result<()> {
+    let staged = key_path.with_file_name(format!("{DB_KEY_FILE}.{}.tmp", utils::id::new()));
+    write_private(&staged, verified_hex)?;
+    std::fs::rename(&staged, key_path).context("failed to promote the pending .db_key")?;
+    sync_parent_dir(key_path)?;
+    let pending = pending_key_path(key_path);
+    if read_key_file(&pending).ok().flatten().as_deref() == Some(verified_hex)
+        && let Err(e) = std::fs::remove_file(&pending)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(e).context("failed to remove the promoted pending .db_key");
+    }
+    Ok(())
+}
+
+pub(crate) fn read_key_file(key_path: &Path) -> Result<Option<String>> {
     match std::fs::read_to_string(key_path) {
         Ok(raw) => {
             let key = raw.trim().to_owned();
@@ -1049,6 +1184,10 @@ pub mod testing {
     use super::{Connection, Result, apply_schema, apply_tuning_pragmas, run_pending_migrations};
     #[cfg(test)]
     use super::{replicate, replication_ops};
+
+    pub fn unmigrated_encrypted_conn(path: &std::path::Path) -> Result<Connection> {
+        super::open_encrypted(path)
+    }
 
     pub fn test_conn() -> Result<Connection> {
         let conn = Connection::open_in_memory()?;
@@ -1741,6 +1880,28 @@ mod registry_tests {
                 .collect()
         });
         assert_eq!(winners, [read_key_file(&path).unwrap().unwrap()]);
+        assert!(staged_keys(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn promotion_installs_the_verified_key_even_if_a_different_one_is_staged() {
+        let dir = tempfile::tempdir().unwrap();
+        let key_path = dir.path().join(DB_KEY_FILE);
+        let verified = "a".repeat(64);
+        let interloper = "b".repeat(64);
+        stage_pending_key(&key_path, &verified).unwrap();
+        stage_pending_key(&key_path, &interloper).unwrap();
+        promote_pending_key(&key_path, &verified).unwrap();
+        assert_eq!(
+            read_key_file(&key_path).unwrap().as_deref(),
+            Some(verified.as_str())
+        );
+        assert_eq!(
+            read_key_file(&pending_key_path(&key_path))
+                .unwrap()
+                .as_deref(),
+            Some(interloper.as_str())
+        );
         assert!(staged_keys(dir.path()).is_empty());
     }
 
