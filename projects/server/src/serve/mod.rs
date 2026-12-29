@@ -1117,6 +1117,13 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path, env: &contract::config::O
     }
     drop(db::replicate_engine::spawn());
 
+    arm_peer_catch_up();
+
+    drop(system::host_identity::spawn_refresh_task());
+    info!("[host-addressing] refresh task armed (5m)");
+}
+
+fn arm_peer_catch_up() {
     db::reachability::set_on_peer_reachable(|peer_id| {
         let peer = peer_id.to_owned();
         if !db::sync_guard::admit_catch_up(&peer) {
@@ -1139,9 +1146,6 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path, env: &contract::config::O
             }
         });
     });
-
-    drop(system::host_identity::spawn_refresh_task());
-    info!("[host-addressing] refresh task armed (5m)");
 }
 
 fn spawn_scheduler_runtime() {

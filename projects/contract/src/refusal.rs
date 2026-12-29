@@ -133,10 +133,10 @@ fn render_into(
         .admit((subject.to_owned(), detail.to_owned()), 1, now);
     match admitted {
         Some(count) => {
-            tracing::warn!(target: "audit", correlation_id = %id, subject, detail, count, "authorization refused")
+            tracing::warn!(target: "audit", correlation_id = %id, subject, detail, count, "authorization refused");
         }
         None => {
-            tracing::debug!(correlation_id = %id, subject, detail, "authorization refused (repeat)")
+            tracing::debug!(correlation_id = %id, subject, detail, "authorization refused (repeat)");
         }
     }
     if detailed {
