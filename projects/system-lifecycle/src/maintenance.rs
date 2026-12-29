@@ -131,7 +131,10 @@ async fn baseline_plugin_tick() -> anyhow::Result<()> {
     if !should_install_baseline(baseline_plugin_present(BASELINE_PLUGIN_NAME, &cfg.app_dir)) {
         return Ok(());
     }
-    let ctx = contract::ToolCtx::new(cfg);
+    let mut ctx = contract::ToolCtx::new(cfg);
+    ctx.register_service(system_plugins::install_guard::InstallOrigin::Scheduler(
+        "system.maintenance.baseline_plugin",
+    ));
     match system_plugins::plugin_manager::install_from_catalog(
         system_plugins::plugin_manager::CatalogInstall {
             name: BASELINE_PLUGIN_NAME,
