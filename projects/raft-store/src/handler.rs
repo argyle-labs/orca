@@ -27,14 +27,14 @@ pub(crate) enum Caller {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Access {
+enum PeerAccess {
     Anyone,
     Participant,
     Voter,
     Leader,
 }
 
-impl Access {
+impl PeerAccess {
     const fn required(request: &RaftRequest) -> Self {
         match request {
             RaftRequest::Status => Self::Anyone,
@@ -104,7 +104,7 @@ impl RaftHandler {
         let Caller::Peer(system) = caller else {
             return Ok(());
         };
-        let access = Access::required(request);
+        let access = PeerAccess::required(request);
         let metrics = self.raft.metrics();
         let watched = metrics.borrow_watched();
         let membership = watched.membership_config.membership();
@@ -115,14 +115,14 @@ impl RaftHandler {
         };
         let uninitialized = membership.nodes().next().is_none();
         let allowed = match (access, request) {
-            (Access::Anyone, _) => true,
+            (PeerAccess::Anyone, _) => true,
             (_, RaftRequest::Initialize(members)) if uninitialized => {
                 members.values().any(|node| node.system == *system)
             }
             _ if uninitialized => true,
-            (Access::Participant, _) => membership.nodes().any(|(id, _)| is(id)),
-            (Access::Voter, _) => membership.voter_ids().any(|id| is(&id)),
-            (Access::Leader, _) => watched.current_leader.as_ref().is_none_or(is),
+            (PeerAccess::Participant, _) => membership.nodes().any(|(id, _)| is(id)),
+            (PeerAccess::Voter, _) => membership.voter_ids().any(|id| is(&id)),
+            (PeerAccess::Leader, _) => watched.current_leader.as_ref().is_none_or(is),
         };
         drop(watched);
         anyhow::ensure!(allowed, "peer {system} lacks {access:?} access");

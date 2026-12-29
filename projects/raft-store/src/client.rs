@@ -12,10 +12,10 @@ use tokio::sync::Mutex;
 pub struct RaftClient {
     target: ClientTarget,
     id: u64,
-    session: Mutex<Session>,
+    session: Mutex<WriteSession>,
 }
 
-struct Session {
+struct WriteSession {
     serial: u64,
     unresolved: Option<StoreCommand>,
 }
@@ -45,7 +45,7 @@ impl RaftClient {
         Self {
             target,
             id: rand::random(),
-            session: Mutex::new(Session {
+            session: Mutex::new(WriteSession {
                 serial: 0,
                 unresolved: None,
             }),
