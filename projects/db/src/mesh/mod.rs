@@ -88,10 +88,7 @@ pub fn list_peer_summaries(conn: &Connection) -> Result<Vec<PeerSummary>> {
                 peer_id: r.get::<_, String>(0)?,
                 hostname: r.get::<_, String>(1)?,
                 addr: String::new(),
-                port: dialable_port(
-                    u16::try_from(r.get::<_, i64>(2)?).unwrap_or_default(),
-                    crate::ports::mesh_port(),
-                ),
+                port: u16::try_from(r.get::<_, i64>(2)?).unwrap_or_default(),
                 last_seen_at: r.get::<_, i64>(3)?,
                 status,
                 routes: Routes::new(),

@@ -806,6 +806,7 @@ pub fn is_peer_identity_pinned(conn: &Connection, peer_id: &str) -> Result<bool>
 }
 
 pub fn list_peers(conn: &Connection) -> Result<Vec<PeerRow>> {
+    let mesh_port = crate::ports::mesh_port();
     let mut stmt = conn.prepare(&format!(
         "SELECT p.peer_id,
                 COALESCE(d.hostname, p.peer_hostname) AS peer_hostname,
@@ -821,7 +822,10 @@ pub fn list_peers(conn: &Connection) -> Result<Vec<PeerRow>> {
             peer_id: r.get(0)?,
             peer_hostname: r.get(1)?,
             peer_addr: r.get(2)?,
-            peer_port: u16::try_from(r.get::<_, i64>(3)?).unwrap_or_default(),
+            peer_port: dialable_port(
+                u16::try_from(r.get::<_, i64>(3)?).unwrap_or_default(),
+                mesh_port,
+            ),
             pubkey_fp: r.get(4)?,
             first_seen_at: r.get(5)?,
             last_seen_at: r.get(6)?,
@@ -1226,6 +1230,12 @@ mod tests {
         seed_port(&c, NODE_1, "192.0.2.1", 12002);
         seed_port(&c, NAS_1, "192.0.2.2", 55156);
         seed_port(&c, HOSTG, "192.0.2.3", 0);
+        assert!(
+            list_peers(&c)
+                .unwrap()
+                .iter()
+                .all(|p| p.peer_port != 0 && p.peer_port < EPHEMERAL_PORT_FLOOR)
+        );
         assert_eq!(repair_undialable_peer_ports(&c, 12002).unwrap(), 2);
         assert!(list_peers(&c).unwrap().iter().all(|p| p.peer_port == 12002));
         assert_eq!(repair_undialable_peer_ports(&c, 12002).unwrap(), 0);

@@ -9,7 +9,7 @@ use system::periodic;
 
 const TICK_INTERVAL: Duration = Duration::from_mins(1);
 
-pub fn spawn() -> tokio::task::JoinHandle<()> {
+pub fn repair_undialable_peer_ports() {
     match db::pool::with_pooled_or_open(|conn| {
         pdb::repair_undialable_peer_ports(conn, db::ports::mesh_port())
     }) {
@@ -17,6 +17,9 @@ pub fn spawn() -> tokio::task::JoinHandle<()> {
         Ok(n) => info!("[roster-sync] repaired {n} peer row(s) holding an undialable port"),
         Err(e) => warn!("[roster-sync] peer port repair failed: {e:#}"),
     }
+}
+
+pub fn spawn() -> tokio::task::JoinHandle<()> {
     periodic::spawn(
         periodic::PeriodicSpec {
             name: "mesh.roster_sync.run",
@@ -51,6 +54,7 @@ pub async fn resync() -> Result<()> {
         plans.iter().map(|(p, _)| p.peer_id.clone()).collect();
     crate::route_health::retain_peers(&active);
     dispatch::peer_tools::retain(&active);
+    db::sync_guard::retain_peers(&active);
 
     for (src, targets) in plans {
         if !db::reachability::should_dial(&src.peer_id, Instant::now()) {
@@ -94,8 +98,7 @@ pub async fn resync() -> Result<()> {
             Err(e) => {
                 dispatch::peer_tools::forget(&src.peer_id);
                 let error = format!("{e:#}");
-                let _verdict =
-                    db::sync_guard::failed(db::sync_guard::Stream::Roster, &src.peer_id, &error);
+                db::sync_guard::failed(db::sync_guard::Stream::Roster, &src.peer_id, &error);
             }
         }
         notify_stale_routes(&own_peer_id, &src).await;

@@ -17,6 +17,7 @@ pub struct RepeatThrottle<K> {
     window: Duration,
     cap: usize,
     entries: HashMap<K, RepeatWindow>,
+    last_sweep: Option<Instant>,
 }
 
 impl<K: Eq + Hash + Clone + Debug> RepeatThrottle<K> {
@@ -31,6 +32,7 @@ impl<K: Eq + Hash + Clone + Debug> RepeatThrottle<K> {
             window,
             cap: cap.max(1),
             entries: HashMap::new(),
+            last_sweep: None,
         }
     }
 
@@ -65,6 +67,13 @@ impl<K: Eq + Hash + Clone + Debug> RepeatThrottle<K> {
 
     fn evict_closed(&mut self, keep: &K, now: Instant) {
         let window = self.window;
+        if self
+            .last_sweep
+            .is_some_and(|at| now.saturating_duration_since(at) < window)
+        {
+            return;
+        }
+        self.last_sweep = Some(now);
         self.entries.retain(|k, w| {
             let open = k == keep || now.saturating_duration_since(w.opened) < window;
             if !open {
@@ -103,7 +112,7 @@ impl<K: Eq + Hash + Clone + Debug> RepeatThrottle<K> {
 
 fn report_eviction<K: Debug>(key: &K, held: u64) {
     if held > 0 {
-        tracing::debug!(key = ?key, suppressed = held, "repeat throttle dropped a window with suppressed events");
+        tracing::warn!(key = ?key, suppressed = held, "repeat throttle dropped a window with suppressed events");
     }
 }
 
@@ -169,6 +178,20 @@ mod tests {
         assert_eq!(t.admit("other", 1, later), Some(1));
         assert_eq!(t.len(), 1);
         assert_eq!(t.admit("held", 1, later), Some(1));
+    }
+
+    #[test]
+    fn closed_windows_are_swept_at_most_once_per_window() {
+        let mut t = RepeatThrottle::new(Duration::from_secs(10));
+        let now = Instant::now();
+        t.admit("a", 1, now);
+        t.admit("b", 1, now + Duration::from_secs(9));
+        t.admit("c", 1, now + Duration::from_secs(11));
+        assert_eq!(t.len(), 2);
+        t.admit("d", 1, now + Duration::from_secs(20));
+        assert_eq!(t.len(), 3);
+        t.admit("e", 1, now + Duration::from_secs(21));
+        assert_eq!(t.len(), 2);
     }
 
     #[test]

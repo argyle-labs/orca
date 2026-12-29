@@ -1106,6 +1106,11 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path, env: &contract::config::O
     drop(mesh::cert_rotation::spawn());
     info!("[mesh] cert-rotation scheduler armed (daily)");
 
+    if let Err(e) =
+        tokio::task::spawn_blocking(mesh::roster_sync::repair_undialable_peer_ports).await
+    {
+        tracing::warn!("[mesh] peer port repair did not run: {e}");
+    }
     drop(mesh::roster_sync::spawn());
     info!("[mesh] roster-sync armed (60s) — auto-fills mesh_peers from any paired peer");
 
