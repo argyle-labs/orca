@@ -437,7 +437,6 @@ impl ReleaseSource for RegistrySource {
                             channel == Channel::Beta,
                         ),
                         env: &self.ctx.config.env,
-                        lookup: system_plugins::plugin_fetch::ReleaseLookup::Fresh,
                     },
                 )
                 .await?;

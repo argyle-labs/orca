@@ -115,16 +115,19 @@ struct DueLeaves {
 async fn renew(pki_d: &std::path::Path, due: DueLeaves) -> Result<()> {
     if pki::has_mesh_ca_key(pki_d) {
         let host = system::host_identity::machine_id().to_owned();
-        if due.server {
-            pki::reissue_mesh_server_cert(pki_d, &host).context("self-sign mesh server cert")?;
-            info!("[cert-rotation] self-reissued mesh server cert");
-        }
-        if due.client {
-            pki::reissue_mesh_client_cert(pki_d, &host).context("self-sign mesh client cert")?;
-            info!("[cert-rotation] self-reissued mesh client cert");
-        }
-        crate::clear_mesh_connections();
-        Ok(())
+        crate::commit_trust_change(|| {
+            if due.server {
+                pki::reissue_mesh_server_cert(pki_d, &host)
+                    .context("self-sign mesh server cert")?;
+                info!("[cert-rotation] self-reissued mesh server cert");
+            }
+            if due.client {
+                pki::reissue_mesh_client_cert(pki_d, &host)
+                    .context("self-sign mesh client cert")?;
+                info!("[cert-rotation] self-reissued mesh client cert");
+            }
+            Ok(())
+        })
     } else {
         refresh_via_peer(DialPolicy::live()).await
     }
@@ -468,22 +471,22 @@ impl RefreshLeaves {
     }
 
     fn install(&self, host: &str, client: &str, server: &str) -> Result<()> {
-        pki::install_refreshed_peer_certs(
-            &self.pki_d,
-            host,
-            &pki::RefreshedPeerCerts {
-                client: pki::PeerPems {
-                    cert: client,
-                    key: &self.client_key,
+        crate::commit_trust_change(|| {
+            pki::install_refreshed_peer_certs(
+                &self.pki_d,
+                host,
+                &pki::RefreshedPeerCerts {
+                    client: pki::PeerPems {
+                        cert: client,
+                        key: &self.client_key,
+                    },
+                    server: pki::PeerPems {
+                        cert: server,
+                        key: &self.server_key,
+                    },
                 },
-                server: pki::PeerPems {
-                    cert: server,
-                    key: &self.server_key,
-                },
-            },
-        )?;
-        crate::clear_mesh_connections();
-        Ok(())
+            )
+        })
     }
 }
 

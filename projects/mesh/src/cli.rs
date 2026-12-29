@@ -711,18 +711,19 @@ pub async fn cmd_mesh_ca_rotate(overlap_days: i64) -> Result<()> {
     }
 
     let expires_at = now_secs() + overlap_days * 86_400;
-    let recipients = db::pool::with_pooled_or_open(|conn| {
-        let recipients = ca_state_recipients(conn, &pki_d, proofs);
-        pki::rotate_mesh_ca(&pki_d)?;
-        crate::trust_registry::resign_all(conn, &pki_d)?;
-        pdb::set_ca_previous_expires_at(conn, Some(expires_at))?;
+    let host = system::host_identity::machine_id().to_owned();
+    let recipients = crate::commit_trust_change(|| {
+        let recipients = db::pool::with_pooled_or_open(|conn| {
+            let recipients = ca_state_recipients(conn, &pki_d, proofs);
+            pki::rotate_mesh_ca(&pki_d)?;
+            crate::trust_registry::resign_all(conn, &pki_d)?;
+            pdb::set_ca_previous_expires_at(conn, Some(expires_at))?;
+            Ok(recipients)
+        })?;
+        pki::reissue_mesh_server_cert(&pki_d, &host)?;
+        pki::reissue_mesh_client_cert(&pki_d, &host)?;
         Ok(recipients)
     })?;
-
-    let host = system::host_identity::machine_id().to_owned();
-    pki::reissue_mesh_server_cert(&pki_d, &host)?;
-    pki::reissue_mesh_client_cert(&pki_d, &host)?;
-    crate::clear_mesh_connections();
 
     writeln!(std::io::stdout().lock(), "✓ rotated mesh CA")?;
     writeln!(

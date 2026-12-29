@@ -461,7 +461,6 @@ async fn probe_or_apply(
         name: name.to_owned(),
         version: None,
         prereleases: system_plugins::plugin_fetch::Prereleases::included(mode.prerelease),
-        release_lookup: system_plugins::plugin_fetch::ReleaseLookup::Fresh,
     };
     let mut row = FleetPluginResult {
         host: t.host.clone(),

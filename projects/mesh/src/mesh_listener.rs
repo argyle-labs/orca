@@ -12,21 +12,23 @@ use tokio_rustls::TlsAcceptor;
 use tracing::{debug, warn};
 use wire::framing::write_frame;
 
-use crate::listener::ConnectionReuse;
+use crate::conn_pool::MAX_MESH_CONNECTIONS;
+use crate::trust_gate::TrustGate;
 
 const TLS_CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
-const MAX_MESH_CONNECTIONS: usize = 256;
+const MAX_PENDING_HANDSHAKES: usize = 64;
 const MAX_CONNECTIONS_PER_PEER: usize = 4;
 const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 struct ConnectionAdmission {
+    handshakes: Arc<Semaphore>,
     connections: Arc<Semaphore>,
     handshake_timeout: Duration,
     per_peer_limit: usize,
     per_peer: StdMutex<HashMap<String, usize>>,
 }
 
-struct PeerSlot {
+pub(crate) struct PeerSlot {
     admission: Arc<ConnectionAdmission>,
     peer_cn: String,
 }
@@ -45,15 +47,22 @@ impl Drop for PeerSlot {
 
 impl ConnectionAdmission {
     fn new(total_limit: usize, per_peer_limit: usize) -> Arc<Self> {
-        Self::with_handshake_timeout(total_limit, per_peer_limit, TLS_HANDSHAKE_TIMEOUT)
+        Self::with_handshakes(
+            MAX_PENDING_HANDSHAKES,
+            total_limit,
+            per_peer_limit,
+            TLS_HANDSHAKE_TIMEOUT,
+        )
     }
 
-    fn with_handshake_timeout(
+    fn with_handshakes(
+        handshake_limit: usize,
         total_limit: usize,
         per_peer_limit: usize,
         handshake_timeout: Duration,
     ) -> Arc<Self> {
         Arc::new(Self {
+            handshakes: Arc::new(Semaphore::new(handshake_limit)),
             connections: Arc::new(Semaphore::new(total_limit)),
             handshake_timeout,
             per_peer_limit,
@@ -65,6 +74,10 @@ impl ConnectionAdmission {
         self.per_peer
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn admit_handshake(&self) -> Option<OwnedSemaphorePermit> {
+        Arc::clone(&self.handshakes).try_acquire_owned().ok()
     }
 
     fn admit_connection(&self) -> Option<OwnedSemaphorePermit> {
@@ -97,20 +110,29 @@ pub async fn spawn(pki_dir: &Path) -> Result<tokio::task::JoinHandle<()>> {
     let handle = tokio::spawn(serve(
         listener,
         acceptor,
-        utils::shutdown::token().clone(),
-        utils::shutdown::tracker().clone(),
+        ServeLifecycle {
+            shutdown: utils::shutdown::token().clone(),
+            tracker: utils::shutdown::tracker().clone(),
+        },
         ConnectionAdmission::new(MAX_MESH_CONNECTIONS, MAX_CONNECTIONS_PER_PEER),
+        Arc::clone(&crate::MESH_TRUST_GATE),
     ));
     Ok(handle)
+}
+
+struct ServeLifecycle {
+    shutdown: tokio_util::sync::CancellationToken,
+    tracker: tokio_util::task::TaskTracker,
 }
 
 async fn serve(
     listener: TcpListener,
     acceptor: TlsAcceptor,
-    shutdown: tokio_util::sync::CancellationToken,
-    tracker: tokio_util::task::TaskTracker,
+    lifecycle: ServeLifecycle,
     admission: Arc<ConnectionAdmission>,
+    gate: Arc<TrustGate>,
 ) {
+    let ServeLifecycle { shutdown, tracker } = lifecycle;
     loop {
         let (tcp, peer) = tokio::select! {
             () = shutdown.cancelled() => return,
@@ -126,8 +148,8 @@ async fn serve(
                 }
             },
         };
-        let Some(connection_permit) = admission.admit_connection() else {
-            debug!(peer_addr = %peer, "[mesh] connection cap reached; closing socket");
+        let Some(handshake_permit) = admission.admit_handshake() else {
+            debug!(peer_addr = %peer, "[mesh] pending handshake cap reached; closing socket");
             drop(tcp);
             continue;
         };
@@ -135,7 +157,9 @@ async fn serve(
         let conn_id = utils::id::new();
         let admission = Arc::clone(&admission);
         let shutdown = shutdown.clone();
+        let gate = Arc::clone(&gate);
         tracker.spawn(async move {
+            let trusted = gate.current();
             let handshake = tokio::select! {
                 () = shutdown.cancelled() => return,
                 accepted = tokio::time::timeout(admission.handshake_timeout, acceptor.accept(tcp)) => accepted,
@@ -150,6 +174,11 @@ async fn serve(
                     log_accept_failure(&conn_id, &peer, &format!("{e:#}"));
                     return;
                 }
+            };
+            drop(handshake_permit);
+            let Some(connection_permit) = admission.admit_connection() else {
+                debug!(peer_addr = %peer, "[mesh] connection cap reached; closing connection");
+                return;
             };
             let sni = tls
                 .get_ref()
@@ -166,7 +195,12 @@ async fn serve(
             }
 
             if pki::mesh_compat::accepts_server_sni(&sni) {
-                serve_mesh_peer(tls, peer, connection_permit, &admission, &shutdown).await;
+                let trust = crate::listener::TrustedSince {
+                    gate: &gate,
+                    generation: trusted,
+                };
+                serve_mesh_peer(tls, peer, &admission, trust, &shutdown).await;
+                drop(connection_permit);
                 return;
             }
 
@@ -178,8 +212,8 @@ async fn serve(
 async fn serve_mesh_peer(
     tls: tokio_rustls::server::TlsStream<tokio::net::TcpStream>,
     peer: std::net::SocketAddr,
-    connection_permit: OwnedSemaphorePermit,
     admission: &Arc<ConnectionAdmission>,
+    trust: crate::listener::TrustedSince<'_>,
     shutdown: &tokio_util::sync::CancellationToken,
 ) {
     let peer_cn = match extract_peer_cn(&tls) {
@@ -189,17 +223,16 @@ async fn serve_mesh_peer(
             return;
         }
     };
-    let peer_slot = admission.admit_peer(&peer_cn);
-    let reuse = if peer_slot.is_some() {
-        ConnectionReuse::KeepAlive
-    } else {
+    let keep_alive_slot = admission.admit_peer(&peer_cn);
+    if keep_alive_slot.is_none() {
         debug!(peer_cn = %peer_cn, "[mesh] per-peer connection cap reached; serving one-shot");
-        ConnectionReuse::OneShot
-    };
-    if let Err(e) = crate::listener::handle_mesh_connection(tls, peer_cn, reuse, shutdown).await {
+    }
+    if let Err(e) =
+        crate::listener::handle_mesh_connection(tls, peer_cn, keep_alive_slot, trust, shutdown)
+            .await
+    {
         warn!("[mesh] {peer} connection error: {e:#}");
     }
-    drop((connection_permit, peer_slot));
 }
 
 const ACCEPT_FAILURE_WINDOW: Duration = Duration::from_mins(5);
@@ -308,7 +341,8 @@ mod tests {
     }
 
     struct MeshServer {
-        _pki: tempfile::TempDir,
+        pki: tempfile::TempDir,
+        gate: Arc<TrustGate>,
         addr: std::net::SocketAddr,
         client: rustls::ClientConfig,
         shutdown: CancellationToken,
@@ -326,15 +360,26 @@ mod tests {
         let addr = listener.local_addr().expect("addr");
         let shutdown = CancellationToken::new();
         let tracker = TaskTracker::new();
+        let gate = Arc::new(TrustGate::new(
+            vec![
+                pki::mesh_ca_cert_path(pki.path()),
+                pki::mesh_ca_previous_cert_path(pki.path()),
+            ],
+            || Ok(0),
+        ));
         tokio::spawn(serve(
             listener,
             acceptor,
-            shutdown.clone(),
-            tracker.clone(),
+            ServeLifecycle {
+                shutdown: shutdown.clone(),
+                tracker: tracker.clone(),
+            },
             admission,
+            Arc::clone(&gate),
         ));
         MeshServer {
-            _pki: pki,
+            pki,
+            gate,
             addr,
             client,
             shutdown,
@@ -355,12 +400,16 @@ mod tests {
             .expect("client handshake")
     }
 
-    async fn connect_and_request(server: &MeshServer) -> MeshClient {
-        let mut tls = connect(server).await;
-        let request = wire::jsonrpc::Request::new(1, "mesh/unsupported-test-method", None);
-        write_frame(&mut tls, &serde_json::to_vec(&request).expect("serialize"))
+    async fn write_request(tls: &mut MeshClient, id: u64) {
+        let request = wire::jsonrpc::Request::new(id, "mesh/unsupported-test-method", None);
+        write_frame(tls, &serde_json::to_vec(&request).expect("serialize"))
             .await
             .expect("write request");
+    }
+
+    async fn connect_and_request(server: &MeshServer) -> MeshClient {
+        let mut tls = connect(server).await;
+        write_request(&mut tls, 1).await;
         wire::framing::read_frame(&mut tls)
             .await
             .expect("read response");
@@ -466,8 +515,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_stalled_handshake_releases_its_permit_after_the_timeout() {
-        let server = mesh_server(ConnectionAdmission::with_handshake_timeout(
+        let server = mesh_server(ConnectionAdmission::with_handshakes(
             1,
+            MAX_MESH_CONNECTIONS,
             MAX_CONNECTIONS_PER_PEER,
             Duration::from_millis(200),
         ))
@@ -479,13 +529,67 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sockets_over_the_global_cap_are_closed_without_a_task() {
+    async fn connections_over_the_global_cap_are_closed_after_the_handshake() {
         let server = mesh_server(ConnectionAdmission::new(1, MAX_CONNECTIONS_PER_PEER)).await;
         let mut admitted = connect_and_request(&server).await;
+        let mut over_cap = connect(&server).await;
+        assert!(server_closed(&mut over_cap).await);
+        assert!(!server_closed(&mut admitted).await);
+    }
+
+    #[tokio::test]
+    async fn sockets_over_the_handshake_cap_are_closed_without_a_task() {
+        let server = mesh_server(ConnectionAdmission::with_handshakes(
+            1,
+            MAX_MESH_CONNECTIONS,
+            MAX_CONNECTIONS_PER_PEER,
+            TLS_HANDSHAKE_TIMEOUT,
+        ))
+        .await;
+        let _pending = stalled_socket(&server).await;
         let mut over_cap = stalled_socket(&server).await;
         assert!(socket_closed(&mut over_cap).await);
         assert_eq!(server.tracker.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_pending_handshake_does_not_hold_a_connection_slot() {
+        let server = mesh_server(ConnectionAdmission::with_handshakes(
+            2,
+            1,
+            MAX_CONNECTIONS_PER_PEER,
+            TLS_HANDSHAKE_TIMEOUT,
+        ))
+        .await;
+        let _pending = stalled_socket(&server).await;
+        let mut admitted = connect_and_request(&server).await;
         assert!(!server_closed(&mut admitted).await);
+    }
+
+    #[tokio::test]
+    async fn a_kept_alive_connection_opened_before_a_ca_rotation_is_closed_after_it() {
+        let server = mesh_server(ConnectionAdmission::new(
+            MAX_MESH_CONNECTIONS,
+            MAX_CONNECTIONS_PER_PEER,
+        ))
+        .await;
+        let mut opened = connect_and_request(&server).await;
+        pki::rotate_mesh_ca(server.pki.path()).expect("rotate mesh ca");
+        write_request(&mut opened, 2).await;
+        assert!(server_closed(&mut opened).await);
+    }
+
+    #[tokio::test]
+    async fn an_invalidated_trust_gate_closes_kept_alive_connections() {
+        let server = mesh_server(ConnectionAdmission::new(
+            MAX_MESH_CONNECTIONS,
+            MAX_CONNECTIONS_PER_PEER,
+        ))
+        .await;
+        let mut opened = connect_and_request(&server).await;
+        server.gate.invalidate();
+        write_request(&mut opened, 2).await;
+        assert!(server_closed(&mut opened).await);
     }
 
     #[tokio::test]

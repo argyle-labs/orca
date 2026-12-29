@@ -310,4 +310,67 @@ mod tests {
         .unwrap();
         assert!(trust_version(&c).unwrap() > unpinned);
     }
+
+    #[test]
+    fn mesh_self_updates_bump_the_trust_version_only_for_trust_columns() {
+        let (_d, c) = conn();
+        c.execute(
+            "INSERT INTO mesh_self (id, secure, mesh_id, ca_previous_expires_at, set_at)
+             VALUES (1, 0, 'mesh-a', NULL, 0)",
+            [],
+        )
+        .unwrap();
+        let bumps = |sql: &str| {
+            let before = trust_version(&c).unwrap();
+            c.execute(sql, []).unwrap();
+            trust_version(&c).unwrap() > before
+        };
+        assert!(!bumps("UPDATE mesh_self SET set_at = set_at + 1"));
+        assert!(bumps("UPDATE mesh_self SET secure = 1"));
+        assert!(bumps("UPDATE mesh_self SET mesh_id = 'mesh-b'"));
+        assert!(bumps("UPDATE mesh_self SET ca_previous_expires_at = 99"));
+        assert!(!bumps("UPDATE mesh_self SET secure = 1"));
+    }
+
+    const TABLES_WITHOUT_TRUST_STATE: &[&str] = &[
+        "mesh_demotion",
+        "mesh_discovery",
+        "mesh_join_tokens",
+        "mesh_nonce_counts",
+        "mesh_peer_addresses",
+        "mesh_pending_offers",
+        "mesh_promotion_nonces",
+        "mesh_seen_nonces",
+        "mesh_trust_version",
+    ];
+
+    #[test]
+    fn every_mesh_table_holding_trust_state_bumps_the_trust_version() {
+        let (_d, c) = conn();
+        let tables: Vec<String> = c
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'mesh\\_%' ESCAPE '\\'")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let trust_tables: Vec<&String> = tables
+            .iter()
+            .filter(|t| !TABLES_WITHOUT_TRUST_STATE.contains(&t.as_str()))
+            .collect();
+        assert!(!trust_tables.is_empty());
+        for table in trust_tables {
+            for event in ["INSERT", "UPDATE", "DELETE"] {
+                let triggers: i64 = c
+                    .query_row(
+                        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?1
+                         AND sql LIKE '%AFTER ' || ?2 || ' ON%' AND sql LIKE '%mesh_trust_version%'",
+                        params![table, event],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(triggers, 1, "{table} has no {event} trust-version trigger");
+            }
+        }
+    }
 }

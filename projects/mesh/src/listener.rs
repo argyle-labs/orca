@@ -217,16 +217,16 @@ fn ca_push_response(frame: &[u8], peer_cn: &str) -> Option<RpcResponse> {
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ConnectionReuse {
-    KeepAlive,
-    OneShot,
+pub(crate) struct TrustedSince<'a> {
+    pub(crate) gate: &'a super::trust_gate::TrustGate,
+    pub(crate) generation: super::trust_gate::TrustGeneration,
 }
 
 pub(crate) async fn handle_mesh_connection(
     mut tls: TlsStream<tokio::net::TcpStream>,
     peer_cn: String,
-    reuse: ConnectionReuse,
+    keep_alive_slot: Option<super::mesh_listener::PeerSlot>,
+    trust: TrustedSince<'_>,
     shutdown: &CancellationToken,
 ) -> Result<()> {
     let Ok(first) = tokio::time::timeout(FIRST_FRAME_TIMEOUT, read_frame(&mut tls)).await else {
@@ -235,6 +235,11 @@ pub(crate) async fn handle_mesh_connection(
     };
     let mut frame_bytes = Zeroizing::new(first.context("read mesh frame")?);
     loop {
+        if !trust.gate.holds(trust.generation) {
+            drop(frame_bytes);
+            close_tls(&mut tls, &peer_cn).await;
+            return Ok(());
+        }
         if let Some(response) = ca_push_response(&frame_bytes, &peer_cn) {
             drop(frame_bytes);
             return respond_and_close(&mut tls, &response, &peer_cn).await;
@@ -252,13 +257,14 @@ pub(crate) async fn handle_mesh_connection(
         };
 
         if request.method == crate::subscribe_wire::METHOD {
+            drop(keep_alive_slot);
             let own_peer_id = system::host_identity::machine_id().to_owned();
             return crate::subscribe_wire::serve_session_with_request(tls, request, &own_peer_id)
                 .await;
         }
 
         let response = dispatch(request, &peer_cn).await;
-        if reuse == ConnectionReuse::OneShot {
+        if keep_alive_slot.is_none() {
             return respond_and_close(&mut tls, &response, &peer_cn).await;
         }
         send_response(&mut tls, &response).await?;
@@ -381,8 +387,7 @@ async fn dispatch(request: Request, peer_cn: &str) -> RpcResponse {
         MESH_PEER_LEAVING_METHOD => respond(id, m, handle_peer_leaving(peer_cn)),
         MESH_PEER_REMOVED_METHOD => {
             tracing::info!("[mesh] peer {peer_cn} removed us from their mesh");
-            crate::clear_mesh_connections();
-            RpcResponse::ok(id, Value::Null)
+            respond(id, m, crate::commit_trust_change(|| Ok(Value::Null)))
         }
         MESH_PEER_FORGET_METHOD => respond(
             id,
@@ -420,9 +425,10 @@ fn handle_push_ca_key(peer_cn: &str, frame: &[u8]) -> Result<()> {
         );
         Ok(())
     })?;
-    pki::import_mesh_ca_keypair(&pki, &params.payload.cert_pem, &params.payload.key_pem)
-        .context(PeerRefusal("mesh/push-ca-key refused".into()))?;
-    crate::clear_mesh_connections();
+    crate::commit_trust_change(|| {
+        pki::import_mesh_ca_keypair(&pki, &params.payload.cert_pem, &params.payload.key_pem)
+            .context(PeerRefusal("mesh/push-ca-key refused".into()))
+    })?;
     drop_ca_keys_if_demoted(
         &pki,
         db::pool::with_pooled_or_open(db::mesh::get_secure)?,
@@ -498,9 +504,9 @@ fn handle_keep_awake(peer_cn: &str, request: Request) -> Result<()> {
 }
 
 fn handle_peer_leaving(peer_cn: &str) -> Result<()> {
-    db::pool::with_pooled_or_open(|conn| pdb::mark_peer_departed(conn, peer_cn))?;
-    crate::clear_mesh_connections();
-    Ok(())
+    crate::commit_trust_change(|| {
+        db::pool::with_pooled_or_open(|conn| pdb::mark_peer_departed(conn, peer_cn))
+    })
 }
 
 fn handle_peer_forget(peer_cn: &str, request: Request) -> Result<u32> {
@@ -1006,42 +1012,44 @@ fn handle_push_ca_state(peer_cn: &str, frame: &[u8]) -> Result<()> {
     let Some(params) = parsed.params else {
         refuse!("mesh/push-ca-state requires params");
     };
-    db::pool::with_pooled_or_open(|conn| {
-        let pki_d = pki_dir();
-        let push = crate::exec::CaPush {
-            method: MESH_PUSH_CA_STATE_METHOD,
-            receiver: system::host_identity::machine_id(),
-            sender: peer_cn,
-            payload: &params.payload,
-        };
-        admit_ca_push(conn, &pki_d, &push, params.auth.as_ref())?;
-        let local_current = std::fs::read_to_string(pki::mesh_ca_cert_path(&pki_d))
-            .context("mesh/push-ca-state: read local mesh CA cert")?;
-        let local_previous = std::fs::read_to_string(pki::mesh_ca_previous_cert_path(&pki_d)).ok();
-        let params = &params.payload;
-        check_ca_rotation(
-            params,
-            &local_current,
-            local_previous.as_deref(),
-            &pki::retired_mesh_ca_fingerprints(&pki_d).context(PeerRefusal(
-                "mesh/push-ca-state refused: retired CA history is unreadable".into(),
-            ))?,
-            utils::time::now().unix_seconds(),
-        )?;
-        pki::import_mesh_ca_state(
-            &pki_d,
-            &params.current_cert_pem,
-            &params.current_key_pem,
-            params.previous_cert_pem.as_deref(),
-            params.previous_key_pem.as_deref().map(String::as_str),
-        )?;
-        crate::clear_mesh_connections();
-        pdb::set_ca_previous_expires_at(conn, params.previous_expires_at)?;
-        drop_ca_keys_if_demoted(
-            &pki_d,
-            db::mesh::get_secure(conn)?,
-            MESH_PUSH_CA_STATE_METHOD,
-        )
+    crate::commit_trust_change(|| {
+        db::pool::with_pooled_or_open(|conn| {
+            let pki_d = pki_dir();
+            let push = crate::exec::CaPush {
+                method: MESH_PUSH_CA_STATE_METHOD,
+                receiver: system::host_identity::machine_id(),
+                sender: peer_cn,
+                payload: &params.payload,
+            };
+            admit_ca_push(conn, &pki_d, &push, params.auth.as_ref())?;
+            let local_current = std::fs::read_to_string(pki::mesh_ca_cert_path(&pki_d))
+                .context("mesh/push-ca-state: read local mesh CA cert")?;
+            let local_previous =
+                std::fs::read_to_string(pki::mesh_ca_previous_cert_path(&pki_d)).ok();
+            let params = &params.payload;
+            check_ca_rotation(
+                params,
+                &local_current,
+                local_previous.as_deref(),
+                &pki::retired_mesh_ca_fingerprints(&pki_d).context(PeerRefusal(
+                    "mesh/push-ca-state refused: retired CA history is unreadable".into(),
+                ))?,
+                utils::time::now().unix_seconds(),
+            )?;
+            pki::import_mesh_ca_state(
+                &pki_d,
+                &params.current_cert_pem,
+                &params.current_key_pem,
+                params.previous_cert_pem.as_deref(),
+                params.previous_key_pem.as_deref().map(String::as_str),
+            )?;
+            pdb::set_ca_previous_expires_at(conn, params.previous_expires_at)?;
+            drop_ca_keys_if_demoted(
+                &pki_d,
+                db::mesh::get_secure(conn)?,
+                MESH_PUSH_CA_STATE_METHOD,
+            )
+        })
     })
 }
 

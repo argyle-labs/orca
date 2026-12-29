@@ -1,15 +1,18 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::hash::Hash;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use wire::framing::{read_frame, write_frame};
 
-pub(crate) const MAX_IDLE_PER_PEER: usize = 2;
-pub(crate) const MAX_POOLED_PEERS: usize = 256;
+use crate::trust_gate::{TrustGate, TrustGeneration};
+
+pub(crate) const MAX_IDLE_CONNECTIONS_PER_PEER: usize = 2;
+pub(crate) const MAX_MESH_CONNECTIONS: usize = 256;
+pub(crate) const MAX_POOLED_PEERS: usize = MAX_MESH_CONNECTIONS;
 pub(crate) const SERVER_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) const POOL_IDLE_TIMEOUT: Duration =
     SERVER_IDLE_TIMEOUT.saturating_sub(Duration::from_secs(5));
@@ -19,71 +22,89 @@ struct Idle<C> {
     conn: C,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Generation {
-    epoch: u64,
-    trust: u64,
-}
-
-struct Peer<C> {
-    tombstone: u64,
+struct PeerIdles<C> {
+    incarnation: u64,
     checked_out: usize,
     conns: Vec<Idle<C>>,
 }
 
-impl<C> Peer<C> {
+impl<C> PeerIdles<C> {
     const fn is_unused(&self) -> bool {
         self.checked_out == 0 && self.conns.is_empty()
     }
 }
 
 struct Idles<K, C> {
-    epoch: u64,
-    generation: Option<Generation>,
-    next_tombstone: u64,
-    peers: HashMap<K, Peer<C>>,
+    generation: Option<TrustGeneration>,
+    next_incarnation: u64,
+    pooled_peers: usize,
+    peers: HashMap<K, PeerIdles<C>>,
 }
 
 impl<K: Eq + Hash, C> Idles<K, C> {
-    fn reset(&mut self, generation: Generation) {
+    fn reset(&mut self, generation: TrustGeneration) {
         self.peers.clear();
+        self.pooled_peers = 0;
         self.generation = Some(generation);
     }
 
-    fn peer(&mut self, key: &K, tombstone: u64) -> Option<&mut Peer<C>> {
-        self.peers
+    fn with_peer<R>(
+        &mut self,
+        key: &K,
+        incarnation: u64,
+        change: impl FnOnce(&mut PeerIdles<C>) -> R,
+    ) -> Option<R> {
+        let peer = self
+            .peers
             .get_mut(key)
-            .filter(|peer| peer.tombstone == tombstone)
-    }
-
-    fn check_in(&mut self, key: &K, tombstone: u64) {
-        let Some(peer) = self.peer(key, tombstone) else {
-            return;
-        };
-        peer.checked_out = peer.checked_out.saturating_sub(1);
-        if peer.is_unused() {
+            .filter(|peer| peer.incarnation == incarnation)?;
+        let was_pooled = !peer.conns.is_empty();
+        let changed = change(peer);
+        let is_pooled = !peer.conns.is_empty();
+        let unused = peer.is_unused();
+        match (was_pooled, is_pooled) {
+            (false, true) => self.pooled_peers += 1,
+            (true, false) => self.pooled_peers -= 1,
+            _ => {}
+        }
+        if unused {
             self.peers.remove(key);
         }
+        Some(changed)
+    }
+
+    fn check_in(&mut self, key: &K, incarnation: u64) {
+        self.with_peer(key, incarnation, |peer| {
+            peer.checked_out = peer.checked_out.saturating_sub(1);
+        });
+    }
+
+    fn drop_stale(&mut self, is_fresh: impl Fn(&Idle<C>) -> bool) {
+        for peer in self.peers.values_mut() {
+            peer.conns.retain(&is_fresh);
+        }
+        self.peers.retain(|_, peer| !peer.is_unused());
+        self.pooled_peers = self.peers.values().filter(|p| !p.conns.is_empty()).count();
     }
 }
 
 pub(crate) struct IdlePool<K, C> {
     idle: Mutex<Idles<K, C>>,
-    trust: fn() -> u64,
+    gate: Arc<TrustGate>,
     idle_timeout: Duration,
 }
 
 pub(crate) struct Checkout<'a, K: Eq + Hash, C> {
     pool: &'a IdlePool<K, C>,
     key: Option<K>,
-    generation: Generation,
-    tombstone: u64,
+    generation: TrustGeneration,
+    incarnation: u64,
 }
 
 impl<K: Eq + Hash, C> Drop for Checkout<'_, K, C> {
     fn drop(&mut self) {
         if let Some(key) = self.key.take() {
-            self.pool.lock().check_in(&key, self.tombstone);
+            self.pool.lock().check_in(&key, self.incarnation);
         }
     }
 }
@@ -97,18 +118,18 @@ impl<K, C> IdlePool<K, C> {
 impl<K: Eq + Hash + Clone, C> IdlePool<K, C> {
     #[cfg(test)]
     fn new(idle_timeout: Duration) -> Self {
-        Self::with_trust(idle_timeout, || 0)
+        Self::with_gate(idle_timeout, Arc::new(TrustGate::new(Vec::new(), || Ok(0))))
     }
 
-    pub(crate) fn with_trust(idle_timeout: Duration, trust: fn() -> u64) -> Self {
+    pub(crate) fn with_gate(idle_timeout: Duration, gate: Arc<TrustGate>) -> Self {
         Self {
             idle: Mutex::new(Idles {
-                epoch: 0,
                 generation: None,
-                next_tombstone: 0,
+                next_incarnation: 0,
+                pooled_peers: 0,
                 peers: HashMap::new(),
             }),
-            trust,
+            gate,
             idle_timeout,
         }
     }
@@ -127,51 +148,50 @@ impl<K: Eq + Hash + Clone, C> IdlePool<K, C> {
     }
 
     fn begin(&self, key: K, now: Instant, take_idle: bool) -> (Option<C>, Checkout<'_, K, C>) {
-        let trust = (self.trust)();
+        let generation = self.gate.current();
         let mut idle = self.lock();
-        let generation = Generation {
-            epoch: idle.epoch,
-            trust,
-        };
         if idle.generation != Some(generation) {
             idle.reset(generation);
         }
-        let unborn = idle.next_tombstone;
-        idle.next_tombstone += 1;
-        let peer = idle.peers.entry(key.clone()).or_insert_with(|| Peer {
-            tombstone: unborn,
-            checked_out: 0,
-            conns: Vec::new(),
-        });
-        peer.checked_out += 1;
-        peer.conns.retain(|c| self.is_fresh(c, now));
-        let conn = take_idle
-            .then(|| peer.conns.pop())
+        let unborn = idle.next_incarnation;
+        idle.next_incarnation += 1;
+        let incarnation = idle
+            .peers
+            .entry(key.clone())
+            .or_insert_with(|| PeerIdles {
+                incarnation: unborn,
+                checked_out: 0,
+                conns: Vec::new(),
+            })
+            .incarnation;
+        let conn = idle
+            .with_peer(&key, incarnation, |peer| {
+                peer.checked_out += 1;
+                peer.conns.retain(|c| self.is_fresh(c, now));
+                take_idle.then(|| peer.conns.pop()).flatten()
+            })
             .flatten()
             .map(|c| c.conn);
+        drop(idle);
         let checkout = Checkout {
             pool: self,
             key: Some(key),
             generation,
-            tombstone: peer.tombstone,
+            incarnation,
         };
-        drop(idle);
         (conn, checkout)
     }
 
     pub(crate) fn clear(&self) {
-        let trust = (self.trust)();
-        let mut idle = self.lock();
-        idle.epoch += 1;
-        let generation = Generation {
-            epoch: idle.epoch,
-            trust,
-        };
-        idle.reset(generation);
+        self.gate.invalidate();
+        let generation = self.gate.current();
+        self.lock().reset(generation);
     }
 
     pub(crate) fn evict(&self, mut doomed: impl FnMut(&K) -> bool) {
-        self.lock().peers.retain(|key, _| !doomed(key));
+        let mut idle = self.lock();
+        idle.peers.retain(|key, _| !doomed(key));
+        idle.pooled_peers = idle.peers.values().filter(|p| !p.conns.is_empty()).count();
     }
 
     pub(crate) fn put(&self, checkout: Checkout<'_, K, C>, conn: C, now: Instant) {
@@ -183,29 +203,31 @@ impl<K: Eq + Hash + Clone, C> IdlePool<K, C> {
         let Some(key) = checkout.key.take() else {
             return Some(conn);
         };
-        let tombstone = checkout.tombstone;
+        let incarnation = checkout.incarnation;
+        let trusted = self.gate.holds(checkout.generation);
         let mut idle = self.lock();
-        if idle.generation != Some(checkout.generation) {
+        if !trusted || idle.generation != Some(checkout.generation) {
+            idle.check_in(&key, incarnation);
             return Some(conn);
         }
-        for peer in idle.peers.values_mut() {
-            peer.conns.retain(|c| self.is_fresh(c, now));
+        let joins_pool = idle
+            .peers
+            .get(&key)
+            .is_some_and(|peer| peer.incarnation == incarnation && peer.conns.is_empty());
+        if joins_pool && idle.pooled_peers >= MAX_POOLED_PEERS {
+            idle.drop_stale(|c| self.is_fresh(c, now));
         }
-        let pooled_peers = idle.peers.values().filter(|p| !p.conns.is_empty()).count();
-        let rejected = match idle.peer(&key, tombstone) {
-            Some(peer)
-                if peer.conns.len() < MAX_IDLE_PER_PEER
-                    && (!peer.conns.is_empty() || pooled_peers < MAX_POOLED_PEERS) =>
-            {
-                peer.conns.push(Idle { since: now, conn });
-                None
+        let pool_full = joins_pool && idle.pooled_peers >= MAX_POOLED_PEERS;
+        let rejected = idle.with_peer(&key, incarnation, |peer| {
+            peer.checked_out = peer.checked_out.saturating_sub(1);
+            if pool_full || peer.conns.len() >= MAX_IDLE_CONNECTIONS_PER_PEER {
+                return Some(conn);
             }
-            _ => Some(conn),
-        };
-        idle.check_in(&key, tombstone);
-        idle.peers.retain(|_, peer| !peer.is_unused());
+            peer.conns.push(Idle { since: now, conn });
+            None
+        });
         drop(idle);
-        rejected
+        rejected.flatten()
     }
 
     #[cfg(test)]
@@ -254,7 +276,7 @@ enum RoundTrip {
     TimedOut,
 }
 
-fn peer_closed_or_desynced_before_send<C: AsyncRead + Unpin>(conn: &mut C) -> bool {
+fn poll_read_consumes_pending_byte<C: AsyncRead + Unpin>(conn: &mut C) -> bool {
     let mut byte = [0u8; 1];
     let mut buf = ReadBuf::new(&mut byte);
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
@@ -305,7 +327,7 @@ where
     };
     let (pooled, checkout) = pool.checkout(key, Instant::now());
     if let Some(mut conn) = pooled {
-        let attempt = if peer_closed_or_desynced_before_send(&mut conn) {
+        let attempt = if poll_read_consumes_pending_byte(&mut conn) {
             RoundTrip::Unsent(anyhow::anyhow!("pooled connection closed by peer"))
         } else {
             round_trip(&mut conn, call.request, call.read_timeout).await
@@ -471,11 +493,11 @@ mod tests {
         let server = echo_server(ServerStyle::Persistent).await;
         let pool = IdlePool::new(POOL_IDLE_TIMEOUT);
         let now = Instant::now();
-        for _ in 0..=MAX_IDLE_PER_PEER {
+        for _ in 0..=MAX_IDLE_CONNECTIONS_PER_PEER {
             let conn = TcpStream::connect(&server.addr).await.unwrap();
             seed(&pool, server.addr.clone(), conn, now);
         }
-        assert_eq!(pool.idle_count(&server.addr), MAX_IDLE_PER_PEER);
+        assert_eq!(pool.idle_count(&server.addr), MAX_IDLE_CONNECTIONS_PER_PEER);
     }
 
     #[test]
@@ -512,10 +534,19 @@ mod tests {
 
     static TRUST: AtomicU64 = AtomicU64::new(0);
 
+    fn trust_tracking_pool() -> IdlePool<&'static str, ()> {
+        IdlePool::with_gate(
+            POOL_IDLE_TIMEOUT,
+            Arc::new(TrustGate::new(Vec::new(), || {
+                Ok(TRUST.load(Ordering::SeqCst))
+            })),
+        )
+    }
+
     #[test]
+    #[serial_test::serial(pool_trust)]
     fn a_trust_change_drops_idle_and_checked_out_connections() {
-        let pool: IdlePool<&str, ()> =
-            IdlePool::with_trust(POOL_IDLE_TIMEOUT, || TRUST.load(Ordering::SeqCst));
+        let pool = trust_tracking_pool();
         let now = Instant::now();
         seed(&pool, "idle", (), now);
         seed(&pool, "out", (), now);
@@ -524,6 +555,18 @@ mod tests {
         pool.put(checkout, conn, now);
         assert!(take(&pool, "idle", now).is_none());
         assert!(take(&pool, "out", now).is_none());
+    }
+
+    #[test]
+    #[serial_test::serial(pool_trust)]
+    fn a_trust_change_between_begin_and_admit_is_not_pooled() {
+        let pool = trust_tracking_pool();
+        let now = Instant::now();
+        let dialling = pool.reserve("peer", now);
+        TRUST.fetch_add(1, Ordering::SeqCst);
+        pool.put(dialling, (), now);
+        assert_eq!(pool.idle_count(&"peer"), 0);
+        assert!(pool.lock().peers.is_empty());
     }
 
     #[test]
@@ -613,18 +656,18 @@ mod tests {
     }
 
     #[derive(Clone, Copy)]
-    enum Peer {
+    enum TestPeer {
         Echo,
         HangUpAfterReceiving,
     }
 
-    fn connect(peer: Peer, received: &Arc<AtomicUsize>, fail_writes: bool) -> TestConn {
+    fn connect(peer: TestPeer, received: &Arc<AtomicUsize>, fail_writes: bool) -> TestConn {
         let (io, mut remote) = tokio::io::duplex(1024);
         let received = Arc::clone(received);
         tokio::spawn(async move {
             while let Ok(frame) = read_frame(&mut remote).await {
                 received.fetch_add(1, Ordering::SeqCst);
-                if matches!(peer, Peer::HangUpAfterReceiving)
+                if matches!(peer, TestPeer::HangUpAfterReceiving)
                     || write_frame(&mut remote, &frame).await.is_err()
                 {
                     return;
@@ -647,7 +690,7 @@ mod tests {
             "peer",
             || async {
                 dials.fetch_add(1, Ordering::SeqCst);
-                Ok(connect(Peer::Echo, received, false))
+                Ok(connect(TestPeer::Echo, received, false))
             },
             Exchange {
                 resend,
@@ -661,7 +704,7 @@ mod tests {
     async fn a_mutation_whose_write_failed_is_retried_on_a_fresh_dial() {
         let received = Arc::new(AtomicUsize::new(0));
         let dials = AtomicUsize::new(0);
-        let pooled = connect(Peer::Echo, &received, true);
+        let pooled = connect(TestPeer::Echo, &received, true);
         let reply = exchange_after(pooled, &received, Resend::AtMostOnce, &dials)
             .await
             .unwrap();
@@ -674,7 +717,7 @@ mod tests {
     async fn a_sent_mutation_whose_connection_died_is_not_resent() {
         let received = Arc::new(AtomicUsize::new(0));
         let dials = AtomicUsize::new(0);
-        let pooled = connect(Peer::HangUpAfterReceiving, &received, false);
+        let pooled = connect(TestPeer::HangUpAfterReceiving, &received, false);
         let err = exchange_after(pooled, &received, Resend::AtMostOnce, &dials)
             .await
             .unwrap_err();
@@ -687,7 +730,7 @@ mod tests {
     async fn a_sent_idempotent_read_whose_connection_died_is_resent() {
         let received = Arc::new(AtomicUsize::new(0));
         let dials = AtomicUsize::new(0);
-        let pooled = connect(Peer::HangUpAfterReceiving, &received, false);
+        let pooled = connect(TestPeer::HangUpAfterReceiving, &received, false);
         let reply = exchange_after(pooled, &received, Resend::Idempotent, &dials)
             .await
             .unwrap();

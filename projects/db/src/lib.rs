@@ -2020,6 +2020,25 @@ mod registry_tests {
     }
 
     #[test]
+    fn mesh_trust_version_migration_reverts_its_table_and_triggers() {
+        let trust_objects = |c: &Connection| -> i64 {
+            c.query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE name LIKE 'mesh\\_trust\\_%' ESCAPE '\\'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        let conn = test_conn().unwrap();
+        assert_eq!(trust_objects(&conn), 13);
+        revert_through(&conn, "mesh_trust_version");
+        assert_eq!(trust_objects(&conn), 0);
+        migrate(&conn, MigrateDirection::Up, usize::MAX).unwrap();
+        assert_eq!(trust_objects(&conn), 13);
+    }
+
+    #[test]
     fn service_endpoints_migration_adds_then_drops_the_table() {
         let has_table = |c: &Connection| {
             c.prepare("SELECT id, origin_system_id, deleted_at FROM service_endpoints")

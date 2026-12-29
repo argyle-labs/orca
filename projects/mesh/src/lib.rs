@@ -2529,6 +2529,7 @@ pub mod subscribe;
 pub mod subscribe_demand;
 pub mod subscribe_wire;
 pub mod transport;
+pub(crate) mod trust_gate;
 pub(crate) mod trust_registry;
 pub mod wire_compat;
 
@@ -2676,11 +2677,12 @@ fn migrate_leaf_in_place(
              (mesh membership preserved)."
         );
     }
-    pki::reissue_mesh_server_cert(pki_dir, expected_cn)
-        .context("migrate mesh leaf: re-issue server cert")?;
-    pki::reissue_mesh_client_cert(pki_dir, expected_cn)
-        .context("migrate mesh leaf: re-issue client cert")?;
-    clear_mesh_connections();
+    commit_trust_change(|| {
+        pki::reissue_mesh_server_cert(pki_dir, expected_cn)
+            .context("migrate mesh leaf: re-issue server cert")?;
+        pki::reissue_mesh_client_cert(pki_dir, expected_cn)
+            .context("migrate mesh leaf: re-issue client cert")
+    })?;
     tracing::info!(
         "[mesh] mesh leaf migrated in place under CN {expected_cn:?}; \
          mesh membership + peer trust preserved (no re-pair needed)."
@@ -3263,63 +3265,33 @@ struct MeshPeerKey {
     expected_peer: Option<String>,
 }
 
+fn mesh_trust_registry_version() -> Result<u64> {
+    ::db::pool::with_pooled_or_open(::db::mesh::trust_version)
+}
+
+pub(crate) static MESH_TRUST_GATE: std::sync::LazyLock<Arc<trust_gate::TrustGate>> =
+    std::sync::LazyLock::new(|| {
+        let pki = pki_dir();
+        Arc::new(trust_gate::TrustGate::new(
+            vec![
+                pki::mesh_ca_cert_path(&pki),
+                pki::mesh_ca_previous_cert_path(&pki),
+                pki::mesh_client_cert_path(&pki),
+            ],
+            mesh_trust_registry_version,
+        ))
+    });
+
 static MESH_CONNECTIONS: std::sync::LazyLock<
     conn_pool::IdlePool<MeshPeerKey, tokio_rustls::client::TlsStream<TcpStream>>,
 > = std::sync::LazyLock::new(|| {
-    conn_pool::IdlePool::with_trust(conn_pool::POOL_IDLE_TIMEOUT, mesh_trust_fingerprint)
+    conn_pool::IdlePool::with_gate(conn_pool::POOL_IDLE_TIMEOUT, Arc::clone(&MESH_TRUST_GATE))
 });
 
-static MESH_TRUST: pki::file_cache::StampedCache<u64> = pki::file_cache::StampedCache::new();
-
-static MESH_TRUST_FILES: std::sync::LazyLock<[PathBuf; 3]> = std::sync::LazyLock::new(|| {
-    let pki = pki_dir();
-    [
-        pki::mesh_ca_cert_path(&pki),
-        pki::mesh_ca_previous_cert_path(&pki),
-        pki::mesh_client_cert_path(&pki),
-    ]
-});
-
-const MESH_TRUST_RECHECK: Duration = Duration::from_millis(250);
-
-static MESH_TRUST_SEEN: std::sync::Mutex<Option<(std::time::Instant, u64)>> =
-    std::sync::Mutex::new(None);
-
-fn mesh_trust_fingerprint() -> u64 {
-    let now = std::time::Instant::now();
-    let mut seen = MESH_TRUST_SEEN
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some((at, fingerprint)) = *seen
-        && now.saturating_duration_since(at) < MESH_TRUST_RECHECK
-    {
-        return fingerprint;
-    }
-    let fingerprint = read_mesh_trust_fingerprint();
-    *seen = Some((now, fingerprint));
-    fingerprint
-}
-
-fn read_mesh_trust_fingerprint() -> u64 {
-    use std::hash::{Hash, Hasher};
-    let files = &*MESH_TRUST_FILES;
-    let certs = MESH_TRUST
-        .get_or_load(files, || {
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            for file in files {
-                std::fs::read(file).ok().hash(&mut hasher);
-            }
-            Ok(hasher.finish())
-        })
-        .unwrap_or_default();
-    let registry = ::db::pool::with_pooled_or_open(::db::mesh::trust_version).ok();
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (certs, registry).hash(&mut hasher);
-    hasher.finish()
-}
-
-pub(crate) fn clear_mesh_connections() {
+pub(crate) fn commit_trust_change<T>(change: impl FnOnce() -> Result<T>) -> Result<T> {
+    let committed = change();
     MESH_CONNECTIONS.clear();
+    committed
 }
 
 pub(crate) fn evict_mesh_peer(peer_id: &str, hosts: &[String]) {
@@ -5753,6 +5725,40 @@ mod handler_dispatch_tests {
         assert!(!db::mesh::get_secure(&conn).unwrap());
         consume(&utils::id::new(), demoted_at + 600, demoted_at + 600).unwrap();
         assert!(db::mesh::get_secure(&conn).unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_trust_version_bump_from_another_connection_breaks_the_trust_generation() {
+        let tmp = tmp_db();
+        db::with_db_path(tmp.path().to_path_buf(), async {
+            let gate = trust_gate::TrustGate::new(Vec::new(), mesh_trust_registry_version);
+            let before = gate.current();
+            assert!(gate.holds(before));
+            let elsewhere = db::open_unencrypted(tmp.path()).unwrap();
+            elsewhere
+                .execute(
+                    "INSERT INTO mesh_policy (id, key, value, ca_fp, updated_at, signature)
+                     VALUES ('elsewhere', 'require_bound', 'true', '', '', '')",
+                    [],
+                )
+                .unwrap();
+            assert!(!gate.holds(before));
+        })
+        .await;
+    }
+
+    #[test]
+    fn resend_for_resends_only_known_read_only_non_mutating_tools() {
+        dispatch::tool_roles::install([
+            ("test.lookup", "read"),
+            ("test.touch", "read"),
+            ("test.change", "operator"),
+        ]);
+        dispatch::tool_roles::install_mutations(["test.touch"]);
+        assert_eq!(resend_for("test.lookup"), conn_pool::Resend::Idempotent);
+        assert_eq!(resend_for("test.touch"), conn_pool::Resend::AtMostOnce);
+        assert_eq!(resend_for("test.change"), conn_pool::Resend::AtMostOnce);
+        assert_eq!(resend_for("test.unknown"), conn_pool::Resend::AtMostOnce);
     }
 
     #[tokio::test]
