@@ -17,9 +17,10 @@ derive-tool = { workspace = true }
 dispatch = { workspace = true, default-features = true }
 db = { workspace = true, default-features = true }
 inventory = { workspace = true }
+futures = { workspace = true }
 macro-runtime = { workspace = true }
 rusqlite = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["macros", "rt", "time"] }
 tracing = { workspace = true }
 anyhow = { workspace = true }
 chrono = { workspace = true }
@@ -48,6 +49,7 @@ storage = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 tool-registry = { workspace = true, features = ["testing"] }
 
 [package.metadata.cargo-machete]

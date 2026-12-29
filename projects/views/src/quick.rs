@@ -117,48 +117,6 @@ async fn contributed<T: serde::de::DeserializeOwned>(
     out
 }
 
-#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
-struct PluginDryRun<'a> {
-    name: &'a str,
-    #[serde(rename = "dryRun")]
-    dry_run: bool,
-}
-
-const fn update_check(name: &str) -> PluginDryRun<'_> {
-    PluginDryRun {
-        name,
-        dry_run: true,
-    }
-}
-
-async fn plugin_updates(ctx: &ToolCtx) -> Vec<crate::updates::PluginUpdate> {
-    let Ok(rows) = crate::overviews::plugin_rows(ctx).await else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for row in rows.iter().filter(|r| r.installed_version.is_some()) {
-        let checked = fetch::<_, system_plugins::plugin_manager::PluginUpdateOutput>(
-            "plugin.update",
-            &update_check(&row.name),
-            ctx,
-        )
-        .await;
-        match checked {
-            Ok(u) if u.update_available && !u.target_version.is_empty() => {
-                out.push(crate::updates::PluginUpdate {
-                    name: row.name.clone(),
-                    installed: u.installed_version.unwrap_or_default(),
-                    target: u.target_version,
-                    repo_url: row.catalog.as_ref().map(|c| c.repo_url.clone()),
-                });
-            }
-            Ok(_) => {}
-            Err(e) => tracing::debug!(plugin = %row.name, "update check skipped: {e:#}"),
-        }
-    }
-    out
-}
-
 async fn update_inputs(ctx: &ToolCtx) -> crate::updates::UpdateInputs {
     let policy =
         fetch::<_, rollout::tools::PolicyDetailOutput>("rollout.policy.detail", &NoFilter {}, ctx)
@@ -166,7 +124,7 @@ async fn update_inputs(ctx: &ToolCtx) -> crate::updates::UpdateInputs {
             .ok()
             .and_then(|d| d.policy);
     crate::updates::UpdateInputs {
-        plugins: plugin_updates(ctx).await,
+        plugins: crate::plugin_updates::cached(),
         policy,
         release_api: system::update::release_api_base(),
         contributed: contributed(ctx, crate::updates::UPDATES_SUFFIX).await,
@@ -714,24 +672,6 @@ mod tests {
 
     fn members() -> Vec<Member> {
         serde_json::from_str(MEMBERS).unwrap()
-    }
-
-    #[test]
-    fn the_plugin_update_check_is_always_a_dry_run() {
-        let args = serde_json::to_value(update_check("zwave")).unwrap();
-        assert_eq!(contract::plan::dry_run_requested(&args).ok(), Some(true));
-        let answer = serde_json::json!({
-            "name": "zwave",
-            "installedVersion": "0",
-            "targetVersion": "0.3.0",
-            "updateAvailable": false,
-            "executed": false,
-            "note": "dry-run",
-            "dryRun": true,
-        });
-        let read: system_plugins::plugin_manager::PluginUpdateOutput =
-            serde_json::from_value(answer).unwrap();
-        assert!(!read.executed);
     }
 
     #[test]
