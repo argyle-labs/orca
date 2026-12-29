@@ -11,6 +11,13 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 filter = 'package(orca-files) & test(=watch::tests::watch_emits_create_event)'
 slow-timeout = { period = "30s", terminate-after = 4 }
 
+[test-groups]
+db-latency = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = 'binary(roster_latency) | binary(ops_overhead) | test(db_latency_budget)'
+test-group = 'db-latency'
+
 [profile.ci]
 fail-fast = false
 test-threads = 4

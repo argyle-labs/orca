@@ -18,6 +18,7 @@ use orca_inventory as _;
 use plugin_toolkit as _;
 use plugins as _;
 use rollout as _;
+use rusqlite as _;
 use spec as _;
 use system as _;
 use system_lifecycle as _;
