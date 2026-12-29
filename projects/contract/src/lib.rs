@@ -271,4 +271,5 @@ pub use sync::{
     SyncStatusOutcome, SyncTargetError, SyncTargetHealth, SyncTargetSpec,
 };
 
+pub mod catalog_generation;
 pub mod unit;
