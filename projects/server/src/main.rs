@@ -420,7 +420,6 @@ fn log_tee_path() -> Option<String> {
 }
 
 const BUILTIN_COMMANDS: &[&str] = &[
-    "logs",
     "mcp-serve",
     "serve",
     "daemon",
@@ -1490,6 +1489,22 @@ mod tests {
         let before = serde_json::to_string_pretty(&spec).unwrap();
         inject_plugin_manifests(&mut spec, &[]).unwrap();
         assert_eq!(serde_json::to_string_pretty(&spec).unwrap(), before);
+    }
+
+    #[test]
+    fn builtin_commands_match_the_clap_subcommands() {
+        let mut declared: Vec<String> = Cli::command()
+            .get_subcommands()
+            .map(|sub| sub.get_name().to_owned())
+            .chain(std::iter::once("help".to_owned()))
+            .collect();
+        declared.sort();
+        let mut listed: Vec<String> = BUILTIN_COMMANDS
+            .iter()
+            .map(|&name| name.to_owned())
+            .collect();
+        listed.sort();
+        assert_eq!(listed, declared);
     }
 
     #[test]
