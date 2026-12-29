@@ -61656,6 +61656,13 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "causes": {
+                      "description": "Why the tree may be partial: each service-identity provider that has not answered, with its way out.",
+                      "items": {
+                        "$ref": "#/components/schemas/Remedy"
+                      },
+                      "type": "array"
+                    },
                     "clusters": {
                       "items": {
                         "$ref": "#/components/schemas/InventoryCluster"

@@ -384,21 +384,21 @@ fn lagging_remedy(lagging: &contract::service_identity::LaggingProvider) -> cont
     let provider = &lagging.provider;
     let (code, cause) = match lagging.lag {
         ProviderLag::Warming => (
-            "service_identity.warming",
+            ProviderLag::WARMING_CODE,
             format!(
                 "{provider} has not answered within {}s yet; its services are not attributed",
                 PROVIDER_DEADLINE.as_secs()
             ),
         ),
         ProviderLag::TimedOut => (
-            "service_identity.timed_out",
+            ProviderLag::TIMED_OUT_CODE,
             format!(
                 "{provider} did not answer within {}s; its last known services are shown",
                 PROVIDER_DEADLINE.as_secs()
             ),
         ),
         ProviderLag::Failed => (
-            "service_identity.failed",
+            ProviderLag::FAILED_CODE,
             format!("{provider} returned an error; its last known services are shown"),
         ),
     };
@@ -1394,7 +1394,7 @@ mod tests {
         );
         assert_eq!(out.clusters.len(), 1);
         assert_eq!(out.causes.len(), 1);
-        assert_eq!(out.causes[0].id, "service_identity.timed_out");
+        assert_eq!(out.causes[0].id, ProviderLag::TimedOut.remedy_code());
         assert!(!out.causes[0].actions.is_empty());
     }
 

@@ -63,6 +63,7 @@ pub fn register_backend(backend: Arc<dyn ServiceIdentityProvider>) {
     let name = backend.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|b| b.name() == name) {
         *slot = backend;
+        forget(&name);
     } else {
         g.push(backend);
     }
@@ -79,8 +80,22 @@ pub fn deregister_backend(name: &str) -> bool {
     let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
     g.retain(|b| b.name() != name);
-    before != g.len()
+    let removed = before != g.len();
+    drop(g);
+    forget(name);
+    removed
 }
+
+#[cfg(feature = "in-process")]
+fn forget(name: &str) {
+    MEMORY
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(name);
+}
+
+#[cfg(not(feature = "in-process"))]
+const fn forget(_name: &str) {}
 
 #[derive::orca_struct(copy, eq, rename_all = "snake_case")]
 pub enum ProviderLag {
@@ -90,6 +105,21 @@ pub enum ProviderLag {
     TimedOut,
     #[orca(description = "Returned an error; its last known registrations are kept.")]
     Failed,
+}
+
+impl ProviderLag {
+    pub const WARMING_CODE: &'static str = "service_identity.warming";
+    pub const TIMED_OUT_CODE: &'static str = "service_identity.timed_out";
+    pub const FAILED_CODE: &'static str = "service_identity.failed";
+
+    #[must_use]
+    pub const fn remedy_code(self) -> &'static str {
+        match self {
+            Self::Warming => Self::WARMING_CODE,
+            Self::TimedOut => Self::TIMED_OUT_CODE,
+            Self::Failed => Self::FAILED_CODE,
+        }
+    }
 }
 
 #[derive::orca_struct(eq)]
@@ -114,7 +144,11 @@ pub const PROVIDER_DEADLINE: std::time::Duration = std::time::Duration::from_sec
 #[cfg(feature = "in-process")]
 pub async fn collect_registrations() -> Option<RegistrationSnapshot> {
     REGISTRATIONS
-        .read("all", || async { Ok(collect_registrations_live().await) })
+        .read_waiting(
+            "all",
+            PROVIDER_DEADLINE + std::time::Duration::from_millis(500),
+            || async { Ok(collect_registrations_live().await) },
+        )
         .await
         .value
         .as_deref()
@@ -130,6 +164,7 @@ static REGISTRATIONS: LazyLock<crate::swr::Swr<RegistrationSnapshot>> =
 struct ProviderMemory {
     last_known: Option<Vec<ServiceRegistration>>,
     lag: Option<ProviderLag>,
+    in_flight: Arc<std::sync::atomic::AtomicBool>,
 }
 
 #[cfg(feature = "in-process")]
@@ -144,20 +179,49 @@ enum Answer {
 }
 
 #[cfg(feature = "in-process")]
-async fn ask(backend: Arc<dyn ServiceIdentityProvider>) -> (String, Answer) {
-    let answer = match tokio::time::timeout(PROVIDER_DEADLINE, backend.list_registrations()).await {
-        Ok(Ok(v)) => Answer::Listed(v),
-        Ok(Err(e)) => Answer::Failed(e),
+fn in_flight_flag(provider: &str) -> Arc<std::sync::atomic::AtomicBool> {
+    let mut memory = MEMORY.lock().unwrap_or_else(PoisonError::into_inner);
+    Arc::clone(&memory.entry(provider.to_owned()).or_default().in_flight)
+}
+
+#[cfg(feature = "in-process")]
+async fn ask(
+    backend: Arc<dyn ServiceIdentityProvider>,
+    deadline: std::time::Duration,
+) -> (String, Answer) {
+    use std::sync::atomic::Ordering;
+    let name = backend.name().to_owned();
+    let in_flight = in_flight_flag(&name);
+    if in_flight
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return (name, Answer::TimedOut);
+    }
+    let call = tokio::spawn(async move {
+        let listed = backend.list_registrations().await;
+        in_flight.store(false, Ordering::Release);
+        listed
+    });
+    let answer = match tokio::time::timeout(deadline, call).await {
+        Ok(Ok(Ok(v))) => Answer::Listed(v),
+        Ok(Ok(Err(e))) => Answer::Failed(e),
+        Ok(Err(e)) => Answer::Failed(anyhow::anyhow!("provider task panicked: {e}")),
         Err(_) => Answer::TimedOut,
     };
-    (backend.name().to_owned(), answer)
+    (name, answer)
 }
 
 #[cfg(feature = "in-process")]
 async fn collect_registrations_live() -> RegistrationSnapshot {
+    collect_within(PROVIDER_DEADLINE).await
+}
+
+#[cfg(feature = "in-process")]
+async fn collect_within(deadline: std::time::Duration) -> RegistrationSnapshot {
     let mut set = tokio::task::JoinSet::new();
     for backend in backends() {
-        set.spawn(ask(backend));
+        set.spawn(ask(backend, deadline));
     }
     let mut answers = Vec::new();
     while let Some(joined) = set.join_next().await {
@@ -179,20 +243,26 @@ fn remember(answers: Vec<(String, Answer)>) -> RegistrationSnapshot {
     };
     for (provider, answer) in answers {
         let slot = memory.entry(provider.clone()).or_default();
+        let known = slot.last_known.is_some();
+        let mut error = None;
         let lag = match answer {
             Answer::Listed(v) => {
                 slot.last_known = Some(v);
                 None
             }
-            Answer::TimedOut if slot.last_known.is_some() => Some(ProviderLag::TimedOut),
-            Answer::TimedOut => Some(ProviderLag::Warming),
+            Answer::TimedOut if known => Some(ProviderLag::TimedOut),
             Answer::Failed(e) => {
-                tracing::debug!(provider = %provider, error = %e, "service_identity provider failed");
-                Some(ProviderLag::Failed)
+                error = Some(e);
+                Some(if known {
+                    ProviderLag::Failed
+                } else {
+                    ProviderLag::Warming
+                })
             }
+            Answer::TimedOut => Some(ProviderLag::Warming),
         };
         if slot.lag != lag {
-            log_lag_change(&provider, lag);
+            log_lag_change(&provider, lag, error.as_ref());
             slot.lag = lag;
         }
         if let Some(v) = &slot.last_known {
@@ -207,11 +277,12 @@ fn remember(answers: Vec<(String, Answer)>) -> RegistrationSnapshot {
 }
 
 #[cfg(feature = "in-process")]
-fn log_lag_change(provider: &str, lag: Option<ProviderLag>) {
+fn log_lag_change(provider: &str, lag: Option<ProviderLag>, error: Option<&anyhow::Error>) {
     if let Some(lag) = lag {
         tracing::warn!(
             provider = %provider,
             ?lag,
+            error = error.map(tracing::field::display),
             deadline_secs = PROVIDER_DEADLINE.as_secs(),
             "service_identity provider lagging",
         );
@@ -308,6 +379,41 @@ mod tests {
         }
     }
 
+    struct Blocking {
+        name: &'static str,
+        concurrent: Arc<std::sync::atomic::AtomicUsize>,
+        peak: Arc<std::sync::atomic::AtomicUsize>,
+        release: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    }
+
+    impl ServiceIdentityProvider for Blocking {
+        fn name(&self) -> &str {
+            self.name
+        }
+
+        fn list_registrations(&self) -> BoxFuture<'_, Result<Vec<ServiceRegistration>>> {
+            use std::sync::atomic::Ordering;
+            let concurrent = Arc::clone(&self.concurrent);
+            let peak = Arc::clone(&self.peak);
+            let release = Arc::clone(&self.release);
+            Box::pin(async move {
+                tokio::task::spawn_blocking(move || {
+                    let now = concurrent.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak.fetch_max(now, Ordering::SeqCst);
+                    let (released, wake) = &*release;
+                    let guard = released.lock().unwrap_or_else(PoisonError::into_inner);
+                    drop(
+                        wake.wait_while(guard, |released| !*released)
+                            .unwrap_or_else(PoisonError::into_inner),
+                    );
+                    concurrent.fetch_sub(1, Ordering::SeqCst);
+                })
+                .await?;
+                Ok(Vec::new())
+            })
+        }
+    }
+
     fn registration(provider: &str, port: u16) -> ServiceRegistration {
         ServiceRegistration {
             role: provider.to_owned(),
@@ -343,15 +449,14 @@ mod tests {
         );
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_timed_out_provider_keeps_its_last_known_registrations() {
-        register_backend(Arc::new(Fixed {
-            name: "flaky",
-            port: 443,
-        }));
-        assert_eq!(ports(&collect_registrations_live().await), vec![443]);
-        register_backend(Arc::new(Hanging("flaky")));
-        let snapshot = collect_registrations_live().await;
+    #[test]
+    fn a_timed_out_provider_keeps_its_last_known_registrations() {
+        let listed = remember(vec![(
+            "flaky".to_owned(),
+            Answer::Listed(vec![registration("flaky", 443)]),
+        )]);
+        assert_eq!(ports(&listed), vec![443]);
+        let snapshot = remember(vec![("flaky".to_owned(), Answer::TimedOut)]);
         assert_eq!(ports(&snapshot), vec![443]);
         assert_eq!(
             snapshot.lagging,
@@ -363,20 +468,82 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn the_cached_read_serves_a_partial_result_once_filled() {
+    async fn the_first_cached_read_waits_for_the_partial_result() {
         register_backend(Arc::new(Fixed {
             name: "ready",
             port: 22,
         }));
         register_backend(Arc::new(Hanging("stuck")));
-        let snapshot = loop {
-            if let Some(snapshot) = collect_registrations().await {
-                break snapshot;
-            }
-            tokio::time::sleep(PROVIDER_DEADLINE).await;
-        };
+        let snapshot = collect_registrations().await.expect("first read fills");
         assert_eq!(ports(&snapshot), vec![22]);
         assert_eq!(snapshot.lagging.len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stuck_provider_holds_at_most_one_call_in_flight() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let concurrent = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let release = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        register_backend(Arc::new(Blocking {
+            name: "blocking",
+            concurrent: Arc::clone(&concurrent),
+            peak: Arc::clone(&peak),
+            release: Arc::clone(&release),
+        }));
+        for _ in 0..4 {
+            let snapshot = collect_within(std::time::Duration::from_millis(50)).await;
+            assert_eq!(
+                snapshot.lagging,
+                vec![LaggingProvider {
+                    provider: "blocking".to_owned(),
+                    lag: ProviderLag::Warming,
+                }]
+            );
+            assert!(concurrent.load(Ordering::SeqCst) <= 1);
+        }
+        assert_eq!(peak.load(Ordering::SeqCst), 1);
+        *release.0.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        release.1.notify_all();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn re_registering_a_provider_forgets_its_previous_answers() {
+        register_backend(Arc::new(Fixed {
+            name: "renamed",
+            port: 8080,
+        }));
+        assert_eq!(ports(&collect_registrations_live().await), vec![8080]);
+        register_backend(Arc::new(Hanging("renamed")));
+        let snapshot = collect_registrations_live().await;
+        assert_eq!(ports(&snapshot), Vec::<u16>::new());
+        assert_eq!(
+            snapshot.lagging,
+            vec![LaggingProvider {
+                provider: "renamed".to_owned(),
+                lag: ProviderLag::Warming,
+            }]
+        );
+    }
+
+    #[test]
+    fn a_failed_provider_with_nothing_known_reports_warming_and_logs_the_error() {
+        let sink = utils::shared_buffer::SharedBuffer::default();
+        let writer = sink.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        let snapshot = tracing::subscriber::with_default(subscriber, || {
+            tracing::callsite::rebuild_interest_cache();
+            remember(vec![(
+                "broken".to_owned(),
+                Answer::Failed(anyhow::anyhow!("connection refused")),
+            )])
+        });
+        assert_eq!(snapshot.lagging[0].lag, ProviderLag::Warming);
+        let log = sink.contents();
+        assert!(log.contains("connection refused"), "{log}");
     }
 
     #[test]
