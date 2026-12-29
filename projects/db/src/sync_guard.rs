@@ -81,7 +81,6 @@ pub struct SyncGuard {
     backoff: BackoffMap<SyncKey>,
     catch_ups: HashMap<String, Instant>,
     at_cap: HashMap<SyncKey, u32>,
-    raised: HashSet<SyncKey>,
 }
 
 impl Default for SyncGuard {
@@ -97,7 +96,6 @@ impl SyncGuard {
             backoff: BackoffMap::jittered(Backoff::new(RETRY_FIRST, RETRY_CAP)),
             catch_ups: HashMap::new(),
             at_cap: HashMap::new(),
-            raised: HashSet::new(),
         }
     }
 
@@ -118,15 +116,14 @@ impl SyncGuard {
         true
     }
 
-    pub fn succeeded(&mut self, stream: Stream, peer: &str) -> bool {
+    pub fn succeeded(&mut self, stream: Stream, peer: &str) {
         let key = (stream, peer.to_owned());
         self.backoff.forget(&key);
         self.at_cap.remove(&key);
-        self.raised.remove(&key)
     }
 
-    pub fn mark_raised(&mut self, stream: Stream, peer: &str) {
-        self.raised.insert((stream, peer.to_owned()));
+    pub fn retain_peers<S: std::hash::BuildHasher>(&mut self, roster: &HashSet<String, S>) {
+        self.at_cap.retain(|(_, peer), _| roster.contains(peer));
     }
 
     pub fn failed(
@@ -176,9 +173,12 @@ pub fn admit_catch_up(peer: &str) -> bool {
 }
 
 pub fn succeeded(stream: Stream, peer: &str) {
-    if with_guard(|g| g.succeeded(stream, peer)) {
-        resolve_finding(stream, peer);
-    }
+    with_guard(|g| g.succeeded(stream, peer));
+    resolve_finding(stream, peer);
+}
+
+pub fn retain_peers<S: std::hash::BuildHasher>(roster: &HashSet<String, S>) {
+    with_guard(|g| g.retain_peers(roster));
 }
 
 pub fn failed(stream: Stream, peer: &str, error: &str) -> SyncFailureVerdict {
@@ -225,7 +225,6 @@ pub fn failed(stream: Stream, peer: &str, error: &str) -> SyncFailureVerdict {
     }
     if verdict.escalates() {
         raise_finding(stream, peer, error);
-        with_guard(|g| g.mark_raised(stream, peer));
     }
     verdict
 }
@@ -280,9 +279,7 @@ fn raise_finding(stream: Stream, peer: &str, error: &str) {
 }
 
 fn resolve_open_finding(conn: &rusqlite::Connection, dedup_key: &str) -> anyhow::Result<()> {
-    for item in crate::action_items::list(conn, Some(contract::ActionState::Pending))?
-        .into_iter()
-        .filter(|item| item.dedup_key == dedup_key)
+    if let Some(item) = crate::action_items::find(conn, dedup_key, contract::ActionState::Pending)?
     {
         crate::action_items::transition(
             conn,
@@ -369,9 +366,7 @@ mod tests {
         assert!(!verdicts[first_capped].escalates());
         assert!(verdicts[first_capped + 2].escalates());
         assert_eq!(verdicts.iter().filter(|v| v.escalates()).count(), 1);
-        assert!(!g.succeeded(Stream::Roster, PEER));
-        g.mark_raised(Stream::Roster, PEER);
-        assert!(g.succeeded(Stream::Roster, PEER));
+        g.succeeded(Stream::Roster, PEER);
         assert_eq!(g.failed(Stream::Roster, PEER, "timed out", now).at_cap, 0);
     }
 
@@ -386,10 +381,21 @@ mod tests {
     }
 
     #[test]
-    fn succeeding_completes_the_open_finding() {
+    fn a_departed_peer_loses_its_capped_count() {
+        let mut g = SyncGuard::new();
+        let now = Instant::now();
+        for _ in 0..12 {
+            g.failed(Stream::Roster, PEER, "timed out", now);
+        }
+        g.retain_peers(&HashSet::new());
+        assert!(g.at_cap.is_empty());
+    }
+
+    #[test]
+    fn succeeding_completes_a_finding_raised_before_a_restart() {
         let conn = crate::testing::test_conn().unwrap();
-        let key = finding_key(Stream::CatchUp, PEER);
-        let steps = finding_steps(Stream::CatchUp, PEER, "no such column");
+        let key = finding_key(Stream::Roster, PEER);
+        let steps = finding_steps(Stream::Roster, PEER, "timed out");
         let item = crate::action_items::raise(
             &conn,
             crate::action_items::Raise {
@@ -402,6 +408,8 @@ mod tests {
             },
         )
         .unwrap();
+        let mut restarted = SyncGuard::new();
+        restarted.succeeded(Stream::Roster, PEER);
         resolve_open_finding(&conn, &key).unwrap();
         let after = crate::action_items::get(&conn, &item.id).unwrap().unwrap();
         assert_eq!(after.state, contract::ActionState::Completed);

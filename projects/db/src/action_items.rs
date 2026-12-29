@@ -89,6 +89,16 @@ pub fn get(conn: &Connection, id: &str) -> Result<Option<ActionItem>> {
         .optional()?)
 }
 
+pub fn find(conn: &Connection, dedup_key: &str, state: ActionState) -> Result<Option<ActionItem>> {
+    Ok(conn
+        .query_row(
+            &format!("SELECT {COLUMNS} FROM action_items WHERE dedup_key = ?1 AND state = ?2"),
+            params![dedup_key, state.as_str()],
+            from_row,
+        )
+        .optional()?)
+}
+
 pub fn list(conn: &Connection, state: Option<ActionState>) -> Result<Vec<ActionItem>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {COLUMNS} FROM action_items WHERE ?1 IS NULL OR state = ?1 ORDER BY updated_at DESC"

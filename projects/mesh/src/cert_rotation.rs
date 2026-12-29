@@ -1110,7 +1110,9 @@ mod tests {
         with_home_db(dir.path(), async {
             system::host_identity::init(dir.path()).unwrap();
             pki::init_mesh_ca(&pki_dir(), TEST_CN).unwrap();
-            let stall = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let stall = (20_000..pdb::EPHEMERAL_PORT_FLOOR)
+                .find_map(|p| std::net::TcpListener::bind(("127.0.0.1", p)).ok())
+                .unwrap();
             let port = stall.local_addr().unwrap().port();
             let conn = db::open_default().unwrap();
             pdb::upsert_peer(
