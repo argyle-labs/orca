@@ -1754,7 +1754,6 @@ mod tests {
                     [],
                 )
                 .unwrap();
-                drop(conn);
             }
 
             cmd_mesh_leave(LeaveWipe::Membership).await.unwrap();
@@ -1785,7 +1784,6 @@ mod tests {
                     [],
                 )
                 .unwrap();
-                drop(conn);
             }
 
             cmd_mesh_leave(LeaveWipe::All).await.unwrap();
@@ -1850,7 +1848,6 @@ mod tests {
                     },
                 )
                 .unwrap();
-                drop(conn);
             }
             let err = cmd_mesh_accept(code).await.unwrap_err();
             assert!(
@@ -1912,7 +1909,6 @@ mod tests {
                     [],
                 )
                 .unwrap();
-                drop(conn);
             }
 
             cmd_mesh_leave(LeaveWipe::Secrets).await.unwrap();

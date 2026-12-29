@@ -520,7 +520,7 @@ async fn action_complete(
     };
     let result = run_completion(&item, &values, ctx).await;
     let conn = db::open_default()?;
-    let completed = match result {
+    match result {
         Ok(retried) => {
             let outcome = match &retried {
                 Some(_) => "done; call retried",
@@ -550,9 +550,7 @@ async fn action_complete(
             ))
             .into())
         }
-    };
-    drop(conn);
-    completed
+    }
 }
 
 fn release(conn: &db::Conn, id: &str, outcome: &str) {

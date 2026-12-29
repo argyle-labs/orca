@@ -269,7 +269,7 @@ fn recover_with_pending_key(
         return Err(rejected);
     };
     let conn = connect_with_key(path, &pending_hex).map_err(|_| rejected)?;
-    promote_pending_key(key_path)?;
+    promote_pending_key(key_path, &pending_hex)?;
     tracing::info!(
         "promoted the pending db key to {} after an interrupted rekey",
         key_path.display()
@@ -975,14 +975,19 @@ pub(crate) fn stage_pending_key(key_path: &Path, hex: &str) -> Result<()> {
     sync_parent_dir(&pending)
 }
 
-pub(crate) fn promote_pending_key(key_path: &Path) -> Result<()> {
-    match std::fs::rename(pending_key_path(key_path), key_path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            return Err(e).context("failed to promote the pending .db_key");
-        }
-        _ => {}
+pub(crate) fn promote_pending_key(key_path: &Path, verified_hex: &str) -> Result<()> {
+    let staged = key_path.with_file_name(format!("{DB_KEY_FILE}.{}.tmp", utils::id::new()));
+    write_private(&staged, verified_hex)?;
+    std::fs::rename(&staged, key_path).context("failed to promote the pending .db_key")?;
+    sync_parent_dir(key_path)?;
+    let pending = pending_key_path(key_path);
+    if read_key_file(&pending).ok().flatten().as_deref() == Some(verified_hex)
+        && let Err(e) = std::fs::remove_file(&pending)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(e).context("failed to remove the promoted pending .db_key");
     }
-    sync_parent_dir(key_path)
+    Ok(())
 }
 
 pub(crate) fn read_key_file(key_path: &Path) -> Result<Option<String>> {
@@ -1833,6 +1838,28 @@ mod registry_tests {
                 .collect()
         });
         assert_eq!(winners, [read_key_file(&path).unwrap().unwrap()]);
+        assert!(staged_keys(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn promotion_installs_the_verified_key_even_if_a_different_one_is_staged() {
+        let dir = tempfile::tempdir().unwrap();
+        let key_path = dir.path().join(DB_KEY_FILE);
+        let verified = "a".repeat(64);
+        let interloper = "b".repeat(64);
+        stage_pending_key(&key_path, &verified).unwrap();
+        stage_pending_key(&key_path, &interloper).unwrap();
+        promote_pending_key(&key_path, &verified).unwrap();
+        assert_eq!(
+            read_key_file(&key_path).unwrap().as_deref(),
+            Some(verified.as_str())
+        );
+        assert_eq!(
+            read_key_file(&pending_key_path(&key_path))
+                .unwrap()
+                .as_deref(),
+            Some(interloper.as_str())
+        );
         assert!(staged_keys(dir.path()).is_empty());
     }
 

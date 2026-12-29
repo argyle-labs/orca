@@ -84,6 +84,7 @@ pub fn snapshot_live(dest: &Path) -> Result<()> {
 
 pub fn restore_live(from: &Path) -> Result<()> {
     let target = live_target()?;
+    let _restore_lock = lock_restore(target.path())?;
     let staged = with_suffix(target.path(), &format!(".restore-{}", utils::id::new()));
     std::fs::copy(from, &staged)
         .with_context(|| format!("stage restore {} -> {}", from.display(), staged.display()))?;
@@ -111,6 +112,19 @@ pub fn restore_live(from: &Path) -> Result<()> {
     Ok(())
 }
 
+fn lock_restore(live: &Path) -> Result<std::fs::File> {
+    let lock_path = with_suffix(live, ".restore.lock");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+        .with_context(|| format!("open {}", lock_path.display()))?;
+    lock.lock()
+        .with_context(|| format!("lock {}", lock_path.display()))?;
+    Ok(lock)
+}
+
 fn restore_from_staged(target: &DbTarget, staged: &Path, payload_key: &Path) -> Result<()> {
     match target {
         DbTarget::Encrypted(live) => restore_encrypted(live, staged, payload_key),
@@ -133,7 +147,7 @@ fn restore_encrypted(live: &Path, staged: &Path, payload_key: &Path) -> Result<(
     if crate::read_key_file(&live_key)?.as_deref() != Some(restored_key.as_str()) {
         crate::stage_pending_key(&live_key, &restored_key)?;
         rekey(&dest, &restored_key)?;
-        crate::promote_pending_key(&live_key)?;
+        crate::promote_pending_key(&live_key, &restored_key)?;
     }
     copy_pages(&source, &mut dest, BACKUP_BUSY_DEADLINE)
 }

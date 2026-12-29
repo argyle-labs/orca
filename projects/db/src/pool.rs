@@ -207,7 +207,7 @@ pub(crate) fn evict(target: &DbTarget) {
 }
 
 fn claim_idle(slots: &mut Vec<PoolSlot>, target: &DbTarget) -> Option<PooledConnection> {
-    slots.retain(|slot| slot.conn.is_locked() || slot.file_is_current());
+    slots.retain(|slot| slot.target != *target || slot.conn.is_locked() || slot.file_is_current());
     slots
         .iter()
         .filter(|slot| slot.target == *target)
@@ -231,11 +231,14 @@ pub(crate) fn checkout(target: &DbTarget) -> Result<PooledConnection> {
     let claimed = claim_idle(&mut lock_slots(), target);
     if let Some(conn) = claimed {
         let wait = waited.elapsed();
-        if crate::passes_key_check(&conn).is_ok() {
-            utils::latency::record(utils::latency::Probe::DbLockWait, wait);
-            return Ok(conn);
+        match crate::passes_key_check(&conn).map_err(anyhow::Error::from) {
+            Ok(()) => {
+                utils::latency::record(utils::latency::Probe::DbLockWait, wait);
+                return Ok(conn);
+            }
+            Err(e) if crate::is_not_a_database(&e) => discard(conn),
+            Err(e) => return Err(e),
         }
-        discard(conn);
     }
     connect_slot(target)
 }
