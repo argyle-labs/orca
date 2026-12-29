@@ -35,12 +35,12 @@ pub(crate) struct InstalledPlugin {
     repo_url: Option<String>,
 }
 
-pub(crate) trait ReleaseSource: Sync {
+pub(crate) trait PluginReleaseCheck: Sync {
     fn installed(&self) -> impl Future<Output = Vec<InstalledPlugin>> + Send;
     fn check(&self, name: &str) -> impl Future<Output = anyhow::Result<PluginUpdateOutput>> + Send;
 }
 
-struct ToolReleaseSource(ToolCtx);
+struct ToolPluginReleaseCheck(ToolCtx);
 
 #[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct PluginDryRun<'a> {
@@ -56,7 +56,7 @@ const fn update_check(name: &str) -> PluginDryRun<'_> {
     }
 }
 
-impl ReleaseSource for ToolReleaseSource {
+impl PluginReleaseCheck for ToolPluginReleaseCheck {
     async fn installed(&self) -> Vec<InstalledPlugin> {
         match crate::overviews::plugin_rows(&self.0).await {
             Ok(rows) => rows
@@ -98,7 +98,7 @@ fn pending(plugin: InstalledPlugin, checked: PluginUpdateOutput) -> Option<Plugi
     })
 }
 
-async fn check_all<S: ReleaseSource>(source: &S) -> Vec<PluginUpdate> {
+async fn check_all<S: PluginReleaseCheck>(source: &S) -> Vec<PluginUpdate> {
     let plugins = source.installed().await;
     let mut updates: Vec<PluginUpdate> =
         futures::stream::iter(plugins.into_iter().take(MAX_CHECKED_PLUGINS))
@@ -124,7 +124,7 @@ async fn check_all<S: ReleaseSource>(source: &S) -> Vec<PluginUpdate> {
     updates
 }
 
-async fn refresh<S: ReleaseSource>(source: &S) {
+async fn refresh<S: PluginReleaseCheck>(source: &S) {
     store(check_all(source).await);
 }
 
@@ -133,7 +133,7 @@ pub fn spawn_checker(make_ctx: QuickCtxFactory) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
             match make_ctx() {
-                Ok(ctx) => refresh(&ToolReleaseSource(ctx)).await,
+                Ok(ctx) => refresh(&ToolPluginReleaseCheck(ctx)).await,
                 Err(e) => tracing::warn!("plugin update check failed: {e:#}"),
             }
             tokio::select! {
@@ -158,7 +158,7 @@ mod tests {
         peak: AtomicUsize,
     }
 
-    impl ReleaseSource for CountingSource {
+    impl PluginReleaseCheck for CountingSource {
         fn installed(&self) -> impl Future<Output = Vec<InstalledPlugin>> + Send {
             std::future::ready(
                 self.plugins
