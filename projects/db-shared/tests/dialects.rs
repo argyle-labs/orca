@@ -1,7 +1,16 @@
+use std::time::Duration;
+
 use db_shared::{
     Datum, MysqlStore, PoolPolicy, PostgresStore, SqliteStore, Store, migrate,
     provision_member_role,
 };
+
+fn schema_ddl_policy() -> PoolPolicy {
+    PoolPolicy {
+        statement_timeout: Duration::from_secs(30),
+        ..PoolPolicy::default()
+    }
+}
 
 const SYSTEM_ID: &str = "0193f1a2-7b3c-7d4e-8f90-a1b2c3d4e5f6";
 
@@ -52,8 +61,8 @@ async fn postgres_runs_every_migration() {
         return;
     };
     let config = url.parse::<tokio_postgres::Config>().ok();
-    let store = config
-        .and_then(|c| PostgresStore::new(c, tokio_postgres::NoTls, PoolPolicy::default()).ok());
+    let store =
+        config.and_then(|c| PostgresStore::new(c, tokio_postgres::NoTls, schema_ddl_policy()).ok());
     assert!(store.is_some());
     if let Some(store) = store {
         exercise(&store).await;
@@ -66,7 +75,7 @@ async fn mysql_runs_every_migration() {
         return;
     };
     let opts = mysql_async::Opts::from_url(url).ok();
-    let store = opts.and_then(|o| MysqlStore::new(o, PoolPolicy::default()).ok());
+    let store = opts.and_then(|o| MysqlStore::new(o, schema_ddl_policy()).ok());
     assert!(store.is_some());
     if let Some(store) = store {
         exercise(&store).await;
