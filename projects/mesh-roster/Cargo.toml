@@ -12,6 +12,7 @@ path = "src/lib.rs"
 [dependencies]
 db = { workspace = true, default-features = true }
 derive = { workspace = true }
+schemars = { workspace = true }
 serde = { workspace = true }
 utils = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
@@ -21,6 +22,9 @@ anyhow = { workspace = true }
 db = { workspace = true, features = ["test-util"] }
 tempfile = { workspace = true }
 utils = { workspace = true, features = ["test-scope"] }
+
+[package.metadata.cargo-machete]
+ignored = ["schemars", "serde"]
 
 [lints]
 workspace = true

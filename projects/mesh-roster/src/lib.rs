@@ -35,8 +35,7 @@ impl From<&MeshPeerAddress> for Route {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive::orca_struct(copy, eq, rename_all = "lowercase")]
 pub enum PeerStatus {
     Active,
     Departed,
