@@ -5,7 +5,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use anyhow::Result;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Stamp {
+struct MetadataStamp {
     modified: std::time::SystemTime,
     len: u64,
     inode: u64,
@@ -13,11 +13,11 @@ struct Stamp {
     ctime_nsec: i64,
 }
 
-type FileStamp = Option<Stamp>;
+type FileStamp = Option<MetadataStamp>;
 
 fn file_stamp(path: &Path) -> FileStamp {
     let meta = std::fs::metadata(path).ok()?;
-    Some(Stamp {
+    Some(MetadataStamp {
         modified: meta.modified().ok()?,
         len: meta.len(),
         inode: meta.ino(),
