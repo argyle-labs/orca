@@ -1,6 +1,42 @@
 use anyhow::Result;
 use rusqlite::Connection;
 
+static MIGRATIONS: include_dir::Dir<'_> =
+    include_dir::include_dir!("$CARGO_MANIFEST_DIR/migrations");
+
+inventory::submit! {
+    db::MigrationSet { owner: "files", dir: &MIGRATIONS }
+}
+
+const ROOTS_TABLE: &str = "doc_roots";
+
+const ROOTS_SQL: &str = "CREATE TABLE IF NOT EXISTS doc_roots (
+    name        TEXT PRIMARY KEY,
+    path        TEXT NOT NULL,
+    description TEXT,
+    enabled     INTEGER NOT NULL DEFAULT 1,
+    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+)";
+
+inventory::submit! {
+    macro_runtime::SchemaFragment { name: ROOTS_TABLE, sql: ROOTS_SQL }
+}
+
+const IGNORE_PATTERNS_TABLE: &str = "doc_ignore_patterns";
+
+const IGNORE_PATTERNS_SQL: &str = "CREATE TABLE IF NOT EXISTS doc_ignore_patterns (
+    pattern    TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+INSERT OR IGNORE INTO doc_ignore_patterns (pattern) VALUES
+    ('.git'), ('node_modules'), ('target'), ('.next'), ('dist'),
+    ('build'), ('vendor'), ('.trash'), ('logs'), ('memory'),
+    ('plugins'), ('.turbo'), ('coverage'), ('out'), ('.cache')";
+
+inventory::submit! {
+    macro_runtime::SchemaFragment { name: IGNORE_PATTERNS_TABLE, sql: IGNORE_PATTERNS_SQL }
+}
+
 #[derive(Debug, Clone)]
 pub struct RootRow {
     pub name: String,

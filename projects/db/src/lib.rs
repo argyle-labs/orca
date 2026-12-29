@@ -505,6 +505,7 @@ pub enum MigrateDirection {
 
 #[derive(Debug, Clone)]
 struct Migration {
+    owner: &'static str,
     version: i64,
     slug: String,
     up: String,
@@ -526,10 +527,10 @@ inventory::submit! {
     MigrationSet { owner: "db", dir: &DB_MIGRATIONS }
 }
 
-fn migrations_in(dir: &include_dir::Dir<'_>) -> Vec<Migration> {
+fn migrations_in(set: &MigrationSet) -> Vec<Migration> {
     use std::collections::HashMap;
     let mut groups: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
-    for f in dir.files() {
+    for f in set.dir.files() {
         let name = f.path().file_name().and_then(|s| s.to_str()).unwrap_or("");
         let (stem, kind) = if let Some(s) = name.strip_suffix(".up.sql") {
             (s.to_owned(), "up")
@@ -553,6 +554,7 @@ fn migrations_in(dir: &include_dir::Dir<'_>) -> Vec<Migration> {
             let (ts, slug) = stem.split_once("__")?;
             let version: i64 = ts.parse().ok()?;
             Some(Migration {
+                owner: set.owner,
                 version,
                 slug: slug.to_owned(),
                 up: up?,
@@ -566,19 +568,19 @@ fn merge_migration_sets<'a>(
     sets: impl IntoIterator<Item = &'a MigrationSet>,
 ) -> std::result::Result<Vec<Migration>, String> {
     use std::collections::BTreeMap;
-    let mut by_version: BTreeMap<i64, (&'static str, Migration)> = BTreeMap::new();
+    let mut by_version: BTreeMap<i64, Migration> = BTreeMap::new();
     for set in sets {
-        for m in migrations_in(set.dir) {
-            if let Some((owner, existing)) = by_version.get(&m.version) {
+        for m in migrations_in(set) {
+            if let Some(existing) = by_version.get(&m.version) {
                 return Err(format!(
                     "migration version {} is declared twice: `{}` ({}) and `{}` ({}); every version must be unique across migration sets",
-                    m.version, owner, existing.slug, set.owner, m.slug
+                    m.version, existing.owner, existing.slug, m.owner, m.slug
                 ));
             }
-            by_version.insert(m.version, (set.owner, m));
+            by_version.insert(m.version, m);
         }
     }
-    Ok(by_version.into_values().map(|(_, m)| m).collect())
+    Ok(by_version.into_values().collect())
 }
 
 fn discover_migrations() -> Result<&'static [Migration]> {
@@ -1220,11 +1222,28 @@ pub mod testing {
         super::open_encrypted(path)
     }
 
+    pub fn restore_dump(dump: &str) -> Result<Connection> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch(dump)?;
+        Ok(conn)
+    }
+
+    pub fn bring_schema_current(conn: &Connection) -> Result<()> {
+        apply_tuning_pragmas(conn)?;
+        apply_schema(conn)?;
+        run_pending_migrations(conn)
+    }
+
+    pub fn migration_history(conn: &Connection) -> Result<Vec<(i64, String, i64)>> {
+        let mut stmt = conn
+            .prepare("SELECT version, slug, applied_at FROM schema_migrations ORDER BY version")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn test_conn() -> Result<Connection> {
         let conn = Connection::open_in_memory()?;
-        apply_tuning_pragmas(&conn)?;
-        apply_schema(&conn)?;
-        run_pending_migrations(&conn)?;
+        bring_schema_current(&conn)?;
         #[cfg(test)]
         create_replica_fixture_table(&conn);
         Ok(conn)
@@ -1345,7 +1364,7 @@ pub(crate) struct ReplicaFixture {
 #[cfg(test)]
 mod registry_tests {
     use super::*;
-    use crate::testing::test_conn;
+    use crate::testing::{migration_history, test_conn};
 
     #[test]
     fn without_the_opt_in_a_db_outside_the_temp_dir_is_refused() {
@@ -2088,17 +2107,9 @@ mod registry_tests {
     #[test]
     fn already_migrated_db_reapplies_nothing() {
         let conn = test_conn().unwrap();
-        let history = |c: &Connection| -> Vec<(i64, String, i64)> {
-            c.prepare("SELECT version, slug, applied_at FROM schema_migrations ORDER BY version")
-                .unwrap()
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-                .unwrap()
-                .collect::<rusqlite::Result<_>>()
-                .unwrap()
-        };
-        let before = history(&conn);
+        let before = migration_history(&conn).unwrap();
         migrate(&conn, MigrateDirection::Up, usize::MAX).unwrap();
-        assert_eq!(history(&conn), before);
+        assert_eq!(migration_history(&conn).unwrap(), before);
     }
 
     #[test]

@@ -4127,6 +4127,8 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "clap",
+ "include_dir",
+ "inventory",
  "notify",
  "orca-contract",
  "orca-db",

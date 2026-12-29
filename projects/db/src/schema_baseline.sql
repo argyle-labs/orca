@@ -206,24 +206,6 @@
         CREATE UNIQUE INDEX IF NOT EXISTS models_one_default
             ON models(is_default) WHERE is_default = 1;
 
-        CREATE TABLE IF NOT EXISTS doc_roots (
-            name        TEXT PRIMARY KEY,
-            path        TEXT NOT NULL,
-            description TEXT,
-            enabled     INTEGER NOT NULL DEFAULT 1,
-            created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-        );
-        -- doc_roots ships empty. Users register their own via `fs.roots.create`.
-
-        CREATE TABLE IF NOT EXISTS doc_ignore_patterns (
-            pattern    TEXT PRIMARY KEY,
-            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-        );
-        INSERT OR IGNORE INTO doc_ignore_patterns (pattern) VALUES
-            ('.git'), ('node_modules'), ('target'), ('.next'), ('dist'),
-            ('build'), ('vendor'), ('.trash'), ('logs'), ('memory'),
-            ('plugins'), ('.turbo'), ('coverage'), ('out'), ('.cache');
-
         CREATE TABLE IF NOT EXISTS settings (
             key        TEXT PRIMARY KEY,
             value      TEXT NOT NULL,
