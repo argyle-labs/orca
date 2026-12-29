@@ -475,7 +475,7 @@ pub enum FleetOption {
     )]
     DaemonsOnly,
     #[orca(
-        description = "Let an apply reach a peer that predates digest pinning, whose args shape cannot carry the verified digests. Without it such a leg is refused; when allowed its row reports `legacy_unpinned`."
+        description = "Let a `system.update` fleet roll apply to a peer that predates digest pinning, whose args shape cannot carry the verified digests. Without it such a leg is refused; when allowed its row reports `legacy_unpinned`. Rollout ignores it and always refuses such a leg."
     )]
     AllowUnpinnedLegacy,
 }

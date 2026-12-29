@@ -212,7 +212,8 @@ fn legacy_step<A: EncodedLeg>(
     route: LegRoute,
     apply: bool,
 ) -> Step<Leg<A>> {
-    let unpinned = !encoding.carries_digest_fields() && !args.pinned_digests().is_empty();
+    let pinless = args.pinned_digests().is_empty();
+    let unpinned = !encoding.carries_digest_fields() && !pinless;
     let leg = if apply && unpinned && route.legacy_pins == LegacyPins::Require {
         Err(anyhow::anyhow!(
             "peer {} predates digest pinning; rerun with --fleet-option allow-unpinned-legacy",
@@ -222,7 +223,9 @@ fn legacy_step<A: EncodedLeg>(
         Ok(Leg::Wire(args.encode(encoding, apply)))
     };
     Step {
-        via: Some(if unpinned {
+        via: Some(if pinless {
+            HealedVia::LegacyNoPin
+        } else if unpinned {
             HealedVia::LegacyUnpinned
         } else {
             HealedVia::LegacyPinned
@@ -607,6 +610,18 @@ mod tests {
         );
         assert_eq!(pinned.via, Some(HealedVia::LegacyPinned));
         assert!(pinned.leg.is_ok());
+        let restore = crate::target_roll::plugin_apply_args("caddy", "0.0.6", &[]);
+        for encoding in [LegEncoding::ExecuteSwitch, LegEncoding::Minimal] {
+            let nopin = legacy_step(
+                &peer("old"),
+                &restore,
+                encoding,
+                route(LegacyPins::Require),
+                true,
+            );
+            assert_eq!(nopin.via, Some(HealedVia::LegacyNoPin));
+            assert!(nopin.leg.is_ok());
+        }
     }
 
     struct MinimalPeer(std::sync::Mutex<Vec<Vec<String>>>);

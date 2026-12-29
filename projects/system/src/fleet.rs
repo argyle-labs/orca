@@ -36,6 +36,10 @@ pub enum HealedVia {
         description = "The leg was sent in an older args shape that cannot carry its digest pins; the operator allowed it with `--allow-unpinned-legacy`, or it was a preview."
     )]
     LegacyUnpinned,
+    #[orca(
+        description = "The leg was sent in the args shape the peer's older version accepts and carried no digest pins to keep, such as a restore."
+    )]
+    LegacyNoPin,
 }
 
 #[derive::orca_struct(default)]

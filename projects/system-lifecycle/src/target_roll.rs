@@ -40,6 +40,7 @@ pub trait TargetOps: Send + Sync {
     async fn current(&self) -> Result<Option<String>, String>;
     async fn apply(&self, version: &str, digests: &[AssetDigest]) -> Result<(), String>;
     async fn confirm(&self, version: &str, timing: GateTiming) -> Result<(), String>;
+    async fn reprobe(&self);
 }
 
 fn norm(v: &str) -> &str {
@@ -85,6 +86,7 @@ pub async fn restore(ops: &dyn TargetOps, from: Option<&str>, failure: String) -
     if ops.is_local() {
         return RollResult::Failed(format!("{failure}; the controller still runs {from}"));
     }
+    ops.reprobe().await;
     let restored = match ops.apply(from, &[]).await {
         Ok(()) => ops.confirm(from, GateTiming::APPLY).await,
         Err(e) => Err(e),
@@ -127,7 +129,7 @@ pub struct MeshTarget<'a> {
     target: &'a Target,
     artifact: &'a RollArtifact,
     ctx: &'a contract::ToolCtx,
-    route: tokio::sync::OnceCell<LegRoute>,
+    route: tokio::sync::Mutex<Option<LegRoute>>,
 }
 
 impl<'a> MeshTarget<'a> {
@@ -137,7 +139,7 @@ impl<'a> MeshTarget<'a> {
             target,
             artifact,
             ctx,
-            route: tokio::sync::OnceCell::new(),
+            route: tokio::sync::Mutex::new(None),
         }
     }
 
@@ -148,12 +150,14 @@ impl<'a> MeshTarget<'a> {
     }
 
     async fn route(&self) -> LegRoute {
-        *self
-            .route
-            .get_or_init(|| {
-                LegRoute::probe(self.target, system::fleet::LegacyPins::Require, self.ctx)
-            })
-            .await
+        let mut slot = self.route.lock().await;
+        if let Some(route) = *slot {
+            return route;
+        }
+        let route =
+            LegRoute::probe(self.target, system::fleet::LegacyPins::Require, self.ctx).await;
+        *slot = Some(route);
+        route
     }
 
     pub async fn daemon_version(&self) -> Result<String, String> {
@@ -285,6 +289,10 @@ impl TargetOps for MeshTarget<'_> {
             RollArtifact::Plugin(name) => self.plugin_loaded(name, version, timing).await,
         }
     }
+
+    async fn reprobe(&self) {
+        *self.route.lock().await = None;
+    }
 }
 
 #[cfg(test)]
@@ -293,6 +301,7 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
+    use crate::leg_encoding::LegEncoding;
 
     const PROBES_PER_GATE: u32 = 4;
 
@@ -302,6 +311,9 @@ mod tests {
         apply_fails_for: Vec<String>,
         probes: Mutex<VecDeque<Result<String, String>>>,
         applied: Mutex<Vec<(String, usize)>>,
+        peer: Mutex<String>,
+        route: Mutex<Option<LegEncoding>>,
+        encodings: Mutex<Vec<LegEncoding>>,
     }
 
     impl Scripted {
@@ -317,6 +329,9 @@ mod tests {
                         .collect(),
                 ),
                 applied: Mutex::new(Vec::new()),
+                peer: Mutex::new(current.to_owned()),
+                route: Mutex::new(None),
+                encodings: Mutex::new(Vec::new()),
             }
         }
     }
@@ -339,6 +354,14 @@ mod tests {
             if self.apply_fails_for.iter().any(|v| v == version) {
                 return Err(format!("release {version} is gone"));
             }
+            let running = self.peer.lock().unwrap().clone();
+            let accepts = LegEncoding::for_version(&running);
+            let encoding = *self.route.lock().unwrap().get_or_insert(accepts);
+            self.encodings.lock().unwrap().push(encoding);
+            if encoding != accepts {
+                return Err(format!("{running} rejects {encoding:?} args"));
+            }
+            version.clone_into(&mut self.peer.lock().unwrap());
             Ok(())
         }
 
@@ -358,6 +381,10 @@ mod tests {
                 }
             }
             Err(format!("never stable on {version}"))
+        }
+
+        async fn reprobe(&self) {
+            *self.route.lock().unwrap() = None;
         }
     }
 
@@ -441,6 +468,20 @@ mod tests {
             panic!("a version that never holds must fail and roll back");
         };
         assert!(why.contains("restored 0.2.9"), "{why}");
+    }
+
+    #[tokio::test]
+    async fn a_restore_reprobes_a_peer_the_apply_moved_past_execute() {
+        let ops = Scripted::new("0.2.9", &[Ok("0.2.9"); 6]);
+        let d = digests();
+        let RollResult::RolledBack(why) = roll_one_target(&ops, request(&d)).await else {
+            panic!("the restore must reach the peer in the shape its new version accepts");
+        };
+        assert!(why.contains("restored 0.2.9"), "{why}");
+        assert_eq!(
+            *ops.encodings.lock().unwrap(),
+            vec![LegEncoding::ExecuteSwitch, LegEncoding::Current]
+        );
     }
 
     #[tokio::test]

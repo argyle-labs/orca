@@ -750,6 +750,8 @@ mod tests {
             Ok(())
         }
 
+        async fn reprobe(&self) {}
+
         async fn confirm(&self, version: &str, timing: GateTiming) -> Result<(), String> {
             self.fleet
                 .calls
