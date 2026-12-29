@@ -839,6 +839,24 @@ fn render_scalar(spec_url: &str, title: &str) -> axum::response::Response {
         .into_response()
 }
 
+fn load_installed_plugins() {
+    let (loaded, failed) = db::startup::shared_config().map_or_else(
+        |_| (Vec::new(), Vec::new()),
+        |cfg| {
+            let scanned = system_plugins::plugin_manager::scan_and_load(&cfg);
+            system_plugins::plugin_manager::warm_plugin_list(&cfg);
+            scanned
+        },
+    );
+    if !loaded.is_empty() || !failed.is_empty() {
+        tracing::info!(
+            loaded = ?loaded,
+            failed = ?failed,
+            "plugin install-dir scan complete"
+        );
+    }
+}
+
 async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     if let Err(e) = db::ensure_rollback_journal() {
         tracing::warn!("rollback-journal conversion failed at startup: {e:#}");
@@ -869,17 +887,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
         tracing::warn!("capability probe pass failed: {e:#}");
     }
     system_lifecycle::guest_exec_provider::register_builtin_providers();
-    let (loaded, failed) = db::startup::shared_config().map_or_else(
-        |_| (Vec::new(), Vec::new()),
-        |cfg| system_plugins::plugin_manager::scan_and_load(&cfg),
-    );
-    if !loaded.is_empty() || !failed.is_empty() {
-        tracing::info!(
-            loaded = ?loaded,
-            failed = ?failed,
-            "plugin install-dir scan complete"
-        );
-    }
+    load_installed_plugins();
     apply_persisted_web_owners();
     if let Err(e) = dispatch::validate_tool_ids() {
         tracing::error!(error = %e, "duplicate tool ids in the registry");

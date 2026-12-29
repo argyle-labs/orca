@@ -130,27 +130,52 @@ async fn catalog_resolved(ctx: &ToolCtx) -> Vec<CatalogEntry> {
 
 fn catalog_current(ctx: &ToolCtx) -> Vec<CatalogEntry> {
     let catalog = PluginCatalog::for_ctx(ctx);
-    let current = {
+    let warmed = {
         let mut guard = catalog.slot();
-        let current = match guard.as_ref() {
+        let warmed = match guard.as_ref() {
             Some((expires, cached)) if std::time::Instant::now() < *expires => {
                 return cached.clone();
             }
-            Some((_, cached)) => cached.clone(),
-            None => load_disk_catalog(&ctx.config.app_dir),
+            Some((_, cached)) => Some(cached.clone()),
+            None => None,
         };
         *guard = Some((
             std::time::Instant::now() + CATALOG_NEGATIVE_TTL,
-            current.clone(),
+            warmed.clone().unwrap_or_default(),
         ));
-        current
+        warmed
     };
     let config = Arc::clone(&ctx.config);
-    let previous = current.clone();
+    let current = warmed.clone().unwrap_or_default();
     tokio::spawn(async move {
+        let previous = match warmed {
+            Some(previous) => previous,
+            None => load_disk_catalog_off_thread(&config).await,
+        };
         discover_into(&catalog, previous, &config).await;
     });
     current
+}
+
+async fn load_disk_catalog_off_thread(config: &Config) -> Vec<CatalogEntry> {
+    let app_dir = config.app_dir.clone();
+    tokio::task::spawn_blocking(move || load_disk_catalog(&app_dir))
+        .await
+        .unwrap_or_default()
+}
+
+pub fn warm_plugin_list(config: &Config) {
+    rescan_installed(&install_dir_in(&config.app_dir));
+    let catalog = PluginCatalog::process();
+    let previous = load_disk_catalog(&config.app_dir);
+    *catalog.slot() = Some((
+        std::time::Instant::now() + CATALOG_NEGATIVE_TTL,
+        previous.clone(),
+    ));
+    let config = config.clone();
+    tokio::spawn(async move {
+        discover_into(&catalog, previous, &config).await;
+    });
 }
 
 pub async fn catalog_entry(ctx: &ToolCtx, name: &str) -> Option<CatalogEntry> {
@@ -874,7 +899,7 @@ fn plugin_detail(args: PluginDetailArgs, ctx: &ToolCtx) -> Result<PluginDetailOu
 fn current_plugin_rows(ctx: &ToolCtx) -> Vec<PluginDetailOutput> {
     let catalog = catalog_current(ctx);
     let loaded = plugin_loader::loaded_plugins();
-    let installed_on_disk = installed_software_in(&install_dir_in(&ctx.config.app_dir));
+    let installed_on_disk = installed_software_cached(&install_dir_in(&ctx.config.app_dir));
     build_plugin_list_rows(
         &catalog,
         &loaded,
@@ -966,6 +991,54 @@ fn build_plugin_list_rows(
 #[must_use]
 pub fn installed_software_on_disk(app_dir: &Path) -> Vec<String> {
     installed_software_in(&install_dir_in(app_dir))
+}
+
+const INSTALLED_RESCAN: std::time::Duration = std::time::Duration::from_secs(30);
+
+struct InstalledScan {
+    dir: PathBuf,
+    scanned_at: std::time::Instant,
+    software: Vec<String>,
+}
+
+static INSTALLED: std::sync::Mutex<Option<InstalledScan>> = std::sync::Mutex::new(None);
+static INSTALLED_RESCANNING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn installed_slot() -> std::sync::MutexGuard<'static, Option<InstalledScan>> {
+    INSTALLED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn rescan_installed(dir: &Path) -> Vec<String> {
+    let software = installed_software_in(dir);
+    *installed_slot() = Some(InstalledScan {
+        dir: dir.to_owned(),
+        scanned_at: std::time::Instant::now(),
+        software: software.clone(),
+    });
+    software
+}
+
+fn installed_software_cached(dir: &Path) -> Vec<String> {
+    let cached = installed_slot()
+        .as_ref()
+        .filter(|scan| scan.dir == dir)
+        .map(|scan| (scan.scanned_at, scan.software.clone()));
+    let Some((scanned_at, software)) = cached else {
+        return rescan_installed(dir);
+    };
+    if scanned_at.elapsed() >= INSTALLED_RESCAN
+        && !INSTALLED_RESCANNING.swap(true, std::sync::atomic::Ordering::AcqRel)
+    {
+        let dir = dir.to_owned();
+        tokio::task::spawn_blocking(move || {
+            rescan_installed(&dir);
+            INSTALLED_RESCANNING.store(false, std::sync::atomic::Ordering::Release);
+        });
+    }
+    software
 }
 
 fn installed_software_in(dir: &Path) -> Vec<String> {
@@ -1328,6 +1401,7 @@ async fn plugin_install(args: PluginInstallArgs, ctx: &ToolCtx) -> Result<Plugin
             path = %dest.display(),
             "sideloaded plugin (handshake passed, registered live)"
         );
+        rescan_installed(&dir);
 
         Ok(PluginInstallOutput {
             software: report.software,
@@ -1392,6 +1466,7 @@ pub async fn install_from_catalog(
     let origin = InstallOrigin::of(ctx);
     tracing::info!(plugin = %request.name, version = ?request.version, %origin, "plugin install requested");
     let installed = install_catalog_artifact(request, &origin, ctx).await;
+    rescan_installed(&install_dir_in(&ctx.config.app_dir));
     if let Err(e) = &installed {
         tracing::warn!(plugin = %request.name, %origin, error = %format!("{e:#}"), "plugin install failed");
     }
@@ -2179,6 +2254,7 @@ fn plugin_uninstall(args: PluginUninstallArgs, ctx: &ToolCtx) -> Result<PluginUn
         false
     };
 
+    rescan_installed(&install_dir_in(&ctx.config.app_dir));
     tracing::info!(plugin = %software, removed_from_disk, unloaded, ?revoked_grants, ?dropped_tables, "uninstalled plugin");
 
     Ok(PluginUninstallOutput {
@@ -4159,5 +4235,116 @@ mod tests {
             msg.contains("svc-daemon"),
             "install should proceed to fetch the aliased repo's release: {msg}"
         );
+    }
+
+    #[cfg(unix)]
+    fn place_plugin(home: &Path, software: &str) -> PathBuf {
+        let dir = install_dir_in(home);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(install_filename(software));
+        std::fs::write(&path, b"x").unwrap();
+        make_executable(&path).unwrap();
+        path
+    }
+
+    fn lists_plugin(ctx: &ToolCtx, software: &str) -> bool {
+        current_plugin_rows(ctx)
+            .iter()
+            .any(|row| row.name == software)
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn plugin_list_reflects_install_and_uninstall_from_its_cached_scan() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = guard_ctx(&tmp);
+        seed_catalog(&ctx, Vec::new());
+        assert!(!lists_plugin(&ctx, "ghostplugin"));
+
+        place_plugin(tmp.path(), "ghostplugin");
+        assert!(!lists_plugin(&ctx, "ghostplugin"));
+        rescan_installed(&install_dir_in(tmp.path()));
+        assert!(lists_plugin(&ctx, "ghostplugin"));
+
+        db::with_thread_db_path(&ctx.config.db_path, || {
+            plugin_uninstall(
+                PluginUninstallArgs {
+                    action: PluginDeleteAction::Uninstall,
+                    name: "ghostplugin".to_owned(),
+                },
+                &ctx,
+            )
+        })
+        .unwrap();
+        assert!(!lists_plugin(&ctx, "ghostplugin"));
+    }
+
+    #[tokio::test]
+    async fn a_cold_catalog_answers_without_reading_disk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = guard_ctx(&tmp);
+        save_disk_catalog(&ctx.config.app_dir, &[entry("jellyfin", "available")]);
+        assert!(catalog_current(&ctx).is_empty());
+    }
+
+    fn spawn_db_writer(
+        db_path: PathBuf,
+        writing: Arc<std::sync::atomic::AtomicBool>,
+        started: std::sync::mpsc::Sender<()>,
+    ) -> std::thread::JoinHandle<i64> {
+        std::thread::spawn(move || {
+            db::with_thread_db_path(&db_path, || {
+                let conn = db::open_default().unwrap();
+                conn.execute_batch("CREATE TABLE IF NOT EXISTS churn (n INTEGER)")
+                    .unwrap();
+                let insert = |n: i64| {
+                    conn.execute("INSERT INTO churn (n) VALUES (?1)", [n])
+                        .unwrap();
+                };
+                insert(0);
+                started.send(()).unwrap();
+                let mut writes: i64 = 1;
+                while writing.load(std::sync::atomic::Ordering::Acquire) {
+                    insert(writes);
+                    writes += 1;
+                }
+                writes
+            })
+        })
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn plugin_list_stays_fast_with_fifty_plugins_under_db_writes() {
+        const PLUGINS: usize = 50;
+        const CALLS: usize = 400;
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = guard_ctx(&tmp);
+        let names: Vec<String> = (0..PLUGINS).map(|n| format!("fake{n}")).collect();
+        seed_catalog(&ctx, names.iter().map(|n| entry(n, "available")).collect());
+        for name in &names {
+            place_plugin(tmp.path(), name);
+        }
+        assert_eq!(current_plugin_rows(&ctx).len(), PLUGINS);
+
+        let writing = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let writer = spawn_db_writer(ctx.config.db_path.clone(), Arc::clone(&writing), started_tx);
+        started_rx.recv().unwrap();
+        let mut samples = Vec::with_capacity(CALLS);
+        for _ in 0..CALLS {
+            let started = std::time::Instant::now();
+            let rows = current_plugin_rows(&ctx);
+            samples.push(started.elapsed());
+            assert_eq!(rows.len(), PLUGINS);
+            tokio::task::yield_now().await;
+        }
+        writing.store(false, std::sync::atomic::Ordering::Release);
+        assert!(writer.join().unwrap() > 0);
+
+        samples.sort();
+        let p95 = samples[CALLS * 95 / 100];
+        println!("plugin.list p95 = {p95:?}");
+        assert!(p95 < std::time::Duration::from_millis(5), "p95 {p95:?}");
     }
 }
