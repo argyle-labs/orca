@@ -2883,3 +2883,42 @@ mod api_tokens_super_admin_tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod secret_grant_holder_tests {
+    use crate::testing::test_conn;
+    use crate::{MigrateDirection, migrate};
+    use rusqlite::Connection;
+
+    const VERSION: i64 = 20_261_230_000_200;
+
+    fn holders(conn: &Connection) -> anyhow::Result<Vec<String>> {
+        let mut stmt = conn.prepare("SELECT holder FROM secret_grants ORDER BY secret_name")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    #[test]
+    fn name_holders_become_installation_ids_and_back() -> anyhow::Result<()> {
+        let conn = test_conn()?;
+        let later = crate::discover_migrations()
+            .iter()
+            .filter(|m| m.version >= VERSION)
+            .count();
+        migrate(&conn, MigrateDirection::Down, later)?;
+        conn.execute_batch(
+            "INSERT INTO plugins (id, manifest_path) VALUES ('sonarr', '/x');
+             INSERT INTO secret_grants (holder, secret_name, granted_by)
+                 VALUES ('sonarr', 'a.token', 'admin'), ('gone', 'b.token', 'admin');",
+        )?;
+        let installation: String =
+            conn.query_row("SELECT uuidv7 FROM plugins WHERE id = 'sonarr'", [], |r| {
+                r.get(0)
+            })?;
+        migrate(&conn, MigrateDirection::Up, later)?;
+        assert_eq!(holders(&conn)?, vec![installation, "gone".to_owned()]);
+        migrate(&conn, MigrateDirection::Down, later)?;
+        assert_eq!(holders(&conn)?, vec!["sonarr", "gone"]);
+        Ok(())
+    }
+}

@@ -68,6 +68,19 @@ pub fn get(conn: &Connection, id: &str) -> Result<Option<PluginRow>> {
     }
 }
 
+pub fn installation_ids(conn: &Connection) -> Result<Vec<(String, utils::id::Id)>> {
+    let mut stmt =
+        conn.prepare("SELECT id, uuidv7 FROM plugins WHERE uuidv7 IS NOT NULL ORDER BY id")?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.into_iter()
+        .map(|(plugin, id)| Ok((plugin, id.parse()?)))
+        .collect()
+}
+
 pub fn upsert(conn: &Connection, plugin: &PluginRow) -> Result<()> {
     let map_json = to_json_obj(&plugin.command_map);
     let nav_json = to_json_arr(&plugin.nav_links);

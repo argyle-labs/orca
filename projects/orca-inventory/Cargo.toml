@@ -13,6 +13,8 @@ path = "src/lib.rs"
 [dependencies]
 macro-runtime = { workspace = true }
 mesh = { workspace = true }
+auth = { workspace = true }
+db = { workspace = true, default-features = true }
 inventory = { workspace = true }
 tool-registry = { workspace = true }
 contract = { workspace = true }
@@ -30,7 +32,6 @@ tracing = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
-db = { workspace = true, default-features = true }
 dispatch = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }

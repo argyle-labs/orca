@@ -4229,6 +4229,7 @@ dependencies = [
  "anyhow",
  "clap",
  "inventory",
+ "orca-auth",
  "orca-contract",
  "orca-db",
  "orca-derive",

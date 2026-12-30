@@ -3931,11 +3931,20 @@ mod tests {
         assert!(!json.contains("loaded_live"), "{json}");
     }
 
+    fn register_plugin(conn: &rusqlite::Connection, id: &str) {
+        conn.execute(
+            "INSERT INTO plugins (id, manifest_path) VALUES (?1, '/x')",
+            [id],
+        )
+        .unwrap();
+    }
+
     #[test]
     fn uninstall_purge_touches_only_that_exact_id() {
         let conn = db::testing::test_conn().unwrap();
         secrets::upsert(&conn, "shared.token", "inline", "", None).unwrap();
         for holder in ["foo", "foo_bar", "foox"] {
+            register_plugin(&conn, holder);
             secrets::grant(&conn, holder, "shared.token", "admin").unwrap();
             conn.execute_batch(&format!("CREATE TABLE plug__{holder}__items (id TEXT)"))
                 .unwrap();
@@ -3963,7 +3972,11 @@ mod tests {
             .into_iter()
             .map(|g| g.holder)
             .collect();
-        assert_eq!(holders, vec!["foo_bar", "foox"]);
+        let survivors: Vec<String> = ["foo_bar", "foox"]
+            .into_iter()
+            .filter_map(|p| secrets::installation_id(&conn, p).unwrap())
+            .collect();
+        assert_eq!(holders, survivors);
         for t in ["plug__foo_bar__items", "plug__foox__items"] {
             conn.query_row(&format!("SELECT COUNT(*) FROM \"{t}\""), [], |r| {
                 r.get::<_, i64>(0)
@@ -3980,6 +3993,7 @@ mod tests {
     fn uninstall_purge_rolls_back_as_a_unit() {
         let conn = db::testing::test_conn().unwrap();
         secrets::upsert(&conn, "shared.token", "inline", "", None).unwrap();
+        register_plugin(&conn, "foo");
         secrets::grant(&conn, "foo", "shared.token", "admin").unwrap();
         conn.execute_batch(
             "CREATE TABLE plug__foo__a (id TEXT);

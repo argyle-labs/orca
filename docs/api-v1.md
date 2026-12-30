@@ -199,6 +199,12 @@ list, get, create, patch, bulk patch, delete. Reads need `admin`, writes need
 | `updatedAt` | when it last changed |
 | `grants` | who may read the value besides the plugin whose namespace holds it |
 
+A grant names its principal by id: `{"principal":{"kind":"plugin","id":<installation id>},"access":"read"}`.
+A plugin's installation id is the `id` of its install. A write refuses an id
+that no installed plugin or workload has, at the `grants` field. A stored grant
+whose holder is no longer installed is left out of `grants` and reported as a
+`secrets.grant_unheld` finding on the list page.
+
 `value` is write-only: it is accepted by create and by a patch of one secret
 and never returned. Filters: `name`, `source`. Find a secret's `id` by name with
 `orca secrets list --name <name>`.

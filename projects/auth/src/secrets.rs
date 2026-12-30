@@ -17,10 +17,43 @@ const INLINE: &str = "inline";
 pub enum GrantPrincipal {
     #[orca(description = "A user, by id.")]
     User { id: Id },
-    #[orca(description = "A workload, by name; a plugin is the workload named by its plugin id.")]
-    Workload { name: String },
+    #[orca(description = "A workload, by id.")]
+    Workload { id: Id },
+    #[orca(description = "An installed plugin, by its installation id.")]
+    Plugin { id: Id },
     #[orca(other, description = "A kind of principal this client does not know.")]
     Unknown,
+}
+
+impl GrantPrincipal {
+    fn id(&self) -> Option<&Id> {
+        match self {
+            Self::User { id } | Self::Workload { id } | Self::Plugin { id } => Some(id),
+            Self::Unknown => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GrantHolder {
+    pub principal: GrantPrincipal,
+    pub holder: String,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct GrantHolderSource {
+    pub holders: fn() -> anyhow::Result<Vec<GrantHolder>>,
+}
+
+inventory::collect!(GrantHolderSource);
+
+fn grant_holders() -> anyhow::Result<Vec<GrantHolder>> {
+    inventory::iter::<GrantHolderSource>
+        .into_iter()
+        .try_fold(Vec::new(), |mut all, source| {
+            all.extend((source.holders)()?);
+            Ok(all)
+        })
 }
 
 #[derive::orca_struct(copy, eq, description = "What a grant allows.")]
@@ -441,34 +474,63 @@ fn not_found(key: &str) -> anyhow::Error {
     contract::OrcaError::not_found(format!("no secret '{key}'")).into()
 }
 
-fn holder_of(grant: &SecretAccessGrant) -> anyhow::Result<&str> {
+fn holder_of<'a>(
+    grant: &SecretAccessGrant,
+    known: &'a [GrantHolder],
+) -> anyhow::Result<&'a GrantHolder> {
     match (&grant.principal, grant.access) {
-        (GrantPrincipal::Workload { name }, GrantAccess::Read) => Ok(name.as_str()),
         (GrantPrincipal::User { .. }, _) => Err(invalid_field(
             "grants",
-            "a grant to a user has no backing yet; grant a workload",
+            "a grant to a user has no backing yet; grant a plugin",
         )),
-        _ => Err(invalid_field(
+        (GrantPrincipal::Workload { id } | GrantPrincipal::Plugin { id }, GrantAccess::Read) => {
+            known
+                .iter()
+                .find(|h| h.principal == grant.principal)
+                .ok_or_else(|| {
+                    invalid_field(
+                        "grants",
+                        format!("nothing that holds secrets has the id `{id}`"),
+                    )
+                })
+        }
+        (GrantPrincipal::Workload { .. } | GrantPrincipal::Plugin { .. }, GrantAccess::Unknown)
+        | (GrantPrincipal::Unknown, _) => Err(invalid_field(
             "grants",
             "a grant needs a known principal and `read` access",
         )),
     }
 }
 
-fn holders(grants: &[SecretAccessGrant]) -> anyhow::Result<Vec<String>> {
+fn holders(grants: &[SecretAccessGrant]) -> anyhow::Result<Vec<GrantHolder>> {
+    let known = grant_holders()?;
     let mut holders = grants
         .iter()
-        .map(|grant| holder_of(grant).map(str::to_owned))
+        .map(|grant| holder_of(grant, &known).cloned())
         .collect::<anyhow::Result<Vec<_>>>()?;
-    holders.sort();
+    holders.sort_by(|a, b| a.holder.cmp(&b.holder));
     holders.dedup();
     Ok(holders)
 }
 
-const fn workload_read(holder: String) -> SecretAccessGrant {
-    SecretAccessGrant {
-        principal: GrantPrincipal::Workload { name: holder },
-        access: GrantAccess::Read,
+fn read_grant(stored: &str, known: &[GrantHolder]) -> Option<SecretAccessGrant> {
+    known
+        .iter()
+        .find(|h| h.principal.id().is_some_and(|id| id.as_str() == stored))
+        .map(|h| SecretAccessGrant {
+            principal: h.principal.clone(),
+            access: GrantAccess::Read,
+        })
+}
+
+fn unheld_grant(secret: &str, stored: &str) -> contract::api::Finding {
+    contract::api::Finding {
+        id: "secrets.grant_unheld".to_owned(),
+        cause: format!(
+            "secret `{secret}` grants `{stored}`, which is no installed plugin or workload"
+        ),
+        remediation: Vec::new(),
+        dismissed: false,
     }
 }
 
@@ -479,26 +541,43 @@ fn caller_name(ctx: &ToolCtx) -> anyhow::Result<String> {
         .ok_or_else(|| anyhow!("no caller identity"))
 }
 
-fn set_grants(id: &str, wanted: &[String], by: &str) -> anyhow::Result<()> {
+fn set_grants(id: &str, wanted: &[GrantHolder], by: &str) -> anyhow::Result<()> {
+    let wanted_ids: Vec<&str> = wanted
+        .iter()
+        .filter_map(|h| h.principal.id().map(Id::as_str))
+        .collect();
     db::pool::Db::process().tx(|conn| {
         let current: Vec<String> = secrets::list_grants(conn)?
             .into_iter()
             .filter(|g| g.secret_name == id)
             .map(|g| g.holder)
             .collect();
-        for holder in current.iter().filter(|h| !wanted.contains(h)) {
-            secrets::revoke(conn, holder, id)?;
+        for stored in current.iter().filter(|h| !wanted_ids.contains(&h.as_str())) {
+            secrets::revoke(conn, stored, id)?;
         }
-        for holder in wanted.iter().filter(|h| !current.contains(h)) {
-            secrets::grant_checked(conn, holder, id, by)?;
+        for holder in wanted.iter().filter(|h| {
+            h.principal
+                .id()
+                .is_none_or(|wanted| !current.iter().any(|c| c == wanted.as_str()))
+        }) {
+            secrets::grant_checked(conn, &holder.holder, id, by)?;
         }
         Ok(())
     })?;
-    tracing::info!(target: "audit", caller = %by, secret = %id, holders = ?wanted, "secret grants set");
+    tracing::info!(target: "audit", caller = %by, secret = %id, holders = ?wanted_ids, "secret grants set");
     Ok(())
 }
 
+struct Loaded {
+    secrets: Vec<OrcaSecret>,
+    findings: Vec<contract::api::Finding>,
+}
+
 fn load_all() -> anyhow::Result<Vec<OrcaSecret>> {
+    Ok(load_with_findings()?.secrets)
+}
+
+fn load_with_findings() -> anyhow::Result<Loaded> {
     let store = db::pool::Db::process();
     let (rows, mut ids) = store.read(|conn| Ok((secrets::list(conn)?, secrets::ids(conn)?)))?;
     if rows.iter().any(|row| !ids.contains_key(&row.name)) {
@@ -508,14 +587,21 @@ fn load_all() -> anyhow::Result<Vec<OrcaSecret>> {
         })?;
     }
     let grants = store.read(secrets::list_grants)?;
-    rows.into_iter()
+    let known = grant_holders()?;
+    let findings = grants
+        .iter()
+        .filter(|g| read_grant(&g.holder, &known).is_none())
+        .map(|g| unheld_grant(&g.secret_name, &g.holder))
+        .collect();
+    let secrets = rows
+        .into_iter()
         .map(|row| {
             Ok(OrcaSecret {
                 id: ids.remove(&row.name).ok_or_else(|| not_found(&row.name))?,
                 grants: grants
                     .iter()
                     .filter(|g| g.secret_name == row.name)
-                    .map(|g| workload_read(g.holder.clone()))
+                    .filter_map(|g| read_grant(&g.holder, &known))
                     .collect(),
                 name: row.name,
                 source: row.backend,
@@ -524,7 +610,8 @@ fn load_all() -> anyhow::Result<Vec<OrcaSecret>> {
                 updated_at: row.updated_at,
             })
         })
-        .collect()
+        .collect::<anyhow::Result<_>>()?;
+    Ok(Loaded { secrets, findings })
 }
 
 fn load(id: &Id) -> anyhow::Result<OrcaSecret> {
@@ -547,9 +634,11 @@ pub fn id_named(name: &str) -> anyhow::Result<Id> {
         .ok_or_else(|| not_found(name))
 }
 
-fn matching(filter: &SecretFilter, q: Option<&str>) -> anyhow::Result<Vec<OrcaSecret>> {
+fn matching(filter: &SecretFilter, q: Option<&str>) -> anyhow::Result<Loaded> {
     let q = q.map(str::to_lowercase);
-    Ok(load_all()?
+    let loaded = load_with_findings()?;
+    let secrets = loaded
+        .secrets
         .into_iter()
         .filter(|s| filter.name.as_ref().is_none_or(|name| *name == s.name))
         .filter(|s| {
@@ -569,7 +658,11 @@ fn matching(filter: &SecretFilter, q: Option<&str>) -> anyhow::Result<Vec<OrcaSe
                 .any(|field| field.to_lowercase().contains(q))
             })
         })
-        .collect())
+        .collect();
+    Ok(Loaded {
+        secrets,
+        findings: loaded.findings,
+    })
 }
 
 fn plan<T>(
@@ -717,7 +810,10 @@ impl Resource for OrcaSecret {
 
     fn list(query: Query<Self>, _ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Page<Self>>> {
         Box::pin(async move {
-            let mut rows = matching(&query.filter, query.q.as_deref())?;
+            let Loaded {
+                secrets: mut rows,
+                findings,
+            } = matching(&query.filter, query.q.as_deref())?;
             if let Some(sort) = &query.sort {
                 match sort.key {
                     SecretSortKey::Name => rows.sort_by(|a, b| a.name.cmp(&b.name)),
@@ -729,7 +825,7 @@ impl Resource for OrcaSecret {
                     rows.reverse();
                 }
             }
-            Ok(Page::from_slice(rows, &query.page_params()))
+            Ok(Page::from_slice(rows, &query.page_params()).with_findings(findings))
         })
     }
 
@@ -819,6 +915,7 @@ impl Resource for OrcaSecret {
     fn select(filter: SecretFilter, _ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Vec<String>>> {
         Box::pin(async move {
             Ok(matching(&filter, None)?
+                .secrets
                 .into_iter()
                 .map(|s| s.id.into_string())
                 .collect())
@@ -1248,6 +1345,40 @@ mod tests {
         ctx
     }
 
+    fn test_plugins() -> anyhow::Result<Vec<GrantHolder>> {
+        let rows = db::pool::Db::process().read(db::plugins::installation_ids)?;
+        Ok(rows
+            .into_iter()
+            .map(|(holder, id)| GrantHolder {
+                holder,
+                principal: GrantPrincipal::Plugin { id },
+            })
+            .collect())
+    }
+
+    inventory::submit! {
+        GrantHolderSource { holders: test_plugins }
+    }
+
+    fn install(plugin: &str) -> Id {
+        let store = db::pool::Db::process();
+        store
+            .write(|c| {
+                c.execute(
+                    "INSERT INTO plugins (id, manifest_path) VALUES (?1, '/x')",
+                    [plugin],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        store
+            .read(db::plugins::installation_ids)
+            .unwrap()
+            .into_iter()
+            .find_map(|(holder, id)| (holder == plugin).then_some(id))
+            .unwrap()
+    }
+
     fn draft(name: &str, value: &str, grants: Option<Vec<SecretAccessGrant>>) -> SecretDraft {
         SecretDraft {
             name: name.to_owned(),
@@ -1412,33 +1543,79 @@ mod tests {
             let ctx = admin("super-admin");
             applied(OrcaSecret::create(draft("shared.token", "v", None), &ctx).await);
             let shared = || key("shared.token");
-            let grant = |id: &str| workload_read(id.to_owned());
+            let plex = install("plex");
+            let sonarr = install("sonarr");
+            let grant = |id: &Id| SecretAccessGrant {
+                principal: GrantPrincipal::Plugin { id: id.clone() },
+                access: GrantAccess::Read,
+            };
             let set = |grants: Vec<SecretAccessGrant>| SecretChanges {
                 grants: Some(grants),
                 ..SecretChanges::default()
             };
             let granted = applied(
-                OrcaSecret::patch(shared(), set(vec![grant("plex"), grant("sonarr")]), &ctx).await,
+                OrcaSecret::patch(shared(), set(vec![grant(&plex), grant(&sonarr)]), &ctx).await,
             );
-            assert_eq!(granted.grants, vec![grant("plex"), grant("sonarr")]);
+            assert_eq!(granted.grants, vec![grant(&plex), grant(&sonarr)]);
             let narrowed =
-                applied(OrcaSecret::patch(shared(), set(vec![grant("sonarr")]), &ctx).await);
-            assert_eq!(narrowed.grants, vec![grant("sonarr")]);
-            let to_user = SecretAccessGrant {
-                principal: GrantPrincipal::User { id: Id::mint() },
-                access: GrantAccess::Read,
-            };
-            let err = OrcaSecret::patch(shared(), set(vec![to_user]), &ctx)
-                .await
-                .err();
-            let field = err
-                .as_ref()
-                .and_then(|e| e.downcast_ref::<contract::OrcaError>())
-                .and_then(|e| e.field.clone());
-            assert_eq!(field.as_deref(), Some("grants"));
+                applied(OrcaSecret::patch(shared(), set(vec![grant(&sonarr)]), &ctx).await);
+            assert_eq!(narrowed.grants, vec![grant(&sonarr)]);
+            let refused = [
+                GrantPrincipal::User { id: Id::mint() },
+                GrantPrincipal::Plugin { id: Id::mint() },
+                GrantPrincipal::Workload { id: Id::mint() },
+            ];
+            for principal in refused {
+                let wanted = SecretAccessGrant {
+                    principal,
+                    access: GrantAccess::Read,
+                };
+                let err = OrcaSecret::patch(shared(), set(vec![wanted]), &ctx)
+                    .await
+                    .err();
+                let field = err
+                    .as_ref()
+                    .and_then(|e| e.downcast_ref::<contract::OrcaError>())
+                    .and_then(|e| e.field.clone());
+                assert_eq!(field.as_deref(), Some("grants"));
+            }
             assert_eq!(
                 load_named("shared.token").unwrap().grants,
-                vec![grant("sonarr")]
+                vec![grant(&sonarr)]
+            );
+            db::pool::Db::process()
+                .write(|c| {
+                    c.execute(
+                        "INSERT INTO secret_grants (holder, secret_name, granted_by)
+                         VALUES ('gone', 'shared.token', 'admin')",
+                        [],
+                    )?;
+                    Ok(())
+                })
+                .unwrap();
+            let listed = OrcaSecret::list(
+                Query::<OrcaSecret> {
+                    cursor: None,
+                    limit: None,
+                    q: None,
+                    filter: SecretFilter::default(),
+                    sort: None,
+                },
+                &ctx,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                listed
+                    .findings
+                    .iter()
+                    .map(|f| f.id.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["secrets.grant_unheld"]
+            );
+            assert_eq!(
+                load_named("shared.token").unwrap().grants,
+                vec![grant(&sonarr)]
             );
         })
         .await;

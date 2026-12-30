@@ -395,7 +395,8 @@ fn has_grant(conn: &Connection, holder: &str, name: &str) -> Result<bool> {
     use rusqlite::OptionalExtension;
     Ok(conn
         .query_row(
-            "SELECT 1 FROM secret_grants WHERE holder = ?1 AND secret_name = ?2",
+            "SELECT 1 FROM secret_grants g JOIN plugins p ON p.uuidv7 = g.holder
+             WHERE p.id = ?1 AND g.secret_name = ?2",
             rusqlite::params![holder, name],
             |_| Ok(()),
         )
@@ -434,9 +435,21 @@ fn authorize(conn: &Connection, principal: &Principal, op: &plugin_abi::SecretOp
     .into())
 }
 
+pub fn installation_id(conn: &Connection, plugin: &str) -> Result<Option<String>> {
+    use rusqlite::OptionalExtension;
+    Ok(conn
+        .query_row(
+            "SELECT uuidv7 FROM plugins WHERE id = ?1 AND uuidv7 IS NOT NULL",
+            [plugin],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
 pub fn grant(conn: &Connection, holder: &str, secret_name: &str, granted_by: &str) -> Result<bool> {
     let n = conn.execute(
-        "INSERT INTO secret_grants (holder, secret_name, granted_by) VALUES (?1, ?2, ?3)
+        "INSERT INTO secret_grants (holder, secret_name, granted_by)
+         SELECT uuidv7, ?2, ?3 FROM plugins WHERE id = ?1 AND uuidv7 IS NOT NULL
          ON CONFLICT(holder, secret_name) DO NOTHING",
         rusqlite::params![holder, secret_name, granted_by],
     )?;
@@ -465,12 +478,15 @@ pub fn grant_checked(
     if get(conn, secret_name)?.is_none() {
         anyhow::bail!("secret '{secret_name}' does not exist");
     }
+    if installation_id(conn, holder)?.is_none() {
+        anyhow::bail!("no installed plugin '{holder}'");
+    }
     grant(conn, holder, secret_name, granted_by)
 }
 
 pub fn revoke_holder(conn: &Connection, holder: &str) -> Result<Vec<String>> {
     let mut stmt =
-        conn.prepare("DELETE FROM secret_grants WHERE holder = ?1 RETURNING secret_name")?;
+        conn.prepare("DELETE FROM secret_grants WHERE holder IN (SELECT uuidv7 FROM plugins WHERE id = ?1) RETURNING secret_name")?;
     let rows = stmt.query_map([holder], |row| row.get(0))?;
     let mut names = rows.collect::<rusqlite::Result<Vec<String>>>()?;
     names.sort();
@@ -656,6 +672,11 @@ mod tests {
             rusqlite::params![id],
         )
         .unwrap();
+    }
+
+    fn installed(conn: &Connection, id: &str) -> String {
+        install_plugin(conn, id);
+        installation_id(conn, id).unwrap().unwrap()
     }
 
     #[test]
@@ -884,11 +905,12 @@ mod tests {
             name: "gitea.api.token".into(),
         };
         assert!(exec_secret_op(&conn, &holder, &op).is_err());
+        let mylar = installed(&conn, "mylar");
         assert!(grant_checked(&conn, "mylar", "gitea.api.token", "alice").unwrap());
         let reply = exec_secret_op(&conn, &holder, &op).unwrap();
         assert_eq!(reply.value.as_deref(), Some("tok"));
         assert_eq!(list_grants(&conn).unwrap()[0].granted_by, "alice");
-        assert!(revoke(&conn, "mylar", "gitea.api.token").unwrap());
+        assert!(revoke(&conn, &mylar, "gitea.api.token").unwrap());
         assert!(exec_secret_op(&conn, &holder, &op).is_err());
     }
 
@@ -925,6 +947,7 @@ mod tests {
         };
         let holder = Principal::Plugin("proxmox".into());
         assert!(exec_secret_op(&conn, &holder, &op).is_err());
+        install_plugin(&conn, "proxmox");
         assert!(grant_checked(&conn, "proxmox", "pve.token", "a").unwrap());
         let reply = exec_secret_op(&conn, &holder, &op).unwrap();
         assert_eq!(reply.value.as_deref(), Some("resolved"));
@@ -1076,6 +1099,7 @@ mod tests {
     fn deleting_a_secret_drops_its_grants() {
         let conn = test_conn().unwrap();
         upsert(&conn, "anthropic_api_key", "inline", "", None).unwrap();
+        install_plugin(&conn, "mylar");
         assert!(grant_checked(&conn, "mylar", "anthropic_api_key", "a").unwrap());
         assert!(delete(&conn, "anthropic_api_key").unwrap());
         upsert(&conn, "anthropic_api_key", "inline", "", None).unwrap();
@@ -1253,6 +1277,7 @@ mod tests {
     fn plugin_reads_granted_ref() {
         let conn = test_conn().unwrap();
         seed(&conn, "gitea.token", "t");
+        install_plugin(&conn, "zot");
         assert!(grant(&conn, "zot", "gitea.token", "operator").unwrap());
         let r = exec_secret_op(&conn, &plugin("zot"), &get_op("gitea.token")).unwrap();
         assert_eq!(r.value.as_deref(), Some("t"));
@@ -1288,8 +1313,9 @@ mod tests {
     fn revoke_removes_access() {
         let conn = test_conn().unwrap();
         seed(&conn, "gitea.token", "t");
+        let zot = installed(&conn, "zot");
         grant(&conn, "zot", "gitea.token", "operator").unwrap();
-        assert!(revoke(&conn, "zot", "gitea.token").unwrap());
+        assert!(revoke(&conn, &zot, "gitea.token").unwrap());
         assert_eq!(list_grants(&conn).unwrap(), Vec::<SecretGrant>::new());
         assert!(denied(exec_secret_op(
             &conn,
@@ -1333,6 +1359,7 @@ mod tests {
     fn grant_does_not_permit_writes_or_exists_leak_beyond_grant() {
         let conn = test_conn().unwrap();
         seed(&conn, "gitea.token", "t");
+        install_plugin(&conn, "zot");
         grant(&conn, "zot", "gitea.token", "operator").unwrap();
         let set = plugin_abi::SecretOp::Set {
             name: "gitea.token".to_owned(),
