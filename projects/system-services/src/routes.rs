@@ -114,24 +114,9 @@ pub struct RouteDraft {
     #[arg(long)]
     #[orca(description = "The id of the workload to publish.")]
     pub target: String,
-    #[arg(long)]
-    #[orca(optional)]
-    pub fqdn: Option<String>,
-    #[arg(long)]
-    #[orca(optional)]
-    pub lan: Option<String>,
-    #[arg(long)]
-    #[orca(optional)]
-    pub tailnet: Option<String>,
-    #[arg(long)]
-    #[orca(optional)]
-    pub public: Option<String>,
-    #[arg(long, value_parser = parse_json::<RouteProxy>)]
-    #[orca(
-        optional,
-        description = "The proxy upstream as JSON, e.g. `{\"scheme\":\"http\",\"port\":32400}`."
-    )]
-    pub proxy: Option<RouteProxy>,
+    #[command(flatten)]
+    #[orca(flatten)]
+    pub fields: RouteChanges,
 }
 
 #[derive::orca_struct(
@@ -216,7 +201,7 @@ impl Resource for WorkloadRoute {
                     ))
                     .into());
                 }
-                Ok(current.with_draft(draft))
+                Ok(current.with_changes(draft.fields))
             })
             .await
         })
@@ -474,17 +459,6 @@ impl WorkloadRoute {
             host: self.lan.clone().unwrap_or_default(),
             port: self.proxy.as_ref().map(|p| p.port),
             scheme: self.proxy.as_ref().map(|p| p.scheme.clone()),
-        }
-    }
-
-    fn with_draft(self, draft: RouteDraft) -> Self {
-        Self {
-            fqdn: draft.fqdn,
-            lan: draft.lan.or(self.lan),
-            tailnet: draft.tailnet,
-            public: draft.public,
-            proxy: draft.proxy.or(self.proxy),
-            ..self
         }
     }
 
@@ -777,11 +751,10 @@ mod tests {
     fn draft(target: &str, fqdn: &str) -> RouteDraft {
         RouteDraft {
             target: target.to_owned(),
-            fqdn: Some(fqdn.to_owned()),
-            lan: None,
-            tailnet: None,
-            public: None,
-            proxy: None,
+            fields: RouteChanges {
+                fqdn: Some(fqdn.to_owned()),
+                ..RouteChanges::default()
+            },
         }
     }
 
@@ -919,7 +892,7 @@ mod tests {
         in_db(async || {
             let id = workload("plex/main", "10.0.0.5");
             let mut route_draft = draft(&id, "plex.home.example");
-            route_draft.public = Some("plex.example.com".to_owned());
+            route_draft.fields.public = Some("plex.example.com".to_owned());
             let _ = fake("dns", &["fqdn"]);
             let route = applied(
                 WorkloadRoute::create(route_draft, &ctx(false))
@@ -948,7 +921,7 @@ mod tests {
             let jelly = workload("jellyfin/main", "10.0.0.6");
             workload("bare/main", "10.0.0.7");
             let mut public = draft(&plex, "plex.home.example");
-            public.public = Some("plex.example.com".to_owned());
+            public.fields.public = Some("plex.example.com".to_owned());
             WorkloadRoute::create(public, &ctx(false)).await.unwrap();
             WorkloadRoute::create(draft(&jelly, "jellyfin.lab.example"), &ctx(false))
                 .await
