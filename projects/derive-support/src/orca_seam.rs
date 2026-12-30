@@ -9,15 +9,66 @@ use syn::{
 };
 
 struct SeamAttr {
-    domain: Expr,
-    register: Expr,
-    deregister: Expr,
+    entries: Vec<Binding>,
+    bound: bool,
     scope: Option<Expr>,
     software: bool,
     before: Option<Expr>,
     reply: Option<Expr>,
     state: Vec<StateField>,
     register_err: Option<Expr>,
+}
+
+struct Binding {
+    domain: Expr,
+    register: Expr,
+    deregister: Expr,
+    types: Vec<(Ident, Type)>,
+}
+
+enum BindArg {
+    Expr(Ident, Expr),
+    Type(Ident, Type),
+}
+
+impl Parse for BindArg {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let key: Ident = input.parse()?;
+        input.parse::<syn::Token![=]>()?;
+        if key == "domain" || key == "register" || key == "deregister" {
+            Ok(Self::Expr(key, input.parse()?))
+        } else {
+            Ok(Self::Type(key, input.parse()?))
+        }
+    }
+}
+
+fn parse_binding(list: &syn::MetaList) -> syn::Result<Binding> {
+    let (mut domain, mut register, mut deregister) = (None, None, None);
+    let mut types = Vec::new();
+    for arg in list.parse_args_with(Punctuated::<BindArg, Comma>::parse_terminated)? {
+        match arg {
+            BindArg::Expr(key, value) if key == "domain" => domain = Some(value),
+            BindArg::Expr(key, value) if key == "register" => register = Some(value),
+            BindArg::Expr(_, value) => deregister = Some(value),
+            BindArg::Type(key, ty) => types.push((key, ty)),
+        }
+    }
+    Ok(Binding {
+        domain: required(domain, "domain")?,
+        register: required(register, "register")?,
+        deregister: required(deregister, "deregister")?,
+        types,
+    })
+}
+
+fn required(value: Option<Expr>, key: &str) -> syn::Result<Expr> {
+    value.ok_or_else(|| {
+        syn::Error::new(
+            Span::call_site(),
+            format!("#[orca_seam] needs `{key} = ...`"),
+        )
+    })
 }
 
 struct StateField {
@@ -108,9 +159,33 @@ fn expand_seam(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStrea
     if !seam.generics.params.is_empty() || seam.generics.where_clause.is_some() {
         return Err(syn::Error::new_spanned(
             &seam.generics,
-            "#[orca_seam] does not support generic seams",
+            "#[orca_seam] supports associated types, not generic parameters",
         ));
     }
+    let assoc: Vec<(Ident, TokenStream2)> = seam
+        .items
+        .iter()
+        .filter_map(|item| {
+            if let TraitItem::Type(ty) = item {
+                let bounds = &ty.bounds;
+                Some((ty.ident.clone(), quote!(#bounds)))
+            } else {
+                None
+            }
+        })
+        .collect();
+    if !assoc.is_empty() && !attr.bound {
+        return Err(syn::Error::new(
+            Span::call_site(),
+            "a seam with associated types registers through bind(...)",
+        ));
+    }
+    let call_domain = if attr.bound {
+        quote!(self.domain)
+    } else {
+        let domain = &attr.entries[0].domain;
+        quote!(#domain)
+    };
     let ops = format_ident!("{}Op", seam.ident);
     let hooks = attr.hooks()?;
     let methods = seam
@@ -126,7 +201,7 @@ fn expand_seam(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStrea
         .map(|f| {
             let mode = take_mode(f)?;
             let keys = take_arg_keys(f)?;
-            proxy_method(&attr.domain, &ops, &hooks, f, mode, &keys)
+            proxy_method(&call_domain, &ops, &hooks, f, mode, &keys)
         })
         .collect::<syn::Result<Vec<_>>>()?;
     let (bodies, op_consts): (Vec<TokenStream2>, Vec<TokenStream2>) = methods
@@ -148,9 +223,8 @@ fn expand_seam(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStrea
         })
         .collect();
     let SeamAttr {
-        domain,
-        register,
-        deregister,
+        entries,
+        bound,
         scope,
         software,
         state,
@@ -159,7 +233,6 @@ fn expand_seam(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStrea
     } = &attr;
     let state_idents: Vec<&Ident> = state.iter().map(|f| &f.ident).collect();
     let state_tys = state.iter().map(|f| &f.ty);
-    let state_inits = state.iter().map(|f| &f.init);
     let (software_param, software_arg, software_binding) = if *software {
         (
             quote!(software: &str,),
@@ -169,30 +242,122 @@ fn expand_seam(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStrea
     } else {
         (quote!(), quote!(), quote!())
     };
-    let domain_entry = if *software || !state.is_empty() {
-        quote!(crate::seam::SeamDomain::bound(
-            #domain,
-            |binding: crate::seam::SeamBinding<'_>| {
-                register_from_def(
-                    #software_binding
-                    binding.def.name.clone(),
-                    #(#state_inits(&binding),)*
-                    binding.invoke,
-                )
-            },
-            #deregister,
-        ))
-    } else {
-        quote!(crate::seam::SeamDomain::by_name(#domain, register_from_def, #deregister))
-    };
-    let state_params = state.iter().map(|f| {
-        let (ident, ty) = (&f.ident, &f.ty);
-        quote!(#ident: #ty,)
-    });
     let registered_err = register_err.as_ref().map(|e| quote!(.map_err(#e)));
     let scoped = scope
         .as_ref()
         .map(|s| quote!(.scoped(crate::seam::NameScope::#s)));
+    let assoc_idents: Vec<&Ident> = assoc.iter().map(|(ident, _)| ident).collect();
+    let assoc_bounds = assoc.iter().map(|(_, bounds)| bounds);
+    let (proxy_params, impl_params, assoc_impl) = if assoc.is_empty() {
+        (quote!(), quote!(), quote!())
+    } else {
+        (
+            quote!(<#(#assoc_idents),*>),
+            quote!(<#(#assoc_idents: #assoc_bounds),*>),
+            quote!(#(type #assoc_idents = #assoc_idents;)*),
+        )
+    };
+    let (bound_fields, bound_inits) = if *bound {
+        (
+            quote!(domain: &'static str, wire: crate::seam::PhantomData<fn() -> (#(#assoc_idents,)*)>,),
+            quote!(wire: crate::seam::PhantomData,),
+        )
+    } else {
+        (quote!(), quote!())
+    };
+    let submits = entries
+        .iter()
+        .map(|entry| {
+            let Binding {
+                domain,
+                register,
+                deregister,
+                types,
+            } = entry;
+            let domain_entry = if *bound {
+                let bound_types = assoc_idents
+                    .iter()
+                    .map(|ident| {
+                        types
+                            .iter()
+                            .find(|(key, _)| key == *ident)
+                            .map(|(_, ty)| ty)
+                            .ok_or_else(|| {
+                                syn::Error::new_spanned(
+                                    ident,
+                                    "bind(...) must name every associated type",
+                                )
+                            })
+                    })
+                    .collect::<syn::Result<Vec<_>>>()?;
+                let state_inits = state.iter().map(|f| {
+                    let (ident, init) = (&f.ident, &f.init);
+                    quote!(#ident: #init(&binding),)
+                });
+                quote!(crate::seam::SeamDomain::bound(
+                    #domain,
+                    |binding: crate::seam::SeamBinding<'_>| {
+                        crate::seam::RegisterOutcome::into_result(#register(
+                            #software_binding
+                            crate::seam::Arc::new(#proxy::<#(#bound_types),*> {
+                                name: binding.def.name.clone(),
+                                domain: #domain,
+                                #(#state_inits)*
+                                invoke: binding.invoke,
+                                #bound_inits
+                            }),
+                        )#registered_err)
+                    },
+                    #deregister,
+                ))
+            } else if *software || !state.is_empty() {
+                let state_inits = state.iter().map(|f| &f.init);
+                quote!(crate::seam::SeamDomain::bound(
+                    #domain,
+                    |binding: crate::seam::SeamBinding<'_>| {
+                        register_from_def(
+                            #software_binding
+                            binding.def.name.clone(),
+                            #(#state_inits(&binding),)*
+                            binding.invoke,
+                        )
+                    },
+                    #deregister,
+                ))
+            } else {
+                quote!(crate::seam::SeamDomain::by_name(#domain, register_from_def, #deregister))
+            };
+            Ok(quote! {
+                #[cfg(feature = "in-process")]
+                crate::seam::inventory::submit! {
+                    #domain_entry #scoped
+                }
+            })
+        })
+        .collect::<syn::Result<Vec<_>>>()?;
+    let register_fn = if *bound {
+        quote!()
+    } else {
+        let register = &entries[0].register;
+        let state_params = state.iter().map(|f| {
+            let (ident, ty) = (&f.ident, &f.ty);
+            quote!(#ident: #ty,)
+        });
+        quote! {
+            #[cfg(feature = "in-process")]
+            pub fn register_from_def(
+                #software_param
+                name: String,
+                #(#state_params)*
+                invoke: crate::seam::InvokeThunk,
+            ) -> crate::seam::Result<()> {
+                crate::seam::RegisterOutcome::into_result(#register(
+                    #software_arg
+                    crate::seam::Arc::new(#proxy { name, #(#state_idents,)* invoke }),
+                )#registered_err)
+            }
+        }
+    };
     Ok(quote! {
         #seam
 
@@ -204,35 +369,23 @@ fn expand_seam(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStrea
         }
 
         #[cfg(feature = "in-process")]
-        struct #proxy {
+        struct #proxy #proxy_params {
             name: String,
             #(#state_idents: #state_tys,)*
             invoke: crate::seam::InvokeThunk,
+            #bound_fields
         }
 
         #[cfg(feature = "in-process")]
         #(#async_attrs)*
-        impl #seam_ident for #proxy {
+        impl #impl_params #seam_ident for #proxy #proxy_params {
+            #assoc_impl
             #(#bodies)*
         }
 
-        #[cfg(feature = "in-process")]
-        pub fn register_from_def(
-            #software_param
-            name: String,
-            #(#state_params)*
-            invoke: crate::seam::InvokeThunk,
-        ) -> crate::seam::Result<()> {
-            crate::seam::RegisterOutcome::into_result(#register(
-                #software_arg
-                crate::seam::Arc::new(#proxy { name, #(#state_idents,)* invoke }),
-            )#registered_err)
-        }
+        #register_fn
 
-        #[cfg(feature = "in-process")]
-        crate::seam::inventory::submit! {
-            #domain_entry #scoped
-        }
+        #(#submits)*
     })
 }
 
@@ -241,6 +394,7 @@ fn parse_seam_attr(attr: TokenStream2) -> syn::Result<SeamAttr> {
     let (mut domain, mut register, mut deregister, mut scope) = (None, None, None, None);
     let (mut before, mut reply, mut register_err) = (None, None, None);
     let mut state = Vec::new();
+    let mut binds = Vec::new();
     let mut software = false;
     for meta in metas {
         match meta {
@@ -254,6 +408,7 @@ fn parse_seam_attr(attr: TokenStream2) -> syn::Result<SeamAttr> {
             Meta::NameValue(nv) if nv.path.is_ident("register_err") => {
                 register_err = Some(nv.value);
             }
+            Meta::List(list) if list.path.is_ident("bind") => binds.push(parse_binding(&list)?),
             Meta::List(list) if list.path.is_ident("state") => {
                 state.extend(
                     list.parse_args_with(Punctuated::<StateField, Comma>::parse_terminated)?,
@@ -262,23 +417,31 @@ fn parse_seam_attr(attr: TokenStream2) -> syn::Result<SeamAttr> {
             other @ (Meta::Path(_) | Meta::List(_) | Meta::NameValue(_)) => {
                 return Err(syn::Error::new_spanned(
                     other,
-                    "#[orca_seam] takes domain, register, deregister, scope, software, before, reply, state and register_err",
+                    "#[orca_seam] takes domain, register, deregister, bind, scope, software, before, reply, state and register_err",
                 ));
             }
         }
     }
-    let required = |value: Option<Expr>, key: &str| {
-        value.ok_or_else(|| {
-            syn::Error::new(
+    let bound = !binds.is_empty();
+    let entries = if bound {
+        if domain.is_some() || register.is_some() || deregister.is_some() {
+            return Err(syn::Error::new(
                 Span::call_site(),
-                format!("#[orca_seam] needs `{key} = ...`"),
-            )
-        })
+                "#[orca_seam] takes bind(...) or domain/register/deregister, not both",
+            ));
+        }
+        binds
+    } else {
+        vec![Binding {
+            domain: required(domain, "domain")?,
+            register: required(register, "register")?,
+            deregister: required(deregister, "deregister")?,
+            types: Vec::new(),
+        }]
     };
     Ok(SeamAttr {
-        domain: required(domain, "domain")?,
-        register: required(register, "register")?,
-        deregister: required(deregister, "deregister")?,
+        entries,
+        bound,
         scope,
         software,
         before,
@@ -562,7 +725,7 @@ fn unit_reply(value: Option<&Type>) -> UnitReply {
 }
 
 fn proxy_method(
-    domain: &Expr,
+    domain: &TokenStream2,
     ops: &Ident,
     hooks: &TokenStream2,
     f: &TraitItemFn,

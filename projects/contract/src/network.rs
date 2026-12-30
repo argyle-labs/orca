@@ -11,9 +11,6 @@ use crate::provider_registry::{NamedProvider, ProviderRegistry, ProviderRegistry
 
 pub const NETWORK_DOMAIN: &str = "network";
 pub const RULE_DOMAIN: &str = "rule";
-pub const LIST_OP: &str = "list";
-pub const UPSERT_OP: &str = "upsert";
-pub const REMOVE_OP: &str = "remove";
 
 #[derive::orca_struct(eq, description = "The Wi-Fi broadcast onto a network.")]
 pub struct WifiBroadcast {
@@ -141,16 +138,35 @@ pub trait ProviderWire: Serialize + DeserializeOwned + Clone + Send + Sync + 'st
 
 impl<T> ProviderWire for T where T: Serialize + DeserializeOwned + Clone + Send + Sync + 'static {}
 
+#[derive::orca_seam(
+    software,
+    bind(
+        domain = NETWORK_DOMAIN,
+        register = register_network,
+        deregister = deregister_network,
+        Item = NetworkSegment,
+        Write = NetworkSegment
+    ),
+    bind(
+        domain = RULE_DOMAIN,
+        register = register_rule,
+        deregister = deregister_rule,
+        Item = TrafficRule,
+        Write = ResolvedTrafficRule
+    )
+)]
 pub trait ProviderSeam: Send + Sync {
     type Item: ProviderWire;
     type Write: ProviderWire;
 
+    #[orca_seam(name)]
     fn provider(&self) -> &str;
 
     fn list(&self) -> BoxFuture<'_, Result<Vec<Self::Item>>>;
 
     fn upsert<'a>(&'a self, write: &'a Self::Write) -> BoxFuture<'a, Result<()>>;
 
+    #[orca_seam(named)]
     fn remove<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<()>>;
 }
 
@@ -174,53 +190,35 @@ pub static RULES: ProviderRegistry<
     dyn ProviderSeam<Item = TrafficRule, Write = ResolvedTrafficRule>,
 > = ProviderRegistry::empty();
 
-macro_rules! submit_provider_domain {
-    ($domain:expr, $registry:expr) => {
-        #[cfg(feature = "in-process")]
-        crate::seam::inventory::submit! {
-            crate::seam::SeamDomain::bound(
-                $domain,
-                |binding: crate::seam::SeamBinding<'_>| {
-                    Ok($registry.register_from_def(
-                        $domain,
-                        binding.software,
-                        binding.def.name.clone(),
-                        binding.invoke,
-                    )?)
-                },
-                |name: &str| $registry.deregister(name),
-            )
-        }
-    };
+#[cfg(feature = "in-process")]
+fn register_network(
+    owner: &str,
+    provider: SharedSeam<NetworkSegment, NetworkSegment>,
+) -> Result<(), ProviderRegistryError> {
+    NETWORKS.register(owner, provider)
 }
 
-submit_provider_domain!(NETWORK_DOMAIN, NETWORKS);
-submit_provider_domain!(RULE_DOMAIN, RULES);
+#[cfg(feature = "in-process")]
+fn deregister_network(name: &str) -> bool {
+    NETWORKS.deregister(name)
+}
+
+#[cfg(feature = "in-process")]
+fn register_rule(
+    owner: &str,
+    provider: SharedSeam<TrafficRule, ResolvedTrafficRule>,
+) -> Result<(), ProviderRegistryError> {
+    RULES.register(owner, provider)
+}
+
+#[cfg(feature = "in-process")]
+fn deregister_rule(name: &str) -> bool {
+    RULES.deregister(name)
+}
 
 impl<I: ProviderWire, W: ProviderWire> NamedProvider for dyn ProviderSeam<Item = I, Write = W> {
     fn provider_name(&self) -> &str {
         self.provider()
-    }
-}
-
-#[cfg(feature = "in-process")]
-impl<I: ProviderWire, W: ProviderWire> ProviderRegistry<dyn ProviderSeam<Item = I, Write = W>> {
-    pub fn register_from_def(
-        &self,
-        domain: &'static str,
-        owner: &str,
-        name: String,
-        invoke: crate::backend_thunk::InvokeThunk,
-    ) -> Result<(), ProviderRegistryError> {
-        self.register(
-            owner,
-            Arc::new(SeamProxy::<I, W> {
-                domain,
-                name,
-                invoke,
-                wire: std::marker::PhantomData,
-            }),
-        )
     }
 }
 
@@ -230,74 +228,18 @@ pub async fn dispatch_op<S: ProviderSeam + ?Sized>(
     args: JsonRpcValue,
 ) -> Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        LIST_OP => encode_reply(&seam.list().await.map_err(op_failed)?),
-        UPSERT_OP => {
+        ProviderSeamOp::LIST => encode_reply(&seam.list().await.map_err(op_failed)?),
+        ProviderSeamOp::UPSERT => {
             let write: S::Write = decode_args(op, args)?;
             seam.upsert(&write).await.map_err(op_failed)?;
             encode_reply(&())
         }
-        REMOVE_OP => {
+        ProviderSeamOp::REMOVE => {
             let RemoveArgs { name } = decode_args(op, args)?;
             seam.remove(&name).await.map_err(op_failed)?;
             encode_reply(&())
         }
         other => Err(op_error(format!("unknown provider op: {other}"))),
-    }
-}
-
-#[cfg(feature = "in-process")]
-type WireMarker<I, W> = fn() -> (I, W);
-
-#[cfg(feature = "in-process")]
-struct SeamProxy<I, W> {
-    domain: &'static str,
-    name: String,
-    invoke: crate::backend_thunk::InvokeThunk,
-    wire: std::marker::PhantomData<WireMarker<I, W>>,
-}
-
-#[cfg(feature = "in-process")]
-impl<I: ProviderWire, W: ProviderWire> SeamProxy<I, W> {
-    fn call<R: DeserializeOwned + Send + 'static>(
-        &self,
-        op: &'static str,
-        args: serde_json::Result<JsonRpcValue>,
-    ) -> BoxFuture<'static, Result<R>> {
-        crate::seam::call_backend(
-            &self.invoke,
-            self.domain,
-            &self.name,
-            op,
-            args,
-            crate::seam::WireHooks::NONE,
-        )
-    }
-}
-
-#[cfg(feature = "in-process")]
-impl<I: ProviderWire, W: ProviderWire> ProviderSeam for SeamProxy<I, W> {
-    type Item = I;
-    type Write = W;
-
-    fn provider(&self) -> &str {
-        &self.name
-    }
-
-    fn list(&self) -> BoxFuture<'_, Result<Vec<I>>> {
-        self.call(LIST_OP, Ok(serde_json::json!({})))
-    }
-
-    fn upsert<'a>(&'a self, write: &'a W) -> BoxFuture<'a, Result<()>> {
-        self.call(UPSERT_OP, serde_json::to_value(write))
-    }
-
-    fn remove<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<()>> {
-        self.call(
-            REMOVE_OP,
-            serde_json::to_value(RemoveArgs {
-                name: name.to_owned(),
-            }),
-        )
     }
 }
 
@@ -313,17 +255,23 @@ mod tests {
             ..FakeNetworks::default()
         };
         let network = serde_json::to_value(iot()).unwrap();
-        dispatch_op(&seam, UPSERT_OP, network).await.unwrap();
-        let listed = dispatch_op(&seam, LIST_OP, serde_json::json!({}))
+        dispatch_op(&seam, ProviderSeamOp::UPSERT, network)
+            .await
+            .unwrap();
+        let listed = dispatch_op(&seam, ProviderSeamOp::LIST, serde_json::json!({}))
             .await
             .unwrap();
         assert_eq!(
             serde_json::from_value::<Vec<NetworkSegment>>(listed).unwrap(),
             vec![iot()]
         );
-        dispatch_op(&seam, REMOVE_OP, serde_json::json!({ "name": "iot" }))
-            .await
-            .unwrap();
+        dispatch_op(
+            &seam,
+            ProviderSeamOp::REMOVE,
+            serde_json::json!({ "name": "iot" }),
+        )
+        .await
+        .unwrap();
         assert!(seam.held().is_empty());
         assert!(
             dispatch_op(&seam, "rename", serde_json::json!({}))
@@ -355,13 +303,12 @@ mod tests {
         let invoke: crate::backend_thunk::InvokeThunk = Arc::new(move |op: &str, args, _call| {
             tokio::runtime::Handle::current().block_on(dispatch_op(served.as_ref(), op, args))
         });
-        let registry: ProviderRegistry<
-            dyn ProviderSeam<Item = NetworkSegment, Write = NetworkSegment>,
-        > = ProviderRegistry::empty();
-        registry
-            .register_from_def(NETWORK_DOMAIN, "plugin-router", "router".into(), invoke)
-            .unwrap();
-        let proxy = registry.providers().remove(0);
+        let proxy = ProviderSeamProxy::<NetworkSegment, NetworkSegment> {
+            name: "router".into(),
+            invoke,
+            domain: NETWORK_DOMAIN,
+            wire: std::marker::PhantomData,
+        };
         proxy.upsert(&iot()).await.unwrap();
         assert_eq!(proxy.list().await.unwrap(), vec![iot()]);
         proxy.remove("iot").await.unwrap();
