@@ -19,7 +19,6 @@ plugin-loader = { workspace = true }
 contract = { workspace = true, features = ["in-process"] }
 derive = { workspace = true }
 derive-tool = { workspace = true }
-serde = { workspace = true }
 serde_json = { workspace = true }
 
 utils = { workspace = true, features = ["reactor"] }

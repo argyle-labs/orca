@@ -178,7 +178,7 @@ pub async fn run(dev: bool, port: u16, config: Arc<contract::config::Config>) ->
 }
 
 fn unresolved_seam_domains() -> Vec<&'static str> {
-    plugin_loader::unresolved_seam_domains(backup::backup::proxy::link())
+    plugin_loader::unresolved_seam_domains(&backup::backup::proxy::link())
 }
 
 fn require_linked_seam_domains() -> Result<()> {

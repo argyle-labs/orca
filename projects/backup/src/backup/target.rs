@@ -2,6 +2,7 @@ use std::sync::{Arc, LazyLock, RwLock};
 use utils::sync::RwLockExt;
 
 use anyhow::Result;
+use contract::backup::wire::DOMAIN_TARGET;
 use contract::backup::{BackupSchedule, Placement, Retention};
 use contract::{BoxFuture, ToolCtx};
 
@@ -9,43 +10,77 @@ use super::store::BackupStore;
 
 pub use contract::backup::TargetLocation;
 
+#[derive::orca_seam(
+    path = contract::seam,
+    domain = DOMAIN_TARGET,
+    register = register_target,
+    deregister = deregister_target,
+    scope = Claimed,
+    state(title: String = super::proxy::target_title?),
+    map_err = super::proxy::seam_error,
+)]
 pub trait BackupTargetProvider: Send + Sync {
+    #[orca_seam(name)]
     fn kind(&self) -> &str;
 
+    #[orca_seam(field = title)]
     fn title(&self) -> &str {
         self.kind()
     }
 
-    fn open<'a>(&'a self, name: &'a str, ctx: &'a ToolCtx) -> BoxFuture<'a, Result<BackupStore>>;
+    #[orca_seam(named, after = super::proxy::open_store)]
+    fn open<'a>(
+        &'a self,
+        name: &'a str,
+        #[orca_seam(skip)] ctx: &'a ToolCtx,
+    ) -> BoxFuture<'a, Result<BackupStore>>;
 
-    fn sync<'a>(&'a self, _name: &'a str, _ctx: &'a ToolCtx) -> BoxFuture<'a, Result<()>> {
+    #[orca_seam(named)]
+    fn sync<'a>(
+        &'a self,
+        _name: &'a str,
+        #[orca_seam(skip)] _ctx: &'a ToolCtx,
+    ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async { Ok(()) })
     }
 
-    fn refresh<'a>(&'a self, _name: &'a str, _ctx: &'a ToolCtx) -> BoxFuture<'a, Result<()>> {
+    #[orca_seam(named)]
+    fn refresh<'a>(
+        &'a self,
+        _name: &'a str,
+        #[orca_seam(skip)] _ctx: &'a ToolCtx,
+    ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async { Ok(()) })
     }
 
+    #[orca_seam(named, or_else = super::proxy::fits_by_default)]
     fn fits(&self, _placement: &Placement) -> bool {
         true
     }
 
+    #[orca_seam(named, or_else = super::proxy::policy_default)]
     fn default_retention(&self, _name: &str) -> Option<Retention> {
         None
     }
 
+    #[orca_seam(named, or_else = super::proxy::policy_default)]
     fn default_schedule(&self, _name: &str) -> Option<BackupSchedule> {
         None
     }
 
-    fn available<'a>(&'a self, _ctx: &'a ToolCtx) -> BoxFuture<'a, Result<Vec<TargetLocation>>> {
+    #[orca_seam(proxy)]
+    fn available<'a>(
+        &'a self,
+        #[orca_seam(skip)] _ctx: &'a ToolCtx,
+    ) -> BoxFuture<'a, Result<Vec<TargetLocation>>> {
         Box::pin(async { Ok(Vec::new()) })
     }
 
+    #[orca_seam(named)]
     fn backing_key<'a>(
         &'a self,
         name: &'a str,
-        _ctx: &'a ToolCtx,
+        #[orca_seam(skip)] _ctx: &'a ToolCtx,
     ) -> BoxFuture<'a, Result<String>> {
         let key = format!("{}://{}", self.kind(), name);
         Box::pin(async move { Ok(key) })

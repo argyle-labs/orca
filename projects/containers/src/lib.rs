@@ -7,7 +7,7 @@ use container_runtime::{
 };
 
 pub mod ffi;
-pub use ffi::{InvokeThunk, link, register_from_def};
+pub use ffi::{InvokeThunk, link};
 
 pub mod breaker;
 #[cfg(test)]
