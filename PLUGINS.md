@@ -37,6 +37,8 @@ orca plugin delete my-plugin
   `orca-plugin.toml` manifest model.
 - **[Plugin loading](docs/plugin-loading.md)** — how the daemon loads and
   runs plugins at runtime.
+- **[Plugin discovery](docs/plugin-discovery.md)** — plugin sources, the signed
+  `plugin.json` a release needs to be a plugin, and per-source trust.
 
 ## First-party plugins
 

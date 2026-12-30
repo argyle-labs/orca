@@ -1,10 +1,12 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, bail};
-use system::plugin_source::PluginOrigin;
+use contract::plan::{ExecutionPlan, PlannedChange};
+use plugin_toolkit::prelude::{ToolCtx, orca_tool};
+use system::plugin_source::{Forge, PluginOrigin};
 
 use crate::plugin_discovery::{
-    DiscoveredRelease, fetch_json, forge_request, list_repos, releases_request,
+    DiscoveredRelease, fetch_asset_text, fetch_json, list_repos, releases_request,
 };
 
 pub const KEY_ASSET: &str = "minisign.pub";
@@ -48,16 +50,10 @@ async fn published_key(api: &str, full_name: &str, token: &str) -> Result<Option
     else {
         return Ok(None);
     };
-    let resp = forge_request(asset.browser_download_url.clone(), token)
-        .send()
-        .await?;
-    if !(200..300).contains(&resp.status) {
-        bail!(
-            "download {KEY_ASSET} from {full_name}: HTTP {}",
-            resp.status
-        );
-    }
-    Ok(Some(resp.text()))
+    fetch_asset_text(&asset.browser_download_url, token)
+        .await
+        .with_context(|| format!("{KEY_ASSET} from {full_name}"))
+        .map(Some)
 }
 
 pub async fn plan_source_key(source: &PluginOrigin, github_token: &str) -> Result<SourceKeyPlan> {
@@ -111,10 +107,191 @@ pub fn apply_source_key_plan(plan: SourceKeyPlan) -> Result<Vec<PluginOrigin>> {
     Ok(sources)
 }
 
+const SOURCE_CREATE_TOOL: &str = "plugin.source.create";
+
+#[derive::orca_struct(args, copy)]
+pub struct PluginSourceListArgs {}
+
+#[derive::orca_struct(no_clone)]
+pub struct PluginSourceListOutput {
+    #[orca(
+        description = "Plugin sources in discovery order; the first source naming a plugin wins."
+    )]
+    pub sources: Vec<PluginOrigin>,
+}
+
+#[orca_tool(
+    id = "01a2c57c-7c63-7644-a654-c0c403417527",
+    domain = "plugin.source",
+    verb = "list",
+    description = "List the plugin sources discovery walks, in order, with each source's pinned signing key."
+)]
+fn plugin_source_list(
+    _args: PluginSourceListArgs,
+    _ctx: &ToolCtx,
+) -> Result<PluginSourceListOutput> {
+    Ok(PluginSourceListOutput {
+        sources: system::plugin_source::configured()?,
+    })
+}
+
+#[derive::orca_struct(args, rename_all = "camelCase")]
+pub struct PluginSourceCreateArgs {
+    #[arg(long, value_enum)]
+    pub forge: Forge,
+    #[arg(long)]
+    #[orca(
+        description = "Forge host, e.g. `forge.example`; an `http(s)://` base is used as given."
+    )]
+    pub host: String,
+    #[arg(long)]
+    #[orca(optional, description = "Scan every repo in this org.")]
+    pub org: Option<String>,
+    #[arg(long)]
+    #[orca(optional, description = "Check only this repo, `<owner>/<name>`.")]
+    pub repo: Option<String>,
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "The minisign public key to pin. Omit to plan: the source's published `minisign.pub` is fetched and shown by key id, and `plan.apply` pins exactly that key."
+    )]
+    pub public_key: Option<String>,
+}
+
+impl PluginSourceCreateArgs {
+    fn origin(&self) -> PluginOrigin {
+        PluginOrigin {
+            forge: self.forge,
+            host: self.host.clone(),
+            org: self.org.clone(),
+            repo: self.repo.clone(),
+            public_key: None,
+        }
+    }
+}
+
+#[derive::orca_struct(verbatim, no_clone)]
+#[orca(untagged)]
+pub enum PluginSourceCreateOutput {
+    Plan(Box<ExecutionPlan>),
+    Applied(PluginSourceListOutput),
+}
+
+fn source_key_execution_plan(
+    args: &PluginSourceCreateArgs,
+    plan: &SourceKeyPlan,
+) -> Result<ExecutionPlan> {
+    let pinned = PluginSourceCreateArgs {
+        public_key: Some(plan.public_key.clone()),
+        ..args.clone()
+    };
+    let inputs: contract::JsonAny = serde_json::to_value(&pinned)?.into();
+    let target = plan.source.web_base();
+    let published = if plan.published_by.is_empty() {
+        String::new()
+    } else {
+        format!(", published by {}", plan.published_by.join(", "))
+    };
+    let change = PlannedChange::new(target.clone(), "pin")
+        .with_detail(format!("pin minisign key {}{published}", plan.key_id));
+    Ok(ExecutionPlan::generic(SOURCE_CREATE_TOOL, inputs.clone())
+        .detailed(
+            format!("Trust plugin source {target} signed by key {}", plan.key_id),
+            vec![change],
+        )
+        .replaying(inputs))
+}
+
+#[orca_tool(
+    id = "01a2c57c-7c63-7d69-834a-82d63ed77387",
+    domain = "plugin.source",
+    verb = "create",
+    role = "admin",
+    core_planned = false,
+    dry_run_aware = true,
+    description = "Add or re-key a plugin source (`org` or single `repo` on a gitea/github `host`). Without `publicKey` the verb only plans: it fetches the `minisign.pub` the source's repos publish and returns the trust plan naming its key id; `plan.apply` with that `planId` pins exactly that key and stores the source. With `publicKey` it pins the given key (or plans it under `dryRun`)."
+)]
+async fn plugin_source_create(
+    args: PluginSourceCreateArgs,
+    ctx: &ToolCtx,
+) -> Result<PluginSourceCreateOutput> {
+    let origin = args.origin();
+    origin.scope()?;
+    let plan = match args.public_key.as_deref() {
+        None => {
+            let token = system::update::resolve_github_token(&ctx.config.env);
+            plan_source_key(&origin, token.as_str()).await?
+        }
+        Some(key) => {
+            let (key_id, public_key) = parse_public_key(key)?;
+            SourceKeyPlan {
+                source: origin,
+                key_id,
+                public_key,
+                published_by: Vec::new(),
+            }
+        }
+    };
+    if args.public_key.is_none() || ctx.dry_run() {
+        return Ok(PluginSourceCreateOutput::Plan(Box::new(
+            source_key_execution_plan(&args, &plan)?,
+        )));
+    }
+    Ok(PluginSourceCreateOutput::Applied(PluginSourceListOutput {
+        sources: apply_source_key_plan(plan)?,
+    }))
+}
+
+#[derive::orca_struct(args, rename_all = "camelCase")]
+pub struct PluginSourceDeleteArgs {
+    #[arg(long, value_enum)]
+    pub forge: Forge,
+    #[arg(long)]
+    pub host: String,
+    #[arg(long)]
+    #[orca(optional)]
+    pub org: Option<String>,
+    #[arg(long)]
+    #[orca(optional)]
+    pub repo: Option<String>,
+}
+
+#[orca_tool(
+    id = "01a2c57c-7c63-77da-893d-08df7d40af16",
+    domain = "plugin.source",
+    verb = "delete",
+    role = "admin",
+    description = "Remove a plugin source by its forge, host and `org` or `repo`. The last source cannot be removed."
+)]
+fn plugin_source_delete(
+    args: PluginSourceDeleteArgs,
+    _ctx: &ToolCtx,
+) -> Result<PluginSourceListOutput> {
+    let target = PluginOrigin {
+        forge: args.forge,
+        host: args.host,
+        org: args.org,
+        repo: args.repo,
+        public_key: None,
+    };
+    let mut sources = system::plugin_source::configured()?;
+    let before = sources.len();
+    sources.retain(|s| !same_place(s, &target));
+    if sources.len() == before {
+        return Err(contract::OrcaError::not_found(format!(
+            "no plugin source at {}",
+            target.web_base()
+        ))
+        .with_code("plugin.source.not_found")
+        .into());
+    }
+    system::plugin_source::set(sources.clone())?;
+    Ok(PluginSourceListOutput { sources })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use system::plugin_source::Forge;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -200,5 +377,89 @@ mod tests {
         let source = PluginOrigin::repo(Forge::Gitea, &server.uri(), "someone/tool");
         let err = plan_source_key(&source, "").await.unwrap_err();
         assert!(format!("{err:#}").contains(KEY_ASSET), "{err:#}");
+    }
+
+    fn tool_ctx(tmp: &tempfile::TempDir) -> ToolCtx {
+        ToolCtx::new(std::sync::Arc::new(
+            contract::config::Config::under(tmp.path()).with_db_path(tmp.path().join("orca.db")),
+        ))
+    }
+
+    #[tokio::test]
+    async fn source_create_plans_the_published_key_and_its_replay_pins_it() {
+        let server = publishing("someone/tool", "test.pub").await;
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = tool_ctx(&tmp);
+        db::with_db_path(tmp.path().join("orca.db"), async {
+            let args = PluginSourceCreateArgs {
+                forge: Forge::Gitea,
+                host: server.uri(),
+                org: None,
+                repo: Some("someone/tool".to_owned()),
+                public_key: None,
+            };
+            let PluginSourceCreateOutput::Plan(plan) =
+                plugin_source_create(args, &ctx).await.unwrap()
+            else {
+                panic!("a source without a key only plans");
+            };
+            assert_eq!(plan.tool, SOURCE_CREATE_TOOL);
+            let detail = plan.changes[0].detail.clone().unwrap_or_default();
+            assert!(detail.contains("060E7E61456F9A58"), "{detail}");
+            assert_eq!(
+                system::plugin_source::configured().unwrap(),
+                PluginOrigin::defaults()
+            );
+            let replay: PluginSourceCreateArgs =
+                serde_json::from_value(plan.replay.clone().unwrap().0).unwrap();
+            assert!(replay.public_key.is_some());
+            let PluginSourceCreateOutput::Applied(applied) =
+                plugin_source_create(replay, &ctx).await.unwrap()
+            else {
+                panic!("a pinned key applies");
+            };
+            let listed = plugin_source_list(PluginSourceListArgs {}, &ctx).unwrap();
+            assert_eq!(listed.sources, applied.sources);
+            assert_eq!(listed.sources.len(), PluginOrigin::defaults().len() + 1);
+            let removed = plugin_source_delete(
+                PluginSourceDeleteArgs {
+                    forge: Forge::Gitea,
+                    host: server.uri(),
+                    org: None,
+                    repo: Some("someone/tool".to_owned()),
+                },
+                &ctx,
+            )
+            .unwrap();
+            assert_eq!(removed.sources, PluginOrigin::defaults());
+            assert_eq!(
+                system::plugin_source::configured().unwrap(),
+                removed.sources
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn source_delete_of_an_unknown_source_is_not_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = tool_ctx(&tmp);
+        db::with_db_path(tmp.path().join("orca.db"), async {
+            let err = plugin_source_delete(
+                PluginSourceDeleteArgs {
+                    forge: Forge::Gitea,
+                    host: "forge.test".to_owned(),
+                    org: Some("nobody".to_owned()),
+                    repo: None,
+                },
+                &ctx,
+            )
+            .unwrap_err();
+            let code = err
+                .downcast_ref::<contract::OrcaError>()
+                .and_then(|e| e.code.as_deref());
+            assert_eq!(code, Some("plugin.source.not_found"));
+        })
+        .await;
     }
 }

@@ -154,12 +154,25 @@ fn catalog_disk_path(app_dir: &Path) -> PathBuf {
     app_dir.join("cache").join("plugin-catalog.json")
 }
 
-fn load_disk_catalog(app_dir: &Path) -> Vec<CatalogEntry> {
+#[derive::orca_struct(default, no_schema, verbatim)]
+struct DiskCatalog {
+    #[serde(default)]
+    entries: Vec<CatalogEntry>,
+    #[serde(default)]
+    repos: std::collections::BTreeMap<String, crate::plugin_discovery::KnownRepo>,
+}
+
+fn read_disk_catalog(app_dir: &Path) -> DiskCatalog {
     count_plugin_list_io();
     std::fs::read(catalog_disk_path(app_dir))
         .ok()
-        .and_then(|b| serde_json::from_slice::<Vec<CatalogEntry>>(&b).ok())
+        .and_then(|b| serde_json::from_slice::<DiskCatalog>(&b).ok())
         .unwrap_or_default()
+}
+
+fn load_disk_catalog(app_dir: &Path) -> Vec<CatalogEntry> {
+    read_disk_catalog(app_dir)
+        .entries
         .into_iter()
         .filter(disk_entry_trusted)
         .collect()
@@ -174,14 +187,14 @@ fn disk_entry_trusted(entry: &CatalogEntry) -> bool {
         )
 }
 
-fn save_disk_catalog(app_dir: &Path, entries: &[CatalogEntry]) {
+fn save_disk_catalog(app_dir: &Path, catalog: &DiskCatalog) {
     let path = catalog_disk_path(app_dir);
     let write = (|| -> Result<()> {
         if let Some(dir) = path.parent() {
             files::ops::mkdir_p(dir)?;
         }
         let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec(entries)?)?;
+        std::fs::write(&tmp, serde_json::to_vec(catalog)?)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -203,11 +216,16 @@ async fn discover_into(
     count_plugin_list_io();
     let sources = catalog.source.sources();
     let github_token = system::update::resolve_github_token(&config.env);
+    let app_dir = config.app_dir.clone();
+    let known = tokio::task::spawn_blocking(move || read_disk_catalog(&app_dir).repos)
+        .await
+        .unwrap_or_default();
     let discovered = crate::plugin_discovery::discover_across(
         &sources,
         github_token.as_str(),
         system::update::build_target(),
         &previous,
+        &known,
     )
     .await;
     if let Ok(d) = &discovered {
@@ -216,7 +234,13 @@ async fn discover_into(
     let (resolved, ttl) = match discovered {
         Ok(d) if !d.entries.is_empty() => {
             if d.complete {
-                save_disk_catalog(&config.app_dir, &d.entries);
+                save_disk_catalog(
+                    &config.app_dir,
+                    &DiskCatalog {
+                        entries: d.entries.clone(),
+                        repos: d.repos,
+                    },
+                );
             }
             (d.entries, CATALOG_TTL)
         }
@@ -3587,13 +3611,24 @@ mod tests {
         assert!(rows[0].catalog.is_none());
     }
 
+    fn manifest_fixture(file: &str) -> String {
+        std::fs::read_to_string(format!(
+            "{}/tests/fixtures/plugin_manifest/{file}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+    }
+
     fn test_source(base: &str) -> DiscoverySource {
         DiscoverySource {
-            fixed: Some(vec![system::plugin_source::PluginOrigin::org(
-                system::plugin_source::Forge::Gitea,
-                base,
-                "argyle-labs",
-            )]),
+            fixed: Some(vec![
+                system::plugin_source::PluginOrigin::org(
+                    system::plugin_source::Forge::Gitea,
+                    base,
+                    "argyle-labs",
+                )
+                .signed_by(&manifest_fixture("manifest.pub").lines().nth(1).unwrap()),
+            ]),
         }
     }
 
@@ -5061,7 +5096,13 @@ mod tests {
     async fn a_cold_catalog_serves_the_disk_catalog_without_waiting_for_discovery() {
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
-        save_disk_catalog(&ctx.config.app_dir, &[entry("jellyfin", "available")]);
+        save_disk_catalog(
+            &ctx.config.app_dir,
+            &DiskCatalog {
+                entries: vec![entry("jellyfin", "available")],
+                ..DiskCatalog::default()
+            },
+        );
         let started = std::time::Instant::now();
         let catalog = catalog_current(&ctx).await;
         assert!(started.elapsed() < CATALOG_FIRST_FILL_BUDGET);
@@ -5078,18 +5119,34 @@ mod tests {
             .respond_with(
                 ResponseTemplate::new(200)
                     .set_body_json(serde_json::json!([
-                        {"name": "nut", "full_name": "argyle-labs/nut", "topics": ["plugin"]}
+                        {"name": "nut", "full_name": "argyle-labs/nut"}
                     ]))
                     .set_delay(std::time::Duration::from_millis(200)),
             )
             .expect(1)
             .mount(&server)
             .await;
+        let manifest = |file: &str| serde_json::json!({"name": file, "browser_download_url": format!("{}/dl/{file}", server.uri())});
         Mock::given(method("GET"))
             .and(path("/api/v1/repos/argyle-labs/nut/releases"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!([{
+                    "tag_name": "v0.1.0",
+                    "assets": [manifest("plugin.json"), manifest("plugin.json.minisig")],
+                }])),
+            )
             .mount(&server)
             .await;
+        for (file, fixture) in [
+            ("plugin.json", "nut.json"),
+            ("plugin.json.minisig", "nut.json.minisig"),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(format!("/dl/{file}")))
+                .respond_with(ResponseTemplate::new(200).set_body_string(manifest_fixture(fixture)))
+                .mount(&server)
+                .await;
+        }
         let tmp = tempfile::tempdir().unwrap();
         let mut ctx = guard_ctx(&tmp);
         ctx.register_service(PluginCatalog::with_discovery_source(test_source(

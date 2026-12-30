@@ -5,16 +5,15 @@ use futures::StreamExt;
 use system::plugin_source::{PluginOrigin, Scope};
 
 use crate::plugin_manager::CatalogEntry;
-use crate::release_targets::{TARGET_TRIPLES, linux_asset_candidates};
+use crate::release_targets::linux_asset_candidates;
 
-pub const PLUGIN_TOPIC: &str = "plugin";
+pub const PLUGIN_MANIFEST: &str = "plugin.json";
 pub const UNSIGNED_CODE: &str = "plugin.discovery.unsigned";
 const GITHUB_API_VERSION: &str = "2022-11-28";
 const PAGE_SIZE: usize = 50;
 const RELEASES_PER_REPO: usize = 10;
 const MAX_PAGES: usize = 20;
 const RELEASE_CONCURRENCY: usize = 8;
-const DECLARED_NAME_TOPIC_PREFIX: &str = "plugin-";
 const SIGNATURE_SUFFIX: &str = ".minisig";
 
 #[derive::orca_struct(deserialize_only, no_schema, verbatim)]
@@ -22,13 +21,28 @@ pub struct OrgRepo {
     pub name: String,
     pub full_name: String,
     #[serde(default)]
-    pub topics: Vec<String>,
-    #[serde(default)]
     pub archived: bool,
     #[serde(default)]
     pub website: Option<String>,
     #[serde(default)]
     pub homepage: Option<String>,
+    #[serde(default)]
+    pub updated: Option<String>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    #[serde(default)]
+    pub pushed_at: Option<String>,
+}
+
+impl OrgRepo {
+    fn stamp(&self) -> Option<String> {
+        let parts: Vec<&str> = [&self.updated, &self.updated_at, &self.pushed_at]
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        (!parts.is_empty()).then(|| parts.join("|"))
+    }
 }
 
 #[derive::orca_struct(deserialize_only, no_schema, verbatim)]
@@ -61,9 +75,13 @@ pub struct DiscoveryFinding {
     pub remedy: contract::ManualSteps,
 }
 
-#[must_use]
-pub fn is_tagged_plugin_repo(repo: &OrgRepo) -> bool {
-    repo.topics.iter().any(|t| t == PLUGIN_TOPIC)
+#[derive::orca_struct(no_schema, verbatim)]
+pub struct KnownRepo {
+    pub stamp: String,
+    #[serde(default)]
+    pub entries: Vec<CatalogEntry>,
+    #[serde(default)]
+    pub finding: Option<DiscoveryFinding>,
 }
 
 #[must_use]
@@ -96,22 +114,43 @@ pub fn synthesized_entry(name: &str) -> Option<CatalogEntry> {
     entry_at(name, source.repo_url(&format!("{org}/{name}")))
 }
 
-fn declared_names(repo: &OrgRepo) -> impl Iterator<Item = &str> {
-    repo.topics
-        .iter()
-        .filter_map(|t| t.strip_prefix(DECLARED_NAME_TOPIC_PREFIX))
+#[derive::orca_struct(deserialize_only, no_schema, no_clone)]
+pub struct PluginManifest {
+    pub name: String,
+    pub version: String,
+    pub abi: u32,
+    pub min_orca: String,
 }
 
-fn repo_publishes(repo: &OrgRepo, name: &str) -> bool {
-    name == repo.name || declared_names(repo).any(|d| d == name)
+#[derive(Debug)]
+pub enum ManifestVerdict {
+    Absent,
+    Untrusted,
+    Valid(PluginManifest),
 }
 
-fn plugin_name_of(asset: &str, version: &str) -> Option<(String, String)> {
-    TARGET_TRIPLES.iter().find_map(|triple| {
-        let stem = asset.strip_suffix(&format!("-{triple}"))?;
-        let name = stem.strip_suffix(&format!("-v{version}"))?;
-        is_allowed_plugin_id(name).then(|| (name.to_owned(), triple.to_string()))
-    })
+#[must_use]
+pub fn manifest_verdict(
+    manifest: &str,
+    minisig: Option<&str>,
+    key: Option<&str>,
+) -> ManifestVerdict {
+    let verified = match (minisig, key) {
+        (Some(sig), Some(key)) => {
+            match (
+                minisign_verify::PublicKey::from_base64(key),
+                minisign_verify::Signature::decode(sig),
+            ) {
+                (Ok(key), Ok(sig)) => key.verify(manifest.as_bytes(), &sig, false).is_ok(),
+                _ => false,
+            }
+        }
+        _ => false,
+    };
+    match serde_json::from_str::<PluginManifest>(manifest) {
+        Ok(parsed) if verified => ManifestVerdict::Valid(parsed),
+        _ => ManifestVerdict::Untrusted,
+    }
 }
 
 fn docs_url_of(repo: &OrgRepo, repo_url: &str) -> String {
@@ -124,35 +163,24 @@ fn docs_url_of(repo: &OrgRepo, repo_url: &str) -> String {
         .map_or_else(|| format!("{repo_url}#readme"), str::to_owned)
 }
 
-struct PublishedAsset<'a> {
-    name: String,
-    triple: String,
-    release: &'a DiscoveredRelease,
-    signed: bool,
-}
-
-fn published_assets<'a>(
-    repo: &'a OrgRepo,
-    releases: &'a [DiscoveredRelease],
-) -> impl Iterator<Item = PublishedAsset<'a>> + 'a {
-    releases.iter().flat_map(move |release| {
-        let version = release.tag_name.trim_start_matches('v');
-        release.assets.iter().filter_map(move |asset| {
-            let (name, triple) = plugin_name_of(&asset.name, version)?;
-            if !repo_publishes(repo, &name) {
-                tracing::warn!(repo = %repo.full_name, plugin = %name, "release asset names a plugin the repo does not declare; ignoring");
-                return None;
-            }
-            let signature = format!("{}{SIGNATURE_SUFFIX}", asset.name);
-            let signed = release.assets.iter().any(|a| a.name == signature);
-            Some(PublishedAsset {
-                name,
-                triple,
-                release,
-                signed,
-            })
-        })
-    })
+fn release_status(
+    manifest: &PluginManifest,
+    release: &DiscoveredRelease,
+    candidates: &[String],
+) -> &'static str {
+    let version = manifest.version.trim_start_matches('v');
+    let has = |name: &str| release.assets.iter().any(|a| a.name == name);
+    let signed_binary = |triple: &String| {
+        let binary = format!("{}-v{version}-{triple}", manifest.name);
+        has(&binary) && has(&format!("{binary}{SIGNATURE_SUFFIX}"))
+    };
+    if !candidates.iter().any(signed_binary) {
+        "unreleased"
+    } else if release.prerelease {
+        "prerelease"
+    } else {
+        "available"
+    }
 }
 
 #[derive(Debug, Default)]
@@ -163,34 +191,33 @@ pub struct RepoDiscovery {
 
 pub fn entries_for_repo(
     repo: &OrgRepo,
-    releases: &[DiscoveredRelease],
+    releases: &[(DiscoveredRelease, ManifestVerdict)],
     triple: &str,
     repo_url: &str,
 ) -> RepoDiscovery {
     let candidates = linux_asset_candidates(triple);
     let mut status: BTreeMap<String, &'static str> = BTreeMap::new();
     let mut unsigned = false;
-    for asset in published_assets(repo, releases) {
-        if !asset.signed {
-            unsigned = true;
-            continue;
-        }
-        let found = if !candidates.contains(&asset.triple) {
-            "unreleased"
-        } else if asset.release.prerelease {
-            "prerelease"
-        } else {
-            "available"
+    for (release, verdict) in releases {
+        let manifest = match verdict {
+            ManifestVerdict::Absent => continue,
+            ManifestVerdict::Untrusted => {
+                unsigned = true;
+                continue;
+            }
+            ManifestVerdict::Valid(manifest) if is_allowed_plugin_id(&manifest.name) => manifest,
+            ManifestVerdict::Valid(manifest) => {
+                tracing::warn!(repo = %repo.full_name, plugin = %manifest.name, "plugin.json names a reserved or invalid plugin id; ignoring");
+                continue;
+            }
         };
-        let slot = status.entry(asset.name).or_insert(found);
+        let found = release_status(manifest, release, &candidates);
+        let slot = status.entry(manifest.name.clone()).or_insert(found);
         if rank(found) > rank(slot) {
             *slot = found;
         }
     }
     let unsigned = unsigned && status.is_empty();
-    if status.is_empty() && is_tagged_plugin_repo(repo) && is_allowed_plugin_id(&repo.name) {
-        status.insert(repo.name.clone(), "unreleased");
-    }
     let docs_url = docs_url_of(repo, repo_url);
     let entries = status
         .into_iter()
@@ -207,7 +234,7 @@ pub fn entries_for_repo(
 
 fn unsigned_finding(repo: &OrgRepo, repo_url: &str) -> DiscoveryFinding {
     let detail = format!(
-        "{} publishes plugin release assets without `{SIGNATURE_SUFFIX}` signatures, so it is not in the plugin catalog",
+        "{} publishes a `{PLUGIN_MANIFEST}` whose `{SIGNATURE_SUFFIX}` signature is missing or does not verify against its plugin source's key, so it is not in the plugin catalog",
         repo.full_name
     );
     DiscoveryFinding {
@@ -215,9 +242,9 @@ fn unsigned_finding(repo: &OrgRepo, repo_url: &str) -> DiscoveryFinding {
         repo: repo.full_name.clone(),
         repo_url: repo_url.to_owned(),
         remedy: contract::ManualSteps::new(detail.clone()).step(
-            "Sign the plugin release assets",
+            "Sign the plugin manifest",
             format!(
-                "Publish a `<asset>{SIGNATURE_SUFFIX}` next to each `<name>-v<version>-<triple>` asset on {repo_url}; the catalog picks it up on its next refresh."
+                "Publish `{PLUGIN_MANIFEST}{SIGNATURE_SUFFIX}`, signed by the plugin source's key, next to `{PLUGIN_MANIFEST}` on the release at {repo_url}; the catalog picks it up on its next refresh."
             ),
         ),
         detail,
@@ -303,25 +330,98 @@ pub(crate) async fn fetch_json<T: for<'de> utils::serde::Deserialize<'de>>(
     Ok(resp.json()?)
 }
 
+pub(crate) async fn fetch_asset_text(url: &str, token: &str) -> Result<String> {
+    let resp = forge_request(url.to_owned(), token).send().await?;
+    if !(200..300).contains(&resp.status) {
+        bail!("download {url}: HTTP {}", resp.status);
+    }
+    Ok(resp.text())
+}
+
+async fn manifest_of(
+    release: &DiscoveredRelease,
+    key: Option<&str>,
+    token: &str,
+) -> Result<ManifestVerdict> {
+    let asset = |name: &str| release.assets.iter().find(|a| a.name == name);
+    let Some(manifest) = asset(PLUGIN_MANIFEST) else {
+        return Ok(ManifestVerdict::Absent);
+    };
+    let manifest = fetch_asset_text(&manifest.browser_download_url, token).await?;
+    let minisig = match asset(&format!("{PLUGIN_MANIFEST}{SIGNATURE_SUFFIX}")) {
+        Some(sig) => Some(fetch_asset_text(&sig.browser_download_url, token).await?),
+        None => None,
+    };
+    Ok(manifest_verdict(&manifest, minisig.as_deref(), key))
+}
+
+async fn checked_releases(
+    req: net::http::RequestBuilder,
+    key: Option<&str>,
+    token: &str,
+) -> Result<Vec<(DiscoveredRelease, ManifestVerdict)>> {
+    let releases: Vec<DiscoveredRelease> = fetch_json(req).await?;
+    let mut checked = Vec::with_capacity(releases.len());
+    for release in releases {
+        let verdict = manifest_of(&release, key, token).await?;
+        checked.push((release, verdict));
+    }
+    Ok(checked)
+}
+
 struct RepoOutcome {
     entries: Vec<CatalogEntry>,
     finding: Option<DiscoveryFinding>,
+    known: Option<(String, KnownRepo)>,
     ok: bool,
 }
 
-async fn repo_entries(
+struct RepoLookup {
     req: net::http::RequestBuilder,
     repo: OrgRepo,
     triple: String,
     repo_url: String,
     previous: Vec<CatalogEntry>,
-) -> RepoOutcome {
-    match fetch_json::<Vec<DiscoveredRelease>>(req).await {
+    unchanged: Option<KnownRepo>,
+    key: Option<String>,
+    token: String,
+}
+
+async fn repo_entries(lookup: RepoLookup) -> RepoOutcome {
+    let RepoLookup {
+        req,
+        repo,
+        triple,
+        repo_url,
+        previous,
+        unchanged,
+        key,
+        token,
+    } = lookup;
+    if let Some(known) = unchanged {
+        return RepoOutcome {
+            entries: known.entries.clone(),
+            finding: known.finding.clone(),
+            known: Some((repo_url, known)),
+            ok: true,
+        };
+    }
+    match checked_releases(req, key.as_deref(), &token).await {
         Ok(releases) => {
             let found = entries_for_repo(&repo, &releases, &triple, &repo_url);
+            let finding = found.unsigned.then(|| unsigned_finding(&repo, &repo_url));
+            let known = repo.stamp().map(|stamp| {
+                let known = KnownRepo {
+                    stamp,
+                    entries: found.entries.clone(),
+                    finding: finding.clone(),
+                };
+                (repo_url, known)
+            });
             RepoOutcome {
-                finding: found.unsigned.then(|| unsigned_finding(&repo, &repo_url)),
                 entries: found.entries,
+                finding,
+                known,
                 ok: true,
             }
         }
@@ -330,6 +430,7 @@ async fn repo_entries(
             RepoOutcome {
                 entries: previous,
                 finding: None,
+                known: None,
                 ok: false,
             }
         }
@@ -341,6 +442,7 @@ pub struct Discovery {
     pub entries: Vec<CatalogEntry>,
     pub complete: bool,
     pub findings: Vec<DiscoveryFinding>,
+    pub repos: BTreeMap<String, KnownRepo>,
 }
 
 impl Discovery {
@@ -358,6 +460,7 @@ pub async fn discover_across(
     github_token: &str,
     triple: &str,
     previous: &[CatalogEntry],
+    known: &BTreeMap<String, KnownRepo>,
 ) -> Result<Discovery> {
     let mut merged = Discovery {
         complete: true,
@@ -366,11 +469,12 @@ pub async fn discover_across(
     let mut errors = Vec::new();
     for source in sources {
         let token = system::release_source::github_token_for(&source.api_base(), github_token);
-        match discover_from(source, token, triple, previous).await {
+        match discover_from(source, token, triple, previous, known).await {
             Ok(found) => {
                 merged.complete &= found.complete;
                 merged.absorb(found.entries);
                 merged.findings.extend(found.findings);
+                merged.repos.extend(found.repos);
             }
             Err(e) => {
                 tracing::warn!(host = %source.host, error = %format!("{e:#}"), "plugin discovery source failed; continuing with the others");
@@ -381,6 +485,12 @@ pub async fn discover_across(
                         .filter(|p| source.covers(&p.repo_url))
                         .cloned()
                         .collect(),
+                );
+                merged.repos.extend(
+                    known
+                        .iter()
+                        .filter(|(url, _)| source.covers(url))
+                        .map(|(url, repo)| (url.clone(), repo.clone())),
                 );
                 errors.push(format!("{}: {e:#}", source.host));
             }
@@ -442,6 +552,7 @@ pub async fn discover_from(
     token: &str,
     triple: &str,
     previous: &[CatalogEntry],
+    known: &BTreeMap<String, KnownRepo>,
 ) -> Result<Discovery> {
     let scope = source.scope()?;
     let api = source.api_base();
@@ -455,12 +566,25 @@ pub async fn discover_from(
         .map(|repo| {
             let req = releases_request(&api, &repo.full_name, token);
             let repo_url = source.repo_url(&repo.full_name);
-            let kept = previous
+            let previous = previous
                 .iter()
                 .filter(|e| e.repo_url == repo_url)
                 .cloned()
                 .collect();
-            repo_entries(req, repo, triple.to_owned(), repo_url, kept)
+            let unchanged = known
+                .get(&repo_url)
+                .filter(|k| repo.stamp().as_deref() == Some(k.stamp.as_str()))
+                .cloned();
+            repo_entries(RepoLookup {
+                req,
+                repo,
+                triple: triple.to_owned(),
+                repo_url,
+                previous,
+                unchanged,
+                key: source.public_key.clone(),
+                token: token.to_owned(),
+            })
         })
         .collect();
     let results: Vec<RepoOutcome> = futures::stream::iter(lookups)
@@ -470,15 +594,18 @@ pub async fn discover_from(
     let complete = results.iter().all(|r| r.ok);
     let mut findings = Vec::new();
     let mut entries = Vec::new();
+    let mut repos = BTreeMap::new();
     for outcome in results {
         entries.extend(outcome.entries);
         findings.extend(outcome.finding);
+        repos.extend(outcome.known);
     }
     findings.sort_by(|a, b| a.repo.cmp(&b.repo));
     Ok(Discovery {
         entries: dedupe_entries(entries),
         complete,
         findings,
+        repos,
     })
 }
 
@@ -491,17 +618,40 @@ mod tests {
 
     const TRIPLE: &str = "x86_64-unknown-linux-musl";
     const ORG: &str = "argyle-labs";
+    const STAMP: &str = "2026-12-01T00:00:00Z";
     const URL: &str = "https://forge.test/argyle-labs/repo";
 
-    fn repo(name: &str, topics: &[&str]) -> OrgRepo {
+    fn repo(name: &str) -> OrgRepo {
         OrgRepo {
             name: name.to_owned(),
             full_name: format!("{ORG}/{name}"),
-            topics: topics.iter().map(ToString::to_string).collect(),
             archived: false,
             website: None,
             homepage: None,
+            updated: None,
+            updated_at: None,
+            pushed_at: None,
         }
+    }
+
+    fn fixture(file: &str) -> String {
+        std::fs::read_to_string(format!(
+            "{}/tests/fixtures/plugin_manifest/{file}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+    }
+
+    fn manifest_key() -> String {
+        fixture("manifest.pub").lines().nth(1).unwrap().to_owned()
+    }
+
+    fn valid(name: &str) -> ManifestVerdict {
+        manifest_verdict(
+            &fixture(&format!("{name}.json")),
+            Some(&fixture(&format!("{name}.json.minisig"))),
+            Some(&manifest_key()),
+        )
     }
 
     fn signed(assets: &[&str]) -> Vec<String> {
@@ -533,118 +683,100 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn a_tagged_repo_without_releases_is_unreleased_under_its_own_name() {
-        let got = entries_for_repo(&repo("adguard", &["plugin"]), &[], TRIPLE, URL);
-        assert_eq!(names(&got), vec![("adguard", "unreleased")]);
-        assert_eq!(got.entries[0].repo_url, URL);
-        assert_eq!(got.entries[0].docs_url, format!("{URL}#readme"));
-        assert!(!got.unsigned);
+    fn nut_release(prerelease: bool, triple: &str) -> DiscoveredRelease {
+        release(
+            "v0.1.0",
+            prerelease,
+            &signed(&[&format!("nut-v0.1.0-{triple}"), PLUGIN_MANIFEST]),
+        )
     }
 
     #[test]
-    fn an_untagged_repo_without_plugin_assets_is_not_a_plugin() {
-        let rel = release("v0.1.0", false, &signed(&["notes.pdf"]));
-        let got = entries_for_repo(&repo("notes", &[]), &[rel], TRIPLE, URL);
+    fn a_manifest_verifies_only_with_its_signature_and_source_key() {
+        assert!(matches!(valid("nut"), ManifestVerdict::Valid(m) if m.name == "nut" && m.abi == 1));
+        let nut = fixture("nut.json");
+        let sig = fixture("nut.json.minisig");
+        assert!(matches!(
+            manifest_verdict(&nut, None, Some(&manifest_key())),
+            ManifestVerdict::Untrusted
+        ));
+        assert!(matches!(
+            manifest_verdict(&nut, Some(&sig), None),
+            ManifestVerdict::Untrusted
+        ));
+        assert!(matches!(
+            manifest_verdict(&fixture("pi.json"), Some(&sig), Some(&manifest_key())),
+            ManifestVerdict::Untrusted
+        ));
+    }
+
+    #[test]
+    fn signed_binaries_without_a_manifest_are_not_a_plugin() {
+        let rel = release(
+            "v0.1.0",
+            false,
+            &signed(&["orca-v0.1.0-x86_64-unknown-linux-musl"]),
+        );
+        let got = entries_for_repo(
+            &repo("orca"),
+            &[(rel, ManifestVerdict::Absent)],
+            TRIPLE,
+            URL,
+        );
         assert!(got.entries.is_empty());
         assert!(!got.unsigned);
     }
 
     #[test]
-    fn signed_assets_make_a_plugin_without_the_topic() {
-        let rel = release(
-            "v0.1.0",
-            false,
-            &signed(&["nut-v0.1.0-x86_64-unknown-linux-musl"]),
+    fn an_untrusted_manifest_is_flagged_not_listed() {
+        let got = entries_for_repo(
+            &repo("walrus"),
+            &[(nut_release(false, TRIPLE), ManifestVerdict::Untrusted)],
+            TRIPLE,
+            URL,
         );
-        let got = entries_for_repo(&repo("nut", &[]), &[rel], TRIPLE, URL);
-        assert_eq!(names(&got), vec![("nut", "available")]);
-    }
-
-    #[test]
-    fn unsigned_plugin_assets_are_flagged_not_listed() {
-        let rel = release(
-            "v0.1.0",
-            false,
-            &["walrus-v0.1.0-x86_64-unknown-linux-musl".to_owned()],
-        );
-        let got = entries_for_repo(&repo("walrus", &[]), &[rel], TRIPLE, URL);
         assert!(got.entries.is_empty());
         assert!(got.unsigned);
     }
 
     #[test]
-    fn a_prerelease_only_match_is_prerelease() {
-        let rel = release(
-            "v0.0.1-rc.1",
-            true,
-            &signed(&["garage-v0.0.1-rc.1-x86_64-unknown-linux-musl"]),
-        );
-        let got = entries_for_repo(&repo("garage", &[]), &[rel], TRIPLE, URL);
-        assert_eq!(names(&got), vec![("garage", "prerelease")]);
-    }
-
-    #[test]
-    fn assets_only_for_other_platforms_are_unreleased() {
-        let rel = release(
-            "v0.1.0",
-            false,
-            &signed(&["nut-v0.1.0-aarch64-apple-darwin"]),
-        );
-        let got = entries_for_repo(&repo("nut", &[]), &[rel], TRIPLE, URL);
-        assert_eq!(names(&got), vec![("nut", "unreleased")]);
-    }
-
-    #[test]
-    fn a_workspace_repo_yields_one_entry_per_published_binary() {
-        let rel = release(
-            "v0.2.0",
-            false,
-            &signed(&[
-                "sonarr-v0.2.0-x86_64-unknown-linux-musl",
-                "radarr-v0.2.0-x86_64-unknown-linux-musl",
-            ]),
-        );
-        let got = entries_for_repo(
-            &repo("arr", &["plugin-sonarr", "plugin-radarr"]),
-            &[rel],
-            TRIPLE,
-            URL,
-        );
-        assert_eq!(
-            names(&got),
-            vec![("radarr", "available"), ("sonarr", "available")]
-        );
-    }
-
-    #[test]
-    fn a_repo_cannot_publish_an_undeclared_plugin_name() {
-        let rel = release(
-            "v0.1.0",
-            false,
-            &signed(&[
-                "evil-v0.1.0-x86_64-unknown-linux-musl",
-                "jellyfin-v0.1.0-x86_64-unknown-linux-musl",
-            ]),
-        );
-        let got = entries_for_repo(&repo("evil", &[]), &[rel], TRIPLE, URL);
-        assert_eq!(names(&got), vec![("evil", "available")]);
+    fn a_valid_manifest_names_the_plugin_and_its_binaries_set_the_status() {
+        let cases = [
+            (false, TRIPLE, "available"),
+            (true, TRIPLE, "prerelease"),
+            (false, "aarch64-apple-darwin", "unreleased"),
+        ];
+        for (prerelease, triple, status) in cases {
+            let got = entries_for_repo(
+                &repo("nut-repo"),
+                &[(nut_release(prerelease, triple), valid("nut"))],
+                TRIPLE,
+                URL,
+            );
+            assert_eq!(names(&got), vec![("nut", status)], "{triple} {prerelease}");
+            assert_eq!(got.entries[0].repo_url, URL);
+        }
     }
 
     #[test]
     fn the_repo_website_is_the_docs_url_when_https() {
-        let mut r = repo("nut", &["plugin"]);
+        let docs = |r: &OrgRepo| {
+            entries_for_repo(
+                r,
+                &[(nut_release(false, TRIPLE), valid("nut"))],
+                TRIPLE,
+                URL,
+            )
+            .entries[0]
+                .docs_url
+                .clone()
+        };
+        let mut r = repo("nut");
         r.website = Some("https://docs.example/nut".to_owned());
-        assert_eq!(
-            entries_for_repo(&r, &[], TRIPLE, URL).entries[0].docs_url,
-            "https://docs.example/nut"
-        );
+        assert_eq!(docs(&r), "https://docs.example/nut");
         r.website = Some("javascript:alert(1)".to_owned());
         r.homepage = Some("http://docs.example/nut".to_owned());
-        assert_eq!(
-            entries_for_repo(&r, &[], TRIPLE, URL).entries[0].docs_url,
-            format!("{URL}#readme")
-        );
+        assert_eq!(docs(&r), format!("{URL}#readme"));
     }
 
     #[test]
@@ -702,7 +834,7 @@ mod tests {
     }
 
     fn org_source(server: &MockServer) -> PluginOrigin {
-        PluginOrigin::org(Forge::Gitea, &server.uri(), ORG)
+        PluginOrigin::org(Forge::Gitea, &server.uri(), ORG).signed_by(&manifest_key())
     }
 
     async fn org(repos: serde_json::Value) -> MockServer {
@@ -738,12 +870,54 @@ mod tests {
     }
 
     fn listed(name: &str) -> serde_json::Value {
-        serde_json::json!({"name": name, "full_name": format!("{ORG}/{name}")})
+        serde_json::json!({"name": name, "full_name": format!("{ORG}/{name}"), "updated": STAMP})
     }
 
-    fn asset(name: &str) -> serde_json::Value {
-        let a = format!("{name}-v0.1.0-x86_64-unknown-linux-musl");
-        serde_json::json!([{"name": a.clone()}, {"name": format!("{a}{SIGNATURE_SUFFIX}")}])
+    async fn serving_manifest(server: &MockServer, full_name: &str, name: &str, signed: bool) {
+        let base = format!("/dl/{full_name}");
+        let mut files = vec![(PLUGIN_MANIFEST.to_owned(), fixture(&format!("{name}.json")))];
+        if signed {
+            files.push((
+                format!("{PLUGIN_MANIFEST}{SIGNATURE_SUFFIX}"),
+                fixture(&format!("{name}.json.minisig")),
+            ));
+        }
+        let binary = format!("{name}-v0.1.0-x86_64-unknown-linux-musl");
+        let mut assets = vec![
+            serde_json::json!({"name": binary.clone()}),
+            serde_json::json!({"name": format!("{binary}{SIGNATURE_SUFFIX}")}),
+        ];
+        for (file, body) in files {
+            Mock::given(method("GET"))
+                .and(path(format!("{base}/{file}")))
+                .respond_with(ResponseTemplate::new(200).set_body_string(body))
+                .mount(server)
+                .await;
+            assets.push(serde_json::json!({
+                "name": file,
+                "browser_download_url": format!("{}{base}/{file}", server.uri()),
+            }));
+        }
+        releasing(server, full_name, serde_json::Value::Array(assets)).await;
+    }
+
+    async fn not_a_plugin(server: &MockServer, full_name: &str) {
+        let name = full_name.rsplit('/').next().unwrap();
+        let binary = format!("{name}-v0.1.0-x86_64-unknown-linux-musl");
+        releasing(
+            server,
+            full_name,
+            serde_json::json!([{"name": binary.clone()}, {"name": format!("{binary}{SIGNATURE_SUFFIX}")}]),
+        )
+        .await;
+    }
+
+    async fn plugin_release(server: &MockServer, full_name: &str, name: &str) {
+        serving_manifest(server, full_name, name, true).await;
+    }
+
+    async fn unsigned_manifest(server: &MockServer, full_name: &str, name: &str) {
+        serving_manifest(server, full_name, name, false).await;
     }
 
     fn rows(d: &Discovery) -> Vec<(&str, &str)> {
@@ -756,13 +930,15 @@ mod tests {
     #[tokio::test]
     async fn sources_merge_by_name_with_the_first_source_winning() {
         let gitea = org(serde_json::json!([listed("pi"), listed("nut")])).await;
-        releasing(&gitea, "argyle-labs/pi", asset("pi")).await;
-        releasing(&gitea, "argyle-labs/nut", asset("nut")).await;
+        plugin_release(&gitea, "argyle-labs/pi", "pi").await;
+        plugin_release(&gitea, "argyle-labs/nut", "nut").await;
         let github = org(serde_json::json!([listed("nut"), listed("adguard")])).await;
-        releasing(&github, "argyle-labs/nut", asset("nut")).await;
-        releasing(&github, "argyle-labs/adguard", asset("adguard")).await;
+        plugin_release(&github, "argyle-labs/nut", "nut").await;
+        plugin_release(&github, "argyle-labs/adguard", "adguard").await;
         let sources = [org_source(&gitea), org_source(&github)];
-        let got = discover_across(&sources, "", TRIPLE, &[]).await.unwrap();
+        let got = discover_across(&sources, "", TRIPLE, &[], &BTreeMap::new())
+            .await
+            .unwrap();
         assert!(got.complete);
         let at = |s: &MockServer, n: &str| format!("{}/{ORG}/{n}", s.uri());
         let (adguard, nut, pi) = (at(&github, "adguard"), at(&gitea, "nut"), at(&gitea, "pi"));
@@ -784,14 +960,16 @@ mod tests {
             .mount(&down)
             .await;
         let github = org(serde_json::json!([listed("adguard")])).await;
-        releasing(&github, "argyle-labs/adguard", asset("adguard")).await;
+        plugin_release(&github, "argyle-labs/adguard", "adguard").await;
         let sources = [org_source(&down), org_source(&github)];
-        let got = discover_across(&sources, "", TRIPLE, &[]).await.unwrap();
+        let got = discover_across(&sources, "", TRIPLE, &[], &BTreeMap::new())
+            .await
+            .unwrap();
         assert!(!got.complete);
         let adguard = format!("{}/{ORG}/adguard", github.uri());
         assert_eq!(rows(&got), vec![("adguard", adguard.as_str())]);
         assert!(
-            discover_across(&sources[..1], "", TRIPLE, &[])
+            discover_across(&sources[..1], "", TRIPLE, &[], &BTreeMap::new())
                 .await
                 .is_err()
         );
@@ -801,9 +979,10 @@ mod tests {
     async fn a_single_repo_source_outside_the_org_is_discovered() {
         let server = MockServer::start().await;
         single(&server, "someone/tool").await;
-        releasing(&server, "someone/tool", asset("tool")).await;
-        let source = PluginOrigin::repo(Forge::Gitea, &server.uri(), "someone/tool");
-        let got = discover_across(&[source.clone()], "", TRIPLE, &[])
+        plugin_release(&server, "someone/tool", "tool").await;
+        let source = PluginOrigin::repo(Forge::Gitea, &server.uri(), "someone/tool")
+            .signed_by(&manifest_key());
+        let got = discover_across(&[source.clone()], "", TRIPLE, &[], &BTreeMap::new())
             .await
             .unwrap();
         let url = format!("{}/someone/tool", server.uri());
@@ -814,20 +993,27 @@ mod tests {
     #[tokio::test]
     async fn repo_and_org_sources_naming_the_same_plugin_follow_list_order() {
         let orgs = org(serde_json::json!([listed("nut")])).await;
-        releasing(&orgs, "argyle-labs/nut", asset("nut")).await;
+        plugin_release(&orgs, "argyle-labs/nut", "nut").await;
         let repos = MockServer::start().await;
         single(&repos, "fork/nut").await;
-        releasing(&repos, "fork/nut", asset("nut")).await;
+        plugin_release(&repos, "fork/nut", "nut").await;
         let by_org = org_source(&orgs);
-        let by_repo = PluginOrigin::repo(Forge::Gitea, &repos.uri(), "fork/nut");
-        let first = discover_across(&[by_repo.clone(), by_org.clone()], "", TRIPLE, &[])
-            .await
-            .unwrap();
+        let by_repo =
+            PluginOrigin::repo(Forge::Gitea, &repos.uri(), "fork/nut").signed_by(&manifest_key());
+        let first = discover_across(
+            &[by_repo.clone(), by_org.clone()],
+            "",
+            TRIPLE,
+            &[],
+            &BTreeMap::new(),
+        )
+        .await
+        .unwrap();
         assert_eq!(
             first.entries[0].repo_url,
             format!("{}/fork/nut", repos.uri())
         );
-        let second = discover_across(&[by_org, by_repo], "", TRIPLE, &[])
+        let second = discover_across(&[by_org, by_repo], "", TRIPLE, &[], &BTreeMap::new())
             .await
             .unwrap();
         assert_eq!(
@@ -837,21 +1023,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unsigned_plugin_assets_raise_a_finding() {
+    async fn a_manifest_without_a_signature_raises_a_finding_and_bare_binaries_are_ignored() {
         let server = org(serde_json::json!([listed("walrus"), listed("notes")])).await;
-        releasing(
-            &server,
-            "argyle-labs/walrus",
-            serde_json::json!([{"name": "walrus-v0.1.0-x86_64-unknown-linux-musl"}]),
-        )
-        .await;
-        releasing(
-            &server,
-            "argyle-labs/notes",
-            serde_json::json!([{"name": "notes.pdf"}]),
-        )
-        .await;
-        let got = discover_across(&[org_source(&server)], "", TRIPLE, &[])
+        unsigned_manifest(&server, "argyle-labs/walrus", "walrus").await;
+        not_a_plugin(&server, "argyle-labs/notes").await;
+        let got = discover_across(&[org_source(&server)], "", TRIPLE, &[], &BTreeMap::new())
             .await
             .unwrap();
         assert!(got.entries.is_empty());
@@ -864,17 +1040,18 @@ mod tests {
     #[tokio::test]
     async fn a_repo_signed_on_another_source_is_not_a_finding() {
         let gitea = org(serde_json::json!([listed("walrus")])).await;
-        releasing(&gitea, "argyle-labs/walrus", asset("walrus")).await;
+        plugin_release(&gitea, "argyle-labs/walrus", "walrus").await;
         let github = org(serde_json::json!([listed("walrus")])).await;
-        releasing(
-            &github,
-            "argyle-labs/walrus",
-            serde_json::json!([{"name": "walrus-v0.1.0-x86_64-unknown-linux-musl"}]),
+        unsigned_manifest(&github, "argyle-labs/walrus", "walrus").await;
+        let got = discover_across(
+            &[org_source(&gitea), org_source(&github)],
+            "",
+            TRIPLE,
+            &[],
+            &BTreeMap::new(),
         )
-        .await;
-        let got = discover_across(&[org_source(&gitea), org_source(&github)], "", TRIPLE, &[])
-            .await
-            .unwrap();
+        .await
+        .unwrap();
         assert_eq!(got.entries.len(), 1);
         assert!(got.findings.is_empty());
     }
@@ -887,10 +1064,10 @@ mod tests {
             .respond_with(ResponseTemplate::new(500))
             .mount(&server)
             .await;
-        releasing(&server, "argyle-labs/adguard", asset("adguard")).await;
+        plugin_release(&server, "argyle-labs/adguard", "adguard").await;
         let mut prev = entry_at("nut", format!("{}/{ORG}/nut", server.uri())).unwrap();
         prev.status = "available".to_owned();
-        let got = discover_from(&org_source(&server), "", TRIPLE, &[prev])
+        let got = discover_from(&org_source(&server), "", TRIPLE, &[prev], &BTreeMap::new())
             .await
             .unwrap();
         assert!(!got.complete);
@@ -914,7 +1091,7 @@ mod tests {
             .expect(2)
             .mount(&server)
             .await;
-        let got = discover_from(&org_source(&server), "", TRIPLE, &[])
+        let got = discover_from(&org_source(&server), "", TRIPLE, &[], &BTreeMap::new())
             .await
             .unwrap();
         assert!(got.entries.is_empty());
@@ -936,16 +1113,45 @@ mod tests {
                 .mount(&server)
                 .await;
         }
-        discover_from(&org_source(&server), "", TRIPLE, &[])
+        let api = org_source(&server).api_base();
+        let repos = list_repos("", &api, Scope::Org(ORG)).await.unwrap();
+        assert_eq!(repos.len(), MAX_PAGES * PAGE_SIZE);
+        let requests = server.received_requests().await.unwrap().len();
+        assert_eq!(requests, MAX_PAGES);
+    }
+
+    fn release_calls(requests: &[wiremock::Request]) -> usize {
+        requests
+            .iter()
+            .filter(|r| r.url.path().ends_with("/releases"))
+            .count()
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_repo_stamp_skips_its_release_lookup() {
+        let server = org(serde_json::json!([
+            listed("nut"),
+            listed("walrus"),
+            listed("cli")
+        ]))
+        .await;
+        plugin_release(&server, "argyle-labs/nut", "nut").await;
+        unsigned_manifest(&server, "argyle-labs/walrus", "walrus").await;
+        not_a_plugin(&server, "argyle-labs/cli").await;
+        let sources = [org_source(&server)];
+        let first = discover_across(&sources, "", TRIPLE, &[], &BTreeMap::new())
             .await
             .unwrap();
-        let listings = server
-            .received_requests()
+        let after_first = server.received_requests().await.unwrap();
+        assert_eq!(release_calls(&after_first), 3);
+        let second = discover_across(&sources, "", TRIPLE, &first.entries, &first.repos)
             .await
-            .unwrap()
-            .into_iter()
-            .filter(|r| r.url.path().contains("/orgs/"))
-            .count();
-        assert_eq!(listings, MAX_PAGES);
+            .unwrap();
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(release_calls(&requests), release_calls(&after_first));
+        assert_eq!(requests.len(), after_first.len() + 1);
+        assert_eq!(rows(&second), rows(&first));
+        assert_eq!(second.findings.len(), 1);
+        assert_eq!(second.repos.len(), 3);
     }
 }

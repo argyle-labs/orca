@@ -165,33 +165,15 @@ fn check_signature_under(
     Ok(())
 }
 
-fn owner_repo(repo_url: &str) -> Option<String> {
-    let url = url::Url::parse(repo_url).ok()?;
-    if !matches!(url.scheme(), "https" | "http") || url.host().is_none() {
-        return None;
-    }
-    let mut it = url.path_segments()?;
-    let owner = it.next()?;
-    let repo = it.next()?;
-    if owner.is_empty() || repo.is_empty() {
-        return None;
-    }
-    Some(format!("{owner}/{repo}"))
-}
-
 fn repo_sources(repo_url: &str) -> Result<Vec<ReleaseSource>> {
-    let repo = owner_repo(repo_url)
-        .filter(|_| {
-            crate::plugin_discovery::is_trusted_repo_url(
-                repo_url,
-                &system::plugin_source::configured_or_defaults(),
-            )
-        })
-        .with_context(|| format!("repoUrl is not covered by any plugin source: {repo_url}"))?;
-    Ok(system::release_source::configured_or_defaults()
+    let sources: Vec<ReleaseSource> = system::plugin_source::configured_or_defaults()
         .iter()
-        .map(|s| s.for_repo(&repo))
-        .collect())
+        .filter_map(|origin| origin.release_source(repo_url))
+        .collect();
+    if sources.is_empty() {
+        bail!("repoUrl is not covered by any plugin source: {repo_url}");
+    }
+    Ok(sources)
 }
 
 fn asset_name(name: &str, version: &str, triple: &str) -> String {
@@ -751,31 +733,6 @@ mod tests {
         );
         assert_eq!(picked(rcs(), Prereleases::Exclude, false), None);
         assert_eq!(picked(Vec::new(), Prereleases::Exclude, true), None);
-    }
-
-    #[test]
-    fn owner_repo_takes_the_first_two_path_segments_on_any_host() {
-        for url in [
-            "https://github.com/argyle-labs/proxmox",
-            "https://github.com/argyle-labs/proxmox/",
-            "https://github.com/argyle-labs/proxmox/tree/main",
-            "http://forge.test:3000/argyle-labs/proxmox",
-        ] {
-            assert_eq!(
-                owner_repo(url).as_deref(),
-                Some("argyle-labs/proxmox"),
-                "{url}"
-            );
-        }
-        for bad in [
-            "ftp://forge.test/x/y",
-            "not a url",
-            "https://github.com/only-owner",
-            "https://github.com//repo",
-            "https://github.com/owner/",
-        ] {
-            assert_eq!(owner_repo(bad), None, "{bad}");
-        }
     }
 
     #[test]
@@ -1438,92 +1395,92 @@ mod tests {
         }
     }
 
-    async fn resolve_against(sources: Vec<ReleaseSource>) -> Result<String> {
-        resolve_version_against(sources, None).await
-    }
+    const TOOL_TRIPLE: &str = "x86_64-unknown-linux-musl";
 
-    async fn resolve_version_against(
-        sources: Vec<ReleaseSource>,
-        version: Option<&str>,
-    ) -> Result<String> {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        db::with_db_path(tmp.path().join("orca.db"), async {
-            system::release_source::set(sources).expect("set sources");
-            resolve_version(PluginSource {
-                name: "unraid",
-                repo_url: "https://github.com/argyle-labs/unraid",
-                version,
-                prereleases: Prereleases::Exclude,
-                env: &contract::config::OrcaEnv::default(),
-            })
-            .await
-        })
-        .await
-    }
-
-    async fn serving(tag: Option<&str>) -> wiremock::MockServer {
+    async fn tool_origin(tag: &str) -> (wiremock::MockServer, PluginOrigin) {
         use wiremock::matchers::{method, path};
         let server = wiremock::MockServer::start().await;
-        let response = tag.map_or_else(
-            || wiremock::ResponseTemplate::new(502),
-            |tag| {
+        let asset = format!("tool-{tag}-{TOOL_TRIPLE}");
+        wiremock::Mock::given(method("GET"))
+            .and(path("/api/v1/repos/someone/tool/releases"))
+            .respond_with(
                 wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!([{
                     "tag_name": tag,
-                    "assets": [{ "name": format!("unraid-{tag}-x86_64-unknown-linux-musl") }],
-                }]))
-            },
-        );
-        wiremock::Mock::given(method("GET"))
-            .and(path("/api/v1/repos/argyle-labs/unraid/releases"))
-            .respond_with(response)
+                    "assets": [{
+                        "name": asset,
+                        "browser_download_url": format!("https://elsewhere.test/someone/tool/releases/download/{tag}/{asset}"),
+                    }],
+                }])),
+            )
             .mount(&server)
             .await;
-        server
+        wiremock::Mock::given(method("GET"))
+            .and(path(format!(
+                "/someone/tool/releases/download/{tag}/{asset}"
+            )))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_body_bytes(b"tool-bytes".to_vec()),
+            )
+            .mount(&server)
+            .await;
+        let origin = PluginOrigin::repo(
+            system::plugin_source::Forge::Gitea,
+            &server.uri(),
+            "someone/tool",
+        )
+        .signed_by("RWkey");
+        (server, origin)
     }
 
-    fn gitea_at(server: &wiremock::MockServer) -> ReleaseSource {
-        ReleaseSource::Gitea(format!("{}/api/v1/repos/argyle-labs/orca", server.uri()))
+    fn tool_source<'a>(
+        repo_url: &'a str,
+        version: Option<&'a str>,
+        env: &'a contract::config::OrcaEnv,
+    ) -> PluginSource<'a> {
+        PluginSource {
+            name: "tool",
+            repo_url,
+            version,
+            prereleases: Prereleases::Exclude,
+            env,
+        }
     }
 
     #[tokio::test]
-    async fn the_first_configured_source_decides_the_plugin_version() {
-        let gitea = serving(Some("v0.1.9")).await;
-        let mirror = serving(Some("v0.1.8")).await;
-        let resolved = resolve_against(vec![gitea_at(&gitea), gitea_at(&mirror)]).await;
-        assert_eq!(resolved.unwrap(), "0.1.9");
+    async fn a_repo_source_on_a_host_without_a_release_source_downloads() {
+        let (server, origin) = tool_origin("v0.2.0").await;
+        let repo_url = origin.repo_url("someone/tool");
+        let env = contract::config::OrcaEnv::default();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let fetched = db::with_db_path(tmp.path().join("orca.db"), async {
+            system::plugin_source::set(vec![origin]).expect("set plugin sources");
+            fetch_for_target(tool_source(&repo_url, None, &env), TOOL_TRIPLE).await
+        })
+        .await
+        .expect("the origin that covers the repo serves its release");
+        assert_eq!(fetched.version, "0.2.0");
+        assert_eq!(fetched.bytes, b"tool-bytes");
         assert!(
-            mirror
-                .received_requests()
-                .await
-                .unwrap_or_default()
-                .is_empty()
+            !system::release_source::configured_or_defaults()
+                .iter()
+                .any(|s| s.api().starts_with(&server.uri()))
         );
     }
 
     #[tokio::test]
     async fn a_mistyped_version_is_an_answer_and_cools_no_source() {
-        let gitea = serving(Some("v0.1.9")).await;
-        let mirror = serving(Some("v0.1.9")).await;
-        let sources = vec![gitea_at(&gitea), gitea_at(&mirror)];
-        let err = resolve_version_against(sources.clone(), Some("0.1.9-typo"))
-            .await
-            .unwrap_err();
+        let (_server, origin) = tool_origin("v0.1.9").await;
+        let repo_url = origin.repo_url("someone/tool");
+        let from = origin.release_source(&repo_url).expect("covered");
+        let env = contract::config::OrcaEnv::default();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let err = db::with_db_path(tmp.path().join("orca.db"), async {
+            system::plugin_source::set(vec![origin]).expect("set plugin sources");
+            resolve_version(tool_source(&repo_url, Some("0.1.9-typo"), &env)).await
+        })
+        .await
+        .unwrap_err();
         assert!(format!("{err:#}").contains("404"), "{err:#}");
-        let now = std::time::Instant::now();
-        for source in &sources {
-            let repo = source.for_repo("argyle-labs/unraid");
-            assert!(
-                !system::release_source::failures().is_cooling(&repo, now),
-                "{repo}"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn a_failing_source_falls_through_to_the_next_in_order() {
-        let down = serving(None).await;
-        let mirror = serving(Some("v0.1.8")).await;
-        let resolved = resolve_against(vec![gitea_at(&down), gitea_at(&mirror)]).await;
-        assert_eq!(resolved.unwrap(), "0.1.8");
+        assert!(!system::release_source::failures().is_cooling(&from, std::time::Instant::now()));
     }
 }

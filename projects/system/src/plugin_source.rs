@@ -5,10 +5,13 @@ use contract::config::{
     PLUGIN_SOURCE_PUBLIC_KEY,
 };
 
+use crate::release_source::ReleaseSource;
+
 const SOURCES_NOUN: &str = "plugin_sources";
 const SOURCES_NAME: &str = "fleet";
 
 #[derive::orca_struct(
+    args,
     copy,
     eq,
     hash,
@@ -135,19 +138,30 @@ impl PluginOrigin {
     }
 
     #[must_use]
-    pub fn covers(&self, repo_url: &str) -> bool {
-        let Some(path) = repo_url.strip_prefix(&format!("{}/", self.web_base())) else {
-            return false;
-        };
+    pub fn covered_repo(&self, repo_url: &str) -> Option<String> {
+        let path = repo_url.strip_prefix(&format!("{}/", self.web_base()))?;
         let mut parts = path.splitn(3, '/');
-        let (Some(owner), Some(name)) = (parts.next(), parts.next()) else {
-            return false;
-        };
-        match self.scope() {
+        let (owner, name) = (parts.next()?, parts.next()?);
+        let covered = match self.scope() {
             Ok(Scope::Org(org)) => owner == org && is_segment(name),
             Ok(Scope::Repo(repo)) => repo.split_once('/') == Some((owner, name)),
             Err(_) => false,
-        }
+        };
+        covered.then(|| format!("{owner}/{name}"))
+    }
+
+    #[must_use]
+    pub fn covers(&self, repo_url: &str) -> bool {
+        self.covered_repo(repo_url).is_some()
+    }
+
+    #[must_use]
+    pub fn release_source(&self, repo_url: &str) -> Option<ReleaseSource> {
+        let api = format!("{}/repos/{}", self.api_base(), self.covered_repo(repo_url)?);
+        Some(match self.forge {
+            Forge::Gitea => ReleaseSource::Gitea(api),
+            Forge::Github => ReleaseSource::Github(api),
+        })
     }
 
     #[must_use]
@@ -255,6 +269,28 @@ mod tests {
         let repo = PluginOrigin::repo(Forge::Gitea, "forge.test", "someone/tool");
         assert!(repo.covers("https://forge.test/someone/tool"));
         assert!(!repo.covers("https://forge.test/someone/other"));
+    }
+
+    #[test]
+    fn a_covered_repo_downloads_from_its_own_source_api() {
+        let repo = PluginOrigin::repo(Forge::Gitea, "http://127.0.0.1:9", "someone/tool");
+        assert_eq!(
+            repo.release_source("http://127.0.0.1:9/someone/tool/tree/main"),
+            Some(ReleaseSource::Gitea(
+                "http://127.0.0.1:9/api/v1/repos/someone/tool".to_owned()
+            ))
+        );
+        assert_eq!(
+            repo.release_source("http://127.0.0.1:9/someone/other"),
+            None
+        );
+        let hub = PluginOrigin::org(Forge::Github, PLUGIN_SOURCE_GITHUB_HOST, "acme");
+        assert_eq!(
+            hub.release_source(&format!("https://{PLUGIN_SOURCE_GITHUB_HOST}/acme/nut")),
+            Some(ReleaseSource::Github(format!(
+                "https://api.{PLUGIN_SOURCE_GITHUB_HOST}/repos/acme/nut"
+            )))
+        );
     }
 
     #[tokio::test]

@@ -91,7 +91,7 @@ model.
 ### Extend
 | Noun | Verbs | What |
 |---|---|---|
-| `plugin` | list, detail, create, delete | plugin registry (see `plugin-loading.md`); `plugin.data` sub-noun for per-plugin state |
+| `plugin` | list, detail, create, delete | plugin registry (see `plugin-loading.md`); `plugin.data` sub-noun for per-plugin state; `plugin.source` sub-noun (list, create, delete) for the plugin sources discovery walks (see `plugin-discovery.md`) |
 | `agent` | list, detail, create | registered agents (rosters supplied by plugins) |
 
 ---
