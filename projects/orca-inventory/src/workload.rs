@@ -11,6 +11,7 @@ use contract::resource::{Placement, Query, Resource};
 use contract::topology::Routes;
 use mesh::{MeshInstance, SystemState};
 use utils::BoxFuture;
+use utils::id::Id;
 
 use crate::{ClaimNode, canonicalize_instances, place_claims, place_peers};
 
@@ -195,7 +196,7 @@ pub struct WorkloadFilter {
     pub health: Option<HealthState>,
     #[arg(long)]
     #[orca(optional)]
-    pub area_id: Option<String>,
+    pub area_id: Option<Id>,
 }
 
 impl IsEmpty for WorkloadFilter {
@@ -237,10 +238,10 @@ pub enum WorkloadSortKey {
     UpdatedAt,
 }
 
-#[derive::orca_struct(args, description = "Address a workload by id.")]
+#[derive::orca_struct(args, no_default, description = "Address a workload by id.")]
 pub struct WorkloadKey {
     #[arg(long)]
-    pub id: String,
+    pub id: Id,
 }
 
 tool_registry::orca_resource!(collection Workload = "workloads", [list, get]);
