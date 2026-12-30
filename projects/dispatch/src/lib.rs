@@ -10,6 +10,8 @@ pub mod peer_tools;
 pub mod plan_store;
 mod registry;
 pub mod remote_ok;
+#[cfg(feature = "server")]
+pub mod routes;
 pub mod tool_roles;
 pub mod tunnel_surface;
 pub mod unit_surface;

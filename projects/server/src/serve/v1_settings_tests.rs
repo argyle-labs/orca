@@ -38,7 +38,8 @@ impl Channels {
             .header("content-type", "application/json")
             .body(Body::from(body.to_owned()))
             .unwrap();
-        let response = dispatch::v1::router(Arc::new(self.ctx.clone()))
+        let response = dispatch::v1::router(Arc::new(self.ctx.clone()), super::watch_upgrade)
+            .unwrap()
             .oneshot(request)
             .await
             .unwrap();
@@ -274,7 +275,22 @@ async fn every_routed_v1_operation_is_in_the_spec() {
         let (status, body) = channels.rest("GET", "/v1/openapi.json", "").await;
         assert_eq!(status, StatusCode::OK);
         let served: JsonRpcValue = serde_json::from_slice(&body).unwrap();
-        assert_eq!(served, serde_json::to_value(openapi()).unwrap());
+        assert_eq!(
+            served,
+            serde_json::to_value(dispatch::v1::document()).unwrap()
+        );
+        let declared: Vec<_> = dispatch::routes::entries()
+            .filter(|entry| entry.mount.documented())
+            .collect();
+        assert!(!declared.is_empty());
+        for entry in declared {
+            assert!(
+                served["paths"][entry.served_path()][entry.method.as_str()].is_object(),
+                "{} {} is declared but missing from /v1/openapi.json",
+                entry.method.as_str(),
+                entry.served_path()
+            );
+        }
         let routes: Vec<_> = rest_routes().collect();
         assert!(!routes.is_empty());
         for route in routes {
@@ -293,6 +309,27 @@ async fn every_routed_v1_operation_is_in_the_spec() {
                 let decoded_error = serde_json::from_slice::<contract::api::ApiError>(&body);
                 assert!(decoded_error.is_ok(), "{uri} is not routed");
             }
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_watched_list_streams_its_rows_as_changes() {
+    in_isolated_db(|| async {
+        let channels = Channels::new();
+        let watched: Vec<_> = rest_routes()
+            .filter(|route| {
+                matches!(route.method, Method::List)
+                    && tool_registry::resource::watch_route(route.path).is_some()
+            })
+            .collect();
+        assert!(!watched.is_empty());
+        for route in watched {
+            let (status, _) = channels
+                .rest("GET", &format!("{}?watch=true", route.path), "")
+                .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{}", route.path);
         }
     })
     .await;

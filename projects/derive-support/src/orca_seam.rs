@@ -327,11 +327,13 @@ fn expand_seam(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStrea
             } else {
                 quote!(crate::seam::SeamDomain::by_name(#domain, register_from_def, #deregister))
             };
+            let submit = crate::orca_route::emit_inventory_submit(
+                &quote!(crate::seam::inventory),
+                &quote!(#domain_entry #scoped),
+            );
             Ok(quote! {
                 #[cfg(feature = "in-process")]
-                crate::seam::inventory::submit! {
-                    #domain_entry #scoped
-                }
+                #submit
             })
         })
         .collect::<syn::Result<Vec<_>>>()?;

@@ -18,8 +18,8 @@ use axum::Router;
 use axum::extract::FromRequest;
 use axum::http::{HeaderName, Method, StatusCode};
 use axum::response::IntoResponse;
-use axum::routing::{any, get, post};
 use axum_server::tls_rustls::RustlsConfig;
+use dispatch::routes::{HttpMethod, RouteMount};
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tracing::info;
 use utils::state::{DaemonMode, DaemonState};
@@ -155,7 +155,7 @@ pub async fn run(dev: bool, port: u16, config: Arc<contract::config::Config>) ->
         .parent()
         .unwrap_or_else(|| std::path::Path::new("."))
         .join(contract::config::APP_PKI_DIR);
-    let app = build_router(dev, Arc::clone(&config));
+    let app = build_router(dev, Arc::clone(&config))?;
     let addr: SocketAddr = if dev {
         format!("127.0.0.1:{port}").parse()?
     } else {
@@ -504,7 +504,7 @@ pub async fn run_daemon(port: u16, config: Arc<contract::config::Config>) -> Res
             .unwrap_or_else(|| std::path::Path::new("."))
             .join(contract::config::APP_PKI_DIR),
     };
-    let app = build_router(false, Arc::clone(&config));
+    let app = build_router(false, Arc::clone(&config))?;
     let binary = resolve_daemon_binary();
 
     let dev_spawn = config.env.dev_parent_pid.is_some() || spawned_by_cargo_watch();
@@ -604,6 +604,7 @@ struct Health {
     ok: bool,
 }
 
+#[derive::orca_route(GET, "/api/health", auth = Public)]
 async fn ping_handler() -> axum::Json<Health> {
     axum::Json(Health { ok: true })
 }
@@ -612,6 +613,7 @@ static RENDERED_MCP_CATALOG: contract::catalog_generation::GenerationCache<
     openapi::RenderedCatalog,
 > = contract::catalog_generation::GenerationCache::new();
 
+#[derive::orca_route(GET, "/api/mcp/catalog", auth = Session)]
 async fn mcp_catalog_handler(
     auth: Option<axum::Extension<middleware::AuthIdentity>>,
 ) -> axum::response::Response {
@@ -642,6 +644,7 @@ fn progress_token_probe(req: &JsonRpcValue) -> Option<&'static str> {
     Some(kind)
 }
 
+#[derive::orca_route(POST, "/api/mcp", auth = Session, state = Arc<::mcp::client::McpPool>)]
 async fn mcp_jsonrpc_handler(
     axum::extract::State(pool): axum::extract::State<Arc<::mcp::client::McpPool>>,
     extensions: axum::http::Extensions,
@@ -699,6 +702,7 @@ async fn mcp_jsonrpc_handler(
     )
 }
 
+#[derive::orca_route(GET, "/api/auth/bootstrap", auth = Public)]
 async fn bootstrap_status_handler(
     axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
 ) -> axum::Json<BootstrapStatus> {
@@ -710,6 +714,7 @@ async fn bootstrap_status_handler(
     })
 }
 
+#[derive::orca_route(GET, "/docs", auth = Public)]
 async fn docs_handler() -> axum::response::Response {
     render_scalar("/docs.json", "API Reference")
 }
@@ -790,6 +795,7 @@ const DOCS_AUTH_JS: &str = r"    (function () {
     })();
 ";
 
+#[derive::orca_route(GET, "/docs/auth.js", auth = Public)]
 async fn docs_auth_js_handler() -> axum::response::Response {
     use axum::body::Body;
     use axum::http::header;
@@ -968,6 +974,7 @@ fn spawn_dev_source_poll() {
     }
 }
 
+#[derive::orca_route(POST, "/api/hooks/config-source", auth = Public)]
 async fn config_source_webhook_handler(
     axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
     headers: axum::http::HeaderMap,
@@ -1593,6 +1600,8 @@ async fn dev_proxy_handler(req: axum::extract::Request) -> axum::response::Respo
     resp
 }
 
+#[derive::orca_route(ANY, "/storybook", auth = Public, mount = Dev)]
+#[derive::orca_route(ANY, "/storybook/{*path}", auth = Public, mount = Dev)]
 async fn storybook_proxy_handler(req: axum::extract::Request) -> axum::response::Response {
     proxy_to(
         req,
@@ -1720,6 +1729,7 @@ async fn proxy_ws(mut browser: ws::WebSocket, path: String, ws_origin: String) {
     drop(browser.close(None).await);
 }
 
+#[derive::orca_route(GET, "/api/subscribe/fleet-update", auth = Role(Admin))]
 async fn fleet_update_ws_handler(ws: ws::WebSocketUpgrade) -> axum::response::Response {
     ws.on_upgrade(fleet_update_ws)
 }
@@ -1764,6 +1774,7 @@ async fn fleet_update_ws(mut socket: ws::WebSocket) {
 
 const ROSTER_PUSH_TICK: Duration = Duration::from_secs(2);
 
+#[derive::orca_route(GET, "/api/subscribe/systems", auth = Session)]
 async fn systems_ws_handler(
     ws: ws::WebSocketUpgrade,
     caller: Option<axum::Extension<contract::CallerIdentity>>,
@@ -1821,7 +1832,88 @@ async fn systems_ws(mut socket: ws::WebSocket, ctx: contract::ToolCtx) {
     drop(socket.close(None).await);
 }
 
-pub fn build_router(dev: bool, config: Arc<contract::config::Config>) -> Router {
+struct SocketFrames(
+    futures_util::stream::SplitSink<ws::WebSocket, tokio_tungstenite::tungstenite::Message>,
+);
+
+impl tool_registry::resource::FrameSink for SocketFrames {
+    fn send(&mut self, frame: Vec<u8>) -> utils::BoxFuture<'_, bool> {
+        use futures_util::SinkExt;
+        Box::pin(async move {
+            let Ok(text) = String::from_utf8(frame) else {
+                return false;
+            };
+            self.0
+                .send(tokio_tungstenite::tungstenite::Message::Text(text.into()))
+                .await
+                .is_ok()
+        })
+    }
+}
+
+fn watch_upgrade(
+    mut parts: axum::http::request::Parts,
+    call: dispatch::v1::WatchCall,
+) -> utils::BoxFuture<'static, axum::response::Response> {
+    use axum::extract::FromRequestParts;
+    Box::pin(async move {
+        match ws::WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
+            Ok(upgrade) => upgrade.on_upgrade(move |socket| watch_socket(socket, call)),
+            Err(rejection) => rejection.into_response(),
+        }
+    })
+}
+
+async fn watch_socket(socket: ws::WebSocket, call: dispatch::v1::WatchCall) {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let (sink, mut incoming) = socket.split();
+    let mut frames = SocketFrames(sink);
+    let closed = async {
+        while let Some(Ok(message)) = incoming.next().await {
+            if matches!(message, Message::Close(_)) {
+                break;
+            }
+        }
+    };
+    let failed = tokio::select! {
+        watched = call.run(&mut frames) => watched.err(),
+        () = closed => None,
+    };
+    if let Some(error) = failed {
+        let frame = serde_json::to_vec(&contract::api::ApiError::from(&error)).unwrap_or_default();
+        drop(tool_registry::resource::FrameSink::send(&mut frames, frame).await);
+    }
+    drop(frames.0.close().await);
+}
+
+const EXPECTED_ROUTES: &[(&str, HttpMethod)] = &[
+    ("/api/health", HttpMethod::Get),
+    ("/docs.json", HttpMethod::Get),
+    ("/api/catalog", HttpMethod::Get),
+    ("/api/mcp/catalog", HttpMethod::Get),
+    ("/api/catalog/version", HttpMethod::Get),
+    ("/api/mcp", HttpMethod::Post),
+    ("/api/subscribe/fleet-update", HttpMethod::Get),
+    ("/api/subscribe/systems", HttpMethod::Get),
+    ("/docs", HttpMethod::Get),
+    ("/docs/auth.js", HttpMethod::Get),
+    ("/api/auth/bootstrap", HttpMethod::Get),
+    ("/api/hooks/config-source", HttpMethod::Post),
+    ("/storybook", HttpMethod::Any),
+    ("/storybook/{*path}", HttpMethod::Any),
+    ("/api/v1/{name}", HttpMethod::Post),
+    ("/v1/openapi.json", HttpMethod::Get),
+    ("/version.json", HttpMethod::Get),
+    ("/binary", HttpMethod::Get),
+];
+
+pub fn verify_routes() -> Result<()> {
+    dispatch::routes::verify(EXPECTED_ROUTES)
+}
+
+pub fn build_router(dev: bool, config: Arc<contract::config::Config>) -> Result<Router> {
     let db_path = config.db_path.clone();
     assemble_router(
         dev,
@@ -1836,7 +1928,7 @@ pub fn build_router_with(
     db_path: &std::path::Path,
     config: Arc<contract::config::Config>,
     specs_dir: &std::path::Path,
-) -> Router {
+) -> Result<Router> {
     assemble_router(dev, db_path, Ok(config), specs_dir)
 }
 
@@ -1845,7 +1937,7 @@ fn assemble_router(
     db_path: &std::path::Path,
     config: Result<Arc<contract::config::Config>>,
     specs_dir: &std::path::Path,
-) -> Router {
+) -> Result<Router> {
     ::model::ensure_crypto_provider();
 
     let cors = {
@@ -1877,26 +1969,11 @@ fn assemble_router(
     openapi::install_spec(spec);
     write_orca_spec_to_disk(specs_dir);
 
+    verify_routes()?;
+    let states = dispatch::routes::RouteStates::default().with(Arc::clone(&mcp_pool));
     let api = api
-        .route("/api/health", get(ping_handler))
-        .route("/docs.json", get(openapi::openapi_handler))
-        .route("/api/catalog", get(openapi::unit_catalog_handler))
-        .route("/api/mcp/catalog", get(mcp_catalog_handler))
-        .route(
-            "/api/catalog/version",
-            get(openapi::catalog_version_handler),
-        )
-        .route("/api/mcp", post(mcp_jsonrpc_handler))
-        .route("/api/subscribe/fleet-update", get(fleet_update_ws_handler))
-        .route("/api/subscribe/systems", get(systems_ws_handler))
-        .route("/docs", get(docs_handler))
-        .route("/docs/auth.js", get(docs_auth_js_handler))
-        .route("/api/auth/bootstrap", get(bootstrap_status_handler))
-        .route(
-            "/api/hooks/config-source",
-            post(config_source_webhook_handler),
-        )
-        .with_state(mcp_pool);
+        .with_state(mcp_pool)
+        .merge(dispatch::routes::router(RouteMount::Api, &states)?);
 
     let shared = config.as_ref().ok().cloned();
     let env_db_path = shared.as_ref().and_then(|c| c.env.db_path.clone());
@@ -1904,8 +1981,11 @@ fn assemble_router(
         Ok(cfg) => {
             let ctx = Arc::new(crate::mcp::build_tool_ctx(cfg));
             mesh::dispatcher::install(Arc::clone(&ctx));
-            api.nest("/api/v1", dispatch::axum_router(Arc::clone(&ctx)))
-                .merge(dispatch::v1::router(ctx))
+            api.nest(
+                RouteMount::Tools.prefix(),
+                dispatch::axum_router(Arc::clone(&ctx))?,
+            )
+            .merge(dispatch::v1::router(ctx, watch_upgrade)?)
         }
         Err(e) => {
             tracing::warn!("Config::load failed, /api/v1/* disabled: {e}");
@@ -1914,8 +1994,7 @@ fn assemble_router(
     };
 
     let api = if dev {
-        api.route("/storybook", any(storybook_proxy_handler))
-            .route("/storybook/{*path}", any(storybook_proxy_handler))
+        api.merge(dispatch::routes::router(RouteMount::Dev, &states)?)
             .fallback(|req| api_not_found_or(req, |req| native_signin_or(req, dev_proxy_handler)))
     } else {
         api.fallback(|req| api_not_found_or(req, |req| native_signin_or(req, static_handler)))
@@ -1943,7 +2022,8 @@ fn assemble_router(
         Some(config) => api.layer(axum::Extension(config)),
         None => api,
     };
-    api.layer(axum::extract::DefaultBodyLimit::max(4 * 1024 * 1024))
+    Ok(api
+        .layer(axum::extract::DefaultBodyLimit::max(4 * 1024 * 1024))
         .layer(axum::Extension(Arc::new(
             auth::throttle::InviteThrottle::default(),
         )))
@@ -1954,7 +2034,7 @@ fn assemble_router(
         .layer(axum::middleware::from_fn_with_state(
             csp,
             middleware::security_headers,
-        ))
+        )))
 }
 
 fn open_router_db(
@@ -2060,7 +2140,8 @@ mod tests {
             std::path::Path::new("/nonexistent/orca.db"),
             db::startup::shared_config(),
             specs.path(),
-        );
+        )
+        .unwrap();
         (router, specs)
     }
 
@@ -2450,6 +2531,56 @@ mod tests {
         assert_eq!(resp.status(), 200);
         let bytes = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
         assert_eq!(&bytes[..], br#"{"ok":true}"#);
+        std::fs::remove_file(cleanup).ok();
+    }
+
+    #[test]
+    fn the_declared_routes_are_exactly_the_expected_table() {
+        verify_routes().unwrap();
+        let mut declared: Vec<(String, &str)> = dispatch::routes::entries()
+            .map(|entry| (entry.served_path(), entry.method.as_str()))
+            .collect();
+        let mut expected: Vec<(String, &str)> = EXPECTED_ROUTES
+            .iter()
+            .map(|(path, method)| ((*path).to_owned(), method.as_str()))
+            .collect();
+        declared.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(declared, expected);
+    }
+
+    #[tokio::test]
+    async fn every_declared_api_route_is_served() {
+        use tower::ServiceExt;
+        let db_path = scratch_db_path("router-declared");
+        let cleanup = db_path.clone();
+        db::with_db_path(db_path, async move {
+            let (router, _specs) = test_router(true);
+            let served = dispatch::routes::entries().filter(|entry| {
+                entry.mount != RouteMount::DevServe
+                    && ["/api/", "/v1/"]
+                        .iter()
+                        .any(|prefix| entry.served_path().starts_with(prefix))
+            });
+            for entry in served {
+                let uri = entry.served_path().replace("{name}", "x");
+                let method = match entry.method {
+                    HttpMethod::Post => "POST",
+                    HttpMethod::Patch => "PATCH",
+                    HttpMethod::Delete => "DELETE",
+                    HttpMethod::Get | HttpMethod::Any => "GET",
+                };
+                let req = axum::extract::Request::builder()
+                    .method(method)
+                    .uri(&uri)
+                    .body(axum::body::Body::empty())
+                    .unwrap();
+                let status = router.clone().oneshot(req).await.unwrap().status();
+                assert_ne!(status, StatusCode::NOT_FOUND, "{method} {uri}");
+                assert_ne!(status, StatusCode::METHOD_NOT_ALLOWED, "{method} {uri}");
+            }
+        })
+        .await;
         std::fs::remove_file(cleanup).ok();
     }
 

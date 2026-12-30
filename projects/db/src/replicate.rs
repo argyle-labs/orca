@@ -118,12 +118,63 @@ fn write_notify_sender() -> &'static broadcast::Sender<&'static str> {
 
 pub fn notify_write(entity: &'static str) {
     invalidate_root(entity);
+    announce(entity);
+}
+
+pub(crate) fn announce(entity: &'static str) {
     drop(write_notify_sender().send(entity));
 }
 
 #[must_use]
 pub fn subscribe() -> broadcast::Receiver<&'static str> {
     write_notify_sender().subscribe()
+}
+
+const MERGED: &str = "*";
+
+fn announce_merge(_conn: &Connection) -> Result<()> {
+    announce(MERGED);
+    Ok(())
+}
+
+inventory::submit! {
+    MergeHook {
+        name: "watch",
+        run: announce_merge,
+    }
+}
+
+#[derive(Debug)]
+struct ReplicatedChanges {
+    entities: &'static [&'static str],
+    rx: broadcast::Receiver<&'static str>,
+}
+
+impl contract::resource::ChangeFeed for ReplicatedChanges {
+    fn next(&mut self) -> utils::BoxFuture<'_, contract::resource::ChangeSignal> {
+        use contract::resource::ChangeSignal;
+        use tokio::sync::broadcast::error::RecvError;
+        Box::pin(async move {
+            loop {
+                match self.rx.recv().await {
+                    Ok(entity) if entity == MERGED || self.entities.contains(&entity) => {
+                        return ChangeSignal::Changed;
+                    }
+                    Ok(_) => {}
+                    Err(RecvError::Lagged(_)) => return ChangeSignal::Lagged,
+                    Err(RecvError::Closed) => return ChangeSignal::Closed,
+                }
+            }
+        })
+    }
+}
+
+#[must_use]
+pub fn changes(entities: &'static [&'static str]) -> Box<dyn contract::resource::ChangeFeed> {
+    Box::new(ReplicatedChanges {
+        entities,
+        rx: subscribe(),
+    })
 }
 
 use sha2::{Digest, Sha256};

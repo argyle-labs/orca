@@ -40,7 +40,8 @@ impl IsolatedEnv {
         let db_path = self.db_path.clone();
         let router = db::with_thread_db_path(&self.db_path, || {
             orca::serve::build_router_with(dev, &self.db_path, self.config(), &self.specs_dir())
-        });
+        })
+        .unwrap();
         router.layer(axum::middleware::from_fn(
             move |req: axum::extract::Request, next: axum::middleware::Next| {
                 db::with_db_path(db_path.clone(), next.run(req))

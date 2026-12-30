@@ -10,7 +10,6 @@ use axum::{
     extract::{Path, Query, State, rejection::QueryRejection},
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
-    routing::post,
 };
 use utils::sync::LockExt;
 
@@ -755,10 +754,11 @@ pub async fn dispatch_text(name: &str, args: Value, ctx: &ToolCtx) -> Result<Str
 }
 
 #[cfg(feature = "server")]
-pub fn axum_router(ctx: Arc<ToolCtx>) -> Router {
-    Router::new()
-        .route("/{name}", post(http_dispatch))
-        .with_state(ToolHttpState { ctx })
+pub fn axum_router(ctx: Arc<ToolCtx>) -> Result<Router> {
+    crate::routes::router(
+        crate::routes::RouteMount::Tools,
+        &crate::routes::RouteStates::default().with(ToolHttpState { ctx }),
+    )
 }
 
 #[cfg(feature = "server")]
@@ -785,6 +785,7 @@ struct DispatchRequest {
 }
 
 #[cfg(feature = "server")]
+#[derive::orca_route(POST, "/{name}", auth = Session, mount = Tools, state = ToolHttpState, crate = crate)]
 async fn http_dispatch(
     State(state): State<ToolHttpState>,
     request: DispatchRequest,
@@ -1939,6 +1940,7 @@ mod tests {
             ))
             .unwrap();
         let resp = axum_router(Arc::new(make_ctx()))
+            .unwrap()
             .oneshot(req)
             .await
             .unwrap();
@@ -2257,7 +2259,7 @@ mod tests {
         use tower::ServiceExt;
         let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
 
-        let router = axum_router(Arc::new(make_ctx()));
+        let router = axum_router(Arc::new(make_ctx())).unwrap();
         let req = AxumReq::builder()
             .method("POST")
             .uri("/ghost.tool")
@@ -2724,7 +2726,7 @@ mod tests {
         use axum::http::Request as AxumReq;
         use tower::ServiceExt;
 
-        let router = axum_router(Arc::new(make_ctx()));
+        let router = axum_router(Arc::new(make_ctx())).unwrap();
         let req = AxumReq::builder()
             .method("POST")
             .uri(uri)
@@ -2763,6 +2765,7 @@ mod tests {
                 req = req.header("x-forwarded-for", ip).header("x-real-ip", ip);
             }
             let resp = axum_router(Arc::new(local.clone()))
+                .unwrap()
                 .oneshot(req.body(Body::from("{}")).unwrap())
                 .await
                 .unwrap();
@@ -3089,7 +3092,7 @@ mod tests {
         use tower::ServiceExt;
         let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
 
-        let router = axum_router(Arc::new(roster_ctx()));
+        let router = axum_router(Arc::new(roster_ctx())).unwrap();
         let req = AxumReq::builder()
             .method("POST")
             .uri("/ghost.tool")
@@ -3286,7 +3289,7 @@ mod tests {
 
         let _serial = SEEN_TESTS.lock().await;
         install_fake_plugin();
-        let router = axum_router(Arc::new(make_ctx().with_auth(identity("host_admin"))));
+        let router = axum_router(Arc::new(make_ctx().with_auth(identity("host_admin")))).unwrap();
         let post = || {
             AxumReq::builder()
                 .method("POST")
@@ -3339,7 +3342,7 @@ mod tests {
         let mut ctx = make_ctx().with_auth(identity("host_admin"));
         let spy: Arc<dyn RemoteExec> = Arc::new(SpyExec);
         ctx.register_service(spy);
-        let router = axum_router(Arc::new(ctx));
+        let router = axum_router(Arc::new(ctx)).unwrap();
         let post = |unbound: bool| {
             let mut req = AxumReq::builder()
                 .method("POST")

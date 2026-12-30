@@ -6,7 +6,9 @@ use anyhow::Result;
 use contract::ToolCtx;
 use contract::api::{Finding, Health, HealthState, Singleton, Versioned};
 use contract::channel::Channel;
-use contract::resource::{Listed, Placement, Resource, ResourceStore, SearchText};
+use contract::resource::{
+    ChangeFeed, Listed, Placement, Resource, ResourceStore, SearchText, Watchable,
+};
 use contract::topology::Routes;
 use mesh::{MeshInstance, SystemState};
 use utils::BoxFuture;
@@ -212,6 +214,13 @@ pub struct WorkloadKey {
 }
 
 tool_registry::orca_resource!(collection Workload = "workloads", [list, get]);
+tool_registry::orca_watch!(Workload = "workloads");
+
+impl Watchable for Workload {
+    fn changes() -> Box<dyn ChangeFeed> {
+        db::replicate::changes(&["mesh_peers"])
+    }
+}
 
 impl Resource for Workload {
     type Item = Self;

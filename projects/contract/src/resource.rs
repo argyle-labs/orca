@@ -69,6 +69,7 @@ pub enum HttpMethod {
     Post,
     Patch,
     Delete,
+    Any,
 }
 
 impl HttpMethod {
@@ -79,6 +80,7 @@ impl HttpMethod {
             Self::Post => "post",
             Self::Patch => "patch",
             Self::Delete => "delete",
+            Self::Any => "any",
         }
     }
 }
@@ -274,20 +276,48 @@ pub trait ChangeFeed: Send {
     fn next(&mut self) -> BoxFuture<'_, ChangeSignal>;
 }
 
-static CHANGE_FEED: OnceLock<fn() -> Box<dyn ChangeFeed>> = OnceLock::new();
+#[cfg(feature = "in-process")]
+#[derive(Debug)]
+pub struct BroadcastChanges<T>(pub tokio::sync::broadcast::Receiver<T>);
 
-pub fn set_change_feed(feed: fn() -> Box<dyn ChangeFeed>) {
-    if CHANGE_FEED.set(feed).is_err() {
-        tracing::warn!("the change feed is already set");
+#[cfg(feature = "in-process")]
+impl<T: Clone + Send> ChangeFeed for BroadcastChanges<T> {
+    fn next(&mut self) -> BoxFuture<'_, ChangeSignal> {
+        Box::pin(async move {
+            match self.0.recv().await {
+                Ok(_) => ChangeSignal::Changed,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => ChangeSignal::Lagged,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => ChangeSignal::Closed,
+            }
+        })
     }
 }
 
-fn change_feed() -> Result<Box<dyn ChangeFeed>> {
-    CHANGE_FEED.get().map(|feed| feed()).ok_or_else(|| {
-        crate::OrcaError::unavailable("no change feed is linked")
-            .with_code("watch.unavailable")
-            .into()
-    })
+pub trait Watchable: Resource {
+    fn changes() -> Box<dyn ChangeFeed>;
+}
+
+pub async fn watch<R: Watchable>(
+    query: Query<R>,
+    ctx: &ToolCtx,
+    sink: &mut dyn ChangeSink<R::Item>,
+) -> Result<()> {
+    R::require(Method::List)?;
+    let mut feed = R::changes();
+    let mut watched = Watched::default();
+    let mut open = watched.refresh::<R>(&query, ctx, sink).await?;
+    while open {
+        open = match feed.next().await {
+            ChangeSignal::Changed => watched.refresh::<R>(&query, ctx, sink).await?,
+            ChangeSignal::Lagged => {
+                watched.rows.clear();
+                watched.emit(sink, ChangeOp::Resync, None).await
+                    && watched.refresh::<R>(&query, ctx, sink).await?
+            }
+            ChangeSignal::Closed => false,
+        };
+    }
+    Ok(())
 }
 
 #[derive(Debug, Default)]
@@ -372,31 +402,6 @@ pub trait Resource: ResourceDecl {
             Self::require(Method::List)?;
             let (items, findings) = <Self::Store as ResourceStore<Self::Item>>::all(ctx).await?;
             Ok(crate::paging::paged::<Self>(items, &query).with_findings(findings))
-        })
-    }
-
-    fn watch<'a>(
-        query: Query<Self>,
-        ctx: &'a ToolCtx,
-        sink: &'a mut dyn ChangeSink<Self::Item>,
-    ) -> BoxFuture<'a, Result<()>> {
-        Box::pin(async move {
-            Self::require(Method::List)?;
-            let mut feed = change_feed()?;
-            let mut watched = Watched::default();
-            let mut open = watched.refresh::<Self>(&query, ctx, sink).await?;
-            while open {
-                open = match feed.next().await {
-                    ChangeSignal::Changed => watched.refresh::<Self>(&query, ctx, sink).await?,
-                    ChangeSignal::Lagged => {
-                        watched.rows.clear();
-                        watched.emit(sink, ChangeOp::Resync, None).await
-                            && watched.refresh::<Self>(&query, ctx, sink).await?
-                    }
-                    ChangeSignal::Closed => false,
-                };
-            }
-            Ok(())
         })
     }
 

@@ -3,19 +3,39 @@ use std::sync::Arc;
 use axum::Extension;
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::{FromRequest, FromRequestParts, Path, Query, State};
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{MethodRouter, get, on};
+use axum::routing::{MethodRouter, on};
 use contract::ToolCtx;
-use contract::resource::{HttpMethod, Method};
-use tool_registry::resource::{RestRequest, RestRoute, openapi, rest_routes};
+use contract::resource::Method;
+use tool_registry::resource::{
+    FrameSink, OpenApiDocument, OpenApiOperation, OpenApiResponse, RestRequest, RestRoute,
+    RestWatch, WATCH_FIELD, openapi, rest_routes, watch_route,
+};
 
 use crate::registry::{HttpCaller, UnboundCaller, http_caller_ctx};
+
+pub type WatchUpgrade = fn(Parts, WatchCall) -> utils::BoxFuture<'static, Response>;
 
 #[derive(Clone)]
 struct V1State {
     ctx: Arc<ToolCtx>,
+    upgrade: WatchUpgrade,
+}
+
+#[derive(Debug)]
+pub struct WatchCall {
+    watch: RestWatch,
+    ctx: ToolCtx,
+    request: RestRequest,
+}
+
+impl WatchCall {
+    pub async fn run(self, frames: &mut dyn FrameSink) -> anyhow::Result<()> {
+        (self.watch)(self.request, &self.ctx, &crate::DISPATCHER, frames).await
+    }
 }
 
 #[derive(axum::extract::FromRequestParts)]
@@ -28,11 +48,11 @@ struct V1Request {
 }
 
 const fn filter(method: Method) -> axum::routing::MethodFilter {
-    match method.http() {
-        HttpMethod::Get => axum::routing::MethodFilter::GET,
-        HttpMethod::Post => axum::routing::MethodFilter::POST,
-        HttpMethod::Patch => axum::routing::MethodFilter::PATCH,
-        HttpMethod::Delete => axum::routing::MethodFilter::DELETE,
+    match method {
+        Method::List | Method::Get => axum::routing::MethodFilter::GET,
+        Method::Create => axum::routing::MethodFilter::POST,
+        Method::Patch | Method::BulkPatch => axum::routing::MethodFilter::PATCH,
+        Method::Delete => axum::routing::MethodFilter::DELETE,
     }
 }
 
@@ -47,13 +67,7 @@ fn error_reply(err: &anyhow::Error) -> Response {
     json_reply(status, serde_json::to_vec(&body).unwrap_or_default())
 }
 
-async fn serve(
-    route: &'static RestRoute,
-    state: V1State,
-    id: Option<String>,
-    request: V1Request,
-    body: Bytes,
-) -> Response {
+fn request_ctx(state: &V1State, request: V1Request) -> (ToolCtx, Vec<(String, String)>) {
     let correlation_id = request
         .headers
         .get("x-correlation-id")
@@ -71,6 +85,17 @@ async fn serve(
         },
     );
     let Query(query) = request.query;
+    (ctx, query)
+}
+
+async fn serve(
+    route: &'static RestRoute,
+    state: V1State,
+    id: Option<String>,
+    request: V1Request,
+    body: Bytes,
+) -> Response {
+    let (ctx, query) = request_ctx(&state, request);
     let call = RestRequest {
         id,
         query,
@@ -89,7 +114,60 @@ async fn serve(
     reply
 }
 
+fn watching(query: &[(String, String)]) -> bool {
+    query
+        .iter()
+        .any(|(key, value)| key == WATCH_FIELD && value == "true")
+}
+
+async fn serve_or_watch(
+    route: &'static RestRoute,
+    watch: RestWatch,
+    state: V1State,
+    request: axum::extract::Request,
+) -> Response {
+    let (mut parts, body) = request.into_parts();
+    let v1 = match V1Request::from_request_parts(&mut parts, &state).await {
+        Ok(v1) => v1,
+        Err(rejection) => return rejection.into_response(),
+    };
+    if !watching(&v1.query.0) {
+        let body = match Bytes::from_request(
+            axum::extract::Request::from_parts(parts, body),
+            &state,
+        )
+        .await
+        {
+            Ok(body) => body,
+            Err(rejection) => return rejection.into_response(),
+        };
+        return serve(route, state, None, v1, body).await;
+    }
+    let (ctx, mut query) = request_ctx(&state, v1);
+    query.retain(|(key, _)| key != WATCH_FIELD);
+    let call = WatchCall {
+        watch,
+        ctx,
+        request: RestRequest {
+            id: None,
+            query,
+            body: Vec::new(),
+        },
+    };
+    (state.upgrade)(parts, call).await
+}
+
 fn method_router(route: &'static RestRoute) -> MethodRouter<V1State> {
+    if let Some(watched) = watch_route(route.path).filter(|_| matches!(route.method, Method::List))
+    {
+        let watch = watched.watch;
+        return on(
+            filter(route.method),
+            move |State(state): State<V1State>, request: axum::extract::Request| {
+                serve_or_watch(route, watch, state, request)
+            },
+        );
+    }
     if route.item {
         on(
             filter(route.method),
@@ -108,25 +186,54 @@ fn method_router(route: &'static RestRoute) -> MethodRouter<V1State> {
     }
 }
 
+#[must_use]
+pub fn document() -> OpenApiDocument {
+    let mut document = openapi();
+    for entry in crate::routes::entries().filter(|entry| entry.mount.documented()) {
+        document
+            .paths
+            .entry(entry.served_path())
+            .or_default()
+            .insert(entry.method.as_str().to_owned(), declared_operation(entry));
+    }
+    document
+}
+
+fn declared_operation(entry: &crate::routes::RouteEntry) -> OpenApiOperation {
+    OpenApiOperation {
+        operation_id: entry.name.to_owned(),
+        summary: entry.name.to_owned(),
+        tags: vec![DECLARED_TAG.to_owned()],
+        parameters: Vec::new(),
+        request_body: None,
+        responses: std::collections::BTreeMap::from([(
+            "default".to_owned(),
+            OpenApiResponse {
+                description: entry.name.to_owned(),
+                content: std::collections::BTreeMap::new(),
+            },
+        )]),
+        sensitive: false,
+    }
+}
+
+const DECLARED_TAG: &str = "routes";
+
+#[derive::orca_route(GET, "/v1/openapi.json", auth = Session, mount = Rest, crate = crate)]
 async fn spec() -> Response {
     json_reply(
         StatusCode::OK,
-        serde_json::to_vec(&openapi()).unwrap_or_default(),
+        serde_json::to_vec(&document()).unwrap_or_default(),
     )
 }
 
-pub fn router(ctx: Arc<ToolCtx>) -> Router {
-    let mut router: Router<V1State> = Router::new().route("/v1/openapi.json", get(spec));
-    let mut paths: std::collections::BTreeMap<&'static str, MethodRouter<V1State>> =
-        std::collections::BTreeMap::new();
-    for route in rest_routes() {
-        let merged = paths
-            .remove(route.path)
-            .map_or_else(|| method_router(route), |m| m.merge(method_router(route)));
-        paths.insert(route.path, merged);
-    }
-    for (path, methods) in paths {
-        router = router.route(path, methods);
-    }
-    router.with_state(V1State { ctx })
+pub fn router(ctx: Arc<ToolCtx>, upgrade: WatchUpgrade) -> anyhow::Result<Router> {
+    let resources =
+        crate::routes::route_by_path(rest_routes().map(|route| (route.path, method_router(route))))
+            .with_state(V1State { ctx, upgrade });
+    let declared = crate::routes::router(
+        crate::routes::RouteMount::Rest,
+        &crate::routes::RouteStates::default(),
+    )?;
+    Ok(resources.merge(declared))
 }
