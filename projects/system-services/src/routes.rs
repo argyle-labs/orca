@@ -675,7 +675,9 @@ mod tests {
             kinds: kinds.to_vec(),
             ..FakeRealizer::default()
         });
-        route::register_realizer(realizer.clone());
+        route::REALIZERS
+            .register("route-tests", realizer.clone())
+            .unwrap();
         realizer
     }
 
@@ -726,7 +728,7 @@ mod tests {
 
     fn clear(names: &[&str]) {
         for name in names {
-            route::deregister_realizer(name);
+            route::REALIZERS.deregister(name);
         }
     }
 

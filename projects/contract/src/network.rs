@@ -1,4 +1,4 @@
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::Arc;
 
 use anyhow::Result;
 use serde::Serialize;
@@ -7,6 +7,7 @@ use utils::json::JsonRpcValue;
 use utils::op_wire::{decode_args, encode_reply, op_error, op_failed};
 
 use crate::BoxFuture;
+use crate::provider_registry::{NamedProvider, ProviderRegistry, ProviderRegistryError};
 
 pub const NETWORK_DOMAIN: &str = "network";
 pub const RULE_DOMAIN: &str = "rule";
@@ -68,7 +69,6 @@ pub enum TrafficRuleKind {
 pub enum PeerKind {
     Workload,
     Network,
-    Device,
     Internet,
     #[default]
     #[orca(other)]
@@ -78,13 +78,13 @@ pub enum PeerKind {
 #[derive::orca_struct(
     eq,
     default,
-    description = "One side of a rule, by name: a workload, a network, a device, or the internet."
+    description = "One side of a rule, by name: a workload, a network, or the internet."
 )]
 pub struct TrafficRulePeer {
     pub kind: PeerKind,
     #[orca(
         optional,
-        description = "The name of the workload, network or device; unset for the internet."
+        description = "The name of the workload or network; unset for the internet."
     )]
     pub name: Option<String>,
 }
@@ -154,54 +154,37 @@ impl<T: ProviderSeam<Item = TrafficRule, Write = ResolvedTrafficRule> + ?Sized> 
 
 pub type SharedSeam<I, W> = Arc<dyn ProviderSeam<Item = I, Write = W>>;
 
-pub struct ProviderRegistry<I, W>(RwLock<Vec<SharedSeam<I, W>>>);
+pub static NETWORKS: ProviderRegistry<
+    dyn ProviderSeam<Item = NetworkSegment, Write = NetworkSegment>,
+> = ProviderRegistry::empty();
+pub static RULES: ProviderRegistry<
+    dyn ProviderSeam<Item = TrafficRule, Write = ResolvedTrafficRule>,
+> = ProviderRegistry::empty();
 
-pub static NETWORKS: ProviderRegistry<NetworkSegment, NetworkSegment> = ProviderRegistry::empty();
-pub static RULES: ProviderRegistry<TrafficRule, ResolvedTrafficRule> = ProviderRegistry::empty();
-
-impl<I: ProviderWire, W: ProviderWire> ProviderRegistry<I, W> {
-    #[must_use]
-    pub const fn empty() -> Self {
-        Self(RwLock::new(Vec::new()))
+impl<I: ProviderWire, W: ProviderWire> NamedProvider for dyn ProviderSeam<Item = I, Write = W> {
+    fn provider_name(&self) -> &str {
+        self.provider()
     }
+}
 
-    pub fn register(&self, seam: SharedSeam<I, W>) {
-        let mut g = self.0.write().unwrap_or_else(PoisonError::into_inner);
-        let name = seam.provider().to_owned();
-        if let Some(slot) = g.iter_mut().find(|s| s.provider() == name) {
-            *slot = seam;
-        } else {
-            g.push(seam);
-        }
-    }
-
-    pub fn providers(&self) -> Vec<SharedSeam<I, W>> {
-        self.0
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-
-    pub fn deregister(&self, name: &str) -> bool {
-        let mut g = self.0.write().unwrap_or_else(PoisonError::into_inner);
-        let before = g.len();
-        g.retain(|s| s.provider() != name);
-        before != g.len()
-    }
-
-    #[cfg(feature = "in-process")]
+#[cfg(feature = "in-process")]
+impl<I: ProviderWire, W: ProviderWire> ProviderRegistry<dyn ProviderSeam<Item = I, Write = W>> {
     pub fn register_from_def(
         &self,
         domain: &'static str,
+        owner: &str,
         name: String,
         invoke: crate::backend_thunk::InvokeThunk,
-    ) {
-        self.register(Arc::new(SeamProxy::<I, W> {
-            domain,
-            name,
-            invoke,
-            wire: std::marker::PhantomData,
-        }));
+    ) -> Result<(), ProviderRegistryError> {
+        self.register(
+            owner,
+            Arc::new(SeamProxy::<I, W> {
+                domain,
+                name,
+                invoke,
+                wire: std::marker::PhantomData,
+            }),
+        )
     }
 }
 
@@ -274,77 +257,8 @@ impl<I: ProviderWire, W: ProviderWire> ProviderSeam for SeamProxy<I, W> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
-
     use super::*;
-
-    #[derive(Default)]
-    struct FakeNetworks {
-        name: &'static str,
-        held: Mutex<Vec<NetworkSegment>>,
-    }
-
-    impl ProviderSeam for FakeNetworks {
-        type Item = NetworkSegment;
-        type Write = NetworkSegment;
-
-        fn provider(&self) -> &str {
-            self.name
-        }
-
-        fn list(&self) -> BoxFuture<'_, Result<Vec<NetworkSegment>>> {
-            let held = self.held();
-            Box::pin(async move { Ok(held) })
-        }
-
-        fn upsert<'a>(&'a self, write: &'a NetworkSegment) -> BoxFuture<'a, Result<()>> {
-            if let Ok(mut held) = self.held.lock() {
-                held.retain(|n| n.name != write.name);
-                held.push(write.clone());
-            }
-            Box::pin(async { Ok(()) })
-        }
-
-        fn remove<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<()>> {
-            if let Ok(mut held) = self.held.lock() {
-                held.retain(|n| n.name != name);
-            }
-            Box::pin(async { Ok(()) })
-        }
-    }
-
-    impl FakeNetworks {
-        fn held(&self) -> Vec<NetworkSegment> {
-            self.held.lock().map(|h| h.clone()).unwrap_or_default()
-        }
-    }
-
-    fn iot() -> NetworkSegment {
-        NetworkSegment {
-            name: "iot".into(),
-            vlan: Some(20),
-            subnet: Some("10.0.20.0/24".into()),
-            wifi: Some(WifiBroadcast {
-                ssid: "things".into(),
-            }),
-        }
-    }
-
-    #[test]
-    fn registering_a_provider_twice_replaces_it() {
-        let registry: ProviderRegistry<NetworkSegment, NetworkSegment> = ProviderRegistry::empty();
-        registry.register(Arc::new(FakeNetworks {
-            name: "router",
-            ..FakeNetworks::default()
-        }));
-        registry.register(Arc::new(FakeNetworks {
-            name: "router",
-            ..FakeNetworks::default()
-        }));
-        assert_eq!(registry.providers().len(), 1);
-        assert!(registry.deregister("router"));
-        assert!(registry.providers().is_empty());
-    }
+    use crate::testing::{FakeNetworks, iot};
 
     #[tokio::test]
     async fn dispatch_runs_every_op_over_the_wire() {
@@ -395,8 +309,12 @@ mod tests {
         let invoke: crate::backend_thunk::InvokeThunk = Arc::new(move |op: &str, args, _call| {
             tokio::runtime::Handle::current().block_on(dispatch_op(served.as_ref(), op, args))
         });
-        let registry: ProviderRegistry<NetworkSegment, NetworkSegment> = ProviderRegistry::empty();
-        registry.register_from_def(NETWORK_DOMAIN, "router".into(), invoke);
+        let registry: ProviderRegistry<
+            dyn ProviderSeam<Item = NetworkSegment, Write = NetworkSegment>,
+        > = ProviderRegistry::empty();
+        registry
+            .register_from_def(NETWORK_DOMAIN, "plugin-router", "router".into(), invoke)
+            .unwrap();
         let proxy = registry.providers().remove(0);
         proxy.upsert(&iot()).await.unwrap();
         assert_eq!(proxy.list().await.unwrap(), vec![iot()]);

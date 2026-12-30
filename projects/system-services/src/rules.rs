@@ -4,10 +4,11 @@ use anyhow::Result;
 use contract::ToolCtx;
 use contract::api::{Health, HealthState, IsEmpty, Mutation, parse_json};
 use contract::network::{
-    PeerKind, ProviderRegistry, RULES, ResolvedTrafficRule, TrafficRule, TrafficRuleKind,
+    PeerKind, ProviderSeam, RULES, ResolvedTrafficRule, TrafficRule, TrafficRuleKind,
     TrafficRulePeer,
 };
 use contract::paging::Page;
+use contract::provider_registry::ProviderRegistry;
 use contract::resource::{Query, Resource};
 use utils::BoxFuture;
 use utils::route::RouteKind;
@@ -178,7 +179,9 @@ impl Provided for RuleItem {
     type Spec = TrafficRule;
     type Write = ResolvedTrafficRule;
 
-    fn registry() -> &'static ProviderRegistry<TrafficRule, ResolvedTrafficRule> {
+    fn registry()
+    -> &'static ProviderRegistry<dyn ProviderSeam<Item = TrafficRule, Write = ResolvedTrafficRule>>
+    {
         &RULES
     }
 
@@ -234,12 +237,12 @@ fn validate_peer(field: &str, peer: &TrafficRulePeer) -> Result<()> {
     match (peer.kind, peer.name.as_deref()) {
         (PeerKind::Unknown, _) => Err(invalid_field(
             field,
-            "give a peer kind: workload, network, device or internet",
+            "give a peer kind: workload, network or internet",
         )),
         (PeerKind::Internet, Some(_)) => Err(invalid_field(field, "the internet takes no name")),
         (PeerKind::Internet, None) => Ok(()),
         (_, Some(name)) if !name.trim().is_empty() => Ok(()),
-        (_, _) => Err(invalid_field(field, "name the workload, network or device")),
+        (_, _) => Err(invalid_field(field, "name the workload or network")),
     }
 }
 
@@ -253,7 +256,7 @@ async fn addresses(field: &str, peer: &TrafficRulePeer) -> Result<Vec<String>> {
             .find(|n| n.name == name)
             .and_then(|n| n.subnet),
         PeerKind::Internet => return Ok(Vec::new()),
-        PeerKind::Device | PeerKind::Unknown => None,
+        PeerKind::Unknown => None,
     };
     resolved
         .map(|address| vec![address])
@@ -306,13 +309,13 @@ impl RuleChanges {
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use contract::network::ProviderSeam;
     use utils::route::{Route, Routes};
 
     use super::*;
-    use crate::networks::tests::{FakeNetworks, iot, registered};
+    use crate::networks::tests::registered;
     use crate::provided::test_support::{ctx, in_db};
     use crate::service_instance::EndpointRow;
+    use contract::testing::{FakeNetworks, iot};
 
     #[derive(Default)]
     struct FakeRules {
@@ -397,7 +400,7 @@ mod tests {
                 name: "firewall",
                 ..FakeRules::default()
             });
-            RULES.register(firewall.clone());
+            RULES.register("rule-tests", firewall.clone()).unwrap();
             workload("plex/main", "10.0.0.5");
             let rule = RuleItem::create(
                 draft(
@@ -431,7 +434,7 @@ mod tests {
                 name: "firewall",
                 ..FakeRules::default()
             });
-            RULES.register(firewall.clone());
+            RULES.register("rule-tests", firewall.clone()).unwrap();
             workload("plex/main", "10.0.0.5");
             RuleItem::create(
                 draft(

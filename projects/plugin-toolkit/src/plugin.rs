@@ -489,23 +489,23 @@ impl Plugin {
         self,
         provider: P,
     ) -> Self {
-        let def = crate::backend_def::provider_backend_def(
-            contract::network::NETWORK_DOMAIN,
-            provider.provider(),
-        );
-        self.facet(def, move |op, args| {
-            crate::reactor::block_on(contract::network::dispatch_op(&provider, op, args))
-        })
+        self.provider_facet(contract::network::NETWORK_DOMAIN, provider)
     }
 
     #[must_use]
     pub fn rule_provider<P: contract::network::RuleProvider + 'static>(self, provider: P) -> Self {
-        let def = crate::backend_def::provider_backend_def(
-            contract::network::RULE_DOMAIN,
-            provider.provider(),
-        );
+        self.provider_facet(contract::network::RULE_DOMAIN, provider)
+    }
+
+    #[must_use]
+    pub fn provider_facet<S: contract::network::ProviderSeam + 'static>(
+        self,
+        domain: &str,
+        seam: S,
+    ) -> Self {
+        let def = crate::backend_def::provider_backend_def(domain, seam.provider());
         self.facet(def, move |op, args| {
-            crate::reactor::block_on(contract::network::dispatch_op(&provider, op, args))
+            crate::reactor::block_on(contract::network::dispatch_op(&seam, op, args))
         })
     }
 
@@ -1506,5 +1506,21 @@ mod tests {
             .expect("op ok");
         assert_eq!(listed, serde_json::json!([]));
         assert!(dispatch("network.__backend.edge.list", serde_json::json!({})).is_none());
+    }
+
+    #[test]
+    fn a_provider_facet_serves_its_seam_under_the_given_domain() {
+        let spec = Plugin::named("edge")
+            .provider_facet(contract::network::NETWORK_DOMAIN, DemoRules)
+            .into_spec(&tool_registry::INVENTORY_DISPATCHER)
+            .unwrap();
+        let defs: Vec<BackendDef> = serde_json::from_str(&spec.backends_json).unwrap();
+        assert_eq!(defs[0].domain, "network");
+        let dispatch = spec.backend_dispatch.expect("has a dispatcher");
+        let listed = dispatch("network.__backend.edge.list", serde_json::json!({}))
+            .expect("network facet matched")
+            .expect("op ok");
+        assert_eq!(listed, serde_json::json!([]));
+        assert!(dispatch("rule.__backend.edge.list", serde_json::json!({})).is_none());
     }
 }

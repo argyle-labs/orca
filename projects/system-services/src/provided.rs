@@ -4,9 +4,10 @@ use std::sync::{PoisonError, RwLock};
 use anyhow::Result;
 use contract::ToolCtx;
 use contract::api::{Finding, Health, HealthState, Mutation, SortDir};
-use contract::network::{ProviderRegistry, ProviderWire, SharedSeam};
+use contract::network::{ProviderSeam, ProviderWire, SharedSeam};
 use contract::paging::{ListQuery, Page};
 use contract::plan::{ExecutionPlan, PlannedChange};
+use contract::provider_registry::ProviderRegistry;
 use contract::remediation::ManualSteps;
 use contract::resource::{Query, Resource};
 use utils::BoxFuture;
@@ -39,7 +40,8 @@ pub(crate) trait Provided: Resource<Item = Self> + Clone {
     type Spec: ProviderWire + PartialEq;
     type Write: ProviderWire;
 
-    fn registry() -> &'static ProviderRegistry<Self::Spec, Self::Write>;
+    fn registry()
+    -> &'static ProviderRegistry<dyn ProviderSeam<Item = Self::Spec, Write = Self::Write>>;
 
     fn cache() -> &'static ProvidedCache<Self::Spec>;
 

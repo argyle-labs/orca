@@ -245,7 +245,10 @@ pub mod tunnel;
 pub mod vpn;
 
 pub mod network;
+pub mod provider_registry;
 pub mod route;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 
 pub mod app_logs;
 pub mod ups;

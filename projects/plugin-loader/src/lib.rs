@@ -113,26 +113,73 @@ pub fn register_domain_constructor(
 #[derive(Clone, Copy)]
 enum DomainConstructor {
     Plain(DomainRegister),
+    Owned(fn(&str, &BackendDef, BackendInvoke) -> Result<()>),
     DeployTarget,
 }
 
 impl DomainConstructor {
     fn register(
         self,
+        software: &str,
         def: &BackendDef,
         invoke: BackendInvoke,
         deploy_target_ids: &DeployTargetIds,
     ) -> Result<()> {
         match self {
             Self::Plain(register) => register(def, invoke),
+            Self::Owned(register) => register(software, def, invoke),
             Self::DeployTarget => register_deploy_target_backend(def, invoke, deploy_target_ids),
         }
     }
 }
 
+fn register_seam_backend<I: contract::network::ProviderWire, W: contract::network::ProviderWire>(
+    registry: &contract::provider_registry::ProviderRegistry<
+        dyn contract::network::ProviderSeam<Item = I, Write = W>,
+    >,
+    domain: &'static str,
+    software: &str,
+    def: &BackendDef,
+    invoke: BackendInvoke,
+) -> Result<()> {
+    Ok(registry.register_from_def(domain, software, def.name.clone(), invoke)?)
+}
+
 fn domain_register(domain: &str) -> Option<DomainConstructor> {
     let plain: DomainRegister = match domain {
         DEPLOY_TARGET_DOMAIN => return Some(DomainConstructor::DeployTarget),
+        contract::route::DOMAIN => {
+            return Some(DomainConstructor::Owned(|software, def, invoke| {
+                Ok(contract::route::register_from_def(
+                    software,
+                    def.name.clone(),
+                    def.capabilities.clone(),
+                    invoke,
+                )?)
+            }));
+        }
+        contract::network::NETWORK_DOMAIN => {
+            return Some(DomainConstructor::Owned(|software, def, invoke| {
+                register_seam_backend(
+                    &contract::network::NETWORKS,
+                    contract::network::NETWORK_DOMAIN,
+                    software,
+                    def,
+                    invoke,
+                )
+            }));
+        }
+        contract::network::RULE_DOMAIN => {
+            return Some(DomainConstructor::Owned(|software, def, invoke| {
+                register_seam_backend(
+                    &contract::network::RULES,
+                    contract::network::RULE_DOMAIN,
+                    software,
+                    def,
+                    invoke,
+                )
+            }));
+        }
         "storage" => register_storage_backend,
         "media" => register_media_backend,
         "guest_mount" => |def, invoke| {
@@ -153,26 +200,6 @@ fn domain_register(domain: &str) -> Option<DomainConstructor> {
         "app_logs" => register_app_logs_backend,
         "tunnel" => register_tunnel_backend,
         "vpn" => register_vpn_backend,
-        contract::route::DOMAIN => |def, invoke| {
-            contract::route::register_from_def(def.name.clone(), def.capabilities.clone(), invoke);
-            Ok(())
-        },
-        contract::network::NETWORK_DOMAIN => |def, invoke| {
-            contract::network::NETWORKS.register_from_def(
-                contract::network::NETWORK_DOMAIN,
-                def.name.clone(),
-                invoke,
-            );
-            Ok(())
-        },
-        contract::network::RULE_DOMAIN => |def, invoke| {
-            contract::network::RULES.register_from_def(
-                contract::network::RULE_DOMAIN,
-                def.name.clone(),
-                invoke,
-            );
-            Ok(())
-        },
         "security" => register_security_backend,
         "release_host" => register_release_host_backend,
         "runner_host" => register_runner_host_backend,
@@ -549,7 +576,7 @@ fn deregister_builtin(domain: &str, name: &str) -> Option<bool> {
         "app_logs" => contract::app_logs::deregister_provider(name),
         "tunnel" => contract::tunnel::deregister_provider(name),
         "vpn" => contract::vpn::deregister_provider(name),
-        contract::route::DOMAIN => contract::route::deregister_realizer(name),
+        contract::route::DOMAIN => contract::route::REALIZERS.deregister(name),
         contract::network::NETWORK_DOMAIN => contract::network::NETWORKS.deregister(name),
         contract::network::RULE_DOMAIN => contract::network::RULES.deregister(name),
         "security" => contract::security::deregister_scanner(name),
@@ -852,7 +879,7 @@ fn register_backends_with(
             rollback_domain_backends(software, &registered);
             return Err(HandshakeReason::BackendNameRefused.tag(&e));
         }
-        if let Err(e) = constructor.register(def, make_invoke(def), deploy_target_ids) {
+        if let Err(e) = constructor.register(software, def, make_invoke(def), deploy_target_ids) {
             rollback_domain_backends(software, &registered);
             return Err(e.context(format!("plugin '{software}' backend registration failed")));
         }
@@ -2554,7 +2581,7 @@ mod extra_domain_tests {
             domain: domain.to_owned(),
             ..Default::default()
         };
-        ctor.register(&def, invoke, &DeployTargetIds::new())
+        ctor.register("loader-tests", &def, invoke, &DeployTargetIds::new())
             .unwrap();
         assert_eq!(REGISTERED.load(Ordering::SeqCst), 1);
 
@@ -2600,7 +2627,8 @@ mod loader_tests {
                 invoke_prefix: name.clone(),
                 ..Default::default()
             };
-            let _outcome = ctor.register(&def, noop_invoke(), &DeployTargetIds::new());
+            let _outcome =
+                ctor.register("loader-tests", &def, noop_invoke(), &DeployTargetIds::new());
             domain_deregister(domain, &name);
         }
     }
@@ -2615,7 +2643,7 @@ mod loader_tests {
             ..Default::default()
         };
         let ctor = domain_register("template_kind").expect("template_kind resolves");
-        ctor.register(&def, noop_invoke(), &DeployTargetIds::new())
+        ctor.register("loader-tests", &def, noop_invoke(), &DeployTargetIds::new())
             .expect("template_kind registers");
         assert!(
             contract::template_kind::providers()
@@ -2641,7 +2669,7 @@ mod loader_tests {
             ..Default::default()
         };
         let ctor = domain_register("account").expect("account resolves");
-        ctor.register(&def, noop_invoke(), &DeployTargetIds::new())
+        ctor.register("loader-tests", &def, noop_invoke(), &DeployTargetIds::new())
             .expect("account registers");
         assert!(
             contract::account::providers()
@@ -2668,7 +2696,7 @@ mod loader_tests {
                 ..Default::default()
             };
             let ctor = domain_register(domain).expect("tunnel domain resolves");
-            ctor.register(&def, noop_invoke(), &DeployTargetIds::new())
+            ctor.register("loader-tests", &def, noop_invoke(), &DeployTargetIds::new())
                 .expect("tunnel domain registers");
         }
         assert!(
@@ -2706,11 +2734,21 @@ mod loader_tests {
                 ..Default::default()
             };
             let ctor = domain_register(domain).expect("network domain resolves");
-            ctor.register(&def, noop_invoke(), &DeployTargetIds::new())
+            ctor.register("loader-tests", &def, noop_invoke(), &DeployTargetIds::new())
                 .expect("network domain registers");
             assert_eq!(name_scope(domain), NameScope::Own);
+            assert!(
+                ctor.register(
+                    "loader-tests-rival",
+                    &def,
+                    noop_invoke(),
+                    &DeployTargetIds::new()
+                )
+                .is_err()
+            );
         }
-        let realizer = contract::route::realizers()
+        let realizer = contract::route::REALIZERS
+            .providers()
             .into_iter()
             .find(|r| r.provider() == name)
             .expect("realizer proxy registered");
@@ -2732,7 +2770,8 @@ mod loader_tests {
             domain_deregister(domain, name);
         }
         assert!(
-            !contract::route::realizers()
+            !contract::route::REALIZERS
+                .providers()
                 .iter()
                 .any(|r| r.provider() == name)
         );
@@ -2847,7 +2886,8 @@ mod loader_tests {
                 invoke_prefix: name.clone(),
                 ..Default::default()
             };
-            let _outcome = ctor.register(&def, noop_invoke(), &DeployTargetIds::new());
+            let _outcome =
+                ctor.register("loader-tests", &def, noop_invoke(), &DeployTargetIds::new());
         }
         rollback_domain_backends("loader-test", &pairs);
     }

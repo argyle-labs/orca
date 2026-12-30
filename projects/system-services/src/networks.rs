@@ -3,8 +3,9 @@ use std::cmp::Ordering;
 use anyhow::Result;
 use contract::ToolCtx;
 use contract::api::{Health, HealthState, IsEmpty, Mutation, parse_json};
-use contract::network::{NETWORKS, NetworkSegment, ProviderRegistry, WifiBroadcast};
+use contract::network::{NETWORKS, NetworkSegment, ProviderSeam, WifiBroadcast};
 use contract::paging::Page;
+use contract::provider_registry::ProviderRegistry;
 use contract::resource::{Query, Resource};
 use utils::BoxFuture;
 
@@ -162,7 +163,9 @@ impl Provided for NetworkItem {
     type Spec = NetworkSegment;
     type Write = NetworkSegment;
 
-    fn registry() -> &'static ProviderRegistry<NetworkSegment, NetworkSegment> {
+    fn registry()
+    -> &'static ProviderRegistry<dyn ProviderSeam<Item = NetworkSegment, Write = NetworkSegment>>
+    {
         &NETWORKS
     }
 
@@ -272,64 +275,14 @@ fn is_cidr(subnet: &str) -> bool {
 pub(crate) mod tests {
     use std::sync::{Arc, Mutex};
 
-    use contract::network::ProviderSeam;
+    use contract::testing::{FakeNetworks, iot};
 
     use super::*;
     use crate::provided::test_support::ctx;
 
-    #[derive(Default)]
-    pub(crate) struct FakeNetworks {
-        pub(crate) name: &'static str,
-        pub(crate) held: Mutex<Vec<NetworkSegment>>,
-        pub(crate) calls: Mutex<Vec<String>>,
-        pub(crate) fail: bool,
-    }
-
-    impl ProviderSeam for FakeNetworks {
-        type Item = NetworkSegment;
-        type Write = NetworkSegment;
-
-        fn provider(&self) -> &str {
-            self.name
-        }
-
-        fn list(&self) -> BoxFuture<'_, Result<Vec<NetworkSegment>>> {
-            let held = self.held.lock().map(|h| h.clone()).unwrap_or_default();
-            Box::pin(async move { Ok(held) })
-        }
-
-        fn upsert<'a>(&'a self, write: &'a NetworkSegment) -> BoxFuture<'a, Result<()>> {
-            self.record(format!("upsert {}", write.name));
-            let fail = self.fail;
-            Box::pin(async move {
-                if fail {
-                    anyhow::bail!("switch offline")
-                }
-                Ok(())
-            })
-        }
-
-        fn remove<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<()>> {
-            self.record(format!("remove {name}"));
-            Box::pin(async { Ok(()) })
-        }
-    }
-
-    impl FakeNetworks {
-        fn record(&self, call: String) {
-            if let Ok(mut calls) = self.calls.lock() {
-                calls.push(call);
-            }
-        }
-
-        fn calls(&self) -> Vec<String> {
-            self.calls.lock().map(|c| c.clone()).unwrap_or_default()
-        }
-    }
-
     pub(crate) fn registered(fake: FakeNetworks) -> Arc<FakeNetworks> {
         let fake = Arc::new(fake);
-        NETWORKS.register(fake.clone());
+        NETWORKS.register("network-tests", fake.clone()).unwrap();
         fake
     }
 
@@ -338,17 +291,6 @@ pub(crate) mod tests {
             NETWORKS.deregister(seam.provider());
         }
         CACHE.forget();
-    }
-
-    pub(crate) fn iot() -> NetworkSegment {
-        NetworkSegment {
-            name: "iot".into(),
-            vlan: Some(20),
-            subnet: Some("10.0.20.0/24".into()),
-            wifi: Some(WifiBroadcast {
-                ssid: "things".into(),
-            }),
-        }
     }
 
     fn draft(name: &str, vlan: u16) -> NetworkDraft {

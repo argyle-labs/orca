@@ -1,9 +1,11 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::Arc;
 
 use thiserror::Error;
 use utils::json::JsonRpcValue;
 use utils::op_wire::{decode_args, encode_reply, op_error, op_failed};
+
+use crate::provider_registry::{NamedProvider, ProviderRegistry};
 
 pub use utils::BoxFuture;
 pub use utils::route::{Route, Routes};
@@ -91,41 +93,18 @@ pub trait RouteRealizer: Send + Sync {
     fn withdraw<'a>(&'a self, route: &'a Route) -> BoxFuture<'a, Result<(), RouteError>>;
 }
 
-static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn RouteRealizer>>>> =
-    LazyLock::new(|| RwLock::new(Vec::new()));
+pub static REALIZERS: ProviderRegistry<dyn RouteRealizer> = ProviderRegistry::empty();
 
-pub fn register_realizer(realizer: Arc<dyn RouteRealizer>) {
-    let mut g = GLOBAL
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let name = realizer.provider().to_owned();
-    if let Some(slot) = g.iter_mut().find(|r| r.provider() == name) {
-        *slot = realizer;
-    } else {
-        g.push(realizer);
+impl NamedProvider for dyn RouteRealizer {
+    fn provider_name(&self) -> &str {
+        self.provider()
     }
-}
-
-pub fn realizers() -> Vec<Arc<dyn RouteRealizer>> {
-    GLOBAL
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
-}
-
-pub fn deregister_realizer(name: &str) -> bool {
-    let mut g = GLOBAL
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let before = g.len();
-    g.retain(|r| r.provider() != name);
-    before != g.len()
 }
 
 #[must_use]
 pub fn capabilities() -> RouteCapabilities {
     let mut kinds: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for r in realizers() {
+    for r in REALIZERS.providers() {
         for k in r.kinds() {
             kinds.entry(k).or_default().push(r.provider().to_owned());
         }
@@ -157,7 +136,8 @@ pub async fn withdraw(route: &Route) -> Result<Vec<RealizeOutcome>, RouteError> 
 }
 
 fn realizers_handling(route: &Route) -> Result<Vec<Arc<dyn RouteRealizer>>, RouteError> {
-    let chosen: Vec<Arc<dyn RouteRealizer>> = realizers()
+    let chosen: Vec<Arc<dyn RouteRealizer>> = REALIZERS
+        .providers()
         .into_iter()
         .filter(|r| r.handles(route))
         .collect();
@@ -213,15 +193,19 @@ pub async fn dispatch_op(
 
 #[cfg(feature = "in-process")]
 pub fn register_from_def(
+    owner: &str,
     name: String,
     kinds: Vec<String>,
     invoke: crate::backend_thunk::InvokeThunk,
-) {
-    register_realizer(Arc::new(RealizerProxy {
-        name,
-        kinds,
-        invoke,
-    }));
+) -> Result<(), crate::provider_registry::ProviderRegistryError> {
+    REALIZERS.register(
+        owner,
+        Arc::new(RealizerProxy {
+            name,
+            kinds,
+            invoke,
+        }),
+    )
 }
 
 #[cfg(feature = "in-process")]
@@ -286,8 +270,8 @@ mod tests {
 
     async fn isolate() -> tokio::sync::MutexGuard<'static, ()> {
         let g = LOCK.lock().await;
-        for r in realizers() {
-            deregister_realizer(r.provider());
+        for r in REALIZERS.providers() {
+            REALIZERS.deregister(r.provider());
         }
         g
     }
@@ -341,8 +325,18 @@ mod tests {
     #[tokio::test]
     async fn register_fans_out_to_every_handler() {
         let _g = isolate().await;
-        register_realizer(MockRealizer::arc("caddy-a", &["fqdn"], false));
-        register_realizer(MockRealizer::arc("adguard-a", &["fqdn"], false));
+        REALIZERS
+            .register(
+                "route-tests",
+                MockRealizer::arc("caddy-a", &["fqdn"], false),
+            )
+            .unwrap();
+        REALIZERS
+            .register(
+                "route-tests",
+                MockRealizer::arc("adguard-a", &["fqdn"], false),
+            )
+            .unwrap();
         let out = register(&fqdn("x.example.com"), &RealizeTarget::default())
             .await
             .expect("has handlers");
@@ -351,14 +345,19 @@ mod tests {
         assert!(names.contains(&"caddy-a".to_owned()));
         assert!(names.contains(&"adguard-a".to_owned()));
         assert!(out.iter().all(|o| o.ok));
-        deregister_realizer("caddy-a");
-        deregister_realizer("adguard-a");
+        REALIZERS.deregister("caddy-a");
+        REALIZERS.deregister("adguard-a");
     }
 
     #[tokio::test]
     async fn unavailable_capability_is_a_refusal_not_a_silent_success() {
         let _g = isolate().await;
-        register_realizer(MockRealizer::arc("caddy-b", &["fqdn"], false));
+        REALIZERS
+            .register(
+                "route-tests",
+                MockRealizer::arc("caddy-b", &["fqdn"], false),
+            )
+            .unwrap();
         let err = register(
             &Route::new("lan_v4", "http", "10.0.0.5", Some(80)),
             &RealizeTarget::default(),
@@ -366,14 +365,24 @@ mod tests {
         .await
         .expect_err("no lan_v4 realizer");
         assert!(matches!(err, RouteError::Unavailable(k) if k == "lan_v4"));
-        deregister_realizer("caddy-b");
+        REALIZERS.deregister("caddy-b");
     }
 
     #[tokio::test]
     async fn one_provider_failure_is_reported_not_fatal() {
         let _g = isolate().await;
-        register_realizer(MockRealizer::arc("caddy-c", &["fqdn"], false));
-        register_realizer(MockRealizer::arc("adguard-c", &["fqdn"], true));
+        REALIZERS
+            .register(
+                "route-tests",
+                MockRealizer::arc("caddy-c", &["fqdn"], false),
+            )
+            .unwrap();
+        REALIZERS
+            .register(
+                "route-tests",
+                MockRealizer::arc("adguard-c", &["fqdn"], true),
+            )
+            .unwrap();
         let out = register(&fqdn("y.example.com"), &RealizeTarget::default())
             .await
             .expect("has handlers");
@@ -382,22 +391,32 @@ mod tests {
         assert_eq!(ok, vec![&"caddy-c".to_owned()]);
         assert_eq!(bad, vec![&"adguard-c".to_owned()]);
         assert!(out.iter().find(|o| !o.ok).unwrap().detail.contains("boom"));
-        deregister_realizer("caddy-c");
-        deregister_realizer("adguard-c");
+        REALIZERS.deregister("caddy-c");
+        REALIZERS.deregister("adguard-c");
     }
 
     #[tokio::test]
     async fn capabilities_report_active_kinds_and_providers() {
         let _g = isolate().await;
-        register_realizer(MockRealizer::arc("caddy-d", &["fqdn"], false));
-        register_realizer(MockRealizer::arc("opnsense-d", &["fqdn", "lan_v4"], false));
+        REALIZERS
+            .register(
+                "route-tests",
+                MockRealizer::arc("caddy-d", &["fqdn"], false),
+            )
+            .unwrap();
+        REALIZERS
+            .register(
+                "route-tests",
+                MockRealizer::arc("opnsense-d", &["fqdn", "lan_v4"], false),
+            )
+            .unwrap();
         let caps = capabilities();
         assert!(caps.supports("fqdn"));
         assert!(caps.supports("lan_v4"));
         assert!(caps.kinds["fqdn"].contains(&"caddy-d".to_owned()));
         assert!(caps.kinds["fqdn"].contains(&"opnsense-d".to_owned()));
         assert_eq!(&caps.kinds["lan_v4"], &vec!["opnsense-d".to_owned()]);
-        deregister_realizer("caddy-d");
-        deregister_realizer("opnsense-d");
+        REALIZERS.deregister("caddy-d");
+        REALIZERS.deregister("opnsense-d");
     }
 }
