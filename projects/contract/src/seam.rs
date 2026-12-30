@@ -7,7 +7,7 @@ use ::anyhow::anyhow;
 use plugin_abi::BackendDef;
 
 pub use crate::backend_thunk::{
-    BackendTarget, IgnoredReply, InvokeThunk, SeamCallError, WireHooks, call_backend,
+    BackendTarget, EmptyReply, InvokeThunk, SeamCallError, WireHooks, call_backend,
     call_backend_blocking, default_on_error, encode_arg, named_args,
 };
 pub use ::anyhow;

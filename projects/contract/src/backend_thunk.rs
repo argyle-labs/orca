@@ -10,7 +10,39 @@ pub type InvokeThunk = Arc<
         + 'static,
 >;
 
-pub type IgnoredReply = serde::de::IgnoredAny;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EmptyReply;
+
+impl<'de> serde::Deserialize<'de> for EmptyReply {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(EmptyReplyVisitor)
+    }
+}
+
+struct EmptyReplyVisitor;
+
+impl<'de> serde::de::Visitor<'de> for EmptyReplyVisitor {
+    type Value = EmptyReply;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("null or {}")
+    }
+
+    fn visit_unit<E: serde::de::Error>(self) -> Result<EmptyReply, E> {
+        Ok(EmptyReply)
+    }
+
+    fn visit_none<E: serde::de::Error>(self) -> Result<EmptyReply, E> {
+        Ok(EmptyReply)
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<EmptyReply, A::Error> {
+        match map.next_key::<String>()? {
+            None => Ok(EmptyReply),
+            Some(key) => Err(serde::de::Error::unknown_field(&key, &[])),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackendTarget {
@@ -110,12 +142,14 @@ impl std::error::Error for SeamCallError {
 pub struct WireHooks<C> {
     pub before: fn(&'static str, &mut JsonRpcValue) -> Result<C, String>,
     pub reply: fn(&C, &mut JsonRpcValue),
+    pub failed: fn(&C),
 }
 
 impl WireHooks<()> {
     pub const NONE: Self = Self {
         before: |_, _| Ok(()),
         reply: |(), _| {},
+        failed: |()| {},
     };
 }
 
@@ -142,14 +176,19 @@ pub fn default_on_error<T: Default>(error: impl std::fmt::Display) -> T {
 struct PreparedCall<C> {
     target: BackendTarget,
     args: JsonRpcValue,
-    context: C,
+    context: Arc<C>,
     reply: fn(&C, &mut JsonRpcValue),
+    failed: fn(&C),
 }
 
 fn prepare<C>(
     target: BackendTarget,
     args: serde_json::Result<JsonRpcValue>,
-    WireHooks { before, reply }: WireHooks<C>,
+    WireHooks {
+        before,
+        reply,
+        failed,
+    }: WireHooks<C>,
 ) -> Result<PreparedCall<C>, SeamCallError> {
     let mut args = match args {
         Ok(args) => args,
@@ -159,8 +198,9 @@ fn prepare<C>(
         Ok(context) => Ok(PreparedCall {
             target,
             args,
-            context,
+            context: Arc::new(context),
             reply,
+            failed,
         }),
         Err(reason) => Err(SeamCallError::Rejected { target, reason }),
     }
@@ -176,10 +216,12 @@ fn exchange<R: serde::de::DeserializeOwned, C>(
         args,
         context,
         reply,
+        failed,
     } = prepared;
     let mut out = match invoke(target.op, args, call) {
         Ok(out) => out,
         Err(raw) => {
+            failed(&context);
             return Err(SeamCallError::Reply {
                 target,
                 raw: Box::new(raw),
@@ -206,13 +248,14 @@ pub fn call_backend<R, C, E>(
 ) -> crate::BoxFuture<'static, Result<R, E>>
 where
     R: serde::de::DeserializeOwned + Send + 'static,
-    C: Send + 'static,
+    C: Send + Sync + 'static,
     E: From<SeamCallError> + 'static,
 {
     let invoke = Arc::clone(invoke);
     let prepared = prepare(target.clone(), args, hooks);
     Box::pin(async move {
         let prepared = prepared?;
+        let (context, failed) = (Arc::clone(&prepared.context), prepared.failed);
         let call = crate::invocation_scope::capture(target.domain, &target.name);
         let label = target.clone();
         let reply = utils::task::blocking(
@@ -222,7 +265,10 @@ where
         .await;
         match reply {
             Ok(reply) => reply.map_err(E::from),
-            Err(source) => Err(SeamCallError::Transport { target, source }.into()),
+            Err(source) => {
+                failed(&context);
+                Err(SeamCallError::Transport { target, source }.into())
+            }
         }
     })
 }
@@ -240,4 +286,22 @@ where
     let call = crate::invocation_scope::capture(target.domain, &target.name);
     let prepared = prepare(target, args, hooks)?;
     exchange(invoke, prepared, call).map_err(E::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::EmptyReply;
+
+    fn decodes(body: serde_json::Value) -> bool {
+        serde_json::from_value::<EmptyReply>(body).is_ok()
+    }
+
+    #[test]
+    fn an_empty_reply_accepts_only_null_or_an_empty_object() {
+        assert!(decodes(serde_json::json!(null)));
+        assert!(decodes(serde_json::json!({})));
+        assert!(!decodes(serde_json::json!({"ok": false})));
+        assert!(!decodes(serde_json::json!(true)));
+        assert!(!decodes(serde_json::json!("done")));
+    }
 }

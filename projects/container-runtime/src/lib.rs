@@ -347,6 +347,7 @@ pub const DOMAIN: &str = "container_runtime";
     ),
     before = seam_proxy::note_op,
     reply = seam_proxy::forget_changed_listings,
+    failed = seam_proxy::forget_listings_changed_by,
     map_err = seam_proxy::adapter_error,
 )]
 #[orca_async]
@@ -481,6 +482,7 @@ impl Liveness {
     proxy = RuntimeAdapterProxy,
     before = seam_proxy::note_op,
     reply = seam_proxy::forget_changed_listings,
+    failed = seam_proxy::forget_listings_changed_by,
     map_err = seam_proxy::adapter_error,
 )]
 #[orca_async]
@@ -530,6 +532,10 @@ pub mod seam_proxy {
     }
 
     pub fn forget_changed_listings(op: &&'static str, _: &mut JsonRpcValue) {
+        forget_listings_changed_by(op);
+    }
+
+    pub fn forget_listings_changed_by(op: &&'static str) {
         if changes_containers(op) {
             contract::swr::forget_container_listings();
         }

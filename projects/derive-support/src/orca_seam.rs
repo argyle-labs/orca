@@ -14,6 +14,7 @@ struct SeamAttr {
     software: bool,
     before: Option<Expr>,
     reply: Option<Expr>,
+    failed: Option<Expr>,
     state: Vec<StateField>,
     register_err: Option<Expr>,
     map_err: Option<Expr>,
@@ -123,9 +124,19 @@ impl SeamAttr {
         let path = &self.path;
         match (&self.before, &self.reply) {
             (Some(before), Some(reply)) => {
-                Ok(quote!(#path::WireHooks { before: #before, reply: #reply }))
+                let failed = self
+                    .failed
+                    .as_ref()
+                    .map_or_else(|| quote!(|_| {}), |f| quote!(#f));
+                Ok(quote!(#path::WireHooks { before: #before, reply: #reply, failed: #failed }))
             }
-            (None, None) => Ok(quote!(#path::WireHooks::NONE)),
+            (None, None) => match &self.failed {
+                Some(failed) => Err(syn::Error::new_spanned(
+                    failed,
+                    "#[orca_seam] takes failed only with before and reply",
+                )),
+                None => Ok(quote!(#path::WireHooks::NONE)),
+            },
             (Some(hook), None) | (None, Some(hook)) => Err(syn::Error::new_spanned(
                 hook,
                 "#[orca_seam] takes before and reply together",
@@ -579,7 +590,7 @@ fn proxy_methods(
 fn parse_seam_attr(attr: TokenStream2) -> syn::Result<SeamAttr> {
     let metas = Punctuated::<Meta, Comma>::parse_terminated.parse2(attr)?;
     let (mut domain, mut register, mut deregister, mut scope) = (None, None, None, None);
-    let (mut before, mut reply, mut register_err) = (None, None, None);
+    let (mut before, mut reply, mut failed, mut register_err) = (None, None, None, None);
     let (mut path, mut feature, mut host, mut map_err) = (None, None, None, None);
     let mut state = Vec::new();
     let mut binds = Vec::new();
@@ -593,6 +604,7 @@ fn parse_seam_attr(attr: TokenStream2) -> syn::Result<SeamAttr> {
             Meta::NameValue(nv) if nv.path.is_ident("scope") => scope = Some(nv.value),
             Meta::NameValue(nv) if nv.path.is_ident("before") => before = Some(nv.value),
             Meta::NameValue(nv) if nv.path.is_ident("reply") => reply = Some(nv.value),
+            Meta::NameValue(nv) if nv.path.is_ident("failed") => failed = Some(nv.value),
             Meta::NameValue(nv) if nv.path.is_ident("register_err") => {
                 register_err = Some(nv.value);
             }
@@ -611,7 +623,7 @@ fn parse_seam_attr(attr: TokenStream2) -> syn::Result<SeamAttr> {
             other @ (Meta::Path(_) | Meta::List(_) | Meta::NameValue(_)) => {
                 return Err(syn::Error::new_spanned(
                     other,
-                    "#[orca_seam] takes domain, register, deregister, bind, scope, software, before, reply, state, register_err, path, feature, proxy and map_err",
+                    "#[orca_seam] takes domain, register, deregister, bind, scope, software, before, reply, failed, state, register_err, path, feature, proxy and map_err",
                 ));
             }
         }
@@ -637,6 +649,7 @@ fn parse_seam_attr(attr: TokenStream2) -> syn::Result<SeamAttr> {
         software,
         before,
         reply,
+        failed,
         state,
         register_err,
         map_err,
@@ -1037,7 +1050,7 @@ fn proxied_method(
     } = ctx;
     let decoded = match unit {
         UnitReply::No => quote!(_),
-        UnitReply::Bare | UnitReply::Fallible => quote!(#path::IgnoredReply),
+        UnitReply::Bare | UnitReply::Fallible => quote!(#path::EmptyReply),
     };
     let error = error_type(ctx, marks, value.as_ref());
     let caller = match shape {
@@ -1114,7 +1127,7 @@ fn reply_tail(
         tail = quote!(#tail.map_err(#map_err));
     }
     if ignored {
-        tail = quote!(#tail.map(|_: #path::IgnoredReply| ()));
+        tail = quote!(#tail.map(|_: #path::EmptyReply| ()));
     }
     if let Some(after) = &marks.after {
         tail = quote!(#after(#tail, &self.name, #(&#idents),*));

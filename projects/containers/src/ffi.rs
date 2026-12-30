@@ -29,12 +29,19 @@ mod tests {
 
     use container_runtime::seam_proxy::changes_containers;
     use container_runtime::{RuntimeAdapter, RuntimeAdapterOp};
-    use contract::seam::{ResolvedIds, SeamBinding};
+    use contract::seam::{InvokeThunk, ResolvedIds, SeamBinding};
     use plugin_abi::BackendDef;
 
     use super::DOMAIN;
 
     fn proxy() -> Arc<dyn RuntimeAdapter> {
+        proxy_answering(Arc::new(|op, _, _| match op {
+            "logs" => Ok(serde_json::json!("")),
+            _ => Ok(serde_json::Value::Null),
+        }))
+    }
+
+    fn proxy_answering(invoke: InvokeThunk) -> Arc<dyn RuntimeAdapter> {
         let def = BackendDef {
             domain: DOMAIN.to_owned(),
             name: "docker".to_owned(),
@@ -44,10 +51,7 @@ mod tests {
         RuntimeAdapterOp::proxy(&SeamBinding {
             software: "",
             def: &def,
-            invoke: Arc::new(|op, _, _| match op {
-                "logs" => Ok(serde_json::json!("")),
-                _ => Ok(serde_json::Value::Null),
-            }),
+            invoke,
             resolved_ids: &ResolvedIds::new(),
         })
         .unwrap()
@@ -83,6 +87,22 @@ mod tests {
         assert!(
             crate::LOCAL_LISTING
                 .peek("proxy-start")
+                .is_some_and(|c| c.stale && c.value.is_some())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_start_through_the_proxy_still_expires_the_listing() {
+        crate::LOCAL_LISTING
+            .refresh("proxy-failed-start", || async {
+                Ok((Vec::new(), Vec::new(), Vec::new()))
+            })
+            .await;
+        let failing = proxy_answering(Arc::new(|_, _, _| Err(serde_json::json!("refused"))));
+        failing.start("c1").await.unwrap_err();
+        assert!(
+            crate::LOCAL_LISTING
+                .peek("proxy-failed-start")
                 .is_some_and(|c| c.stale && c.value.is_some())
         );
     }
