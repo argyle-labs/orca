@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use utils::sync::LockExt;
 
 use anyhow::{Context, Result, anyhow, bail};
 use contract::paging::{Page, PageParams};
@@ -335,9 +336,7 @@ pub fn record(
     report: ScanReport,
     retention: Retention,
 ) -> Result<MergeCounts> {
-    let _guard = STORE_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = STORE_LOCK.locked();
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)
             .with_context(|| format!("create findings dir {}", dir.display()))?;

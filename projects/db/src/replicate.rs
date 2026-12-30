@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
 use utils::json::ReplicaJson;
+use utils::sync::LockExt;
 
 use ::replicate::ReplicatedRegistration;
 use anyhow::Result;
@@ -142,20 +143,13 @@ fn cache_key(conn: &Connection) -> Option<String> {
 }
 
 pub fn invalidate_root(entity: &str) {
-    for m in roots_cache()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .values_mut()
-    {
+    for m in roots_cache().locked().values_mut() {
         m.remove(entity);
     }
 }
 
 pub fn invalidate_all_roots() {
-    roots_cache()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clear();
+    roots_cache().locked().clear();
 }
 
 fn compute_root(conn: &Connection, reg: &ReplicatedRegistration) -> Result<String> {
@@ -183,8 +177,7 @@ pub fn roots(conn: &Connection) -> Result<BTreeMap<String, String>> {
     for reg in registrations() {
         let cached = key.as_ref().and_then(|k| {
             roots_cache()
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .locked()
                 .get(k)
                 .and_then(|m| m.get(reg.name).cloned())
         });
@@ -194,8 +187,7 @@ pub fn roots(conn: &Connection) -> Result<BTreeMap<String, String>> {
             let h = compute_root(conn, reg)?;
             if let Some(k) = key.as_ref() {
                 roots_cache()
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .locked()
                     .entry(k.clone())
                     .or_default()
                     .insert(reg.name, h.clone());

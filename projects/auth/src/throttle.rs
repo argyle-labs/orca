@@ -1,6 +1,7 @@
 use std::collections::HashMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
+use utils::sync::LockExt;
 
 const WINDOW: Duration = Duration::from_mins(15);
 const MAX_FAILURES: usize = 8;
@@ -37,7 +38,7 @@ struct State {
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
 fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
-    let mut guard = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut guard = STATE.locked();
     let out = f(guard.get_or_insert_with(State::default));
     drop(guard);
     out
@@ -169,7 +170,7 @@ impl InviteThrottle {
     }
 
     fn with_state<R>(&self, f: impl FnOnce(&mut InviteState) -> R) -> R {
-        f(&mut self.state.lock().unwrap_or_else(PoisonError::into_inner))
+        f(&mut self.state.locked())
     }
 
     pub(crate) fn failure_at(&self, key: &str, now: Instant) -> CheckOutcome {

@@ -1,13 +1,12 @@
-use std::cmp::Ordering;
 use std::collections::HashMap;
-use std::sync::{PoisonError, RwLock};
+use std::sync::RwLock;
+use utils::sync::RwLockExt;
 
 use anyhow::Result;
 use contract::ToolCtx;
-use contract::api::{Finding, Health, HealthState, IsEmpty, Singleton, SortDir, Versioned};
+use contract::api::{Finding, Health, HealthState, Singleton, Versioned};
 use contract::channel::Channel;
-use contract::paging::Page;
-use contract::resource::{Placement, Query, Resource};
+use contract::resource::{Listed, Placement, Resource, ResourceStore, SearchText};
 use contract::topology::Routes;
 use mesh::{MeshInstance, SystemState};
 use utils::BoxFuture;
@@ -115,23 +114,43 @@ pub struct WorkloadPassthrough {
 }
 
 #[derive::orca_struct(
-    description = "Anything orca runs or uses, in one tree linked by `parent`: machines, guests, containers, cloud and external services."
+    description = "Anything orca runs or uses, in one tree linked by `parent`: machines, guests, containers, cloud and external services.",
+    filter(name = WorkloadFilter, description = "Which workloads a list returns."),
+    sort(name = WorkloadSortKey, description = "What a workload list is ordered by.")
 )]
 pub struct Workload {
+    #[orca(search)]
     pub id: WorkloadId,
+    #[orca(sort(default, ci), search)]
     pub name: String,
     #[orca(
         optional,
-        description = "The workload this one runs on; `null` at the root."
+        description = "The workload this one runs on; `null` at the root.",
+        filter(
+            ty = String,
+            with = runs_on,
+            description = "Only the direct children of this workload id."
+        )
     )]
     pub parent: Option<WorkloadId>,
+    #[orca(filter, sort)]
     pub kind: WorkloadKind,
-    #[orca(description = "This workload is an orca system.")]
+    #[orca(description = "This workload is an orca system.", filter)]
     pub member: bool,
-    #[orca(optional, description = "The plugin that reports this workload.")]
+    #[orca(
+        optional,
+        description = "The plugin that reports this workload.",
+        filter,
+        search
+    )]
     pub plugin: Option<String>,
+    #[orca(filter)]
     pub state: WorkloadState,
     pub versioned: Versioned,
+    #[orca(
+        filter(on = state, name = health, ty = HealthState),
+        sort(on = state, name = Health)
+    )]
     pub health: Health,
     #[orca(
         optional,
@@ -152,7 +171,7 @@ pub struct Workload {
     #[orca(optional, description = "`null` is the system's local time.")]
     pub effective_timezone: Option<String>,
     pub effective_auto_update: bool,
-    #[orca(optional)]
+    #[orca(optional, filter(ty = Id, with = in_area))]
     pub area_id: Option<String>,
     #[orca(default)]
     pub routes: Routes,
@@ -166,76 +185,24 @@ pub struct Workload {
     pub passthrough: Vec<WorkloadPassthrough>,
     #[orca(
         optional,
-        description = "Unix seconds this workload was last observed."
+        description = "Unix seconds this workload was last observed.",
+        sort
     )]
     pub updated_at: Option<i64>,
 }
 
-#[derive::orca_struct(args, default, description = "Which workloads a list returns.")]
-pub struct WorkloadFilter {
-    #[arg(long)]
-    #[orca(
-        optional,
-        description = "Only the direct children of this workload id."
-    )]
-    pub parent: Option<String>,
-    #[arg(long)]
-    #[orca(optional)]
-    pub kind: Option<WorkloadKind>,
-    #[arg(long)]
-    #[orca(optional)]
-    pub member: Option<bool>,
-    #[arg(long)]
-    #[orca(optional)]
-    pub plugin: Option<String>,
-    #[arg(long)]
-    #[orca(optional)]
-    pub state: Option<WorkloadState>,
-    #[arg(long)]
-    #[orca(optional)]
-    pub health: Option<HealthState>,
-    #[arg(long)]
-    #[orca(optional)]
-    pub area_id: Option<Id>,
+fn runs_on(workload: &Workload, parent: &str) -> bool {
+    workload.parent.as_ref().is_some_and(|p| p.0 == parent)
 }
 
-impl IsEmpty for WorkloadFilter {
-    fn is_empty(&self) -> bool {
-        self.parent.is_none()
-            && self.kind.is_none()
-            && self.member.is_none()
-            && self.plugin.is_none()
-            && self.state.is_none()
-            && self.health.is_none()
-            && self.area_id.is_none()
+fn in_area(workload: &Workload, area: &Id) -> bool {
+    workload.area_id.as_deref() == Some(area.as_str())
+}
+
+impl SearchText for WorkloadId {
+    fn search_text(&self) -> &str {
+        &self.0
     }
-}
-
-impl WorkloadFilter {
-    fn matches(&self, workload: &Workload) -> bool {
-        let parent = workload.parent.as_ref().map(|p| p.0.as_str());
-        self.parent.as_deref().is_none_or(|p| parent == Some(p))
-            && self.kind.is_none_or(|k| workload.kind == k)
-            && self.member.is_none_or(|m| workload.member == m)
-            && self
-                .plugin
-                .as_deref()
-                .is_none_or(|p| workload.plugin.as_deref() == Some(p))
-            && self.state.is_none_or(|s| workload.state == s)
-            && self.health.is_none_or(|h| workload.health.state == h)
-            && self
-                .area_id
-                .as_deref()
-                .is_none_or(|a| workload.area_id.as_deref() == Some(a))
-    }
-}
-
-#[derive::orca_struct(args, copy, eq, description = "What a workload list is ordered by.")]
-pub enum WorkloadSortKey {
-    Name,
-    Kind,
-    Health,
-    UpdatedAt,
 }
 
 #[derive::orca_struct(args, no_default, description = "Address a workload by id.")]
@@ -250,13 +217,10 @@ impl Resource for Workload {
     type Item = Self;
     type Filter = WorkloadFilter;
     type SortKey = WorkloadSortKey;
+    type Store = Self;
     type Key = WorkloadKey;
     type Draft = Singleton;
     type Changes = Singleton;
-
-    fn list(query: Query<Self>, ctx: &ToolCtx) -> BoxFuture<'_, Result<Page<Self>>> {
-        Box::pin(async move { Ok(page(load(ctx).await?, &query)) })
-    }
 
     fn get(key: WorkloadKey, ctx: &ToolCtx) -> BoxFuture<'_, Result<Self>> {
         Box::pin(async move { find(load(ctx).await?, &key.id) })
@@ -264,11 +228,16 @@ impl Resource for Workload {
 
     fn placement(id: &str) -> Placement {
         PLACEMENTS
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
+            .read_now()
             .as_ref()
             .and_then(|index| index.get(id).cloned())
             .unwrap_or_default()
+    }
+}
+
+impl ResourceStore<Self> for Workload {
+    fn all(ctx: &ToolCtx) -> BoxFuture<'_, Result<Listed<Self>>> {
+        Box::pin(async move { Ok((load(ctx).await?, Vec::new())) })
     }
 }
 
@@ -285,7 +254,7 @@ fn remember_placements(workloads: &[Workload]) {
             (w.id.0.clone(), placement)
         })
         .collect();
-    *PLACEMENTS.write().unwrap_or_else(PoisonError::into_inner) = Some(index);
+    *PLACEMENTS.write_now() = Some(index);
 }
 
 async fn load(ctx: &ToolCtx) -> Result<Vec<Workload>> {
@@ -302,42 +271,6 @@ fn find(workloads: Vec<Workload>, id: &str) -> Result<Workload> {
             .with_code("workloads.not_found")
             .into()
     })
-}
-
-fn page(mut workloads: Vec<Workload>, query: &Query<Workload>) -> Page<Workload> {
-    workloads.retain(|w| query.filter.matches(w));
-    let (key, dir) = query
-        .sort
-        .as_ref()
-        .map_or((WorkloadSortKey::Name, SortDir::Asc), |s| (s.key, s.dir));
-    workloads.sort_by(|a, b| {
-        let order = compare(a, b, key);
-        match dir {
-            SortDir::Asc => order,
-            SortDir::Desc => order.reverse(),
-        }
-    });
-    contract::paging::ListQuery {
-        search: query.q.clone(),
-        page: query.page_params(),
-    }
-    .apply(workloads, |w| {
-        [
-            w.name.as_str(),
-            w.id.0.as_str(),
-            w.plugin.as_deref().unwrap_or_default(),
-        ]
-    })
-}
-
-fn compare(a: &Workload, b: &Workload, key: WorkloadSortKey) -> Ordering {
-    match key {
-        WorkloadSortKey::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-        WorkloadSortKey::Kind => a.kind.cmp(&b.kind),
-        WorkloadSortKey::Health => a.health.state.cmp(&b.health.state),
-        WorkloadSortKey::UpdatedAt => a.updated_at.cmp(&b.updated_at),
-    }
-    .then_with(|| a.id.cmp(&b.id))
 }
 
 struct Overrides {
@@ -585,7 +518,9 @@ fn guest(claim: ClaimNode, parent: String) -> Option<WorkloadReading> {
 mod tests {
     use super::*;
     use crate::tests::{inst, with_iface_mac};
-    use contract::api::{ListQuery, Sort};
+    use contract::api::{IsEmpty, ListQuery, Sort, SortDir};
+    use contract::paging::{Page, paged};
+    use contract::resource::Query;
     use contract::topology::TopologyClaim;
 
     const VM_UUID: &str = "01890a5d-ac96-774b-bcce-b302099a8057";
@@ -709,7 +644,7 @@ mod tests {
     #[test]
     fn list_filters_searches_sorts_and_pages() {
         let all = assemble(&fleet(), &settings());
-        let members = page(
+        let members = paged::<Workload>(
             all.clone(),
             &query(WorkloadFilter {
                 member: Some(true),
@@ -718,7 +653,7 @@ mod tests {
         );
         assert_eq!(ids(&members), ["freyr", "loki", "thor"]);
 
-        let children = page(
+        let children = paged::<Workload>(
             all.clone(),
             &query(WorkloadFilter {
                 parent: Some("thor".into()),
@@ -729,7 +664,7 @@ mod tests {
 
         let mut searched = query(WorkloadFilter::default());
         searched.q = Some("ADG".into());
-        assert_eq!(ids(&page(all.clone(), &searched)), [APP_UUID]);
+        assert_eq!(ids(&paged::<Workload>(all.clone(), &searched)), [APP_UUID]);
 
         let mut by_update = query(WorkloadFilter {
             member: Some(true),
@@ -740,11 +675,11 @@ mod tests {
             dir: SortDir::Desc,
         });
         by_update.limit = Some(1);
-        let first = page(all.clone(), &by_update);
+        let first = paged::<Workload>(all.clone(), &by_update);
         assert_eq!(ids(&first), ["loki"]);
         assert_eq!(first.total, Some(3));
         by_update.cursor = first.next_cursor;
-        assert_eq!(ids(&page(all, &by_update)).len(), 1);
+        assert_eq!(ids(&paged::<Workload>(all, &by_update)).len(), 1);
     }
 
     #[test]

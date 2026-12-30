@@ -1,18 +1,18 @@
-use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as Atomic};
-use std::sync::{Once, PoisonError, RwLock};
+use std::sync::{Once, RwLock};
 use std::time::Duration;
+use utils::sync::RwLockExt;
 
 use anyhow::Result;
-use contract::ToolCtx;
-use contract::api::{Finding, Health, HealthState, Mutation, SortDir};
+use contract::api::{Finding, Health, HealthState, Mutation};
 use contract::network::{ProviderSeam, ProviderWire, SharedSeam};
-use contract::paging::{ListQuery, Page};
+use contract::patch::Apply;
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::provider_registry::{ProviderChange, ProviderRegistry};
 use contract::remediation::ManualSteps;
-use contract::resource::{Method, Query, Resource};
+use contract::resource::{Listed, Method, Resource};
+use contract::{OrcaError, ToolCtx};
 use rusqlite::params;
 use tokio::sync::MutexGuard;
 use utils::BoxFuture;
@@ -50,6 +50,7 @@ pub(crate) struct ProvidedCache<T> {
     generation: AtomicU64,
     refreshing: AtomicBool,
     writes: tokio::sync::Mutex<()>,
+    subscribed: Once,
     started: Once,
 }
 
@@ -79,15 +80,13 @@ impl<T: Clone> ProvidedCache<T> {
             generation: AtomicU64::new(0),
             refreshing: AtomicBool::new(false),
             writes: tokio::sync::Mutex::const_new(()),
+            subscribed: Once::new(),
             started: Once::new(),
         }
     }
 
     fn get(&self) -> Option<ProviderSnapshot<T>> {
-        self.observed
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.observed.read_now().clone()
     }
 
     fn generation(&self) -> u64 {
@@ -95,31 +94,20 @@ impl<T: Clone> ProvidedCache<T> {
     }
 
     fn store(&self, generation: u64, observed: ProviderSnapshot<T>) {
-        let mut slot = self
-            .observed
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut slot = self.observed.write_now();
         if self.generation() == generation {
             *slot = Some(observed);
         }
     }
 
     fn update(&self, change: impl FnOnce(&mut ProviderSnapshot<T>)) {
-        if let Some(observed) = self
-            .observed
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_mut()
-        {
+        if let Some(observed) = self.observed.write_now().as_mut() {
             change(observed);
         }
     }
 
     fn invalidate(&self) {
-        let mut slot = self
-            .observed
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut slot = self.observed.write_now();
         self.generation.fetch_add(1, Atomic::SeqCst);
         *slot = None;
     }
@@ -127,6 +115,11 @@ impl<T: Clone> ProvidedCache<T> {
     #[cfg(test)]
     pub(crate) fn forget(&self) {
         self.invalidate();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn invalidations(&self) -> u64 {
+        self.generation()
     }
 }
 
@@ -154,14 +147,32 @@ pub(crate) trait Provided: Resource<Item = Self> + Clone {
     fn validate(spec: &Self::Spec) -> Result<()>;
 
     fn resolve(spec: &Self::Spec) -> BoxFuture<'_, Result<Self::Write>>;
+
+    fn before_patch(changes: Self::Changes) -> Result<Self::Changes> {
+        Ok(changes)
+    }
 }
 
-fn started<P: Provided>() {
+pub(crate) fn started<P: Provided>() {
+    P::cache()
+        .subscribed
+        .call_once(|| P::registry().subscribe(invalidated::<P>));
+    if !system::periodic::daemon_ready() || tokio::runtime::Handle::try_current().is_err() {
+        return;
+    }
     P::cache().started.call_once(|| {
-        P::registry().subscribe(invalidated::<P>);
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(refresh_forever::<P>());
-        }
+        drop(system::periodic::spawn(
+            system::periodic::PeriodicSpec {
+                name: P::NAME,
+                initial_delay: Duration::ZERO,
+                interval: REFRESH_EVERY,
+                record: system::periodic::Record::Every,
+            },
+            system::periodic::boxed(|| async {
+                refresh::<P>().await;
+                Ok(())
+            }),
+        ));
     });
 }
 
@@ -184,14 +195,6 @@ fn kick<P: Provided>() {
             });
         }
         Err(_) => refreshing.store(false, Atomic::SeqCst),
-    }
-}
-
-async fn refresh_forever<P: Provided>() {
-    let mut every = tokio::time::interval(REFRESH_EVERY);
-    loop {
-        every.tick().await;
-        refresh::<P>().await;
     }
 }
 
@@ -446,19 +449,9 @@ pub(crate) fn items<P: Provided>() -> Result<Vec<P>> {
     built::<P>(current::<P>()?.0)
 }
 
-pub(crate) fn page<P, const N: usize>(
-    query: &Query<P>,
-    keep: impl Fn(&P) -> bool,
-    order: impl Fn(&P, &P, P::SortKey) -> Ordering,
-    fields: impl Fn(&P) -> [&str; N],
-) -> Result<Page<P>>
-where
-    P: Provided,
-    P::SortKey: Copy,
-{
+pub(crate) fn listed<P: Provided>() -> Result<Listed<P>> {
     let (served, findings) = current::<P>()?;
-    let items = built::<P>(served)?.into_iter().filter(keep).collect();
-    Ok(paged(items, query, order, fields).with_findings(findings))
+    Ok((built::<P>(served)?, findings))
 }
 
 pub(crate) fn item<P: Provided>(id: &Id) -> Result<P> {
@@ -479,7 +472,7 @@ pub(crate) async fn create<P: Provided>(
     let name = P::name(&spec).to_owned();
     write::<P>(&name, Method::Create, args, ctx, |current| {
         if current.is_some() {
-            return Err(contract::OrcaError::conflict(format!(
+            return Err(OrcaError::conflict(format!(
                 "{} `{name}` already exists; patch it instead",
                 P::NAME
             ))
@@ -501,6 +494,23 @@ pub(crate) async fn patch<P: Provided>(
         current
             .map(|spec| Some(change(spec)))
             .ok_or_else(|| not_found::<P>(id))
+    })
+    .await
+}
+
+pub(crate) async fn patched<P: Provided>(
+    id: &Id,
+    changes: P::Changes,
+    ctx: &ToolCtx,
+) -> Result<Mutation<P>>
+where
+    P::Changes: Apply<P::Spec>,
+{
+    let args = json(&changes);
+    let changes = P::before_patch(changes)?;
+    patch::<P>(id, args, ctx, |mut spec| {
+        changes.apply(&mut spec);
+        spec
     })
     .await
 }
@@ -543,9 +553,7 @@ async fn write<P: Provided>(
     let next = change(current.as_ref().map(|s| s.spec.clone()))?;
     let after = next.as_ref().map_or(name, P::name).to_owned();
     if after != name && all.iter().any(|s| P::name(&s.spec) == after) {
-        return Err(
-            contract::OrcaError::conflict(format!("{} `{after}` already exists", P::NAME)).into(),
-        );
+        return Err(OrcaError::conflict(format!("{} `{after}` already exists", P::NAME)).into());
     }
     let write = match &next {
         Some(spec) => {
@@ -822,57 +830,9 @@ pub(crate) const fn health_of(findings: Vec<Finding>) -> Health {
     }
 }
 
-pub(crate) fn paged<R, const N: usize>(
-    mut items: Vec<R>,
-    query: &Query<R>,
-    order: impl Fn(&R, &R, R::SortKey) -> Ordering,
-    fields: impl Fn(&R) -> [&str; N],
-) -> Page<R>
-where
-    R: Resource<Item = R>,
-    R::SortKey: Copy,
-{
-    if let Some(sort) = &query.sort {
-        items.sort_by(|a, b| sort.dir.apply(order(a, b, sort.key)));
-    }
-    ListQuery {
-        search: query.q.clone(),
-        page: query.page_params(),
-    }
-    .apply(items, fields)
-}
-
-trait Directed {
-    fn apply(self, ordering: Ordering) -> Ordering;
-}
-
-impl Directed for SortDir {
-    fn apply(self, ordering: Ordering) -> Ordering {
-        match self {
-            Self::Asc => ordering,
-            Self::Desc => ordering.reverse(),
-        }
-    }
-}
-
 fn not_found<P: Provided>(key: &str) -> anyhow::Error {
-    contract::OrcaError::not_found(format!("no {} `{key}`", P::NAME))
+    OrcaError::not_found(format!("no {} `{key}`", P::NAME))
         .with_code(format!("{}.not_found", P::NAME))
-        .into()
-}
-
-pub(crate) fn set(current: Option<String>, change: Option<String>) -> Option<String> {
-    match change {
-        Some(value) if value.trim().is_empty() => None,
-        Some(value) => Some(value.trim().to_owned()),
-        None => current,
-    }
-}
-
-pub(crate) fn invalid_field(field: &str, problem: impl Into<String>) -> anyhow::Error {
-    contract::OrcaError::invalid(problem)
-        .with_code("args.invalid")
-        .with_field(field)
         .into()
 }
 

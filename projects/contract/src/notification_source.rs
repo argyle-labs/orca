@@ -1,5 +1,6 @@
 use anyhow::Result;
-use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
+use utils::sync::RwLockExt;
 
 use crate::BoxFuture;
 
@@ -89,7 +90,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn NotificationSource>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
 pub fn register_source(source: Arc<dyn NotificationSource>) {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let name = source.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|s| s.name() == name) {
         *slot = source;
@@ -99,10 +100,7 @@ pub fn register_source(source: Arc<dyn NotificationSource>) {
 }
 
 pub fn sources() -> Vec<Arc<dyn NotificationSource>> {
-    GLOBAL
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+    GLOBAL.read_now().clone()
 }
 
 #[must_use]
@@ -111,7 +109,7 @@ pub fn source(name: &str) -> Option<Arc<dyn NotificationSource>> {
 }
 
 pub fn deregister_source(name: &str) -> bool {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let before = g.len();
     g.retain(|s| s.name() != name);
     before != g.len()

@@ -27,7 +27,10 @@ Every write takes `dryRun` (`?dryRun=true` on REST). A dry run returns
 
 A list takes `cursor`, `limit` (1 to 200, default 50), `q` (case-insensitive
 search over the resource's text fields), the resource's typed filter fields and
-`sort` (`key` plus `dir` `asc`/`desc`). It returns a `Page`:
+`sort` (`key` plus `dir` `asc`/`desc`). Without `sort` a list uses the
+resource's default order, which is by id unless the resource declares a default
+key, and ties under any key break by id. Ids are UUIDv7, so id order is creation
+order. It returns a `Page`:
 
 | Field | Meaning |
 |---|---|
@@ -114,6 +117,9 @@ Collection `route`, keyed by the workload id: `/v1/route`, `route_<verb>`,
 | `tailnet` | the name on the tailnet |
 | `public` | the public DNS name; set means it is reachable from the internet |
 | `proxy` | `scheme` and `port` of the LAN upstream |
+
+A route's id is its workload's id, so id order is the order the workloads were
+created, not the order the routes were.
 
 A write stores the names on the workload, then withdraws the names that went
 away and registers the new ones through every route realizer that handles that

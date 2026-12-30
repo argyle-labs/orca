@@ -1,6 +1,7 @@
 use anyhow::Result;
 use plugin_toolkit::endpoint_resource;
 use utils::id::Id;
+use utils::sync::{LockExt, RwLockExt};
 
 #[endpoint_resource(
     plugin = "unit.identity",
@@ -37,10 +38,7 @@ fn bind(natural_key: &str, minted: Id) -> Result<Id> {
         Some(won) => won.uuid.parse::<Id>().map_or_else(
             |_| {
                 tracing::warn!(natural_key, "unit identity: stored id is not a UUIDv7");
-                MALFORMED
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .insert(natural_key.to_owned());
+                MALFORMED.locked().insert(natural_key.to_owned());
                 Err(MalformedStoredId.into())
             },
             |id| Ok(remember(natural_key, id)),
@@ -83,9 +81,7 @@ fn current_db() -> Option<std::path::PathBuf> {
 
 fn remember(natural_key: &str, id: Id) -> Id {
     let db = current_db();
-    let mut known = KNOWN
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut known = KNOWN.write_now();
     if known.as_ref().is_none_or(|k| k.db != db) {
         match KnownIds::load(db) {
             Ok(loaded) => *known = Some(loaded),
@@ -104,9 +100,7 @@ fn remember(natural_key: &str, id: Id) -> Id {
 
 pub fn reload() -> Result<()> {
     let db = current_db();
-    let mut known = KNOWN
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut known = KNOWN.write_now();
     *known = Some(KnownIds::load(db)?);
     drop(known);
     Ok(())
@@ -115,8 +109,7 @@ pub fn reload() -> Result<()> {
 pub fn lookup(natural_key: &str) -> Result<Option<Id>> {
     let db = current_db();
     Ok(KNOWN
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .read_now()
         .as_ref()
         .filter(|known| known.db == db)
         .and_then(|known| known.get(natural_key)))
@@ -138,10 +131,7 @@ static MALFORMED: std::sync::LazyLock<std::sync::Mutex<std::collections::BTreeSe
 
 #[must_use]
 pub fn is_malformed(natural_key: &str) -> bool {
-    MALFORMED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .contains(natural_key)
+    MALFORMED.locked().contains(natural_key)
 }
 
 fn retries(e: &anyhow::Error) -> bool {
@@ -154,10 +144,7 @@ static UNMINTED: std::sync::LazyLock<std::sync::Mutex<std::collections::BTreeSet
 pub fn lookup_or_queue(natural_key: &str) -> Result<Option<Id>> {
     let found = lookup(natural_key)?;
     if found.is_none() {
-        UNMINTED
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(natural_key.to_owned());
+        UNMINTED.locked().insert(natural_key.to_owned());
     }
     Ok(found)
 }
@@ -167,18 +154,13 @@ static UNADOPTED: std::sync::LazyLock<std::sync::Mutex<std::collections::BTreeMa
 
 pub fn queue_adopt(natural_key: &str, reported: &Id) {
     UNADOPTED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .locked()
         .entry(natural_key.to_owned())
         .or_insert_with(|| reported.clone());
 }
 
 fn adopt_queued(errors: &mut Vec<anyhow::Error>) -> usize {
-    let queued = std::mem::take(
-        &mut *UNADOPTED
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner),
-    );
+    let queued = std::mem::take(&mut *UNADOPTED.locked());
     let mut adopted = 0;
     for (key, reported) in queued {
         match bind(&key, reported.clone()) {
@@ -195,21 +177,14 @@ fn adopt_queued(errors: &mut Vec<anyhow::Error>) -> usize {
 }
 
 fn mint_unminted(errors: &mut Vec<anyhow::Error>) -> usize {
-    let queued = std::mem::take(
-        &mut *UNMINTED
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner),
-    );
+    let queued = std::mem::take(&mut *UNMINTED.locked());
     let mut minted = 0;
     for key in queued {
         match resolve_or_mint(&key) {
             Ok(_) => minted += 1,
             Err(e) => {
                 if retries(&e) {
-                    UNMINTED
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .insert(key);
+                    UNMINTED.locked().insert(key);
                 }
                 errors.push(e);
             }
@@ -245,6 +220,7 @@ pub fn spawn_mint_task() -> tokio::task::JoinHandle<()> {
             name: "unit.identity.mint.run",
             initial_delay: std::time::Duration::ZERO,
             interval: std::time::Duration::from_mins(1),
+            record: crate::periodic::Record::Every,
         },
         crate::periodic::boxed(|| async move {
             tokio::task::spawn_blocking(mint_queued).await??;

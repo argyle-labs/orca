@@ -1,19 +1,38 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::task::JoinHandle;
 use tracing::debug;
+use utils::BoxFuture;
+use utils::shutdown::{Wake, sleep_or_shutdown};
 
 pub use utils::shutdown::{shutdown, token as shutdown_token};
 
-pub type TickFn = Box<
-    dyn Fn() -> std::pin::Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send>> + Send + Sync,
->;
+pub type TickFn = Box<dyn Fn() -> BoxFuture<'static, anyhow::Result<()>> + Send + Sync>;
+
+pub type StatefulTick<S> = for<'a> fn(&'a mut S) -> BoxFuture<'a, anyhow::Result<()>>;
 
 #[derive(Clone, Copy, Debug)]
 pub struct PeriodicSpec {
     pub name: &'static str,
     pub initial_delay: Duration,
     pub interval: Duration,
+    pub record: Record,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Record {
+    Every,
+    FailuresAndChanges,
+}
+
+impl Record {
+    const fn wants(self, ok: bool, previous: Option<bool>) -> bool {
+        match self {
+            Self::Every => true,
+            Self::FailuresAndChanges => !ok || !matches!(previous, Some(true)),
+        }
+    }
 }
 
 static DAEMON_KEY: std::sync::OnceLock<contract::invocation_scope::DaemonKey> =
@@ -29,6 +48,11 @@ pub fn init() -> Result<(), contract::invocation_scope::KeyStolen> {
     Ok(())
 }
 
+#[must_use]
+pub fn daemon_ready() -> bool {
+    DAEMON_KEY.get().is_some()
+}
+
 pub(crate) fn daemon_key() -> Option<&'static contract::invocation_scope::DaemonKey> {
     let key = DAEMON_KEY.get();
     if key.is_none() {
@@ -39,32 +63,63 @@ pub(crate) fn daemon_key() -> Option<&'static contract::invocation_scope::Daemon
 
 #[must_use]
 pub fn spawn(spec: PeriodicSpec, tick: TickFn) -> JoinHandle<()> {
+    spawn_stateful(spec, tick, call_tick)
+}
+
+fn call_tick(tick: &mut TickFn) -> BoxFuture<'_, anyhow::Result<()>> {
+    tick()
+}
+
+#[must_use]
+pub fn spawn_blocking<F>(spec: PeriodicSpec, tick: F) -> JoinHandle<()>
+where
+    F: Fn() -> anyhow::Result<()> + Send + Sync + 'static,
+{
+    let tick = Arc::new(tick);
+    spawn(
+        spec,
+        boxed(move || {
+            let tick = Arc::clone(&tick);
+            async move { utils::task::blocking(move || spec.name.to_owned(), move || tick()).await? }
+        }),
+    )
+}
+
+#[must_use]
+pub fn spawn_stateful<S: Send + 'static>(
+    spec: PeriodicSpec,
+    mut state: S,
+    tick: StatefulTick<S>,
+) -> JoinHandle<()> {
     let Some(key) = daemon_key() else {
         return tokio::spawn(async {});
     };
     tokio::spawn(key.scope(async move {
-        let shutdown = shutdown_token();
-        if !spec.initial_delay.is_zero() {
-            tokio::select! {
-                () = tokio::time::sleep(spec.initial_delay) => {}
-                () = shutdown.cancelled() => return,
-            }
+        if !spec.initial_delay.is_zero()
+            && sleep_or_shutdown(spec.initial_delay).await == Wake::Shutdown
+        {
+            return;
         }
+        let mut previous = None;
         loop {
-            run_one(spec.name, &tick).await;
-            tokio::select! {
-                () = tokio::time::sleep(spec.interval) => {}
-                () = shutdown.cancelled() => return,
+            previous = Some(run_one(spec, tick(&mut state), previous).await);
+            if sleep_or_shutdown(spec.interval).await == Wake::Shutdown {
+                return;
             }
         }
     }))
 }
 
-async fn run_one(name: &'static str, tick: &TickFn) {
+async fn run_one(
+    spec: PeriodicSpec,
+    tick: BoxFuture<'_, anyhow::Result<()>>,
+    previous: Option<bool>,
+) -> bool {
+    let name = spec.name;
     let started_iso = utils::time::now_rfc3339();
     let t0 = std::time::Instant::now();
 
-    let outcome = tick().await;
+    let outcome = tick.await;
 
     let finished_iso = utils::time::now_rfc3339();
     let duration_ms = i64::try_from(t0.elapsed().as_millis()).unwrap_or(i64::MAX);
@@ -74,15 +129,19 @@ async fn run_one(name: &'static str, tick: &TickFn) {
         debug!("[{name}] tick: {e:#}");
     }
 
-    if let Err(e) = record_run(
-        name,
-        &started_iso,
-        &finished_iso,
-        error.as_deref(),
-        duration_ms,
-    ) {
+    let ok = outcome.is_ok();
+    if spec.record.wants(ok, previous)
+        && let Err(e) = record_run(
+            name,
+            &started_iso,
+            &finished_iso,
+            error.as_deref(),
+            duration_ms,
+        )
+    {
         debug!("[{name}] record_run: {e:#}");
     }
+    ok
 }
 
 fn record_run(
@@ -130,6 +189,7 @@ mod tests {
                 name: "daemon-scope-test",
                 initial_delay: Duration::ZERO,
                 interval: Duration::from_hours(1),
+                record: Record::Every,
             },
             boxed(move || {
                 let tx = tx.clone();

@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 use std::net::IpAddr;
-use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
 use utils::json::JsonRpcValue;
 use utils::op_wire::{encode_reply, op_error, op_failed};
+use utils::sync::RwLockExt;
 
 use anyhow::Result;
 
@@ -204,7 +205,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn TopologyCollector>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
 pub fn register_collector(collector: Arc<dyn TopologyCollector>) {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let name = collector.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|c| c.name() == name) {
         *slot = collector;
@@ -214,14 +215,11 @@ pub fn register_collector(collector: Arc<dyn TopologyCollector>) {
 }
 
 pub fn collectors() -> Vec<Arc<dyn TopologyCollector>> {
-    GLOBAL
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+    GLOBAL.read_now().clone()
 }
 
 pub fn deregister_collector(name: &str) -> bool {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let before = g.len();
     g.retain(|c| c.name() != name);
     before != g.len()

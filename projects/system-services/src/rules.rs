@@ -1,64 +1,48 @@
-use std::cmp::Ordering;
-
 use anyhow::Result;
-use contract::ToolCtx;
-use contract::api::{Health, HealthState, IsEmpty, Mutation, parse_json};
+use contract::api::{Health, HealthState, Mutation};
 use contract::network::{
-    PeerKind, ProviderSeam, RULES, ResolvedTrafficRule, TrafficRule, TrafficRuleKind,
-    TrafficRulePeer,
+    PeerKind, ProviderSeam, RULES, ResolvedTrafficRule, RuleChanges, RuleDraft, TrafficRule,
+    TrafficRuleKind, TrafficRulePeer,
 };
-use contract::paging::Page;
 use contract::provider_registry::ProviderRegistry;
-use contract::resource::{Query, Resource};
+use contract::resource::{Listed, Resource, ResourceStore};
+use contract::{OrcaError, ToolCtx};
 use utils::BoxFuture;
 use utils::id::Id;
 use utils::route::RouteKind;
 
 use crate::networks::{NetworkItem, is_name};
-use crate::provided::{self, Provided, ProvidedCache, invalid_field, json};
+use crate::provided::{self, Provided, ProvidedCache, json};
 use crate::service_instance::endpoint_db;
 
 static CACHE: ProvidedCache<TrafficRule> = ProvidedCache::empty();
 
 #[derive::orca_struct(
-    description = "A firewall or NAT rule between named peers. Core resolves each name to addresses and every registered rule provider applies it where it decides."
+    description = "A firewall or NAT rule between named peers. Core resolves each name to addresses and every registered rule provider applies it where it decides.",
+    filter(name = RuleFilter, description = "Which rules a list returns."),
+    sort(name = RuleSortKey, description = "What a rule list is ordered by.")
 )]
 pub struct RuleItem {
     pub id: Id,
-    #[orca(flatten)]
-    pub rule: TrafficRule,
-    pub health: Health,
-}
-
-#[derive::orca_struct(args, default, description = "Which rules a list returns.")]
-pub struct RuleFilter {
-    #[arg(long)]
-    #[orca(optional)]
-    pub name: Option<String>,
-    #[arg(long)]
-    #[orca(optional)]
-    pub kind: Option<TrafficRuleKind>,
-    #[arg(long)]
     #[orca(
-        optional,
-        description = "Rules with a peer of this name on either side."
+        flatten,
+        filter(on = name, ty = String),
+        filter(on = kind, ty = TrafficRuleKind),
+        filter(
+            name = peer,
+            ty = String,
+            with = has_peer,
+            description = "Rules with a peer of this name on either side."
+        ),
+        sort(on = name),
+        sort(on = (kind, name)),
+        search(on = name),
+        search(on = from.name),
+        search(on = to.name)
     )]
-    pub peer: Option<String>,
-    #[arg(long)]
-    #[orca(optional)]
-    pub health: Option<HealthState>,
-}
-
-impl IsEmpty for RuleFilter {
-    fn is_empty(&self) -> bool {
-        self.name.is_none() && self.kind.is_none() && self.peer.is_none() && self.health.is_none()
-    }
-}
-
-#[derive::orca_struct(args, copy, eq, description = "What a rule list is ordered by.")]
-pub enum RuleSortKey {
-    Name,
-    Kind,
+    pub rule: TrafficRule,
+    #[orca(filter(on = state, name = health, ty = HealthState))]
+    pub health: Health,
 }
 
 #[derive::orca_struct(args, no_default, description = "Address a rule by its id.")]
@@ -67,74 +51,16 @@ pub struct RuleKey {
     pub id: Id,
 }
 
-#[derive::orca_struct(
-    args,
-    description = "A new rule: its name, what it does, its peers and its ports."
-)]
-pub struct RuleDraft {
-    #[arg(long)]
-    #[orca(description = "The rule's name.")]
-    pub name: String,
-    #[command(flatten)]
-    #[orca(flatten)]
-    pub fields: RuleChanges,
-}
-
-#[derive::orca_struct(
-    args,
-    default,
-    description = "The rule fields to set; an omitted field is left as it is."
-)]
-pub struct RuleChanges {
-    #[arg(long)]
-    #[orca(optional)]
-    pub kind: Option<TrafficRuleKind>,
-    #[arg(long, value_parser = parse_json::<TrafficRulePeer>)]
-    #[orca(
-        optional,
-        description = "The source as JSON, e.g. `{\"kind\":\"network\",\"name\":\"iot\"}`."
-    )]
-    pub from: Option<TrafficRulePeer>,
-    #[arg(long, value_parser = parse_json::<TrafficRulePeer>)]
-    #[orca(
-        optional,
-        description = "The destination as JSON, e.g. `{\"kind\":\"internet\"}`."
-    )]
-    pub to: Option<TrafficRulePeer>,
-    #[arg(long, value_delimiter = ',')]
-    #[orca(
-        optional,
-        description = "The destination ports, comma-separated; an empty list means every port."
-    )]
-    pub ports: Option<Vec<u16>>,
-}
-
 tool_registry::orca_resource!(collection RuleItem = "rule", [list, get, create, patch, delete]);
 
 impl Resource for RuleItem {
     type Item = Self;
     type Filter = RuleFilter;
     type SortKey = RuleSortKey;
+    type Store = Self;
     type Key = RuleKey;
     type Draft = RuleDraft;
     type Changes = RuleChanges;
-
-    fn list(query: Query<Self>, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Page<Self>>> {
-        Box::pin(async move {
-            provided::page(
-                &query,
-                |r: &Self| r.matches(&query.filter),
-                Self::order,
-                |r| {
-                    [
-                        r.rule.name.as_str(),
-                        r.rule.from.name.as_deref().unwrap_or_default(),
-                        r.rule.to.name.as_deref().unwrap_or_default(),
-                    ]
-                },
-            )
-        })
-    }
 
     fn get(key: RuleKey, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Self>> {
         Box::pin(async move { provided::item::<Self>(&key.id) })
@@ -143,11 +69,7 @@ impl Resource for RuleItem {
     fn create(draft: RuleDraft, ctx: &ToolCtx) -> BoxFuture<'_, Result<Mutation<Self>>> {
         Box::pin(async move {
             let args = json(&draft);
-            let rule = pinned(draft.fields.applied(TrafficRule {
-                name: draft.name.trim().to_owned(),
-                ..TrafficRule::default()
-            }))?;
-            provided::create::<Self>(rule, args, ctx).await
+            provided::create::<Self>(pinned(draft.into_spec())?, args, ctx).await
         })
     }
 
@@ -156,29 +78,17 @@ impl Resource for RuleItem {
         changes: RuleChanges,
         ctx: &ToolCtx,
     ) -> BoxFuture<'_, Result<Mutation<Self>>> {
-        Box::pin(async move {
-            let args = json(&changes);
-            let pins = RulePins {
-                from: changes.from.clone().map(pinned_peer).transpose()?,
-                to: changes.to.clone().map(pinned_peer).transpose()?,
-            };
-            provided::patch::<Self>(&key.id, args, ctx, |rule| pins.over(changes.applied(rule)))
-                .await
-        })
+        Box::pin(async move { provided::patched::<Self>(&key.id, changes, ctx).await })
     }
 
     fn delete(key: RuleKey, ctx: &ToolCtx) -> BoxFuture<'_, Result<Mutation<Self>>> {
         Box::pin(async move { provided::delete::<Self>(&key.id, json(&key), ctx).await })
     }
+}
 
-    fn select(filter: RuleFilter, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Vec<String>>> {
-        Box::pin(async move {
-            Ok(provided::items::<Self>()?
-                .into_iter()
-                .filter(|r| r.matches(&filter))
-                .map(|r| r.id.into_string())
-                .collect())
-        })
+impl ResourceStore<Self> for RuleItem {
+    fn all(_ctx: &ToolCtx) -> BoxFuture<'_, Result<Listed<Self>>> {
+        Box::pin(async { provided::listed::<Self>() })
     }
 }
 
@@ -200,19 +110,27 @@ impl Provided for RuleItem {
         &spec.name
     }
 
+    fn before_patch(changes: RuleChanges) -> Result<RuleChanges> {
+        Ok(RuleChanges {
+            from: changes.from.map(pinned_peer).transpose()?,
+            to: changes.to.map(pinned_peer).transpose()?,
+            ..changes
+        })
+    }
+
     fn build(id: Id, rule: TrafficRule, health: Health) -> Self {
         Self { id, rule, health }
     }
 
     fn validate(spec: &TrafficRule) -> Result<()> {
         if !is_name(&spec.name) {
-            return Err(invalid_field(
+            return Err(OrcaError::invalid_field(
                 "name",
                 format!("`{}` is not a rule name", spec.name),
             ));
         }
         if spec.kind == TrafficRuleKind::Unknown {
-            return Err(invalid_field(
+            return Err(OrcaError::invalid_field(
                 "kind",
                 "give a kind: allow, deny, nat-in or nat-out",
             ));
@@ -220,7 +138,10 @@ impl Provided for RuleItem {
         validate_peer("from", &spec.from)?;
         validate_peer("to", &spec.to)?;
         if spec.ports.contains(&0) {
-            return Err(invalid_field("ports", "ports run from 1 to 65535"));
+            return Err(OrcaError::invalid_field(
+                "ports",
+                "ports run from 1 to 65535",
+            ));
         }
         Ok(())
     }
@@ -264,21 +185,6 @@ pub(crate) async fn repoint(kind: PeerKind, id: &str, name: &str, ctx: &ToolCtx)
         });
         if let Err(error) = provided::patch::<RuleItem>(&item.id, key, ctx, renamed).await {
             tracing::warn!(rule = %item.rule.name, %error, "a rule could not be re-resolved");
-        }
-    }
-}
-
-struct RulePins {
-    from: Option<TrafficRulePeer>,
-    to: Option<TrafficRulePeer>,
-}
-
-impl RulePins {
-    fn over(self, rule: TrafficRule) -> TrafficRule {
-        TrafficRule {
-            from: self.from.unwrap_or(rule.from),
-            to: self.to.unwrap_or(rule.to),
-            ..rule
         }
     }
 }
@@ -352,14 +258,20 @@ fn renamed_peer(peer: TrafficRulePeer) -> TrafficRulePeer {
 
 fn validate_peer(field: &str, peer: &TrafficRulePeer) -> Result<()> {
     match (peer.kind, peer.name.as_deref()) {
-        (PeerKind::Unknown, _) => Err(invalid_field(
+        (PeerKind::Unknown, _) => Err(OrcaError::invalid_field(
             field,
             "give a peer kind: workload, network or internet",
         )),
-        (PeerKind::Internet, Some(_)) => Err(invalid_field(field, "the internet takes no name")),
+        (PeerKind::Internet, Some(_)) => Err(OrcaError::invalid_field(
+            field,
+            "the internet takes no name",
+        )),
         (PeerKind::Internet, None) => Ok(()),
         (_, Some(name)) if !name.trim().is_empty() => Ok(()),
-        (_, _) => Err(invalid_field(field, "name the workload or network")),
+        (_, _) => Err(OrcaError::invalid_field(
+            field,
+            "name the workload or network",
+        )),
     }
 }
 
@@ -379,9 +291,9 @@ fn addresses(field: &str, peer: &TrafficRulePeer) -> Result<Vec<String>> {
         PeerKind::Internet => return Ok(Vec::new()),
         PeerKind::Unknown => None,
     };
-    resolved
-        .map(|address| vec![address])
-        .ok_or_else(|| invalid_field(field, format!("orca cannot resolve `{name}` to an address")))
+    resolved.map(|address| vec![address]).ok_or_else(|| {
+        OrcaError::invalid_field(field, format!("orca cannot resolve `{name}` to an address"))
+    })
 }
 
 fn workload_address(name: &str) -> Result<Option<String>> {
@@ -395,38 +307,10 @@ fn workload_address(name: &str) -> Result<Option<String>> {
     }))
 }
 
-impl RuleItem {
-    fn matches(&self, filter: &RuleFilter) -> bool {
-        let named = |peer: &TrafficRulePeer, name: &str| peer.name.as_deref() == Some(name);
-        filter.name.as_deref().is_none_or(|n| self.rule.name == n)
-            && filter.kind.is_none_or(|k| k == self.rule.kind)
-            && filter
-                .peer
-                .as_deref()
-                .is_none_or(|p| named(&self.rule.from, p) || named(&self.rule.to, p))
-            && filter.health.is_none_or(|h| h == self.health.state)
-    }
-
-    fn order(&self, other: &Self, key: RuleSortKey) -> Ordering {
-        match key {
-            RuleSortKey::Name => self.rule.name.cmp(&other.rule.name),
-            RuleSortKey::Kind => {
-                (self.rule.kind, &self.rule.name).cmp(&(other.rule.kind, &other.rule.name))
-            }
-        }
-    }
-}
-
-impl RuleChanges {
-    fn applied(self, rule: TrafficRule) -> TrafficRule {
-        TrafficRule {
-            kind: self.kind.unwrap_or(rule.kind),
-            from: self.from.unwrap_or(rule.from),
-            to: self.to.unwrap_or(rule.to),
-            ports: self.ports.unwrap_or(rule.ports),
-            ..rule
-        }
-    }
+fn has_peer(item: &RuleItem, name: &str) -> bool {
+    [&item.rule.from, &item.rule.to]
+        .into_iter()
+        .any(|peer| peer.name.as_deref() == Some(name))
 }
 
 #[cfg(test)]
@@ -437,11 +321,12 @@ mod tests {
 
     use super::*;
     use crate::networks::tests::{key, registered};
-    use crate::networks::{NetworkChanges, NetworkSettings};
-    use crate::provided::refresh;
     use crate::provided::test_support::{ctx, in_db};
+    use crate::provided::{refresh, started};
     use crate::routes::{RouteChanges, RouteDraft, RouteKey, WorkloadRoute};
     use crate::service_instance::EndpointRow;
+    use contract::network::{NetworkChanges, NetworkSettings};
+    use contract::resource::Query;
     use contract::testing::{FakeNetworks, iot};
 
     #[derive(Default)]
@@ -556,6 +441,28 @@ mod tests {
         });
     }
 
+    #[test]
+    #[serial_test::serial(network_providers)]
+    fn a_provider_change_invalidates_the_cache_without_a_daemon_key() {
+        in_db(async || {
+            reset();
+            assert!(!system::periodic::daemon_ready());
+            started::<RuleItem>();
+            let before = CACHE.invalidations();
+            RULES
+                .register(
+                    "rule-tests",
+                    Arc::new(FakeRules {
+                        name: "invalidator",
+                        ..FakeRules::default()
+                    }),
+                )
+                .unwrap();
+            assert!(CACHE.invalidations() > before);
+            reset();
+        });
+    }
+
     fn plex_rule_behind(firewall: &Arc<FakeRules>) -> RuleDraft {
         RULES
             .register("rule-tests", Arc::<FakeRules>::clone(firewall))
@@ -623,7 +530,7 @@ mod tests {
             let error = NetworkItem::delete(iot.clone(), &ctx(false))
                 .await
                 .unwrap_err();
-            let refused = error.downcast_ref::<contract::OrcaError>().unwrap();
+            let refused = error.downcast_ref::<OrcaError>().unwrap();
             assert_eq!(refused.field.as_deref(), Some("id"));
             assert!(error.to_string().contains("network `iot`"));
             assert!(error.to_string().contains("iot-to-plex"));
@@ -755,7 +662,7 @@ mod tests {
             .await
             .unwrap_err();
             let field = error
-                .downcast_ref::<contract::OrcaError>()
+                .downcast_ref::<OrcaError>()
                 .and_then(|e| e.field.clone());
             assert_eq!(field.as_deref(), Some("from"));
             reset();

@@ -1,6 +1,7 @@
-use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
 use utils::json::JsonRpcValue;
 use utils::op_wire::{encode_reply, op_error, op_failed};
+use utils::sync::RwLockExt;
 
 use anyhow::Result;
 
@@ -53,23 +54,20 @@ static RUNNER_HOSTS: LazyLock<RwLock<Vec<Arc<dyn RunnerHost>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
 pub fn register_runner_host(host: Arc<dyn RunnerHost>) {
-    let mut g = RUNNER_HOSTS.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = RUNNER_HOSTS.write_now();
     g.retain(|h| h.name() != host.name());
     g.push(host);
 }
 
 pub fn deregister_runner_host(name: &str) -> bool {
-    let mut g = RUNNER_HOSTS.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = RUNNER_HOSTS.write_now();
     let before = g.len();
     g.retain(|h| h.name() != name);
     before != g.len()
 }
 
 pub fn pick_runner_host(name: Option<&str>) -> Result<Arc<dyn RunnerHost>> {
-    let all = RUNNER_HOSTS
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
+    let all = RUNNER_HOSTS.read_now().clone();
     let names = || all.iter().map(|h| h.name()).collect::<Vec<_>>().join(", ");
     match (name, all.as_slice()) {
         (Some(n), _) => all.iter().find(|h| h.name() == n).cloned().ok_or_else(|| {

@@ -2,9 +2,10 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use utils::json::JsonRpcValue;
+use utils::sync::{LockExt, Recover};
 
 use anyhow::{Context, Result, anyhow, bail};
 use plugin_proto::{
@@ -420,11 +421,7 @@ impl std::ops::DerefMut for SessionGuard<'_> {
 
 impl Drop for SessionGuard<'_> {
     fn drop(&mut self) {
-        *self
-            .gate
-            .busy
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = false;
+        *self.gate.busy.locked() = false;
         self.gate.freed.notify_one();
     }
 }
@@ -572,16 +569,12 @@ impl PluginProcess {
     }
 
     fn lock_session(&self) -> Result<SessionGuard<'_>> {
-        let busy = self
-            .gate
-            .busy
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let busy = self.gate.busy.locked();
         let (mut busy, waited) = self
             .gate
             .freed
             .wait_timeout_while(busy, self.session_wait, |busy| *busy)
-            .unwrap_or_else(PoisonError::into_inner);
+            .recovered();
         if waited.timed_out() && *busy {
             bail!(
                 "plugin '{}' busy: timed out after {:?} waiting for its session",
@@ -643,10 +636,7 @@ impl PluginProcess {
     }
 
     pub fn shutdown(&mut self) {
-        self.session
-            .get_mut()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .stop();
+        self.session.get_mut().recovered().stop();
         crate::ws::drop_sessions(&self.software);
     }
 }
@@ -1101,6 +1091,7 @@ fn check_peer_pid(peer_pid: i32, child_pid: u32) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use utils::sync::RwLockExt;
 
     const TEST_IDLE: Duration = Duration::from_mins(5);
     use plugin_proto::session::serve;
@@ -2305,13 +2296,15 @@ mod tests {
             return;
         };
         let _g = crate::FAKE_PLUGIN_LOCK.blocking_lock();
-        crate::unload_plugin("loaderfakeplugin");
+        let cleared = crate::unload_plugin("loaderfakeplugin");
+        assert!(
+            !crate::is_loaded("loaderfakeplugin"),
+            "{cleared} unloaded, loaderfakeplugin still loaded"
+        );
         proc.semver = "0.0.0-registered".into();
         let proc = std::sync::Arc::new(proc);
         {
-            let mut reg = crate::registry()
-                .write()
-                .unwrap_or_else(PoisonError::into_inner);
+            let mut reg = crate::registry().write_now();
             let backing = crate::Backing::Process(std::sync::Arc::clone(&proc));
             crate::attach_plugin(
                 &mut reg,

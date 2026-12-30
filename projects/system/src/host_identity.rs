@@ -3,6 +3,7 @@ use db::host_addressing::{self, HostAddressingRow};
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
+use utils::sync::RwLockExt;
 
 static HOSTNAME: RwLock<Option<&'static str>> = RwLock::new(None);
 static MACHINE_ID: OnceLock<String> = OnceLock::new();
@@ -14,9 +15,7 @@ fn leak(s: String) -> &'static str {
 
 pub fn init(app_dir: &Path) -> Result<()> {
     APP_DIR.set(app_dir.to_path_buf()).ok();
-    *HOSTNAME
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(leak(capture_hostname()));
+    *HOSTNAME.write_now() = Some(leak(capture_hostname()));
 
     let machine_id = load_or_generate_machine_id(app_dir).context("load or generate machine_id")?;
     MACHINE_ID.set(machine_id).ok();
@@ -24,16 +23,11 @@ pub fn init(app_dir: &Path) -> Result<()> {
 }
 
 pub fn hostname() -> &'static str {
-    if let Some(h) = *HOSTNAME
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-    {
+    if let Some(h) = *HOSTNAME.read_now() {
         return h;
     }
     let derived = leak(capture_hostname());
-    let mut w = HOSTNAME
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut w = HOSTNAME.write_now();
     w.get_or_insert(derived)
 }
 
@@ -361,6 +355,7 @@ pub fn spawn_refresh_task() -> tokio::task::JoinHandle<()> {
             name: "host.identity.refresh.run",
             initial_delay: Duration::ZERO,
             interval: TICK_INTERVAL,
+            record: crate::periodic::Record::Every,
         },
         crate::periodic::boxed(|| async move {
             let conn = db::open_default()?;

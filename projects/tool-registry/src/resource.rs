@@ -981,7 +981,7 @@ pub fn openapi() -> OpenApiDocument {
         paths
             .entry(route.path.to_owned())
             .or_default()
-            .insert(route.method.http().to_owned(), op);
+            .insert(route.method.http().as_str().to_owned(), op);
     }
     let mut schemas: BTreeMap<String, Schema> = generator
         .take_definitions(true)
@@ -1189,6 +1189,12 @@ mod tests {
         }
     }
 
+    impl contract::resource::Filterable<Lamp> for LampFilter {
+        fn matches(&self, lamp: &Lamp) -> bool {
+            self.on.is_none_or(|on| on == lamp.on)
+        }
+    }
+
     #[derive::orca_struct(args, description = "Address a lamp.")]
     pub(super) struct LampKey {
         #[arg(long)]
@@ -1215,6 +1221,7 @@ mod tests {
         type Item = Self;
         type Filter = LampFilter;
         type SortKey = NoSortKey;
+        type Store = contract::resource::NoStore;
         type Key = LampKey;
         type Draft = Singleton;
         type Changes = LampChanges;

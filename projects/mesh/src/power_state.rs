@@ -1,6 +1,8 @@
 #[cfg(not(test))]
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+#[cfg(not(test))]
+use utils::sync::LockExt;
 
 use anyhow::Result;
 
@@ -29,9 +31,7 @@ static SELF_FENCE: Mutex<Option<SelfFence>> = Mutex::new(None);
 
 #[cfg(not(test))]
 fn with_self_fence<T>(f: impl FnOnce(&mut Option<SelfFence>) -> T) -> T {
-    f(&mut SELF_FENCE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner))
+    f(&mut SELF_FENCE.locked())
 }
 
 #[cfg(test)]
@@ -357,6 +357,7 @@ pub fn spawn_expiry() {
             name: "mesh.power.asleep.expire",
             initial_delay: EXPIRY_INTERVAL,
             interval: EXPIRY_INTERVAL,
+            record: system::periodic::Record::Every,
         },
         system::periodic::boxed(|| async {
             for peer_id in tokio::task::spawn_blocking(expire_stale).await?? {

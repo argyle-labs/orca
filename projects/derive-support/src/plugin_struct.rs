@@ -29,6 +29,11 @@ pub struct PluginStructAttr {
     pub description: Option<syn::LitStr>,
     pub rename_all: Option<syn::LitStr>,
     pub crate_path: Option<syn::Path>,
+    pub filter: Option<crate::listing::ListType>,
+    pub sort: Option<crate::listing::ListType>,
+    pub patch: Option<crate::listing::ListType>,
+    pub draft: Option<crate::patching::DraftType>,
+    pub settings: Option<crate::listing::ListType>,
 }
 
 const FLAGS: &str = "args|output|no_default|eq|partial_eq|ord|hash|copy|default|verbatim|no_clone|no_debug|serialize_only|deserialize_only|no_schema";
@@ -124,11 +129,26 @@ impl Parse for PluginStructAttr {
                         }
                     }
                 }
+                Meta::List(list) if list.path.is_ident("filter") => {
+                    out.filter = Some(crate::listing::ListType::parse(&list)?);
+                }
+                Meta::List(list) if list.path.is_ident("sort") => {
+                    out.sort = Some(crate::listing::ListType::parse(&list)?);
+                }
+                Meta::List(list) if list.path.is_ident("patch") => {
+                    out.patch = Some(crate::listing::ListType::parse(&list)?);
+                }
+                Meta::List(list) if list.path.is_ident("draft") => {
+                    out.draft = Some(crate::patching::DraftType::parse(&list)?);
+                }
+                Meta::List(list) if list.path.is_ident("settings") => {
+                    out.settings = Some(crate::listing::ListType::parse(&list)?);
+                }
                 other @ Meta::List(_) => {
                     return Err(syn::Error::new_spanned(
                         other,
                         format!(
-                            "expected a flag ({FLAGS}), `description = \"...\"`, `rename_all = \"...\"`, or `crate = ::path`"
+                            "expected a flag ({FLAGS}), `description = \"...\"`, `rename_all = \"...\"`, `crate = ::path`, or a `filter`, `sort`, `patch`, `draft` or `settings` list"
                         ),
                     ));
                 }
@@ -198,6 +218,39 @@ fn map_plugin_meta(m: &Meta) -> syn::Result<TokenStream2> {
 #[must_use]
 pub fn is_orca_field_attr(a: &Attribute) -> bool {
     a.path().is_ident("orca")
+}
+
+pub(crate) fn split_orca_metas(
+    attrs: &mut Vec<Attribute>,
+    mut claim: impl FnMut(Meta) -> syn::Result<Option<Meta>>,
+) -> syn::Result<()> {
+    let mut kept: Vec<Attribute> = Vec::new();
+    for attr in attrs.drain(..) {
+        if !is_orca_field_attr(&attr) {
+            kept.push(attr);
+            continue;
+        }
+        let mut rest: Vec<Meta> = Vec::new();
+        for meta in crate::listing::nested(attr.meta.require_list()?)? {
+            rest.extend(claim(meta)?);
+        }
+        if !rest.is_empty() {
+            kept.push(parse_quote! { #[orca( #( #rest ),* )] });
+        }
+    }
+    *attrs = kept;
+    Ok(())
+}
+
+pub(crate) fn named_fields_mut(item: &mut DeriveInput) -> impl Iterator<Item = &mut syn::Field> {
+    let named = if let Data::Struct(data) = &mut item.data
+        && let Fields::Named(named) = &mut data.fields
+    {
+        Some(named)
+    } else {
+        None
+    };
+    named.into_iter().flat_map(|named| named.named.iter_mut())
 }
 
 #[derive(Clone, Copy)]
@@ -461,12 +514,12 @@ fn carries_schemars(item: &DeriveInput) -> bool {
         }
 }
 
-struct DependencyPath {
-    path: TokenStream2,
+pub(crate) struct DependencyPath {
+    pub(crate) path: TokenStream2,
     crate_attr: Option<String>,
 }
 
-fn dependency_path(attr: &PluginStructAttr, dependency: &str) -> DependencyPath {
+pub(crate) fn dependency_path(attr: &PluginStructAttr, dependency: &str) -> DependencyPath {
     let ident = Ident::new(dependency, proc_macro2::Span::call_site());
     let anchor: syn::Path = match &attr.crate_path {
         Some(explicit) => explicit.clone(),
@@ -474,6 +527,12 @@ fn dependency_path(attr: &PluginStructAttr, dependency: &str) -> DependencyPath 
             crate::DataPath::Direct => {
                 return DependencyPath {
                     path: quote! { ::#ident },
+                    crate_attr: None,
+                };
+            }
+            crate::DataPath::Local => {
+                return DependencyPath {
+                    path: quote! { crate },
                     crate_attr: None,
                 };
             }
@@ -520,11 +579,19 @@ fn prepare_item(attr: &PluginStructAttr, item: &mut DeriveInput) -> syn::Result<
     Ok(())
 }
 
+fn companions(attr: &PluginStructAttr, item: &mut DeriveInput) -> syn::Result<TokenStream2> {
+    let listing = crate::listing::generate(attr, item)?;
+    let patching = crate::patching::generate(attr, item)?;
+    prepare_item(attr, item)?;
+    Ok(quote! { #listing #patching })
+}
+
 #[must_use]
 pub fn expand(attr: &PluginStructAttr, mut item: DeriveInput) -> TokenStream2 {
-    if let Err(e) = prepare_item(attr, &mut item) {
-        return e.to_compile_error();
-    }
+    let companions = match companions(attr, &mut item) {
+        Ok(companions) => companions,
+        Err(e) => return e.to_compile_error(),
+    };
     let args = attr.has(OrcaStructFlag::Args);
     let schema = !attr.has(OrcaStructFlag::NoSchema);
     let serde = dependency_path(attr, "serde");
@@ -596,6 +663,8 @@ pub fn expand(attr: &PluginStructAttr, mut item: DeriveInput) -> TokenStream2 {
         #serde_crate
         #schemars_crate
         #item
+
+        #companions
     }
 }
 

@@ -1,3 +1,6 @@
+#[cfg(test)]
+use utils::sync::LockExt;
+
 pub mod code_files;
 pub mod code_search;
 pub mod dev_serve;
@@ -18,7 +21,5 @@ pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 pub(crate) fn env_lock() -> std::sync::MutexGuard<'static, ()> {
-    ENV_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    ENV_LOCK.locked()
 }

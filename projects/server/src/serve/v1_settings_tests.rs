@@ -279,14 +279,14 @@ async fn every_routed_v1_operation_is_in_the_spec() {
         assert!(!routes.is_empty());
         for route in routes {
             assert!(
-                served["paths"][route.path][route.method.http()].is_object(),
+                served["paths"][route.path][route.method.http().as_str()].is_object(),
                 "{} {} is routed but missing from /v1/openapi.json",
-                route.method.http(),
+                route.method.http().as_str(),
                 route.path
             );
             let uri = route.path.replace("{id}", "x");
             let (status, body) = channels
-                .rest(&route.method.http().to_uppercase(), &uri, "")
+                .rest(&route.method.http().as_str().to_uppercase(), &uri, "")
                 .await;
             assert_ne!(status, StatusCode::METHOD_NOT_ALLOWED, "{uri}");
             if status == StatusCode::NOT_FOUND {

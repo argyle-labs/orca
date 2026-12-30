@@ -1,4 +1,5 @@
-use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
+use utils::sync::RwLockExt;
 
 use anyhow::Result;
 
@@ -34,7 +35,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn ClusterRoster>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
 pub fn register_backend(backend: Arc<dyn ClusterRoster>) {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let name = backend.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|b| b.name() == name) {
         *slot = backend;
@@ -44,14 +45,11 @@ pub fn register_backend(backend: Arc<dyn ClusterRoster>) {
 }
 
 pub fn backends() -> Vec<Arc<dyn ClusterRoster>> {
-    GLOBAL
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+    GLOBAL.read_now().clone()
 }
 
 pub fn deregister_backend(name: &str) -> bool {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let before = g.len();
     g.retain(|b| b.name() != name);
     before != g.len()

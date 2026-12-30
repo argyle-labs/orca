@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use utils::json::JsonRpcValue;
+use utils::sync::LockExt;
 
 use crate::install_guard::{self, InstallOrigin};
 use contract::RemoteExec;
@@ -126,9 +127,7 @@ impl PluginCatalog {
     }
 
     fn slot(&self) -> std::sync::MutexGuard<'_, CatalogSlot> {
-        self.slot
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.slot.locked()
     }
 
     fn cached_or_stale(&self) -> CatalogState {
@@ -169,20 +168,9 @@ fn disk_entry_trusted(entry: &CatalogEntry) -> bool {
 
 fn save_disk_catalog(app_dir: &Path, entries: &[CatalogEntry]) {
     let path = catalog_disk_path(app_dir);
-    let write = (|| -> Result<()> {
-        if let Some(dir) = path.parent() {
-            files::ops::mkdir_p(dir)?;
-        }
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec(entries)?)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644))?;
-        }
-        std::fs::rename(&tmp, &path)?;
-        Ok(())
-    })();
+    let write = serde_json::to_vec(entries)
+        .map_err(anyhow::Error::from)
+        .and_then(|bytes| utils::atomic::write_mode(&path, &bytes, 0o644));
     if let Err(e) = write {
         tracing::debug!(path = %path.display(), error = %format!("{e:#}"), "could not persist plugin catalog");
     }
@@ -491,7 +479,12 @@ fn rollback_install(
     if incumbent.is_some() {
         return restore_incumbent(incumbent, dest, software, env);
     }
-    plugin_loader::unload_plugin(software);
+    let unloaded = plugin_loader::unload_plugin(software);
+    tracing::debug!(
+        count = unloaded,
+        software,
+        "unloaded plugin surfaces after a failed install"
+    );
     match std::fs::remove_file(dest) {
         Ok(()) => format!("{software} removed; it was not installed before"),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -801,9 +794,7 @@ impl LoadFailures {
 fn load_failures() -> std::sync::MutexGuard<'static, LoadFailures> {
     static FAILURES: std::sync::Mutex<LoadFailures> =
         std::sync::Mutex::new(LoadFailures(std::collections::BTreeMap::new()));
-    FAILURES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    FAILURES.locked()
 }
 
 fn record_load_failure(software: &str, error: PluginLoadError) {
@@ -1227,9 +1218,7 @@ static INSTALLED_RESCAN_FLIGHT: utils::single_flight::SingleFlight =
     utils::single_flight::SingleFlight::new();
 
 fn installed_slot() -> std::sync::MutexGuard<'static, Option<InstalledScan>> {
-    INSTALLED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    INSTALLED.locked()
 }
 
 fn rescan_installed(dir: &Path) -> Vec<String> {

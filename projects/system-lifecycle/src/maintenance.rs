@@ -2,11 +2,12 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, RwLock};
 use std::time::Duration;
 use std::time::Instant;
+use utils::sync::{LockExt, RwLockExt};
 
 use notifications::{Event, EventClass, Severity};
 
 use system::host::DiskTone;
-use system::periodic::{self, PeriodicSpec};
+use system::periodic::{self, PeriodicSpec, Record};
 use system::remediation;
 use system_storage::disk_guard::Thresholds;
 
@@ -46,6 +47,7 @@ pub fn spawn_periodic() {
             name: "system.maintenance.sweep",
             initial_delay: Duration::from_mins(1),
             interval: SWEEP_INTERVAL,
+            record: Record::Every,
         },
         periodic::boxed(sweep_tick),
     ));
@@ -54,6 +56,7 @@ pub fn spawn_periodic() {
             name: "system.maintenance.db_size",
             initial_delay: Duration::from_secs(90),
             interval: DB_SIZE_INTERVAL,
+            record: Record::Every,
         },
         periodic::boxed(db_size_tick),
     ));
@@ -62,6 +65,7 @@ pub fn spawn_periodic() {
             name: "system.maintenance.disk",
             initial_delay: Duration::from_secs(5),
             interval: DISK_CHECK_INTERVAL,
+            record: Record::Every,
         },
         periodic::boxed(disk_tick),
     ));
@@ -70,6 +74,7 @@ pub fn spawn_periodic() {
             name: LOG_GUARD_SOURCE,
             initial_delay: Duration::from_mins(2),
             interval: DISK_CHECK_INTERVAL,
+            record: Record::Every,
         },
         periodic::boxed(logs_tick),
     ));
@@ -78,6 +83,7 @@ pub fn spawn_periodic() {
             name: "system.maintenance.guest_disk",
             initial_delay: Duration::from_mins(3),
             interval: DISK_CHECK_INTERVAL,
+            record: Record::Every,
         },
         periodic::boxed(guest_disk_tick),
     ));
@@ -86,6 +92,7 @@ pub fn spawn_periodic() {
             name: "system.maintenance.ci_cache_prune",
             initial_delay: Duration::from_mins(2),
             interval: CI_CACHE_PRUNE_INTERVAL,
+            record: Record::Every,
         },
         periodic::boxed(ci_cache_prune_tick),
     ));
@@ -94,6 +101,7 @@ pub fn spawn_periodic() {
             name: "system.maintenance.runner_wedge",
             initial_delay: Duration::from_mins(5),
             interval: DISK_CHECK_INTERVAL,
+            record: Record::Every,
         },
         periodic::boxed(runner_wedge_tick),
     ));
@@ -102,6 +110,7 @@ pub fn spawn_periodic() {
             name: "system.maintenance.baseline_plugin",
             initial_delay: Duration::from_secs(150),
             interval: BASELINE_PLUGIN_INTERVAL,
+            record: Record::Every,
         },
         periodic::boxed(baseline_plugin_tick),
     ));
@@ -385,25 +394,15 @@ static LAST_AUTO_CLEANUP: Mutex<Option<Instant>> = Mutex::new(None);
 const AUTO_CLEANUP_BACKOFF: Duration = Duration::from_hours(1);
 
 fn remembered(mount: &str) -> Option<DiskLevel> {
-    LAST_LEVEL
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(mount)
-        .copied()
+    LAST_LEVEL.locked().get(mount).copied()
 }
 
 fn remember(mount: &str, level: DiskLevel) {
-    LAST_LEVEL
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(mount.to_owned(), level);
+    LAST_LEVEL.locked().insert(mount.to_owned(), level);
 }
 
 fn sampled() -> Vec<VolumeSample> {
-    DISK_SAMPLE
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
+    DISK_SAMPLE.read_now().clone()
 }
 
 fn worst(samples: &[VolumeSample]) -> Option<&VolumeSample> {
@@ -461,8 +460,7 @@ pub(crate) fn low_disk_remedies() -> Vec<contract::Remedy> {
     );
     out.extend(
         LOG_FINDINGS
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .read_now()
             .iter()
             .map(system_storage::log_guard::LogFinding::remedy),
     );
@@ -543,9 +541,7 @@ fn clear_dismissable(key: &str) {
 }
 
 fn track_growth(samples: &mut [VolumeSample], horizon_hours: u64, now_secs: u64) {
-    let mut growth = GROWTH
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut growth = GROWTH.locked();
     for s in samples.iter_mut() {
         let next = growth.get(&s.mount).map_or(
             Growth {
@@ -616,8 +612,7 @@ async fn logs_tick() -> anyhow::Result<()> {
     }
     let host = system::host_identity::display_hostname();
     let before: Vec<String> = LOG_FINDINGS
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .read_now()
         .iter()
         .map(system_storage::log_guard::LogFinding::key)
         .collect();
@@ -636,10 +631,7 @@ async fn logs_tick() -> anyhow::Result<()> {
     for gone in before.iter().filter(|k| !keys.contains(k)) {
         clear_dismissable(gone);
     }
-    LOG_FINDINGS
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone_from(&audit.findings);
+    LOG_FINDINGS.write_now().clone_from(&audit.findings);
     let actions = system_storage::log_guard::auto_actions(&audit.findings);
     if cfg.auto_log_repair() && !actions.is_empty() {
         let report = system_storage::log_guard::repair(actions).await;
@@ -769,9 +761,7 @@ async fn disk_tick() -> anyhow::Result<()> {
 }
 
 fn auto_cleanup_due(now: Instant) -> bool {
-    let mut last = LAST_AUTO_CLEANUP
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut last = LAST_AUTO_CLEANUP.locked();
     let due = last.is_none_or(|t| now.duration_since(t) >= AUTO_CLEANUP_BACKOFF);
     if due {
         *last = Some(now);
@@ -915,10 +905,7 @@ fn disk_pass() -> (
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs()),
     );
-    DISK_SAMPLE
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone_from(&samples);
+    DISK_SAMPLE.write_now().clone_from(&samples);
 
     let mut transitions = Vec::new();
     for s in samples {

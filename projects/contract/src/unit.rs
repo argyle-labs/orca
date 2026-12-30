@@ -1,6 +1,7 @@
-use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
 use utils::json::JsonRpcValue;
 use utils::op_wire::{encode_reply, op_error, op_failed};
+use utils::sync::RwLockExt;
 
 use anyhow::Result;
 use schemars::Schema;
@@ -379,17 +380,11 @@ type CanonicalResolver = dyn Fn(&str) -> Option<String> + Send + Sync;
 static CANONICAL_RESOLVER: RwLock<Option<Arc<CanonicalResolver>>> = RwLock::new(None);
 
 pub fn set_canonical_resolver(resolver: Arc<CanonicalResolver>) {
-    *CANONICAL_RESOLVER
-        .write()
-        .unwrap_or_else(PoisonError::into_inner) = Some(resolver);
+    *CANONICAL_RESOLVER.write_now() = Some(resolver);
 }
 
 pub fn resolve_canonical(key: &str) -> Option<String> {
-    CANONICAL_RESOLVER
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .as_ref()
-        .and_then(|f| f(key))
+    CANONICAL_RESOLVER.read_now().as_ref().and_then(|f| f(key))
 }
 
 #[must_use]
@@ -664,7 +659,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn UnitProvider>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
 pub fn register_provider(provider: Arc<dyn UnitProvider>) {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let name = provider.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|p| p.name() == name) {
         *slot = provider;
@@ -676,14 +671,11 @@ pub fn register_provider(provider: Arc<dyn UnitProvider>) {
 }
 
 pub fn providers() -> Vec<Arc<dyn UnitProvider>> {
-    GLOBAL
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+    GLOBAL.read_now().clone()
 }
 
 pub fn deregister_provider(name: &str) -> bool {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let before = g.len();
     g.retain(|p| p.name() != name);
     let removed = before != g.len();

@@ -1,4 +1,5 @@
-use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
+use utils::sync::{LockExt, RwLockExt};
 
 use anyhow::Result;
 
@@ -59,7 +60,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn ServiceIdentityProvider>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
 pub fn register_backend(backend: Arc<dyn ServiceIdentityProvider>) {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let name = backend.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|b| b.name() == name) {
         *slot = backend;
@@ -70,14 +71,11 @@ pub fn register_backend(backend: Arc<dyn ServiceIdentityProvider>) {
 }
 
 pub fn backends() -> Vec<Arc<dyn ServiceIdentityProvider>> {
-    GLOBAL
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+    GLOBAL.read_now().clone()
 }
 
 pub fn deregister_backend(name: &str) -> bool {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let before = g.len();
     g.retain(|b| b.name() != name);
     let removed = before != g.len();
@@ -88,10 +86,7 @@ pub fn deregister_backend(name: &str) -> bool {
 
 #[cfg(feature = "in-process")]
 fn forget(name: &str) {
-    MEMORY
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .remove(name);
+    MEMORY.locked().remove(name);
 }
 
 #[cfg(not(feature = "in-process"))]
@@ -180,7 +175,7 @@ enum Answer {
 
 #[cfg(feature = "in-process")]
 fn in_flight_flag(provider: &str) -> Arc<utils::single_flight::SingleFlight> {
-    let mut memory = MEMORY.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut memory = MEMORY.locked();
     Arc::clone(&memory.entry(provider.to_owned()).or_default().in_flight)
 }
 
@@ -228,7 +223,7 @@ async fn collect_within(deadline: std::time::Duration) -> RegistrationSnapshot {
 
 #[cfg(feature = "in-process")]
 fn remember(answers: Vec<(String, Answer)>) -> RegistrationSnapshot {
-    let mut memory = MEMORY.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut memory = MEMORY.locked();
     let mut snapshot = RegistrationSnapshot {
         registrations: Vec::new(),
         lagging: Vec::new(),
@@ -289,6 +284,7 @@ pub use crate::backend_thunk::InvokeThunk;
 #[cfg(all(test, feature = "in-process"))]
 mod tests {
     use super::*;
+    use utils::sync::Recover;
 
     struct Fixed {
         name: &'static str,
@@ -340,11 +336,8 @@ mod tests {
                     let now = concurrent.fetch_add(1, Ordering::SeqCst) + 1;
                     peak.fetch_max(now, Ordering::SeqCst);
                     let (released, wake) = &*release;
-                    let guard = released.lock().unwrap_or_else(PoisonError::into_inner);
-                    drop(
-                        wake.wait_while(guard, |released| !*released)
-                            .unwrap_or_else(PoisonError::into_inner),
-                    );
+                    let guard = released.locked();
+                    drop(wake.wait_while(guard, |released| !*released).recovered());
                     concurrent.fetch_sub(1, Ordering::SeqCst);
                 })
                 .await?;
@@ -442,7 +435,7 @@ mod tests {
             assert!(concurrent.load(Ordering::SeqCst) <= 1);
         }
         assert_eq!(peak.load(Ordering::SeqCst), 1);
-        *release.0.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        *release.0.locked() = true;
         release.1.notify_all();
     }
 

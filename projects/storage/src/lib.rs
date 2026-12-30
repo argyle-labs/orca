@@ -1,7 +1,8 @@
 use derive::orca_async;
 use serde::Serialize;
-use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
 use thiserror::Error;
+use utils::sync::RwLockExt;
 
 pub mod capacity_trend;
 pub mod export_policy;
@@ -565,7 +566,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn StorageBackend>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
 pub fn register_backend(backend: Arc<dyn StorageBackend>) {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let name = backend.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|b| b.name() == name) {
         *slot = backend;
@@ -575,14 +576,11 @@ pub fn register_backend(backend: Arc<dyn StorageBackend>) {
 }
 
 pub fn backends() -> Vec<Arc<dyn StorageBackend>> {
-    GLOBAL
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+    GLOBAL.read_now().clone()
 }
 
 pub fn deregister_backend(name: &str) -> bool {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let before = g.len();
     g.retain(|b| b.name() != name);
     before != g.len()
@@ -634,9 +632,7 @@ static GUEST_APPLIERS: LazyLock<RwLock<Vec<Arc<dyn GuestMountApplier>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
 pub fn register_guest_applier(applier: Arc<dyn GuestMountApplier>) {
-    let mut g = GUEST_APPLIERS
-        .write()
-        .unwrap_or_else(PoisonError::into_inner);
+    let mut g = GUEST_APPLIERS.write_now();
     let name = applier.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|a| a.name() == name) {
         *slot = applier;
@@ -646,16 +642,11 @@ pub fn register_guest_applier(applier: Arc<dyn GuestMountApplier>) {
 }
 
 pub fn guest_appliers() -> Vec<Arc<dyn GuestMountApplier>> {
-    GUEST_APPLIERS
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+    GUEST_APPLIERS.read_now().clone()
 }
 
 pub fn deregister_guest_applier(name: &str) -> bool {
-    let mut g = GUEST_APPLIERS
-        .write()
-        .unwrap_or_else(PoisonError::into_inner);
+    let mut g = GUEST_APPLIERS.write_now();
     let before = g.len();
     g.retain(|a| a.name() != name);
     before != g.len()
@@ -686,9 +677,12 @@ async fn invoke_on_blocking_pool<A: Serialize>(
         .map_err(|e| StorageError::Other(format!("encode `{op}` args: {e}")))?;
     let invoke = Arc::clone(invoke);
     let call = utils::invocation_scope::capture("storage", name);
-    tokio::task::spawn_blocking(move || invoke(op, args_json, call))
-        .await
-        .map_err(|e| StorageError::Transport(format!("`{op}` proxy task failed: {e}")))?
+    utils::task::blocking(
+        || format!("`{op}` proxy"),
+        move || invoke(op, args_json, call),
+    )
+    .await
+    .map_err(|e| StorageError::Transport(e.to_string()))?
 }
 
 #[cfg(feature = "in-process")]
@@ -1126,12 +1120,7 @@ pub async fn dispatch_op(
 }
 
 pub fn backend(name: &str) -> Option<Arc<dyn StorageBackend>> {
-    GLOBAL
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .iter()
-        .find(|b| b.name() == name)
-        .cloned()
+    GLOBAL.read_now().iter().find(|b| b.name() == name).cloned()
 }
 
 #[must_use]

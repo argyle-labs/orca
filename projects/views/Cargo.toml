@@ -29,7 +29,7 @@ schemars = { workspace = true, features = ["uuid1"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tool-registry = { workspace = true }
-utils = { workspace = true }
+utils = { workspace = true, features = ["rt"] }
 uuid = { workspace = true, features = ["serde", "v7"] }
 auth = { workspace = true }
 mesh = { workspace = true }

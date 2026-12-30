@@ -24,6 +24,7 @@ pub fn spawn() -> tokio::task::JoinHandle<()> {
             name: "mesh.scheduler.run",
             initial_delay: Duration::ZERO,
             interval: TICK_INTERVAL,
+            record: periodic::Record::Every,
         },
         periodic::boxed(tick),
     )

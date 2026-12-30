@@ -7,10 +7,11 @@ use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+use utils::sync::LockExt;
 
 const WAIT: Duration = Duration::from_mins(2);
 const POLL: Duration = Duration::from_millis(5);
@@ -333,10 +334,7 @@ async fn idle_unauthenticated_sockets_do_not_starve_a_peer() -> Result<()> {
     let flooding = Arc::clone(&idle_ports);
     let tls = RaftTls::from_mesh_pki(&peer_pki(root.path(), &system(1))?)?.with_source_classifier(
         move |peer: SocketAddr| {
-            let idle = flooding
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .contains(&peer.port());
+            let idle = flooding.locked().contains(&peer.port());
             IpAddr::V4(if idle {
                 Ipv4Addr::new(10, 0, 0, 1)
             } else {
@@ -359,10 +357,7 @@ async fn idle_unauthenticated_sockets_do_not_starve_a_peer() -> Result<()> {
     for _ in 0..IDLE_SOCKETS {
         let socket = tokio::net::TcpSocket::new_v4()?;
         socket.bind("127.0.0.1:0".parse()?)?;
-        idle_ports
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(socket.local_addr()?.port());
+        idle_ports.locked().insert(socket.local_addr()?.port());
         idle.push(socket.connect(addr).await?);
     }
     let peer = RaftClient::remote(&peer_transport(root.path(), &system(1))?, &addr.to_string());

@@ -29,6 +29,7 @@ scrub = { workspace = true }
 wol = { workspace = true }
 files = { workspace = true }
 db = { workspace = true, default-features = true }
+fleet-config = { workspace = true }
 hosts = { workspace = true }
 identities = { workspace = true }
 notifications = { workspace = true, default-features = true }
@@ -45,7 +46,6 @@ rusqlite = { workspace = true }
 uuid = { workspace = true }
 utoipa = { workspace = true }
 net = { workspace = true }
-toml = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "io-util", "net"] }

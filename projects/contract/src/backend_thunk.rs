@@ -37,7 +37,7 @@ pub enum SeamCallError {
     },
     Transport {
         target: BackendTarget,
-        message: String,
+        source: anyhow::Error,
     },
     Reply {
         target: BackendTarget,
@@ -70,7 +70,7 @@ impl std::fmt::Display for SeamCallError {
             Self::Rejected { target, reason } => {
                 write!(f, "{} '{}' {reason}", target.domain, target.name)
             }
-            Self::Transport { target, message } => write!(f, "{target} task panicked: {message}"),
+            Self::Transport { source, .. } => write!(f, "{source}"),
             Self::Reply { target, raw } => {
                 write!(f, "{target} failed: {}", crate::render_invoke_error(raw))
             }
@@ -191,14 +191,15 @@ where
     Box::pin(async move {
         let prepared = prepared?;
         let call = crate::invocation_scope::capture(domain, &target.name);
-        let reply = tokio::task::spawn_blocking(move || exchange(&invoke, prepared, call)).await;
+        let label = target.clone();
+        let reply = utils::task::blocking(
+            move || label.to_string(),
+            move || exchange(&invoke, prepared, call),
+        )
+        .await;
         match reply {
             Ok(reply) => reply.map_err(E::from),
-            Err(e) => Err(SeamCallError::Transport {
-                target,
-                message: e.to_string(),
-            }
-            .into()),
+            Err(source) => Err(SeamCallError::Transport { target, source }.into()),
         }
     })
 }

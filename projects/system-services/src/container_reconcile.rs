@@ -192,6 +192,7 @@ pub fn spawn() -> JoinHandle<()> {
             name: "containers.reconcile.run",
             initial_delay: Duration::from_secs(15),
             interval: Duration::from_secs(INTERVAL_SECS),
+            record: periodic::Record::Every,
         },
         periodic::boxed(|| async { tick().await }),
     )

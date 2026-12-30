@@ -733,6 +733,7 @@ mod tests {
     }
 
     use super::*;
+    use utils::sync::LockExt;
 
     use crate::ORCA_HOME_LOCK;
 
@@ -1053,9 +1054,7 @@ mod tests {
 
     #[test]
     fn resolve_host_operator_none_when_session_file_missing() {
-        let _home_guard = ORCA_HOME_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _home_guard = ORCA_HOME_LOCK.locked();
         let dir = std::env::temp_dir().join(format!("orca-mcp-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("mk tmp home");
         assert!(
@@ -1067,9 +1066,7 @@ mod tests {
 
     #[test]
     fn resolve_host_operator_none_for_empty_session_file() {
-        let _home_guard = ORCA_HOME_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _home_guard = ORCA_HOME_LOCK.locked();
         let dir = std::env::temp_dir().join(format!("orca-mcp-test-empty-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("mk tmp home");
         std::fs::write(dir.join("session"), "   \n").expect("write blank session");
@@ -1082,9 +1079,7 @@ mod tests {
 
     #[test]
     fn resolve_host_operator_none_for_unknown_session_id() {
-        let _home_guard = ORCA_HOME_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _home_guard = ORCA_HOME_LOCK.locked();
         let dir = std::env::temp_dir().join(format!("orca-mcp-test-bogus-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("mk tmp home");
         std::fs::write(dir.join("session"), "not-a-real-session-id").expect("write session");
@@ -1116,9 +1111,7 @@ mod tests {
 
     #[test]
     fn resolve_host_operator_returns_identity_for_active_session() {
-        let _home_guard = ORCA_HOME_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _home_guard = ORCA_HOME_LOCK.locked();
         let (conn, dir) = wire_isolated_home("ok");
         let created = utils::time::now_rfc3339();
         identities::users::insert(
@@ -1155,9 +1148,7 @@ mod tests {
 
     #[test]
     fn resolve_host_operator_none_for_expired_session() {
-        let _home_guard = ORCA_HOME_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _home_guard = ORCA_HOME_LOCK.locked();
         let (conn, dir) = wire_isolated_home("expired");
         let created = utils::time::now_rfc3339();
         identities::users::insert(
@@ -1191,9 +1182,7 @@ mod tests {
 
     #[test]
     fn core_tool_catalog_includes_plugin_declared_tools() {
-        let _home_guard = ORCA_HOME_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _home_guard = ORCA_HOME_LOCK.locked();
         let (conn, dir) = wire_isolated_home("plugincat");
         db::plugin_tools::upsert(
             &conn,
@@ -1230,9 +1219,7 @@ mod tests {
 
     #[test]
     fn core_tool_catalog_plugin_rows_carry_the_declared_id() {
-        let _home_guard = ORCA_HOME_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _home_guard = ORCA_HOME_LOCK.locked();
         let (mut conn, dir) = wire_isolated_home("pluginid");
         let id = "019a5c1e-7b3a-7c4d-8e2f-0123456789ab";
         let decl = |name: &str, id: Option<&str>| {
@@ -1261,9 +1248,7 @@ mod tests {
 
     #[test]
     fn core_tool_catalog_defaults_invalid_plugin_schema_to_object() {
-        let _home_guard = ORCA_HOME_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _home_guard = ORCA_HOME_LOCK.locked();
         let (conn, dir) = wire_isolated_home("badschema");
         db::plugin_tools::upsert(
             &conn,

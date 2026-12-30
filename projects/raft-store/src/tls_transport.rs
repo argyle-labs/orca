@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
@@ -15,6 +15,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
+use utils::sync::LockExt;
 use wire::framing::{read_frame, write_frame};
 
 const MAX_CONNECTIONS: usize = 64;
@@ -233,7 +234,7 @@ struct SourceHandshakes(Arc<Mutex<HashMap<IpAddr, usize>>>);
 
 impl SourceHandshakes {
     fn try_acquire(&self, ip: IpAddr) -> Option<SourcePermit> {
-        let mut counts = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut counts = self.0.locked();
         let count = counts.entry(ip).or_default();
         if *count >= MAX_HANDSHAKES_PER_SOURCE {
             return None;
@@ -247,7 +248,7 @@ impl SourceHandshakes {
     }
 
     fn release(&self, ip: IpAddr) {
-        let mut counts = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut counts = self.0.locked();
         if let Some(count) = counts.get_mut(&ip) {
             *count -= 1;
             if *count == 0 {
@@ -404,13 +405,7 @@ mod tests {
         drop(held);
         assert!(sources.try_acquire_from(flooder).is_some());
         drop(peer);
-        assert!(
-            sources
-                .0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .is_empty()
-        );
+        assert!(sources.0.locked().is_empty());
     }
 
     async fn answer_first_request_only(

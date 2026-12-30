@@ -1,5 +1,6 @@
 use std::sync::{LazyLock, RwLock};
 use std::time::Duration;
+use utils::sync::RwLockExt;
 
 use contract::ToolCtx;
 use futures::StreamExt;
@@ -20,16 +21,11 @@ const MAX_CHECKED_PLUGINS: usize = 256;
 static CACHE: LazyLock<RwLock<Vec<PluginUpdate>>> = LazyLock::new(RwLock::default);
 
 pub(crate) fn cached() -> Vec<PluginUpdate> {
-    CACHE
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
+    CACHE.read_now().clone()
 }
 
 fn store(updates: Vec<PluginUpdate>) {
-    *CACHE
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = updates;
+    *CACHE.write_now() = updates;
 }
 
 pub(crate) struct InstalledPlugin {
@@ -177,6 +173,7 @@ pub fn spawn_checker(make_ctx: QuickCtxFactory) -> tokio::task::JoinHandle<()> {
             tokio::select! {
                 () = tokio::time::sleep(wait) => {}
                 () = installed_plugins_changed() => {}
+                () = utils::shutdown::token().cancelled() => return,
             }
         }
     })

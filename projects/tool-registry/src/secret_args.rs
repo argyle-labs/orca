@@ -4,7 +4,8 @@
 )]
 
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex};
+use utils::sync::LockExt;
 
 use anyhow::Result;
 use contract::SECRET_EXTENSION;
@@ -53,7 +54,7 @@ type SecretFields = Arc<[String]>;
 fn secret_fields(tool: &'static str, schema: impl FnOnce() -> Value) -> SecretFields {
     static CACHE: LazyLock<Mutex<HashMap<&'static str, SecretFields>>> =
         LazyLock::new(Default::default);
-    let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut cache = CACHE.locked();
     Arc::clone(
         cache
             .entry(tool)

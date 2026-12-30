@@ -341,6 +341,7 @@ fn binding_route(binding: &crate::seam::SeamBinding<'_>) -> WebRoute {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use utils::sync::LockExt;
 
     #[test]
     fn csp_hash_requires_exact_digest_length() {
@@ -425,9 +426,7 @@ mod tests {
     static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn guard() -> std::sync::MutexGuard<'static, ()> {
-        let g = TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let g = TEST_LOCK.locked();
         if let Ok(mut reg) = GLOBAL.write() {
             reg.clear();
         }

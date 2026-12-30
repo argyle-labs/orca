@@ -1,6 +1,7 @@
 use crate::StorageError;
 use derive::orca_async;
-use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
+use utils::sync::RwLockExt;
 
 #[derive::orca_struct(
     eq,
@@ -385,7 +386,7 @@ static PROVIDERS: LazyLock<RwLock<Vec<Arc<dyn ReplicationStatusProvider>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
 pub fn register_status_provider(provider: Arc<dyn ReplicationStatusProvider>) {
-    let mut g = PROVIDERS.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = PROVIDERS.write_now();
     let name = provider.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|p| p.name() == name) {
         *slot = provider;
@@ -395,14 +396,11 @@ pub fn register_status_provider(provider: Arc<dyn ReplicationStatusProvider>) {
 }
 
 pub fn status_providers() -> Vec<Arc<dyn ReplicationStatusProvider>> {
-    PROVIDERS
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+    PROVIDERS.read_now().clone()
 }
 
 pub fn deregister_status_provider(name: &str) -> bool {
-    let mut g = PROVIDERS.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = PROVIDERS.write_now();
     let before = g.len();
     g.retain(|p| p.name() != name);
     before != g.len()
@@ -551,9 +549,12 @@ impl ReplicationStatusProxy {
             .map_err(|e| StorageError::Other(format!("encode `{op}` args: {e}")))?;
         let invoke = Arc::clone(&self.invoke);
         let call = utils::invocation_scope::capture("replication", &self.name);
-        let out = tokio::task::spawn_blocking(move || invoke(op, args_json, call))
-            .await
-            .map_err(|e| StorageError::Transport(format!("`{op}` proxy task failed: {e}")))??;
+        let out = utils::task::blocking(
+            || format!("`{op}` proxy"),
+            move || invoke(op, args_json, call),
+        )
+        .await
+        .map_err(|e| StorageError::Transport(e.to_string()))??;
         serde_json::from_str(&out)
             .map_err(|e| StorageError::Other(format!("decode `{op}` result: {e}")))
     }

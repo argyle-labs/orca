@@ -28,7 +28,7 @@ rusqlite = { workspace = true }
 url = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time", "net", "io-util"] }
-utils = { workspace = true, features = ["reactor"] }
+utils = { workspace = true, features = ["rt"] }
 net = { workspace = true }
 pki = { workspace = true }
 wire = { workspace = true }

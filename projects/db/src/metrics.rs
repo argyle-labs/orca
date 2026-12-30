@@ -2,6 +2,7 @@ use anyhow::{Context, Result};
 use rusqlite::Connection;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use utils::sync::LockExt;
 
 #[derive(Debug, Clone)]
 pub struct Sample {
@@ -60,9 +61,7 @@ fn open_metrics() -> Result<Connection> {
 }
 
 pub fn with_conn<T>(f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-    let mut guard = CONN
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut guard = CONN.locked();
     let conn = guard.take().map_or_else(open_metrics, Ok)?;
     let result = f(&conn);
     *guard = Some(conn);

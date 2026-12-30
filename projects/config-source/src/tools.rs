@@ -204,15 +204,17 @@ async fn checkout_state(repo: &ConfigRepo, ctx: &contract::ToolCtx) -> CheckoutS
         .read(&key, move || {
             let (repo, env) = (repo.clone(), env.clone());
             async move {
-                tokio::task::spawn_blocking(move || {
-                    let present = repo::checkout_present(&repo);
-                    let head = present
-                        .then(|| Git::new(&repo, env, None).head().ok())
-                        .flatten();
-                    CheckoutState { present, head }
-                })
+                utils::task::blocking(
+                    || "checkout state".to_owned(),
+                    move || {
+                        let present = repo::checkout_present(&repo);
+                        let head = present
+                            .then(|| Git::new(&repo, env, None).head().ok())
+                            .flatten();
+                        CheckoutState { present, head }
+                    },
+                )
                 .await
-                .map_err(anyhow::Error::from)
             }
         })
         .await;

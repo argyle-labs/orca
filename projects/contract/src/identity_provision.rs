@@ -1,4 +1,5 @@
 use std::sync::{Arc, LazyLock, RwLock};
+use utils::sync::RwLockExt;
 
 use crate::BoxFuture;
 
@@ -28,16 +29,11 @@ static PROVIDER: LazyLock<RwLock<Option<Arc<dyn IdentityProvisioner>>>> =
     LazyLock::new(|| RwLock::new(None));
 
 pub fn register(provider: Arc<dyn IdentityProvisioner>) {
-    *PROVIDER
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(provider);
+    *PROVIDER.write_now() = Some(provider);
 }
 
 pub async fn provision(req: &ProvisionRequest) -> ProvisionOutcome {
-    let provider = PROVIDER
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
+    let provider = PROVIDER.read_now().clone();
     let Some(provider) = provider else {
         return ProvisionOutcome::NotAvailable;
     };

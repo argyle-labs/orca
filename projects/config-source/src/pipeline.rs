@@ -2,7 +2,8 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex};
+use utils::sync::LockExt;
 
 use anyhow::{Context, Result};
 use contract::config_format::{
@@ -93,8 +94,7 @@ fn registry_fingerprint(schemas: &[db::config_store::ConfigSchema]) -> String {
 
 fn cached_registry(fingerprint: &str) -> Option<Arc<NounRegistry>> {
     REGISTRY
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+        .locked()
         .as_ref()
         .filter(|r| r.fingerprint == fingerprint)
         .cloned()
@@ -130,7 +130,7 @@ impl NounRegistry {
             );
         }
         let registry = Arc::new(Self { nouns, fingerprint });
-        *REGISTRY.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&registry));
+        *REGISTRY.locked() = Some(Arc::clone(&registry));
         Ok(registry)
     }
 

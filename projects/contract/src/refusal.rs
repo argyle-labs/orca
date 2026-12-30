@@ -32,6 +32,7 @@ mod flag_cache {
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
     use std::time::SystemTime;
+    use utils::sync::LockExt;
 
     #[derive(PartialEq)]
     struct Stamp {
@@ -64,16 +65,12 @@ mod flag_cache {
     static CACHE: Mutex<Option<Entry>> = Mutex::new(None);
 
     pub(super) fn invalidate() {
-        *CACHE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *CACHE.locked() = None;
     }
 
     pub(super) fn enabled_at(path: &Path) -> bool {
         let stamp = stamp(path);
-        let mut cache = CACHE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut cache = CACHE.locked();
         if let Some(e) = cache.as_ref()
             && e.path == path
             && e.stamp == stamp

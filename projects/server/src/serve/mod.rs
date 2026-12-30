@@ -25,6 +25,7 @@ use tracing::info;
 use utils::state::{DaemonMode, DaemonState};
 
 const GLOBAL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
+const DEV_SOURCE_POLL_EVERY: Duration = Duration::from_secs(10);
 
 pub const RESTART_EXIT_CODE: i32 = 75;
 
@@ -946,8 +947,24 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     tokio::spawn(system_lifecycle::commands::startup_update_check(
         env.clone(),
     ));
+    spawn_dev_source_poll();
+}
+
+fn spawn_dev_source_poll() {
     if let Some(src) = system_lifecycle::dev::read_dev_source() {
-        tokio::spawn(dev_source_auto_poll(src));
+        let src: Arc<str> = src.into();
+        drop(system::periodic::spawn(
+            system::periodic::PeriodicSpec {
+                name: "dev.source.poll",
+                initial_delay: DEV_SOURCE_POLL_EVERY,
+                interval: DEV_SOURCE_POLL_EVERY,
+                record: system::periodic::Record::FailuresAndChanges,
+            },
+            system::periodic::boxed(move || {
+                let src = Arc::clone(&src);
+                async move { dev_source_poll_tick(&src).await }
+            }),
+        ));
     }
 }
 
@@ -1008,25 +1025,20 @@ async fn config_source_webhook_handler(
     }
 }
 
-async fn dev_source_auto_poll(src: String) {
-    let mut interval = tokio::time::interval(Duration::from_secs(10));
-    interval.tick().await;
-    loop {
-        interval.tick().await;
-        match system_lifecycle::dev::check_for_update_dev(&src).await {
-            Ok(Some(_)) => {
-                tracing::info!("[dev] new build detected — applying and restarting");
-                if let Err(e) = system_lifecycle::dev::apply_update_dev(&src).await {
-                    tracing::warn!("[dev] apply failed: {e}");
-                } else {
-                    restart_token().cancel();
-                    return;
-                }
-            }
-            Ok(None) => {}
-            Err(e) => tracing::debug!("[dev] update check: {e}"),
-        }
+async fn dev_source_poll_tick(src: &str) -> Result<()> {
+    if restart_requested()
+        || system_lifecycle::dev::check_for_update_dev(src)
+            .await?
+            .is_none()
+    {
+        return Ok(());
     }
+    tracing::info!("[dev] new build detected — applying and restarting");
+    system_lifecycle::dev::apply_update_dev(src)
+        .await
+        .inspect_err(|e| tracing::warn!("[dev] apply failed: {e}"))?;
+    restart_token().cancel();
+    Ok(())
 }
 
 static MDNS_HANDLE_KEPT_ALIVE: std::sync::OnceLock<mesh::mdns::Mdns> = std::sync::OnceLock::new();
@@ -2039,6 +2051,7 @@ mod tests {
     }
 
     use super::*;
+    use utils::sync::LockExt;
 
     fn test_router(dev: bool) -> (Router, tempfile::TempDir) {
         let specs = tempfile::tempdir().unwrap();
@@ -2973,9 +2986,7 @@ mod tests {
 
     #[test]
     fn publish_http_port_writes_port_hint_file() {
-        let _home_guard = crate::ORCA_HOME_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _home_guard = crate::ORCA_HOME_LOCK.locked();
         let dir = std::env::temp_dir().join(format!(
             "orca-httpport-{}-{:?}",
             std::process::id(),

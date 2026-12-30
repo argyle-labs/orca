@@ -1,7 +1,8 @@
 use crate::{MediaError, MediaIdentity, MediaMutation, MediaType, MediaUnit, NumberRange};
 use derive::orca_async;
 use std::collections::BTreeMap;
-use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
+use utils::sync::RwLockExt;
 
 #[derive::snake_aliases]
 #[derive::orca_struct(
@@ -553,7 +554,7 @@ static SERVERS: LazyLock<RwLock<Vec<Arc<dyn LibraryServer>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
 pub fn register_requester(r: Arc<dyn Requester>) {
-    let mut g = REQUESTERS.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = REQUESTERS.write_now();
     let (name, ty) = (r.name().to_owned(), r.media_type());
     if let Some(slot) = g
         .iter_mut()
@@ -566,7 +567,7 @@ pub fn register_requester(r: Arc<dyn Requester>) {
 }
 
 pub fn register_server(s: Arc<dyn LibraryServer>) {
-    let mut g = SERVERS.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = SERVERS.write_now();
     let (name, ty) = (s.name().to_owned(), s.media_type());
     if let Some(slot) = g
         .iter_mut()
@@ -580,8 +581,7 @@ pub fn register_server(s: Arc<dyn LibraryServer>) {
 
 pub fn requesters_for(media_type: MediaType) -> Vec<Arc<dyn Requester>> {
     REQUESTERS
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
+        .read_now()
         .iter()
         .filter(|b| b.media_type() == media_type)
         .cloned()
@@ -590,8 +590,7 @@ pub fn requesters_for(media_type: MediaType) -> Vec<Arc<dyn Requester>> {
 
 pub fn servers_for(media_type: MediaType) -> Vec<Arc<dyn LibraryServer>> {
     SERVERS
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
+        .read_now()
         .iter()
         .filter(|b| b.media_type() == media_type)
         .cloned()
@@ -600,8 +599,7 @@ pub fn servers_for(media_type: MediaType) -> Vec<Arc<dyn LibraryServer>> {
 
 pub fn requester(name: &str, media_type: MediaType) -> Option<Arc<dyn Requester>> {
     REQUESTERS
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
+        .read_now()
         .iter()
         .find(|b| b.name() == name && b.media_type() == media_type)
         .cloned()
@@ -609,8 +607,7 @@ pub fn requester(name: &str, media_type: MediaType) -> Option<Arc<dyn Requester>
 
 pub fn server(name: &str, media_type: MediaType) -> Option<Arc<dyn LibraryServer>> {
     SERVERS
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
+        .read_now()
         .iter()
         .find(|b| b.name() == name && b.media_type() == media_type)
         .cloned()
@@ -619,13 +616,13 @@ pub fn server(name: &str, media_type: MediaType) -> Option<Arc<dyn LibraryServer
 pub fn deregister(name: &str) -> usize {
     let mut removed = 0;
     {
-        let mut g = REQUESTERS.write().unwrap_or_else(PoisonError::into_inner);
+        let mut g = REQUESTERS.write_now();
         let before = g.len();
         g.retain(|b| b.name() != name);
         removed += before - g.len();
     }
     {
-        let mut g = SERVERS.write().unwrap_or_else(PoisonError::into_inner);
+        let mut g = SERVERS.write_now();
         let before = g.len();
         g.retain(|b| b.name() != name);
         removed += before - g.len();

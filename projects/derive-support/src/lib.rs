@@ -1,8 +1,10 @@
 use proc_macro2::Span;
 use syn::{Expr, ExprLit, Lit, LitStr};
 
+pub mod listing;
 pub mod orca_error;
 pub mod orca_seam;
+pub mod patching;
 pub mod plugin_struct;
 pub mod snake_aliases;
 
@@ -59,8 +61,8 @@ const MACRO_ANCHORS: [(&str, &str); 2] = [
 
 #[must_use]
 pub fn default_crate_path() -> syn::Path {
-    let extern_name = calling_manifest()
-        .and_then(|manifest| anchor_extern_name(&manifest))
+    let extern_name = calling_crate()
+        .and_then(|caller| anchor_extern_name(&caller.manifest))
         .unwrap_or_else(|| TOOLKIT_LIB.to_owned());
     let ident = syn::Ident::new(&extern_name, Span::call_site());
     syn::parse_quote!(::#ident)
@@ -70,10 +72,18 @@ pub fn default_crate_path() -> syn::Path {
     clippy::disallowed_methods,
     reason = "proc-macro reads the cargo-provided CARGO_MANIFEST_DIR; utils::env would be a dependency cycle"
 )]
-fn calling_manifest() -> Option<toml::Table> {
+fn calling_crate() -> Option<CallingCrate> {
     let dir = std::env::var_os("CARGO_MANIFEST_DIR")?;
     let text = std::fs::read_to_string(std::path::Path::new(&dir).join("Cargo.toml")).ok()?;
-    text.parse().ok()
+    Some(CallingCrate {
+        manifest: text.parse().ok()?,
+        crate_name: std::env::var("CARGO_CRATE_NAME").ok(),
+    })
+}
+
+struct CallingCrate {
+    manifest: toml::Table,
+    crate_name: Option<String>,
 }
 
 fn anchor_extern_name(manifest: &toml::Table) -> Option<String> {
@@ -116,22 +126,32 @@ const DATA_ANCHORS: [(&str, &str, &[&str]); 3] = [
 #[derive(Debug, PartialEq, Eq)]
 pub enum DataPath {
     Direct,
+    Local,
     Reexport(String),
 }
 
 #[must_use]
 pub fn data_dependency_path(dependency: &str) -> DataPath {
-    calling_manifest().map_or_else(
+    calling_crate().map_or_else(
         || DataPath::Reexport(TOOLKIT_LIB.to_owned()),
-        |manifest| data_path_in(&manifest, dependency),
+        |caller| data_path_in(&caller.manifest, caller.crate_name.as_deref(), dependency),
     )
 }
 
-fn data_path_in(manifest: &toml::Table, dependency: &str) -> DataPath {
+fn data_path_in(manifest: &toml::Table, crate_name: Option<&str>, dependency: &str) -> DataPath {
     let package = manifest
         .get("package")
         .and_then(|p| p.get("name"))
         .and_then(toml::Value::as_str);
+    if package
+        .is_some_and(|name| name == dependency || name.strip_prefix("orca-") == Some(dependency))
+    {
+        return if crate_name == Some(dependency) {
+            DataPath::Local
+        } else {
+            DataPath::Direct
+        };
+    }
     let dependencies = unconditional_dependencies(manifest);
     let direct = dependencies
         .iter()
@@ -299,18 +319,35 @@ mod tests {
             "[dependencies]\nserde = { workspace = true }\nutils = { workspace = true, optional = true }\n"
                 .parse()
                 .unwrap();
-        assert_eq!(data_path_in(&optional, "serde"), DataPath::Direct);
+        assert_eq!(data_path_in(&optional, None, "serde"), DataPath::Direct);
         let targeted: toml::Table = "[dependencies]\nserde = { workspace = true }\n[target.'cfg(unix)'.dependencies]\nutils = { workspace = true }\n"
             .parse()
             .unwrap();
-        assert_eq!(data_path_in(&targeted, "serde"), DataPath::Direct);
+        assert_eq!(data_path_in(&targeted, None, "serde"), DataPath::Direct);
         let anchored: toml::Table =
             "[dependencies]\nserde = { workspace = true }\nutils = { workspace = true }\n"
                 .parse()
                 .unwrap();
         assert_eq!(
-            data_path_in(&anchored, "serde"),
+            data_path_in(&anchored, None, "serde"),
             DataPath::Reexport("utils".to_owned())
+        );
+    }
+
+    #[test]
+    fn only_a_crate_lib_names_itself_locally() {
+        let contract: toml::Table = "[package]\nname = \"orca-contract\"\n".parse().unwrap();
+        assert_eq!(
+            data_path_in(&contract, Some("contract"), "contract"),
+            DataPath::Local
+        );
+        assert_eq!(
+            data_path_in(&contract, Some("network_tests"), "contract"),
+            DataPath::Direct
+        );
+        assert_eq!(
+            data_path_in(&contract, Some("contract"), "serde"),
+            DataPath::Reexport("plugin_toolkit".to_owned())
         );
     }
 }
