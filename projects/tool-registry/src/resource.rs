@@ -9,7 +9,7 @@ use clap::{ArgMatches, Command};
 use contract::api::{BulkFilter, BulkItem, BulkOutcome, BulkResult, IsEmpty, Mutation, parse_json};
 use contract::paging::Page;
 use contract::plan::{ExecutionPlan, PlannedChange};
-use contract::resource::{BulkPlanRecord, Method, Query, Resource};
+use contract::resource::{BulkPlanRecord, Method, Query, Resource, SubResource, SubResourceAudit};
 use contract::{OrcaError, OrcaTool, OrcaToolDef, ToolCtx};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use utils::id::Id;
@@ -31,6 +31,20 @@ pub struct PatchArgs<K: clap::Args, C: clap::Args> {
     #[command(flatten)]
     #[orca(flatten)]
     pub changes: C,
+}
+
+#[derive::orca_struct(
+    args,
+    description = "The arguments of a POST to a sub-resource: which row, and the body to record under it."
+)]
+#[schemars(rename = "PostArgs_for_{K}_and_{B}")]
+pub struct PostArgs<K: clap::Args, B: clap::Args> {
+    #[command(flatten)]
+    #[orca(flatten)]
+    pub key: K,
+    #[command(flatten)]
+    #[orca(flatten)]
+    pub body: B,
 }
 
 #[derive::orca_struct(
@@ -86,6 +100,20 @@ fn bulk_plan_store() -> Result<&'static BulkPlanStore> {
         .into_iter()
         .next()
         .ok_or_else(|| OrcaError::unavailable("no bulk plan store is linked").into())
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SubResourceAuditStore {
+    pub record: fn(SubResourceAudit) -> utils::BoxFuture<'static, Result<()>>,
+}
+
+inventory::collect!(SubResourceAuditStore);
+
+fn sub_resource_audit_store() -> Result<&'static SubResourceAuditStore> {
+    inventory::iter::<SubResourceAuditStore>
+        .into_iter()
+        .next()
+        .ok_or_else(|| OrcaError::unavailable("no sub-resource audit store is linked").into())
 }
 
 fn plan_owner(ctx: &ToolCtx) -> Result<String> {
@@ -268,6 +296,7 @@ async fn patch_one<R: Resource>(id: &str, changes: R::Changes, ctx: &ToolCtx) ->
 pub trait ResourceTool: OrcaTool {
     type Of: Resource;
     const METHOD: Method;
+    const DOMAIN: &'static str = <Self::Of as contract::resource::ResourceDecl>::NAME;
 }
 
 macro_rules! resource_tool {
@@ -338,6 +367,87 @@ resource_tool!(DeleteTool, Delete, R::Key, Mutation<R::Item>, |key, ctx| {
     R::delete(key, ctx)
 });
 
+#[derive(Debug)]
+pub struct SubPostTool<S>(PhantomData<fn() -> S>);
+
+impl<S: SubResource> OrcaToolDef for SubPostTool<S> {
+    const ID: &'static str = S::TOOL.name;
+    const NAME: &'static str = S::TOOL.name;
+    const DESCRIPTION: &'static str = S::TOOL.summary;
+    const REQUIRED_ROLE: &'static str = S::REQUIRED_ROLE;
+    const SENSITIVE: bool = S::SENSITIVE;
+    const DRY_RUN_AWARE: bool = true;
+    const RISK: contract::Risk = contract::Risk::Medium;
+    type Args = PostArgs<<S::Of as Resource>::Key, S::Body>;
+    type Output = Mutation<S::Output>;
+}
+
+#[async_trait]
+impl<S: SubResource> OrcaTool for SubPostTool<S> {
+    async fn run(args: Self::Args, ctx: &ToolCtx) -> Result<Self::Output> {
+        if !S::SENSITIVE {
+            return S::post(args.key, args.body, ctx).await;
+        }
+        authorize_reveal::<S>(ctx)?;
+        let reason = S::reason(&args.body)
+            .filter(|reason| !reason.trim().is_empty())
+            .ok_or_else(|| {
+                OrcaError::invalid(format!("{} needs a `reason`", S::TOOL.name))
+                    .with_code("args.invalid")
+                    .with_field("reason")
+            })?
+            .to_owned();
+        if !ctx.dry_run() {
+            (sub_resource_audit_store()?.record)(SubResourceAudit {
+                tool: S::TOOL.name.to_owned(),
+                id: keyed_id(&args.key),
+                actor: ctx
+                    .verified_caller()
+                    .map(|caller| caller.user_id.clone())
+                    .unwrap_or_default(),
+                reason,
+                at_ms: utils::time::now_millis_since_epoch(),
+            })
+            .await?;
+        }
+        Ok(match S::post(args.key, args.body, ctx).await? {
+            Mutation::Plan { mut plan } => {
+                plan.inputs = contract::JsonAny::default();
+                Mutation::Plan { plan }
+            }
+            other => other,
+        })
+    }
+}
+
+fn authorize_reveal<S: SubResource>(ctx: &ToolCtx) -> Result<()> {
+    let allowed = ctx.verified_caller().is_some_and(|caller| {
+        contract::roles::grants(&caller.role, contract::roles::Capability::Reveal)
+    });
+    if ctx.via_mcp() && !allowed {
+        return Err(OrcaError::forbidden(contract::refusal::deny(
+            S::TOOL.name,
+            "this caller's role may not reveal over MCP",
+        ))
+        .with_code("auth.forbidden")
+        .into());
+    }
+    Ok(())
+}
+
+fn keyed_id<K: serde::Serialize>(key: &K) -> String {
+    serde_json::to_value(key)
+        .ok()
+        .and_then(|value| value.get(ID_FIELD)?.as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+impl<S: SubResource> ResourceTool for SubPostTool<S> {
+    type Of = S::Of;
+    const METHOD: Method = Method::Create;
+    const DOMAIN: &'static str = S::DOMAIN;
+}
+
 fn cli_build<T: ResourceTool>() -> Command
 where
     T::Args: clap::Args,
@@ -369,7 +479,7 @@ where
     T::Args: clap::Args,
 {
     CliOp {
-        domain: <T::Of as contract::resource::ResourceDecl>::NAME,
+        domain: T::DOMAIN,
         verb: T::METHOD.verb(),
         summary: T::DESCRIPTION,
         build: cli_build::<T>,
@@ -398,6 +508,7 @@ pub struct RestRoute {
     pub method: Method,
     pub path: &'static str,
     pub item: bool,
+    pub sensitive: bool,
     pub schemas: fn(&mut SchemaGenerator) -> (Schema, Schema),
     pub call: RestCall,
 }
@@ -477,6 +588,7 @@ pub const fn rest_route<T: ResourceTool>(path: &'static str, item: bool) -> Rest
         method: T::METHOD,
         path,
         item,
+        sensitive: T::SENSITIVE,
         schemas: route_schemas::<T>,
         call: rest_call::<T>,
     }
@@ -528,6 +640,8 @@ pub struct OpenApiOperation {
     #[orca(optional)]
     pub request_body: Option<OpenApiBody>,
     pub responses: BTreeMap<String, OpenApiResponse>,
+    #[orca(rename = "x-orca-sensitive", default, skip_if = "std::ops::Not::not")]
+    pub sensitive: bool,
 }
 
 #[derive::orca_struct(serialize_only, no_schema)]
@@ -615,6 +729,7 @@ fn operation(route: &RestRoute, generator: &mut SchemaGenerator) -> OpenApiOpera
         tags: vec![route.resource.to_owned()],
         parameters,
         request_body,
+        sensitive: route.sensitive,
         responses: BTreeMap::from([
             (
                 "200".to_owned(),
@@ -881,13 +996,28 @@ macro_rules! orca_resource {
     };
 }
 
+#[macro_export]
+macro_rules! orca_subresource {
+    ($ty:ty = $parent:literal / $sub:literal) => {
+        impl $crate::contract::resource::SubResourceDecl for $ty {
+            const DOMAIN: &'static str = concat!($parent, ".", $sub);
+            const TOOL: $crate::contract::resource::ResourceToolName =
+                $crate::contract::resource::ResourceToolName {
+                    name: concat!($parent, ".", $sub, ".create"),
+                    summary: concat!("Record one of the ", $sub, " of ", $parent, " by `id`."),
+                };
+        }
+        $crate::orca_resource!(@submit $ty, SubPostTool, concat!("/v1/", $parent, "/{id}/", $sub), true);
+    };
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use contract::api::{BulkWave, NoSortKey, Singleton};
-    use contract::resource::ResourceDecl;
+    use contract::resource::{ResourceDecl, SubResourceDecl};
     use utils::BoxFuture;
 
     use super::*;
@@ -1036,6 +1166,106 @@ mod tests {
                 ])
             })
         }
+    }
+
+    #[derive::orca_struct(args, description = "Why a lamp is flashed.")]
+    pub struct LampFlashBody {
+        #[arg(long)]
+        pub reason: String,
+    }
+
+    #[derive::orca_struct(description = "One flash of a lamp.")]
+    pub struct LampFlash {
+        pub id: String,
+        pub reason: String,
+    }
+
+    crate::orca_subresource!(LampFlash = "lamp" / "flashes");
+
+    impl SubResource for LampFlash {
+        type Of = Lamp;
+        type Body = LampFlashBody;
+        type Output = Self;
+        const REQUIRED_ROLE: &'static str = "super-admin";
+        const SENSITIVE: bool = true;
+
+        fn reason(body: &LampFlashBody) -> Option<&str> {
+            Some(&body.reason)
+        }
+
+        fn post(
+            key: LampKey,
+            body: LampFlashBody,
+            ctx: &ToolCtx,
+        ) -> BoxFuture<'_, Result<Mutation<Self>>> {
+            Box::pin(async move {
+                if ctx.dry_run() {
+                    let plan = ExecutionPlan::generic(
+                        Self::TOOL.name,
+                        serde_json::to_value(&body)?.into(),
+                    );
+                    return Ok(Mutation::Plan {
+                        plan: Box::new(plan),
+                    });
+                }
+                Ok(Mutation::Applied {
+                    value: Self {
+                        id: key.id,
+                        reason: body.reason,
+                    },
+                })
+            })
+        }
+    }
+
+    static AUDITS: Mutex<Vec<SubResourceAudit>> = Mutex::new(Vec::new());
+
+    fn audit(entry: SubResourceAudit) -> BoxFuture<'static, Result<()>> {
+        Box::pin(async move {
+            AUDITS
+                .lock()
+                .map_err(|e| anyhow::anyhow!("{e}"))?
+                .push(entry);
+            Ok(())
+        })
+    }
+
+    inventory::submit! {
+        SubResourceAuditStore { record: audit }
+    }
+
+    fn audits_of(reason: &str) -> Vec<SubResourceAudit> {
+        AUDITS
+            .lock()
+            .map(|audits| {
+                audits
+                    .iter()
+                    .filter(|a| a.reason == reason)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn flash(reason: &str) -> PostArgs<LampKey, LampFlashBody> {
+        PostArgs {
+            key: LampKey { id: "a".to_owned() },
+            body: LampFlashBody {
+                reason: reason.to_owned(),
+            },
+        }
+    }
+
+    fn as_role(role: &str, mcp: bool) -> ToolCtx {
+        let mut ctx = crate::test_ctx();
+        ctx.set_verified_caller(Some(contract::CallerIdentity {
+            user_id: "u1".to_owned(),
+            username: "u1".to_owned(),
+            role: role.to_owned(),
+            can_mutate: true,
+        }));
+        ctx.set_via_mcp(mcp);
+        ctx
     }
 
     fn args(changes: Option<LampChanges>, all: bool) -> BulkPatchArgs<LampFilter, LampChanges> {
@@ -1322,6 +1552,106 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn flashes_route() -> Option<&'static RestRoute> {
+        rest_routes().find(|r| r.path == "/v1/lamp/{id}/flashes")
+    }
+
+    #[test]
+    fn a_sub_resource_posts_under_its_parent_item() {
+        let route = flashes_route();
+        assert_eq!(route.map(|r| r.tool), Some("lamp.flashes.create"));
+        assert!(route.is_some_and(|r| r.item && r.method == Method::Create && r.sensitive));
+        assert_eq!(
+            from_mcp_name("lamp_flashes_create"),
+            Some("lamp.flashes.create")
+        );
+        assert!(
+            inventory::iter::<CliOp>
+                .into_iter()
+                .any(|op| op.domain == "lamp.flashes" && op.verb == "create")
+        );
+    }
+
+    #[test]
+    fn a_sub_resource_carries_its_role_and_sensitivity() {
+        assert_eq!(
+            <SubPostTool<LampFlash> as OrcaToolDef>::REQUIRED_ROLE,
+            "super-admin"
+        );
+        assert!(<SubPostTool<LampFlash> as OrcaToolDef>::SENSITIVE);
+        assert!(!<GetTool<Lamp> as OrcaToolDef>::SENSITIVE);
+    }
+
+    #[test]
+    fn only_sensitive_operations_are_marked_in_the_spec() {
+        let spec = serde_json::to_value(openapi()).unwrap_or_default();
+        let paths = &spec["paths"];
+        let flash = &paths["/v1/lamp/{id}/flashes"]["post"];
+        assert_eq!(flash[SENSITIVE_EXTENSION], true);
+        assert_eq!(flash["requestBody"]["required"], true);
+        assert!(
+            paths["/v1/lamp/{id}"]["get"]
+                .get(SENSITIVE_EXTENSION)
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_sensitive_post_is_audited_with_its_key_actor_and_reason() {
+        let out = SubPostTool::<LampFlash>::run(flash("applied"), &owner()).await;
+        assert!(matches!(
+            out,
+            Ok(Mutation::Applied { ref value }) if value.id == "a" && value.reason == "applied"
+        ));
+        let audits = audits_of("applied");
+        assert_eq!(audits.len(), 1);
+        assert_eq!(audits[0].tool, "lamp.flashes.create");
+        assert_eq!(audits[0].id, "a");
+        assert_eq!(audits[0].actor, "u1");
+    }
+
+    #[tokio::test]
+    async fn a_sensitive_post_without_a_reason_is_refused_at_its_field() {
+        let err = SubPostTool::<LampFlash>::run(flash("  "), &owner())
+            .await
+            .err();
+        let field = err
+            .as_ref()
+            .and_then(|e| e.downcast_ref::<OrcaError>())
+            .and_then(|e| e.field.clone());
+        assert_eq!(field.as_deref(), Some("reason"));
+        assert!(audits_of("  ").is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_dry_run_plans_without_auditing_or_echoing_the_body() {
+        let mut ctx = owner();
+        ctx.set_dry_run(true);
+        let out = SubPostTool::<LampFlash>::run(flash("planned"), &ctx).await;
+        assert!(matches!(
+            out,
+            Ok(Mutation::Plan { ref plan }) if plan.inputs.0.get("reason").is_none()
+        ));
+        assert!(audits_of("planned").is_empty());
+    }
+
+    #[tokio::test]
+    async fn mcp_refuses_a_sensitive_post_unless_the_role_may_reveal() {
+        let err = SubPostTool::<LampFlash>::run(flash("over-mcp"), &as_role("admin", true))
+            .await
+            .err();
+        assert_eq!(
+            err.as_ref().and_then(code).as_deref(),
+            Some("auth.forbidden")
+        );
+        assert!(audits_of("over-mcp").is_empty());
+        let allowed =
+            SubPostTool::<LampFlash>::run(flash("over-mcp"), &as_role("super-admin", true)).await;
+        assert!(allowed.is_ok());
+        let local = SubPostTool::<LampFlash>::run(flash("local"), &as_role("admin", false)).await;
+        assert!(local.is_ok());
     }
 
     #[tokio::test]

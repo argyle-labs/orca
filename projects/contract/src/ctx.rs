@@ -18,6 +18,7 @@ enum CallFlag {
     SecondFactor,
     OwnerCli,
     InPerson,
+    Mcp,
 }
 
 impl CallFlag {
@@ -29,6 +30,7 @@ impl CallFlag {
             Self::SecondFactor => 1 << 3,
             Self::OwnerCli => 1 << 4,
             Self::InPerson => 1 << 5,
+            Self::Mcp => 1 << 6,
         }
     }
 }
@@ -234,6 +236,15 @@ impl ToolCtx {
     #[must_use]
     pub fn acting_in_person(&self) -> bool {
         self.flags.has(CallFlag::InPerson) && !self.relayed() && self.verified_caller.is_some()
+    }
+
+    pub const fn set_via_mcp(&mut self, mcp: bool) {
+        self.flags.set(CallFlag::Mcp, mcp);
+    }
+
+    #[must_use]
+    pub const fn via_mcp(&self) -> bool {
+        self.flags.has(CallFlag::Mcp)
     }
 
     pub const fn set_dry_run(&mut self, dry_run: bool) {

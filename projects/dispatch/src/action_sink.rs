@@ -34,6 +34,7 @@ pub(crate) fn record(
     result: anyhow::Result<Value>,
 ) -> anyhow::Result<Value> {
     match result {
+        Ok(out) if crate::registry::sensitive(tool) => Ok(out),
         Ok(mut out) => {
             sink.follow_up(tool, caller, &mut out);
             Ok(out)

@@ -176,6 +176,29 @@ pub trait Resource: ResourceDecl {
     }
 }
 
+pub trait SubResourceDecl: Sized + Send + Sync + 'static {
+    const DOMAIN: &'static str;
+    const TOOL: ResourceToolName;
+}
+
+pub trait SubResource: SubResourceDecl {
+    type Of: Resource;
+    type Body: ResourceData + clap::Args;
+    type Output: ResourceData;
+    const REQUIRED_ROLE: &'static str = "admin";
+    const SENSITIVE: bool = false;
+
+    fn reason(_body: &Self::Body) -> Option<&str> {
+        None
+    }
+
+    fn post(
+        key: <Self::Of as Resource>::Key,
+        body: Self::Body,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Mutation<Self::Output>>>;
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Placement {
     pub parent: Option<String>,
@@ -257,6 +280,15 @@ pub struct BulkPlanRecord {
     pub ids: Vec<String>,
     pub max_concurrent: Option<u32>,
     pub expires_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubResourceAudit {
+    pub tool: String,
+    pub id: String,
+    pub actor: String,
+    pub reason: String,
+    pub at_ms: i64,
 }
 
 fn missing<R: ResourceDecl>(method: Method) -> anyhow::Error {

@@ -414,16 +414,13 @@ async fn call_registered(name: &str, args: &JsonRpcValue, tool_ctx: &ToolCtx) ->
         Ok(ambient) => ambient,
         Err(e) => return text_result(&format!("Error: {e}"), true),
     };
-    let ctx_owned = if peer.is_some() || correlation_id.is_some() {
-        let mut ctx = tool_ctx.clone();
+    let mut ctx = tool_ctx.clone();
+    if peer.is_some() || correlation_id.is_some() {
         ctx.set_peer(peer);
         ctx.set_correlation_id(correlation_id);
-        Some(ctx)
-    } else {
-        None
-    };
-    let ctx_ref: &ToolCtx = ctx_owned.as_ref().unwrap_or(tool_ctx);
-    match dispatch::dispatch(name, clean_args, ctx_ref).await {
+    }
+    ctx.set_via_mcp(true);
+    match dispatch::dispatch(name, clean_args, &ctx).await {
         Ok(value) => tool_ok_result(&value),
         Err(e) => tool_error_result(&e),
     }
