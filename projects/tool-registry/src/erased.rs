@@ -1324,6 +1324,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_cached_read_refuses_exactly_as_the_tool_would() {
+        let viewer = ctx_as("viewer", false);
+        let cached = crate::cli::authorize_cached_read::<DoubleTool>(&Args { n: 1 }, &viewer)
+            .expect_err("a viewer lacks the admin role");
+        let called = ToolWrapper::<DoubleTool>(PhantomData)
+            .run_json(serde_json::json!({ "n": 1 }), &viewer)
+            .await
+            .expect_err("a viewer lacks the admin role");
+        assert_eq!(format!("{cached:#}"), format!("{called:#}"));
+        assert!(
+            crate::cli::authorize_cached_read::<DoubleTool>(
+                &Args { n: 1 },
+                &ctx_as("admin", false)
+            )
+            .is_ok()
+        );
+    }
+
+    #[tokio::test]
     async fn an_unauthorized_caller_is_refused_not_quietly_planned() {
         let target = "unauthorized-execute-target";
         let err = admin_gated()

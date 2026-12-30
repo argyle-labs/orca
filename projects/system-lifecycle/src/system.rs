@@ -244,10 +244,11 @@ async fn system_detail(
     if let Some(id) = args.id.as_deref()
         && !names_this_system(id, ctx)?
     {
+        dispatch::cli::authorize_cached_read::<SystemDetail>(&remote_detail_args(args.view), ctx)?;
         let cached = REMOTE_DETAIL
             .read_for(
                 ctx,
-                &remote_detail_key(id, ctx, args.view),
+                &remote_detail_key(id, args.view),
                 remote_detail_fetch(id, ctx, args.view),
             )
             .await;
@@ -548,8 +549,18 @@ async fn probe_system(id: &SystemId, host: &str, ctx: &contract::ToolCtx) -> Mes
     }
 }
 
-fn remote_detail_key(id: &str, ctx: &contract::ToolCtx, view: SystemDetailView) -> String {
-    contract::swr::caller_scoped_key(id, ctx, &format!("{view:?}"))
+fn remote_detail_key(id: &str, view: SystemDetailView) -> String {
+    contract::swr::system_key(id, &format!("{view:?}"))
+}
+
+const fn remote_detail_args(view: SystemDetailView) -> SystemDetailArgs {
+    SystemDetailArgs { view, id: None }
+}
+
+fn remote_health_args(id: &SystemId) -> SystemHealthArgs {
+    SystemHealthArgs {
+        id: Some(id.clone()),
+    }
 }
 
 fn remote_detail_fetch(
@@ -558,10 +569,10 @@ fn remote_detail_fetch(
     view: SystemDetailView,
 ) -> impl Fn() -> contract::BoxFuture<'static, anyhow::Result<SystemDetailOutput>> + Send + Sync + 'static
 {
-    let (id, shared) = (id.to_owned(), ctx.for_shared_fetch());
+    let (id, daemon) = (id.to_owned(), ctx.for_daemon_fetch());
     move || {
-        let (id, ctx) = (id.clone(), shared.clone());
-        let remote = SystemDetailArgs { view, id: None };
+        let (id, ctx) = (id.clone(), daemon.clone());
+        let remote = remote_detail_args(view);
         Box::pin(async move { dispatch::cli::exec_remote::<SystemDetail>(&id, remote, &ctx).await })
     }
 }
@@ -571,14 +582,12 @@ fn remote_health_fetch(
     ctx: &contract::ToolCtx,
 ) -> impl Fn() -> contract::BoxFuture<'static, anyhow::Result<SystemHealthResult>> + Send + Sync + 'static
 {
-    let (target, shared) = (id.clone(), ctx.for_shared_fetch());
+    let (target, daemon) = (id.clone(), ctx.for_daemon_fetch());
     move || {
-        let (target, shared) = (target.clone(), shared.clone());
-        let args = SystemHealthArgs {
-            id: Some(target.clone()),
-        };
+        let (target, daemon) = (target.clone(), daemon.clone());
+        let args = remote_health_args(&target);
         Box::pin(
-            async move { dispatch::cli::exec_remote::<SystemHealth>(&target, args, &shared).await },
+            async move { dispatch::cli::exec_remote::<SystemHealth>(&target, args, &daemon).await },
         )
     }
 }
@@ -594,12 +603,12 @@ fn warm_remote_status(ctx: &contract::ToolCtx) {
     for member in targets.iter().filter(|t| !t.is_local).map(|t| &t.peer_id) {
         let view = SystemDetailView::default();
         REMOTE_DETAIL.prefill(
-            &remote_detail_key(member, ctx, view),
+            &remote_detail_key(member, view),
             remote_detail_fetch(member, ctx, view),
         );
         if let Ok(id) = member.parse::<SystemId>() {
             REMOTE_HEALTH.prefill(
-                &contract::swr::caller_scoped_key(&id, ctx, ""),
+                &contract::swr::system_key(&id, ""),
                 remote_health_fetch(&id, ctx),
             );
         }
@@ -611,7 +620,8 @@ inventory::submit! {
 }
 
 async fn remote_health(id: &SystemId, ctx: &contract::ToolCtx) -> anyhow::Result<HealthReport> {
-    let key = contract::swr::caller_scoped_key(id, ctx, "");
+    dispatch::cli::authorize_cached_read::<SystemHealth>(&remote_health_args(id), ctx)?;
+    let key = contract::swr::system_key(id, "");
     let cached = REMOTE_HEALTH
         .read_for(ctx, &key, remote_health_fetch(id, ctx))
         .await;
@@ -1417,6 +1427,70 @@ mod tests {
                 .expect("the local system's health is always present"),
             SystemHealthResult::One(h) => *h,
         }
+    }
+
+    struct Answering {
+        report: serde_json::Value,
+        callers: std::sync::Mutex<Vec<Option<String>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl contract::RemoteExec for Answering {
+        async fn exec(
+            &self,
+            _peer: &str,
+            _tool: &str,
+            _args: utils::json::JsonRpcValue,
+            origin: contract::RemoteCallOrigin,
+        ) -> anyhow::Result<utils::json::JsonRpcValue> {
+            self.callers
+                .lock()
+                .unwrap()
+                .push(origin.caller.map(|c| c.role));
+            Ok(self.report.clone())
+        }
+    }
+
+    fn as_role(ctx: &ToolCtx, role: &str) -> ToolCtx {
+        ctx.clone().with_auth(contract::CallerIdentity {
+            user_id: format!("u-{role}"),
+            username: role.into(),
+            role: role.into(),
+            can_mutate: false,
+        })
+    }
+
+    #[tokio::test]
+    async fn every_caller_reads_the_warmed_health_slot_without_a_fetch() {
+        let mut ctx = empty_ctx();
+        let id: SystemId = utils::id::new().parse().expect("minted id is a system id");
+        let path = ctx.config.db_path.clone();
+        db::with_db_path(path, async move {
+            let report = collect_health(&ctx).expect("local health");
+            let remote = Arc::new(Answering {
+                report: serde_json::to_value(&report).expect("health serializes"),
+                callers: std::sync::Mutex::default(),
+            });
+            ctx.register_service::<Arc<dyn contract::RemoteExec>>(Arc::<Answering>::clone(&remote));
+            REMOTE_HEALTH
+                .warm(
+                    &contract::swr::system_key(&id, ""),
+                    remote_health_fetch(&id, &ctx),
+                )
+                .await;
+            let admin = remote_health(&id, &as_role(&ctx, "admin"))
+                .await
+                .expect("the admin is served the warmed slot");
+            let viewer = remote_health(&id, &as_role(&ctx, "viewer"))
+                .await
+                .expect("the viewer is served the warmed slot");
+            assert_eq!(*remote.callers.lock().unwrap(), vec![None]);
+            assert_eq!(
+                serde_json::to_value(&admin).unwrap(),
+                serde_json::to_value(&viewer).unwrap()
+            );
+        })
+        .await;
     }
 
     #[tokio::test(start_paused = true)]

@@ -375,11 +375,11 @@ fn warm_fleet_listing(ctx: &contract::ToolCtx) {
         let permits = Arc::new(tokio::sync::Semaphore::new(FAN_OUT_CONCURRENCY));
         let mut roster_errors = Vec::new();
         for (id, name) in contract::fanout::remote_systems(&ctx, &mut roster_errors).await {
-            let key = contract::swr::caller_scoped_key(&id, &ctx, "");
+            let key = contract::swr::system_key(&id, "");
             let fetch = fetch_system(
                 id,
                 name,
-                ctx.for_shared_fetch(),
+                ctx.for_daemon_fetch(),
                 Arc::clone(&permits),
                 SYSTEM_DEADLINE,
             );
@@ -414,13 +414,20 @@ async fn gather_within(
     let remotes = contract::fanout::remote_systems(ctx, &mut system_errors).await;
     let budget = contract::swr::first_fill_budget(ctx);
     for (id, name) in remotes {
-        let key = contract::swr::caller_scoped_key(&id, ctx, "");
+        if let Err(refused) = macro_runtime::tool_registry::cli::authorize_cached_read::<
+            ContainersList,
+        >(&ContainersListArgs::default(), ctx)
+        {
+            system_errors.push(owner::system_error(&name, &refused));
+            continue;
+        }
+        let key = contract::swr::system_key(&id, "");
         let system = id.clone();
         let display_name = name.clone();
         let fetch = fetch_system(
             id,
             name,
-            ctx.for_shared_fetch(),
+            ctx.for_daemon_fetch(),
             Arc::clone(&permits),
             deadline,
         );
@@ -1052,48 +1059,57 @@ pub(crate) mod tests {
         assert_eq!(fleet.system_errors, vec!["alpha: timeout".to_owned()]);
     }
 
-    fn ctx_as(role: &str) -> contract::ToolCtx {
+    fn ctx_as(role: &str, remote: &Arc<Paged>) -> contract::ToolCtx {
         let mut ctx = tool_ctx().with_auth(contract::CallerIdentity {
             user_id: format!("u-{role}"),
             username: role.into(),
             role: role.into(),
             can_mutate: false,
         });
-        let admin_only = Arc::new(Paged {
-            endless: false,
-            admin_only: true,
-            calls: std::sync::atomic::AtomicUsize::new(0),
-        });
-        ctx.register_service::<Arc<dyn contract::RemoteExec>>(admin_only);
+        ctx.register_service::<Arc<dyn contract::RemoteExec>>(Arc::<Paged>::clone(remote));
         ctx
     }
 
     #[tokio::test]
-    async fn the_fleet_cache_never_serves_one_callers_rows_or_denial_to_another() {
+    async fn every_caller_reads_the_warmed_fleet_slot_without_a_fetch() {
+        use std::sync::atomic::Ordering::SeqCst;
         static CACHE: LazyLock<contract::swr::Swr<SystemAnswer>> =
             LazyLock::new(|| contract::swr::Swr::per_system(std::time::Duration::from_secs(30)));
+        let remote = Arc::new(Paged {
+            endless: false,
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        });
         let args = ContainersListArgs::default();
         let deadline = std::time::Duration::from_secs(5);
-        let viewer = gather_within(&args, &ctx_as("viewer"), deadline, &CACHE)
+        let warm = fetch_system(
+            "peer-a".into(),
+            "alpha".into(),
+            ctx_as("admin", &remote).for_daemon_fetch(),
+            Arc::new(tokio::sync::Semaphore::new(1)),
+            deadline,
+        );
+        CACHE
+            .warm(&contract::swr::system_key("peer-a", ""), warm)
+            .await;
+        let fetched = remote.calls.load(SeqCst);
+        let viewer = gather_within(&args, &ctx_as("viewer", &remote), deadline, &CACHE)
             .await
             .unwrap();
-        let admin = gather_within(&args, &ctx_as("admin"), deadline, &CACHE)
+        let admin = gather_within(&args, &ctx_as("admin", &remote), deadline, &CACHE)
             .await
             .unwrap();
-        let viewer_again = gather_within(&args, &ctx_as("viewer"), deadline, &CACHE)
-            .await
-            .unwrap();
+        assert_eq!(remote.calls.load(SeqCst), fetched);
         assert!(admin.system_errors.is_empty(), "{:?}", admin.system_errors);
         assert!(admin.row_systems.iter().any(|id| id == "peer-a"));
-        for denied in [viewer, viewer_again] {
-            assert!(!denied.row_systems.iter().any(|id| id == "peer-a"));
-            assert_eq!(denied.system_errors.len(), 1);
-        }
+        assert_eq!(viewer.row_systems, admin.row_systems);
+        assert_eq!(
+            serde_json::to_value(&viewer.rows).unwrap(),
+            serde_json::to_value(&admin.rows).unwrap()
+        );
     }
 
     struct Paged {
         endless: bool,
-        admin_only: bool,
         calls: std::sync::atomic::AtomicUsize,
     }
 
@@ -1123,9 +1139,7 @@ pub(crate) mod tests {
                 caller,
                 correlation_id: _correlation_id,
             } = origin;
-            if self.admin_only && caller.is_none_or(|c| c.role != "admin") {
-                anyhow::bail!("forbidden");
-            }
+            anyhow::ensure!(caller.is_none(), "fetched as a caller, not the daemon");
             self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let first = args["cursor"].is_null();
             let out = ContainersListOutput {
@@ -1140,7 +1154,6 @@ pub(crate) mod tests {
     fn paged_ctx(endless: bool) -> (Arc<Paged>, contract::ToolCtx) {
         let remote = Arc::new(Paged {
             endless,
-            admin_only: false,
             calls: std::sync::atomic::AtomicUsize::default(),
         });
         let mut ctx = tool_ctx();

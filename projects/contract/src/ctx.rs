@@ -193,6 +193,18 @@ impl ToolCtx {
         shared
     }
 
+    #[must_use]
+    pub fn for_daemon_fetch(&self) -> Self {
+        let mut daemon = self.for_shared_fetch();
+        daemon.auth = None;
+        daemon.verified_caller = None;
+        daemon.flags = CallFlags::default();
+        daemon
+            .services
+            .remove(&TypeId::of::<crate::mesh_relay::RelayingPeer>());
+        daemon
+    }
+
     pub const fn set_unbound(&mut self, unbound: bool) {
         self.flags.set(CallFlag::Unbound, unbound);
     }
@@ -348,6 +360,21 @@ mod tests {
         assert!(!shared.dry_run());
         assert_eq!(shared.peer(), None);
         assert_eq!(shared.cache_scope(), ctx.cache_scope());
+    }
+
+    #[test]
+    fn a_daemon_fetch_carries_no_caller_or_relay() {
+        let mut ctx = ToolCtx::new(cfg()).with_auth(id("ann"));
+        ctx.set_verified_caller(Some(id("bob")));
+        ctx.register_service(crate::mesh_relay::RelayingPeer("peer-a".into()));
+        let daemon = ctx.for_daemon_fetch();
+        assert!(daemon.caller().is_none());
+        assert!(daemon.relay_caller().is_none());
+        assert!(!daemon.relayed());
+        assert_eq!(
+            daemon.cache_scope(),
+            ToolCtx::new(cfg()).for_daemon_fetch().cache_scope()
+        );
     }
 
     #[test]

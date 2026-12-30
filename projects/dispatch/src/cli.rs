@@ -8,9 +8,9 @@ use clap::{ArgMatches, Command};
 use contract::ToolCtx;
 
 pub use tool_registry::cli::{
-    CliBuildFn, CliOp, CliRunFn, DRY_RUN_FLAG, DaemonClient, DaemonEndpoint, daemon_client,
-    exec_gated, exec_local_daemon, exec_remote, local_daemon_reachable, local_daemon_url,
-    local_http_port, resolve_http_port, set_daemon_client,
+    CliBuildFn, CliOp, CliRunFn, DRY_RUN_FLAG, DaemonClient, DaemonEndpoint, authorize_cached_read,
+    daemon_client, exec_gated, exec_local_daemon, exec_remote, local_daemon_reachable,
+    local_daemon_url, local_http_port, resolve_http_port, set_daemon_client,
 };
 
 use contract::RemoteExec;

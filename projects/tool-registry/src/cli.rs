@@ -97,6 +97,15 @@ pub async fn exec_remote<T: OrcaToolDef>(
     Ok(out)
 }
 
+pub fn authorize_cached_read<T: OrcaTool>(args: &T::Args, ctx: &ToolCtx) -> Result<()> {
+    let args = serde_json::to_value(args).map_err(|e| anyhow::anyhow!("serialize args: {e}"))?;
+    crate::ErasedTool::authorize(
+        &crate::ToolWrapper::<T>(std::marker::PhantomData),
+        &args,
+        ctx,
+    )
+}
+
 pub const DRY_RUN_FLAG: &str = "dry-run";
 
 #[expect(

@@ -82,6 +82,11 @@ pub fn caller_scoped_key(system: &str, ctx: &crate::ToolCtx, view: &str) -> Stri
 }
 
 #[must_use]
+pub fn system_key(system: &str, view: &str) -> String {
+    format!("{system}{KEY_SEPARATOR}{view}")
+}
+
+#[must_use]
 pub fn first_fill_budget(ctx: &crate::ToolCtx) -> Duration {
     if ctx.waits_for_first_fill() {
         crate::fanout::SYSTEM_DEADLINE
