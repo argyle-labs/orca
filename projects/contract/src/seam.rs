@@ -1,14 +1,15 @@
 use std::collections::BTreeMap;
-pub(crate) use std::sync::Arc;
+pub use std::sync::Arc;
 
-pub(crate) use anyhow::Result;
+pub use anyhow::Result;
 use anyhow::anyhow;
 use plugin_abi::BackendDef;
 
-pub use crate::backend_thunk::InvokeThunk;
-pub(crate) use crate::backend_thunk::{
-    IgnoredReply, call_backend, call_backend_blocking, default_on_error, encode_arg, named_args,
+pub use crate::backend_thunk::{
+    BackendTarget, IgnoredReply, InvokeThunk, SeamCallError, WireHooks, call_backend,
+    call_backend_blocking, default_on_error, encode_arg, named_args,
 };
+pub use anyhow;
 pub use inventory;
 
 use crate::invocation_scope::BackendCall;

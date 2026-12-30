@@ -407,12 +407,12 @@ fn scrubbed<T>(out: Result<T>, secrets: &[&str]) -> Result<T> {
 }
 
 #[cfg(feature = "in-process")]
-fn redact_put_error(out: Result<()>, _ref_path: &str, value: &str) -> Result<()> {
+fn redact_put_error(out: Result<()>, _name: &str, _ref_path: &str, value: &str) -> Result<()> {
     scrubbed(out, &[value])
 }
 
 #[cfg(feature = "in-process")]
-fn redact_restore_error(out: Result<()>, _ref_path: &str) -> Result<()> {
+fn redact_restore_error(out: Result<()>, _name: &str, _ref_path: &str) -> Result<()> {
     scrubbed(out, &[])
 }
 

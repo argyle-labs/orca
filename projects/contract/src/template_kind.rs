@@ -188,7 +188,7 @@ fn apply_layer_known(request: &ApplyRequest) -> Result<()> {
 }
 
 #[cfg(feature = "in-process")]
-fn redact_outcome<R>(out: Result<ApplyOutcome>, _request: &R) -> Result<ApplyOutcome> {
+fn redact_outcome<R>(out: Result<ApplyOutcome>, _name: &str, _request: &R) -> Result<ApplyOutcome> {
     out.map(|mut outcome| {
         scrub::redact_json_in_place(&mut outcome.detail);
         outcome
@@ -196,7 +196,11 @@ fn redact_outcome<R>(out: Result<ApplyOutcome>, _request: &R) -> Result<ApplyOut
 }
 
 #[cfg(feature = "in-process")]
-fn redact_status(out: Result<StatusOutcome>, _request: &StatusRequest) -> Result<StatusOutcome> {
+fn redact_status(
+    out: Result<StatusOutcome>,
+    _name: &str,
+    _request: &StatusRequest,
+) -> Result<StatusOutcome> {
     out.map(|mut status| {
         scrub::redact_json_in_place(&mut status.detail);
         status
@@ -608,6 +612,7 @@ mod tests {
                 executed: true,
                 detail: serde_json::json!({"key": "web", "id": "x"}),
             }),
+            "kind",
             &(),
         )
         .unwrap();

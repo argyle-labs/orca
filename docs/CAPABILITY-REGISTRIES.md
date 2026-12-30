@@ -55,9 +55,13 @@ op-name constant per method, which `dispatch_op` matches on. Method marks:
 | `or_default` | on error, log at debug and return `Default::default()` |
 | `or_else = path` | on error, return `path(error)` |
 | `guard = path` | call `path(&args...)?` before sending |
-| `after = path` | return `path(result, &args...)` |
+| `after = path` | return `path(result, name, &args...)` |
+| `map_err = path` | convert the typed `SeamCallError` with `path(error, &args...)` |
 
 An argument mark `#[orca_seam(rename = "key")]` overrides its wire key.
+On the seam itself, `before = path` and `reply = path` (always together) run
+`path(op, &mut args) -> Result<Context, String>` before sending and
+`path(&context, &mut reply)` before decoding.
 Async, `BoxFuture` and blocking methods are all supported. No arguments sends
 `{}`, one sends the value itself, and two or more send an object keyed by
 camelCase parameter name. A `()` or `Result<()>` return ignores the reply body.

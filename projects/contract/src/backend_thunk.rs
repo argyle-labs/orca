@@ -10,15 +10,97 @@ pub type InvokeThunk = Arc<
         + 'static,
 >;
 
-pub(crate) type IgnoredReply = serde::de::IgnoredAny;
+pub type IgnoredReply = serde::de::IgnoredAny;
 
-pub(crate) fn encode_arg<T: serde::Serialize + ?Sized>(
-    value: &T,
-) -> serde_json::Result<JsonRpcValue> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackendTarget {
+    pub domain: &'static str,
+    pub name: String,
+    pub op: &'static str,
+}
+
+impl std::fmt::Display for BackendTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} '{}' {}", self.domain, self.name, self.op)
+    }
+}
+
+#[derive(Debug)]
+pub enum SeamCallError {
+    Encode {
+        target: BackendTarget,
+        source: serde_json::Error,
+    },
+    Rejected {
+        target: BackendTarget,
+        reason: String,
+    },
+    Transport {
+        target: BackendTarget,
+        message: String,
+    },
+    Reply {
+        target: BackendTarget,
+        raw: JsonRpcValue,
+    },
+    Decode {
+        target: BackendTarget,
+        source: serde_json::Error,
+        raw: JsonRpcValue,
+    },
+}
+
+impl SeamCallError {
+    #[must_use]
+    pub const fn target(&self) -> &BackendTarget {
+        match self {
+            Self::Encode { target, .. }
+            | Self::Rejected { target, .. }
+            | Self::Transport { target, .. }
+            | Self::Reply { target, .. }
+            | Self::Decode { target, .. } => target,
+        }
+    }
+}
+
+impl std::fmt::Display for SeamCallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Encode { target, source } => write!(f, "{target} encode args: {source}"),
+            Self::Rejected { target, reason } => {
+                write!(f, "{} '{}' {reason}", target.domain, target.name)
+            }
+            Self::Transport { target, message } => write!(f, "{target} task panicked: {message}"),
+            Self::Reply { target, raw } => {
+                write!(f, "{target} failed: {}", crate::render_invoke_error(raw))
+            }
+            Self::Decode { target, source, .. } => {
+                write!(f, "{target} returned invalid JSON: {source}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for SeamCallError {}
+
+#[derive(Debug)]
+pub struct WireHooks<C> {
+    pub before: fn(&'static str, &mut JsonRpcValue) -> Result<C, String>,
+    pub reply: fn(&C, &mut JsonRpcValue),
+}
+
+impl WireHooks<()> {
+    pub const NONE: Self = Self {
+        before: |_, _| Ok(()),
+        reply: |(), _| {},
+    };
+}
+
+pub fn encode_arg<T: serde::Serialize + ?Sized>(value: &T) -> serde_json::Result<JsonRpcValue> {
     serde_json::to_value(value)
 }
 
-pub(crate) fn named_args<const N: usize>(
+pub fn named_args<const N: usize>(
     fields: [(&str, serde_json::Result<JsonRpcValue>); N],
 ) -> serde_json::Result<JsonRpcValue> {
     fields
@@ -28,72 +110,117 @@ pub(crate) fn named_args<const N: usize>(
         .map(JsonRpcValue::Object)
 }
 
-pub(crate) fn default_on_error<T: Default>(error: impl std::fmt::Display) -> T {
+pub fn default_on_error<T: Default>(error: impl std::fmt::Display) -> T {
     tracing::debug!("{error:#}");
     T::default()
 }
 
-fn encoded(
-    domain: &str,
-    name: &str,
-    op: &str,
-    args: serde_json::Result<JsonRpcValue>,
-) -> anyhow::Result<JsonRpcValue> {
-    args.map_err(|e| anyhow::anyhow!("{domain} '{name}' {op} encode args: {e}"))
-}
-
-fn exchange<R: serde::de::DeserializeOwned>(
-    invoke: &InvokeThunk,
-    domain: &str,
-    name: &str,
-    op: &'static str,
+struct PreparedCall<C> {
+    target: BackendTarget,
     args: JsonRpcValue,
-    call: Option<BackendCall>,
-) -> anyhow::Result<R> {
-    let out = invoke(op, args, call).map_err(|e| {
-        anyhow::anyhow!(
-            "{domain} '{name}' {op} failed: {}",
-            crate::render_invoke_error(&e)
-        )
-    })?;
-    serde_json::from_value(out)
-        .map_err(|e| anyhow::anyhow!("{domain} '{name}' {op} returned invalid JSON: {e}"))
+    context: C,
+    reply: fn(&C, &mut JsonRpcValue),
 }
 
-pub(crate) fn call_backend<R: serde::de::DeserializeOwned + Send + 'static>(
+fn prepare<C>(
+    target: BackendTarget,
+    args: serde_json::Result<JsonRpcValue>,
+    hooks: WireHooks<C>,
+) -> Result<PreparedCall<C>, SeamCallError> {
+    let mut args = match args {
+        Ok(args) => args,
+        Err(source) => return Err(SeamCallError::Encode { target, source }),
+    };
+    match (hooks.before)(target.op, &mut args) {
+        Ok(context) => Ok(PreparedCall {
+            target,
+            args,
+            context,
+            reply: hooks.reply,
+        }),
+        Err(reason) => Err(SeamCallError::Rejected { target, reason }),
+    }
+}
+
+fn exchange<R: serde::de::DeserializeOwned, C>(
+    invoke: &InvokeThunk,
+    prepared: PreparedCall<C>,
+    call: Option<BackendCall>,
+) -> Result<R, SeamCallError> {
+    let PreparedCall {
+        target,
+        args,
+        context,
+        reply,
+    } = prepared;
+    let mut out = match invoke(target.op, args, call) {
+        Ok(out) => out,
+        Err(raw) => return Err(SeamCallError::Reply { target, raw }),
+    };
+    reply(&context, &mut out);
+    match R::deserialize(&out) {
+        Ok(value) => Ok(value),
+        Err(source) => Err(SeamCallError::Decode {
+            target,
+            source,
+            raw: out,
+        }),
+    }
+}
+
+pub fn call_backend<R, C, E>(
     invoke: &InvokeThunk,
     domain: &'static str,
     name: &str,
     op: &'static str,
     args: serde_json::Result<JsonRpcValue>,
-) -> crate::BoxFuture<'static, anyhow::Result<R>> {
+    hooks: WireHooks<C>,
+) -> crate::BoxFuture<'static, Result<R, E>>
+where
+    R: serde::de::DeserializeOwned + Send + 'static,
+    C: Send + 'static,
+    E: From<SeamCallError> + 'static,
+{
     let invoke = Arc::clone(invoke);
-    let name = name.to_owned();
-    let args = encoded(domain, &name, op, args);
+    let target = BackendTarget {
+        domain,
+        name: name.to_owned(),
+        op,
+    };
+    let prepared = prepare(target.clone(), args, hooks);
     Box::pin(async move {
-        let args = args?;
-        let call = crate::invocation_scope::capture(domain, &name);
-        let target = name.clone();
-        tokio::task::spawn_blocking(move || exchange(&invoke, domain, &target, op, args, call))
-            .await
-            .map_err(|e| anyhow::anyhow!("{domain} '{name}' {op} task panicked: {e}"))?
+        let prepared = prepared?;
+        let call = crate::invocation_scope::capture(domain, &target.name);
+        let reply = tokio::task::spawn_blocking(move || exchange(&invoke, prepared, call)).await;
+        match reply {
+            Ok(reply) => reply.map_err(E::from),
+            Err(e) => Err(SeamCallError::Transport {
+                target,
+                message: e.to_string(),
+            }
+            .into()),
+        }
     })
 }
 
-pub(crate) fn call_backend_blocking<R: serde::de::DeserializeOwned>(
+pub fn call_backend_blocking<R, C, E>(
     invoke: &InvokeThunk,
     domain: &'static str,
     name: &str,
     op: &'static str,
     args: serde_json::Result<JsonRpcValue>,
-) -> anyhow::Result<R> {
-    let args = encoded(domain, name, op, args)?;
-    exchange(
-        invoke,
+    hooks: WireHooks<C>,
+) -> Result<R, E>
+where
+    R: serde::de::DeserializeOwned,
+    E: From<SeamCallError>,
+{
+    let target = BackendTarget {
         domain,
-        name,
+        name: name.to_owned(),
         op,
-        args,
-        crate::invocation_scope::capture(domain, name),
-    )
+    };
+    let prepared = prepare(target, args, hooks)?;
+    let call = crate::invocation_scope::capture(domain, name);
+    exchange(invoke, prepared, call).map_err(E::from)
 }

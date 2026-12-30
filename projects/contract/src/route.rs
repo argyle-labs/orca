@@ -238,8 +238,14 @@ impl RealizerProxy {
         op: &'static str,
         args: serde_json::Result<JsonRpcValue>,
     ) -> BoxFuture<'static, Result<(), RouteError>> {
-        let reply =
-            crate::backend_thunk::call_backend::<()>(&self.invoke, DOMAIN, &self.name, op, args);
+        let reply = crate::seam::call_backend::<(), _, crate::seam::SeamCallError>(
+            &self.invoke,
+            DOMAIN,
+            &self.name,
+            op,
+            args,
+            crate::seam::WireHooks::NONE,
+        );
         Box::pin(async move {
             reply
                 .await

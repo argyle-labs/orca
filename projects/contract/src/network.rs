@@ -263,7 +263,14 @@ impl<I: ProviderWire, W: ProviderWire> SeamProxy<I, W> {
         op: &'static str,
         args: serde_json::Result<JsonRpcValue>,
     ) -> BoxFuture<'static, Result<R>> {
-        crate::backend_thunk::call_backend(&self.invoke, self.domain, &self.name, op, args)
+        crate::seam::call_backend(
+            &self.invoke,
+            self.domain,
+            &self.name,
+            op,
+            args,
+            crate::seam::WireHooks::NONE,
+        )
     }
 }
 

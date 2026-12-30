@@ -14,6 +14,23 @@ struct SeamAttr {
     deregister: Expr,
     scope: Option<Expr>,
     software: bool,
+    before: Option<Expr>,
+    reply: Option<Expr>,
+}
+
+impl SeamAttr {
+    fn hooks(&self) -> syn::Result<TokenStream2> {
+        match (&self.before, &self.reply) {
+            (Some(before), Some(reply)) => {
+                Ok(quote!(crate::seam::WireHooks { before: #before, reply: #reply }))
+            }
+            (None, None) => Ok(quote!(crate::seam::WireHooks::NONE)),
+            (Some(hook), None) | (None, Some(hook)) => Err(syn::Error::new_spanned(
+                hook,
+                "#[orca_seam] takes before and reply together",
+            )),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -26,6 +43,7 @@ struct MethodMarks {
     or_else: Option<Expr>,
     guard: Option<Expr>,
     after: Option<Expr>,
+    map_err: Option<Expr>,
 }
 
 impl MethodMarks {
@@ -37,6 +55,7 @@ impl MethodMarks {
             || self.or_else.is_some()
             || self.guard.is_some()
             || self.after.is_some()
+            || self.map_err.is_some()
     }
 }
 
@@ -72,6 +91,7 @@ fn expand_seam(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStrea
         ));
     }
     let ops = format_ident!("{}Op", seam.ident);
+    let hooks = attr.hooks()?;
     let methods = seam
         .items
         .iter_mut()
@@ -85,7 +105,7 @@ fn expand_seam(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStrea
         .map(|f| {
             let mode = take_mode(f)?;
             let keys = take_arg_keys(f)?;
-            proxy_method(&attr.domain, &ops, f, mode, &keys)
+            proxy_method(&attr.domain, &ops, &hooks, f, mode, &keys)
         })
         .collect::<syn::Result<Vec<_>>>()?;
     let (bodies, op_consts): (Vec<TokenStream2>, Vec<TokenStream2>) = methods
@@ -112,6 +132,7 @@ fn expand_seam(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStrea
         deregister,
         scope,
         software,
+        ..
     } = &attr;
     let (software_param, software_arg, domain_entry) = if *software {
         (
@@ -179,6 +200,7 @@ fn expand_seam(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStrea
 fn parse_seam_attr(attr: TokenStream2) -> syn::Result<SeamAttr> {
     let metas = Punctuated::<Meta, Comma>::parse_terminated.parse2(attr)?;
     let (mut domain, mut register, mut deregister, mut scope) = (None, None, None, None);
+    let (mut before, mut reply) = (None, None);
     let mut software = false;
     for meta in metas {
         match meta {
@@ -187,10 +209,12 @@ fn parse_seam_attr(attr: TokenStream2) -> syn::Result<SeamAttr> {
             Meta::NameValue(nv) if nv.path.is_ident("register") => register = Some(nv.value),
             Meta::NameValue(nv) if nv.path.is_ident("deregister") => deregister = Some(nv.value),
             Meta::NameValue(nv) if nv.path.is_ident("scope") => scope = Some(nv.value),
+            Meta::NameValue(nv) if nv.path.is_ident("before") => before = Some(nv.value),
+            Meta::NameValue(nv) if nv.path.is_ident("reply") => reply = Some(nv.value),
             other @ (Meta::Path(_) | Meta::List(_) | Meta::NameValue(_)) => {
                 return Err(syn::Error::new_spanned(
                     other,
-                    "#[orca_seam] takes domain, register, deregister, scope and software",
+                    "#[orca_seam] takes domain, register, deregister, scope, software, before and reply",
                 ));
             }
         }
@@ -209,6 +233,8 @@ fn parse_seam_attr(attr: TokenStream2) -> syn::Result<SeamAttr> {
         deregister: required(deregister, "deregister")?,
         scope,
         software,
+        before,
+        reply,
     })
 }
 
@@ -264,10 +290,13 @@ fn take_mode(f: &mut TraitItemFn) -> syn::Result<MethodMode> {
             Meta::NameValue(nv) if nv.path.is_ident("after") => {
                 set_once(&mut marks.after, nv.value.clone(), &meta)?;
             }
+            Meta::NameValue(nv) if nv.path.is_ident("map_err") => {
+                set_once(&mut marks.map_err, nv.value.clone(), &meta)?;
+            }
             Meta::Path(_) | Meta::List(_) | Meta::NameValue(_) => {
                 return Err(syn::Error::new_spanned(
                     &meta,
-                    "a seam method takes name, proxy, op, named, or_default, or_else, guard or after",
+                    "a seam method takes name, proxy, op, named, or_default, or_else, guard, after or map_err",
                 ));
             }
         }
@@ -276,6 +305,12 @@ fn take_mode(f: &mut TraitItemFn) -> syn::Result<MethodMode> {
         return Err(syn::Error::new_spanned(
             &f.sig,
             "#[orca_seam(name)] cannot be combined with a proxy mark",
+        ));
+    }
+    if marks.guard.is_some() && marks.map_err.is_some() {
+        return Err(syn::Error::new_spanned(
+            &f.sig,
+            "a seam method takes guard or map_err, not both",
         ));
     }
     if marks.or_default && marks.or_else.is_some() {
@@ -455,6 +490,7 @@ fn unit_reply(value: Option<&Type>) -> UnitReply {
 fn proxy_method(
     domain: &Expr,
     ops: &Ident,
+    hooks: &TokenStream2,
     f: &TraitItemFn,
     mode: MethodMode,
     keys: &[LitStr],
@@ -489,22 +525,40 @@ fn proxy_method(
     };
     let (shape, value) = reply_shape(&sig);
     let unit = unit_reply(value.as_ref());
-    let turbofish = match unit {
-        UnitReply::No => quote!(),
-        UnitReply::Bare | UnitReply::Fallible => quote!(::<crate::seam::IgnoredReply>),
+    let decoded = match unit {
+        UnitReply::No => quote!(_),
+        UnitReply::Bare | UnitReply::Fallible => quote!(crate::seam::IgnoredReply),
+    };
+    let error = if marks.map_err.is_some() {
+        quote!(crate::seam::SeamCallError)
+    } else {
+        quote!(crate::seam::anyhow::Error)
     };
     let caller = match shape {
         Shape::Blocking => quote!(crate::seam::call_backend_blocking),
         Shape::Async | Shape::Boxed => quote!(crate::seam::call_backend),
     };
-    let call =
-        quote!(#caller #turbofish(&self.invoke, #domain, &self.name, #ops::#op_name, #encoded));
+    let call = quote!(#caller::<#decoded, _, #error>(
+        &self.invoke,
+        #domain,
+        &self.name,
+        #ops::#op_name,
+        #encoded,
+        #hooks,
+    ));
     let mut tail = quote!(out);
+    if let Some(map_err) = &marks.map_err {
+        tail = if idents.is_empty() {
+            quote!(#tail.map_err(#map_err))
+        } else {
+            quote!(#tail.map_err(|e| #map_err(e, #(&#idents),*)))
+        };
+    }
     if !matches!(unit, UnitReply::No) {
         tail = quote!(#tail.map(|_: crate::seam::IgnoredReply| ()));
     }
     if let Some(after) = &marks.after {
-        tail = quote!(#after(#tail, #(&#idents),*));
+        tail = quote!(#after(#tail, &self.name, #(&#idents),*));
     }
     let fallback = if let Some(or_else) = &marks.or_else {
         Some(quote!(#or_else))
@@ -513,7 +567,10 @@ fn proxy_method(
     } else {
         None
     };
-    let plain = matches!(unit, UnitReply::No) && marks.after.is_none() && fallback.is_none();
+    let plain = matches!(unit, UnitReply::No)
+        && marks.after.is_none()
+        && marks.map_err.is_none()
+        && fallback.is_none();
     if let Some(fallback) = &fallback {
         tail = quote!(#tail.unwrap_or_else(#fallback));
     }

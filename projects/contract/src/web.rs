@@ -371,12 +371,13 @@ impl WebProvider for WebProxy {
     }
 
     fn render(&self, req: WebRequest) -> BoxFuture<'_, Result<WebResponse>> {
-        crate::backend_thunk::call_backend(
+        crate::seam::call_backend(
             &self.invoke,
             "web",
             &self.name,
             RENDER_OP,
             serde_json::to_value(&req),
+            crate::seam::WireHooks::NONE,
         )
     }
 }
