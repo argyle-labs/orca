@@ -4101,7 +4101,11 @@ mod loader_tests {
     #[cfg(unix)]
     async fn spawn_plugin_loads_serves_and_unloads_inner() {
         let _g = FAKE_PLUGIN_LOCK.lock().await;
-        drop(unload_plugin("loaderfakeplugin"));
+        let cleared = unload_plugin("loaderfakeplugin");
+        assert!(
+            !is_loaded("loaderfakeplugin"),
+            "{cleared} unloaded, loaderfakeplugin still loaded"
+        );
         let exe = std::env::current_exe().expect("test binary path");
         assert_probe_and_id_refusal(&exe);
         let report =
@@ -4134,7 +4138,11 @@ mod loader_tests {
     #[cfg(unix)]
     fn failed_reload_restores_the_previous_plugin_inner() {
         let _g = FAKE_PLUGIN_LOCK.blocking_lock();
-        drop(unload_plugin("loaderfakeplugin"));
+        let cleared = unload_plugin("loaderfakeplugin");
+        assert!(
+            !is_loaded("loaderfakeplugin"),
+            "{cleared} unloaded, loaderfakeplugin still loaded"
+        );
         let exe = std::env::current_exe().expect("test binary path");
         spawn_plugin(&exe, "loaderfakeplugin", &OrcaEnv::default()).expect("first load");
 
@@ -4181,8 +4189,12 @@ mod loader_tests {
             "previous tool routes restored"
         );
 
-        drop(unload_plugin("reloadcollider"));
-        drop(unload_plugin("loaderfakeplugin"));
+        let cleared = unload_plugin("reloadcollider");
+        assert!(
+            !is_loaded("reloadcollider"),
+            "{cleared} unloaded, reloadcollider still loaded"
+        );
+        assert!(unload_plugin("loaderfakeplugin") >= 1);
         assert!(!fake_agents_registered());
     }
 
@@ -4202,7 +4214,11 @@ mod loader_tests {
     #[cfg(unix)]
     fn catalog_caches_follow_plugin_load_and_unload_inner() {
         let _g = FAKE_PLUGIN_LOCK.blocking_lock();
-        drop(unload_plugin("loaderfakeplugin"));
+        let cleared = unload_plugin("loaderfakeplugin");
+        assert!(
+            !is_loaded("loaderfakeplugin"),
+            "{cleared} unloaded, loaderfakeplugin still loaded"
+        );
         dispatch::set_dynamic_dispatch(Box::new(invoke_plugin), Box::new(loaded_tool_defs));
         assert!(!dispatch::dynamic_owns("loaderfakeplugin.ping"));
         assert_eq!(
@@ -4223,7 +4239,7 @@ mod loader_tests {
             "admin"
         );
 
-        drop(unload_plugin("loaderfakeplugin"));
+        assert!(unload_plugin("loaderfakeplugin") >= 1);
         assert!(!dispatch::dynamic_owns("loaderfakeplugin.ping"));
         assert!(
             dispatch::dynamic_tool_defs()
@@ -4252,7 +4268,11 @@ mod loader_tests {
     #[cfg(unix)]
     fn unload_if_backed_by_spares_a_replacement_inner() {
         let _g = FAKE_PLUGIN_LOCK.blocking_lock();
-        drop(unload_plugin("loaderfakeplugin"));
+        let cleared = unload_plugin("loaderfakeplugin");
+        assert!(
+            !is_loaded("loaderfakeplugin"),
+            "{cleared} unloaded, loaderfakeplugin still loaded"
+        );
         let exe = std::env::current_exe().expect("test binary path");
         spawn_plugin(&exe, "loaderfakeplugin", &OrcaEnv::default()).expect("load");
         let Some((Backing::Process(proc), _)) = backing_for("loaderfakeplugin.ping") else {
