@@ -469,12 +469,12 @@ fn carries_schemars(item: &DeriveInput) -> bool {
         }
 }
 
-struct DependencyPath {
-    path: TokenStream2,
+pub(crate) struct DependencyPath {
+    pub(crate) path: TokenStream2,
     crate_attr: Option<String>,
 }
 
-fn dependency_path(attr: &PluginStructAttr, dependency: &str) -> DependencyPath {
+pub(crate) fn dependency_path(attr: &PluginStructAttr, dependency: &str) -> DependencyPath {
     let ident = Ident::new(dependency, proc_macro2::Span::call_site());
     let anchor: syn::Path = match &attr.crate_path {
         Some(explicit) => explicit.clone(),

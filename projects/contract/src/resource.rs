@@ -45,12 +45,12 @@ impl Method {
     }
 
     #[must_use]
-    pub const fn http(self) -> &'static str {
+    pub const fn http(self) -> HttpMethod {
         match self {
-            Self::List | Self::Get => "get",
-            Self::Create => "post",
-            Self::Patch | Self::BulkPatch => "patch",
-            Self::Delete => "delete",
+            Self::List | Self::Get => HttpMethod::Get,
+            Self::Create => HttpMethod::Post,
+            Self::Patch | Self::BulkPatch => HttpMethod::Patch,
+            Self::Delete => HttpMethod::Delete,
         }
     }
 
@@ -60,6 +60,26 @@ impl Method {
             self,
             Self::Create | Self::Patch | Self::BulkPatch | Self::Delete
         )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HttpMethod {
+    Get,
+    Post,
+    Patch,
+    Delete,
+}
+
+impl HttpMethod {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Get => "get",
+            Self::Post => "post",
+            Self::Patch => "patch",
+            Self::Delete => "delete",
+        }
     }
 }
 
@@ -153,6 +173,8 @@ pub trait Sortable<T>: Copy {
     fn compare(self, a: &T, b: &T) -> Ordering;
 
     fn by_id(a: &T, b: &T) -> Ordering;
+
+    fn id_of(item: &T) -> String;
 }
 
 pub trait FilterField<V> {
@@ -205,6 +227,7 @@ pub trait ResourceStore<T>: Send + Sync + 'static {
     fn all(ctx: &ToolCtx) -> BoxFuture<'_, Result<Listed<T>>>;
 }
 
+#[derive(Debug, Clone, Copy, Default)]
 pub struct NoStore;
 
 impl<T> ResourceStore<T> for NoStore {
@@ -227,6 +250,7 @@ pub trait Resource: ResourceDecl {
 
     fn list(query: Query<Self>, ctx: &ToolCtx) -> BoxFuture<'_, Result<Page<Self::Item>>> {
         Box::pin(async move {
+            Self::require(Method::List)?;
             let (items, findings) = <Self::Store as ResourceStore<Self::Item>>::all(ctx).await?;
             Ok(crate::paging::paged::<Self>(items, &query).with_findings(findings))
         })
@@ -256,8 +280,16 @@ pub trait Resource: ResourceDecl {
         Ok(())
     }
 
-    fn select(_filter: Self::Filter, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Vec<String>>> {
-        Box::pin(async { Err(missing::<Self>(Method::BulkPatch)) })
+    fn select(filter: Self::Filter, ctx: &ToolCtx) -> BoxFuture<'_, Result<Vec<String>>> {
+        Box::pin(async move {
+            Self::require(Method::BulkPatch)?;
+            let (items, _) = <Self::Store as ResourceStore<Self::Item>>::all(ctx).await?;
+            Ok(items
+                .iter()
+                .filter(|item| filter.matches(item))
+                .map(<Self::SortKey as Sortable<Self::Item>>::id_of)
+                .collect())
+        })
     }
 
     #[must_use]

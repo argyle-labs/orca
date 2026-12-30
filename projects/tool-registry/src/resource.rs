@@ -981,7 +981,7 @@ pub fn openapi() -> OpenApiDocument {
         paths
             .entry(route.path.to_owned())
             .or_default()
-            .insert(route.method.http().to_owned(), op);
+            .insert(route.method.http().as_str().to_owned(), op);
     }
     let mut schemas: BTreeMap<String, Schema> = generator
         .take_definitions(true)

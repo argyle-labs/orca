@@ -1,12 +1,12 @@
 use anyhow::Result;
-use contract::ToolCtx;
 use contract::api::{Health, HealthState, Mutation, parse_json};
 use contract::network::{
     PeerKind, ProviderSeam, RULES, ResolvedTrafficRule, TrafficRule, TrafficRuleKind,
     TrafficRulePeer,
 };
 use contract::provider_registry::ProviderRegistry;
-use contract::resource::{Filterable, Listed, Resource, ResourceStore};
+use contract::resource::{Listed, Resource, ResourceStore};
+use contract::{OrcaError, ToolCtx};
 use utils::BoxFuture;
 use utils::id::Id;
 use utils::route::RouteKind;
@@ -138,16 +138,6 @@ impl Resource for RuleItem {
     fn delete(key: RuleKey, ctx: &ToolCtx) -> BoxFuture<'_, Result<Mutation<Self>>> {
         Box::pin(async move { provided::delete::<Self>(&key.id, json(&key), ctx).await })
     }
-
-    fn select(filter: RuleFilter, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Vec<String>>> {
-        Box::pin(async move {
-            Ok(provided::items::<Self>()?
-                .into_iter()
-                .filter(|r| filter.matches(r))
-                .map(|r| r.id.into_string())
-                .collect())
-        })
-    }
 }
 
 impl ResourceStore<Self> for RuleItem {
@@ -180,13 +170,13 @@ impl Provided for RuleItem {
 
     fn validate(spec: &TrafficRule) -> Result<()> {
         if !is_name(&spec.name) {
-            return Err(contract::OrcaError::invalid_field(
+            return Err(OrcaError::invalid_field(
                 "name",
                 format!("`{}` is not a rule name", spec.name),
             ));
         }
         if spec.kind == TrafficRuleKind::Unknown {
-            return Err(contract::OrcaError::invalid_field(
+            return Err(OrcaError::invalid_field(
                 "kind",
                 "give a kind: allow, deny, nat-in or nat-out",
             ));
@@ -194,7 +184,7 @@ impl Provided for RuleItem {
         validate_peer("from", &spec.from)?;
         validate_peer("to", &spec.to)?;
         if spec.ports.contains(&0) {
-            return Err(contract::OrcaError::invalid_field(
+            return Err(OrcaError::invalid_field(
                 "ports",
                 "ports run from 1 to 65535",
             ));
@@ -329,17 +319,17 @@ fn renamed_peer(peer: TrafficRulePeer) -> TrafficRulePeer {
 
 fn validate_peer(field: &str, peer: &TrafficRulePeer) -> Result<()> {
     match (peer.kind, peer.name.as_deref()) {
-        (PeerKind::Unknown, _) => Err(contract::OrcaError::invalid_field(
+        (PeerKind::Unknown, _) => Err(OrcaError::invalid_field(
             field,
             "give a peer kind: workload, network or internet",
         )),
-        (PeerKind::Internet, Some(_)) => Err(contract::OrcaError::invalid_field(
+        (PeerKind::Internet, Some(_)) => Err(OrcaError::invalid_field(
             field,
             "the internet takes no name",
         )),
         (PeerKind::Internet, None) => Ok(()),
         (_, Some(name)) if !name.trim().is_empty() => Ok(()),
-        (_, _) => Err(contract::OrcaError::invalid_field(
+        (_, _) => Err(OrcaError::invalid_field(
             field,
             "name the workload or network",
         )),
@@ -363,10 +353,7 @@ fn addresses(field: &str, peer: &TrafficRulePeer) -> Result<Vec<String>> {
         PeerKind::Unknown => None,
     };
     resolved.map(|address| vec![address]).ok_or_else(|| {
-        contract::OrcaError::invalid_field(
-            field,
-            format!("orca cannot resolve `{name}` to an address"),
-        )
+        OrcaError::invalid_field(field, format!("orca cannot resolve `{name}` to an address"))
     })
 }
 

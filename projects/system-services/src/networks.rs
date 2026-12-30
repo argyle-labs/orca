@@ -1,9 +1,9 @@
 use anyhow::Result;
-use contract::ToolCtx;
 use contract::api::{Health, HealthState, Mutation, parse_json};
 use contract::network::{NETWORKS, NetworkSegment, PeerKind, ProviderSeam, WifiBroadcast};
 use contract::provider_registry::ProviderRegistry;
-use contract::resource::{Filterable, Listed, Resource, ResourceStore};
+use contract::resource::{Listed, Resource, ResourceStore};
+use contract::{OrcaError, ToolCtx};
 use utils::BoxFuture;
 use utils::id::Id;
 
@@ -146,7 +146,7 @@ impl Resource for NetworkItem {
             let using = rules::referencing(PeerKind::Network, &key.id, &name)?;
             if !using.is_empty() {
                 let names: Vec<&str> = using.iter().map(|r| r.rule.name.as_str()).collect();
-                return Err(contract::OrcaError::invalid_field(
+                return Err(OrcaError::invalid_field(
                     "id",
                     format!(
                         "network `{name}` is used by rule(s) {}; delete or change them first",
@@ -155,16 +155,6 @@ impl Resource for NetworkItem {
                 ));
             }
             provided::delete::<Self>(&key.id, json(&key), ctx).await
-        })
-    }
-
-    fn select(filter: NetworkFilter, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Vec<String>>> {
-        Box::pin(async move {
-            Ok(provided::items::<Self>()?
-                .into_iter()
-                .filter(|n| filter.matches(n))
-                .map(|n| n.id.into_string())
-                .collect())
         })
     }
 }
@@ -203,19 +193,19 @@ impl Provided for NetworkItem {
 
     fn validate(spec: &NetworkSegment) -> Result<()> {
         if !is_name(&spec.name) {
-            return Err(contract::OrcaError::invalid_field(
+            return Err(OrcaError::invalid_field(
                 "name",
                 format!("`{}` is not a network name", spec.name),
             ));
         }
         if spec.vlan.is_some_and(|tag| !(1..=4094).contains(&tag)) {
-            return Err(contract::OrcaError::invalid_field(
+            return Err(OrcaError::invalid_field(
                 "vlan",
                 "give a VLAN tag from 1 to 4094",
             ));
         }
         if let Some(subnet) = spec.subnet.as_deref().filter(|s| !is_cidr(s)) {
-            return Err(contract::OrcaError::invalid_field(
+            return Err(OrcaError::invalid_field(
                 "subnet",
                 format!("`{subnet}` is not a subnet in CIDR form"),
             ));
@@ -225,7 +215,7 @@ impl Provided for NetworkItem {
             .as_ref()
             .is_some_and(|w| !(1..=32).contains(&w.ssid.trim().len()))
         {
-            return Err(contract::OrcaError::invalid_field(
+            return Err(OrcaError::invalid_field(
                 "wifi",
                 "give an SSID of 1 to 32 bytes",
             ));

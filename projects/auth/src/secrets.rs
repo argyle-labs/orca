@@ -1,11 +1,11 @@
 use anyhow::{anyhow, bail};
-use contract::ToolCtx;
 use contract::api::{Mutation, parse_json};
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::resource::{
-    Filterable, Listed, Resource, ResourceDecl, ResourceStore, StdinField, SubResource,
-    SubResourceAudit, SubResourceDecl,
+    Listed, Resource, ResourceDecl, ResourceStore, StdinField, SubResource, SubResourceAudit,
+    SubResourceDecl,
 };
+use contract::{OrcaError, ToolCtx};
 use tool_registry::resource::SubResourceAuditStore;
 use utils::BoxFuture;
 use utils::id::Id;
@@ -365,7 +365,7 @@ fn ensure_ref_in_orca_vault(backend: &str, ref_path: &str) -> anyhow::Result<()>
         .strip_prefix(ORCA_VAULT_REF_PREFIX)
         .is_some_and(|item_and_field| !item_and_field.is_empty());
     if backend == ONEPASSWORD_BACKEND && !in_orca_vault {
-        return Err(contract::OrcaError::invalid(format!(
+        return Err(OrcaError::invalid(format!(
             "1Password refs must live in the `orca` vault ({ORCA_VAULT_REF_PREFIX}<item>/<field>); got '{ref_path}'"
         ))
         .into());
@@ -393,7 +393,7 @@ pub(crate) async fn register(registration: SecretRegistration<'_>) -> anyhow::Re
         ""
     } else {
         let path = path.filter(|p| !p.is_empty()).ok_or_else(|| {
-            contract::OrcaError::invalid_field(
+            OrcaError::invalid_field(
                 "path",
                 format!(
                     "`path` is required for source `{source}`, e.g. `op://orca/<item>/<field>`"
@@ -415,17 +415,17 @@ pub(crate) async fn register(registration: SecretRegistration<'_>) -> anyhow::Re
 }
 
 fn not_found(key: &str) -> anyhow::Error {
-    contract::OrcaError::not_found(format!("no secret '{key}'")).into()
+    OrcaError::not_found(format!("no secret '{key}'")).into()
 }
 
 fn holder_of(grant: &SecretAccessGrant) -> anyhow::Result<&str> {
     match (&grant.principal, grant.access) {
         (GrantPrincipal::Workload { name }, GrantAccess::Read) => Ok(name.as_str()),
-        (GrantPrincipal::User { .. }, _) => Err(contract::OrcaError::invalid_field(
+        (GrantPrincipal::User { .. }, _) => Err(OrcaError::invalid_field(
             "grants",
             "a grant to a user has no backing yet; grant a workload",
         )),
-        _ => Err(contract::OrcaError::invalid_field(
+        _ => Err(OrcaError::invalid_field(
             "grants",
             "a grant needs a known principal and `read` access",
         )),
@@ -601,7 +601,7 @@ async fn apply(
         .unwrap_or_else(inline_source);
     let becomes_inline = source == INLINE && current.as_ref().is_none_or(|c| c.source != INLINE);
     if becomes_inline && changes.value.is_none() {
-        return Err(contract::OrcaError::invalid_field(
+        return Err(OrcaError::invalid_field(
             "value",
             "`value` is required for an `inline` secret",
         ));
@@ -666,7 +666,7 @@ impl Resource for OrcaSecret {
 
     fn check_bulk_changes(changes: &SecretChanges) -> anyhow::Result<()> {
         if changes.value.is_some() {
-            return Err(contract::OrcaError::invalid_field(
+            return Err(OrcaError::invalid_field(
                 "value",
                 "a value is set by a PATCH of one secret, never a bulk patch",
             ));
@@ -681,9 +681,9 @@ impl Resource for OrcaSecret {
     fn create(draft: SecretDraft, ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
         Box::pin(async move {
             secrets::ensure_valid_name(&draft.name)
-                .map_err(|e| contract::OrcaError::invalid_field("name", e.to_string()))?;
+                .map_err(|e| OrcaError::invalid_field("name", e.to_string()))?;
             if load_named(&draft.name).is_ok() {
-                return Err(contract::OrcaError::conflict(format!(
+                return Err(OrcaError::conflict(format!(
                     "a secret named '{}' already exists; patch it instead",
                     draft.name
                 ))
@@ -754,16 +754,6 @@ impl Resource for OrcaSecret {
             let _guard = lock_secret(&name).await?;
             db::pool::Db::process().tx(|conn| secrets::delete(conn, &name))?;
             Ok(Mutation::Applied { value: current })
-        })
-    }
-
-    fn select(filter: SecretFilter, _ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Vec<String>>> {
-        Box::pin(async move {
-            Ok(load_all()?
-                .into_iter()
-                .filter(|s| filter.matches(s))
-                .map(|s| s.id.into_string())
-                .collect())
         })
     }
 }

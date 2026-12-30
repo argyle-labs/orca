@@ -135,7 +135,18 @@ impl ListQuery {
 
 #[must_use]
 pub fn paged<R: Resource>(mut items: Vec<R::Item>, query: &Query<R>) -> Page<R::Item> {
-    items.retain(|item| query.filter.matches(item));
+    let search = ListQuery {
+        search: query.q.clone(),
+        page: query.page_params(),
+    };
+    let searching = search
+        .search
+        .as_deref()
+        .is_some_and(|q| !q.trim().is_empty());
+    items.retain(|item| {
+        query.filter.matches(item)
+            && (!searching || search.matches(<R::Filter as Filterable<R::Item>>::searched(item)))
+    });
     let (key, dir) = query.sort.as_ref().map_or(
         (<R::SortKey as Sortable<R::Item>>::DEFAULT, SortDir::Asc),
         |sort| (Some(sort.key), sort.dir),
@@ -146,15 +157,7 @@ pub fn paged<R: Resource>(mut items: Vec<R::Item>, query: &Query<R>) -> Page<R::
             |key| key.compare(a, b),
         ))
     });
-    let search = ListQuery {
-        search: query.q.clone(),
-        page: query.page_params(),
-    };
-    let wanted = items
-        .into_iter()
-        .filter(|item| search.matches(<R::Filter as Filterable<R::Item>>::searched(item)))
-        .collect();
-    Page::from_slice(wanted, &search.page)
+    Page::from_slice(items, &search.page)
 }
 
 #[must_use]

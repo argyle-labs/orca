@@ -5,7 +5,9 @@ use syn::{
     Path, PathArguments, Token, Type, Visibility, parse_quote, punctuated::Punctuated,
 };
 
-use crate::plugin_struct::{OrcaStructFlag, PluginStructAttr, expand, is_orca_field_attr};
+use crate::plugin_struct::{
+    OrcaStructFlag, PluginStructAttr, dependency_path, expand, is_orca_field_attr,
+};
 
 #[derive(Debug, Clone)]
 pub struct ListType {
@@ -68,6 +70,7 @@ struct Specs {
     filters: Vec<FilterSpec>,
     sorts: Vec<SortSpec>,
     searches: Vec<SearchSpec>,
+    identified: bool,
 }
 
 fn pascal(ident: &Ident) -> Ident {
@@ -139,6 +142,7 @@ fn filter_spec(field: &Ident, field_ty: &Type, list: Option<&MetaList>) -> syn::
     };
     let mut typed = false;
     let mut rooted = false;
+    let mut named = false;
     for meta in list.map(nested).transpose()?.unwrap_or_default() {
         let Meta::NameValue(nv) = &meta else {
             return Err(syn::Error::new_spanned(meta, "expected `key = value`"));
@@ -147,10 +151,15 @@ fn filter_spec(field: &Ident, field_ty: &Type, list: Option<&MetaList>) -> syn::
             Some("on") => {
                 let (suffix, last) = sub_path(&nv.value)?;
                 spec.on = quote! { .#field #suffix };
-                spec.name = last;
+                if !named {
+                    spec.name = last;
+                }
                 rooted = true;
             }
-            Some("name") => spec.name = syn::parse2(nv.value.to_token_stream())?,
+            Some("name") => {
+                spec.name = syn::parse2(nv.value.to_token_stream())?;
+                named = true;
+            }
             Some("ty") => {
                 spec.ty = parse_type(&nv.value)?;
                 typed = true;
@@ -181,12 +190,14 @@ fn sort_spec(field: &Ident, list: Option<&MetaList>) -> syn::Result<SortSpec> {
         default: false,
         ci: false,
     };
+    let mut named = false;
     for meta in list.map(nested).transpose()?.unwrap_or_default() {
         match &meta {
             Meta::Path(p) if p.is_ident("default") => spec.default = true,
             Meta::Path(p) if p.is_ident("ci") => spec.ci = true,
             Meta::NameValue(nv) if nv.path.is_ident("name") => {
                 spec.name = syn::parse2(nv.value.to_token_stream())?;
+                named = true;
             }
             Meta::NameValue(nv) if nv.path.is_ident("on") => {
                 let paths: Vec<&Expr> = match &nv.value {
@@ -196,7 +207,7 @@ fn sort_spec(field: &Ident, list: Option<&MetaList>) -> syn::Result<SortSpec> {
                 spec.on = Vec::new();
                 for (index, path) in paths.into_iter().enumerate() {
                     let (suffix, last) = sub_path(path)?;
-                    if index == 0 {
+                    if index == 0 && !named {
                         spec.name = pascal(&last);
                     }
                     spec.on.push(quote! { .#field #suffix });
@@ -249,11 +260,20 @@ fn take_field(
         }
         let mut rest: Vec<Meta> = Vec::new();
         for meta in attr.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)? {
+            let listing = ["filter", "sort", "search"]
+                .iter()
+                .any(|key| meta.path().is_ident(key));
             let list = match &meta {
                 Meta::List(list) => Some(list),
+                Meta::NameValue(nv) if listing => {
+                    return Err(syn::Error::new_spanned(
+                        nv,
+                        "write `filter`, `sort` and `search` bare or as `key(...)`, never `key = value`",
+                    ));
+                }
                 Meta::Path(_) | Meta::NameValue(_) => None,
             };
-            if meta.path().is_ident("filter") && !matches!(meta, Meta::NameValue(_)) {
+            if meta.path().is_ident("filter") {
                 specs.filters.push(filter_spec(field, ty, list)?);
             } else if meta.path().is_ident("sort") {
                 specs.sorts.push(sort_spec(field, list)?);
@@ -278,6 +298,7 @@ fn take(item: &mut DeriveInput) -> syn::Result<Specs> {
     {
         for field in &mut named.named {
             if let Some(ident) = field.ident.clone() {
+                specs.identified |= ident == "id";
                 let ty = field.ty.clone();
                 take_field(&mut field.attrs, &ident, &ty, &mut specs)?;
             }
@@ -308,6 +329,7 @@ fn filter_items(
     owner: &Ident,
     vis: &Visibility,
     specs: &Specs,
+    krate: &TokenStream2,
 ) -> syn::Result<TokenStream2> {
     let Some(kind) = &attr.filter else {
         if let Some(first) = specs.filters.first() {
@@ -360,7 +382,7 @@ fn filter_items(
             || {
                 quote! {
                     self.#field.as_ref().is_none_or(|wanted| {
-                        ::contract::resource::FilterField::filter_eq(&item #on, wanted)
+                        #krate::resource::FilterField::filter_eq(&item #on, wanted)
                     })
                 }
             },
@@ -372,7 +394,7 @@ fn filter_items(
         .iter()
         .map(|s| match s {
             SearchSpec::On(on) => {
-                quote! { ::contract::resource::SearchText::search_text(&item #on) }
+                quote! { #krate::resource::SearchText::search_text(&item #on) }
             }
             SearchSpec::With(with) => quote! { #with(item) },
         })
@@ -387,13 +409,13 @@ fn filter_items(
     Ok(quote! {
         #declared
 
-        impl ::contract::api::IsEmpty for #name {
+        impl #krate::api::IsEmpty for #name {
             fn is_empty(&self) -> bool {
                 #( #unset )&&*
             }
         }
 
-        impl ::contract::resource::Filterable<#owner> for #name {
+        impl #krate::resource::Filterable<#owner> for #name {
             fn matches(&self, item: &#owner) -> bool {
                 #( #checks )&&*
             }
@@ -408,6 +430,7 @@ fn sort_items(
     owner: &Ident,
     vis: &Visibility,
     specs: &Specs,
+    krate: &TokenStream2,
 ) -> syn::Result<TokenStream2> {
     let Some(kind) = &attr.sort else {
         return specs.sorts.first().map_or_else(
@@ -421,6 +444,12 @@ fn sort_items(
         );
     };
     let name = &kind.name;
+    if !specs.identified {
+        return Err(syn::Error::new_spanned(
+            owner,
+            "`sort` breaks ties by id, so the item needs an `id` field",
+        ));
+    }
     if specs.sorts.is_empty() {
         return Err(syn::Error::new_spanned(
             name,
@@ -449,7 +478,10 @@ fn sort_items(
         let variant = &s.name;
         let mut keys = s.on.iter().map(|on| {
             if s.ci {
-                quote! { a #on.to_lowercase().cmp(&b #on.to_lowercase()) }
+                quote! {
+                    a #on.chars().flat_map(char::to_lowercase)
+                        .cmp(b #on.chars().flat_map(char::to_lowercase))
+                }
             } else {
                 quote! { a #on.cmp(&b #on) }
             }
@@ -460,18 +492,22 @@ fn sort_items(
     Ok(quote! {
         #declared
 
-        impl ::contract::resource::Sortable<#owner> for #name {
+        impl #krate::resource::Sortable<#owner> for #name {
             #defaulted
 
             fn compare(self, a: &#owner, b: &#owner) -> ::core::cmp::Ordering {
                 match self {
                     #( #arms, )*
                 }
-                .then_with(|| <Self as ::contract::resource::Sortable<#owner>>::by_id(a, b))
+                .then_with(|| <Self as #krate::resource::Sortable<#owner>>::by_id(a, b))
             }
 
             fn by_id(a: &#owner, b: &#owner) -> ::core::cmp::Ordering {
                 a.id.cmp(&b.id)
+            }
+
+            fn id_of(item: &#owner) -> ::std::string::String {
+                #krate::resource::SearchText::search_text(&item.id).to_owned()
             }
         }
     })
@@ -479,7 +515,8 @@ fn sort_items(
 
 pub fn generate(attr: &PluginStructAttr, item: &mut DeriveInput) -> syn::Result<TokenStream2> {
     let specs = take(item)?;
-    let filter = filter_items(attr, &item.ident, &item.vis, &specs)?;
-    let sort = sort_items(attr, &item.ident, &item.vis, &specs)?;
+    let krate = dependency_path(attr, "contract").path;
+    let filter = filter_items(attr, &item.ident, &item.vis, &specs, &krate)?;
+    let sort = sort_items(attr, &item.ident, &item.vis, &specs, &krate)?;
     Ok(quote! { #filter #sort })
 }

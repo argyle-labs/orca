@@ -150,6 +150,7 @@ impl OrcaError {
         self
     }
 
+    #[must_use]
     pub fn invalid_field(field: impl Into<String>, problem: impl Into<String>) -> anyhow::Error {
         Self::invalid(problem)
             .with_code("args.invalid")

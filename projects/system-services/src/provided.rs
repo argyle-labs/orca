@@ -4,13 +4,13 @@ use std::sync::{Once, PoisonError, RwLock};
 use std::time::Duration;
 
 use anyhow::Result;
-use contract::ToolCtx;
 use contract::api::{Finding, Health, HealthState, Mutation};
 use contract::network::{ProviderSeam, ProviderWire, SharedSeam};
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::provider_registry::{ProviderChange, ProviderRegistry};
 use contract::remediation::ManualSteps;
 use contract::resource::{Listed, Method, Resource};
+use contract::{OrcaError, ToolCtx};
 use rusqlite::params;
 use tokio::sync::MutexGuard;
 use utils::BoxFuture;
@@ -467,7 +467,7 @@ pub(crate) async fn create<P: Provided>(
     let name = P::name(&spec).to_owned();
     write::<P>(&name, Method::Create, args, ctx, |current| {
         if current.is_some() {
-            return Err(contract::OrcaError::conflict(format!(
+            return Err(OrcaError::conflict(format!(
                 "{} `{name}` already exists; patch it instead",
                 P::NAME
             ))
@@ -531,9 +531,7 @@ async fn write<P: Provided>(
     let next = change(current.as_ref().map(|s| s.spec.clone()))?;
     let after = next.as_ref().map_or(name, P::name).to_owned();
     if after != name && all.iter().any(|s| P::name(&s.spec) == after) {
-        return Err(
-            contract::OrcaError::conflict(format!("{} `{after}` already exists", P::NAME)).into(),
-        );
+        return Err(OrcaError::conflict(format!("{} `{after}` already exists", P::NAME)).into());
     }
     let write = match &next {
         Some(spec) => {
@@ -811,7 +809,7 @@ pub(crate) const fn health_of(findings: Vec<Finding>) -> Health {
 }
 
 fn not_found<P: Provided>(key: &str) -> anyhow::Error {
-    contract::OrcaError::not_found(format!("no {} `{key}`", P::NAME))
+    OrcaError::not_found(format!("no {} `{key}`", P::NAME))
         .with_code(format!("{}.not_found", P::NAME))
         .into()
 }

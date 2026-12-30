@@ -1,11 +1,11 @@
 use anyhow::Result;
-use contract::ToolCtx;
 use contract::api::{Finding, Health, HealthState, Mutation, parse_json};
 use contract::network::PeerKind;
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::remediation::ManualSteps;
-use contract::resource::{Filterable, Listed, Resource, ResourceDecl, ResourceStore};
+use contract::resource::{Listed, Resource, ResourceDecl, ResourceStore};
 use contract::route::{self, RealizeOutcome, RealizeTarget, RouteCapabilities, RouteError};
+use contract::{OrcaError, ToolCtx};
 use utils::BoxFuture;
 use utils::id::Id;
 use utils::json::JsonRpcValue;
@@ -158,7 +158,7 @@ impl Resource for WorkloadRoute {
             let id = draft.target.clone();
             write(&id, Self::TOOLS.create.name, json(&draft), ctx, |current| {
                 if current.publishes() {
-                    return Err(contract::OrcaError::conflict(format!(
+                    return Err(OrcaError::conflict(format!(
                         "workload `{}` already has a route; patch it instead",
                         current.id
                     ))
@@ -213,16 +213,6 @@ impl Resource for WorkloadRoute {
                 (Mutation::Applied { .. }, Some(route)) => Mutation::Applied { value: route },
                 (other, _) => other,
             })
-        })
-    }
-
-    fn select(filter: RouteFilter, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Vec<String>>> {
-        Box::pin(async move {
-            Ok(published(&route::capabilities())?
-                .into_iter()
-                .filter(|r| filter.matches(r))
-                .map(|r| r.id.into_string())
-                .collect())
         })
     }
 }
@@ -476,7 +466,7 @@ impl WorkloadRoute {
                 .filter(|v| !is_dns_name(v))
                 .map(|v| (field, v))
         }) {
-            return Err(contract::OrcaError::invalid_field(
+            return Err(OrcaError::invalid_field(
                 field,
                 format!("`{value}` is not a DNS name"),
             ));
@@ -486,7 +476,7 @@ impl WorkloadRoute {
             .as_deref()
             .filter(|h| !is_dns_name(h) && h.parse::<std::net::IpAddr>().is_err())
         {
-            return Err(contract::OrcaError::invalid_field(
+            return Err(OrcaError::invalid_field(
                 "lan",
                 format!("`{lan}` is not a host name or IP"),
             ));
@@ -496,7 +486,7 @@ impl WorkloadRoute {
             .as_ref()
             .is_some_and(|p| p.port == 0 || p.scheme.trim().is_empty())
         {
-            return Err(contract::OrcaError::invalid_field(
+            return Err(OrcaError::invalid_field(
                 "proxy",
                 "give a scheme and a non-zero port",
             ));
@@ -584,7 +574,7 @@ fn is_dns_name(name: &str) -> bool {
 }
 
 fn missing(id: &str) -> anyhow::Error {
-    contract::OrcaError::not_found(format!("workload `{id}` has no route"))
+    OrcaError::not_found(format!("workload `{id}` has no route"))
         .with_code("route.not_found")
         .into()
 }

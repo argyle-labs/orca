@@ -321,6 +321,10 @@ impl<T> crate::resource::Sortable<T> for NoSortKey {
     fn by_id(_a: &T, _b: &T) -> std::cmp::Ordering {
         std::cmp::Ordering::Equal
     }
+
+    fn id_of(_item: &T) -> String {
+        String::new()
+    }
 }
 
 #[derive::orca_struct(

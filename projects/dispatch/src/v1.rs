@@ -8,7 +8,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, get, on};
 use contract::ToolCtx;
-use contract::resource::Method;
+use contract::resource::{HttpMethod, Method};
 use tool_registry::resource::{RestRequest, RestRoute, openapi, rest_routes};
 
 use crate::registry::{HttpCaller, UnboundCaller, http_caller_ctx};
@@ -27,12 +27,12 @@ struct V1Request {
     query: Query<Vec<(String, String)>>,
 }
 
-fn filter(method: Method) -> axum::routing::MethodFilter {
+const fn filter(method: Method) -> axum::routing::MethodFilter {
     match method.http() {
-        "post" => axum::routing::MethodFilter::POST,
-        "patch" => axum::routing::MethodFilter::PATCH,
-        "delete" => axum::routing::MethodFilter::DELETE,
-        _ => axum::routing::MethodFilter::GET,
+        HttpMethod::Get => axum::routing::MethodFilter::GET,
+        HttpMethod::Post => axum::routing::MethodFilter::POST,
+        HttpMethod::Patch => axum::routing::MethodFilter::PATCH,
+        HttpMethod::Delete => axum::routing::MethodFilter::DELETE,
     }
 }
 
