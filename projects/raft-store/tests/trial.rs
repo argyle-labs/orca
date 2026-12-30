@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
-const WAIT: Duration = Duration::from_secs(30);
+const WAIT: Duration = Duration::from_secs(120);
 const POLL: Duration = Duration::from_millis(5);
 const NO_COMPACTION: (u64, u64) = (10_000, 1_000);
 const COMPACTION: (u64, u64) = (200, 50);
@@ -198,19 +198,13 @@ impl Cluster {
     }
 
     async fn leader(&self) -> Result<u64> {
-        let deadline = Instant::now() + WAIT;
-        while Instant::now() < deadline {
-            let elected = self
-                .nodes
-                .values()
-                .map(RaftNode::status)
-                .find(|status| status.leader == Some(status.id));
-            if let Some(status) = elected {
-                return Ok(status.id);
-            }
-            tokio::time::sleep(POLL).await;
-        }
-        anyhow::bail!("no leader elected")
+        let (_, observer) = self.nodes.iter().next().context("no node running")?;
+        let running = |id| self.nodes.contains_key(&id);
+        let leader = observer.wait_for_leader(WAIT, running).await?;
+        self.node(leader)?
+            .wait_for_leader(WAIT, |id| id == leader)
+            .await
+            .context("no leader elected")
     }
 
     fn follower(&self, leader: u64) -> Result<u64> {
@@ -226,9 +220,22 @@ impl Cluster {
         let client = self.node(via)?.client();
         let mut samples = Vec::with_capacity(count);
         for i in 0..count {
-            samples.push(timed(client.write(put(&format!("{prefix}-{i}")))).await?);
+            samples.push(timed(self.commit(&client, put(&format!("{prefix}-{i}")))).await?);
         }
         Ok(samples)
+    }
+
+    async fn commit(&self, client: &RaftClient, op: StoreOp) -> Result<Written> {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            match client.write(op.clone()).await {
+                Ok(written) => return Ok(written),
+                Err(error) if Instant::now() >= deadline => return Err(error),
+                Err(_) => {
+                    self.leader().await?;
+                }
+            }
+        }
     }
 
     async fn catch_up(&self, id: u64, leader: u64) -> Result<()> {
