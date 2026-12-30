@@ -17,6 +17,8 @@ use serde::de::DeserializeOwned;
 
 use crate::register_entry;
 
+pub const DOMAIN: &str = "container_runtime";
+
 pub use contract::seam::InvokeThunk;
 
 struct ContainerRuntimeProxy {
@@ -38,8 +40,7 @@ impl ContainerRuntimeProxy {
         let args = serde_json::to_value(&args)
             .map_err(|e| AdapterError::Malformed(format!("encode {op} args: {e}")))?;
         let invoke = Arc::clone(&self.invoke);
-        let call =
-            utils::invocation_scope::capture("container_runtime", &format!("{:?}", self.kind));
+        let call = utils::invocation_scope::capture(DOMAIN, &format!("{:?}", self.kind));
         let out = tokio::task::spawn_blocking(move || {
             let out = invoke(op, args, call);
             if changes_containers(op) {
@@ -195,7 +196,7 @@ pub fn register_from_def(
 
 contract::seam::inventory::submit! {
     contract::seam::SeamDomain::bound(
-        "container_runtime",
+        DOMAIN,
         |binding: contract::seam::SeamBinding<'_>| {
             register_from_def(
                 binding.def.name.clone(),

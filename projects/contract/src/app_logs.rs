@@ -52,6 +52,7 @@ pub struct AppLogLevelOutcome {
 
 #[derive::orca_seam(domain = "app_logs", register = register_provider, deregister = deregister_provider)]
 pub trait AppLogProvider: Send + Sync {
+    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn sources(&self) -> BoxFuture<'_, Result<Vec<AppLogSource>>>;
@@ -108,17 +109,14 @@ pub async fn set_level(provider: &str, args: AppLogLevelArgs) -> Result<AppLogLe
     p.set_level(args).await
 }
 
-pub const SOURCES_OP: &str = "sources";
-pub const SET_LEVEL_OP: &str = "set_level";
-
 pub async fn dispatch_op(
     provider: &dyn AppLogProvider,
     op: &str,
     args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        SOURCES_OP => encode_reply(&provider.sources().await.map_err(op_failed)?),
-        SET_LEVEL_OP => {
+        AppLogProviderOp::SOURCES => encode_reply(&provider.sources().await.map_err(op_failed)?),
+        AppLogProviderOp::SET_LEVEL => {
             let out = provider
                 .set_level(decode_args(op, args)?)
                 .await

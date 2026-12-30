@@ -7,8 +7,6 @@ pub mod tool_call;
 pub mod upstream_remediation;
 mod ws;
 
-use containers as _;
-
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -141,12 +139,23 @@ fn resolve_deploy_target_ids_with(
 }
 
 fn domain_deregister(domain: &str, name: &str) {
-    match SeamDomain::find(domain) {
-        Some(seam) => seam.deregister(name),
-        None => {
-            tracing::warn!(%domain, %name, "deregister for unknown domain ignored");
-        }
+    let Some(seam) = SeamDomain::find(domain) else {
+        tracing::warn!(%domain, %name, "deregister for unknown domain ignored");
+        return;
+    };
+    if !seam.deregister(name) {
+        tracing::warn!(%domain, %name, "deregister found no registered backend");
     }
+}
+
+#[must_use]
+pub fn unresolved_seam_domains<'a>(expected: &[&'a str]) -> Vec<&'a str> {
+    containers::link()
+        .iter()
+        .chain(expected)
+        .copied()
+        .filter(|domain| SeamDomain::find(domain).is_none())
+        .collect()
 }
 
 fn rollback_domain_backends(software: &str, pairs: &[(String, String)]) {
@@ -2075,7 +2084,7 @@ mod loader_tests {
         Arc::new(|_op: &str, _args: JsonRpcValue, _call| Ok(sj::json!({})))
     }
 
-    const BUILTIN_DOMAINS: &[&str] = &[
+    const EXPECTED_DOMAINS: &[&str] = &[
         "storage",
         "media",
         "guest_mount",
@@ -2137,14 +2146,32 @@ mod loader_tests {
             .register("loader-tests", def, invoke, ids)
     }
 
+    fn submitted_domains() -> Vec<&'static str> {
+        contract::seam::inventory::iter::<SeamDomain>
+            .into_iter()
+            .map(|seam| seam.name)
+            .collect()
+    }
+
     #[test]
-    fn domain_register_resolves_every_builtin_domain() {
-        for domain in BUILTIN_DOMAINS {
+    fn every_expected_domain_is_submitted() {
+        let submitted = submitted_domains();
+        for domain in EXPECTED_DOMAINS {
             assert!(
-                SeamDomain::find(domain).is_some(),
-                "builtin domain '{domain}' must resolve a constructor"
+                submitted.contains(domain),
+                "expected domain '{domain}' must be submitted"
             );
         }
+        assert!(unresolved_seam_domains(EXPECTED_DOMAINS).is_empty());
+    }
+
+    #[test]
+    fn submitted_domain_names_are_unique() {
+        let mut submitted = submitted_domains();
+        let total = submitted.len();
+        submitted.sort_unstable();
+        submitted.dedup();
+        assert_eq!(submitted.len(), total, "duplicate seam domain names");
     }
 
     #[test]
@@ -2155,7 +2182,7 @@ mod loader_tests {
 
     #[test]
     fn each_builtin_domain_registers_and_deregisters() {
-        for domain in BUILTIN_DOMAINS {
+        for domain in EXPECTED_DOMAINS {
             let ctor = SeamDomain::find(domain).expect("builtin resolves");
             let name = format!("loader-test-{domain}");
             let def = BackendDef {
@@ -2445,7 +2472,7 @@ mod loader_tests {
 
     #[test]
     fn own_name_domains_refuse_another_plugins_name() {
-        for domain in BUILTIN_DOMAINS {
+        for domain in EXPECTED_DOMAINS {
             if name_scope(domain) == NameScope::Claimed {
                 continue;
             }
@@ -2507,7 +2534,7 @@ mod loader_tests {
 
     #[test]
     fn no_two_plugins_share_a_domain_name_pair() {
-        for domain in BUILTIN_DOMAINS {
+        for domain in EXPECTED_DOMAINS {
             let names = match name_scope(domain) {
                 NameScope::Agent => vec!["dup-a".to_owned(), "acme/dup-a".to_owned()],
                 NameScope::Namespaced => vec!["dup-a/item".to_owned()],
@@ -2533,7 +2560,7 @@ mod loader_tests {
 
     #[test]
     fn reserved_names_are_refused_in_every_domain() {
-        for domain in BUILTIN_DOMAINS {
+        for domain in EXPECTED_DOMAINS {
             let err = register_backends_with(
                 "orca",
                 &[def(domain, "orca")],

@@ -4,8 +4,8 @@ use syn::parse::Parser;
 use syn::punctuated::Punctuated;
 use syn::token::Comma;
 use syn::{
-    Attribute, Expr, FnArg, Ident, ItemTrait, LitStr, Meta, Pat, PatIdent, TraitItem, TraitItemFn,
-    parse2,
+    Attribute, Expr, FnArg, GenericArgument, Ident, ItemTrait, LitStr, Meta, Pat, PatIdent,
+    PathArguments, ReturnType, TraitItem, TraitItemFn, Type, parse2,
 };
 
 struct SeamAttr {
@@ -16,11 +16,45 @@ struct SeamAttr {
     software: bool,
 }
 
+#[derive(Default)]
+struct MethodMarks {
+    name: bool,
+    proxy: bool,
+    op: Option<Expr>,
+    named: bool,
+    or_default: bool,
+    or_else: Option<Expr>,
+    guard: Option<Expr>,
+    after: Option<Expr>,
+}
+
+impl MethodMarks {
+    const fn proxies(&self) -> bool {
+        self.proxy
+            || self.op.is_some()
+            || self.named
+            || self.or_default
+            || self.or_else.is_some()
+            || self.guard.is_some()
+            || self.after.is_some()
+    }
+}
+
 enum MethodMode {
     Name,
-    Proxied(Option<Expr>),
-    Bespoke,
+    Proxied(MethodMarks),
     Inherited,
+}
+
+enum Shape {
+    Async,
+    Boxed,
+    Blocking,
+}
+
+struct ProxiedMethod {
+    tokens: TokenStream2,
+    op_const: TokenStream2,
 }
 
 #[must_use]
@@ -31,6 +65,13 @@ pub fn expand(attr: TokenStream2, item: TokenStream2) -> TokenStream2 {
 fn expand_seam(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStream2> {
     let attr = parse_seam_attr(attr)?;
     let mut seam: ItemTrait = parse2(item)?;
+    if !seam.generics.params.is_empty() || seam.generics.where_clause.is_some() {
+        return Err(syn::Error::new_spanned(
+            &seam.generics,
+            "#[orca_seam] does not support generic seams",
+        ));
+    }
+    let ops = format_ident!("{}Op", seam.ident);
     let methods = seam
         .items
         .iter_mut()
@@ -43,10 +84,17 @@ fn expand_seam(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStrea
         })
         .map(|f| {
             let mode = take_mode(f)?;
-            proxy_method(&attr.domain, f, mode)
+            let keys = take_arg_keys(f)?;
+            proxy_method(&attr.domain, &ops, f, mode, &keys)
         })
         .collect::<syn::Result<Vec<_>>>()?;
+    let (bodies, op_consts): (Vec<TokenStream2>, Vec<TokenStream2>) = methods
+        .into_iter()
+        .flatten()
+        .map(|m| (m.tokens, m.op_const))
+        .unzip();
     let seam_ident = &seam.ident;
+    let vis = &seam.vis;
     let proxy = format_ident!("{}Proxy", seam_ident);
     let async_attrs: Vec<&Attribute> = seam
         .attrs
@@ -90,6 +138,13 @@ fn expand_seam(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStrea
     Ok(quote! {
         #seam
 
+        #[derive(Debug, Clone, Copy)]
+        #vis struct #ops;
+
+        impl #ops {
+            #(#op_consts)*
+        }
+
         #[cfg(feature = "in-process")]
         struct #proxy {
             name: String,
@@ -99,7 +154,7 @@ fn expand_seam(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStrea
         #[cfg(feature = "in-process")]
         #(#async_attrs)*
         impl #seam_ident for #proxy {
-            #(#methods)*
+            #(#bodies)*
         }
 
         #[cfg(feature = "in-process")]
@@ -107,10 +162,10 @@ fn expand_seam(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStrea
             #software_param
             name: String,
             invoke: crate::seam::InvokeThunk,
-        ) -> anyhow::Result<()> {
+        ) -> crate::seam::Result<()> {
             crate::seam::RegisterOutcome::into_result(#register(
                 #software_arg
-                std::sync::Arc::new(#proxy { name, invoke }),
+                crate::seam::Arc::new(#proxy { name, invoke }),
             ))
         }
 
@@ -157,46 +212,136 @@ fn parse_seam_attr(attr: TokenStream2) -> syn::Result<SeamAttr> {
     })
 }
 
-fn take_mode(f: &mut TraitItemFn) -> syn::Result<MethodMode> {
-    let (marks, rest): (Vec<Attribute>, Vec<Attribute>) = std::mem::take(&mut f.attrs)
+fn take_seam_marks(attrs: &mut Vec<Attribute>) -> syn::Result<Vec<Meta>> {
+    let (marks, rest): (Vec<Attribute>, Vec<Attribute>) = std::mem::take(attrs)
         .into_iter()
         .partition(|a| a.path().is_ident("orca_seam"));
-    f.attrs = rest;
-    let mut mode = None;
+    *attrs = rest;
+    let mut metas = Vec::new();
     for mark in marks {
-        let metas = mark.parse_args_with(Punctuated::<Meta, Comma>::parse_terminated)?;
-        for meta in metas {
-            mode = Some(match meta {
-                Meta::Path(p) if p.is_ident("skip") => MethodMode::Bespoke,
-                Meta::NameValue(nv) if nv.path.is_ident("op") => {
-                    MethodMode::Proxied(Some(nv.value))
-                }
-                other @ (Meta::Path(_) | Meta::List(_) | Meta::NameValue(_)) => {
-                    return Err(syn::Error::new_spanned(
-                        other,
-                        "a seam method takes #[orca_seam(skip)] or #[orca_seam(op = ...)]",
-                    ));
-                }
-            });
-        }
+        metas.extend(mark.parse_args_with(Punctuated::<Meta, Comma>::parse_terminated)?);
     }
-    Ok(mode.unwrap_or(if f.sig.ident == "name" {
-        MethodMode::Name
-    } else if f.default.is_some() {
-        MethodMode::Inherited
-    } else {
-        MethodMode::Proxied(None)
-    }))
+    Ok(metas)
 }
 
-fn proxy_method(
-    domain: &Expr,
-    f: &TraitItemFn,
-    mode: MethodMode,
-) -> syn::Result<Option<TokenStream2>> {
-    let mut sig = f.sig.clone();
-    let args: Vec<Ident> = sig
-        .inputs
+fn set_once<T>(slot: &mut Option<T>, value: T, meta: &Meta) -> syn::Result<()> {
+    if slot.replace(value).is_some() {
+        return Err(syn::Error::new_spanned(
+            meta,
+            "a seam method sets each #[orca_seam] mark once",
+        ));
+    }
+    Ok(())
+}
+
+fn set_flag(flag: &mut bool, meta: &Meta) -> syn::Result<()> {
+    if std::mem::replace(flag, true) {
+        return Err(syn::Error::new_spanned(
+            meta,
+            "a seam method sets each #[orca_seam] mark once",
+        ));
+    }
+    Ok(())
+}
+
+fn take_mode(f: &mut TraitItemFn) -> syn::Result<MethodMode> {
+    let mut marks = MethodMarks::default();
+    for meta in take_seam_marks(&mut f.attrs)? {
+        match &meta {
+            Meta::Path(p) if p.is_ident("name") => set_flag(&mut marks.name, &meta)?,
+            Meta::Path(p) if p.is_ident("proxy") => set_flag(&mut marks.proxy, &meta)?,
+            Meta::Path(p) if p.is_ident("named") => set_flag(&mut marks.named, &meta)?,
+            Meta::Path(p) if p.is_ident("or_default") => set_flag(&mut marks.or_default, &meta)?,
+            Meta::NameValue(nv) if nv.path.is_ident("op") => {
+                set_once(&mut marks.op, nv.value.clone(), &meta)?;
+            }
+            Meta::NameValue(nv) if nv.path.is_ident("or_else") => {
+                set_once(&mut marks.or_else, nv.value.clone(), &meta)?;
+            }
+            Meta::NameValue(nv) if nv.path.is_ident("guard") => {
+                set_once(&mut marks.guard, nv.value.clone(), &meta)?;
+            }
+            Meta::NameValue(nv) if nv.path.is_ident("after") => {
+                set_once(&mut marks.after, nv.value.clone(), &meta)?;
+            }
+            Meta::Path(_) | Meta::List(_) | Meta::NameValue(_) => {
+                return Err(syn::Error::new_spanned(
+                    &meta,
+                    "a seam method takes name, proxy, op, named, or_default, or_else, guard or after",
+                ));
+            }
+        }
+    }
+    if marks.name && marks.proxies() {
+        return Err(syn::Error::new_spanned(
+            &f.sig,
+            "#[orca_seam(name)] cannot be combined with a proxy mark",
+        ));
+    }
+    if marks.or_default && marks.or_else.is_some() {
+        return Err(syn::Error::new_spanned(
+            &f.sig,
+            "a seam method takes or_default or or_else, not both",
+        ));
+    }
+    Ok(if marks.name {
+        MethodMode::Name
+    } else if f.default.is_some() && !marks.proxies() {
+        MethodMode::Inherited
+    } else {
+        MethodMode::Proxied(marks)
+    })
+}
+
+fn take_arg_keys(f: &mut TraitItemFn) -> syn::Result<Vec<LitStr>> {
+    let mut keys = Vec::new();
+    for input in &mut f.sig.inputs {
+        let FnArg::Typed(typed) = input else {
+            continue;
+        };
+        let mut rename = None;
+        for meta in take_seam_marks(&mut typed.attrs)? {
+            match &meta {
+                Meta::NameValue(nv) if nv.path.is_ident("rename") => {
+                    let Expr::Lit(syn::ExprLit {
+                        lit: syn::Lit::Str(key),
+                        ..
+                    }) = &nv.value
+                    else {
+                        return Err(syn::Error::new_spanned(
+                            &nv.value,
+                            "rename takes a string literal",
+                        ));
+                    };
+                    set_once(&mut rename, key.clone(), &meta)?;
+                }
+                Meta::Path(_) | Meta::List(_) | Meta::NameValue(_) => {
+                    return Err(syn::Error::new_spanned(
+                        &meta,
+                        "a seam argument takes #[orca_seam(rename = \"...\")]",
+                    ));
+                }
+            }
+        }
+        let key = match rename {
+            Some(key) => key,
+            None => {
+                let Pat::Ident(pat) = &*typed.pat else {
+                    return Err(syn::Error::new_spanned(
+                        &typed.pat,
+                        "a seam argument needs a plain name or #[orca_seam(rename = \"...\")]",
+                    ));
+                };
+                LitStr::new(&camel_case(&pat.ident.to_string()), Span::call_site())
+            }
+        };
+        keys.push(key);
+    }
+    Ok(keys)
+}
+
+fn numbered_args(sig: &mut syn::Signature) -> Vec<Ident> {
+    sig.inputs
         .iter_mut()
         .filter_map(|input| {
             if let FnArg::Typed(typed) = input {
@@ -217,44 +362,212 @@ fn proxy_method(
             }));
             ident
         })
-        .collect();
-    let awaited = |call: TokenStream2| {
-        if sig.asyncness.is_some() {
-            quote!({ #call.await })
+        .collect()
+}
+
+fn camel_case(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut upper = false;
+    for c in name.trim_start_matches('_').chars() {
+        if c == '_' {
+            upper = true;
+        } else if upper {
+            out.extend(c.to_uppercase());
+            upper = false;
         } else {
-            quote!({ #call })
+            out.push(c);
         }
+    }
+    out
+}
+
+fn last_segment(ty: &Type) -> Option<&syn::PathSegment> {
+    if let Type::Path(path) = ty {
+        path.path.segments.last()
+    } else {
+        None
+    }
+}
+
+fn type_args(segment: &syn::PathSegment) -> Vec<&Type> {
+    let PathArguments::AngleBracketed(generics) = &segment.arguments else {
+        return Vec::new();
     };
-    let body = match mode {
+    generics
+        .args
+        .iter()
+        .filter_map(|arg| {
+            if let GenericArgument::Type(ty) = arg {
+                Some(ty)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn is_unit(ty: &Type) -> bool {
+    matches!(ty, Type::Tuple(tuple) if tuple.elems.is_empty())
+}
+
+fn reply_shape(sig: &syn::Signature) -> (Shape, Option<Type>) {
+    let output = match &sig.output {
+        ReturnType::Default => None,
+        ReturnType::Type(_, ty) => Some((**ty).clone()),
+    };
+    if sig.asyncness.is_some() {
+        return (Shape::Async, output);
+    }
+    let boxed = output.as_ref().and_then(|ty| {
+        last_segment(ty)
+            .filter(|s| s.ident == "BoxFuture")
+            .and_then(|s| type_args(s).pop().cloned())
+    });
+    match boxed {
+        Some(inner) => (Shape::Boxed, Some(inner)),
+        None => (Shape::Blocking, output),
+    }
+}
+
+enum UnitReply {
+    No,
+    Bare,
+    Fallible,
+}
+
+fn unit_reply(value: Option<&Type>) -> UnitReply {
+    let Some(ty) = value else {
+        return UnitReply::Bare;
+    };
+    if is_unit(ty) {
+        return UnitReply::Bare;
+    }
+    let fallible_unit = last_segment(ty)
+        .filter(|s| s.ident == "Result")
+        .is_some_and(|s| type_args(s).first().is_some_and(|ok| is_unit(ok)));
+    if fallible_unit {
+        UnitReply::Fallible
+    } else {
+        UnitReply::No
+    }
+}
+
+fn proxy_method(
+    domain: &Expr,
+    ops: &Ident,
+    f: &TraitItemFn,
+    mode: MethodMode,
+    keys: &[LitStr],
+) -> syn::Result<Option<ProxiedMethod>> {
+    let mut sig = f.sig.clone();
+    let marks = match mode {
         MethodMode::Inherited => return Ok(None),
-        MethodMode::Name => quote!({ &self.name }),
-        MethodMode::Bespoke => {
-            let bespoke = format_ident!("bespoke_{}", sig.ident);
-            awaited(quote!(self.#bespoke(#(#args),*)))
+        MethodMode::Name => {
+            return Ok(Some(ProxiedMethod {
+                tokens: quote!(#sig { &self.name }),
+                op_const: quote!(),
+            }));
         }
-        MethodMode::Proxied(op) => {
-            let op = op.unwrap_or_else(|| {
-                let lit = LitStr::new(&sig.ident.to_string(), Span::call_site());
-                syn::parse_quote!(#lit)
-            });
-            let encoded = match args.as_slice() {
-                [] => quote!(Ok(serde_json::json!({}))),
-                [one] => quote!(serde_json::to_value(&#one)),
-                _ => {
-                    return Err(syn::Error::new_spanned(
-                        &f.sig,
-                        "a proxied seam method takes at most one argument; mark it #[orca_seam(skip)]",
-                    ));
-                }
-            };
-            awaited(quote!(crate::backend_thunk::call_backend(
-                &self.invoke,
-                #domain,
-                &self.name,
-                #op,
-                #encoded,
-            )))
+        MethodMode::Proxied(marks) => marks,
+    };
+    if !sig.generics.params.is_empty() {
+        return Err(syn::Error::new_spanned(
+            &sig.generics,
+            "a proxied seam method cannot be generic",
+        ));
+    }
+    let op_name = format_ident!("{}", sig.ident.to_string().to_uppercase());
+    let op_value = marks.op.clone().unwrap_or_else(|| {
+        let lit = LitStr::new(&sig.ident.to_string(), Span::call_site());
+        syn::parse_quote!(#lit)
+    });
+    let op_const = quote!(pub const #op_name: &'static str = #op_value;);
+    let idents = numbered_args(&mut sig);
+    let encoded = match idents.as_slice() {
+        [one] if !marks.named => quote!(crate::seam::encode_arg(&#one)),
+        _ => quote!(crate::seam::named_args([#((#keys, crate::seam::encode_arg(&#idents))),*])),
+    };
+    let (shape, value) = reply_shape(&sig);
+    let unit = unit_reply(value.as_ref());
+    let turbofish = match unit {
+        UnitReply::No => quote!(),
+        UnitReply::Bare | UnitReply::Fallible => quote!(::<crate::seam::IgnoredReply>),
+    };
+    let caller = match shape {
+        Shape::Blocking => quote!(crate::seam::call_backend_blocking),
+        Shape::Async | Shape::Boxed => quote!(crate::seam::call_backend),
+    };
+    let call =
+        quote!(#caller #turbofish(&self.invoke, #domain, &self.name, #ops::#op_name, #encoded));
+    let mut tail = quote!(out);
+    if !matches!(unit, UnitReply::No) {
+        tail = quote!(#tail.map(|_: crate::seam::IgnoredReply| ()));
+    }
+    if let Some(after) = &marks.after {
+        tail = quote!(#after(#tail, #(&#idents),*));
+    }
+    let fallback = if let Some(or_else) = &marks.or_else {
+        Some(quote!(#or_else))
+    } else if marks.or_default || matches!(unit, UnitReply::Bare) {
+        Some(quote!(crate::seam::default_on_error))
+    } else {
+        None
+    };
+    let plain = matches!(unit, UnitReply::No) && marks.after.is_none() && fallback.is_none();
+    if let Some(fallback) = &fallback {
+        tail = quote!(#tail.unwrap_or_else(#fallback));
+    }
+    let finish = |raw: TokenStream2| {
+        if plain {
+            raw
+        } else {
+            quote!(
+                let out = #raw;
+                #tail
+            )
         }
     };
-    Ok(Some(quote!(#sig #body)))
+    let guard = marks.guard.as_ref().map(|g| quote!(#g(#(&#idents),*)));
+    let body = match shape {
+        Shape::Blocking => {
+            let raw = match guard {
+                Some(g) => quote!(#g.and_then(|()| #call)),
+                None => call,
+            };
+            finish(raw)
+        }
+        Shape::Async => {
+            let raw = match guard {
+                Some(g) => quote!(match #g { Ok(()) => #call.await, Err(e) => Err(e) }),
+                None => quote!(#call.await),
+            };
+            finish(raw)
+        }
+        Shape::Boxed => {
+            if guard.is_none() && plain {
+                call
+            } else {
+                let guarded = guard.as_ref().map(|g| quote!(let guarded = #g;));
+                let raw = if guard.is_some() {
+                    quote!(match guarded {
+                        Ok(()) => reply.await,
+                        Err(e) => Err(e),
+                    })
+                } else {
+                    quote!(reply.await)
+                };
+                let finished = finish(raw);
+                quote!(
+                    #guarded
+                    let reply = #call;
+                    Box::pin(async move { #finished })
+                )
+            }
+        }
+    };
+    let body = quote!({ #body });
+    Ok(Some(ProxiedMethod {
+        tokens: quote!(#sig #body),
+        op_const,
+    }))
 }

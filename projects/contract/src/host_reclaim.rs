@@ -209,6 +209,7 @@ pub struct BuildCachePruneResult {
 
 #[derive::orca_seam(domain = "host_reclaim", register = register_provider, deregister = deregister_provider)]
 pub trait HostReclaimProvider: Send + Sync {
+    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn inventory(&self) -> BoxFuture<'_, Result<HostInventory>>;
@@ -251,26 +252,23 @@ pub fn select_provider(name: Option<&str>) -> Result<Arc<dyn HostReclaimProvider
     GLOBAL.select(name)
 }
 
-pub const INVENTORY_OP: &str = "inventory";
-pub const USAGE_OP: &str = "usage";
-pub const REMOVE_OP: &str = "remove";
-pub const PRUNE_BUILD_CACHE_OP: &str = "prune_build_cache";
-
 pub async fn dispatch_op(
     provider: &dyn HostReclaimProvider,
     op: &str,
     args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        INVENTORY_OP => encode_reply(&provider.inventory().await.map_err(op_failed)?),
-        USAGE_OP => encode_reply(&provider.usage().await.map_err(op_failed)?),
-        REMOVE_OP => encode_reply(
+        HostReclaimProviderOp::INVENTORY => {
+            encode_reply(&provider.inventory().await.map_err(op_failed)?)
+        }
+        HostReclaimProviderOp::USAGE => encode_reply(&provider.usage().await.map_err(op_failed)?),
+        HostReclaimProviderOp::REMOVE => encode_reply(
             &provider
                 .remove(decode_args(op, args)?)
                 .await
                 .map_err(op_failed)?,
         ),
-        PRUNE_BUILD_CACHE_OP => encode_reply(
+        HostReclaimProviderOp::PRUNE_BUILD_CACHE => encode_reply(
             &provider
                 .prune_build_cache(decode_args(op, args)?)
                 .await
@@ -351,7 +349,7 @@ mod tests {
         let p = Empty("hr-wire");
         let removed = dispatch_op(
             &p,
-            REMOVE_OP,
+            HostReclaimProviderOp::REMOVE,
             serde_json::json!({ "resources": [{ "kind": "build_cache", "id": "x" }] }),
         )
         .await
@@ -361,7 +359,7 @@ mod tests {
         assert_eq!(removed[0].bytes_freed, Some(7));
         let pruned = dispatch_op(
             &p,
-            PRUNE_BUILD_CACHE_OP,
+            HostReclaimProviderOp::PRUNE_BUILD_CACHE,
             serde_json::json!({ "keepBytes": 4 }),
         )
         .await
@@ -369,9 +367,13 @@ mod tests {
         let pruned: BuildCachePruneResult = serde_json::from_value(pruned).unwrap();
         assert_eq!(pruned.bytes_freed, 6);
         assert!(
-            dispatch_op(&p, INVENTORY_OP, serde_json::Value::Null)
-                .await
-                .is_ok()
+            dispatch_op(
+                &p,
+                HostReclaimProviderOp::INVENTORY,
+                serde_json::Value::Null
+            )
+            .await
+            .is_ok()
         );
         assert!(
             dispatch_op(&p, "nope", serde_json::json!({}))

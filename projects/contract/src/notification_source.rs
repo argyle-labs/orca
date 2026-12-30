@@ -70,11 +70,12 @@ pub struct Ingested {
 
 #[derive::orca_seam(domain = "notification_source", register = register_source, deregister = deregister_source)]
 pub trait NotificationSource: Send + Sync {
+    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn poll(&self) -> BoxFuture<'_, Result<Vec<Ingested>>>;
 
-    #[orca_seam(skip)]
+    #[orca_seam(named)]
     fn dismiss_at_source(&self, _source_ref: &str) -> BoxFuture<'_, Result<()>> {
         Box::pin(async { Ok(()) })
     }
@@ -118,33 +119,6 @@ pub fn deregister_source(name: &str) -> bool {
 
 #[cfg(feature = "in-process")]
 pub use crate::backend_thunk::InvokeThunk;
-
-pub const POLL_OP: &str = "poll";
-pub const DISMISS_OP: &str = "dismiss_at_source";
-
-#[cfg(feature = "in-process")]
-impl NotificationSourceProxy {
-    fn bespoke_dismiss_at_source(&self, source_ref: &str) -> BoxFuture<'_, Result<()>> {
-        let invoke = Arc::clone(&self.invoke);
-        let name = self.name.clone();
-        let args = serde_json::json!({ "sourceRef": source_ref });
-        Box::pin(async move {
-            let call = crate::invocation_scope::capture("notification_source", &name);
-            tokio::task::spawn_blocking(move || invoke(DISMISS_OP, args, call))
-                .await
-                .map_err(|e| {
-                    anyhow::anyhow!("notification_source '{name}' dismiss task panicked: {e}")
-                })?
-                .map_err(|e| {
-                    anyhow::anyhow!(
-                        "notification_source '{name}' dismiss_at_source failed: {}",
-                        crate::render_invoke_error(&e)
-                    )
-                })?;
-            Ok(())
-        })
-    }
-}
 
 #[cfg(test)]
 mod tests {

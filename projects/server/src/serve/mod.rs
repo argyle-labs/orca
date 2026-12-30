@@ -144,6 +144,7 @@ async fn serve_until_shutdown(
 pub async fn run(dev: bool, port: u16, config: Arc<contract::config::Config>) -> Result<()> {
     let db_path = config.db_path.clone();
     install_panic_hook();
+    report_unresolved_seam_domains();
     dispatch::init()?;
     system::init()?;
     if dev {
@@ -173,6 +174,16 @@ pub async fn run(dev: bool, port: u16, config: Arc<contract::config::Config>) ->
     spawn_all_runtime_tasks(&pki_dir).await;
     info!("[orca] listening on {scheme}://localhost:{port}");
     serve_until_shutdown(app, addr, tls).await
+}
+
+fn unresolved_seam_domains() -> Vec<&'static str> {
+    plugin_loader::unresolved_seam_domains(backup::backup::proxy::link())
+}
+
+fn report_unresolved_seam_domains() {
+    for domain in unresolved_seam_domains() {
+        tracing::error!(%domain, "seam domain is not linked into the daemon");
+    }
 }
 
 pub fn install_panic_hook() {
@@ -1988,6 +1999,11 @@ impl model::backend::member::MemberOpener for MemberModelServers {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn every_linked_seam_domain_resolves() {
+        assert_eq!(super::unresolved_seam_domains(), Vec::<&str>::new());
+    }
 
     #[test]
     fn a_tools_call_without_a_meta_reads_as_absent() {

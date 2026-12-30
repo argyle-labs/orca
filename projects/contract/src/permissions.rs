@@ -30,10 +30,11 @@ pub struct PermCandidate {
 
 #[derive::orca_seam(domain = "permissions", register = register_provider, deregister = deregister_provider)]
 pub trait PermissionsProvider: Send + Sync {
+    #[orca_seam(name)]
     fn name(&self) -> &str;
-    #[orca_seam(skip)]
+    #[orca_seam(or_default)]
     fn read(&self, path: &str) -> BoxFuture<'_, Option<PermInfo>>;
-    #[orca_seam(skip)]
+    #[orca_seam(or_default)]
     fn reference_peers(&self, path: &str) -> BoxFuture<'_, Vec<(String, PermInfo)>>;
 }
 
@@ -183,9 +184,6 @@ pub fn rank_owner_candidates(
     candidates
 }
 
-pub const READ_OP: &str = "read";
-pub const REFERENCE_PEERS_OP: &str = "reference_peers";
-
 pub async fn dispatch_op(
     provider: &dyn PermissionsProvider,
     op: &str,
@@ -194,11 +192,11 @@ pub async fn dispatch_op(
     let path: String =
         serde_json::from_value(args).map_err(|e| op_error(format!("decode {op} path arg: {e}")))?;
     match op {
-        READ_OP => {
+        PermissionsProviderOp::READ => {
             let out = provider.read(&path).await;
             encode_reply(&out)
         }
-        REFERENCE_PEERS_OP => {
+        PermissionsProviderOp::REFERENCE_PEERS => {
             let out = provider.reference_peers(&path).await;
             encode_reply(&out)
         }
@@ -208,37 +206,6 @@ pub async fn dispatch_op(
 
 #[cfg(feature = "in-process")]
 pub use crate::backend_thunk::InvokeThunk;
-
-#[cfg(feature = "in-process")]
-impl PermissionsProviderProxy {
-    fn or_default<T: serde::de::DeserializeOwned + Default + Send + 'static>(
-        &self,
-        op: &'static str,
-        path: &str,
-    ) -> BoxFuture<'static, T> {
-        let reply = crate::backend_thunk::call_backend(
-            &self.invoke,
-            "permissions",
-            &self.name,
-            op,
-            Ok(JsonRpcValue::String(path.to_owned())),
-        );
-        Box::pin(async move {
-            reply.await.unwrap_or_else(|e| {
-                tracing::debug!("{e}");
-                T::default()
-            })
-        })
-    }
-
-    fn bespoke_read(&self, path: &str) -> BoxFuture<'_, Option<PermInfo>> {
-        self.or_default(READ_OP, path)
-    }
-
-    fn bespoke_reference_peers(&self, path: &str) -> BoxFuture<'_, Vec<(String, PermInfo)>> {
-        self.or_default(REFERENCE_PEERS_OP, path)
-    }
-}
 
 #[cfg(test)]
 mod tests {

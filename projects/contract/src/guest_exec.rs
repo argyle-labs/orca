@@ -183,13 +183,12 @@ impl std::fmt::Debug for WriteFileRequest {
 
 #[derive::orca_seam(domain = "guest_exec", register = register_provider, deregister = deregister_provider)]
 pub trait GuestExec: Send + Sync {
+    #[orca_seam(name)]
     fn name(&self) -> &str;
 
-    #[orca_seam(skip)]
-    fn exec(&self, guest: GuestRef, req: ExecRequest) -> BoxFuture<'_, Result<ExecOutput>>;
+    fn exec(&self, guest: GuestRef, request: ExecRequest) -> BoxFuture<'_, Result<ExecOutput>>;
 
-    #[orca_seam(skip)]
-    fn write_file(&self, guest: GuestRef, req: WriteFileRequest) -> BoxFuture<'_, Result<()>>;
+    fn write_file(&self, guest: GuestRef, request: WriteFileRequest) -> BoxFuture<'_, Result<()>>;
 }
 
 static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn GuestExec>>>> =
@@ -265,21 +264,18 @@ pub struct WriteFileArgs {
 #[cfg(feature = "in-process")]
 pub use crate::backend_thunk::InvokeThunk;
 
-pub const EXEC_OP: &str = "exec";
-pub const WRITE_FILE_OP: &str = "write_file";
-
 pub async fn dispatch_op(
     provider: &dyn GuestExec,
     op: &str,
     args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        EXEC_OP => {
+        GuestExecOp::EXEC => {
             let a: ExecArgs = decode_args(op, args)?;
             let out = provider.exec(a.guest, a.request).await.map_err(op_failed)?;
             encode_reply(&out)
         }
-        WRITE_FILE_OP => {
+        GuestExecOp::WRITE_FILE => {
             let a: WriteFileArgs = decode_args(op, args)?;
             provider
                 .write_file(a.guest, a.request)
@@ -288,37 +284,6 @@ pub async fn dispatch_op(
             Ok(JsonRpcValue::Null)
         }
         other => Err(op_error(format!("unknown guest_exec op: {other}"))),
-    }
-}
-
-#[cfg(feature = "in-process")]
-impl GuestExecProxy {
-    fn bespoke_exec(
-        &self,
-        guest: GuestRef,
-        request: ExecRequest,
-    ) -> BoxFuture<'_, Result<ExecOutput>> {
-        crate::backend_thunk::call_backend(
-            &self.invoke,
-            "guest_exec",
-            &self.name,
-            EXEC_OP,
-            serde_json::to_value(ExecArgs { guest, request }),
-        )
-    }
-
-    fn bespoke_write_file(
-        &self,
-        guest: GuestRef,
-        request: WriteFileRequest,
-    ) -> BoxFuture<'_, Result<()>> {
-        crate::backend_thunk::call_backend(
-            &self.invoke,
-            "guest_exec",
-            &self.name,
-            WRITE_FILE_OP,
-            serde_json::to_value(WriteFileArgs { guest, request }),
-        )
     }
 }
 
@@ -428,7 +393,7 @@ mod tests {
         };
         let out = dispatch_op(
             &g,
-            EXEC_OP,
+            GuestExecOp::EXEC,
             serde_json::json!({
                 "guest": {"id": "200"},
                 "request": {"command": ["true"]}
@@ -440,7 +405,7 @@ mod tests {
 
         let w = dispatch_op(
             &g,
-            WRITE_FILE_OP,
+            GuestExecOp::WRITE_FILE,
             serde_json::json!({
                 "guest": {"id": "200"},
                 "request": {"path": "/tmp/x", "contents": [104, 105]}

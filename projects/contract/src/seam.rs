@@ -1,10 +1,14 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+pub(crate) use std::sync::Arc;
 
-use anyhow::{Result, anyhow};
+pub(crate) use anyhow::Result;
+use anyhow::anyhow;
 use plugin_abi::BackendDef;
 
 pub use crate::backend_thunk::InvokeThunk;
+pub(crate) use crate::backend_thunk::{
+    IgnoredReply, call_backend, call_backend_blocking, default_on_error, encode_arg, named_args,
+};
 pub use inventory;
 
 use crate::invocation_scope::BackendCall;
@@ -120,8 +124,9 @@ impl SeamDomain {
         registered.map_err(|e| anyhow!("register {} backend '{}': {e}", self.label, def.name))
     }
 
-    pub fn deregister(&self, name: &str) {
-        (self.deregister)(name);
+    #[must_use]
+    pub fn deregister(&self, name: &str) -> bool {
+        (self.deregister)(name)
     }
 }
 

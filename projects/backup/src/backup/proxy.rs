@@ -17,6 +17,11 @@ use super::provider::{self, BackupOutcome, BackupProvider};
 use super::store::BackupStore;
 use super::target::{self, BackupTargetProvider, TargetLocation};
 
+#[must_use]
+pub const fn link() -> &'static [&'static str] {
+    &[DOMAIN_KIND, DOMAIN_TARGET]
+}
+
 contract::seam::inventory::submit! {
     contract::seam::SeamDomain::bound(
         DOMAIN_KIND,

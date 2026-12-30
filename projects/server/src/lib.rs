@@ -2,7 +2,6 @@
 
 use agents as _;
 use auth as _;
-use backup as _;
 use config_source as _;
 use files as _;
 use mesh as _;

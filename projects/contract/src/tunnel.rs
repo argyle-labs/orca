@@ -138,6 +138,7 @@ pub struct TunnelList {
 
 #[derive::orca_seam(domain = "tunnel", register = register_provider, deregister = deregister_provider)]
 pub trait TunnelProvider: Send + Sync {
+    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn list(&self, query: TunnelQuery) -> BoxFuture<'_, Result<Vec<TunnelState>>>;
@@ -211,31 +212,27 @@ pub async fn port_alias_set(args: PortAliasSetArgs) -> Result<PortAliasOutcome> 
 #[cfg(feature = "in-process")]
 pub use crate::backend_thunk::InvokeThunk;
 
-pub const LIST_OP: &str = "list";
-pub const APPLY_OP: &str = "apply";
-pub const PORT_ALIAS_SET_OP: &str = "port_alias_set";
-
 pub async fn dispatch_op(
     provider: &dyn TunnelProvider,
     op: &str,
     args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        LIST_OP => {
+        TunnelProviderOp::LIST => {
             let out = provider
                 .list(decode_args(op, args)?)
                 .await
                 .map_err(op_failed)?;
             encode_reply(&out)
         }
-        APPLY_OP => {
+        TunnelProviderOp::APPLY => {
             let out = provider
                 .apply(decode_args(op, args)?)
                 .await
                 .map_err(op_failed)?;
             encode_reply(&out)
         }
-        PORT_ALIAS_SET_OP => {
+        TunnelProviderOp::PORT_ALIAS_SET => {
             let out = provider
                 .port_alias_set(decode_args(op, args)?)
                 .await
@@ -460,7 +457,7 @@ mod tests {
     #[tokio::test]
     async fn subprocess_structured_error_and_bad_json_are_rendered() {
         let invoke: InvokeThunk = Arc::new(|op: &str, _args, _call| match op {
-            LIST_OP => Err(serde_json::json!({"code": 7})),
+            TunnelProviderOp::LIST => Err(serde_json::json!({"code": 7})),
             _ => Ok(serde_json::json!("not an outcome")),
         });
         register_from_def("tunnel-rt-raw".into(), invoke).unwrap();
@@ -490,9 +487,13 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err, serde_json::json!("unknown tunnel op: teardown"));
-        let err = dispatch_op(&backend, APPLY_OP, serde_json::json!({"provider": 1}))
-            .await
-            .unwrap_err();
+        let err = dispatch_op(
+            &backend,
+            TunnelProviderOp::APPLY,
+            serde_json::json!({"provider": 1}),
+        )
+        .await
+        .unwrap_err();
         assert!(
             err.as_str().unwrap().starts_with("decode apply args:"),
             "{err}"

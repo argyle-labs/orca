@@ -356,7 +356,7 @@ pub const fn process_rss_bytes() -> Option<u64> {
 #[cfg(feature = "tools")]
 pub mod diag {
     use super::{JemallocSource, StatsSource, inventory_stats, open_fd_count, process_rss_bytes};
-    use crate::contract::diagnostics::{DIAGNOSE_OP, DiagnoseArgs, REPAIR_OP, RepairArgs};
+    use crate::contract::diagnostics::{DiagnoseArgs, DiagnosticsProviderOp, RepairArgs};
     use crate::contract::{Finding, RepairOutcome, Severity};
     use crate::serde_json;
     use utils::json::JsonRpcValue;
@@ -453,12 +453,12 @@ pub mod diag {
             .strip_prefix(&invoke_prefix(plugin))
             .and_then(|r| r.strip_prefix('.'))?;
         Some(match op {
-            DIAGNOSE_OP => {
+            DiagnosticsProviderOp::DIAGNOSE => {
                 drop(serde_json::from_value::<DiagnoseArgs>(args));
                 let findings = findings(plugin, &JemallocSource);
                 serde_json::to_value(findings).map_err(|e| JsonRpcValue::String(e.to_string()))
             }
-            REPAIR_OP => {
+            DiagnosticsProviderOp::REPAIR => {
                 let repair: RepairArgs = match serde_json::from_value(args) {
                     Ok(a) => a,
                     Err(e) => return Some(Err(JsonRpcValue::String(e.to_string()))),

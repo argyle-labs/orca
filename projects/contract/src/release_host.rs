@@ -37,6 +37,7 @@ pub struct ReleaseState {
 
 #[derive::orca_seam(domain = "release_host", register = register_host, deregister = deregister_host)]
 pub trait ReleaseHost: Send + Sync {
+    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn release(&self, release: ForgeRelease) -> BoxFuture<'_, Result<ReleaseState>>;
@@ -72,21 +73,18 @@ pub fn select_host(name: Option<&str>) -> Result<Arc<dyn ReleaseHost>> {
     GLOBAL.select(name)
 }
 
-pub const RELEASE_OP: &str = "release";
-pub const SET_PRERELEASE_OP: &str = "set_prerelease";
-
 pub async fn dispatch_op(
     host: &dyn ReleaseHost,
     op: &str,
     args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        RELEASE_OP => {
+        ReleaseHostOp::RELEASE => {
             let req: ForgeRelease = serde_json::from_value(args)
                 .map_err(|e| op_error(format!("decode {op} args: {e}")))?;
             encode_reply(&host.release(req).await.map_err(op_failed)?)
         }
-        SET_PRERELEASE_OP => {
+        ReleaseHostOp::SET_PRERELEASE => {
             let req: SetPrerelease = serde_json::from_value(args)
                 .map_err(|e| op_error(format!("decode {op} args: {e}")))?;
             encode_reply(&host.set_prerelease(req).await.map_err(op_failed)?)
@@ -136,7 +134,7 @@ mod tests {
     async fn set_prerelease_round_trips_through_the_op_wire() {
         let reply = dispatch_op(
             &Fixed("rh-wire"),
-            SET_PRERELEASE_OP,
+            ReleaseHostOp::SET_PRERELEASE,
             serde_json::json!({ "repoUrl": "https://g/o/r", "tag": "v1.2.3", "prerelease": false }),
         )
         .await

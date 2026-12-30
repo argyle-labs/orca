@@ -16,8 +16,8 @@ pub struct EnvVar {
 
 #[derive::orca_seam(domain = "subprocess_env", register = register_provider, deregister = deregister_provider)]
 pub trait EnvProvider: Send + Sync {
+    #[orca_seam(name)]
     fn name(&self) -> &str;
-    #[orca_seam(skip)]
     fn env(&self) -> Result<Vec<EnvVar>>;
 }
 
@@ -62,38 +62,17 @@ pub fn collect() -> Vec<(String, String)> {
     out
 }
 
-pub const ENV_OP: &str = "env";
-
 pub fn dispatch_op(
     provider: &dyn EnvProvider,
     op: &str,
     _args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        ENV_OP => {
+        EnvProviderOp::ENV => {
             let vars = provider.env().map_err(op_failed)?;
             encode_reply(&vars)
         }
         other => Err(op_error(format!("unknown subprocess_env op: {other}"))),
-    }
-}
-
-#[cfg(feature = "in-process")]
-impl EnvProviderProxy {
-    fn bespoke_env(&self) -> Result<Vec<EnvVar>> {
-        let out = (self.invoke)(
-            ENV_OP,
-            serde_json::json!({}),
-            crate::invocation_scope::capture("subprocess_env", &self.name),
-        )
-        .map_err(|e| {
-            anyhow::anyhow!(
-                "subprocess_env '{}' invoke failed: {}",
-                self.name,
-                crate::render_invoke_error(&e)
-            )
-        })?;
-        Ok(serde_json::from_value(out)?)
     }
 }
 

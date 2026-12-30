@@ -24,6 +24,7 @@ pub struct ClusterNode {
 #[derive::orca_seam(domain = "cluster_roster", register = register_backend, deregister = deregister_backend)]
 #[async_trait::async_trait]
 pub trait ClusterRoster: Send + Sync {
+    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     async fn list_clusters(&self) -> Result<Vec<ClusterEntry>>;
@@ -58,8 +59,6 @@ pub fn deregister_backend(name: &str) -> bool {
 
 #[cfg(feature = "in-process")]
 pub use crate::backend_thunk::InvokeThunk;
-
-pub const ROSTER_OP: &str = "list_clusters";
 
 #[derive(Debug, Clone, Copy)]
 pub struct AggregateClusterRoster;

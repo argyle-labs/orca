@@ -43,6 +43,7 @@ pub struct RunnerStatus {
 
 #[derive::orca_seam(domain = "runner_host", register = register_runner_host, deregister = deregister_runner_host)]
 pub trait RunnerHost: Send + Sync {
+    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn runner_status(&self, request: RunnerStatusRequest) -> BoxFuture<'_, Result<RunnerStatus>>;
@@ -87,14 +88,12 @@ pub fn pick_runner_host(name: Option<&str>) -> Result<Arc<dyn RunnerHost>> {
     }
 }
 
-pub const RUNNER_STATUS_OP: &str = "runner_status";
-
 pub async fn dispatch_op(
     host: &dyn RunnerHost,
     op: &str,
     args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
-    if op != RUNNER_STATUS_OP {
+    if op != RunnerHostOp::RUNNER_STATUS {
         return Err(op_error(format!("unknown runner_host op: {op}")));
     }
     let req: RunnerStatusRequest =
@@ -130,7 +129,7 @@ mod tests {
     async fn runner_status_round_trips_through_the_op_wire() {
         let reply = dispatch_op(
             &Busy("rh-status-wire"),
-            RUNNER_STATUS_OP,
+            RunnerHostOp::RUNNER_STATUS,
             serde_json::json!({ "endpoint": "forge", "runnerId": 7, "address": "https://forge.example" }),
         )
         .await

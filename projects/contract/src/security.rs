@@ -87,6 +87,7 @@ pub struct ScanRequest {
 
 #[derive::orca_seam(domain = "security", register = register_scanner, deregister = deregister_scanner, scope = Namespaced)]
 pub trait SecurityScanner: Send + Sync {
+    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn scan(&self, request: ScanRequest) -> BoxFuture<'_, Result<ScanReport>>;
@@ -158,15 +159,13 @@ pub fn deregister_scanner(name: &str) -> bool {
 #[cfg(feature = "in-process")]
 pub use crate::backend_thunk::InvokeThunk;
 
-pub const SCAN_OP: &str = "scan";
-
 pub async fn dispatch_op(
     scanner: &dyn SecurityScanner,
     op: &str,
     args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        SCAN_OP => {
+        SecurityScannerOp::SCAN => {
             let req: ScanRequest = serde_json::from_value(args)
                 .map_err(|e| op_error(format!("decode {op} args: {e}")))?;
             let out = scanner.scan(req).await.map_err(op_failed)?;
@@ -238,15 +237,23 @@ mod tests {
     #[tokio::test]
     async fn dispatch_op_round_trips_scan_and_rejects_bad_ids() {
         let unit = utils::id::new();
-        let out = dispatch_op(&Fake, SCAN_OP, serde_json::json!({ "unitId": unit }))
-            .await
-            .unwrap();
+        let out = dispatch_op(
+            &Fake,
+            SecurityScannerOp::SCAN,
+            serde_json::json!({ "unitId": unit }),
+        )
+        .await
+        .unwrap();
         let r: ScanReport = serde_json::from_value(out).unwrap();
         assert_eq!(r.findings[0].id, format!("CVE-{unit}"));
         assert!(
-            dispatch_op(&Fake, SCAN_OP, serde_json::json!({ "unitId": "node-17" }))
-                .await
-                .is_err()
+            dispatch_op(
+                &Fake,
+                SecurityScannerOp::SCAN,
+                serde_json::json!({ "unitId": "node-17" })
+            )
+            .await
+            .is_err()
         );
         assert!(
             dispatch_op(&Fake, "nope", serde_json::json!({}))

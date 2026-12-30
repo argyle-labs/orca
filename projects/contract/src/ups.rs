@@ -135,6 +135,7 @@ pub struct UpsConfigSetArgs {
 
 #[derive::orca_seam(domain = "ups", register = register_provider, deregister = deregister_provider)]
 pub trait UpsProvider: Send + Sync {
+    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn state(&self, args: UpsQueryArgs) -> BoxFuture<'_, Result<Vec<UpsState>>>;
@@ -212,31 +213,27 @@ pub async fn config_set(args: UpsConfigSetArgs) -> Result<UpsConfigOutcome> {
 #[cfg(feature = "in-process")]
 pub use crate::backend_thunk::InvokeThunk;
 
-pub const STATE_OP: &str = "state";
-pub const CONFIG_GET_OP: &str = "config_get";
-pub const CONFIG_SET_OP: &str = "config_set";
-
 pub async fn dispatch_op(
     provider: &dyn UpsProvider,
     op: &str,
     args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        STATE_OP => {
+        UpsProviderOp::STATE => {
             let out = provider
                 .state(decode_args(op, args)?)
                 .await
                 .map_err(op_failed)?;
             encode_reply(&out)
         }
-        CONFIG_GET_OP => {
+        UpsProviderOp::CONFIG_GET => {
             let out = provider
                 .config_get(decode_args(op, args)?)
                 .await
                 .map_err(op_failed)?;
             encode_reply(&out)
         }
-        CONFIG_SET_OP => {
+        UpsProviderOp::CONFIG_SET => {
             let out = provider
                 .config_set(decode_args(op, args)?)
                 .await

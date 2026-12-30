@@ -43,6 +43,25 @@ registrations, and the loader dispatches each to the `SeamDomain` that its
 seam submits to the `contract::seam` registry. Most seams get that entry from
 `#[derive::orca_seam]` on the seam trait, so a new seam needs no loader edit.
 
+The macro generates the whole backend proxy and a `<Seam>Op` type holding one
+op-name constant per method, which `dispatch_op` matches on. Method marks:
+
+| Mark | Effect |
+|---|---|
+| `name` | the method returns the backend name |
+| `proxy` | proxy a method that has a default body |
+| `op = "..."` | wire op name, when it differs from the method name |
+| `named` | send a single argument as an object keyed by its name |
+| `or_default` | on error, log at debug and return `Default::default()` |
+| `or_else = path` | on error, return `path(error)` |
+| `guard = path` | call `path(&args...)?` before sending |
+| `after = path` | return `path(result, &args...)` |
+
+An argument mark `#[orca_seam(rename = "key")]` overrides its wire key.
+Async, `BoxFuture` and blocking methods are all supported. No arguments sends
+`{}`, one sends the value itself, and two or more send an object keyed by
+camelCase parameter name. A `()` or `Result<()>` return ignores the reply body.
+
 > Example: a `proxmox` plugin registers as a **DeployTarget** (lxc/vm
 > placement), one or more **ServiceBackend**s (a VM or LXC surfaced as a
 > service), a **BackupMethod** (`vzdump`/PBS), and a **NetworkTopology**

@@ -133,6 +133,7 @@ pub struct RepairArgs {
 
 #[derive::orca_seam(domain = "diagnostics", register = register_provider, deregister = deregister_provider)]
 pub trait DiagnosticsProvider: Send + Sync {
+    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn diagnose(&self, args: DiagnoseArgs) -> BoxFuture<'_, Result<Vec<Finding>>>;
@@ -271,23 +272,20 @@ fn unit_outcome_summary(outcome: &crate::unit::VerbOutcome) -> String {
 #[cfg(feature = "in-process")]
 pub use crate::backend_thunk::InvokeThunk;
 
-pub const DIAGNOSE_OP: &str = "diagnose";
-pub const REPAIR_OP: &str = "repair";
-
 pub async fn dispatch_op(
     provider: &dyn DiagnosticsProvider,
     op: &str,
     args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        DIAGNOSE_OP => {
+        DiagnosticsProviderOp::DIAGNOSE => {
             let out = provider
                 .diagnose(decode_args(op, args)?)
                 .await
                 .map_err(op_failed)?;
             encode_reply(&out)
         }
-        REPAIR_OP => {
+        DiagnosticsProviderOp::REPAIR => {
             let out = provider
                 .repair(decode_args(op, args)?)
                 .await

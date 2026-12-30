@@ -28,6 +28,7 @@ impl HostFacts {
 #[derive::orca_seam(domain = "host_facts", register = register_provider, deregister = deregister_provider)]
 #[async_trait::async_trait]
 pub trait HostFactsProvider: Send + Sync {
+    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     async fn get_facts(&self) -> Result<HostFacts>;
@@ -78,15 +79,13 @@ pub async fn collect() -> HostFacts {
 #[cfg(feature = "in-process")]
 pub use crate::backend_thunk::InvokeThunk;
 
-pub const FACTS_OP: &str = "get_facts";
-
 pub async fn dispatch_op(
     provider: &dyn HostFactsProvider,
     op: &str,
     _args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        FACTS_OP => {
+        HostFactsProviderOp::GET_FACTS => {
             let facts = provider.get_facts().await.map_err(op_failed)?;
             encode_reply(&facts)
         }

@@ -188,7 +188,7 @@ pub fn topology_backend_def(name: &str, invoke_prefix: &str) -> crate::abi::Back
         kind: String::new(),
         runtime: String::new(),
         endpoint: String::new(),
-        capabilities: vec![contract::topology::COLLECT_OP.to_owned()],
+        capabilities: vec![contract::topology::TopologyCollectorOp::COLLECT_CLAIMS.to_owned()],
         invoke_prefix: invoke_prefix.to_owned(),
         ..Default::default()
     }
@@ -232,18 +232,23 @@ pub fn host_facts_backend_def(name: &str, invoke_prefix: &str) -> crate::abi::Ba
         kind: String::new(),
         runtime: String::new(),
         endpoint: String::new(),
-        capabilities: vec![contract::host_facts::FACTS_OP.to_owned()],
+        capabilities: vec![contract::host_facts::HostFactsProviderOp::GET_FACTS.to_owned()],
         invoke_prefix: invoke_prefix.to_owned(),
         ..Default::default()
     }
 }
 
 fn secrets_backend_ops() -> Vec<String> {
-    use crate::contract::secrets_backend::{CAPABILITIES_OP, PUT_OP, RESOLVE_OP, RESTORE_OP};
-    [RESOLVE_OP, CAPABILITIES_OP, PUT_OP, RESTORE_OP]
-        .into_iter()
-        .map(str::to_owned)
-        .collect()
+    use crate::contract::secrets_backend::SecretsBackendOp;
+    [
+        SecretsBackendOp::RESOLVE,
+        SecretsBackendOp::CAPABILITIES,
+        SecretsBackendOp::PUT,
+        SecretsBackendOp::RESTORE_PREVIOUS,
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect()
 }
 
 #[must_use]
@@ -268,7 +273,9 @@ pub fn service_identity_backend_def(name: &str, invoke_prefix: &str) -> crate::a
         kind: String::new(),
         runtime: String::new(),
         endpoint: String::new(),
-        capabilities: vec![contract::service_identity::LIST_OP.to_owned()],
+        capabilities: vec![
+            contract::service_identity::ServiceIdentityProviderOp::LIST_REGISTRATIONS.to_owned(),
+        ],
         invoke_prefix: invoke_prefix.to_owned(),
         ..Default::default()
     }
@@ -471,7 +478,7 @@ mod tests {
         assert_eq!(def.invoke_prefix, "demo");
         assert_eq!(
             def.capabilities,
-            vec![contract::topology::COLLECT_OP.to_owned()]
+            vec![contract::topology::TopologyCollectorOp::COLLECT_CLAIMS.to_owned()]
         );
     }
 
@@ -488,7 +495,10 @@ mod tests {
         let json = backends_json(&[topology_backend_def("demo", "demo")]);
         assert!(json.starts_with('['));
         assert!(json.contains("\"domain\":\"topology\""));
-        assert!(json.contains(&format!("\"{}\"", contract::topology::COLLECT_OP)));
+        assert!(json.contains(&format!(
+            "\"{}\"",
+            contract::topology::TopologyCollectorOp::COLLECT_CLAIMS
+        )));
     }
 
     #[test]
@@ -511,7 +521,7 @@ mod tests {
         assert!(def.endpoint.is_empty());
         assert_eq!(
             def.capabilities,
-            vec![contract::host_facts::FACTS_OP.to_owned()]
+            vec![contract::host_facts::HostFactsProviderOp::GET_FACTS.to_owned()]
         );
     }
 
@@ -531,7 +541,10 @@ mod tests {
         assert_eq!(def.invoke_prefix, "demo.__si");
         assert_eq!(
             def.capabilities,
-            vec![contract::service_identity::LIST_OP.to_owned()]
+            vec![
+                contract::service_identity::ServiceIdentityProviderOp::LIST_REGISTRATIONS
+                    .to_owned()
+            ]
         );
         let json = backends_json(&[service_identity_backend_def("demo", "demo.__si")]);
         assert!(json.contains("\"domain\":\"service_identity\""));

@@ -119,20 +119,21 @@ pub struct DestroyRequest {
 
 #[derive::orca_seam(domain = "template_kind", register = register_provider, deregister = deregister_provider)]
 pub trait TemplateKindProvider: Send + Sync {
+    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn decl(&self) -> BoxFuture<'_, Result<TemplateKindDecl>>;
 
-    #[orca_seam(skip)]
+    #[orca_seam(guard = render_layer_known)]
     fn render(&self, req: RenderRequest) -> BoxFuture<'_, Result<RenderedPayload>>;
 
-    #[orca_seam(skip)]
+    #[orca_seam(guard = apply_layer_known, after = redact_outcome)]
     fn apply(&self, req: ApplyRequest) -> BoxFuture<'_, Result<ApplyOutcome>>;
 
-    #[orca_seam(skip)]
+    #[orca_seam(after = redact_status)]
     fn status(&self, req: StatusRequest) -> BoxFuture<'_, Result<StatusOutcome>>;
 
-    #[orca_seam(skip)]
+    #[orca_seam(after = redact_outcome)]
     fn destroy(&self, req: DestroyRequest) -> BoxFuture<'_, Result<ApplyOutcome>>;
 }
 
@@ -166,24 +167,40 @@ pub fn deregister_provider(name: &str) -> bool {
 #[cfg(feature = "in-process")]
 pub use crate::backend_thunk::InvokeThunk;
 
-pub const DECL_OP: &str = "decl";
-pub const RENDER_OP: &str = "render";
-pub const APPLY_OP: &str = "apply";
-pub const STATUS_OP: &str = "status";
-pub const DESTROY_OP: &str = "destroy";
-
 const UNSUPPORTED_LAYER: &str = "unsupported layer";
 
 #[cfg(feature = "in-process")]
-fn redact_outcome(mut out: ApplyOutcome) -> ApplyOutcome {
-    scrub::redact_json_in_place(&mut out.detail);
-    out
+fn known_layer(layer: TemplateLayer) -> Result<()> {
+    if layer == TemplateLayer::Unknown {
+        anyhow::bail!(UNSUPPORTED_LAYER);
+    }
+    Ok(())
 }
 
 #[cfg(feature = "in-process")]
-fn redact_status(mut out: StatusOutcome) -> StatusOutcome {
-    scrub::redact_json_in_place(&mut out.detail);
-    out
+fn render_layer_known(request: &RenderRequest) -> Result<()> {
+    known_layer(request.layer)
+}
+
+#[cfg(feature = "in-process")]
+fn apply_layer_known(request: &ApplyRequest) -> Result<()> {
+    known_layer(request.layer)
+}
+
+#[cfg(feature = "in-process")]
+fn redact_outcome<R>(out: Result<ApplyOutcome>, _request: &R) -> Result<ApplyOutcome> {
+    out.map(|mut outcome| {
+        scrub::redact_json_in_place(&mut outcome.detail);
+        outcome
+    })
+}
+
+#[cfg(feature = "in-process")]
+fn redact_status(out: Result<StatusOutcome>, _request: &StatusRequest) -> Result<StatusOutcome> {
+    out.map(|mut status| {
+        scrub::redact_json_in_place(&mut status.detail);
+        status
+    })
 }
 
 fn refuse_misspelled_switches(args: &JsonRpcValue) -> std::result::Result<(), JsonRpcValue> {
@@ -196,11 +213,11 @@ pub async fn dispatch_op(
     args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        DECL_OP => {
+        TemplateKindProviderOp::DECL => {
             let out = provider.decl().await.map_err(op_failed)?;
             encode_reply(&out)
         }
-        RENDER_OP => {
+        TemplateKindProviderOp::RENDER => {
             let req: RenderRequest = decode_args(op, args)?;
             if req.layer == TemplateLayer::Unknown {
                 return Err(op_error(UNSUPPORTED_LAYER));
@@ -208,7 +225,7 @@ pub async fn dispatch_op(
             let out = provider.render(req).await.map_err(op_failed)?;
             encode_reply(&out)
         }
-        APPLY_OP => {
+        TemplateKindProviderOp::APPLY => {
             refuse_misspelled_switches(&args)?;
             let req: ApplyRequest = decode_args(op, args)?;
             if req.layer == TemplateLayer::Unknown {
@@ -217,14 +234,14 @@ pub async fn dispatch_op(
             let out = provider.apply(req).await.map_err(op_failed)?;
             encode_reply(&out)
         }
-        STATUS_OP => {
+        TemplateKindProviderOp::STATUS => {
             let out = provider
                 .status(decode_args(op, args)?)
                 .await
                 .map_err(op_failed)?;
             encode_reply(&out)
         }
-        DESTROY_OP => {
+        TemplateKindProviderOp::DESTROY => {
             refuse_misspelled_switches(&args)?;
             let out = provider
                 .destroy(decode_args(op, args)?)
@@ -233,58 +250,6 @@ pub async fn dispatch_op(
             encode_reply(&out)
         }
         other => Err(op_error(format!("unknown template_kind op: {other}"))),
-    }
-}
-
-#[cfg(feature = "in-process")]
-impl TemplateKindProviderProxy {
-    fn bespoke_render(&self, req: RenderRequest) -> BoxFuture<'_, Result<RenderedPayload>> {
-        if req.layer == TemplateLayer::Unknown {
-            return Box::pin(async { Err(anyhow::anyhow!(UNSUPPORTED_LAYER)) });
-        }
-        crate::backend_thunk::call_backend(
-            &self.invoke,
-            "template_kind",
-            &self.name,
-            RENDER_OP,
-            serde_json::to_value(req),
-        )
-    }
-
-    fn bespoke_apply(&self, req: ApplyRequest) -> BoxFuture<'_, Result<ApplyOutcome>> {
-        if req.layer == TemplateLayer::Unknown {
-            return Box::pin(async { Err(anyhow::anyhow!(UNSUPPORTED_LAYER)) });
-        }
-        let fut = crate::backend_thunk::call_backend(
-            &self.invoke,
-            "template_kind",
-            &self.name,
-            APPLY_OP,
-            serde_json::to_value(req),
-        );
-        Box::pin(async move { fut.await.map(redact_outcome) })
-    }
-
-    fn bespoke_status(&self, req: StatusRequest) -> BoxFuture<'_, Result<StatusOutcome>> {
-        let fut = crate::backend_thunk::call_backend(
-            &self.invoke,
-            "template_kind",
-            &self.name,
-            STATUS_OP,
-            serde_json::to_value(req),
-        );
-        Box::pin(async move { fut.await.map(redact_status) })
-    }
-
-    fn bespoke_destroy(&self, req: DestroyRequest) -> BoxFuture<'_, Result<ApplyOutcome>> {
-        let fut = crate::backend_thunk::call_backend(
-            &self.invoke,
-            "template_kind",
-            &self.name,
-            DESTROY_OP,
-            serde_json::to_value(req),
-        );
-        Box::pin(async move { fut.await.map(redact_outcome) })
     }
 }
 
@@ -547,35 +512,47 @@ mod tests {
     #[tokio::test]
     async fn template_kind_dispatch_op_routes_every_op() {
         let p = fake();
-        let decl = dispatch_op(&p, DECL_OP, serde_json::json!({}))
+        let decl = dispatch_op(&p, TemplateKindProviderOp::DECL, serde_json::json!({}))
             .await
             .unwrap();
         assert_eq!(decl["kind"], "compose");
 
-        let rendered = dispatch_op(&p, RENDER_OP, serde_json::to_value(render_req()).unwrap())
-            .await
-            .unwrap();
+        let rendered = dispatch_op(
+            &p,
+            TemplateKindProviderOp::RENDER,
+            serde_json::to_value(render_req()).unwrap(),
+        )
+        .await
+        .unwrap();
         assert_eq!(rendered["native"]["image"], "nginx");
         assert_eq!(rendered["plan"][0]["action"], "create");
 
         let applied = dispatch_op(
             &p,
-            APPLY_OP,
+            TemplateKindProviderOp::APPLY,
             serde_json::to_value(apply_req(false)).unwrap(),
         )
         .await
         .unwrap();
         assert_eq!(applied["executed"], true);
 
-        let status = dispatch_op(&p, STATUS_OP, serde_json::to_value(status_req()).unwrap())
-            .await
-            .unwrap();
+        let status = dispatch_op(
+            &p,
+            TemplateKindProviderOp::STATUS,
+            serde_json::to_value(status_req()).unwrap(),
+        )
+        .await
+        .unwrap();
         assert_eq!(status["healthy"], true);
         assert_eq!(status["detail"]["instance"], "inst-1");
 
-        let destroyed = dispatch_op(&p, DESTROY_OP, serde_json::to_value(destroy_req()).unwrap())
-            .await
-            .unwrap();
+        let destroyed = dispatch_op(
+            &p,
+            TemplateKindProviderOp::DESTROY,
+            serde_json::to_value(destroy_req()).unwrap(),
+        )
+        .await
+        .unwrap();
         assert_eq!(destroyed["executed"], false);
     }
 
@@ -602,26 +579,38 @@ mod tests {
     async fn template_kind_dispatch_op_rejects_unknown_layer() {
         let mut render = render_req();
         render.layer = TemplateLayer::Unknown;
-        let err = dispatch_op(&fake(), RENDER_OP, serde_json::to_value(render).unwrap())
-            .await
-            .unwrap_err();
+        let err = dispatch_op(
+            &fake(),
+            TemplateKindProviderOp::RENDER,
+            serde_json::to_value(render).unwrap(),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(err, serde_json::json!(UNSUPPORTED_LAYER));
 
         let mut apply = apply_req(false);
         apply.layer = TemplateLayer::Unknown;
-        let err = dispatch_op(&fake(), APPLY_OP, serde_json::to_value(apply).unwrap())
-            .await
-            .unwrap_err();
+        let err = dispatch_op(
+            &fake(),
+            TemplateKindProviderOp::APPLY,
+            serde_json::to_value(apply).unwrap(),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(err, serde_json::json!(UNSUPPORTED_LAYER));
     }
 
     #[cfg(feature = "in-process")]
     #[test]
     fn template_kind_proxy_redaction_follows_stack_wide_policy() {
-        let out = redact_outcome(ApplyOutcome {
-            executed: true,
-            detail: serde_json::json!({"key": "web", "id": "x"}),
-        });
+        let out = redact_outcome(
+            Ok(ApplyOutcome {
+                executed: true,
+                detail: serde_json::json!({"key": "web", "id": "x"}),
+            }),
+            &(),
+        )
+        .unwrap();
         assert_ne!(out.detail["key"], "web");
         assert_eq!(out.detail["id"], "x");
     }
@@ -648,8 +637,14 @@ mod tests {
     #[tokio::test]
     async fn template_kind_misspelled_dry_run_is_refused_not_executed() {
         for (op, mut args) in [
-            (APPLY_OP, serde_json::to_value(apply_req(false)).unwrap()),
-            (DESTROY_OP, serde_json::to_value(destroy_req()).unwrap()),
+            (
+                TemplateKindProviderOp::APPLY,
+                serde_json::to_value(apply_req(false)).unwrap(),
+            ),
+            (
+                TemplateKindProviderOp::DESTROY,
+                serde_json::to_value(destroy_req()).unwrap(),
+            ),
         ] {
             let obj = args.as_object_mut().unwrap();
             obj.remove("dryRun");
@@ -673,9 +668,13 @@ mod tests {
 
     #[tokio::test]
     async fn template_kind_dispatch_op_decode_error() {
-        let err = dispatch_op(&fake(), STATUS_OP, serde_json::json!({"nope": 1}))
-            .await
-            .unwrap_err();
+        let err = dispatch_op(
+            &fake(),
+            TemplateKindProviderOp::STATUS,
+            serde_json::json!({"nope": 1}),
+        )
+        .await
+        .unwrap_err();
         assert!(err.as_str().unwrap().starts_with("decode status args:"));
     }
 
@@ -687,9 +686,9 @@ mod tests {
         let invoke: InvokeThunk = Arc::new(move |op, args, _call| {
             rec.lock().unwrap().push((op.to_owned(), args));
             Ok(match op {
-                DECL_OP => serde_json::json!({"kind": "compose"}),
-                RENDER_OP => serde_json::json!({"native": {}}),
-                STATUS_OP => serde_json::json!({"healthy": false}),
+                TemplateKindProviderOp::DECL => serde_json::json!({"kind": "compose"}),
+                TemplateKindProviderOp::RENDER => serde_json::json!({"native": {}}),
+                TemplateKindProviderOp::STATUS => serde_json::json!({"healthy": false}),
                 _ => serde_json::json!({"executed": false}),
             })
         });

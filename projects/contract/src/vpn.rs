@@ -86,6 +86,7 @@ pub struct PortForwardArgs {
 
 #[derive::orca_seam(domain = "vpn", register = register_provider, deregister = deregister_provider)]
 pub trait VpnProvider: Send + Sync {
+    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn session(&self, req: SessionReq) -> BoxFuture<'_, Result<Session>>;
@@ -140,23 +141,20 @@ pub async fn port_forward(args: PortForwardArgs) -> Result<PortForward> {
 #[cfg(feature = "in-process")]
 pub use crate::backend_thunk::InvokeThunk;
 
-pub const SESSION_OP: &str = "session";
-pub const PORT_FORWARD_OP: &str = "port_forward";
-
 pub async fn dispatch_op(
     provider: &dyn VpnProvider,
     op: &str,
     args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        SESSION_OP => {
+        VpnProviderOp::SESSION => {
             let out = provider
                 .session(decode_args(op, args)?)
                 .await
                 .map_err(op_failed)?;
             encode_reply(&out)
         }
-        PORT_FORWARD_OP => {
+        VpnProviderOp::PORT_FORWARD => {
             let out = provider
                 .port_forward(decode_args(op, args)?)
                 .await
@@ -291,7 +289,7 @@ mod tests {
     #[tokio::test]
     async fn subprocess_errors_and_bad_json_are_rendered() {
         let invoke: InvokeThunk = Arc::new(|op: &str, _args, _call| match op {
-            SESSION_OP => Err(serde_json::json!("auth rejected")),
+            VpnProviderOp::SESSION => Err(serde_json::json!("auth rejected")),
             _ => Err(serde_json::json!({"code": 7})),
         });
         register_from_def("tprov-rt-err".into(), invoke).unwrap();
@@ -335,7 +333,7 @@ mod tests {
         assert_eq!(err, serde_json::json!("unknown vpn op: teardown"));
         let err = dispatch_op(
             &FakeVpn,
-            PORT_FORWARD_OP,
+            VpnProviderOp::PORT_FORWARD,
             serde_json::json!({"server_cn": 1}),
         )
         .await

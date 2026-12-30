@@ -194,6 +194,7 @@ fn normalize_path_key(path: &str) -> String {
 #[derive::orca_seam(domain = "topology", register = register_collector, deregister = deregister_collector)]
 #[async_trait::async_trait]
 pub trait TopologyCollector: Send + Sync {
+    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     async fn collect_claims(&self) -> Result<Vec<TopologyClaim>>;
@@ -229,15 +230,13 @@ pub fn deregister_collector(name: &str) -> bool {
 #[cfg(feature = "in-process")]
 pub use crate::backend_thunk::InvokeThunk;
 
-pub const COLLECT_OP: &str = "collect_claims";
-
 pub async fn dispatch_op(
     collector: &dyn TopologyCollector,
     op: &str,
     _args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        COLLECT_OP => {
+        TopologyCollectorOp::COLLECT_CLAIMS => {
             let claims = collector.collect_claims().await.map_err(op_failed)?;
             encode_reply(&claims)
         }
