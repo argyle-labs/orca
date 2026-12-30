@@ -30,7 +30,7 @@ inventory::submit! {
 }
 
 pub(crate) struct ProvidedCache<T> {
-    observed: RwLock<Option<Observed<T>>>,
+    observed: RwLock<Option<ProviderSnapshot<T>>>,
     generation: AtomicU64,
     refreshing: AtomicBool,
     writes: tokio::sync::Mutex<()>,
@@ -38,19 +38,19 @@ pub(crate) struct ProvidedCache<T> {
 }
 
 #[derive(Clone)]
-struct Observed<T> {
-    held: Vec<Held<T>>,
+struct ProviderSnapshot<T> {
+    held: Vec<ProviderHolding<T>>,
     findings: Vec<Finding>,
 }
 
 #[derive(Clone)]
-struct Held<T> {
+struct ProviderHolding<T> {
     spec: T,
     listed_by: Vec<String>,
     drifted: bool,
 }
 
-struct Served<T> {
+struct ServedSpec<T> {
     spec: T,
     listed_by: Vec<String>,
     findings: Vec<Finding>,
@@ -67,7 +67,7 @@ impl<T: Clone> ProvidedCache<T> {
         }
     }
 
-    fn get(&self) -> Option<Observed<T>> {
+    fn get(&self) -> Option<ProviderSnapshot<T>> {
         self.observed
             .read()
             .unwrap_or_else(PoisonError::into_inner)
@@ -78,7 +78,7 @@ impl<T: Clone> ProvidedCache<T> {
         self.generation.load(Atomic::SeqCst)
     }
 
-    fn store(&self, generation: u64, observed: Observed<T>) {
+    fn store(&self, generation: u64, observed: ProviderSnapshot<T>) {
         let mut slot = self
             .observed
             .write()
@@ -88,7 +88,7 @@ impl<T: Clone> ProvidedCache<T> {
         }
     }
 
-    fn update(&self, change: impl FnOnce(&mut Observed<T>)) {
+    fn update(&self, change: impl FnOnce(&mut ProviderSnapshot<T>)) {
         if let Some(observed) = self
             .observed
             .write()
@@ -114,9 +114,9 @@ impl<T: Clone> ProvidedCache<T> {
     }
 }
 
-struct Refreshing(&'static AtomicBool);
+struct RefreshInFlight(&'static AtomicBool);
 
-impl Drop for Refreshing {
+impl Drop for RefreshInFlight {
     fn drop(&mut self) {
         self.0.store(false, Atomic::SeqCst);
     }
@@ -161,7 +161,7 @@ fn kick<P: Provided>() {
     }
     match tokio::runtime::Handle::try_current() {
         Ok(runtime) => {
-            let done = Refreshing(refreshing);
+            let done = RefreshInFlight(refreshing);
             runtime.spawn(async move {
                 let _done = done;
                 refresh::<P>().await;
@@ -184,10 +184,10 @@ pub(crate) async fn refresh<P: Provided>() {
     observe::<P>().await;
 }
 
-async fn observe<P: Provided>() -> Observed<P::Spec> {
+async fn observe<P: Provided>() -> ProviderSnapshot<P::Spec> {
     let cache = P::cache();
     let generation = cache.generation();
-    let mut observed = Observed {
+    let mut observed = ProviderSnapshot {
         held: Vec::new(),
         findings: Vec::new(),
     };
@@ -217,7 +217,7 @@ async fn observe<P: Provided>() -> Observed<P::Spec> {
 }
 
 fn hold<P: Provided>(
-    observed: &mut Observed<P::Spec>,
+    observed: &mut ProviderSnapshot<P::Spec>,
     provider: &str,
     specs: Vec<P::Spec>,
 ) -> usize {
@@ -236,7 +236,7 @@ fn hold<P: Provided>(
                 held.drifted |= held.spec != spec;
                 held.listed_by.push(provider.to_owned());
             }
-            None => observed.held.push(Held {
+            None => observed.held.push(ProviderHolding {
                 spec,
                 listed_by: vec![provider.to_owned()],
                 drifted: false,
@@ -280,20 +280,20 @@ fn record<P: Provided>(name: &str, next: Option<&P::Spec>) -> Result<()> {
 }
 
 fn served<P: Provided>(
-    observed: Option<&Observed<P::Spec>>,
+    observed: Option<&ProviderSnapshot<P::Spec>>,
     desired: Vec<P::Spec>,
-) -> Vec<Served<P::Spec>> {
+) -> Vec<ServedSpec<P::Spec>> {
     let Some(observed) = observed else {
         return desired
             .into_iter()
-            .map(|spec| Served {
+            .map(|spec| ServedSpec {
                 spec,
                 listed_by: Vec::new(),
                 findings: vec![refreshing_finding::<P>()],
             })
             .collect();
     };
-    let mut all: Vec<Served<P::Spec>> = observed
+    let mut all: Vec<ServedSpec<P::Spec>> = observed
         .held
         .iter()
         .map(|held| {
@@ -302,7 +302,7 @@ fn served<P: Provided>(
                 || desired
                     .iter()
                     .any(|wanted| P::name(wanted) == name && *wanted != held.spec);
-            Served {
+            ServedSpec {
                 spec: held.spec.clone(),
                 listed_by: held.listed_by.clone(),
                 findings: drifted
@@ -315,7 +315,7 @@ fn served<P: Provided>(
         .collect();
     for spec in desired {
         if !all.iter().any(|s| P::name(&s.spec) == P::name(&spec)) {
-            all.push(Served {
+            all.push(ServedSpec {
                 spec,
                 listed_by: Vec::new(),
                 findings: std::iter::once(unrealized_finding::<P>())
@@ -327,7 +327,7 @@ fn served<P: Provided>(
     all
 }
 
-fn current<P: Provided>() -> Result<Vec<Served<P::Spec>>> {
+fn current<P: Provided>() -> Result<Vec<ServedSpec<P::Spec>>> {
     started::<P>();
     let observed = P::cache().get();
     if observed.is_none() {
@@ -336,7 +336,7 @@ fn current<P: Provided>() -> Result<Vec<Served<P::Spec>>> {
     Ok(served::<P>(observed.as_ref(), desired::<P>()?))
 }
 
-fn built<P: Provided>(served: Served<P::Spec>) -> P {
+fn built<P: Provided>(served: ServedSpec<P::Spec>) -> P {
     P::build(served.spec, health_of(served.findings))
 }
 
@@ -479,7 +479,7 @@ async fn write<P: Provided>(
 
 fn targets<P: Provided>(
     method: Method,
-    current: Option<&Served<P::Spec>>,
+    current: Option<&ServedSpec<P::Spec>>,
 ) -> Vec<SharedSeam<P::Spec, P::Write>> {
     let seams = P::registry().providers();
     match current {
@@ -492,7 +492,7 @@ fn targets<P: Provided>(
 }
 
 fn realized<P: Provided>(
-    observed: &mut Observed<P::Spec>,
+    observed: &mut ProviderSnapshot<P::Spec>,
     name: &str,
     next: Option<P::Spec>,
     accepted: &[String],
@@ -515,7 +515,7 @@ fn realized<P: Provided>(
     if let Some(spec) = next.or_else(|| before.map(|held| held.spec))
         && !listed_by.is_empty()
     {
-        observed.held.push(Held {
+        observed.held.push(ProviderHolding {
             spec,
             listed_by,
             drifted: false,
