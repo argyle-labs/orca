@@ -58,12 +58,34 @@ impl IdRule for UuidV7 {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct UuidV7OrStored;
+
+impl IdRule for UuidV7OrStored {
+    const NAME: &'static str = "StoredId";
+    const EXPECTED: &'static str = "an id (UUIDv7, or an id stored before ids were UUIDv7)";
+    const UUID_FORMAT: bool = false;
+    const REF: Option<&'static str> = None;
+    fn spell(s: &str) -> Option<String> {
+        UuidV7::spell(s).or_else(|| (!s.trim().is_empty()).then(|| s.to_owned()))
+    }
+}
+
+pub type StoredId = Id<UuidV7OrStored>;
+
 pub struct Id<R = UuidV7>(String, std::marker::PhantomData<R>);
 
 impl Id {
     #[must_use]
     pub fn mint() -> Self {
         Self(new(), std::marker::PhantomData)
+    }
+}
+
+impl StoredId {
+    #[must_use]
+    pub fn stored(id: String) -> Self {
+        Self(UuidV7::spell(&id).unwrap_or(id), std::marker::PhantomData)
     }
 }
 

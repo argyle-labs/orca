@@ -745,7 +745,7 @@ pub async fn resolve_unit(
             Err(contract::OrcaError::invalid(format!(
                 "{kind} '{sel}' is ambiguous across managers: {candidates:?}; pass the full id"
             ))
-            .with_code("args.invalid")
+            .with_code(contract::ErrorCode::ArgsInvalid)
             .into())
         }
     }

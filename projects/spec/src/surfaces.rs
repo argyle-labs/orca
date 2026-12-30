@@ -81,7 +81,7 @@ pub struct Invocation {
     relay: Option<contract::mesh_relay::RelayState>,
 }
 
-const SYSTEM_ROLE: &str = "read";
+const SYSTEM_ROLE: contract::roles::Role = contract::roles::Role::Read;
 
 impl Invocation {
     pub fn from_ctx(ctx: &ToolCtx) -> Result<Self> {
@@ -117,7 +117,7 @@ impl Invocation {
             caller: CallerIdentity {
                 user_id: String::new(),
                 username: "orca-system".into(),
-                role: SYSTEM_ROLE.into(),
+                role: SYSTEM_ROLE.as_str().into(),
                 can_mutate: false,
             },
             gates: VerbGates::NONE,
@@ -382,7 +382,7 @@ fn gate(surface: &ApiSurface, op: &ApiOp, inv: &Invocation, mode: RunMode) -> Re
         .into())
     };
     let refuse = |detail: &str| deny(contract::refusal::reason(&op.tool, detail));
-    if inv.system && (required != SYSTEM_ROLE || surface.core_planned(op)) {
+    if inv.system && (required != SYSTEM_ROLE.as_str() || surface.core_planned(op)) {
         return refuse("system callers may only read");
     }
     if !dispatch::tool_roles::satisfies(&inv.caller.role, required) {
@@ -408,7 +408,9 @@ pub fn authorize_capability(cap: &str, inv: &Invocation) -> Result<()> {
         }
         .into())
     };
-    if inv.system || !dispatch::tool_roles::satisfies(&inv.caller.role, "admin") {
+    if inv.system
+        || !dispatch::tool_roles::satisfies(&inv.caller.role, contract::roles::Role::Admin.as_str())
+    {
         return deny(&contract::refusal::reason(cap, "requires role `admin`"));
     }
     if !inv.reaches.iter().any(|r| r == cap) {

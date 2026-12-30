@@ -762,8 +762,10 @@ async fn container_detail(
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<ContainersLogsOutput> {
     let mut out = tail_container_logs(args, ctx).await?;
-    let may_read_audit =
-        ctx.owner_cli() || ctx.relay_caller().is_some_and(|c| c.satisfies("admin"));
+    let may_read_audit = ctx.owner_cli()
+        || ctx
+            .relay_caller()
+            .is_some_and(|c| c.satisfies(contract::roles::Role::Admin.as_str()));
     if !may_read_audit {
         out.logs = contract::refusal::without_audit_records(&out.logs);
     }

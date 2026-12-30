@@ -2058,7 +2058,11 @@ async fn storage_quota_list(
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<StorageQuotaListOutput> {
     let out = quota_list(ctx.config.env.home.as_deref()).await?;
-    if ctx.owner_cli() || ctx.relay_caller().is_some_and(|c| c.satisfies("admin")) {
+    if ctx.owner_cli()
+        || ctx
+            .relay_caller()
+            .is_some_and(|c| c.satisfies(contract::roles::Role::Admin.as_str()))
+    {
         Ok(out)
     } else {
         Ok(without_policy(out))

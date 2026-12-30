@@ -171,7 +171,7 @@ fn expired(plan_id: &Id) -> OrcaError {
     OrcaError::not_found(format!(
         "plan {plan_id} is unknown or expired; run the verb with `dryRun: true` to plan again"
     ))
-    .with_code("plan_expired")
+    .with_code(contract::ErrorCode::PlanExpired)
 }
 
 fn take_live(plan_id: &Id, now: i64, owner: &str) -> Option<RecordedPlan> {
@@ -189,7 +189,7 @@ fn take_for(plan_id: &Id, ctx: &ToolCtx, confirmation: Option<&str>) -> Result<R
         return Err(OrcaError::forbidden(
             "plan.apply needs a signed-in caller: plans belong to the user who made them",
         )
-        .with_code("plan_caller_required")
+        .with_code(contract::ErrorCode::PlanCallerRequired)
         .into());
     };
     let now = utils::time::now_millis_since_epoch();
@@ -201,7 +201,7 @@ fn take_for(plan_id: &Id, ctx: &ToolCtx, confirmation: Option<&str>) -> Result<R
             "plan {plan_id} cannot be applied: {}: {}",
             refusal.item, refusal.reason
         ))
-        .with_code("plan_refused")
+        .with_code(contract::ErrorCode::PlanRefused)
         .into());
     }
     if let Confirmation::Typed { phrase } = &plan.confirmation
@@ -210,7 +210,7 @@ fn take_for(plan_id: &Id, ctx: &ToolCtx, confirmation: Option<&str>) -> Result<R
         let err = OrcaError::unprocessable(format!(
             "plan {plan_id} needs the confirmation phrase `{phrase}`"
         ))
-        .with_code("confirmation_mismatch")
+        .with_code(contract::ErrorCode::ConfirmationMismatch)
         .with_field("confirmation");
         plans().insert(plan_id.clone(), plan);
         return Err(err.into());
@@ -222,7 +222,7 @@ fn stale(plan_id: &Id, tool: &str) -> anyhow::Error {
     OrcaError::conflict(format!(
         "plan {plan_id} is stale: {tool} would now do something else; plan again"
     ))
-    .with_code("plan_stale")
+    .with_code(contract::ErrorCode::PlanStale)
     .into()
 }
 
@@ -232,7 +232,7 @@ pub async fn apply(plan_id: &Id, confirmation: Option<&str>, ctx: &ToolCtx) -> R
         return Err(OrcaError::conflict(format!(
             "plan {plan_id} was planned for another system; plan again for this one"
         ))
-        .with_code("plan_routing_changed")
+        .with_code(contract::ErrorCode::PlanRoutingChanged)
         .into());
     }
     let mut routed = ctx.clone();
@@ -289,7 +289,8 @@ mod tests {
     }
 
     fn code_of(err: &anyhow::Error) -> Option<String> {
-        err.downcast_ref::<OrcaError>().and_then(|e| e.code.clone())
+        err.downcast_ref::<OrcaError>()
+            .and_then(|e| e.code.as_ref().map(ToString::to_string))
     }
 
     fn recorded(

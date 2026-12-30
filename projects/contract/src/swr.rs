@@ -14,8 +14,6 @@ pub const MAX_KEYS_PER_CACHE: usize = 1024;
 
 pub const WARMING: &str = "warming";
 
-pub const WARMING_CODE: &str = "cache.warming";
-
 static FIRST_FILL_BUDGET_MS: AtomicU64 = AtomicU64::new(0);
 
 pub fn set_first_fill_budget(budget: Duration) {
@@ -231,7 +229,10 @@ impl<T> Cached<T> {
         crate::OrcaError {
             kind: crate::ErrorKind::Unavailable,
             message: format!("{what}: {}", self.missing_reason()),
-            code: self.error.is_none().then(|| WARMING_CODE.to_owned()),
+            code: self
+                .error
+                .is_none()
+                .then_some(crate::ErrorCode::CacheWarming),
             context: None,
             field: None,
             remediation: None,
@@ -696,7 +697,7 @@ mod tests {
         let err = cold.missing("probe");
         let typed = err.downcast_ref::<crate::OrcaError>().unwrap();
         assert_eq!(typed.kind, crate::ErrorKind::Unavailable);
-        assert_eq!(typed.code.as_deref(), Some(WARMING_CODE));
+        assert_eq!(typed.code, Some(crate::ErrorCode::CacheWarming));
         assert_eq!(typed.message, "probe: warming");
     }
 

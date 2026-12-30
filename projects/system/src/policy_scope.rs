@@ -69,7 +69,9 @@ pub fn writer_is_admin(conn: &rusqlite::Connection, updated_by: &str) -> bool {
         || identities::users::find_by_id(conn, updated_by)
             .ok()
             .flatten()
-            .is_some_and(|u| dispatch::tool_roles::satisfies(&u.role, "admin"))
+            .is_some_and(|u| {
+                dispatch::tool_roles::satisfies(&u.role, contract::roles::Role::Admin.as_str())
+            })
 }
 
 #[derive(Clone, Copy, Debug)]

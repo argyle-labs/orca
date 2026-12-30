@@ -107,7 +107,7 @@ async fn log_view_verb(args: LogArgs, ctx: &ToolCtx) -> anyhow::Result<LogView> 
         }
         return Err(
             contract::OrcaError::not_found("Nothing in the fleet has this id")
-                .with_code("log.unknown_subject")
+                .with_code(contract::ErrorCode::LogUnknownSubject)
                 .into(),
         );
     };

@@ -826,7 +826,7 @@ pub async fn require_tool_role(req: Request, next: Next) -> Response {
             StatusCode::NOT_FOUND,
             axum::Json(
                 contract::OrcaError::not_found(format!("unknown tool: {tool}"))
-                    .with_code("tool.unknown"),
+                    .with_code(contract::ErrorCode::ToolUnknown),
             ),
         )
             .into_response(),
@@ -864,7 +864,8 @@ pub(crate) enum ToolRoleCheck {
     },
 }
 
-const EXTRA_PATH_ROLES: &[(&str, &str)] = &[("/api/subscribe/fleet-update", "admin")];
+const EXTRA_PATH_ROLES: &[(&str, contract::roles::Role)] =
+    &[("/api/subscribe/fleet-update", contract::roles::Role::Admin)];
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct GrantedCaller<'a> {
@@ -875,7 +876,7 @@ pub(crate) struct GrantedCaller<'a> {
 pub(crate) fn extra_path_role(path: &str) -> Option<&'static str> {
     EXTRA_PATH_ROLES
         .iter()
-        .find_map(|&(p, role)| (p == path).then_some(role))
+        .find_map(|&(p, role)| (p == path).then_some(role.as_str()))
 }
 
 pub(crate) fn check_tool_role(

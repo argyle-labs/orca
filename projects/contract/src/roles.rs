@@ -1,3 +1,29 @@
+#[derive::orca_struct(copy, eq, rename_all = "kebab-case")]
+pub enum Role {
+    Any,
+    Read,
+    ReadOnly,
+    Member,
+    User,
+    Admin,
+    SuperAdmin,
+}
+
+impl Role {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Any => "any",
+            Self::Read => "read",
+            Self::ReadOnly => "read-only",
+            Self::Member => "member",
+            Self::User => "user",
+            Self::Admin => "admin",
+            Self::SuperAdmin => "super-admin",
+        }
+    }
+}
+
 #[must_use]
 pub fn role_rank(role: &str) -> u8 {
     match role {
@@ -32,7 +58,7 @@ pub enum Capability {
 #[must_use]
 pub fn grants(role: &str, capability: Capability) -> bool {
     match capability {
-        Capability::Reveal => satisfies(role, "super-admin"),
+        Capability::Reveal => satisfies(role, Role::SuperAdmin.as_str()),
     }
 }
 

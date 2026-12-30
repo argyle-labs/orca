@@ -11156,6 +11156,37 @@
         "properties": {
           "code": {
             "description": "Stable error code for client matching (e.g. `\"secrets.backend_missing\"`). `kind` is the broad bucket; `code` is the specific reason.",
+            "examples": [
+              "action.unknown",
+              "args.conflict",
+              "args.invalid",
+              "args.switch_spelling",
+              "auth.forbidden",
+              "auth.required",
+              "cache.warming",
+              "changes.required",
+              "confirmation_mismatch",
+              "credential.caller_required",
+              "filter.required",
+              "log.unknown_subject",
+              "method.undeclared",
+              "plan_caller_required",
+              "plan_expired",
+              "plan.expired",
+              "plan_refused",
+              "plan_routing_changed",
+              "plan_stale",
+              "plugin.reinstall_loop",
+              "plugin.update.unwired",
+              "route.not_found",
+              "secrets.not_found",
+              "secrets.ref_forbidden",
+              "secrets.resolver_missing",
+              "tool.local_only",
+              "tool.unknown",
+              "view.not_implemented",
+              "workloads.not_found"
+            ],
             "type": [
               "string",
               "null"
@@ -11971,7 +12002,7 @@
             "type": "integer"
           },
           "updatedAt": {
-            "type": "string"
+            "$ref": "#/components/schemas/Timestamp"
           },
           "version": {
             "type": "string"
@@ -12019,9 +12050,13 @@
             "x-orca-ref": "system"
           },
           "updatedAt": {
-            "type": [
-              "string",
-              "null"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "window": {
@@ -12093,7 +12128,7 @@
             "type": "boolean"
           },
           "updatedAt": {
-            "type": "string"
+            "$ref": "#/components/schemas/Timestamp"
           }
         },
         "required": [
@@ -15076,7 +15111,7 @@
             "$ref": "#/components/schemas/PlanState"
           },
           "updatedAt": {
-            "type": "string"
+            "$ref": "#/components/schemas/Timestamp"
           },
           "verification": {
             "$ref": "#/components/schemas/Verification"
@@ -19458,6 +19493,11 @@
           "health"
         ],
         "type": "object"
+      },
+      "Timestamp": {
+        "description": "UTC instant as an RFC 3339 string.",
+        "format": "date-time",
+        "type": "string"
       },
       "Tone": {
         "enum": [

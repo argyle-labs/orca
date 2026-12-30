@@ -14,7 +14,7 @@ use crate::store::{self, PlanPage, ReleaseWatchRow, StoredPlan};
 
 const WATCH_INTERVAL: Duration = Duration::from_mins(10);
 const WATCH_DELAY: Duration = Duration::from_mins(3);
-const ADMIN: &str = "admin";
+const ADMIN: contract::roles::Role = contract::roles::Role::Admin;
 const KEEP_FINISHED_PLANS: usize = 200;
 const AUTHORITY_NOTICE: &str = "authority";
 
@@ -150,7 +150,7 @@ pub(crate) async fn gather(inputs: WatchInputs<'_>) -> WatchOutcome {
         let observed = inputs.fleet.observe(&stored.plan.artifact).await;
         let mut revised = stored.clone();
         if retry_unreachable(&mut revised.plan, inputs.policy, &observed) > 0 {
-            revised.plan.updated_at = utils::time::now_rfc3339();
+            revised.plan.updated_at = utils::time::now();
             outcome.revised.push(revised);
         }
     }
@@ -202,7 +202,7 @@ pub fn record(conn: &Connection, outcome: &WatchOutcome, now: i64) -> Result<Wat
                 continue;
             }
             older.plan.state = PlanState::Superseded;
-            older.plan.updated_at = utils::time::now_rfc3339();
+            older.plan.updated_at = utils::time::now();
             if store::save_plan(conn, &older)? {
                 recorded.superseded.push(older.plan.id.to_string());
             }
@@ -291,7 +291,7 @@ pub fn authorize(authority: &Authority) -> Result<(), String> {
         None => Err(
             "the operator who applied the rollout policy no longer exists; re-apply it".to_owned(),
         ),
-        Some((name, role)) if !contract::roles::satisfies(role, ADMIN) => Err(format!(
+        Some((name, role)) if !contract::roles::satisfies(role, ADMIN.as_str()) => Err(format!(
             "`{name}`, who applied the rollout policy, is no longer an admin; re-apply it"
         )),
         Some(_) => Ok(()),

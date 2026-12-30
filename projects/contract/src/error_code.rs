@@ -1,0 +1,184 @@
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ErrorCode {
+    ActionUnknown,
+    ArgsConflict,
+    ArgsInvalid,
+    ArgsSwitchSpelling,
+    AuthForbidden,
+    AuthRequired,
+    CacheWarming,
+    ChangesRequired,
+    ConfirmationMismatch,
+    CredentialCallerRequired,
+    FilterRequired,
+    LogUnknownSubject,
+    MethodUndeclared,
+    PlanCallerRequired,
+    PlanExpired,
+    PlanIdExpired,
+    PlanRefused,
+    PlanRoutingChanged,
+    PlanStale,
+    PluginReinstallLoop,
+    PluginUpdateUnwired,
+    RouteNotFound,
+    SecretsNotFound,
+    SecretsRefForbidden,
+    SecretsResolverMissing,
+    ToolLocalOnly,
+    ToolUnknown,
+    ViewNotImplemented,
+    WorkloadsNotFound,
+    Other(String),
+}
+
+static KNOWN: [ErrorCode; 29] = [
+    ErrorCode::ActionUnknown,
+    ErrorCode::ArgsConflict,
+    ErrorCode::ArgsInvalid,
+    ErrorCode::ArgsSwitchSpelling,
+    ErrorCode::AuthForbidden,
+    ErrorCode::AuthRequired,
+    ErrorCode::CacheWarming,
+    ErrorCode::ChangesRequired,
+    ErrorCode::ConfirmationMismatch,
+    ErrorCode::CredentialCallerRequired,
+    ErrorCode::FilterRequired,
+    ErrorCode::LogUnknownSubject,
+    ErrorCode::MethodUndeclared,
+    ErrorCode::PlanCallerRequired,
+    ErrorCode::PlanExpired,
+    ErrorCode::PlanIdExpired,
+    ErrorCode::PlanRefused,
+    ErrorCode::PlanRoutingChanged,
+    ErrorCode::PlanStale,
+    ErrorCode::PluginReinstallLoop,
+    ErrorCode::PluginUpdateUnwired,
+    ErrorCode::RouteNotFound,
+    ErrorCode::SecretsNotFound,
+    ErrorCode::SecretsRefForbidden,
+    ErrorCode::SecretsResolverMissing,
+    ErrorCode::ToolLocalOnly,
+    ErrorCode::ToolUnknown,
+    ErrorCode::ViewNotImplemented,
+    ErrorCode::WorkloadsNotFound,
+];
+
+impl ErrorCode {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::ActionUnknown => "action.unknown",
+            Self::ArgsConflict => "args.conflict",
+            Self::ArgsInvalid => "args.invalid",
+            Self::ArgsSwitchSpelling => "args.switch_spelling",
+            Self::AuthForbidden => "auth.forbidden",
+            Self::AuthRequired => "auth.required",
+            Self::CacheWarming => "cache.warming",
+            Self::ChangesRequired => "changes.required",
+            Self::ConfirmationMismatch => "confirmation_mismatch",
+            Self::CredentialCallerRequired => "credential.caller_required",
+            Self::FilterRequired => "filter.required",
+            Self::LogUnknownSubject => "log.unknown_subject",
+            Self::MethodUndeclared => "method.undeclared",
+            Self::PlanCallerRequired => "plan_caller_required",
+            Self::PlanExpired => "plan_expired",
+            Self::PlanIdExpired => "plan.expired",
+            Self::PlanRefused => "plan_refused",
+            Self::PlanRoutingChanged => "plan_routing_changed",
+            Self::PlanStale => "plan_stale",
+            Self::PluginReinstallLoop => "plugin.reinstall_loop",
+            Self::PluginUpdateUnwired => "plugin.update.unwired",
+            Self::RouteNotFound => "route.not_found",
+            Self::SecretsNotFound => "secrets.not_found",
+            Self::SecretsRefForbidden => "secrets.ref_forbidden",
+            Self::SecretsResolverMissing => "secrets.resolver_missing",
+            Self::ToolLocalOnly => "tool.local_only",
+            Self::ToolUnknown => "tool.unknown",
+            Self::ViewNotImplemented => "view.not_implemented",
+            Self::WorkloadsNotFound => "workloads.not_found",
+            Self::Other(code) => code,
+        }
+    }
+}
+
+impl From<&str> for ErrorCode {
+    fn from(raw: &str) -> Self {
+        KNOWN
+            .iter()
+            .find(|code| code.as_str() == raw)
+            .cloned()
+            .unwrap_or_else(|| Self::Other(raw.to_owned()))
+    }
+}
+
+impl From<String> for ErrorCode {
+    fn from(raw: String) -> Self {
+        Self::from(raw.as_str())
+    }
+}
+
+impl std::ops::Deref for ErrorCode {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl std::fmt::Display for ErrorCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl serde::Serialize for ErrorCode {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ErrorCode {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        String::deserialize(d).map(Self::from)
+    }
+}
+
+impl schemars::JsonSchema for ErrorCode {
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "ErrorCode".into()
+    }
+
+    fn json_schema(_g: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let known: Vec<&str> = KNOWN.iter().map(ErrorCode::as_str).collect();
+        schemars::json_schema!({
+            "type": "string",
+            "examples": known,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn known_codes_round_trip_and_others_are_kept() {
+        for code in &KNOWN {
+            assert_eq!(&ErrorCode::from(code.as_str()), code);
+        }
+        let plugin = ErrorCode::from("unraid.vm_service_disabled");
+        assert_eq!(
+            plugin,
+            ErrorCode::Other("unraid.vm_service_disabled".to_owned())
+        );
+        assert_eq!(
+            serde_json::to_string(&ErrorCode::ArgsInvalid).unwrap(),
+            "\"args.invalid\""
+        );
+    }
+}

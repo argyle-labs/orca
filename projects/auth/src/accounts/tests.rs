@@ -722,7 +722,7 @@ fn signed_in(user: &Id, role: &str, in_person: bool) -> contract::ToolCtx {
 
 fn refusal_code(e: &anyhow::Error) -> Option<String> {
     e.downcast_ref::<contract::OrcaError>()
-        .and_then(|oe| oe.code.clone())
+        .and_then(|oe| oe.code.as_ref().map(ToString::to_string))
 }
 
 #[tokio::test]

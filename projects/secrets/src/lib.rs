@@ -13,7 +13,7 @@ pub struct SecretRecord {
     pub ref_path: String,
     pub description: Option<String>,
     pub created_at: String,
-    pub updated_at: String,
+    pub updated_at: utils::time::Timestamp,
 }
 
 pub fn list(conn: &Connection) -> Result<Vec<SecretRecord>> {

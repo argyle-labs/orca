@@ -6,7 +6,7 @@ pub struct DataRow {
     pub plugin_id: String,
     pub key: String,
     pub value: String,
-    pub updated_at: String,
+    pub updated_at: utils::time::Timestamp,
 }
 
 pub fn get(conn: &Connection, plugin_id: &str, key: &str) -> Result<Option<DataRow>> {

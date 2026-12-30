@@ -272,7 +272,10 @@ fn keep_line(line: &str, show_audit: bool, grep: Option<&str>, min_level: Option
 )]
 fn system_logs(args: LogsArgs, ctx: &contract::ToolCtx) -> anyhow::Result<LogsOutput> {
     let base = resolve_log_path(&ctx.config.env.home.clone().unwrap_or_default());
-    let show_audit = ctx.owner_cli() || ctx.relay_caller().is_some_and(|c| c.satisfies("admin"));
+    let show_audit = ctx.owner_cli()
+        || ctx
+            .relay_caller()
+            .is_some_and(|c| c.satisfies(contract::roles::Role::Admin.as_str()));
 
     let LogsArgs {
         tail,

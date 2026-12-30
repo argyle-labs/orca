@@ -60,7 +60,7 @@ pub struct OrcaSecret {
     #[orca(optional, search)]
     pub description: Option<String>,
     #[orca(sort)]
-    pub updated_at: String,
+    pub updated_at: utils::time::Timestamp,
     #[orca(
         default,
         description = "Who may read the value besides the plugin whose namespace holds it."

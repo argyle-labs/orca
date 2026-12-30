@@ -128,7 +128,7 @@ fn plan_owner(ctx: &ToolCtx) -> Result<String> {
         .map(|caller| caller.user_id.clone())
         .ok_or_else(|| {
             OrcaError::unauthorized("a bulk patch plan needs a verified caller")
-                .with_code("auth.required")
+                .with_code(contract::ErrorCode::AuthRequired)
                 .into()
         })
 }
@@ -155,12 +155,12 @@ async fn plan_bulk_patch<R: Resource>(
             "a bulk patch of {} needs a filter, or `filter.all=true` to match every row",
             R::NAME
         ))
-        .with_code("filter.required")
+        .with_code(contract::ErrorCode::FilterRequired)
         .into());
     }
     let Some(changes) = args.changes.clone() else {
         return Err(OrcaError::invalid("a bulk patch plan needs `changes`")
-            .with_code("changes.required")
+            .with_code(contract::ErrorCode::ChangesRequired)
             .into());
     };
     R::check_bulk_changes(&changes)?;
@@ -232,7 +232,7 @@ async fn frozen_plan<R: Resource>(
         .await?
         .ok_or_else(|| {
             OrcaError::not_found("the bulk patch plan is unknown or expired")
-                .with_code("plan.expired")
+                .with_code(contract::ErrorCode::PlanIdExpired)
                 .into()
         })
 }
@@ -408,7 +408,7 @@ impl<S: SubResource> OrcaTool for SubPostTool<S> {
             .filter(|reason| !reason.trim().is_empty())
             .ok_or_else(|| {
                 OrcaError::invalid(format!("{} needs a `reason`", S::TOOL.name))
-                    .with_code("args.invalid")
+                    .with_code(contract::ErrorCode::ArgsInvalid)
                     .with_field("reason")
             })?
             .to_owned();
@@ -457,7 +457,7 @@ fn authorize_reveal<S: SubResource>(ctx: &ToolCtx) -> Result<()> {
             S::TOOL.name,
             "this caller's role may not reveal",
         ))
-        .with_code("auth.forbidden")
+        .with_code(contract::ErrorCode::AuthForbidden)
         .into());
     }
     Ok(())
@@ -647,7 +647,7 @@ fn rest_call<'a, T: ResourceTool>(
         } else {
             serde_json::from_slice(&request.body).map_err(|e| {
                 OrcaError::invalid(format!("the request body is not a JSON object: {e}"))
-                    .with_code("args.invalid")
+                    .with_code(contract::ErrorCode::ArgsInvalid)
             })?
         };
         query::merge::<T::Args>(
@@ -1440,7 +1440,8 @@ mod tests {
     }
 
     fn code(err: &anyhow::Error) -> Option<String> {
-        err.downcast_ref::<OrcaError>().and_then(|e| e.code.clone())
+        err.downcast_ref::<OrcaError>()
+            .and_then(|e| e.code.as_ref().map(ToString::to_string))
     }
 
     #[test]

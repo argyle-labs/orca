@@ -35,6 +35,10 @@ getrandom = { workspace = true }
 include_dir = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync", "time"], optional = true }
 
+[build-dependencies]
+environment = { workspace = true }
+jiff = { workspace = true }
+
 [dev-dependencies]
 tempfile = { workspace = true }
 scrub = { workspace = true, features = ["sink"] }

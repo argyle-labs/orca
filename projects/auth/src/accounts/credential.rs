@@ -79,7 +79,7 @@ fn caller_id(ctx: &contract::ToolCtx) -> Result<String> {
         .filter(|id| !id.is_empty())
         .ok_or_else(|| {
             OrcaError::forbidden("a credential belongs to a signed-in person; sign in first")
-                .with_code("credential.caller_required")
+                .with_code(contract::ErrorCode::CredentialCallerRequired)
                 .into()
         })
 }
@@ -112,7 +112,7 @@ fn for_caller(reason: &str, ctx: &contract::ToolCtx) -> String {
     let scrubbed = scrub::redact_values(reason, &[]);
     if ctx
         .relay_caller()
-        .is_some_and(|c| contract::roles::satisfies(&c.role, "admin"))
+        .is_some_and(|c| contract::roles::satisfies(&c.role, contract::roles::Role::Admin.as_str()))
     {
         scrubbed
     } else {
