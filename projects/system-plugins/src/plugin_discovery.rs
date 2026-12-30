@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, bail};
 use futures::StreamExt;
-use system::plugin_source::{PluginSource, Scope};
+use system::plugin_source::{PluginOrigin, Scope};
 
 use crate::plugin_manager::CatalogEntry;
 use crate::release_targets::{TARGET_TRIPLES, linux_asset_candidates};
@@ -72,7 +72,7 @@ pub fn is_allowed_plugin_id(name: &str) -> bool {
 }
 
 #[must_use]
-pub fn is_trusted_repo_url(repo_url: &str, sources: &[PluginSource]) -> bool {
+pub fn is_trusted_repo_url(repo_url: &str, sources: &[PluginOrigin]) -> bool {
     sources.iter().any(|s| s.covers(repo_url))
 }
 
@@ -89,7 +89,7 @@ pub fn entry_at(name: &str, repo_url: String) -> Option<CatalogEntry> {
 
 #[must_use]
 pub fn synthesized_entry(name: &str) -> Option<CatalogEntry> {
-    let source = PluginSource::defaults().into_iter().next()?;
+    let source = PluginOrigin::defaults().into_iter().next()?;
     let Ok(Scope::Org(org)) = source.scope() else {
         return None;
     };
@@ -354,7 +354,7 @@ impl Discovery {
 }
 
 pub async fn discover_across(
-    sources: &[PluginSource],
+    sources: &[PluginOrigin],
     github_token: &str,
     triple: &str,
     previous: &[CatalogEntry],
@@ -438,7 +438,7 @@ pub(crate) async fn list_repos(token: &str, api: &str, scope: Scope<'_>) -> Resu
 }
 
 pub async fn discover_from(
-    source: &PluginSource,
+    source: &PluginOrigin,
     token: &str,
     triple: &str,
     previous: &[CatalogEntry],
@@ -694,15 +694,15 @@ mod tests {
     fn a_synthesized_entry_points_at_the_first_default_source() {
         let e = synthesized_entry("nut").unwrap();
         assert!(e.repo_url.ends_with(&format!("/{ORG}/nut")));
-        assert!(is_trusted_repo_url(&e.repo_url, &PluginSource::defaults()));
+        assert!(is_trusted_repo_url(&e.repo_url, &PluginOrigin::defaults()));
         assert!(!is_trusted_repo_url(
             &format!("https://attacker.test/{ORG}/nut"),
-            &PluginSource::defaults()
+            &PluginOrigin::defaults()
         ));
     }
 
-    fn org_source(server: &MockServer) -> PluginSource {
-        PluginSource::org(Forge::Gitea, &server.uri(), ORG)
+    fn org_source(server: &MockServer) -> PluginOrigin {
+        PluginOrigin::org(Forge::Gitea, &server.uri(), ORG)
     }
 
     async fn org(repos: serde_json::Value) -> MockServer {
@@ -802,7 +802,7 @@ mod tests {
         let server = MockServer::start().await;
         single(&server, "someone/tool").await;
         releasing(&server, "someone/tool", asset("tool")).await;
-        let source = PluginSource::repo(Forge::Gitea, &server.uri(), "someone/tool");
+        let source = PluginOrigin::repo(Forge::Gitea, &server.uri(), "someone/tool");
         let got = discover_across(&[source.clone()], "", TRIPLE, &[])
             .await
             .unwrap();
@@ -819,7 +819,7 @@ mod tests {
         single(&repos, "fork/nut").await;
         releasing(&repos, "fork/nut", asset("nut")).await;
         let by_org = org_source(&orgs);
-        let by_repo = PluginSource::repo(Forge::Gitea, &repos.uri(), "fork/nut");
+        let by_repo = PluginOrigin::repo(Forge::Gitea, &repos.uri(), "fork/nut");
         let first = discover_across(&[by_repo.clone(), by_org.clone()], "", TRIPLE, &[])
             .await
             .unwrap();

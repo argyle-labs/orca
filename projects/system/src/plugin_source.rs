@@ -24,7 +24,7 @@ pub enum Forge {
     eq,
     description = "One place plugins are discovered: every repo of `org`, or the single `repo`, on `host`. Exactly one of `org` / `repo` is set."
 )]
-pub struct PluginSource {
+pub struct PluginOrigin {
     pub forge: Forge,
     #[orca(
         description = "Forge host, e.g. `forge.example`; an `http(s)://` base is used as given."
@@ -66,7 +66,7 @@ fn invalid(field: &str, msg: &str) -> OrcaError {
         .with_field(field)
 }
 
-impl PluginSource {
+impl PluginOrigin {
     #[must_use]
     pub fn org(forge: Forge, host: &str, org: &str) -> Self {
         Self {
@@ -163,10 +163,10 @@ impl PluginSource {
 
 #[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
 struct SourcesValue {
-    sources: Vec<PluginSource>,
+    sources: Vec<PluginOrigin>,
 }
 
-pub fn configured() -> Result<Vec<PluginSource>> {
+pub fn configured() -> Result<Vec<PluginOrigin>> {
     let newest = db::pool::Db::process()
         .read(|c| db::config_store::newest_per_name::<SourcesValue>(c, SOURCES_NOUN))?;
     Ok(newest
@@ -174,18 +174,18 @@ pub fn configured() -> Result<Vec<PluginSource>> {
         .find(|(name, _)| name == SOURCES_NAME)
         .map(|(_, v)| v.sources)
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(PluginSource::defaults))
+        .unwrap_or_else(PluginOrigin::defaults))
 }
 
 #[must_use]
-pub fn configured_or_defaults() -> Vec<PluginSource> {
+pub fn configured_or_defaults() -> Vec<PluginOrigin> {
     configured().unwrap_or_else(|e| {
         tracing::warn!("plugin sources unreadable, using the defaults: {e:#}");
-        PluginSource::defaults()
+        PluginOrigin::defaults()
     })
 }
 
-pub fn set(sources: Vec<PluginSource>) -> Result<()> {
+pub fn set(sources: Vec<PluginOrigin>) -> Result<()> {
     if sources.is_empty() {
         return Err(invalid("pluginSources", "at least one plugin source is required").into());
     }
@@ -210,19 +210,19 @@ mod tests {
 
     #[test]
     fn a_source_is_exactly_one_of_org_or_repo() {
-        let org = PluginSource::org(Forge::Gitea, "forge.test", "acme");
+        let org = PluginOrigin::org(Forge::Gitea, "forge.test", "acme");
         assert_eq!(org.scope().unwrap(), Scope::Org("acme"));
-        let repo = PluginSource::repo(Forge::Gitea, "forge.test", "someone/tool");
+        let repo = PluginOrigin::repo(Forge::Gitea, "forge.test", "someone/tool");
         assert_eq!(repo.scope().unwrap(), Scope::Repo("someone/tool"));
-        let both = PluginSource {
+        let both = PluginOrigin {
             repo: Some("a/b".to_owned()),
             ..org.clone()
         };
         assert_eq!(both.scope().unwrap_err().field.as_deref(), Some("repo"));
-        let neither = PluginSource { org: None, ..org };
+        let neither = PluginOrigin { org: None, ..org };
         assert_eq!(neither.scope().unwrap_err().field.as_deref(), Some("org"));
         for bad in ["tool", "a/b/c", "../x", "a/"] {
-            let source = PluginSource::repo(Forge::Gitea, "forge.test", bad);
+            let source = PluginOrigin::repo(Forge::Gitea, "forge.test", bad);
             assert_eq!(
                 source.scope().unwrap_err().field.as_deref(),
                 Some("repo"),
@@ -233,26 +233,26 @@ mod tests {
 
     #[test]
     fn forge_adapters_map_host_to_api_and_web() {
-        let gitea = PluginSource::org(Forge::Gitea, "forge.test", "acme");
+        let gitea = PluginOrigin::org(Forge::Gitea, "forge.test", "acme");
         assert_eq!(gitea.api_base(), "https://forge.test/api/v1");
         assert_eq!(gitea.repo_url("acme/nut"), "https://forge.test/acme/nut");
-        let hub = PluginSource::org(Forge::Github, PLUGIN_SOURCE_GITHUB_HOST, "acme");
+        let hub = PluginOrigin::org(Forge::Github, PLUGIN_SOURCE_GITHUB_HOST, "acme");
         assert_eq!(
             hub.api_base(),
             format!("https://api.{PLUGIN_SOURCE_GITHUB_HOST}")
         );
-        let local = PluginSource::org(Forge::Gitea, "http://127.0.0.1:9/", "acme");
+        let local = PluginOrigin::org(Forge::Gitea, "http://127.0.0.1:9/", "acme");
         assert_eq!(local.api_base(), "http://127.0.0.1:9/api/v1");
     }
 
     #[test]
     fn a_source_covers_only_its_org_or_repo() {
-        let org = PluginSource::org(Forge::Gitea, "forge.test", "acme");
+        let org = PluginOrigin::org(Forge::Gitea, "forge.test", "acme");
         assert!(org.covers("https://forge.test/acme/nut"));
         assert!(!org.covers("https://forge.test/acme.evil/nut"));
         assert!(!org.covers("https://forge.test.evil/acme/nut"));
         assert!(!org.covers("https://forge.test/evil/nut"));
-        let repo = PluginSource::repo(Forge::Gitea, "forge.test", "someone/tool");
+        let repo = PluginOrigin::repo(Forge::Gitea, "forge.test", "someone/tool");
         assert!(repo.covers("https://forge.test/someone/tool"));
         assert!(!repo.covers("https://forge.test/someone/other"));
     }
@@ -261,15 +261,15 @@ mod tests {
     async fn configured_sources_default_then_round_trip_and_reject_invalid() {
         let tmp = tempfile::tempdir().expect("tempdir");
         db::with_db_path(tmp.path().join("orca.db"), async {
-            assert_eq!(configured().unwrap(), PluginSource::defaults());
-            let unkeyed = PluginSource::repo(Forge::Github, "forge.test", "o/r");
+            assert_eq!(configured().unwrap(), PluginOrigin::defaults());
+            let unkeyed = PluginOrigin::repo(Forge::Github, "forge.test", "o/r");
             let err = set(vec![unkeyed.clone()]).unwrap_err();
             assert!(format!("{err:#}").contains("publicKey"), "{err:#}");
             let order = vec![unkeyed.signed_by("RWkey")];
             set(order.clone()).unwrap();
             assert_eq!(configured().unwrap(), order);
             assert!(set(Vec::new()).is_err());
-            let bad = PluginSource {
+            let bad = PluginOrigin {
                 org: Some("o".to_owned()),
                 ..order[0].clone()
             };

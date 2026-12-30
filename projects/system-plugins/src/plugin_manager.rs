@@ -38,11 +38,11 @@ fn count_plugin_list_io() {
 
 #[derive(Debug, Clone, Default)]
 struct DiscoverySource {
-    fixed: Option<Vec<system::plugin_source::PluginSource>>,
+    fixed: Option<Vec<system::plugin_source::PluginOrigin>>,
 }
 
 impl DiscoverySource {
-    fn sources(&self) -> Vec<system::plugin_source::PluginSource> {
+    fn sources(&self) -> Vec<system::plugin_source::PluginOrigin> {
         self.fixed
             .clone()
             .unwrap_or_else(system::plugin_source::configured_or_defaults)
@@ -3589,7 +3589,7 @@ mod tests {
 
     fn test_source(base: &str) -> DiscoverySource {
         DiscoverySource {
-            fixed: Some(vec![system::plugin_source::PluginSource::org(
+            fixed: Some(vec![system::plugin_source::PluginOrigin::org(
                 system::plugin_source::Forge::Gitea,
                 base,
                 "argyle-labs",

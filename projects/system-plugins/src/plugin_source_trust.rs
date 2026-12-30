@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, bail};
-use system::plugin_source::PluginSource;
+use system::plugin_source::PluginOrigin;
 
 use crate::plugin_discovery::{
     DiscoveredRelease, fetch_json, forge_request, list_repos, releases_request,
@@ -13,7 +13,7 @@ pub const KEY_ASSET: &str = "minisign.pub";
     description = "Trust-on-install plan for a plugin source without a pinned key: the key its repos publish as `minisign.pub`, for confirmation before it is pinned."
 )]
 pub struct SourceKeyPlan {
-    pub source: PluginSource,
+    pub source: PluginOrigin,
     #[orca(description = "The minisign key id, as `minisign` prints it.")]
     pub key_id: String,
     #[orca(description = "The base64 minisign public key that would be pinned.")]
@@ -60,7 +60,7 @@ async fn published_key(api: &str, full_name: &str, token: &str) -> Result<Option
     Ok(Some(resp.text()))
 }
 
-pub async fn plan_source_key(source: &PluginSource, github_token: &str) -> Result<SourceKeyPlan> {
+pub async fn plan_source_key(source: &PluginOrigin, github_token: &str) -> Result<SourceKeyPlan> {
     let scope = source.scope()?;
     let api = source.api_base();
     let token = system::release_source::github_token_for(&api, github_token);
@@ -96,11 +96,11 @@ pub async fn plan_source_key(source: &PluginSource, github_token: &str) -> Resul
     })
 }
 
-fn same_place(a: &PluginSource, b: &PluginSource) -> bool {
+fn same_place(a: &PluginOrigin, b: &PluginOrigin) -> bool {
     a.forge == b.forge && a.host == b.host && a.org == b.org && a.repo == b.repo
 }
 
-pub fn apply_source_key_plan(plan: SourceKeyPlan) -> Result<Vec<PluginSource>> {
+pub fn apply_source_key_plan(plan: SourceKeyPlan) -> Result<Vec<PluginOrigin>> {
     let pinned = plan.source.signed_by(&plan.public_key);
     let mut sources = system::plugin_source::configured_or_defaults();
     match sources.iter_mut().find(|s| same_place(s, &pinned)) {
@@ -164,7 +164,7 @@ mod tests {
     #[tokio::test]
     async fn a_source_without_a_key_plans_its_published_key_then_pins_it() {
         let server = publishing("someone/tool", "test.pub").await;
-        let source = PluginSource::repo(Forge::Gitea, &server.uri(), "someone/tool");
+        let source = PluginOrigin::repo(Forge::Gitea, &server.uri(), "someone/tool");
         let plan = plan_source_key(&source, "").await.unwrap();
         assert_eq!(plan.key_id, "060E7E61456F9A58");
         assert_eq!(plan.published_by, vec!["someone/tool".to_owned()]);
@@ -197,7 +197,7 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
             .mount(&server)
             .await;
-        let source = PluginSource::repo(Forge::Gitea, &server.uri(), "someone/tool");
+        let source = PluginOrigin::repo(Forge::Gitea, &server.uri(), "someone/tool");
         let err = plan_source_key(&source, "").await.unwrap_err();
         assert!(format!("{err:#}").contains(KEY_ASSET), "{err:#}");
     }

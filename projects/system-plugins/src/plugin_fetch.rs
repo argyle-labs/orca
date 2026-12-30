@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail};
 
-use system::plugin_source::PluginSource as DiscoverySource;
+use system::plugin_source::PluginOrigin;
 use system::release_source::ReleaseSource;
 use system::update;
 
@@ -39,12 +39,12 @@ pub const SIGNATURE_POLICY_KEY: &str = "plugin_signature_policy";
 pub const UNTRUSTED_SIGNER_CODE: &str = "plugin.discovery.untrusted_signer";
 
 #[derive(Debug, Clone, Copy)]
-pub struct Signer<'a> {
+pub struct SourceSigner<'a> {
     pub repo_url: &'a str,
-    pub sources: &'a [DiscoverySource],
+    pub sources: &'a [PluginOrigin],
 }
 
-impl Signer<'_> {
+impl SourceSigner<'_> {
     fn keys(&self, own: bool) -> Vec<&str> {
         self.sources
             .iter()
@@ -124,7 +124,7 @@ pub fn check_signature(
     allow_unsigned: bool,
 ) -> Result<()> {
     let sources = system::plugin_source::configured_or_defaults();
-    let signer = Signer {
+    let signer = SourceSigner {
         repo_url,
         sources: &sources,
     };
@@ -140,7 +140,7 @@ pub fn check_signature(
 
 fn check_signature_under(
     policy: SignaturePolicy,
-    signer: &Signer<'_>,
+    signer: &SourceSigner<'_>,
     name: &str,
     bytes: &[u8],
     minisig: Option<&str>,
@@ -989,15 +989,15 @@ mod tests {
         .to_owned()
     }
 
-    fn keyed(host: &str, org: &str, keyfile: &str) -> DiscoverySource {
-        DiscoverySource::org(system::plugin_source::Forge::Gitea, host, org)
+    fn keyed(host: &str, org: &str, keyfile: &str) -> PluginOrigin {
+        PluginOrigin::org(system::plugin_source::Forge::Gitea, host, org)
             .signed_by(&fixture_key(keyfile))
     }
 
     const DEMO_URL: &str = "https://own.test/acme/demo";
 
-    fn demo_signer(sources: &[DiscoverySource]) -> Signer<'_> {
-        Signer {
+    fn demo_signer(sources: &[PluginOrigin]) -> SourceSigner<'_> {
+        SourceSigner {
             repo_url: DEMO_URL,
             sources,
         }
@@ -1028,7 +1028,7 @@ mod tests {
 
     #[test]
     fn a_source_without_a_pinned_key_verifies_nothing() {
-        let sources = [DiscoverySource::org(
+        let sources = [PluginOrigin::org(
             system::plugin_source::Forge::Gitea,
             "own.test",
             "acme",
