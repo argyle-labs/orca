@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 pub use std::marker::PhantomData;
 pub use std::sync::Arc;
 
-pub use anyhow::Result;
-use anyhow::anyhow;
+pub use ::anyhow::Result;
+use ::anyhow::anyhow;
 use plugin_abi::BackendDef;
 
 pub use crate::backend_thunk::{
