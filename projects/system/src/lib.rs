@@ -8,6 +8,7 @@ pub mod mesh_status;
 pub mod owner;
 pub mod periodic;
 pub mod policy_scope;
+pub mod release_source;
 pub mod remediation;
 pub mod root_owned;
 pub mod schedule;

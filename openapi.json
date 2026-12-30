@@ -14100,6 +14100,37 @@
         ],
         "type": "object"
       },
+      "ReleaseSource": {
+        "description": "One place releases are listed and downloaded from, as its repo API base URL.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "A Gitea repo API base, `http(s)://<host>/api/v1/repos/<org>/<repo>`.",
+            "properties": {
+              "gitea": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "gitea"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A GitHub repo API base, `https://api.github.com/repos/<org>/<repo>`.",
+            "properties": {
+              "github": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "github"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "ReleaseWatch": {
         "properties": {
           "artifact": {
@@ -19211,7 +19242,7 @@
             ]
           },
           "pinned_to": {
-            "description": "Active version pin if any (`orca update --pin`).",
+            "description": "Active version pin if any (`orca system update pin set`).",
             "type": [
               "string",
               "null"
@@ -20208,6 +20239,23 @@
         ],
         "type": "string"
       },
+      "UpdatePin": {
+        "properties": {
+          "scope": {
+            "description": "`fleet` for the fleet-wide pin, otherwise the pinned system's id.",
+            "type": "string"
+          },
+          "version": {
+            "description": "The version the scope is held at.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope",
+          "version"
+        ],
+        "type": "object"
+      },
       "UpdateRowStatus": {
         "description": "Outcome of one fleet-update row, daemon or plugin.",
         "oneOf": [
@@ -20236,6 +20284,11 @@
           {
             "const": "asleep",
             "description": "The host announced it is asleep; it was not contacted.",
+            "type": "string"
+          },
+          {
+            "const": "pinned",
+            "description": "The system is pinned; an unpinned roll leaves it at its pin.",
             "type": "string"
           },
           {
@@ -61929,7 +61982,7 @@
                     ]
                   },
                   "release_source": {
-                    "description": "Set the release SOURCE the daemon lists + downloads updates from — for both the daemon self-update AND plugin installs (which derive their host from this same override). Pass a repo API base URL — GitHub `https://api.github.com/repos/<org>/<repo>` or a Gitea `http(s)://<host>/api/v1/repos/<org>/<repo>` — to pull from the canonical Gitea origin instead of the GitHub mirror (kills mirror-sync lag; every daemon can reach the Gitea origin, and its release reads are public). `http://` is allowed for an internal Gitea over the trusted LAN/mesh. The literal `github` (or `default`) clears the override back to the compiled-in GitHub default. Distinct from `dev_source` (hot-reload dev binaries) — this selects the RELEASE origin.",
+                    "description": "Set the release SOURCE the daemon lists + downloads updates from — for both the daemon self-update AND plugin installs (which derive their host from this same override). Pass a repo API base URL — GitHub `https://api.github.com/repos/<org>/<repo>` or a Gitea `http(s)://<host>/api/v1/repos/<org>/<repo>` — to pull from the canonical Gitea origin instead of the GitHub mirror (kills mirror-sync lag; every daemon can reach the Gitea origin, and its release reads are public). `http://` is allowed for an internal Gitea over the trusted LAN/mesh. The literal `github` (or `default`) clears the override back to the compiled-in GitHub default. Distinct from `dev_source` (hot-reload dev binaries) — this selects the RELEASE origin. Setting it only records the source: the call applies no update, so run a separate `system.update` to roll.",
                     "type": [
                       "string",
                       "null"
@@ -62109,6 +62162,651 @@
           }
         ],
         "x-orca-dry-run": "report",
+        "x-orca-local-only": false,
+        "x-orca-mutates": true,
+        "x-orca-risk": "medium",
+        "x-orca-role": "admin",
+        "x-orca-second-factor": false,
+        "x-orca-sensitive": false
+      }
+    },
+    "/api/v1/system.update.pin.clear": {
+      "post": {
+        "description": "Release a pin set by `system.update.pin.set`, fleet-wide or for one system, so unpinned rolls and auto-update reach it again.",
+        "operationId": "systemUpdatePinClear",
+        "parameters": [
+          {
+            "description": "Describe the change without applying it. Omitted or false applies the change; only `true` and `false` are accepted. Equivalent to `dryRun` in the body; the two must agree when both are given.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "description": "System whose pin to clear. Omit to clear the fleet-wide pin.",
+                    "format": "uuid",
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "x-orca-ref": "system"
+                  }
+                },
+                "title": "UpdatePinClearArgs",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "properties": {
+                        "nextCursor": {
+                          "description": "Opaque cursor for the next page, or absent on the last page.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "pins": {
+                          "items": {
+                            "$ref": "#/components/schemas/UpdatePin"
+                          },
+                          "type": "array"
+                        },
+                        "total": {
+                          "description": "Total rows across all pages.",
+                          "format": "uint64",
+                          "minimum": 0,
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "pins"
+                      ],
+                      "title": "UpdatePins",
+                      "type": "object"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExecutionPlan"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Tool result"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Unknown tool"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Tool execution failed"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "The call failed; `kind` sets the status"
+          }
+        },
+        "summary": "system.update.pin.clear",
+        "tags": [
+          "system"
+        ],
+        "x-codeSamples": [
+          {
+            "label": "CLI",
+            "lang": "shell",
+            "source": "orca system update pin clear '<args-json>'"
+          },
+          {
+            "label": "MCP",
+            "lang": "json",
+            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"system_update_pin_clear\",\n    \"arguments\": {}\n  }\n}"
+          }
+        ],
+        "x-orca-dry-run": "plan",
+        "x-orca-local-only": false,
+        "x-orca-mutates": true,
+        "x-orca-risk": "medium",
+        "x-orca-role": "admin",
+        "x-orca-second-factor": false,
+        "x-orca-sensitive": false
+      }
+    },
+    "/api/v1/system.update.pin.list": {
+      "post": {
+        "description": "List the active version pins: the fleet-wide pin, if any, and every per-system pin.",
+        "operationId": "systemUpdatePinList",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "cursor": {
+                    "default": null,
+                    "description": "Opaque cursor from a previous page's `nextCursor`. Omit for the first page.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "limit": {
+                    "default": null,
+                    "description": "Max items to return this page (clamped to [1, 200]; default 50).",
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "search": {
+                    "default": null,
+                    "description": "Only pins whose scope or version contains this text.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "title": "UpdatePinListArgs",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "nextCursor": {
+                      "description": "Opaque cursor for the next page, or absent on the last page.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "pins": {
+                      "items": {
+                        "$ref": "#/components/schemas/UpdatePin"
+                      },
+                      "type": "array"
+                    },
+                    "total": {
+                      "description": "Total rows across all pages.",
+                      "format": "uint64",
+                      "minimum": 0,
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "pins"
+                  ],
+                  "title": "UpdatePins",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Tool result"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Unknown tool"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Tool execution failed"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "The call failed; `kind` sets the status"
+          }
+        },
+        "summary": "system.update.pin.list",
+        "tags": [
+          "system"
+        ],
+        "x-codeSamples": [
+          {
+            "label": "CLI",
+            "lang": "shell",
+            "source": "orca system update pin list '<args-json>'"
+          },
+          {
+            "label": "MCP",
+            "lang": "json",
+            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"system_update_pin_list\",\n    \"arguments\": {}\n  }\n}"
+          }
+        ],
+        "x-orca-local-only": false,
+        "x-orca-mutates": false,
+        "x-orca-risk": "low",
+        "x-orca-role": "any",
+        "x-orca-second-factor": false,
+        "x-orca-sensitive": false
+      }
+    },
+    "/api/v1/system.update.pin.set": {
+      "post": {
+        "description": "Hold a system, or the whole fleet, at one version. A pinned system is skipped by auto-update and by unpinned rolls, and `system.update --id` refuses it until the pin is cleared or `--version` is passed. The pin is replicated to every system.",
+        "operationId": "systemUpdatePinSet",
+        "parameters": [
+          {
+            "description": "Describe the change without applying it. Omitted or false applies the change; only `true` and `false` are accepted. Equivalent to `dryRun` in the body; the two must agree when both are given.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "description": "System to pin. Omit to pin every system, replicated fleet-wide.",
+                    "format": "uuid",
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "x-orca-ref": "system"
+                  },
+                  "version": {
+                    "default": "",
+                    "description": "Version to hold at (semver, leading `v` optional).",
+                    "type": "string"
+                  }
+                },
+                "title": "UpdatePinSetArgs",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "properties": {
+                        "nextCursor": {
+                          "description": "Opaque cursor for the next page, or absent on the last page.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "pins": {
+                          "items": {
+                            "$ref": "#/components/schemas/UpdatePin"
+                          },
+                          "type": "array"
+                        },
+                        "total": {
+                          "description": "Total rows across all pages.",
+                          "format": "uint64",
+                          "minimum": 0,
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "pins"
+                      ],
+                      "title": "UpdatePins",
+                      "type": "object"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExecutionPlan"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Tool result"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Unknown tool"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Tool execution failed"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "The call failed; `kind` sets the status"
+          }
+        },
+        "summary": "system.update.pin.set",
+        "tags": [
+          "system"
+        ],
+        "x-codeSamples": [
+          {
+            "label": "CLI",
+            "lang": "shell",
+            "source": "orca system update pin set '<args-json>'"
+          },
+          {
+            "label": "MCP",
+            "lang": "json",
+            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"system_update_pin_set\",\n    \"arguments\": {}\n  }\n}"
+          }
+        ],
+        "x-orca-dry-run": "plan",
+        "x-orca-local-only": false,
+        "x-orca-mutates": true,
+        "x-orca-risk": "medium",
+        "x-orca-role": "admin",
+        "x-orca-second-factor": false,
+        "x-orca-sensitive": false
+      }
+    },
+    "/api/v1/system.update.source.list": {
+      "post": {
+        "description": "List the ordered release sources every system lists and downloads updates from.",
+        "operationId": "systemUpdateSourceList",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "title": "ReleaseSourceListArgs",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "sources": {
+                      "description": "Release sources in the order they are tried; a failing one falls through to the next.",
+                      "items": {
+                        "$ref": "#/components/schemas/ReleaseSource"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "sources"
+                  ],
+                  "title": "ReleaseSources",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Tool result"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Unknown tool"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Tool execution failed"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "The call failed; `kind` sets the status"
+          }
+        },
+        "summary": "system.update.source.list",
+        "tags": [
+          "system"
+        ],
+        "x-codeSamples": [
+          {
+            "label": "CLI",
+            "lang": "shell",
+            "source": "orca system update source list '<args-json>'"
+          },
+          {
+            "label": "MCP",
+            "lang": "json",
+            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"system_update_source_list\",\n    \"arguments\": {}\n  }\n}"
+          }
+        ],
+        "x-orca-local-only": false,
+        "x-orca-mutates": false,
+        "x-orca-risk": "low",
+        "x-orca-role": "any",
+        "x-orca-second-factor": false,
+        "x-orca-sensitive": false
+      }
+    },
+    "/api/v1/system.update.source.set": {
+      "post": {
+        "description": "Set the ordered release sources, replicated to every system. Updates try each in order and fall through to the next on error; a failed source is skipped for 60 s.",
+        "operationId": "systemUpdateSourceSet",
+        "parameters": [
+          {
+            "description": "Describe the change without applying it. Omitted or false applies the change; only `true` and `false` are accepted. Equivalent to `dryRun` in the body; the two must agree when both are given.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "sources": {
+                    "default": [],
+                    "description": "Sources in try order, each `gitea[=URL]` or `github[=URL]`.",
+                    "items": {
+                      "$ref": "#/components/schemas/ReleaseSource"
+                    },
+                    "type": "array"
+                  }
+                },
+                "title": "ReleaseSourceSetArgs",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "properties": {
+                        "sources": {
+                          "description": "Release sources in the order they are tried; a failing one falls through to the next.",
+                          "items": {
+                            "$ref": "#/components/schemas/ReleaseSource"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "sources"
+                      ],
+                      "title": "ReleaseSources",
+                      "type": "object"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExecutionPlan"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Tool result"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Unknown tool"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Tool execution failed"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "The call failed; `kind` sets the status"
+          }
+        },
+        "summary": "system.update.source.set",
+        "tags": [
+          "system"
+        ],
+        "x-codeSamples": [
+          {
+            "label": "CLI",
+            "lang": "shell",
+            "source": "orca system update source set '<args-json>'"
+          },
+          {
+            "label": "MCP",
+            "lang": "json",
+            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"system_update_source_set\",\n    \"arguments\": {}\n  }\n}"
+          }
+        ],
+        "x-orca-dry-run": "plan",
         "x-orca-local-only": false,
         "x-orca-mutates": true,
         "x-orca-risk": "medium",

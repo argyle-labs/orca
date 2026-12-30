@@ -79,6 +79,43 @@ impl<T> Page<T> {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ListQuery {
+    pub search: Option<String>,
+    pub page: PageParams,
+}
+
+impl ListQuery {
+    #[must_use]
+    pub fn matches<'a>(&self, fields: impl IntoIterator<Item = &'a str>) -> bool {
+        let Some(needle) = self
+            .search
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return true;
+        };
+        let needle = needle.to_lowercase();
+        fields
+            .into_iter()
+            .any(|f| f.to_lowercase().contains(&needle))
+    }
+
+    #[must_use]
+    pub fn apply<T, const N: usize>(
+        &self,
+        all: Vec<T>,
+        fields: impl Fn(&T) -> [&str; N],
+    ) -> Page<T> {
+        let wanted: Vec<T> = all
+            .into_iter()
+            .filter(|t| self.matches(fields(t)))
+            .collect();
+        Page::from_slice(wanted, &self.page)
+    }
+}
+
 #[must_use]
 pub fn encode_offset_cursor(offset: usize) -> String {
     utils::encoding::base64url_encode(format!("off:{offset}").as_bytes())
@@ -94,6 +131,21 @@ pub fn decode_offset_cursor(cursor: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_query_searches_case_insensitively_then_pages() {
+        let query = ListQuery {
+            search: Some("FLEET".into()),
+            page: PageParams::default(),
+        };
+        let page = query.apply(vec!["fleet-a", "other", "Fleet-b"], |s| [*s]);
+        assert_eq!(page.items, ["fleet-a", "Fleet-b"]);
+        assert_eq!(page.total, Some(2));
+        assert_eq!(
+            ListQuery::default().apply(vec![1, 2], |_| [""]).items,
+            [1, 2]
+        );
+    }
 
     #[test]
     fn effective_limit_clamps() -> anyhow::Result<()> {

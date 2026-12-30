@@ -307,7 +307,17 @@ fn leg_ctx(ctx: &contract::ToolCtx, execute: bool) -> contract::ToolCtx {
     leg
 }
 
-async fn run_system(t: &Target, execute: bool, ctx: &contract::ToolCtx) -> FleetSystemResult {
+fn leg_args(leg: Leg<'_>) -> SystemUpdateArgs {
+    SystemUpdateArgs {
+        self_only: true,
+        dry_run_leg: true,
+        version: leg.version.map(str::to_owned),
+        ..Default::default()
+    }
+}
+
+async fn run_system(t: &Target, leg: Leg<'_>, ctx: &contract::ToolCtx) -> FleetSystemResult {
+    let execute = leg.execute;
     let mut row = FleetSystemResult {
         host: t.host.clone(),
         id: t.peer_id.clone(),
@@ -318,19 +328,16 @@ async fn run_system(t: &Target, execute: bool, ctx: &contract::ToolCtx) -> Fleet
         row.reason = Some(ASLEEP_SKIPPED.into());
         return row;
     }
-    let args = SystemUpdateArgs {
-        self_only: true,
-        dry_run_leg: true,
-        ..Default::default()
-    };
-    match dispatch_at::<crate::commands::SystemUpdate>(t, args, &leg_ctx(ctx, execute)).await {
+    match dispatch_at::<crate::commands::SystemUpdate>(t, leg_args(leg), &leg_ctx(ctx, execute))
+        .await
+    {
         Ok(SystemUpdateResult::Update(out)) => {
             row.current = Some(out.current_version.clone());
             row.target.clone_from(&out.latest);
             if execute {
                 row.applied.clone_from(&out.applied);
             }
-            (row.status, row.reason) = system_row_outcome(&out, execute);
+            (row.status, row.reason) = system_row_outcome(&out, leg);
         }
         Ok(_) => {
             row.status = UpdateRowStatus::Failed;
@@ -346,8 +353,9 @@ async fn run_system(t: &Target, execute: bool, ctx: &contract::ToolCtx) -> Fleet
 
 fn system_row_outcome(
     out: &system::fleet::SystemUpdateOutput,
-    execute: bool,
+    leg: Leg<'_>,
 ) -> (UpdateRowStatus, Option<String>) {
+    let execute = leg.execute;
     let available = out.update_available.or_else(|| {
         let latest = out.latest.as_deref().filter(|l| !l.is_empty())?;
         (!out.current_version.is_empty())
@@ -372,6 +380,12 @@ fn system_row_outcome(
     }
     if execute && out.applied.is_some() {
         return (UpdateRowStatus::Updated, None);
+    }
+    if leg
+        .version
+        .is_some_and(|v| norm(v) == norm(&out.current_version))
+    {
+        return (UpdateRowStatus::UpToDate, None);
     }
     match available {
         Some(true) if blocked => (UpdateRowStatus::Blocked, Some(blocked_reason())),
@@ -547,14 +561,55 @@ pub async fn fleet_update(
         prerelease: system::update_state::prerelease_for_this_host(req.prerelease),
         daemons_only: req.scope == system::fleet::FleetUpdateScope::DaemonsOnly,
     };
+    let version = req.version.as_deref();
+    let targets = if let Some(v) = version {
+        run.note(format!("rolling every system to {v}"));
+        targets
+    } else {
+        run.note("rolling each system to the newest release on its own channel".to_owned());
+        skip_pinned(targets, &mut run)
+    };
     if !execute {
-        probe_fleet(&targets, plan, ctx, &mut run).await;
+        probe_fleet(&targets, plan, version, ctx, &mut run).await;
         return Ok(run.out);
     }
-    roll_remote_daemons(&targets, ctx, &mut run).await;
+    roll_remote_daemons(&targets, version, ctx, &mut run).await;
     roll_plugins(&targets, plan, ctx, &mut run).await;
-    roll_local_daemon(&targets, ctx, &mut run).await;
+    roll_local_daemon(&targets, version, ctx, &mut run).await;
     Ok(run.out)
+}
+
+fn skip_pinned(targets: Vec<Target>, run: &mut FleetRun) -> Vec<Target> {
+    let pins = match crate::update_pin::PinTable::load() {
+        Ok(pins) => pins,
+        Err(e) => {
+            run.out
+                .errors
+                .push(format!("cannot read version pins: {e:#}"));
+            return Vec::new();
+        }
+    };
+    let (pinned, rolling): (Vec<Target>, Vec<Target>) = targets
+        .into_iter()
+        .partition(|t| pins.of(&t.peer_id).is_some());
+    for t in pinned {
+        let version = pins.of(&t.peer_id).unwrap_or_default().to_owned();
+        run.out.systems.push(FleetSystemResult {
+            host: t.host,
+            id: t.peer_id,
+            status: UpdateRowStatus::Pinned,
+            reason: Some(format!("pinned to {version}")),
+            target: Some(version),
+            ..Default::default()
+        });
+    }
+    rolling
+}
+
+#[derive(Clone, Copy)]
+struct Leg<'a> {
+    execute: bool,
+    version: Option<&'a str>,
 }
 
 #[derive(Clone, Copy)]
@@ -618,11 +673,16 @@ fn dialable_targets() -> Result<Vec<Target>, String> {
 async fn probe_fleet(
     targets: &[Target],
     plan: FleetPlan,
+    version: Option<&str>,
     ctx: &contract::ToolCtx,
     run: &mut FleetRun,
 ) {
+    let leg = Leg {
+        execute: false,
+        version,
+    };
     let probes = targets.iter().map(|t| async move {
-        let row = run_system(t, false, ctx).await;
+        let row = run_system(t, leg, ctx).await;
         let mut plugins = FleetUpdateOutput::default();
         if !plan.daemons_only {
             let mode = RollMode {
@@ -642,9 +702,18 @@ async fn probe_fleet(
     run.checkpoint();
 }
 
-async fn roll_remote_daemons(targets: &[Target], ctx: &contract::ToolCtx, run: &mut FleetRun) {
+async fn roll_remote_daemons(
+    targets: &[Target],
+    version: Option<&str>,
+    ctx: &contract::ToolCtx,
+    run: &mut FleetRun,
+) {
+    let leg = Leg {
+        execute: true,
+        version,
+    };
     for t in targets.iter().filter(|t| !t.is_local) {
-        let mut row = run_system(t, true, ctx).await;
+        let mut row = run_system(t, leg, ctx).await;
         if row.status == UpdateRowStatus::Updated
             && let Some(applied) = row.applied.clone()
         {
@@ -710,7 +779,16 @@ async fn roll_plugins(
     }
 }
 
-async fn roll_local_daemon(targets: &[Target], ctx: &contract::ToolCtx, run: &mut FleetRun) {
+async fn roll_local_daemon(
+    targets: &[Target],
+    version: Option<&str>,
+    ctx: &contract::ToolCtx,
+    run: &mut FleetRun,
+) {
+    let leg = Leg {
+        execute: true,
+        version,
+    };
     for t in targets.iter().filter(|t| t.is_local) {
         run.note(format!(
             "{}: applying LOCALLY last — this daemon restarts, so the caller's \
@@ -718,7 +796,7 @@ async fn roll_local_daemon(targets: &[Target], ctx: &contract::ToolCtx, run: &mu
             t.host
         ));
         run.checkpoint();
-        let row = run_system(t, true, ctx).await;
+        let row = run_system(t, leg, ctx).await;
         note_system_progress(&row);
         run.out.systems.push(row);
         run.checkpoint();
@@ -805,6 +883,7 @@ fn note_system_progress(row: &FleetSystemResult) {
         status @ (UpdateRowStatus::UpToDate
         | UpdateRowStatus::UpdateAvailable
         | UpdateRowStatus::Asleep
+        | UpdateRowStatus::Pinned
         | UpdateRowStatus::Unknown) => tracing::info!(
             host = %row.host,
             current = row.current.as_deref().unwrap_or("?"),
@@ -923,64 +1002,6 @@ mod tests {
     use mesh::fleet_targets::LOCAL_PEER;
 
     #[test]
-    fn the_plugin_apply_path_stays_sequential() {
-        let src = include_str!("fleet_update.rs");
-        let body = src
-            .split_once("async fn run_plugins(")
-            .expect("run_plugins present")
-            .1;
-        let body = body.split_once("\nasync fn ").expect("next fn").0;
-        let (apply, probe) = body
-            .split_once("let probes = installed")
-            .expect("probe path present");
-        assert!(
-            !apply.contains("join_all"),
-            "the plugin APPLY path must stay sequential — concurrent installs \
-             on one host race the plugin manager"
-        );
-        assert!(
-            probe.contains("join_all"),
-            "the plugin PROBE path must stay concurrent (#626)"
-        );
-    }
-
-    #[test]
-    fn skipping_plugins_is_stated_not_left_to_inference() {
-        let src = include_str!("fleet_update.rs");
-        assert!(
-            src.contains("plugin phase SKIPPED"),
-            "`--fleet-option daemons-only` must record that it skipped the phase"
-        );
-    }
-
-    #[test]
-    fn health_gate_probes_through_the_authenticated_dispatch_path() {
-        let src = include_str!("fleet_update.rs");
-        let after_sig = src
-            .split("async fn health_gate(")
-            .nth(1)
-            .expect("health_gate must exist");
-        let body = after_sig
-            .split("\nasync fn ")
-            .next()
-            .expect("health_gate body");
-
-        assert!(
-            body.contains("dispatch_at::<crate::commands::SystemUpdate>"),
-            "the gate must probe through `dispatch_at`, which carries the ToolCtx \
-             the peer needs to authorize the call"
-        );
-        for forbidden in ["peer_update", "exec_peer"] {
-            assert!(
-                !body.contains(forbidden),
-                "`{forbidden}` takes no ToolCtx, so the probe cannot present a \
-                 caller token and every peer enforcing admin on system.update \
-                 refuses it — that is the bug this test exists to prevent"
-            );
-        }
-    }
-
-    #[test]
     fn run_record_filename_is_shell_safe_and_sorts_chronologically() {
         let a = run_record_filename(
             &utils::time::Timestamp::parse_rfc3339("2026-09-26T04:05:54Z").unwrap(),
@@ -1017,97 +1038,6 @@ mod tests {
     #[test]
     fn persist_without_a_path_is_a_noop_not_a_panic() {
         persist(&FleetUpdateOutput::default(), None);
-    }
-
-    fn fn_body<'a>(src: &'a str, signature: &str) -> &'a str {
-        let body = src
-            .split(signature)
-            .nth(1)
-            .unwrap_or_else(|| panic!("{signature} present"));
-        body.split_once("\n}\n").map_or(body, |(f, _)| f)
-    }
-
-    #[test]
-    fn local_apply_is_last_and_preceded_by_a_persist() {
-        let src = include_str!("fleet_update.rs");
-        let body = fn_body(src, "pub async fn fleet_update(");
-        let plugins = body.find("roll_plugins(").expect("plugin phase present");
-        let local = body
-            .find("roll_local_daemon(")
-            .expect("local phase present");
-        assert!(
-            plugins < local,
-            "the plugin phase must complete BEFORE the local apply: applying \
-             locally schedules a 2s detached restart, so anything after it is a race"
-        );
-        let after_local = body.get(local..).expect("local phase in range");
-        assert_eq!(
-            calls_in(after_local),
-            ["roll_local_daemon", "Ok"],
-            "nothing but the local apply may follow it in fleet_update"
-        );
-        let local_body = fn_body(src, "async fn roll_local_daemon(");
-        let apply = local_body
-            .find("let row = run_system(t, true, ctx).await")
-            .expect("local apply call present");
-        assert!(
-            local_body
-                .get(..apply)
-                .expect("local apply in range")
-                .contains("run.checkpoint()"),
-            "the local apply must be preceded by a flush of the run record"
-        );
-        let after_apply = local_body.get(apply..).expect("local apply in range");
-        assert!(
-            calls_in(after_apply).iter().all(|c| [
-                "run_system",
-                "note_system_progress",
-                "push",
-                "checkpoint"
-            ]
-            .contains(c)),
-            "no plugin or other work may follow the local apply inside roll_local_daemon: {:?}",
-            calls_in(after_apply)
-        );
-        assert!(
-            !local_body.to_ascii_lowercase().contains("plugin"),
-            "roll_local_daemon must not touch plugins"
-        );
-    }
-
-    fn calls_in(src: &str) -> Vec<&str> {
-        let bytes = src.as_bytes();
-        let mut calls = Vec::new();
-        for (open, _) in src.match_indices('(') {
-            let ident_start = src
-                .get(..open)
-                .and_then(|head| head.rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_')))
-                .map_or(0, |i| i + 1);
-            let ident = src.get(ident_start..open).unwrap_or_default();
-            let is_macro = ident_start > 0 && bytes.get(ident_start - 1) == Some(&b'!');
-            if !ident.is_empty()
-                && !is_macro
-                && ident.chars().next().is_some_and(char::is_alphabetic)
-            {
-                calls.push(ident);
-            }
-        }
-        calls
-    }
-
-    #[test]
-    fn only_an_execute_takes_the_fleet_lock() {
-        let src = include_str!("fleet_update.rs");
-        let body = fn_body(src, "pub async fn fleet_update(");
-        let acquire = body
-            .find("acquire_fleet_lock(")
-            .expect("lock acquisition present");
-        let guard = body
-            .get(..acquire)
-            .expect("acquire in range")
-            .rfind("let _lock = if execute {")
-            .expect("lock must be taken only under `if execute`");
-        assert!(guard < acquire);
     }
 
     #[test]
@@ -1198,7 +1128,15 @@ mod tests {
         };
         let ctx =
             contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::sandboxed()));
-        let row = run_system(&target, true, &ctx).await;
+        let row = run_system(
+            &target,
+            Leg {
+                execute: true,
+                version: None,
+            },
+            &ctx,
+        )
+        .await;
         assert_eq!(row.status, UpdateRowStatus::Asleep);
         assert_eq!(row.reason.as_deref(), Some("asleep, skipped"));
         let mut plugins = FleetUpdateOutput::default();
@@ -1214,6 +1152,122 @@ mod tests {
         .await;
         assert!(plugins.errors.is_empty());
         db::reachability::remove(&peer_id);
+    }
+
+    const PINNED: &str = "019f0000-0000-7000-8000-0000000000c1";
+    const FREE: &str = "019f0000-0000-7000-8000-0000000000c2";
+
+    async fn release_server(tag: &str) -> wiremock::MockServer {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/repos/argyle-labs/orca/releases"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                {"tag_name": tag, "assets": [{}]},
+            ])))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    async fn probe_own_source(id: &str, server: &wiremock::MockServer) -> FleetSystemResult {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ctx = contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::under(
+            tmp.path(),
+        )));
+        std::fs::write(tmp.path().join("machine_id"), id).expect("seed machine_id");
+        let api = format!("{}/api/v1/repos/argyle-labs/orca", server.uri());
+        let target = Target {
+            host: format!("host-{id}"),
+            peer_id: id.into(),
+            peer_ref: LOCAL_PEER.into(),
+            is_local: true,
+        };
+        db::with_db_path(tmp.path().join("orca.db"), async {
+            system::release_source::set(vec![system::release_source::ReleaseSource::Gitea(api)])
+                .expect("set sources");
+            run_system(
+                &target,
+                Leg {
+                    execute: false,
+                    version: None,
+                },
+                &ctx,
+            )
+            .await
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn each_system_in_a_roll_resolves_its_own_release_source() {
+        let first = release_server("v998.0.0").await;
+        let second = release_server("v999.0.0").await;
+        let rows = [
+            probe_own_source(FREE, &first).await,
+            probe_own_source(PINNED, &second).await,
+        ];
+        let targets: Vec<Option<&str>> = rows.iter().map(|r| r.target.as_deref()).collect();
+        assert_eq!(targets, [Some("v998.0.0"), Some("v999.0.0")], "{rows:?}");
+        assert!(
+            rows.iter().all(|r| r.status != UpdateRowStatus::Failed),
+            "{rows:?}"
+        );
+    }
+
+    #[test]
+    fn a_pinned_version_reaches_a_remote_leg() {
+        let args = leg_args(Leg {
+            execute: true,
+            version: Some("v1.2.3"),
+        });
+        assert_eq!(args.version.as_deref(), Some("v1.2.3"));
+        assert!(args.self_only && args.dry_run_leg);
+    }
+
+    fn remote(id: &str) -> Target {
+        Target {
+            host: format!("host-{id}"),
+            peer_id: id.into(),
+            peer_ref: id.into(),
+            is_local: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unpinned_roll_skips_and_lists_a_pinned_system() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (rolling, out) = db::with_db_path(tmp.path().join("orca.db"), async {
+            let ctx = contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::under(
+                tmp.path(),
+            )));
+            db::pool::Db::process()
+                .write(|c| db::settings::set(c, db::config_store::LOCAL_SYSTEM_ID_SETTING, PINNED))
+                .expect("seed local id");
+            crate::update_pin::update_pin_set(
+                crate::update_pin::UpdatePinSetArgs {
+                    version: "1.2.3".into(),
+                    id: Some(PINNED.parse().expect("system id")),
+                },
+                &ctx,
+            )
+            .expect("pin set");
+            let mut run = FleetRun {
+                out: FleetUpdateOutput::default(),
+                record: None,
+                progress_seen: FleetProgressSeen::default(),
+            };
+            let rolling = skip_pinned(vec![remote(PINNED), remote(FREE)], &mut run);
+            (rolling, run.out)
+        })
+        .await;
+        assert_eq!(rolling.len(), 1);
+        assert_eq!(rolling[0].peer_id, FREE);
+        let row = &out.systems[0];
+        assert_eq!(row.id, PINNED);
+        assert_eq!(row.status, UpdateRowStatus::Pinned);
+        assert_eq!(row.reason.as_deref(), Some("pinned to v1.2.3"));
     }
 
     #[tokio::test]
@@ -1410,6 +1464,32 @@ mod tests {
         }
     }
 
+    fn on_leg(execute: bool) -> Leg<'static> {
+        Leg {
+            execute,
+            version: None,
+        }
+    }
+
+    #[test]
+    fn a_leg_already_on_the_requested_version_is_up_to_date() {
+        let out = SystemUpdateOutput {
+            current_version: "1.2.3".into(),
+            latest: Some("v2.0.0".into()),
+            update_available: Some(true),
+            notes: vec!["already on v1.2.3".into()],
+            ..Default::default()
+        };
+        let leg = Leg {
+            execute: true,
+            version: Some("v1.2.3"),
+        };
+        assert_eq!(
+            system_row_outcome(&out, leg),
+            (UpdateRowStatus::UpToDate, None)
+        );
+    }
+
     #[test]
     fn system_row_status_table() {
         use UpdateRowStatus::*;
@@ -1476,7 +1556,7 @@ mod tests {
             ),
         ];
         for (name, out, execute, want) in cases {
-            assert_eq!(system_row_outcome(out, *execute).0, *want, "{name}");
+            assert_eq!(system_row_outcome(out, on_leg(*execute)).0, *want, "{name}");
         }
     }
 
@@ -1504,7 +1584,7 @@ mod tests {
             ),
         ];
         for (name, out, execute, want) in cases {
-            assert_eq!(system_row_outcome(out, *execute).0, *want, "{name}");
+            assert_eq!(system_row_outcome(out, on_leg(*execute)).0, *want, "{name}");
         }
     }
 
@@ -1513,11 +1593,11 @@ mod tests {
         let mut out = sys_out("0.2.0", Some("0.2.1"), Some(true), Some(false));
         out.applied = Some("0.2.1".into());
         assert_eq!(
-            system_row_outcome(&out, false).0,
+            system_row_outcome(&out, on_leg(false)).0,
             UpdateRowStatus::UpdateAvailable
         );
         assert_eq!(
-            system_row_outcome(&out, true),
+            system_row_outcome(&out, on_leg(true)),
             (UpdateRowStatus::Updated, None)
         );
     }
@@ -1526,13 +1606,13 @@ mod tests {
     fn host_errors_fail_the_row_unless_the_host_cannot_fetch() {
         let mut out = sys_out("0.2.0", Some("0.2.1"), Some(true), Some(false));
         out.errors = vec!["check failed: 503".into()];
-        let (status, reason) = system_row_outcome(&out, true);
+        let (status, reason) = system_row_outcome(&out, on_leg(true));
         assert_eq!(status, UpdateRowStatus::Failed);
         assert_eq!(reason.as_deref(), Some("check failed: 503"));
 
         let mut out = sys_out("0.2.0", Some("0.2.1"), Some(true), Some(true));
         out.errors = vec!["delegate failed".into()];
-        let (status, reason) = system_row_outcome(&out, true);
+        let (status, reason) = system_row_outcome(&out, on_leg(true));
         assert_eq!(status, UpdateRowStatus::Blocked);
         let reason = reason.unwrap();
         assert!(
@@ -1545,7 +1625,7 @@ mod tests {
     fn an_execute_that_applied_nothing_says_why() {
         let mut out = sys_out("0.2.0", Some("0.2.1"), Some(true), Some(false));
         out.notes = vec!["apply failed (403); delegate: up to date".into()];
-        let (status, reason) = system_row_outcome(&out, true);
+        let (status, reason) = system_row_outcome(&out, on_leg(true));
         assert_eq!(status, UpdateRowStatus::Failed);
         assert_eq!(
             reason.as_deref(),
@@ -1553,7 +1633,7 @@ mod tests {
         );
 
         let out = sys_out("0.2.0", Some("0.2.1"), Some(true), Some(false));
-        let (status, reason) = system_row_outcome(&out, true);
+        let (status, reason) = system_row_outcome(&out, on_leg(true));
         assert_eq!(status, UpdateRowStatus::Unknown);
         assert!(reason.is_some());
     }

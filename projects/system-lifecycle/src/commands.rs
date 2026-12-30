@@ -344,7 +344,7 @@ pub struct SystemUpdateArgs {
     #[orca(optional)]
     #[arg(long)]
     #[orca(
-        description = "Set the release SOURCE the daemon lists + downloads updates from — for both the daemon self-update AND plugin installs (which derive their host from this same override). Pass a repo API base URL — GitHub `https://api.github.com/repos/<org>/<repo>` or a Gitea `http(s)://<host>/api/v1/repos/<org>/<repo>` — to pull from the canonical Gitea origin instead of the GitHub mirror (kills mirror-sync lag; every daemon can reach the Gitea origin, and its release reads are public). `http://` is allowed for an internal Gitea over the trusted LAN/mesh. The literal `github` (or `default`) clears the override back to the compiled-in GitHub default. Distinct from `dev_source` (hot-reload dev binaries) — this selects the RELEASE origin."
+        description = "Set the release SOURCE the daemon lists + downloads updates from — for both the daemon self-update AND plugin installs (which derive their host from this same override). Pass a repo API base URL — GitHub `https://api.github.com/repos/<org>/<repo>` or a Gitea `http(s)://<host>/api/v1/repos/<org>/<repo>` — to pull from the canonical Gitea origin instead of the GitHub mirror (kills mirror-sync lag; every daemon can reach the Gitea origin, and its release reads are public). `http://` is allowed for an internal Gitea over the trusted LAN/mesh. The literal `github` (or `default`) clears the override back to the compiled-in GitHub default. Distinct from `dev_source` (hot-reload dev binaries) — this selects the RELEASE origin. Setting it only records the source: the call applies no update, so run a separate `system.update` to roll."
     )]
     pub release_source: Option<String>,
 
@@ -535,6 +535,24 @@ fn dry_run_unpreviewable_arg(args: &SystemUpdateArgs) -> Option<&'static str> {
     fleet_incompatible_arg(args)
 }
 
+pub(crate) fn invalid_args(message: impl Into<String>) -> anyhow::Error {
+    contract::OrcaError::invalid(message)
+        .with_code("args.invalid")
+        .into()
+}
+
+fn release_source_conflict(args: &SystemUpdateArgs) -> Option<&'static str> {
+    args.release_source.as_ref()?;
+    [
+        ("version", args.version.is_some()),
+        ("expected_digests", !args.expected_digests.is_empty()),
+        ("fleet_options", !args.fleet_options.is_empty()),
+        ("os_packages", args.has_host_action(HostAction::OsPackages)),
+    ]
+    .into_iter()
+    .find_map(|(name, present)| present.then_some(name))
+}
+
 fn fleet_incompatible_arg(args: &SystemUpdateArgs) -> Option<&'static str> {
     [
         ("hostname", args.hostname.is_some()),
@@ -622,17 +640,29 @@ async fn system_update(
     if ctx.dry_run()
         && let Some(arg) = dry_run_unpreviewable_arg(&args)
     {
-        return Err(contract::OrcaError::invalid(format!(
+        return Err(invalid_args(format!(
             "system.update cannot preview `{arg}`; dryRun covers the daemon and plugin update only"
-        ))
-        .with_code("args.invalid")
-        .into());
+        )));
+    }
+
+    if let Some(arg) = release_source_conflict(&args) {
+        return Err(invalid_args(format!(
+            "`release_source` only records the release source and applies no update; drop \
+             `{arg}` and run it as a separate `system.update`"
+        )));
+    }
+
+    if ctx.relayed() && !args.self_only {
+        return Err(invalid_args(
+            "system.update is addressed by --id; relayed fleet updates are refused",
+        ));
     }
 
     let addressed = args.id.clone();
     let this_system = match (&addressed, args.self_only) {
         (_, true) => true,
         (Some(id), false) => {
+            refuse_a_pinned_system(&id.to_string(), &args)?;
             if !crate::system::addresses_this_system(id, ctx)? {
                 let leg = forwarded_leg(args);
                 return dispatch::cli::exec_remote::<SystemUpdate>(id, leg, ctx).await;
@@ -648,9 +678,22 @@ async fn system_update(
     if let Some(action) = args.action {
         return run_update_action(action, &args).await;
     }
+    let local_id = system::host_identity::read_machine_id(&ctx.config.app_dir)?;
     Ok(SystemUpdateResult::Update(Box::new(
-        run_system_update(args, ctx).await?,
+        run_system_update(args, &local_id, ctx).await?,
     )))
+}
+
+fn refuse_a_pinned_system(id: &str, args: &SystemUpdateArgs) -> Result<()> {
+    if non_blank(args.version.as_deref()).is_some() {
+        return Ok(());
+    }
+    crate::update_pin::pin_for(id)?.map_or(Ok(()), |pinned| {
+        Err(invalid_args(format!(
+            "{id} is pinned to {pinned}; clear the pin with `orca system update pin clear \
+             --id {id}`, or pass `--version` explicitly"
+        )))
+    })
 }
 
 async fn update_every_system(
@@ -678,6 +721,7 @@ async fn update_every_system(
     };
     let request = system::fleet::FleetUpdateRequest {
         execute: !ctx.dry_run(),
+        version: non_blank(args.version.as_deref()).map(str::to_owned),
         prerelease: args.has_fleet_option(FleetOption::Prerelease),
         lock,
         scope,
@@ -755,8 +799,15 @@ fn non_blank(value: Option<&str>) -> Option<&str> {
 
 async fn run_system_update(
     args: SystemUpdateArgs,
+    local_id: &str,
     ctx: &contract::ToolCtx,
 ) -> Result<SystemUpdateOutput> {
+    let binary_intent = !ctx.dry_run()
+        && args.release_source.is_none()
+        && (!args.self_only || args.dry_run_leg || args.version.is_some());
+    if binary_intent {
+        refuse_a_pinned_system(local_id, &args)?;
+    }
     prune_check_cache();
     let mut log = UpdateLog::default();
 
@@ -766,8 +817,6 @@ async fn run_system_update(
     refresh_host_addressing(&args, ctx, &mut log);
     let os_package_result = apply_os_packages(&args, &mut log).await;
 
-    let binary_intent =
-        !ctx.dry_run() && (!args.self_only || args.dry_run_leg || args.version.is_some());
     let ch_marker = effective_channel();
     let token = resolve_github_token(&ctx.config.env);
     let dev_gate_skip = ctx.config.dev_mode.is_on() && args.version.is_none();
@@ -777,7 +826,7 @@ async fn run_system_update(
         None
     };
 
-    let listing = list_version_page(&args, ch_marker, &token, &mut log).await;
+    let listing = list_version_page(&args, &ctx.config.app_dir, ch_marker, &token, &mut log).await;
     if !binary_intent
         && listing.update_available == Some(true)
         && let Some(l) = listing.latest.as_deref()
@@ -801,7 +850,7 @@ async fn run_system_update(
             .iter()
             .map(|c| c.as_marker().to_owned())
             .collect(),
-        pinned_to: None,
+        pinned_to: crate::update_pin::pin_for(local_id)?,
         available_versions: listing.page,
         versions_total: listing.total,
         versions_page: listing.page_index,
@@ -866,26 +915,34 @@ fn apply_channel(raw: &str, log: &mut UpdateLog) -> Result<()> {
 }
 
 fn apply_release_source(raw: &str, log: &mut UpdateLog) {
-    let store = match raw.to_ascii_lowercase().as_str() {
-        "github" | "default" | "" => String::new(),
-        _ => raw.to_owned(),
+    use system::release_source::ReleaseSource;
+    let sources = match raw.to_ascii_lowercase().as_str() {
+        "github" | "default" | "" => Ok(ReleaseSource::defaults()),
+        _ if raw.starts_with("https://api.github.com/") => {
+            format!("github={raw}").parse().map(|s| vec![s])
+        }
+        _ if raw.contains("://") => format!("gitea={raw}").parse().map(|s| vec![s]),
+        _ => raw.parse().map(|s| vec![s]),
     };
-    if !(store.is_empty() || store.starts_with("https://") || store.starts_with("http://")) {
-        log.errors.push(format!(
-            "release_source must be an http(s) repo API base URL (or `github` to reset), got `{raw}`"
-        ));
-        return;
-    }
-    let written = db::pool::Db::process()
-        .write(|c| db::settings::set(c, system::update::RELEASE_SOURCE_API_KEY, &store))
-        .map(|()| {
-            if store.is_empty() {
-                "release source reset to GitHub default".to_owned()
-            } else {
-                format!("release source set to {store}")
-            }
-        });
-    log.record(written, "write release source");
+    let sources = match sources {
+        Ok(sources) => sources,
+        Err(e) => {
+            log.errors.push(format!("release_source: {e}"));
+            return;
+        }
+    };
+    let note = format!(
+        "release sources set to {}",
+        sources
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    log.record(
+        system::release_source::set(sources).map(|()| note),
+        "write release source",
+    );
 }
 
 fn apply_plugin_signatures(raw: &str, log: &mut UpdateLog) {
@@ -1015,7 +1072,7 @@ async fn apply_os_packages(args: &SystemUpdateArgs, log: &mut UpdateLog) -> Opti
     }
 }
 
-fn effective_channel() -> Channel {
+pub(crate) fn effective_channel() -> Channel {
     let stored = read_channel_marker().unwrap_or(Channel::Stable);
     let implied = Channel::from_version(utils::build_info::version());
     if stored == Channel::Beta || implied == Channel::Beta {
@@ -1042,6 +1099,11 @@ async fn apply_binary_update(
         return apply_from_dev_source(&src, log).await;
     }
     if let Some(ver) = non_blank(args.version.as_deref()) {
+        if normalise_version(ver) == normalise_version(utils::build_info::version()) {
+            log.notes
+                .push(format!("already on {}", normalise_version(ver)));
+            return None;
+        }
         return apply_one_shot_version(
             OneShot {
                 version: ver,
@@ -1220,6 +1282,7 @@ struct VersionListing {
 
 async fn list_version_page(
     args: &SystemUpdateArgs,
+    home: &std::path::Path,
     ch_marker: Channel,
     token: &str,
     log: &mut UpdateLog,
@@ -1232,10 +1295,12 @@ async fn list_version_page(
     let full_versions = if args.view == Some(UpdateView::Channels) {
         Vec::new()
     } else {
-        list_versions(ch_marker, token).await.unwrap_or_else(|e| {
-            log.errors.push(format!("list versions failed: {e}"));
-            Vec::new()
-        })
+        list_versions(Some(home), ch_marker, token)
+            .await
+            .unwrap_or_else(|e| {
+                log.errors.push(format!("list versions failed: {e}"));
+                Vec::new()
+            })
     };
     let latest = full_versions.first().map(|v| v.tag.clone());
     let update_available = latest
@@ -1356,7 +1421,7 @@ async fn delegate_fetch_and_apply(
     );
 }
 
-fn normalise_version(v: &str) -> String {
+pub(crate) fn normalise_version(v: &str) -> String {
     if v.starts_with('v') {
         v.to_owned()
     } else {
@@ -1468,8 +1533,8 @@ async fn find_release_by_tag(
         .with_context(|| format!("no checksum asset {checksum_name} for {v_tag}"))?;
     Ok(Some(UpdateInfo {
         version: stripped,
-        asset_url: asset.url.clone(),
-        checksum_url,
+        asset_url: system::update::localize_asset_url(&asset.url),
+        checksum_url: system::update::localize_asset_url(&checksum_url),
     }))
 }
 
@@ -2463,43 +2528,56 @@ mod tests {
     }
 
     fn serve_ctx() -> contract::ToolCtx {
-        contract::ToolCtx::new(Arc::new(contract::config::Config::isolated()))
+        let ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::isolated()));
+        std::fs::write(ctx.config.app_dir.join("machine_id"), utils::id::new())
+            .expect("seed machine_id");
+        ctx
+    }
+
+    async fn in_scratch_db<T>(run: impl Future<Output = T>) -> T {
+        db::with_db_path(scratch_db_path("ctx"), run).await
     }
 
     #[tokio::test]
     async fn serve_release_fast_path_serves_own_binary() {
-        let args = FetchReleaseAssetArgs {
-            version: Some(utils::build_info::version().to_owned()),
-            target: build_target().to_owned(),
-            channel: None,
-        };
-        let ctx = serve_ctx();
-        let out = system_serve_release(args, &ctx)
-            .await
-            .expect("fast path serves own binary");
-        assert_eq!(out.version, utils::build_info::version());
-        assert!(!out.asset_b64.is_empty());
-        let bytes = utils::encoding::base64_decode(&out.asset_b64).expect("valid base64");
-        assert!(!bytes.is_empty(), "own binary must have content");
-        assert_eq!(utils::hash::sha256_hex(&bytes), out.sha256);
+        in_scratch_db(async {
+            let args = FetchReleaseAssetArgs {
+                version: Some(utils::build_info::version().to_owned()),
+                target: build_target().to_owned(),
+                channel: None,
+            };
+            let ctx = serve_ctx();
+            let out = system_serve_release(args, &ctx)
+                .await
+                .expect("fast path serves own binary");
+            assert_eq!(out.version, utils::build_info::version());
+            assert!(!out.asset_b64.is_empty());
+            let bytes = utils::encoding::base64_decode(&out.asset_b64).expect("valid base64");
+            assert!(!bytes.is_empty(), "own binary must have content");
+            assert_eq!(utils::hash::sha256_hex(&bytes), out.sha256);
+        })
+        .await;
     }
 
     #[tokio::test]
     async fn serve_release_fast_path_tolerates_v_prefix() {
-        let args = FetchReleaseAssetArgs {
-            version: Some(format!("v{}", utils::build_info::version())),
-            target: build_target().to_owned(),
-            channel: None,
-        };
-        let ctx = serve_ctx();
-        let out = system_serve_release(args, &ctx)
-            .await
-            .expect("v-prefixed current version still hits fast path");
-        assert_eq!(out.version, utils::build_info::version());
-        assert_eq!(
-            utils::hash::sha256_hex(&utils::encoding::base64_decode(&out.asset_b64).unwrap()),
-            out.sha256
-        );
+        in_scratch_db(async {
+            let args = FetchReleaseAssetArgs {
+                version: Some(format!("v{}", utils::build_info::version())),
+                target: build_target().to_owned(),
+                channel: None,
+            };
+            let ctx = serve_ctx();
+            let out = system_serve_release(args, &ctx)
+                .await
+                .expect("v-prefixed current version still hits fast path");
+            assert_eq!(out.version, utils::build_info::version());
+            assert_eq!(
+                utils::hash::sha256_hex(&utils::encoding::base64_decode(&out.asset_b64).unwrap()),
+                out.sha256
+            );
+        })
+        .await;
     }
 
     fn scratch_db_path(tag: &str) -> std::path::PathBuf {
@@ -2535,18 +2613,21 @@ mod tests {
 
     #[tokio::test]
     async fn system_update_dry_run_with_a_version_does_not_apply() {
-        let args = SystemUpdateArgs {
-            version: Some("0.0.1".to_owned()),
-            self_only: true,
-            view: Some(UpdateView::Channels),
-            ..Default::default()
-        };
-        let mut ctx = serve_ctx();
-        ctx.set_dry_run(true);
-        let SystemUpdateResult::Update(out) = system_update(args, &ctx).await.unwrap() else {
-            panic!("a single-system dry run returns the update shape");
-        };
-        assert!(out.applied.is_none(), "dryRun applied {:?}", out.applied);
+        in_scratch_db(async {
+            let args = SystemUpdateArgs {
+                version: Some("0.0.1".to_owned()),
+                self_only: true,
+                view: Some(UpdateView::Channels),
+                ..Default::default()
+            };
+            let mut ctx = serve_ctx();
+            ctx.set_dry_run(true);
+            let SystemUpdateResult::Update(out) = system_update(args, &ctx).await.unwrap() else {
+                panic!("a single-system dry run returns the update shape");
+            };
+            assert!(out.applied.is_none(), "dryRun applied {:?}", out.applied);
+        })
+        .await;
     }
 
     fn unreachable_dev_source_ctx() -> contract::ToolCtx {
@@ -2563,21 +2644,24 @@ mod tests {
 
     #[tokio::test]
     async fn a_direct_update_fires_by_default() {
-        let ctx = unreachable_dev_source_ctx();
-        let id = "019f0000-0000-7000-8000-0000000000aa";
-        std::fs::write(ctx.config.app_dir.join("machine_id"), id).unwrap();
-        let args = SystemUpdateArgs {
-            id: Some(id.parse().unwrap()),
-            view: Some(UpdateView::Channels),
-            ..Default::default()
-        };
-        let SystemUpdateResult::Update(out) = system_update(args, &ctx).await.unwrap() else {
-            panic!("a single-system update returns the update shape");
-        };
-        assert!(
-            attempted_apply(&out),
-            "a direct call must attempt the apply: {out:?}"
-        );
+        in_scratch_db(async {
+            let ctx = unreachable_dev_source_ctx();
+            let id = "019f0000-0000-7000-8000-0000000000aa";
+            std::fs::write(ctx.config.app_dir.join("machine_id"), id).unwrap();
+            let args = SystemUpdateArgs {
+                id: Some(id.parse().unwrap()),
+                view: Some(UpdateView::Channels),
+                ..Default::default()
+            };
+            let SystemUpdateResult::Update(out) = system_update(args, &ctx).await.unwrap() else {
+                panic!("a single-system update returns the update shape");
+            };
+            assert!(
+                attempted_apply(&out),
+                "a direct call must attempt the apply: {out:?}"
+            );
+        })
+        .await;
     }
 
     #[test]
@@ -2588,29 +2672,32 @@ mod tests {
 
     #[tokio::test]
     async fn a_new_controller_leg_applies_unless_dry_run() {
-        let ctx = unreachable_dev_source_ctx();
-        let leg = SystemUpdateArgs {
-            view: Some(UpdateView::Channels),
-            ..forwarded_leg(SystemUpdateArgs::default())
-        };
-        let SystemUpdateResult::Update(out) = system_update(leg, &ctx).await.unwrap() else {
-            panic!("a single-system update returns the update shape");
-        };
-        assert!(attempted_apply(&out), "a new leg must apply: {out:?}");
+        in_scratch_db(async {
+            let ctx = unreachable_dev_source_ctx();
+            let leg = SystemUpdateArgs {
+                view: Some(UpdateView::Channels),
+                ..forwarded_leg(SystemUpdateArgs::default())
+            };
+            let SystemUpdateResult::Update(out) = system_update(leg, &ctx).await.unwrap() else {
+                panic!("a single-system update returns the update shape");
+            };
+            assert!(attempted_apply(&out), "a new leg must apply: {out:?}");
 
-        let mut dry = unreachable_dev_source_ctx();
-        dry.set_dry_run(true);
-        let leg = SystemUpdateArgs {
-            view: Some(UpdateView::Channels),
-            ..forwarded_leg(SystemUpdateArgs::default())
-        };
-        let SystemUpdateResult::Update(out) = system_update(leg, &dry).await.unwrap() else {
-            panic!("a single-system update returns the update shape");
-        };
-        assert!(
-            !attempted_apply(&out) && out.applied.is_none(),
-            "a dry-run leg must not apply: {out:?}"
-        );
+            let mut dry = unreachable_dev_source_ctx();
+            dry.set_dry_run(true);
+            let leg = SystemUpdateArgs {
+                view: Some(UpdateView::Channels),
+                ..forwarded_leg(SystemUpdateArgs::default())
+            };
+            let SystemUpdateResult::Update(out) = system_update(leg, &dry).await.unwrap() else {
+                panic!("a single-system update returns the update shape");
+            };
+            assert!(
+                !attempted_apply(&out) && out.applied.is_none(),
+                "a dry-run leg must not apply: {out:?}"
+            );
+        })
+        .await;
     }
 
     #[test]
@@ -2630,122 +2717,365 @@ mod tests {
 
     #[tokio::test]
     async fn a_bare_self_only_leg_only_probes() {
+        in_scratch_db(async {
+            let ctx = unreachable_dev_source_ctx();
+            let args = SystemUpdateArgs {
+                self_only: true,
+                view: Some(UpdateView::Channels),
+                ..Default::default()
+            };
+            let SystemUpdateResult::Update(out) = system_update(args, &ctx).await.unwrap() else {
+                panic!("a single-system update returns the update shape");
+            };
+            assert!(
+                !attempted_apply(&out) && out.applied.is_none(),
+                "an old controller's probe leg must not apply: {out:?}"
+            );
+        })
+        .await;
+    }
+
+    async fn failing_release_api() -> (wiremock::MockServer, String) {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .respond_with(wiremock::ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        let api = format!("{}/api/v1/repos/argyle-labs/orca", server.uri());
+        (server, api)
+    }
+
+    #[tokio::test]
+    async fn a_fleet_leg_lists_versions_from_the_systems_own_gitea_source() {
+        let (_server, api) = failing_release_api().await;
+        let mut ctx = serve_ctx();
+        ctx.set_dry_run(true);
+        let out = in_scratch_db(async {
+            system::release_source::set(vec![system::release_source::ReleaseSource::Gitea(
+                api.clone(),
+            )])
+            .expect("set release source");
+            let leg = forwarded_leg(SystemUpdateArgs::default());
+            let SystemUpdateResult::Update(out) = system_update(leg, &ctx).await.unwrap() else {
+                panic!("a fleet leg returns the update shape");
+            };
+            out
+        })
+        .await;
+        let listing = out
+            .errors
+            .iter()
+            .find(|e| e.starts_with("list versions failed"))
+            .expect("the failing source is reported");
+        assert!(listing.contains(&api), "{listing}");
+        assert!(
+            out.errors.iter().all(|e| !e.contains("api.github.com")),
+            "a gitea-sourced system must never list from GitHub: {:?}",
+            out.errors
+        );
+    }
+
+    #[tokio::test]
+    async fn setting_the_release_source_never_applies_an_update() {
+        let (_server, api) = failing_release_api().await;
         let ctx = unreachable_dev_source_ctx();
-        let args = SystemUpdateArgs {
-            self_only: true,
-            view: Some(UpdateView::Channels),
-            ..Default::default()
-        };
-        let SystemUpdateResult::Update(out) = system_update(args, &ctx).await.unwrap() else {
-            panic!("a single-system update returns the update shape");
-        };
+        let out = in_scratch_db(async {
+            let args = SystemUpdateArgs {
+                release_source: Some(api.clone()),
+                view: Some(UpdateView::Channels),
+                ..Default::default()
+            };
+            let SystemUpdateResult::Update(out) = system_update(args, &ctx).await.unwrap() else {
+                panic!("setting the source returns the update shape");
+            };
+            assert_eq!(
+                system::release_source::configured().unwrap(),
+                [system::release_source::ReleaseSource::Gitea(api.clone())]
+            );
+            out
+        })
+        .await;
         assert!(
             !attempted_apply(&out) && out.applied.is_none(),
-            "an old controller's probe leg must not apply: {out:?}"
+            "setting the release source must not apply: {out:?}"
         );
+        assert!(
+            out.notes
+                .iter()
+                .any(|n| n == &format!("release sources set to gitea={api}")),
+            "{out:?}"
+        );
+    }
+
+    async fn relayed_refusal(id: Option<system::system_id::SystemId>) -> anyhow::Error {
+        let mut ctx = serve_ctx();
+        ctx.register_service(contract::mesh_relay::RelayingPeer("caller".into()));
+        let args = SystemUpdateArgs {
+            id,
+            ..Default::default()
+        };
+        system_update(args, &ctx).await.expect_err("relayed")
+    }
+
+    #[tokio::test]
+    async fn a_peer_dispatched_update_is_refused_with_or_without_an_id() {
+        in_scratch_db(async {
+            for id in [
+                None,
+                Some("019f0000-0000-7000-8000-0000000000ab".parse().unwrap()),
+            ] {
+                let err = relayed_refusal(id).await;
+                assert_eq!(error_code(&err), Some("args.invalid"), "{err}");
+                assert!(
+                    err.to_string().ends_with(
+                        "system.update is addressed by --id; relayed fleet updates are refused"
+                    ),
+                    "{err}"
+                );
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn an_id_addressed_update_of_a_pinned_system_is_refused() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::under(tmp.path())));
+        let id: system::system_id::SystemId =
+            "019f0000-0000-7000-8000-0000000000ad".parse().unwrap();
+        let err = db::with_db_path(tmp.path().join("orca.db"), async {
+            seed_local_id(&id.to_string());
+            crate::update_pin::update_pin_set(
+                crate::update_pin::UpdatePinSetArgs {
+                    version: "v1.0.0".into(),
+                    id: Some(id.clone()),
+                },
+                &ctx,
+            )
+            .expect("pin set");
+            let args = SystemUpdateArgs {
+                id: Some(id.clone()),
+                ..Default::default()
+            };
+            system_update(args, &ctx).await.expect_err("refused")
+        })
+        .await;
+        assert_eq!(error_code(&err), Some("args.invalid"), "{err}");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("pinned to v1.0.0") && msg.contains("--version"),
+            "{msg}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_explicit_version_never_persists_a_pin() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::under(tmp.path())));
+        std::fs::write(tmp.path().join("machine_id"), utils::id::new()).expect("seed machine_id");
+        let pins = db::with_db_path(tmp.path().join("orca.db"), async {
+            let args = SystemUpdateArgs {
+                version: Some(utils::build_info::version().to_owned()),
+                view: Some(UpdateView::Channels),
+                ..forwarded_leg(SystemUpdateArgs::default())
+            };
+            let SystemUpdateResult::Update(out) = system_update(args, &ctx).await.unwrap() else {
+                panic!("a version leg returns the update shape");
+            };
+            assert!(out.pinned_to.is_none(), "{out:?}");
+            crate::update_pin::update_pin_list(
+                crate::update_pin::UpdatePinListArgs::default(),
+                &ctx,
+            )
+            .expect("pin list")
+            .pins
+        })
+        .await;
+        assert!(pins.is_empty());
+        assert!(!system::update_state::pin_path_in(tmp.path()).exists());
+    }
+
+    fn seed_local_id(id: &str) {
+        db::pool::Db::process()
+            .write(|c| db::settings::set(c, db::config_store::LOCAL_SYSTEM_ID_SETTING, id))
+            .expect("seed local id");
+    }
+
+    #[tokio::test]
+    async fn a_self_leg_without_a_version_refuses_its_own_pin() {
+        let ctx = serve_ctx();
+        let id = std::fs::read_to_string(ctx.config.app_dir.join("machine_id")).unwrap();
+        let err = in_scratch_db(async {
+            seed_local_id(&id);
+            crate::update_pin::update_pin_set(
+                crate::update_pin::UpdatePinSetArgs {
+                    version: "1.0.0".into(),
+                    id: None,
+                },
+                &ctx,
+            )
+            .expect("pin set");
+            let leg = forwarded_leg(SystemUpdateArgs::default());
+            system_update(leg, &ctx).await.expect_err("refused")
+        })
+        .await;
+        assert!(err.to_string().contains("pinned to v1.0.0"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_missing_local_id_fails_rather_than_reading_as_unpinned() {
+        let ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::isolated()));
+        let err = in_scratch_db(async {
+            let leg = forwarded_leg(SystemUpdateArgs::default());
+            system_update(leg, &ctx).await.expect_err("no id")
+        })
+        .await;
+        assert!(err.to_string().contains("this system has no id"), "{err}");
+    }
+
+    fn error_code(err: &anyhow::Error) -> Option<&str> {
+        err.downcast_ref::<contract::OrcaError>()
+            .and_then(|e| e.code.as_deref())
+    }
+
+    #[tokio::test]
+    async fn a_release_source_with_a_version_is_refused() {
+        in_scratch_db(async {
+            let args = SystemUpdateArgs {
+                release_source: Some("gitea".to_owned()),
+                version: Some("v1.2.3".to_owned()),
+                ..Default::default()
+            };
+            let Err(err) = system_update(args, &serve_ctx()).await else {
+                panic!("release_source with version must be refused");
+            };
+            assert_eq!(error_code(&err), Some("args.invalid"), "{err}");
+        })
+        .await;
     }
 
     #[tokio::test]
     async fn system_update_dry_run_refuses_a_mutation_it_cannot_preview() {
-        let args = SystemUpdateArgs {
-            hostname: Some("renamed".to_owned()),
-            self_only: true,
-            ..Default::default()
-        };
-        let mut ctx = serve_ctx();
-        ctx.set_dry_run(true);
-        let Err(err) = system_update(args, &ctx).await else {
-            panic!("dryRun must not apply a hostname change");
-        };
-        assert!(
-            err.to_string().contains("cannot preview `hostname`"),
-            "{err}"
-        );
+        in_scratch_db(async {
+            let args = SystemUpdateArgs {
+                hostname: Some("renamed".to_owned()),
+                self_only: true,
+                ..Default::default()
+            };
+            let mut ctx = serve_ctx();
+            ctx.set_dry_run(true);
+            let Err(err) = system_update(args, &ctx).await else {
+                panic!("dryRun must not apply a hostname change");
+            };
+            assert!(
+                err.to_string().contains("cannot preview `hostname`"),
+                "{err}"
+            );
+        })
+        .await;
     }
 
     #[tokio::test]
     async fn system_update_disable_cap_requires_name() {
-        let args = SystemUpdateArgs {
-            action: Some(SystemUpdateAction::DisableCap),
-            reason: Some("maint".to_owned()),
-            ..Default::default()
-        };
-        let ctx = serve_ctx();
-        let Err(err) = system_update(args, &ctx).await else {
-            panic!("disable_cap without a name must error");
-        };
-        assert!(err.to_string().contains("`name` is required"), "{err}");
+        in_scratch_db(async {
+            let args = SystemUpdateArgs {
+                action: Some(SystemUpdateAction::DisableCap),
+                reason: Some("maint".to_owned()),
+                ..Default::default()
+            };
+            let ctx = serve_ctx();
+            let Err(err) = system_update(args, &ctx).await else {
+                panic!("disable_cap without a name must error");
+            };
+            assert!(err.to_string().contains("`name` is required"), "{err}");
+        })
+        .await;
     }
 
     #[tokio::test]
     async fn system_update_disable_cap_requires_reason() {
-        let args = SystemUpdateArgs {
-            action: Some(SystemUpdateAction::DisableCap),
-            name: Some("docker".to_owned()),
-            ..Default::default()
-        };
-        let ctx = serve_ctx();
-        let Err(err) = system_update(args, &ctx).await else {
-            panic!("disable_cap without a reason must error");
-        };
-        assert!(err.to_string().contains("`reason` is required"), "{err}");
+        in_scratch_db(async {
+            let args = SystemUpdateArgs {
+                action: Some(SystemUpdateAction::DisableCap),
+                name: Some("docker".to_owned()),
+                ..Default::default()
+            };
+            let ctx = serve_ctx();
+            let Err(err) = system_update(args, &ctx).await else {
+                panic!("disable_cap without a reason must error");
+            };
+            assert!(err.to_string().contains("`reason` is required"), "{err}");
+        })
+        .await;
     }
 
     #[tokio::test]
     async fn system_update_disable_cap_rejects_unknown_provider() {
-        let args = SystemUpdateArgs {
-            action: Some(SystemUpdateAction::DisableCap),
-            name: Some("not-a-real-provider".to_owned()),
-            reason: Some("maint".to_owned()),
-            ..Default::default()
-        };
-        let ctx = serve_ctx();
-        let Err(err) = system_update(args, &ctx).await else {
-            panic!("unknown provider must error before any db write");
-        };
-        assert!(err.to_string().contains("unknown capability"), "{err}");
+        in_scratch_db(async {
+            let args = SystemUpdateArgs {
+                action: Some(SystemUpdateAction::DisableCap),
+                name: Some("not-a-real-provider".to_owned()),
+                reason: Some("maint".to_owned()),
+                ..Default::default()
+            };
+            let ctx = serve_ctx();
+            let Err(err) = system_update(args, &ctx).await else {
+                panic!("unknown provider must error before any db write");
+            };
+            assert!(err.to_string().contains("unknown capability"), "{err}");
+        })
+        .await;
     }
 
     #[tokio::test]
     async fn system_update_enable_cap_rejects_unknown_provider() {
-        let args = SystemUpdateArgs {
-            action: Some(SystemUpdateAction::EnableCap),
-            name: Some("not-a-real-provider".to_owned()),
-            ..Default::default()
-        };
-        let ctx = serve_ctx();
-        let Err(err) = system_update(args, &ctx).await else {
-            panic!("enable_cap on unknown provider must error");
-        };
-        assert!(err.to_string().contains("unknown capability"), "{err}");
+        in_scratch_db(async {
+            let args = SystemUpdateArgs {
+                action: Some(SystemUpdateAction::EnableCap),
+                name: Some("not-a-real-provider".to_owned()),
+                ..Default::default()
+            };
+            let ctx = serve_ctx();
+            let Err(err) = system_update(args, &ctx).await else {
+                panic!("enable_cap on unknown provider must error");
+            };
+            assert!(err.to_string().contains("unknown capability"), "{err}");
+        })
+        .await;
     }
 
     #[tokio::test]
     async fn system_update_recheck_cap_requires_name() {
-        let args = SystemUpdateArgs {
-            action: Some(SystemUpdateAction::RecheckCap),
-            name: Some("   ".to_owned()),
-            ..Default::default()
-        };
-        let ctx = serve_ctx();
-        let Err(err) = system_update(args, &ctx).await else {
-            panic!("blank name must error");
-        };
-        assert!(err.to_string().contains("`name` is required"), "{err}");
+        in_scratch_db(async {
+            let args = SystemUpdateArgs {
+                action: Some(SystemUpdateAction::RecheckCap),
+                name: Some("   ".to_owned()),
+                ..Default::default()
+            };
+            let ctx = serve_ctx();
+            let Err(err) = system_update(args, &ctx).await else {
+                panic!("blank name must error");
+            };
+            assert!(err.to_string().contains("`name` is required"), "{err}");
+        })
+        .await;
     }
 
     #[tokio::test]
     async fn system_update_recheck_cap_rejects_unknown_provider() {
-        let args = SystemUpdateArgs {
-            action: Some(SystemUpdateAction::RecheckCap),
-            name: Some("not-a-real-provider".to_owned()),
-            ..Default::default()
-        };
-        let ctx = serve_ctx();
-        let Err(err) = system_update(args, &ctx).await else {
-            panic!("recheck_cap on unknown provider must error");
-        };
-        assert!(err.to_string().contains("unknown capability"), "{err}");
+        in_scratch_db(async {
+            let args = SystemUpdateArgs {
+                action: Some(SystemUpdateAction::RecheckCap),
+                name: Some("not-a-real-provider".to_owned()),
+                ..Default::default()
+            };
+            let ctx = serve_ctx();
+            let Err(err) = system_update(args, &ctx).await else {
+                panic!("recheck_cap on unknown provider must error");
+            };
+            assert!(err.to_string().contains("unknown capability"), "{err}");
+        })
+        .await;
     }
 
     #[tokio::test]

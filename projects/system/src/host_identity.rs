@@ -83,6 +83,19 @@ fn strip_macos_suffix(name: &str) -> String {
     trimmed.to_owned()
 }
 
+pub fn read_machine_id(app_dir: &Path) -> Result<String> {
+    let path = machine_id_path(app_dir);
+    let id = std::fs::read_to_string(&path)
+        .with_context(|| format!("this system has no id: read {}", path.display()))?;
+    let id = id.trim();
+    anyhow::ensure!(
+        !id.is_empty(),
+        "this system has no id: {} is empty",
+        path.display()
+    );
+    Ok(id.to_owned())
+}
+
 fn machine_id_path(app_dir: &Path) -> PathBuf {
     app_dir.join("machine_id")
 }
