@@ -1,7 +1,12 @@
+use std::time::Duration;
+
 use anyhow::Result;
 use contract::resource::BulkPlanRecord;
+use system::periodic::{self, PeriodicSpec};
 use tool_registry::resource::BulkPlanStore;
 use utils::BoxFuture;
+
+const PRUNE_INTERVAL: Duration = Duration::from_mins(1);
 
 fn save(plan: BulkPlanRecord) -> BoxFuture<'static, Result<()>> {
     let now_ms = utils::time::now_millis_since_epoch();
@@ -42,4 +47,22 @@ fn peek(
 
 inventory::submit! {
     BulkPlanStore { save, take, peek }
+}
+
+async fn prune_tick() -> Result<()> {
+    let now_ms = utils::time::now_millis_since_epoch();
+    db::pool::Db::process()
+        .write_async(move |conn| db::bulk_plans::prune(conn, now_ms))
+        .await
+}
+
+pub(crate) fn spawn_prune() {
+    drop(periodic::spawn(
+        PeriodicSpec {
+            name: "bulk_plans.prune",
+            initial_delay: PRUNE_INTERVAL,
+            interval: PRUNE_INTERVAL,
+        },
+        periodic::boxed(prune_tick),
+    ));
 }

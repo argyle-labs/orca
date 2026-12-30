@@ -918,6 +918,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     }
     mesh::power_state::spawn_expiry();
     system_lifecycle::maintenance::spawn_periodic();
+    crate::bulk_plans::spawn_prune();
     spawn_ctx_watchers();
     system_storage::storage_quota::spawn_periodic(env.home.clone());
     mesh::power::idle::spawn();

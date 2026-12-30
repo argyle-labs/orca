@@ -1,3 +1,7 @@
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::OnceLock;
+
 use anyhow::Result;
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -163,9 +167,85 @@ pub trait Resource: ResourceDecl {
         Box::pin(async { Err(missing::<Self>(Method::BulkPatch)) })
     }
 
-    fn order(ids: Vec<String>, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Vec<BulkWave>>> {
-        Box::pin(async { Ok(vec![BulkWave { ids, limit: None }]) })
+    fn placement(_id: &str) -> Placement {
+        Placement::default()
     }
+
+    fn order(ids: Vec<String>, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Vec<BulkWave>>> {
+        Box::pin(async move { Ok(tree_order(ids, Self::placement, &raft_voters())) })
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Placement {
+    pub parent: Option<String>,
+    pub member: bool,
+}
+
+static RAFT_VOTERS: OnceLock<fn() -> Vec<String>> = OnceLock::new();
+
+pub fn set_raft_voters(voters: fn() -> Vec<String>) {
+    if RAFT_VOTERS.set(voters).is_err() {
+        tracing::warn!("the raft voter source is already set");
+    }
+}
+
+fn raft_voters() -> Vec<String> {
+    RAFT_VOTERS.get().map(|voters| voters()).unwrap_or_default()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Rank {
+    Leaf,
+    Member,
+    Voter,
+}
+
+pub fn tree_order(
+    ids: Vec<String>,
+    placement: impl Fn(&str) -> Placement,
+    voters: &[String],
+) -> Vec<BulkWave> {
+    let placements: HashMap<String, Placement> =
+        ids.iter().map(|id| (id.clone(), placement(id))).collect();
+    let parent_in_set = |id: &str| {
+        placements
+            .get(id)
+            .and_then(|p| p.parent.as_deref())
+            .filter(|parent| placements.contains_key(*parent))
+    };
+    let depth = |id: &str| {
+        std::iter::successors(parent_in_set(id), |parent| parent_in_set(parent))
+            .take(placements.len())
+            .count()
+    };
+    let mut groups: BTreeMap<(Rank, Reverse<usize>), Vec<String>> = BTreeMap::new();
+    for id in ids {
+        let rank = if voters.contains(&id) {
+            Rank::Voter
+        } else if placements.get(&id).is_some_and(|p| p.member) {
+            Rank::Member
+        } else {
+            Rank::Leaf
+        };
+        groups
+            .entry((rank, Reverse(depth(&id))))
+            .or_default()
+            .push(id);
+    }
+    groups
+        .into_iter()
+        .flat_map(|((rank, _), ids)| match rank {
+            Rank::Voter => ids
+                .into_iter()
+                .map(|id| BulkWave {
+                    ids: vec![id],
+                    limit: Some(1),
+                })
+                .collect(),
+            Rank::Leaf | Rank::Member => vec![BulkWave { ids, limit: None }],
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -188,4 +268,59 @@ fn missing<R: ResourceDecl>(method: Method) -> anyhow::Error {
         ))
         .into()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wave(ids: &[&str], limit: Option<u32>) -> BulkWave {
+        BulkWave {
+            ids: ids.iter().map(|id| (*id).to_owned()).collect(),
+            limit,
+        }
+    }
+
+    fn placement(id: &str) -> Placement {
+        let (parent, member) = match id {
+            "app" => (Some("vm"), false),
+            "vm" => (Some("host-a"), false),
+            "host-a" | "host-b" | "voter-a" | "voter-b" => (None, true),
+            _ => (None, false),
+        };
+        Placement {
+            parent: parent.map(str::to_owned),
+            member,
+        }
+    }
+
+    #[test]
+    fn children_then_parents_then_members_then_voters_one_at_a_time() {
+        let ids = [
+            "voter-a", "host-a", "vm", "app", "host-b", "voter-b", "lone",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let voters = ["voter-a", "voter-b"].map(str::to_owned).to_vec();
+        assert_eq!(
+            tree_order(ids, placement, &voters),
+            vec![
+                wave(&["app"], None),
+                wave(&["vm"], None),
+                wave(&["lone"], None),
+                wave(&["host-a", "host-b"], None),
+                wave(&["voter-a"], Some(1)),
+                wave(&["voter-b"], Some(1)),
+            ]
+        );
+    }
+
+    #[test]
+    fn with_no_tree_and_no_voters_everything_is_one_wave() {
+        let ids = ["a", "b"].map(str::to_owned).to_vec();
+        assert_eq!(
+            tree_order(ids, |_| Placement::default(), &[]),
+            vec![wave(&["a", "b"], None)]
+        );
+    }
 }

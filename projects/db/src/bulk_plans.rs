@@ -2,7 +2,9 @@ use anyhow::Result;
 use contract::resource::BulkPlanRecord;
 use rusqlite::{Connection, OptionalExtension, params};
 
-fn prune(conn: &Connection, now_ms: i64) -> Result<()> {
+pub const MAX_PENDING_PER_OWNER: u32 = 32;
+
+pub fn prune(conn: &Connection, now_ms: i64) -> Result<()> {
     conn.execute(
         "DELETE FROM bulk_plans WHERE expires_at_ms <= ?1",
         params![now_ms],
@@ -24,6 +26,12 @@ pub fn save(conn: &Connection, plan: &BulkPlanRecord, now_ms: i64) -> Result<()>
             plan.max_concurrent,
             plan.expires_at_ms,
         ],
+    )?;
+    conn.execute(
+        "DELETE FROM bulk_plans WHERE owner = ?1 AND id NOT IN (
+             SELECT id FROM bulk_plans WHERE owner = ?1
+             ORDER BY expires_at_ms DESC, rowid DESC LIMIT ?2)",
+        params![plan.owner, MAX_PENDING_PER_OWNER],
     )?;
     Ok(())
 }
@@ -152,6 +160,38 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+    }
+
+    #[test]
+    fn the_oldest_plan_is_evicted_past_the_owner_cap() {
+        let conn = test_conn().unwrap();
+        for n in 0..=i64::from(MAX_PENDING_PER_OWNER) {
+            save(&conn, &plan(&format!("p{n}"), 10_000 + n), 1_000).unwrap();
+        }
+        assert_eq!(peek(&conn, "p0", "workload", "u1", 1_500).unwrap(), None);
+        assert!(
+            peek(&conn, "p1", "workload", "u1", 1_500)
+                .unwrap()
+                .is_some()
+        );
+        let last = format!("p{MAX_PENDING_PER_OWNER}");
+        assert!(
+            peek(&conn, &last, "workload", "u1", 1_500)
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn pruning_drops_only_expired_plans() {
+        let conn = test_conn().unwrap();
+        save(&conn, &plan("old", 2_000), 1_000).unwrap();
+        save(&conn, &plan("new", 9_000), 1_000).unwrap();
+        prune(&conn, 2_000).unwrap();
+        let left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM bulk_plans", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 1);
     }
 
     #[test]
