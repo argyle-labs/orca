@@ -15,7 +15,7 @@ use utils::id::{Id, StoredId};
 
 use crate::{ClaimNode, canonicalize_instances, place_claims, place_peers};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InheritedSettings {
     pub channel: Channel,
     pub timezone: Option<Tz>,
@@ -282,7 +282,7 @@ fn remember_placements(workloads: &[Workload]) {
 async fn load(ctx: &ToolCtx) -> Result<Vec<Workload>> {
     let settings = defaults(ctx).await?;
     let instances = mesh::collect_mesh_instances().await?.members;
-    let workloads = assemble(&instances, &settings);
+    let workloads = assemble(&instances, settings);
     remember_placements(&workloads);
     Ok(workloads)
 }
@@ -298,6 +298,7 @@ fn find(workloads: Vec<Workload>, id: &str) -> Result<Workload> {
         })
 }
 
+#[derive(Clone, Copy)]
 struct Overrides {
     channel: Option<Channel>,
     timezone: Option<Tz>,
@@ -331,7 +332,7 @@ struct WorkloadReading {
 fn workload(
     observed: WorkloadReading,
     overrides: Overrides,
-    settings: &InheritedSettings,
+    settings: InheritedSettings,
 ) -> Workload {
     let effective_channel = overrides.channel.unwrap_or(settings.channel);
     Workload {
@@ -365,7 +366,7 @@ fn workload(
     }
 }
 
-fn assemble(instances: &[MeshInstance], settings: &InheritedSettings) -> Vec<Workload> {
+fn assemble(instances: &[MeshInstance], settings: InheritedSettings) -> Vec<Workload> {
     let instances = canonicalize_instances(instances);
     let guest_kinds = guest_kinds_by_mac(&instances);
     let (_, children_of) = place_peers(&instances);
@@ -614,7 +615,7 @@ mod tests {
 
     #[test]
     fn members_and_guests_form_one_tree() {
-        let all = assemble(&fleet(), &settings());
+        let all = assemble(&fleet(), settings());
         let freyr = find(all.clone(), "freyr").expect("freyr");
         assert_eq!(freyr.kind, WorkloadKind::Vm);
         assert!(freyr.member);
@@ -633,7 +634,7 @@ mod tests {
 
     #[test]
     fn a_missing_id_is_not_found() {
-        let error = find(assemble(&fleet(), &settings()), "nope").unwrap_err();
+        let error = find(assemble(&fleet(), settings()), "nope").unwrap_err();
         let code = error
             .downcast_ref::<contract::OrcaError>()
             .and_then(|e| e.code.as_ref().map(ToString::to_string));
@@ -642,7 +643,7 @@ mod tests {
 
     #[test]
     fn effective_values_fall_back_to_the_settings() {
-        let all = assemble(&fleet(), &settings());
+        let all = assemble(&fleet(), settings());
         let freyr = find(all.clone(), "freyr").expect("freyr");
         assert_eq!(freyr.channel, Some(Channel::Beta));
         assert_eq!(freyr.effective_channel, Channel::Beta);
@@ -658,7 +659,7 @@ mod tests {
 
     #[test]
     fn an_unreachable_member_carries_its_finding() {
-        let freyr = find(assemble(&fleet(), &settings()), "freyr").expect("freyr");
+        let freyr = find(assemble(&fleet(), settings()), "freyr").expect("freyr");
         assert_eq!(freyr.health.state, HealthState::Down);
         assert_eq!(
             freyr.health.findings.first().map(|f| f.id.as_str()),
@@ -668,7 +669,7 @@ mod tests {
 
     #[test]
     fn list_filters_searches_sorts_and_pages() {
-        let all = assemble(&fleet(), &settings());
+        let all = assemble(&fleet(), settings());
         let members = paged::<Workload>(
             all.clone(),
             &query(WorkloadFilter {
@@ -719,7 +720,7 @@ mod tests {
 
     #[test]
     fn placement_follows_parent_and_member() {
-        remember_placements(&assemble(&fleet(), &settings()));
+        remember_placements(&assemble(&fleet(), settings()));
         assert_eq!(
             Workload::placement("freyr"),
             Placement {

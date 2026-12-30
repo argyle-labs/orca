@@ -154,7 +154,7 @@ impl schemars::JsonSchema for ErrorCode {
     }
 
     fn json_schema(_g: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        let known: Vec<&str> = KNOWN.iter().map(ErrorCode::as_str).collect();
+        let known: Vec<&str> = KNOWN.iter().map(Self::as_str).collect();
         schemars::json_schema!({
             "type": "string",
             "examples": known,

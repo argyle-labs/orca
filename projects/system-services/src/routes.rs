@@ -53,6 +53,7 @@ impl ProxyScheme {
 }
 
 #[derive::orca_struct(
+    copy,
     eq,
     description = "How the proxy reaches the workload: the scheme and port of its LAN address."
 )]
