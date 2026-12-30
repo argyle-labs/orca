@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use contract::resource::BulkPlanRecord;
-use system::periodic::{self, PeriodicSpec};
+use system::periodic::{self, PeriodicSpec, Record};
 use tool_registry::resource::BulkPlanStore;
 use utils::BoxFuture;
 
@@ -62,7 +62,7 @@ pub(crate) fn spawn_prune() {
             name: "bulk_plans.prune",
             initial_delay: PRUNE_INTERVAL,
             interval: PRUNE_INTERVAL,
-            record: system::periodic::Record::Every,
+            record: Record::Every,
         },
         periodic::boxed(prune_tick),
     ));

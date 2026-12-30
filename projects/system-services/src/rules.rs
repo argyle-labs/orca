@@ -395,8 +395,8 @@ mod tests {
     use super::*;
     use crate::networks::tests::{key, registered};
     use crate::networks::{NetworkChanges, NetworkSettings};
-    use crate::provided::refresh;
     use crate::provided::test_support::{ctx, in_db};
+    use crate::provided::{refresh, started};
     use crate::routes::{RouteChanges, RouteDraft, RouteKey, WorkloadRoute};
     use crate::service_instance::EndpointRow;
     use contract::resource::Query;
@@ -520,7 +520,7 @@ mod tests {
         in_db(async || {
             reset();
             assert!(!system::periodic::daemon_ready());
-            crate::provided::started::<RuleItem>();
+            started::<RuleItem>();
             let before = CACHE.invalidations();
             RULES
                 .register(

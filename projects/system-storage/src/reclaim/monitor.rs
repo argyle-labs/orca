@@ -8,7 +8,7 @@ use contract::diagnostics::{
     DiagnoseArgs, DiagnosticsProvider, Finding, RepairArgs, RepairOutcome, RepairSpec, Severity,
 };
 use contract::host_reclaim::HostUsage;
-use system::periodic::{self, PeriodicSpec};
+use system::periodic::{self, PeriodicSpec, Record};
 
 use super::policy::{self, ReclaimPolicy};
 use super::{ProviderReclaim, run, targets};
@@ -197,7 +197,7 @@ pub fn register() {
             name: "reclaim",
             initial_delay: FIRST_TICK,
             interval: TICK,
-            record: system::periodic::Record::Every,
+            record: Record::Every,
         },
         periodic::boxed(tick),
     ));

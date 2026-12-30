@@ -10,7 +10,7 @@ use derive_tool::orca_tool;
 use notifications::{Event, EventClass, Severity};
 
 use crate::storage_lease::{LeaseSnapshot, LeaseStore};
-use system::periodic::{self, PeriodicSpec};
+use system::periodic::{self, PeriodicSpec, Record};
 use system::policy_scope::{Scope, ScopeWrite, member_classes, trusted_by_name, writer_is_admin};
 
 pub const CONFIG_KEY: &str = "storage.quota.config";
@@ -2923,7 +2923,7 @@ pub fn spawn_periodic(home: Option<PathBuf>) {
             name: "storage.quota.janitor",
             initial_delay: Duration::from_mins(6),
             interval: TICK_INTERVAL,
-            record: system::periodic::Record::Every,
+            record: Record::Every,
         },
         periodic::boxed(move || janitor_tick(home.clone())),
     ));

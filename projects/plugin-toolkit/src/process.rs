@@ -3,7 +3,9 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use utils::json::JsonRpcValue;
-use utils::sync::{LockExt, RwLockExt};
+use utils::sync::LockExt;
+#[cfg(all(test, unix))]
+use utils::sync::RwLockExt;
 
 use anyhow::{Context, Result, anyhow, bail};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};

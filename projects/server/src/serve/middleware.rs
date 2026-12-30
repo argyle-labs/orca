@@ -9,6 +9,7 @@ use http_body_util::BodyExt;
 use std::net::SocketAddr;
 use tracing::Instrument;
 use utils::json::UpstreamJson;
+#[cfg(test)]
 use utils::sync::LockExt;
 
 pub const CORRELATION_ID_HEADER: &str = "x-correlation-id";

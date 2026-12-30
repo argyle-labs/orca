@@ -479,7 +479,7 @@ fn rollback_install(
     if incumbent.is_some() {
         return restore_incumbent(incumbent, dest, software, env);
     }
-    plugin_loader::unload_plugin(software);
+    drop(plugin_loader::unload_plugin(software));
     match std::fs::remove_file(dest) {
         Ok(()) => format!("{software} removed; it was not installed before"),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {

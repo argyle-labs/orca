@@ -2296,7 +2296,7 @@ mod tests {
             return;
         };
         let _g = crate::FAKE_PLUGIN_LOCK.blocking_lock();
-        crate::unload_plugin("loaderfakeplugin");
+        drop(crate::unload_plugin("loaderfakeplugin"));
         proc.semver = "0.0.0-registered".into();
         let proc = std::sync::Arc::new(proc);
         {

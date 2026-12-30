@@ -936,6 +936,10 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     tokio::spawn(system_lifecycle::commands::startup_update_check(
         env.clone(),
     ));
+    spawn_dev_source_poll();
+}
+
+fn spawn_dev_source_poll() {
     if let Some(src) = system_lifecycle::dev::read_dev_source() {
         let src: Arc<str> = src.into();
         drop(system::periodic::spawn(

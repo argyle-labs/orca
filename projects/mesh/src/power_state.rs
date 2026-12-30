@@ -1,6 +1,7 @@
 #[cfg(not(test))]
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+#[cfg(not(test))]
 use utils::sync::LockExt;
 
 use anyhow::Result;

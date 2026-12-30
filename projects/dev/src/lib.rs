@@ -1,3 +1,4 @@
+#[cfg(test)]
 use utils::sync::LockExt;
 
 pub mod code_files;
