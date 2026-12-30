@@ -5,10 +5,9 @@ use system::system_id::SystemId;
 const PIN_NOUN: &str = "update_pin";
 const FLEET_SCOPE: &str = "fleet";
 
-#[derive(serde::Serialize, serde::Deserialize)]
-struct PinRecord {
+#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
+struct PinValue {
     version: Option<String>,
-    set_at_ms: i64,
 }
 
 #[derive::orca_struct(verbatim, no_clone)]
@@ -72,73 +71,80 @@ fn scope_of(id: Option<SystemId>) -> String {
     id.map_or_else(|| FLEET_SCOPE.to_owned(), |id| id.to_string())
 }
 
-fn latest_records() -> Result<Vec<(String, PinRecord)>> {
-    let rows = db::pool::Db::process().read(|c| db::config_store::list(c, Some(PIN_NOUN), None))?;
-    let mut latest: Vec<(String, PinRecord)> = Vec::new();
-    for row in rows {
-        let record: PinRecord = serde_json::from_str(&row.json)?;
-        match latest.iter_mut().find(|(scope, _)| *scope == row.name) {
-            Some((_, held)) if held.set_at_ms >= record.set_at_ms => {}
-            Some((_, held)) => *held = record,
-            None => latest.push((row.name, record)),
-        }
-    }
-    Ok(latest)
-}
+#[derive(Debug)]
+pub struct Pins(Vec<UpdatePin>);
 
-fn active_pins() -> Result<Vec<UpdatePin>> {
-    let mut pins: Vec<UpdatePin> = latest_records()?
-        .into_iter()
-        .filter_map(|(scope, record)| record.version.map(|version| UpdatePin { scope, version }))
-        .collect();
-    pins.sort_by(|a, b| a.scope.cmp(&b.scope));
-    Ok(pins)
+impl Pins {
+    pub fn load() -> Result<Self> {
+        let newest = db::pool::Db::process()
+            .read(|c| db::config_store::newest_per_name::<PinValue>(c, PIN_NOUN))?;
+        let mut pins: Vec<UpdatePin> = newest
+            .into_iter()
+            .filter_map(|(scope, pin)| pin.version.map(|version| UpdatePin { scope, version }))
+            .collect();
+        pins.sort_by(|a, b| a.scope.cmp(&b.scope));
+        Ok(Self(pins))
+    }
+
+    #[must_use]
+    pub fn of(&self, system_id: &str) -> Option<&str> {
+        let held = |scope: &str| self.0.iter().find(|p| p.scope == scope);
+        held(system_id)
+            .or_else(|| held(FLEET_SCOPE))
+            .map(|p| p.version.as_str())
+    }
 }
 
 pub fn pin_for(system_id: &str) -> Result<Option<String>> {
-    let pins = active_pins()?;
-    let held = |scope: &str| pins.iter().find(|p| p.scope == scope);
-    Ok(held(system_id)
-        .or_else(|| held(FLEET_SCOPE))
-        .map(|p| p.version.clone()))
+    Ok(Pins::load()?.of(system_id).map(str::to_owned))
 }
 
 fn record_pin(scope: &str, version: Option<String>) -> Result<()> {
-    let record = PinRecord {
-        version,
-        set_at_ms: utils::time::now_millis_since_epoch(),
-    };
-    let json = serde_json::to_string(&record)?;
-    db::pool::Db::process().write(|c| {
-        let owner = db::config_store::local_system_id(c);
-        db::config_store::set(
-            c,
-            &owner,
-            db::config_store::RowKey {
-                host_owner: &owner,
-                noun: PIN_NOUN,
-                name: scope,
-            },
-            &json,
-            &owner,
-        )?;
-        Ok(())
-    })
+    db::pool::Db::process()
+        .write(|c| db::config_store::set_stamped(c, PIN_NOUN, scope, PinValue { version }))
 }
 
-fn listed(pins: Vec<UpdatePin>, args: UpdatePinListArgs) -> UpdatePins {
-    let wanted: Vec<UpdatePin> = match args.search.as_deref() {
-        Some(needle) => pins
-            .into_iter()
-            .filter(|p| p.scope.contains(needle) || p.version.contains(needle))
-            .collect(),
-        None => pins,
+fn require_known_system(id: Option<&SystemId>) -> Result<()> {
+    let Some(id) = id else {
+        return Ok(());
     };
-    let params = contract::paging::PageParams {
-        limit: args.limit,
-        cursor: args.cursor,
+    let wanted = id.to_string();
+    let known = db::pool::Db::process().read(|c| {
+        let peers = db::mesh::list_peers(c)?;
+        Ok(
+            db::config_store::local_system_id(c).eq_ignore_ascii_case(&wanted)
+                || peers
+                    .iter()
+                    .any(|p| p.departed_at.is_none() && p.peer_id.eq_ignore_ascii_case(&wanted)),
+        )
+    })?;
+    if known {
+        Ok(())
+    } else {
+        Err(crate::commands::invalid_args(format!(
+            "no system with id {wanted}"
+        )))
+    }
+}
+
+fn parse_version(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    semver::Version::parse(trimmed.strip_prefix('v').unwrap_or(trimmed))
+        .map(|v| format!("v{v}"))
+        .map_err(|e| {
+            crate::commands::invalid_args(format!("`{trimmed}` is not a semver version: {e}"))
+        })
+}
+
+fn listed(pins: Pins, args: UpdatePinListArgs) -> UpdatePins {
+    let query = contract::paging::ListQuery {
+        search: args.search,
+        page: contract::paging::PageParams {
+            limit: args.limit,
+            cursor: args.cursor,
+        },
     };
-    let page = contract::paging::Page::from_slice(wanted, &params);
+    let page = query.apply(pins.0, |p| [p.scope.as_str(), p.version.as_str()]);
     UpdatePins {
         pins: page.items,
         next_cursor: page.next_cursor,
@@ -156,15 +162,10 @@ pub(crate) fn update_pin_set(
     args: UpdatePinSetArgs,
     _ctx: &contract::ToolCtx,
 ) -> Result<UpdatePins> {
-    let version = args.version.trim();
-    if version.is_empty() {
-        return Err(crate::commands::invalid_args("pin set needs a version"));
-    }
-    record_pin(
-        &scope_of(args.id),
-        Some(crate::commands::normalise_version(version)),
-    )?;
-    Ok(listed(active_pins()?, UpdatePinListArgs::default()))
+    let version = parse_version(&args.version)?;
+    require_known_system(args.id.as_ref())?;
+    record_pin(&scope_of(args.id), Some(version))?;
+    Ok(listed(Pins::load()?, UpdatePinListArgs::default()))
 }
 
 #[orca_tool(
@@ -177,8 +178,9 @@ pub(crate) fn update_pin_clear(
     args: UpdatePinClearArgs,
     _ctx: &contract::ToolCtx,
 ) -> Result<UpdatePins> {
+    require_known_system(args.id.as_ref())?;
     record_pin(&scope_of(args.id), None)?;
-    Ok(listed(active_pins()?, UpdatePinListArgs::default()))
+    Ok(listed(Pins::load()?, UpdatePinListArgs::default()))
 }
 
 #[orca_tool(
@@ -191,7 +193,7 @@ pub(crate) fn update_pin_list(
     args: UpdatePinListArgs,
     _ctx: &contract::ToolCtx,
 ) -> Result<UpdatePins> {
-    Ok(listed(active_pins()?, args))
+    Ok(listed(Pins::load()?, args))
 }
 
 #[cfg(test)]
@@ -200,7 +202,7 @@ mod tests {
 
     const SYSTEM: &str = "019f0000-0000-7000-8000-0000000000d1";
 
-    fn set(version: &str, id: Option<&str>, ctx: &contract::ToolCtx) -> UpdatePins {
+    fn set(version: &str, id: Option<&str>, ctx: &contract::ToolCtx) -> Result<UpdatePins> {
         update_pin_set(
             UpdatePinSetArgs {
                 version: version.into(),
@@ -208,17 +210,15 @@ mod tests {
             },
             ctx,
         )
-        .expect("pin set")
     }
 
-    fn clear(id: Option<&str>, ctx: &contract::ToolCtx) -> UpdatePins {
+    fn clear(id: Option<&str>, ctx: &contract::ToolCtx) -> Result<UpdatePins> {
         update_pin_clear(
             UpdatePinClearArgs {
                 id: id.map(|i| i.parse().expect("system id")),
             },
             ctx,
         )
-        .expect("pin clear")
     }
 
     fn scopes(list: &UpdatePins) -> Vec<(&str, &str)> {
@@ -228,45 +228,143 @@ mod tests {
             .collect()
     }
 
-    #[tokio::test]
-    async fn pins_set_clear_and_list_fleet_wide_and_per_system() {
+    fn error_code(err: &anyhow::Error) -> Option<&str> {
+        err.downcast_ref::<contract::OrcaError>()
+            .and_then(|e| e.code.as_deref())
+    }
+
+    async fn in_scratch_db<T>(run: impl AsyncFnOnce(&contract::ToolCtx) -> T) -> T {
         let tmp = tempfile::tempdir().expect("tempdir");
         let ctx = contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::under(
             tmp.path(),
         )));
         db::with_db_path(tmp.path().join("orca.db"), async {
-            assert_eq!(scopes(&set("1.0.0", None, &ctx)), [("fleet", "v1.0.0")]);
+            db::pool::Db::process()
+                .write(|c| db::settings::set(c, db::config_store::LOCAL_SYSTEM_ID_SETTING, SYSTEM))
+                .expect("seed local id");
+            run(&ctx).await
+        })
+        .await
+    }
+
+    fn write_row(owner: &str, set_at_ms: i64, version: Option<&str>) {
+        let json = serde_json::json!({ "version": version, "set_at_ms": set_at_ms }).to_string();
+        db::pool::Db::process()
+            .write(|c| {
+                db::config_store::set(
+                    c,
+                    owner,
+                    db::config_store::RowKey {
+                        host_owner: owner,
+                        noun: PIN_NOUN,
+                        name: FLEET_SCOPE,
+                    },
+                    &json,
+                    owner,
+                )
+            })
+            .expect("write pin row");
+    }
+
+    #[tokio::test]
+    async fn pins_set_clear_and_list_fleet_wide_and_per_system() {
+        in_scratch_db(async |ctx| {
+            assert_eq!(
+                scopes(&set("1.0.0", None, ctx).unwrap()),
+                [("fleet", "v1.0.0")]
+            );
             assert_eq!(pin_for(SYSTEM).unwrap().as_deref(), Some("v1.0.0"));
 
-            let both = set("v2.0.0", Some(SYSTEM), &ctx);
+            let both = set("v2.0.0", Some(SYSTEM), ctx).unwrap();
             assert_eq!(scopes(&both), [(SYSTEM, "v2.0.0"), ("fleet", "v1.0.0")]);
             assert_eq!(pin_for(SYSTEM).unwrap().as_deref(), Some("v2.0.0"));
 
             let listed = update_pin_list(
                 UpdatePinListArgs {
-                    search: Some("fleet".into()),
+                    search: Some("FLEET".into()),
                     ..Default::default()
                 },
-                &ctx,
+                ctx,
             )
             .unwrap();
             assert_eq!(scopes(&listed), [("fleet", "v1.0.0")]);
 
-            assert_eq!(scopes(&clear(Some(SYSTEM), &ctx)), [("fleet", "v1.0.0")]);
+            assert_eq!(
+                scopes(&clear(Some(SYSTEM), ctx).unwrap()),
+                [("fleet", "v1.0.0")]
+            );
             assert_eq!(pin_for(SYSTEM).unwrap().as_deref(), Some("v1.0.0"));
-            assert!(clear(None, &ctx).pins.is_empty());
+            assert!(clear(None, ctx).unwrap().pins.is_empty());
             assert_eq!(pin_for(SYSTEM).unwrap(), None);
         })
         .await;
     }
 
-    #[test]
-    fn a_blank_version_is_refused() {
-        let ctx = contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::isolated()));
-        let args = UpdatePinSetArgs {
-            version: "  ".into(),
-            id: None,
-        };
-        assert!(update_pin_set(args, &ctx).is_err());
+    #[tokio::test]
+    async fn a_version_that_is_not_semver_is_refused() {
+        in_scratch_db(async |ctx| {
+            for bad in ["  ", "latest", "1.2", "v1.x.0"] {
+                let err = set(bad, None, ctx).expect_err("refused");
+                assert_eq!(error_code(&err), Some("args.invalid"), "{bad}: {err}");
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn pinning_an_unknown_system_is_refused() {
+        const UNKNOWN: &str = "019f0000-0000-7000-8000-0000000000d9";
+        in_scratch_db(async |ctx| {
+            for err in [
+                set("1.0.0", Some(UNKNOWN), ctx).expect_err("set refused"),
+                clear(Some(UNKNOWN), ctx).expect_err("clear refused"),
+            ] {
+                assert_eq!(error_code(&err), Some("args.invalid"), "{err}");
+                assert!(
+                    err.to_string()
+                        .ends_with(&format!("no system with id {UNKNOWN}")),
+                    "{err}"
+                );
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn owners_writing_the_same_ms_resolve_to_the_larger_owner() {
+        let b_first = in_scratch_db(async |_| {
+            write_row("host-b", 100, Some("v2.0.0"));
+            write_row("host-a", 100, Some("v1.0.0"));
+            pin_for(SYSTEM).unwrap()
+        })
+        .await;
+        let a_first = in_scratch_db(async |_| {
+            write_row("host-a", 100, Some("v1.0.0"));
+            write_row("host-b", 100, Some("v2.0.0"));
+            pin_for(SYSTEM).unwrap()
+        })
+        .await;
+        assert_eq!(b_first.as_deref(), Some("v2.0.0"));
+        assert_eq!(a_first, b_first);
+    }
+
+    #[tokio::test]
+    async fn a_newer_clear_from_another_host_overrides_an_older_set() {
+        in_scratch_db(async |_| {
+            write_row("host-a", 100, Some("v1.0.0"));
+            write_row("host-b", 200, None);
+            assert_eq!(pin_for(SYSTEM).unwrap(), None);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_newer_set_overrides_an_older_clear() {
+        in_scratch_db(async |_| {
+            write_row("host-b", 100, None);
+            write_row("host-a", 200, Some("v3.0.0"));
+            assert_eq!(pin_for(SYSTEM).unwrap().as_deref(), Some("v3.0.0"));
+        })
+        .await;
     }
 }

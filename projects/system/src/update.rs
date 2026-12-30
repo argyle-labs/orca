@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, bail};
-use contract::config::{APP_NAME, APP_REPO_API_URL};
+use contract::config::APP_NAME;
 use std::path::PathBuf;
 
 use crate::update_state::{Channel, is_dev_build, is_newer_full};
@@ -25,18 +25,9 @@ fn resolve_github_token_from(env_token: Option<String>) -> String {
     env_token.unwrap_or_default()
 }
 
-pub const RELEASE_SOURCE_API_KEY: &str = "release_source_api";
-
 #[must_use]
 pub fn release_api_base() -> String {
-    let from_db =
-        db::pool::Db::process().read(|conn| db::settings::get(conn, RELEASE_SOURCE_API_KEY));
-    if let Ok(Some(v)) = from_db
-        && !v.trim().is_empty()
-    {
-        return v.trim().trim_end_matches('/').to_owned();
-    }
-    APP_REPO_API_URL.to_owned()
+    crate::release_source::preferred().api().to_owned()
 }
 
 #[must_use]
@@ -88,7 +79,11 @@ fn split_origin(url: &str) -> Option<(&str, &str)> {
 
 #[must_use]
 pub fn localize_asset_url(browser: &str) -> String {
-    localize_against(browser, source_is_github(), &release_host_api_base())
+    localize_for(&release_api_base(), browser)
+}
+
+fn localize_for(api: &str, browser: &str) -> String {
+    localize_against(browser, is_github_api(api), &host_root_of(api))
 }
 
 fn localize_against(browser: &str, source_is_github: bool, release_host_api_base: &str) -> String {
@@ -207,11 +202,23 @@ async fn fetch_releases<T: for<'de> serde::Deserialize<'de>>(
 }
 
 pub async fn check_for_update(channel: Channel, token: &str) -> Result<Option<UpdateInfo>> {
+    let sources = crate::release_source::configured()?;
+    live_attempt(&sources)
+        .first_success(
+            |source| async move { check_for_update_from(source.api(), channel, token).await },
+        )
+        .await
+}
+
+async fn check_for_update_from(
+    api: &str,
+    channel: Channel,
+    token: &str,
+) -> Result<Option<UpdateInfo>> {
     let client = net::http::shared();
     let user_agent = format!("{APP_NAME}/{}", utils::build_info::version());
-    let api = release_api_base();
-    let mut releases: Vec<Release> = fetch_releases(&api, token).await?;
-    let token = token_for(&api, token);
+    let mut releases: Vec<Release> = fetch_releases(api, token).await?;
+    let token = token_for(api, token);
 
     let latest_url = format!("{api}/releases/latest");
     match github_get(client, latest_url, token, &user_agent).await {
@@ -258,8 +265,8 @@ pub async fn check_for_update(channel: Channel, token: &str) -> Result<Option<Up
 
     Ok(Some(UpdateInfo {
         version: latest.to_owned(),
-        asset_url,
-        checksum_url,
+        asset_url: localize_for(api, &asset_url),
+        checksum_url: localize_for(api, &checksum_url),
     }))
 }
 
@@ -348,7 +355,31 @@ pub async fn list_versions(
     channel: Channel,
     token: &str,
 ) -> Result<Vec<VersionEntry>> {
-    list_versions_from(&release_api_base(), home, channel, token).await
+    let sources = crate::release_source::configured()?;
+    list_versions_across(live_attempt(&sources), home, channel, token).await
+}
+
+fn live_attempt(
+    sources: &[crate::release_source::ReleaseSource],
+) -> crate::release_source::Attempt<'_> {
+    crate::release_source::Attempt {
+        sources,
+        failures: crate::release_source::failures(),
+        now: std::time::Instant::now(),
+    }
+}
+
+async fn list_versions_across(
+    attempt: crate::release_source::Attempt<'_>,
+    home: Option<&std::path::Path>,
+    channel: Channel,
+    token: &str,
+) -> Result<Vec<VersionEntry>> {
+    attempt
+        .first_success(|source| async move {
+            list_versions_from(source.api(), home, channel, token).await
+        })
+        .await
 }
 
 async fn list_versions_from(
@@ -409,10 +440,10 @@ pub async fn apply_update_pinned(
 
     require_checksum_url(&info.version, &info.checksum_url)?;
 
-    let checksum_url = localize_asset_url(&info.checksum_url);
-    let asset_url = localize_asset_url(&info.asset_url);
+    let checksum_url = info.checksum_url.as_str();
+    let asset_url = info.asset_url.as_str();
 
-    let cs_bytes = download_asset(client, &checksum_url, token).await?;
+    let cs_bytes = download_asset(client, checksum_url, token).await?;
     let cs_str = String::from_utf8_lossy(&cs_bytes);
     let expected = cs_str
         .split_whitespace()
@@ -421,7 +452,7 @@ pub async fn apply_update_pinned(
         .with_context(|| format!("checksum file empty at {checksum_url}"))?;
 
     tracing::info!("[orca] downloading v{}...", info.version);
-    let binary = download_asset(client, &asset_url, token).await?;
+    let binary = download_asset(client, asset_url, token).await?;
 
     verify_sha256(&binary, &expected)?;
     require_pinned(&binary, pinned)?;
@@ -1532,7 +1563,7 @@ mod tests {
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let home = tmp.path();
 
-        let api = APP_REPO_API_URL;
+        let api = contract::config::APP_REPO_API_URL;
         assert!(read_cached_versions(home, api, Channel::Beta).is_none());
 
         let entries = vec![
@@ -2209,34 +2240,112 @@ mod tests {
             .await
         }
 
-        #[tokio::test]
-        async fn list_versions_reads_the_configured_gitea_source() {
+        use crate::release_source::{FailureCache, ReleaseSource};
+
+        async fn release_server(status: u16, tag: &str) -> MockServer {
             let server = MockServer::start().await;
             Mock::given(method("GET"))
                 .and(path("/api/v1/repos/argyle-labs/orca/releases"))
-                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
-                    {"tag_name": "v0.2.21", "assets": [{}]},
-                    {"tag_name": "v0.2.22", "assets": [{}]},
-                    {"tag_name": "v0.2.23-rc.1", "prerelease": true, "assets": [{}]},
-                ])))
+                .respond_with(
+                    ResponseTemplate::new(status)
+                        .set_body_json(serde_json::json!([{"tag_name": tag, "assets": [{}]}])),
+                )
                 .mount(&server)
                 .await;
-            let api = format!("{}/api/v1/repos/argyle-labs/orca", server.uri());
+            server
+        }
+
+        fn api_of(server: &MockServer) -> String {
+            format!("{}/api/v1/repos/argyle-labs/orca", server.uri())
+        }
+
+        async fn hits(server: &MockServer) -> usize {
+            server.received_requests().await.expect("recorded").len()
+        }
+
+        async fn newest(
+            sources: &[ReleaseSource],
+            failures: &FailureCache,
+            now: std::time::Instant,
+        ) -> String {
+            let attempt = crate::release_source::Attempt {
+                sources,
+                failures,
+                now,
+            };
+            list_versions_across(attempt, None, Channel::Stable, "")
+                .await
+                .expect("listing")
+                .remove(0)
+                .tag
+        }
+
+        #[tokio::test]
+        async fn the_gitea_source_is_used_first() {
+            let gitea = release_server(200, "v1.0.0").await;
+            let github = release_server(200, "v2.0.0").await;
+            let sources = [
+                ReleaseSource::Gitea(api_of(&gitea)),
+                ReleaseSource::Github(api_of(&github)),
+            ];
+            let failures = FailureCache::new(std::time::Duration::from_mins(1));
+            let now = std::time::Instant::now();
+            assert_eq!(newest(&sources, &failures, now).await, "v1.0.0");
+            assert_eq!(hits(&github).await, 0);
+        }
+
+        #[tokio::test]
+        async fn a_failing_gitea_falls_through_to_github() {
+            let gitea = release_server(500, "v1.0.0").await;
+            let github = release_server(200, "v2.0.0").await;
+            let sources = [
+                ReleaseSource::Gitea(api_of(&gitea)),
+                ReleaseSource::Github(api_of(&github)),
+            ];
+            let failures = FailureCache::new(std::time::Duration::from_mins(1));
+            let now = std::time::Instant::now();
+            assert_eq!(newest(&sources, &failures, now).await, "v2.0.0");
+        }
+
+        #[tokio::test]
+        async fn a_failed_source_is_skipped_within_the_window_and_retried_after() {
+            let gitea = release_server(500, "v1.0.0").await;
+            let github = release_server(200, "v2.0.0").await;
+            let sources = [
+                ReleaseSource::Gitea(api_of(&gitea)),
+                ReleaseSource::Github(api_of(&github)),
+            ];
+            let failures = FailureCache::new(std::time::Duration::from_mins(1));
+            let now = std::time::Instant::now();
+            newest(&sources, &failures, now).await;
+            let tried = hits(&gitea).await;
+            assert!(tried > 0);
+            let within = now + std::time::Duration::from_secs(59);
+            assert_eq!(newest(&sources, &failures, within).await, "v2.0.0");
+            assert_eq!(hits(&gitea).await, tried);
+            let after = now + std::time::Duration::from_secs(61);
+            newest(&sources, &failures, after).await;
+            assert!(hits(&gitea).await > tried);
+        }
+
+        #[tokio::test]
+        async fn the_configured_order_is_respected() {
+            let gitea = release_server(200, "v1.0.0").await;
+            let github = release_server(200, "v2.0.0").await;
             let tmp = tempfile::tempdir().expect("tempdir");
-            let tags: Vec<String> = db::with_db_path(tmp.path().join("orca.db"), async {
-                db::pool::Db::process()
-                    .write(|c| db::settings::set(c, RELEASE_SOURCE_API_KEY, &api))
-                    .expect("set release source");
-                assert_eq!(release_api_base(), api);
-                list_versions_from(&release_api_base(), None, Channel::Stable, "")
+            let tags = db::with_db_path(tmp.path().join("orca.db"), async {
+                crate::release_source::set(vec![
+                    ReleaseSource::Github(api_of(&github)),
+                    ReleaseSource::Gitea(api_of(&gitea)),
+                ])
+                .expect("set sources");
+                list_versions(None, Channel::Stable, "")
                     .await
-                    .expect("gitea listing")
+                    .expect("listing")
             })
-            .await
-            .into_iter()
-            .map(|v| v.tag)
-            .collect();
-            assert_eq!(tags, ["v0.2.22", "v0.2.21"]);
+            .await;
+            assert_eq!(tags[0].tag, "v2.0.0");
+            assert_eq!(hits(&gitea).await, 0);
         }
 
         #[tokio::test]

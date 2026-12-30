@@ -14100,6 +14100,37 @@
         ],
         "type": "object"
       },
+      "ReleaseSource": {
+        "description": "One place releases are listed and downloaded from, as its repo API base URL.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "A Gitea repo API base, `http(s)://<host>/api/v1/repos/<org>/<repo>`.",
+            "properties": {
+              "gitea": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "gitea"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A GitHub repo API base, `https://api.github.com/repos/<org>/<repo>`.",
+            "properties": {
+              "github": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "github"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "ReleaseWatch": {
         "properties": {
           "artifact": {
@@ -62836,6 +62867,226 @@
             "label": "MCP",
             "lang": "json",
             "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"system_update_pin_set\",\n    \"arguments\": {}\n  }\n}"
+          }
+        ],
+        "x-orca-dry-run": "plan",
+        "x-orca-local-only": false,
+        "x-orca-mutates": true,
+        "x-orca-risk": "medium",
+        "x-orca-role": "admin",
+        "x-orca-second-factor": false,
+        "x-orca-sensitive": false
+      }
+    },
+    "/api/v1/system.update.source.list": {
+      "post": {
+        "description": "List the ordered release sources every system lists and downloads updates from.",
+        "operationId": "systemUpdateSourceList",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "title": "ReleaseSourceListArgs",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "sources": {
+                      "description": "Release sources in the order they are tried; a failing one falls through to the next.",
+                      "items": {
+                        "$ref": "#/components/schemas/ReleaseSource"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "sources"
+                  ],
+                  "title": "ReleaseSources",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Tool result"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Unknown tool"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Tool execution failed"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "The call failed; `kind` sets the status"
+          }
+        },
+        "summary": "system.update.source.list",
+        "tags": [
+          "system"
+        ],
+        "x-codeSamples": [
+          {
+            "label": "CLI",
+            "lang": "shell",
+            "source": "orca system update source list '<args-json>'"
+          },
+          {
+            "label": "MCP",
+            "lang": "json",
+            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"system_update_source_list\",\n    \"arguments\": {}\n  }\n}"
+          }
+        ],
+        "x-orca-local-only": false,
+        "x-orca-mutates": false,
+        "x-orca-risk": "low",
+        "x-orca-role": "any",
+        "x-orca-second-factor": false,
+        "x-orca-sensitive": false
+      }
+    },
+    "/api/v1/system.update.source.set": {
+      "post": {
+        "description": "Set the ordered release sources, replicated to every system. Updates try each in order and fall through to the next on error; a failed source is skipped for 60 s.",
+        "operationId": "systemUpdateSourceSet",
+        "parameters": [
+          {
+            "description": "Describe the change without applying it. Omitted or false applies the change; only `true` and `false` are accepted. Equivalent to `dryRun` in the body; the two must agree when both are given.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "sources": {
+                    "default": [],
+                    "description": "Sources in try order, each `gitea[=URL]` or `github[=URL]`.",
+                    "items": {
+                      "$ref": "#/components/schemas/ReleaseSource"
+                    },
+                    "type": "array"
+                  }
+                },
+                "title": "ReleaseSourceSetArgs",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "properties": {
+                        "sources": {
+                          "description": "Release sources in the order they are tried; a failing one falls through to the next.",
+                          "items": {
+                            "$ref": "#/components/schemas/ReleaseSource"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "sources"
+                      ],
+                      "title": "ReleaseSources",
+                      "type": "object"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExecutionPlan"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Tool result"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Unknown tool"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Tool execution failed"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "The call failed; `kind` sets the status"
+          }
+        },
+        "summary": "system.update.source.set",
+        "tags": [
+          "system"
+        ],
+        "x-codeSamples": [
+          {
+            "label": "CLI",
+            "lang": "shell",
+            "source": "orca system update source set '<args-json>'"
+          },
+          {
+            "label": "MCP",
+            "lang": "json",
+            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"system_update_source_set\",\n    \"arguments\": {}\n  }\n}"
           }
         ],
         "x-orca-dry-run": "plan",

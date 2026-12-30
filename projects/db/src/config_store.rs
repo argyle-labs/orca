@@ -610,6 +610,62 @@ pub fn get_by_id(conn: &Connection, row_id: &str) -> Result<Option<ConfigRow>> {
     Ok(r)
 }
 
+#[derive::orca_struct(no_schema, verbatim, no_clone)]
+pub struct Stamped<T> {
+    #[orca(flatten)]
+    pub value: T,
+    pub set_at_ms: i64,
+}
+
+pub fn newest_per_name<T: serde::de::DeserializeOwned>(
+    conn: &Connection,
+    noun: &str,
+) -> Result<Vec<(String, T)>> {
+    let mut newest: Vec<(String, (i64, String), T)> = Vec::new();
+    for row in list(conn, Some(noun), None)? {
+        let stamped: Stamped<T> = serde_json::from_str(&row.json)
+            .with_context(|| format!("{noun}/{} row is malformed", row.name))?;
+        let order = (stamped.set_at_ms, row.host_owner);
+        match newest.iter_mut().find(|(name, ..)| *name == row.name) {
+            Some((_, held, _)) if *held >= order => {}
+            Some((_, held, value)) => {
+                *held = order;
+                *value = stamped.value;
+            }
+            None => newest.push((row.name, order, stamped.value)),
+        }
+    }
+    Ok(newest
+        .into_iter()
+        .map(|(name, _, value)| (name, value))
+        .collect())
+}
+
+pub fn set_stamped<T: serde::Serialize>(
+    conn: &Connection,
+    noun: &str,
+    name: &str,
+    value: T,
+) -> Result<()> {
+    let owner = local_system_id(conn);
+    let json = serde_json::to_string(&Stamped {
+        value,
+        set_at_ms: utils::time::now_millis_since_epoch(),
+    })?;
+    set(
+        conn,
+        &owner,
+        RowKey {
+            host_owner: &owner,
+            noun,
+            name,
+        },
+        &json,
+        &owner,
+    )?;
+    Ok(())
+}
+
 fn row_from(r: &rusqlite::Row<'_>) -> rusqlite::Result<ConfigRow> {
     Ok(ConfigRow {
         id: r.get(0)?,
