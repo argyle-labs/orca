@@ -1,0 +1,18 @@
+[workload]
+name = "gateway-a"
+kind = "vm"
+roles = ["gateway"]
+plugin = "opnsense"
+
+[workload.power]
+ups = ["ups-a"]
+
+[[interface]]
+name = "vtnet0"
+network = "lan"
+vlan = "untagged"
+
+[[interface]]
+name = "vtnet1"
+network = "iot"
+vlan = 20

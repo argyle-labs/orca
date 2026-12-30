@@ -1,0 +1,5 @@
+[plugin]
+name = "cloud-key-id"
+
+[config]
+note = "AKIAABCDEFGHIJKLMNOP"

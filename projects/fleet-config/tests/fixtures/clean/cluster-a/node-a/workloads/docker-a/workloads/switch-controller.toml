@@ -1,0 +1,4 @@
+[workload]
+name = "switch-controller"
+plugin = "mikrotik"
+serves = [{ port = 8729, protocol = "tcp", name = "api-ssl" }]

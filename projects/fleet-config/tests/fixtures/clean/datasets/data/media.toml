@@ -1,0 +1,12 @@
+[dataset]
+name = "data/media"
+path = "data/media"
+primary = "storage-a"
+secondary = "storage-b"
+
+[[dataset.export]]
+name = "media-smb"
+protocol = "smb"
+access = "rw"
+clients = ["docker-a", "docker-b"]
+password = { source = "onepassword", path = "example-vault/smb-media/password" }

@@ -1,0 +1,11 @@
+[[shutdown.wave]]
+name = "containers"
+timeout = "60s"
+
+[[shutdown.wave]]
+name = "guests"
+timeout = "120s"
+
+[startup]
+strategy = "reverse"
+wait_for = "healthy"

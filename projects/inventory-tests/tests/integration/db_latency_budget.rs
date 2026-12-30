@@ -119,6 +119,7 @@ async fn hot_read_handlers_answer_within_the_latency_budget() -> anyhow::Result<
 async fn measure_hot_reads() -> anyhow::Result<()> {
     let owner = ctx("super-admin", true);
     seed_populated_db(&owner).await?;
+    mesh::exec::refresh_listed_roster().await?;
     let baseline = p95_per_tool(&owner).await?;
 
     let path = db::db_path_override_snapshot().context("test db path")?;

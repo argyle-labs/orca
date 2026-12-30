@@ -1,0 +1,46 @@
+[switch]
+name = "switch-a"
+kind = "mikrotik"
+os = "switch-os"
+model = "CRS309-1G-8S+"
+role = "core"
+managed_by = { workload = "switch-controller" }
+credential = { admin = { source = "onepassword", path = "example-network/switch-a-admin/password" }, read = { source = "onepassword", path = "example-network/switch-a-ro/password" } }
+ups = "ups-a"
+
+[[switch.route]]
+network = "lan"
+ipv4 = "192.0.2.2"
+fqdn = "switch-a.example.com"
+
+[switch.backup]
+schedule = "0 2 * * *"
+dataset = "backups/network"
+
+[switch.lockout]
+revert_after = "5m"
+keep_mgmt = ["ether1"]
+
+[[switch.port]]
+name = "ether1"
+mode = "trunk"
+vlans = { native = "lan", tagged = ["iot"] }
+connects = { device = "ap-a", kind = "access-point" }
+poe = "off"
+
+[[switch.port]]
+name = "sfp-sfpplus1"
+mode = "access"
+vlan = "lan"
+connects = { system = "storage-a", interface = "br0" }
+speed = "10G"
+
+[[switch.port]]
+name = "sfp-sfpplus2"
+mode = "trunk"
+vlans = { native = "lan", tagged = ["iot"] }
+connects = { switch = "switch-b", port = "sfp-sfpplus1" }
+
+[[switch.port]]
+name = "sfp-sfpplus3"
+state = "unused"

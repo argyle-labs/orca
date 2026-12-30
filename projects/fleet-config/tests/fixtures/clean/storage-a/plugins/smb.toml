@@ -1,0 +1,3 @@
+[plugin]
+name = "smb"
+repo = { source = "gitea", path = "example-org/smb" }

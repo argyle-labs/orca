@@ -49,6 +49,7 @@ change.overview
 ci.runner.env.set
 config.delete
 config.detail
+config.lint
 config.list
 config.source.apply
 config.source.diff

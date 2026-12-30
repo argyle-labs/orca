@@ -1,0 +1,11 @@
+[system]
+name = "node-a"
+kind = "proxmox-node"
+roles = []
+
+[system.power]
+ups = ["ups-a"]
+
+[[interface]]
+name = "vmbr0"
+network = "lan"
