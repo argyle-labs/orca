@@ -25,7 +25,7 @@ async fn seed_populated_db(owner: &ToolCtx) -> anyhow::Result<String> {
         if let contract::api::Mutation::Applied { value } =
             serde_json::from_value::<contract::api::Mutation<auth::secrets::OrcaSecret>>(created)?
         {
-            first.get_or_insert(value.id.into_string());
+            first.get_or_insert_with(|| value.id.into_string());
         }
     }
     let conn = db::open_default()?;
