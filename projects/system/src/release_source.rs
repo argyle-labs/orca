@@ -30,6 +30,37 @@ impl ReleaseSource {
     }
 
     #[must_use]
+    pub fn host_api(&self) -> &str {
+        let api = self.api();
+        api.split_once("/repos/")
+            .map_or(api, |(host, _)| host)
+            .trim_end_matches('/')
+    }
+
+    #[must_use]
+    pub const fn at(&self, api: String) -> Self {
+        match self {
+            Self::Gitea(_) => Self::Gitea(api),
+            Self::Github(_) => Self::Github(api),
+        }
+    }
+
+    #[must_use]
+    pub fn host(&self) -> Self {
+        self.at(self.host_api().to_owned())
+    }
+
+    #[must_use]
+    pub fn for_repo(&self, owner_repo: &str) -> Self {
+        self.at(format!("{}/repos/{owner_repo}", self.host_api()))
+    }
+
+    #[must_use]
+    pub fn token<'a>(&self, github_token: &'a str) -> &'a str {
+        github_token_for(self.api(), github_token)
+    }
+
+    #[must_use]
     pub fn defaults() -> Vec<Self> {
         vec![
             Self::Gitea(APP_REPO_GITEA_API_URL.to_owned()),
@@ -75,6 +106,21 @@ impl std::str::FromStr for ReleaseSource {
     }
 }
 
+#[must_use]
+pub fn github_token_for<'a>(url: &str, github_token: &'a str) -> &'a str {
+    let is_github_api = url::Url::parse(url)
+        .is_ok_and(|u| u.scheme() == "https" && u.host_str() == Some("api.github.com"));
+    if is_github_api { github_token } else { "" }
+}
+
+#[must_use]
+pub fn is_source_failure(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<net::http::HttpError>())
+        .is_some_and(net::http::HttpError::is_server_unavailable)
+}
+
 #[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
 struct SourcesValue {
     sources: Vec<ReleaseSource>,
@@ -89,6 +135,14 @@ pub fn configured() -> Result<Vec<ReleaseSource>> {
         .map(|(_, v)| v.sources)
         .filter(|s| !s.is_empty())
         .unwrap_or_else(ReleaseSource::defaults))
+}
+
+#[must_use]
+pub fn configured_or_defaults() -> Vec<ReleaseSource> {
+    configured().unwrap_or_else(|e| {
+        tracing::warn!("release sources unreadable, using the defaults: {e:#}");
+        ReleaseSource::defaults()
+    })
 }
 
 pub fn set(sources: Vec<ReleaseSource>) -> Result<()> {
@@ -145,10 +199,7 @@ pub fn failures() -> &'static FailureCache {
 
 #[must_use]
 pub fn preferred() -> ReleaseSource {
-    let sources = configured().unwrap_or_else(|e| {
-        tracing::warn!("release sources unreadable, using the defaults: {e:#}");
-        ReleaseSource::defaults()
-    });
+    let sources = configured_or_defaults();
     let now = Instant::now();
     sources
         .iter()
@@ -165,15 +216,26 @@ pub struct SourceAttempt<'a> {
     pub now: Instant,
 }
 
-impl SourceAttempt<'_> {
+impl<'a> SourceAttempt<'a> {
+    #[must_use]
+    pub fn live(sources: &'a [ReleaseSource]) -> Self {
+        Self {
+            sources,
+            failures: failures(),
+            now: Instant::now(),
+        }
+    }
+
     pub async fn first_success<T, F, Fut>(self, mut attempt: F) -> Result<T>
     where
         F: FnMut(ReleaseSource) -> Fut,
         Fut: Future<Output = Result<T>>,
     {
+        let cooling = |s: &ReleaseSource| self.failures.is_cooling(s, self.now);
+        let all_cooling = self.sources.iter().all(cooling);
         let mut errors = Vec::new();
-        for source in self.sources {
-            if self.failures.is_cooling(source, self.now) {
+        for (i, source) in self.sources.iter().enumerate() {
+            if cooling(source) && !(all_cooling && i == 0) {
                 errors.push(format!("{}: skipped, failed recently", source.api()));
                 continue;
             }
@@ -183,7 +245,9 @@ impl SourceAttempt<'_> {
                     return Ok(found);
                 }
                 Err(e) => {
-                    self.failures.record_failure(source, self.now);
+                    if is_source_failure(&e) {
+                        self.failures.record_failure(source, self.now);
+                    }
                     errors.push(format!("{}: {e:#}", source.api()));
                 }
             }
@@ -210,6 +274,90 @@ mod tests {
         );
         assert!("gitlab".parse::<ReleaseSource>().is_err());
         assert!("gitea=ftp://x".parse::<ReleaseSource>().is_err());
+    }
+
+    #[test]
+    fn a_source_maps_to_its_host_and_to_any_repo_on_that_host() {
+        let gitea = ReleaseSource::Gitea("http://g.test/api/v1/repos/o/orca".to_owned());
+        assert_eq!(gitea.host_api(), "http://g.test/api/v1");
+        assert_eq!(
+            gitea.for_repo("o/unraid"),
+            ReleaseSource::Gitea("http://g.test/api/v1/repos/o/unraid".to_owned())
+        );
+        assert_eq!(
+            gitea.host(),
+            ReleaseSource::Gitea("http://g.test/api/v1".to_owned())
+        );
+        assert_eq!(gitea.token("ghp"), "");
+        let github = ReleaseSource::Github(APP_REPO_API_URL.to_owned());
+        assert_eq!(github.host_api(), "https://api.github.com");
+        assert_eq!(github.token("ghp"), "ghp");
+        for elsewhere in [
+            "github=https://other.host/repos/o/r",
+            "github=http://api.github.com/repos/o/r",
+            "github=https://api.github.com.evil.test/repos/o/r",
+        ] {
+            let source: ReleaseSource = elsewhere.parse().unwrap();
+            assert_eq!(source.token("ghp"), "", "{elsewhere}");
+        }
+    }
+
+    async fn answering(status: u16) -> wiremock::MockServer {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::any())
+            .respond_with(wiremock::ResponseTemplate::new(status))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    async fn fetch_from(source: ReleaseSource) -> Result<()> {
+        net::http::shared().get(source.api()).send().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_unreachable_or_5xx_sources_cool_down() {
+        let missing = answering(404).await;
+        let broken = answering(503).await;
+        let missing = ReleaseSource::Gitea(missing.uri());
+        let broken = ReleaseSource::Gitea(broken.uri());
+        let sources = vec![missing.clone(), broken.clone()];
+        let failures = FailureCache::new(FAILURE_TTL);
+        let now = Instant::now();
+        let attempt = SourceAttempt {
+            sources: &sources,
+            failures: &failures,
+            now,
+        };
+        assert!(attempt.first_success(fetch_from).await.is_err());
+        assert!(!failures.is_cooling(&missing, now));
+        assert!(failures.is_cooling(&broken, now));
+    }
+
+    #[tokio::test]
+    async fn when_every_source_is_cooling_the_first_is_tried_anyway() {
+        let first = ReleaseSource::Gitea("http://first.test".to_owned());
+        let second = ReleaseSource::Gitea("http://second.test".to_owned());
+        let sources = vec![first.clone(), second.clone()];
+        let failures = FailureCache::new(FAILURE_TTL);
+        let now = Instant::now();
+        failures.record_failure(&first, now);
+        failures.record_failure(&second, now);
+        let tried = Mutex::new(Vec::new());
+        let found = SourceAttempt {
+            sources: &sources,
+            failures: &failures,
+            now,
+        }
+        .first_success(|s| {
+            tried.lock().unwrap().push(s);
+            async { Ok(()) }
+        })
+        .await;
+        assert!(found.is_ok());
+        assert_eq!(*tried.lock().unwrap(), vec![first.clone()]);
+        assert!(!failures.is_cooling(&first, now));
     }
 
     #[tokio::test]

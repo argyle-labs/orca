@@ -13,6 +13,7 @@ pub struct PluginInstallRow {
     pub installed_version: Option<String>,
     pub installed_at: Option<String>,
     pub updated_at: String,
+    pub source: String,
 }
 
 pub fn upsert(
@@ -68,12 +69,50 @@ pub fn set_versions(
     Ok(n > 0)
 }
 
+pub fn record_installed(
+    conn: &Connection,
+    system_id: &str,
+    plugin_id: &str,
+    installed_version: &str,
+    source: &str,
+) -> Result<()> {
+    if !matches!(source, "release" | "sideload") {
+        anyhow::bail!("source must be 'release' or 'sideload', got '{source}'");
+    }
+    conn.execute(
+        "INSERT INTO plugin_installs
+            (system_id, plugin_id, installed_version, source, installed_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+         ON CONFLICT(system_id, plugin_id) DO UPDATE SET
+            installed_version = excluded.installed_version,
+            source            = excluded.source,
+            installed_at      = excluded.installed_at,
+            updated_at        = excluded.updated_at",
+        rusqlite::params![system_id, plugin_id, installed_version, source],
+    )?;
+    Ok(())
+}
+
 pub fn delete(conn: &Connection, system_id: &str, plugin_id: &str) -> Result<bool> {
     let n = conn.execute(
         "DELETE FROM plugin_installs WHERE system_id = ?1 AND plugin_id = ?2",
         rusqlite::params![system_id, plugin_id],
     )?;
     Ok(n > 0)
+}
+
+fn install_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<PluginInstallRow> {
+    Ok(PluginInstallRow {
+        system_id: r.get(0)?,
+        plugin_id: r.get(1)?,
+        channel: r.get(2)?,
+        locked_version: r.get(3)?,
+        desired_version: r.get(4)?,
+        installed_version: r.get(5)?,
+        installed_at: r.get(6)?,
+        updated_at: r.get(7)?,
+        source: r.get(8)?,
+    })
 }
 
 pub fn get(
@@ -83,22 +122,11 @@ pub fn get(
 ) -> Result<Option<PluginInstallRow>> {
     let mut stmt = conn.prepare(
         "SELECT system_id, plugin_id, channel, locked_version, desired_version,
-                installed_version, installed_at, updated_at
+                installed_version, installed_at, updated_at, source
          FROM plugin_installs WHERE system_id = ?1 AND plugin_id = ?2",
     )?;
     let row = stmt
-        .query_row(rusqlite::params![system_id, plugin_id], |r| {
-            Ok(PluginInstallRow {
-                system_id: r.get(0)?,
-                plugin_id: r.get(1)?,
-                channel: r.get(2)?,
-                locked_version: r.get(3)?,
-                desired_version: r.get(4)?,
-                installed_version: r.get(5)?,
-                installed_at: r.get(6)?,
-                updated_at: r.get(7)?,
-            })
-        })
+        .query_row(rusqlite::params![system_id, plugin_id], install_row)
         .optional()?;
     Ok(row)
 }
@@ -106,21 +134,10 @@ pub fn get(
 pub fn list(conn: &Connection, system_id: &str) -> Result<Vec<PluginInstallRow>> {
     let mut stmt = conn.prepare(
         "SELECT system_id, plugin_id, channel, locked_version, desired_version,
-                installed_version, installed_at, updated_at
+                installed_version, installed_at, updated_at, source
          FROM plugin_installs WHERE system_id = ?1 ORDER BY plugin_id",
     )?;
-    let rows = stmt.query_map([system_id], |r| {
-        Ok(PluginInstallRow {
-            system_id: r.get(0)?,
-            plugin_id: r.get(1)?,
-            channel: r.get(2)?,
-            locked_version: r.get(3)?,
-            desired_version: r.get(4)?,
-            installed_version: r.get(5)?,
-            installed_at: r.get(6)?,
-            updated_at: r.get(7)?,
-        })
-    })?;
+    let rows = stmt.query_map([system_id], install_row)?;
     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
 }
 
@@ -175,6 +192,24 @@ mod tests {
 
         assert!(delete(&conn, LOCAL_SYSTEM, "dockge").unwrap());
         assert!(!delete(&conn, LOCAL_SYSTEM, "dockge").unwrap());
+    }
+
+    #[test]
+    fn record_installed_creates_then_replaces_the_installed_version() {
+        let conn = test_conn().unwrap();
+        record_installed(&conn, LOCAL_SYSTEM, "bazarr", "0.1.8", "release").unwrap();
+        let row = get(&conn, LOCAL_SYSTEM, "bazarr").unwrap().unwrap();
+        assert_eq!(row.channel, "latest");
+        assert_eq!(row.installed_version.as_deref(), Some("0.1.8"));
+        assert!(row.installed_at.is_some());
+
+        upsert(&conn, LOCAL_SYSTEM, "bazarr", "locked", Some("0.1.8")).unwrap();
+        record_installed(&conn, LOCAL_SYSTEM, "bazarr", "0.1.9", "sideload").unwrap();
+        assert!(record_installed(&conn, LOCAL_SYSTEM, "bazarr", "0.1.9", "copied").is_err());
+        let row = get(&conn, LOCAL_SYSTEM, "bazarr").unwrap().unwrap();
+        assert_eq!(row.installed_version.as_deref(), Some("0.1.9"));
+        assert_eq!(row.locked_version.as_deref(), Some("0.1.8"));
+        assert_eq!(row.source, "sideload");
     }
 
     #[test]
