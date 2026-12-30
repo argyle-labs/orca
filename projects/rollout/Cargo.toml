@@ -15,6 +15,7 @@ config-source = { workspace = true }
 system = { workspace = true }
 system-plugins = { workspace = true }
 mesh = { workspace = true }
+orca-inventory = { workspace = true }
 notifications = { workspace = true, default-features = true }
 identities = { workspace = true }
 system-lifecycle = { workspace = true }

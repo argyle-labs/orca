@@ -185,7 +185,14 @@ pub struct BulkResult<T> {
     pub items: Vec<BulkItem<T>>,
 }
 
-#[derive::orca_struct(copy, eq, default, description = "Overall health of a resource.")]
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    ord,
+    default,
+    description = "Overall health of a resource."
+)]
 pub enum HealthState {
     Ok,
     Degraded,

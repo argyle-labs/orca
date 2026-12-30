@@ -4227,6 +4227,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "clap",
+ "inventory",
  "orca-contract",
  "orca-db",
  "orca-derive",
@@ -4236,6 +4237,7 @@ dependencies = [
  "orca-mesh",
  "orca-scrub",
  "orca-system",
+ "orca-tool-registry",
  "orca-utils",
  "orca-workspace-hack",
  "serde_json",
@@ -4780,6 +4782,7 @@ dependencies = [
  "orca-derive",
  "orca-derive-tool",
  "orca-identities",
+ "orca-inventory",
  "orca-macro-runtime",
  "orca-mesh",
  "orca-net",

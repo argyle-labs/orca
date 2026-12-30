@@ -5,6 +5,7 @@ use contract::api::{Mutation, NoFilter, NoSortKey, Singleton, parse_json};
 use contract::channel::Channel;
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::resource::{Resource, ResourceDecl};
+use orca_inventory::workload::{WorkloadDefaults, WorkloadDefaultsSource};
 use rusqlite::Connection;
 use system::release_source::{self, ReleaseSource};
 use utils::BoxFuture;
@@ -69,6 +70,21 @@ pub struct SettingsChanges {
 }
 
 tool_registry::orca_resource!(singleton Settings = "settings", [get, patch]);
+
+inventory::submit! {
+    WorkloadDefaultsSource { load: workload_defaults }
+}
+
+fn workload_defaults(ctx: &ToolCtx) -> BoxFuture<'_, Result<WorkloadDefaults>> {
+    Box::pin(async move {
+        let settings = Settings::get(Singleton {}, ctx).await?;
+        Ok(WorkloadDefaults {
+            channel: settings.channel,
+            timezone: settings.timezone,
+            auto_update: settings.auto_update,
+        })
+    })
+}
 
 impl Resource for Settings {
     type Item = Self;
