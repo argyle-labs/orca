@@ -2523,6 +2523,7 @@ pub mod refusal;
 pub mod roster_sync;
 pub mod route_health;
 pub mod scheduler;
+mod session_pool;
 pub mod subscribe;
 pub mod subscribe_demand;
 pub mod subscribe_wire;
@@ -2543,8 +2544,6 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
-use wire::framing::{read_frame, write_frame};
-use wire::jsonrpc::{Message, Request, RpcResponse};
 
 pub const MESH_PING_METHOD: &str = "mesh/ping";
 pub const MESH_DEV_SYNC_METHOD: &str = "mesh/dev-sync";
@@ -2571,6 +2570,10 @@ mod replicate_wire {
 
 pub use replicate_wire::ReplicateBundle;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Capability(pub bool);
+
 #[derive::camel_aliases]
 #[derive::orca_struct(no_schema, verbatim)]
 pub struct MeshPingResult {
@@ -2581,6 +2584,8 @@ pub struct MeshPingResult {
     pub camel_wire: bool,
     #[serde(default)]
     pub bound_envelopes: bool,
+    #[serde(default)]
+    pub keep_alive: Capability,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub addressing: Option<HostAddressingSnapshot>,
 }
@@ -2791,6 +2796,9 @@ pub async fn ping(host: &str) -> Result<MeshPingResult> {
             .await
     {
         tracing::warn!("record bound-envelope support: {e:#}");
+    }
+    if let Ok(peer) = DIAL_PEER.try_with(Clone::clone) {
+        pki::mesh_compat::record_keep_alive(&peer, pong.keep_alive.0);
     }
     Ok(pong)
 }
@@ -3239,33 +3247,13 @@ async fn call_typed<P, R>(
     timeout: Duration,
 ) -> Result<R>
 where
-    P: Serialize,
+    P: Serialize + Sync,
     R: for<'de> Deserialize<'de>,
 {
-    let mut tls = connect_mesh_tls(host).await?;
-
-    let params_value = match params {
-        Some(p) => Some(serde_json::to_value(p).context("serialize request params")?),
-        None => None,
-    };
-    let req = Request::new(1, method, params_value);
-    let envelope = serde_json::to_vec(&req).context("serialize request")?;
-    write_frame(&mut tls, &envelope)
-        .await
-        .context("write request frame")?;
-
-    let raw = tokio::time::timeout(timeout, read_frame(&mut tls))
-        .await
-        .with_context(|| format!("{method} read timed out"))?
-        .context("read response")?;
-    let msg: Message =
-        serde_json::from_slice(&raw).context("parse response as JSON-RPC Message")?;
-    let resp: RpcResponse = match msg {
-        Message::Response(r) => r,
-        Message::Request(_) | Message::Notification(_) => {
-            anyhow::bail!("unexpected message type in response to {method}")
-        }
-    };
+    let dial = session_pool::dial_for(host, DIAL_PEER.try_with(Clone::clone).ok().as_deref());
+    let resp = session_pool::shared()
+        .call(&dial, method, params.as_ref(), timeout)
+        .await?;
     if let Some(err) = resp.error {
         return Err(peer_error(host, &err));
     }
@@ -3486,6 +3474,7 @@ mod mesh_tests {
             hostname: "abc123".into(),
             camel_wire: false,
             bound_envelopes: false,
+            keep_alive: Capability(false),
             addressing: None,
         };
         let v = serde_json::to_value(&r).unwrap();
@@ -3591,6 +3580,7 @@ mod mesh_tests {
             hostname: "h".into(),
             camel_wire: false,
             bound_envelopes: false,
+            keep_alive: Capability(false),
             addressing: Some(HostAddressingSnapshot {
                 display_name: "host-g".into(),
                 channels: vec![AddressChannel {

@@ -9,13 +9,15 @@ use dev::mode::{cmd_dev_disable, cmd_dev_enable, cmd_dev_sync};
 use pki::PeerRole;
 use serde::Serialize;
 use serde_json::Value;
+use std::time::Duration;
 use tokio_rustls::server::TlsStream;
+use tokio_util::sync::CancellationToken;
 use tracing::warn;
 use wire::framing::read_frame;
 use wire::jsonrpc::{ErrorObject, Message, Request, RpcResponse};
 use zeroize::Zeroizing;
 
-use super::mesh_listener::{close_tls, respond_and_close};
+use super::mesh_listener::{close_tls, respond_and_close, write_response};
 use super::{
     AddressChannel, HostAddressingSnapshot, MESH_DEV_DISABLE_METHOD, MESH_DEV_ENABLE_METHOD,
     MESH_DEV_SYNC_METHOD, MESH_EXEC_METHOD, MESH_PING_METHOD, MESH_REPLICATE_EXPORT_METHOD,
@@ -216,30 +218,54 @@ fn ca_push_response(frame: &[u8], peer_cn: &str) -> Option<RpcResponse> {
 pub async fn handle_mesh_connection(
     mut tls: TlsStream<tokio::net::TcpStream>,
     peer_cn: String,
+    idle: Duration,
+    shutdown: CancellationToken,
 ) -> Result<()> {
-    let frame_bytes = Zeroizing::new(read_frame(&mut tls).await.context("read mesh frame")?);
-    if let Some(response) = ca_push_response(&frame_bytes, &peer_cn) {
-        drop(frame_bytes);
-        return respond_and_close(&mut tls, &response, &peer_cn).await;
-    }
-    let msg: Message =
-        serde_json::from_slice(&frame_bytes).context("parse mesh frame as JSON-RPC")?;
-    let request = match msg {
-        Message::Request(r) => r,
-        Message::Response(_) | Message::Notification(_) => {
-            warn!("[mesh] {peer_cn} sent non-request frame; closing");
-            close_tls(&mut tls, &peer_cn).await;
-            return Ok(());
+    let mut frame_bytes = Zeroizing::new(read_frame(&mut tls).await.context("read mesh frame")?);
+    loop {
+        if let Some(response) = ca_push_response(&frame_bytes, &peer_cn) {
+            drop(frame_bytes);
+            return respond_and_close(&mut tls, &response, &peer_cn).await;
         }
-    };
+        let msg: Message =
+            serde_json::from_slice(&frame_bytes).context("parse mesh frame as JSON-RPC")?;
+        drop(frame_bytes);
+        let request = match msg {
+            Message::Request(r) => r,
+            Message::Response(_) | Message::Notification(_) => {
+                warn!("[mesh] {peer_cn} sent non-request frame; closing");
+                close_tls(&mut tls, &peer_cn).await;
+                return Ok(());
+            }
+        };
 
-    if request.method == crate::subscribe_wire::METHOD {
-        let own_peer_id = system::host_identity::machine_id().to_owned();
-        return crate::subscribe_wire::serve_session_with_request(tls, request, &own_peer_id).await;
+        if request.method == crate::subscribe_wire::METHOD {
+            let own_peer_id = system::host_identity::machine_id().to_owned();
+            return crate::subscribe_wire::serve_session_with_request(tls, request, &own_peer_id)
+                .await;
+        }
+
+        let response = dispatch(request, &peer_cn).await;
+        write_response(&mut tls, &response).await?;
+        let next = tokio::select! {
+            () = shutdown.cancelled() => None,
+            read = tokio::time::timeout(idle, read_frame(&mut tls)) => read.ok(),
+        };
+        frame_bytes = match next {
+            Some(Ok(bytes)) => Zeroizing::new(bytes),
+            Some(Err(e)) if is_client_close(&e) => return Ok(()),
+            Some(Err(e)) => return Err(e.context("read mesh frame")),
+            None => {
+                close_tls(&mut tls, &peer_cn).await;
+                return Ok(());
+            }
+        };
     }
+}
 
-    let response = dispatch(request, &peer_cn).await;
-    respond_and_close(&mut tls, &response, &peer_cn).await
+fn is_client_close(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<std::io::Error>()
+        .is_some_and(|io| io.kind() == std::io::ErrorKind::UnexpectedEof)
 }
 
 fn refuse_departed(peer_cn: &str) -> Option<ErrorObject> {
@@ -297,6 +323,7 @@ fn ping_result(peer_cn: &str) -> MeshPingResult {
         hostname: system::host_identity::hostname().to_owned(),
         camel_wire: true,
         bound_envelopes: true,
+        keep_alive: crate::Capability(true),
         addressing: build_addressing_snapshot(),
     }
 }
@@ -1483,9 +1510,9 @@ mod tests {
                 rt.block_on(dispatch(r, &peer));
             }
             assert_eq!(crate::power::keep_awake::last_activity_unix(), 0);
-            let idle_since = std::time::SystemTime::now() - std::time::Duration::from_hours(1);
+            let idle_since = std::time::SystemTime::now() - Duration::from_hours(1);
             let decision = crate::power::idle::decide(&crate::power::idle::Inputs {
-                sleep_after_idle: Some(std::time::Duration::from_mins(30)),
+                sleep_after_idle: Some(Duration::from_mins(30)),
                 work: &[],
                 user_idle_since: Some(idle_since),
                 orca_active_unix: crate::power::keep_awake::last_activity_unix(),

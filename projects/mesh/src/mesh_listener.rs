@@ -12,6 +12,8 @@ use wire::framing::write_frame;
 
 const TLS_CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
 
+pub(crate) const SESSION_IDLE: Duration = Duration::from_secs(90);
+
 pub async fn spawn(pki_dir: &Path) -> Result<tokio::task::JoinHandle<()>> {
     let acceptor = build_acceptor(pki_dir).context("build mesh TLS acceptor")?;
     let port = db::ports::mesh_port();
@@ -25,15 +27,17 @@ pub async fn spawn(pki_dir: &Path) -> Result<tokio::task::JoinHandle<()>> {
         acceptor,
         utils::shutdown::token().clone(),
         utils::shutdown::tracker().clone(),
+        SESSION_IDLE,
     ));
     Ok(handle)
 }
 
-async fn serve(
+pub(crate) async fn serve(
     listener: TcpListener,
     acceptor: TlsAcceptor,
     shutdown: tokio_util::sync::CancellationToken,
     tracker: tokio_util::task::TaskTracker,
+    idle: Duration,
 ) {
     loop {
         let (tcp, peer) = tokio::select! {
@@ -51,37 +55,13 @@ async fn serve(
             },
         };
         let acceptor = acceptor.clone();
+        let shutdown = shutdown.clone();
         let conn_id = utils::id::new();
         tracker.spawn(async move {
             let tls = match acceptor.accept(tcp).await {
                 Ok(s) => s,
                 Err(e) => {
-                    let error = format!("{e:#}");
-                    if is_loopback_peer(&peer) {
-                        debug!(
-                            conn_id = %conn_id,
-                            peer_addr = %peer,
-                            error = %error,
-                            "[mesh] TLS accept failed"
-                        );
-                    } else if let Some(count) = admit_accept_failure(peer.ip(), &error) {
-                        warn!(
-                            conn_id = %conn_id,
-                            peer_addr = %peer,
-                            peer_ip = %peer.ip(),
-                            peer_port = peer.port(),
-                            error = %error,
-                            count,
-                            "[mesh] TLS accept failed"
-                        );
-                    } else {
-                        debug!(
-                            conn_id = %conn_id,
-                            peer_addr = %peer,
-                            error = %error,
-                            "[mesh] TLS accept failed (repeat)"
-                        );
-                    }
+                    log_accept_failure(&conn_id, peer, &format!("{e:#}"));
                     return;
                 }
             };
@@ -107,7 +87,7 @@ async fn serve(
                         return;
                     }
                 };
-                if let Err(e) = crate::handle_mesh_connection(tls, peer_cn).await {
+                if let Err(e) = crate::handle_mesh_connection(tls, peer_cn, idle, shutdown).await {
                     warn!("[mesh] {peer} connection error: {e:#}");
                 }
                 return;
@@ -115,6 +95,34 @@ async fn serve(
 
             warn!("[mesh] {peer} closed connection with unknown SNI: {sni:?}");
         });
+    }
+}
+
+fn log_accept_failure(conn_id: &str, peer: std::net::SocketAddr, error: &str) {
+    if is_loopback_peer(&peer) {
+        debug!(
+            conn_id = %conn_id,
+            peer_addr = %peer,
+            error = %error,
+            "[mesh] TLS accept failed"
+        );
+    } else if let Some(count) = admit_accept_failure(peer.ip(), error) {
+        warn!(
+            conn_id = %conn_id,
+            peer_addr = %peer,
+            peer_ip = %peer.ip(),
+            peer_port = peer.port(),
+            error = %error,
+            count,
+            "[mesh] TLS accept failed"
+        );
+    } else {
+        debug!(
+            conn_id = %conn_id,
+            peer_addr = %peer,
+            error = %error,
+            "[mesh] TLS accept failed (repeat)"
+        );
     }
 }
 
@@ -156,12 +164,19 @@ pub(crate) async fn respond_and_close<S: AsyncWrite + Unpin + Send, R: Serialize
     response: &R,
     peer: impl Display + Send,
 ) -> Result<()> {
+    write_response(tls, response).await?;
+    close_tls(tls, peer).await;
+    Ok(())
+}
+
+pub(crate) async fn write_response<S: AsyncWrite + Unpin + Send, R: Serialize + Sync>(
+    tls: &mut S,
+    response: &R,
+) -> Result<()> {
     let envelope = serde_json::to_vec(response).context("serialize mesh response")?;
     write_frame(tls, &envelope)
         .await
-        .context("write mesh response")?;
-    close_tls(tls, peer).await;
-    Ok(())
+        .context("write mesh response")
 }
 
 pub(crate) fn build_acceptor(pki_dir: &Path) -> Result<TlsAcceptor> {
@@ -200,8 +215,13 @@ mod tests {
 
         let shutdown = CancellationToken::new();
         let tracker = TaskTracker::new();
-        let serve_handle =
-            tokio::spawn(serve(listener, acceptor, shutdown.clone(), tracker.clone()));
+        let serve_handle = tokio::spawn(serve(
+            listener,
+            acceptor,
+            shutdown.clone(),
+            tracker.clone(),
+            SESSION_IDLE,
+        ));
 
         let mut client = tokio::net::TcpStream::connect(addr).await.expect("connect");
         tokio::time::sleep(Duration::from_millis(100)).await;
