@@ -101,6 +101,20 @@ pub fn delete(conn: &Connection, system_id: &str, plugin_id: &str) -> Result<boo
     Ok(n > 0)
 }
 
+fn install_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<PluginInstallRow> {
+    Ok(PluginInstallRow {
+        system_id: r.get(0)?,
+        plugin_id: r.get(1)?,
+        channel: r.get(2)?,
+        locked_version: r.get(3)?,
+        desired_version: r.get(4)?,
+        installed_version: r.get(5)?,
+        installed_at: r.get(6)?,
+        updated_at: r.get(7)?,
+        source: r.get(8)?,
+    })
+}
+
 pub fn get(
     conn: &Connection,
     system_id: &str,
@@ -112,19 +126,7 @@ pub fn get(
          FROM plugin_installs WHERE system_id = ?1 AND plugin_id = ?2",
     )?;
     let row = stmt
-        .query_row(rusqlite::params![system_id, plugin_id], |r| {
-            Ok(PluginInstallRow {
-                system_id: r.get(0)?,
-                plugin_id: r.get(1)?,
-                channel: r.get(2)?,
-                locked_version: r.get(3)?,
-                desired_version: r.get(4)?,
-                installed_version: r.get(5)?,
-                installed_at: r.get(6)?,
-                updated_at: r.get(7)?,
-                source: r.get(8)?,
-            })
-        })
+        .query_row(rusqlite::params![system_id, plugin_id], install_row)
         .optional()?;
     Ok(row)
 }
@@ -135,19 +137,7 @@ pub fn list(conn: &Connection, system_id: &str) -> Result<Vec<PluginInstallRow>>
                 installed_version, installed_at, updated_at, source
          FROM plugin_installs WHERE system_id = ?1 ORDER BY plugin_id",
     )?;
-    let rows = stmt.query_map([system_id], |r| {
-        Ok(PluginInstallRow {
-            system_id: r.get(0)?,
-            plugin_id: r.get(1)?,
-            channel: r.get(2)?,
-            locked_version: r.get(3)?,
-            desired_version: r.get(4)?,
-            installed_version: r.get(5)?,
-            installed_at: r.get(6)?,
-            updated_at: r.get(7)?,
-            source: r.get(8)?,
-        })
-    })?;
+    let rows = stmt.query_map([system_id], install_row)?;
     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
 }
 
