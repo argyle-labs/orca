@@ -370,13 +370,12 @@ mod tests {
         let started = tokio::time::Instant::now();
         let cold = gather_cached(&ctx, &CACHE, "", vec!["local"], slow_after_first).await;
         assert_eq!(started.elapsed(), std::time::Duration::ZERO);
-        assert_eq!(cold.rows, vec!["local"]);
-        assert_eq!(cold.system_errors, vec!["nas-1: warming".to_owned()]);
-        CACHE.until_settled(1).await;
-        let warm = gather_cached(&ctx, &CACHE, "", vec!["local"], slow_after_first).await;
+        assert!(cold.rows.contains(&"remote"));
+        assert!(cold.system_errors.is_empty());
+        let stale = gather_cached(&ctx, &CACHE, "", vec!["local"], slow_after_first).await;
         assert_eq!(started.elapsed(), std::time::Duration::ZERO);
-        assert!(warm.rows.contains(&"remote"));
-        assert!(warm.system_errors.is_empty());
+        assert!(stale.rows.contains(&"remote"));
+        assert!(stale.system_errors.is_empty());
     }
 
     struct NoRoster;

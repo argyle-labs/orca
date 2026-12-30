@@ -1033,7 +1033,7 @@ pub(crate) mod tests {
     async fn a_system_that_misses_the_deadline_is_reported_as_a_timeout() {
         static CACHE: LazyLock<contract::swr::Swr<SystemAnswer>> =
             LazyLock::new(|| contract::swr::Swr::per_system(std::time::Duration::from_secs(30)));
-        let mut ctx = fleet_ctx();
+        let mut ctx = tool_ctx();
         ctx.register_service::<Arc<dyn contract::RemoteExec>>(Arc::new(Silent));
         let args = ContainersListArgs::default();
         let fleet = gather_within(&args, &ctx, std::time::Duration::ZERO, &CACHE)
@@ -1043,7 +1043,7 @@ pub(crate) mod tests {
     }
 
     fn ctx_as(role: &str) -> contract::ToolCtx {
-        let mut ctx = fleet_ctx().with_auth(contract::CallerIdentity {
+        let mut ctx = tool_ctx().with_auth(contract::CallerIdentity {
             user_id: format!("u-{role}"),
             username: role.into(),
             role: role.into(),
@@ -1133,7 +1133,7 @@ pub(crate) mod tests {
             admin_only: false,
             calls: std::sync::atomic::AtomicUsize::default(),
         });
-        let mut ctx = fleet_ctx();
+        let mut ctx = tool_ctx();
         ctx.register_service::<Arc<dyn contract::RemoteExec>>(Arc::<Paged>::clone(&remote));
         (remote, ctx)
     }
@@ -1215,7 +1215,7 @@ pub(crate) mod tests {
             in_flight: std::sync::atomic::AtomicUsize::default(),
             peak: std::sync::atomic::AtomicUsize::default(),
         });
-        let mut ctx = fleet_ctx();
+        let mut ctx = tool_ctx();
         ctx.register_service::<Arc<dyn contract::RemoteExec>>(Arc::<Crowd>::clone(&remote));
         let first = container_publish_audit(
             ContainerPublishAuditArgs {
@@ -1270,7 +1270,7 @@ pub(crate) mod tests {
             role: "admin".into(),
             can_mutate: true,
         };
-        let mut ctx = fleet_ctx().with_auth(host);
+        let mut ctx = tool_ctx().with_auth(host);
         ctx.set_verified_caller(Some(contract::CallerIdentity {
             user_id: "u-alice".into(),
             username: "alice".into(),
@@ -1503,14 +1503,8 @@ pub(crate) mod tests {
         reset_registry();
     }
 
-    fn fleet_ctx() -> contract::ToolCtx {
-        contract::swr::set_first_fill_budget(std::time::Duration::from_mins(2));
-        tool_ctx()
-    }
-
     fn tool_ctx() -> contract::ToolCtx {
         use contract::config::{Config, Model};
-        contract::swr::set_first_fill_budget(std::time::Duration::from_mins(2));
         contract::ToolCtx::new(Arc::new(Config {
             anthropic_api_key: None,
             lmstudio_url: String::new(),
@@ -1537,7 +1531,7 @@ pub(crate) mod tests {
 
     impl SpyMesh {
         fn ctx(self) -> contract::ToolCtx {
-            let mut ctx = fleet_ctx();
+            let mut ctx = tool_ctx();
             ctx.register_service::<Arc<dyn contract::RemoteExec>>(Arc::new(self));
             ctx
         }

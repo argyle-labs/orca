@@ -352,12 +352,14 @@ async fn system_health(
     match args.id {
         Some(id) if is_self(&id, &local) => Ok(SystemHealthResult::One(Box::new(local))),
         Some(id) => {
-            let report = probe_system(&id, &id, ctx).await;
-            match (report.health, report.error) {
-                (Some(h), _) => Ok(SystemHealthResult::One(Box::new(h))),
-                (None, Some(e)) => anyhow::bail!("{e}"),
-                (None, None) => anyhow::bail!("no health reported for system `{id}`"),
+            if let Some(down) = cached_row_for(&id, &id) {
+                return Err(
+                    contract::OrcaError::unavailable(down.error.unwrap_or_default()).into(),
+                );
             }
+            Ok(SystemHealthResult::One(Box::new(
+                remote_health(&id, ctx).await?,
+            )))
         }
         None => {
             let (targets, roster_error) = match mesh::fleet_targets::fleet_targets() {
@@ -533,6 +535,19 @@ async fn probe_system(id: &SystemId, host: &str, ctx: &contract::ToolCtx) -> Mes
     if let Some(row) = cached_row_for(id, host) {
         return row;
     }
+    match remote_health(id, ctx).await {
+        Ok(health) => MeshHealthRow {
+            host: host.to_owned(),
+            id: id.to_string(),
+            health: Some(health),
+            error: None,
+            remedies: Vec::new(),
+        },
+        Err(e) => unreachable_row(id, host, format!("{e:#}")),
+    }
+}
+
+async fn remote_health(id: &SystemId, ctx: &contract::ToolCtx) -> anyhow::Result<HealthReport> {
     let key = contract::swr::caller_scoped_key(id, ctx, "");
     let (target, shared) = (id.clone(), ctx.for_shared_fetch());
     let cached = REMOTE_HEALTH
@@ -544,27 +559,16 @@ async fn probe_system(id: &SystemId, host: &str, ctx: &contract::ToolCtx) -> Mes
             async move { dispatch::cli::exec_remote::<SystemHealth>(&target, args, &shared).await }
         })
         .await;
-    let answer = cached
+    match cached
         .value
         .as_deref()
         .cloned()
-        .ok_or_else(|| cached.missing("system.health"));
-    match answer {
-        Ok(SystemHealthResult::One(h)) => MeshHealthRow {
-            host: host.to_owned(),
-            id: id.to_string(),
-            health: Some(peer_health(*h, id)),
-            error: None,
-            remedies: Vec::new(),
-        },
-        Ok(SystemHealthResult::Mesh(_)) => MeshHealthRow {
-            host: host.to_owned(),
-            id: id.to_string(),
-            health: None,
-            error: Some("system answered with a mesh-wide report to a single-system probe".into()),
-            remedies: Vec::new(),
-        },
-        Err(e) => unreachable_row(id, host, format!("{e:#}")),
+        .ok_or_else(|| cached.missing("system.health"))?
+    {
+        SystemHealthResult::One(h) => Ok(peer_health(*h, id)),
+        SystemHealthResult::Mesh(_) => {
+            anyhow::bail!("system answered with a mesh-wide report to a single-system probe")
+        }
     }
 }
 
@@ -1357,6 +1361,38 @@ mod tests {
                 .expect("the local system's health is always present"),
             SystemHealthResult::One(h) => *h,
         }
+    }
+
+    struct Silent;
+
+    #[async_trait::async_trait]
+    impl contract::RemoteExec for Silent {
+        async fn exec(
+            &self,
+            _peer: &str,
+            _tool: &str,
+            _args: utils::json::JsonRpcValue,
+            _origin: contract::RemoteCallOrigin,
+        ) -> anyhow::Result<utils::json::JsonRpcValue> {
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_remote_health_still_warming_is_unavailable_with_a_retry_hint() {
+        let mut ctx = empty_ctx();
+        ctx.register_service::<Arc<dyn contract::RemoteExec>>(Arc::new(Silent));
+        let args = SystemHealthArgs {
+            id: Some(utils::id::new().parse().expect("minted id is a system id")),
+        };
+        let out = db::with_db_path(ctx.config.db_path.clone(), system_health(args, &ctx)).await;
+        let err = out.err().expect("a silent peer has no health yet");
+        let warming = err
+            .downcast_ref::<contract::OrcaError>()
+            .expect("warming stays a typed error");
+        assert_eq!(warming.kind.http_status(), 503);
+        assert_eq!(warming.code.as_deref(), Some(contract::swr::WARMING_CODE));
+        assert!(warming.retry_after_ms.is_some_and(|ms| ms >= 250));
     }
 
     #[tokio::test]

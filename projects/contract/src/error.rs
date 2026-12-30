@@ -93,6 +93,12 @@ pub struct OrcaError {
         description = "How to unblock the failure, when the tool knows. Carried intact through REST, MCP, and plugin transport rather than flattened to text."
     )]
     pub remediation: Option<Box<crate::remediation::Remediation>>,
+    #[orca(
+        optional,
+        rename = "retryAfterMs",
+        description = "How long to wait before retrying, in milliseconds, when the answer is still being prepared (e.g. `cache.warming`)."
+    )]
+    pub retry_after_ms: Option<u64>,
 }
 
 impl OrcaError {
@@ -110,6 +116,7 @@ impl OrcaError {
             context: None,
             field: None,
             remediation: None,
+            retry_after_ms: None,
         }
     }
 

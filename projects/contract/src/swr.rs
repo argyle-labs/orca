@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::time::Instant;
@@ -15,16 +15,7 @@ pub const WARMING: &str = "warming";
 
 pub const WARMING_CODE: &str = "cache.warming";
 
-static FIRST_FILL_BUDGET_MS: AtomicU64 = AtomicU64::new(0);
-
-pub fn set_first_fill_budget(budget: Duration) {
-    let millis = u64::try_from(budget.as_millis()).unwrap_or(u64::MAX);
-    FIRST_FILL_BUDGET_MS.store(millis, Ordering::Relaxed);
-}
-
-fn first_fill_budget() -> Duration {
-    Duration::from_millis(FIRST_FILL_BUDGET_MS.load(Ordering::Relaxed))
-}
+pub const MIN_RETRY_AFTER: Duration = Duration::from_millis(250);
 
 type InRoster<'a> = &'a dyn Fn(&str) -> bool;
 
@@ -111,6 +102,7 @@ enum WhenIdle {
 
 pub struct Swr<T> {
     ttl: Duration,
+    first_fill: Duration,
     keyed_by_system: bool,
     on_container_change: OnContainerChange,
     when_idle: WhenIdle,
@@ -168,6 +160,8 @@ struct Slot<T> {
     fresh_after_ticket: u64,
     marked_stale: bool,
     refreshes_in_flight: usize,
+    refresh_started_at: Option<Instant>,
+    last_fill_took: Option<Duration>,
     filled: tokio::sync::watch::Sender<u64>,
 }
 
@@ -185,8 +179,17 @@ impl<T> Slot<T> {
             fresh_after_ticket: tickets_before_creation,
             marked_stale: false,
             refreshes_in_flight: 0,
+            refresh_started_at: None,
+            last_fill_took: None,
             filled: tokio::sync::watch::Sender::new(0),
         }
+    }
+
+    fn begin_refresh(&mut self) {
+        if self.refreshes_in_flight == 0 {
+            self.refresh_started_at = Some(Instant::now());
+        }
+        self.refreshes_in_flight += 1;
     }
 
     const fn issued_this_incarnation(&self, ticket: u64) -> bool {
@@ -200,6 +203,7 @@ pub struct Cached<T> {
     pub error: Option<String>,
     pub age: Option<Duration>,
     pub stale: bool,
+    pub retry_after: Option<Duration>,
 }
 
 impl<T> Clone for Cached<T> {
@@ -209,6 +213,7 @@ impl<T> Clone for Cached<T> {
             error: self.error.clone(),
             age: self.age,
             stale: self.stale,
+            retry_after: self.retry_after,
         }
     }
 }
@@ -220,23 +225,36 @@ impl<T> Cached<T> {
             error: None,
             age: None,
             stale: true,
+            retry_after: None,
         }
+    }
+
+    const fn is_warming(&self) -> bool {
+        self.error.is_none() || self.retry_after.is_some()
     }
 
     #[must_use]
     pub fn missing_reason(&self) -> String {
-        self.error.clone().unwrap_or_else(|| WARMING.to_owned())
+        match (&self.error, self.retry_after) {
+            (None, _) => WARMING.to_owned(),
+            (Some(e), None) => e.clone(),
+            (Some(e), Some(_)) => format!("{WARMING} (last fill failed: {e})"),
+        }
     }
 
     #[must_use]
     pub fn missing(&self, what: &str) -> anyhow::Error {
+        let warming = self.is_warming();
+        let retry_after = self.retry_after.unwrap_or(MIN_RETRY_AFTER);
         crate::OrcaError {
             kind: crate::ErrorKind::Unavailable,
             message: format!("{what}: {}", self.missing_reason()),
-            code: self.error.is_none().then(|| WARMING_CODE.to_owned()),
+            code: warming.then(|| WARMING_CODE.to_owned()),
             context: None,
             field: None,
             remediation: None,
+            retry_after_ms: warming
+                .then(|| u64::try_from(retry_after.as_millis()).unwrap_or(u64::MAX)),
         }
         .into()
     }
@@ -302,6 +320,7 @@ impl<T: Send + Sync + 'static> Swr<T> {
     fn build(ttl: Duration, keyed_by_system: bool) -> Self {
         Self {
             ttl,
+            first_fill: crate::fanout::SYSTEM_DEADLINE,
             keyed_by_system,
             on_container_change: OnContainerChange::Ignore,
             when_idle: WhenIdle::Evict,
@@ -320,7 +339,7 @@ impl<T: Send + Sync + 'static> Swr<T> {
         F: Fn() -> Fut + Send + Sync + 'static,
         Fut: Future<Output = anyhow::Result<T>> + Send + 'static,
     {
-        self.read_within(key, Some(first_fill_budget()), boxed(fetch))
+        self.read_within(key, Some(self.first_fill), boxed(fetch))
             .await
     }
 
@@ -421,6 +440,7 @@ impl<T: Send + Sync + 'static> Swr<T> {
             error: slot.error.clone(),
             age: slot.value_at.map(|t| t.elapsed()),
             stale: !self.is_fresh(slot),
+            retry_after: (slot.refreshes_in_flight > 0).then(|| self.remaining_fill(slot)),
         });
         drop(slots);
         cached
@@ -501,7 +521,7 @@ impl<T: Send + Sync + 'static> Swr<T> {
         if !start {
             return (filled, None);
         }
-        slot.refreshes_in_flight += 1;
+        slot.begin_refresh();
         let ticket = slots.next_ticket();
         drop(slots);
         (filled, Some(self.refreshing(key, ticket)))
@@ -530,7 +550,7 @@ impl<T: Send + Sync + 'static> Swr<T> {
         for (key, fetch) in stale {
             let ticket = slots.next_ticket();
             if let Some(slot) = slots.by_key.get_mut(&key) {
-                slot.refreshes_in_flight += 1;
+                slot.begin_refresh();
                 due.push((self.refreshing(&key, ticket), fetch));
             }
         }
@@ -542,6 +562,14 @@ impl<T: Send + Sync + 'static> Swr<T> {
 
     const fn idle_after(&self) -> Duration {
         self.ttl.saturating_mul(IDLE_TTLS_BEFORE_EVICTION)
+    }
+
+    fn remaining_fill(&self, slot: &Slot<T>) -> Duration {
+        let expected = slot.last_fill_took.unwrap_or(self.first_fill);
+        let in_flight_for = slot
+            .refresh_started_at
+            .map_or(Duration::ZERO, |t| t.elapsed());
+        expected.saturating_sub(in_flight_for).max(MIN_RETRY_AFTER)
     }
 
     fn is_fresh(&self, slot: &Slot<T>) -> bool {
@@ -565,6 +593,7 @@ impl<T: Send + Sync + 'static> Swr<T> {
                     Err(e) => slot.error = Some(format!("{e:#}")),
                 }
                 slot.attempted_at = Some(now);
+                slot.last_fill_took = slot.refresh_started_at.map(|t| t.elapsed());
                 if ticket > slot.fresh_after_ticket {
                     slot.marked_stale = false;
                 }
@@ -689,7 +718,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_cold_read_answers_warming_without_waiting_by_default() {
+    async fn a_cold_read_waits_for_a_fill_that_lands_within_the_budget() {
         static CACHE: LazyLock<Swr<u32>> = LazyLock::new(|| Swr::new(Duration::from_mins(1)));
         let started = Instant::now();
         let cold = CACHE
@@ -698,13 +727,70 @@ mod tests {
                 Ok(8)
             })
             .await;
-        assert_eq!(started.elapsed(), Duration::ZERO);
+        assert_eq!(started.elapsed(), Duration::from_secs(3));
+        assert_eq!(cold.value.as_deref(), Some(&8));
+    }
+
+    fn typed(err: &anyhow::Error) -> &crate::OrcaError {
+        err.downcast_ref::<crate::OrcaError>().unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cold_read_past_the_budget_is_warming_with_a_retry_hint() {
+        static CACHE: LazyLock<Swr<u32>> = LazyLock::new(|| Swr::new(Duration::from_mins(1)));
+        let started = Instant::now();
+        let cold = CACHE
+            .read("k", || async {
+                tokio::time::sleep(crate::fanout::SYSTEM_DEADLINE * 3).await;
+                Ok(8)
+            })
+            .await;
+        assert_eq!(started.elapsed(), crate::fanout::SYSTEM_DEADLINE);
         assert!(cold.value.is_none());
         let err = cold.missing("probe");
-        let typed = err.downcast_ref::<crate::OrcaError>().unwrap();
-        assert_eq!(typed.kind, crate::ErrorKind::Unavailable);
-        assert_eq!(typed.code.as_deref(), Some(WARMING_CODE));
-        assert_eq!(typed.message, "probe: warming");
+        let warming = typed(&err);
+        assert_eq!(warming.kind, crate::ErrorKind::Unavailable);
+        assert_eq!(warming.code.as_deref(), Some(WARMING_CODE));
+        assert_eq!(warming.message, "probe: warming");
+        assert_eq!(warming.retry_after_ms, Some(250));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refill_after_a_failed_fill_is_warming_and_names_the_failure() {
+        static CACHE: LazyLock<Swr<u32>> = LazyLock::new(|| Swr::new(Duration::ZERO));
+        CACHE
+            .refresh("k", || async { Err(anyhow::anyhow!("refused")) })
+            .await;
+        let refilling = CACHE
+            .read("k", || async {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                Ok(8)
+            })
+            .await;
+        let err = refilling.missing("probe");
+        let warming = typed(&err);
+        assert_eq!(warming.code.as_deref(), Some(WARMING_CODE));
+        assert_eq!(
+            warming.message,
+            "probe: warming (last fill failed: refused)"
+        );
+        assert_eq!(warming.retry_after_ms, Some(250));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_read_of_an_evicted_slot_waits_for_its_fill_again() {
+        static CACHE: LazyLock<Swr<u32>> = LazyLock::new(|| Swr::new(Duration::from_secs(10)));
+        CACHE.read("k", || async { Ok(1) }).await;
+        tokio::time::advance(Duration::from_secs(45)).await;
+        CACHE.maintain(None);
+        assert!(CACHE.peek("k").is_none());
+        let again = CACHE
+            .read("k", || async {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                Ok(2)
+            })
+            .await;
+        assert_eq!(again.value.as_deref(), Some(&2));
     }
 
     #[tokio::test(start_paused = true)]
@@ -837,7 +923,9 @@ mod tests {
             .build()
             .unwrap();
         runtime.block_on(async {
-            CACHE.read("k", std::future::pending).await;
+            CACHE
+                .read_waiting("k", Duration::ZERO, std::future::pending)
+                .await;
             tokio::task::yield_now().await;
         });
         drop(runtime);

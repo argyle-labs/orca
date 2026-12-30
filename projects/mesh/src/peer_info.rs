@@ -491,12 +491,9 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_cold_peer_is_warming_and_after_a_failed_first_refresh_is_that_error() {
+    async fn a_cold_peer_waits_for_its_first_refresh_and_reports_its_error() {
         static CACHE: LazyLock<Swr<u32>> = LazyLock::new(|| Swr::new(Duration::from_mins(1)));
         let no_route = || async { Err(anyhow::anyhow!("no route")) };
-        let cold = read_or_refresh(&CACHE, "p", false, no_route, "probe").await;
-        assert!(cold.unwrap_err().to_string().contains("probe: warming"));
-        CACHE.revalidate("p", no_route).await;
         let failed = read_or_refresh(&CACHE, "p", false, no_route, "probe").await;
         assert!(failed.unwrap_err().to_string().contains("probe: no route"));
     }

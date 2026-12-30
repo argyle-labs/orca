@@ -386,7 +386,7 @@ fn prompt(text: &str) -> Result<()> {
 fn main() -> Result<std::process::ExitCode> {
     tls::ensure_crypto_provider();
     utils::capabilities::clear_inherited_ambient();
-    match run() {
+    match run_to_completion(run()) {
         Ok(()) => Ok(std::process::ExitCode::SUCCESS),
         Err(e) => {
             if let Some(message) = hook_cmd::blocked_message(&e) {
@@ -484,7 +484,17 @@ fn serves_dev(argv: &[String]) -> bool {
     argv.get(1).is_some_and(|command| command == "serve") && argv.iter().any(|a| a == "--dev")
 }
 
-#[tokio::main]
+const RUNTIME_SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
+
+fn run_to_completion(command: impl std::future::Future<Output = Result<()>>) -> Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    let outcome = runtime.block_on(command);
+    runtime.shutdown_timeout(RUNTIME_SHUTDOWN_GRACE);
+    outcome
+}
+
 async fn run() -> Result<()> {
     utils::build_info::set_version(env!("ORCA_VERSION"));
     db::allow_live_db();
@@ -989,7 +999,6 @@ async fn dispatch_op(argv: Vec<String>, config: std::sync::Arc<Config>) -> Resul
     let (tree, unit_routes, plugin_domains) = command_tree(unit_ops, plugin_ops);
     let matches = parse_op(tree, &argv)?.unwrap_or_else(|e| e.exit());
 
-    contract::swr::set_first_fill_budget(contract::fanout::SYSTEM_DEADLINE);
     let mut ctx = mcp::build_local_tool_ctx(config);
     ctx.set_owner_cli(true);
     let ctx = Arc::new(ctx);
@@ -1459,6 +1468,19 @@ mod tests {
         assert!(!serves_dev(&argv(&["orca", "serve"])));
         assert!(!serves_dev(&argv(&["orca", "daemon"])));
         assert!(!serves_dev(&argv(&["orca", "code", "search", "--dev"])));
+    }
+
+    #[test]
+    fn a_command_returns_without_waiting_on_blocking_work_it_left_running() {
+        let started = std::time::Instant::now();
+        let out = run_to_completion(async {
+            drop(tokio::task::spawn_blocking(|| {
+                std::thread::sleep(std::time::Duration::from_mins(1));
+            }));
+            Ok(())
+        });
+        assert!(out.is_ok());
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
     }
 
     #[tokio::test]

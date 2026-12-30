@@ -11249,6 +11249,15 @@
               }
             ],
             "description": "How to unblock the failure, when the tool knows. Carried intact through REST, MCP, and plugin transport rather than flattened to text."
+          },
+          "retryAfterMs": {
+            "description": "How long to wait before retrying, in milliseconds, when the answer is still being prepared (e.g. `cache.warming`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
