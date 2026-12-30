@@ -95,7 +95,6 @@ pub fn declared(path: &str) -> Option<&'static RouteEntry> {
     entries().find(|entry| entry.served_path() == path)
 }
 
-#[must_use]
 pub fn route_by_path<S: Clone + Send + Sync + 'static>(
     routes: impl IntoIterator<Item = (&'static str, MethodRouter<S>)>,
 ) -> Router<S> {
