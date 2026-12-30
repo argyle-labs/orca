@@ -45,14 +45,14 @@ pub fn merge_bundle(conn: &Connection, mut bundle: BTreeMap<String, ReplicaJson>
     }
     let mut total = 0;
 
-    if let Some(rows) = bundle.remove(crate::replication_ops::ENTITY) {
-        for reg in registrations() {
-            if reg.name == crate::replication_ops::ENTITY {
-                match (reg.merge)(conn, rows.clone()) {
-                    Ok(n) => total += n,
-                    Err(e) => tracing::warn!("[replicate] merge of op-log failed: {e:#}"),
-                }
-            }
+    if let Some(rows) = bundle.remove(crate::replication_ops::ENTITY)
+        && let Some(reg) = registrations()
+            .into_iter()
+            .find(|r| r.name == crate::replication_ops::ENTITY)
+    {
+        match (reg.merge)(conn, rows) {
+            Ok(n) => total += n,
+            Err(e) => tracing::warn!("[replicate] merge of op-log failed: {e:#}"),
         }
     }
 
@@ -60,8 +60,8 @@ pub fn merge_bundle(conn: &Connection, mut bundle: BTreeMap<String, ReplicaJson>
         if reg.name == crate::replication_ops::ENTITY {
             continue;
         }
-        if let Some(rows) = bundle.get(reg.name) {
-            match (reg.merge)(conn, rows.clone()) {
+        if let Some(rows) = bundle.remove(reg.name) {
+            match (reg.merge)(conn, rows) {
                 Ok(n) => {
                     total += n;
                     if n > 0 && reg.name == "mesh_peers" {

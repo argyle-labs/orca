@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, bail};
 use contract::config_format::{AUTHORITY_KEY, RequiredAuthority, SECRET_REF_KEY};
 use rusqlite::{Connection, OptionalExtension, params};
+use std::sync::atomic::{AtomicI64, Ordering};
 use utils::json::{ConfigJson, ReplicaJson};
 
 pub const PEER_WRITABLE_NOUNS: &[&str] = &["display", "graphics", "host_status"];
@@ -269,6 +270,58 @@ pub struct MeshRowUpdate<'a> {
     pub updated_by: &'a str,
     pub is_replica: bool,
     pub uuidv7: &'a str,
+    pub version: RowVersion<'a>,
+}
+
+const HLC_COUNTER_BITS: u32 = 16;
+
+static HLC_LAST: AtomicI64 = AtomicI64::new(0);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RowVersion<'a> {
+    pub stamp: i64,
+    pub origin: &'a str,
+}
+
+impl<'a> RowVersion<'a> {
+    #[must_use]
+    pub fn from_updated_at(updated_at: &str, origin: &'a str) -> Self {
+        let millis =
+            utils::time::Timestamp::parse_rfc3339(updated_at).map_or(0, |t| t.unix_millis());
+        Self {
+            stamp: millis << HLC_COUNTER_BITS,
+            origin,
+        }
+    }
+
+    const fn wall_millis(self) -> i64 {
+        self.stamp >> HLC_COUNTER_BITS
+    }
+}
+
+fn next_hlc_stamp(floor: i64) -> i64 {
+    let wall = utils::time::now_millis_since_epoch() << HLC_COUNTER_BITS;
+    let advance = |last: i64| wall.max(last + 1).max(floor + 1);
+    let prev = HLC_LAST
+        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |last| {
+            Some(advance(last))
+        })
+        .unwrap_or_else(|last| last);
+    advance(prev)
+}
+
+fn observe_hlc_stamp(stamp: i64) {
+    HLC_LAST.fetch_max(stamp, Ordering::SeqCst);
+}
+
+fn stored_version(conn: &Connection, key: RowKey<'_>) -> Result<Option<(i64, String)>> {
+    Ok(conn
+        .query_row(
+            "SELECT version, origin FROM config_rows WHERE noun = ?1 AND name = ?2 AND host_owner = ?3",
+            params![key.noun, key.name, key.host_owner],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?)
 }
 
 pub fn set(
@@ -313,16 +366,20 @@ pub fn set_unannounced(
         record_history(conn, &p.id, &p.json, updated_by)?;
     }
     let row_id = prior.as_ref().map_or_else(utils::id::new, |p| p.id.clone());
+    let floor = stored_version(conn, key)?.map_or(0, |(stamp, _)| stamp);
+    let stamp = next_hlc_stamp(floor);
 
     conn.execute(
-        "INSERT INTO config_rows (id, host_owner, noun, name, json, is_replica, updated_at, updated_by, uuidv7)
-         VALUES (?1, ?2, ?3, ?4, ?5, 0, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), ?6, ?1)
+        "INSERT INTO config_rows (id, host_owner, noun, name, json, is_replica, updated_at, updated_by, uuidv7, version, origin)
+         VALUES (?1, ?2, ?3, ?4, ?5, 0, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), ?6, ?1, ?7, ?2)
          ON CONFLICT(noun, name, host_owner) DO UPDATE SET
              json       = excluded.json,
              is_replica = 0,
              updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
-             updated_by = excluded.updated_by",
-        params![row_id, host_owner, noun, name, payload_json, updated_by],
+             updated_by = excluded.updated_by,
+             version    = excluded.version,
+             origin     = excluded.origin",
+        params![row_id, host_owner, noun, name, payload_json, updated_by, stamp],
     )?;
     crate::replication_ops::note_write(
         conn,
@@ -350,10 +407,13 @@ pub fn upsert_mesh_row(
         updated_by,
         is_replica,
         uuidv7,
+        version,
     } = update;
     serde_json::from_str::<serde::de::IgnoredAny>(payload_json)
         .with_context(|| format!("mesh payload for {noun}/{name} is not valid JSON"))?;
-    if let Err(reason) = ::replicate::replicate_table::check_incoming_lww(updated_at) {
+    if let Err(reason) = ::replicate::replicate_table::check_incoming_lww(updated_at)
+        .and_then(|_| ::replicate::replicate_table::check_incoming_millis(version.wall_millis()))
+    {
         ::replicate::replicate_table::audit_reject(
             "config_rows",
             &(host_owner, noun, name),
@@ -366,27 +426,33 @@ pub fn upsert_mesh_row(
     } else {
         uuidv7.to_owned()
     };
-    let local_updated: Option<String> = conn
-        .query_row(
-            "SELECT updated_at FROM config_rows WHERE noun = ?1 AND name = ?2 AND host_owner = ?3",
-            params![noun, name, host_owner],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let newer = local_updated
-        .as_deref()
-        .is_none_or(|l| ::replicate::replicate_table::lww_str_is_newer(updated_at, l));
+    let newer = stored_version(conn, key)?
+        .is_none_or(|(stamp, origin)| (version.stamp, version.origin) > (stamp, origin.as_str()));
     let rep = i64::from(is_replica);
     let n = if newer {
+        observe_hlc_stamp(version.stamp);
         conn.execute(
-            "INSERT INTO config_rows (id, host_owner, noun, name, json, is_replica, updated_at, updated_by, uuidv7)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?1)
+            "INSERT INTO config_rows (id, host_owner, noun, name, json, is_replica, updated_at, updated_by, uuidv7, version, origin)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?1, ?9, ?10)
              ON CONFLICT(noun, name, host_owner) DO UPDATE SET
                  json       = excluded.json,
                  is_replica = excluded.is_replica,
                  updated_at = excluded.updated_at,
-                 updated_by = excluded.updated_by",
-            params![row_id, host_owner, noun, name, payload_json, rep, updated_at, updated_by],
+                 updated_by = excluded.updated_by,
+                 version    = excluded.version,
+                 origin     = excluded.origin",
+            params![
+                row_id,
+                host_owner,
+                noun,
+                name,
+                payload_json,
+                rep,
+                updated_at,
+                updated_by,
+                version.stamp,
+                version.origin
+            ],
         )?
     } else {
         0
@@ -411,7 +477,7 @@ pub fn upsert_mesh_row(
 
 fn replicate_export(conn: &Connection) -> Result<ReplicaJson> {
     let mut stmt = conn.prepare(
-        "SELECT host_owner, noun, name, json, updated_at, updated_by, uuidv7
+        "SELECT host_owner, noun, name, json, updated_at, updated_by, uuidv7, version, origin
            FROM config_rows ORDER BY id",
     )?;
     let rows: Vec<ReplicaJson> = stmt
@@ -424,6 +490,8 @@ fn replicate_export(conn: &Connection) -> Result<ReplicaJson> {
                 "updated_at": r.get::<_, String>(4)?,
                 "updated_by": r.get::<_, String>(5)?,
                 "uuidv7":     r.get::<_, Option<String>>(6)?.unwrap_or_default(),
+                "version":    r.get::<_, i64>(7)?,
+                "origin":     r.get::<_, String>(8)?,
             }))
         })?
         .collect::<std::result::Result<_, _>>()?;
@@ -472,6 +540,20 @@ fn replicate_merge(conn: &Connection, rows: ReplicaJson) -> Result<usize> {
             if u.is_empty() { "mesh".to_owned() } else { u }
         };
         let uuidv7 = field("uuidv7");
+        let origin = {
+            let o = field("origin");
+            if o.is_empty() { host_owner.clone() } else { o }
+        };
+        let version = row
+            .get("version")
+            .and_then(ReplicaJson::as_i64)
+            .map_or_else(
+                || RowVersion::from_updated_at(&updated_at, &origin),
+                |stamp| RowVersion {
+                    stamp,
+                    origin: &origin,
+                },
+            );
         let is_replica = local.is_empty() || host_owner != local;
         if upsert_mesh_row(
             conn,
@@ -486,6 +568,7 @@ fn replicate_merge(conn: &Connection, rows: ReplicaJson) -> Result<usize> {
                 updated_by: &updated_by,
                 is_replica,
                 uuidv7: &uuidv7,
+                version,
             },
         )? {
             merged += 1;
@@ -660,6 +743,7 @@ mod tests {
                 updated_by: "host-b",
                 is_replica: true,
                 uuidv7: "",
+                version: RowVersion::from_updated_at("2026-01-01T00:00:00Z", "host-b"),
             },
         )
         .unwrap();
@@ -1057,6 +1141,7 @@ mod tests {
                 updated_by: "mesh",
                 is_replica: true,
                 uuidv7: "",
+                version: RowVersion::from_updated_at(ts, key.host_owner),
             },
         )
         .unwrap()
@@ -1079,6 +1164,7 @@ mod tests {
                 updated_by: "mesh",
                 is_replica: true,
                 uuidv7: "ffff",
+                version: RowVersion::from_updated_at(ts, "host-b"),
             },
         )
         .unwrap();
@@ -1095,7 +1181,8 @@ mod tests {
                     updated_at: ts,
                     updated_by: "mesh",
                     is_replica: true,
-                    uuidv7: "0000"
+                    uuidv7: "0000",
+                    version: RowVersion::from_updated_at(ts, "host-b"),
                 }
             )
             .unwrap(),
@@ -1119,7 +1206,8 @@ mod tests {
                     updated_at: ts,
                     updated_by: "mesh",
                     is_replica: true,
-                    uuidv7: "eeee"
+                    uuidv7: "eeee",
+                    version: RowVersion::from_updated_at(ts, "host-b"),
                 }
             )
             .unwrap(),
@@ -1333,5 +1421,153 @@ mod tests {
         assert!(get(&conn, "display", "target").unwrap().is_none());
         assert!(get(&conn, "display", "other").unwrap().is_none());
         assert!(get(&conn, "graphics", "prefs").unwrap().unwrap().is_replica);
+    }
+
+    const NODE_A: &str = "host-a";
+    const SAME_SECOND: &str = "2026-12-29T00:00:00Z";
+
+    fn key_on(owner: &str) -> RowKey<'_> {
+        RowKey {
+            host_owner: owner,
+            noun: "display",
+            name: "target",
+        }
+    }
+
+    fn write_on_a(conn: &Connection, i: usize) {
+        set_unannounced(
+            conn,
+            NODE_A,
+            key_on(NODE_A),
+            &format!(r#"{{"v":{i}}}"#),
+            "t",
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE config_rows SET updated_at = ?1",
+            params![SAME_SECOND],
+        )
+        .unwrap();
+    }
+
+    fn ship_from_a(from: &Connection, to: &Connection) -> usize {
+        let rows = replicate_export(from).unwrap();
+        ::replicate::replicate_table::with_merge_peer(NODE_A, || replicate_merge(to, rows).unwrap())
+    }
+
+    fn json_on(conn: &Connection, owner: &str) -> String {
+        get_owned(conn, owner, "display", "target")
+            .unwrap()
+            .unwrap()
+            .json
+    }
+
+    #[test]
+    fn every_write_within_one_second_reaches_every_peer() {
+        let a = test_conn().unwrap();
+        let eager = test_conn().unwrap();
+        let late = test_conn().unwrap();
+        for i in 0..200 {
+            write_on_a(&a, i);
+            assert_eq!(ship_from_a(&a, &eager), 1, "write {i} must replicate");
+        }
+        ship_from_a(&a, &late);
+        for peer in [&eager, &late] {
+            assert_eq!(json_on(peer, NODE_A), r#"{"v":199}"#);
+        }
+        assert_eq!(ship_from_a(&a, &eager), 0, "an equal version is a no-op");
+    }
+
+    fn merge_concurrent(conn: &Connection, json: &str, origin: &str) {
+        upsert_mesh_row(
+            conn,
+            key_on("host-b"),
+            MeshRowUpdate {
+                payload_json: json,
+                updated_at: SAME_SECOND,
+                updated_by: origin,
+                is_replica: true,
+                uuidv7: "",
+                version: RowVersion {
+                    stamp: 7 << HLC_COUNTER_BITS,
+                    origin,
+                },
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn concurrent_writes_resolve_to_one_winner_everywhere() {
+        let first = test_conn().unwrap();
+        let second = test_conn().unwrap();
+        merge_concurrent(&first, r#"{"from":"x"}"#, "node-x");
+        merge_concurrent(&first, r#"{"from":"y"}"#, "node-y");
+        merge_concurrent(&second, r#"{"from":"y"}"#, "node-y");
+        merge_concurrent(&second, r#"{"from":"x"}"#, "node-x");
+        assert_eq!(json_on(&first, "host-b"), r#"{"from":"y"}"#);
+        assert_eq!(json_on(&second, "host-b"), r#"{"from":"y"}"#);
+    }
+
+    #[test]
+    fn a_peer_behind_converges_after_repair() {
+        let a = test_conn().unwrap();
+        let peer = test_conn().unwrap();
+        write_on_a(&a, 1);
+        ship_from_a(&a, &peer);
+        write_on_a(&a, 2);
+        write_on_a(&a, 3);
+        assert_ne!(
+            crate::replicate::roots(&a).unwrap().get("config_rows"),
+            crate::replicate::roots(&peer).unwrap().get("config_rows")
+        );
+        let bundle = crate::replicate::export_all(&a).unwrap();
+        ::replicate::replicate_table::with_merge_peer(NODE_A, || {
+            crate::replicate::merge_bundle(&peer, bundle).unwrap()
+        });
+        assert_eq!(json_on(&peer, NODE_A), r#"{"v":3}"#);
+        assert_eq!(
+            crate::replicate::roots(&a).unwrap().get("config_rows"),
+            crate::replicate::roots(&peer).unwrap().get("config_rows")
+        );
+    }
+
+    #[test]
+    fn migration_orders_existing_rows_by_updated_at() {
+        let conn = test_conn().unwrap();
+        conn.execute_batch(include_str!(
+            "../migrations/20261229000000__config_rows_version.down.sql"
+        ))
+        .unwrap();
+        for (name, at) in [
+            ("late", "2026-07-05T10:00:02Z"),
+            ("early", "2026-07-05T10:00:00Z"),
+            ("mid", "2026-07-05T10:00:01Z"),
+        ] {
+            conn.execute(
+                "INSERT INTO config_rows (id, host_owner, noun, name, json, updated_at, uuidv7)
+                 VALUES (?1, 'h', 'display', ?2, '{}', ?3, ?1)",
+                params![utils::id::new(), name, at],
+            )
+            .unwrap();
+        }
+        conn.execute_batch(include_str!(
+            "../migrations/20261229000000__config_rows_version.up.sql"
+        ))
+        .unwrap();
+        let mut stmt = conn
+            .prepare("SELECT name, version, origin, updated_at FROM config_rows ORDER BY version")
+            .unwrap();
+        let rows: Vec<(String, i64, String, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap();
+        let names: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+        assert_eq!(names, ["early", "mid", "late"]);
+        for (_, version, origin, at) in &rows {
+            assert_eq!(origin, "h");
+            assert_eq!(*version, RowVersion::from_updated_at(at, "h").stamp);
+        }
     }
 }

@@ -3195,6 +3195,10 @@ mod tests {
                         updated_by: "brisk",
                         is_replica: true,
                         uuidv7: "",
+                        version: db::config_store::RowVersion::from_updated_at(
+                            "2026-01-01T00:00:00Z",
+                            "brisk",
+                        ),
                     },
                 )
             })
