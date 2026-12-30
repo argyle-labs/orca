@@ -47,8 +47,6 @@ fn views() -> Vec<(&'static str, serde_json::Value)> {
         ("storage.mount.overview", none.clone()),
         ("storage.mount.view", serde_json::json!({ "mountId": ID })),
         ("storage.replication.overview", none.clone()),
-        ("route.overview", none.clone()),
-        ("route.view", serde_json::json!({ "entityId": ID })),
         ("service.overview", none),
         ("service.view", serde_json::json!({ "serviceId": ID })),
         ("log.view", serde_json::json!({ "subjectId": ID })),
@@ -87,8 +85,8 @@ fn expected(verb: &str) -> &'static [Answer] {
             &[Answer::Page, Answer::NotFound, Answer::Warming]
         }
         "acquire.overview" => &[Answer::NotBuilt],
-        "plugin.view" | "storage.mount.view" | "route.view" | "service.view" | "log.view"
-        | "action.plan" | "setting.plan" => &[Answer::NotFound],
+        "plugin.view" | "storage.mount.view" | "service.view" | "log.view" | "action.plan"
+        | "setting.plan" => &[Answer::NotFound],
         _ => &[Answer::Page],
     }
 }

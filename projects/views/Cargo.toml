@@ -31,7 +31,6 @@ serde_json = { workspace = true }
 tool-registry = { workspace = true }
 utils = { workspace = true }
 uuid = { workspace = true, features = ["serde", "v7"] }
-route = { workspace = true }
 auth = { workspace = true }
 mesh = { workspace = true }
 system = { workspace = true }

@@ -18,13 +18,6 @@ pub struct SettingPlanArgs {
 }
 
 #[derive::orca_struct(args, copy, eq)]
-pub struct EntityArgs {
-    #[arg(long = "entity-id")]
-    #[orca(description = "The entity whose routes to show.")]
-    pub entity_id: Uuid,
-}
-
-#[derive::orca_struct(args, copy, eq)]
 pub struct FilterArgs {
     #[arg(long = "filter-id")]
     #[orca(description = "The system to show the subtree of, or none for everything.")]

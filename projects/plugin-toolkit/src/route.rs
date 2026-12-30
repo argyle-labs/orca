@@ -1,3 +1,7 @@
+#[cfg(feature = "tools")]
+pub use ::contract::route::{
+    RealizeOutcome, RealizeTarget, RouteCapabilities, RouteError, RouteRealizer,
+};
 pub use ::deploy_target::publish::RoutesPublish;
 pub use ::utils::route::{Route, Routes};
 

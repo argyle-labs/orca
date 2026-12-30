@@ -153,6 +153,26 @@ fn domain_register(domain: &str) -> Option<DomainConstructor> {
         "app_logs" => register_app_logs_backend,
         "tunnel" => register_tunnel_backend,
         "vpn" => register_vpn_backend,
+        contract::route::DOMAIN => |def, invoke| {
+            contract::route::register_from_def(def.name.clone(), def.capabilities.clone(), invoke);
+            Ok(())
+        },
+        contract::network::NETWORK_DOMAIN => |def, invoke| {
+            contract::network::NETWORKS.register_from_def(
+                contract::network::NETWORK_DOMAIN,
+                def.name.clone(),
+                invoke,
+            );
+            Ok(())
+        },
+        contract::network::RULE_DOMAIN => |def, invoke| {
+            contract::network::RULES.register_from_def(
+                contract::network::RULE_DOMAIN,
+                def.name.clone(),
+                invoke,
+            );
+            Ok(())
+        },
         "security" => register_security_backend,
         "release_host" => register_release_host_backend,
         "runner_host" => register_runner_host_backend,
@@ -529,6 +549,9 @@ fn deregister_builtin(domain: &str, name: &str) -> Option<bool> {
         "app_logs" => contract::app_logs::deregister_provider(name),
         "tunnel" => contract::tunnel::deregister_provider(name),
         "vpn" => contract::vpn::deregister_provider(name),
+        contract::route::DOMAIN => contract::route::deregister_realizer(name),
+        contract::network::NETWORK_DOMAIN => contract::network::NETWORKS.deregister(name),
+        contract::network::RULE_DOMAIN => contract::network::RULES.deregister(name),
         "security" => contract::security::deregister_scanner(name),
         "release_host" => contract::release_host::deregister_host(name),
         "runner_host" => contract::runner_host::deregister_runner_host(name),
@@ -643,6 +666,9 @@ const BUILTIN_BACKEND_DOMAINS: &[&str] = &[
     "app_logs",
     "tunnel",
     "vpn",
+    contract::route::DOMAIN,
+    contract::network::NETWORK_DOMAIN,
+    contract::network::RULE_DOMAIN,
     "security",
     "release_host",
     "runner_host",
@@ -2661,6 +2687,56 @@ mod loader_tests {
         assert!(contract::vpn::providers().iter().any(|p| p.name() == name));
         domain_deregister("vpn", name);
         assert!(!contract::vpn::providers().iter().any(|p| p.name() == name));
+    }
+
+    #[test]
+    fn network_domains_register_with_their_kinds_and_unload_drops_them() {
+        let name = "loader-test-network-roundtrip";
+        let domains = [
+            contract::route::DOMAIN,
+            contract::network::NETWORK_DOMAIN,
+            contract::network::RULE_DOMAIN,
+        ];
+        for domain in domains {
+            let def = BackendDef {
+                domain: domain.to_owned(),
+                name: name.to_owned(),
+                invoke_prefix: name.to_owned(),
+                capabilities: vec!["fqdn".to_owned()],
+                ..Default::default()
+            };
+            let ctor = domain_register(domain).expect("network domain resolves");
+            ctor.register(&def, noop_invoke(), &DeployTargetIds::new())
+                .expect("network domain registers");
+            assert_eq!(name_scope(domain), NameScope::Own);
+        }
+        let realizer = contract::route::realizers()
+            .into_iter()
+            .find(|r| r.provider() == name)
+            .expect("realizer proxy registered");
+        assert_eq!(realizer.kinds(), vec!["fqdn".to_owned()]);
+        let held = || {
+            (
+                contract::network::NETWORKS
+                    .providers()
+                    .iter()
+                    .any(|p| p.provider() == name),
+                contract::network::RULES
+                    .providers()
+                    .iter()
+                    .any(|p| p.provider() == name),
+            )
+        };
+        assert_eq!(held(), (true, true));
+        for domain in domains {
+            domain_deregister(domain, name);
+        }
+        assert!(
+            !contract::route::realizers()
+                .iter()
+                .any(|r| r.provider() == name)
+        );
+        assert_eq!(held(), (false, false));
     }
 
     #[test]

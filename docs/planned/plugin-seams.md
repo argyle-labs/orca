@@ -458,7 +458,7 @@ Rules:
 **What exists today:** no cloud deploy provider exists as a plugin. The
 `s3` plugin (a generic S3 `StorageBackend`) and `garage` (self-hosted S3) cover
 object storage only. Cloudflare appears in core only as a planned public-DNS
-`RouteRealizer` (`projects/route`) and in caddy as an ACME DNS-challenge
+`RouteRealizer` (`contract::route`) and in caddy as an ACME DNS-challenge
 provider. `tailscale` exists for tailnet routes. `walrus` exists as the macOS
 workstation plugin and today registers only diagnostics checks (Homebrew,
 casks, Node, disk cleanup, Spotlight, launchd, power); it does not run Apple

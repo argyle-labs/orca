@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock, RwLock};
 
 use thiserror::Error;
+use utils::json::JsonRpcValue;
+use utils::op_wire::{decode_args, encode_reply, op_error, op_failed};
 
 pub use utils::BoxFuture;
 pub use utils::route::{Route, Routes};
@@ -173,6 +175,105 @@ fn outcome_of<E: std::fmt::Display>(
         provider: realizer.provider().to_owned(),
         ok: result.is_ok(),
         detail: result.err().map(|e| e.to_string()).unwrap_or_default(),
+    }
+}
+
+pub const DOMAIN: &str = "route";
+pub const REALIZE_OP: &str = "realize";
+pub const WITHDRAW_OP: &str = "withdraw";
+
+#[derive::orca_struct(
+    verbatim,
+    description = "The arguments of a realize call: the route and where it points."
+)]
+pub struct RealizeArgs {
+    pub route: Route,
+    pub target: RealizeTarget,
+}
+
+pub async fn dispatch_op(
+    realizer: &dyn RouteRealizer,
+    op: &str,
+    args: JsonRpcValue,
+) -> Result<JsonRpcValue, JsonRpcValue> {
+    match op {
+        REALIZE_OP => {
+            let RealizeArgs { route, target } = decode_args(op, args)?;
+            realizer.realize(&route, &target).await.map_err(op_failed)?;
+            encode_reply(&())
+        }
+        WITHDRAW_OP => {
+            let route: Route = decode_args(op, args)?;
+            realizer.withdraw(&route).await.map_err(op_failed)?;
+            encode_reply(&())
+        }
+        other => Err(op_error(format!("unknown route op: {other}"))),
+    }
+}
+
+#[cfg(feature = "in-process")]
+pub fn register_from_def(
+    name: String,
+    kinds: Vec<String>,
+    invoke: crate::backend_thunk::InvokeThunk,
+) {
+    register_realizer(Arc::new(RealizerProxy {
+        name,
+        kinds,
+        invoke,
+    }));
+}
+
+#[cfg(feature = "in-process")]
+struct RealizerProxy {
+    name: String,
+    kinds: Vec<String>,
+    invoke: crate::backend_thunk::InvokeThunk,
+}
+
+#[cfg(feature = "in-process")]
+impl RealizerProxy {
+    fn call(
+        &self,
+        op: &'static str,
+        args: serde_json::Result<JsonRpcValue>,
+    ) -> BoxFuture<'static, Result<(), RouteError>> {
+        let reply =
+            crate::backend_thunk::call_backend::<()>(&self.invoke, DOMAIN, &self.name, op, args);
+        Box::pin(async move {
+            reply
+                .await
+                .map_err(|e| RouteError::Transport(e.to_string()))
+        })
+    }
+}
+
+#[cfg(feature = "in-process")]
+impl RouteRealizer for RealizerProxy {
+    fn provider(&self) -> &str {
+        &self.name
+    }
+
+    fn kinds(&self) -> Vec<String> {
+        self.kinds.clone()
+    }
+
+    fn realize<'a>(
+        &'a self,
+        route: &'a Route,
+        target: &'a RealizeTarget,
+    ) -> BoxFuture<'a, Result<(), RouteError>> {
+        self.call(
+            REALIZE_OP,
+            serde_json::to_value(RealizeArgs {
+                route: route.clone(),
+                target: target.clone(),
+            }),
+        )
+    }
+
+    fn withdraw<'a>(&'a self, route: &'a Route) -> BoxFuture<'a, Result<(), RouteError>> {
+        self.call(WITHDRAW_OP, serde_json::to_value(route))
     }
 }
 

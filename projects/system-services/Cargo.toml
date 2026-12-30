@@ -17,6 +17,7 @@ dispatch = { workspace = true, default-features = true, features = ["core"] }
 contract = { workspace = true }
 derive = { workspace = true }
 derive-tool = { workspace = true }
+tool-registry = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 

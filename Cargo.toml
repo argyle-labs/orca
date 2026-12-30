@@ -195,7 +195,6 @@ plugin-toolkit-build = { path = "projects/plugin-toolkit-build", version = "=0.0
 rollout = { path = "projects/rollout", version = "=0.0.0", registry = "gitea", package = "orca-rollout" }
 replicate = { path = "projects/replicate", version = "=0.0.0", registry = "gitea", package = "orca-replicate" }
 plugins = { path = "projects/runtime", version = "=0.0.0", registry = "gitea", package = "orca-plugins" }
-route = { path = "projects/route", version = "=0.0.0", registry = "gitea", package = "orca-route" }
 secrets = { path = "projects/secrets", version = "=0.0.0", registry = "gitea", package = "orca-secrets" }
 orca = { path = "projects/server", version = "=0.0.0", registry = "gitea", package = "orca-server" }
 service = { path = "projects/service", version = "=0.0.0", registry = "gitea", package = "orca-service", default-features = false }
@@ -255,7 +254,6 @@ members = [
     "projects/media",
     "projects/acquisition",
     "projects/service",
-    "projects/route",
     "projects/deploy-target",
     "projects/orca-inventory",
     "projects/spec",
@@ -315,7 +313,6 @@ default-members = [
     "projects/storage",
     "projects/media",
     "projects/service",
-    "projects/route",
     "projects/deploy-target",
     "projects/orca-inventory",
     "projects/spec",
