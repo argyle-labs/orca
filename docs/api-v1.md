@@ -1,0 +1,234 @@
+# API v1 resources
+
+The v1 API is a small set of typed resources. Each resource is one Rust type
+declared with `tool_registry::orca_resource!`; that one declaration gives it a
+REST route, an MCP tool and a CLI command with the same arguments and output.
+Installing a plugin never adds an operation: plugins implement the seams below
+and their data appears in these resources.
+
+## Surfaces
+
+For a resource named `<r>` and a verb `<v>`:
+
+| Surface | Form |
+|---|---|
+| REST | `/v1/<r>` (list, create, bulk patch) and `/v1/<r>/{id}` (get, patch, delete); a singleton is `/v1/<r>` only |
+| MCP | `<r>_<v>`, e.g. `network_list`, `secrets_reveals_create` |
+| CLI | `orca <r> <v>`, e.g. `orca network list`, `orca rule patch --id iot-out` |
+
+HTTP methods: list and get are `GET`, create is `POST`, patch and bulk patch
+are `PATCH`, delete is `DELETE`. The spec is served at `/v1/openapi.json`.
+
+Every write takes `dryRun` (`?dryRun=true` on REST). A dry run returns
+`{"plan": ExecutionPlan}` and changes nothing; a real write returns
+`{"value": <item>}`.
+
+### Lists
+
+A list takes `cursor`, `limit` (1 to 200, default 50), `q` (case-insensitive
+search over the resource's text fields), the resource's typed filter fields and
+`sort` (`key` plus `dir` `asc`/`desc`). It returns a `Page`:
+
+| Field | Meaning |
+|---|---|
+| `items` | the rows of this page |
+| `nextCursor` | pass back for the next page; absent on the last page |
+| `total` | rows across all pages, when cheap to count |
+| `findings` | findings about the collection as a whole; absent when empty |
+
+### Bulk PATCH
+
+`PATCH /v1/<r>` (`<r>_bulk_patch`, `orca <r> bulk-patch`) runs in two steps:
+
+1. Send a `filter` (or `filter.all=true`) and `changes`. orca selects the
+   matching ids, freezes them with the changes and returns a plan with a
+   `planId` that expires after 10 minutes. Only the caller who made the plan
+   can use it.
+2. Send `{"planId": ...}` to apply it. With `dryRun` the plan is shown again
+   and kept. Rows are patched in waves of at most 8 (`maxConcurrent` lowers
+   that); after the first failure the remaining rows are reported `skipped`
+   with the id that caused it.
+
+Changes marked secret, such as a secret's `value`, are never stored in a plan.
+
+### Health and findings
+
+Every item carries `health`: a `state` (`ok`, `degraded`, `down`, `unknown`)
+and `findings`. A finding has an `id`, a `cause` and `remediation` (the steps
+or actions that resolve it). A finding about one item sits on that item; a
+finding about the whole collection sits on the page's `findings`.
+
+### Watch
+
+`Change<T>` (`cursor`, `op`: `upsert`/`delete`/`leave`/`resync`, `value`) is the
+message type of a `watch=true` stream. No v1 resource serves a watch stream
+yet; clients re-read the list.
+
+### Roles
+
+A resource's reads need `any` and its writes need `admin` unless the resource
+says otherwise below.
+
+## Settings
+
+Singleton `settings`: `GET`/`PATCH /v1/settings`, `settings_get` /
+`settings_patch`, `orca settings get|patch`.
+
+| Field | Meaning |
+|---|---|
+| `timezone` | IANA timezone; `null` is each system's local time |
+| `channel` | the release channel |
+| `releaseSources` | where releases come from, in the order tried; a patch replaces the list |
+| `autoUpdate` | apply updates in each system's maintenance window |
+| `configRepo` | the config repo orca reconciles to; see [`config-repo.md`](config-repo.md) |
+| `secretSources` | the secrets sources on this system; omitted below `admin` |
+| `allowedRefs` | per secrets source, the ref prefixes it may read; omitted below `admin` |
+
+Setting `configRepo` or `allowedRefs` needs `super-admin` and a caller on the
+system itself. A workload can override `timezone`, `channel` and `autoUpdate`.
+
+## Workload
+
+Collection `workloads`, read-only: `GET /v1/workloads`, `GET
+/v1/workloads/{id}`, `workloads_list` / `workloads_get`, `orca workloads
+list|get`.
+
+Everything orca runs or uses is a workload in one tree linked by `parent`:
+machines, guests, containers, cloud and external services. Fields: `id`,
+`name`, `parent`, `kind`, `member` (it is an orca system), `plugin`, `state`,
+`versioned`, `health`, the overrides `channel`/`timezone`/`autoUpdate` with
+their resolved `effective*` values, `areaId`, `routes`, `mounts`, `disks`,
+`hardware`, `passthrough` and `updatedAt`. Filters: `parent`, `kind`,
+`member`, `plugin`, `state`, `health`, `areaId`.
+
+## Route
+
+Collection `route`, keyed by the workload id: `/v1/route`, `route_<verb>`,
+`orca route <verb>`; list, get, create, patch, bulk patch, delete.
+
+| Field | Meaning |
+|---|---|
+| `id`, `target` | the workload this route publishes |
+| `fqdn` | the internal DNS name |
+| `lan` | the LAN host or IP the names resolve to and the proxy forwards to |
+| `tailnet` | the name on the tailnet |
+| `public` | the public DNS name; set means it is reachable from the internet |
+| `proxy` | `scheme` and `port` of the LAN upstream |
+
+A write stores the names on the workload, then withdraws the names that went
+away and registers the new ones through every route realizer that handles that
+kind. Moving `lan` re-registers every name and re-resolves every rule that
+names the workload. A realizer that fails leaves a finding on the returned
+route. Filters: `target`, `fqdn` (suffix match), `public`, `health`.
+
+## Network
+
+Collection `network`: `/v1/network`, `network_<verb>`, `orca network <verb>`;
+list, get, create, patch, bulk patch, delete.
+
+| Field | Meaning |
+|---|---|
+| `id` | the network's name; rules address it by this name |
+| `vlan` | 802.1Q tag 1 to 4094; patching `0` removes it |
+| `subnet` | CIDR; an empty value removes it |
+| `wifi.ssid` | the SSID, trimmed, 1 to 32 bytes; an empty SSID removes the Wi-Fi |
+
+Filters: `vlan`, `ssid`, `health`. Changing a network's `subnet` re-resolves and
+re-pushes every rule that names it. Deleting a network that a rule still names
+is refused with a field error on `id` that lists those rules.
+
+## Rule
+
+Collection `rule`: `/v1/rule`, `rule_<verb>`, `orca rule <verb>`; list, get,
+create, patch, bulk patch, delete.
+
+| Field | Meaning |
+|---|---|
+| `id` | the rule's name |
+| `kind` | `allow`, `deny`, `nat-in` or `nat-out` |
+| `from`, `to` | a peer: `{"kind":"workload"|"network","name":...}` or `{"kind":"internet"}` |
+| `ports` | destination ports; empty means every port |
+
+Rules name their peers; core resolves each name to addresses on every write: a
+workload to its LAN address, a network to its subnet, the internet to any
+address. A name that does not resolve is refused with a field error on `from`
+or `to`. Filters: `kind`, `peer` (either side), `health`.
+
+### How networks and rules are served
+
+Network and rule items are served from a cache of what the providers list,
+merged with the desired state orca has recorded. Reads never wait on a
+provider; the cache refreshes in the background every 60 seconds and whenever a
+provider registers or goes away. Writes to one kind run one at a time.
+
+A write goes to every provider that lists the item; an item no provider lists,
+and every create, goes to every provider. A write every provider refused is
+not recorded. Findings:
+
+| Finding | Where | Meaning |
+|---|---|---|
+| `<kind>.unrealized` | item | desired but no provider holds it; patch or retry, or install a provider |
+| `<kind>.drift` | item | providers disagree, or hold a version other than the desired one |
+| `<kind>.refused` | item returned by a write | some providers refused the write; retry it |
+| `<kind>.refreshing` | page | the providers have not been read yet; the page shows desired state |
+| `<kind>.unlisted` | page | some providers could not be listed |
+| `<kind>.invalid` | page | some provider items failed validation and are not served |
+
+Findings never name a provider.
+
+## Secret
+
+Collection `secrets`: `/v1/secrets`, `secrets_<verb>`, `orca secrets <verb>`;
+list, get, create, patch, bulk patch, delete. Reads need `admin`, writes need
+`super-admin`.
+
+| Field | Meaning |
+|---|---|
+| `id` | the secret's id |
+| `source` | `inline` (orca's encrypted store) or a registered secrets backend |
+| `path` | the value's path in its source; empty for `inline` |
+| `description` | free text |
+| `updatedAt` | when it last changed |
+| `grants` | who may read the value besides the plugin whose namespace holds it |
+
+`value` is write-only: it is accepted by create and by a patch of one secret
+and never returned. Filter: `source`.
+
+### Reveals
+
+`POST /v1/secrets/{id}/reveals` (`secrets_reveals_create`, `orca secrets
+reveals create --id <id> --reason <why>`) returns the value. It needs
+`super-admin`, a role that may reveal, and a non-empty `reason`. Every real
+reveal, allowed or refused, is audited with the actor, the reason and the
+outcome. A dry run returns a plan that carries no inputs.
+
+## Seams
+
+Plugins feed these resources by implementing seams. Each seam is registered as
+a facet of the plugin through the plugin toolkit and called over the plugin ABI
+as `<domain>.__backend.<provider>.<verb>`.
+
+| Seam | Toolkit facet | Domain | ABI verbs | Feeds |
+|---|---|---|---|---|
+| `contract::route::RouteRealizer` | `route_realizer` | `route` | `realize {route, target}`, `withdraw <route>` | Route |
+| `contract::network::NetworkProvider` | `network_provider` | `network` | `list`, `upsert <NetworkSegment>`, `remove {name}` | Network |
+| `contract::network::RuleProvider` | `rule_provider` | `rule` | `list`, `upsert <ResolvedTrafficRule>`, `remove {name}` | Rule |
+
+A route realizer declares the route kinds it handles (`fqdn`, `lan_v4`, ...) as
+its capabilities. A network or rule provider lists what it holds and applies
+writes where it decides; a rule provider receives each rule with
+`fromAddresses` and `toAddresses` already resolved by core, where an empty side
+means any address.
+
+### ProviderRegistry
+
+Each seam has one `contract::provider_registry::ProviderRegistry`
+(`route::REALIZERS`, `network::NETWORKS`, `network::RULES`):
+
+- A provider name may not contain `.`.
+- A name belongs to the plugin that first registered it. The same plugin
+  registering it again replaces its provider; another plugin is refused with
+  `HeldByAnotherPlugin`.
+- Unloading a plugin deregisters its providers.
+- Every register and deregister notifies the registry's subscribers; the
+  network and rule caches use this to drop what they hold and re-read.

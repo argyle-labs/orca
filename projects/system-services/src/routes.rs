@@ -3,6 +3,7 @@ use std::cmp::Ordering;
 use anyhow::Result;
 use contract::ToolCtx;
 use contract::api::{Finding, Health, HealthState, IsEmpty, Mutation, parse_json};
+use contract::network::PeerKind;
 use contract::paging::Page;
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::remediation::ManualSteps;
@@ -12,6 +13,7 @@ use utils::BoxFuture;
 use utils::route::{Route, RouteKind, Routes};
 
 use crate::provided::{health_of, invalid_field, json, paged, set};
+use crate::rules;
 use crate::service_instance::endpoint_db;
 
 const NAMES: [RouteKind; 3] = [
@@ -283,6 +285,9 @@ async fn write(
     row.routes = rewritten(&current, row.routes, &next);
     endpoint_db::update(&row)?;
     let outcomes = delta.realize(&next).await;
+    if delta.upstream.is_some() {
+        rules::repoint(PeerKind::Workload, &[id, row.name.as_str()], ctx).await;
+    }
     Ok(Mutation::Applied {
         value: read(id, &row.routes, &realizers).with_failures(&outcomes),
     })

@@ -3,13 +3,14 @@ use std::cmp::Ordering;
 use anyhow::Result;
 use contract::ToolCtx;
 use contract::api::{Health, HealthState, IsEmpty, Mutation, parse_json};
-use contract::network::{NETWORKS, NetworkSegment, ProviderSeam, WifiBroadcast};
+use contract::network::{NETWORKS, NetworkSegment, PeerKind, ProviderSeam, WifiBroadcast};
 use contract::paging::Page;
 use contract::provider_registry::ProviderRegistry;
 use contract::resource::{Query, Resource};
 use utils::BoxFuture;
 
-use crate::provided::{self, Provided, ProvidedCache, invalid_field, json, paged, set};
+use crate::provided::{self, Provided, ProvidedCache, invalid_field, json, set};
+use crate::rules;
 
 static CACHE: ProvidedCache<NetworkSegment> = ProvidedCache::empty();
 
@@ -20,7 +21,7 @@ pub struct NetworkItem {
     #[orca(description = "The network's name.")]
     pub id: String,
     #[orca(flatten)]
-    pub network: Network,
+    pub network: NetworkSegment,
     pub health: Health,
 }
 
@@ -100,17 +101,18 @@ impl Resource for NetworkItem {
 
     fn list(query: Query<Self>, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Page<Self>>> {
         Box::pin(async move {
-            let networks: Vec<Self> = provided::items::<Self>()?
-                .into_iter()
-                .filter(|n| n.matches(&query.filter))
-                .collect();
-            Ok(paged(networks, &query, Self::order, |n| {
-                [
-                    n.id.as_str(),
-                    n.network.subnet.as_deref().unwrap_or_default(),
-                    n.network.wifi.as_ref().map_or("", |w| w.ssid.as_str()),
-                ]
-            }))
+            provided::page(
+                &query,
+                |n: &Self| n.matches(&query.filter),
+                Self::order,
+                |n| {
+                    [
+                        n.id.as_str(),
+                        n.network.subnet.as_deref().unwrap_or_default(),
+                        n.network.wifi.as_ref().map_or("", |w| w.ssid.as_str()),
+                    ]
+                },
+            )
         })
     }
 
@@ -138,12 +140,34 @@ impl Resource for NetworkItem {
     ) -> BoxFuture<'_, Result<Mutation<Self>>> {
         Box::pin(async move {
             let args = json(&changes);
-            provided::patch::<Self>(&key.id, args, ctx, |network| changes.applied(network)).await
+            let before = provided::item::<Self>(&key.id)?.network.subnet;
+            let mutation =
+                provided::patch::<Self>(&key.id, args, ctx, |network| changes.applied(network))
+                    .await?;
+            if let Mutation::Applied { value } = &mutation
+                && value.network.subnet != before
+            {
+                rules::repoint(PeerKind::Network, &[key.id.as_str()], ctx).await;
+            }
+            Ok(mutation)
         })
     }
 
     fn delete(key: NetworkKey, ctx: &ToolCtx) -> BoxFuture<'_, Result<Mutation<Self>>> {
-        Box::pin(async move { provided::delete::<Self>(&key.id, json(&key), ctx).await })
+        Box::pin(async move {
+            let using = rules::referencing(PeerKind::Network, &[key.id.as_str()])?;
+            if !using.is_empty() {
+                return Err(invalid_field(
+                    "id",
+                    format!(
+                        "network `{}` is used by rule(s) {}; delete or change them first",
+                        key.id,
+                        using.join(", ")
+                    ),
+                ));
+            }
+            provided::delete::<Self>(&key.id, json(&key), ctx).await
+        })
     }
 
     fn select(filter: NetworkFilter, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Vec<String>>> {
@@ -178,7 +202,10 @@ impl Provided for NetworkItem {
     fn build(spec: NetworkSegment, health: Health) -> Self {
         Self {
             id: spec.name.clone(),
-            network: spec,
+            network: NetworkSegment {
+                name: String::new(),
+                ..spec
+            },
             health,
         }
     }
@@ -202,7 +229,7 @@ impl Provided for NetworkItem {
         if spec
             .wifi
             .as_ref()
-            .is_some_and(|w| !(1..=32).contains(&w.ssid.len()))
+            .is_some_and(|w| !(1..=32).contains(&w.ssid.trim().len()))
         {
             return Err(invalid_field("wifi", "give an SSID of 1 to 32 bytes"));
         }
@@ -243,7 +270,9 @@ impl NetworkChanges {
             subnet: set(network.subnet, self.subnet),
             wifi: match self.wifi {
                 Some(wifi) if wifi.ssid.trim().is_empty() => None,
-                Some(wifi) => Some(wifi),
+                Some(wifi) => Some(WifiBroadcast {
+                    ssid: wifi.ssid.trim().to_owned(),
+                }),
                 None => network.wifi,
             },
             ..network
@@ -368,11 +397,18 @@ pub(crate) mod tests {
         }
     }
 
-    async fn listed() -> Vec<NetworkItem> {
+    async fn listing() -> Page<NetworkItem> {
         NetworkItem::list(query(NetworkFilter::default()), &ctx(false))
             .await
             .unwrap()
-            .items
+    }
+
+    async fn listed() -> Vec<NetworkItem> {
+        listing().await.items
+    }
+
+    fn page_ids(page: &Page<NetworkItem>) -> Vec<&str> {
+        page.findings.iter().map(|f| f.id.as_str()).collect()
     }
 
     fn ids(network: &NetworkItem) -> Vec<&str> {
@@ -475,6 +511,55 @@ pub(crate) mod tests {
                 vec!["upsert iot", "remove iot", "upsert lab"]
             );
             assert_eq!(ap.calls(), vec!["upsert lab"]);
+            reset();
+        });
+    }
+
+    #[test]
+    #[serial_test::serial(network_providers)]
+    fn patching_a_network_no_provider_lists_reaches_every_provider() {
+        in_db(async || {
+            reset();
+            NetworkItem::create(draft("lab", 30), &ctx(false))
+                .await
+                .unwrap();
+            let router = holding("router", Vec::new());
+            let ap = holding("ap", Vec::new());
+            refresh::<NetworkItem>().await;
+            let changes = NetworkChanges {
+                vlan: Some(31),
+                ..NetworkChanges::default()
+            };
+            let patched = applied(
+                NetworkItem::patch(NetworkKey { id: "lab".into() }, changes, &ctx(false))
+                    .await
+                    .unwrap(),
+            );
+            assert_eq!(patched.health.state, HealthState::Ok);
+            for fake in [&router, &ap] {
+                assert_eq!(fake.calls(), vec!["upsert lab"]);
+            }
+            reset();
+        });
+    }
+
+    #[test]
+    #[serial_test::serial(network_providers)]
+    fn an_item_drops_its_name_and_a_padded_ssid_is_trimmed() {
+        in_db(async || {
+            reset();
+            let mut lab = draft("lab", 30);
+            lab.fields.wifi = Some(WifiBroadcast {
+                ssid: "  things  ".into(),
+            });
+            let created = applied(NetworkItem::create(lab, &ctx(false)).await.unwrap());
+            assert_eq!(
+                created.network.wifi.map(|w| w.ssid).as_deref(),
+                Some("things")
+            );
+            let shown = serde_json::to_value(listed().await.remove(0)).unwrap();
+            assert_eq!(shown["id"], "lab");
+            assert!(shown.get("name").is_none());
             reset();
         });
     }
@@ -592,13 +677,16 @@ pub(crate) mod tests {
                 .await
                 .unwrap();
             CACHE.forget();
-            let cold = listed().await;
-            assert_eq!(cold.len(), 2);
-            assert!(cold.iter().all(|n| ids(n) == vec!["network.refreshing"]));
+            let cold = listing().await;
+            assert_eq!(cold.items.len(), 2);
+            assert_eq!(page_ids(&cold), vec!["network.refreshing"]);
+            assert!(cold.items.iter().all(|n| ids(n).is_empty()));
             refresh::<NetworkItem>().await;
             let warm = listed().await;
             let lab = warm.iter().find(|n| n.id == "lab").unwrap();
             assert_eq!(ids(lab), vec!["network.unrealized"]);
+            let remedy = serde_json::to_string(&lab.health.findings[0].remediation).unwrap();
+            assert!(remedy.contains("Patch or retry"));
             let guest = warm.iter().find(|n| n.id == "guest").unwrap();
             assert_eq!(guest.health.state, HealthState::Ok);
             assert!(warm.iter().any(|n| n.id == "iot"));
@@ -639,11 +727,12 @@ pub(crate) mod tests {
             };
             let _ = holding("router", vec![iot(), bad]);
             refresh::<NetworkItem>().await;
-            let all = listed().await;
-            assert_eq!(all.len(), 1);
-            assert_eq!(all[0].id, "iot");
-            assert_eq!(ids(&all[0]), vec!["network.invalid"]);
-            let shown = serde_json::to_string(&all[0].health).unwrap();
+            let page = listing().await;
+            assert_eq!(page.items.len(), 1);
+            assert_eq!(page.items[0].id, "iot");
+            assert!(ids(&page.items[0]).is_empty());
+            assert_eq!(page_ids(&page), vec!["network.invalid"]);
+            let shown = serde_json::to_string(&page).unwrap();
             assert!(!shown.contains("rm -rf"));
             reset();
         });
@@ -651,16 +740,17 @@ pub(crate) mod tests {
 
     #[test]
     #[serial_test::serial(network_providers)]
-    fn a_provider_whose_list_fails_is_a_health_finding() {
+    fn a_provider_whose_list_fails_is_a_page_finding() {
         in_db(async || {
             reset();
             let _ = holding("router", vec![iot()]);
             stubborn(Vec::new(), true);
             refresh::<NetworkItem>().await;
-            let all = listed().await;
-            assert_eq!(all.len(), 1);
-            assert_eq!(ids(&all[0]), vec!["network.unlisted"]);
-            assert!(!all[0].health.findings[0].cause.contains("stubborn"));
+            let page = listing().await;
+            assert_eq!(page.items.len(), 1);
+            assert!(ids(&page.items[0]).is_empty());
+            assert_eq!(page_ids(&page), vec!["network.unlisted"]);
+            assert!(!page.findings[0].cause.contains("stubborn"));
             reset();
         });
     }

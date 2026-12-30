@@ -26,7 +26,11 @@ pub struct WifiBroadcast {
     description = "A network: its VLAN, its subnet and the Wi-Fi broadcast onto it."
 )]
 pub struct NetworkSegment {
-    #[orca(description = "The network's name; rules address it by this name.")]
+    #[orca(
+        default,
+        skip_if = "String::is_empty",
+        description = "The network's name; rules address it by this name. Omitted on a network item, whose `id` carries it."
+    )]
     pub name: String,
     #[orca(optional, description = "The 802.1Q VLAN tag, 1 to 4094.")]
     pub vlan: Option<u16>,
@@ -95,7 +99,11 @@ pub struct TrafficRulePeer {
     description = "A firewall or NAT rule between two named peers."
 )]
 pub struct TrafficRule {
-    #[orca(description = "The rule's name.")]
+    #[orca(
+        default,
+        skip_if = "String::is_empty",
+        description = "The rule's name. Omitted on a rule item, whose `id` carries it."
+    )]
     pub name: String,
     pub kind: TrafficRuleKind,
     pub from: TrafficRulePeer,

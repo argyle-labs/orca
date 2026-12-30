@@ -13,6 +13,7 @@ use contract::provider_registry::{ProviderChange, ProviderRegistry};
 use contract::remediation::ManualSteps;
 use contract::resource::{Method, Query, Resource};
 use rusqlite::params;
+use tokio::sync::MutexGuard;
 use utils::BoxFuture;
 
 const REFRESH_EVERY: Duration = Duration::from_secs(60);
@@ -180,7 +181,10 @@ async fn refresh_forever<P: Provided>() {
 }
 
 pub(crate) async fn refresh<P: Provided>() {
-    let _writing = P::cache().writes.lock().await;
+    refresh_holding::<P>(P::cache().writes.lock().await).await;
+}
+
+async fn refresh_holding<P: Provided>(_writing: MutexGuard<'static, ()>) {
     observe::<P>().await;
 }
 
@@ -289,7 +293,7 @@ fn served<P: Provided>(
             .map(|spec| ServedSpec {
                 spec,
                 listed_by: Vec::new(),
-                findings: vec![refreshing_finding::<P>()],
+                findings: Vec::new(),
             })
             .collect();
     };
@@ -305,11 +309,7 @@ fn served<P: Provided>(
             ServedSpec {
                 spec: held.spec.clone(),
                 listed_by: held.listed_by.clone(),
-                findings: drifted
-                    .then(drift_finding::<P>)
-                    .into_iter()
-                    .chain(observed.findings.iter().cloned())
-                    .collect(),
+                findings: drifted.then(drift_finding::<P>).into_iter().collect(),
             }
         })
         .collect();
@@ -318,22 +318,23 @@ fn served<P: Provided>(
             all.push(ServedSpec {
                 spec,
                 listed_by: Vec::new(),
-                findings: std::iter::once(unrealized_finding::<P>())
-                    .chain(observed.findings.iter().cloned())
-                    .collect(),
+                findings: vec![unrealized_finding::<P>()],
             });
         }
     }
     all
 }
 
-fn current<P: Provided>() -> Result<Vec<ServedSpec<P::Spec>>> {
+fn current<P: Provided>() -> Result<(Vec<ServedSpec<P::Spec>>, Vec<Finding>)> {
     started::<P>();
     let observed = P::cache().get();
     if observed.is_none() {
         kick::<P>();
     }
-    Ok(served::<P>(observed.as_ref(), desired::<P>()?))
+    let findings = observed
+        .as_ref()
+        .map_or_else(|| vec![refreshing_finding::<P>()], |o| o.findings.clone());
+    Ok((served::<P>(observed.as_ref(), desired::<P>()?), findings))
 }
 
 fn built<P: Provided>(served: ServedSpec<P::Spec>) -> P {
@@ -341,15 +342,31 @@ fn built<P: Provided>(served: ServedSpec<P::Spec>) -> P {
 }
 
 pub(crate) fn specs<P: Provided>() -> Result<Vec<P::Spec>> {
-    Ok(current::<P>()?.into_iter().map(|s| s.spec).collect())
+    Ok(current::<P>()?.0.into_iter().map(|s| s.spec).collect())
 }
 
 pub(crate) fn items<P: Provided>() -> Result<Vec<P>> {
-    Ok(current::<P>()?.into_iter().map(built::<P>).collect())
+    Ok(current::<P>()?.0.into_iter().map(built::<P>).collect())
+}
+
+pub(crate) fn page<P, const N: usize>(
+    query: &Query<P>,
+    keep: impl Fn(&P) -> bool,
+    order: impl Fn(&P, &P, P::SortKey) -> Ordering,
+    fields: impl Fn(&P) -> [&str; N],
+) -> Result<Page<P>>
+where
+    P: Provided,
+    P::SortKey: Copy,
+{
+    let (served, findings) = current::<P>()?;
+    let items = served.into_iter().map(built::<P>).filter(keep).collect();
+    Ok(paged(items, query, order, fields).with_findings(findings))
 }
 
 pub(crate) fn item<P: Provided>(name: &str) -> Result<P> {
     current::<P>()?
+        .0
         .into_iter()
         .find(|s| P::name(&s.spec) == name)
         .map(built::<P>)
@@ -408,8 +425,19 @@ async fn write<P: Provided>(
     change: impl FnOnce(Option<P::Spec>) -> Result<Option<P::Spec>>,
 ) -> Result<Mutation<P>> {
     started::<P>();
+    let writing = P::cache().writes.lock().await;
+    write_holding::<P>(writing, name, method, args, ctx, change).await
+}
+
+async fn write_holding<P: Provided>(
+    _writing: MutexGuard<'static, ()>,
+    name: &str,
+    method: Method,
+    args: serde_json::Value,
+    ctx: &ToolCtx,
+    change: impl FnOnce(Option<P::Spec>) -> Result<Option<P::Spec>>,
+) -> Result<Mutation<P>> {
     let cache = P::cache();
-    let _writing = cache.writes.lock().await;
     let observed = match cache.get() {
         Some(observed) => observed,
         None => observe::<P>().await,
@@ -483,7 +511,7 @@ fn targets<P: Provided>(
 ) -> Vec<SharedSeam<P::Spec, P::Write>> {
     let seams = P::registry().providers();
     match current {
-        Some(served) if method != Method::Create => seams
+        Some(served) if method != Method::Create && !served.listed_by.is_empty() => seams
             .into_iter()
             .filter(|seam| served.listed_by.iter().any(|p| p == seam.provider()))
             .collect(),
@@ -567,9 +595,9 @@ fn unrealized_finding<P: Provided>() -> Finding {
             P::NAME
         ),
         ManualSteps::new("No provider holds it").step(
-            "Create it again",
+            "Patch or retry",
             format!(
-                "Delete this {} and create it again so every provider receives it.",
+                "Patch this {} or retry the write; orca sends it to every provider.",
                 P::NAME
             ),
         ),

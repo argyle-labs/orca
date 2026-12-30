@@ -14,7 +14,7 @@ use utils::BoxFuture;
 use utils::route::RouteKind;
 
 use crate::networks::{NetworkItem, is_name};
-use crate::provided::{self, Provided, ProvidedCache, invalid_field, json, paged};
+use crate::provided::{self, Provided, ProvidedCache, invalid_field, json};
 use crate::service_instance::endpoint_db;
 
 static CACHE: ProvidedCache<TrafficRule> = ProvidedCache::empty();
@@ -118,17 +118,18 @@ impl Resource for RuleItem {
 
     fn list(query: Query<Self>, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Page<Self>>> {
         Box::pin(async move {
-            let rules: Vec<Self> = provided::items::<Self>()?
-                .into_iter()
-                .filter(|r| r.matches(&query.filter))
-                .collect();
-            Ok(paged(rules, &query, Self::order, |r| {
-                [
-                    r.id.as_str(),
-                    r.rule.from.name.as_deref().unwrap_or_default(),
-                    r.rule.to.name.as_deref().unwrap_or_default(),
-                ]
-            }))
+            provided::page(
+                &query,
+                |r: &Self| r.matches(&query.filter),
+                Self::order,
+                |r| {
+                    [
+                        r.id.as_str(),
+                        r.rule.from.name.as_deref().unwrap_or_default(),
+                        r.rule.to.name.as_deref().unwrap_or_default(),
+                    ]
+                },
+            )
         })
     }
 
@@ -194,7 +195,10 @@ impl Provided for RuleItem {
     fn build(spec: TrafficRule, health: Health) -> Self {
         Self {
             id: spec.name.clone(),
-            rule: spec,
+            rule: TrafficRule {
+                name: String::new(),
+                ..spec
+            },
             health,
         }
     }
@@ -228,6 +232,33 @@ impl Provided for RuleItem {
                 rule: spec.clone(),
             })
         })
+    }
+}
+
+pub(crate) fn referencing(kind: PeerKind, names: &[&str]) -> Result<Vec<String>> {
+    let names_one = |peer: &TrafficRulePeer| {
+        peer.kind == kind && peer.name.as_deref().is_some_and(|n| names.contains(&n))
+    };
+    Ok(provided::specs::<RuleItem>()?
+        .into_iter()
+        .filter(|rule| names_one(&rule.from) || names_one(&rule.to))
+        .map(|rule| rule.name)
+        .collect())
+}
+
+pub(crate) async fn repoint(kind: PeerKind, names: &[&str], ctx: &ToolCtx) {
+    let rules = match referencing(kind, names) {
+        Ok(rules) => rules,
+        Err(error) => {
+            tracing::warn!(%error, "the rules naming a changed peer could not be read");
+            return;
+        }
+    };
+    for id in rules {
+        let key = json(&RuleKey { id: id.clone() });
+        if let Err(error) = provided::patch::<RuleItem>(&id, key, ctx, |rule| rule).await {
+            tracing::warn!(rule = %id, %error, "a rule could not be re-resolved");
+        }
     }
 }
 
@@ -310,8 +341,10 @@ mod tests {
 
     use super::*;
     use crate::networks::tests::registered;
+    use crate::networks::{NetworkChanges, NetworkKey};
     use crate::provided::refresh;
     use crate::provided::test_support::{ctx, in_db};
+    use crate::routes::{RouteChanges, RouteDraft, RouteKey, WorkloadRoute};
     use crate::service_instance::EndpointRow;
     use contract::testing::{FakeNetworks, iot};
 
@@ -420,6 +453,121 @@ mod tests {
             assert_eq!(written[0].from_addresses, vec!["10.0.20.0/24".to_owned()]);
             assert_eq!(written[0].to_addresses, vec!["10.0.0.5".to_owned()]);
             assert_eq!(written[0].rule.ports, vec![32400]);
+            reset();
+        });
+    }
+
+    fn plex_rule_behind(firewall: &Arc<FakeRules>) -> RuleDraft {
+        RULES.register("rule-tests", firewall.clone()).unwrap();
+        workload("plex/main", "10.0.0.5");
+        draft(
+            "iot-to-plex",
+            peer(PeerKind::Network, Some("iot")),
+            peer(PeerKind::Workload, Some("plex/main")),
+        )
+    }
+
+    fn pushed(firewall: &FakeRules) -> Vec<(Vec<String>, Vec<String>)> {
+        firewall
+            .written
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|w| (w.from_addresses.clone(), w.to_addresses.clone()))
+            .collect()
+    }
+
+    #[test]
+    #[serial_test::serial(network_providers)]
+    fn a_changed_subnet_repushes_its_rules_and_a_used_network_is_not_deleted() {
+        in_db(async || {
+            reset();
+            let firewall = Arc::new(FakeRules {
+                name: "firewall",
+                ..FakeRules::default()
+            });
+            let _ = registered(FakeNetworks {
+                name: "router",
+                held: Mutex::new(vec![iot()]),
+                ..FakeNetworks::default()
+            });
+            refresh::<NetworkItem>().await;
+            RuleItem::create(plex_rule_behind(&firewall), &ctx(false))
+                .await
+                .unwrap();
+            let changes = NetworkChanges {
+                subnet: Some("10.0.21.0/24".into()),
+                ..NetworkChanges::default()
+            };
+            NetworkItem::patch(NetworkKey { id: "iot".into() }, changes, &ctx(false))
+                .await
+                .unwrap();
+            let to = vec!["10.0.0.5".to_owned()];
+            assert_eq!(
+                pushed(&firewall),
+                vec![
+                    (vec!["10.0.20.0/24".to_owned()], to.clone()),
+                    (vec!["10.0.21.0/24".to_owned()], to),
+                ]
+            );
+            let error = NetworkItem::delete(NetworkKey { id: "iot".into() }, &ctx(false))
+                .await
+                .unwrap_err();
+            let refused = error.downcast_ref::<contract::OrcaError>().unwrap();
+            assert_eq!(refused.field.as_deref(), Some("id"));
+            assert!(error.to_string().contains("iot-to-plex"));
+            assert!(
+                NetworkItem::get(NetworkKey { id: "iot".into() }, &ctx(false))
+                    .await
+                    .is_ok()
+            );
+            reset();
+        });
+    }
+
+    #[test]
+    #[serial_test::serial(network_providers, route_realizers)]
+    fn a_moved_workload_lan_address_repushes_its_rules() {
+        in_db(async || {
+            reset();
+            let firewall = Arc::new(FakeRules {
+                name: "firewall",
+                ..FakeRules::default()
+            });
+            let _ = registered(FakeNetworks {
+                name: "router",
+                held: Mutex::new(vec![iot()]),
+                ..FakeNetworks::default()
+            });
+            refresh::<NetworkItem>().await;
+            RuleItem::create(plex_rule_behind(&firewall), &ctx(false))
+                .await
+                .unwrap();
+            let (id, _) = endpoint_db::find_key("plex/main").unwrap().unwrap();
+            WorkloadRoute::create(
+                RouteDraft {
+                    target: id.clone(),
+                    fields: RouteChanges {
+                        fqdn: Some("plex.home.example".into()),
+                        ..RouteChanges::default()
+                    },
+                },
+                &ctx(false),
+            )
+            .await
+            .unwrap();
+            let changes = RouteChanges {
+                lan: Some("10.0.0.9".into()),
+                ..RouteChanges::default()
+            };
+            WorkloadRoute::patch(RouteKey { id }, changes, &ctx(false))
+                .await
+                .unwrap();
+            let to: Vec<Vec<String>> = pushed(&firewall).into_iter().map(|(_, to)| to).collect();
+            assert_eq!(
+                to,
+                vec![vec!["10.0.0.5".to_owned()], vec!["10.0.0.9".to_owned()]]
+            );
             reset();
         });
     }
