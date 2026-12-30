@@ -210,9 +210,17 @@ impl WebResponse {
     }
 }
 
+#[derive::orca_seam(
+    domain = "web",
+    register = register_provider,
+    deregister = deregister_provider,
+    state(route: WebRoute = binding_route)
+)]
 pub trait WebProvider: Send + Sync {
+    #[orca_seam(name)]
     fn name(&self) -> &str;
 
+    #[orca_seam(field = route)]
     fn route(&self) -> &WebRoute;
 
     fn render(&self, req: WebRequest) -> BoxFuture<'_, Result<WebResponse>>;
@@ -325,61 +333,9 @@ pub fn resolve(path: &str) -> Option<Arc<dyn WebProvider>> {
 #[cfg(feature = "in-process")]
 pub use crate::backend_thunk::InvokeThunk;
 
-pub const RENDER_OP: &str = "render";
-
 #[cfg(feature = "in-process")]
-pub fn register_from_def(
-    name: String,
-    route: WebRoute,
-    invoke: InvokeThunk,
-) -> std::result::Result<(), WebRegistryError> {
-    register_provider(Arc::new(WebProxy {
-        name,
-        route,
-        invoke,
-    }))
-}
-
-#[cfg(feature = "in-process")]
-crate::seam::inventory::submit! {
-    crate::seam::SeamDomain::bound(
-        "web",
-        |binding: crate::seam::SeamBinding<'_>| {
-            let route = WebRoute::from_def_axes(&binding.def.endpoint, &binding.def.capabilities);
-            register_from_def(binding.def.name.clone(), route, binding.invoke)
-                .map_err(|e| anyhow::anyhow!("{e}"))
-        },
-        deregister_provider,
-    )
-}
-
-#[cfg(feature = "in-process")]
-struct WebProxy {
-    name: String,
-    route: WebRoute,
-    invoke: InvokeThunk,
-}
-
-#[cfg(feature = "in-process")]
-impl WebProvider for WebProxy {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn route(&self) -> &WebRoute {
-        &self.route
-    }
-
-    fn render(&self, req: WebRequest) -> BoxFuture<'_, Result<WebResponse>> {
-        crate::seam::call_backend(
-            &self.invoke,
-            "web",
-            &self.name,
-            RENDER_OP,
-            serde_json::to_value(&req),
-            crate::seam::WireHooks::NONE,
-        )
-    }
+fn binding_route(binding: &crate::seam::SeamBinding<'_>) -> WebRoute {
+    WebRoute::from_def_axes(&binding.def.endpoint, &binding.def.capabilities)
 }
 
 #[cfg(test)]
@@ -750,7 +706,7 @@ mod tests {
     async fn web_proxy_render_success_deserializes_response() {
         let serialized = guard();
         let invoke: InvokeThunk = Arc::new(|op: &str, args: utils::json::JsonRpcValue, _call| {
-            assert_eq!(op, RENDER_OP);
+            assert_eq!(op, WebProviderOp::RENDER);
             assert_eq!(args["path"], "/hello");
             Ok(serde_json::json!({
                 "status": 200,

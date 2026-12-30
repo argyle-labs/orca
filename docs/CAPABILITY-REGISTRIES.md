@@ -49,6 +49,7 @@ op-name constant per method, which `dispatch_op` matches on. Method marks:
 | Mark | Effect |
 |---|---|
 | `name` | the method returns the backend name |
+| `field = f` | the method returns proxy state `f` (by reference or clone) |
 | `proxy` | proxy a method that has a default body |
 | `op = "..."` | wire op name, when it differs from the method name |
 | `named` | send a single argument as an object keyed by its name |
@@ -61,7 +62,9 @@ op-name constant per method, which `dispatch_op` matches on. Method marks:
 An argument mark `#[orca_seam(rename = "key")]` overrides its wire key.
 On the seam itself, `before = path` and `reply = path` (always together) run
 `path(op, &mut args) -> Result<Context, String>` before sending and
-`path(&context, &mut reply)` before decoding.
+`path(&context, &mut reply)` before decoding. `state(f: Type = path, ...)` adds
+proxy fields built from the `SeamBinding` by `path(&binding)`, and
+`register_err = path` converts the register function's error.
 Async, `BoxFuture` and blocking methods are all supported. No arguments sends
 `{}`, one sends the value itself, and two or more send an object keyed by
 camelCase parameter name. A `()` or `Result<()>` return ignores the reply body.

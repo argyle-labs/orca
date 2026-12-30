@@ -1,6 +1,6 @@
 use proc_macro2::{Span, TokenStream as TokenStream2};
 use quote::{format_ident, quote};
-use syn::parse::Parser;
+use syn::parse::{Parse, ParseStream, Parser};
 use syn::punctuated::Punctuated;
 use syn::token::Comma;
 use syn::{
@@ -16,6 +16,25 @@ struct SeamAttr {
     software: bool,
     before: Option<Expr>,
     reply: Option<Expr>,
+    state: Vec<StateField>,
+    register_err: Option<Expr>,
+}
+
+struct StateField {
+    ident: Ident,
+    ty: Type,
+    init: Expr,
+}
+
+impl Parse for StateField {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let ident = input.parse()?;
+        input.parse::<syn::Token![:]>()?;
+        let ty = input.parse()?;
+        input.parse::<syn::Token![=]>()?;
+        let init = input.parse()?;
+        Ok(Self { ident, ty, init })
+    }
 }
 
 impl SeamAttr {
@@ -44,6 +63,7 @@ struct MethodMarks {
     guard: Option<Expr>,
     after: Option<Expr>,
     map_err: Option<Expr>,
+    field: Option<Ident>,
 }
 
 impl MethodMarks {
@@ -61,6 +81,7 @@ impl MethodMarks {
 
 enum MethodMode {
     Name,
+    Field(Ident),
     Proxied(MethodMarks),
     Inherited,
 }
@@ -132,27 +153,43 @@ fn expand_seam(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStrea
         deregister,
         scope,
         software,
+        state,
+        register_err,
         ..
     } = &attr;
-    let (software_param, software_arg, domain_entry) = if *software {
+    let state_idents: Vec<&Ident> = state.iter().map(|f| &f.ident).collect();
+    let state_tys = state.iter().map(|f| &f.ty);
+    let state_inits = state.iter().map(|f| &f.init);
+    let (software_param, software_arg, software_binding) = if *software {
         (
             quote!(software: &str,),
             quote!(software,),
-            quote!(crate::seam::SeamDomain::bound(
-                #domain,
-                |binding: crate::seam::SeamBinding<'_>| {
-                    register_from_def(binding.software, binding.def.name.clone(), binding.invoke)
-                },
-                #deregister,
-            )),
+            quote!(binding.software,),
         )
     } else {
-        (
-            quote!(),
-            quote!(),
-            quote!(crate::seam::SeamDomain::by_name(#domain, register_from_def, #deregister)),
-        )
+        (quote!(), quote!(), quote!())
     };
+    let domain_entry = if *software || !state.is_empty() {
+        quote!(crate::seam::SeamDomain::bound(
+            #domain,
+            |binding: crate::seam::SeamBinding<'_>| {
+                register_from_def(
+                    #software_binding
+                    binding.def.name.clone(),
+                    #(#state_inits(&binding),)*
+                    binding.invoke,
+                )
+            },
+            #deregister,
+        ))
+    } else {
+        quote!(crate::seam::SeamDomain::by_name(#domain, register_from_def, #deregister))
+    };
+    let state_params = state.iter().map(|f| {
+        let (ident, ty) = (&f.ident, &f.ty);
+        quote!(#ident: #ty,)
+    });
+    let registered_err = register_err.as_ref().map(|e| quote!(.map_err(#e)));
     let scoped = scope
         .as_ref()
         .map(|s| quote!(.scoped(crate::seam::NameScope::#s)));
@@ -169,6 +206,7 @@ fn expand_seam(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStrea
         #[cfg(feature = "in-process")]
         struct #proxy {
             name: String,
+            #(#state_idents: #state_tys,)*
             invoke: crate::seam::InvokeThunk,
         }
 
@@ -182,12 +220,13 @@ fn expand_seam(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStrea
         pub fn register_from_def(
             #software_param
             name: String,
+            #(#state_params)*
             invoke: crate::seam::InvokeThunk,
         ) -> crate::seam::Result<()> {
             crate::seam::RegisterOutcome::into_result(#register(
                 #software_arg
-                crate::seam::Arc::new(#proxy { name, invoke }),
-            ))
+                crate::seam::Arc::new(#proxy { name, #(#state_idents,)* invoke }),
+            )#registered_err)
         }
 
         #[cfg(feature = "in-process")]
@@ -200,7 +239,8 @@ fn expand_seam(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStrea
 fn parse_seam_attr(attr: TokenStream2) -> syn::Result<SeamAttr> {
     let metas = Punctuated::<Meta, Comma>::parse_terminated.parse2(attr)?;
     let (mut domain, mut register, mut deregister, mut scope) = (None, None, None, None);
-    let (mut before, mut reply) = (None, None);
+    let (mut before, mut reply, mut register_err) = (None, None, None);
+    let mut state = Vec::new();
     let mut software = false;
     for meta in metas {
         match meta {
@@ -211,10 +251,18 @@ fn parse_seam_attr(attr: TokenStream2) -> syn::Result<SeamAttr> {
             Meta::NameValue(nv) if nv.path.is_ident("scope") => scope = Some(nv.value),
             Meta::NameValue(nv) if nv.path.is_ident("before") => before = Some(nv.value),
             Meta::NameValue(nv) if nv.path.is_ident("reply") => reply = Some(nv.value),
+            Meta::NameValue(nv) if nv.path.is_ident("register_err") => {
+                register_err = Some(nv.value);
+            }
+            Meta::List(list) if list.path.is_ident("state") => {
+                state.extend(
+                    list.parse_args_with(Punctuated::<StateField, Comma>::parse_terminated)?,
+                );
+            }
             other @ (Meta::Path(_) | Meta::List(_) | Meta::NameValue(_)) => {
                 return Err(syn::Error::new_spanned(
                     other,
-                    "#[orca_seam] takes domain, register, deregister, scope, software, before and reply",
+                    "#[orca_seam] takes domain, register, deregister, scope, software, before, reply, state and register_err",
                 ));
             }
         }
@@ -235,6 +283,8 @@ fn parse_seam_attr(attr: TokenStream2) -> syn::Result<SeamAttr> {
         software,
         before,
         reply,
+        state,
+        register_err,
     })
 }
 
@@ -293,18 +343,39 @@ fn take_mode(f: &mut TraitItemFn) -> syn::Result<MethodMode> {
             Meta::NameValue(nv) if nv.path.is_ident("map_err") => {
                 set_once(&mut marks.map_err, nv.value.clone(), &meta)?;
             }
+            Meta::NameValue(nv) if nv.path.is_ident("field") => {
+                let Expr::Path(path) = &nv.value else {
+                    return Err(syn::Error::new_spanned(
+                        &nv.value,
+                        "field takes a state name",
+                    ));
+                };
+                let Some(ident) = path.path.get_ident() else {
+                    return Err(syn::Error::new_spanned(
+                        &nv.value,
+                        "field takes a state name",
+                    ));
+                };
+                set_once(&mut marks.field, ident.clone(), &meta)?;
+            }
             Meta::Path(_) | Meta::List(_) | Meta::NameValue(_) => {
                 return Err(syn::Error::new_spanned(
                     &meta,
-                    "a seam method takes name, proxy, op, named, or_default, or_else, guard, after or map_err",
+                    "a seam method takes name, field, proxy, op, named, or_default, or_else, guard, after or map_err",
                 ));
             }
         }
     }
-    if marks.name && marks.proxies() {
+    if (marks.name || marks.field.is_some()) && marks.proxies() {
         return Err(syn::Error::new_spanned(
             &f.sig,
-            "#[orca_seam(name)] cannot be combined with a proxy mark",
+            "#[orca_seam(name)] and #[orca_seam(field)] cannot be combined with a proxy mark",
+        ));
+    }
+    if marks.name && marks.field.is_some() {
+        return Err(syn::Error::new_spanned(
+            &f.sig,
+            "a seam method takes name or field, not both",
         ));
     }
     if marks.guard.is_some() && marks.map_err.is_some() {
@@ -318,6 +389,9 @@ fn take_mode(f: &mut TraitItemFn) -> syn::Result<MethodMode> {
             &f.sig,
             "a seam method takes or_default or or_else, not both",
         ));
+    }
+    if let Some(field) = marks.field.take() {
+        return Ok(MethodMode::Field(field));
     }
     Ok(if marks.name {
         MethodMode::Name
@@ -504,12 +578,29 @@ fn proxy_method(
                 op_const: quote!(),
             }));
         }
+        MethodMode::Field(field) => {
+            let body = if matches!(&sig.output, ReturnType::Type(_, ty) if matches!(**ty, Type::Reference(_)))
+            {
+                quote!(&self.#field)
+            } else {
+                quote!(self.#field.clone())
+            };
+            return Ok(Some(ProxiedMethod {
+                tokens: quote!(#sig { #body }),
+                op_const: quote!(),
+            }));
+        }
         MethodMode::Proxied(marks) => marks,
     };
-    if !sig.generics.params.is_empty() {
+    if sig
+        .generics
+        .params
+        .iter()
+        .any(|p| !matches!(p, syn::GenericParam::Lifetime(_)))
+    {
         return Err(syn::Error::new_spanned(
             &sig.generics,
-            "a proxied seam method cannot be generic",
+            "a proxied seam method takes lifetime parameters only",
         ));
     }
     let op_name = format_ident!("{}", sig.ident.to_string().to_uppercase());
