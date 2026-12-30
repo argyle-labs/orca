@@ -104,6 +104,7 @@ pub enum RouteSortKey {
 
 #[derive::orca_struct(
     args,
+    no_default,
     description = "Address a route by the id of the workload it publishes."
 )]
 pub struct RouteKey {
@@ -113,6 +114,7 @@ pub struct RouteKey {
 
 #[derive::orca_struct(
     args,
+    no_default,
     description = "A new route: the workload it publishes, its names and its LAN address."
 )]
 pub struct RouteDraft {

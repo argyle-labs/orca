@@ -83,7 +83,7 @@ pub enum SecretSortKey {
     UpdatedAt,
 }
 
-#[derive::orca_struct(args, description = "Address a secret by id.")]
+#[derive::orca_struct(args, no_default, description = "Address a secret by id.")]
 pub struct SecretKey {
     #[arg(long)]
     pub id: Id,

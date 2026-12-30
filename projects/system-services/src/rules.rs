@@ -61,7 +61,7 @@ pub enum RuleSortKey {
     Kind,
 }
 
-#[derive::orca_struct(args, description = "Address a rule by its id.")]
+#[derive::orca_struct(args, no_default, description = "Address a rule by its id.")]
 pub struct RuleKey {
     #[arg(long)]
     pub id: Id,

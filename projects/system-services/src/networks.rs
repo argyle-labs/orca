@@ -53,7 +53,7 @@ pub enum NetworkSortKey {
     Vlan,
 }
 
-#[derive::orca_struct(args, description = "Address a network by its id.")]
+#[derive::orca_struct(args, no_default, description = "Address a network by its id.")]
 pub struct NetworkKey {
     #[arg(long)]
     pub id: Id,
