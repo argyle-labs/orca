@@ -3,7 +3,6 @@ pub use std::marker::PhantomData;
 pub use std::sync::Arc;
 
 pub use ::anyhow::Result;
-use ::anyhow::anyhow;
 use plugin_abi::BackendDef;
 
 pub use crate::backend_thunk::{
@@ -123,7 +122,8 @@ impl SeamDomain {
                 resolved_ids,
             }),
         };
-        registered.map_err(|e| anyhow!("register {} backend '{}': {e}", self.label, def.name))
+        registered
+            .map_err(|e| ::anyhow::anyhow!("register {} backend '{}': {e}", self.label, def.name))
     }
 
     #[must_use]
