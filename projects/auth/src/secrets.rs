@@ -1295,33 +1295,7 @@ mod tests {
                 (created.name.as_str(), created.source.as_str()),
                 ("app.token", INLINE)
             );
-            assert!(utils::id::is_uuidv7(&created.id));
-            let got = OrcaSecret::get(
-                SecretKey {
-                    id: created.id.clone(),
-                },
-                &ctx,
-            )
-            .await
-            .unwrap();
-            assert_eq!(got.name, "app.token");
-            let by_name = OrcaSecret::list(
-                Query::<OrcaSecret> {
-                    cursor: None,
-                    limit: None,
-                    q: None,
-                    filter: SecretFilter {
-                        name: Some("app.token".to_owned()),
-                        ..SecretFilter::default()
-                    },
-                    sort: None,
-                },
-                &ctx,
-            )
-            .await
-            .unwrap();
-            assert_eq!(by_name.items.len(), 1);
-            assert_eq!(by_name.items[0].id, created.id);
+
             let listed = serde_json::to_string(
                 &OrcaSecret::list(
                     Query::<OrcaSecret> {
@@ -1371,6 +1345,46 @@ mod tests {
                 .await
                 .is_err()
             );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_created_secret_has_a_uuid_found_by_id_and_by_name() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        db::with_db_path(dir.path().join("orca.db"), async {
+            let ctx = admin("super-admin");
+            let created = applied(OrcaSecret::create(draft("app.token", "v1", None), &ctx).await);
+            assert!(utils::id::is_uuidv7(&created.id));
+            let got = OrcaSecret::get(
+                SecretKey {
+                    id: created.id.clone(),
+                },
+                &ctx,
+            )
+            .await
+            .unwrap();
+            assert_eq!(got.name, "app.token");
+            let by_name = OrcaSecret::list(
+                Query::<OrcaSecret> {
+                    cursor: None,
+                    limit: None,
+                    q: None,
+                    filter: SecretFilter {
+                        name: Some("app.token".to_owned()),
+                        ..SecretFilter::default()
+                    },
+                    sort: None,
+                },
+                &ctx,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                by_name.items.iter().map(|s| &s.id).collect::<Vec<_>>(),
+                vec![&created.id]
+            );
+            assert_eq!(id_named("app.token").unwrap(), created.id);
         })
         .await;
     }

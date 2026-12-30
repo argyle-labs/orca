@@ -239,10 +239,10 @@ impl Provided for RuleItem {
 pub(crate) fn referencing(kind: PeerKind, id: &str, name: &str) -> Result<Vec<RuleItem>> {
     let targets = |peer: &TrafficRulePeer| {
         peer.kind == kind
-            && match peer.id.as_deref() {
-                Some(pinned) => pinned == id,
-                None => peer.name.as_deref().is_some_and(|n| n == id || n == name),
-            }
+            && peer.id.as_deref().map_or_else(
+                || peer.name.as_deref().is_some_and(|n| n == id || n == name),
+                |pinned| pinned == id,
+            )
     };
     Ok(provided::items::<RuleItem>()?
         .into_iter()
@@ -370,9 +370,10 @@ fn addresses(field: &str, peer: &TrafficRulePeer) -> Result<Vec<String>> {
         PeerKind::Workload => workload_address(key)?,
         PeerKind::Network => provided::items::<NetworkItem>()?
             .into_iter()
-            .find(|n| match &peer.id {
-                Some(id) => n.id == *id,
-                None => n.network.name == name,
+            .find(|n| {
+                peer.id
+                    .as_ref()
+                    .map_or_else(|| n.network.name == name, |id| n.id == *id)
             })
             .and_then(|n| n.network.subnet),
         PeerKind::Internet => return Ok(Vec::new()),

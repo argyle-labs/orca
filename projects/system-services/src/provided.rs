@@ -565,26 +565,7 @@ async fn write<P: Provided>(
         });
     }
     let id = id_for::<P>(name)?;
-    let mut accepted = Vec::new();
-    for seam in &seams {
-        let result = match &write {
-            Some(write) if after != name => match seam.upsert(write).await {
-                Ok(()) => seam.remove(name).await,
-                refused @ Err(_) => refused,
-            },
-            Some(write) => seam.upsert(write).await,
-            None => seam.remove(name).await,
-        };
-        match result {
-            Ok(()) => accepted.push(seam.provider().to_owned()),
-            Err(error) => tracing::warn!(
-                resource = P::NAME,
-                provider = seam.provider(),
-                %error,
-                "a provider refused a change"
-            ),
-        }
-    }
+    let accepted = applied_by::<P>(&seams, write.as_ref(), name, &after).await;
     let refusals = seams.len() - accepted.len();
     let refused = (refusals > 0).then(|| refused_finding::<P>(method, refusals, seams.len()));
     let attempted = next
@@ -620,6 +601,35 @@ async fn write<P: Provided>(
             health_of(findings.into_iter().chain(refused).collect()),
         ),
     })
+}
+
+async fn applied_by<P: Provided>(
+    seams: &[SharedSeam<P::Spec, P::Write>],
+    write: Option<&P::Write>,
+    name: &str,
+    after: &str,
+) -> Vec<String> {
+    let mut accepted = Vec::new();
+    for seam in seams {
+        let result = match write {
+            Some(write) if after != name => match seam.upsert(write).await {
+                Ok(()) => seam.remove(name).await,
+                refused @ Err(_) => refused,
+            },
+            Some(write) => seam.upsert(write).await,
+            None => seam.remove(name).await,
+        };
+        match result {
+            Ok(()) => accepted.push(seam.provider().to_owned()),
+            Err(error) => tracing::warn!(
+                resource = P::NAME,
+                provider = seam.provider(),
+                %error,
+                "a provider refused a change"
+            ),
+        }
+    }
+    accepted
 }
 
 fn targets<P: Provided>(
