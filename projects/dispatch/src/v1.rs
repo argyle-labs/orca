@@ -27,12 +27,12 @@ struct V1Request {
     query: Query<Vec<(String, String)>>,
 }
 
-const fn filter(method: Method) -> axum::routing::MethodFilter {
-    match method {
-        Method::List | Method::Get => axum::routing::MethodFilter::GET,
-        Method::Create => axum::routing::MethodFilter::POST,
-        Method::Patch | Method::BulkPatch => axum::routing::MethodFilter::PATCH,
-        Method::Delete => axum::routing::MethodFilter::DELETE,
+fn filter(method: Method) -> axum::routing::MethodFilter {
+    match method.http() {
+        "post" => axum::routing::MethodFilter::POST,
+        "patch" => axum::routing::MethodFilter::PATCH,
+        "delete" => axum::routing::MethodFilter::DELETE,
+        _ => axum::routing::MethodFilter::GET,
     }
 }
 

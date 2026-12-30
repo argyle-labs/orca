@@ -15,7 +15,7 @@ use utils::id::Id;
 use utils::route::RouteKind;
 
 use crate::networks::{NetworkItem, is_name};
-use crate::provided::{self, Provided, ProvidedCache, invalid_field, json};
+use crate::provided::{self, Provided, ProvidedCache, json};
 use crate::service_instance::endpoint_db;
 
 static CACHE: ProvidedCache<TrafficRule> = ProvidedCache::empty();
@@ -206,13 +206,13 @@ impl Provided for RuleItem {
 
     fn validate(spec: &TrafficRule) -> Result<()> {
         if !is_name(&spec.name) {
-            return Err(invalid_field(
+            return Err(contract::OrcaError::invalid_field(
                 "name",
                 format!("`{}` is not a rule name", spec.name),
             ));
         }
         if spec.kind == TrafficRuleKind::Unknown {
-            return Err(invalid_field(
+            return Err(contract::OrcaError::invalid_field(
                 "kind",
                 "give a kind: allow, deny, nat-in or nat-out",
             ));
@@ -220,7 +220,10 @@ impl Provided for RuleItem {
         validate_peer("from", &spec.from)?;
         validate_peer("to", &spec.to)?;
         if spec.ports.contains(&0) {
-            return Err(invalid_field("ports", "ports run from 1 to 65535"));
+            return Err(contract::OrcaError::invalid_field(
+                "ports",
+                "ports run from 1 to 65535",
+            ));
         }
         Ok(())
     }
@@ -352,14 +355,20 @@ fn renamed_peer(peer: TrafficRulePeer) -> TrafficRulePeer {
 
 fn validate_peer(field: &str, peer: &TrafficRulePeer) -> Result<()> {
     match (peer.kind, peer.name.as_deref()) {
-        (PeerKind::Unknown, _) => Err(invalid_field(
+        (PeerKind::Unknown, _) => Err(contract::OrcaError::invalid_field(
             field,
             "give a peer kind: workload, network or internet",
         )),
-        (PeerKind::Internet, Some(_)) => Err(invalid_field(field, "the internet takes no name")),
+        (PeerKind::Internet, Some(_)) => Err(contract::OrcaError::invalid_field(
+            field,
+            "the internet takes no name",
+        )),
         (PeerKind::Internet, None) => Ok(()),
         (_, Some(name)) if !name.trim().is_empty() => Ok(()),
-        (_, _) => Err(invalid_field(field, "name the workload or network")),
+        (_, _) => Err(contract::OrcaError::invalid_field(
+            field,
+            "name the workload or network",
+        )),
     }
 }
 
@@ -379,9 +388,12 @@ fn addresses(field: &str, peer: &TrafficRulePeer) -> Result<Vec<String>> {
         PeerKind::Internet => return Ok(Vec::new()),
         PeerKind::Unknown => None,
     };
-    resolved
-        .map(|address| vec![address])
-        .ok_or_else(|| invalid_field(field, format!("orca cannot resolve `{name}` to an address")))
+    resolved.map(|address| vec![address]).ok_or_else(|| {
+        contract::OrcaError::invalid_field(
+            field,
+            format!("orca cannot resolve `{name}` to an address"),
+        )
+    })
 }
 
 fn workload_address(name: &str) -> Result<Option<String>> {

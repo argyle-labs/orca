@@ -869,13 +869,6 @@ pub(crate) fn set(current: Option<String>, change: Option<String>) -> Option<Str
     }
 }
 
-pub(crate) fn invalid_field(field: &str, problem: impl Into<String>) -> anyhow::Error {
-    contract::OrcaError::invalid(problem)
-        .with_code("args.invalid")
-        .with_field(field)
-        .into()
-}
-
 pub(crate) fn json<T: serde::Serialize>(value: &T) -> JsonRpcValue {
     serde_json::to_value(value).unwrap_or_default()
 }

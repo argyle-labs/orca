@@ -150,6 +150,13 @@ impl OrcaError {
         self
     }
 
+    pub fn invalid_field(field: impl Into<String>, problem: impl Into<String>) -> anyhow::Error {
+        Self::invalid(problem)
+            .with_code("args.invalid")
+            .with_field(field)
+            .into()
+    }
+
     pub fn not_found(msg: impl Into<String>) -> Self {
         Self::new(ErrorKind::NotFound, msg)
     }

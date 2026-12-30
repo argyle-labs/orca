@@ -14,7 +14,7 @@ use utils::id::Id;
 use utils::json::JsonRpcValue;
 use utils::route::{Route, RouteKind, Routes};
 
-use crate::provided::{health_of, invalid_field, json, paged, set};
+use crate::provided::{health_of, json, paged, set};
 use crate::rules;
 use crate::service_instance::endpoint_db;
 
@@ -500,14 +500,17 @@ impl WorkloadRoute {
                 .filter(|v| !is_dns_name(v))
                 .map(|v| (field, v))
         }) {
-            return Err(invalid_field(field, format!("`{value}` is not a DNS name")));
+            return Err(contract::OrcaError::invalid_field(
+                field,
+                format!("`{value}` is not a DNS name"),
+            ));
         }
         if let Some(lan) = self
             .lan
             .as_deref()
             .filter(|h| !is_dns_name(h) && h.parse::<std::net::IpAddr>().is_err())
         {
-            return Err(invalid_field(
+            return Err(contract::OrcaError::invalid_field(
                 "lan",
                 format!("`{lan}` is not a host name or IP"),
             ));
@@ -517,7 +520,10 @@ impl WorkloadRoute {
             .as_ref()
             .is_some_and(|p| p.port == 0 || p.scheme.trim().is_empty())
         {
-            return Err(invalid_field("proxy", "give a scheme and a non-zero port"));
+            return Err(contract::OrcaError::invalid_field(
+                "proxy",
+                "give a scheme and a non-zero port",
+            ));
         }
         Ok(())
     }

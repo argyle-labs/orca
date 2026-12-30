@@ -190,7 +190,7 @@ fn validate(changes: &SettingsChanges) -> Result<()> {
         .as_deref()
         .filter(|tz| !is_iana_timezone(tz))
     {
-        return Err(invalid_field(
+        return Err(contract::OrcaError::invalid_field(
             "timezone",
             format!("`{timezone}` is not an IANA timezone"),
         ));
@@ -203,30 +203,26 @@ fn validate(changes: &SettingsChanges) -> Result<()> {
             secrets::allowed_refs::validate_backend_name(source)
                 .and_then(|()| secrets::allowed_refs::validate(entries))
                 .map_err(|problem| {
-                    invalid_field(format!("allowedRefs.{source}"), problem.to_string())
+                    contract::OrcaError::invalid_field(
+                        format!("allowedRefs.{source}"),
+                        problem.to_string(),
+                    )
                 })
         })?;
     let Some(sources) = &changes.release_sources else {
         return Ok(());
     };
     if sources.is_empty() {
-        return Err(invalid_field(
+        return Err(contract::OrcaError::invalid_field(
             "releaseSources",
             "give at least one release source",
         ));
     }
     sources.iter().enumerate().try_for_each(|(index, source)| {
-        source
-            .validate()
-            .map_err(|problem| invalid_field(format!("releaseSources[{index}]"), problem))
+        source.validate().map_err(|problem| {
+            contract::OrcaError::invalid_field(format!("releaseSources[{index}]"), problem)
+        })
     })
-}
-
-fn invalid_field(field: impl Into<String>, problem: impl Into<String>) -> anyhow::Error {
-    contract::OrcaError::invalid(problem)
-        .with_code("args.invalid")
-        .with_field(field)
-        .into()
 }
 
 fn authorize_local_super_admin(ctx: &ToolCtx, what: &str) -> Result<()> {
@@ -250,7 +246,7 @@ fn sees_secret_settings(ctx: &ToolCtx) -> bool {
 
 fn config_repo(args: ConfigRepoUpsertArgs) -> Result<ConfigRepo> {
     ConfigRepo::try_from(args).map_err(|problems| {
-        invalid_field(
+        contract::OrcaError::invalid_field(
             "configRepo",
             format!("invalid config repo: {}", problems.join("; ")),
         )

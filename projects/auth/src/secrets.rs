@@ -409,7 +409,7 @@ pub(crate) async fn register(registration: SecretRegistration<'_>) -> anyhow::Re
         ""
     } else {
         let path = path.filter(|p| !p.is_empty()).ok_or_else(|| {
-            invalid_field(
+            contract::OrcaError::invalid_field(
                 "path",
                 format!(
                     "`path` is required for source `{source}`, e.g. `op://orca/<item>/<field>`"
@@ -430,13 +430,6 @@ pub(crate) async fn register(registration: SecretRegistration<'_>) -> anyhow::Re
     })
 }
 
-fn invalid_field(field: &str, problem: impl Into<String>) -> anyhow::Error {
-    contract::OrcaError::invalid(problem)
-        .with_code("args.invalid")
-        .with_field(field)
-        .into()
-}
-
 fn not_found(key: &str) -> anyhow::Error {
     contract::OrcaError::not_found(format!("no secret '{key}'")).into()
 }
@@ -444,11 +437,11 @@ fn not_found(key: &str) -> anyhow::Error {
 fn holder_of(grant: &SecretAccessGrant) -> anyhow::Result<&str> {
     match (&grant.principal, grant.access) {
         (GrantPrincipal::Workload { name }, GrantAccess::Read) => Ok(name.as_str()),
-        (GrantPrincipal::User { .. }, _) => Err(invalid_field(
+        (GrantPrincipal::User { .. }, _) => Err(contract::OrcaError::invalid_field(
             "grants",
             "a grant to a user has no backing yet; grant a workload",
         )),
-        _ => Err(invalid_field(
+        _ => Err(contract::OrcaError::invalid_field(
             "grants",
             "a grant needs a known principal and `read` access",
         )),
@@ -649,7 +642,7 @@ async fn apply(
         .unwrap_or_else(inline_source);
     let becomes_inline = source == INLINE && current.as_ref().is_none_or(|c| c.source != INLINE);
     if becomes_inline && changes.value.is_none() {
-        return Err(invalid_field(
+        return Err(contract::OrcaError::invalid_field(
             "value",
             "`value` is required for an `inline` secret",
         ));
@@ -707,7 +700,7 @@ impl Resource for OrcaSecret {
 
     fn check_bulk_changes(changes: &SecretChanges) -> anyhow::Result<()> {
         if changes.value.is_some() {
-            return Err(invalid_field(
+            return Err(contract::OrcaError::invalid_field(
                 "value",
                 "a value is set by a PATCH of one secret, never a bulk patch",
             ));
@@ -740,7 +733,7 @@ impl Resource for OrcaSecret {
     fn create(draft: SecretDraft, ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
         Box::pin(async move {
             secrets::ensure_valid_name(&draft.name)
-                .map_err(|e| invalid_field("name", e.to_string()))?;
+                .map_err(|e| contract::OrcaError::invalid_field("name", e.to_string()))?;
             if load_named(&draft.name).is_ok() {
                 return Err(contract::OrcaError::conflict(format!(
                     "a secret named '{}' already exists; patch it instead",

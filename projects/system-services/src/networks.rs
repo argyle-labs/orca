@@ -10,7 +10,7 @@ use contract::resource::{Query, Resource};
 use utils::BoxFuture;
 use utils::id::Id;
 
-use crate::provided::{self, Provided, ProvidedCache, invalid_field, json, set};
+use crate::provided::{self, Provided, ProvidedCache, json, set};
 use crate::rules;
 
 static CACHE: ProvidedCache<NetworkSegment> = ProvidedCache::empty();
@@ -175,7 +175,7 @@ impl Resource for NetworkItem {
             let using = rules::referencing(PeerKind::Network, &key.id, &name)?;
             if !using.is_empty() {
                 let names: Vec<&str> = using.iter().map(|r| r.rule.name.as_str()).collect();
-                return Err(invalid_field(
+                return Err(contract::OrcaError::invalid_field(
                     "id",
                     format!(
                         "network `{name}` is used by rule(s) {}; delete or change them first",
@@ -226,16 +226,19 @@ impl Provided for NetworkItem {
 
     fn validate(spec: &NetworkSegment) -> Result<()> {
         if !is_name(&spec.name) {
-            return Err(invalid_field(
+            return Err(contract::OrcaError::invalid_field(
                 "name",
                 format!("`{}` is not a network name", spec.name),
             ));
         }
         if spec.vlan.is_some_and(|tag| !(1..=4094).contains(&tag)) {
-            return Err(invalid_field("vlan", "give a VLAN tag from 1 to 4094"));
+            return Err(contract::OrcaError::invalid_field(
+                "vlan",
+                "give a VLAN tag from 1 to 4094",
+            ));
         }
         if let Some(subnet) = spec.subnet.as_deref().filter(|s| !is_cidr(s)) {
-            return Err(invalid_field(
+            return Err(contract::OrcaError::invalid_field(
                 "subnet",
                 format!("`{subnet}` is not a subnet in CIDR form"),
             ));
@@ -245,7 +248,10 @@ impl Provided for NetworkItem {
             .as_ref()
             .is_some_and(|w| !(1..=32).contains(&w.ssid.trim().len()))
         {
-            return Err(invalid_field("wifi", "give an SSID of 1 to 32 bytes"));
+            return Err(contract::OrcaError::invalid_field(
+                "wifi",
+                "give an SSID of 1 to 32 bytes",
+            ));
         }
         Ok(())
     }
