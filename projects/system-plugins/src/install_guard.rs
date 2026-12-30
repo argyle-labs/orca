@@ -1,7 +1,8 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
+use utils::sync::LockExt;
 
 use plugin_toolkit::prelude::ToolCtx;
 
@@ -157,10 +158,7 @@ impl ReinstallLedger {
 
 pub fn reinstall_ledger() -> MutexGuard<'static, ReinstallLedger> {
     static LEDGER: std::sync::OnceLock<Mutex<ReinstallLedger>> = std::sync::OnceLock::new();
-    LEDGER
-        .get_or_init(Mutex::default)
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+    LEDGER.get_or_init(Mutex::default).locked()
 }
 
 #[derive(Debug, Default)]
@@ -186,10 +184,7 @@ impl TrustLedger {
 
 pub fn trust_ledger() -> MutexGuard<'static, TrustLedger> {
     static LEDGER: std::sync::OnceLock<Mutex<TrustLedger>> = std::sync::OnceLock::new();
-    LEDGER
-        .get_or_init(Mutex::default)
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+    LEDGER.get_or_init(Mutex::default).locked()
 }
 
 #[must_use]

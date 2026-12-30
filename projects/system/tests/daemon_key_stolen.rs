@@ -17,6 +17,7 @@ async fn daemon_tasks_refuse_to_start_without_the_key() {
             name: "stolen-key-test",
             initial_delay: std::time::Duration::ZERO,
             interval: std::time::Duration::from_hours(1),
+            record: system::periodic::Record::Every,
         },
         system::periodic::boxed(move || {
             let flag = std::sync::Arc::clone(&flag);

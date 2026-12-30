@@ -1,7 +1,6 @@
 use std::path::{Path, PathBuf};
 
 use derive_tool::orca_tool;
-use serde::Serialize;
 
 use crate::storage_quota::now_unix;
 
@@ -79,7 +78,11 @@ impl LeaseStore {
         lock.lock()?;
         let mut leases = self.load()?;
         let result = change(&mut leases)?;
-        write_json_durably(&self.file(LEASES_FILE)?, &leases)?;
+        utils::atomic::write_mode(
+            &self.file(LEASES_FILE)?,
+            &serde_json::to_vec(&leases)?,
+            0o644,
+        )?;
         Ok(result)
     }
 
@@ -224,18 +227,6 @@ impl std::fmt::Display for LoadError {
 }
 
 impl std::error::Error for LoadError {}
-
-fn write_json_durably(path: &Path, value: &impl Serialize) -> anyhow::Result<()> {
-    let tmp = path.with_extension("json.tmp");
-    let mut file = std::fs::File::create(&tmp)?;
-    std::io::Write::write_all(&mut file, &serde_json::to_vec(value)?)?;
-    file.sync_all()?;
-    std::fs::rename(&tmp, path)?;
-    if let Some(dir) = path.parent() {
-        std::fs::File::open(dir)?.sync_all()?;
-    }
-    Ok(())
-}
 
 pub(crate) enum LeaseSnapshot {
     Known {

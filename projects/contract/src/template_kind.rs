@@ -1,6 +1,7 @@
 use anyhow::Result;
-use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
 use utils::json::JsonRpcValue;
+use utils::sync::RwLockExt;
 
 use crate::BoxFuture;
 use utils::op_wire::{decode_args, encode_reply, op_error, op_failed};
@@ -135,7 +136,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn TemplateKindProvider>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
 pub fn register_provider(provider: Arc<dyn TemplateKindProvider>) {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let name = provider.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|p| p.name() == name) {
         *slot = provider;
@@ -145,14 +146,11 @@ pub fn register_provider(provider: Arc<dyn TemplateKindProvider>) {
 }
 
 pub fn providers() -> Vec<Arc<dyn TemplateKindProvider>> {
-    GLOBAL
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+    GLOBAL.read_now().clone()
 }
 
 pub fn deregister_provider(name: &str) -> bool {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let before = g.len();
     g.retain(|p| p.name() != name);
     before != g.len()
@@ -265,15 +263,17 @@ impl TemplateKindProxy {
             let args =
                 args.map_err(|e| anyhow::anyhow!("template_kind '{name}' {op} encode args: {e}"))?;
             let call = crate::invocation_scope::capture("template_kind", &name);
-            let out = tokio::task::spawn_blocking(move || invoke(op, args, call))
-                .await
-                .map_err(|e| anyhow::anyhow!("template_kind '{name}' {op} task panicked: {e}"))?
-                .map_err(|e| {
-                    anyhow::anyhow!(
-                        "template_kind '{name}' {op} failed: {}",
-                        crate::render_invoke_error(&e)
-                    )
-                })?;
+            let out = utils::task::blocking(
+                || format!("template_kind '{name}' {op}"),
+                move || invoke(op, args, call),
+            )
+            .await?
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "template_kind '{name}' {op} failed: {}",
+                    crate::render_invoke_error(&e)
+                )
+            })?;
             serde_json::from_value(out).map_err(|e| {
                 anyhow::anyhow!("template_kind '{name}' {op} returned invalid JSON: {e}")
             })

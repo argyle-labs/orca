@@ -5,6 +5,7 @@ use std::fmt;
 use std::io::{self, Write};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
+use utils::sync::LockExt;
 
 pub struct Redacted<T: Zeroize>(T);
 
@@ -65,9 +66,7 @@ static ONCE_STATE: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::ne
 
 pub fn should_warn_throttled(key: &str, interval: Duration) -> bool {
     let now = Instant::now();
-    let mut map = THROTTLE_STATE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut map = THROTTLE_STATE.locked();
     map.retain(|_, e| now.duration_since(e.last) < e.interval);
     match map.get(key) {
         Some(e) if now.duration_since(e.last) < interval => false,
@@ -85,16 +84,11 @@ pub fn should_warn_throttled(key: &str, interval: Duration) -> bool {
 }
 
 pub fn throttle_key_count() -> usize {
-    THROTTLE_STATE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .len()
+    THROTTLE_STATE.locked().len()
 }
 
 pub fn should_warn_once(key: &str) -> bool {
-    let mut set = ONCE_STATE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut set = ONCE_STATE.locked();
     set.insert(key.to_owned())
 }
 
@@ -270,17 +264,11 @@ struct SharedFile(Arc<Mutex<RotatingFile>>);
 
 impl Write for SharedFile {
     fn write(&mut self, b: &[u8]) -> io::Result<usize> {
-        let mut f = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut f = self.0.locked();
         f.write(b)
     }
     fn flush(&mut self) -> io::Result<()> {
-        let mut f = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut f = self.0.locked();
         f.flush()
     }
 }

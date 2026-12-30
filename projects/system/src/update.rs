@@ -523,14 +523,7 @@ pub fn install_binary(
     let backup = current.with_extension("prev");
 
     let staged = (|| -> Result<Vec<u8>> {
-        std::fs::write(&tmp, bytes).context("failed to write temp binary")?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = std::fs::metadata(&tmp)?.permissions();
-            perms.set_mode(0o755);
-            std::fs::set_permissions(&tmp, perms)?;
-        }
+        utils::atomic::write_mode(&tmp, bytes, 0o755).context("failed to write temp binary")?;
         sign(&tmp, &attempts)
             .context("signing staged binary failed; installed binary unchanged")?;
         std::fs::read(&tmp).context("failed to read back staged binary")

@@ -19,6 +19,7 @@ use system::remediation::{self, RemediationPolicy};
 use system::{host_identity, periodic};
 use tokio::task::JoinHandle;
 use tracing::{debug, error, info, warn};
+use utils::sync::LockExt;
 
 const NOTIFY_SOURCE: &str = "remediation:storage.converge";
 
@@ -434,13 +435,8 @@ fn load_ledger_at(path: &Path) -> Ledger {
 }
 
 fn save_ledger_at(path: &Path, ledger: &Ledger) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
     let bytes = serde_json::to_vec(ledger).unwrap_or_else(|_| b"{}".to_vec());
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)
+    utils::atomic::write_mode(path, &bytes, 0o644).map_err(std::io::Error::other)
 }
 
 fn load_ledger(state_dir: Option<&Path>) -> Ledger {
@@ -678,9 +674,7 @@ async fn sync_secret_files(
 ) {
     let files: Vec<_> = secret_files.values().collect();
     let Some(writes) = ({
-        let written = written_secret_files()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let written = written_secret_files().locked();
         secret_file_sync(&files, keep, &written)
     }) else {
         return;
@@ -693,9 +687,7 @@ async fn sync_secret_files(
     for e in &r.errors {
         warn!("[converge] secret-file error: {e}");
     }
-    let mut written = written_secret_files()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut written = written_secret_files().locked();
     written.retain(|p, _| keep.contains(p));
     for sf in writes.iter().filter(|sf| r.changed.contains(&sf.path)) {
         info!("[converge] wrote managed secret-file {}", sf.path);
@@ -850,6 +842,7 @@ pub fn spawn() -> JoinHandle<()> {
             name: "storage.converge.run",
             initial_delay: Duration::from_secs(12),
             interval: Duration::from_secs(INTERVAL_SECS),
+            record: periodic::Record::Every,
         },
         periodic::boxed(move || {
             let counters = Arc::clone(&counters);
@@ -2050,13 +2043,8 @@ fn load_guest_ledger_at(path: &Path) -> Vec<GuestLedgerEntry> {
 }
 
 fn save_guest_ledger_at(path: &Path, ledger: &[GuestLedgerEntry]) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
     let bytes = serde_json::to_vec(ledger).unwrap_or_else(|_| b"[]".to_vec());
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)
+    utils::atomic::write_mode(path, &bytes, 0o644).map_err(std::io::Error::other)
 }
 
 type GuestAppliers = [Arc<dyn plugin_toolkit::storage::GuestMountApplier>];
@@ -2185,8 +2173,7 @@ fn persist_guest_ledger(path: &Path, kept: &[GuestLedgerEntry], any_applied: boo
 
 fn warn_unregistered_once(applier: &str) -> bool {
     static SEEN: Mutex<Option<HashSet<String>>> = Mutex::new(None);
-    SEEN.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    SEEN.locked()
         .get_or_insert_with(HashSet::new)
         .insert(applier.to_owned())
 }

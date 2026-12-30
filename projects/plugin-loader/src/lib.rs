@@ -12,6 +12,9 @@ use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::RwLock;
 use utils::json::JsonRpcValue;
+use utils::sync::RwLockExt;
+#[cfg(test)]
+use utils::sync::{LockExt, Recover};
 
 use std::sync::Arc;
 
@@ -105,8 +108,7 @@ pub fn register_domain_constructor(
     scope: NameScope,
 ) {
     EXTRA_DOMAINS
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
+        .write_now()
         .insert(domain.to_owned(), (register, deregister, scope));
 }
 
@@ -227,8 +229,7 @@ fn domain_register(domain: &str) -> Option<DomainConstructor> {
         "template_kind" => register_template_kind_backend,
         "account" => register_account_backend,
         other => EXTRA_DOMAINS
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .read_now()
             .get(other)
             .map(|(register, _, _)| *register)?,
     };
@@ -608,8 +609,7 @@ fn domain_deregister(domain: &str, name: &str) {
         return;
     }
     let injected = EXTRA_DOMAINS
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
+        .read_now()
         .get(domain)
         .map(|(_, deregister, _)| *deregister);
     match injected {
@@ -672,8 +672,7 @@ fn name_scope(domain: &str) -> NameScope {
         "notifications" | "deploy_target" => NameScope::Claimed,
         d if BUILTIN_BACKEND_DOMAINS.contains(&d) => NameScope::Own,
         other => EXTRA_DOMAINS
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .read_now()
             .get(other)
             .map_or(NameScope::Own, |(_, _, scope)| *scope),
     }
@@ -745,9 +744,7 @@ fn check_backend_owner(software: &str, def: &BackendDef) -> Result<()> {
             "plugin '{software}' may not register {domain} backend '{name}'; the name must be '{software}/<name>'"
         ),
         NameScope::Claimed => {
-            let claims = BACKEND_CLAIMS
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let claims = BACKEND_CLAIMS.read_now();
             if let Some(owner) = claims.get(&claim_key(domain, name))
                 && owner != software
             {
@@ -786,8 +783,7 @@ fn valid_namespaced_item(item: &str) -> bool {
 fn claim_backend(software: &str, domain: &str, name: &str) {
     if name_scope(domain) == NameScope::Claimed {
         BACKEND_CLAIMS
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .write_now()
             .insert(claim_key(domain, name), software.to_owned());
     }
 }
@@ -802,9 +798,7 @@ fn claim_key(domain: &str, name: &str) -> (String, String) {
 }
 
 fn release_backend_claim(software: &str, domain: &str, name: &str) {
-    let mut claims = BACKEND_CLAIMS
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut claims = BACKEND_CLAIMS.write_now();
     let key = claim_key(domain, name);
     if claims.get(&key).is_some_and(|owner| owner == software) {
         claims.remove(&key);
@@ -1136,9 +1130,7 @@ fn spawn_plugin_with(
     let declared = read_declared(&proc, pins)?;
     let backing = Backing::Process(Arc::new(proc));
 
-    let mut reg = registry()
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut reg = registry().write_now();
     let previous = detach_plugins(&mut reg, &software);
     if !previous.is_empty() {
         tracing::info!(plugin = %software, "reloading plugin (same software already loaded)");
@@ -1219,11 +1211,7 @@ fn load_surfaces(
             );
         }
         let key = (software.to_owned(), r.sha256.to_ascii_lowercase());
-        let cached = SURFACE_CACHE
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&key)
-            .cloned();
+        let cached = SURFACE_CACHE.read_now().get(&key).cloned();
         let surface = if let Some(hit) = cached {
             hit
         } else {
@@ -1247,10 +1235,7 @@ fn load_surfaces(
                 openapi::surface::ApiSurface::parse(&body)
                     .with_context(|| format!("plugin '{software}' api surface '{}'", r.name))?,
             );
-            SURFACE_CACHE
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(key, Arc::clone(&parsed));
+            SURFACE_CACHE.write_now().insert(key, Arc::clone(&parsed));
             parsed
         };
         if surface.surface != r.name {
@@ -1262,12 +1247,9 @@ fn load_surfaces(
         }
         out.push((*surface).clone());
     }
-    SURFACE_CACHE
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .retain(|(s, sha), _| {
-            s != software || refs.iter().any(|r| r.sha256.eq_ignore_ascii_case(sha))
-        });
+    SURFACE_CACHE.write_now().retain(|(s, sha), _| {
+        s != software || refs.iter().any(|r| r.sha256.eq_ignore_ascii_case(sha))
+    });
     Ok(out)
 }
 
@@ -1351,10 +1333,7 @@ fn check_reach_list(
 }
 
 fn evict_surfaces(software: &str) {
-    SURFACE_CACHE
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .retain(|(s, _), _| s != software);
+    SURFACE_CACHE.write_now().retain(|(s, _), _| s != software);
 }
 
 fn policy_flags(policy: dispatch::tool_roles::PluginToolPolicy) -> Vec<ToolFlag> {
@@ -1547,9 +1526,7 @@ fn wire_caller(c: &contract::CallerIdentity) -> plugin_proto::VerifiedCaller {
 
 #[must_use]
 pub fn loaded_tool_defs() -> Vec<JsonRpcValue> {
-    let reg = registry()
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let reg = registry().read_now();
     reg.plugins
         .iter()
         .flat_map(|p| {
@@ -1592,9 +1569,7 @@ pub struct LoadedPluginInfo {
 
 #[must_use]
 pub fn loaded_plugins() -> Vec<LoadedPluginInfo> {
-    let reg = registry()
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let reg = registry().read_now();
     reg.plugins
         .iter()
         .map(|p| {
@@ -1627,16 +1602,13 @@ pub fn probe_plugin(exe: &Path, env: &OrcaEnv) -> Result<(String, String)> {
 
 #[must_use]
 pub fn is_loaded(software: &str) -> bool {
-    let reg = registry()
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let reg = registry().read_now();
     reg.plugins.iter().any(|p| p.software == software)
 }
 
+#[must_use]
 pub fn unload_plugin(software: &str) -> usize {
-    let mut reg = registry()
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut reg = registry().write_now();
     evict_surfaces(software);
     let detached = detach_plugins(&mut reg, software).len();
     drop(reg);
@@ -1647,9 +1619,7 @@ pub fn unload_plugin(software: &str) -> usize {
 
 #[cfg(unix)]
 pub(crate) fn unload_if_backed_by(software: &str, proc_addr: usize) -> bool {
-    let mut reg = registry()
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut reg = registry().write_now();
     let current = reg.plugins.iter().any(|p| {
         p.software == software
             && match &p.backing {
@@ -1749,9 +1719,7 @@ fn restore_plugin(reg: &mut Registry, mut plugin: LoadedPlugin) {
 }
 
 fn backing_for(name: &str) -> Option<(Backing, String)> {
-    let reg = registry()
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let reg = registry().read_now();
     let plugin = reg.plugins.get(*reg.by_tool.get(name)?)?;
     let owned = (plugin.backing.clone(), plugin.software.clone());
     drop(reg);
@@ -1759,9 +1727,7 @@ fn backing_for(name: &str) -> Option<(Backing, String)> {
 }
 
 fn surface_owner(name: &str) -> Option<String> {
-    let reg = registry()
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let reg = registry().read_now();
     let plugin = reg.plugins.get(*reg.by_tool.get(name)?)?;
     let owner = plugin
         .surface_tools
@@ -1773,9 +1739,7 @@ fn surface_owner(name: &str) -> Option<String> {
 }
 
 fn tool_reaches(name: &str) -> Vec<String> {
-    let reg = registry()
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let reg = registry().read_now();
     reg.by_tool
         .get(name)
         .and_then(|idx| reg.plugins.get(*idx)?.tools.get(name))
@@ -1784,9 +1748,7 @@ fn tool_reaches(name: &str) -> Vec<String> {
 }
 
 fn tool_tool_calls(name: &str) -> Vec<String> {
-    let reg = registry()
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let reg = registry().read_now();
     reg.by_tool
         .get(name)
         .and_then(|idx| reg.plugins.get(*idx)?.tools.get(name))
@@ -1917,10 +1879,11 @@ pub async fn dispatch(name: &str, args: JsonRpcValue, ctx: &ToolCtx) -> Result<J
         let inv = invocation_for(ctx, name, &args);
         let dry_run = dry_run_args(&args);
         let args = without_apply_confirmation(args);
-        let result =
-            tokio::task::spawn_blocking(move || backing.invoke(&owned, args, inv.as_ref()))
-                .await
-                .with_context(|| format!("plugin invoke task for '{name}' panicked"))?;
+        let result = utils::task::blocking(
+            || format!("plugin invoke for '{name}'"),
+            move || backing.invoke(&owned, args, inv.as_ref()),
+        )
+        .await?;
         return plan_with_reaches(parse_invoke_result(result, name, &software), name, dry_run);
     }
     dispatch::dispatch(name, args, ctx).await
@@ -1970,9 +1933,7 @@ static STATE_CHANGED: std::sync::Condvar = std::sync::Condvar::new();
 
 #[cfg(test)]
 pub(crate) fn signal_state_change() {
-    *STATE_GENERATION
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
+    *STATE_GENERATION.locked() += 1;
     STATE_CHANGED.notify_all();
 }
 
@@ -1981,20 +1942,14 @@ pub(crate) fn wait_until(mut done: impl FnMut() -> bool) {
     let budget = std::time::Duration::from_secs(5);
     let deadline = std::time::Instant::now() + budget;
     loop {
-        let generation = STATE_GENERATION
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let generation = STATE_GENERATION.locked();
         if done() {
             return;
         }
         let left = deadline
             .checked_duration_since(std::time::Instant::now())
             .unwrap_or_else(|| panic!("condition not met within {budget:?}"));
-        drop(
-            STATE_CHANGED
-                .wait_timeout(generation, left)
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+        drop(STATE_CHANGED.wait_timeout(generation, left).recovered());
     }
 }
 
@@ -3699,9 +3654,7 @@ mod loader_tests {
             std::sync::LazyLock::new(|| {
                 std::sync::Mutex::new(db::testing::test_conn().expect("test db"))
             });
-        let conn = TARGET_IDS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let conn = TARGET_IDS.locked();
         deploy_target_uuid(&conn, canonical_key)
     }
 
@@ -4148,7 +4101,11 @@ mod loader_tests {
     #[cfg(unix)]
     async fn spawn_plugin_loads_serves_and_unloads_inner() {
         let _g = FAKE_PLUGIN_LOCK.lock().await;
-        unload_plugin("loaderfakeplugin");
+        let cleared = unload_plugin("loaderfakeplugin");
+        assert!(
+            !is_loaded("loaderfakeplugin"),
+            "{cleared} unloaded, loaderfakeplugin still loaded"
+        );
         let exe = std::env::current_exe().expect("test binary path");
         assert_probe_and_id_refusal(&exe);
         let report =
@@ -4181,14 +4138,16 @@ mod loader_tests {
     #[cfg(unix)]
     fn failed_reload_restores_the_previous_plugin_inner() {
         let _g = FAKE_PLUGIN_LOCK.blocking_lock();
-        unload_plugin("loaderfakeplugin");
+        let cleared = unload_plugin("loaderfakeplugin");
+        assert!(
+            !is_loaded("loaderfakeplugin"),
+            "{cleared} unloaded, loaderfakeplugin still loaded"
+        );
         let exe = std::env::current_exe().expect("test binary path");
         spawn_plugin(&exe, "loaderfakeplugin", &OrcaEnv::default()).expect("first load");
 
         {
-            let mut reg = registry()
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut reg = registry().write_now();
             let owner = &reg.plugins[reg.by_tool["loaderfakeplugin.ping"]];
             let backing = owner.backing.clone();
             let tools = HashMap::from([(
@@ -4230,8 +4189,12 @@ mod loader_tests {
             "previous tool routes restored"
         );
 
-        unload_plugin("reloadcollider");
-        unload_plugin("loaderfakeplugin");
+        let cleared = unload_plugin("reloadcollider");
+        assert!(
+            !is_loaded("reloadcollider"),
+            "{cleared} unloaded, reloadcollider still loaded"
+        );
+        assert!(unload_plugin("loaderfakeplugin") >= 1);
         assert!(!fake_agents_registered());
     }
 
@@ -4251,7 +4214,11 @@ mod loader_tests {
     #[cfg(unix)]
     fn catalog_caches_follow_plugin_load_and_unload_inner() {
         let _g = FAKE_PLUGIN_LOCK.blocking_lock();
-        unload_plugin("loaderfakeplugin");
+        let cleared = unload_plugin("loaderfakeplugin");
+        assert!(
+            !is_loaded("loaderfakeplugin"),
+            "{cleared} unloaded, loaderfakeplugin still loaded"
+        );
         dispatch::set_dynamic_dispatch(Box::new(invoke_plugin), Box::new(loaded_tool_defs));
         assert!(!dispatch::dynamic_owns("loaderfakeplugin.ping"));
         assert_eq!(
@@ -4272,7 +4239,7 @@ mod loader_tests {
             "admin"
         );
 
-        unload_plugin("loaderfakeplugin");
+        assert!(unload_plugin("loaderfakeplugin") >= 1);
         assert!(!dispatch::dynamic_owns("loaderfakeplugin.ping"));
         assert!(
             dispatch::dynamic_tool_defs()
@@ -4301,7 +4268,11 @@ mod loader_tests {
     #[cfg(unix)]
     fn unload_if_backed_by_spares_a_replacement_inner() {
         let _g = FAKE_PLUGIN_LOCK.blocking_lock();
-        unload_plugin("loaderfakeplugin");
+        let cleared = unload_plugin("loaderfakeplugin");
+        assert!(
+            !is_loaded("loaderfakeplugin"),
+            "{cleared} unloaded, loaderfakeplugin still loaded"
+        );
         let exe = std::env::current_exe().expect("test binary path");
         spawn_plugin(&exe, "loaderfakeplugin", &OrcaEnv::default()).expect("load");
         let Some((Backing::Process(proc), _)) = backing_for("loaderfakeplugin.ping") else {

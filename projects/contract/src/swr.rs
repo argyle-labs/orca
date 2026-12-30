@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::time::Instant;
+use utils::sync::LockExt;
 
 const KEY_SEPARATOR: char = '\u{1f}';
 
@@ -37,10 +38,7 @@ trait Maintained: Send + Sync {
 static CACHES: Mutex<Vec<&'static dyn Maintained>> = Mutex::new(Vec::new());
 
 fn registered_caches() -> Vec<&'static dyn Maintained> {
-    CACHES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
+    CACHES.locked().clone()
 }
 
 pub fn maintain_all<S: std::hash::BuildHasher>(live_systems: Option<&HashSet<String, S>>) {
@@ -469,10 +467,7 @@ impl<T: Send + Sync + 'static> Swr<T> {
 
     fn register(&'static self) {
         if !self.registered.swap(true, Ordering::AcqRel) {
-            CACHES
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(self);
+            CACHES.locked().push(self);
         }
     }
 
@@ -596,9 +591,7 @@ impl<T: Send + Sync + 'static> Swr<T> {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Slots<T>> {
-        self.slots
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.slots.locked()
     }
 
     #[cfg(test)]

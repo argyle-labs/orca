@@ -3,6 +3,8 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+use utils::shutdown::{Wake, sleep_or_shutdown};
+use utils::sync::LockExt;
 
 use anyhow::{Result, anyhow, bail};
 use net::http::redact_url;
@@ -167,9 +169,7 @@ fn sessions() -> &'static Mutex<HashMap<String, Owned>> {
 }
 
 fn table() -> std::sync::MutexGuard<'static, HashMap<String, Owned>> {
-    sessions()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    sessions().locked()
 }
 
 thread_local! {
@@ -291,10 +291,7 @@ async fn revoke_when_unmarked(
     url: String,
     db_path: Option<std::path::PathBuf>,
 ) {
-    let mut tick = tokio::time::interval(INSECURE_RECHECK);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        tick.tick().await;
         if with_session(&principal, session, "ws", |_| ()).is_err() {
             return;
         }
@@ -309,6 +306,9 @@ async fn revoke_when_unmarked(
             if let Some(s) = remove(&principal, session) {
                 s.pump.abort();
             }
+            return;
+        }
+        if sleep_or_shutdown(INSECURE_RECHECK).await == Wake::Shutdown {
             return;
         }
     }

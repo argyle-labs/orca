@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::fmt::Write as _;
-use std::sync::{LazyLock, PoisonError, RwLock};
+use std::sync::{LazyLock, RwLock};
+use utils::sync::RwLockExt;
 
 pub const INSTRUMENT_ENV: &str = "ORCA_PLUGIN_INSTRUMENT";
 
@@ -11,7 +12,7 @@ const LG_PROF_SAMPLE: u32 = 19;
 static ENABLED: LazyLock<RwLock<HashSet<String>>> = LazyLock::new(|| RwLock::new(HashSet::new()));
 
 pub fn set_enabled(plugin: &str, on: bool) -> bool {
-    let mut g = ENABLED.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = ENABLED.write_now();
     let was = g.contains(plugin);
     if on {
         g.insert(plugin.to_owned());
@@ -22,19 +23,11 @@ pub fn set_enabled(plugin: &str, on: bool) -> bool {
 }
 
 pub fn is_enabled(plugin: &str) -> bool {
-    ENABLED
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .contains(plugin)
+    ENABLED.read_now().contains(plugin)
 }
 
 pub fn enabled_plugins() -> Vec<String> {
-    let mut v: Vec<String> = ENABLED
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .iter()
-        .cloned()
-        .collect();
+    let mut v: Vec<String> = ENABLED.read_now().iter().cloned().collect();
     v.sort();
     v
 }

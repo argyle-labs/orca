@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::fmt::Write as _;
+use utils::sync::RwLockExt;
 
 pub const REDACTED: &str = "***";
 
@@ -567,10 +568,7 @@ impl Scrubber {
         if !is_scrubbable(&value) {
             return;
         }
-        let mut guard = self
-            .learned
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = self.learned.write_now();
         let learned = &mut *guard;
         if learned.values.contains(&value) || self.secrets.contains(&value) {
             return;
@@ -588,12 +586,7 @@ impl Scrubber {
     }
 
     pub fn scrub(&self, text: &str) -> String {
-        let out = self
-            .learned
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .matchers
-            .redact(text);
+        let out = self.learned.read_now().matchers.redact(text);
         secret_refs(&scrub_line(&out), &self.schemes)
     }
 }

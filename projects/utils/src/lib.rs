@@ -37,6 +37,9 @@ pub mod shutdown;
 pub mod single_flight;
 pub mod slug;
 pub mod state;
+pub mod sync;
+#[cfg(feature = "reactor")]
+pub mod task;
 pub mod text;
 pub mod time;
 #[cfg(unix)]

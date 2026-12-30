@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+use utils::sync::LockExt;
 
 use anyhow::Result;
 use futures::FutureExt;
@@ -67,9 +68,7 @@ struct Waiter {
 
 impl Drop for Waiter {
     fn drop(&mut self) {
-        let mut map = in_flight()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut map = in_flight().locked();
         if let Some(entry) = map.get_mut(&self.peer_id)
             && entry.id == self.id
         {
@@ -99,9 +98,7 @@ pub async fn ensure_awake(
         .into());
     };
     let (waiter, wake) = {
-        let mut map = in_flight()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut map = in_flight().locked();
         let entry = map.entry(peer_id.to_owned()).or_insert_with(|| InFlight {
             id: NEXT_WAKE.fetch_add(1, Ordering::Relaxed),
             wake: wake_once(link, peer_id.to_owned(), target, wait)

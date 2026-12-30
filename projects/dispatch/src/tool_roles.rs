@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{OnceLock, RwLock};
+use utils::sync::RwLockExt;
 
 static ROLES: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
 static MUTATIONS: OnceLock<HashSet<&'static str>> = OnceLock::new();
@@ -154,18 +155,14 @@ impl PluginToolPolicy {
 }
 
 pub fn install_plugin_tools(entries: impl IntoIterator<Item = (String, PluginToolPolicy)>) {
-    let mut guard = PLUGIN_TOOLS
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut guard = PLUGIN_TOOLS.write_now();
     guard.get_or_insert_with(HashMap::new).extend(entries);
     drop(guard);
     contract::catalog_generation::bump();
 }
 
 pub fn remove_plugin_tools<'a>(names: impl IntoIterator<Item = &'a str>) {
-    let mut guard = PLUGIN_TOOLS
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut guard = PLUGIN_TOOLS.write_now();
     if let Some(map) = guard.as_mut() {
         for n in names {
             map.remove(n);
@@ -182,8 +179,7 @@ pub fn is_plugin_local_only(tool: &str) -> bool {
 
 fn plugin_policy(tool: &str) -> Option<PluginToolPolicy> {
     PLUGIN_TOOLS
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .read_now()
         .as_ref()
         .and_then(|m| m.get(tool).copied())
 }

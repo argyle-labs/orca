@@ -608,6 +608,7 @@ pub fn spawn(base: Arc<contract::ToolCtx>) {
             name: "rollout.roll",
             initial_delay: ROLL_DELAY,
             interval: ROLL_INTERVAL,
+            record: system::periodic::Record::Every,
         },
         system::periodic::boxed(move || roll_tick(Arc::clone(&base))),
     ));

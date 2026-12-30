@@ -1,5 +1,6 @@
+use crate::sync::LockExt;
 use std::collections::VecDeque;
-use std::sync::{LazyLock, Mutex, PoisonError};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 const SAMPLES_KEPT: usize = 1024;
@@ -47,10 +48,7 @@ impl Recorder {
     }
 
     pub fn record(&self, probe: Probe, took: Duration) {
-        let mut ring = self
-            .samples(probe)
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut ring = self.samples(probe).locked();
         if ring.len() >= SAMPLES_KEPT {
             ring.pop_front();
         }
@@ -58,7 +56,7 @@ impl Recorder {
     }
 
     pub fn note_plugin_restart(&self, now: Instant) {
-        let mut restarts = self.restarts.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut restarts = self.restarts.locked();
         forget_before(&mut restarts, now);
         restarts.push_back(now);
     }
@@ -66,7 +64,7 @@ impl Recorder {
     #[must_use]
     pub fn snapshot(&self, now: Instant) -> LatencySnapshot {
         let plugin_restarts = {
-            let mut restarts = self.restarts.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut restarts = self.restarts.locked();
             forget_before(&mut restarts, now);
             u64::try_from(restarts.len()).unwrap_or(u64::MAX)
         };
@@ -78,13 +76,7 @@ impl Recorder {
     }
 
     fn percentiles(&self, probe: Probe) -> Percentiles {
-        let mut sorted: Vec<Duration> = self
-            .samples(probe)
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .copied()
-            .collect();
+        let mut sorted: Vec<Duration> = self.samples(probe).locked().iter().copied().collect();
         sorted.sort_unstable();
         Percentiles {
             samples: u64::try_from(sorted.len()).unwrap_or(u64::MAX),

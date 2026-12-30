@@ -10,7 +10,7 @@ use futures::StreamExt;
 use super::keep_awake;
 use super::provider::{InhibitMode, PowerProvider};
 use crate::power_state::{PowerState, WakeTarget};
-use system::periodic::{self, PeriodicSpec};
+use system::periodic::{self, PeriodicSpec, Record};
 
 const TICK_INTERVAL: Duration = Duration::from_mins(1);
 const ANNOUNCER_RESTART: Duration = Duration::from_secs(5);
@@ -267,6 +267,7 @@ pub fn spawn() {
             name: "system.power.idle",
             initial_delay: TICK_INTERVAL,
             interval: TICK_INTERVAL,
+            record: Record::Every,
         },
         {
             let gate = Arc::new(tokio::sync::Mutex::new(WakePathGate::default()));

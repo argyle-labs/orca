@@ -1,6 +1,7 @@
-use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
 use utils::json::JsonRpcValue;
 use utils::op_wire::{encode_reply, op_error, op_failed};
+use utils::sync::RwLockExt;
 
 use anyhow::Result;
 use schemars::Schema;
@@ -379,17 +380,11 @@ type CanonicalResolver = dyn Fn(&str) -> Option<String> + Send + Sync;
 static CANONICAL_RESOLVER: RwLock<Option<Arc<CanonicalResolver>>> = RwLock::new(None);
 
 pub fn set_canonical_resolver(resolver: Arc<CanonicalResolver>) {
-    *CANONICAL_RESOLVER
-        .write()
-        .unwrap_or_else(PoisonError::into_inner) = Some(resolver);
+    *CANONICAL_RESOLVER.write_now() = Some(resolver);
 }
 
 pub fn resolve_canonical(key: &str) -> Option<String> {
-    CANONICAL_RESOLVER
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .as_ref()
-        .and_then(|f| f(key))
+    CANONICAL_RESOLVER.read_now().as_ref().and_then(|f| f(key))
 }
 
 #[must_use]
@@ -655,7 +650,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn UnitProvider>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
 pub fn register_provider(provider: Arc<dyn UnitProvider>) {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let name = provider.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|p| p.name() == name) {
         *slot = provider;
@@ -667,14 +662,11 @@ pub fn register_provider(provider: Arc<dyn UnitProvider>) {
 }
 
 pub fn providers() -> Vec<Arc<dyn UnitProvider>> {
-    GLOBAL
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+    GLOBAL.read_now().clone()
 }
 
 pub fn deregister_provider(name: &str) -> bool {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let before = g.len();
     g.retain(|p| p.name() != name);
     let removed = before != g.len();
@@ -917,16 +909,17 @@ impl UnitProvider for FfiUnitProvider {
         let name = self.name.clone();
         Box::pin(async move {
             let call = crate::invocation_scope::capture("unit", &name);
-            let out =
-                tokio::task::spawn_blocking(move || invoke(UNITS_OP, serde_json::json!({}), call))
-                    .await
-                    .map_err(|e| anyhow::anyhow!("unit '{name}' units task panicked: {e}"))?
-                    .map_err(|e| {
-                        anyhow::anyhow!(
-                            "unit '{name}' units failed: {}",
-                            crate::render_invoke_error(&e)
-                        )
-                    })?;
+            let out = utils::task::blocking(
+                || format!("unit '{name}' units"),
+                move || invoke(UNITS_OP, serde_json::json!({}), call),
+            )
+            .await?
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "unit '{name}' units failed: {}",
+                    crate::render_invoke_error(&e)
+                )
+            })?;
             serde_json::from_value(out)
                 .map_err(|e| anyhow::anyhow!("unit '{name}' returned invalid units JSON: {e}"))
         })
@@ -941,15 +934,17 @@ impl UnitProvider for FfiUnitProvider {
             let args = serde_json::to_value(&call)
                 .map_err(|e| anyhow::anyhow!("unit '{name}' encode invoke args: {e}"))?;
             let call = crate::invocation_scope::capture("unit", &name);
-            let out = tokio::task::spawn_blocking(move || {
-                let out = invoke(INVOKE_OP, args, call);
-                if mutates {
-                    crate::swr::forget_container_listings();
-                }
-                out
-            })
-            .await
-            .map_err(|e| anyhow::anyhow!("unit '{name}' invoke task panicked: {e}"))?
+            let out = utils::task::blocking(
+                || format!("unit '{name}' invoke"),
+                move || {
+                    let out = invoke(INVOKE_OP, args, call);
+                    if mutates {
+                        crate::swr::forget_container_listings();
+                    }
+                    out
+                },
+            )
+            .await?
             .map_err(|e| {
                 crate::invoke_error_kind(&e).map_or_else(
                     || {

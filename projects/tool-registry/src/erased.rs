@@ -7,6 +7,7 @@ use anyhow::Result;
 use futures::future::BoxFuture;
 use serde_json::Value;
 use std::marker::PhantomData;
+use utils::sync::LockExt;
 
 use contract::{OrcaTool, ToolCtx};
 
@@ -35,9 +36,7 @@ fn accepted_keys<T: OrcaTool>() -> std::sync::Arc<AcceptedKeys> {
     static CACHE: std::sync::LazyLock<
         std::sync::Mutex<std::collections::HashMap<&'static str, std::sync::Arc<AcceptedKeys>>>,
     > = std::sync::LazyLock::new(Default::default);
-    let mut cache = CACHE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut cache = CACHE.locked();
     std::sync::Arc::clone(cache.entry(T::NAME).or_insert_with(|| {
         let schema = schemars::schema_for!(T::Args).to_value();
         let mut keys = std::collections::HashSet::new();
@@ -131,9 +130,7 @@ fn carries_secret_fields<T: OrcaTool>() -> bool {
     static CACHE: std::sync::LazyLock<
         std::sync::Mutex<std::collections::HashMap<&'static str, bool>>,
     > = std::sync::LazyLock::new(Default::default);
-    let mut cache = CACHE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut cache = CACHE.locked();
     *cache.entry(T::NAME).or_insert_with(|| {
         carries_secret(&schemars::schema_for!(T::Args).to_value())
             || carries_secret(&schemars::schema_for!(T::Output).to_value())

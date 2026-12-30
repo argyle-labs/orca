@@ -12,7 +12,7 @@ path = "src/lib.rs"
 [features]
 default = ["full"]
 full = ["in-process"]
-in-process = ["dep:tokio"]
+in-process = []
 
 [dependencies]
 async-trait = { workspace = true }
@@ -22,7 +22,6 @@ utils = { workspace = true, features = ["reactor"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["rt"], optional = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

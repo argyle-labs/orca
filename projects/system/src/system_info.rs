@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use sysinfo::{Disks, Networks, Pid, ProcessRefreshKind, RefreshKind, System};
+use utils::sync::LockExt;
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -75,7 +76,7 @@ fn cache() -> &'static Mutex<Option<Arc<SystemInfoReport>>> {
 
 #[must_use]
 pub fn current() -> Option<Arc<SystemInfoReport>> {
-    cache().lock().ok().and_then(|g| g.clone())
+    cache().locked().clone()
 }
 
 #[must_use]
@@ -84,56 +85,71 @@ pub fn current_or_collect() -> Arc<SystemInfoReport> {
         return s;
     }
     let snap = Arc::new(collect_blocking());
-    if let Ok(mut g) = cache().lock() {
-        *g = Some(Arc::clone(&snap));
-    }
+    *cache().locked() = Some(Arc::clone(&snap));
     snap
+}
+
+#[derive(Default)]
+struct Refresher {
+    rss_ceiling: Option<u64>,
+    claims: Vec<contract::TopologyClaim>,
+    facts: contract::HostFacts,
+    amd_gids: Vec<u32>,
+    claims_refreshed: Option<tokio::time::Instant>,
+}
+
+impl Refresher {
+    async fn refresh(&mut self) {
+        let gpus = collect_gpus().await;
+        if self
+            .claims_refreshed
+            .is_none_or(|t| t.elapsed() >= CLAIMS_REFRESH_INTERVAL)
+        {
+            self.claims = crate::topology::collect_claims().await;
+            self.facts = contract::host_facts::collect().await;
+            self.amd_gids = amd_gpu_device_gids();
+            self.claims_refreshed = Some(tokio::time::Instant::now());
+        }
+        let mut snap = sample(gpus);
+        snap.amd_gpu_device_gids.clone_from(&self.amd_gids);
+        snap.claims.clone_from(&self.claims);
+        snap.cluster.clone_from(&self.facts.cluster);
+        if let Some(limit) = rss_ceiling_mb(self.rss_ceiling) {
+            rss_ceiling_watch(snap.process_rss_mb, rss_exceeds(&snap, limit), limit);
+        }
+        if let Some(point) = history::point_from(&snap) {
+            history::append(&point);
+        }
+        snap.history = history::read_tail(720);
+        *cache().locked() = Some(Arc::new(snap));
+    }
+}
+
+fn refresh_tick(refresher: &mut Refresher) -> utils::BoxFuture<'_, anyhow::Result<()>> {
+    Box::pin(async move {
+        refresher.refresh().await;
+        Ok(())
+    })
 }
 
 pub fn spawn_refresher(rss_ceiling: Option<u64>) {
     static SPAWNED: OnceLock<()> = OnceLock::new();
-    let Some(key) = crate::periodic::daemon_key() else {
-        return;
-    };
-    if SPAWNED.set(()).is_err() {
+    if !crate::periodic::daemon_ready() || SPAWNED.set(()).is_err() {
         return;
     }
-    tokio::spawn(key.scope(async move {
-        let shutdown = crate::periodic::shutdown_token();
-        let mut cached_claims: Vec<contract::TopologyClaim> = Vec::new();
-        let mut cached_facts = contract::HostFacts::default();
-        let mut cached_amd_gids: Vec<u32> = Vec::new();
-        let mut claims_last_refresh: Option<tokio::time::Instant> = None;
-        loop {
-            let gpus = collect_gpus().await;
-            let need_claims_refresh =
-                claims_last_refresh.is_none_or(|t| t.elapsed() >= CLAIMS_REFRESH_INTERVAL);
-            if need_claims_refresh {
-                cached_claims = crate::topology::collect_claims().await;
-                cached_facts = contract::host_facts::collect().await;
-                cached_amd_gids = amd_gpu_device_gids();
-                claims_last_refresh = Some(tokio::time::Instant::now());
-            }
-            let mut snap = sample(gpus);
-            snap.amd_gpu_device_gids.clone_from(&cached_amd_gids);
-            snap.claims.clone_from(&cached_claims);
-            snap.cluster.clone_from(&cached_facts.cluster);
-            if let Some(limit) = rss_ceiling_mb(rss_ceiling) {
-                rss_ceiling_watch(snap.process_rss_mb, rss_exceeds(&snap, limit), limit);
-            }
-            if let Some(point) = history::point_from(&snap) {
-                history::append(&point);
-            }
-            snap.history = history::read_tail(720);
-            if let Ok(mut g) = cache().lock() {
-                *g = Some(Arc::new(snap));
-            }
-            tokio::select! {
-                () = tokio::time::sleep(REFRESH_INTERVAL) => {}
-                () = shutdown.cancelled() => return,
-            }
-        }
-    }));
+    drop(crate::periodic::spawn_stateful(
+        crate::periodic::PeriodicSpec {
+            name: "system.info.refresh",
+            initial_delay: Duration::ZERO,
+            interval: REFRESH_INTERVAL,
+            record: crate::periodic::Record::FailuresAndChanges,
+        },
+        Refresher {
+            rss_ceiling,
+            ..Refresher::default()
+        },
+        refresh_tick,
+    ));
 }
 
 #[must_use]
@@ -172,9 +188,7 @@ fn refresh(sys: &mut System) {
 }
 
 fn sample(gpus: Vec<GpuInfo>) -> SystemInfoReport {
-    let mut sys = sampler()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut sys = sampler().locked();
     refresh(&mut sys);
     snapshot_from_sys(&sys, gpus)
 }
@@ -810,11 +824,7 @@ mod tests {
     #[test]
     fn repeated_refreshes_hold_no_proc_stat_fds() {
         for _ in 0..20 {
-            refresh(
-                &mut sampler()
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner),
-            );
+            refresh(&mut sampler().locked());
         }
         let stat_fds = std::fs::read_dir("/proc/self/fd")
             .expect("read /proc/self/fd")

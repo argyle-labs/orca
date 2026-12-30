@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
+use utils::sync::LockExt;
 
 const TTL_MS: u64 = 60_000;
 
@@ -22,9 +23,7 @@ fn cache() -> &'static Mutex<RouteCache> {
 }
 
 fn lock_cache() -> std::sync::MutexGuard<'static, RouteCache> {
-    cache()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    cache().locked()
 }
 
 fn now_ms() -> u64 {

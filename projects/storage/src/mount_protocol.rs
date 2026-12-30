@@ -1,4 +1,5 @@
-use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
+use utils::sync::RwLockExt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostPlatform {
@@ -193,12 +194,7 @@ impl MountDrivers {
 
     #[must_use]
     pub fn installed() -> Self {
-        Self(
-            DRIVERS
-                .read()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone(),
-        )
+        Self(DRIVERS.read_now().clone())
     }
 
     #[must_use]
@@ -219,7 +215,7 @@ static DRIVERS: LazyLock<RwLock<Vec<Arc<dyn MountDriver>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
 pub fn install_reference_drivers() {
-    *DRIVERS.write().unwrap_or_else(PoisonError::into_inner) = MountDrivers::reference().0;
+    *DRIVERS.write_now() = MountDrivers::reference().0;
 }
 
 pub fn validate_invocation(spec: &MountRequest, call: &ProgramCall) -> Result<(), String> {

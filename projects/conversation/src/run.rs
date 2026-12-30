@@ -6,6 +6,7 @@ use derive_tool::orca_tool;
 use model::buffer_sink;
 use model::resolve::{self, Resolution};
 use serde_json::json;
+use utils::sync::LockExt;
 
 #[derive::orca_struct(
     args,
@@ -110,9 +111,7 @@ async fn run_session(
     let mut session =
         Session::new_with_output_and_model(config.clone(), pctx, sink, forced_model).await?;
     session.one_shot(full_prompt.to_owned()).await?;
-    let bytes = buf
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let bytes = buf.locked();
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 

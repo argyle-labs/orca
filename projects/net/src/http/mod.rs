@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use utils::json::UpstreamJson;
+use utils::sync::LockExt;
 
 use futures_util::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -500,10 +501,7 @@ impl Client {
     }
 
     fn join_or_start_build(&self, pool: &Arc<Pool>, tls: Tls) -> Result<PoolBuild, HttpError> {
-        let mut building = pool
-            .building
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut building = pool.building.locked();
         if let Some(client) = pool.client.get() {
             return Ok(PoolBuild::Ready(client.clone()));
         }
@@ -611,10 +609,7 @@ impl BuildGuard {
 impl Drop for BuildGuard {
     fn drop(&mut self) {
         let pool = &self.pool;
-        let mut building = pool
-            .building
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut building = pool.building.locked();
         if let Some(Built::Client(client)) = &self.built {
             drop(pool.client.set(client.clone()));
         }
@@ -637,11 +632,7 @@ fn clock_now(_inner: &Inner) -> std::time::Instant {
 
 #[cfg(test)]
 fn clock_now(inner: &Inner) -> std::time::Instant {
-    std::time::Instant::now()
-        + *inner
-            .skew
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    std::time::Instant::now() + *inner.skew.locked()
 }
 
 impl Inner {
@@ -650,10 +641,7 @@ impl Inner {
             Tls::Verify => Arc::clone(&self.secure),
             Tls::Insecure => Arc::clone(&self.insecure),
             Tls::Pinned(fp) => {
-                let mut guard = self
-                    .pinned
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut guard = self.pinned.locked();
                 let pinned = guard.entry(scope.to_owned()).or_default();
                 let hit = pinned
                     .iter()
@@ -676,10 +664,7 @@ impl Inner {
         pool.builds
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if let Some(gate) = &self.config.build_gate {
-            _ = gate
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .recv();
+            _ = gate.locked().recv();
         }
         let dies = &pool.dies;
         if dies
@@ -961,10 +946,7 @@ impl RequestBuilder {
             drop(result);
             #[cfg(test)]
             if let Some(delays) = &self.client.inner.retry_delays {
-                delays
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(delay);
+                delays.locked().push(delay);
                 attempt += 1;
                 continue;
             }
@@ -1046,19 +1028,12 @@ impl RequestBuilder {
             let hop_timeout = self.hop_timeout(deadline)?;
             #[cfg(test)]
             if let Some(t) = &self.client.inner.hop_timeouts {
-                t.lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(hop_timeout);
+                t.locked().push(hop_timeout);
             }
             let resp = self.build_request(&hop, hop_timeout).await?.send().await?;
             #[cfg(test)]
             if let Some(cost) = self.client.inner.hop_cost {
-                *self
-                    .client
-                    .inner
-                    .skew
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) += cost;
+                *self.client.inner.skew.locked() += cost;
             }
             let status = resp.status().as_u16();
             if !self.follow_redirects || !matches!(status, 301 | 302 | 303 | 307 | 308) {
@@ -1345,8 +1320,7 @@ fn with_connect_timeout(ms: u64) -> Client {
         std::sync::OnceLock::new();
     CLIENTS
         .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .locked()
         .entry(ms)
         .or_insert_with(|| {
             Client::builder()

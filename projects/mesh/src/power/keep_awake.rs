@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+use utils::sync::LockExt;
 
 use tokio::time::Instant;
 
@@ -24,9 +25,7 @@ pub struct KeepAwake(u64);
 
 pub fn keep_awake(what: impl Into<String>) -> KeepAwake {
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    WORK.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .push((id, what.into()));
+    WORK.locked().push((id, what.into()));
     changed().send_modify(|g| *g += 1);
     touch();
     KeepAwake(id)
@@ -34,20 +33,14 @@ pub fn keep_awake(what: impl Into<String>) -> KeepAwake {
 
 impl Drop for KeepAwake {
     fn drop(&mut self) {
-        WORK.lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retain(|(id, _)| *id != self.0);
+        WORK.locked().retain(|(id, _)| *id != self.0);
         changed().send_modify(|g| *g += 1);
         touch();
     }
 }
 
 pub fn work() -> Vec<String> {
-    WORK.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .iter()
-        .map(|(_, w)| w.clone())
-        .collect()
+    WORK.locked().iter().map(|(_, w)| w.clone()).collect()
 }
 
 pub fn touch() {
@@ -128,10 +121,7 @@ impl LeaseTable {
             "a keep-awake lease id is at most {MAX_LEASE_ID_LEN} bytes"
         );
         let key = (peer_id.to_owned(), params.lease.clone());
-        let mut table = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut table = self.0.locked();
         if params.release {
             table.held.remove(&key);
             return Ok(());
@@ -198,10 +188,7 @@ impl LeaseTable {
 async fn sweep_lapsed_leases(leases: LeaseTable) {
     loop {
         let next = {
-            let mut table = leases
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut table = leases.0.locked();
             let now = Instant::now();
             table.held.retain(|_, l| l.lapses > now);
             let next = table.held.values().map(|l| l.lapses).min();

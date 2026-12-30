@@ -25,6 +25,7 @@ pub fn spawn() -> tokio::task::JoinHandle<()> {
             name: "mesh.roster_sync.run",
             initial_delay: Duration::from_secs(20),
             interval: TICK_INTERVAL,
+            record: periodic::Record::Every,
         },
         periodic::boxed(resync),
     )
