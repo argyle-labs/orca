@@ -2,11 +2,7 @@ use crate::support::caller_ctx as ctx;
 
 const PROBE: &str = "orca-gate-probe";
 
-#[derive::orca_struct(
-    deserialize_only,
-    no_schema,
-    description = "What a dispatched tool returned."
-)]
+#[derive::orca_struct(deserialize_only, no_schema)]
 struct Outcome {
     kind: String,
 }
