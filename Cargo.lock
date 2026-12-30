@@ -5011,6 +5011,7 @@ dependencies = [
  "clap",
  "colored",
  "futures",
+ "include_dir",
  "inventory",
  "md-5",
  "orca-agents",

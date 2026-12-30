@@ -32,13 +32,13 @@ pub fn record_owner(
     caller: &contract::CallerIdentity,
     custody_cleared: bool,
 ) -> Result<()> {
-    db::schedule_owners::set(
+    crate::schedule_owners::set(
         conn,
-        &db::schedule_owners::ScheduleOwner {
+        &crate::schedule_owners::ScheduleOwner {
             name: saved.name.to_owned(),
             user_id: caller.user_id.clone(),
             role: caller.role.clone(),
-            row_sha256: db::schedule_owners::digest(saved.host_owner, saved.name, saved.json),
+            row_sha256: crate::schedule_owners::digest(saved.host_owner, saved.name, saved.json),
             custody_cleared,
         },
     )
@@ -46,12 +46,12 @@ pub fn record_owner(
 
 fn job_caller(row: &db::config_store::ConfigRow) -> Result<contract::CallerIdentity> {
     let conn = db::open_default()?;
-    let owner = db::schedule_owners::get(&conn, &row.name)?
+    let owner = crate::schedule_owners::get(&conn, &row.name)?
         .context("schedule has no local owner; re-save it to run as yourself")?;
     anyhow::ensure!(
         !row.is_replica
             && owner.row_sha256
-                == db::schedule_owners::digest(&row.host_owner, &row.name, &row.json),
+                == crate::schedule_owners::digest(&row.host_owner, &row.name, &row.json),
         "schedule was changed outside a local save; re-save it to run as yourself"
     );
     let job = serde_json::from_str::<ScheduleRow>(&row.json)

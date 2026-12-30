@@ -293,7 +293,7 @@ fn config_delete(
         deleted_by,
     )?;
     if removed && args.noun == "schedule" {
-        db::schedule_owners::delete(&conn, &args.name)?;
+        crate::schedule_owners::delete(&conn, &args.name)?;
     }
     Ok(ConfigDeleteOutput { removed })
 }
@@ -450,7 +450,9 @@ mod tests {
             let row = write(&ctx).unwrap().row;
             assert_eq!(row.updated_by, "u");
             let conn = db::open_default().unwrap();
-            let owner = db::schedule_owners::get(&conn, "nightly").unwrap().unwrap();
+            let owner = crate::schedule_owners::get(&conn, "nightly")
+                .unwrap()
+                .unwrap();
             assert_eq!((owner.user_id.as_str(), owner.role.as_str()), ("u", "user"));
         });
     }

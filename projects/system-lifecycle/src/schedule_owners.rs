@@ -62,7 +62,7 @@ pub fn delete(conn: &Connection, name: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::test_conn;
+    use db::testing::test_conn;
 
     #[test]
     fn set_get_delete_roundtrip() {
