@@ -23,6 +23,7 @@ tokio = { workspace = true, features = ["macros", "rt", "sync"] }
 inventory = { workspace = true }
 tool-registry = { workspace = true }
 anyhow = { workspace = true }
+serde = { workspace = true }
 async-trait = { workspace = true }
 tempfile = { workspace = true }
 utils = { workspace = true, features = ["test-scope"] }

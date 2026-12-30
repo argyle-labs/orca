@@ -682,7 +682,7 @@ mod tests {
             ..FakeRealizer::default()
         });
         route::REALIZERS
-            .register("route-tests", realizer.clone())
+            .register("route-tests", Arc::clone(&realizer))
             .unwrap();
         realizer
     }
@@ -728,7 +728,9 @@ mod tests {
     fn applied(mutation: Mutation<WorkloadRoute>) -> WorkloadRoute {
         match mutation {
             Mutation::Applied { value } => value,
-            other => panic!("expected applied, got {other:?}"),
+            other @ (Mutation::Plan { .. } | Mutation::Unknown) => {
+                panic!("expected applied, got {other:?}")
+            }
         }
     }
 
@@ -840,7 +842,7 @@ mod tests {
             let id = workload("plex/main", "10.0.0.5");
             let mut route_draft = draft(&id, "plex.home.example");
             route_draft.fields.public = Some("plex.example.com".to_owned());
-            let _ = fake("dns", &["fqdn"]);
+            let _dns = fake("dns", &["fqdn"]);
             let route = applied(
                 WorkloadRoute::create(route_draft, &ctx(false))
                     .await
@@ -863,7 +865,7 @@ mod tests {
     #[serial_test::serial(route_realizers)]
     fn the_list_filters_by_public_and_fqdn_suffix() {
         in_db(async || {
-            let _ = fake("dns", &["fqdn", "public_fqdn"]);
+            let _dns = fake("dns", &["fqdn", "public_fqdn"]);
             let plex = workload("plex/main", "10.0.0.5");
             let jelly = workload("jellyfin/main", "10.0.0.6");
             workload("bare/main", "10.0.0.7");

@@ -422,7 +422,7 @@ mod tests {
     fn a_rule_written_by_name_reaches_providers_resolved_to_addresses() {
         in_db(async || {
             reset();
-            let _ = registered(FakeNetworks {
+            let _registered = registered(FakeNetworks {
                 name: "router",
                 held: Mutex::new(vec![iot()]),
                 ..FakeNetworks::default()
@@ -432,7 +432,7 @@ mod tests {
                 ..FakeRules::default()
             });
             refresh::<NetworkItem>().await;
-            RULES.register("rule-tests", firewall.clone()).unwrap();
+            RULES.register("rule-tests", Arc::clone(&firewall)).unwrap();
             workload("plex/main", "10.0.0.5");
             let rule = RuleItem::create(
                 draft(
@@ -458,7 +458,7 @@ mod tests {
     }
 
     fn plex_rule_behind(firewall: &Arc<FakeRules>) -> RuleDraft {
-        RULES.register("rule-tests", firewall.clone()).unwrap();
+        RULES.register("rule-tests", Arc::clone(&firewall)).unwrap();
         workload("plex/main", "10.0.0.5");
         draft(
             "iot-to-plex",
@@ -473,7 +473,7 @@ mod tests {
             name: "firewall",
             ..FakeRules::default()
         });
-        let _ = registered(FakeNetworks {
+        let _registered = registered(FakeNetworks {
             name: "router",
             held: Mutex::new(vec![iot()]),
             ..FakeNetworks::default()
@@ -573,7 +573,7 @@ mod tests {
                 name: "firewall",
                 ..FakeRules::default()
             });
-            RULES.register("rule-tests", firewall.clone()).unwrap();
+            RULES.register("rule-tests", Arc::clone(&firewall)).unwrap();
             workload("plex/main", "10.0.0.5");
             RuleItem::create(
                 draft(

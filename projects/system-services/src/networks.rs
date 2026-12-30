@@ -310,7 +310,9 @@ pub(crate) mod tests {
 
     pub(crate) fn registered(fake: FakeNetworks) -> Arc<FakeNetworks> {
         let fake = Arc::new(fake);
-        NETWORKS.register("network-tests", fake.clone()).unwrap();
+        NETWORKS
+            .register("network-tests", Arc::clone(&fake))
+            .unwrap();
         fake
     }
 
@@ -423,7 +425,9 @@ pub(crate) mod tests {
     fn applied(mutation: Mutation<NetworkItem>) -> NetworkItem {
         match mutation {
             Mutation::Applied { value } => value,
-            other => panic!("expected applied, got {other:?}"),
+            other @ (Mutation::Plan { .. } | Mutation::Unknown) => {
+                panic!("expected applied, got {other:?}")
+            }
         }
     }
 
@@ -590,7 +594,7 @@ pub(crate) mod tests {
     fn a_write_every_provider_refused_is_not_recorded_and_bad_fields_are_refused() {
         in_db(async || {
             reset();
-            let _ = registered(FakeNetworks {
+            let _registered = registered(FakeNetworks {
                 name: "switch",
                 fail: true,
                 ..FakeNetworks::default()
@@ -673,7 +677,7 @@ pub(crate) mod tests {
             NetworkItem::create(draft("lab", 30), &ctx(false))
                 .await
                 .unwrap();
-            let _ = holding("router", vec![iot()]);
+            let _router = holding("router", vec![iot()]);
             NetworkItem::create(draft("guest", 40), &ctx(false))
                 .await
                 .unwrap();
@@ -702,8 +706,8 @@ pub(crate) mod tests {
             reset();
             let mut other = iot();
             other.vlan = Some(30);
-            let _ = holding("alpha", vec![iot()]);
-            let _ = holding("bravo", vec![other]);
+            let _alpha = holding("alpha", vec![iot()]);
+            let _bravo = holding("bravo", vec![other]);
             refresh::<NetworkItem>().await;
             let all = listed().await;
             assert_eq!(all.len(), 1);
@@ -726,7 +730,7 @@ pub(crate) mod tests {
                 subnet: None,
                 wifi: None,
             };
-            let _ = holding("router", vec![iot(), bad]);
+            let _router = holding("router", vec![iot(), bad]);
             refresh::<NetworkItem>().await;
             let page = listing().await;
             assert_eq!(page.items.len(), 1);
@@ -744,7 +748,7 @@ pub(crate) mod tests {
     fn a_provider_whose_list_fails_is_a_page_finding() {
         in_db(async || {
             reset();
-            let _ = holding("router", vec![iot()]);
+            let _router = holding("router", vec![iot()]);
             stubborn(Vec::new(), true);
             refresh::<NetworkItem>().await;
             let page = listing().await;
@@ -761,12 +765,12 @@ pub(crate) mod tests {
     fn registering_a_provider_invalidates_the_cache() {
         in_db(async || {
             reset();
-            let _ = holding("router", vec![iot()]);
+            let _router = holding("router", vec![iot()]);
             refresh::<NetworkItem>().await;
             assert_eq!(listed().await.len(), 1);
             let mut guest = iot();
             guest.name = "guest".into();
-            let _ = holding("ap", vec![guest]);
+            let _ap = holding("ap", vec![guest]);
             assert!(listed().await.is_empty());
             refresh::<NetworkItem>().await;
             assert_eq!(listed().await.len(), 2);
