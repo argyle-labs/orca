@@ -1,5 +1,3 @@
-extern crate macro_runtime as plugin_toolkit;
-
 use derive_resource::Replicated;
 
 #[derive::orca_struct(no_schema, verbatim, no_clone)]
