@@ -1,5 +1,6 @@
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{ToTokens, format_ident, quote};
+use syn::parse::{Parse, ParseStream};
 use syn::{
     Attribute, Data, DeriveInput, Expr, Fields, GenericArgument, Ident, LitStr, Meta, MetaList,
     Path, PathArguments, Token, Type, Visibility, parse_quote, punctuated::Punctuated,
@@ -99,25 +100,40 @@ fn unwrapped(ty: &Type) -> Type {
     ty.clone()
 }
 
-fn sub_path(expr: &Expr) -> syn::Result<(TokenStream2, Ident)> {
-    match expr {
-        Expr::Path(path) => {
-            let ident = path
-                .path
-                .get_ident()
-                .cloned()
-                .ok_or_else(|| syn::Error::new_spanned(path, "expected a field name"))?;
-            Ok((quote! { .#ident }, ident))
+struct FieldPath {
+    suffix: TokenStream2,
+    tail_field: Ident,
+}
+
+impl Parse for FieldPath {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let mut tail_field: Ident = input.parse()?;
+        let mut suffix = quote! { .#tail_field };
+        while input.peek(Token![.]) {
+            input.parse::<Token![.]>()?;
+            tail_field = input.parse()?;
+            suffix.extend(quote! { .#tail_field });
         }
-        Expr::Field(field) => {
-            let (base, _) = sub_path(&field.base)?;
-            let syn::Member::Named(ident) = &field.member else {
-                return Err(syn::Error::new_spanned(field, "expected a named field"));
-            };
-            Ok((quote! { #base.#ident }, ident.clone()))
-        }
-        other => Err(syn::Error::new_spanned(other, "expected a field path")),
+        Ok(Self { suffix, tail_field })
     }
+}
+
+struct FieldPaths(Vec<FieldPath>);
+
+impl Parse for FieldPaths {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        if input.peek(syn::token::Paren) {
+            let inner;
+            syn::parenthesized!(inner in input);
+            let paths = Punctuated::<FieldPath, Token![,]>::parse_terminated(&inner)?;
+            return Ok(Self(paths.into_iter().collect()));
+        }
+        Ok(Self(vec![input.parse()?]))
+    }
+}
+
+fn field_path(expr: &Expr) -> syn::Result<FieldPath> {
+    syn::parse2(expr.to_token_stream())
 }
 
 fn parse_type(expr: &Expr) -> syn::Result<Type> {
@@ -149,10 +165,11 @@ fn filter_spec(field: &Ident, field_ty: &Type, list: Option<&MetaList>) -> syn::
         };
         match nv.path.get_ident().map(ToString::to_string).as_deref() {
             Some("on") => {
-                let (suffix, last) = sub_path(&nv.value)?;
+                let path = field_path(&nv.value)?;
+                let suffix = path.suffix;
                 spec.on = quote! { .#field #suffix };
                 if !named {
-                    spec.name = last;
+                    spec.name = path.tail_field;
                 }
                 rooted = true;
             }
@@ -200,16 +217,13 @@ fn sort_spec(field: &Ident, list: Option<&MetaList>) -> syn::Result<SortSpec> {
                 named = true;
             }
             Meta::NameValue(nv) if nv.path.is_ident("on") => {
-                let paths: Vec<&Expr> = match &nv.value {
-                    Expr::Tuple(tuple) => tuple.elems.iter().collect(),
-                    single => vec![single],
-                };
+                let FieldPaths(paths) = syn::parse2(nv.value.to_token_stream())?;
                 spec.on = Vec::new();
                 for (index, path) in paths.into_iter().enumerate() {
-                    let (suffix, last) = sub_path(path)?;
                     if index == 0 && !named {
-                        spec.name = pascal(&last);
+                        spec.name = pascal(&path.tail_field);
                     }
+                    let suffix = path.suffix;
                     spec.on.push(quote! { .#field #suffix });
                 }
             }
@@ -233,7 +247,7 @@ fn search_spec(field: &Ident, list: Option<&MetaList>) -> syn::Result<SearchSpec
         && let Some(Meta::NameValue(nv)) = metas.first()
     {
         if nv.path.is_ident("on") {
-            let (suffix, _) = sub_path(&nv.value)?;
+            let suffix = field_path(&nv.value)?.suffix;
             return Ok(SearchSpec::On(quote! { .#field #suffix }));
         }
         if nv.path.is_ident("with") {
@@ -324,6 +338,74 @@ fn derived(
     expand(&generated, item)
 }
 
+fn filter_struct(
+    attr: &PluginStructAttr,
+    kind: &ListType,
+    vis: &Visibility,
+    specs: &Specs,
+) -> TokenStream2 {
+    let name = &kind.name;
+    let fields = specs.filters.iter().map(|f| {
+        let (field, ty) = (&f.name, &f.ty);
+        let description = f.description.iter();
+        quote! {
+            #[arg(long)]
+            #[orca(optional #( , description = #description )*)]
+            #vis #field: Option<#ty>
+        }
+    });
+    let declared: DeriveInput = parse_quote! {
+        #vis struct #name { #( #fields ),* }
+    };
+    derived(
+        attr,
+        &[OrcaStructFlag::Args, OrcaStructFlag::Default],
+        &kind.description,
+        declared,
+    )
+}
+
+fn filter_checks(specs: &Specs, krate: &TokenStream2) -> Vec<TokenStream2> {
+    specs
+        .filters
+        .iter()
+        .map(|f| {
+            let field = &f.name;
+            let on = &f.on;
+            f.with.as_ref().map_or_else(
+                || {
+                    quote! {
+                        self.#field.as_ref().is_none_or(|wanted| {
+                            #krate::resource::FilterField::filter_eq(&item #on, wanted)
+                        })
+                    }
+                },
+                |with| quote! { self.#field.as_ref().is_none_or(|wanted| #with(item, wanted)) },
+            )
+        })
+        .collect()
+}
+
+fn searched_fn(owner: &Ident, specs: &Specs, krate: &TokenStream2) -> Option<TokenStream2> {
+    let texts: Vec<TokenStream2> = specs
+        .searches
+        .iter()
+        .map(|s| match s {
+            SearchSpec::On(on) => {
+                quote! { #krate::resource::SearchText::search_text(&item #on) }
+            }
+            SearchSpec::With(with) => quote! { #with(item) },
+        })
+        .collect();
+    (!texts.is_empty()).then(|| {
+        quote! {
+            fn searched(item: &#owner) -> ::std::vec::Vec<&str> {
+                ::std::vec![ #( #texts ),* ]
+            }
+        }
+    })
+}
+
 fn filter_items(
     attr: &PluginStructAttr,
     owner: &Ident,
@@ -353,59 +435,13 @@ fn filter_items(
             "a filter needs at least one `filter` field",
         ));
     }
-    let fields = specs.filters.iter().map(|f| {
-        let (field, ty) = (&f.name, &f.ty);
-        let description = f.description.iter();
-        quote! {
-            #[arg(long)]
-            #[orca(optional #( , description = #description )*)]
-            #vis #field: Option<#ty>
-        }
-    });
-    let declared: DeriveInput = parse_quote! {
-        #vis struct #name { #( #fields ),* }
-    };
-    let declared = derived(
-        attr,
-        &[OrcaStructFlag::Args, OrcaStructFlag::Default],
-        &kind.description,
-        declared,
-    );
+    let declared = filter_struct(attr, kind, vis, specs);
     let unset = specs.filters.iter().map(|f| {
         let field = &f.name;
         quote! { self.#field.is_none() }
     });
-    let checks = specs.filters.iter().map(|f| {
-        let field = &f.name;
-        let on = &f.on;
-        f.with.as_ref().map_or_else(
-            || {
-                quote! {
-                    self.#field.as_ref().is_none_or(|wanted| {
-                        #krate::resource::FilterField::filter_eq(&item #on, wanted)
-                    })
-                }
-            },
-            |with| quote! { self.#field.as_ref().is_none_or(|wanted| #with(item, wanted)) },
-        )
-    });
-    let texts: Vec<TokenStream2> = specs
-        .searches
-        .iter()
-        .map(|s| match s {
-            SearchSpec::On(on) => {
-                quote! { #krate::resource::SearchText::search_text(&item #on) }
-            }
-            SearchSpec::With(with) => quote! { #with(item) },
-        })
-        .collect();
-    let searched = (!texts.is_empty()).then(|| {
-        quote! {
-            fn searched(item: &#owner) -> ::std::vec::Vec<&str> {
-                ::std::vec![ #( #texts ),* ]
-            }
-        }
-    });
+    let checks = filter_checks(specs, krate);
+    let searched = searched_fn(owner, specs, krate);
     Ok(quote! {
         #declared
 

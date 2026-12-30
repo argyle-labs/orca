@@ -581,7 +581,7 @@ mod tests {
             let error = NetworkItem::delete(iot.clone(), &ctx(false))
                 .await
                 .unwrap_err();
-            let refused = error.downcast_ref::<contract::OrcaError>().unwrap();
+            let refused = error.downcast_ref::<OrcaError>().unwrap();
             assert_eq!(refused.field.as_deref(), Some("id"));
             assert!(error.to_string().contains("network `iot`"));
             assert!(error.to_string().contains("iot-to-plex"));
@@ -713,7 +713,7 @@ mod tests {
             .await
             .unwrap_err();
             let field = error
-                .downcast_ref::<contract::OrcaError>()
+                .downcast_ref::<OrcaError>()
                 .and_then(|e| e.field.clone());
             assert_eq!(field.as_deref(), Some("from"));
             reset();

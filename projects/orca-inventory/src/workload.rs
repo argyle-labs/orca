@@ -518,7 +518,7 @@ fn guest(claim: ClaimNode, parent: String) -> Option<WorkloadReading> {
 mod tests {
     use super::*;
     use crate::tests::{inst, with_iface_mac};
-    use contract::api::{ListQuery, Sort, SortDir};
+    use contract::api::{IsEmpty, ListQuery, Sort, SortDir};
     use contract::paging::{Page, paged};
     use contract::resource::Query;
     use contract::topology::TopologyClaim;

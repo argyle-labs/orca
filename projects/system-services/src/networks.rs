@@ -635,7 +635,7 @@ pub(crate) mod tests {
                 .await
                 .unwrap_err();
             let field = error
-                .downcast_ref::<contract::OrcaError>()
+                .downcast_ref::<OrcaError>()
                 .and_then(|e| e.field.clone());
             assert_eq!(field.as_deref(), Some("vlan"));
             reset();

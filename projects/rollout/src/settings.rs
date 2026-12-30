@@ -383,7 +383,7 @@ mod tests {
 
     fn field_of(error: &anyhow::Error) -> Option<String> {
         error
-            .downcast_ref::<contract::OrcaError>()
+            .downcast_ref::<OrcaError>()
             .filter(|e| e.code.as_deref() == Some("args.invalid"))
             .and_then(|e| e.field.clone())
     }

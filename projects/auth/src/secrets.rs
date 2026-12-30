@@ -910,10 +910,7 @@ mod tests {
         };
         let field = OrcaSecret::check_bulk_changes(&changes)
             .err()
-            .and_then(|e| {
-                e.downcast_ref::<contract::OrcaError>()
-                    .and_then(|e| e.field.clone())
-            });
+            .and_then(|e| e.downcast_ref::<OrcaError>().and_then(|e| e.field.clone()));
         assert_eq!(field.as_deref(), Some("value"));
         let described = SecretChanges {
             description: Some("d".to_owned()),
@@ -1367,7 +1364,7 @@ mod tests {
                 .err();
             let field = err
                 .as_ref()
-                .and_then(|e| e.downcast_ref::<contract::OrcaError>())
+                .and_then(|e| e.downcast_ref::<OrcaError>())
                 .and_then(|e| e.field.clone());
             assert_eq!(field.as_deref(), Some("grants"));
             assert_eq!(
