@@ -580,7 +580,7 @@ pub async fn fleet_update(
 }
 
 fn skip_pinned(targets: Vec<Target>, run: &mut FleetRun) -> Vec<Target> {
-    let pins = match crate::update_pin::Pins::load() {
+    let pins = match crate::update_pin::PinTable::load() {
         Ok(pins) => pins,
         Err(e) => {
             run.out

@@ -72,9 +72,9 @@ fn scope_of(id: Option<SystemId>) -> String {
 }
 
 #[derive(Debug)]
-pub struct Pins(Vec<UpdatePin>);
+pub struct PinTable(Vec<UpdatePin>);
 
-impl Pins {
+impl PinTable {
     pub fn load() -> Result<Self> {
         let newest = db::pool::Db::process()
             .read(|c| db::config_store::newest_per_name::<PinValue>(c, PIN_NOUN))?;
@@ -96,7 +96,7 @@ impl Pins {
 }
 
 pub fn pin_for(system_id: &str) -> Result<Option<String>> {
-    Ok(Pins::load()?.of(system_id).map(str::to_owned))
+    Ok(PinTable::load()?.of(system_id).map(str::to_owned))
 }
 
 fn record_pin(scope: &str, version: Option<String>) -> Result<()> {
@@ -136,7 +136,7 @@ fn parse_version(raw: &str) -> Result<String> {
         })
 }
 
-fn listed(pins: Pins, args: UpdatePinListArgs) -> UpdatePins {
+fn listed(pins: PinTable, args: UpdatePinListArgs) -> UpdatePins {
     let query = contract::paging::ListQuery {
         search: args.search,
         page: contract::paging::PageParams {
@@ -165,7 +165,7 @@ pub(crate) fn update_pin_set(
     let version = parse_version(&args.version)?;
     require_known_system(args.id.as_ref())?;
     record_pin(&scope_of(args.id), Some(version))?;
-    Ok(listed(Pins::load()?, UpdatePinListArgs::default()))
+    Ok(listed(PinTable::load()?, UpdatePinListArgs::default()))
 }
 
 #[orca_tool(
@@ -180,7 +180,7 @@ pub(crate) fn update_pin_clear(
 ) -> Result<UpdatePins> {
     require_known_system(args.id.as_ref())?;
     record_pin(&scope_of(args.id), None)?;
-    Ok(listed(Pins::load()?, UpdatePinListArgs::default()))
+    Ok(listed(PinTable::load()?, UpdatePinListArgs::default()))
 }
 
 #[orca_tool(
@@ -193,7 +193,7 @@ pub(crate) fn update_pin_list(
     args: UpdatePinListArgs,
     _ctx: &contract::ToolCtx,
 ) -> Result<UpdatePins> {
-    Ok(listed(Pins::load()?, args))
+    Ok(listed(PinTable::load()?, args))
 }
 
 #[cfg(test)]

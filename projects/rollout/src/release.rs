@@ -132,7 +132,7 @@ pub fn toolkit_compatible(toolkit: &str, orca: &str) -> bool {
 }
 
 #[async_trait::async_trait]
-pub trait ReleaseSource: Send + Sync {
+pub trait ReleaseFeed: Send + Sync {
     async fn latest(&self, artifact: &Artifact, channel: Channel)
     -> anyhow::Result<Option<String>>;
     async fn verify(&self, artifact: &Artifact, version: &str)
@@ -407,7 +407,7 @@ async fn list_orca_releases() -> anyhow::Result<Vec<FeedRelease>> {
 }
 
 #[async_trait::async_trait]
-impl ReleaseSource for RegistrySource {
+impl ReleaseFeed for RegistrySource {
     async fn latest(
         &self,
         artifact: &Artifact,

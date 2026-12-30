@@ -75,7 +75,7 @@ pub struct ScanSummary {
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct ListQuery {
+pub struct FindingQuery {
     pub unit_id: Option<Id>,
     pub scanner: Option<String>,
     pub min_severity: Option<Severity>,
@@ -260,7 +260,7 @@ impl FindingsStore {
         });
     }
 
-    pub fn list(&self, q: &ListQuery) -> Result<Page<Finding>> {
+    pub fn list(&self, q: &FindingQuery) -> Result<Page<Finding>> {
         let selected = match q.scanner.as_deref() {
             Some(query) => Some(resolve_scanners(
                 self.findings.iter().map(|f| f.scanner.as_str()),
@@ -655,7 +655,7 @@ mod tests {
             30,
         );
         assert_eq!(c, counts(0, 1, 1, 0));
-        let open = s.list(&ListQuery::default()).unwrap().items;
+        let open = s.list(&FindingQuery::default()).unwrap().items;
         assert_eq!(open.len(), 3);
 
         let c = merge(
@@ -724,7 +724,7 @@ mod tests {
         );
         assert_eq!(c.resolved, 2);
         let open: Vec<_> = s
-            .list(&ListQuery::default())
+            .list(&FindingQuery::default())
             .unwrap()
             .items
             .into_iter()
@@ -785,7 +785,7 @@ mod tests {
             1,
         );
         let page = s
-            .list(&ListQuery {
+            .list(&FindingQuery {
                 min_severity: Some(Severity::Medium),
                 ..Default::default()
             })
@@ -793,7 +793,7 @@ mod tests {
         let ids: Vec<_> = page.items.iter().map(|f| f.finding.id.as_str()).collect();
         assert_eq!(ids, ["crit", "med"]);
         assert!(
-            s.list(&ListQuery {
+            s.list(&FindingQuery {
                 unit_id: Some(u(9)),
                 ..Default::default()
             })
@@ -815,7 +815,7 @@ mod tests {
                 1,
             );
         }
-        let q = |scanner: &str| ListQuery {
+        let q = |scanner: &str| FindingQuery {
             scanner: Some(scanner.into()),
             ..Default::default()
         };
@@ -839,7 +839,10 @@ mod tests {
         .unwrap();
         let loaded = FindingsStore::load(&path).unwrap();
         assert_eq!(loaded.findings().len(), 1);
-        assert_eq!(loaded.list(&ListQuery::default()).unwrap().items.len(), 1);
+        assert_eq!(
+            loaded.list(&FindingQuery::default()).unwrap().items.len(),
+            1
+        );
     }
 
     #[test]
@@ -937,7 +940,7 @@ mod tests {
         assert_eq!(plugin.scanners.len(), 2);
 
         let store = FindingsStore::load(&path).unwrap();
-        let q = ListQuery {
+        let q = FindingQuery {
             scanner: Some("image".into()),
             ..Default::default()
         };

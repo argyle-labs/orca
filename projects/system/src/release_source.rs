@@ -159,13 +159,13 @@ pub fn preferred() -> ReleaseSource {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct Attempt<'a> {
+pub struct SourceAttempt<'a> {
     pub sources: &'a [ReleaseSource],
     pub failures: &'a FailureCache,
     pub now: Instant,
 }
 
-impl Attempt<'_> {
+impl SourceAttempt<'_> {
     pub async fn first_success<T, F, Fut>(self, mut attempt: F) -> Result<T>
     where
         F: FnMut(ReleaseSource) -> Fut,

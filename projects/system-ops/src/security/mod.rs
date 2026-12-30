@@ -5,7 +5,7 @@ use contract::security::Severity;
 use derive_tool::orca_tool;
 use utils::id::Id;
 
-use store::{DAY_MS, DetailQuery, Finding, ListQuery, Retention, ScanSummary};
+use store::{DAY_MS, DetailQuery, Finding, FindingQuery, Retention, ScanSummary};
 
 pub const RESOLVED_RETENTION_DAYS_SETTING: &str = "security.findings.resolved_retention_days";
 pub const MAX_RESOLVED_PER_UNIT_SETTING: &str = "security.findings.max_resolved_per_unit";
@@ -149,7 +149,7 @@ fn security_findings_list(
     args: SecurityFindingsListArgs,
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<Page<Finding>> {
-    let query = ListQuery {
+    let query = FindingQuery {
         unit_id: args.unit_id,
         scanner: args.scanner,
         min_severity: parse_severity(args.min_severity)?,

@@ -361,8 +361,8 @@ pub async fn list_versions(
 
 fn live_attempt(
     sources: &[crate::release_source::ReleaseSource],
-) -> crate::release_source::Attempt<'_> {
-    crate::release_source::Attempt {
+) -> crate::release_source::SourceAttempt<'_> {
+    crate::release_source::SourceAttempt {
         sources,
         failures: crate::release_source::failures(),
         now: std::time::Instant::now(),
@@ -370,7 +370,7 @@ fn live_attempt(
 }
 
 async fn list_versions_across(
-    attempt: crate::release_source::Attempt<'_>,
+    attempt: crate::release_source::SourceAttempt<'_>,
     home: Option<&std::path::Path>,
     channel: Channel,
     token: &str,
@@ -2268,7 +2268,7 @@ mod tests {
             failures: &FailureCache,
             now: std::time::Instant,
         ) -> String {
-            let attempt = crate::release_source::Attempt {
+            let attempt = crate::release_source::SourceAttempt {
                 sources,
                 failures,
                 now,
