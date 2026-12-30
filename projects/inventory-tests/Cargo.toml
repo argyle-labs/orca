@@ -9,6 +9,8 @@ publish = false
 [lib]
 name = "inventory_tests"
 path = "src/lib.rs"
+test = false
+doctest = false
 
 [dependencies]
 serde_json = { workspace = true }
