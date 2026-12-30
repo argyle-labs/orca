@@ -15,20 +15,20 @@ use utils::BoxFuture;
 use crate::{ClaimNode, canonicalize_instances, place_claims, place_peers};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkloadDefaults {
+pub struct InheritedSettings {
     pub channel: Channel,
     pub timezone: Option<String>,
     pub auto_update: bool,
 }
 
-pub struct WorkloadDefaultsSource {
-    pub load: for<'a> fn(&'a ToolCtx) -> BoxFuture<'a, Result<WorkloadDefaults>>,
+pub struct InheritedSettingsSource {
+    pub load: for<'a> fn(&'a ToolCtx) -> BoxFuture<'a, Result<InheritedSettings>>,
 }
 
-inventory::collect!(WorkloadDefaultsSource);
+inventory::collect!(InheritedSettingsSource);
 
-async fn defaults(ctx: &ToolCtx) -> Result<WorkloadDefaults> {
-    let source = inventory::iter::<WorkloadDefaultsSource>
+async fn defaults(ctx: &ToolCtx) -> Result<InheritedSettings> {
+    let source = inventory::iter::<InheritedSettingsSource>
         .into_iter()
         .next()
         .ok_or_else(|| contract::swr::warming("workload defaults"))?;
@@ -352,7 +352,7 @@ impl Overrides {
     };
 }
 
-struct Observed {
+struct WorkloadReading {
     id: String,
     name: String,
     parent: Option<String>,
@@ -368,7 +368,11 @@ struct Observed {
     updated_at: Option<i64>,
 }
 
-fn workload(observed: Observed, overrides: Overrides, settings: &WorkloadDefaults) -> Workload {
+fn workload(
+    observed: WorkloadReading,
+    overrides: Overrides,
+    settings: &InheritedSettings,
+) -> Workload {
     let effective_channel = overrides.channel.unwrap_or(settings.channel);
     Workload {
         id: WorkloadId(observed.id),
@@ -404,7 +408,7 @@ fn workload(observed: Observed, overrides: Overrides, settings: &WorkloadDefault
     }
 }
 
-fn assemble(instances: &[MeshInstance], settings: &WorkloadDefaults) -> Vec<Workload> {
+fn assemble(instances: &[MeshInstance], settings: &InheritedSettings) -> Vec<Workload> {
     let instances = canonicalize_instances(instances);
     let guest_kinds = guest_kinds_by_mac(&instances);
     let (_, children_of) = place_peers(&instances);
@@ -454,7 +458,7 @@ fn member(
     inst: &MeshInstance,
     parent: Option<String>,
     guest_kinds: &HashMap<String, WorkloadKind>,
-) -> Observed {
+) -> WorkloadReading {
     let system = inst.system.as_ref();
     let kind = system
         .into_iter()
@@ -462,7 +466,7 @@ fn member(
         .find_map(|mac| guest_kinds.get(&mac.to_lowercase()).copied())
         .unwrap_or(WorkloadKind::Machine);
     let (state, health) = member_condition(inst);
-    Observed {
+    WorkloadReading {
         id: inst.peer_id.clone(),
         name: system
             .and_then(|sys| sys.hostname.clone())
@@ -535,7 +539,7 @@ fn unwell(state: HealthState, id: &str, inst: &MeshInstance, fallback: &str) -> 
     }
 }
 
-fn guest(claim: ClaimNode, parent: String) -> Option<Observed> {
+fn guest(claim: ClaimNode, parent: String) -> Option<WorkloadReading> {
     let id = claim.identity.id()?.as_str().to_owned();
     let kind = match claim.kind.as_str() {
         "vm" => WorkloadKind::Vm,
@@ -554,7 +558,7 @@ fn guest(claim: ClaimNode, parent: String) -> Option<Observed> {
         WorkloadState::Running => HealthState::Ok,
         _ => HealthState::Unknown,
     };
-    Some(Observed {
+    Some(WorkloadReading {
         id,
         name: claim.label,
         parent: Some(parent),
@@ -581,8 +585,8 @@ mod tests {
     const VM_UUID: &str = "01890a5d-ac96-774b-bcce-b302099a8057";
     const APP_UUID: &str = "01890a5d-ac96-774b-bcce-b302099a8058";
 
-    fn settings() -> WorkloadDefaults {
-        WorkloadDefaults {
+    fn settings() -> InheritedSettings {
+        InheritedSettings {
             timezone: Some("America/Chicago".to_owned()),
             channel: Channel::Stable,
             auto_update: true,
