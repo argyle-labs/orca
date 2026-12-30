@@ -455,7 +455,7 @@ pub async fn signup(
     };
     let user_id = new_id();
     let now = utils::time::now_rfc3339();
-    let role = if first_user { "admin" } else { "member" };
+    let role = if first_user { "super-admin" } else { "member" };
     if let Err(e) = identities::users::insert(
         &conn,
         &identities::users::NewUser {
@@ -1815,7 +1815,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn signup_first_user_becomes_admin_and_sets_cookie() {
+    async fn signup_first_user_becomes_super_admin_and_sets_cookie() {
         let invites = fresh_invites();
         let db_path = scratch_db_path("signup-first");
         let cleanup = db_path.clone();
@@ -1834,7 +1834,7 @@ mod tests {
             .await
         })
         .await;
-        assert_session_issued(resp, "alice", "admin").await;
+        assert_session_issued(resp, "alice", "super-admin").await;
         std::fs::remove_file(cleanup).ok();
     }
 

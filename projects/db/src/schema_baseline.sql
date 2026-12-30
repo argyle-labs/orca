@@ -556,7 +556,8 @@
             id           TEXT PRIMARY KEY,
             name         TEXT NOT NULL UNIQUE,
             token_hash   TEXT NOT NULL UNIQUE,
-            role         TEXT NOT NULL CHECK (role IN ('admin','read')),
+            -- See 20261230000000__api_tokens_super_admin.
+            role         TEXT NOT NULL CHECK (role IN ('super-admin','admin','read')),
             created_at   TEXT NOT NULL,
             last_used_at TEXT,
             expires_at   TEXT,

@@ -284,11 +284,14 @@ async fn every_routed_v1_operation_is_in_the_spec() {
                 route.path
             );
             let uri = route.path.replace("{id}", "x");
-            let (status, _) = channels
+            let (status, body) = channels
                 .rest(&route.method.http().to_uppercase(), &uri, "")
                 .await;
             assert_ne!(status, StatusCode::METHOD_NOT_ALLOWED, "{uri}");
-            assert_ne!(status, StatusCode::NOT_FOUND, "{uri}");
+            if status == StatusCode::NOT_FOUND {
+                let routed = serde_json::from_slice::<contract::api::ApiError>(&body);
+                assert!(routed.is_ok(), "{uri} is not routed");
+            }
         }
     })
     .await;

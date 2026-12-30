@@ -2595,3 +2595,55 @@ mod registry_tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod api_tokens_super_admin_tests {
+    use crate::testing::{insert_user, test_conn};
+
+    const MIGRATION: &str =
+        include_str!("../migrations/20261230000000__api_tokens_super_admin.up.sql");
+
+    fn role_of(conn: &rusqlite::Connection, id: &str) -> rusqlite::Result<String> {
+        conn.query_row("SELECT role FROM users WHERE id = ?1", [id], |r| r.get(0))
+    }
+
+    #[test]
+    fn the_owner_admin_becomes_super_admin_and_others_are_unchanged() -> anyhow::Result<()> {
+        let conn = test_conn()?;
+        insert_user(&conn, "owner", "owner", "admin", "2026-01-01T00:00:00Z");
+        insert_user(&conn, "second", "second", "admin", "2026-02-01T00:00:00Z");
+        insert_user(&conn, "reader", "reader", "read", "2026-03-01T00:00:00Z");
+        conn.execute_batch(MIGRATION)?;
+        assert_eq!(role_of(&conn, "owner")?, "super-admin");
+        assert_eq!(role_of(&conn, "second")?, "admin");
+        assert_eq!(role_of(&conn, "reader")?, "read");
+        Ok(())
+    }
+
+    #[test]
+    fn an_existing_super_admin_keeps_the_owner_as_is() -> anyhow::Result<()> {
+        let conn = test_conn()?;
+        insert_user(&conn, "owner", "owner", "admin", "2026-01-01T00:00:00Z");
+        insert_user(&conn, "boss", "boss", "super-admin", "2026-02-01T00:00:00Z");
+        conn.execute_batch(MIGRATION)?;
+        assert_eq!(role_of(&conn, "owner")?, "admin");
+        Ok(())
+    }
+
+    #[test]
+    fn a_token_can_carry_the_super_admin_tier() -> anyhow::Result<()> {
+        let conn = test_conn()?;
+        conn.execute(
+            "INSERT INTO api_tokens (id, name, token_hash, role, created_at)
+             VALUES ('t', 't', 'h', 'super-admin', '2026-01-01T00:00:00Z')",
+            [],
+        )?;
+        let refused = conn.execute(
+            "INSERT INTO api_tokens (id, name, token_hash, role, created_at)
+             VALUES ('u', 'u', 'i', 'root', '2026-01-01T00:00:00Z')",
+            [],
+        );
+        assert!(refused.is_err());
+        Ok(())
+    }
+}

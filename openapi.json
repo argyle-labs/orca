@@ -920,32 +920,6 @@
         ],
         "type": "object"
       },
-      "BackendCapabilities": {
-        "properties": {
-          "put": {
-            "$ref": "#/components/schemas/Capability"
-          },
-          "resolve": {
-            "$ref": "#/components/schemas/Capability"
-          },
-          "restore": {
-            "$ref": "#/components/schemas/Capability"
-          },
-          "schemes": {
-            "default": [],
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "resolve",
-          "put",
-          "restore"
-        ],
-        "type": "object"
-      },
       "BackendStatus": {
         "description": "One probed backend and the models it currently serves.",
         "properties": {
@@ -1757,50 +1731,6 @@
           "systems"
         ],
         "type": "object"
-      },
-      "Capability": {
-        "oneOf": [
-          {
-            "properties": {
-              "state": {
-                "const": "available",
-                "type": "string"
-              }
-            },
-            "required": [
-              "state"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "reason": {
-                "type": "string"
-              },
-              "state": {
-                "const": "unavailable",
-                "type": "string"
-              }
-            },
-            "required": [
-              "state",
-              "reason"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "state": {
-                "const": "unsupported",
-                "type": "string"
-              }
-            },
-            "required": [
-              "state"
-            ],
-            "type": "object"
-          }
-        ]
       },
       "CapabilityListOutput": {
         "description": "Read shape for `system.detail{view=capabilities}`: every provider this host has ever probed or had set by an operator. Empty before the first daemon startup probe runs.",
@@ -3294,22 +3224,6 @@
           "recovered",
           "attemptDurationSecs",
           "postProbe"
-        ],
-        "type": "object"
-      },
-      "ContextColumn": {
-        "additionalProperties": false,
-        "properties": {
-          "context": {
-            "$ref": "#/components/schemas/RealizationContext"
-          },
-          "label": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "context",
-          "label"
         ],
         "type": "object"
       },
@@ -5259,6 +5173,34 @@
           "severity",
           "firstSeenMs",
           "lastSeenMs"
+        ],
+        "type": "object"
+      },
+      "Finding2": {
+        "description": "Something about a resource that needs attention, with its cause and the actions that resolve it.",
+        "properties": {
+          "cause": {
+            "type": "string"
+          },
+          "dismissed": {
+            "default": false,
+            "description": "Dismissed by an operator; dismissing is a PATCH on the resource.",
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "remediation": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/Remediation"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "cause"
         ],
         "type": "object"
       },
@@ -12967,29 +12909,6 @@
         ],
         "type": "object"
       },
-      "ProviderHealth": {
-        "additionalProperties": false,
-        "properties": {
-          "key": {
-            "$ref": "#/components/schemas/ItemKey"
-          },
-          "name": {
-            "type": "string"
-          },
-          "realizes": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "key",
-          "name",
-          "realizes"
-        ],
-        "type": "object"
-      },
       "ProviderInfo": {
         "properties": {
           "instances": {
@@ -13437,43 +13356,6 @@
           "secure"
         ],
         "type": "object"
-      },
-      "Realization": {
-        "additionalProperties": false,
-        "properties": {
-          "context": {
-            "$ref": "#/components/schemas/RealizationContext"
-          },
-          "detail": {
-            "items": {
-              "$ref": "#/components/schemas/Segment"
-            },
-            "type": "array"
-          },
-          "provider": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "status": {
-            "$ref": "#/components/schemas/Status"
-          }
-        },
-        "required": [
-          "context",
-          "status",
-          "detail"
-        ],
-        "type": "object"
-      },
-      "RealizationContext": {
-        "enum": [
-          "internal_dns",
-          "public_dns",
-          "tailnet_dns"
-        ],
-        "type": "string"
       },
       "ReclaimPolicy": {
         "additionalProperties": false,
@@ -15422,115 +15304,6 @@
         "required": [
           "kind",
           "value"
-        ],
-        "type": "object"
-      },
-      "RouteKind": {
-        "description": "The kind of a route, in the order a person should try them.",
-        "enum": [
-          "fqdn",
-          "public_fqdn",
-          "tailscale_fqdn",
-          "lan_v4",
-          "lan_v6",
-          "tailscale_v4",
-          "tailscale_v6",
-          "unix"
-        ],
-        "type": "string"
-      },
-      "RouteRow": {
-        "additionalProperties": false,
-        "properties": {
-          "enabled": {
-            "type": "boolean"
-          },
-          "key": {
-            "$ref": "#/components/schemas/ItemKey"
-          },
-          "kind": {
-            "$ref": "#/components/schemas/RouteKind"
-          },
-          "kindLabel": {
-            "type": "string"
-          },
-          "path": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "port": {
-            "format": "uint16",
-            "maximum": 65535,
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "realizations": {
-            "items": {
-              "$ref": "#/components/schemas/Realization"
-            },
-            "type": "array"
-          },
-          "scheme": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "value": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "key",
-          "kind",
-          "kindLabel",
-          "value",
-          "enabled",
-          "realizations"
-        ],
-        "type": "object"
-      },
-      "RouteSummary": {
-        "additionalProperties": false,
-        "properties": {
-          "entity": {
-            "$ref": "#/components/schemas/Ref"
-          },
-          "headline": {
-            "items": {
-              "$ref": "#/components/schemas/Segment"
-            },
-            "type": "array"
-          },
-          "health": {
-            "$ref": "#/components/schemas/HealthLevel"
-          },
-          "parent": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Ref"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "primary": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "entity",
-          "health",
-          "headline"
         ],
         "type": "object"
       },
@@ -45022,282 +44795,6 @@
         "x-orca-sensitive": false
       }
     },
-    "/api/v1/route.overview": {
-      "post": {
-        "description": "Every entity with routes and its default address, routes counted by kind, and the realizers registered for each kind.",
-        "operationId": "routeOverview",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "additionalProperties": false,
-                "title": "NoArgs",
-                "type": "object"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "attention": {
-                      "items": {
-                        "$ref": "#/components/schemas/Attention"
-                      },
-                      "type": "array"
-                    },
-                    "breakdown": {
-                      "items": {
-                        "$ref": "#/components/schemas/Block"
-                      },
-                      "type": "array"
-                    },
-                    "entities": {
-                      "items": {
-                        "$ref": "#/components/schemas/RouteSummary"
-                      },
-                      "type": "array"
-                    },
-                    "headline": {
-                      "items": {
-                        "$ref": "#/components/schemas/Segment"
-                      },
-                      "type": "array"
-                    },
-                    "health": {
-                      "$ref": "#/components/schemas/HealthLevel"
-                    },
-                    "providers": {
-                      "items": {
-                        "$ref": "#/components/schemas/ProviderHealth"
-                      },
-                      "type": "array"
-                    }
-                  },
-                  "required": [
-                    "health",
-                    "headline",
-                    "attention",
-                    "breakdown",
-                    "providers",
-                    "entities"
-                  ],
-                  "title": "RouteIndex",
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Tool result"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OrcaError"
-                }
-              }
-            },
-            "description": "Unknown tool"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OrcaError"
-                }
-              }
-            },
-            "description": "Tool execution failed"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OrcaError"
-                }
-              }
-            },
-            "description": "The call failed; `kind` sets the status"
-          }
-        },
-        "summary": "route.overview",
-        "tags": [
-          "route"
-        ],
-        "x-codeSamples": [
-          {
-            "label": "CLI",
-            "lang": "shell",
-            "source": "orca route overview '<args-json>'"
-          },
-          {
-            "label": "MCP",
-            "lang": "json",
-            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"route_overview\",\n    \"arguments\": {}\n  }\n}"
-          }
-        ],
-        "x-orca-local-only": false,
-        "x-orca-mutates": true,
-        "x-orca-risk": "medium",
-        "x-orca-role": "admin",
-        "x-orca-second-factor": false,
-        "x-orca-sensitive": false
-      }
-    },
-    "/api/v1/route.view": {
-      "post": {
-        "description": "One entity's routes, each with the realizers that can publish it.",
-        "operationId": "routeView",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "additionalProperties": false,
-                "properties": {
-                  "entityId": {
-                    "description": "The entity whose routes to show.",
-                    "format": "uuid",
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "entityId"
-                ],
-                "title": "EntityArgs",
-                "type": "object"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "attention": {
-                      "items": {
-                        "$ref": "#/components/schemas/Attention"
-                      },
-                      "type": "array"
-                    },
-                    "contexts": {
-                      "items": {
-                        "$ref": "#/components/schemas/ContextColumn"
-                      },
-                      "type": "array"
-                    },
-                    "entity": {
-                      "$ref": "#/components/schemas/Ref"
-                    },
-                    "headline": {
-                      "items": {
-                        "$ref": "#/components/schemas/Segment"
-                      },
-                      "type": "array"
-                    },
-                    "health": {
-                      "$ref": "#/components/schemas/HealthLevel"
-                    },
-                    "parent": {
-                      "anyOf": [
-                        {
-                          "$ref": "#/components/schemas/Ref"
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ]
-                    },
-                    "primary": {
-                      "type": [
-                        "string",
-                        "null"
-                      ]
-                    },
-                    "routes": {
-                      "items": {
-                        "$ref": "#/components/schemas/RouteRow"
-                      },
-                      "type": "array"
-                    }
-                  },
-                  "required": [
-                    "entity",
-                    "health",
-                    "headline",
-                    "attention",
-                    "contexts",
-                    "routes"
-                  ],
-                  "title": "EntityRoutes",
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Tool result"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OrcaError"
-                }
-              }
-            },
-            "description": "Unknown tool"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OrcaError"
-                }
-              }
-            },
-            "description": "Tool execution failed"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OrcaError"
-                }
-              }
-            },
-            "description": "The call failed; `kind` sets the status"
-          }
-        },
-        "summary": "route.view",
-        "tags": [
-          "route"
-        ],
-        "x-codeSamples": [
-          {
-            "label": "CLI",
-            "lang": "shell",
-            "source": "orca route view '<args-json>'"
-          },
-          {
-            "label": "MCP",
-            "lang": "json",
-            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"route_view\",\n    \"arguments\": {}\n  }\n}"
-          }
-        ],
-        "x-orca-local-only": false,
-        "x-orca-mutates": true,
-        "x-orca-risk": "medium",
-        "x-orca-role": "admin",
-        "x-orca-second-factor": false,
-        "x-orca-sensitive": false
-      }
-    },
     "/api/v1/schedule.create": {
       "post": {
         "description": "Invoke a scheduled job immediately, out-of-band from the loop. Useful for testing schedule wiring without waiting for the next firing. `action=run` (the default and only action) runs the row's job now.",
@@ -46736,6 +46233,13 @@
                 "schema": {
                   "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
                   "properties": {
+                    "findings": {
+                      "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
+                      "items": {
+                        "$ref": "#/components/schemas/Finding2"
+                      },
+                      "type": "array"
+                    },
                     "items": {
                       "description": "Rows for this page (already limited to the effective page size).",
                       "items": {
@@ -62481,9 +61985,6 @@
       "name": "rollout.policy"
     },
     {
-      "name": "route"
-    },
-    {
       "name": "schedule"
     },
     {
@@ -62803,12 +62304,6 @@
       ]
     },
     {
-      "name": "Route",
-      "tags": [
-        "route"
-      ]
-    },
-    {
       "name": "Schedule",
       "tags": [
         "schedule",
@@ -62840,10 +62335,6 @@
         "service",
         "service.instance"
       ]
-    },
-    {
-      "name": "Setting",
-      "tags": []
     },
     {
       "name": "Spec",

@@ -343,7 +343,7 @@ fn stored<T: serde::de::DeserializeOwned>(conn: &Connection, key: &str) -> Resul
 
 fn load(conn: &Connection) -> Result<Settings> {
     Ok(Settings {
-        timezone: stored(conn, TIMEZONE)?,
+        timezone: stored::<Option<String>>(conn, TIMEZONE)?.flatten(),
         channel: stored(conn, CHANNEL)?.unwrap_or(Channel::Stable),
         release_sources: release_source::load(conn)?,
         auto_update: stored(conn, AUTO_UPDATE)?.unwrap_or(false),

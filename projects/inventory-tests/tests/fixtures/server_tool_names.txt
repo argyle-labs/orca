@@ -315,3 +315,5 @@ unit.identity.list
 web.update
 workload.overview
 workload.view
+workloads.get
+workloads.list
