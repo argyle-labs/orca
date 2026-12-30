@@ -568,7 +568,7 @@ fn set_grants(id: &str, wanted: &[GrantHolder], by: &str) -> anyhow::Result<()> 
     Ok(())
 }
 
-struct Loaded {
+struct SecretsWithFindings {
     secrets: Vec<OrcaSecret>,
     findings: Vec<contract::api::Finding>,
 }
@@ -577,7 +577,7 @@ fn load_all() -> anyhow::Result<Vec<OrcaSecret>> {
     Ok(load_with_findings()?.secrets)
 }
 
-fn load_with_findings() -> anyhow::Result<Loaded> {
+fn load_with_findings() -> anyhow::Result<SecretsWithFindings> {
     let store = db::pool::Db::process();
     let (rows, mut ids) = store.read(|conn| Ok((secrets::list(conn)?, secrets::ids(conn)?)))?;
     if rows.iter().any(|row| !ids.contains_key(&row.name)) {
@@ -611,7 +611,7 @@ fn load_with_findings() -> anyhow::Result<Loaded> {
             })
         })
         .collect::<anyhow::Result<_>>()?;
-    Ok(Loaded { secrets, findings })
+    Ok(SecretsWithFindings { secrets, findings })
 }
 
 fn load(id: &Id) -> anyhow::Result<OrcaSecret> {
@@ -634,7 +634,7 @@ pub fn id_named(name: &str) -> anyhow::Result<Id> {
         .ok_or_else(|| not_found(name))
 }
 
-fn matching(filter: &SecretFilter, q: Option<&str>) -> anyhow::Result<Loaded> {
+fn matching(filter: &SecretFilter, q: Option<&str>) -> anyhow::Result<SecretsWithFindings> {
     let q = q.map(str::to_lowercase);
     let loaded = load_with_findings()?;
     let secrets = loaded
@@ -659,7 +659,7 @@ fn matching(filter: &SecretFilter, q: Option<&str>) -> anyhow::Result<Loaded> {
             })
         })
         .collect();
-    Ok(Loaded {
+    Ok(SecretsWithFindings {
         secrets,
         findings: loaded.findings,
     })
@@ -810,7 +810,7 @@ impl Resource for OrcaSecret {
 
     fn list(query: Query<Self>, _ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Page<Self>>> {
         Box::pin(async move {
-            let Loaded {
+            let SecretsWithFindings {
                 secrets: mut rows,
                 findings,
             } = matching(&query.filter, query.q.as_deref())?;
