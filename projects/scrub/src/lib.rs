@@ -6,9 +6,11 @@ pub const REDACTED: &str = "***";
 pub mod secret_refs;
 #[cfg(feature = "sink")]
 pub mod sink;
+pub mod tokens;
 pub mod url;
 
 pub use secret_refs::{SchemeSet, secret_refs};
+pub use tokens::{is_digest_field, looks_like_token};
 pub use url::{is_sensitive_param, redact_url, redact_urls};
 
 #[derive(Clone, Copy)]
@@ -211,7 +213,7 @@ fn is_token_like(segment: &str) -> bool {
 }
 
 pub fn is_secret_value(value: &str) -> bool {
-    if SECRET_PATH_PREFIXES.iter().any(|p| value.starts_with(p)) {
+    if SECRET_PATH_PREFIXES.iter().any(|p| value.starts_with(p)) || looks_like_token(value) {
         return true;
     }
     if value.chars().any(char::is_whitespace) {
@@ -248,7 +250,7 @@ pub fn is_secret_value(value: &str) -> bool {
 
 #[must_use]
 pub fn is_secret(name: &str, value: &str) -> bool {
-    is_sensitive_key(name) || is_secret_value(value)
+    is_sensitive_key(name) || (is_secret_value(value) && !is_digest_field(name, value))
 }
 
 #[expect(

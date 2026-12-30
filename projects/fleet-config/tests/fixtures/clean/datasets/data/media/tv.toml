@@ -1,0 +1,4 @@
+[dataset]
+name = "data/media/tv"
+aliases = ["shows"]
+path = "data/media/tv"

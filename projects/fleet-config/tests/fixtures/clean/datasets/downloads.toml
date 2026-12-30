@@ -1,0 +1,38 @@
+[dataset]
+name = "downloads"
+path = "downloads"
+primary = "storage-b"
+secondary = "storage-a"
+
+[[dataset.export]]
+name = "downloads-smb"
+protocol = "smb"
+access = "rw"
+clients = ["docker-a"]
+password = { source = "onepassword", path = "example-vault/smb-downloads/password" }
+
+[dataset.replicate]
+schedule = "*/30 * * * *"
+method = "syncthing"
+verify = "checksum"
+deletes = "propagate"
+conflicts = "remove-older"
+
+[dataset.cleanup]
+schedule = "15 * * * *"
+
+[[dataset.cleanup.rule]]
+match = "imported"
+after = "24h"
+action = "delete"
+keep_seeding = { client = "torrent-a", until_ratio = 2.0, max_age = "14d" }
+
+[[dataset.cleanup.rule]]
+match = "orphan"
+after = "7d"
+action = "quarantine"
+
+[dataset.cleanup.quota]
+max = "1.5TiB"
+warn_at = "80%"
+on_full = "pause-clients"

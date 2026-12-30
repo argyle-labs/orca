@@ -1,0 +1,7 @@
+[dataset]
+name = "s3/actcache"
+kind = "bucket"
+primary = { workload = "object-store" }
+bucket = "actcache"
+credential = { source = "onepassword", path = "example-vault/object-store/actcache-key" }
+quota = "2TiB"

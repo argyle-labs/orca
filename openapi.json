@@ -7110,6 +7110,49 @@
         ],
         "type": "object"
       },
+      "LintProblem": {
+        "description": "One lint error, at a 1-based line and column of a file relative to the tree root.",
+        "properties": {
+          "column": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "file": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ProblemKind"
+          },
+          "line": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "message": {
+            "type": "string"
+          },
+          "severity": {
+            "$ref": "#/components/schemas/LintSeverity"
+          }
+        },
+        "required": [
+          "file",
+          "line",
+          "column",
+          "kind",
+          "severity",
+          "message"
+        ],
+        "type": "object"
+      },
+      "LintSeverity": {
+        "enum": [
+          "error",
+          "warning"
+        ],
+        "type": "string"
+      },
       "Location": {
         "description": "Where bytes physically live — a reference into the storage domain. The same variant may exist in several locations (replicated across shares/hosts).",
         "properties": {
@@ -12734,6 +12777,22 @@
           "raw"
         ],
         "type": "object"
+      },
+      "ProblemKind": {
+        "enum": [
+          "io",
+          "syntax",
+          "shape",
+          "unclaimed",
+          "plaintext-secret",
+          "symlink",
+          "name-mismatch",
+          "conflict",
+          "imprecise-kind",
+          "settings",
+          "redundant-default"
+        ],
+        "type": "string"
       },
       "Progress": {
         "additionalProperties": false,
@@ -27856,6 +27915,120 @@
           }
         ],
         "x-orca-local-only": false,
+        "x-orca-mutates": false,
+        "x-orca-risk": "low",
+        "x-orca-role": "admin",
+        "x-orca-second-factor": false,
+        "x-orca-sensitive": false
+      }
+    },
+    "/api/v1/config.lint": {
+      "post": {
+        "description": "Load a fleet config tree and report every structural problem at once: unclaimed files, TOML syntax, unknown keys, closed-set values, malformed routes and secret refs, and plain strings that look like secrets. Each problem names its file, line and column. Reads only the tree; changes nothing.",
+        "operationId": "configLint",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "path": {
+                    "description": "Root of the fleet config tree to lint.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "title": "ConfigLintArgs",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Every problem found in a fleet config tree. The tree is clean when no problem is an error; warnings alone pass.",
+                  "properties": {
+                    "files": {
+                      "format": "uint",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "problems": {
+                      "items": {
+                        "$ref": "#/components/schemas/LintProblem"
+                      },
+                      "type": "array"
+                    },
+                    "root": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "root",
+                    "files",
+                    "problems"
+                  ],
+                  "title": "LintReport",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Tool result"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Unknown tool"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Tool execution failed"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "The call failed; `kind` sets the status"
+          }
+        },
+        "summary": "config.lint",
+        "tags": [
+          "config"
+        ],
+        "x-codeSamples": [
+          {
+            "label": "CLI",
+            "lang": "shell",
+            "source": "orca config lint '<args-json>'"
+          },
+          {
+            "label": "MCP",
+            "lang": "json",
+            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"config_lint\",\n    \"arguments\": {}\n  }\n}"
+          }
+        ],
+        "x-orca-local-only": true,
         "x-orca-mutates": false,
         "x-orca-risk": "low",
         "x-orca-role": "admin",

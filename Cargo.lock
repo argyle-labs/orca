@@ -3817,6 +3817,7 @@ dependencies = [
  "orca-derive",
  "orca-derive-tool",
  "orca-dispatch",
+ "orca-fleet-config",
  "orca-identities",
  "orca-macro-runtime",
  "orca-plugin-abi",
@@ -4151,6 +4152,19 @@ dependencies = [
  "toml 1.2.3+spec-1.1.0",
  "tracing",
  "utoipa",
+]
+
+[[package]]
+name = "orca-fleet-config"
+version = "0.0.0"
+dependencies = [
+ "orca-derive",
+ "orca-scrub",
+ "orca-utils",
+ "orca-workspace-hack",
+ "serde_json",
+ "tempfile",
+ "toml 1.2.3+spec-1.1.0",
 ]
 
 [[package]]

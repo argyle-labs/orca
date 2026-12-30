@@ -1,0 +1,16 @@
+[dataset]
+name = "data"
+path = "data"
+primary = "storage-a"
+secondary = "storage-b"
+
+[[dataset.export]]
+name = "data-smb"
+protocol = "smb"
+access = "rw"
+clients = ["docker-a", "docker-b"]
+password = { source = "onepassword", path = "example-vault/smb-data/password" }
+
+[dataset.replicate]
+schedule = "0 2 * * *"
+method = "syncthing"

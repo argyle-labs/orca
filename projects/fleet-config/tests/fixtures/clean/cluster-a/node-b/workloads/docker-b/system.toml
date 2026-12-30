@@ -1,0 +1,40 @@
+[system]
+name = "docker-b"
+kind = "lxc"
+runtimes = ["docker"]
+roles = ["orca-entry"]
+vmid = 106
+routes = [{ network = "lan", ipv4 = "192.0.2.6" }, "tailnet"]
+
+[system.power]
+ups = ["ups-a"]
+
+[system.orca]
+installed = true
+channel = "beta"
+auto_update = "minor"
+
+[system.orca.ui]
+enabled = true
+plugin = "peacock"
+route = "orca.example.com"
+
+[system.tailscale]
+exit_node = true
+advertise_routes = ["lan"]
+tags = ["tag:router"]
+
+[[ci.runner]]
+name = "runner-b"
+forge = "gitea"
+labels = ["ubuntu-latest", "linux-amd64"]
+capacity = 4
+cache = { dataset = "s3/actcache", budget = "160G" }
+egress = "lan"
+stop_grace = "3h"
+
+[[ci.runner]]
+name = "runner-b-light"
+forge = "gitea"
+labels = ["linux-arm64"]
+cache = { endpoint = { workload = "object-store" } }
