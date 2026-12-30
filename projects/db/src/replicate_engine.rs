@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use utils::json::ReplicaJson;
+use utils::shutdown::{Wake, sleep_or_shutdown};
+use utils::sync::LockExt;
 
 use anyhow::Result;
 use async_trait::async_trait;
@@ -77,9 +79,7 @@ fn peer_backoff() -> &'static PeerBackoff {
 }
 
 fn with_peer_backoff<T>(f: impl FnOnce(&mut utils::time::BackoffMap<String>) -> T) -> T {
-    f(&mut peer_backoff()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner))
+    f(&mut peer_backoff().locked())
 }
 
 fn clear_backoff(peer_id: &str) {
@@ -114,10 +114,8 @@ pub fn spawn() -> Option<EngineTasks> {
 }
 
 async fn boot_anti_entropy() {
-    let shutdown = utils::shutdown::token();
-    tokio::select! {
-        () = tokio::time::sleep(INITIAL_DELAY) => {}
-        () = shutdown.cancelled() => return,
+    if sleep_or_shutdown(INITIAL_DELAY).await == Wake::Shutdown {
+        return;
     }
     if let Err(e) = push_now().await {
         warn!("[replicate.boot] anti-entropy push failed: {e:#}");
@@ -127,18 +125,9 @@ async fn boot_anti_entropy() {
 }
 
 async fn pull_loop() {
-    let shutdown = utils::shutdown::token();
-    tokio::select! {
-        () = tokio::time::sleep(INITIAL_DELAY) => {}
-        () = shutdown.cancelled() => return,
-    }
-    let mut ticker = tokio::time::interval(PULL_INTERVAL);
-    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    loop {
-        tokio::select! {
-            _ = ticker.tick() => {}
-            () = shutdown.cancelled() => return,
-        }
+    let mut wait = INITIAL_DELAY;
+    while sleep_or_shutdown(wait).await == Wake::Elapsed {
+        wait = PULL_INTERVAL;
         match sync_now(None).await {
             Ok(reports) => {
                 for r in reports {
@@ -171,9 +160,8 @@ async fn push_loop() {
         };
         match recv {
             Ok(_entity) => {
-                tokio::select! {
-                    () = tokio::time::sleep(PUSH_COALESCE_WINDOW) => {}
-                    () = shutdown.cancelled() => return,
+                if sleep_or_shutdown(PUSH_COALESCE_WINDOW).await == Wake::Shutdown {
+                    return;
                 }
                 while rx.try_recv().is_ok() {}
                 if let Err(e) = push_now().await {
@@ -499,8 +487,7 @@ mod tests {
         async fn list_peers(&self) -> Result<Vec<TransportPeer>> {
             let f = Arc::clone(
                 current_slot()
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .locked()
                     .as_ref()
                     .expect("engine test ran without with_engine slot installed"),
             );
@@ -513,8 +500,7 @@ mod tests {
         ) -> Result<usize> {
             let f = Arc::clone(
                 current_slot()
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .locked()
                     .as_ref()
                     .expect("engine test ran without with_engine slot installed"),
             );
@@ -523,8 +509,7 @@ mod tests {
         async fn fetch(&self, p: &TransportPeer) -> Result<BTreeMap<String, ReplicaJson>> {
             let f = Arc::clone(
                 current_slot()
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .locked()
                     .as_ref()
                     .expect("engine test ran without with_engine slot installed"),
             );
@@ -533,8 +518,7 @@ mod tests {
         async fn fetch_roots(&self, p: &TransportPeer) -> Result<BTreeMap<String, String>> {
             let f = Arc::clone(
                 current_slot()
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .locked()
                     .as_ref()
                     .expect("engine test ran without with_engine slot installed"),
             );
@@ -561,24 +545,17 @@ mod tests {
     {
         let _guard = engine_test_lock().lock().await;
         install_shim_once();
-        peer_backoff()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
+        peer_backoff().locked().clear();
         crate::reachability::retain_only(&std::collections::HashSet::new());
         let slot = current_slot();
         {
-            let mut g = slot
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut g = slot.locked();
             *g = Some(Arc::clone(&fake));
         }
         let tmp = tempfile::tempdir().unwrap();
         let db_path = tmp.path().join("orca.db");
         crate::with_db_path(db_path, body(fake)).await;
-        let mut g = slot
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut g = slot.locked();
         *g = None;
     }
 

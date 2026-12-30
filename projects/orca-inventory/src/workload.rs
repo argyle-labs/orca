@@ -1,6 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
-use std::sync::{PoisonError, RwLock};
+use std::sync::RwLock;
+use utils::sync::RwLockExt;
 
 use anyhow::Result;
 use contract::ToolCtx;
@@ -264,8 +265,7 @@ impl Resource for Workload {
 
     fn placement(id: &str) -> Placement {
         PLACEMENTS
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
+            .read_now()
             .as_ref()
             .and_then(|index| index.get(id).cloned())
             .unwrap_or_default()
@@ -285,7 +285,7 @@ fn remember_placements(workloads: &[Workload]) {
             (w.id.0.clone(), placement)
         })
         .collect();
-    *PLACEMENTS.write().unwrap_or_else(PoisonError::into_inner) = Some(index);
+    *PLACEMENTS.write_now() = Some(index);
 }
 
 async fn load(ctx: &ToolCtx) -> Result<Vec<Workload>> {

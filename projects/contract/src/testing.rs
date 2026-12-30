@@ -1,4 +1,5 @@
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
+use utils::sync::LockExt;
 
 use anyhow::Result;
 
@@ -16,29 +17,20 @@ pub struct FakeNetworks {
 impl FakeNetworks {
     #[must_use]
     pub fn held(&self) -> Vec<NetworkSegment> {
-        self.held
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.held.locked().clone()
     }
 
     #[must_use]
     pub fn calls(&self) -> Vec<String> {
-        self.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.calls.locked().clone()
     }
 
     fn record(&self, call: String) {
-        self.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(call);
+        self.calls.locked().push(call);
     }
 
     fn hold(&self, change: impl FnOnce(&mut Vec<NetworkSegment>)) {
-        change(&mut self.held.lock().unwrap_or_else(PoisonError::into_inner));
+        change(&mut self.held.locked());
     }
 }
 

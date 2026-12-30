@@ -5,9 +5,10 @@ use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::task::JoinHandle;
+use utils::sync::LockExt;
 
 #[derive(Debug, Clone)]
 pub enum RaftTransport {
@@ -28,15 +29,11 @@ impl fmt::Debug for InProcessRouter {
 
 impl InProcessRouter {
     fn route(&self, addr: &str) -> Option<Arc<RaftHandler>> {
-        self.routes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(addr)
-            .cloned()
+        self.routes.locked().get(addr).cloned()
     }
 
     fn set_route(&self, addr: &str, handler: Option<Arc<RaftHandler>>) {
-        let mut routes = self.routes.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut routes = self.routes.locked();
         match handler {
             Some(handler) => routes.insert(addr.to_owned(), handler),
             None => routes.remove(addr),

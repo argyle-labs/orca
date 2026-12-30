@@ -3,10 +3,11 @@ pub mod publish;
 use async_trait::async_trait;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
 use thiserror::Error;
 use utils::id::Id;
 use utils::op_wire::{decode_args, encode_reply, op_failed};
+use utils::sync::RwLockExt;
 
 pub use plugin_abi::{ProvisioningConfig, ProxmoxProvisioning};
 
@@ -1250,7 +1251,7 @@ pub fn register_target(uuid: Id, target: Arc<dyn DeployTarget>) -> Result<(), De
         host: normalize_host(&id.host),
         target,
     };
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     if let Some(bound) = g
         .iter()
         .find(|e| e.uuid == entry.uuid && e.key != entry.key)
@@ -1273,8 +1274,7 @@ pub fn register_target(uuid: Id, target: Arc<dyn DeployTarget>) -> Result<(), De
 
 pub fn targets() -> Vec<Arc<dyn DeployTarget>> {
     GLOBAL
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
+        .read_now()
         .iter()
         .map(|e| Arc::clone(&e.target))
         .collect()
@@ -1282,8 +1282,7 @@ pub fn targets() -> Vec<Arc<dyn DeployTarget>> {
 
 pub fn entries() -> Vec<(Id, Arc<dyn DeployTarget>)> {
     GLOBAL
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
+        .read_now()
         .iter()
         .map(|e| (e.uuid.clone(), Arc::clone(&e.target)))
         .collect()
@@ -1291,8 +1290,7 @@ pub fn entries() -> Vec<(Id, Arc<dyn DeployTarget>)> {
 
 pub fn target(uuid: &Id) -> Option<Arc<dyn DeployTarget>> {
     GLOBAL
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
+        .read_now()
         .iter()
         .find(|e| e.uuid == *uuid)
         .map(|e| Arc::clone(&e.target))
@@ -1301,8 +1299,7 @@ pub fn target(uuid: &Id) -> Option<Arc<dyn DeployTarget>> {
 pub fn target_by_triple(id: &TargetId) -> Option<Arc<dyn DeployTarget>> {
     let key = id.canonical_key();
     GLOBAL
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
+        .read_now()
         .iter()
         .find(|e| e.key == key)
         .map(|e| Arc::clone(&e.target))
@@ -1330,7 +1327,7 @@ pub fn descriptors() -> Vec<Target> {
 
 pub fn deregister_target(id: &TargetId) -> bool {
     let key = id.canonical_key();
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let before = g.len();
     g.retain(|e| e.key != key);
     before != g.len()
@@ -1338,7 +1335,7 @@ pub fn deregister_target(id: &TargetId) -> bool {
 
 pub fn deregister_host(host: &str) -> usize {
     let host = normalize_host(host);
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let before = g.len();
     g.retain(|e| e.host != host);
     before - g.len()
@@ -1490,9 +1487,11 @@ impl DeployProxy {
             .map_err(|e| DeployError::Other(format!("encode `{op}` args: {e}")))?;
         let invoke = Arc::clone(&self.invoke);
         let call = utils::invocation_scope::capture("deploy_target", &self.target_key());
-        let out = tokio::task::spawn_blocking(move || invoke(op, args_json, call))
-            .await
-            .map_err(|e| DeployError::Transport(format!("`{op}` proxy task failed: {e}")))??;
+        let out = utils::task::blocking(&format!("`{op}` proxy"), move || {
+            invoke(op, args_json, call)
+        })
+        .await
+        .map_err(|e| DeployError::Transport(e.to_string()))??;
         serde_json::from_str(&out)
             .map_err(|e| DeployError::Other(format!("decode `{op}` result: {e}")))
     }

@@ -24,6 +24,20 @@ pub fn is_shutting_down() -> bool {
     token().is_cancelled()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Wake {
+    Elapsed,
+    Shutdown,
+}
+
+pub async fn sleep_or_shutdown(d: Duration) -> Wake {
+    tokio::select! {
+        () = tokio::time::sleep(d) => Wake::Elapsed,
+        () = token().cancelled() => Wake::Shutdown,
+    }
+}
+
 pub async fn drain(timeout: Duration) -> bool {
     shutdown();
     tokio::time::timeout(timeout, tracker().wait())

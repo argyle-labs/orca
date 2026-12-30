@@ -1,8 +1,10 @@
 use anyhow::{Context, Result};
 use derive_tool::orca_tool;
+use fleet_config::doc::{DocDiagnostic, DocDiagnostics, DocName, parse_doc};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
+use utils::sync::RwLockExt;
 
 pub const TXT_VERSION: u8 = 2;
 pub const API_VERSION: &str = "1";
@@ -69,6 +71,7 @@ pub struct ReachableEndpoint {
 
 pub const PUBLIC_URL_SETTING: &str = "web.public_url";
 pub const MESH_DOCUMENT: &str = "mesh.toml";
+const MESH_DOC: DocName = DocName(MESH_DOCUMENT);
 const FLEET_ROUTE_SOURCE: &str = "fleet_config";
 const MAX_FQDN_LEN: usize = 253;
 
@@ -93,28 +96,34 @@ fn valid_fqdn(name: &str) -> bool {
 }
 
 impl MeshDocument {
-    pub fn parse(source: &str) -> std::result::Result<Self, Vec<String>> {
-        let doc: Self =
-            toml::from_str(source).map_err(|e| vec![format!("{MESH_DOCUMENT}: {e}")])?;
+    pub fn parse(source: &str) -> std::result::Result<Self, DocDiagnostics> {
+        let doc: Self = parse_doc(MESH_DOC, source)?;
         let mut errors = Vec::new();
         if doc.name.as_deref().is_some_and(|n| !valid_mesh_name(n)) {
-            errors.push(format!(
-                "name must be 1-{MAX_MESH_NAME_LEN} printable characters without `=`"
+            errors.push(DocDiagnostic::new(
+                MESH_DOC,
+                format!("name must be 1-{MAX_MESH_NAME_LEN} printable characters without `=`"),
             ));
         }
         if doc.public_fqdn.as_deref().is_some_and(|f| !valid_fqdn(f)) {
-            errors.push("public_fqdn must be a fully qualified DNS name".to_owned());
+            errors.push(DocDiagnostic::new(
+                MESH_DOC,
+                "public_fqdn must be a fully qualified DNS name",
+            ));
         }
         if errors.is_empty() {
             return Ok(doc);
         }
-        Err(errors)
+        Err(DocDiagnostics(errors))
     }
 }
 
 #[must_use]
 pub fn validate_mesh_document(source: &str) -> Vec<String> {
-    MeshDocument::parse(source).err().unwrap_or_default()
+    MeshDocument::parse(source)
+        .err()
+        .map(DocDiagnostics::into_messages)
+        .unwrap_or_default()
 }
 
 type MeshDocumentSource = Box<dyn Fn() -> Option<String> + Send + Sync>;
@@ -130,7 +139,7 @@ pub fn set_mesh_document_source(source: MeshDocumentSource) {
 fn applied_mesh_document() -> Option<MeshDocument> {
     let text = MESH_DOCUMENT_SOURCE.get()?()?;
     MeshDocument::parse(&text)
-        .inspect_err(|e| tracing::warn!("[mesh] {MESH_DOCUMENT} is invalid: {}", e.join("; ")))
+        .inspect_err(|e| tracing::warn!("[mesh] {MESH_DOCUMENT} is invalid: {e}"))
         .ok()
 }
 
@@ -758,14 +767,11 @@ pub fn refresh(pki_dir: &Path, endpoints: ListenConfig) -> Result<DiscoveryFacts
     let facts = local_facts(pki_dir, endpoints)?;
     let signed = Arc::new(sign(pki_dir, facts.clone())?);
     let can_invite = local_can_invite(pki_dir);
-    let previous = CURRENT
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .replace(LocalView {
-            signed,
-            can_invite,
-            endpoints,
-        });
+    let previous = CURRENT.write_now().replace(LocalView {
+        signed,
+        can_invite,
+        endpoints,
+    });
     if previous.is_some_and(|p| p.signed.statement.facts != facts || p.can_invite != can_invite) {
         crate::mdns::republish(&facts, can_invite);
     }
@@ -778,27 +784,23 @@ pub fn current() -> Option<Arc<SignedDiscovery>> {
 }
 
 fn read_view() -> Option<LocalView> {
-    CURRENT
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
+    CURRENT.read_now().clone()
 }
 
 #[must_use]
 pub fn spawn_refresher(pki_dir: PathBuf, endpoints: ListenConfig) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut tick = tokio::time::interval(REFRESH_EVERY);
-        tick.tick().await;
-        loop {
-            tick.tick().await;
-            let dir = pki_dir.clone();
-            match tokio::task::spawn_blocking(move || refresh(&dir, endpoints)).await {
-                Ok(Ok(_)) => {}
-                Ok(Err(e)) => tracing::warn!("[mesh] discovery refresh failed: {e:#}"),
-                Err(e) => tracing::warn!("[mesh] discovery refresh panicked: {e}"),
-            }
-        }
-    })
+    system::periodic::spawn_blocking(
+        system::periodic::PeriodicSpec {
+            name: "mesh.discovery.refresh",
+            initial_delay: REFRESH_EVERY,
+            interval: REFRESH_EVERY,
+        },
+        move || {
+            refresh(&pki_dir, endpoints)
+                .map(drop)
+                .inspect_err(|e| tracing::warn!("[mesh] discovery refresh failed: {e:#}"))
+        },
+    )
 }
 
 #[must_use]

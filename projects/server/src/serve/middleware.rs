@@ -9,6 +9,7 @@ use http_body_util::BodyExt;
 use std::net::SocketAddr;
 use tracing::Instrument;
 use utils::json::UpstreamJson;
+use utils::sync::LockExt;
 
 pub const CORRELATION_ID_HEADER: &str = "x-correlation-id";
 
@@ -369,11 +370,7 @@ static CREDENTIAL_LOOKUPS: std::sync::LazyLock<
 
 #[cfg(test)]
 fn record_lookup(key: String) {
-    *CREDENTIAL_LOOKUPS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .entry(key)
-        .or_default() += 1;
+    *CREDENTIAL_LOOKUPS.locked().entry(key).or_default() += 1;
 }
 
 async fn resolve_credential<F>(

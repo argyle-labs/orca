@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use toml::de::{DeTable, DeValue};
 
 use crate::common::RouteDecl;
+use crate::doc::{DocDiagnostic, DocName};
 use crate::kind::{Document, TreeFileKind};
 use crate::network::InterfaceKind;
 use crate::problem::{LintProblem, LintReport, ProblemKind};
@@ -10,6 +11,7 @@ use crate::resolve::{self, SourceUse};
 use crate::scan;
 use crate::settings::{self, NoSchemas, SchemaProvider};
 
+const TREE_DOC: DocName = DocName("fleet tree");
 const SYSTEM_FILE: &str = "system.toml";
 const CLUSTER_FILE: &str = "cluster.toml";
 const GIT_DIR: &str = ".git";
@@ -528,10 +530,9 @@ fn read(
     let table = match DeTable::parse(&source) {
         Ok(table) => table,
         Err(e) => {
-            problems.push(LintProblem::from_toml(
+            problems.push(LintProblem::from_diagnostic(
                 &file,
-                &source,
-                &e,
+                DocDiagnostic::from_toml(TREE_DOC, &source, &e),
                 ProblemKind::Syntax,
             ));
             return Vec::new();
@@ -574,12 +575,12 @@ fn read(
                 document,
             });
         }
-        Err(e) => problems.push(LintProblem::from_toml(
-            &file,
-            &source,
-            &e,
-            ProblemKind::Shape,
-        )),
+        Err(diagnostics) => problems.extend(
+            diagnostics
+                .0
+                .into_iter()
+                .map(|d| LintProblem::from_diagnostic(&file, d, ProblemKind::Shape)),
+        ),
     }
     source_uses
 }

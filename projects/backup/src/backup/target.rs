@@ -1,4 +1,5 @@
-use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
+use utils::sync::RwLockExt;
 
 use anyhow::Result;
 use contract::backup::{BackupSchedule, Placement, Retention};
@@ -85,7 +86,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn BackupTargetProvider>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
 pub fn register_target(target: Arc<dyn BackupTargetProvider>) {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let kind = target.kind().to_owned();
     if let Some(slot) = g.iter_mut().find(|t| t.kind() == kind) {
         *slot = target;
@@ -95,23 +96,15 @@ pub fn register_target(target: Arc<dyn BackupTargetProvider>) {
 }
 
 pub fn targets() -> Vec<Arc<dyn BackupTargetProvider>> {
-    GLOBAL
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+    GLOBAL.read_now().clone()
 }
 
 pub fn target(kind: &str) -> Option<Arc<dyn BackupTargetProvider>> {
-    GLOBAL
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .iter()
-        .find(|t| t.kind() == kind)
-        .cloned()
+    GLOBAL.read_now().iter().find(|t| t.kind() == kind).cloned()
 }
 
 pub fn deregister_target(kind: &str) -> bool {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let before = g.len();
     g.retain(|t| t.kind() != kind);
     before != g.len()

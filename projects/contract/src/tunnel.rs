@@ -1,6 +1,7 @@
-use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
 use utils::json::JsonRpcValue;
 use utils::op_wire::{decode_args, encode_reply, op_error, op_failed};
+use utils::sync::RwLockExt;
 
 use anyhow::Result;
 
@@ -150,7 +151,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn TunnelProvider>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
 pub fn register_provider(provider: Arc<dyn TunnelProvider>) {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let name = provider.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|p| p.name() == name) {
         *slot = provider;
@@ -160,14 +161,11 @@ pub fn register_provider(provider: Arc<dyn TunnelProvider>) {
 }
 
 pub fn providers() -> Vec<Arc<dyn TunnelProvider>> {
-    GLOBAL
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+    GLOBAL.read_now().clone()
 }
 
 pub fn deregister_provider(name: &str) -> bool {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let before = g.len();
     g.retain(|p| p.name() != name);
     before != g.len()
@@ -277,15 +275,16 @@ impl TunnelProxy {
         let name = self.name.clone();
         Box::pin(async move {
             let call = crate::invocation_scope::capture("tunnel", &name);
-            let out = tokio::task::spawn_blocking(move || invoke(op, args, call))
-                .await
-                .map_err(|e| anyhow::anyhow!("tunnel '{name}' {op} task panicked: {e}"))?
-                .map_err(|e| {
-                    anyhow::anyhow!(
-                        "tunnel '{name}' {op} failed: {}",
-                        crate::render_invoke_error(&e)
-                    )
-                })?;
+            let out = utils::task::blocking(&format!("tunnel '{name}' {op}"), move || {
+                invoke(op, args, call)
+            })
+            .await?
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "tunnel '{name}' {op} failed: {}",
+                    crate::render_invoke_error(&e)
+                )
+            })?;
             serde_json::from_value(out)
                 .map_err(|e| anyhow::anyhow!("tunnel '{name}' {op} returned invalid JSON: {e}"))
         })

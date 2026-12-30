@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 use std::net::IpAddr;
-use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
 use utils::json::JsonRpcValue;
 use utils::op_wire::{encode_reply, op_error, op_failed};
+use utils::sync::RwLockExt;
 
 use anyhow::Result;
 
@@ -202,7 +203,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn TopologyCollector>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
 pub fn register_collector(collector: Arc<dyn TopologyCollector>) {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let name = collector.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|c| c.name() == name) {
         *slot = collector;
@@ -212,14 +213,11 @@ pub fn register_collector(collector: Arc<dyn TopologyCollector>) {
 }
 
 pub fn collectors() -> Vec<Arc<dyn TopologyCollector>> {
-    GLOBAL
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+    GLOBAL.read_now().clone()
 }
 
 pub fn deregister_collector(name: &str) -> bool {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let before = g.len();
     g.retain(|c| c.name() != name);
     before != g.len()
@@ -276,16 +274,16 @@ impl TopologyCollector for TopologyCollectorProxy {
         let invoke = Arc::clone(&self.invoke);
         let name = self.name.clone();
         let call = crate::invocation_scope::capture("topology", &name);
-        let out =
-            tokio::task::spawn_blocking(move || invoke(COLLECT_OP, serde_json::json!({}), call))
-                .await
-                .map_err(|e| anyhow::anyhow!("topology '{name}' invoke task panicked: {e}"))?
-                .map_err(|e| {
-                    anyhow::anyhow!(
-                        "topology '{name}' invoke failed: {}",
-                        crate::render_invoke_error(&e)
-                    )
-                })?;
+        let out = utils::task::blocking(&format!("topology '{name}' invoke"), move || {
+            invoke(COLLECT_OP, serde_json::json!({}), call)
+        })
+        .await?
+        .map_err(|e| {
+            anyhow::anyhow!(
+                "topology '{name}' invoke failed: {}",
+                crate::render_invoke_error(&e)
+            )
+        })?;
         let claims: Vec<TopologyClaim> = serde_json::from_value(out)
             .map_err(|e| anyhow::anyhow!("topology '{name}' returned invalid JSON: {e}"))?;
         Ok(claims)

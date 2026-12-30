@@ -186,6 +186,7 @@ fn migrate_toml_schema_databases_to_db(toml_path: &std::path::Path, db_path: &st
 #[cfg(test)]
 mod tests {
     use super::*;
+    use utils::sync::LockExt;
 
     fn config_with_key(key: Option<&str>) -> Config {
         let mut config = Config::sandboxed();
@@ -194,9 +195,7 @@ mod tests {
     }
 
     fn with_db_path_locked<R>(db_path: &std::path::Path, f: impl FnOnce() -> R) -> R {
-        let _lock = crate::TEST_ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _lock = crate::TEST_ENV_LOCK.locked();
         crate::with_thread_db_path(db_path, f)
     }
 

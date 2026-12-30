@@ -48,6 +48,7 @@ pub mod user_two_factor;
 use anyhow::{Context, Result};
 use contract::config::APP_DB_FILE;
 use rusqlite::Connection;
+use utils::sync::LockExt;
 
 pub use rusqlite::Connection as Conn;
 use std::collections::HashSet;
@@ -60,12 +61,9 @@ static SCHEMA_INIT_LOCK: Mutex<()> = Mutex::new(());
 
 pub(crate) fn ensure_schema_once(conn: &Connection, path: &Path) -> Result<()> {
     let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let _init = SCHEMA_INIT_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _init = SCHEMA_INIT_LOCK.locked();
     if SCHEMA_INITIALIZED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .locked()
         .as_ref()
         .is_some_and(|done| done.contains(&canonical))
     {
@@ -74,8 +72,7 @@ pub(crate) fn ensure_schema_once(conn: &Connection, path: &Path) -> Result<()> {
     apply_schema(conn)?;
     run_pending_migrations(conn)?;
     SCHEMA_INITIALIZED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .locked()
         .get_or_insert_with(HashSet::new)
         .insert(canonical);
     Ok(())
@@ -883,9 +880,7 @@ fn apply_schema(conn: &Connection) -> Result<()> {
 
 fn load_or_create_key(key_path: &Path, legacy_key: Option<&Path>) -> Result<String> {
     static KEY_LOCK: Mutex<()> = Mutex::new(());
-    let _guard = KEY_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = KEY_LOCK.locked();
     let legacy_key = legacy_key.filter(|legacy| !same_file(legacy, key_path));
 
     if let Some(key) = read_key_file(key_path)? {

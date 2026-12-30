@@ -5,6 +5,7 @@ use rustls_pemfile::certs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 use tracing::{info, warn};
+use utils::sync::LockExt;
 
 pub fn mesh_server_config(pki_dir: &Path) -> Result<ServerConfig> {
     crate::load_or_init_bootstrap_cert(pki_dir).context("init bootstrap TLS cert")?;
@@ -43,9 +44,7 @@ fn file_stamp(path: &Path) -> FileStamp {
 
 impl CachedKey {
     fn slot(&self) -> std::sync::MutexGuard<'_, CachedSlot> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.0.locked()
     }
 
     fn get_or_load(
@@ -192,10 +191,7 @@ impl HotReloadClientVerifier {
         let prev_mtime = std::fs::metadata(crate::mesh_ca_previous_cert_path(&self.pki_dir))
             .and_then(|m| m.modified())
             .ok();
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self.state.locked();
         if state.mesh_mtime != mesh_mtime || state.prev_mtime != prev_mtime {
             match Self::build(&self.pki_dir) {
                 Ok(v) => {

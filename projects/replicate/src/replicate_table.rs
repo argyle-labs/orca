@@ -3,6 +3,7 @@ use ::std::collections::BTreeMap;
 use ::std::fmt::Debug;
 use ::std::sync::Mutex;
 use utils::json::ReplicaJson;
+use utils::sync::LockExt;
 
 use ::anyhow::{Context, Result};
 use ::rusqlite::Connection;
@@ -86,9 +87,7 @@ pub fn audit_reject(table: &str, key: &dyn Debug, reason: &str) {
     let key = truncated_key(key);
     let peer = current_merge_peer();
     {
-        let mut counts = REJECTIONS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut counts = REJECTIONS.locked();
         *counts
             .entry((
                 peer.clone().unwrap_or_else(|| "unknown".into()),
@@ -116,10 +115,7 @@ pub fn audit_reject(table: &str, key: &dyn Debug, reason: &str) {
 }
 
 pub fn rejection_counts() -> RejectionCounts {
-    REJECTIONS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
+    REJECTIONS.locked().clone()
 }
 
 fn canonical_rfc3339_millis(s: &str) -> Option<i64> {

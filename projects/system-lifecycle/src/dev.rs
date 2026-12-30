@@ -92,16 +92,7 @@ pub async fn apply_update_dev(source_url: &str) -> Result<()> {
     crate::console::say!("[orca] dev-source checksum OK");
 
     let current = current_binary_path()?;
-    let tmp = current.with_extension("tmp");
-    std::fs::write(&tmp, &resp.body).context("failed to write temp binary")?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = std::fs::metadata(&tmp)?.permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&tmp, perms)?;
-    }
-    std::fs::rename(&tmp, &current).context("failed to replace binary")?;
+    utils::atomic::write_mode(&current, &resp.body, 0o755).context("failed to replace binary")?;
 
     #[cfg(target_os = "linux")]
     if system::update::is_unraid() {

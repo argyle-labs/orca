@@ -1,6 +1,7 @@
 use std::collections::HashMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
+use utils::sync::LockExt;
 
 pub const DEFAULT_REDIRECT_URI: &str = "keelhaven://signin";
 pub const DEFAULT_CLIENT: &str = "Keelhaven";
@@ -85,7 +86,7 @@ static CONSENT_KEY: std::sync::LazyLock<[u8; 32]> = std::sync::LazyLock::new(|| 
 });
 
 fn with_pending<R>(f: impl FnOnce(&mut HashMap<String, PendingCode>) -> R) -> R {
-    let mut guard = PENDING.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut guard = PENDING.locked();
     let out = f(guard.get_or_insert_with(HashMap::new));
     drop(guard);
     out

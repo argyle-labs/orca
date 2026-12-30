@@ -698,9 +698,11 @@ async fn restart_service(init: Init, service: String) -> Result<Vec<String>, Str
     check_service(&service)?;
     let argv = restart_argv(init, &service, rustix::process::getuid().as_raw())
         .ok_or_else(|| format!("cannot restart services under {init:?}"))?;
-    tokio::task::spawn_blocking(move || run_argv(&argv).map(|()| vec![argv.join(" ")]))
-        .await
-        .map_err(|e| e.to_string())?
+    utils::task::blocking("restart service", move || {
+        run_argv(&argv).map(|()| vec![argv.join(" ")])
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[derive(Debug, PartialEq, Eq)]

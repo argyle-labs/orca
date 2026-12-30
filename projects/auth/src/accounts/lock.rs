@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
+use utils::sync::LockExt;
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, bail};
 
 type LocalLocks = Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>;
 
@@ -17,9 +18,7 @@ pub struct RotationGuard {
 impl Drop for RotationGuard {
     fn drop(&mut self) {
         self.local.clear();
-        let mut locks = LOCAL
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut locks = LOCAL.locked();
         for key in &self.keys {
             if locks.get(key).is_some_and(|l| Arc::strong_count(l) == 1) {
                 locks.remove(key);
@@ -36,13 +35,7 @@ fn keys(account_id: &str, secret_ref: &str) -> Vec<String> {
 }
 
 fn local_lock(key: &str) -> Arc<tokio::sync::Mutex<()>> {
-    Arc::clone(
-        LOCAL
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .entry(key.to_owned())
-            .or_default(),
-    )
+    Arc::clone(LOCAL.locked().entry(key.to_owned()).or_default())
 }
 
 fn lock_path(key: &str) -> Option<std::path::PathBuf> {
@@ -62,9 +55,8 @@ pub async fn lock_rotation(account_id: &str, secret_ref: &str) -> Result<Rotatio
         local.push(local_lock(key).lock_owned().await);
         if let Some(path) = lock_path(key) {
             files.push(
-                tokio::task::spawn_blocking(move || utils::fs::FileLock::acquire(&path))
-                    .await
-                    .map_err(|e| anyhow!("rotation lock task failed: {e}"))??,
+                utils::task::blocking("rotation lock", move || utils::fs::FileLock::acquire(&path))
+                    .await??,
             );
         }
     }

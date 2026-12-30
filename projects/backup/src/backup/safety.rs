@@ -8,7 +8,7 @@ use plugin_toolkit::storage::ReplicationAudit;
 
 use super::provider::{self, BackupProvider};
 use super::store::{BackupStore, BackupVerification};
-use super::tools::{blocking, configured_target_refs, instances_of, open_targets};
+use super::tools::{configured_target_refs, instances_of, open_targets};
 
 const MIN_COPIES: usize = 3;
 const MIN_MEDIA: usize = 2;
@@ -61,7 +61,10 @@ async fn backup_verify(
         for (r, store) in &stores {
             let scratch = scratch_root.join(utils::id::new());
             let (store, k, i) = (store.clone(), kind.clone(), instance.clone());
-            let result = blocking(move || store.verify_latest(&k, &i, &scratch)).await?;
+            let result = utils::task::blocking("backup verify", move || {
+                store.verify_latest(&k, &i, &scratch)
+            })
+            .await?;
             let (verification, error) = match result {
                 Ok(v) => (Some(v), None),
                 Err(e) => (None, Some(format!("{e:#}"))),
@@ -195,7 +198,10 @@ async fn backup_audit(args: BackupSafetyArgs, ctx: &ToolCtx) -> anyhow::Result<B
     let mut entries = Vec::new();
     for (kind, instance) in selected(&args).await {
         let held = Arc::clone(&held);
-        entries.push(blocking(move || audit_entry(&held, kind, instance)).await?);
+        entries.push(
+            utils::task::blocking("backup audit", move || audit_entry(&held, kind, instance))
+                .await?,
+        );
     }
     Ok(BackupAuditOutput { entries })
 }

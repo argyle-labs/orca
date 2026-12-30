@@ -1,6 +1,7 @@
-use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
 use utils::json::JsonRpcValue;
 use utils::op_wire::{encode_reply, op_error, op_failed};
+use utils::sync::RwLockExt;
 
 use anyhow::Result;
 #[cfg(feature = "in-process")]
@@ -97,7 +98,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn SecurityScanner>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
 pub fn register_scanner(scanner: Arc<dyn SecurityScanner>) {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let name = scanner.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|s| s.name() == name) {
         tracing::warn!(scanner = %name, "security scanner re-registered; replacing");
@@ -108,10 +109,7 @@ pub fn register_scanner(scanner: Arc<dyn SecurityScanner>) {
 }
 
 pub fn scanners() -> Vec<Arc<dyn SecurityScanner>> {
-    GLOBAL
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+    GLOBAL.read_now().clone()
 }
 
 pub fn resolve_scanners<'a>(
@@ -150,7 +148,7 @@ pub fn resolve_scanners<'a>(
 }
 
 pub fn deregister_scanner(name: &str) -> bool {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let before = g.len();
     g.retain(|s| s.name() != name);
     before != g.len()
@@ -201,15 +199,16 @@ impl SecurityScanner for ScannerProxy {
         Box::pin(async move {
             let args = serde_json::to_value(&request)?;
             let call = crate::invocation_scope::capture("security", &name);
-            let out = tokio::task::spawn_blocking(move || invoke(SCAN_OP, args, call))
-                .await
-                .map_err(|e| anyhow!("security '{name}' scan task panicked: {e}"))?
-                .map_err(|e| {
-                    anyhow!(
-                        "security '{name}' scan failed: {}",
-                        crate::render_invoke_error(&e)
-                    )
-                })?;
+            let out = utils::task::blocking(&format!("security '{name}' scan"), move || {
+                invoke(SCAN_OP, args, call)
+            })
+            .await?
+            .map_err(|e| {
+                anyhow!(
+                    "security '{name}' scan failed: {}",
+                    crate::render_invoke_error(&e)
+                )
+            })?;
             serde_json::from_value(out)
                 .map_err(|e| anyhow!("security '{name}' scan returned invalid JSON: {e}"))
         })

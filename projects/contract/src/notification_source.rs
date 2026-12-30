@@ -1,5 +1,6 @@
 use anyhow::Result;
-use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
+use utils::sync::RwLockExt;
 
 use crate::BoxFuture;
 
@@ -86,7 +87,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn NotificationSource>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
 pub fn register_source(source: Arc<dyn NotificationSource>) {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let name = source.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|s| s.name() == name) {
         *slot = source;
@@ -96,10 +97,7 @@ pub fn register_source(source: Arc<dyn NotificationSource>) {
 }
 
 pub fn sources() -> Vec<Arc<dyn NotificationSource>> {
-    GLOBAL
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+    GLOBAL.read_now().clone()
 }
 
 #[must_use]
@@ -108,7 +106,7 @@ pub fn source(name: &str) -> Option<Arc<dyn NotificationSource>> {
 }
 
 pub fn deregister_source(name: &str) -> bool {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let before = g.len();
     g.retain(|s| s.name() != name);
     before != g.len()
@@ -144,17 +142,16 @@ impl NotificationSource for SourceProxy {
         Box::pin(async move {
             let call = crate::invocation_scope::capture("notification_source", &name);
             let out =
-                tokio::task::spawn_blocking(move || invoke(POLL_OP, serde_json::json!({}), call))
-                    .await
-                    .map_err(|e| {
-                        anyhow::anyhow!("notification_source '{name}' poll task panicked: {e}")
-                    })?
-                    .map_err(|e| {
-                        anyhow::anyhow!(
-                            "notification_source '{name}' poll failed: {}",
-                            crate::render_invoke_error(&e)
-                        )
-                    })?;
+                utils::task::blocking(&format!("notification_source '{name}' poll"), move || {
+                    invoke(POLL_OP, serde_json::json!({}), call)
+                })
+                .await?
+                .map_err(|e| {
+                    anyhow::anyhow!(
+                        "notification_source '{name}' poll failed: {}",
+                        crate::render_invoke_error(&e)
+                    )
+                })?;
             serde_json::from_value(out).map_err(|e| {
                 anyhow::anyhow!("notification_source '{name}' poll returned invalid JSON: {e}")
             })
@@ -167,17 +164,17 @@ impl NotificationSource for SourceProxy {
         let args = serde_json::json!({ "sourceRef": source_ref });
         Box::pin(async move {
             let call = crate::invocation_scope::capture("notification_source", &name);
-            tokio::task::spawn_blocking(move || invoke(DISMISS_OP, args, call))
-                .await
-                .map_err(|e| {
-                    anyhow::anyhow!("notification_source '{name}' dismiss task panicked: {e}")
-                })?
-                .map_err(|e| {
-                    anyhow::anyhow!(
-                        "notification_source '{name}' dismiss_at_source failed: {}",
-                        crate::render_invoke_error(&e)
-                    )
-                })?;
+            utils::task::blocking(
+                &format!("notification_source '{name}' dismiss"),
+                move || invoke(DISMISS_OP, args, call),
+            )
+            .await?
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "notification_source '{name}' dismiss_at_source failed: {}",
+                    crate::render_invoke_error(&e)
+                )
+            })?;
             Ok(())
         })
     }

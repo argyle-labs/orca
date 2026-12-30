@@ -119,16 +119,8 @@ impl AttemptLedger {
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let staged = path.with_extension("json.tmp");
-        std::fs::write(
-            &staged,
-            serde_json::to_vec(self).map_err(std::io::Error::other)?,
-        )?;
-        world_readable(&staged)?;
-        std::fs::rename(staged, path)
+        let bytes = serde_json::to_vec(self).map_err(std::io::Error::other)?;
+        utils::atomic::write_mode(path, &bytes, 0o644).map_err(std::io::Error::other)
     }
 
     pub fn record(
@@ -185,17 +177,6 @@ impl AttemptLedger {
 pub const DAEMON_RESTART_BACKOFF_SECS: u64 = 30;
 pub const DAEMON_RESTART_MAX_BACKOFF_SECS: u64 = 900;
 pub const DAEMON_RESTART_RESET_SECS: u64 = 3600;
-
-#[cfg(unix)]
-fn world_readable(path: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644))
-}
-
-#[cfg(not(unix))]
-const fn world_readable(_: &Path) -> std::io::Result<()> {
-    Ok(())
-}
 
 #[must_use]
 pub fn norm_path(path: &str) -> String {

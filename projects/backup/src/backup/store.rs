@@ -152,9 +152,10 @@ impl BackupStore {
         let root = self.root.clone();
         let path = self.root.join(STAGE_LOCK_FILE);
         let lock_path = path.clone();
-        let file = tokio::task::spawn_blocking(move || open_stage_lock(&root, &lock_path))
-            .await
-            .context("stage lock open task")??;
+        let file = utils::task::blocking("stage lock open", move || {
+            open_stage_lock(&root, &lock_path)
+        })
+        .await??;
         let deadline = Instant::now() + timeout;
         loop {
             match file.try_lock() {

@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex};
 use utils::json::JsonRpcValue;
+use utils::sync::LockExt;
 
 use contract::{CallerIdentity, RemoteExec};
 
@@ -17,10 +18,7 @@ impl RemoteExec for SpyExec {
         args: JsonRpcValue,
         _origin: contract::RemoteCallOrigin,
     ) -> anyhow::Result<JsonRpcValue> {
-        self.calls
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push((tool.to_owned(), args));
+        self.calls.locked().push((tool.to_owned(), args));
         Ok(self.reply.clone())
     }
 }

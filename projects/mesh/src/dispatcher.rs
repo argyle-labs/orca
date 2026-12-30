@@ -7,21 +7,19 @@ use anyhow::Result;
 use contract::ToolCtx;
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
+use utils::sync::LockExt;
 
 static CTX: Mutex<Option<Arc<ToolCtx>>> = Mutex::new(None);
 
 pub fn install(ctx: Arc<ToolCtx>) {
-    let mut guard = CTX
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut guard = CTX.locked();
     if guard.is_none() {
         *guard = Some(ctx);
     }
 }
 
 pub(crate) fn installed_dev_mode() -> contract::config::DevMode {
-    CTX.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    CTX.locked()
         .as_ref()
         .map_or(contract::config::DevMode::Off, |ctx| ctx.config.dev_mode)
 }
@@ -58,9 +56,7 @@ pub async fn dispatch_proven(name: &str, args: Value, relay: Relay<'_>) -> Resul
         ca_proven,
     } = relay;
     let ctx = {
-        let guard = CTX
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let guard = CTX.locked();
         Arc::clone(
             guard
                 .as_ref()
@@ -85,8 +81,7 @@ pub async fn dispatch_proven(name: &str, args: Value, relay: Relay<'_>) -> Resul
 
 #[cfg(test)]
 pub(crate) fn reset_for_tests() {
-    *CTX.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    *CTX.locked() = None;
 }
 
 #[cfg(test)]

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use utils::sync::LockExt;
 
 use derive_tool::orca_tool;
 use notifications::{Event, EventClass, Severity};
@@ -2839,17 +2840,13 @@ where
     Fut: Future<Output = anyhow::Result<StorageQuotaEnforceOutput>>,
 {
     if cfg.auto_apply() {
-        *last_proposed
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *last_proposed.locked() = None;
         enforce(cfg, false).await?;
         return Ok(None);
     }
     let out = enforce(cfg, true).await?;
     let plan = planned_items(&out);
-    let mut last = last_proposed
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut last = last_proposed.locked();
     let unchanged = last.as_ref() == Some(&plan);
     *last = (!plan.is_empty()).then(|| plan.clone());
     drop(last);

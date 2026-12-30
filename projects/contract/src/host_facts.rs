@@ -1,6 +1,7 @@
-use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
 use utils::json::JsonRpcValue;
 use utils::op_wire::{encode_reply, op_error, op_failed};
+use utils::sync::RwLockExt;
 
 use anyhow::Result;
 
@@ -36,7 +37,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn HostFactsProvider>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
 pub fn register_provider(provider: Arc<dyn HostFactsProvider>) {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let name = provider.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|p| p.name() == name) {
         *slot = provider;
@@ -46,14 +47,11 @@ pub fn register_provider(provider: Arc<dyn HostFactsProvider>) {
 }
 
 pub fn providers() -> Vec<Arc<dyn HostFactsProvider>> {
-    GLOBAL
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+    GLOBAL.read_now().clone()
 }
 
 pub fn deregister_provider(name: &str) -> bool {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let before = g.len();
     g.retain(|p| p.name() != name);
     before != g.len()
@@ -125,16 +123,16 @@ impl HostFactsProvider for HostFactsProxy {
         let invoke = Arc::clone(&self.invoke);
         let name = self.name.clone();
         let call = crate::invocation_scope::capture("host_facts", &name);
-        let out =
-            tokio::task::spawn_blocking(move || invoke(FACTS_OP, serde_json::json!({}), call))
-                .await
-                .map_err(|e| anyhow::anyhow!("host_facts '{name}' invoke task panicked: {e}"))?
-                .map_err(|e| {
-                    anyhow::anyhow!(
-                        "host_facts '{name}' invoke failed: {}",
-                        crate::render_invoke_error(&e)
-                    )
-                })?;
+        let out = utils::task::blocking(&format!("host_facts '{name}' invoke"), move || {
+            invoke(FACTS_OP, serde_json::json!({}), call)
+        })
+        .await?
+        .map_err(|e| {
+            anyhow::anyhow!(
+                "host_facts '{name}' invoke failed: {}",
+                crate::render_invoke_error(&e)
+            )
+        })?;
         let facts: HostFacts = serde_json::from_value(out)
             .map_err(|e| anyhow::anyhow!("host_facts '{name}' returned invalid JSON: {e}"))?;
         Ok(facts)

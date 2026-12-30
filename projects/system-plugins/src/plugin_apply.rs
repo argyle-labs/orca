@@ -432,12 +432,11 @@ async fn apply_staged_in(
         req.plugin.clone(),
     );
     let run = async move {
-        let stage = tokio::task::spawn_blocking(move || {
+        let stage = utils::task::blocking("verify plugin", move || {
             let bytes = verified_binary(&home, &store, &name, caller_uid)?;
             Stage::new(&stage_dir, &name, &bytes)
         })
-        .await
-        .context("verify plugin")??;
+        .await??;
         run_staged(&stage, &input, caller_uid).await
     };
     match tokio::time::timeout(timeout, run).await {

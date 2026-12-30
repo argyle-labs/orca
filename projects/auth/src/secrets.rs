@@ -9,6 +9,7 @@ use contract::resource::{
 use tool_registry::resource::SubResourceAuditStore;
 use utils::BoxFuture;
 use utils::id::Id;
+use utils::sync::LockExt;
 
 const INLINE: &str = "inline";
 
@@ -243,9 +244,7 @@ struct SecretWriteGuard {
 impl Drop for SecretWriteGuard {
     fn drop(&mut self) {
         self.local.take();
-        let mut locks = WRITE_LOCKS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut locks = WRITE_LOCKS.locked();
         if locks
             .get(&self.name)
             .is_some_and(|l| std::sync::Arc::strong_count(l) == 1)
@@ -256,13 +255,7 @@ impl Drop for SecretWriteGuard {
 }
 
 async fn lock_secret(name: &str) -> anyhow::Result<SecretWriteGuard> {
-    let lock = std::sync::Arc::clone(
-        WRITE_LOCKS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .entry(name.to_owned())
-            .or_default(),
-    );
+    let lock = std::sync::Arc::clone(WRITE_LOCKS.locked().entry(name.to_owned()).or_default());
     let local = lock.lock_owned().await;
     let file = match utils::home::orca_home() {
         Some(home) => {
@@ -271,7 +264,7 @@ async fn lock_secret(name: &str) -> anyhow::Result<SecretWriteGuard> {
                 utils::hash::sha256_hex(name.as_bytes())
             ));
             Some(
-                tokio::task::spawn_blocking(move || -> anyhow::Result<std::fs::File> {
+                utils::task::blocking("secret lock", move || -> anyhow::Result<std::fs::File> {
                     if let Some(dir) = path.parent() {
                         std::fs::create_dir_all(dir)?;
                     }
@@ -283,8 +276,7 @@ async fn lock_secret(name: &str) -> anyhow::Result<SecretWriteGuard> {
                     file.lock()?;
                     Ok(file)
                 })
-                .await
-                .map_err(|e| anyhow!("secret lock task failed: {e}"))??,
+                .await??,
             )
         }
         None => None,

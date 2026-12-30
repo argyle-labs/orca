@@ -1,5 +1,6 @@
-use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
 use utils::json::JsonRpcValue;
+use utils::sync::RwLockExt;
 
 use anyhow::Result;
 use schemars::JsonSchema;
@@ -502,7 +503,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn AccountProvider>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
 pub fn register_provider(provider: Arc<dyn AccountProvider>) {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let name = provider.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|p| p.name() == name) {
         *slot = provider;
@@ -512,14 +513,11 @@ pub fn register_provider(provider: Arc<dyn AccountProvider>) {
 }
 
 pub fn providers() -> Vec<Arc<dyn AccountProvider>> {
-    GLOBAL
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+    GLOBAL.read_now().clone()
 }
 
 pub fn deregister_provider(name: &str) -> bool {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let before = g.len();
     g.retain(|p| p.name() != name);
     before != g.len()
@@ -961,37 +959,39 @@ impl AccountProxy {
             })?;
             let scrub = |msg: String| anyhow::anyhow!(scrubbed(&msg, &secret));
             let call = crate::invocation_scope::capture("account", &name);
-            let out = tokio::task::spawn_blocking(move || invoke(op, args, call))
-                .await
-                .map_err(|e| scrub(format!("account '{name}' {op} task panicked: {e}")))?
-                .map_err(|e| match e.get(UNSUPPORTED_KEY).and_then(|v| v.as_str()) {
-                    Some(returned) if returned == op => {
-                        anyhow::Error::new(Unsupported { op: op.to_owned() })
-                    }
-                    _ if op == REGENERATE_OP && e.get(ROTATED_KEY).is_some() => e
-                        .get(ROTATED_KEY)
-                        .and_then(rotated_but_rejected)
-                        .map_or_else(
-                            || {
-                                anyhow::anyhow!(
-                                    "account '{name}' regenerate rotated the unit but returned a \
+            let out = utils::task::blocking(&format!("account '{name}' {op}"), move || {
+                invoke(op, args, call)
+            })
+            .await
+            .map_err(|e| scrub(e.to_string()))?
+            .map_err(|e| match e.get(UNSUPPORTED_KEY).and_then(|v| v.as_str()) {
+                Some(returned) if returned == op => {
+                    anyhow::Error::new(Unsupported { op: op.to_owned() })
+                }
+                _ if op == REGENERATE_OP && e.get(ROTATED_KEY).is_some() => e
+                    .get(ROTATED_KEY)
+                    .and_then(rotated_but_rejected)
+                    .map_or_else(
+                        || {
+                            anyhow::anyhow!(
+                                "account '{name}' regenerate rotated the unit but returned a \
                                  malformed rejection"
-                                )
-                            },
-                            |r| r.context(format!("account '{name}' regenerate")),
+                            )
+                        },
+                        |r| r.context(format!("account '{name}' regenerate")),
+                    ),
+                _ => {
+                    let mut known = secret.clone();
+                    known.extend(secret_values(&e, "generated"));
+                    anyhow::anyhow!(scrubbed(
+                        &format!(
+                            "account '{name}' {op} failed: {}",
+                            crate::render_invoke_error(&e)
                         ),
-                    _ => {
-                        let mut known = secret.clone();
-                        known.extend(secret_values(&e, "generated"));
-                        anyhow::anyhow!(scrubbed(
-                            &format!(
-                                "account '{name}' {op} failed: {}",
-                                crate::render_invoke_error(&e)
-                            ),
-                            &known
-                        ))
-                    }
-                })?;
+                        &known
+                    ))
+                }
+            })?;
             let mut out = out;
             let mut leaked = secret.clone();
             leaked.extend(secret_values(&out, "generated"));

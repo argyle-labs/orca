@@ -1,7 +1,10 @@
 use anyhow::{Context, Result};
+use fleet_config::doc::{DocName, parse_doc};
 use std::collections::HashMap;
 
 use crate::PluginSearchTool;
+
+const MANIFEST_DOC: DocName = DocName("orca-plugin.toml");
 
 #[derive::orca_struct(no_schema, eq, verbatim)]
 pub struct NavLink {
@@ -111,7 +114,7 @@ pub fn parse_path(path: &str) -> Result<(Manifest, String)> {
         .with_context(|| format!("manifest not found: {resolved}"))?;
     let text = std::fs::read_to_string(&abs)
         .with_context(|| format!("failed to read {}", abs.display()))?;
-    let manifest: Manifest = toml::from_str(&text)
+    let manifest: Manifest = parse_doc(MANIFEST_DOC, &text)
         .with_context(|| format!("invalid orca-plugin.toml at {}", abs.display()))?;
     Ok((manifest, abs.to_string_lossy().into_owned()))
 }

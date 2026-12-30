@@ -1,7 +1,8 @@
 use derive::orca_async;
-use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
 use thiserror::Error;
 use utils::op_wire::{decode_args, encode_reply, op_failed};
+use utils::sync::RwLockExt;
 
 pub mod identity;
 pub use identity::{
@@ -893,7 +894,7 @@ fn same_identity(a: &dyn MediaBackend, name: &str, ty: MediaType) -> bool {
 }
 
 pub fn register_backend(backend: Arc<dyn MediaBackend>) {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let (name, ty) = (backend.name().to_owned(), backend.media_type());
     if let Some(slot) = g.iter_mut().find(|b| same_identity(b.as_ref(), &name, ty)) {
         *slot = backend;
@@ -903,23 +904,19 @@ pub fn register_backend(backend: Arc<dyn MediaBackend>) {
 }
 
 pub fn backends() -> Vec<Arc<dyn MediaBackend>> {
-    GLOBAL
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+    GLOBAL.read_now().clone()
 }
 
 pub fn backend(name: &str, media_type: MediaType) -> Option<Arc<dyn MediaBackend>> {
     GLOBAL
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
+        .read_now()
         .iter()
         .find(|b| same_identity(b.as_ref(), name, media_type))
         .cloned()
 }
 
 pub fn deregister_backend(name: &str) -> usize {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let before = g.len();
     g.retain(|b| b.name() != name);
     before - g.len()
@@ -1120,9 +1117,11 @@ impl MediaProxy {
             .map_err(|e| MediaError::Other(format!("encode `{op}` args: {e}")))?;
         let invoke = Arc::clone(&self.invoke);
         let call = utils::invocation_scope::capture("media", &self.name);
-        let out = tokio::task::spawn_blocking(move || invoke(op, args_json, call))
-            .await
-            .map_err(|e| MediaError::Transport(format!("`{op}` proxy task failed: {e}")))??;
+        let out = utils::task::blocking(&format!("`{op}` proxy"), move || {
+            invoke(op, args_json, call)
+        })
+        .await
+        .map_err(|e| MediaError::Transport(e.to_string()))??;
         serde_json::from_str(&out)
             .map_err(|e| MediaError::Other(format!("decode `{op}` result: {e}")))
     }

@@ -1543,7 +1543,7 @@ async fn set_os_hostname(name: &str) -> Result<()> {
         anyhow::bail!("invalid hostname");
     }
     let name = name.to_owned();
-    tokio::task::spawn_blocking(move || -> Result<()> {
+    utils::task::blocking("hostname", move || -> Result<()> {
         #[cfg(target_os = "linux")]
         {
             let st = utils::command::new("hostnamectl")
@@ -1569,12 +1569,11 @@ async fn set_os_hostname(name: &str) -> Result<()> {
         }
         Ok(())
     })
-    .await
-    .context("hostname join")?
+    .await?
 }
 
 async fn run_os_package_update() -> Result<String> {
-    tokio::task::spawn_blocking(|| -> Result<String> {
+    utils::task::blocking("os package update", || -> Result<String> {
         let run = |cmd: &str, args: &[&str]| -> Result<String> {
             let out = utils::command::new(cmd)
                 .args(args)
@@ -1613,8 +1612,7 @@ async fn run_os_package_update() -> Result<String> {
         }
         Ok(tail)
     })
-    .await
-    .context("os package join")?
+    .await?
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

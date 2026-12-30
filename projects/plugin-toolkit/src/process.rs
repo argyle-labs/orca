@@ -3,6 +3,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use utils::json::JsonRpcValue;
+use utils::sync::{LockExt, RwLockExt};
 
 use anyhow::{Context, Result, anyhow, bail};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -480,20 +481,14 @@ impl<T> Drop for AbortOnDrop<T> {
 
 fn spawn(cmd: &mut tokio::process::Command) -> std::io::Result<tokio::process::Child> {
     #[cfg(all(test, unix))]
-    let _gate = tests::FORK_GATE
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _gate = tests::FORK_GATE.read_now();
     cmd.spawn()
 }
 
 type SharedBuf = std::sync::Arc<std::sync::Mutex<Vec<u8>>>;
 
 fn take_buf(buf: &SharedBuf) -> Vec<u8> {
-    std::mem::take(
-        &mut *buf
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner),
-    )
+    std::mem::take(&mut *buf.locked())
 }
 
 async fn read_pipes(
@@ -517,8 +512,7 @@ async fn read_pipe(
         if n == 0 {
             return Ok(());
         }
-        buf.lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        buf.locked()
             .extend_from_slice(chunk.get(..n).unwrap_or_default());
     }
 }
@@ -928,9 +922,7 @@ mod tests {
 
     #[cfg(unix)]
     fn cloexec_pipe() -> (std::fs::File, std::os::fd::OwnedFd) {
-        let _gate = FORK_GATE
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _gate = FORK_GATE.write_now();
         let (read, write) = rustix::pipe::pipe().expect("pipe");
         for fd in [&read, &write] {
             rustix::io::fcntl_setfd(fd, rustix::io::FdFlags::CLOEXEC).expect("FD_CLOEXEC");

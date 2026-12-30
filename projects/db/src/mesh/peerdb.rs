@@ -1,5 +1,6 @@
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
+use utils::sync::RwLockExt;
 
 #[must_use]
 pub fn hash_code(raw: &str) -> String {
@@ -153,9 +154,7 @@ pub fn rescan_legacy_ids(conn: &Connection) {
             LegacyIdScan::Unreadable
         }
     };
-    *LEGACY_ID_SCAN
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(LegacyIdScanCache {
+    *LEGACY_ID_SCAN.write_now() = Some(LegacyIdScanCache {
         answers_for: same_database(conn),
         scan,
     });
@@ -168,8 +167,7 @@ pub fn cached_legacy_id_scan() -> LegacyIdScan {
         return LegacyIdScan::Pending;
     }
     LEGACY_ID_SCAN
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .read_now()
         .as_ref()
         .filter(|cache| cache.answers_for == db)
         .map_or(LegacyIdScan::Pending, |cache| cache.scan.clone())

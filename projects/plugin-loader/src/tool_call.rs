@@ -3,6 +3,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use utils::json::JsonRpcValue;
+use utils::sync::LockExt;
 
 use anyhow::{Result, anyhow, bail};
 use contract::ToolCtx;
@@ -42,9 +43,7 @@ fn semaphore(principal: &str, user: Option<&str>) -> Arc<Semaphore> {
             PER_PLUGIN_CONCURRENCY
         }
     };
-    let mut map = semaphores()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut map = semaphores().locked();
     map.retain(|key, sem| Arc::strong_count(sem) > 1 || sem.available_permits() < permits(key));
     let key = (principal.to_owned(), user.map(str::to_owned));
     let full = permits(&key);

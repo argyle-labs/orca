@@ -1,6 +1,7 @@
 #[cfg(not(test))]
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+use utils::sync::LockExt;
 
 use anyhow::Result;
 
@@ -29,9 +30,7 @@ static SELF_FENCE: Mutex<Option<SelfFence>> = Mutex::new(None);
 
 #[cfg(not(test))]
 fn with_self_fence<T>(f: impl FnOnce(&mut Option<SelfFence>) -> T) -> T {
-    f(&mut SELF_FENCE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner))
+    f(&mut SELF_FENCE.locked())
 }
 
 #[cfg(test)]

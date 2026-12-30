@@ -1,3 +1,5 @@
+use crate::doc::{DocDiagnostic, Position};
+
 #[derive::orca_struct(copy, eq, rename_all = "kebab-case")]
 pub enum ProblemKind {
     Io,
@@ -54,11 +56,14 @@ pub struct LintProblem {
 impl LintProblem {
     #[must_use]
     pub fn at(file: &str, source: &str, offset: usize, kind: ProblemKind, message: String) -> Self {
-        let before = source.get(..offset).unwrap_or(source);
+        Self::located(file, Position::of(source, offset), kind, message)
+    }
+
+    fn located(file: &str, at: Position, kind: ProblemKind, message: String) -> Self {
         Self {
             file: file.to_owned(),
-            line: before.matches('\n').count() + 1,
-            column: before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1,
+            line: at.line,
+            column: at.column,
             kind,
             severity: kind.severity(),
             message,
@@ -71,9 +76,9 @@ impl LintProblem {
     }
 
     #[must_use]
-    pub fn from_toml(file: &str, source: &str, error: &toml::de::Error, kind: ProblemKind) -> Self {
-        let offset = error.span().map_or(0, |span| span.start);
-        Self::at(file, source, offset, kind, error.message().to_owned())
+    pub fn from_diagnostic(file: &str, diagnostic: DocDiagnostic, kind: ProblemKind) -> Self {
+        let at = diagnostic.at.unwrap_or(Position { line: 1, column: 1 });
+        Self::located(file, at, kind, diagnostic.message)
     }
 }
 

@@ -12,6 +12,7 @@ path = "src/lib.rs"
 [dependencies]
 macro-runtime = { workspace = true }
 config-source = { workspace = true }
+fleet-config = { workspace = true }
 system = { workspace = true }
 system-plugins = { workspace = true }
 mesh = { workspace = true }

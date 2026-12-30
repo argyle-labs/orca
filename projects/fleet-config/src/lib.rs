@@ -1,6 +1,7 @@
 pub mod app;
 mod by_type;
 pub mod common;
+pub mod doc;
 pub mod fleet;
 pub mod kind;
 pub mod network;

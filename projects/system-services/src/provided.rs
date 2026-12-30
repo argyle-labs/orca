@@ -1,8 +1,9 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as Atomic};
-use std::sync::{Once, PoisonError, RwLock};
+use std::sync::{Once, RwLock};
 use std::time::Duration;
+use utils::sync::RwLockExt;
 
 use anyhow::Result;
 use contract::ToolCtx;
@@ -84,10 +85,7 @@ impl<T: Clone> ProvidedCache<T> {
     }
 
     fn get(&self) -> Option<ProviderSnapshot<T>> {
-        self.observed
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.observed.read_now().clone()
     }
 
     fn generation(&self) -> u64 {
@@ -95,31 +93,20 @@ impl<T: Clone> ProvidedCache<T> {
     }
 
     fn store(&self, generation: u64, observed: ProviderSnapshot<T>) {
-        let mut slot = self
-            .observed
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut slot = self.observed.write_now();
         if self.generation() == generation {
             *slot = Some(observed);
         }
     }
 
     fn update(&self, change: impl FnOnce(&mut ProviderSnapshot<T>)) {
-        if let Some(observed) = self
-            .observed
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_mut()
-        {
+        if let Some(observed) = self.observed.write_now().as_mut() {
             change(observed);
         }
     }
 
     fn invalidate(&self) {
-        let mut slot = self
-            .observed
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut slot = self.observed.write_now();
         self.generation.fetch_add(1, Atomic::SeqCst);
         *slot = None;
     }
@@ -159,8 +146,18 @@ pub(crate) trait Provided: Resource<Item = Self> + Clone {
 fn started<P: Provided>() {
     P::cache().started.call_once(|| {
         P::registry().subscribe(invalidated::<P>);
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(refresh_forever::<P>());
+        if tokio::runtime::Handle::try_current().is_ok() {
+            drop(system::periodic::spawn(
+                system::periodic::PeriodicSpec {
+                    name: P::NAME,
+                    initial_delay: Duration::ZERO,
+                    interval: REFRESH_EVERY,
+                },
+                system::periodic::boxed(|| async {
+                    refresh::<P>().await;
+                    Ok(())
+                }),
+            ));
         }
     });
 }
@@ -184,14 +181,6 @@ fn kick<P: Provided>() {
             });
         }
         Err(_) => refreshing.store(false, Atomic::SeqCst),
-    }
-}
-
-async fn refresh_forever<P: Provided>() {
-    let mut every = tokio::time::interval(REFRESH_EVERY);
-    loop {
-        every.tick().await;
-        refresh::<P>().await;
     }
 }
 

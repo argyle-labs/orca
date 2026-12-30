@@ -24,15 +24,16 @@ pub(crate) fn call_backend<R: serde::de::DeserializeOwned + Send + 'static>(
     Box::pin(async move {
         let args = args?;
         let call = crate::invocation_scope::capture(domain, &name);
-        let out = tokio::task::spawn_blocking(move || invoke(op, args, call))
-            .await
-            .map_err(|e| anyhow::anyhow!("{domain} '{name}' {op} task panicked: {e}"))?
-            .map_err(|e| {
-                anyhow::anyhow!(
-                    "{domain} '{name}' {op} failed: {}",
-                    crate::render_invoke_error(&e)
-                )
-            })?;
+        let out = utils::task::blocking(&format!("{domain} '{name}' {op}"), move || {
+            invoke(op, args, call)
+        })
+        .await?
+        .map_err(|e| {
+            anyhow::anyhow!(
+                "{domain} '{name}' {op} failed: {}",
+                crate::render_invoke_error(&e)
+            )
+        })?;
         serde_json::from_value(out)
             .map_err(|e| anyhow::anyhow!("{domain} '{name}' {op} returned invalid JSON: {e}"))
     })

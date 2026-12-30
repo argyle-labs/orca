@@ -6,6 +6,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Instant, SystemTime};
+use utils::sync::LockExt;
 
 const MAX_POOLED: usize = 32;
 
@@ -188,9 +189,7 @@ fn holds_session_state(conn: &Connection) -> bool {
 }
 
 fn lock_slots() -> std::sync::MutexGuard<'static, Vec<PoolSlot>> {
-    SLOTS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    SLOTS.locked()
 }
 
 fn evict_slot(conn: &SlotConn) {
@@ -308,9 +307,10 @@ impl Db {
         R: Send + 'static,
     {
         let path = crate::db_path_override_snapshot();
-        tokio::task::spawn_blocking(move || run_with_path_override(path, || self.read(f)))
-            .await
-            .map_err(|e| anyhow::anyhow!("db read task join error: {e}"))?
+        utils::task::blocking("db read", move || {
+            run_with_path_override(path, || self.read(f))
+        })
+        .await?
     }
 
     pub fn write<F, R>(self, f: F) -> Result<R>
@@ -326,9 +326,10 @@ impl Db {
         R: Send + 'static,
     {
         let path = crate::db_path_override_snapshot();
-        tokio::task::spawn_blocking(move || run_with_path_override(path, || self.write(f)))
-            .await
-            .map_err(|e| anyhow::anyhow!("db write task join error: {e}"))?
+        utils::task::blocking("db write", move || {
+            run_with_path_override(path, || self.write(f))
+        })
+        .await?
     }
 
     pub fn tx<F, R>(self, f: F) -> Result<R>

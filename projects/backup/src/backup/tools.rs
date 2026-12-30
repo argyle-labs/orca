@@ -18,25 +18,19 @@ use super::target::{self, TargetLocation};
 
 const DEFAULT_INSTANCE: &str = "default";
 
-pub(crate) async fn blocking<T: Send + 'static>(
-    f: impl FnOnce() -> T + Send + 'static,
-) -> anyhow::Result<T> {
-    tokio::task::spawn_blocking(f)
-        .await
-        .map_err(|e| anyhow::anyhow!("blocking backup call panicked: {e}"))
-}
-
 pub(crate) async fn instances_of(p: &Arc<dyn BackupProvider>) -> anyhow::Result<Vec<String>> {
     let p = Arc::clone(p);
-    blocking(move || p.instances()).await?
+    utils::task::blocking("backup instances", move || p.instances()).await?
 }
 
 async fn layout_of(p: &Arc<dyn BackupProvider>, instance: &str) -> Vec<String> {
     let (p2, i) = (Arc::clone(p), instance.to_owned());
-    blocking(move || p2.layout(&i)).await.unwrap_or_else(|e| {
-        tracing::warn!("[backup] {}: layout: {e:#}; using flat layout", p.kind());
-        vec![p.kind().to_owned(), instance.to_owned()]
-    })
+    utils::task::blocking("backup layout", move || p2.layout(&i))
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!("[backup] {}: layout: {e:#}; using flat layout", p.kind());
+            vec![p.kind().to_owned(), instance.to_owned()]
+        })
 }
 
 #[derive::orca_struct]
@@ -298,7 +292,7 @@ async fn backup_targets_live(ctx: &ToolCtx) -> anyhow::Result<TargetsOutput> {
         });
         let fits_here = {
             let (t, placement) = (Arc::clone(&t), placement.clone());
-            blocking(move || t.fits(&placement)).await?
+            utils::task::blocking("backup fit", move || t.fits(&placement)).await?
         };
         registered.push(TargetInfo {
             kind: t.kind().to_owned(),
@@ -1291,7 +1285,7 @@ fn resolve_target_retention(r: &BackupTargetRef) -> Retention {
 
 async fn target_retention(r: &BackupTargetRef) -> Retention {
     let owned = r.clone();
-    blocking(move || resolve_target_retention(&owned))
+    utils::task::blocking("backup retention", move || resolve_target_retention(&owned))
         .await
         .unwrap_or_else(|e| {
             tracing::warn!("[backup] retention for {}/{}: {e:#}", r.kind, r.name);

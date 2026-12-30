@@ -1,6 +1,7 @@
 use derive::orca_async;
 use serde::Deserialize;
 use thiserror::Error;
+use utils::sync::RwLockExt;
 
 #[cfg(feature = "store")]
 pub mod dismissable;
@@ -441,9 +442,7 @@ struct GlobalState {
 }
 
 pub fn register_backend(backend: Arc<dyn Backend>) {
-    let mut g = GLOBAL
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let name = backend.name().to_owned();
     if let Some(slot) = g.backends.iter_mut().find(|b| b.name() == name) {
         *slot = backend;
@@ -453,24 +452,18 @@ pub fn register_backend(backend: Arc<dyn Backend>) {
 }
 
 pub fn set_routing(routing: Option<RoutingConfig>) {
-    let mut g = GLOBAL
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     g.routing = routing;
 }
 
 pub fn registered_backend_names() -> Vec<String> {
-    let g = GLOBAL
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let g = GLOBAL.read_now();
     g.backends.iter().map(|b| b.name().to_owned()).collect()
 }
 
 pub async fn emit(event: &Event) -> Vec<EmitOutcome> {
     let selected = {
-        let g = GLOBAL
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let g = GLOBAL.read_now();
         let chosen: Vec<Arc<dyn Backend>> = g.routing.as_ref().map_or_else(
             || g.backends.clone(),
             |cfg| {
@@ -495,9 +488,7 @@ pub async fn emit(event: &Event) -> Vec<EmitOutcome> {
 }
 
 pub fn deregister_backend(name: &str) -> bool {
-    let mut g = GLOBAL
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let before = g.backends.len();
     g.backends.retain(|b| b.name() != name);
     before != g.backends.len()
@@ -535,9 +526,9 @@ impl Backend for NotifyProxy {
             .map_err(|e| BackendError::Transport(format!("encode `emit` args: {e}")))?;
         let invoke = Arc::clone(&self.invoke);
         let call = utils::invocation_scope::capture("notifications", &self.name);
-        let out = tokio::task::spawn_blocking(move || invoke("emit", args_json, call))
+        let out = utils::task::blocking("`emit` proxy", move || invoke("emit", args_json, call))
             .await
-            .map_err(|e| BackendError::Transport(format!("`emit` proxy task failed: {e}")))??;
+            .map_err(|e| BackendError::Transport(e.to_string()))??;
         serde_json::from_str(&out)
             .map_err(|e| BackendError::Transport(format!("decode `emit` result: {e}")))
     }

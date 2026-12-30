@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
-use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
+use utils::sync::RwLockExt;
 
 use plugin_abi::ToolRole;
 use utils::json::{JsonRpcValue, JsonSchemaDoc};
@@ -64,11 +65,11 @@ type Cache = BTreeMap<String, Vec<PeerPluginTool>>;
 static CACHE: RwLock<Cache> = RwLock::new(BTreeMap::new());
 
 fn read() -> RwLockReadGuard<'static, Cache> {
-    CACHE.read().unwrap_or_else(PoisonError::into_inner)
+    CACHE.read_now()
 }
 
 fn write() -> RwLockWriteGuard<'static, Cache> {
-    CACHE.write().unwrap_or_else(PoisonError::into_inner)
+    CACHE.write_now()
 }
 pub fn record(system_id: &str, tools: Vec<PeerPluginTool>) {
     if !utils::id::is_uuidv7(system_id) {

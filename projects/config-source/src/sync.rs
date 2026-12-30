@@ -1,5 +1,6 @@
 use std::ffi::OsString;
-use std::sync::{LazyLock, Mutex, PoisonError};
+use std::sync::{LazyLock, Mutex};
+use utils::sync::LockExt;
 
 use anyhow::{Context, Result};
 use contract::config::OrcaEnv;
@@ -196,6 +197,6 @@ pub fn sync(actor: &str, env: &OrcaEnv) -> Result<SyncReport> {
 }
 
 pub fn serialized<R>(f: impl FnOnce() -> Result<R>) -> Result<R> {
-    let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+    let _serial = SERIAL.locked();
     f()
 }

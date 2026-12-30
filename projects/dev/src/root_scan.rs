@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
+use utils::sync::LockExt;
 
 use anyhow::{Context, Result, bail, ensure};
 use macro_runtime::tool_registry;
@@ -143,7 +144,7 @@ pub trait RootTool: Clone + Send + Sync + 'static {
 fn workers(tool: &'static str) -> Arc<Semaphore> {
     static POOLS: LazyLock<Mutex<HashMap<&'static str, Arc<Semaphore>>>> =
         LazyLock::new(|| Mutex::new(HashMap::new()));
-    let mut pools = POOLS.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut pools = POOLS.locked();
     Arc::clone(
         pools
             .entry(tool)
@@ -167,9 +168,7 @@ pub async fn scan_roots<T: RootTool>(
 ) -> Result<ScanResults<T::Hit>> {
     let selection = job.selection();
     let policy = RootPolicy::new(selection.network, selection.timeout_secs)?;
-    let roots = tokio::task::spawn_blocking(SearchRoots::load)
-        .await
-        .context("load search roots")??;
+    let roots = utils::task::blocking("load search roots", SearchRoots::load).await??;
     let selected: Vec<_> = roots
         .select(&selection.root)?
         .into_iter()
