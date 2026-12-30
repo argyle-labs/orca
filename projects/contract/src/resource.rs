@@ -64,24 +64,24 @@ impl Method {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct ToolDecl {
+pub struct ResourceToolName {
     pub name: &'static str,
     pub summary: &'static str,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct ResourceTools {
-    pub list: ToolDecl,
-    pub get: ToolDecl,
-    pub create: ToolDecl,
-    pub patch: ToolDecl,
-    pub bulk_patch: ToolDecl,
-    pub delete: ToolDecl,
+    pub list: ResourceToolName,
+    pub get: ResourceToolName,
+    pub create: ResourceToolName,
+    pub patch: ResourceToolName,
+    pub bulk_patch: ResourceToolName,
+    pub delete: ResourceToolName,
 }
 
 impl ResourceTools {
     #[must_use]
-    pub const fn of(&self, method: Method) -> ToolDecl {
+    pub const fn of(&self, method: Method) -> ResourceToolName {
         match method {
             Method::List => self.list,
             Method::Get => self.get,
@@ -107,7 +107,7 @@ pub trait ResourceDecl: Sized + Send + Sync + 'static {
         }
     }
 
-    fn require(method: Method) -> Result<ToolDecl> {
+    fn require(method: Method) -> Result<ResourceToolName> {
         if Self::declares(method) {
             return Ok(Self::TOOLS.of(method));
         }

@@ -245,6 +245,27 @@ fn the_spec_names_the_settings_schemas() {
     );
 }
 
+#[test]
+fn every_spec_field_is_recorded_in_the_since_baseline() {
+    let recorded = tool_registry::resource::recorded_since();
+    let fields = tool_registry::resource::field_paths(&openapi());
+    let missing: Vec<&String> = fields
+        .keys()
+        .filter(|path| !recorded.contains_key(*path))
+        .collect();
+    let mut regenerated = recorded.clone();
+    regenerated.extend(fields.clone());
+    std::fs::write(
+        std::env::temp_dir().join("since.json"),
+        serde_json::to_string_pretty(&regenerated).unwrap_or_default() + "\n",
+    )
+    .expect("write the regenerated baseline");
+    assert!(
+        missing.is_empty(),
+        "fields missing from projects/tool-registry/spec/since.json: {missing:?}; copy the regenerated baseline from since.json in the temp dir"
+    );
+}
+
 #[tokio::test]
 async fn every_routed_v1_operation_is_in_the_spec() {
     in_isolated_db(|| async {

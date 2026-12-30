@@ -652,12 +652,14 @@ jobs:
           sccache-endpoint: ${{ vars.SCCACHE_ENDPOINT }}
           sccache-access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
           sccache-secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
-      - name: Upload the emitted OpenAPI spec
+      - name: Upload the emitted OpenAPI spec and since baseline
         if: ${{ failure() }}
         uses: actions/upload-artifact@v4
         with:
           name: openapi-emitted
-          path: /tmp/openapi-emitted.json
+          path: |
+            /tmp/openapi-emitted.json
+            /tmp/since.json
           if-no-files-found: ignore
       - name: Record tree pass
         if: >-

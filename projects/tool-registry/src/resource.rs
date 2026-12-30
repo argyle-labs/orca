@@ -17,6 +17,8 @@ use utils::id::Id;
 use crate::ToolDispatcher;
 use crate::cli::{CliOp, CliRunFuture};
 
+mod query;
+
 #[derive::orca_struct(
     args,
     description = "The arguments of a PATCH: which rows, and the fields to set on them."
@@ -446,31 +448,11 @@ fn rest_call<'a, T: ResourceTool>(
                     .with_code("args.invalid")
             })?
         };
-        let body = args.clone();
-        for (key, raw) in request.query {
-            let (group, field) = key.split_once('.').unwrap_or((key.as_str(), ""));
-            let from_body = body
-                .get(group)
-                .is_some_and(|value| field.is_empty() || value.get(field).is_some());
-            if from_body || (request.id.is_some() && key == ID_FIELD) {
-                return Err(contract::OrcaError::invalid(format!(
-                    "the query parameter `{key}` collides with the path or the body"
-                ))
-                .with_code("args.conflict")
-                .into());
-            }
-            let value = serde_json::from_str(&raw).unwrap_or_else(|_| raw.clone().into());
-            if field.is_empty() {
-                args.insert(key, value);
-            } else {
-                let nested = args
-                    .entry(group.to_owned())
-                    .or_insert_with(|| serde_json::Map::new().into());
-                if let Some(obj) = nested.as_object_mut() {
-                    obj.insert(field.to_owned(), value);
-                }
-            }
-        }
+        query::merge::<T::Args>(
+            &mut args,
+            request.query,
+            request.id.is_some().then_some(ID_FIELD),
+        )?;
         if let Some(id) = request.id {
             args.insert(ID_FIELD.to_owned(), id.into());
         }
@@ -654,24 +636,132 @@ fn operation(route: &RestRoute, generator: &mut SchemaGenerator) -> OpenApiOpera
 
 pub const SINCE_EXTENSION: &str = "x-orca-since";
 pub const SENSITIVE_EXTENSION: &str = "x-orca-sensitive";
-const API_VERSION: &str = "v1";
+const COMPONENTS: &str = "#/components/schemas/";
+const SINCE_BASELINE: &str = include_str!("../spec/since.json");
 
-fn hint_fields(schema: &mut Schema) {
-    let Some(properties) = schema.get_mut("properties").and_then(|p| p.as_object_mut()) else {
-        return;
-    };
-    for field in properties.values_mut() {
-        let Some(field) = field.as_object_mut() else {
-            continue;
-        };
-        field
-            .entry(SINCE_EXTENSION)
-            .or_insert_with(|| API_VERSION.into());
-        let sensitive = field.contains_key(contract::SECRET_EXTENSION);
-        field
-            .entry(SENSITIVE_EXTENSION)
-            .or_insert_with(|| sensitive.into());
+pub type SinceBaseline = BTreeMap<String, String>;
+
+#[must_use]
+pub fn recorded_since() -> SinceBaseline {
+    serde_json::from_str(SINCE_BASELINE).unwrap_or_default()
+}
+
+fn tag_value<'v>(variant: &'v serde_json::Value, tag: &str) -> Option<&'v str> {
+    let required = variant.get("required")?.as_array()?;
+    if !required.iter().any(|name| name == tag) {
+        return None;
     }
+    variant.get("properties")?.get(tag)?.get("const")?.as_str()
+}
+
+fn tag_of(variants: &[serde_json::Value]) -> Option<String> {
+    variants
+        .first()?
+        .get("properties")?
+        .as_object()?
+        .keys()
+        .find(|tag| {
+            variants
+                .iter()
+                .all(|variant| tag_value(variant, tag).is_some())
+        })
+        .cloned()
+}
+
+fn discriminate(name: &str, schema: &mut Schema) -> Vec<(String, Schema)> {
+    let Some(variants) = schema
+        .get("oneOf")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+    else {
+        return Vec::new();
+    };
+    let Some(tag) = tag_of(&variants) else {
+        return Vec::new();
+    };
+    let mut mapping = serde_json::Map::new();
+    let mut references = Vec::new();
+    let mut hoisted = Vec::new();
+    for variant in variants {
+        let value = tag_value(&variant, &tag).unwrap_or_default().to_owned();
+        let component = format!("{name}_{value}");
+        let reference = format!("{COMPONENTS}{component}");
+        mapping.insert(value, reference.clone().into());
+        references.push(serde_json::json!({ "$ref": reference }));
+        if let Ok(variant) = Schema::try_from(variant) {
+            hoisted.push((component, variant));
+        }
+    }
+    schema.insert("oneOf".to_owned(), references.into());
+    schema.insert(
+        "discriminator".to_owned(),
+        serde_json::json!({ "propertyName": tag, "mapping": mapping }),
+    );
+    hoisted
+}
+
+fn field_objects(schema: &mut Schema) -> Vec<&mut serde_json::Map<String, serde_json::Value>> {
+    let Some(object) = schema.as_object_mut() else {
+        return Vec::new();
+    };
+    let mut fields = Vec::new();
+    for (key, value) in object.iter_mut() {
+        match (key.as_str(), value) {
+            ("properties", serde_json::Value::Object(properties)) => fields.push(properties),
+            ("oneOf" | "anyOf", serde_json::Value::Array(variants)) => fields.extend(
+                variants
+                    .iter_mut()
+                    .filter_map(|variant| variant.get_mut("properties")?.as_object_mut()),
+            ),
+            _ => {}
+        }
+    }
+    fields
+}
+
+fn hint_fields(name: &str, schema: &mut Schema, since: &SinceBaseline) {
+    for properties in field_objects(schema) {
+        for (field_name, field) in properties.iter_mut() {
+            let Some(field) = field.as_object_mut() else {
+                continue;
+            };
+            let version = since
+                .get(&format!("{name}.{field_name}"))
+                .map_or(env!("CARGO_PKG_VERSION"), String::as_str);
+            field.insert(SINCE_EXTENSION.to_owned(), version.into());
+            let sensitive = field.contains_key(contract::SECRET_EXTENSION);
+            field
+                .entry(SENSITIVE_EXTENSION)
+                .or_insert_with(|| sensitive.into());
+        }
+    }
+}
+
+#[must_use]
+pub fn field_paths(document: &OpenApiDocument) -> SinceBaseline {
+    document
+        .components
+        .schemas
+        .iter()
+        .flat_map(|(name, schema)| {
+            let mut schema = schema.clone();
+            field_objects(&mut schema)
+                .into_iter()
+                .flat_map(|properties| {
+                    properties
+                        .iter()
+                        .map(|(field, hints)| {
+                            let since = hints
+                                .get(SINCE_EXTENSION)
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or(env!("CARGO_PKG_VERSION"));
+                            (format!("{name}.{field}"), since.to_owned())
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 #[must_use]
@@ -687,15 +777,20 @@ pub fn openapi() -> OpenApiDocument {
             .or_default()
             .insert(route.method.http().to_owned(), op);
     }
-    let schemas = generator
+    let mut schemas: BTreeMap<String, Schema> = generator
         .take_definitions(true)
         .into_iter()
         .filter_map(|(name, schema)| Schema::try_from(schema).ok().map(|s| (name, s)))
-        .map(|(name, mut schema)| {
-            hint_fields(&mut schema);
-            (name, schema)
-        })
         .collect();
+    let hoisted: Vec<(String, Schema)> = schemas
+        .iter_mut()
+        .flat_map(|(name, schema)| discriminate(name, schema))
+        .collect();
+    schemas.extend(hoisted);
+    let since = recorded_since();
+    for (name, schema) in &mut schemas {
+        hint_fields(name, schema, &since);
+    }
     OpenApiDocument {
         openapi: "3.1.0".to_owned(),
         info: OpenApiInfo {
@@ -756,27 +851,27 @@ macro_rules! orca_resource {
                 &[$($crate::orca_resource!(@method $method)),+];
             const TOOLS: $crate::contract::resource::ResourceTools =
                 $crate::contract::resource::ResourceTools {
-                    list: $crate::contract::resource::ToolDecl {
+                    list: $crate::contract::resource::ResourceToolName {
                         name: concat!($name, ".list"),
                         summary: concat!("List ", $name, ": paged, searchable, filterable and sortable."),
                     },
-                    get: $crate::contract::resource::ToolDecl {
+                    get: $crate::contract::resource::ResourceToolName {
                         name: concat!($name, ".get"),
                         summary: concat!("Read ", $name, "."),
                     },
-                    create: $crate::contract::resource::ToolDecl {
+                    create: $crate::contract::resource::ResourceToolName {
                         name: concat!($name, ".create"),
                         summary: concat!("Create ", $name, "; `dryRun` returns the plan."),
                     },
-                    patch: $crate::contract::resource::ToolDecl {
+                    patch: $crate::contract::resource::ResourceToolName {
                         name: concat!($name, ".patch"),
                         summary: concat!("Set fields of ", $name, "; `dryRun` returns the plan."),
                     },
-                    bulk_patch: $crate::contract::resource::ToolDecl {
+                    bulk_patch: $crate::contract::resource::ResourceToolName {
                         name: concat!($name, ".bulk_patch"),
                         summary: concat!("Plan a PATCH of every ", $name, " a filter matches, then apply the plan by `planId`."),
                     },
-                    delete: $crate::contract::resource::ToolDecl {
+                    delete: $crate::contract::resource::ResourceToolName {
                         name: concat!($name, ".delete"),
                         summary: concat!("Delete ", $name, "; `dryRun` returns the plan."),
                     },
@@ -1189,6 +1284,44 @@ mod tests {
             err.as_ref().and_then(code).as_deref(),
             Some("args.conflict")
         );
+    }
+
+    #[test]
+    fn every_tagged_union_carries_a_discriminator() {
+        let spec = serde_json::to_value(openapi()).unwrap_or_default();
+        let schemas = &spec["components"]["schemas"];
+        for (name, tag) in [
+            ("Mutation_for_Lamp", "kind"),
+            ("BulkOutcome_for_Lamp", "kind"),
+            ("Confirmation", "kind"),
+        ] {
+            assert_eq!(
+                schemas[name]["discriminator"]["propertyName"], tag,
+                "{name}"
+            );
+        }
+        let undiscriminated = schemas
+            .as_object()
+            .into_iter()
+            .flatten()
+            .find(|(_, schema)| {
+                schema["oneOf"]
+                    .as_array()
+                    .is_some_and(|v| tag_of(v).is_some())
+            });
+        assert!(undiscriminated.is_none(), "{undiscriminated:?}");
+        for (name, schema) in schemas.as_object().into_iter().flatten() {
+            let Some(mapping) = schema["discriminator"]["mapping"].as_object() else {
+                continue;
+            };
+            for reference in mapping.values().filter_map(serde_json::Value::as_str) {
+                let target = reference.strip_prefix(COMPONENTS).unwrap_or_default();
+                assert!(
+                    schemas[target].is_object(),
+                    "{name} maps to missing {reference}"
+                );
+            }
+        }
     }
 
     #[tokio::test]

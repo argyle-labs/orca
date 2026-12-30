@@ -6,8 +6,6 @@ use contract::channel::Channel;
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::resource::{Resource, ResourceDecl};
 use rusqlite::Connection;
-use std::io::Read;
-use std::path::PathBuf;
 use system::release_source::{self, ReleaseSource};
 use utils::BoxFuture;
 
@@ -15,38 +13,9 @@ const TIMEZONE: &str = "settings.timezone";
 const CHANNEL: &str = "settings.channel";
 const AUTO_UPDATE: &str = "settings.auto_update";
 const CONFIG_REPO_ROLE: &str = "super-admin";
-const SYSTEM_ZONEINFO: &str = "/usr/share/zoneinfo";
-const TZIF_MAGIC: &[u8; 4] = b"TZif";
 
-pub trait TimezoneCatalog {
-    fn knows(&self, name: &str) -> bool;
-}
-
-#[derive(Debug, Clone)]
-pub struct Zoneinfo {
-    root: PathBuf,
-}
-
-impl Default for Zoneinfo {
-    fn default() -> Self {
-        Self {
-            root: PathBuf::from(SYSTEM_ZONEINFO),
-        }
-    }
-}
-
-impl TimezoneCatalog for Zoneinfo {
-    fn knows(&self, name: &str) -> bool {
-        let well_formed = !name.is_empty()
-            && name
-                .split('/')
-                .all(|part| !part.is_empty() && part != "." && part != "..");
-        let mut magic = [0_u8; 4];
-        well_formed
-            && std::fs::File::open(self.root.join(name))
-                .and_then(|mut file| file.read_exact(&mut magic))
-                .is_ok_and(|()| &magic == TZIF_MAGIC)
-    }
+fn is_iana_timezone(name: &str) -> bool {
+    jiff::tz::TimeZoneDatabase::bundled().get(name).is_ok()
 }
 
 #[derive::orca_struct(
@@ -119,7 +88,7 @@ impl Resource for Settings {
         ctx: &ToolCtx,
     ) -> BoxFuture<'_, Result<Mutation<Self>>> {
         Box::pin(async move {
-            validate(&changes, &Zoneinfo::default())?;
+            validate(&changes)?;
             let repo = changes
                 .config_repo
                 .clone()
@@ -166,8 +135,12 @@ async fn apply(
         .await
 }
 
-fn validate(changes: &SettingsChanges, zones: &dyn TimezoneCatalog) -> Result<()> {
-    if let Some(timezone) = changes.timezone.as_deref().filter(|tz| !zones.knows(tz)) {
+fn validate(changes: &SettingsChanges) -> Result<()> {
+    if let Some(timezone) = changes
+        .timezone
+        .as_deref()
+        .filter(|tz| !is_iana_timezone(tz))
+    {
         return Err(invalid_field(
             "timezone",
             format!("`{timezone}` is not an IANA timezone"),
@@ -318,14 +291,6 @@ mod tests {
         ctx
     }
 
-    struct Known(&'static str);
-
-    impl TimezoneCatalog for Known {
-        fn knows(&self, name: &str) -> bool {
-            name == self.0
-        }
-    }
-
     fn field_of(error: &anyhow::Error) -> Option<String> {
         error
             .downcast_ref::<contract::OrcaError>()
@@ -339,13 +304,13 @@ mod tests {
             timezone: Some("Mars/Olympus".to_owned()),
             ..SettingsChanges::default()
         };
-        let error = validate(&changes, &Known("America/Chicago")).unwrap_err();
+        let error = validate(&changes).unwrap_err();
         assert_eq!(field_of(&error).as_deref(), Some("timezone"));
         let known = SettingsChanges {
             timezone: Some("America/Chicago".to_owned()),
             ..SettingsChanges::default()
         };
-        assert!(validate(&known, &Known("America/Chicago")).is_ok());
+        assert!(validate(&known).is_ok());
     }
 
     #[test]
@@ -357,24 +322,17 @@ mod tests {
             ]),
             ..SettingsChanges::default()
         };
-        let error = validate(&changes, &Known("UTC")).unwrap_err();
+        let error = validate(&changes).unwrap_err();
         assert_eq!(field_of(&error).as_deref(), Some("releaseSources[1]"));
     }
 
     #[test]
-    fn zoneinfo_knows_only_tzif_files_under_its_root() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        std::fs::create_dir(tmp.path().join("Europe")).expect("dir");
-        std::fs::write(tmp.path().join("Europe/Oslo"), b"TZif2rest").expect("zone");
-        std::fs::write(tmp.path().join("zone.tab"), b"# table").expect("tab");
-        let zones = Zoneinfo {
-            root: tmp.path().to_path_buf(),
-        };
-        assert!(zones.knows("Europe/Oslo"));
-        assert!(!zones.knows("zone.tab"));
-        assert!(!zones.knows("Europe/../Europe/Oslo"));
-        assert!(!zones.knows("Europe"));
-        assert!(!zones.knows(""));
+    fn the_bundled_database_knows_iana_names_only() {
+        assert!(is_iana_timezone("Europe/Oslo"));
+        assert!(is_iana_timezone("UTC"));
+        assert!(!is_iana_timezone("Mars/Olympus"));
+        assert!(!is_iana_timezone("Europe/../Europe/Oslo"));
+        assert!(!is_iana_timezone(""));
     }
 
     #[tokio::test]
