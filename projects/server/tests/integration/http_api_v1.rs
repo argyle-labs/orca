@@ -790,7 +790,7 @@ async fn only_a_super_admin_token_reveals_secret_value() -> anyhow::Result<()> {
     let conn = db::with_thread_db_path(&env.db_path, db::open_default).unwrap();
     conn.execute(
         "INSERT INTO secrets (id, name, backend, ref_path, created_at, updated_at)
-         VALUES ('0190c5a8-0000-7000-8000-000000000001', 's', 'inline', '', '', '')",
+         VALUES ('0190c5a8-0000-7000-8000-000000000001', 's', 'inline', '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
         [],
     )
     .unwrap();
