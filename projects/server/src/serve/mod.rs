@@ -4,6 +4,8 @@ pub mod middleware;
 pub mod openapi;
 #[cfg(feature = "pdf")]
 pub mod pdf_gen;
+#[cfg(test)]
+mod v1_settings_tests;
 mod ws;
 
 use std::net::SocketAddr;
@@ -1878,7 +1880,8 @@ fn assemble_router(
         Ok(cfg) => {
             let ctx = Arc::new(crate::mcp::build_tool_ctx(cfg));
             mesh::dispatcher::install(Arc::clone(&ctx));
-            api.nest("/api/v1", dispatch::axum_router(ctx))
+            api.nest("/api/v1", dispatch::axum_router(Arc::clone(&ctx)))
+                .merge(dispatch::v1::router(ctx))
         }
         Err(e) => {
             tracing::warn!("Config::load failed, /api/v1/* disabled: {e}");

@@ -3,6 +3,10 @@ pub mod ownership;
 pub mod secret_args;
 
 pub mod cli;
+pub mod resource;
+
+pub use ::contract;
+pub use ::inventory;
 
 use std::marker::PhantomData;
 

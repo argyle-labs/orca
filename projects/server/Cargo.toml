@@ -42,6 +42,7 @@ system-plugins = { workspace = true }
 system-storage = { workspace = true }
 system-ops = { workspace = true }
 views = { workspace = true }
+tool-registry = { workspace = true }
 system-services = { workspace = true }
 backup = { workspace = true }
 system-lifecycle = { workspace = true }

@@ -27,7 +27,7 @@ pub fn local_system(conn: &Connection) -> Result<String> {
 
 pub fn configured(conn: &Connection) -> Result<ConfigRepo> {
     repo::load(conn)?
-        .context("no config repo is configured; set one with `orca config source repo upsert`")
+        .context("no config repo is configured; set one with `orca settings patch --config-repo`")
 }
 
 pub fn credential(conn: &Connection, repo: &ConfigRepo) -> Result<Option<RepoCredential>> {

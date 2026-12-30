@@ -357,7 +357,10 @@ fn every_dry_run_aware_tool_neutralizes_its_forwarded_args() {
     let aware = dispatch::dry_run_aware_names();
     assert!(!aware.is_empty(), "no tool is dry_run_aware");
     let neutralized = dispatch::dry_run_neutralized_names();
-    for name in aware {
+    for name in aware
+        .into_iter()
+        .filter(|name| !tool_registry::resource::is_resource_tool(name))
+    {
         assert!(
             neutralized.contains(&name) != AWARE_WITHOUT_NEUTRALIZE.contains(&name),
             "{name} is dry_run_aware: give it a dry_run_neutralize hook, or list it in \

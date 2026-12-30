@@ -1,0 +1,235 @@
+use crate::channel::Channel;
+use crate::error::ErrorKind;
+use crate::paging::{DEFAULT_LIMIT, MAX_LIMIT, PageParams};
+use crate::plan::ExecutionPlan;
+use crate::remediation::Remediation;
+
+#[derive::orca_struct(args, copy, eq, default, description = "Order of a sorted list.")]
+pub enum SortDir {
+    #[default]
+    Asc,
+    Desc,
+}
+
+#[derive::orca_struct(
+    args,
+    eq,
+    description = "How a list is ordered: one of the resource's sort keys, and a direction."
+)]
+#[schemars(rename = "Sort_for_{S}")]
+pub struct Sort<S: clap::ValueEnum + Clone + Send + Sync + 'static> {
+    #[arg(long = "sort", required = false)]
+    #[orca(description = "The resource's sort key.")]
+    pub key: S,
+    #[arg(long, default_value = "asc")]
+    #[orca(default)]
+    pub dir: SortDir,
+}
+
+#[derive::orca_struct(
+    args,
+    eq,
+    description = "The request of every list: paging, search, the resource's typed filter and its sort."
+)]
+#[schemars(rename = "ListQuery_for_{F}_and_{S}")]
+pub struct ListQuery<F, S>
+where
+    F: clap::Args + Default,
+    S: clap::ValueEnum + Clone + Send + Sync + 'static,
+{
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "Cursor from the previous page's `nextCursor`; omit for the first page."
+    )]
+    pub cursor: Option<String>,
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=i64::from(MAX_LIMIT)))]
+    #[orca(optional, description = "Rows per page, 1 to 200; 50 when omitted.")]
+    pub limit: Option<u32>,
+    #[arg(long)]
+    #[orca(optional, description = "Server-side search text.")]
+    pub q: Option<String>,
+    #[command(flatten)]
+    #[orca(default, description = "The resource's typed filter.")]
+    pub filter: F,
+    #[command(flatten)]
+    #[orca(skip_if_none)]
+    pub sort: Option<Sort<S>>,
+}
+
+impl<F, S> ListQuery<F, S>
+where
+    F: clap::Args + Default,
+    S: clap::ValueEnum + Clone + Send + Sync + 'static,
+{
+    #[must_use]
+    pub fn effective_limit(&self) -> u32 {
+        self.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT)
+    }
+
+    #[must_use]
+    pub fn page_params(&self) -> PageParams {
+        PageParams {
+            limit: Some(self.effective_limit()),
+            cursor: self.cursor.clone(),
+        }
+    }
+}
+
+#[derive::orca_struct(
+    description = "The result of a write: the change was applied and here is the new value, or it was a dry run and here is the plan."
+)]
+#[orca(tag = "kind")]
+#[schemars(rename = "Mutation_for_{T}")]
+pub enum Mutation<T> {
+    #[orca(description = "The change was made; `value` is the resource after it.")]
+    Applied { value: T },
+    #[orca(description = "Nothing was changed; `plan` is what applying would do.")]
+    Plan { plan: Box<ExecutionPlan> },
+    #[orca(other, description = "A kind of result this client does not know.")]
+    Unknown,
+}
+
+#[derive::orca_struct(
+    description = "Every failure: a stable code, a message, and the actions that resolve it."
+)]
+pub struct Error {
+    pub code: ErrorKind,
+    pub message: String,
+    #[orca(default)]
+    pub remediation: Vec<Remediation>,
+}
+
+#[derive::orca_struct(copy, eq, default, description = "Overall health of a resource.")]
+pub enum HealthState {
+    Ok,
+    Degraded,
+    Down,
+    #[default]
+    #[orca(other)]
+    Unknown,
+}
+
+#[derive::orca_struct(
+    description = "Something about a resource that needs attention, with its cause and the actions that resolve it."
+)]
+pub struct Finding {
+    pub id: String,
+    pub cause: String,
+    #[orca(default)]
+    pub remediation: Vec<Remediation>,
+    #[orca(
+        default,
+        description = "Dismissed by an operator; dismissing is a PATCH on the resource."
+    )]
+    pub dismissed: bool,
+}
+
+#[derive::orca_struct(
+    default,
+    description = "The health carried by every resource: its state and its findings."
+)]
+pub struct Health {
+    pub state: HealthState,
+    #[orca(default)]
+    pub findings: Vec<Finding>,
+}
+
+#[derive::orca_struct(
+    eq,
+    description = "The version of anything orca updates: what runs, what is available, the channel it follows and its pin."
+)]
+pub struct Versioned {
+    pub version: String,
+    #[orca(optional)]
+    pub available: Option<String>,
+    pub channel: Channel,
+    #[orca(
+        optional,
+        description = "The version it is held at; `null` follows the channel."
+    )]
+    pub pin: Option<String>,
+}
+
+#[derive::orca_struct(
+    eq,
+    description = "An opaque position in a stream or a list; pass it back unchanged to resume."
+)]
+#[orca(transparent)]
+pub struct Cursor(pub String);
+
+#[derive::orca_struct(copy, eq, description = "What a change did to a watched query.")]
+pub enum ChangeOp {
+    #[orca(description = "The row was created or changed.")]
+    Upsert,
+    #[orca(description = "The row was deleted.")]
+    Delete,
+    #[orca(description = "The row no longer matches the query.")]
+    Leave,
+    #[orca(description = "The cursor can no longer resume; refetch the query.")]
+    Resync,
+    #[orca(other, description = "An operation this client does not know.")]
+    Unknown,
+}
+
+#[derive::orca_struct(
+    description = "One message of a `watch=true` stream: the cursor to resume from, what happened, and the row."
+)]
+#[schemars(rename = "Change_for_{T}")]
+pub struct Change<T> {
+    pub cursor: Cursor,
+    pub op: ChangeOp,
+    pub value: T,
+}
+
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    default,
+    description = "The filter of a resource that has nothing to filter."
+)]
+pub struct NoFilter {}
+
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    description = "The sort key of a resource whose list has one fixed order."
+)]
+pub enum NoSortKey {}
+
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    default,
+    description = "The address of a singleton resource: there is only one, so nothing names it."
+)]
+pub struct Singleton {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mutation_is_discriminated_on_kind() {
+        let applied: Mutation<u32> = Mutation::Applied { value: 7 };
+        let json = serde_json::to_string(&applied).unwrap_or_default();
+        assert_eq!(json, r#"{"kind":"applied","value":7}"#);
+    }
+
+    #[test]
+    fn list_query_limit_defaults_and_clamps() {
+        let mut query = ListQuery::<NoFilter, NoSortKey> {
+            cursor: None,
+            limit: None,
+            q: None,
+            filter: NoFilter {},
+            sort: None,
+        };
+        assert_eq!(query.effective_limit(), DEFAULT_LIMIT);
+        query.limit = Some(9_999);
+        assert_eq!(query.effective_limit(), MAX_LIMIT);
+    }
+}

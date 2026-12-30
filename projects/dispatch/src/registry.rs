@@ -820,23 +820,17 @@ async fn http_dispatch(
             .with_code("tool.unknown");
         return Err(orca_error_response(&oe));
     }
-    let mut ctx = (*state.ctx).clone();
-    ctx.set_local_transport(false);
-    ctx.set_second_factor(false);
-    if unbound.is_some() {
-        ctx.set_caller(None);
-        ctx.set_unbound(true);
-    }
-    if let Some(Extension(c)) = caller {
-        ctx.set_verified_caller(Some(c.clone()));
-        ctx.set_caller(Some(c));
-        ctx.set_in_person(in_person.is_some());
-    }
+    let mut ctx = http_caller_ctx(
+        &state.ctx,
+        HttpCaller {
+            caller: caller.map(|Extension(c)| c),
+            in_person: in_person.is_some(),
+            unbound: unbound.is_some(),
+            correlation_id,
+        },
+    );
     if let Some(p) = peer {
         ctx.set_peer(Some(p));
-    }
-    if let Some(cid) = correlation_id {
-        ctx.set_correlation_id(Some(cid));
     }
     let ctx_ref: &ToolCtx = &ctx;
     let private = sensitive(&name);
@@ -865,6 +859,34 @@ async fn http_dispatch(
             let oe = contract::OrcaError::internal(e.to_string());
             orca_error_response(&oe)
         })
+}
+
+#[cfg(feature = "server")]
+pub(crate) struct HttpCaller {
+    pub caller: Option<contract::CallerIdentity>,
+    pub in_person: bool,
+    pub unbound: bool,
+    pub correlation_id: Option<String>,
+}
+
+#[cfg(feature = "server")]
+pub(crate) fn http_caller_ctx(base: &ToolCtx, http: HttpCaller) -> ToolCtx {
+    let mut ctx = base.clone();
+    ctx.set_local_transport(false);
+    ctx.set_second_factor(false);
+    if http.unbound {
+        ctx.set_caller(None);
+        ctx.set_unbound(true);
+    }
+    if let Some(c) = http.caller {
+        ctx.set_verified_caller(Some(c.clone()));
+        ctx.set_caller(Some(c));
+        ctx.set_in_person(http.in_person);
+    }
+    if let Some(cid) = http.correlation_id {
+        ctx.set_correlation_id(Some(cid));
+    }
+    ctx
 }
 
 #[cfg(feature = "server")]

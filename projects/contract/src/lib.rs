@@ -88,9 +88,12 @@ pub use error::{ErrorKind, OrcaError, OrcaResult};
 
 pub mod json_any;
 
+pub mod api;
+pub mod channel;
 pub mod paging;
 pub mod refusal;
 pub mod remediation;
+pub mod resource;
 pub use remediation::{
     ACTION_REQUIRED_FIELD, ActionItem, ActionState, Blocked, Completion, CompletionInput,
     FollowUpCall, ManualStep, ManualSteps, MissingAccess, Remediation, Remedy, SaveTarget,
