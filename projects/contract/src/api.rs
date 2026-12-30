@@ -318,10 +318,16 @@ mod tests {
     }
 
     #[derive::orca_struct(args, default, description = "A filter with one field.")]
-    pub struct NameFilter {
+    pub(super) struct NameFilter {
         #[arg(long)]
         #[orca(optional)]
-        pub name: Option<String>,
+        pub(super) name: Option<String>,
+    }
+
+    impl IsEmpty for NameFilter {
+        fn is_empty(&self) -> bool {
+            self.name.is_none()
+        }
     }
 
     #[test]
