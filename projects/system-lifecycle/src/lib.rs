@@ -25,3 +25,4 @@ pub mod sysadmin;
 pub mod system;
 pub mod target_roll;
 pub mod timezone_converge;
+pub mod update_pin;

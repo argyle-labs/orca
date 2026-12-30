@@ -63,7 +63,7 @@ pub struct SystemStatusReport {
     pub channel: Option<String>,
     #[orca(
         optional,
-        description = "Active version pin if any (`orca update --pin`)."
+        description = "Active version pin if any (`orca system update pin set`)."
     )]
     pub pinned_to: Option<String>,
     #[orca(

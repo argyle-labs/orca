@@ -291,25 +291,13 @@ struct ReleaseMeta {
 
 const VERSIONS_CACHE_TTL_SECS: u64 = 300;
 
-fn versions_cache_dir(home: &std::path::Path) -> PathBuf {
-    home.join("cache").join("versions")
-}
-
 fn versions_cache_path(home: &std::path::Path, api: &str, channel: Channel) -> PathBuf {
     let digest = utils::hash::sha256_hex(api.as_bytes());
     let source = digest.get(..16).unwrap_or(&digest);
-    versions_cache_dir(home)
+    home.join("cache")
+        .join("versions")
         .join(source)
         .join(format!("{}.json", channel.as_marker()))
-}
-
-fn remove_unsourced_version_caches(home: &std::path::Path) {
-    for channel in Channel::all() {
-        let legacy = versions_cache_dir(home).join(format!("{}.json", channel.as_marker()));
-        if legacy.exists() {
-            remove_quietly(&legacy);
-        }
-    }
 }
 
 fn read_cached_versions(
@@ -342,7 +330,6 @@ fn write_cached_versions(
     channel: Channel,
     entries: &[VersionEntry],
 ) {
-    remove_unsourced_version_caches(home);
     let path = versions_cache_path(home, api, channel);
     if let Some(parent) = path.parent()
         && std::fs::create_dir_all(parent).is_err()
@@ -356,14 +343,12 @@ fn write_cached_versions(
     }
 }
 
-pub async fn list_versions(channel: Channel, token: &str) -> Result<Vec<VersionEntry>> {
-    list_versions_from(
-        &release_api_base(),
-        files::ops::orca_home().as_deref(),
-        channel,
-        token,
-    )
-    .await
+pub async fn list_versions(
+    home: Option<&std::path::Path>,
+    channel: Channel,
+    token: &str,
+) -> Result<Vec<VersionEntry>> {
+    list_versions_from(&release_api_base(), home, channel, token).await
 }
 
 async fn list_versions_from(
@@ -1600,18 +1585,6 @@ mod tests {
             now,
             VERSIONS_CACHE_TTL_SECS
         ));
-    }
-
-    #[test]
-    fn writing_a_sourced_listing_removes_the_unsourced_cache() {
-        let tmp = tempfile::TempDir::new().expect("tempdir");
-        let home = tmp.path();
-        let legacy = versions_cache_dir(home).join("stable.json");
-        std::fs::create_dir_all(versions_cache_dir(home)).expect("mkdir");
-        std::fs::write(&legacy, b"[]").expect("seed legacy");
-        write_cached_versions(home, APP_REPO_API_URL, Channel::Stable, &[]);
-        assert!(!legacy.exists());
-        assert!(versions_cache_path(home, APP_REPO_API_URL, Channel::Stable).exists());
     }
 
     #[test]

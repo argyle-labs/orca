@@ -145,6 +145,17 @@ impl Roller for MeshFleet {
             Err(e) => return RollResult::Refused(e),
         };
         let artifact = roll_artifact(artifact);
+        if artifact == RollArtifact::Daemon {
+            match system_lifecycle::update_pin::pin_for(system.as_str()) {
+                Ok(Some(pinned)) => {
+                    return RollResult::Refused(format!("it is pinned to {pinned}"));
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    return RollResult::Refused(format!("its version pin is unreadable: {e:#}"));
+                }
+            }
+        }
         let ops = MeshTarget {
             target: &t,
             artifact: &artifact,

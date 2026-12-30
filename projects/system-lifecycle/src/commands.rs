@@ -535,7 +535,7 @@ fn dry_run_unpreviewable_arg(args: &SystemUpdateArgs) -> Option<&'static str> {
     fleet_incompatible_arg(args)
 }
 
-fn invalid_args(message: impl Into<String>) -> anyhow::Error {
+pub(crate) fn invalid_args(message: impl Into<String>) -> anyhow::Error {
     contract::OrcaError::invalid(message)
         .with_code("args.invalid")
         .into()
@@ -652,10 +652,17 @@ async fn system_update(
         )));
     }
 
+    if ctx.relayed() && !args.self_only {
+        return Err(invalid_args(
+            "system.update takes no `--peer`; address systems by --id",
+        ));
+    }
+
     let addressed = args.id.clone();
     let this_system = match (&addressed, args.self_only) {
         (_, true) => true,
         (Some(id), false) => {
+            refuse_a_pinned_system(id, &args)?;
             if !crate::system::addresses_this_system(id, ctx)? {
                 let leg = forwarded_leg(args);
                 return dispatch::cli::exec_remote::<SystemUpdate>(id, leg, ctx).await;
@@ -666,13 +673,6 @@ async fn system_update(
     };
 
     if !this_system && fleet_incompatible_arg(&args).is_none() {
-        if ctx.relayed() {
-            return Err(invalid_args(
-                "system.update reached this system over the mesh without `--id`, which would \
-                 roll the whole fleet from here; pass `--id <system id>` to update one system, or \
-                 omit `--peer` to roll every system",
-            ));
-        }
         return update_every_system(&args, ctx).await;
     }
     if let Some(action) = args.action {
@@ -681,6 +681,18 @@ async fn system_update(
     Ok(SystemUpdateResult::Update(Box::new(
         run_system_update(args, ctx).await?,
     )))
+}
+
+fn refuse_a_pinned_system(id: &system::system_id::SystemId, args: &SystemUpdateArgs) -> Result<()> {
+    if non_blank(args.version.as_deref()).is_some() {
+        return Ok(());
+    }
+    crate::update_pin::pin_for(&id.to_string())?.map_or(Ok(()), |pinned| {
+        Err(invalid_args(format!(
+            "{id} is pinned to {pinned}; clear the pin with `orca system update pin clear \
+             --id {id}`, or pass `--version` explicitly"
+        )))
+    })
 }
 
 async fn update_every_system(
@@ -809,7 +821,7 @@ async fn run_system_update(
         None
     };
 
-    let listing = list_version_page(&args, ch_marker, &token, &mut log).await;
+    let listing = list_version_page(&args, &ctx.config.app_dir, ch_marker, &token, &mut log).await;
     if !binary_intent
         && listing.update_available == Some(true)
         && let Some(l) = listing.latest.as_deref()
@@ -833,7 +845,8 @@ async fn run_system_update(
             .iter()
             .map(|c| c.as_marker().to_owned())
             .collect(),
-        pinned_to: None,
+        pinned_to: system::host_identity::try_machine_id()
+            .and_then(|id| crate::update_pin::pin_for(id).ok().flatten()),
         available_versions: listing.page,
         versions_total: listing.total,
         versions_page: listing.page_index,
@@ -1257,6 +1270,7 @@ struct VersionListing {
 
 async fn list_version_page(
     args: &SystemUpdateArgs,
+    home: &std::path::Path,
     ch_marker: Channel,
     token: &str,
     log: &mut UpdateLog,
@@ -1269,10 +1283,12 @@ async fn list_version_page(
     let full_versions = if args.view == Some(UpdateView::Channels) {
         Vec::new()
     } else {
-        list_versions(ch_marker, token).await.unwrap_or_else(|e| {
-            log.errors.push(format!("list versions failed: {e}"));
-            Vec::new()
-        })
+        list_versions(Some(home), ch_marker, token)
+            .await
+            .unwrap_or_else(|e| {
+                log.errors.push(format!("list versions failed: {e}"));
+                Vec::new()
+            })
     };
     let latest = full_versions.first().map(|v| v.tag.clone());
     let update_available = latest
@@ -1393,7 +1409,7 @@ async fn delegate_fetch_and_apply(
     );
 }
 
-fn normalise_version(v: &str) -> String {
+pub(crate) fn normalise_version(v: &str) -> String {
     if v.starts_with('v') {
         v.to_owned()
     } else {
@@ -2743,35 +2759,84 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_peer_dispatched_update_without_an_id_is_refused_not_rolled() {
-        let mut ctx = serve_ctx();
-        ctx.register_service(contract::mesh_relay::RelayingPeer("caller".into()));
-        let Err(err) = system_update(SystemUpdateArgs::default(), &ctx).await else {
-            panic!("an id-less update over the mesh must not roll the fleet");
-        };
+    async fn a_peer_dispatched_update_is_refused_with_or_without_an_id() {
+        for id in [
+            None,
+            Some("019f0000-0000-7000-8000-0000000000ab".parse().unwrap()),
+        ] {
+            let mut ctx = serve_ctx();
+            ctx.register_service(contract::mesh_relay::RelayingPeer("caller".into()));
+            let args = SystemUpdateArgs {
+                id,
+                ..Default::default()
+            };
+            let Err(err) = system_update(args, &ctx).await else {
+                panic!("`--peer` must be refused");
+            };
+            assert_eq!(error_code(&err), Some("args.invalid"), "{err}");
+            assert!(err.to_string().contains("address systems by --id"), "{err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_id_addressed_update_of_a_pinned_system_is_refused() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::under(tmp.path())));
+        let id: system::system_id::SystemId =
+            "019f0000-0000-7000-8000-0000000000ad".parse().unwrap();
+        let err = db::with_db_path(tmp.path().join("orca.db"), async {
+            crate::update_pin::update_pin_set(
+                crate::update_pin::UpdatePinSetArgs {
+                    version: "v1.0.0".into(),
+                    id: Some(id.clone()),
+                },
+                &ctx,
+            )
+            .expect("pin set");
+            let args = SystemUpdateArgs {
+                id: Some(id.clone()),
+                ..Default::default()
+            };
+            system_update(args, &ctx).await.expect_err("refused")
+        })
+        .await;
         assert_eq!(error_code(&err), Some("args.invalid"), "{err}");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("pinned to v1.0.0") && msg.contains("--version"),
+            "{msg}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_explicit_version_never_persists_a_pin() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::under(tmp.path())));
+        let pins = db::with_db_path(tmp.path().join("orca.db"), async {
+            let args = SystemUpdateArgs {
+                version: Some(utils::build_info::version().to_owned()),
+                view: Some(UpdateView::Channels),
+                ..forwarded_leg(SystemUpdateArgs::default())
+            };
+            let SystemUpdateResult::Update(out) = system_update(args, &ctx).await.unwrap() else {
+                panic!("a version leg returns the update shape");
+            };
+            assert!(out.pinned_to.is_none(), "{out:?}");
+            crate::update_pin::update_pin_list(
+                crate::update_pin::UpdatePinListArgs::default(),
+                &ctx,
+            )
+            .expect("pin list")
+            .pins
+        })
+        .await;
+        assert!(pins.is_empty());
+        assert!(!system::update_state::pin_path_in(tmp.path()).exists());
     }
 
     fn error_code(err: &anyhow::Error) -> Option<&str> {
         err.downcast_ref::<contract::OrcaError>()
             .and_then(|e| e.code.as_deref())
-    }
-
-    #[tokio::test]
-    async fn a_peer_dispatched_update_with_an_id_is_served() {
-        let mut ctx = unreachable_dev_source_ctx();
-        ctx.register_service(contract::mesh_relay::RelayingPeer("caller".into()));
-        let id = "019f0000-0000-7000-8000-0000000000ab";
-        std::fs::write(ctx.config.app_dir.join("machine_id"), id).unwrap();
-        let args = SystemUpdateArgs {
-            id: Some(id.parse().unwrap()),
-            view: Some(UpdateView::Channels),
-            ..Default::default()
-        };
-        let SystemUpdateResult::Update(out) = system_update(args, &ctx).await.unwrap() else {
-            panic!("an addressed relayed update returns the update shape");
-        };
-        assert!(attempted_apply(&out), "{out:?}");
     }
 
     #[tokio::test]

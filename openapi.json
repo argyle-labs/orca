@@ -19152,7 +19152,7 @@
             ]
           },
           "pinned_to": {
-            "description": "Active version pin if any (`orca update --pin`).",
+            "description": "Active version pin if any (`orca system update pin set`).",
             "type": [
               "string",
               "null"
@@ -20149,6 +20149,23 @@
         ],
         "type": "string"
       },
+      "UpdatePin": {
+        "properties": {
+          "scope": {
+            "description": "`fleet` for the fleet-wide pin, otherwise the pinned system's id.",
+            "type": "string"
+          },
+          "version": {
+            "description": "The version the scope is held at.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope",
+          "version"
+        ],
+        "type": "object"
+      },
       "UpdateRowStatus": {
         "description": "Outcome of one fleet-update row, daemon or plugin.",
         "oneOf": [
@@ -20177,6 +20194,11 @@
           {
             "const": "asleep",
             "description": "The host announced it is asleep; it was not contacted.",
+            "type": "string"
+          },
+          {
+            "const": "pinned",
+            "description": "The system is pinned; an unpinned roll leaves it at its pin.",
             "type": "string"
           },
           {
@@ -62219,6 +62241,431 @@
           }
         ],
         "x-orca-dry-run": "report",
+        "x-orca-local-only": false,
+        "x-orca-mutates": true,
+        "x-orca-risk": "medium",
+        "x-orca-role": "admin",
+        "x-orca-second-factor": false,
+        "x-orca-sensitive": false
+      }
+    },
+    "/api/v1/system.update.pin.clear": {
+      "post": {
+        "description": "Release a pin set by `system.update.pin.set`, fleet-wide or for one system, so unpinned rolls and auto-update reach it again.",
+        "operationId": "systemUpdatePinClear",
+        "parameters": [
+          {
+            "description": "Describe the change without applying it. Omitted or false applies the change; only `true` and `false` are accepted. Equivalent to `dryRun` in the body; the two must agree when both are given.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "description": "System whose pin to clear. Omit to clear the fleet-wide pin.",
+                    "format": "uuid",
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "x-orca-ref": "system"
+                  }
+                },
+                "title": "UpdatePinClearArgs",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "properties": {
+                        "nextCursor": {
+                          "description": "Opaque cursor for the next page, or absent on the last page.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "pins": {
+                          "items": {
+                            "$ref": "#/components/schemas/UpdatePin"
+                          },
+                          "type": "array"
+                        },
+                        "total": {
+                          "description": "Total rows across all pages.",
+                          "format": "uint64",
+                          "minimum": 0,
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "pins"
+                      ],
+                      "title": "UpdatePins",
+                      "type": "object"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExecutionPlan"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Tool result"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Unknown tool"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Tool execution failed"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "The call failed; `kind` sets the status"
+          }
+        },
+        "summary": "system.update.pin.clear",
+        "tags": [
+          "system"
+        ],
+        "x-codeSamples": [
+          {
+            "label": "CLI",
+            "lang": "shell",
+            "source": "orca system update pin clear '<args-json>'"
+          },
+          {
+            "label": "MCP",
+            "lang": "json",
+            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"system_update_pin_clear\",\n    \"arguments\": {}\n  }\n}"
+          }
+        ],
+        "x-orca-dry-run": "plan",
+        "x-orca-local-only": false,
+        "x-orca-mutates": true,
+        "x-orca-risk": "medium",
+        "x-orca-role": "admin",
+        "x-orca-second-factor": false,
+        "x-orca-sensitive": false
+      }
+    },
+    "/api/v1/system.update.pin.list": {
+      "post": {
+        "description": "List the active version pins: the fleet-wide pin, if any, and every per-system pin.",
+        "operationId": "systemUpdatePinList",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "cursor": {
+                    "default": null,
+                    "description": "Opaque cursor from a previous page's `nextCursor`. Omit for the first page.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "limit": {
+                    "default": null,
+                    "description": "Max items to return this page (clamped to [1, 200]; default 50).",
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "search": {
+                    "default": null,
+                    "description": "Only pins whose scope or version contains this text.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "title": "UpdatePinListArgs",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "nextCursor": {
+                      "description": "Opaque cursor for the next page, or absent on the last page.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "pins": {
+                      "items": {
+                        "$ref": "#/components/schemas/UpdatePin"
+                      },
+                      "type": "array"
+                    },
+                    "total": {
+                      "description": "Total rows across all pages.",
+                      "format": "uint64",
+                      "minimum": 0,
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "pins"
+                  ],
+                  "title": "UpdatePins",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Tool result"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Unknown tool"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Tool execution failed"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "The call failed; `kind` sets the status"
+          }
+        },
+        "summary": "system.update.pin.list",
+        "tags": [
+          "system"
+        ],
+        "x-codeSamples": [
+          {
+            "label": "CLI",
+            "lang": "shell",
+            "source": "orca system update pin list '<args-json>'"
+          },
+          {
+            "label": "MCP",
+            "lang": "json",
+            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"system_update_pin_list\",\n    \"arguments\": {}\n  }\n}"
+          }
+        ],
+        "x-orca-local-only": false,
+        "x-orca-mutates": false,
+        "x-orca-risk": "low",
+        "x-orca-role": "any",
+        "x-orca-second-factor": false,
+        "x-orca-sensitive": false
+      }
+    },
+    "/api/v1/system.update.pin.set": {
+      "post": {
+        "description": "Hold a system, or the whole fleet, at one version. A pinned system is skipped by auto-update and by unpinned rolls, and `system.update --id` refuses it until the pin is cleared or `--version` is passed. The pin is replicated to every system.",
+        "operationId": "systemUpdatePinSet",
+        "parameters": [
+          {
+            "description": "Describe the change without applying it. Omitted or false applies the change; only `true` and `false` are accepted. Equivalent to `dryRun` in the body; the two must agree when both are given.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "description": "System to pin. Omit to pin every system, replicated fleet-wide.",
+                    "format": "uuid",
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "x-orca-ref": "system"
+                  },
+                  "version": {
+                    "default": "",
+                    "description": "Version to hold at (semver, leading `v` optional).",
+                    "type": "string"
+                  }
+                },
+                "title": "UpdatePinSetArgs",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "properties": {
+                        "nextCursor": {
+                          "description": "Opaque cursor for the next page, or absent on the last page.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "pins": {
+                          "items": {
+                            "$ref": "#/components/schemas/UpdatePin"
+                          },
+                          "type": "array"
+                        },
+                        "total": {
+                          "description": "Total rows across all pages.",
+                          "format": "uint64",
+                          "minimum": 0,
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "pins"
+                      ],
+                      "title": "UpdatePins",
+                      "type": "object"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExecutionPlan"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Tool result"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Unknown tool"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Tool execution failed"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "The call failed; `kind` sets the status"
+          }
+        },
+        "summary": "system.update.pin.set",
+        "tags": [
+          "system"
+        ],
+        "x-codeSamples": [
+          {
+            "label": "CLI",
+            "lang": "shell",
+            "source": "orca system update pin set '<args-json>'"
+          },
+          {
+            "label": "MCP",
+            "lang": "json",
+            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"system_update_pin_set\",\n    \"arguments\": {}\n  }\n}"
+          }
+        ],
+        "x-orca-dry-run": "plan",
         "x-orca-local-only": false,
         "x-orca-mutates": true,
         "x-orca-risk": "medium",

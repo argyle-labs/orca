@@ -554,12 +554,14 @@ pub async fn fleet_update(
         prerelease: system::update_state::prerelease_for_this_host(req.prerelease),
         daemons_only: req.scope == system::fleet::FleetUpdateScope::DaemonsOnly,
     };
-    let version = match pinned_version(req.version, ctx).await {
-        Ok(v) => v,
-        Err(e) => return Ok(run.refuse(format!("cannot resolve the release to roll: {e:#}"))),
+    let version = req.version.as_deref();
+    let targets = if let Some(v) = version {
+        run.note(format!("rolling every system to {v}"));
+        targets
+    } else {
+        run.note("rolling each system to the newest release on its own channel".to_owned());
+        skip_pinned(targets, &mut run)
     };
-    run.note(format!("rolling every system to {version}"));
-    let version = Some(version.as_str());
     if !execute {
         probe_fleet(&targets, plan, version, ctx, &mut run).await;
         return Ok(run.out);
@@ -570,18 +572,38 @@ pub async fn fleet_update(
     Ok(run.out)
 }
 
-async fn pinned_version(requested: Option<String>, ctx: &contract::ToolCtx) -> Result<String> {
-    if let Some(v) = requested {
-        return Ok(v);
+fn system_id_of(t: &Target) -> Option<&str> {
+    if t.is_local {
+        system::host_identity::try_machine_id()
+    } else {
+        Some(t.peer_id.as_str())
     }
-    let token = system::update::resolve_github_token(&ctx.config.env);
-    let channel = crate::commands::effective_channel();
-    system::update::list_versions(channel, &token)
-        .await?
-        .into_iter()
-        .next()
-        .map(|entry| entry.tag)
-        .with_context(|| format!("no release on the {} channel", channel.as_marker()))
+}
+
+fn skip_pinned(targets: Vec<Target>, run: &mut FleetRun) -> Vec<Target> {
+    let mut rolling = Vec::new();
+    for t in targets {
+        let pinned = system_id_of(&t).map(crate::update_pin::pin_for);
+        match pinned {
+            Some(Ok(Some(version))) => run.out.systems.push(FleetSystemResult {
+                host: t.host.clone(),
+                id: t.peer_id.clone(),
+                status: UpdateRowStatus::Pinned,
+                reason: Some(format!("pinned to {version}")),
+                target: Some(version),
+                ..Default::default()
+            }),
+            Some(Err(e)) => run.out.systems.push(FleetSystemResult {
+                host: t.host.clone(),
+                id: t.peer_id.clone(),
+                status: UpdateRowStatus::Failed,
+                reason: Some(format!("cannot read its version pin: {e:#}")),
+                ..Default::default()
+            }),
+            Some(Ok(None)) | None => rolling.push(t),
+        }
+    }
+    rolling
 }
 
 #[derive(Clone, Copy)]
@@ -861,6 +883,7 @@ fn note_system_progress(row: &FleetSystemResult) {
         status @ (UpdateRowStatus::UpToDate
         | UpdateRowStatus::UpdateAvailable
         | UpdateRowStatus::Asleep
+        | UpdateRowStatus::Pinned
         | UpdateRowStatus::Unknown) => tracing::info!(
             host = %row.host,
             current = row.current.as_deref().unwrap_or("?"),
@@ -1338,43 +1361,61 @@ mod tests {
     }
 
     #[test]
-    fn every_leg_of_a_roll_receives_the_one_pinned_version() {
+    fn an_unpinned_roll_lets_each_system_resolve_its_own_release() {
         let src = include_str!("fleet_update.rs");
         let body = fn_body(src, "pub async fn fleet_update(");
-        assert!(body.contains("pinned_version(req.version, ctx)"));
+        assert!(body.contains("let version = req.version.as_deref();"));
+        assert!(!body.contains("list_versions"), "{body}");
         assert_eq!(body.matches("version, ctx, &mut run)").count(), 3, "{body}");
+        let args = leg_args(Leg {
+            execute: true,
+            version: None,
+        });
+        assert!(args.version.is_none());
+    }
+
+    const PINNED: &str = "019f0000-0000-7000-8000-0000000000c1";
+    const FREE: &str = "019f0000-0000-7000-8000-0000000000c2";
+
+    fn remote(id: &str) -> Target {
+        Target {
+            host: format!("host-{id}"),
+            peer_id: id.into(),
+            peer_ref: id.into(),
+            is_local: false,
+        }
     }
 
     #[tokio::test]
-    async fn an_unpinned_roll_pins_the_coordinators_newest_release() {
-        use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/api/v1/repos/argyle-labs/orca/releases"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
-                {"tag_name": "v998.0.0", "assets": [{}]},
-                {"tag_name": "v999.0.0", "assets": [{}]},
-            ])))
-            .mount(&server)
-            .await;
-        let api = format!("{}/api/v1/repos/argyle-labs/orca", server.uri());
+    async fn an_unpinned_roll_skips_and_lists_a_pinned_system() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let ctx = contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::isolated()));
-        let (resolved, kept) = db::with_db_path(tmp.path().join("orca.db"), async {
-            db::pool::Db::process()
-                .write(|c| db::settings::set(c, system::update::RELEASE_SOURCE_API_KEY, &api))
-                .expect("set release source");
-            let resolved = pinned_version(None, &ctx).await.expect("resolved");
-            let kept = pinned_version(Some("v1.0.0".into()), &ctx)
-                .await
-                .expect("kept");
-            (resolved, kept)
+        let (rolling, out) = db::with_db_path(tmp.path().join("orca.db"), async {
+            let ctx = contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::under(
+                tmp.path(),
+            )));
+            crate::update_pin::update_pin_set(
+                crate::update_pin::UpdatePinSetArgs {
+                    version: "1.2.3".into(),
+                    id: Some(PINNED.parse().expect("system id")),
+                },
+                &ctx,
+            )
+            .expect("pin set");
+            let mut run = FleetRun {
+                out: FleetUpdateOutput::default(),
+                record: None,
+                progress_seen: FleetProgressSeen::default(),
+            };
+            let rolling = skip_pinned(vec![remote(PINNED), remote(FREE)], &mut run);
+            (rolling, run.out)
         })
         .await;
-        assert_eq!(resolved, "v999.0.0");
-        assert_eq!(kept, "v1.0.0");
+        assert_eq!(rolling.len(), 1);
+        assert_eq!(rolling[0].peer_id, FREE);
+        let row = &out.systems[0];
+        assert_eq!(row.id, PINNED);
+        assert_eq!(row.status, UpdateRowStatus::Pinned);
+        assert_eq!(row.reason.as_deref(), Some("pinned to v1.2.3"));
     }
 
     #[tokio::test]
