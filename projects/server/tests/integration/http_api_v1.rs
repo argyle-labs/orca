@@ -3,7 +3,8 @@ use crate::http;
 
 use axum::http::{HeaderValue, StatusCode};
 use common::{
-    mint_admin_token, mint_token, mint_token_with, oneshot_with_headers, with_isolated_env,
+    mint_admin_token, mint_super_admin_token, mint_token, mint_token_with, oneshot_with_headers,
+    with_isolated_env,
 };
 use http::{oneshot_json, oneshot_raw};
 use utils::json::JsonRpcValue;
@@ -774,9 +775,8 @@ async fn admin_token_cannot_write_secrets() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn admin_token_reveals_secret_value() -> anyhow::Result<()> {
+async fn only_a_super_admin_token_reveals_secret_value() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
-    let token = mint_admin_token(&env)?;
     let conn = db::with_thread_db_path(&env.db_path, db::open_default).unwrap();
     conn.execute(
         "INSERT INTO secrets (name, backend, ref_path, created_at, updated_at)
@@ -785,17 +785,24 @@ async fn admin_token_reveals_secret_value() -> anyhow::Result<()> {
     )
     .unwrap();
     db::settings::secret_set(&conn, "s", "v").unwrap();
-    let (status, body) = oneshot_json(
-        env.router().unwrap(),
-        "POST",
-        "/api/v1/secrets.reveals.create",
-        Some(&token),
-        Some(serde_json::json!({ "id": "s", "reason": "probe" })),
-    )
-    .await
-    .unwrap();
-    assert_eq!(status, StatusCode::OK, "reveal: {body}");
-    assert_eq!(body["value"]["value"], "v", "body: {body}");
+    for (token, expected) in [
+        (mint_admin_token(&env)?, StatusCode::FORBIDDEN),
+        (mint_super_admin_token(&env)?, StatusCode::OK),
+    ] {
+        let (status, body) = oneshot_json(
+            env.router().unwrap(),
+            "POST",
+            "/api/v1/secrets.reveals.create",
+            Some(&token),
+            Some(serde_json::json!({ "id": "s", "reason": "probe" })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, expected, "reveal: {body}");
+        if expected == StatusCode::OK {
+            assert_eq!(body["value"]["value"], "v", "body: {body}");
+        }
+    }
     drop(env);
     Ok(())
 }

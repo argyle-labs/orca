@@ -283,22 +283,6 @@ async fn registered_schemes() -> Vec<String> {
         .collect()
 }
 
-fn audit_caller(ctx: &contract::ToolCtx) -> String {
-    if let Some(caller) = ctx.relay_caller().filter(|c| !c.username.is_empty()) {
-        return caller.username;
-    }
-    if ctx.relayed() {
-        return "unverified-relay".to_owned();
-    }
-    ctx.config
-        .env
-        .user
-        .as_ref()
-        .map(|u| u.to_string_lossy().into_owned())
-        .filter(|u| !u.is_empty())
-        .unwrap_or_else(|| "local".to_owned())
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct SecretRefs;
 
@@ -333,7 +317,7 @@ impl contract::SecretRefResolver for SecretRefs {
             let permitted = may_resolve(ctx);
             tracing::info!(
                 target: "audit",
-                caller = %audit_caller(ctx),
+                caller = %ctx.audit_actor(),
                 ref_path = %secret,
                 permitted = permitted.is_ok(),
                 "secret ref resolve"
@@ -708,6 +692,10 @@ async fn resolve_env_file(
     Ok(resolved)
 }
 
+fn run_reason(program: &str) -> String {
+    format!("orca secrets run {program}")
+}
+
 fn run_cli_run(
     m: &clap::ArgMatches,
     ctx: std::sync::Arc<contract::ToolCtx>,
@@ -723,11 +711,12 @@ fn run_cli_run(
             .get_many::<String>(COMMAND)
             .map(|v| v.cloned().collect())
             .unwrap_or_default();
-        let reason = format!("orca secrets run {}", command.join(" "));
+        let program = command.first().map_or("", String::as_str);
+        let reason = run_reason(program);
         let env = resolve_env_file(dispatcher, env_file, reason, &ctx).await?;
         let child = child_command(&command, &env, ctx.config.env.secrets_run_child_env())?;
         drop(env);
-        run_child(child, command.first().map_or("", String::as_str))
+        run_child(child, program)
     })
 }
 
@@ -1326,5 +1315,10 @@ mod tests {
                 .try_get_matches_from(["run", "--env-file", "x.env"])
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_run_reason_names_only_the_program() {
+        assert_eq!(run_reason("app"), "orca secrets run app");
     }
 }

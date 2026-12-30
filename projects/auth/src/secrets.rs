@@ -4,7 +4,7 @@ use contract::api::{IsEmpty, Mutation, SortDir, parse_json};
 use contract::paging::Page;
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::resource::{
-    Query, Resource, ResourceDecl, SubResource, SubResourceAudit, SubResourceDecl,
+    Query, Resource, ResourceDecl, StdinField, SubResource, SubResourceAudit, SubResourceDecl,
 };
 use tool_registry::resource::SubResourceAuditStore;
 use utils::BoxFuture;
@@ -131,7 +131,7 @@ pub struct SecretChanges {
     #[arg(long)]
     #[orca(
         optional,
-        description = "A new value, written through the source; the replaced value stays restorable. Write-only: it is never returned."
+        description = "A new value, written through the source; set only by a PATCH of one secret, never a bulk patch. Write-only: it is never returned."
     )]
     #[schemars(extend("x-orca-secret" = true))]
     pub value: Option<String>,
@@ -665,6 +665,20 @@ impl Resource for OrcaSecret {
     type Changes = SecretChanges;
     const READ_ROLE: &'static str = "admin";
     const WRITE_ROLE: &'static str = "super-admin";
+    const STDIN_FIELDS: &'static [StdinField] = &[StdinField {
+        field: "value",
+        flag: "value-stdin",
+    }];
+
+    fn check_bulk_changes(changes: &SecretChanges) -> anyhow::Result<()> {
+        if changes.value.is_some() {
+            return Err(invalid_field(
+                "value",
+                "a value is set by a PATCH of one secret, never a bulk patch",
+            ));
+        }
+        Ok(())
+    }
 
     fn list(query: Query<Self>, _ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Page<Self>>> {
         Box::pin(async move {
@@ -776,6 +790,7 @@ impl SubResource for SecretReveal {
     type Of = OrcaSecret;
     type Body = SecretRevealBody;
     type Output = Self;
+    const REQUIRED_ROLE: &'static str = "super-admin";
     const SENSITIVE: bool = true;
 
     fn reason(body: &SecretRevealBody) -> Option<&str> {
@@ -821,7 +836,7 @@ fn record_reveal(audit: SubResourceAudit) -> BoxFuture<'static, anyhow::Result<(
 }
 
 inventory::submit! {
-    SubResourceAuditStore { record: record_reveal }
+    SubResourceAuditStore { tool: SecretReveal::TOOL.name, record: record_reveal }
 }
 
 #[cfg(test)]
@@ -895,9 +910,33 @@ mod tests {
             <SubPostTool<SecretReveal> as OrcaToolDef>::NAME,
             "secrets.reveals.create"
         );
+        assert_eq!(
+            <SubPostTool<SecretReveal> as OrcaToolDef>::REQUIRED_ROLE,
+            "super-admin"
+        );
         const { assert!(<SubPostTool<SecretReveal> as OrcaToolDef>::SENSITIVE) };
         const { assert!(!<CreateTool<OrcaSecret> as OrcaToolDef>::REMOTE_OK) };
         const { assert!(!<SubPostTool<SecretReveal> as OrcaToolDef>::REMOTE_OK) };
+    }
+
+    #[test]
+    fn a_bulk_patch_refuses_a_value_at_its_field() {
+        let changes = SecretChanges {
+            value: Some("hunter2".to_owned()),
+            ..SecretChanges::default()
+        };
+        let field = OrcaSecret::check_bulk_changes(&changes)
+            .err()
+            .and_then(|e| {
+                e.downcast_ref::<contract::OrcaError>()
+                    .and_then(|e| e.field.clone())
+            });
+        assert_eq!(field.as_deref(), Some("value"));
+        let described = SecretChanges {
+            description: Some("d".to_owned()),
+            ..SecretChanges::default()
+        };
+        assert!(OrcaSecret::check_bulk_changes(&described).is_ok());
     }
 
     #[tokio::test]
@@ -1356,26 +1395,32 @@ mod tests {
                 .read(|c| secrets::reveals::list(c, "seen.token"))
                 .unwrap();
             assert_eq!(audits.len(), 1);
-            assert_eq!(audits[0].actor, "u_super-admin");
+            assert_eq!(audits[0].actor, "super-admin");
             assert_eq!(audits[0].reason, "orca secrets run make");
+            assert_eq!(audits[0].outcome, contract::resource::AuditOutcome::Allowed);
             let unexplained = tool_registry::resource::SubPostTool::<SecretReveal>::run(
                 reveal_args("seen.token", ""),
                 &ctx,
             )
             .await;
             assert!(unexplained.is_err());
-            let mut over_mcp = admin("admin");
-            over_mcp.set_via_mcp(true);
-            let refused = tool_registry::resource::SubPostTool::<SecretReveal>::run(
-                reveal_args("seen.token", "curious"),
-                &over_mcp,
-            )
-            .await;
-            assert!(refused.is_err());
+            for mcp in [true, false] {
+                let mut below = admin("admin");
+                below.set_via_mcp(mcp);
+                let refused = tool_registry::resource::SubPostTool::<SecretReveal>::run(
+                    reveal_args("seen.token", "curious"),
+                    &below,
+                )
+                .await;
+                assert!(refused.is_err());
+            }
             let audits = db::pool::Db::process()
                 .read(|c| secrets::reveals::list(c, "seen.token"))
                 .unwrap();
-            assert_eq!(audits.len(), 1);
+            assert_eq!(audits.len(), 3);
+            assert!(audits[1..].iter().all(|a| a.outcome
+                == contract::resource::AuditOutcome::Denied
+                && a.actor == "admin"));
         })
         .await;
     }

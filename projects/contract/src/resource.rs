@@ -131,6 +131,12 @@ impl<T> ResourceData for T where
 
 pub type Query<R> = ListQuery<<R as Resource>::Filter, <R as Resource>::SortKey>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StdinField {
+    pub field: &'static str,
+    pub flag: &'static str,
+}
+
 pub trait Resource: ResourceDecl {
     type Item: ResourceData;
     type Filter: ResourceData + clap::Args + Default + IsEmpty;
@@ -140,6 +146,7 @@ pub trait Resource: ResourceDecl {
     type Changes: ResourceData + clap::Args;
     const READ_ROLE: &'static str = "any";
     const WRITE_ROLE: &'static str = "admin";
+    const STDIN_FIELDS: &'static [StdinField] = &[];
 
     fn list(_query: Query<Self>, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Page<Self::Item>>> {
         Box::pin(async { Err(missing::<Self>(Method::List)) })
@@ -163,6 +170,10 @@ pub trait Resource: ResourceDecl {
 
     fn delete(_key: Self::Key, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Mutation<Self::Item>>> {
         Box::pin(async { Err(missing::<Self>(Method::Delete)) })
+    }
+
+    fn check_bulk_changes(_changes: &Self::Changes) -> Result<()> {
+        Ok(())
     }
 
     fn select(_filter: Self::Filter, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Vec<String>>> {
@@ -290,7 +301,33 @@ pub struct SubResourceAudit {
     pub id: String,
     pub actor: String,
     pub reason: String,
+    pub outcome: AuditOutcome,
     pub at_ms: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuditOutcome {
+    Allowed,
+    Denied,
+    Error,
+}
+
+impl AuditOutcome {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Allowed => "allowed",
+            Self::Denied => "denied",
+            Self::Error => "error",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(stored: &str) -> Option<Self> {
+        [Self::Allowed, Self::Denied, Self::Error]
+            .into_iter()
+            .find(|outcome| outcome.as_str() == stored)
+    }
 }
 
 fn missing<R: ResourceDecl>(method: Method) -> anyhow::Error {

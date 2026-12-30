@@ -239,6 +239,7 @@
             secret_name TEXT NOT NULL,
             actor       TEXT NOT NULL,
             reason      TEXT NOT NULL,
+            outcome     TEXT NOT NULL CHECK (outcome IN ('allowed', 'denied', 'error')),
             at_ms       INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS secret_reveals_by_name ON secret_reveals (secret_name, at_ms);

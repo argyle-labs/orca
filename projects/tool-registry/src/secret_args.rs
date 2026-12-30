@@ -54,16 +54,31 @@ fn secret_fields(tool: &'static str, schema: impl FnOnce() -> Value) -> SecretFi
     static CACHE: LazyLock<Mutex<HashMap<&'static str, SecretFields>>> =
         LazyLock::new(Default::default);
     let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
-    Arc::clone(cache.entry(tool).or_insert_with(|| {
-        schema()
-            .get("properties")
-            .and_then(Value::as_object)
-            .into_iter()
-            .flatten()
-            .filter(|(_, p)| is_secret(p))
-            .map(|(k, _)| k.clone())
-            .collect()
-    }))
+    Arc::clone(
+        cache
+            .entry(tool)
+            .or_insert_with(|| fields_in(&schema()).cloned().collect()),
+    )
+}
+
+fn fields_in(schema: &Value) -> impl Iterator<Item = &String> {
+    schema
+        .get("properties")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter(|(_, p)| is_secret(p))
+        .map(|(k, _)| k)
+}
+
+pub fn strip(schema: &Value, inputs: &mut Value) -> bool {
+    let fields: Vec<&String> = fields_in(schema).collect();
+    if let Some(obj) = inputs.as_object_mut() {
+        for field in &fields {
+            obj.remove(field.as_str());
+        }
+    }
+    !fields.is_empty()
 }
 
 pub fn redact(tool: &'static str, schema: impl FnOnce() -> Value, inputs: &mut Value) {
@@ -138,6 +153,16 @@ mod tests {
         ) -> contract::BoxFuture<'a, Result<String>> {
             Box::pin(async move { Ok(format!("value-of-{secret}")) })
         }
+    }
+
+    #[test]
+    fn strip_drops_secret_fields_and_reports_whether_any_exist() {
+        let mut inputs = json!({ "name": "n", "apiKey": "k" });
+        assert!(strip(&args_schema(), &mut inputs));
+        assert_eq!(inputs, json!({ "name": "n" }));
+        let plain = json!({ "type": "object", "properties": { "name": { "type": "string" } } });
+        assert!(!strip(&plain, &mut inputs));
+        assert_eq!(inputs, json!({ "name": "n" }));
     }
 
     #[test]

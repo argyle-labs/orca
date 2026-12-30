@@ -1,19 +1,26 @@
 use anyhow::Result;
-use contract::resource::SubResourceAudit;
+use contract::resource::{AuditOutcome, SubResourceAudit};
 use rusqlite::Connection;
 
 pub fn record(conn: &Connection, audit: &SubResourceAudit) -> Result<()> {
     conn.execute(
-        "INSERT INTO secret_reveals (tool, secret_name, actor, reason, at_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-        rusqlite::params![audit.tool, audit.id, audit.actor, audit.reason, audit.at_ms],
+        "INSERT INTO secret_reveals (tool, secret_name, actor, reason, outcome, at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        rusqlite::params![
+            audit.tool,
+            audit.id,
+            audit.actor,
+            audit.reason,
+            audit.outcome.as_str(),
+            audit.at_ms
+        ],
     )?;
     Ok(())
 }
 
 pub fn list(conn: &Connection, secret_name: &str) -> Result<Vec<SubResourceAudit>> {
     let mut stmt = conn.prepare(
-        "SELECT tool, secret_name, actor, reason, at_ms FROM secret_reveals
+        "SELECT tool, secret_name, actor, reason, outcome, at_ms FROM secret_reveals
          WHERE secret_name = ?1 ORDER BY at_ms, rowid",
     )?;
     let rows = stmt.query_map([secret_name], |row| {
@@ -22,11 +29,22 @@ pub fn list(conn: &Connection, secret_name: &str) -> Result<Vec<SubResourceAudit
             id: row.get(1)?,
             actor: row.get(2)?,
             reason: row.get(3)?,
-            at_ms: row.get(4)?,
+            outcome: outcome(&row.get::<_, String>(4)?)?,
+            at_ms: row.get(5)?,
         })
     })?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .map_err(Into::into)
+}
+
+fn outcome(stored: &str) -> rusqlite::Result<AuditOutcome> {
+    AuditOutcome::parse(stored).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            4,
+            rusqlite::types::Type::Text,
+            format!("unknown reveal outcome `{stored}`").into(),
+        )
+    })
 }
 
 #[cfg(test)]
@@ -41,10 +59,17 @@ mod tests {
             id: "gitea.token".to_owned(),
             actor: "u1".to_owned(),
             reason: "orca secrets run make".to_owned(),
+            outcome: AuditOutcome::Allowed,
             at_ms: 7,
         };
+        let denied = SubResourceAudit {
+            outcome: AuditOutcome::Denied,
+            at_ms: 8,
+            ..audit.clone()
+        };
         record(&conn, &audit).unwrap();
-        assert_eq!(list(&conn, "gitea.token").unwrap(), vec![audit]);
+        record(&conn, &denied).unwrap();
+        assert_eq!(list(&conn, "gitea.token").unwrap(), vec![audit, denied]);
         assert!(list(&conn, "other").unwrap().is_empty());
     }
 }

@@ -96,6 +96,20 @@ impl BackendCapabilities {
         }
     }
 
+    pub fn unknown(reason: impl Into<String>) -> Self {
+        let reason = reason.into();
+        Self {
+            resolve: Capability::Unavailable {
+                reason: reason.clone(),
+            },
+            put: Capability::Unavailable {
+                reason: reason.clone(),
+            },
+            restore: Capability::Unavailable { reason },
+            schemes: Vec::new(),
+        }
+    }
+
     pub fn write_unavailable(reason: impl Into<String>) -> Self {
         let reason = reason.into();
         Self {
@@ -113,6 +127,9 @@ type Registered = (Arc<dyn SecretsBackend>, String);
 
 static GLOBAL: LazyLock<RwLock<Vec<Registered>>> = LazyLock::new(|| RwLock::new(Vec::new()));
 
+static CAPABILITIES: LazyLock<RwLock<BTreeMap<String, BackendCapabilities>>> =
+    LazyLock::new(Default::default);
+
 pub fn register_provider(provider: Arc<dyn SecretsBackend>) -> Result<()> {
     let name = provider.name().to_owned();
     let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
@@ -121,7 +138,30 @@ pub fn register_provider(provider: Arc<dyn SecretsBackend>) -> Result<()> {
     }
     g.push((provider, utils::id::new()));
     drop(g);
+    forget_capabilities(&name);
+    #[cfg(feature = "in-process")]
+    utils::reactor::spawn_detached(async move {
+        if let Err(e) = capabilities(&name).await {
+            tracing::warn!(backend = %name, "secrets backend capability probe failed: {e:#}");
+        }
+    });
     Ok(())
+}
+
+fn forget_capabilities(name: &str) {
+    CAPABILITIES
+        .write()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(name);
+}
+
+#[must_use]
+pub fn cached_capabilities(name: &str) -> Option<BackendCapabilities> {
+    CAPABILITIES
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(name)
+        .cloned()
 }
 
 pub fn providers() -> Vec<Arc<dyn SecretsBackend>> {
@@ -146,7 +186,10 @@ pub fn deregister_provider(name: &str) -> bool {
     let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
     let before = g.len();
     g.retain(|(p, _)| p.name() != name);
-    before != g.len()
+    let removed = before != g.len();
+    drop(g);
+    forget_capabilities(name);
+    removed
 }
 
 pub async fn resolve(backend_kind: &str, ref_path: &str) -> Result<String> {
@@ -230,7 +273,14 @@ pub async fn find_by_scheme(scheme: &str) -> Result<Arc<dyn SecretsBackend>> {
 }
 
 pub async fn capabilities(backend_kind: &str) -> Result<BackendCapabilities> {
-    Ok(find(backend_kind)?.capabilities().await)
+    let probed = find(backend_kind)?.capabilities().await;
+    if provider_epoch(backend_kind).is_some() {
+        CAPABILITIES
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(backend_kind.to_owned(), probed.clone());
+    }
+    Ok(probed)
 }
 
 pub async fn put(backend_kind: &str, ref_path: &str, value: &str) -> Result<()> {

@@ -161,6 +161,9 @@ pub fn upsert(
         rusqlite::params![name, backend, ref_path, description],
     )?;
     clear_restore_state(conn, name)?;
+    if backend != BACKEND_INLINE {
+        settings::secret_delete(conn, name)?;
+    }
     Ok(!existed)
 }
 
@@ -557,19 +560,22 @@ pub async fn backend_capabilities(
     contract::secrets_backend::capabilities(backend).await
 }
 
-pub async fn sources() -> Result<Vec<(String, contract::secrets_backend::BackendCapabilities)>> {
+pub fn sources() -> Vec<(String, contract::secrets_backend::BackendCapabilities)> {
+    use contract::secrets_backend::{BackendCapabilities, cached_capabilities};
     let mut names: Vec<String> = contract::secrets_backend::providers()
         .iter()
         .map(|p| p.name().to_owned())
         .collect();
     names.sort();
-    names.insert(0, BACKEND_INLINE.to_owned());
-    let mut sources = Vec::with_capacity(names.len());
-    for name in names {
-        let capabilities = backend_capabilities(&name).await?;
-        sources.push((name, capabilities));
-    }
-    Ok(sources)
+    let external = names.into_iter().map(|name| {
+        let capabilities = cached_capabilities(&name).unwrap_or_else(|| {
+            BackendCapabilities::unknown("this source has not reported its capabilities yet")
+        });
+        (name, capabilities)
+    });
+    std::iter::once((BACKEND_INLINE.to_owned(), BackendCapabilities::writable()))
+        .chain(external)
+        .collect()
 }
 
 pub fn exec_secret_op_pooled(
@@ -872,6 +878,42 @@ mod tests {
         assert_eq!(reply.value.as_deref(), Some("resolved"));
         assert!(reply.found);
         assert_eq!(read_inline_value(&conn, "pve.token").unwrap(), None);
+    }
+
+    #[test]
+    fn moving_a_secret_off_inline_purges_its_stored_value() {
+        let conn = test_conn().unwrap();
+        upsert(&conn, "app.tok", BACKEND_INLINE, "", None).unwrap();
+        put_inline_value(&conn, "app.tok", "one").unwrap();
+        put_inline_value(&conn, "app.tok", "two").unwrap();
+        upsert(
+            &conn,
+            "app.tok",
+            "fake-959",
+            "fake://vault/item/credential",
+            None,
+        )
+        .unwrap();
+        assert_eq!(read_inline_value(&conn, "app.tok").unwrap(), None);
+        assert!(restore_inline_value(&conn, "app.tok").is_err());
+    }
+
+    #[tokio::test]
+    async fn sources_answer_from_the_capability_cache() {
+        contract::secrets_backend::register_provider(std::sync::Arc::new(FakeBackend)).ok();
+        contract::secrets_backend::capabilities("fake-959")
+            .await
+            .unwrap();
+        let listed = sources();
+        assert_eq!(listed[0].0, BACKEND_INLINE);
+        let fake = listed
+            .into_iter()
+            .find(|(name, _)| name == "fake-959")
+            .map(|(_, capabilities)| capabilities);
+        assert_eq!(
+            fake,
+            Some(contract::secrets_backend::BackendCapabilities::read_only())
+        );
     }
 
     #[test]

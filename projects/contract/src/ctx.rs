@@ -113,6 +113,23 @@ impl ToolCtx {
     }
 
     #[must_use]
+    pub fn audit_actor(&self) -> String {
+        if let Some(caller) = self.relay_caller().filter(|c| !c.username.is_empty()) {
+            return caller.username;
+        }
+        if self.relayed() {
+            return "unverified-relay".to_owned();
+        }
+        self.config
+            .env
+            .user
+            .as_ref()
+            .map(|u| u.to_string_lossy().into_owned())
+            .filter(|u| !u.is_empty())
+            .unwrap_or_else(|| "local".to_owned())
+    }
+
+    #[must_use]
     pub fn relayed(&self) -> bool {
         self.service::<crate::mesh_relay::RelayingPeer>().is_ok()
     }

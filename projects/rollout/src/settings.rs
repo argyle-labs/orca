@@ -16,6 +16,7 @@ const TIMEZONE: &str = "settings.timezone";
 const CHANNEL: &str = "settings.channel";
 const AUTO_UPDATE: &str = "settings.auto_update";
 const LOCAL_ONLY_ROLE: &str = "super-admin";
+const SECRET_SETTINGS_ROLE: &str = "admin";
 
 fn is_iana_timezone(name: &str) -> bool {
     jiff::tz::TimeZoneDatabase::bundled().get(name).is_ok()
@@ -42,12 +43,14 @@ pub struct Settings {
     pub config_repo: Option<ConfigRepo>,
     #[orca(
         default,
-        description = "The secrets sources on this system, `inline` first, with what each can do."
+        skip_if = "Vec::is_empty",
+        description = "The secrets sources on this system, `inline` first, with what each can do; omitted below `admin`."
     )]
     pub secret_sources: Vec<SecretSource>,
     #[orca(
         default,
-        description = "Per secrets source, the scope prefixes a ref must match before it is read; each is '/'-separated segments."
+        skip_if = "BTreeMap::is_empty",
+        description = "Per secrets source, the scope prefixes a ref must match before it is read; each is '/'-separated segments. Omitted below `admin`."
     )]
     pub allowed_refs: BTreeMap<String, Vec<String>>,
 }
@@ -97,10 +100,10 @@ impl Resource for Settings {
     type Draft = Singleton;
     type Changes = SettingsChanges;
 
-    fn get(_key: Singleton, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Self>> {
-        Box::pin(async {
+    fn get(_key: Singleton, ctx: &ToolCtx) -> BoxFuture<'_, Result<Self>> {
+        Box::pin(async move {
             let settings = db::pool::Db::process().read_async(load).await?;
-            with_sources(settings).await
+            Ok(settings.for_caller(ctx))
         })
     }
 
@@ -140,7 +143,7 @@ impl Resource for Settings {
                 config_source::watcher::nudge();
             }
             Ok(Mutation::Applied {
-                value: with_sources(next).await?,
+                value: next.for_caller(ctx),
             })
         })
     }
@@ -224,13 +227,9 @@ fn authorize_local_super_admin(ctx: &ToolCtx, what: &str) -> Result<()> {
     Ok(())
 }
 
-async fn with_sources(mut settings: Settings) -> Result<Settings> {
-    settings.secret_sources = secrets::sources()
-        .await?
-        .into_iter()
-        .map(|(name, capabilities)| SecretSource { name, capabilities })
-        .collect();
-    Ok(settings)
+fn sees_secret_settings(ctx: &ToolCtx) -> bool {
+    ctx.relay_caller()
+        .is_some_and(|c| contract::roles::satisfies(&c.role, SECRET_SETTINGS_ROLE))
 }
 
 fn config_repo(args: ConfigRepoUpsertArgs) -> Result<ConfigRepo> {
@@ -243,6 +242,18 @@ fn config_repo(args: ConfigRepoUpsertArgs) -> Result<ConfigRepo> {
 }
 
 impl Settings {
+    fn for_caller(mut self, ctx: &ToolCtx) -> Self {
+        if sees_secret_settings(ctx) {
+            self.secret_sources = secrets::sources()
+                .into_iter()
+                .map(|(name, capabilities)| SecretSource { name, capabilities })
+                .collect();
+        } else {
+            self.allowed_refs.clear();
+        }
+        self
+    }
+
     fn with(mut self, changes: &SettingsChanges, repo: Option<ConfigRepo>) -> Self {
         if let Some(timezone) = &changes.timezone {
             self.timezone = Some(timezone.clone());
@@ -427,6 +438,30 @@ mod tests {
             assert_eq!(stored, vec!["orca/gitea".to_owned()]);
         })
         .await;
+    }
+
+    fn stocked() -> Settings {
+        Settings {
+            timezone: None,
+            channel: Channel::Stable,
+            release_sources: Vec::new(),
+            auto_update: false,
+            config_repo: None,
+            secret_sources: Vec::new(),
+            allowed_refs: BTreeMap::from([("onepassword".to_owned(), vec!["orca".to_owned()])]),
+        }
+    }
+
+    #[test]
+    fn secret_settings_are_omitted_below_admin() {
+        for role in [None, Some("read")] {
+            let shown = serde_json::to_value(stocked().for_caller(&ctx(role, true))).unwrap();
+            assert!(shown.get("allowedRefs").is_none(), "{shown}");
+            assert!(shown.get("secretSources").is_none(), "{shown}");
+        }
+        let shown = stocked().for_caller(&ctx(Some("admin"), true));
+        assert_eq!(shown.secret_sources[0].name, "inline");
+        assert_eq!(shown.allowed_refs.len(), 1);
     }
 
     #[test]
