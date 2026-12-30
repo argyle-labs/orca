@@ -36,6 +36,8 @@ doesn't exist. How docs are written: [`DOCUMENTATION-GUIDELINES.md`](DOCUMENTATI
 - [`disk-guard.md`](disk-guard.md) — the low-disk monitor and the `disk.cleanup` plan.
 - [`host-reclaim.md`](host-reclaim.md) — reclaiming engine disk: inventory, policy, plan, apply and monitor.
 - [`mesh.md`](mesh.md) — the mesh: mutual-trust group of orca systems.
+- [`fleet-config/`](fleet-config/README.md) — the fleet config repo, fleet configuration as code: layout, every file type, lint rules, sync, and the meerkat example repo.
+- [`config-repo.md`](config-repo.md) — the config-source setting: how orca watches, verifies and applies a fleet config repository.
 - [`BACKUP-SUBSYSTEM.md`](BACKUP-SUBSYSTEM.md) — the as-built backup subsystem (living doc).
 - [`storage-seam.md`](storage-seam.md) — the provider-neutral share, replication and backup-safety seam.
 - [`icon-system.md`](icon-system.md) — the argyle-labs icon-as-metadata system.
