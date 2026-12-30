@@ -134,19 +134,17 @@ impl ListQuery {
 }
 
 #[must_use]
-pub fn paged<R: Resource>(mut items: Vec<R::Item>, query: &Query<R>) -> Page<R::Item> {
+pub fn admits<R: Resource>(query: &Query<R>, item: &R::Item) -> bool {
     let search = ListQuery {
         search: query.q.clone(),
-        page: query.page_params(),
+        page: PageParams::default(),
     };
-    let searching = search
-        .search
-        .as_deref()
-        .is_some_and(|q| !q.trim().is_empty());
-    items.retain(|item| {
-        query.filter.matches(item)
-            && (!searching || search.matches(<R::Filter as Filterable<R::Item>>::searched(item)))
-    });
+    query.filter.matches(item) && search.matches(<R::Filter as Filterable<R::Item>>::searched(item))
+}
+
+#[must_use]
+pub fn paged<R: Resource>(mut items: Vec<R::Item>, query: &Query<R>) -> Page<R::Item> {
+    items.retain(|item| admits::<R>(query, item));
     let (key, dir) = query.sort.as_ref().map_or(
         (<R::SortKey as Sortable<R::Item>>::DEFAULT, SortDir::Asc),
         |sort| (Some(sort.key), sort.dir),
@@ -157,7 +155,7 @@ pub fn paged<R: Resource>(mut items: Vec<R::Item>, query: &Query<R>) -> Page<R::
             |key| key.compare(a, b),
         ))
     });
-    Page::from_slice(items, &search.page)
+    Page::from_slice(items, &query.page_params())
 }
 
 #[must_use]

@@ -1,5 +1,5 @@
 use std::cmp::{Ordering, Reverse};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::OnceLock;
 
 use anyhow::Result;
@@ -236,6 +236,125 @@ impl<T> ResourceStore<T> for NoStore {
     }
 }
 
+#[derive::orca_struct(
+    copy,
+    eq,
+    description = "What happened to a watched row: it changed, it was deleted, it stopped matching the query, or the watcher fell behind and every row follows again."
+)]
+pub enum ChangeOp {
+    Upsert,
+    Delete,
+    Leave,
+    Resync,
+}
+
+#[derive::orca_struct(
+    description = "One frame of a `watch`: what happened to one row, in `cursor` order."
+)]
+#[schemars(rename = "Change_for_{T}")]
+pub struct Change<T> {
+    pub cursor: u64,
+    pub op: ChangeOp,
+    #[orca(optional, description = "The row; `null` on `delete` and `resync`.")]
+    pub value: Option<T>,
+}
+
+pub trait ChangeSink<T>: Send {
+    fn send(&mut self, change: Change<T>) -> BoxFuture<'_, bool>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeSignal {
+    Changed,
+    Lagged,
+    Closed,
+}
+
+pub trait ChangeFeed: Send {
+    fn next(&mut self) -> BoxFuture<'_, ChangeSignal>;
+}
+
+static CHANGE_FEED: OnceLock<fn() -> Box<dyn ChangeFeed>> = OnceLock::new();
+
+pub fn set_change_feed(feed: fn() -> Box<dyn ChangeFeed>) {
+    if CHANGE_FEED.set(feed).is_err() {
+        tracing::warn!("the change feed is already set");
+    }
+}
+
+fn change_feed() -> Result<Box<dyn ChangeFeed>> {
+    CHANGE_FEED.get().map(|feed| feed()).ok_or_else(|| {
+        crate::OrcaError::unavailable("no change feed is linked")
+            .with_code("watch.unavailable")
+            .into()
+    })
+}
+
+#[derive(Debug, Default)]
+struct Watched {
+    cursor: u64,
+    rows: BTreeMap<String, String>,
+}
+
+impl Watched {
+    async fn emit<T: Send>(
+        &mut self,
+        sink: &mut dyn ChangeSink<T>,
+        op: ChangeOp,
+        value: Option<T>,
+    ) -> bool {
+        self.cursor = self.cursor.saturating_add(1);
+        sink.send(Change {
+            cursor: self.cursor,
+            op,
+            value,
+        })
+        .await
+    }
+
+    async fn refresh<R: Resource>(
+        &mut self,
+        query: &Query<R>,
+        ctx: &ToolCtx,
+        sink: &mut dyn ChangeSink<R::Item>,
+    ) -> Result<bool> {
+        let (items, _) = <R::Store as ResourceStore<R::Item>>::all(ctx).await?;
+        let mut present = BTreeSet::new();
+        for item in items {
+            let id = <R::SortKey as Sortable<R::Item>>::id_of(&item);
+            present.insert(id.clone());
+            if !crate::paging::admits::<R>(query, &item) {
+                if self.rows.remove(&id).is_some()
+                    && !self.emit(sink, ChangeOp::Leave, Some(item)).await
+                {
+                    return Ok(false);
+                }
+                continue;
+            }
+            let row = serde_json::to_string(&item)?;
+            if self.rows.get(&id) != Some(&row) {
+                self.rows.insert(id, row);
+                if !self.emit(sink, ChangeOp::Upsert, Some(item)).await {
+                    return Ok(false);
+                }
+            }
+        }
+        let gone: Vec<String> = self
+            .rows
+            .keys()
+            .filter(|id| !present.contains(*id))
+            .cloned()
+            .collect();
+        for id in gone {
+            self.rows.remove(&id);
+            if !self.emit(sink, ChangeOp::Delete, None).await {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
 pub trait Resource: ResourceDecl {
     type Item: ResourceData;
     type Filter: ResourceData + clap::Args + Default + IsEmpty + Filterable<Self::Item>;
@@ -253,6 +372,31 @@ pub trait Resource: ResourceDecl {
             Self::require(Method::List)?;
             let (items, findings) = <Self::Store as ResourceStore<Self::Item>>::all(ctx).await?;
             Ok(crate::paging::paged::<Self>(items, &query).with_findings(findings))
+        })
+    }
+
+    fn watch<'a>(
+        query: Query<Self>,
+        ctx: &'a ToolCtx,
+        sink: &'a mut dyn ChangeSink<Self::Item>,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            Self::require(Method::List)?;
+            let mut feed = change_feed()?;
+            let mut watched = Watched::default();
+            let mut open = watched.refresh::<Self>(&query, ctx, sink).await?;
+            while open {
+                open = match feed.next().await {
+                    ChangeSignal::Changed => watched.refresh::<Self>(&query, ctx, sink).await?,
+                    ChangeSignal::Lagged => {
+                        watched.rows.clear();
+                        watched.emit(sink, ChangeOp::Resync, None).await
+                            && watched.refresh::<Self>(&query, ctx, sink).await?
+                    }
+                    ChangeSignal::Closed => false,
+                };
+            }
+            Ok(())
         })
     }
 
