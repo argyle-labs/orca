@@ -181,11 +181,14 @@ impl std::fmt::Debug for WriteFileRequest {
     }
 }
 
+#[derive::orca_seam(domain = "guest_exec", register = register_provider, deregister = deregister_provider)]
 pub trait GuestExec: Send + Sync {
     fn name(&self) -> &str;
 
+    #[orca_seam(skip)]
     fn exec(&self, guest: GuestRef, req: ExecRequest) -> BoxFuture<'_, Result<ExecOutput>>;
 
+    #[orca_seam(skip)]
     fn write_file(&self, guest: GuestRef, req: WriteFileRequest) -> BoxFuture<'_, Result<()>>;
 }
 
@@ -260,16 +263,7 @@ pub struct WriteFileArgs {
 }
 
 #[cfg(feature = "in-process")]
-pub type InvokeThunk = Arc<
-    dyn Fn(
-            &str,
-            JsonRpcValue,
-            Option<crate::invocation_scope::BackendCall>,
-        ) -> std::result::Result<JsonRpcValue, JsonRpcValue>
-        + Send
-        + Sync
-        + 'static,
->;
+pub use crate::backend_thunk::InvokeThunk;
 
 pub const EXEC_OP: &str = "exec";
 pub const WRITE_FILE_OP: &str = "write_file";
@@ -298,65 +292,33 @@ pub async fn dispatch_op(
 }
 
 #[cfg(feature = "in-process")]
-pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
-    register_provider(Arc::new(GuestExecProxy { name, invoke }));
-    Ok(())
-}
-
-#[cfg(feature = "in-process")]
-struct GuestExecProxy {
-    name: String,
-    invoke: InvokeThunk,
-}
-
-#[cfg(feature = "in-process")]
 impl GuestExecProxy {
-    fn call<T: for<'de> serde::Deserialize<'de>>(
+    fn bespoke_exec(
         &self,
-        op: &'static str,
-        args: JsonRpcValue,
-    ) -> BoxFuture<'_, Result<T>> {
-        let invoke = Arc::clone(&self.invoke);
-        let name = self.name.clone();
-        Box::pin(async move {
-            let call = crate::invocation_scope::capture("guest_exec", &name);
-            let out = tokio::task::spawn_blocking(move || invoke(op, args, call))
-                .await
-                .map_err(|e| anyhow::anyhow!("guest_exec '{name}' {op} task panicked: {e}"))?
-                .map_err(|e| {
-                    anyhow::anyhow!(
-                        "guest_exec '{name}' {op} failed: {}",
-                        crate::render_invoke_error(&e)
-                    )
-                })?;
-            serde_json::from_value(out)
-                .map_err(|e| anyhow::anyhow!("guest_exec '{name}' {op} returned invalid JSON: {e}"))
-        })
-    }
-}
-
-#[cfg(feature = "in-process")]
-impl GuestExec for GuestExecProxy {
-    fn name(&self) -> &str {
-        &self.name
+        guest: GuestRef,
+        request: ExecRequest,
+    ) -> BoxFuture<'_, Result<ExecOutput>> {
+        crate::backend_thunk::call_backend(
+            &self.invoke,
+            "guest_exec",
+            &self.name,
+            EXEC_OP,
+            serde_json::to_value(ExecArgs { guest, request }),
+        )
     }
 
-    fn exec(&self, guest: GuestRef, req: ExecRequest) -> BoxFuture<'_, Result<ExecOutput>> {
-        let args = serde_json::to_value(ExecArgs {
-            guest,
-            request: req,
-        })
-        .unwrap_or_else(|_| serde_json::json!({}));
-        self.call(EXEC_OP, args)
-    }
-
-    fn write_file(&self, guest: GuestRef, req: WriteFileRequest) -> BoxFuture<'_, Result<()>> {
-        let args = serde_json::to_value(WriteFileArgs {
-            guest,
-            request: req,
-        })
-        .unwrap_or_else(|_| serde_json::json!({}));
-        self.call(WRITE_FILE_OP, args)
+    fn bespoke_write_file(
+        &self,
+        guest: GuestRef,
+        request: WriteFileRequest,
+    ) -> BoxFuture<'_, Result<()>> {
+        crate::backend_thunk::call_backend(
+            &self.invoke,
+            "guest_exec",
+            &self.name,
+            WRITE_FILE_OP,
+            serde_json::to_value(WriteFileArgs { guest, request }),
+        )
     }
 }
 

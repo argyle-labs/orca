@@ -12,7 +12,7 @@ path = "src/lib.rs"
 [dependencies]
 clap = { workspace = true }
 macro-runtime = { workspace = true }
-contract = { workspace = true }
+contract = { workspace = true, features = ["in-process"] }
 derive = { workspace = true }
 derive-tool = { workspace = true }
 serde = { workspace = true }

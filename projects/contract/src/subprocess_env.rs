@@ -14,8 +14,10 @@ pub struct EnvVar {
     pub value: String,
 }
 
+#[derive::orca_seam(domain = "subprocess_env", register = register_provider, deregister = deregister_provider)]
 pub trait EnvProvider: Send + Sync {
     fn name(&self) -> &str;
+    #[orca_seam(skip)]
     fn env(&self) -> Result<Vec<EnvVar>>;
 }
 
@@ -60,17 +62,6 @@ pub fn collect() -> Vec<(String, String)> {
     out
 }
 
-#[cfg(feature = "in-process")]
-type InvokeThunk = Arc<
-    dyn Fn(
-            &str,
-            JsonRpcValue,
-            Option<crate::invocation_scope::BackendCall>,
-        ) -> std::result::Result<JsonRpcValue, JsonRpcValue>
-        + Send
-        + Sync,
->;
-
 pub const ENV_OP: &str = "env";
 
 pub fn dispatch_op(
@@ -88,23 +79,8 @@ pub fn dispatch_op(
 }
 
 #[cfg(feature = "in-process")]
-pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
-    register_provider(Arc::new(EnvProviderProxy { name, invoke }));
-    Ok(())
-}
-
-#[cfg(feature = "in-process")]
-struct EnvProviderProxy {
-    name: String,
-    invoke: InvokeThunk,
-}
-
-#[cfg(feature = "in-process")]
-impl EnvProvider for EnvProviderProxy {
-    fn name(&self) -> &str {
-        &self.name
-    }
-    fn env(&self) -> Result<Vec<EnvVar>> {
+impl EnvProviderProxy {
+    fn bespoke_env(&self) -> Result<Vec<EnvVar>> {
         let out = (self.invoke)(
             ENV_OP,
             serde_json::json!({}),

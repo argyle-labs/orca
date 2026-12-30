@@ -3,8 +3,6 @@ use utils::json::JsonRpcValue;
 use utils::op_wire::{encode_reply, op_error, op_failed};
 
 use anyhow::Result;
-#[cfg(feature = "in-process")]
-use anyhow::anyhow;
 use utils::id::Id;
 
 use crate::BoxFuture;
@@ -87,6 +85,7 @@ pub struct ScanRequest {
     pub unit_id: Id,
 }
 
+#[derive::orca_seam(domain = "security", register = register_scanner, deregister = deregister_scanner, scope = Namespaced)]
 pub trait SecurityScanner: Send + Sync {
     fn name(&self) -> &str;
 
@@ -174,45 +173,6 @@ pub async fn dispatch_op(
             encode_reply(&out)
         }
         other => Err(op_error(format!("unknown security op: {other}"))),
-    }
-}
-
-#[cfg(feature = "in-process")]
-pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
-    register_scanner(Arc::new(ScannerProxy { name, invoke }));
-    Ok(())
-}
-
-#[cfg(feature = "in-process")]
-struct ScannerProxy {
-    name: String,
-    invoke: InvokeThunk,
-}
-
-#[cfg(feature = "in-process")]
-impl SecurityScanner for ScannerProxy {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn scan(&self, request: ScanRequest) -> BoxFuture<'_, Result<ScanReport>> {
-        let invoke = Arc::clone(&self.invoke);
-        let name = self.name.clone();
-        Box::pin(async move {
-            let args = serde_json::to_value(&request)?;
-            let call = crate::invocation_scope::capture("security", &name);
-            let out = tokio::task::spawn_blocking(move || invoke(SCAN_OP, args, call))
-                .await
-                .map_err(|e| anyhow!("security '{name}' scan task panicked: {e}"))?
-                .map_err(|e| {
-                    anyhow!(
-                        "security '{name}' scan failed: {}",
-                        crate::render_invoke_error(&e)
-                    )
-                })?;
-            serde_json::from_value(out)
-                .map_err(|e| anyhow!("security '{name}' scan returned invalid JSON: {e}"))
-        })
     }
 }
 

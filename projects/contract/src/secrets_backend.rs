@@ -5,24 +5,30 @@ use utils::op_wire::{encode_reply, op_error, op_failed};
 
 use anyhow::Result;
 
+#[derive::orca_seam(domain = "secrets_backend", register = register_provider, deregister = deregister_provider)]
 #[async_trait::async_trait]
 pub trait SecretsBackend: Send + Sync {
     fn name(&self) -> &str;
 
+    #[orca_seam(skip)]
     async fn resolve(&self, ref_path: &str) -> Result<String>;
 
+    #[orca_seam(skip)]
     async fn capabilities(&self) -> BackendCapabilities {
         BackendCapabilities::read_only()
     }
 
+    #[orca_seam(skip)]
     async fn put(&self, _ref_path: &str, _value: &str) -> Result<()> {
         anyhow::bail!("secrets backend '{}' does not support put", self.name())
     }
 
+    #[orca_seam(skip)]
     async fn restore_previous(&self, _ref_path: &str) -> Result<()> {
         anyhow::bail!("secrets backend '{}' does not support restore", self.name())
     }
 
+    #[orca_seam(skip)]
     async fn item(&self, _ref_path: &str) -> Result<BTreeMap<String, String>> {
         anyhow::bail!(
             "secrets backend '{}' does not support item reads",
@@ -34,6 +40,7 @@ pub trait SecretsBackend: Send + Sync {
         self.capabilities().await.schemes
     }
 
+    #[orca_seam(skip)]
     async fn ref_scope(&self, _ref_path: &str) -> Result<Vec<String>> {
         anyhow::bail!(
             "secrets backend '{}' does not declare reference scopes",
@@ -310,16 +317,7 @@ pub async fn restore_previous(backend_kind: &str, ref_path: &str) -> Result<()> 
 }
 
 #[cfg(feature = "in-process")]
-pub type InvokeThunk = Arc<
-    dyn Fn(
-            &str,
-            JsonRpcValue,
-            Option<crate::invocation_scope::BackendCall>,
-        ) -> std::result::Result<JsonRpcValue, JsonRpcValue>
-        + Send
-        + Sync
-        + 'static,
->;
+pub use crate::backend_thunk::InvokeThunk;
 
 pub const RESOLVE_OP: &str = "resolve";
 
@@ -397,24 +395,22 @@ fn str_arg<'a>(args: &'a JsonRpcValue, field: &str) -> Option<&'a str> {
 }
 
 #[cfg(feature = "in-process")]
-pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
-    register_provider(Arc::new(SecretsBackendProxy { name, invoke }))
-}
-
-#[cfg(feature = "in-process")]
-struct SecretsBackendProxy {
-    name: String,
-    invoke: InvokeThunk,
-}
-
-#[cfg(feature = "in-process")]
-#[async_trait::async_trait]
-impl SecretsBackend for SecretsBackendProxy {
-    fn name(&self) -> &str {
-        &self.name
+impl SecretsBackendProxy {
+    fn call(
+        &self,
+        op: &'static str,
+        args: JsonRpcValue,
+    ) -> crate::BoxFuture<'static, Result<JsonRpcValue>> {
+        crate::backend_thunk::call_backend(
+            &self.invoke,
+            "secrets_backend",
+            &self.name,
+            op,
+            Ok(args),
+        )
     }
 
-    async fn resolve(&self, ref_path: &str) -> Result<String> {
+    async fn bespoke_resolve(&self, ref_path: &str) -> Result<String> {
         let out = self
             .call(RESOLVE_OP, serde_json::json!({ "ref_path": ref_path }))
             .await?;
@@ -424,7 +420,7 @@ impl SecretsBackend for SecretsBackendProxy {
         Ok(value)
     }
 
-    async fn capabilities(&self) -> BackendCapabilities {
+    async fn bespoke_capabilities(&self) -> BackendCapabilities {
         match self.call(CAPABILITIES_OP, serde_json::json!({})).await {
             Ok(out) => serde_json::from_value(out).unwrap_or_else(|e| {
                 BackendCapabilities::write_unavailable(format!(
@@ -435,7 +431,7 @@ impl SecretsBackend for SecretsBackendProxy {
         }
     }
 
-    async fn put(&self, ref_path: &str, value: &str) -> Result<()> {
+    async fn bespoke_put(&self, ref_path: &str, value: &str) -> Result<()> {
         self.call(
             PUT_OP,
             serde_json::json!({ "ref_path": ref_path, "value": value }),
@@ -445,14 +441,14 @@ impl SecretsBackend for SecretsBackendProxy {
         .map_err(|e| anyhow::anyhow!(scrub::redact_values(&format!("{e:#}"), &[value])))
     }
 
-    async fn restore_previous(&self, ref_path: &str) -> Result<()> {
+    async fn bespoke_restore_previous(&self, ref_path: &str) -> Result<()> {
         self.call(RESTORE_OP, serde_json::json!({ "ref_path": ref_path }))
             .await
             .map(drop)
             .map_err(|e| anyhow::anyhow!(scrub::redact_values(&format!("{e:#}"), &[])))
     }
 
-    async fn item(&self, ref_path: &str) -> Result<BTreeMap<String, String>> {
+    async fn bespoke_item(&self, ref_path: &str) -> Result<BTreeMap<String, String>> {
         let out = self
             .call(ITEM_OP, serde_json::json!({ "ref_path": ref_path }))
             .await?;
@@ -464,7 +460,7 @@ impl SecretsBackend for SecretsBackendProxy {
         })
     }
 
-    async fn ref_scope(&self, ref_path: &str) -> Result<Vec<String>> {
+    async fn bespoke_ref_scope(&self, ref_path: &str) -> Result<Vec<String>> {
         let out = self
             .call(REF_SCOPE_OP, serde_json::json!({ "ref_path": ref_path }))
             .await?;
@@ -474,25 +470,6 @@ impl SecretsBackend for SecretsBackendProxy {
                 self.name
             )
         })
-    }
-}
-
-#[cfg(feature = "in-process")]
-impl SecretsBackendProxy {
-    async fn call(&self, op: &'static str, args: JsonRpcValue) -> Result<JsonRpcValue> {
-        let invoke = Arc::clone(&self.invoke);
-        let name = self.name.clone();
-        let call = crate::invocation_scope::capture("secrets_backend", &name);
-        tokio::task::spawn_blocking(move || invoke(op, args, call))
-            .await
-            .map_err(|e| anyhow::anyhow!("secrets_backend '{name}' invoke task panicked: {e}"))?
-            .map_err(|e| {
-                anyhow::anyhow!(
-                    "secrets_backend '{}' {op} failed: {}",
-                    self.name,
-                    crate::render_invoke_error(&e)
-                )
-            })
     }
 }
 

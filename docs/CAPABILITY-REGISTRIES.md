@@ -39,7 +39,9 @@ JSON-proxy FFI boundary, mirroring `projects/service`.
 ### 1. One plugin registers against MANY capabilities (cross-domain)
 A single plugin is not "a service plugin" — it exposes whatever set of core
 capabilities it can back. Its `Hello` handshake declares a **set** of backend
-registrations and the loader's `domain_register` table dispatches each.
+registrations, and the loader dispatches each to the `SeamDomain` that its
+seam submits to the `contract::seam` registry. Most seams get that entry from
+`#[derive::orca_seam]` on the seam trait, so a new seam needs no loader edit.
 
 > Example: a `proxmox` plugin registers as a **DeployTarget** (lxc/vm
 > placement), one or more **ServiceBackend**s (a VM or LXC surfaced as a

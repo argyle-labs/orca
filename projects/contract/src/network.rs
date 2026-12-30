@@ -174,6 +174,38 @@ pub static RULES: ProviderRegistry<
     dyn ProviderSeam<Item = TrafficRule, Write = ResolvedTrafficRule>,
 > = ProviderRegistry::empty();
 
+#[cfg(feature = "in-process")]
+crate::seam::inventory::submit! {
+    crate::seam::SeamDomain::bound(
+        NETWORK_DOMAIN,
+        |binding: crate::seam::SeamBinding<'_>| {
+            Ok(NETWORKS.register_from_def(
+                NETWORK_DOMAIN,
+                binding.software,
+                binding.def.name.clone(),
+                binding.invoke,
+            )?)
+        },
+        |name: &str| NETWORKS.deregister(name),
+    )
+}
+
+#[cfg(feature = "in-process")]
+crate::seam::inventory::submit! {
+    crate::seam::SeamDomain::bound(
+        RULE_DOMAIN,
+        |binding: crate::seam::SeamBinding<'_>| {
+            Ok(RULES.register_from_def(
+                RULE_DOMAIN,
+                binding.software,
+                binding.def.name.clone(),
+                binding.invoke,
+            )?)
+        },
+        |name: &str| RULES.deregister(name),
+    )
+}
+
 impl<I: ProviderWire, W: ProviderWire> NamedProvider for dyn ProviderSeam<Item = I, Write = W> {
     fn provider_name(&self) -> &str {
         self.provider()

@@ -207,6 +207,7 @@ pub struct BuildCachePruneResult {
     pub message: Option<String>,
 }
 
+#[derive::orca_seam(domain = "host_reclaim", register = register_provider, deregister = deregister_provider)]
 pub trait HostReclaimProvider: Send + Sync {
     fn name(&self) -> &str;
 
@@ -281,61 +282,6 @@ pub async fn dispatch_op(
 
 #[cfg(feature = "in-process")]
 pub use crate::backend_thunk::InvokeThunk;
-
-#[cfg(feature = "in-process")]
-pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
-    register_provider(Arc::new(HostReclaimProxy { name, invoke }));
-    Ok(())
-}
-
-#[cfg(feature = "in-process")]
-struct HostReclaimProxy {
-    name: String,
-    invoke: InvokeThunk,
-}
-
-#[cfg(feature = "in-process")]
-impl HostReclaimProxy {
-    fn call<A: serde::Serialize, R: serde::de::DeserializeOwned + Send + 'static>(
-        &self,
-        op: &'static str,
-        args: &A,
-    ) -> BoxFuture<'static, Result<R>> {
-        crate::backend_thunk::call_backend(
-            &self.invoke,
-            "host_reclaim",
-            &self.name,
-            op,
-            serde_json::to_value(args),
-        )
-    }
-}
-
-#[cfg(feature = "in-process")]
-impl HostReclaimProvider for HostReclaimProxy {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn inventory(&self) -> BoxFuture<'_, Result<HostInventory>> {
-        self.call(INVENTORY_OP, &())
-    }
-
-    fn usage(&self) -> BoxFuture<'_, Result<HostUsage>> {
-        self.call(USAGE_OP, &())
-    }
-
-    fn remove(&self, request: RemoveRequest) -> BoxFuture<'_, Result<Vec<RemovalResult>>> {
-        self.call(REMOVE_OP, &request)
-    }
-
-    fn prune_build_cache(
-        &self,
-        request: BuildCachePruneRequest,
-    ) -> BoxFuture<'_, Result<BuildCachePruneResult>> {
-        self.call(PRUNE_BUILD_CACHE_OP, &request)
-    }
-}
 
 #[cfg(test)]
 mod tests {

@@ -35,6 +35,7 @@ pub struct ReleaseState {
     pub assets: u32,
 }
 
+#[derive::orca_seam(domain = "release_host", register = register_host, deregister = deregister_host)]
 pub trait ReleaseHost: Send + Sync {
     fn name(&self) -> &str;
 
@@ -96,50 +97,6 @@ pub async fn dispatch_op(
 
 #[cfg(feature = "in-process")]
 pub use crate::backend_thunk::InvokeThunk;
-
-#[cfg(feature = "in-process")]
-pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
-    register_host(Arc::new(ReleaseHostProxy { name, invoke }));
-    Ok(())
-}
-
-#[cfg(feature = "in-process")]
-struct ReleaseHostProxy {
-    name: String,
-    invoke: InvokeThunk,
-}
-
-#[cfg(feature = "in-process")]
-impl ReleaseHostProxy {
-    fn call<A: serde::Serialize, R: serde::de::DeserializeOwned + Send + 'static>(
-        &self,
-        op: &'static str,
-        args: &A,
-    ) -> BoxFuture<'static, Result<R>> {
-        crate::backend_thunk::call_backend(
-            &self.invoke,
-            "release_host",
-            &self.name,
-            op,
-            serde_json::to_value(args),
-        )
-    }
-}
-
-#[cfg(feature = "in-process")]
-impl ReleaseHost for ReleaseHostProxy {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn release(&self, release: ForgeRelease) -> BoxFuture<'_, Result<ReleaseState>> {
-        self.call(RELEASE_OP, &release)
-    }
-
-    fn set_prerelease(&self, request: SetPrerelease) -> BoxFuture<'_, Result<ReleaseState>> {
-        self.call(SET_PRERELEASE_OP, &request)
-    }
-}
 
 #[cfg(test)]
 mod tests {

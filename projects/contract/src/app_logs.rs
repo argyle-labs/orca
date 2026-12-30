@@ -50,6 +50,7 @@ pub struct AppLogLevelOutcome {
     pub message: String,
 }
 
+#[derive::orca_seam(domain = "app_logs", register = register_provider, deregister = deregister_provider)]
 pub trait AppLogProvider: Send + Sync {
     fn name(&self) -> &str;
 
@@ -125,60 +126,6 @@ pub async fn dispatch_op(
             encode_reply(&out)
         }
         other => Err(op_error(format!("unknown app_logs op: {other}"))),
-    }
-}
-
-#[cfg(feature = "in-process")]
-pub fn register_from_def(name: String, invoke: crate::ups::InvokeThunk) -> Result<()> {
-    register_provider(Arc::new(AppLogProxy { name, invoke }));
-    Ok(())
-}
-
-#[cfg(feature = "in-process")]
-struct AppLogProxy {
-    name: String,
-    invoke: crate::ups::InvokeThunk,
-}
-
-#[cfg(feature = "in-process")]
-impl AppLogProxy {
-    fn call<T: for<'de> serde::Deserialize<'de>>(
-        &self,
-        op: &'static str,
-        args: JsonRpcValue,
-    ) -> BoxFuture<'_, Result<T>> {
-        let invoke = Arc::clone(&self.invoke);
-        let name = self.name.clone();
-        Box::pin(async move {
-            let call = crate::invocation_scope::capture("app_logs", &name);
-            let out = tokio::task::spawn_blocking(move || invoke(op, args, call))
-                .await
-                .map_err(|e| anyhow::anyhow!("app_logs '{name}' {op} task panicked: {e}"))?
-                .map_err(|e| {
-                    anyhow::anyhow!(
-                        "app_logs '{name}' {op} failed: {}",
-                        crate::render_invoke_error(&e)
-                    )
-                })?;
-            serde_json::from_value(out)
-                .map_err(|e| anyhow::anyhow!("app_logs '{name}' {op} returned invalid JSON: {e}"))
-        })
-    }
-}
-
-#[cfg(feature = "in-process")]
-impl AppLogProvider for AppLogProxy {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn sources(&self) -> BoxFuture<'_, Result<Vec<AppLogSource>>> {
-        self.call(SOURCES_OP, serde_json::json!({}))
-    }
-
-    fn set_level(&self, args: AppLogLevelArgs) -> BoxFuture<'_, Result<AppLogLevelOutcome>> {
-        let args = serde_json::to_value(&args).unwrap_or_else(|_| serde_json::json!({}));
-        self.call(SET_LEVEL_OP, args)
     }
 }
 

@@ -896,6 +896,11 @@ pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
 }
 
 #[cfg(feature = "in-process")]
+crate::seam::inventory::submit! {
+    crate::seam::SeamDomain::by_name("unit", register_from_def, deregister_provider)
+}
+
+#[cfg(feature = "in-process")]
 struct FfiUnitProvider {
     name: String,
     invoke: InvokeThunk,

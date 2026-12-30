@@ -2,6 +2,7 @@ use proc_macro2::Span;
 use syn::{Expr, ExprLit, Lit, LitStr};
 
 pub mod orca_error;
+pub mod orca_seam;
 pub mod plugin_struct;
 pub mod snake_aliases;
 

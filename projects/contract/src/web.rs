@@ -1,7 +1,5 @@
 use std::fmt;
 use std::sync::{Arc, LazyLock, RwLock};
-#[cfg(feature = "in-process")]
-use utils::json::JsonRpcValue;
 
 use anyhow::Result;
 
@@ -325,16 +323,7 @@ pub fn resolve(path: &str) -> Option<Arc<dyn WebProvider>> {
 }
 
 #[cfg(feature = "in-process")]
-pub type InvokeThunk = Arc<
-    dyn Fn(
-            &str,
-            JsonRpcValue,
-            Option<crate::invocation_scope::BackendCall>,
-        ) -> std::result::Result<JsonRpcValue, JsonRpcValue>
-        + Send
-        + Sync
-        + 'static,
->;
+pub use crate::backend_thunk::InvokeThunk;
 
 pub const RENDER_OP: &str = "render";
 
@@ -349,6 +338,19 @@ pub fn register_from_def(
         route,
         invoke,
     }))
+}
+
+#[cfg(feature = "in-process")]
+crate::seam::inventory::submit! {
+    crate::seam::SeamDomain::bound(
+        "web",
+        |binding: crate::seam::SeamBinding<'_>| {
+            let route = WebRoute::from_def_axes(&binding.def.endpoint, &binding.def.capabilities);
+            register_from_def(binding.def.name.clone(), route, binding.invoke)
+                .map_err(|e| anyhow::anyhow!("{e}"))
+        },
+        deregister_provider,
+    )
 }
 
 #[cfg(feature = "in-process")]
@@ -369,23 +371,13 @@ impl WebProvider for WebProxy {
     }
 
     fn render(&self, req: WebRequest) -> BoxFuture<'_, Result<WebResponse>> {
-        let invoke = Arc::clone(&self.invoke);
-        let name = self.name.clone();
-        let args = serde_json::to_value(&req).unwrap_or_else(|_| serde_json::json!({}));
-        Box::pin(async move {
-            let call = crate::invocation_scope::capture("web", &name);
-            let out = tokio::task::spawn_blocking(move || invoke(RENDER_OP, args, call))
-                .await
-                .map_err(|e| anyhow::anyhow!("web '{name}' render task panicked: {e}"))?
-                .map_err(|e| {
-                    anyhow::anyhow!(
-                        "web '{name}' render failed: {}",
-                        crate::render_invoke_error(&e)
-                    )
-                })?;
-            serde_json::from_value(out)
-                .map_err(|e| anyhow::anyhow!("web '{name}' render returned invalid JSON: {e}"))
-        })
+        crate::backend_thunk::call_backend(
+            &self.invoke,
+            "web",
+            &self.name,
+            RENDER_OP,
+            serde_json::to_value(&req),
+        )
     }
 }
 
@@ -756,7 +748,7 @@ mod tests {
     #[tokio::test]
     async fn web_proxy_render_success_deserializes_response() {
         let serialized = guard();
-        let invoke: InvokeThunk = Arc::new(|op: &str, args: JsonRpcValue, _call| {
+        let invoke: InvokeThunk = Arc::new(|op: &str, args: utils::json::JsonRpcValue, _call| {
             assert_eq!(op, RENDER_OP);
             assert_eq!(args["path"], "/hello");
             Ok(serde_json::json!({

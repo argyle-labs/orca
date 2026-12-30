@@ -117,17 +117,22 @@ pub struct DestroyRequest {
     pub dry_run: bool,
 }
 
+#[derive::orca_seam(domain = "template_kind", register = register_provider, deregister = deregister_provider)]
 pub trait TemplateKindProvider: Send + Sync {
     fn name(&self) -> &str;
 
     fn decl(&self) -> BoxFuture<'_, Result<TemplateKindDecl>>;
 
+    #[orca_seam(skip)]
     fn render(&self, req: RenderRequest) -> BoxFuture<'_, Result<RenderedPayload>>;
 
+    #[orca_seam(skip)]
     fn apply(&self, req: ApplyRequest) -> BoxFuture<'_, Result<ApplyOutcome>>;
 
+    #[orca_seam(skip)]
     fn status(&self, req: StatusRequest) -> BoxFuture<'_, Result<StatusOutcome>>;
 
+    #[orca_seam(skip)]
     fn destroy(&self, req: DestroyRequest) -> BoxFuture<'_, Result<ApplyOutcome>>;
 }
 
@@ -159,16 +164,7 @@ pub fn deregister_provider(name: &str) -> bool {
 }
 
 #[cfg(feature = "in-process")]
-pub type InvokeThunk = Arc<
-    dyn Fn(
-            &str,
-            JsonRpcValue,
-            Option<crate::invocation_scope::BackendCall>,
-        ) -> std::result::Result<JsonRpcValue, JsonRpcValue>
-        + Send
-        + Sync
-        + 'static,
->;
+pub use crate::backend_thunk::InvokeThunk;
 
 pub const DECL_OP: &str = "decl";
 pub const RENDER_OP: &str = "render";
@@ -241,78 +237,53 @@ pub async fn dispatch_op(
 }
 
 #[cfg(feature = "in-process")]
-pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
-    register_provider(Arc::new(TemplateKindProxy { name, invoke }));
-    Ok(())
-}
-
-#[cfg(feature = "in-process")]
-struct TemplateKindProxy {
-    name: String,
-    invoke: InvokeThunk,
-}
-
-#[cfg(feature = "in-process")]
-impl TemplateKindProxy {
-    fn call<T: for<'de> serde::Deserialize<'de>>(
-        &self,
-        op: &'static str,
-        args: serde_json::Result<JsonRpcValue>,
-    ) -> BoxFuture<'_, Result<T>> {
-        let invoke = Arc::clone(&self.invoke);
-        let name = self.name.clone();
-        Box::pin(async move {
-            let args =
-                args.map_err(|e| anyhow::anyhow!("template_kind '{name}' {op} encode args: {e}"))?;
-            let call = crate::invocation_scope::capture("template_kind", &name);
-            let out = tokio::task::spawn_blocking(move || invoke(op, args, call))
-                .await
-                .map_err(|e| anyhow::anyhow!("template_kind '{name}' {op} task panicked: {e}"))?
-                .map_err(|e| {
-                    anyhow::anyhow!(
-                        "template_kind '{name}' {op} failed: {}",
-                        crate::render_invoke_error(&e)
-                    )
-                })?;
-            serde_json::from_value(out).map_err(|e| {
-                anyhow::anyhow!("template_kind '{name}' {op} returned invalid JSON: {e}")
-            })
-        })
-    }
-}
-
-#[cfg(feature = "in-process")]
-impl TemplateKindProvider for TemplateKindProxy {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn decl(&self) -> BoxFuture<'_, Result<TemplateKindDecl>> {
-        self.call(DECL_OP, Ok(serde_json::json!({})))
-    }
-
-    fn render(&self, req: RenderRequest) -> BoxFuture<'_, Result<RenderedPayload>> {
+impl TemplateKindProviderProxy {
+    fn bespoke_render(&self, req: RenderRequest) -> BoxFuture<'_, Result<RenderedPayload>> {
         if req.layer == TemplateLayer::Unknown {
             return Box::pin(async { Err(anyhow::anyhow!(UNSUPPORTED_LAYER)) });
         }
-        self.call(RENDER_OP, serde_json::to_value(&req))
+        crate::backend_thunk::call_backend(
+            &self.invoke,
+            "template_kind",
+            &self.name,
+            RENDER_OP,
+            serde_json::to_value(req),
+        )
     }
 
-    fn apply(&self, req: ApplyRequest) -> BoxFuture<'_, Result<ApplyOutcome>> {
+    fn bespoke_apply(&self, req: ApplyRequest) -> BoxFuture<'_, Result<ApplyOutcome>> {
         if req.layer == TemplateLayer::Unknown {
             return Box::pin(async { Err(anyhow::anyhow!(UNSUPPORTED_LAYER)) });
         }
-        let fut = self.call(APPLY_OP, serde_json::to_value(&req));
+        let fut = crate::backend_thunk::call_backend(
+            &self.invoke,
+            "template_kind",
+            &self.name,
+            APPLY_OP,
+            serde_json::to_value(req),
+        );
         Box::pin(async move { fut.await.map(redact_outcome) })
     }
 
-    fn status(&self, req: StatusRequest) -> BoxFuture<'_, Result<StatusOutcome>> {
-        let fut = self.call(STATUS_OP, serde_json::to_value(&req));
+    fn bespoke_status(&self, req: StatusRequest) -> BoxFuture<'_, Result<StatusOutcome>> {
+        let fut = crate::backend_thunk::call_backend(
+            &self.invoke,
+            "template_kind",
+            &self.name,
+            STATUS_OP,
+            serde_json::to_value(req),
+        );
         Box::pin(async move { fut.await.map(redact_status) })
     }
 
-    fn destroy(&self, req: DestroyRequest) -> BoxFuture<'_, Result<ApplyOutcome>> {
-        let fut = self.call(DESTROY_OP, serde_json::to_value(&req));
+    fn bespoke_destroy(&self, req: DestroyRequest) -> BoxFuture<'_, Result<ApplyOutcome>> {
+        let fut = crate::backend_thunk::call_backend(
+            &self.invoke,
+            "template_kind",
+            &self.name,
+            DESTROY_OP,
+            serde_json::to_value(req),
+        );
         Box::pin(async move { fut.await.map(redact_outcome) })
     }
 }
@@ -660,7 +631,7 @@ mod tests {
     async fn template_kind_proxy_rejects_unknown_layer() {
         let invoke: InvokeThunk =
             Arc::new(|_, _, _call| panic!("unknown layer must not reach the wire"));
-        let proxy = TemplateKindProxy {
+        let proxy = TemplateKindProviderProxy {
             name: "template-kind-proxy-layer".into(),
             invoke,
         };
@@ -722,7 +693,7 @@ mod tests {
                 _ => serde_json::json!({"executed": false}),
             })
         });
-        let proxy = TemplateKindProxy {
+        let proxy = TemplateKindProviderProxy {
             name: "template-kind-proxy".into(),
             invoke,
         };

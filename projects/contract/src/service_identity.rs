@@ -1,6 +1,4 @@
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
-#[cfg(feature = "in-process")]
-use utils::json::JsonRpcValue;
 
 use anyhow::Result;
 
@@ -49,6 +47,7 @@ pub struct ServiceRegistration {
     pub primitives: Vec<ServicePrimitive>,
 }
 
+#[derive::orca_seam(domain = "service_identity", register = register_backend, deregister = deregister_backend)]
 pub trait ServiceIdentityProvider: Send + Sync {
     fn name(&self) -> &str;
 
@@ -284,60 +283,9 @@ fn log_lag_change(provider: &str, lag: Option<ProviderLag>, error: Option<&anyho
 }
 
 #[cfg(feature = "in-process")]
-pub type InvokeThunk = Arc<
-    dyn Fn(
-            &str,
-            JsonRpcValue,
-            Option<crate::invocation_scope::BackendCall>,
-        ) -> std::result::Result<JsonRpcValue, JsonRpcValue>
-        + Send
-        + Sync
-        + 'static,
->;
+pub use crate::backend_thunk::InvokeThunk;
 
 pub const LIST_OP: &str = "list_registrations";
-
-#[cfg(feature = "in-process")]
-pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
-    register_backend(Arc::new(ServiceIdentityProxy { name, invoke }));
-    Ok(())
-}
-
-#[cfg(feature = "in-process")]
-struct ServiceIdentityProxy {
-    name: String,
-    invoke: InvokeThunk,
-}
-
-#[cfg(feature = "in-process")]
-impl ServiceIdentityProvider for ServiceIdentityProxy {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn list_registrations(&self) -> BoxFuture<'_, Result<Vec<ServiceRegistration>>> {
-        let invoke = Arc::clone(&self.invoke);
-        let name = self.name.clone();
-        Box::pin(async move {
-            let call = crate::invocation_scope::capture("service_identity", &name);
-            let out =
-                tokio::task::spawn_blocking(move || invoke(LIST_OP, serde_json::json!({}), call))
-                    .await
-                    .map_err(|e| {
-                        anyhow::anyhow!("service_identity '{name}' invoke task panicked: {e}")
-                    })?
-                    .map_err(|e| {
-                        anyhow::anyhow!(
-                            "service_identity '{name}' invoke failed: {}",
-                            crate::render_invoke_error(&e)
-                        )
-                    })?;
-            serde_json::from_value(out).map_err(|e| {
-                anyhow::anyhow!("service_identity '{name}' returned invalid JSON: {e}")
-            })
-        })
-    }
-}
 
 #[cfg(all(test, feature = "in-process"))]
 mod tests {

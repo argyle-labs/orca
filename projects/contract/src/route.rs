@@ -209,6 +209,22 @@ pub fn register_from_def(
 }
 
 #[cfg(feature = "in-process")]
+crate::seam::inventory::submit! {
+    crate::seam::SeamDomain::bound(
+        DOMAIN,
+        |binding: crate::seam::SeamBinding<'_>| {
+            Ok(register_from_def(
+                binding.software,
+                binding.def.name.clone(),
+                binding.def.capabilities.clone(),
+                binding.invoke,
+            )?)
+        },
+        |name: &str| REALIZERS.deregister(name),
+    )
+}
+
+#[cfg(feature = "in-process")]
 struct RealizerProxy {
     name: String,
     kinds: Vec<String>,

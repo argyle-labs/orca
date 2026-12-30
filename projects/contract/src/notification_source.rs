@@ -68,11 +68,13 @@ pub struct Ingested {
     pub fix: Option<FixLink>,
 }
 
+#[derive::orca_seam(domain = "notification_source", register = register_source, deregister = deregister_source)]
 pub trait NotificationSource: Send + Sync {
     fn name(&self) -> &str;
 
     fn poll(&self) -> BoxFuture<'_, Result<Vec<Ingested>>>;
 
+    #[orca_seam(skip)]
     fn dismiss_at_source(&self, _source_ref: &str) -> BoxFuture<'_, Result<()>> {
         Box::pin(async { Ok(()) })
     }
@@ -121,47 +123,8 @@ pub const POLL_OP: &str = "poll";
 pub const DISMISS_OP: &str = "dismiss_at_source";
 
 #[cfg(feature = "in-process")]
-pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
-    register_source(Arc::new(SourceProxy { name, invoke }));
-    Ok(())
-}
-
-#[cfg(feature = "in-process")]
-struct SourceProxy {
-    name: String,
-    invoke: InvokeThunk,
-}
-
-#[cfg(feature = "in-process")]
-impl NotificationSource for SourceProxy {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn poll(&self) -> BoxFuture<'_, Result<Vec<Ingested>>> {
-        let invoke = Arc::clone(&self.invoke);
-        let name = self.name.clone();
-        Box::pin(async move {
-            let call = crate::invocation_scope::capture("notification_source", &name);
-            let out =
-                tokio::task::spawn_blocking(move || invoke(POLL_OP, serde_json::json!({}), call))
-                    .await
-                    .map_err(|e| {
-                        anyhow::anyhow!("notification_source '{name}' poll task panicked: {e}")
-                    })?
-                    .map_err(|e| {
-                        anyhow::anyhow!(
-                            "notification_source '{name}' poll failed: {}",
-                            crate::render_invoke_error(&e)
-                        )
-                    })?;
-            serde_json::from_value(out).map_err(|e| {
-                anyhow::anyhow!("notification_source '{name}' poll returned invalid JSON: {e}")
-            })
-        })
-    }
-
-    fn dismiss_at_source(&self, source_ref: &str) -> BoxFuture<'_, Result<()>> {
+impl NotificationSourceProxy {
+    fn bespoke_dismiss_at_source(&self, source_ref: &str) -> BoxFuture<'_, Result<()>> {
         let invoke = Arc::clone(&self.invoke);
         let name = self.name.clone();
         let args = serde_json::json!({ "sourceRef": source_ref });

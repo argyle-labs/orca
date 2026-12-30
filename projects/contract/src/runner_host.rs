@@ -3,8 +3,6 @@ use utils::json::JsonRpcValue;
 use utils::op_wire::{encode_reply, op_error, op_failed};
 
 use anyhow::Result;
-#[cfg(feature = "in-process")]
-use anyhow::anyhow;
 
 use crate::BoxFuture;
 
@@ -43,6 +41,7 @@ pub struct RunnerStatus {
     pub activity: RunnerActivity,
 }
 
+#[derive::orca_seam(domain = "runner_host", register = register_runner_host, deregister = deregister_runner_host)]
 pub trait RunnerHost: Send + Sync {
     fn name(&self) -> &str;
 
@@ -101,46 +100,6 @@ pub async fn dispatch_op(
     let req: RunnerStatusRequest =
         serde_json::from_value(args).map_err(|e| op_error(format!("decode {op} args: {e}")))?;
     encode_reply(&host.runner_status(req).await.map_err(op_failed)?)
-}
-
-#[cfg(feature = "in-process")]
-pub fn register_from_def(name: String, invoke: crate::backend_thunk::InvokeThunk) -> Result<()> {
-    register_runner_host(Arc::new(RunnerHostProxy { name, invoke }));
-    Ok(())
-}
-
-#[cfg(feature = "in-process")]
-struct RunnerHostProxy {
-    name: String,
-    invoke: crate::backend_thunk::InvokeThunk,
-}
-
-#[cfg(feature = "in-process")]
-impl RunnerHost for RunnerHostProxy {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn runner_status(&self, request: RunnerStatusRequest) -> BoxFuture<'_, Result<RunnerStatus>> {
-        let invoke = Arc::clone(&self.invoke);
-        let host = self.name.clone();
-        Box::pin(async move {
-            let args = serde_json::to_value(&request)?;
-            let scope = crate::invocation_scope::capture("runner_host", &host);
-            let reply = tokio::task::spawn_blocking(move || invoke(RUNNER_STATUS_OP, args, scope))
-                .await
-                .map_err(|e| anyhow!("runner host '{host}' status task panicked: {e}"))?
-                .map_err(|e| {
-                    anyhow!(
-                        "runner host '{host}' could not report runner {}: {}",
-                        request.runner_id,
-                        crate::render_invoke_error(&e)
-                    )
-                })?;
-            serde_json::from_value(reply)
-                .map_err(|e| anyhow!("runner host '{host}' sent an unreadable status: {e}"))
-        })
-    }
 }
 
 #[cfg(test)]

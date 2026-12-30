@@ -139,19 +139,7 @@ pub fn deregister_provider(name: &str) -> bool {
     before != g.len()
 }
 
-#[expect(
-    clippy::disallowed_types,
-    reason = "the plugin FFI invoke boundary carries raw JSON-RPC args and results"
-)]
-pub type InvokeThunk = Arc<
-    dyn Fn(
-            &str,
-            serde_json::Value,
-            Option<contract::invocation_scope::BackendCall>,
-        ) -> Result<serde_json::Value, serde_json::Value>
-        + Send
-        + Sync,
->;
+pub use contract::seam::InvokeThunk;
 
 struct FfiAgentProvider {
     name: String,
@@ -259,6 +247,18 @@ impl AgentProvider for FfiAgentProvider {
 
 pub fn register_from_def(name: String, invoke: InvokeThunk) {
     register_provider(Arc::new(FfiAgentProvider { name, invoke }));
+}
+
+contract::seam::inventory::submit! {
+    contract::seam::SeamDomain::bound(
+        "agents",
+        |binding: contract::seam::SeamBinding<'_>| {
+            register_from_def(binding.def.name.clone(), binding.invoke);
+            Ok(())
+        },
+        deregister_provider,
+    )
+    .scoped(contract::seam::NameScope::Agent)
 }
 
 struct StaticProvider {

@@ -84,6 +84,7 @@ pub struct PortForwardArgs {
     pub port_forward: PortForwardReq,
 }
 
+#[derive::orca_seam(domain = "vpn", register = register_provider, deregister = deregister_provider)]
 pub trait VpnProvider: Send + Sync {
     fn name(&self) -> &str;
 
@@ -137,16 +138,7 @@ pub async fn port_forward(args: PortForwardArgs) -> Result<PortForward> {
 }
 
 #[cfg(feature = "in-process")]
-pub type InvokeThunk = Arc<
-    dyn Fn(
-            &str,
-            JsonRpcValue,
-            Option<crate::invocation_scope::BackendCall>,
-        ) -> std::result::Result<JsonRpcValue, JsonRpcValue>
-        + Send
-        + Sync
-        + 'static,
->;
+pub use crate::backend_thunk::InvokeThunk;
 
 pub const SESSION_OP: &str = "session";
 pub const PORT_FORWARD_OP: &str = "port_forward";
@@ -172,61 +164,6 @@ pub async fn dispatch_op(
             encode_reply(&out)
         }
         other => Err(op_error(format!("unknown vpn op: {other}"))),
-    }
-}
-
-#[cfg(feature = "in-process")]
-pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
-    register_provider(Arc::new(VpnProxy { name, invoke }));
-    Ok(())
-}
-
-#[cfg(feature = "in-process")]
-struct VpnProxy {
-    name: String,
-    invoke: InvokeThunk,
-}
-
-#[cfg(feature = "in-process")]
-impl VpnProxy {
-    fn call<T: for<'de> serde::Deserialize<'de>>(
-        &self,
-        op: &'static str,
-        args: JsonRpcValue,
-    ) -> BoxFuture<'_, Result<T>> {
-        let invoke = Arc::clone(&self.invoke);
-        let name = self.name.clone();
-        Box::pin(async move {
-            let call = crate::invocation_scope::capture("vpn", &name);
-            let out = tokio::task::spawn_blocking(move || invoke(op, args, call))
-                .await
-                .map_err(|e| anyhow::anyhow!("vpn '{name}' {op} task panicked: {e}"))?
-                .map_err(|e| {
-                    anyhow::anyhow!(
-                        "vpn '{name}' {op} failed: {}",
-                        crate::render_invoke_error(&e)
-                    )
-                })?;
-            serde_json::from_value(out)
-                .map_err(|e| anyhow::anyhow!("vpn '{name}' {op} returned invalid JSON: {e}"))
-        })
-    }
-}
-
-#[cfg(feature = "in-process")]
-impl VpnProvider for VpnProxy {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn session(&self, req: SessionReq) -> BoxFuture<'_, Result<Session>> {
-        let args = serde_json::to_value(&req).unwrap_or_else(|_| serde_json::json!({}));
-        self.call(SESSION_OP, args)
-    }
-
-    fn port_forward(&self, req: PortForwardReq) -> BoxFuture<'_, Result<PortForward>> {
-        let args = serde_json::to_value(&req).unwrap_or_else(|_| serde_json::json!({}));
-        self.call(PORT_FORWARD_OP, args)
     }
 }
 

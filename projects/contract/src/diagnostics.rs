@@ -131,6 +131,7 @@ pub struct RepairArgs {
     pub confirm: bool,
 }
 
+#[derive::orca_seam(domain = "diagnostics", register = register_provider, deregister = deregister_provider)]
 pub trait DiagnosticsProvider: Send + Sync {
     fn name(&self) -> &str;
 
@@ -268,16 +269,7 @@ fn unit_outcome_summary(outcome: &crate::unit::VerbOutcome) -> String {
 }
 
 #[cfg(feature = "in-process")]
-pub type InvokeThunk = Arc<
-    dyn Fn(
-            &str,
-            JsonRpcValue,
-            Option<crate::invocation_scope::BackendCall>,
-        ) -> std::result::Result<JsonRpcValue, JsonRpcValue>
-        + Send
-        + Sync
-        + 'static,
->;
+pub use crate::backend_thunk::InvokeThunk;
 
 pub const DIAGNOSE_OP: &str = "diagnose";
 pub const REPAIR_OP: &str = "repair";
@@ -303,62 +295,6 @@ pub async fn dispatch_op(
             encode_reply(&out)
         }
         other => Err(op_error(format!("unknown diagnostics op: {other}"))),
-    }
-}
-
-#[cfg(feature = "in-process")]
-pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
-    register_provider(Arc::new(DiagnosticsProxy { name, invoke }));
-    Ok(())
-}
-
-#[cfg(feature = "in-process")]
-struct DiagnosticsProxy {
-    name: String,
-    invoke: InvokeThunk,
-}
-
-#[cfg(feature = "in-process")]
-impl DiagnosticsProxy {
-    fn call<T: for<'de> serde::Deserialize<'de>>(
-        &self,
-        op: &'static str,
-        args: JsonRpcValue,
-    ) -> BoxFuture<'_, Result<T>> {
-        let invoke = Arc::clone(&self.invoke);
-        let name = self.name.clone();
-        Box::pin(async move {
-            let call = crate::invocation_scope::capture("diagnostics", &name);
-            let out = tokio::task::spawn_blocking(move || invoke(op, args, call))
-                .await
-                .map_err(|e| anyhow::anyhow!("diagnostics '{name}' {op} task panicked: {e}"))?
-                .map_err(|e| {
-                    anyhow::anyhow!(
-                        "diagnostics '{name}' {op} failed: {}",
-                        crate::render_invoke_error(&e)
-                    )
-                })?;
-            serde_json::from_value(out).map_err(|e| {
-                anyhow::anyhow!("diagnostics '{name}' {op} returned invalid JSON: {e}")
-            })
-        })
-    }
-}
-
-#[cfg(feature = "in-process")]
-impl DiagnosticsProvider for DiagnosticsProxy {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn diagnose(&self, args: DiagnoseArgs) -> BoxFuture<'_, Result<Vec<Finding>>> {
-        let args = serde_json::to_value(&args).unwrap_or_else(|_| serde_json::json!({}));
-        self.call(DIAGNOSE_OP, args)
-    }
-
-    fn repair(&self, args: RepairArgs) -> BoxFuture<'_, Result<RepairOutcome>> {
-        let args = serde_json::to_value(&args).unwrap_or_else(|_| serde_json::json!({}));
-        self.call(REPAIR_OP, args)
     }
 }
 

@@ -17,16 +17,7 @@ use serde::de::DeserializeOwned;
 
 use crate::register_entry;
 
-pub type InvokeThunk = Arc<
-    dyn Fn(
-            &str,
-            serde_json::Value,
-            Option<contract::invocation_scope::BackendCall>,
-        ) -> Result<serde_json::Value, serde_json::Value>
-        + Send
-        + Sync
-        + 'static,
->;
+pub use contract::seam::InvokeThunk;
 
 struct ContainerRuntimeProxy {
     kind: RuntimeKind,
@@ -200,6 +191,22 @@ pub fn register_from_def(
         }),
     );
     Ok(())
+}
+
+contract::seam::inventory::submit! {
+    contract::seam::SeamDomain::bound(
+        "container_runtime",
+        |binding: contract::seam::SeamBinding<'_>| {
+            register_from_def(
+                binding.def.name.clone(),
+                &binding.def.kind,
+                &binding.def.capabilities,
+                binding.invoke,
+            )
+            .map_err(anyhow::Error::msg)
+        },
+        crate::deregister_adapter,
+    )
 }
 
 #[cfg(test)]

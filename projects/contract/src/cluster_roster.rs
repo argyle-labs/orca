@@ -1,6 +1,4 @@
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
-#[cfg(feature = "in-process")]
-use utils::json::JsonRpcValue;
 
 use anyhow::Result;
 
@@ -23,6 +21,7 @@ pub struct ClusterNode {
     pub online: Option<bool>,
 }
 
+#[derive::orca_seam(domain = "cluster_roster", register = register_backend, deregister = deregister_backend)]
 #[async_trait::async_trait]
 pub trait ClusterRoster: Send + Sync {
     fn name(&self) -> &str;
@@ -58,57 +57,9 @@ pub fn deregister_backend(name: &str) -> bool {
 }
 
 #[cfg(feature = "in-process")]
-pub type InvokeThunk = Arc<
-    dyn Fn(
-            &str,
-            JsonRpcValue,
-            Option<crate::invocation_scope::BackendCall>,
-        ) -> std::result::Result<JsonRpcValue, JsonRpcValue>
-        + Send
-        + Sync
-        + 'static,
->;
+pub use crate::backend_thunk::InvokeThunk;
 
 pub const ROSTER_OP: &str = "list_clusters";
-
-#[cfg(feature = "in-process")]
-pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
-    register_backend(Arc::new(ClusterRosterProxy { name, invoke }));
-    Ok(())
-}
-
-#[cfg(feature = "in-process")]
-struct ClusterRosterProxy {
-    name: String,
-    invoke: InvokeThunk,
-}
-
-#[cfg(feature = "in-process")]
-#[async_trait::async_trait]
-impl ClusterRoster for ClusterRosterProxy {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    async fn list_clusters(&self) -> Result<Vec<ClusterEntry>> {
-        let invoke = Arc::clone(&self.invoke);
-        let name = self.name.clone();
-        let call = crate::invocation_scope::capture("cluster_roster", &name);
-        let out =
-            tokio::task::spawn_blocking(move || invoke(ROSTER_OP, serde_json::json!({}), call))
-                .await
-                .map_err(|e| anyhow::anyhow!("cluster_roster '{name}' invoke task panicked: {e}"))?
-                .map_err(|e| {
-                    anyhow::anyhow!(
-                        "cluster_roster '{name}' invoke failed: {}",
-                        crate::render_invoke_error(&e)
-                    )
-                })?;
-        let entries: Vec<ClusterEntry> = serde_json::from_value(out)
-            .map_err(|e| anyhow::anyhow!("cluster_roster '{name}' returned invalid JSON: {e}"))?;
-        Ok(entries)
-    }
-}
 
 #[derive(Debug, Clone, Copy)]
 pub struct AggregateClusterRoster;

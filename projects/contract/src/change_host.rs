@@ -45,6 +45,7 @@ pub struct ChangeRequest {
     pub status: ChangeStatus,
 }
 
+#[derive::orca_seam(domain = "change_host", register = register_host, deregister = deregister_host)]
 pub trait ChangeHost: Send + Sync {
     fn name(&self) -> &str;
 
@@ -106,50 +107,6 @@ pub async fn dispatch_op(
 
 #[cfg(feature = "in-process")]
 pub use crate::backend_thunk::InvokeThunk;
-
-#[cfg(feature = "in-process")]
-pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
-    register_host(Arc::new(ChangeHostProxy { name, invoke }));
-    Ok(())
-}
-
-#[cfg(feature = "in-process")]
-struct ChangeHostProxy {
-    name: String,
-    invoke: InvokeThunk,
-}
-
-#[cfg(feature = "in-process")]
-impl ChangeHostProxy {
-    fn call<A: serde::Serialize, R: serde::de::DeserializeOwned + Send + 'static>(
-        &self,
-        op: &'static str,
-        args: &A,
-    ) -> BoxFuture<'static, Result<R>> {
-        crate::backend_thunk::call_backend(
-            &self.invoke,
-            "change_host",
-            &self.name,
-            op,
-            serde_json::to_value(args),
-        )
-    }
-}
-
-#[cfg(feature = "in-process")]
-impl ChangeHost for ChangeHostProxy {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn open(&self, proposal: ChangeProposal) -> BoxFuture<'_, Result<ChangeRequest>> {
-        self.call(OPEN_OP, &proposal)
-    }
-
-    fn status(&self, change: ChangeRef) -> BoxFuture<'_, Result<ChangeRequest>> {
-        self.call(STATUS_OP, &change)
-    }
-}
 
 #[cfg(test)]
 mod tests {

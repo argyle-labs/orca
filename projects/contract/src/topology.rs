@@ -191,6 +191,7 @@ fn normalize_path_key(path: &str) -> String {
     out
 }
 
+#[derive::orca_seam(domain = "topology", register = register_collector, deregister = deregister_collector)]
 #[async_trait::async_trait]
 pub trait TopologyCollector: Send + Sync {
     fn name(&self) -> &str;
@@ -226,16 +227,7 @@ pub fn deregister_collector(name: &str) -> bool {
 }
 
 #[cfg(feature = "in-process")]
-pub type InvokeThunk = Arc<
-    dyn Fn(
-            &str,
-            JsonRpcValue,
-            Option<crate::invocation_scope::BackendCall>,
-        ) -> std::result::Result<JsonRpcValue, JsonRpcValue>
-        + Send
-        + Sync
-        + 'static,
->;
+pub use crate::backend_thunk::InvokeThunk;
 
 pub const COLLECT_OP: &str = "collect_claims";
 
@@ -250,45 +242,6 @@ pub async fn dispatch_op(
             encode_reply(&claims)
         }
         other => Err(op_error(format!("unknown topology op: {other}"))),
-    }
-}
-
-#[cfg(feature = "in-process")]
-pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
-    register_collector(Arc::new(TopologyCollectorProxy { name, invoke }));
-    Ok(())
-}
-
-#[cfg(feature = "in-process")]
-struct TopologyCollectorProxy {
-    name: String,
-    invoke: InvokeThunk,
-}
-
-#[cfg(feature = "in-process")]
-#[async_trait::async_trait]
-impl TopologyCollector for TopologyCollectorProxy {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    async fn collect_claims(&self) -> Result<Vec<TopologyClaim>> {
-        let invoke = Arc::clone(&self.invoke);
-        let name = self.name.clone();
-        let call = crate::invocation_scope::capture("topology", &name);
-        let out =
-            tokio::task::spawn_blocking(move || invoke(COLLECT_OP, serde_json::json!({}), call))
-                .await
-                .map_err(|e| anyhow::anyhow!("topology '{name}' invoke task panicked: {e}"))?
-                .map_err(|e| {
-                    anyhow::anyhow!(
-                        "topology '{name}' invoke failed: {}",
-                        crate::render_invoke_error(&e)
-                    )
-                })?;
-        let claims: Vec<TopologyClaim> = serde_json::from_value(out)
-            .map_err(|e| anyhow::anyhow!("topology '{name}' returned invalid JSON: {e}"))?;
-        Ok(claims)
     }
 }
 

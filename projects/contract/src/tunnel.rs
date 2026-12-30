@@ -136,6 +136,7 @@ pub struct TunnelList {
     pub errors: Vec<TunnelListError>,
 }
 
+#[derive::orca_seam(domain = "tunnel", register = register_provider, deregister = deregister_provider)]
 pub trait TunnelProvider: Send + Sync {
     fn name(&self) -> &str;
 
@@ -208,16 +209,7 @@ pub async fn port_alias_set(args: PortAliasSetArgs) -> Result<PortAliasOutcome> 
 }
 
 #[cfg(feature = "in-process")]
-pub type InvokeThunk = Arc<
-    dyn Fn(
-            &str,
-            JsonRpcValue,
-            Option<crate::invocation_scope::BackendCall>,
-        ) -> std::result::Result<JsonRpcValue, JsonRpcValue>
-        + Send
-        + Sync
-        + 'static,
->;
+pub use crate::backend_thunk::InvokeThunk;
 
 pub const LIST_OP: &str = "list";
 pub const APPLY_OP: &str = "apply";
@@ -251,66 +243,6 @@ pub async fn dispatch_op(
             encode_reply(&out)
         }
         other => Err(op_error(format!("unknown tunnel op: {other}"))),
-    }
-}
-
-#[cfg(feature = "in-process")]
-pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
-    register_provider(Arc::new(TunnelProxy { name, invoke }));
-    Ok(())
-}
-
-#[cfg(feature = "in-process")]
-struct TunnelProxy {
-    name: String,
-    invoke: InvokeThunk,
-}
-
-#[cfg(feature = "in-process")]
-impl TunnelProxy {
-    fn call<T: for<'de> serde::Deserialize<'de>>(
-        &self,
-        op: &'static str,
-        args: JsonRpcValue,
-    ) -> BoxFuture<'_, Result<T>> {
-        let invoke = Arc::clone(&self.invoke);
-        let name = self.name.clone();
-        Box::pin(async move {
-            let call = crate::invocation_scope::capture("tunnel", &name);
-            let out = tokio::task::spawn_blocking(move || invoke(op, args, call))
-                .await
-                .map_err(|e| anyhow::anyhow!("tunnel '{name}' {op} task panicked: {e}"))?
-                .map_err(|e| {
-                    anyhow::anyhow!(
-                        "tunnel '{name}' {op} failed: {}",
-                        crate::render_invoke_error(&e)
-                    )
-                })?;
-            serde_json::from_value(out)
-                .map_err(|e| anyhow::anyhow!("tunnel '{name}' {op} returned invalid JSON: {e}"))
-        })
-    }
-}
-
-#[cfg(feature = "in-process")]
-impl TunnelProvider for TunnelProxy {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn list(&self, query: TunnelQuery) -> BoxFuture<'_, Result<Vec<TunnelState>>> {
-        let args = serde_json::to_value(&query).unwrap_or_else(|_| serde_json::json!({}));
-        self.call(LIST_OP, args)
-    }
-
-    fn apply(&self, apply: TunnelApply) -> BoxFuture<'_, Result<TunnelApplyOutcome>> {
-        let args = serde_json::to_value(&apply).unwrap_or_else(|_| serde_json::json!({}));
-        self.call(APPLY_OP, args)
-    }
-
-    fn port_alias_set(&self, set: PortAliasSet) -> BoxFuture<'_, Result<PortAliasOutcome>> {
-        let args = serde_json::to_value(&set).unwrap_or_else(|_| serde_json::json!({}));
-        self.call(PORT_ALIAS_SET_OP, args)
     }
 }
 

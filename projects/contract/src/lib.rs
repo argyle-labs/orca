@@ -220,6 +220,8 @@ pub mod health;
 #[cfg(feature = "in-process")]
 mod backend_thunk;
 pub mod notification_source;
+#[cfg(feature = "in-process")]
+pub mod seam;
 
 pub mod permissions;
 pub use permissions::{PermCandidate, PermInfo, PermissionsProvider};
