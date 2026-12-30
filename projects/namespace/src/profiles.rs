@@ -1,6 +1,56 @@
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension};
 
+static MIGRATIONS: include_dir::Dir<'_> =
+    include_dir::include_dir!("$CARGO_MANIFEST_DIR/migrations");
+
+inventory::submit! {
+    db::MigrationSet { owner: "namespace", dir: &MIGRATIONS }
+}
+
+inventory::submit! {
+    macro_runtime::SchemaFragment {
+        name: "profiles",
+        sql: "CREATE TABLE IF NOT EXISTS profiles (
+    id              TEXT PRIMARY KEY,
+    name            TEXT NOT NULL,
+    owner_user_id   TEXT NOT NULL,
+    description     TEXT,
+    created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    updated_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    UNIQUE (owner_user_id, name)
+);
+CREATE INDEX IF NOT EXISTS idx_profiles_owner ON profiles(owner_user_id);",
+    }
+}
+
+inventory::submit! {
+    macro_runtime::SchemaFragment {
+        name: "profile_shares",
+        sql: "CREATE TABLE IF NOT EXISTS profile_shares (
+    profile_id  TEXT NOT NULL,
+    user_id     TEXT NOT NULL,
+    role        TEXT NOT NULL CHECK (role IN ('viewer','collaborator')),
+    shared_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    PRIMARY KEY (profile_id, user_id),
+    FOREIGN KEY (profile_id) REFERENCES profiles(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_profile_shares_user ON profile_shares(user_id);",
+    }
+}
+
+inventory::submit! {
+    macro_runtime::SchemaFragment {
+        name: "user_active_profile",
+        sql: "CREATE TABLE IF NOT EXISTS user_active_profile (
+    user_id     TEXT PRIMARY KEY,
+    profile_id  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    FOREIGN KEY (profile_id) REFERENCES profiles(id) ON DELETE CASCADE
+);",
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ProfileRow {
     pub id: String,

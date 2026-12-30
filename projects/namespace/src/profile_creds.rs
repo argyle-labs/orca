@@ -1,6 +1,20 @@
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension};
 
+inventory::submit! {
+    macro_runtime::SchemaFragment {
+        name: "profile_credentials",
+        sql: "CREATE TABLE IF NOT EXISTS profile_credentials (
+    profile_id  TEXT NOT NULL,
+    key         TEXT NOT NULL,
+    value       TEXT NOT NULL,
+    updated_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    PRIMARY KEY (profile_id, key),
+    FOREIGN KEY (profile_id) REFERENCES profiles(id) ON DELETE CASCADE
+);",
+    }
+}
+
 pub fn set(conn: &Connection, profile_id: &str, key: &str, value: &str) -> Result<()> {
     conn.execute(
         "INSERT INTO profile_credentials (profile_id, key, value) VALUES (?1, ?2, ?3)

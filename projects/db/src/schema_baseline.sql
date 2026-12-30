@@ -173,43 +173,6 @@
             ('ui.enabled',                 1),
             ('auth.public_signup_enabled', 0);
 
-        CREATE TABLE IF NOT EXISTS profiles (
-            id              TEXT PRIMARY KEY,
-            name            TEXT NOT NULL,
-            owner_user_id   TEXT NOT NULL,
-            description     TEXT,
-            created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-            updated_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-            UNIQUE (owner_user_id, name)
-        );
-        CREATE INDEX IF NOT EXISTS idx_profiles_owner ON profiles(owner_user_id);
-
-        CREATE TABLE IF NOT EXISTS profile_shares (
-            profile_id  TEXT NOT NULL,
-            user_id     TEXT NOT NULL,
-            role        TEXT NOT NULL CHECK (role IN ('viewer','collaborator')),
-            shared_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-            PRIMARY KEY (profile_id, user_id),
-            FOREIGN KEY (profile_id) REFERENCES profiles(id) ON DELETE CASCADE
-        );
-        CREATE INDEX IF NOT EXISTS idx_profile_shares_user ON profile_shares(user_id);
-
-        CREATE TABLE IF NOT EXISTS user_active_profile (
-            user_id     TEXT PRIMARY KEY,
-            profile_id  TEXT NOT NULL,
-            updated_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-            FOREIGN KEY (profile_id) REFERENCES profiles(id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS profile_credentials (
-            profile_id  TEXT NOT NULL,
-            key         TEXT NOT NULL,
-            value       TEXT NOT NULL,
-            updated_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-            PRIMARY KEY (profile_id, key),
-            FOREIGN KEY (profile_id) REFERENCES profiles(id) ON DELETE CASCADE
-        );
-
         CREATE TABLE IF NOT EXISTS secrets (
             name        TEXT PRIMARY KEY,
             backend     TEXT NOT NULL,
