@@ -35,11 +35,32 @@ impl DraftType {
     }
 }
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum BlankValue {
+    #[default]
+    Keep,
+    Clear,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum PatchWhitespace {
+    #[default]
+    Keep,
+    Trim,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum PatchPresence {
+    #[default]
+    Spec,
+    ChangesOnly,
+}
+
 #[derive(Default)]
 struct FieldOptions {
-    clear_empty: bool,
-    trim: bool,
-    only: bool,
+    blank: BlankValue,
+    whitespace: PatchWhitespace,
+    presence: PatchPresence,
     description: Option<LitStr>,
     parse: Option<ExprPath>,
     value_delimiter: Option<LitChar>,
@@ -56,9 +77,9 @@ impl Parse for FieldOptions {
         while !input.is_empty() {
             let key: Ident = input.parse()?;
             match key.to_string().as_str() {
-                "clear_empty" => options.clear_empty = true,
-                "trim" => options.trim = true,
-                "only" => options.only = true,
+                "clear_empty" => options.blank = BlankValue::Clear,
+                "trim" => options.whitespace = PatchWhitespace::Trim,
+                "only" => options.presence = PatchPresence::ChangesOnly,
                 "description" => options.description = Some(value(input)?),
                 "parse" => options.parse = Some(value(input)?),
                 "value_delimiter" => options.value_delimiter = Some(value(input)?),
@@ -140,18 +161,23 @@ fn checked(field: &SpecField) -> syn::Result<()> {
     if field
         .patch
         .as_ref()
-        .is_some_and(|p| p.clear_empty && !field.optional)
+        .is_some_and(|p| p.blank == BlankValue::Clear && !field.optional)
     {
         return refuse("`patch(clear_empty)` needs an `Option` field");
     }
     if field
         .required
         .as_ref()
-        .is_some_and(|r| r.clear_empty || r.only)
+        .is_some_and(|r| r.blank == BlankValue::Clear || r.presence == PatchPresence::ChangesOnly)
     {
         return refuse("`required` takes `trim`, `description` and the clap keys only");
     }
-    if field.patch.as_ref().is_some_and(|p| p.only) && field.required.is_none() {
+    if field
+        .patch
+        .as_ref()
+        .is_some_and(|p| p.presence == PatchPresence::ChangesOnly)
+        && field.required.is_none()
+    {
         return refuse("`patch(only)` keeps a field out of the draft, so it needs `required`");
     }
     Ok(())
@@ -238,26 +264,25 @@ impl PatchTarget<'_> {
 
     fn trimmed(&self, options: &FieldOptions, value: &TokenStream2) -> TokenStream2 {
         let krate = &self.krate;
-        if options.trim {
-            quote! { #krate::patch::Trim::trimmed(#value) }
-        } else {
-            value.clone()
+        match options.whitespace {
+            PatchWhitespace::Trim => quote! { #krate::patch::Trim::trimmed(#value) },
+            PatchWhitespace::Keep => value.clone(),
         }
     }
 
     fn step(&self, field: &SpecField, options: &FieldOptions) -> TokenStream2 {
         let (ident, krate) = (&field.ident, &self.krate);
         let value = self.trimmed(options, &quote! { value });
-        let assigned = match (field.optional, options.clear_empty) {
-            (true, true) => quote! {
+        let assigned = match (field.optional, options.blank) {
+            (true, BlankValue::Clear) => quote! {
                 if #krate::patch::Blank::is_blank(&value) {
                     ::core::option::Option::None
                 } else {
                     ::core::option::Option::Some(#value)
                 }
             },
-            (true, false) => quote! { ::core::option::Option::Some(#value) },
-            (false, _) => value,
+            (true, BlankValue::Keep) => quote! { ::core::option::Option::Some(#value) },
+            (false, BlankValue::Keep | BlankValue::Clear) => value,
         };
         quote! {
             if let ::core::option::Option::Some(value) = self.#ident {
@@ -401,7 +426,7 @@ pub fn generate(attr: &PluginStructAttr, item: &mut DeriveInput) -> syn::Result<
     let (only, shared): (Vec<Patched<'_>>, Vec<Patched<'_>>) = fields
         .iter()
         .filter_map(|f| f.patch.as_ref().map(|p| (f, p)))
-        .partition(|(_, p)| p.only);
+        .partition(|(_, p)| p.presence == PatchPresence::ChangesOnly);
     if shared.is_empty() {
         return Err(syn::Error::new_spanned(
             &changes.name,

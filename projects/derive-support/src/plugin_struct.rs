@@ -579,19 +579,19 @@ fn prepare_item(attr: &PluginStructAttr, item: &mut DeriveInput) -> syn::Result<
     Ok(())
 }
 
+fn companions(attr: &PluginStructAttr, item: &mut DeriveInput) -> syn::Result<TokenStream2> {
+    let listing = crate::listing::generate(attr, item)?;
+    let patching = crate::patching::generate(attr, item)?;
+    prepare_item(attr, item)?;
+    Ok(quote! { #listing #patching })
+}
+
 #[must_use]
 pub fn expand(attr: &PluginStructAttr, mut item: DeriveInput) -> TokenStream2 {
-    let listing = match crate::listing::generate(attr, &mut item) {
-        Ok(listing) => listing,
+    let companions = match companions(attr, &mut item) {
+        Ok(companions) => companions,
         Err(e) => return e.to_compile_error(),
     };
-    let patching = match crate::patching::generate(attr, &mut item) {
-        Ok(patching) => patching,
-        Err(e) => return e.to_compile_error(),
-    };
-    if let Err(e) = prepare_item(attr, &mut item) {
-        return e.to_compile_error();
-    }
     let args = attr.has(OrcaStructFlag::Args);
     let schema = !attr.has(OrcaStructFlag::NoSchema);
     let serde = dependency_path(attr, "serde");
@@ -664,8 +664,7 @@ pub fn expand(attr: &PluginStructAttr, mut item: DeriveInput) -> TokenStream2 {
         #schemars_crate
         #item
 
-        #listing
-        #patching
+        #companions
     }
 }
 
