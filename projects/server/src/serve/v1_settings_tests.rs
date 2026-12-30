@@ -130,6 +130,7 @@ fn applied(mutation: Mutation<Settings>) -> Settings {
 
 async fn in_isolated_db<F: Future<Output = ()>>(test: impl FnOnce() -> F) {
     let dir = tempfile::tempdir().unwrap();
+    drop(system::host_identity::init(dir.path()));
     db::with_db_path(dir.path().join("orca.db"), test()).await;
 }
 

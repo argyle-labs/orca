@@ -115,7 +115,7 @@ fn mint_token_for(
         &conn,
         &auth::api_tokens::NewApiToken {
             id: &id,
-            name: "integration",
+            name: &format!("integration-{id}"),
             token_hash: &hash,
             role,
             created_at: &now,
