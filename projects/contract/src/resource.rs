@@ -280,10 +280,6 @@ pub trait Resource: ResourceDecl {
         Ok(())
     }
 
-    fn before_patch(changes: Self::Changes) -> Result<Self::Changes> {
-        Ok(changes)
-    }
-
     fn select(filter: Self::Filter, ctx: &ToolCtx) -> BoxFuture<'_, Result<Vec<String>>> {
         Box::pin(async move {
             Self::require(Method::BulkPatch)?;

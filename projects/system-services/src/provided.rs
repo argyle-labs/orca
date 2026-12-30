@@ -153,6 +153,10 @@ pub(crate) trait Provided: Resource<Item = Self> + Clone {
     fn validate(spec: &Self::Spec) -> Result<()>;
 
     fn resolve(spec: &Self::Spec) -> BoxFuture<'_, Result<Self::Write>>;
+
+    fn before_patch(changes: Self::Changes) -> Result<Self::Changes> {
+        Ok(changes)
+    }
 }
 
 fn started<P: Provided>() {

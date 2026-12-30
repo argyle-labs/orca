@@ -220,6 +220,39 @@ pub fn is_orca_field_attr(a: &Attribute) -> bool {
     a.path().is_ident("orca")
 }
 
+pub(crate) fn split_orca_metas(
+    attrs: &mut Vec<Attribute>,
+    mut claim: impl FnMut(Meta) -> syn::Result<Option<Meta>>,
+) -> syn::Result<()> {
+    let mut kept: Vec<Attribute> = Vec::new();
+    for attr in attrs.drain(..) {
+        if !is_orca_field_attr(&attr) {
+            kept.push(attr);
+            continue;
+        }
+        let mut rest: Vec<Meta> = Vec::new();
+        for meta in crate::listing::nested(attr.meta.require_list()?)? {
+            rest.extend(claim(meta)?);
+        }
+        if !rest.is_empty() {
+            kept.push(parse_quote! { #[orca( #( #rest ),* )] });
+        }
+    }
+    *attrs = kept;
+    Ok(())
+}
+
+pub(crate) fn named_fields_mut(item: &mut DeriveInput) -> impl Iterator<Item = &mut syn::Field> {
+    let named = if let Data::Struct(data) = &mut item.data
+        && let Fields::Named(named) = &mut data.fields
+    {
+        Some(named)
+    } else {
+        None
+    };
+    named.into_iter().flat_map(|named| named.named.iter_mut())
+}
+
 #[derive(Clone, Copy)]
 enum ClapHelp {
     None,

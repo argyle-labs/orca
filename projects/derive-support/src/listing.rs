@@ -2,12 +2,12 @@ use proc_macro2::TokenStream as TokenStream2;
 use quote::{ToTokens, format_ident, quote};
 use syn::parse::{Parse, ParseStream};
 use syn::{
-    Attribute, Data, DeriveInput, Expr, Fields, GenericArgument, Ident, LitStr, Meta, MetaList,
-    Path, PathArguments, Token, Type, Visibility, parse_quote, punctuated::Punctuated,
+    Attribute, DeriveInput, Expr, GenericArgument, Ident, LitStr, Meta, MetaList, Path,
+    PathArguments, Token, Type, Visibility, parse_quote, punctuated::Punctuated,
 };
 
 use crate::plugin_struct::{
-    OrcaStructFlag, PluginStructAttr, dependency_path, expand, is_orca_field_attr,
+    OrcaStructFlag, PluginStructAttr, dependency_path, expand, named_fields_mut, split_orca_metas,
 };
 
 #[derive(Debug, Clone)]
@@ -277,56 +277,40 @@ fn take_field(
     ty: &Type,
     specs: &mut Specs,
 ) -> syn::Result<()> {
-    let mut kept: Vec<Attribute> = Vec::new();
-    for attr in attrs.drain(..) {
-        if !is_orca_field_attr(&attr) {
-            kept.push(attr);
-            continue;
-        }
-        let mut rest: Vec<Meta> = Vec::new();
-        for meta in attr.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)? {
-            let listing = ["filter", "sort", "search"]
-                .iter()
-                .any(|key| meta.path().is_ident(key));
-            let list = match &meta {
-                Meta::List(list) => Some(list),
-                Meta::NameValue(nv) if listing => {
-                    return Err(syn::Error::new_spanned(
-                        nv,
-                        "write `filter`, `sort` and `search` bare or as `key(...)`, never `key = value`",
-                    ));
-                }
-                Meta::Path(_) | Meta::NameValue(_) => None,
-            };
-            if meta.path().is_ident("filter") {
-                specs.filters.push(filter_spec(field, ty, list)?);
-            } else if meta.path().is_ident("sort") {
-                specs.sorts.push(sort_spec(field, list)?);
-            } else if meta.path().is_ident("search") {
-                specs.searches.push(search_spec(field, list)?);
-            } else {
-                rest.push(meta);
+    split_orca_metas(attrs, |meta| {
+        let listing = ["filter", "sort", "search"]
+            .iter()
+            .any(|key| meta.path().is_ident(key));
+        let list = match &meta {
+            Meta::List(list) => Some(list),
+            Meta::NameValue(nv) if listing => {
+                return Err(syn::Error::new_spanned(
+                    nv,
+                    "write `filter`, `sort` and `search` bare or as `key(...)`, never `key = value`",
+                ));
             }
+            Meta::Path(_) | Meta::NameValue(_) => None,
+        };
+        if meta.path().is_ident("filter") {
+            specs.filters.push(filter_spec(field, ty, list)?);
+        } else if meta.path().is_ident("sort") {
+            specs.sorts.push(sort_spec(field, list)?);
+        } else if meta.path().is_ident("search") {
+            specs.searches.push(search_spec(field, list)?);
+        } else {
+            return Ok(Some(meta));
         }
-        if !rest.is_empty() {
-            kept.push(parse_quote! { #[orca( #( #rest ),* )] });
-        }
-    }
-    *attrs = kept;
-    Ok(())
+        Ok(None)
+    })
 }
 
 fn take(item: &mut DeriveInput) -> syn::Result<Specs> {
     let mut specs = Specs::default();
-    if let Data::Struct(data) = &mut item.data
-        && let Fields::Named(named) = &mut data.fields
-    {
-        for field in &mut named.named {
-            if let Some(ident) = field.ident.clone() {
-                specs.identified |= ident == "id";
-                let ty = field.ty.clone();
-                take_field(&mut field.attrs, &ident, &ty, &mut specs)?;
-            }
+    for field in named_fields_mut(item) {
+        if let Some(ident) = field.ident.clone() {
+            specs.identified |= ident == "id";
+            let ty = field.ty.clone();
+            take_field(&mut field.attrs, &ident, &ty, &mut specs)?;
         }
     }
     Ok(specs)

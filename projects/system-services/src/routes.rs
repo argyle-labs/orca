@@ -1,6 +1,7 @@
 use anyhow::Result;
 use contract::api::{Finding, Health, HealthState, Mutation, parse_json};
 use contract::network::PeerKind;
+use contract::patch::Apply;
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::remediation::ManualSteps;
 use contract::resource::{Listed, Resource, ResourceDecl, ResourceStore};
@@ -153,7 +154,7 @@ impl Resource for WorkloadRoute {
                         ))
                         .into());
                     }
-                    contract::patch::Apply::apply(draft.fields, &mut current);
+                    draft.fields.apply(&mut current);
                     Ok(current)
                 },
             )
@@ -176,7 +177,7 @@ impl Resource for WorkloadRoute {
                     if !current.publishes() {
                         return Err(missing(&current.id));
                     }
-                    contract::patch::Apply::apply(changes, &mut current);
+                    changes.apply(&mut current);
                     Ok(current)
                 },
             )

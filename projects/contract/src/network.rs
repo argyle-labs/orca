@@ -54,10 +54,7 @@ pub struct NetworkSegment {
         default,
         skip_if = "String::is_empty",
         description = "The network's name; rules address it by this name.",
-        required(
-            trim,
-            description = "The network's name; rules address it by this name."
-        ),
+        required(trim),
         patch(
             only,
             trim,
@@ -169,7 +166,7 @@ pub struct TrafficRule {
         default,
         skip_if = "String::is_empty",
         description = "The rule's name.",
-        required(trim, description = "The rule's name.")
+        required(trim)
     )]
     pub name: String,
     #[orca(patch)]
@@ -349,7 +346,42 @@ impl<I: ProviderWire, W: ProviderWire> ProviderSeam for SeamProxy<I, W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::IsEmpty;
+    use crate::patch::Apply;
     use crate::testing::{FakeNetworks, iot};
+
+    #[test]
+    fn network_changes_clear_blank_values_and_trim_the_name() {
+        let mut network = NetworkSegment {
+            name: "iot".to_owned(),
+            vlan: Some(20),
+            subnet: Some("10.0.20.0/24".to_owned()),
+            wifi: Some(WifiBroadcast {
+                ssid: "things".to_owned(),
+            }),
+        };
+        NetworkChanges {
+            name: Some(" lab ".to_owned()),
+            settings: NetworkSettings {
+                vlan: Some(0),
+                subnet: Some(" ".to_owned()),
+                wifi: Some(WifiBroadcast {
+                    ssid: " ".to_owned(),
+                }),
+            },
+        }
+        .apply(&mut network);
+        assert_eq!(
+            network,
+            NetworkSegment {
+                name: "lab".to_owned(),
+                vlan: None,
+                subnet: None,
+                wifi: None,
+            }
+        );
+        assert!(NetworkChanges::default().is_empty());
+    }
 
     #[tokio::test]
     async fn dispatch_runs_every_op_over_the_wire() {

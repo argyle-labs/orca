@@ -2,12 +2,14 @@ use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 use syn::parse::{Parse, ParseStream};
 use syn::{
-    Attribute, Data, DeriveInput, Expr, ExprPath, Fields, Ident, LitChar, LitStr, Meta, MetaList,
-    Token, Type, Visibility, parse_quote, punctuated::Punctuated,
+    DeriveInput, ExprPath, Ident, LitChar, LitStr, Meta, MetaList, Token, Type, Visibility,
+    parse_quote,
 };
 
 use crate::listing::{ListType, derived, nested, option_inner};
-use crate::plugin_struct::{OrcaStructFlag, PluginStructAttr, dependency_path, is_orca_field_attr};
+use crate::plugin_struct::{
+    OrcaStructFlag, PluginStructAttr, dependency_path, named_fields_mut, split_orca_metas,
+};
 
 #[derive(Debug, Clone)]
 pub struct DraftType {
@@ -39,8 +41,6 @@ struct FieldOptions {
     trim: bool,
     only: bool,
     description: Option<LitStr>,
-    long: Option<LitStr>,
-    value_name: Option<LitStr>,
     parse: Option<ExprPath>,
     value_delimiter: Option<LitChar>,
 }
@@ -60,14 +60,12 @@ impl Parse for FieldOptions {
                 "trim" => options.trim = true,
                 "only" => options.only = true,
                 "description" => options.description = Some(value(input)?),
-                "long" => options.long = Some(value(input)?),
-                "value_name" => options.value_name = Some(value(input)?),
                 "parse" => options.parse = Some(value(input)?),
                 "value_delimiter" => options.value_delimiter = Some(value(input)?),
                 _ => {
                     return Err(syn::Error::new_spanned(
                         key,
-                        "expected `clear_empty`, `trim`, `only`, `description`, `long`, `value_name`, `parse` or `value_delimiter`",
+                        "expected `clear_empty`, `trim`, `only`, `description`, `parse` or `value_delimiter`",
                     ));
                 }
             }
@@ -81,17 +79,11 @@ impl Parse for FieldOptions {
 
 impl FieldOptions {
     fn arg(&self) -> TokenStream2 {
-        let long = self
-            .long
-            .as_ref()
-            .map_or_else(|| quote! { long }, |name| quote! { long = #name });
-        let value_name = self.value_name.iter();
         let parse = self.parse.iter();
         let delimiter = self.value_delimiter.iter();
         quote! {
             #[arg(
-                #long
-                #( , value_name = #value_name )*
+                long
                 #( , value_parser = #parse )*
                 #( , value_delimiter = #delimiter )*
             )]
@@ -105,7 +97,6 @@ struct SpecField {
     optional: bool,
     patch: Option<FieldOptions>,
     required: Option<FieldOptions>,
-    default: Option<ExprPath>,
 }
 
 fn options(meta: &Meta) -> syn::Result<FieldOptions> {
@@ -119,34 +110,29 @@ fn options(meta: &Meta) -> syn::Result<FieldOptions> {
     }
 }
 
-fn take_field(attrs: &mut Vec<Attribute>, field: &mut SpecField) -> syn::Result<()> {
-    let mut kept: Vec<Attribute> = Vec::new();
-    for attr in attrs.drain(..) {
-        if !is_orca_field_attr(&attr) {
-            kept.push(attr);
-            continue;
-        }
-        let mut rest: Vec<Meta> = Vec::new();
-        for meta in attr.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)? {
-            if meta.path().is_ident("patch") {
-                field.patch = Some(options(&meta)?);
-            } else if meta.path().is_ident("required") {
-                field.required = Some(options(&meta)?);
-            } else if let Meta::NameValue(nv) = &meta
-                && nv.path.is_ident("default")
-                && let Expr::Path(path) = &nv.value
+fn take_field(field: &mut syn::Field, spec: &mut SpecField) -> syn::Result<()> {
+    let mut own = None;
+    split_orca_metas(&mut field.attrs, |meta| {
+        if meta.path().is_ident("patch") {
+            spec.patch = Some(options(&meta)?);
+        } else if meta.path().is_ident("required") {
+            spec.required = Some(options(&meta)?);
+        } else {
+            if let Meta::NameValue(nv) = &meta
+                && nv.path.is_ident("description")
             {
-                field.default = Some(path.clone());
-            } else {
-                rest.push(meta);
+                own = Some(crate::lit_str(&nv.value)?);
             }
+            return Ok(Some(meta));
         }
-        if !rest.is_empty() {
-            kept.push(parse_quote! { #[orca( #( #rest ),* )] });
-        }
+        Ok(None)
+    })?;
+    if let Some(required) = &mut spec.required
+        && required.description.is_none()
+    {
+        required.description = own;
     }
-    *attrs = kept;
-    checked(field)
+    checked(spec)
 }
 
 fn checked(field: &SpecField) -> syn::Result<()> {
@@ -173,22 +159,17 @@ fn checked(field: &SpecField) -> syn::Result<()> {
 
 fn take(item: &mut DeriveInput) -> syn::Result<Vec<SpecField>> {
     let mut fields = Vec::new();
-    if let Data::Struct(data) = &mut item.data
-        && let Fields::Named(named) = &mut data.fields
-    {
-        for field in &mut named.named {
-            if let Some(ident) = field.ident.clone() {
-                let mut spec = SpecField {
-                    ident,
-                    optional: option_inner(&field.ty).is_some(),
-                    ty: field.ty.clone(),
-                    patch: None,
-                    required: None,
-                    default: None,
-                };
-                take_field(&mut field.attrs, &mut spec)?;
-                fields.push(spec);
-            }
+    for field in named_fields_mut(item) {
+        if let Some(ident) = field.ident.clone() {
+            let mut spec = SpecField {
+                ident,
+                optional: option_inner(&field.ty).is_some(),
+                ty: field.ty.clone(),
+                patch: None,
+                required: None,
+            };
+            take_field(field, &mut spec)?;
+            fields.push(spec);
         }
     }
     Ok(fields)
@@ -224,29 +205,33 @@ impl PatchTarget<'_> {
         }
     }
 
-    fn changed(&self, field: &SpecField, options: &FieldOptions) -> TokenStream2 {
+    fn field_tokens(
+        &self,
+        field: &SpecField,
+        options: &FieldOptions,
+        optional: bool,
+    ) -> TokenStream2 {
         let (ident, vis, ty) = (&field.ident, self.vis, &field.ty);
-        let ty: Type = if field.optional {
-            ty.clone()
-        } else {
+        let ty: Type = if optional && !field.optional {
             parse_quote! { Option<#ty> }
+        } else {
+            ty.clone()
         };
         let arg = options.arg();
-        let description = options.description.iter();
-        quote! {
-            #arg
-            #[orca(optional #( , description = #description )*)]
-            #vis #ident: #ty
+        let mut orca: Vec<TokenStream2> = Vec::new();
+        if optional {
+            orca.push(quote! { optional });
         }
-    }
-
-    fn needed(&self, field: &SpecField, options: &FieldOptions) -> TokenStream2 {
-        let (ident, vis, ty) = (&field.ident, self.vis, &field.ty);
-        let arg = options.arg();
-        let description = options.description.iter();
+        orca.extend(
+            options
+                .description
+                .iter()
+                .map(|d| quote! { description = #d }),
+        );
+        let orca_attr = (!orca.is_empty()).then(|| quote! { #[orca( #( #orca ),* )] });
         quote! {
             #arg
-            #( #[orca(description = #description)] )*
+            #orca_attr
             #vis #ident: #ty
         }
     }
@@ -336,7 +321,11 @@ fn draft_items(
 ) -> TokenStream2 {
     let mut declared: Vec<TokenStream2> = fields
         .iter()
-        .filter_map(|f| f.required.as_ref().map(|r| target.needed(f, r)))
+        .filter_map(|f| {
+            f.required
+                .as_ref()
+                .map(|r| target.field_tokens(f, r, false))
+        })
         .collect();
     declared.push(target.flattened(FIELDS, inner));
     let flags: &[OrcaStructFlag] = if kind.defaulted {
@@ -352,13 +341,10 @@ fn draft_items(
     let fields_ident = named(FIELDS);
     let inits = fields.iter().map(|f| {
         let ident = &f.ident;
-        let value = if let Some(options) = &f.required {
-            target.trimmed(options, &quote! { self.#ident })
-        } else if let Some(path) = &f.default {
-            quote! { #path() }
-        } else {
-            quote! { ::core::default::Default::default() }
-        };
+        let value = f.required.as_ref().map_or_else(
+            || quote! { ::core::default::Default::default() },
+            |options| target.trimmed(options, &quote! { self.#ident }),
+        );
         quote! { #ident: #value }
     });
     quote! {
@@ -400,6 +386,12 @@ pub fn generate(attr: &PluginStructAttr, item: &mut DeriveInput) -> syn::Result<
         unclaimed(attr, &item.ident, &fields)?;
         return Ok(TokenStream2::new());
     };
+    if !item.generics.params.is_empty() {
+        return Err(syn::Error::new_spanned(
+            &item.generics,
+            "a patch target cannot be generic",
+        ));
+    }
     let target = PatchTarget {
         attr,
         spec: &item.ident,
@@ -418,7 +410,9 @@ pub fn generate(attr: &PluginStructAttr, item: &mut DeriveInput) -> syn::Result<
     }
     let flags = [OrcaStructFlag::Args, OrcaStructFlag::Default];
     let fielded = |set: &[Patched<'_>]| -> Vec<TokenStream2> {
-        set.iter().map(|(f, p)| target.changed(f, p)).collect()
+        set.iter()
+            .map(|(f, p)| target.field_tokens(f, p, true))
+            .collect()
     };
     let (items, inner) = match (&attr.settings, only.is_empty()) {
         (None, true) => (
@@ -501,6 +495,43 @@ mod tests {
         ] {
             assert!(out.contains(want), "{want}: {out}");
         }
+    }
+
+    #[test]
+    fn required_falls_back_to_the_field_description() {
+        let out = expanded(
+            quote! {
+                patch(name = ThingChanges, description = "Thing fields to set."),
+                draft(name = ThingDraft, description = "A new thing.")
+            },
+            quote! {
+                pub struct Thing {
+                    #[orca(description = "The name.", required)]
+                    pub name: String,
+                    #[orca(patch)]
+                    pub size: u32,
+                }
+            },
+        );
+        assert_eq!(
+            out.matches("description = \"The name.\"").count(),
+            2,
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_generic_patch_target_is_refused() {
+        let out = expanded(
+            quote! { patch(name = ThingChanges, description = "Thing fields to set.") },
+            quote! {
+                pub struct Thing<T> {
+                    #[orca(patch)]
+                    pub size: T,
+                }
+            },
+        );
+        assert!(out.contains("cannot be generic"), "{out}");
     }
 
     #[test]

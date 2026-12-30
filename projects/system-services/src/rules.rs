@@ -81,14 +81,6 @@ impl Resource for RuleItem {
         Box::pin(async move { provided::patched::<Self>(&key.id, changes, ctx).await })
     }
 
-    fn before_patch(changes: RuleChanges) -> Result<RuleChanges> {
-        Ok(RuleChanges {
-            from: changes.from.map(pinned_peer).transpose()?,
-            to: changes.to.map(pinned_peer).transpose()?,
-            ..changes
-        })
-    }
-
     fn delete(key: RuleKey, ctx: &ToolCtx) -> BoxFuture<'_, Result<Mutation<Self>>> {
         Box::pin(async move { provided::delete::<Self>(&key.id, json(&key), ctx).await })
     }
@@ -116,6 +108,14 @@ impl Provided for RuleItem {
 
     fn name(spec: &TrafficRule) -> &str {
         &spec.name
+    }
+
+    fn before_patch(changes: RuleChanges) -> Result<RuleChanges> {
+        Ok(RuleChanges {
+            from: changes.from.map(pinned_peer).transpose()?,
+            to: changes.to.map(pinned_peer).transpose()?,
+            ..changes
+        })
     }
 
     fn build(id: Id, rule: TrafficRule, health: Health) -> Self {
