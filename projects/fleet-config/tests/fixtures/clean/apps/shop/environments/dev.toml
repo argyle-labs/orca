@@ -1,0 +1,12 @@
+[environment]
+name = "dev"
+target = { provider = "docker", system = "docker-b" }
+version = "latest-beta"
+auto_update = true
+data = { from = "prod" }
+
+[[environment.route]]
+network = "lan"
+
+[environment.secrets]
+PAYMENT_KEY = { source = "onepassword", path = "example-vault/payment-test/secret" }

@@ -1,0 +1,8 @@
+[dataset]
+name = "s3-offsite"
+kind = "bucket"
+primary = { provider = "backblaze-b2" }
+region = "us-west-000"
+bucket = "fleet-backups"
+credential = { source = "onepassword", path = "example-vault/backblaze/backups-key" }
+offsite = true

@@ -10,6 +10,7 @@ name = "config_source"
 path = "src/lib.rs"
 
 [dependencies]
+fleet-config = { workspace = true }
 macro-runtime = { workspace = true }
 dispatch = { workspace = true, default-features = true }
 contract = { workspace = true }

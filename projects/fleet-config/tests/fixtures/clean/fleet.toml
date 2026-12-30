@@ -1,0 +1,61 @@
+[fleet]
+name = "home"
+domain = "example.com"
+
+[[secrets.source]]
+name = "local"
+plugin = "local"
+vaults = [
+    { name = "bootstrap" },
+    { name = "storage", grants = ["storage-a", "node-a"] },
+]
+
+[[secrets.source]]
+name = "onepassword"
+plugin = "onepassword"
+default = true
+fallback = "local"
+vaults = [{ name = "example-vault" }, { name = "example-network", grants = ["node-b", "docker-b"] }]
+
+[[secrets.source]]
+name = "bitwarden"
+plugin = "bitwarden"
+url = "https://vault.example.com"
+credential = { source = "local", path = "bootstrap/bitwarden/api-key" }
+vaults = [{ name = "example-collection" }]
+
+[[source]]
+name = "gitea"
+kind = "gitea"
+url = { workload = "docker-b" }
+org = "example-org"
+token = { source = "onepassword", path = "example-vault/gitea/read-token" }
+signing = { minisign = { source = "onepassword", path = "example-vault/release-signing/public-key" } }
+
+[[source]]
+name = "community"
+kind = "http-index"
+url = "https://plugins.example.org/index.json"
+trust = "signed-only"
+
+[release]
+channel = "beta"
+auto_update = { orca = true, plugins = "patch", window = "Sun 03:00-05:00" }
+priority = ["gitea"]
+orca = { sources = ["gitea"] }
+plugins = { sources = ["gitea", "community"] }
+
+[entry]
+fqdn = "orca.example.com"
+primary = "docker-b"
+fallback = ["node-b", "storage-a"]
+
+[rollout]
+waves = [["workstation-a"], ["storage-a"], ["node-a", "node-b"], ["docker-a", "docker-b"]]
+
+[mesh.store]
+voters = ["node-a", "node-b", "storage-a"]
+learners = ["workstation-a"]
+excluded = ["docker-a"]
+reads = "local"
+max_lag = "2s"

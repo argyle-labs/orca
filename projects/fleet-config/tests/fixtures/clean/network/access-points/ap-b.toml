@@ -1,0 +1,6 @@
+[access_point]
+name = "ap-b"
+model = "U7 Pro XG"
+managed_by = { workload = "wifi-controller" }
+uplink = { switch = "switch-a", port = "ether1" }
+ups = "none"

@@ -1,0 +1,18 @@
+[client]
+name = "console-a"
+kind = "game-console"
+model = "example-console"
+
+[[client.interface]]
+name = "ethernet"
+kind = "wired"
+mac = "02:00:00:00:00:0a"
+network = "lan"
+ipv4 = "10.0.0.40"
+uplink = { switch = "switch-a", port = "ether1" }
+
+[[client.interface]]
+name = "wifi"
+kind = "wireless"
+mac = "02:00:00:00:00:0b"
+network = "lan"

@@ -1,0 +1,5 @@
+[target]
+name = "offsite"
+method = "restic"
+dataset = "s3-offsite"
+password = { source = "onepassword", path = "example-vault/restic/offsite" }

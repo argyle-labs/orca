@@ -1,0 +1,17 @@
+[workload]
+kind = "docker"
+plugin = "ntfy"
+routes = ["lan", "tailnet"]
+
+[plugin.config]
+topics = ["orca-alerts", "backups"]
+default = "orca-alerts"
+
+[[attach]]
+network = "lan"
+
+[[backup]]
+type = "files"
+paths = ["appdata"]
+targets = ["local", "offsite"]
+schedule = "30 2 * * *"

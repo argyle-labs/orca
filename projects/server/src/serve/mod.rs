@@ -922,6 +922,9 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     drop(config_source::watcher::spawn());
     model::backend::member::set_member_opener(Arc::new(MemberModelServers));
     spawn_mesh_runtime(pki_dir, &env).await;
+    if let Err(e) = mesh::exec::refresh_listed_roster().await {
+        tracing::warn!("[mesh] roster prime failed at startup: {e:#}");
+    }
     spawn_scheduler_runtime();
     if let Err(e) = system::update_state::clear_version_pin() {
         tracing::debug!("clear stale version pin: {e}");

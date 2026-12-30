@@ -1,0 +1,5 @@
+[plugin]
+name = "digest"
+
+[config]
+note = "sha256:c0ffee00deadbeef0123456789abcdef0123456789abcdef0123456789abcdef"

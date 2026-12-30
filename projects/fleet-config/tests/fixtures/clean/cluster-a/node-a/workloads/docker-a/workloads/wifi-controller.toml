@@ -1,0 +1,16 @@
+[workload]
+name = "wifi-controller"
+plugin = "unifi"
+
+[[wifi.ssid]]
+name = "Example Home"
+network = "lan"
+security = "wpa2-wpa3"
+passphrase = { source = "onepassword", path = "example-vault/wifi-lan/password" }
+broadcast_on = "all"
+
+[[wifi.ssid]]
+name = "example-guest"
+network = "lan"
+security = "open"
+broadcast_on = ["ap-b"]
