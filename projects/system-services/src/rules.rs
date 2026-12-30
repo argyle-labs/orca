@@ -432,7 +432,9 @@ mod tests {
                 ..FakeRules::default()
             });
             refresh::<NetworkItem>().await;
-            RULES.register("rule-tests", Arc::clone(&firewall)).unwrap();
+            RULES
+                .register("rule-tests", Arc::<FakeRules>::clone(&firewall))
+                .unwrap();
             workload("plex/main", "10.0.0.5");
             let rule = RuleItem::create(
                 draft(
@@ -458,7 +460,9 @@ mod tests {
     }
 
     fn plex_rule_behind(firewall: &Arc<FakeRules>) -> RuleDraft {
-        RULES.register("rule-tests", Arc::clone(&firewall)).unwrap();
+        RULES
+            .register("rule-tests", Arc::<FakeRules>::clone(firewall))
+            .unwrap();
         workload("plex/main", "10.0.0.5");
         draft(
             "iot-to-plex",
@@ -573,7 +577,9 @@ mod tests {
                 name: "firewall",
                 ..FakeRules::default()
             });
-            RULES.register("rule-tests", Arc::clone(&firewall)).unwrap();
+            RULES
+                .register("rule-tests", Arc::<FakeRules>::clone(&firewall))
+                .unwrap();
             workload("plex/main", "10.0.0.5");
             RuleItem::create(
                 draft(

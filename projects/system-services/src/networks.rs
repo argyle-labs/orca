@@ -311,7 +311,7 @@ pub(crate) mod tests {
     pub(crate) fn registered(fake: FakeNetworks) -> Arc<FakeNetworks> {
         let fake = Arc::new(fake);
         NETWORKS
-            .register("network-tests", Arc::clone(&fake))
+            .register("network-tests", Arc::<FakeNetworks>::clone(&fake))
             .unwrap();
         fake
     }

@@ -682,7 +682,7 @@ mod tests {
             ..FakeRealizer::default()
         });
         route::REALIZERS
-            .register("route-tests", Arc::clone(&realizer))
+            .register("route-tests", Arc::<FakeRealizer>::clone(&realizer))
             .unwrap();
         realizer
     }
