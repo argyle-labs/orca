@@ -556,6 +556,28 @@ mod tests {
         });
     }
 
+    #[test]
+    #[serial_test::serial(network_providers)]
+    fn a_provider_change_invalidates_the_cache_without_a_daemon_key() {
+        in_db(async || {
+            reset();
+            assert!(!system::periodic::daemon_ready());
+            crate::provided::started::<RuleItem>();
+            let before = CACHE.invalidations();
+            RULES
+                .register(
+                    "rule-tests",
+                    Arc::new(FakeRules {
+                        name: "invalidator",
+                        ..FakeRules::default()
+                    }),
+                )
+                .unwrap();
+            assert!(CACHE.invalidations() > before);
+            reset();
+        });
+    }
+
     fn plex_rule_behind(firewall: &Arc<FakeRules>) -> RuleDraft {
         RULES
             .register("rule-tests", Arc::<FakeRules>::clone(firewall))

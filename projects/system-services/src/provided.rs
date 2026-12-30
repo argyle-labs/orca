@@ -51,6 +51,7 @@ pub(crate) struct ProvidedCache<T> {
     generation: AtomicU64,
     refreshing: AtomicBool,
     writes: tokio::sync::Mutex<()>,
+    subscribed: Once,
     started: Once,
 }
 
@@ -80,6 +81,7 @@ impl<T: Clone> ProvidedCache<T> {
             generation: AtomicU64::new(0),
             refreshing: AtomicBool::new(false),
             writes: tokio::sync::Mutex::const_new(()),
+            subscribed: Once::new(),
             started: Once::new(),
         }
     }
@@ -115,6 +117,11 @@ impl<T: Clone> ProvidedCache<T> {
     pub(crate) fn forget(&self) {
         self.invalidate();
     }
+
+    #[cfg(test)]
+    pub(crate) fn invalidations(&self) -> u64 {
+        self.generation()
+    }
 }
 
 struct RefreshInFlight(&'static AtomicBool);
@@ -143,12 +150,14 @@ pub(crate) trait Provided: Resource<Item = Self> + Clone {
     fn resolve(spec: &Self::Spec) -> BoxFuture<'_, Result<Self::Write>>;
 }
 
-fn started<P: Provided>() {
+pub(crate) fn started<P: Provided>() {
+    P::cache()
+        .subscribed
+        .call_once(|| P::registry().subscribe(invalidated::<P>));
     if !system::periodic::daemon_ready() || tokio::runtime::Handle::try_current().is_err() {
         return;
     }
     P::cache().started.call_once(|| {
-        P::registry().subscribe(invalidated::<P>);
         drop(system::periodic::spawn(
             system::periodic::PeriodicSpec {
                 name: P::NAME,
