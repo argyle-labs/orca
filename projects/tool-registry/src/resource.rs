@@ -10,7 +10,7 @@ use contract::api::{BulkFilter, BulkItem, BulkOutcome, BulkResult, IsEmpty, Muta
 use contract::paging::Page;
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::resource::{
-    AuditOutcome, BulkPlanRecord, Method, Query, Resource, SubResource, SubResourceAudit,
+    BulkPlanRecord, Method, Query, Resource, RevealOutcome, SubResource, SubResourceAudit,
 };
 use contract::{OrcaError, OrcaTool, OrcaToolDef, ToolCtx};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
@@ -421,7 +421,7 @@ impl<S: SubResource> OrcaTool for SubPostTool<S> {
                 id,
                 actor: ctx.audit_actor(),
                 reason,
-                outcome: audit_outcome(posted.as_ref().err()),
+                outcome: reveal_outcome(posted.as_ref().err()),
                 at_ms: utils::time::now_millis_since_epoch(),
             })
             .await?;
@@ -436,13 +436,13 @@ impl<S: SubResource> OrcaTool for SubPostTool<S> {
     }
 }
 
-fn audit_outcome(error: Option<&anyhow::Error>) -> AuditOutcome {
+fn reveal_outcome(error: Option<&anyhow::Error>) -> RevealOutcome {
     match error.map(|e| e.downcast_ref::<OrcaError>().map(|e| e.kind)) {
-        None => AuditOutcome::Allowed,
+        None => RevealOutcome::Allowed,
         Some(Some(contract::ErrorKind::Forbidden | contract::ErrorKind::Unauthorized)) => {
-            AuditOutcome::Denied
+            RevealOutcome::Denied
         }
-        Some(_) => AuditOutcome::Error,
+        Some(_) => RevealOutcome::Error,
     }
 }
 
@@ -1757,7 +1757,7 @@ mod tests {
         assert_eq!(audits[0].tool, "lamp.flashes.create");
         assert_eq!(audits[0].id, "a");
         assert_eq!(audits[0].actor, "u1");
-        assert_eq!(audits[0].outcome, AuditOutcome::Allowed);
+        assert_eq!(audits[0].outcome, RevealOutcome::Allowed);
     }
 
     #[tokio::test]
@@ -1797,7 +1797,7 @@ mod tests {
             );
             let refused = audits_of(reason);
             assert_eq!(refused.len(), 1);
-            assert_eq!(refused[0].outcome, AuditOutcome::Denied);
+            assert_eq!(refused[0].outcome, RevealOutcome::Denied);
             let allowed =
                 SubPostTool::<LampFlash>::run(flash(reason), &as_role("super-admin", mcp)).await;
             assert!(allowed.is_ok());
@@ -1821,9 +1821,9 @@ mod tests {
     fn a_failed_post_is_audited_as_an_error_unless_refused() {
         let failed = anyhow::Error::from(OrcaError::not_found("gone"));
         let refused = anyhow::Error::from(OrcaError::forbidden("no"));
-        assert_eq!(audit_outcome(None), AuditOutcome::Allowed);
-        assert_eq!(audit_outcome(Some(&failed)), AuditOutcome::Error);
-        assert_eq!(audit_outcome(Some(&refused)), AuditOutcome::Denied);
+        assert_eq!(reveal_outcome(None), RevealOutcome::Allowed);
+        assert_eq!(reveal_outcome(Some(&failed)), RevealOutcome::Error);
+        assert_eq!(reveal_outcome(Some(&refused)), RevealOutcome::Denied);
     }
 
     #[tokio::test]

@@ -1,5 +1,5 @@
 use anyhow::Result;
-use contract::resource::{AuditOutcome, SubResourceAudit};
+use contract::resource::{RevealOutcome, SubResourceAudit};
 use rusqlite::Connection;
 
 pub fn record(conn: &Connection, audit: &SubResourceAudit) -> Result<()> {
@@ -37,8 +37,8 @@ pub fn list(conn: &Connection, secret_name: &str) -> Result<Vec<SubResourceAudit
         .map_err(Into::into)
 }
 
-fn outcome(stored: &str) -> rusqlite::Result<AuditOutcome> {
-    AuditOutcome::parse(stored).ok_or_else(|| {
+fn outcome(stored: &str) -> rusqlite::Result<RevealOutcome> {
+    RevealOutcome::parse(stored).ok_or_else(|| {
         rusqlite::Error::FromSqlConversionFailure(
             4,
             rusqlite::types::Type::Text,
@@ -59,11 +59,11 @@ mod tests {
             id: "gitea.token".to_owned(),
             actor: "u1".to_owned(),
             reason: "orca secrets run make".to_owned(),
-            outcome: AuditOutcome::Allowed,
+            outcome: RevealOutcome::Allowed,
             at_ms: 7,
         };
         let denied = SubResourceAudit {
-            outcome: AuditOutcome::Denied,
+            outcome: RevealOutcome::Denied,
             at_ms: 8,
             ..audit.clone()
         };

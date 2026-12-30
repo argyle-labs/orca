@@ -301,18 +301,18 @@ pub struct SubResourceAudit {
     pub id: String,
     pub actor: String,
     pub reason: String,
-    pub outcome: AuditOutcome,
+    pub outcome: RevealOutcome,
     pub at_ms: i64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AuditOutcome {
+pub enum RevealOutcome {
     Allowed,
     Denied,
     Error,
 }
 
-impl AuditOutcome {
+impl RevealOutcome {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {

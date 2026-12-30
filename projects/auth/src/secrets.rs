@@ -1397,7 +1397,10 @@ mod tests {
             assert_eq!(audits.len(), 1);
             assert_eq!(audits[0].actor, "super-admin");
             assert_eq!(audits[0].reason, "orca secrets run make");
-            assert_eq!(audits[0].outcome, contract::resource::AuditOutcome::Allowed);
+            assert_eq!(
+                audits[0].outcome,
+                contract::resource::RevealOutcome::Allowed
+            );
             let unexplained = tool_registry::resource::SubPostTool::<SecretReveal>::run(
                 reveal_args("seen.token", ""),
                 &ctx,
@@ -1418,9 +1421,12 @@ mod tests {
                 .read(|c| secrets::reveals::list(c, "seen.token"))
                 .unwrap();
             assert_eq!(audits.len(), 3);
-            assert!(audits[1..].iter().all(|a| a.outcome
-                == contract::resource::AuditOutcome::Denied
-                && a.actor == "admin"));
+            assert!(
+                audits[1..]
+                    .iter()
+                    .all(|a| a.outcome == contract::resource::RevealOutcome::Denied
+                        && a.actor == "admin")
+            );
         })
         .await;
     }
