@@ -98,11 +98,7 @@ fn localize_against(browser: &str, source_is_github: bool, release_host_api_base
 }
 
 fn effective_token(token: &str) -> &str {
-    token_for(&release_api_base(), token)
-}
-
-fn token_for<'a>(api: &str, token: &'a str) -> &'a str {
-    if is_github_api(api) { token } else { "" }
+    crate::release_source::github_token_for(&release_api_base(), token)
 }
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
@@ -195,11 +191,16 @@ async fn fetch_releases<T: for<'de> serde::Deserialize<'de>>(
 ) -> Result<Vec<T>> {
     let user_agent = format!("{APP_NAME}/{}", utils::build_info::version());
     let url = format!("{api}/releases?per_page=100&limit=100");
-    github_get(net::http::shared(), url, token_for(api, token), &user_agent)
-        .await
-        .with_context(|| format!("release API request to {api} failed"))?
-        .json()
-        .context("failed to parse releases JSON")
+    github_get(
+        net::http::shared(),
+        url,
+        crate::release_source::github_token_for(api, token),
+        &user_agent,
+    )
+    .await
+    .with_context(|| format!("release API request to {api} failed"))?
+    .json()
+    .context("failed to parse releases JSON")
 }
 
 pub async fn check_for_update(channel: Channel, token: &str) -> Result<Option<UpdateInfo>> {
@@ -219,7 +220,7 @@ async fn check_for_update_from(
     let client = net::http::shared();
     let user_agent = format!("{APP_NAME}/{}", utils::build_info::version());
     let mut releases: Vec<Release> = fetch_releases(api, token).await?;
-    let token = token_for(api, token);
+    let token = crate::release_source::github_token_for(api, token);
 
     let latest_url = format!("{api}/releases/latest");
     match github_get(client, latest_url, token, &user_agent).await {

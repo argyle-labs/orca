@@ -2,11 +2,11 @@ use anyhow::Result;
 use derive_tool::orca_tool;
 use system::system_id::SystemId;
 
-use crate::update_pin::{
-    FLEET_SCOPE, held_pins, list_query, parse_version, record_pin, require_known_system, scope_of,
-};
+use crate::update_pin::{FLEET_SCOPE, PinStore, list_query, scope_of};
 
-const PLUGIN_PIN_NOUN: &str = "plugin_update_pin";
+const PLUGIN_PINS: PinStore = PinStore {
+    noun: "plugin_update_pin",
+};
 const SCOPE_SEPARATOR: char = '@';
 
 #[derive::orca_struct(verbatim, no_clone)]
@@ -87,7 +87,8 @@ pub struct HeldPlugins(Vec<PluginPin>);
 
 impl HeldPlugins {
     pub fn load() -> Result<Self> {
-        let pins = held_pins(PLUGIN_PIN_NOUN)?
+        let pins = PLUGIN_PINS
+            .held()?
             .into_iter()
             .filter_map(|p| {
                 let (plugin, scope) = p.scope.split_once(SCOPE_SEPARATOR)?;
@@ -114,13 +115,27 @@ impl HeldPlugins {
     }
 }
 
-fn pin_name(plugin: &str, id: Option<SystemId>) -> Result<String> {
+fn pin_name(plugin: &str, id: Option<&SystemId>) -> Result<String> {
     if !system_plugins::plugin_discovery::is_allowed_plugin_id(plugin) {
         return Err(crate::commands::invalid_args(format!(
             "`{plugin}` is not a valid plugin name"
         )));
     }
     Ok(format!("{plugin}{SCOPE_SEPARATOR}{}", scope_of(id)))
+}
+
+async fn known_pin_name(
+    plugin: &str,
+    id: Option<&SystemId>,
+    ctx: &contract::ToolCtx,
+) -> Result<String> {
+    let name = pin_name(plugin, id)?;
+    if !system_plugins::plugin_manager::is_known_plugin(ctx, plugin).await {
+        return Err(crate::commands::invalid_args(format!(
+            "no plugin named `{plugin}` is in the catalog or installed here"
+        )));
+    }
+    Ok(name)
 }
 
 fn listed(held: HeldPlugins, args: PluginPinListArgs) -> PluginPins {
@@ -151,16 +166,15 @@ fn listed(held: HeldPlugins, args: PluginPinListArgs) -> PluginPins {
     verb = "update.pin.set",
     description = "Hold a plugin at one version on one system, or on every system. A pinned plugin is skipped by unpinned `plugin.update` runs and by auto-update. The pin is replicated to every system."
 )]
-pub(crate) fn plugin_pin_set(
+pub(crate) async fn plugin_pin_set(
     args: PluginPinSetArgs,
-    _ctx: &contract::ToolCtx,
+    ctx: &contract::ToolCtx,
 ) -> Result<PluginPins> {
-    let version = parse_version(&args.version)?;
-    require_known_system(args.id.as_ref())?;
-    record_pin(
-        PLUGIN_PIN_NOUN,
-        &pin_name(&args.plugin, args.id)?,
-        Some(version),
+    let id = args.id.as_ref();
+    PLUGIN_PINS.set(
+        &known_pin_name(&args.plugin, id, ctx).await?,
+        &args.version,
+        id,
     )?;
     Ok(listed(HeldPlugins::load()?, PluginPinListArgs::default()))
 }
@@ -175,8 +189,8 @@ pub(crate) fn plugin_pin_clear(
     args: PluginPinClearArgs,
     _ctx: &contract::ToolCtx,
 ) -> Result<PluginPins> {
-    require_known_system(args.id.as_ref())?;
-    record_pin(PLUGIN_PIN_NOUN, &pin_name(&args.plugin, args.id)?, None)?;
+    let PluginPinClearArgs { plugin, id } = args;
+    PLUGIN_PINS.clear(&pin_name(&plugin, id.as_ref())?, id.as_ref())?;
     Ok(listed(HeldPlugins::load()?, PluginPinListArgs::default()))
 }
 
@@ -201,9 +215,15 @@ mod tests {
 
     async fn in_scratch_db<T>(run: impl AsyncFnOnce(&contract::ToolCtx) -> T) -> T {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let ctx = contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::under(
+        let mut ctx = contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::under(
             tmp.path(),
         )));
+        ctx.register_service(system_plugins::plugin_manager::PluginCatalog::seeded(
+            ["unraid", "plex"]
+                .into_iter()
+                .filter_map(system_plugins::plugin_discovery::synthesized_entry)
+                .collect(),
+        ));
         db::with_db_path(tmp.path().join("orca.db"), async {
             db::pool::Db::process()
                 .write(|c| db::settings::set(c, db::config_store::LOCAL_SYSTEM_ID_SETTING, SYSTEM))
@@ -213,7 +233,7 @@ mod tests {
         .await
     }
 
-    fn set(
+    async fn set(
         plugin: &str,
         version: &str,
         id: Option<&str>,
@@ -227,6 +247,7 @@ mod tests {
             },
             ctx,
         )
+        .await
     }
 
     fn rows(list: &PluginPins) -> Vec<(&str, &str, &str)> {
@@ -239,9 +260,9 @@ mod tests {
     #[tokio::test]
     async fn a_system_pin_overrides_the_fleet_pin_for_that_plugin_only() {
         in_scratch_db(async |ctx| {
-            set("unraid", "0.1.8", None, ctx).unwrap();
-            set("unraid", "0.1.7", Some(SYSTEM), ctx).unwrap();
-            set("plex", "1.0.0", None, ctx).unwrap();
+            set("unraid", "0.1.8", None, ctx).await.unwrap();
+            set("unraid", "0.1.7", Some(SYSTEM), ctx).await.unwrap();
+            set("plex", "1.0.0", None, ctx).await.unwrap();
             let held = HeldPlugins::load().unwrap();
             assert_eq!(held.of("unraid", SYSTEM), Some("v0.1.7"));
             assert_eq!(
@@ -287,8 +308,15 @@ mod tests {
     async fn bad_plugin_names_and_versions_are_refused_with_a_code() {
         in_scratch_db(async |ctx| {
             for err in [
-                set("Not/A Plugin", "1.0.0", None, ctx).expect_err("bad name"),
-                set("unraid", "latest", None, ctx).expect_err("bad version"),
+                set("Not/A Plugin", "1.0.0", None, ctx)
+                    .await
+                    .expect_err("bad name"),
+                set("unraid", "latest", None, ctx)
+                    .await
+                    .expect_err("bad version"),
+                set("jellyfin", "1.0.0", None, ctx)
+                    .await
+                    .expect_err("unknown plugin"),
             ] {
                 let code = err
                     .downcast_ref::<contract::OrcaError>()

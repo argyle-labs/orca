@@ -211,19 +211,29 @@ pub struct PluginSource<'a> {
 }
 
 pub async fn resolve_version(source: PluginSource<'_>) -> Result<String> {
-    let (_, release) = resolve_release(source).await?;
-    Ok(release.tag_name.trim_start_matches('v').to_owned())
+    let resolved = resolve_release(source).await?;
+    Ok(resolved.release.tag_name.trim_start_matches('v').to_owned())
 }
 
-async fn resolve_release(source: PluginSource<'_>) -> Result<(ReleaseSource, PluginRelease)> {
+struct ResolvedRelease {
+    from: ReleaseSource,
+    token: utils::secret::Secret<String>,
+    release: PluginRelease,
+}
+
+async fn resolve_release(source: PluginSource<'_>) -> Result<ResolvedRelease> {
     let sources = repo_sources(source.repo_url)?;
     let github_token = update::resolve_github_token(source.env);
     let github_token = github_token.as_str();
     system::release_source::Attempt::live(&sources)
         .first_success(|from| async move {
-            let release =
-                resolve_release_from(source, from.api(), from.token(github_token)).await?;
-            Ok((from, release))
+            let token = from.token(github_token);
+            let release = resolve_release_from(source, from.api(), token).await?;
+            Ok(ResolvedRelease {
+                token: utils::secret::Secret::new(token.to_owned()),
+                from,
+                release,
+            })
         })
         .await
 }
@@ -342,11 +352,14 @@ pub async fn fetch_for_target(source: PluginSource<'_>, triple: &str) -> Result<
     if triple == "unknown-target" {
         bail!("empty/unknown target triple; cannot resolve a matching plugin asset");
     }
-    let (from, release) = resolve_release(source).await?;
-    let github_token = update::resolve_github_token(source.env);
+    let ResolvedRelease {
+        from,
+        token,
+        release,
+    } = resolve_release(source).await?;
     let served = Served {
         api: from.api(),
-        token: from.token(&github_token),
+        token: token.expose_secret(),
     };
     let resolved = release.tag_name.trim_start_matches('v').to_owned();
 
@@ -397,11 +410,8 @@ async fn download_verified(
 ) -> Result<(Vec<u8>, String, Option<String>)> {
     let client = net::http::shared();
     let fetch_one = |a: &PluginAsset| {
-        let (url, browser, tok) = (
-            a.url.clone(),
-            a.browser_download_url.clone(),
-            served.token.to_owned(),
-        );
+        let (url, browser) = (a.url.clone(), a.browser_download_url.clone());
+        let tok = system::release_source::github_token_for(&url, served.token).to_owned();
         async move {
             if !tok.is_empty() {
                 update::download_asset(client, &url, &tok).await
@@ -1283,13 +1293,20 @@ mod tests {
     }
 
     async fn resolve_against(sources: Vec<ReleaseSource>) -> Result<String> {
+        resolve_version_against(sources, None).await
+    }
+
+    async fn resolve_version_against(
+        sources: Vec<ReleaseSource>,
+        version: Option<&str>,
+    ) -> Result<String> {
         let tmp = tempfile::tempdir().expect("tempdir");
         db::with_db_path(tmp.path().join("orca.db"), async {
             system::release_source::set(sources).expect("set sources");
             resolve_version(PluginSource {
                 name: "unraid",
                 repo_url: "https://github.com/argyle-labs/unraid",
-                version: None,
+                version,
                 prereleases: Prereleases::Exclude,
                 env: &contract::config::OrcaEnv::default(),
             })
@@ -1335,6 +1352,25 @@ mod tests {
                 .unwrap_or_default()
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn a_mistyped_version_is_an_answer_and_cools_no_source() {
+        let gitea = serving(Some("v0.1.9")).await;
+        let mirror = serving(Some("v0.1.9")).await;
+        let sources = vec![gitea_at(&gitea), gitea_at(&mirror)];
+        let err = resolve_version_against(sources.clone(), Some("0.1.9-typo"))
+            .await
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("404"), "{err:#}");
+        let now = std::time::Instant::now();
+        for source in &sources {
+            let repo = source.for_repo("argyle-labs/unraid");
+            assert!(
+                !system::release_source::failures().is_cooling(&repo, now),
+                "{repo}"
+            );
+        }
     }
 
     #[tokio::test]

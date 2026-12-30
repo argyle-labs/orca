@@ -36,20 +36,12 @@ fn count_plugin_list_io() {
     PLUGIN_LIST_IO.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct DiscoverySource {
     fixed: Option<Vec<system::release_source::ReleaseSource>>,
-    github_token: utils::secret::Secret<String>,
 }
 
 impl DiscoverySource {
-    fn resolve(env: &OrcaEnv) -> Self {
-        Self {
-            fixed: None,
-            github_token: utils::secret::Secret::new(system::update::resolve_github_token(env)),
-        }
-    }
-
     fn hosts(&self) -> Vec<system::release_source::ReleaseSource> {
         self.fixed
             .clone()
@@ -96,12 +88,13 @@ fn is_fresh(expires: std::time::Instant) -> bool {
     std::time::Instant::now() < expires
 }
 
-impl PluginCatalog {
-    #[must_use]
-    pub fn new(env: &OrcaEnv) -> Self {
-        Self::with_discovery_source(DiscoverySource::resolve(env))
+impl Default for PluginCatalog {
+    fn default() -> Self {
+        Self::with_discovery_source(DiscoverySource::default())
     }
+}
 
+impl PluginCatalog {
     fn with_discovery_source(source: DiscoverySource) -> Self {
         Self {
             slot: Arc::default(),
@@ -111,15 +104,25 @@ impl PluginCatalog {
         }
     }
 
-    fn process(env: &OrcaEnv) -> Self {
+    #[cfg(any(test, feature = "test-util"))]
+    #[must_use]
+    pub fn seeded(entries: Vec<CatalogEntry>) -> Self {
+        let catalog = Self::default();
+        *catalog.slot() = CatalogSlot::Filled {
+            expires: std::time::Instant::now() + CATALOG_TTL,
+            entries,
+        };
+        catalog
+    }
+
+    fn process() -> Self {
         static PROCESS: std::sync::OnceLock<PluginCatalog> = std::sync::OnceLock::new();
-        PROCESS.get_or_init(|| Self::new(env)).clone()
+        PROCESS.get_or_init(Self::default).clone()
     }
 
     #[must_use]
     pub fn for_ctx(ctx: &ToolCtx) -> Self {
-        ctx.service::<Self>()
-            .unwrap_or_else(|_| Self::process(&ctx.config.env))
+        ctx.service::<Self>().unwrap_or_else(|_| Self::process())
     }
 
     fn slot(&self) -> std::sync::MutexGuard<'_, CatalogSlot> {
@@ -192,30 +195,28 @@ async fn discover_into(
 ) -> Vec<CatalogEntry> {
     count_plugin_list_io();
     let hosts = catalog.source.hosts();
-    let github_token = catalog.source.github_token.expose_secret();
+    let github_token = system::update::resolve_github_token(&config.env);
+    let github_token = github_token.as_str();
     let previous_ref = &previous;
     let discovered = system::release_source::Attempt::live(&hosts)
         .first_success(|host| async move {
-            let found = crate::plugin_discovery::discover_from(
+            crate::plugin_discovery::discover_from(
                 host.api(),
                 host.token(github_token),
                 system::update::build_target(),
                 previous_ref,
             )
-            .await?;
-            if found.entries.is_empty() {
-                bail!("{} lists no plugins", host.api());
-            }
-            Ok(found)
+            .await
         })
         .await;
     let (resolved, ttl) = match discovered {
-        Ok(d) => {
+        Ok(d) if !d.entries.is_empty() => {
             if d.complete {
                 save_disk_catalog(&config.app_dir, &d.entries);
             }
             (d.entries, CATALOG_TTL)
         }
+        Ok(_) => (previous, CATALOG_NEGATIVE_TTL),
         Err(e) => {
             tracing::debug!(
                 error = %format!("{e:#}"),
@@ -375,8 +376,17 @@ pub fn warm_plugin_list(config: &Config) {
     tokio::spawn(async move {
         rescan_installed_off_thread(install_dir_in(&config.app_dir)).await;
         let previous = load_disk_catalog_off_thread(&config).await;
-        discover_in_background(&PluginCatalog::process(&config.env), previous, &config);
+        discover_in_background(&PluginCatalog::process(), previous, &config);
     });
+}
+
+pub async fn is_known_plugin(ctx: &ToolCtx, name: &str) -> bool {
+    current_plugin_rows(ctx).await.iter().any(|r| {
+        r.name == name
+            || r.catalog
+                .as_ref()
+                .is_some_and(|c| c.target_software == name)
+    })
 }
 
 pub async fn catalog_entry(ctx: &ToolCtx, name: &str) -> Option<CatalogEntry> {
@@ -1099,27 +1109,17 @@ async fn plugin_detail(args: PluginDetailArgs, ctx: &ToolCtx) -> Result<PluginDe
 }
 
 async fn current_plugin_rows(ctx: &ToolCtx) -> Vec<PluginDetailOutput> {
-    let catalog = catalog_current(ctx).await;
-    let loaded = plugin_loader::loaded_plugins();
-    let installed_on_disk = installed_software_cached(&install_dir_in(&ctx.config.app_dir));
-    let mut rows = build_plugin_list_rows(
-        &catalog,
-        &loaded,
-        &installed_on_disk,
+    local_plugin_rows(&catalog_current(ctx).await, ctx)
+}
+
+fn local_plugin_rows(catalog: &[CatalogEntry], ctx: &ToolCtx) -> Vec<PluginDetailOutput> {
+    build_plugin_list_rows(
+        catalog,
+        &plugin_loader::loaded_plugins(),
+        &installed_software_cached(&install_dir_in(&ctx.config.app_dir)),
         &load_failures_snapshot(),
-    );
-    let versions = crate::install_record::InstalledVersions::load();
-    for row in &mut rows {
-        let software = row
-            .catalog
-            .as_ref()
-            .map_or(row.name.as_str(), |c| c.target_software.as_str());
-        row.installed_version = row
-            .installed_version
-            .take()
-            .and_then(|reported| versions.of(software, &reported));
-    }
-    rows
+        &crate::install_record::InstalledVersions::load(),
+    )
 }
 
 fn not_loaded_detail(
@@ -1141,7 +1141,14 @@ fn build_plugin_list_rows(
     loaded: &[plugin_loader::LoadedPluginInfo],
     installed_on_disk: &[String],
     failures: &LoadFailures,
+    versions: &crate::install_record::InstalledVersions,
 ) -> Vec<PluginDetailOutput> {
+    let installed_version =
+        |software: &str, status, live: Option<&plugin_loader::LoadedPluginInfo>| {
+            (status != PluginLoadStatus::NotInstalled)
+                .then(|| versions.of(software, live.map(|l| l.semver.as_str())))
+                .flatten()
+        };
     let mut rows: Vec<PluginDetailOutput> = Vec::new();
 
     for entry in catalog {
@@ -1157,7 +1164,7 @@ fn build_plugin_list_rows(
         rows.push(PluginDetailOutput {
             name: entry.name.clone(),
             catalog: Some(entry.clone()),
-            installed_version: live.map(|l| l.semver.clone()),
+            installed_version: installed_version(&entry.target_software, status, live),
             target_compat: live.map(|l| l.target_compat.clone()),
             orca_compat: live.map(|l| l.orca_compat.clone()),
             tools: tool_refs(live),
@@ -1188,7 +1195,7 @@ fn build_plugin_list_rows(
         rows.push(PluginDetailOutput {
             name: software.clone(),
             catalog: None,
-            installed_version: live.map(|l| l.semver.clone()),
+            installed_version: installed_version(&software, status, live),
             target_compat: live.map(|l| l.target_compat.clone()),
             orca_compat: live.map(|l| l.orca_compat.clone()),
             tools: tool_refs(live),
@@ -1610,6 +1617,9 @@ async fn plugin_install(args: PluginInstallArgs, ctx: &ToolCtx) -> Result<Plugin
             )));
         }
 
+        if let Err(e) = crate::install_record::record_sideload(&report.software, &report.semver) {
+            tracing::warn!(plugin = %report.software, version = %report.semver, "could not record the sideloaded plugin version: {e:#}");
+        }
         tracing::info!(
             plugin = %report.software,
             version = %report.semver,
@@ -2132,18 +2142,12 @@ fn installed_but_failed(
     )
 }
 
-fn sideloaded_update_output(
-    name: &str,
-    loaded: &[plugin_loader::LoadedPluginInfo],
-) -> PluginUpdateOutput {
+fn sideloaded_update_output(name: &str, row: Option<&PluginDetailOutput>) -> PluginUpdateOutput {
     PluginUpdateOutput {
         name: name.to_owned(),
         target_version: String::new(),
         note: format!("sideloaded plugin '{name}' has no catalog release source; cannot update"),
-        installed_version: loaded
-            .iter()
-            .find(|l| l.software == name)
-            .map(|l| l.semver.clone()),
+        installed_version: row.and_then(|r| r.installed_version.clone()),
         update_available: false,
         executed: false,
         load_error: None,
@@ -2181,6 +2185,11 @@ async fn update_many(
             )
             .with_code(PLUGIN_FLEET_UNWIRED_CODE)
         })?;
+    let targeted = if let system::fleet::PluginFleetScope::System(id) = &scope {
+        Some(id.clone())
+    } else {
+        None
+    };
     let request = system::fleet::PluginFleetRequest {
         name: args.name.clone(),
         version: args.version.clone(),
@@ -2190,7 +2199,12 @@ async fn update_many(
             args.prereleases == crate::plugin_fetch::Prereleases::Include,
         ),
     };
-    let out = hook.plugin_update(request, ctx).await?;
+    let mut out = hook.plugin_update(request, ctx).await?;
+    if let Some(id) = targeted {
+        for row in out.rows.iter_mut().filter(|r| r.id.is_empty()) {
+            row.id.clone_from(&id);
+        }
+    }
     Ok(PluginUpdateOutput {
         name: args.name.unwrap_or_default(),
         installed_version: None,
@@ -2199,7 +2213,10 @@ async fn update_many(
             .rows
             .iter()
             .any(|r| r.status == system::fleet::UpdateRowStatus::UpdateAvailable),
-        executed: !ctx.dry_run(),
+        executed: out
+            .rows
+            .iter()
+            .any(|r| r.status == system::fleet::UpdateRowStatus::Updated),
         note: fleet_note(&out.rows),
         load_error: None,
         rows: out.rows,
@@ -2233,6 +2250,13 @@ const fn neutralize_plugin_update(_args: &mut PluginUpdateArgs) {}
     description = "Update ONE installed plugin to the newest release (or a pinned `--version`). Installs by default; `dryRun` resolves installed→target and reports whether an update is available without touching disk. Peer-dispatchable: call with `peer: <host>` to update the plugin on that host. The install path is the same catalog-fetch `plugin.install` uses."
 )]
 async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUpdateOutput> {
+    if args.name.is_none() && args.version.is_some() {
+        return Err(
+            contract::OrcaError::invalid("`--version` needs a plugin `name`")
+                .with_code("args.invalid")
+                .into(),
+        );
+    }
     let scope = fleet_scope(&args);
     match args.name.clone().filter(|_| scope.is_none()) {
         Some(name) => update_one(&name, args, ctx).await,
@@ -2264,19 +2288,21 @@ async fn update_one(
     args: PluginUpdateArgs,
     ctx: &ToolCtx,
 ) -> Result<PluginUpdateOutput> {
-    let entry = find_catalog_entry(catalog_resolved(ctx).await, name, false);
-
-    let loaded = plugin_loader::loaded_plugins();
-
-    let Some(entry) = entry else {
-        return Ok(sideloaded_update_output(name, &loaded));
+    let catalog = catalog_resolved(ctx).await;
+    let rows = local_plugin_rows(&catalog, ctx);
+    let Some(entry) = find_catalog_entry(catalog, name, false) else {
+        return Ok(sideloaded_update_output(
+            name,
+            rows.iter().find(|r| r.name == name),
+        ));
     };
 
-    let live = loaded.iter().find(|l| l.software == entry.target_software);
-    let installed_version = live.and_then(|l| {
-        crate::install_record::InstalledVersions::load().of(&entry.target_software, &l.semver)
-    });
-    let load_error = load_error_here(ctx, &entry.target_software, live.is_some());
+    let running = rows
+        .iter()
+        .filter(|r| r.status == PluginLoadStatus::Loaded)
+        .find(|r| [&entry.name, &entry.target_software].contains(&&r.name));
+    let installed_version = running.and_then(|r| r.installed_version.clone());
+    let load_error = load_error_here(ctx, &entry.target_software, running.is_some());
 
     let target_version = resolve_update_target(&entry, &args, ctx).await?;
 
@@ -2629,6 +2655,7 @@ fn purge_plugin_data(
         Vec::new()
     };
     let revoked = secrets::revoke_holder(&tx, software)?;
+    db::plugin_installs::delete(&tx, db::plugin_installs::LOCAL_SYSTEM, software)?;
     tx.commit()?;
     Ok((revoked, dropped))
 }
@@ -2730,6 +2757,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::install_record::InstalledVersions;
 
     fn catalog_request(name: &str) -> CatalogInstall<'_> {
         CatalogInstall {
@@ -2978,13 +3006,53 @@ mod tests {
     }
 
     #[test]
+    fn rows_take_the_record_only_where_the_handshake_is_unstamped() {
+        let catalog = vec![
+            entry("jellyfin", "available"),
+            entry("plex", "available"),
+            entry("sonarr", "available"),
+            entry("radarr", "available"),
+        ];
+        let mut zero = loaded("sonarr");
+        zero.semver = "0".to_owned();
+        let versions: InstalledVersions = [
+            ("jellyfin", "1.0.0"),
+            ("plex", "0.4.0"),
+            ("sonarr", "0.2.0"),
+            ("radarr", "0.9.0"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+        let rows = build_plugin_list_rows(
+            &catalog,
+            &[loaded("jellyfin"), zero],
+            &["plex".to_owned()],
+            &LoadFailures::default(),
+            &versions,
+        );
+        let version = |i: usize| rows[i].installed_version.as_deref();
+        assert_eq!(version(0), Some("1.2.3"));
+        assert_eq!(rows[1].status, PluginLoadStatus::InstalledNotLoaded);
+        assert_eq!(version(1), Some("0.4.0"));
+        assert_eq!(version(2), Some("0.2.0"));
+        assert_eq!(rows[3].status, PluginLoadStatus::NotInstalled);
+        assert_eq!(version(3), None);
+    }
+
+    #[test]
     fn rows_preserve_catalog_order_and_status() {
         let catalog = vec![entry("jellyfin", "available"), entry("plex", "available")];
         let loaded_live = vec![loaded("jellyfin")];
         let on_disk = vec!["plex".to_owned()];
 
-        let rows =
-            build_plugin_list_rows(&catalog, &loaded_live, &on_disk, &LoadFailures::default());
+        let rows = build_plugin_list_rows(
+            &catalog,
+            &loaded_live,
+            &on_disk,
+            &LoadFailures::default(),
+            &InstalledVersions::default(),
+        );
         assert_eq!(rows.len(), 2);
 
         assert_eq!(rows[0].name, "jellyfin");
@@ -3024,7 +3092,13 @@ mod tests {
     #[test]
     fn rows_report_not_installed_for_bare_catalog() {
         let catalog = vec![entry("proxmox", "available")];
-        let rows = build_plugin_list_rows(&catalog, &[], &[], &LoadFailures::default());
+        let rows = build_plugin_list_rows(
+            &catalog,
+            &[],
+            &[],
+            &LoadFailures::default(),
+            &InstalledVersions::default(),
+        );
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].status, PluginLoadStatus::NotInstalled);
         assert!(!rows[0].sideloaded);
@@ -3036,8 +3110,13 @@ mod tests {
         let loaded_live = vec![loaded("zzz")];
         let on_disk = vec!["zzz".to_owned(), "aaa".to_owned()];
 
-        let rows =
-            build_plugin_list_rows(&catalog, &loaded_live, &on_disk, &LoadFailures::default());
+        let rows = build_plugin_list_rows(
+            &catalog,
+            &loaded_live,
+            &on_disk,
+            &LoadFailures::default(),
+            &InstalledVersions::default(),
+        );
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].name, "jellyfin");
         assert_eq!(rows[1].name, "aaa");
@@ -3053,7 +3132,13 @@ mod tests {
     fn catalog_names_are_never_sideloaded() {
         let catalog = vec![entry("docker", "available")];
         let on_disk = vec!["docker".to_owned()];
-        let rows = build_plugin_list_rows(&catalog, &[], &on_disk, &LoadFailures::default());
+        let rows = build_plugin_list_rows(
+            &catalog,
+            &[],
+            &on_disk,
+            &LoadFailures::default(),
+            &InstalledVersions::default(),
+        );
         assert_eq!(rows.len(), 1);
         assert!(!rows[0].sideloaded);
     }
@@ -3104,7 +3189,13 @@ mod tests {
         let failures = load_failures_snapshot();
         let error = failures.get(software).cloned().expect("failure recorded");
         assert_eq!(error.reason, PluginLoadFailure::CrashedOnStart);
-        let rows = build_plugin_list_rows(&[], &[], &[software.to_owned()], &failures);
+        let rows = build_plugin_list_rows(
+            &[],
+            &[],
+            &[software.to_owned()],
+            &failures,
+            &InstalledVersions::default(),
+        );
         assert_eq!(rows[0].status, PluginLoadStatus::InstalledNotLoaded);
         assert_eq!(rows[0].load_error.as_ref(), Some(&error));
         let remedy = rows[0].remedy.as_ref().expect("remedy");
@@ -3165,6 +3256,7 @@ mod tests {
             &[],
             &["plex".to_owned()],
             &failures,
+            &InstalledVersions::default(),
         );
         let remedy = rows[0].remedy.as_ref().expect("remedy");
         assert!(matches!(
@@ -3176,6 +3268,7 @@ mod tests {
             &[loaded("plex")],
             &["plex".to_owned()],
             &failures,
+            &InstalledVersions::default(),
         );
         assert!(loaded_rows[0].load_error.is_none() && loaded_rows[0].remedy.is_none());
     }
@@ -3358,13 +3451,28 @@ mod tests {
 
     #[test]
     fn rows_empty_catalog_and_no_plugins_is_empty() {
-        assert!(build_plugin_list_rows(&[], &[], &[], &LoadFailures::default()).is_empty());
+        assert!(
+            build_plugin_list_rows(
+                &[],
+                &[],
+                &[],
+                &LoadFailures::default(),
+                &InstalledVersions::default()
+            )
+            .is_empty()
+        );
     }
 
     #[test]
     fn rows_sideloaded_loaded_only_not_on_disk() {
         let loaded_live = vec![loaded("thirdparty")];
-        let rows = build_plugin_list_rows(&[], &loaded_live, &[], &LoadFailures::default());
+        let rows = build_plugin_list_rows(
+            &[],
+            &loaded_live,
+            &[],
+            &LoadFailures::default(),
+            &InstalledVersions::default(),
+        );
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].name, "thirdparty");
         assert!(rows[0].sideloaded);
@@ -3378,17 +3486,7 @@ mod tests {
             fixed: Some(vec![system::release_source::ReleaseSource::Gitea(
                 base.to_owned(),
             )]),
-            github_token: utils::secret::Secret::new(String::new()),
         }
-    }
-
-    #[test]
-    fn discovery_source_debug_redacts_token() {
-        let source = DiscoverySource {
-            fixed: None,
-            github_token: utils::secret::Secret::new("ghp_supersecret".to_owned()),
-        };
-        assert!(!format!("{source:?}").contains("ghp_supersecret"));
     }
 
     fn guard_ctx(tmp: &tempfile::TempDir) -> ToolCtx {
@@ -3768,7 +3866,13 @@ mod tests {
     fn loaded_catalog_row_carries_compat_ranges() {
         let catalog = vec![entry("jellyfin", "available")];
         let live = vec![loaded("jellyfin")];
-        let rows = build_plugin_list_rows(&catalog, &live, &[], &LoadFailures::default());
+        let rows = build_plugin_list_rows(
+            &catalog,
+            &live,
+            &[],
+            &LoadFailures::default(),
+            &InstalledVersions::default(),
+        );
         assert_eq!(rows[0].target_compat.as_deref(), Some(">=1.0.0"));
         assert_eq!(rows[0].orca_compat.as_deref(), Some(">=0.1.0"));
     }
@@ -3776,7 +3880,13 @@ mod tests {
     #[test]
     fn not_loaded_catalog_row_has_no_compat_ranges() {
         let catalog = vec![entry("plex", "available")];
-        let rows = build_plugin_list_rows(&catalog, &[], &[], &LoadFailures::default());
+        let rows = build_plugin_list_rows(
+            &catalog,
+            &[],
+            &[],
+            &LoadFailures::default(),
+            &InstalledVersions::default(),
+        );
         assert!(rows[0].target_compat.is_none());
         assert!(rows[0].orca_compat.is_none());
         assert!(rows[0].tools.is_empty());
@@ -3829,8 +3939,23 @@ mod tests {
             secrets::grant(&conn, holder, "shared.token", "admin").unwrap();
             conn.execute_batch(&format!("CREATE TABLE plug__{holder}__items (id TEXT)"))
                 .unwrap();
+            db::plugin_installs::record_installed(
+                &conn,
+                db::plugin_installs::LOCAL_SYSTEM,
+                holder,
+                "0.1.0",
+                "release",
+            )
+            .unwrap();
         }
         let (revoked, dropped) = purge_plugin_data(&conn, "foo").unwrap();
+        let recorded: Vec<String> =
+            db::plugin_installs::list(&conn, db::plugin_installs::LOCAL_SYSTEM)
+                .unwrap()
+                .into_iter()
+                .map(|r| r.plugin_id)
+                .collect();
+        assert_eq!(recorded, vec!["foo_bar", "foox"]);
         assert_eq!(revoked, vec!["shared.token"]);
         assert_eq!(dropped, vec!["plug__foo__items"]);
         let holders: Vec<String> = secrets::list_grants(&conn)
@@ -4086,7 +4211,13 @@ mod tests {
     fn catalog_row_loaded_live_without_on_disk_is_loaded_not_sideloaded() {
         let catalog = vec![entry("jellyfin", "available")];
         let live = vec![loaded("jellyfin")];
-        let rows = build_plugin_list_rows(&catalog, &live, &[], &LoadFailures::default());
+        let rows = build_plugin_list_rows(
+            &catalog,
+            &live,
+            &[],
+            &LoadFailures::default(),
+            &InstalledVersions::default(),
+        );
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].name, "jellyfin");
         assert_eq!(rows[0].status, PluginLoadStatus::Loaded);
@@ -4381,6 +4512,73 @@ mod tests {
             msg.contains("wip"),
             "update should proceed to resolve the release of 'wip': {msg}"
         );
+    }
+
+    struct OlderPeerHook;
+
+    #[async_trait::async_trait]
+    impl system::fleet::PluginFleetUpdateHook for OlderPeerHook {
+        async fn plugin_update(
+            &self,
+            _req: system::fleet::PluginFleetRequest,
+            _ctx: &ToolCtx,
+        ) -> Result<system::fleet::PluginFleetOutput> {
+            let row = |name: &str, status| system::fleet::FleetPluginResult {
+                host: "elder".to_owned(),
+                name: name.to_owned(),
+                status,
+                ..Default::default()
+            };
+            Ok(system::fleet::PluginFleetOutput {
+                rows: vec![
+                    row("bazarr", system::fleet::UpdateRowStatus::UpToDate),
+                    row("plex", system::fleet::UpdateRowStatus::Pinned),
+                ],
+                errors: Vec::new(),
+            })
+        }
+    }
+
+    const ELDER: &str = "019f0000-0000-7000-8000-0000000000e1";
+
+    fn fleet_ctx(tmp: &tempfile::TempDir) -> ToolCtx {
+        let mut ctx = guard_ctx(tmp);
+        let hook: Arc<dyn system::fleet::PluginFleetUpdateHook + Send + Sync> =
+            Arc::new(OlderPeerHook);
+        ctx.register_service(hook);
+        ctx
+    }
+
+    fn fleet_args(name: Option<&str>, version: Option<&str>) -> PluginUpdateArgs {
+        PluginUpdateArgs {
+            name: name.map(str::to_owned),
+            id: Some(ELDER.parse().unwrap()),
+            version: version.map(str::to_owned),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_version_without_a_plugin_name_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = fleet_ctx(&tmp);
+        let err = plugin_update(fleet_args(None, Some("0.1.9")), &ctx)
+            .await
+            .unwrap_err();
+        let code = err
+            .downcast_ref::<contract::OrcaError>()
+            .and_then(|e| e.code.as_deref());
+        assert_eq!(code, Some("args.invalid"), "{err:#}");
+    }
+
+    #[tokio::test]
+    async fn fleet_rows_name_the_targeted_system_and_executed_follows_the_rows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = fleet_ctx(&tmp);
+        let out = plugin_update(fleet_args(None, None), &ctx).await.unwrap();
+        assert!(!out.executed, "nothing was updated");
+        assert_eq!(out.rows.len(), 2);
+        assert!(out.rows.iter().all(|r| r.id == ELDER), "{:?}", out.rows);
     }
 
     #[tokio::test]

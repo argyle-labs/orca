@@ -2,7 +2,7 @@ use anyhow::Result;
 use derive_tool::orca_tool;
 use system::system_id::SystemId;
 
-const PIN_NOUN: &str = "update_pin";
+const SYSTEM_PINS: PinStore = PinStore { noun: "update_pin" };
 pub(crate) const FLEET_SCOPE: &str = "fleet";
 
 #[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
@@ -67,27 +67,50 @@ pub struct UpdatePinListArgs {
     pub cursor: Option<String>,
 }
 
-pub(crate) fn scope_of(id: Option<SystemId>) -> String {
-    id.map_or_else(|| FLEET_SCOPE.to_owned(), |id| id.to_string())
+pub(crate) fn scope_of(id: Option<&SystemId>) -> String {
+    id.map_or_else(|| FLEET_SCOPE.to_owned(), ToString::to_string)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PinStore {
+    pub(crate) noun: &'static str,
+}
+
+impl PinStore {
+    pub(crate) fn held(self) -> Result<Vec<UpdatePin>> {
+        let newest = db::pool::Db::process()
+            .read(|c| db::config_store::newest_per_name::<PinValue>(c, self.noun))?;
+        let mut pins: Vec<UpdatePin> = newest
+            .into_iter()
+            .filter_map(|(scope, pin)| pin.version.map(|version| UpdatePin { scope, version }))
+            .collect();
+        pins.sort_by(|a, b| a.scope.cmp(&b.scope));
+        Ok(pins)
+    }
+
+    pub(crate) fn set(self, name: &str, version: &str, id: Option<&SystemId>) -> Result<()> {
+        let version = parse_version(version)?;
+        require_known_system(id)?;
+        self.record(name, Some(version))
+    }
+
+    pub(crate) fn clear(self, name: &str, id: Option<&SystemId>) -> Result<()> {
+        require_known_system(id)?;
+        self.record(name, None)
+    }
+
+    fn record(self, name: &str, version: Option<String>) -> Result<()> {
+        db::pool::Db::process()
+            .write(|c| db::config_store::set_stamped(c, self.noun, name, PinValue { version }))
+    }
 }
 
 #[derive(Debug)]
 pub struct Pins(Vec<UpdatePin>);
 
-pub(crate) fn held_pins(noun: &str) -> Result<Vec<UpdatePin>> {
-    let newest =
-        db::pool::Db::process().read(|c| db::config_store::newest_per_name::<PinValue>(c, noun))?;
-    let mut pins: Vec<UpdatePin> = newest
-        .into_iter()
-        .filter_map(|(scope, pin)| pin.version.map(|version| UpdatePin { scope, version }))
-        .collect();
-    pins.sort_by(|a, b| a.scope.cmp(&b.scope));
-    Ok(pins)
-}
-
 impl Pins {
     pub fn load() -> Result<Self> {
-        held_pins(PIN_NOUN).map(Self)
+        SYSTEM_PINS.held().map(Self)
     }
 
     #[must_use]
@@ -103,12 +126,7 @@ pub fn pin_for(system_id: &str) -> Result<Option<String>> {
     Ok(Pins::load()?.of(system_id).map(str::to_owned))
 }
 
-pub(crate) fn record_pin(noun: &str, scope: &str, version: Option<String>) -> Result<()> {
-    db::pool::Db::process()
-        .write(|c| db::config_store::set_stamped(c, noun, scope, PinValue { version }))
-}
-
-pub(crate) fn require_known_system(id: Option<&SystemId>) -> Result<()> {
+fn require_known_system(id: Option<&SystemId>) -> Result<()> {
     let Some(id) = id else {
         return Ok(());
     };
@@ -131,7 +149,7 @@ pub(crate) fn require_known_system(id: Option<&SystemId>) -> Result<()> {
     }
 }
 
-pub(crate) fn parse_version(raw: &str) -> Result<String> {
+fn parse_version(raw: &str) -> Result<String> {
     let trimmed = raw.trim();
     semver::Version::parse(trimmed.strip_prefix('v').unwrap_or(trimmed))
         .map(|v| format!("v{v}"))
@@ -171,9 +189,8 @@ pub(crate) fn update_pin_set(
     args: UpdatePinSetArgs,
     _ctx: &contract::ToolCtx,
 ) -> Result<UpdatePins> {
-    let version = parse_version(&args.version)?;
-    require_known_system(args.id.as_ref())?;
-    record_pin(PIN_NOUN, &scope_of(args.id), Some(version))?;
+    let UpdatePinSetArgs { version, id } = args;
+    SYSTEM_PINS.set(&scope_of(id.as_ref()), &version, id.as_ref())?;
     Ok(listed(Pins::load()?, UpdatePinListArgs::default()))
 }
 
@@ -187,8 +204,8 @@ pub(crate) fn update_pin_clear(
     args: UpdatePinClearArgs,
     _ctx: &contract::ToolCtx,
 ) -> Result<UpdatePins> {
-    require_known_system(args.id.as_ref())?;
-    record_pin(PIN_NOUN, &scope_of(args.id), None)?;
+    let UpdatePinClearArgs { id } = args;
+    SYSTEM_PINS.clear(&scope_of(id.as_ref()), id.as_ref())?;
     Ok(listed(Pins::load()?, UpdatePinListArgs::default()))
 }
 
@@ -265,7 +282,7 @@ mod tests {
                     owner,
                     db::config_store::RowKey {
                         host_owner: owner,
-                        noun: PIN_NOUN,
+                        noun: SYSTEM_PINS.noun,
                         name: FLEET_SCOPE,
                     },
                     &json,

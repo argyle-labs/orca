@@ -5005,6 +5005,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "url",
  "wiremock",
 ]
 
@@ -5095,6 +5096,7 @@ name = "orca-system-plugins"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "clap",
  "futures",
  "libc",

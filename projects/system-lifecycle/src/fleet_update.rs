@@ -505,6 +505,15 @@ async fn probe_or_apply(
         installed,
         ..Default::default()
     };
+    if row
+        .installed
+        .as_deref()
+        .is_some_and(system_plugins::install_record::is_unstamped)
+    {
+        row.status = UpdateRowStatus::Unknown;
+        row.reason = Some(PREDATES_INSTALL_RECORDS.to_owned());
+        return row;
+    }
     match dispatch_at::<system_plugins::plugin_manager::PluginUpdate>(
         t,
         args,
@@ -524,6 +533,8 @@ async fn probe_or_apply(
     }
     row
 }
+
+const PREDATES_INSTALL_RECORDS: &str = "remote predates install records; update it first";
 
 fn plugin_row_outcome(
     out: &PluginUpdateOutput,
@@ -1261,6 +1272,36 @@ mod tests {
         .await;
         assert!(plugins.errors.is_empty());
         db::reachability::remove(&peer_id);
+    }
+
+    #[tokio::test]
+    async fn a_remote_reporting_zero_is_unknown_and_never_reinstalled() {
+        let target = Target {
+            host: "elder".into(),
+            peer_ref: "id-elder".into(),
+            peer_id: "id-elder".into(),
+            is_local: false,
+        };
+        let ctx =
+            contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::sandboxed()));
+        let row = probe_or_apply(
+            &target,
+            "bazarr",
+            Some("0".into()),
+            RollMode {
+                execute: true,
+                prerelease: false,
+                name: None,
+                version: None,
+                pins: &crate::plugin_pin::HeldPlugins::default(),
+            },
+            &ctx,
+        )
+        .await;
+        assert_eq!(row.status, UpdateRowStatus::Unknown);
+        assert_eq!(row.reason.as_deref(), Some(PREDATES_INSTALL_RECORDS));
+        assert_eq!(row.applied, None);
+        assert_eq!(row.id, "id-elder");
     }
 
     fn fleet_of_three() -> Vec<Target> {
