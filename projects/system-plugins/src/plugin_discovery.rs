@@ -2,19 +2,22 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, bail};
 use futures::StreamExt;
-use system::plugin_source::{PluginOrigin, Scope};
+use system::forge;
+use system::plugin_source::{PluginOrigin, Scope, SourceToken};
 
 use crate::plugin_manager::CatalogEntry;
 use crate::release_targets::linux_asset_candidates;
 
-pub const PLUGIN_MANIFEST: &str = "plugin.json";
+pub const MANIFEST_PREFIX: &str = "plugin-";
+pub const MANIFEST_SUFFIX: &str = ".json";
 pub const UNSIGNED_CODE: &str = "plugin.discovery.unsigned";
-const GITHUB_API_VERSION: &str = "2022-11-28";
+pub const SHADOWED_CODE: &str = "plugin.discovery.shadowed";
 const PAGE_SIZE: usize = 50;
 const RELEASES_PER_REPO: usize = 10;
+const LATEST_RELEASE: usize = 1;
 const MAX_PAGES: usize = 20;
 const RELEASE_CONCURRENCY: usize = 8;
-const SIGNATURE_SUFFIX: &str = ".minisig";
+pub const SIGNATURE_SUFFIX: &str = ".minisig";
 
 #[derive::orca_struct(deserialize_only, no_schema, verbatim)]
 pub struct OrgRepo {
@@ -47,6 +50,8 @@ impl OrgRepo {
 
 #[derive::orca_struct(deserialize_only, no_schema, verbatim)]
 pub struct DiscoveredRelease {
+    #[serde(default)]
+    pub id: u64,
     pub tag_name: String,
     #[serde(default)]
     pub prerelease: bool,
@@ -75,13 +80,54 @@ pub struct DiscoveryFinding {
     pub remedy: contract::ManualSteps,
 }
 
+#[derive::orca_struct(eq, no_schema, verbatim)]
+pub struct ReleaseMark {
+    pub id: u64,
+    pub assets: String,
+}
+
+impl ReleaseMark {
+    fn of(release: &DiscoveredRelease) -> Self {
+        let mut names: Vec<&str> = release.assets.iter().map(|a| a.name.as_str()).collect();
+        names.sort_unstable();
+        Self {
+            id: release.id,
+            assets: utils::hash::sha256_hex(names.join("\n").as_bytes()),
+        }
+    }
+}
+
 #[derive::orca_struct(no_schema, verbatim)]
 pub struct KnownRepo {
     pub stamp: String,
     #[serde(default)]
+    pub key_id: Option<String>,
+    #[serde(default)]
+    pub latest: Option<ReleaseMark>,
+    #[serde(default)]
     pub entries: Vec<CatalogEntry>,
     #[serde(default)]
     pub finding: Option<DiscoveryFinding>,
+}
+
+impl KnownRepo {
+    fn may_be_a_plugin(&self) -> bool {
+        !self.entries.is_empty() || self.finding.is_some()
+    }
+}
+
+pub fn key_id(key: &str) -> Result<String> {
+    minisign_verify::PublicKey::from_base64(key).context("not a minisign public key")?;
+    let raw = utils::encoding::base64_decode(key)?;
+    let id: [u8; 8] = raw
+        .get(2..10)
+        .and_then(|b| b.try_into().ok())
+        .context("minisign public key is too short")?;
+    Ok(format!("{:016X}", u64::from_le_bytes(id)))
+}
+
+fn source_key_id(source: &PluginOrigin) -> Option<String> {
+    source.public_key.as_deref().and_then(|k| key_id(k).ok())
 }
 
 #[must_use]
@@ -183,6 +229,17 @@ fn release_status(
     }
 }
 
+#[must_use]
+pub fn manifest_asset(name: &str) -> String {
+    format!("{MANIFEST_PREFIX}{name}{MANIFEST_SUFFIX}")
+}
+
+fn manifest_name_of(asset: &str) -> Option<&str> {
+    asset
+        .strip_prefix(MANIFEST_PREFIX)?
+        .strip_suffix(MANIFEST_SUFFIX)
+}
+
 #[derive(Debug, Default)]
 pub struct RepoDiscovery {
     pub entries: Vec<CatalogEntry>,
@@ -191,25 +248,28 @@ pub struct RepoDiscovery {
 
 pub fn entries_for_repo(
     repo: &OrgRepo,
-    releases: &[(DiscoveredRelease, ManifestVerdict)],
+    releases: &[(DiscoveredRelease, Vec<ManifestVerdict>)],
     triple: &str,
     repo_url: &str,
 ) -> RepoDiscovery {
     let candidates = linux_asset_candidates(triple);
     let mut status: BTreeMap<String, &'static str> = BTreeMap::new();
     let mut unsigned = false;
-    for (release, verdict) in releases {
+    for (release, verdict) in releases
+        .iter()
+        .flat_map(|(release, verdicts)| verdicts.iter().map(move |v| (release, v)))
+    {
         let manifest = match verdict {
             ManifestVerdict::Absent => continue,
             ManifestVerdict::Untrusted => {
                 unsigned = true;
                 continue;
             }
-            ManifestVerdict::Valid(manifest) if is_allowed_plugin_id(&manifest.name) => manifest,
-            ManifestVerdict::Valid(manifest) => {
-                tracing::warn!(repo = %repo.full_name, plugin = %manifest.name, "plugin.json names a reserved or invalid plugin id; ignoring");
+            ManifestVerdict::Valid(manifest) if !is_allowed_plugin_id(&manifest.name) => {
+                tracing::warn!(repo = %repo.full_name, plugin = %manifest.name, "plugin manifest names a reserved or invalid plugin id; ignoring");
                 continue;
             }
+            ManifestVerdict::Valid(manifest) => manifest,
         };
         let found = release_status(manifest, release, &candidates);
         let slot = status.entry(manifest.name.clone()).or_insert(found);
@@ -234,7 +294,7 @@ pub fn entries_for_repo(
 
 fn unsigned_finding(repo: &OrgRepo, repo_url: &str) -> DiscoveryFinding {
     let detail = format!(
-        "{} publishes a `{PLUGIN_MANIFEST}` whose `{SIGNATURE_SUFFIX}` signature is missing or does not verify against its plugin source's key, so it is not in the plugin catalog",
+        "{} publishes a `{MANIFEST_PREFIX}<name>{MANIFEST_SUFFIX}` manifest whose `{SIGNATURE_SUFFIX}` signature is missing or does not verify against its plugin source's key, so it is not in the plugin catalog",
         repo.full_name
     );
     DiscoveryFinding {
@@ -244,7 +304,34 @@ fn unsigned_finding(repo: &OrgRepo, repo_url: &str) -> DiscoveryFinding {
         remedy: contract::ManualSteps::new(detail.clone()).step(
             "Sign the plugin manifest",
             format!(
-                "Publish `{PLUGIN_MANIFEST}{SIGNATURE_SUFFIX}`, signed by the plugin source's key, next to `{PLUGIN_MANIFEST}` on the release at {repo_url}; the catalog picks it up on its next refresh."
+                "Publish `{MANIFEST_PREFIX}<name>{MANIFEST_SUFFIX}{SIGNATURE_SUFFIX}`, signed by the plugin source's key, next to each `{MANIFEST_PREFIX}<name>{MANIFEST_SUFFIX}` on the release at {repo_url}; the catalog picks it up on its next refresh."
+            ),
+        ),
+        detail,
+    }
+}
+
+fn repo_path(repo_url: &str) -> String {
+    let path = url::Url::parse(repo_url)
+        .map(|u| u.path().trim_matches('/').to_owned())
+        .unwrap_or_default();
+    path.splitn(3, '/').take(2).collect::<Vec<_>>().join("/")
+}
+
+fn shadowed_finding(shadowed: &CatalogEntry, winner: &CatalogEntry) -> DiscoveryFinding {
+    let detail = format!(
+        "{} publishes plugin `{}`, but {} is earlier in the plugin source list and claims that name, so {} is not in the plugin catalog",
+        shadowed.repo_url, shadowed.name, winner.repo_url, shadowed.repo_url
+    );
+    DiscoveryFinding {
+        code: SHADOWED_CODE.to_owned(),
+        repo: repo_path(&shadowed.repo_url),
+        repo_url: shadowed.repo_url.clone(),
+        remedy: contract::ManualSteps::new(detail.clone()).step(
+            "Resolve the name clash",
+            format!(
+                "Rename the plugin published at {}, remove one of the two plugin sources, or reorder the sources so the intended repo comes first.",
+                shadowed.repo_url
             ),
         ),
         detail,
@@ -291,80 +378,93 @@ pub fn dedupe_entries(entries: Vec<CatalogEntry>) -> Vec<CatalogEntry> {
         .collect()
 }
 
-pub(crate) fn forge_request(url: String, token: &str) -> net::http::RequestBuilder {
-    let mut r = net::http::shared()
-        .get(url)
-        .header("Accept", "application/vnd.github+json")
-        .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
-        .header(
-            "User-Agent",
-            format!("orca/{}", utils::build_info::version()),
-        )
-        .timeout(std::time::Duration::from_secs(15));
-    if !token.is_empty() {
-        r = r.bearer(token);
-    }
-    r
-}
-
-pub(crate) fn releases_request(
-    api: &str,
-    full_name: &str,
-    token: &str,
-) -> net::http::RequestBuilder {
-    forge_request(
-        format!(
-            "{api}/repos/{full_name}/releases?limit={RELEASES_PER_REPO}&per_page={RELEASES_PER_REPO}"
-        ),
-        token,
-    )
-}
-
 pub(crate) async fn fetch_json<T: for<'de> utils::serde::Deserialize<'de>>(
-    req: net::http::RequestBuilder,
+    url: String,
+    token: &SourceToken,
 ) -> Result<T> {
-    let resp = req.send().await?;
+    let resp = forge::request(url.clone(), token.for_url(&url))
+        .send()
+        .await?;
     if !(200..300).contains(&resp.status) {
         bail!("HTTP {}", resp.status);
     }
     Ok(resp.json()?)
 }
 
-pub(crate) async fn fetch_asset_text(url: &str, token: &str) -> Result<String> {
-    let resp = forge_request(url.to_owned(), token).send().await?;
+pub(crate) async fn fetch_asset_text(url: &str, token: &SourceToken) -> Result<String> {
+    let resp = forge::request(url.to_owned(), token.for_url(url))
+        .send()
+        .await?;
     if !(200..300).contains(&resp.status) {
         bail!("download {url}: HTTP {}", resp.status);
     }
     Ok(resp.text())
 }
 
-async fn manifest_of(
-    release: &DiscoveredRelease,
+pub(crate) async fn recent_releases(
+    api: &str,
+    full_name: &str,
+    token: &SourceToken,
+) -> Result<Vec<DiscoveredRelease>> {
+    let url = forge::releases(&forge::repo_api(api, full_name), RELEASES_PER_REPO, 1);
+    fetch_json(url, token).await
+}
+
+async fn latest_mark(
+    api: &str,
+    full_name: &str,
+    token: &SourceToken,
+) -> Result<Option<ReleaseMark>> {
+    let url = forge::releases(&forge::repo_api(api, full_name), LATEST_RELEASE, 1);
+    let releases: Vec<DiscoveredRelease> = fetch_json(url, token).await?;
+    Ok(releases.first().map(ReleaseMark::of))
+}
+
+pub(crate) async fn manifest_named(
+    assets: &[DiscoveredAsset],
+    name: &str,
     key: Option<&str>,
-    token: &str,
+    token: &SourceToken,
 ) -> Result<ManifestVerdict> {
-    let asset = |name: &str| release.assets.iter().find(|a| a.name == name);
-    let Some(manifest) = asset(PLUGIN_MANIFEST) else {
+    let asset = |file: &str| assets.iter().find(|a| a.name == file);
+    let file = manifest_asset(name);
+    let Some(manifest) = asset(&file) else {
         return Ok(ManifestVerdict::Absent);
     };
     let manifest = fetch_asset_text(&manifest.browser_download_url, token).await?;
-    let minisig = match asset(&format!("{PLUGIN_MANIFEST}{SIGNATURE_SUFFIX}")) {
+    let minisig = match asset(&format!("{file}{SIGNATURE_SUFFIX}")) {
         Some(sig) => Some(fetch_asset_text(&sig.browser_download_url, token).await?),
         None => None,
     };
-    Ok(manifest_verdict(&manifest, minisig.as_deref(), key))
+    Ok(match manifest_verdict(&manifest, minisig.as_deref(), key) {
+        ManifestVerdict::Valid(m) if m.name != name => ManifestVerdict::Untrusted,
+        verdict => verdict,
+    })
+}
+
+async fn manifests_of(
+    assets: &[DiscoveredAsset],
+    key: Option<&str>,
+    token: &SourceToken,
+) -> Result<Vec<ManifestVerdict>> {
+    let mut verdicts = Vec::new();
+    for name in assets.iter().filter_map(|a| manifest_name_of(&a.name)) {
+        verdicts.push(manifest_named(assets, name, key, token).await?);
+    }
+    Ok(verdicts)
 }
 
 async fn checked_releases(
-    req: net::http::RequestBuilder,
+    api: &str,
+    full_name: &str,
     key: Option<&str>,
-    token: &str,
-) -> Result<Vec<(DiscoveredRelease, ManifestVerdict)>> {
-    let releases: Vec<DiscoveredRelease> = fetch_json(req).await?;
+    token: &SourceToken,
+) -> Result<Vec<(DiscoveredRelease, Vec<ManifestVerdict>)>> {
+    let releases = recent_releases(api, full_name, token).await?;
     let mut checked = Vec::with_capacity(releases.len());
     for release in releases {
-        let verdict = manifest_of(&release, key, token).await?;
-        checked.push((release, verdict));
+        let verdicts = manifests_of(&release.assets, key, token).await?;
+        checked.push((release, verdicts));
     }
     Ok(checked)
 }
@@ -377,42 +477,57 @@ struct RepoOutcome {
 }
 
 struct RepoLookup {
-    req: net::http::RequestBuilder,
+    api: String,
     repo: OrgRepo,
     triple: String,
     repo_url: String,
     previous: Vec<CatalogEntry>,
     unchanged: Option<KnownRepo>,
     key: Option<String>,
-    token: String,
+    key_id: Option<String>,
+    token: SourceToken,
+}
+
+async fn still_current(lookup: &RepoLookup, known: &KnownRepo) -> bool {
+    if !known.may_be_a_plugin() {
+        return true;
+    }
+    latest_mark(&lookup.api, &lookup.repo.full_name, &lookup.token)
+        .await
+        .is_ok_and(|mark| mark == known.latest)
 }
 
 async fn repo_entries(lookup: RepoLookup) -> RepoOutcome {
+    if let Some(known) = &lookup.unchanged
+        && still_current(&lookup, known).await
+    {
+        return RepoOutcome {
+            entries: known.entries.clone(),
+            finding: known.finding.clone(),
+            known: Some((lookup.repo_url.clone(), known.clone())),
+            ok: true,
+        };
+    }
     let RepoLookup {
-        req,
+        api,
         repo,
         triple,
         repo_url,
         previous,
-        unchanged,
         key,
+        key_id,
         token,
+        ..
     } = lookup;
-    if let Some(known) = unchanged {
-        return RepoOutcome {
-            entries: known.entries.clone(),
-            finding: known.finding.clone(),
-            known: Some((repo_url, known)),
-            ok: true,
-        };
-    }
-    match checked_releases(req, key.as_deref(), &token).await {
+    match checked_releases(&api, &repo.full_name, key.as_deref(), &token).await {
         Ok(releases) => {
             let found = entries_for_repo(&repo, &releases, &triple, &repo_url);
             let finding = found.unsigned.then(|| unsigned_finding(&repo, &repo_url));
             let known = repo.stamp().map(|stamp| {
                 let known = KnownRepo {
                     stamp,
+                    key_id,
+                    latest: releases.first().map(|(r, _)| ReleaseMark::of(r)),
                     entries: found.entries.clone(),
                     finding: finding.clone(),
                 };
@@ -448,8 +563,13 @@ pub struct Discovery {
 impl Discovery {
     fn absorb(&mut self, entries: Vec<CatalogEntry>) {
         for entry in entries {
-            if !self.entries.iter().any(|e| e.name == entry.name) {
-                self.entries.push(entry);
+            match self.entries.iter().find(|e| e.name == entry.name) {
+                None => self.entries.push(entry),
+                Some(winner) if repo_path(&winner.repo_url) != repo_path(&entry.repo_url) => {
+                    let finding = shadowed_finding(&entry, winner);
+                    self.findings.push(finding);
+                }
+                Some(_) => {}
             }
         }
     }
@@ -468,30 +588,34 @@ pub async fn discover_across(
     };
     let mut errors = Vec::new();
     for source in sources {
-        let token = system::release_source::github_token_for(&source.api_base(), github_token);
-        match discover_from(source, token, triple, previous, known).await {
+        let found = match source.token(github_token).await {
+            Ok(token) => discover_from(source, &token, triple, previous, known).await,
+            Err(e) => Err(e),
+        };
+        match found {
             Ok(found) => {
                 merged.complete &= found.complete;
-                merged.absorb(found.entries);
                 merged.findings.extend(found.findings);
+                merged.absorb(found.entries);
                 merged.repos.extend(found.repos);
             }
             Err(e) => {
                 tracing::warn!(host = %source.host, error = %format!("{e:#}"), "plugin discovery source failed; continuing with the others");
                 merged.complete = false;
+                let key_id = source_key_id(source);
+                let kept: BTreeMap<String, KnownRepo> = known
+                    .iter()
+                    .filter(|(url, repo)| source.covers(url) && repo.key_id == key_id)
+                    .map(|(url, repo)| (url.clone(), repo.clone()))
+                    .collect();
                 merged.absorb(
                     previous
                         .iter()
-                        .filter(|p| source.covers(&p.repo_url))
+                        .filter(|p| kept.contains_key(&p.repo_url))
                         .cloned()
                         .collect(),
                 );
-                merged.repos.extend(
-                    known
-                        .iter()
-                        .filter(|(url, _)| source.covers(url))
-                        .map(|(url, repo)| (url.clone(), repo.clone())),
-                );
+                merged.repos.extend(kept);
                 errors.push(format!("{}: {e:#}", source.host));
             }
         }
@@ -514,11 +638,14 @@ pub async fn discover_across(
     Ok(merged)
 }
 
-pub(crate) async fn list_repos(token: &str, api: &str, scope: Scope<'_>) -> Result<Vec<OrgRepo>> {
-    let get = |url: String| forge_request(url, token);
+pub(crate) async fn list_repos(
+    token: &SourceToken,
+    api: &str,
+    scope: Scope<'_>,
+) -> Result<Vec<OrgRepo>> {
     let org = match scope {
         Scope::Repo(repo) => {
-            let found: OrgRepo = fetch_json(get(format!("{api}/repos/{repo}")))
+            let found: OrgRepo = fetch_json(forge::repo_api(api, repo), token)
                 .await
                 .with_context(|| format!("look up {repo} on {api}"))?;
             return Ok(vec![found]);
@@ -528,11 +655,9 @@ pub(crate) async fn list_repos(token: &str, api: &str, scope: Scope<'_>) -> Resu
     let mut repos: Vec<OrgRepo> = Vec::new();
     let mut first_of_previous_page: Option<String> = None;
     for page in 1..=MAX_PAGES {
-        let batch: Vec<OrgRepo> = fetch_json(get(format!(
-            "{api}/orgs/{org}/repos?limit={PAGE_SIZE}&per_page={PAGE_SIZE}&page={page}"
-        )))
-        .await
-        .with_context(|| format!("list {org} repos from {api}"))?;
+        let batch: Vec<OrgRepo> = fetch_json(forge::org_repos(api, org, PAGE_SIZE, page), token)
+            .await
+            .with_context(|| format!("list {org} repos from {api}"))?;
         let first = batch.first().map(|r| r.full_name.clone());
         if first.is_some() && first == first_of_previous_page {
             break;
@@ -549,13 +674,14 @@ pub(crate) async fn list_repos(token: &str, api: &str, scope: Scope<'_>) -> Resu
 
 pub async fn discover_from(
     source: &PluginOrigin,
-    token: &str,
+    token: &SourceToken,
     triple: &str,
     previous: &[CatalogEntry],
     known: &BTreeMap<String, KnownRepo>,
 ) -> Result<Discovery> {
-    let scope = source.scope()?;
-    let api = source.api_base();
+    let scope = source.validate()?;
+    let api = source.api_base()?;
+    let key_id = source_key_id(source);
     let mut repos = list_repos(token, &api, scope).await?;
     repos.retain(|r| !r.archived);
     repos.sort_by(|a, b| a.name.cmp(&b.name));
@@ -564,7 +690,6 @@ pub async fn discover_from(
     let lookups: Vec<_> = repos
         .into_iter()
         .map(|repo| {
-            let req = releases_request(&api, &repo.full_name, token);
             let repo_url = source.repo_url(&repo.full_name);
             let previous = previous
                 .iter()
@@ -573,17 +698,18 @@ pub async fn discover_from(
                 .collect();
             let unchanged = known
                 .get(&repo_url)
-                .filter(|k| repo.stamp().as_deref() == Some(k.stamp.as_str()))
+                .filter(|k| repo.stamp().as_deref() == Some(k.stamp.as_str()) && k.key_id == key_id)
                 .cloned();
             repo_entries(RepoLookup {
-                req,
+                api: api.clone(),
                 repo,
                 triple: triple.to_owned(),
                 repo_url,
                 previous,
                 unchanged,
                 key: source.public_key.clone(),
-                token: token.to_owned(),
+                key_id: key_id.clone(),
+                token: token.clone(),
             })
         })
         .collect();
@@ -635,21 +761,20 @@ mod tests {
     }
 
     fn fixture(file: &str) -> String {
-        std::fs::read_to_string(format!(
-            "{}/tests/fixtures/plugin_manifest/{file}",
-            env!("CARGO_MANIFEST_DIR")
-        ))
-        .unwrap()
+        crate::test_fixtures::fixture(crate::test_fixtures::PLUGIN_MANIFEST, file)
     }
 
     fn manifest_key() -> String {
-        fixture("manifest.pub").lines().nth(1).unwrap().to_owned()
+        crate::test_fixtures::key(crate::test_fixtures::PLUGIN_MANIFEST, "manifest.pub")
     }
 
     fn valid(name: &str) -> ManifestVerdict {
         manifest_verdict(
-            &fixture(&format!("{name}.json")),
-            Some(&fixture(&format!("{name}.json.minisig"))),
+            &fixture(&manifest_asset(name)),
+            Some(&fixture(&format!(
+                "{}{SIGNATURE_SUFFIX}",
+                manifest_asset(name)
+            ))),
             Some(&manifest_key()),
         )
     }
@@ -663,6 +788,7 @@ mod tests {
 
     fn release(tag: &str, prerelease: bool, assets: &[String]) -> DiscoveredRelease {
         DiscoveredRelease {
+            id: 0,
             tag_name: tag.to_owned(),
             prerelease,
             assets: assets
@@ -687,15 +813,15 @@ mod tests {
         release(
             "v0.1.0",
             prerelease,
-            &signed(&[&format!("nut-v0.1.0-{triple}"), PLUGIN_MANIFEST]),
+            &signed(&[&format!("nut-v0.1.0-{triple}"), &manifest_asset("nut")]),
         )
     }
 
     #[test]
     fn a_manifest_verifies_only_with_its_signature_and_source_key() {
         assert!(matches!(valid("nut"), ManifestVerdict::Valid(m) if m.name == "nut" && m.abi == 1));
-        let nut = fixture("nut.json");
-        let sig = fixture("nut.json.minisig");
+        let nut = fixture("plugin-nut.json");
+        let sig = fixture("plugin-nut.json.minisig");
         assert!(matches!(
             manifest_verdict(&nut, None, Some(&manifest_key())),
             ManifestVerdict::Untrusted
@@ -705,7 +831,11 @@ mod tests {
             ManifestVerdict::Untrusted
         ));
         assert!(matches!(
-            manifest_verdict(&fixture("pi.json"), Some(&sig), Some(&manifest_key())),
+            manifest_verdict(
+                &fixture("plugin-pi.json"),
+                Some(&sig),
+                Some(&manifest_key())
+            ),
             ManifestVerdict::Untrusted
         ));
     }
@@ -719,7 +849,7 @@ mod tests {
         );
         let got = entries_for_repo(
             &repo("orca"),
-            &[(rel, ManifestVerdict::Absent)],
+            &[(rel, vec![ManifestVerdict::Absent])],
             TRIPLE,
             URL,
         );
@@ -731,7 +861,7 @@ mod tests {
     fn an_untrusted_manifest_is_flagged_not_listed() {
         let got = entries_for_repo(
             &repo("walrus"),
-            &[(nut_release(false, TRIPLE), ManifestVerdict::Untrusted)],
+            &[(nut_release(false, TRIPLE), vec![ManifestVerdict::Untrusted])],
             TRIPLE,
             URL,
         );
@@ -749,7 +879,7 @@ mod tests {
         for (prerelease, triple, status) in cases {
             let got = entries_for_repo(
                 &repo("nut-repo"),
-                &[(nut_release(prerelease, triple), valid("nut"))],
+                &[(nut_release(prerelease, triple), vec![valid("nut")])],
                 TRIPLE,
                 URL,
             );
@@ -763,7 +893,7 @@ mod tests {
         let docs = |r: &OrgRepo| {
             entries_for_repo(
                 r,
-                &[(nut_release(false, TRIPLE), valid("nut"))],
+                &[(nut_release(false, TRIPLE), vec![valid("nut")])],
                 TRIPLE,
                 URL,
             )
@@ -817,7 +947,8 @@ mod tests {
         ] {
             assert!(!is_allowed_plugin_id(bad), "{bad}");
         }
-        assert!(plugin_name_of("../x-v0.1.0-x86_64-unknown-linux-musl", "0.1.0").is_none());
+        assert_eq!(manifest_name_of(&manifest_asset("nut")), Some("nut"));
+        assert_eq!(manifest_name_of("plugin.json"), None);
         assert!(synthesized_entry("Bad/Name").is_none());
         assert!(synthesized_entry("ui").is_none());
     }
@@ -873,30 +1004,32 @@ mod tests {
         serde_json::json!({"name": name, "full_name": format!("{ORG}/{name}"), "updated": STAMP})
     }
 
-    async fn serving_manifest(server: &MockServer, full_name: &str, name: &str, signed: bool) {
+    async fn serving_manifests(server: &MockServer, full_name: &str, names: &[&str], signed: bool) {
         let base = format!("/dl/{full_name}");
-        let mut files = vec![(PLUGIN_MANIFEST.to_owned(), fixture(&format!("{name}.json")))];
-        if signed {
-            files.push((
-                format!("{PLUGIN_MANIFEST}{SIGNATURE_SUFFIX}"),
-                fixture(&format!("{name}.json.minisig")),
-            ));
-        }
-        let binary = format!("{name}-v0.1.0-x86_64-unknown-linux-musl");
-        let mut assets = vec![
-            serde_json::json!({"name": binary.clone()}),
-            serde_json::json!({"name": format!("{binary}{SIGNATURE_SUFFIX}")}),
-        ];
-        for (file, body) in files {
-            Mock::given(method("GET"))
-                .and(path(format!("{base}/{file}")))
-                .respond_with(ResponseTemplate::new(200).set_body_string(body))
-                .mount(server)
-                .await;
-            assets.push(serde_json::json!({
-                "name": file,
-                "browser_download_url": format!("{}{base}/{file}", server.uri()),
-            }));
+        let mut assets = Vec::new();
+        for name in names {
+            let file = manifest_asset(name);
+            let mut files = vec![(file.clone(), fixture(&manifest_asset(name)))];
+            if signed {
+                files.push((
+                    format!("{file}{SIGNATURE_SUFFIX}"),
+                    fixture(&format!("{}{SIGNATURE_SUFFIX}", manifest_asset(name))),
+                ));
+            }
+            let binary = format!("{name}-v0.1.0-x86_64-unknown-linux-musl");
+            assets.push(serde_json::json!({"name": binary.clone()}));
+            assets.push(serde_json::json!({"name": format!("{binary}{SIGNATURE_SUFFIX}")}));
+            for (file, body) in files {
+                Mock::given(method("GET"))
+                    .and(path(format!("{base}/{file}")))
+                    .respond_with(ResponseTemplate::new(200).set_body_string(body))
+                    .mount(server)
+                    .await;
+                assets.push(serde_json::json!({
+                    "name": file,
+                    "browser_download_url": format!("{}{base}/{file}", server.uri()),
+                }));
+            }
         }
         releasing(server, full_name, serde_json::Value::Array(assets)).await;
     }
@@ -913,11 +1046,11 @@ mod tests {
     }
 
     async fn plugin_release(server: &MockServer, full_name: &str, name: &str) {
-        serving_manifest(server, full_name, name, true).await;
+        serving_manifests(server, full_name, &[name], true).await;
     }
 
     async fn unsigned_manifest(server: &MockServer, full_name: &str, name: &str) {
-        serving_manifest(server, full_name, name, false).await;
+        serving_manifests(server, full_name, &[name], false).await;
     }
 
     fn rows(d: &Discovery) -> Vec<(&str, &str)> {
@@ -1020,6 +1153,78 @@ mod tests {
             second.entries[0].repo_url,
             format!("{}/{ORG}/nut", orgs.uri())
         );
+        assert_eq!(second.findings.len(), 1);
+        assert_eq!(second.findings[0].code, SHADOWED_CODE);
+        assert_eq!(second.findings[0].repo, "fork/nut");
+        assert!(!second.findings[0].remedy.steps.is_empty());
+    }
+
+    #[tokio::test]
+    async fn mirrors_of_the_same_repo_on_two_sources_are_not_shadowed() {
+        let gitea = org(serde_json::json!([listed("nut")])).await;
+        plugin_release(&gitea, "argyle-labs/nut", "nut").await;
+        let github = org(serde_json::json!([listed("nut")])).await;
+        plugin_release(&github, "argyle-labs/nut", "nut").await;
+        let got = discover_across(
+            &[org_source(&gitea), org_source(&github)],
+            "",
+            TRIPLE,
+            &[],
+            &BTreeMap::new(),
+        )
+        .await
+        .unwrap();
+        assert!(got.findings.is_empty());
+    }
+
+    #[tokio::test]
+    async fn one_repo_publishes_one_entry_per_signed_manifest() {
+        let server = MockServer::start().await;
+        single(&server, "someone/arr").await;
+        serving_manifests(&server, "someone/arr", &["nut", "pi"], true).await;
+        let source = PluginOrigin::repo(Forge::Gitea, &server.uri(), "someone/arr")
+            .signed_by(&manifest_key());
+        let got = discover_across(&[source], "", TRIPLE, &[], &BTreeMap::new())
+            .await
+            .unwrap();
+        let url = format!("{}/someone/arr", server.uri());
+        assert_eq!(
+            rows(&got),
+            vec![("nut", url.as_str()), ("pi", url.as_str())]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_manifest_named_for_another_plugin_is_untrusted() {
+        let server = MockServer::start().await;
+        let base = format!("{}/dl", server.uri());
+        for (file, body) in [
+            (manifest_asset("pi"), fixture("plugin-nut.json")),
+            (
+                format!("{}{SIGNATURE_SUFFIX}", manifest_asset("pi")),
+                fixture("plugin-nut.json.minisig"),
+            ),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(format!("/dl/{file}")))
+                .respond_with(ResponseTemplate::new(200).set_body_string(body))
+                .mount(&server)
+                .await;
+        }
+        let assets: Vec<DiscoveredAsset> = [
+            manifest_asset("pi"),
+            format!("{}{SIGNATURE_SUFFIX}", manifest_asset("pi")),
+        ]
+        .into_iter()
+        .map(|name| DiscoveredAsset {
+            browser_download_url: format!("{base}/{name}"),
+            name,
+        })
+        .collect();
+        let got = manifest_named(&assets, "pi", Some(&manifest_key()), &SourceToken::none())
+            .await
+            .unwrap();
+        assert!(matches!(got, ManifestVerdict::Untrusted));
     }
 
     #[tokio::test]
@@ -1067,9 +1272,15 @@ mod tests {
         plugin_release(&server, "argyle-labs/adguard", "adguard").await;
         let mut prev = entry_at("nut", format!("{}/{ORG}/nut", server.uri())).unwrap();
         prev.status = "available".to_owned();
-        let got = discover_from(&org_source(&server), "", TRIPLE, &[prev], &BTreeMap::new())
-            .await
-            .unwrap();
+        let got = discover_from(
+            &org_source(&server),
+            &SourceToken::none(),
+            TRIPLE,
+            &[prev],
+            &BTreeMap::new(),
+        )
+        .await
+        .unwrap();
         assert!(!got.complete);
         let names: Vec<_> = got
             .entries
@@ -1091,9 +1302,15 @@ mod tests {
             .expect(2)
             .mount(&server)
             .await;
-        let got = discover_from(&org_source(&server), "", TRIPLE, &[], &BTreeMap::new())
-            .await
-            .unwrap();
+        let got = discover_from(
+            &org_source(&server),
+            &SourceToken::none(),
+            TRIPLE,
+            &[],
+            &BTreeMap::new(),
+        )
+        .await
+        .unwrap();
         assert!(got.entries.is_empty());
     }
 
@@ -1113,8 +1330,10 @@ mod tests {
                 .mount(&server)
                 .await;
         }
-        let api = org_source(&server).api_base();
-        let repos = list_repos("", &api, Scope::Org(ORG)).await.unwrap();
+        let api = org_source(&server).api_base().unwrap();
+        let repos = list_repos(&SourceToken::none(), &api, Scope::Org(ORG))
+            .await
+            .unwrap();
         assert_eq!(repos.len(), MAX_PAGES * PAGE_SIZE);
         let requests = server.received_requests().await.unwrap().len();
         assert_eq!(requests, MAX_PAGES);
@@ -1148,10 +1367,77 @@ mod tests {
             .await
             .unwrap();
         let requests = server.received_requests().await.unwrap();
-        assert_eq!(release_calls(&requests), release_calls(&after_first));
-        assert_eq!(requests.len(), after_first.len() + 1);
+        assert_eq!(release_calls(&requests), release_calls(&after_first) + 2);
+        assert_eq!(requests.len(), after_first.len() + 3);
         assert_eq!(rows(&second), rows(&first));
         assert_eq!(second.findings.len(), 1);
         assert_eq!(second.repos.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_rekeyed_source_rechecks_its_cached_repos() {
+        let server = org(serde_json::json!([listed("nut")])).await;
+        plugin_release(&server, "argyle-labs/nut", "nut").await;
+        let first = discover_across(&[org_source(&server)], "", TRIPLE, &[], &BTreeMap::new())
+            .await
+            .unwrap();
+        assert_eq!(first.entries.len(), 1);
+        let rekeyed = PluginOrigin::org(Forge::Gitea, &server.uri(), ORG).signed_by(
+            &crate::test_fixtures::key(crate::test_fixtures::PLUGIN_SIG, "test.pub"),
+        );
+        let second = discover_across(&[rekeyed], "", TRIPLE, &first.entries, &first.repos)
+            .await
+            .unwrap();
+        assert!(second.entries.is_empty());
+        assert_eq!(second.findings[0].code, UNSIGNED_CODE);
+    }
+
+    #[tokio::test]
+    async fn a_release_that_gains_an_asset_is_rechecked() {
+        let server = org(serde_json::json!([listed("nut")])).await;
+        let manifest = manifest_asset("nut");
+        let base = format!("{}/dl", server.uri());
+        for (file, body) in [
+            (manifest.clone(), fixture("plugin-nut.json")),
+            (
+                format!("{manifest}{SIGNATURE_SUFFIX}"),
+                fixture("plugin-nut.json.minisig"),
+            ),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(format!("/dl/{file}")))
+                .respond_with(ResponseTemplate::new(200).set_body_string(body))
+                .mount(&server)
+                .await;
+        }
+        let manifest_assets = vec![
+            serde_json::json!({"name": manifest.clone(), "browser_download_url": format!("{base}/{manifest}")}),
+            serde_json::json!({"name": format!("{manifest}{SIGNATURE_SUFFIX}"), "browser_download_url": format!("{base}/{manifest}{SIGNATURE_SUFFIX}")}),
+        ];
+        let releases_mock = |assets: Vec<serde_json::Value>| {
+            Mock::given(method("GET"))
+                .and(path(format!("/api/v1/repos/{ORG}/nut/releases")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                    {"id": 7, "tag_name": "v0.1.0", "prerelease": false, "assets": assets}
+                ])))
+        };
+        let early = releases_mock(manifest_assets.clone())
+            .mount_as_scoped(&server)
+            .await;
+        let sources = [org_source(&server)];
+        let first = discover_across(&sources, "", TRIPLE, &[], &BTreeMap::new())
+            .await
+            .unwrap();
+        assert_eq!(first.entries[0].status, "unreleased");
+        drop(early);
+        let binary = format!("nut-v0.1.0-{TRIPLE}");
+        let mut gained = manifest_assets;
+        gained.push(serde_json::json!({"name": binary.clone()}));
+        gained.push(serde_json::json!({"name": format!("{binary}{SIGNATURE_SUFFIX}")}));
+        releases_mock(gained).mount(&server).await;
+        let second = discover_across(&sources, "", TRIPLE, &first.entries, &first.repos)
+            .await
+            .unwrap();
+        assert_eq!(second.entries[0].status, "available");
     }
 }

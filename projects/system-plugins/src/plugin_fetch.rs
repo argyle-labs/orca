@@ -1,10 +1,14 @@
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 
-use system::plugin_source::PluginOrigin;
+use system::forge;
+use system::plugin_source::{PluginOrigin, SourceToken};
 use system::release_source::ReleaseSource;
 use system::update;
 
-const GITHUB_API_VERSION: &str = "2022-11-28";
+use crate::plugin_discovery::{
+    ManifestVerdict, SIGNATURE_SUFFIX, manifest_asset, manifest_verdict,
+};
+use crate::plugin_sig::SignedPlugin;
 
 #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct PluginRelease {
@@ -33,6 +37,27 @@ pub struct FetchedPlugin {
     pub asset: String,
     pub sha256: String,
     pub minisig: Option<String>,
+    pub manifest: Option<SignedManifest>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SignedManifest {
+    pub json: String,
+    pub minisig: Option<String>,
+}
+
+pub fn ensure_signed_as(signed: &SignedPlugin, name: &str, version: &str) -> Result<()> {
+    ensure!(
+        signed.name == name,
+        "plugin '{name}' is signed as plugin '{}'",
+        signed.name
+    );
+    ensure!(
+        signed.version.trim_start_matches('v') == version.trim_start_matches('v'),
+        "plugin '{name}' is signed as version {}, but its release is {version}",
+        signed.version
+    );
+    Ok(())
 }
 
 pub const SIGNATURE_POLICY_KEY: &str = "plugin_signature_policy";
@@ -53,7 +78,7 @@ impl SourceSigner<'_> {
             .collect()
     }
 
-    pub fn verify(&self, bytes: &[u8], minisig: &str, name: &str) -> Result<()> {
+    fn own_keys(&self, name: &str) -> Result<Vec<&str>> {
         let own = self.keys(true);
         if own.is_empty() {
             bail!(
@@ -61,8 +86,48 @@ impl SourceSigner<'_> {
                 self.repo_url
             );
         }
-        let Err(e) = crate::plugin_sig::verify(bytes, minisig, name, &own) else {
-            return Ok(());
+        Ok(own)
+    }
+
+    pub fn verify_manifest(
+        &self,
+        manifest: Option<&SignedManifest>,
+        name: &str,
+        version: &str,
+    ) -> Result<()> {
+        let file = manifest_asset(name);
+        let manifest =
+            manifest.with_context(|| format!("plugin '{name}' release publishes no {file}"))?;
+        let signed = self
+            .own_keys(name)?
+            .into_iter()
+            .find_map(
+                |key| match manifest_verdict(&manifest.json, manifest.minisig.as_deref(), Some(key)) {
+                    ManifestVerdict::Valid(m) => Some(m),
+                    ManifestVerdict::Absent | ManifestVerdict::Untrusted => None,
+                },
+            )
+            .with_context(|| {
+                format!("{file}{SIGNATURE_SUFFIX} does not verify against the key of the plugin source covering {}", self.repo_url)
+            })?;
+        ensure!(
+            signed.name == name,
+            "{file} names plugin '{}', not '{name}'",
+            signed.name
+        );
+        ensure!(
+            signed.version.trim_start_matches('v') == version.trim_start_matches('v'),
+            "{file} declares version {}, but the binary is {version}",
+            signed.version
+        );
+        Ok(())
+    }
+
+    pub fn verify(&self, bytes: &[u8], minisig: &str, name: &str) -> Result<SignedPlugin> {
+        let own = self.own_keys(name)?;
+        let e = match crate::plugin_sig::verify(bytes, minisig, name, &own) {
+            Ok(signed) => return Ok(signed),
+            Err(e) => e,
         };
         let others: Vec<&str> = self
             .keys(false)
@@ -122,7 +187,7 @@ pub fn check_signature(
     bytes: &[u8],
     minisig: Option<&str>,
     allow_unsigned: bool,
-) -> Result<()> {
+) -> Result<Option<SignedPlugin>> {
     let sources = system::plugin_source::configured_or_defaults();
     let signer = SourceSigner {
         repo_url,
@@ -145,9 +210,9 @@ fn check_signature_under(
     bytes: &[u8],
     minisig: Option<&str>,
     allow_unsigned: bool,
-) -> Result<()> {
+) -> Result<Option<SignedPlugin>> {
     match minisig {
-        Some(sig) => signer.verify(bytes, sig, name)?,
+        Some(sig) => return signer.verify(bytes, sig, name).map(Some),
         None if allow_unsigned => {
             tracing::warn!(plugin = %name, "installing an unsigned plugin release (allow-unsigned)");
         }
@@ -162,15 +227,78 @@ fn check_signature_under(
              (signature policy: enforce; pass --unsigned allow only for a development build)"
         ),
     }
-    Ok(())
+    Ok(None)
 }
 
-fn repo_sources(repo_url: &str) -> Result<Vec<ReleaseSource>> {
-    let sources: Vec<ReleaseSource> = system::plugin_source::configured_or_defaults()
-        .iter()
-        .filter_map(|origin| origin.release_source(repo_url))
-        .collect();
-    if sources.is_empty() {
+fn verify_fetched(
+    policy: SignaturePolicy,
+    signer: &SourceSigner<'_>,
+    name: &str,
+    fetched: &FetchedPlugin,
+    allow_unsigned: bool,
+) -> Result<()> {
+    let signed = check_signature_under(
+        policy,
+        signer,
+        name,
+        &fetched.bytes,
+        fetched.minisig.as_deref(),
+        allow_unsigned,
+    )?;
+    let Some(signed) = signed else {
+        return Ok(());
+    };
+    ensure_signed_as(&signed, name, &fetched.version)?;
+    signer.verify_manifest(fetched.manifest.as_ref(), name, &fetched.version)
+}
+
+struct RepoSources {
+    releases: Vec<ReleaseSource>,
+    tokens: Vec<SourceToken>,
+}
+
+impl RepoSources {
+    fn token(&self, from: &ReleaseSource) -> SourceToken {
+        self.releases
+            .iter()
+            .position(|r| r == from)
+            .and_then(|i| self.tokens.get(i))
+            .cloned()
+            .unwrap_or_else(SourceToken::none)
+    }
+}
+
+fn covering_in_order(origins: &[PluginOrigin], repo_url: &str) -> Vec<(PluginOrigin, String)> {
+    let Some(covered) = origins.iter().find_map(|o| o.covered_repo(repo_url)) else {
+        return Vec::new();
+    };
+    let (own, mirrors): (Vec<&PluginOrigin>, Vec<&PluginOrigin>) =
+        origins.iter().partition(|o| o.covers(repo_url));
+    own.into_iter()
+        .chain(mirrors)
+        .map(|o| (o.clone(), o.repo_url(&covered)))
+        .filter(|(o, url)| o.covers(url))
+        .collect()
+}
+
+async fn repo_sources(repo_url: &str, env: &contract::config::OrcaEnv) -> Result<RepoSources> {
+    let origins = system::plugin_source::configured_or_defaults();
+    let shared = update::resolve_github_token(env);
+    let mut sources = RepoSources {
+        releases: Vec::new(),
+        tokens: Vec::new(),
+    };
+    for (origin, url) in covering_in_order(&origins, repo_url) {
+        let Some(release) = origin.release_source(&url) else {
+            continue;
+        };
+        if sources.releases.contains(&release) {
+            continue;
+        }
+        sources.tokens.push(origin.token(shared.as_str()).await?);
+        sources.releases.push(release);
+    }
+    if sources.releases.is_empty() {
         bail!("repoUrl is not covered by any plugin source: {repo_url}");
     }
     Ok(sources)
@@ -257,20 +385,19 @@ pub async fn resolve_version(source: PluginSource<'_>) -> Result<String> {
 
 struct ResolvedRelease {
     from: ReleaseSource,
-    token: utils::secret::Secret<String>,
+    token: SourceToken,
     release: PluginRelease,
 }
 
 async fn resolve_release(source: PluginSource<'_>) -> Result<ResolvedRelease> {
-    let sources = repo_sources(source.repo_url)?;
-    let github_token = update::resolve_github_token(source.env);
-    let github_token = github_token.as_str();
-    system::release_source::SourceAttempt::live(&sources)
+    let sources = repo_sources(source.repo_url, source.env).await?;
+    let sources = &sources;
+    system::release_source::SourceAttempt::live(&sources.releases)
         .first_success(|from| async move {
-            let token = from.token(github_token);
-            let release = resolve_release_from(source, from.api(), token).await?;
+            let token = sources.token(&from);
+            let release = resolve_release_from(source, from.api(), &token).await?;
             Ok(ResolvedRelease {
-                token: utils::secret::Secret::new(token.to_owned()),
+                token,
                 from,
                 release,
             })
@@ -281,7 +408,7 @@ async fn resolve_release(source: PluginSource<'_>) -> Result<ResolvedRelease> {
 async fn resolve_release_from(
     source: PluginSource<'_>,
     api: &str,
-    token: &str,
+    token: &SourceToken,
 ) -> Result<PluginRelease> {
     let PluginSource {
         name,
@@ -289,22 +416,13 @@ async fn resolve_release_from(
         prereleases,
         ..
     } = source;
-    let client = net::http::shared();
-    let ua = format!("orca/{}", utils::build_info::version());
     let get = |url: String| {
-        let mut r = client
-            .get(url)
-            .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
-            .header("User-Agent", &ua);
-        if !token.is_empty() {
-            r = r.bearer(token);
-        }
-        r
+        let bearer = token.for_url(&url).to_owned();
+        forge::request(url, &bearer)
     };
     if let Some(v) = version {
         let v_tag = version_to_tag(v);
-        Ok(get(format!("{api}/releases/tags/{v_tag}"))
+        Ok(get(forge::release_tag(api, &v_tag))
             .send()
             .await
             .with_context(|| format!("fetch release {v_tag} from {api}"))?
@@ -314,14 +432,12 @@ async fn resolve_release_from(
         let mut list: Vec<PluginRelease> = Vec::new();
         let mut complete = false;
         for page in 1..=MAX_RELEASE_PAGES {
-            let batch: Vec<PluginRelease> = get(format!(
-                "{api}/releases?per_page={RELEASES_PER_PAGE}&page={page}"
-            ))
-            .send()
-            .await
-            .with_context(|| format!("list releases from {api}"))?
-            .json()
-            .context("parse releases json")?;
+            let batch: Vec<PluginRelease> = get(forge::releases(api, RELEASES_PER_PAGE, page))
+                .send()
+                .await
+                .with_context(|| format!("list releases from {api}"))?
+                .json()
+                .context("parse releases json")?;
             complete = batch.len() < RELEASES_PER_PAGE;
             list.extend(batch);
             if complete
@@ -378,40 +494,61 @@ pub async fn fetch(source: PluginSource<'_>, unsigned: Unsigned) -> Result<Fetch
         );
     }
     let fetched = fetch_for_target(source, triple).await?;
-    check_signature(
+    let sources = system::plugin_source::configured_or_defaults();
+    let signer = SourceSigner {
+        repo_url: source.repo_url,
+        sources: &sources,
+    };
+    verify_fetched(
+        SignaturePolicy::current(),
+        &signer,
         source.name,
-        source.repo_url,
-        &fetched.bytes,
-        fetched.minisig.as_deref(),
+        &fetched,
         unsigned == Unsigned::Allow,
     )?;
     Ok(fetched)
 }
 
 pub async fn fetch_for_target(source: PluginSource<'_>, triple: &str) -> Result<FetchedPlugin> {
-    let name = source.name;
     if triple == "unknown-target" {
         bail!("empty/unknown target triple; cannot resolve a matching plugin asset");
     }
-    let ResolvedRelease {
-        from,
-        token,
-        release,
-    } = resolve_release(source).await?;
-    let served = Served {
-        api: from.api(),
-        token: token.expose_secret(),
-    };
-    let resolved = release.tag_name.trim_start_matches('v').to_owned();
-
     let candidates = crate::release_targets::linux_asset_candidates(triple);
     if candidates.is_empty() {
         bail!("no release-asset candidate for daemon target '{triple}'");
     }
+    let sources = repo_sources(source.repo_url, source.env).await?;
+    let (sources, candidates) = (&sources, &candidates);
+    system::release_source::SourceAttempt::live(&sources.releases)
+        .first_success(|from| async move {
+            let token = sources.token(&from);
+            let release = resolve_release_from(source, from.api(), &token).await?;
+            let resolved = ResolvedRelease {
+                from,
+                token,
+                release,
+            };
+            download_release(source.name, &resolved, candidates, triple).await
+        })
+        .await
+}
+
+async fn download_release(
+    name: &str,
+    resolved: &ResolvedRelease,
+    candidates: &[String],
+    triple: &str,
+) -> Result<FetchedPlugin> {
+    let release = &resolved.release;
+    let served = Served {
+        api: resolved.from.api(),
+        token: &resolved.token,
+    };
+    let version = release.tag_name.trim_start_matches('v').to_owned();
     let (want, asset) = candidates
         .iter()
         .find_map(|cand| {
-            let n = asset_name(name, &resolved, cand);
+            let n = asset_name(name, &version, cand);
             release.assets.iter().find(|a| a.name == n).map(|a| (n, a))
         })
         .with_context(|| {
@@ -421,25 +558,32 @@ pub async fn fetch_for_target(source: PluginSource<'_>, triple: &str) -> Result<
                 release.tag_name,
                 candidates
                     .iter()
-                    .map(|c| asset_name(name, &resolved, c))
+                    .map(|c| asset_name(name, &version, c))
                     .collect::<Vec<_>>(),
             )
         })?;
-
-    let (bytes, sha256, minisig) = download_verified(name, &release, &want, asset, served).await?;
+    let downloaded = download_verified(name, release, &want, asset, served).await?;
     Ok(FetchedPlugin {
-        bytes,
-        version: resolved,
+        bytes: downloaded.bytes,
+        version,
         asset: want,
-        sha256,
-        minisig,
+        sha256: downloaded.sha256,
+        minisig: downloaded.minisig,
+        manifest: downloaded.manifest,
     })
 }
 
 #[derive(Clone, Copy)]
 struct Served<'a> {
     api: &'a str,
-    token: &'a str,
+    token: &'a SourceToken,
+}
+
+struct Downloaded {
+    bytes: Vec<u8>,
+    sha256: String,
+    minisig: Option<String>,
+    manifest: Option<SignedManifest>,
 }
 
 async fn download_verified(
@@ -448,29 +592,36 @@ async fn download_verified(
     want: &str,
     asset: &PluginAsset,
     served: Served<'_>,
-) -> Result<(Vec<u8>, String, Option<String>)> {
+) -> Result<Downloaded> {
     let client = net::http::shared();
     let fetch_one = |a: &PluginAsset| {
         let (url, browser) = (a.url.clone(), a.browser_download_url.clone());
-        let tok = system::release_source::github_token_for(&url, served.token).to_owned();
+        let tok = served.token.for_url(&url).to_owned();
         async move {
             if !tok.is_empty() {
                 update::download_asset(client, &url, &tok).await
             } else if !browser.is_empty() {
                 download_public(client, &update::localize_for(served.api, &browser)).await
             } else {
-                bail!("no download URL for asset and no github token to use the API URL")
+                bail!("no download URL for asset and no token for its host to use the API URL")
             }
+        }
+    };
+    let find = |file: &str| release.assets.iter().find(|a| a.name == file);
+    let fetch_text = |file: String| async move {
+        match find(&file) {
+            Some(a) => Some(
+                String::from_utf8(fetch_one(a).await?)
+                    .with_context(|| format!("asset {file} is not text")),
+            )
+            .transpose(),
+            None => Ok(None),
         }
     };
 
     let bytes = fetch_one(asset).await?;
 
-    let sha256 = if let Some(cs) = release
-        .assets
-        .iter()
-        .find(|a| a.name == format!("{want}.sha256"))
-    {
+    let sha256 = if let Some(cs) = find(&format!("{want}.sha256")) {
         let cs_bytes = fetch_one(cs).await?;
         let expected = checksum_token(&cs_bytes);
         if expected.is_empty() {
@@ -487,18 +638,21 @@ async fn download_verified(
         utils::hash::sha256_hex(&bytes)
     };
 
-    let minisig = match release
-        .assets
-        .iter()
-        .find(|a| a.name == format!("{want}.minisig"))
-    {
-        Some(a) => Some(
-            String::from_utf8(fetch_one(a).await?)
-                .with_context(|| format!("signature asset {want}.minisig is not text"))?,
-        ),
+    let minisig = fetch_text(format!("{want}{SIGNATURE_SUFFIX}")).await?;
+    let manifest_file = manifest_asset(name);
+    let manifest = match fetch_text(manifest_file.clone()).await? {
+        Some(json) => Some(SignedManifest {
+            json,
+            minisig: fetch_text(format!("{manifest_file}{SIGNATURE_SUFFIX}")).await?,
+        }),
         None => None,
     };
-    Ok((bytes, sha256, minisig))
+    Ok(Downloaded {
+        bytes,
+        sha256,
+        minisig,
+        manifest,
+    })
 }
 
 #[derive(Debug)]
@@ -523,15 +677,16 @@ pub async fn fetch_file(
     ref_: Option<&str>,
     env: &contract::config::OrcaEnv,
 ) -> Result<FetchedFile> {
-    let sources = repo_sources(repo_url)?;
-    let github_token = update::resolve_github_token(env);
-    let github_token = github_token.as_str();
-    system::release_source::SourceAttempt::live(&sources)
+    let sources = repo_sources(repo_url, env).await?;
+    let sources = &sources;
+    system::release_source::SourceAttempt::live(&sources.releases)
         .first_success(|from| async move {
+            let token = sources.token(&from);
+            let url = forge::contents(from.api(), "");
             fetch_file_from(
                 net::http::shared(),
                 from.api(),
-                from.token(github_token),
+                token.for_url(&url),
                 path,
                 ref_,
             )
@@ -557,19 +712,9 @@ async fn fetch_file_from(
         .map(utils::url::encode)
         .collect::<Vec<_>>()
         .join("/");
-    let mut req = client
-        .get(format!("{api}/contents/{encoded_path}"))
-        .header("Accept", "application/vnd.github+json")
-        .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
-        .header(
-            "User-Agent",
-            format!("orca/{}", utils::build_info::version()),
-        );
+    let mut req = forge::request_with(client, forge::contents(api, &encoded_path), token);
     if let Some(r) = ref_ {
         req = req.query("ref", r);
-    }
-    if !token.is_empty() {
-        req = req.bearer(token);
     }
     let resp = match req.send().await {
         Ok(r) => r,
@@ -935,15 +1080,7 @@ mod tests {
     const DEMO_SIG: &str = include_str!("../tests/fixtures/plugin_sig/demo.minisig");
 
     fn fixture_key(file: &str) -> String {
-        std::fs::read_to_string(format!(
-            "{}/tests/fixtures/plugin_sig/{file}",
-            env!("CARGO_MANIFEST_DIR")
-        ))
-        .unwrap()
-        .lines()
-        .nth(1)
-        .unwrap()
-        .to_owned()
+        crate::test_fixtures::key(crate::test_fixtures::PLUGIN_SIG, file)
     }
 
     fn keyed(host: &str, org: &str, keyfile: &str) -> PluginOrigin {
@@ -1482,5 +1619,111 @@ mod tests {
         .unwrap_err();
         assert!(format!("{err:#}").contains("404"), "{err:#}");
         assert!(!system::release_source::failures().is_cooling(&from, std::time::Instant::now()));
+    }
+
+    fn demo_fetched(version: &str) -> FetchedPlugin {
+        FetchedPlugin {
+            bytes: DEMO.to_vec(),
+            version: version.to_owned(),
+            asset: "demo".to_owned(),
+            sha256: utils::hash::sha256_hex(DEMO),
+            minisig: Some(DEMO_SIG.to_owned()),
+            manifest: None,
+        }
+    }
+
+    #[test]
+    fn a_binary_signed_for_another_version_than_its_tag_is_refused() {
+        let sources = [keyed("own.test", "acme", "test.pub")];
+        let err = verify_fetched(
+            SignaturePolicy::Enforce,
+            &demo_signer(&sources),
+            "demo",
+            &demo_fetched("9.9.9"),
+            false,
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("signed as version"), "{err:#}");
+        let err = verify_fetched(
+            SignaturePolicy::Enforce,
+            &demo_signer(&sources),
+            "demo",
+            &demo_fetched("1.2.3"),
+            false,
+        )
+        .unwrap_err();
+        assert!(
+            format!("{err:#}").contains(&manifest_asset("demo")),
+            "{err:#}"
+        );
+    }
+
+    #[test]
+    fn the_signed_manifest_must_match_the_binary() {
+        let dir = crate::test_fixtures::PLUGIN_MANIFEST;
+        let sources = [
+            PluginOrigin::org(system::plugin_source::Forge::Gitea, "own.test", "acme")
+                .signed_by(&crate::test_fixtures::key(dir, "manifest.pub")),
+        ];
+        let signer = SourceSigner {
+            repo_url: "https://own.test/acme/nut",
+            sources: &sources,
+        };
+        let manifest = SignedManifest {
+            json: crate::test_fixtures::fixture(dir, "plugin-nut.json"),
+            minisig: Some(crate::test_fixtures::fixture(
+                dir,
+                "plugin-nut.json.minisig",
+            )),
+        };
+        signer
+            .verify_manifest(Some(&manifest), "nut", "0.1.0")
+            .unwrap();
+        let err = signer
+            .verify_manifest(Some(&manifest), "nut", "0.2.0")
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("declares version"), "{err:#}");
+        let err = signer
+            .verify_manifest(Some(&manifest), "pi", "0.1.0")
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("names plugin"), "{err:#}");
+        let unsigned = SignedManifest {
+            minisig: None,
+            ..manifest
+        };
+        assert!(
+            signer
+                .verify_manifest(Some(&unsigned), "nut", "0.1.0")
+                .is_err()
+        );
+        assert!(signer.verify_manifest(None, "nut", "0.1.0").is_err());
+    }
+
+    #[tokio::test]
+    async fn a_failing_source_falls_through_to_the_next_covering_source() {
+        use wiremock::matchers::method;
+        let down = wiremock::MockServer::start().await;
+        wiremock::Mock::given(method("GET"))
+            .respond_with(wiremock::ResponseTemplate::new(503))
+            .mount(&down)
+            .await;
+        let first = PluginOrigin::repo(
+            system::plugin_source::Forge::Gitea,
+            &down.uri(),
+            "someone/tool",
+        )
+        .signed_by("RWkey");
+        let (_server, second) = tool_origin("v0.3.0").await;
+        let repo_url = first.repo_url("someone/tool");
+        let env = contract::config::OrcaEnv::default();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let fetched = db::with_db_path(tmp.path().join("orca.db"), async {
+            system::plugin_source::set(vec![first, second]).expect("set plugin sources");
+            fetch_for_target(tool_source(&repo_url, None, &env), TOOL_TRIPLE).await
+        })
+        .await
+        .expect("the second covering source serves the release");
+        assert_eq!(fetched.version, "0.3.0");
+        assert_eq!(fetched.bytes, b"tool-bytes");
     }
 }

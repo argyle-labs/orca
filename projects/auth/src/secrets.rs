@@ -237,16 +237,8 @@ pub struct SecretGrantListReport {
 }
 
 pub async fn get_secret(name: &str) -> anyhow::Result<(String, utils::secret::Secret<String>)> {
-    let row = db::pool::Db::process()
-        .read(|c| secrets::get(c, name))?
-        .ok_or_else(|| anyhow!("no secret named '{name}'"))?;
-    let value = match row.backend.as_str() {
-        "inline" => db::pool::Db::process()
-            .read(|c| secrets::read_inline_value(c, &row.name))?
-            .ok_or_else(|| anyhow!("inline secret '{}' has no stored value", row.name))?,
-        _ => contract::secrets_backend::resolve(&row.backend, &row.ref_path).await?,
-    };
-    Ok((row.backend, utils::secret::Secret::new(value)))
+    let (backend, value) = secrets::resolve(name).await?;
+    Ok((backend, utils::secret::Secret::new(value)))
 }
 
 pub async fn backend_capabilities(

@@ -2,7 +2,7 @@
 
 Status: **planned** · Owner: TBD · Prompted by nut's first release (2026-08)
 
-Discovery from ordered plugin sources, signed `plugin.json` detection,
+Discovery from ordered plugin sources, signed `plugin-<name>.json` manifest detection,
 per-source signing keys and trust-on-install have landed; see
 [`../plugin-discovery.md`](../plugin-discovery.md). What remains is the
 third-party trust flow.

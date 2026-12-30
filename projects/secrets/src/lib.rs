@@ -188,6 +188,19 @@ pub fn read_inline_value(conn: &Connection, name: &str) -> Result<Option<String>
     settings::secret_get(conn, name)
 }
 
+pub async fn resolve(name: &str) -> Result<(String, String)> {
+    let row = db::pool::Db::process()
+        .read(|c| get(c, name))?
+        .ok_or_else(|| anyhow::anyhow!("no secret named '{name}'"))?;
+    let value = match row.backend.as_str() {
+        BACKEND_INLINE => db::pool::Db::process()
+            .read(|c| read_inline_value(c, &row.name))?
+            .ok_or_else(|| anyhow::anyhow!("inline secret '{}' has no stored value", row.name))?,
+        _ => contract::secrets_backend::resolve(&row.backend, &row.ref_path).await?,
+    };
+    Ok((row.backend, value))
+}
+
 pub fn write_inline_value(conn: &Connection, name: &str, value: &str) -> Result<()> {
     ensure_write_allowed(conn, name)?;
     settings::secret_set(conn, name, value)

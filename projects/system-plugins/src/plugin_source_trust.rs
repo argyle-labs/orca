@@ -3,11 +3,9 @@ use std::collections::BTreeMap;
 use anyhow::{Context, Result, bail};
 use contract::plan::{ExecutionPlan, PlannedChange};
 use plugin_toolkit::prelude::{ToolCtx, orca_tool};
-use system::plugin_source::{Forge, PluginOrigin};
+use system::plugin_source::{Forge, PluginOrigin, SourceToken};
 
-use crate::plugin_discovery::{
-    DiscoveredRelease, fetch_asset_text, fetch_json, list_repos, releases_request,
-};
+use crate::plugin_discovery::{fetch_asset_text, key_id, list_repos, recent_releases};
 
 pub const KEY_ASSET: &str = "minisign.pub";
 
@@ -30,19 +28,12 @@ pub fn parse_public_key(file: &str) -> Result<(String, String)> {
         .map(str::trim)
         .find(|l| !l.is_empty() && !l.starts_with("untrusted comment:"))
         .context("minisign.pub holds no key line")?;
-    minisign_verify::PublicKey::from_base64(key)
-        .context("minisign.pub is not a minisign public key")?;
-    let raw = utils::encoding::base64_decode(key)?;
-    let id: [u8; 8] = raw
-        .get(2..10)
-        .and_then(|b| b.try_into().ok())
-        .context("minisign public key is too short")?;
-    Ok((format!("{:016X}", u64::from_le_bytes(id)), key.to_owned()))
+    let id = key_id(key).context("minisign.pub is not a minisign public key")?;
+    Ok((id, key.to_owned()))
 }
 
-async fn published_key(api: &str, full_name: &str, token: &str) -> Result<Option<String>> {
-    let releases: Vec<DiscoveredRelease> =
-        fetch_json(releases_request(api, full_name, token)).await?;
+async fn published_key(api: &str, full_name: &str, token: &SourceToken) -> Result<Option<String>> {
+    let releases = recent_releases(api, full_name, token).await?;
     let Some(asset) = releases
         .iter()
         .flat_map(|r| &r.assets)
@@ -57,9 +48,9 @@ async fn published_key(api: &str, full_name: &str, token: &str) -> Result<Option
 }
 
 pub async fn plan_source_key(source: &PluginOrigin, github_token: &str) -> Result<SourceKeyPlan> {
-    let scope = source.scope()?;
-    let api = source.api_base();
-    let token = system::release_source::github_token_for(&api, github_token);
+    let scope = source.validate()?;
+    let api = source.api_base()?;
+    let token = &source.token(github_token).await?;
     let mut keys: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
     for repo in list_repos(token, &api, scope).await? {
         if repo.archived {
@@ -92,14 +83,10 @@ pub async fn plan_source_key(source: &PluginOrigin, github_token: &str) -> Resul
     })
 }
 
-fn same_place(a: &PluginOrigin, b: &PluginOrigin) -> bool {
-    a.forge == b.forge && a.host == b.host && a.org == b.org && a.repo == b.repo
-}
-
 pub fn apply_source_key_plan(plan: SourceKeyPlan) -> Result<Vec<PluginOrigin>> {
     let pinned = plan.source.signed_by(&plan.public_key);
-    let mut sources = system::plugin_source::configured_or_defaults();
-    match sources.iter_mut().find(|s| same_place(s, &pinned)) {
+    let mut sources = system::plugin_source::configured()?;
+    match sources.iter_mut().find(|s| s.same_place(&pinned)) {
         Some(existing) => *existing = pinned,
         None => sources.push(pinned),
     }
@@ -156,6 +143,12 @@ pub struct PluginSourceCreateArgs {
         description = "The minisign public key to pin. Omit to plan: the source's published `minisign.pub` is fetched and shown by key id, and `plan.apply` pins exactly that key."
     )]
     pub public_key: Option<String>,
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "Name of the orca secret holding the source's API token, e.g. for GitHub Enterprise; it is sent only to the source's hosts."
+    )]
+    pub token_ref: Option<String>,
 }
 
 impl PluginSourceCreateArgs {
@@ -166,6 +159,7 @@ impl PluginSourceCreateArgs {
             org: self.org.clone(),
             repo: self.repo.clone(),
             public_key: None,
+            token_ref: self.token_ref.clone(),
         }
     }
 }
@@ -216,7 +210,7 @@ async fn plugin_source_create(
     ctx: &ToolCtx,
 ) -> Result<PluginSourceCreateOutput> {
     let origin = args.origin();
-    origin.scope()?;
+    origin.validate()?;
     let plan = match args.public_key.as_deref() {
         None => {
             let token = system::update::resolve_github_token(&ctx.config.env);
@@ -273,10 +267,11 @@ fn plugin_source_delete(
         org: args.org,
         repo: args.repo,
         public_key: None,
+        token_ref: None,
     };
     let mut sources = system::plugin_source::configured()?;
     let before = sources.len();
-    sources.retain(|s| !same_place(s, &target));
+    sources.retain(|s| !s.same_place(&target));
     if sources.len() == before {
         return Err(contract::OrcaError::not_found(format!(
             "no plugin source at {}",
@@ -296,18 +291,17 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn fixture(file: &str) -> String {
-        std::fs::read_to_string(format!(
-            "{}/tests/fixtures/plugin_sig/{file}",
-            env!("CARGO_MANIFEST_DIR")
-        ))
-        .unwrap()
+        crate::test_fixtures::fixture(crate::test_fixtures::PLUGIN_SIG, file)
     }
 
     #[test]
     fn a_minisign_pub_file_yields_its_key_id_and_key() {
         let (id, key) = parse_public_key(&fixture("test.pub")).unwrap();
         assert_eq!(id, "060E7E61456F9A58");
-        assert_eq!(key, fixture("test.pub").lines().nth(1).unwrap());
+        assert_eq!(
+            key,
+            crate::test_fixtures::key(crate::test_fixtures::PLUGIN_SIG, "test.pub")
+        );
         assert!(parse_public_key("untrusted comment: x\nnot-a-key").is_err());
     }
 
@@ -397,6 +391,7 @@ mod tests {
                 org: None,
                 repo: Some("someone/tool".to_owned()),
                 public_key: None,
+                token_ref: None,
             };
             let PluginSourceCreateOutput::Plan(plan) =
                 plugin_source_create(args, &ctx).await.unwrap()

@@ -2,6 +2,7 @@ pub mod capability;
 pub mod capability_tools;
 pub mod config_parse_log;
 pub mod fleet;
+pub mod forge;
 pub mod host;
 pub mod host_identity;
 pub mod mesh_status;

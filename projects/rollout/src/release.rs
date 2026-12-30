@@ -363,6 +363,17 @@ impl RegistrySource {
                 artifact.label()
             )));
         }
+        let repo_url = match artifact.plugin_name() {
+            Some(name) => system_plugins::plugin_manager::catalog_entry(&self.ctx, name)
+                .await
+                .map(|e| e.repo_url),
+            None => None,
+        };
+        let keys = system::plugin_source::PluginOrigin::signing_keys(
+            &system::plugin_source::configured_or_defaults(),
+            repo_url.as_deref(),
+        );
+        let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
         let mut digests = Vec::new();
         let mut all_signed = true;
         for bin in bins {
@@ -385,7 +396,7 @@ impl RegistrySource {
                 bytes: &bytes,
                 sidecar: &sidecar,
                 minisig: minisig.as_deref(),
-                keys: system_plugins::plugin_sig::trusted_keys(),
+                keys: &keys,
             })?;
             all_signed &= signed;
             digests.push(digest);

@@ -171,20 +171,21 @@ fn read_disk_catalog(app_dir: &Path) -> DiskCatalog {
 }
 
 fn load_disk_catalog(app_dir: &Path) -> Vec<CatalogEntry> {
+    let sources = system::plugin_source::configured_or_defaults();
     read_disk_catalog(app_dir)
         .entries
         .into_iter()
-        .filter(disk_entry_trusted)
+        .filter(|entry| disk_entry_trusted(entry, &sources))
         .collect()
 }
 
-fn disk_entry_trusted(entry: &CatalogEntry) -> bool {
+fn disk_entry_trusted(
+    entry: &CatalogEntry,
+    sources: &[system::plugin_source::PluginOrigin],
+) -> bool {
     crate::plugin_discovery::is_allowed_plugin_id(&entry.name)
         && crate::plugin_discovery::is_allowed_plugin_id(&entry.target_software)
-        && crate::plugin_discovery::is_trusted_repo_url(
-            &entry.repo_url,
-            &system::plugin_source::configured_or_defaults(),
-        )
+        && crate::plugin_discovery::is_trusted_repo_url(&entry.repo_url, sources)
 }
 
 fn save_disk_catalog(app_dir: &Path, catalog: &DiskCatalog) {
@@ -446,6 +447,13 @@ fn recorded_entry(name: &str) -> Option<CatalogEntry> {
             )
         })
         .and_then(|url| crate::plugin_discovery::entry_at(name, url))
+}
+
+fn install_entry(catalog: Vec<CatalogEntry>, name: &str) -> Option<CatalogEntry> {
+    catalog
+        .into_iter()
+        .find(|e| e.name == name || e.target_software == name)
+        .or_else(|| recorded_entry(name))
 }
 
 fn update_entry(catalog: Vec<CatalogEntry>, name: &str) -> Option<CatalogEntry> {
@@ -1828,18 +1836,17 @@ fn unchanged_install_output(
 }
 
 fn requested_repo_entry(name: &str, repo_url: &str) -> Result<CatalogEntry> {
-    if !crate::plugin_discovery::is_trusted_repo_url(
-        repo_url,
-        &system::plugin_source::configured_or_defaults(),
-    ) {
-        return Err(contract::OrcaError::invalid(format!(
-            "repo {repo_url} is not covered by any plugin source; add the source first"
-        ))
-        .with_code("args.invalid")
-        .with_field("repo")
-        .into());
-    }
-    crate::plugin_discovery::entry_at(name, repo_url.trim_end_matches('/').to_owned())
+    let normalized = system::plugin_source::configured_or_defaults()
+        .iter()
+        .find_map(|s| s.covered_repo(repo_url).map(|repo| s.repo_url(&repo)))
+        .ok_or_else(|| {
+            contract::OrcaError::invalid(format!(
+                "repo {repo_url} is not covered by any plugin source; add the source first"
+            ))
+            .with_code("args.invalid")
+            .with_field("repo")
+        })?;
+    crate::plugin_discovery::entry_at(name, normalized)
         .with_context(|| format!("'{name}' is not a valid plugin name"))
 }
 
@@ -1867,13 +1874,12 @@ async fn install_catalog_artifact(
     }
     let entry = match request.repo_url {
         Some(url) => requested_repo_entry(name, url)?,
-        None => update_entry(catalog_resolved(ctx).await, name)
-            .or_else(|| crate::plugin_discovery::synthesized_entry(name))
-            .with_context(|| {
-                format!(
-                    "plugin '{name}' not found in the catalog (see `plugin.list` for known plugins)"
-                )
-            })?,
+        None => install_entry(catalog_resolved(ctx).await, name).ok_or_else(|| {
+            contract::OrcaError::not_found(format!(
+                "plugin '{name}' is not in the catalog; see `plugin.list`, or pass `--repo` to install from a repo a plugin source covers"
+            ))
+            .with_code("plugin.not_found")
+        })?,
     };
     if !crate::plugin_discovery::is_allowed_plugin_id(&entry.target_software) {
         bail!(
@@ -2628,13 +2634,7 @@ async fn delegate_plugin_fetch(
                 continue;
             }
         };
-        if let Err(e) = crate::plugin_fetch::check_signature(
-            &entry.target_software,
-            &entry.repo_url,
-            &bytes,
-            out.minisig.as_deref(),
-            unsigned == crate::plugin_fetch::Unsigned::Allow,
-        ) {
+        if let Err(e) = delegated_signature(entry, version, &bytes, &out, unsigned) {
             errs.push(format!("{}: signature: {e:#}", peer.peer_hostname));
             continue;
         }
@@ -2650,6 +2650,7 @@ async fn delegate_plugin_fetch(
             asset: asset_label(&entry.target_software, &target),
             sha256: out.sha256,
             minisig: out.minisig,
+            manifest: None,
         });
     }
     bail!(
@@ -2657,6 +2658,35 @@ async fn delegate_plugin_fetch(
         candidates.len(),
         errs.join("; ")
     );
+}
+
+fn delegated_signature(
+    entry: &CatalogEntry,
+    requested: Option<&str>,
+    bytes: &[u8],
+    out: &PluginServeAssetOutput,
+    unsigned: crate::plugin_fetch::Unsigned,
+) -> Result<()> {
+    if let Some(v) = requested {
+        anyhow::ensure!(
+            v.trim_start_matches('v') == out.version.trim_start_matches('v'),
+            "peer served version {}, not the requested {v}",
+            out.version
+        );
+    }
+    let signed = crate::plugin_fetch::check_signature(
+        &entry.target_software,
+        &entry.repo_url,
+        bytes,
+        out.minisig.as_deref(),
+        unsigned == crate::plugin_fetch::Unsigned::Allow,
+    )?;
+    match signed {
+        Some(signed) => {
+            crate::plugin_fetch::ensure_signed_as(&signed, &entry.target_software, &out.version)
+        }
+        None => Ok(()),
+    }
 }
 
 fn asset_label(name: &str, triple: &str) -> String {
@@ -2920,6 +2950,7 @@ mod tests {
             asset: "p-asset".to_owned(),
             sha256: utils::hash::sha256_hex(b"bin"),
             minisig: Some("sig".to_owned()),
+            manifest: None,
         };
         assert!(unchanged_install_output(tmp.path(), "p", &fetched).is_none());
     }
@@ -3612,11 +3643,7 @@ mod tests {
     }
 
     fn manifest_fixture(file: &str) -> String {
-        std::fs::read_to_string(format!(
-            "{}/tests/fixtures/plugin_manifest/{file}",
-            env!("CARGO_MANIFEST_DIR")
-        ))
-        .unwrap()
+        crate::test_fixtures::fixture(crate::test_fixtures::PLUGIN_MANIFEST, file)
     }
 
     fn test_source(base: &str) -> DiscoverySource {
@@ -3627,7 +3654,10 @@ mod tests {
                     base,
                     "argyle-labs",
                 )
-                .signed_by(&manifest_fixture("manifest.pub").lines().nth(1).unwrap()),
+                .signed_by(&crate::test_fixtures::key(
+                    crate::test_fixtures::PLUGIN_MANIFEST,
+                    "manifest.pub",
+                )),
             ]),
         }
     }
@@ -4472,20 +4502,39 @@ mod tests {
             .downcast_ref::<contract::OrcaError>()
             .and_then(|e| e.field.as_deref());
         assert_eq!(field, Some("repo"));
-        let got = requested_repo_entry("pi", "https://github.com/argyle-labs/pi/").unwrap();
+        let got =
+            requested_repo_entry("pi", "https://github.com/argyle-labs/pi/tree/main").unwrap();
         assert_eq!(got.repo_url, "https://github.com/argyle-labs/pi");
     }
 
     #[test]
     fn disk_catalog_entries_must_be_valid_and_from_the_org() {
-        assert!(disk_entry_trusted(&entry("nut", "available")));
-        assert!(!disk_entry_trusted(&entry("ui", "available")));
+        let sources = system::plugin_source::PluginOrigin::defaults();
+        assert!(disk_entry_trusted(&entry("nut", "available"), &sources));
+        assert!(!disk_entry_trusted(&entry("ui", "available"), &sources));
         let mut foreign = entry("nut", "available");
         foreign.repo_url = "https://github.com/evil/nut".to_owned();
-        assert!(!disk_entry_trusted(&foreign));
+        assert!(!disk_entry_trusted(&foreign, &sources));
         let mut prefix = entry("nut", "available");
         prefix.repo_url = "https://github.com/argyle-labs.evil/nut".to_owned();
-        assert!(!disk_entry_trusted(&prefix));
+        assert!(!disk_entry_trusted(&prefix, &sources));
+    }
+
+    #[tokio::test]
+    async fn install_of_a_name_absent_from_the_catalog_is_not_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = guard_ctx(&tmp);
+        seed_catalog(&ctx, vec![entry("other", "available")]);
+        db::with_db_path(tmp.path().join("orca.db"), async {
+            let err = install_from_catalog(catalog_request("nut"), &ctx)
+                .await
+                .unwrap_err();
+            let code = err
+                .downcast_ref::<contract::OrcaError>()
+                .and_then(|e| e.code.as_deref());
+            assert_eq!(code, Some("plugin.not_found"), "{err:#}");
+        })
+        .await;
     }
 
     #[test]
@@ -5132,14 +5181,14 @@ mod tests {
             .respond_with(
                 ResponseTemplate::new(200).set_body_json(serde_json::json!([{
                     "tag_name": "v0.1.0",
-                    "assets": [manifest("plugin.json"), manifest("plugin.json.minisig")],
+                    "assets": [manifest("plugin-nut.json"), manifest("plugin-nut.json.minisig")],
                 }])),
             )
             .mount(&server)
             .await;
         for (file, fixture) in [
-            ("plugin.json", "nut.json"),
-            ("plugin.json.minisig", "nut.json.minisig"),
+            ("plugin-nut.json", "plugin-nut.json"),
+            ("plugin-nut.json.minisig", "plugin-nut.json.minisig"),
         ] {
             Mock::given(method("GET"))
                 .and(path(format!("/dl/{file}")))

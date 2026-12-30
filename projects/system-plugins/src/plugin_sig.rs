@@ -1,15 +1,9 @@
 use anyhow::{Context, Result, bail, ensure};
 use minisign_verify::{PublicKey, Signature};
 
-const ARGYLE_LABS_PLUGIN_KEY: &str = contract::config::PLUGIN_SOURCE_PUBLIC_KEY;
-
-#[must_use]
-pub const fn trusted_keys() -> &'static [&'static str] {
-    &[ARGYLE_LABS_PLUGIN_KEY]
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignedPlugin {
+    pub name: String,
     pub version: String,
     pub sha256: String,
 }
@@ -55,6 +49,7 @@ pub fn verify(
         "plugin '{expected_name}' signature attests sha256 {sha256}, which does not match the binary"
     );
     Ok(SignedPlugin {
+        name: name.to_owned(),
         version: version.to_owned(),
         sha256,
     })
@@ -68,15 +63,11 @@ mod tests {
     const SIG: &str = include_str!("../tests/fixtures/plugin_sig/demo.minisig");
 
     fn key(file: &str) -> String {
-        fixture(file).lines().nth(1).unwrap().to_owned()
+        crate::test_fixtures::key(crate::test_fixtures::PLUGIN_SIG, file)
     }
 
     fn fixture(file: &str) -> String {
-        std::fs::read_to_string(format!(
-            "{}/tests/fixtures/plugin_sig/{file}",
-            env!("CARGO_MANIFEST_DIR")
-        ))
-        .unwrap()
+        crate::test_fixtures::fixture(crate::test_fixtures::PLUGIN_SIG, file)
     }
 
     fn check(bytes: &[u8], sig: &str, name: &str, keyfile: &str) -> Result<SignedPlugin> {
@@ -86,6 +77,7 @@ mod tests {
     #[test]
     fn a_valid_signature_verifies() {
         let got = check(DEMO, SIG, "demo", "test.pub").unwrap();
+        assert_eq!(got.name, "demo");
         assert_eq!(got.version, "1.2.3");
         assert_eq!(got.sha256, utils::hash::sha256_hex(DEMO));
     }
@@ -144,6 +136,7 @@ mod tests {
         let name = env.sig_plugin.unwrap();
         let bytes = std::fs::read(&asset).unwrap();
         let sig = std::fs::read_to_string(format!("{}.minisig", asset.display())).unwrap();
-        verify(&bytes, &sig, &name, trusted_keys()).unwrap();
+        let key = system::plugin_source::PluginOrigin::default_public_key().unwrap();
+        verify(&bytes, &sig, &name, &[&key]).unwrap();
     }
 }

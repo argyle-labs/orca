@@ -1,0 +1,14 @@
+[
+  {
+    "forge": "gitea",
+    "host": "gitea.scottkey.me",
+    "org": "argyle-labs",
+    "publicKey": "RWTVrqFS7EuVqssBkmxckIHagYOZcLz4beDvFcAxtiDSqqVvl3fjobl4"
+  },
+  {
+    "forge": "github",
+    "host": "github.com",
+    "org": "argyle-labs",
+    "publicKey": "RWTVrqFS7EuVqssBkmxckIHagYOZcLz4beDvFcAxtiDSqqVvl3fjobl4"
+  }
+]

@@ -76,7 +76,7 @@ unbuilt work live under [`planned/`](planned/README.md).
 - [`plugin-authoring/`](plugin-authoring/README.md) — how to write a plugin, split by concept (tools, CRUD, unit providers, backends, toolkit capabilities, manifest plugins, agents).
 - [`OUT-OF-PROCESS-PLUGINS.md`](OUT-OF-PROCESS-PLUGINS.md) — the adopted out-of-process, capability-delegated plugin model.
 - [`plugin-loading.md`](plugin-loading.md) — the subprocess plugin-loading model.
-- [`plugin-discovery.md`](plugin-discovery.md) — plugin sources, signed `plugin.json` detection, trust, and catalog refresh.
+- [`plugin-discovery.md`](plugin-discovery.md) — plugin sources, signed `plugin-<name>.json` manifest detection, trust, and catalog refresh.
 - [`../PLUGINS.md`](../PLUGINS.md) — plugin-author quick-pointer.
 
 ## Contracts / config-docs

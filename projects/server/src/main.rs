@@ -1375,11 +1375,16 @@ fn cmd_admin_plugin_trust(name: &str, unsigned: bool, config: &Config) -> Result
     );
     let home = plugin_apply::invoking_orca_home(config.env.sudo_uid, &config.app_dir)
         .context("cannot resolve the invoking user's orca home")?;
+    let keys = system::plugin_source::PluginOrigin::signing_keys(
+        &system::plugin_source::configured_or_defaults(),
+        system_plugins::install_record::recorded_repo(name).as_deref(),
+    );
+    let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
     let signing = if unsigned {
         tracing::warn!(plugin = %name, "plugin-trust --unsigned: recording without a signature check");
         Signing::Unsigned
     } else {
-        Signing::Required(system_plugins::plugin_sig::trusted_keys())
+        Signing::Required(&keys)
     };
     let trusted = plugin_apply::trust(
         &home,
