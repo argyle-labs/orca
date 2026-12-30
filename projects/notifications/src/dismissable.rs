@@ -3,6 +3,13 @@ use db::pool::Db;
 
 mod row;
 
+static MIGRATIONS: include_dir::Dir<'_> =
+    include_dir::include_dir!("$CARGO_MANIFEST_DIR/migrations");
+
+inventory::submit! {
+    db::MigrationSet { owner: "notifications", dir: &MIGRATIONS }
+}
+
 pub use row::{
     Audience, Fix, ListFilter, Notification, RaiseInput, Severity, State, derive_audience,
 };

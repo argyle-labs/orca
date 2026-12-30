@@ -4474,6 +4474,8 @@ dependencies = [
  "anyhow",
  "clap",
  "gethostname",
+ "include_dir",
+ "inventory",
  "mail-send",
  "orca-db",
  "orca-derive",
