@@ -151,7 +151,7 @@ fn inline_source() -> String {
 }
 
 fn redacted(value: Option<&String>) -> Option<&'static str> {
-    value.map(|_| "<redacted>")
+    value.is_some().then_some("<redacted>")
 }
 
 impl std::fmt::Debug for SecretDraft {
@@ -458,7 +458,7 @@ fn holders(grants: &[SecretAccessGrant]) -> anyhow::Result<Vec<String>> {
     Ok(holders)
 }
 
-fn workload_read(holder: String) -> SecretAccessGrant {
+const fn workload_read(holder: String) -> SecretAccessGrant {
     SecretAccessGrant {
         principal: GrantPrincipal::Workload { id: holder },
         access: GrantAccess::Read,
@@ -687,7 +687,7 @@ impl Resource for OrcaSecret {
                 match sort.key {
                     SecretSortKey::Id => rows.sort_by(|a, b| a.id.cmp(&b.id)),
                     SecretSortKey::UpdatedAt => {
-                        rows.sort_by(|a, b| a.updated_at.cmp(&b.updated_at))
+                        rows.sort_by(|a, b| a.updated_at.cmp(&b.updated_at));
                     }
                 }
                 if sort.dir == SortDir::Desc {

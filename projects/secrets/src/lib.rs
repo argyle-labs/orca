@@ -560,6 +560,7 @@ pub async fn backend_capabilities(
     contract::secrets_backend::capabilities(backend).await
 }
 
+#[must_use]
 pub fn sources() -> Vec<(String, contract::secrets_backend::BackendCapabilities)> {
     use contract::secrets_backend::{BackendCapabilities, cached_capabilities};
     let mut names: Vec<String> = contract::secrets_backend::providers()

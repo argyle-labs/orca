@@ -10,6 +10,7 @@ use contract::remediation::ManualSteps;
 use contract::resource::{Query, Resource, ResourceDecl};
 use contract::route::{self, RealizeOutcome, RealizeTarget, RouteCapabilities, RouteError};
 use utils::BoxFuture;
+use utils::json::JsonRpcValue;
 use utils::route::{Route, RouteKind, Routes};
 
 use crate::provided::{health_of, invalid_field, json, paged, set};
@@ -263,7 +264,7 @@ impl Resource for WorkloadRoute {
 async fn write(
     id: &str,
     tool: &'static str,
-    args: serde_json::Value,
+    args: JsonRpcValue,
     ctx: &ToolCtx,
     change: impl FnOnce(WorkloadRoute) -> Result<WorkloadRoute>,
 ) -> Result<Mutation<WorkloadRoute>> {
@@ -336,7 +337,7 @@ fn rewritten(current: &WorkloadRoute, routes: Routes, next: &WorkloadRoute) -> R
         .filter(|_| moved)
         .map(|host| upstream_route(host, next.proxy.as_ref()));
     let kept = routes.into_vec().into_iter().filter(|r| {
-        !NAMES.iter().any(|k| r.kind == k.as_str()) && !(moved && r.kind == UPSTREAM.as_str())
+        !(NAMES.iter().any(|k| r.kind == k.as_str()) || moved && r.kind == UPSTREAM.as_str())
     });
     next.names()
         .map(|(kind, value)| name_route(kind, value))

@@ -14,6 +14,7 @@ enum InjectRef {
 }
 
 impl InjectRef {
+    #[cfg(test)]
     fn label(&self) -> &str {
         match self {
             Self::Name(name) => name,

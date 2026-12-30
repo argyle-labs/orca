@@ -113,7 +113,7 @@ pub fn register_domain_constructor(
 #[derive(Clone, Copy)]
 enum DomainConstructor {
     Plain(DomainRegister),
-    Owned(fn(&str, &BackendDef, BackendInvoke) -> Result<()>),
+    Owned(OwnedRegister),
     DeployTarget,
 }
 
@@ -145,41 +145,46 @@ fn register_seam_backend<I: contract::network::ProviderWire, W: contract::networ
     Ok(registry.register_from_def(domain, software, def.name.clone(), invoke)?)
 }
 
+type OwnedRegister = fn(&str, &BackendDef, BackendInvoke) -> Result<()>;
+
+fn owned_register(domain: &str) -> Option<OwnedRegister> {
+    Some(match domain {
+        contract::route::DOMAIN => |software, def, invoke| {
+            Ok(contract::route::register_from_def(
+                software,
+                def.name.clone(),
+                def.capabilities.clone(),
+                invoke,
+            )?)
+        },
+        contract::network::NETWORK_DOMAIN => |software, def, invoke| {
+            register_seam_backend(
+                &contract::network::NETWORKS,
+                contract::network::NETWORK_DOMAIN,
+                software,
+                def,
+                invoke,
+            )
+        },
+        contract::network::RULE_DOMAIN => |software, def, invoke| {
+            register_seam_backend(
+                &contract::network::RULES,
+                contract::network::RULE_DOMAIN,
+                software,
+                def,
+                invoke,
+            )
+        },
+        _ => return None,
+    })
+}
+
 fn domain_register(domain: &str) -> Option<DomainConstructor> {
+    if let Some(owned) = owned_register(domain) {
+        return Some(DomainConstructor::Owned(owned));
+    }
     let plain: DomainRegister = match domain {
         DEPLOY_TARGET_DOMAIN => return Some(DomainConstructor::DeployTarget),
-        contract::route::DOMAIN => {
-            return Some(DomainConstructor::Owned(|software, def, invoke| {
-                Ok(contract::route::register_from_def(
-                    software,
-                    def.name.clone(),
-                    def.capabilities.clone(),
-                    invoke,
-                )?)
-            }));
-        }
-        contract::network::NETWORK_DOMAIN => {
-            return Some(DomainConstructor::Owned(|software, def, invoke| {
-                register_seam_backend(
-                    &contract::network::NETWORKS,
-                    contract::network::NETWORK_DOMAIN,
-                    software,
-                    def,
-                    invoke,
-                )
-            }));
-        }
-        contract::network::RULE_DOMAIN => {
-            return Some(DomainConstructor::Owned(|software, def, invoke| {
-                register_seam_backend(
-                    &contract::network::RULES,
-                    contract::network::RULE_DOMAIN,
-                    software,
-                    def,
-                    invoke,
-                )
-            }));
-        }
         "storage" => register_storage_backend,
         "media" => register_media_backend,
         "guest_mount" => |def, invoke| {

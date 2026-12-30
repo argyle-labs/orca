@@ -189,7 +189,7 @@ async fn plan_bulk_patch<R: Resource>(
     } else {
         serde_json::to_value(&args)?.into()
     };
-    bulk_plan::<R>(&record, plan_id, inputs)
+    Ok(bulk_plan::<R>(&record, plan_id, inputs))
 }
 
 async fn preview_bulk_plan<R: Resource>(
@@ -198,14 +198,14 @@ async fn preview_bulk_plan<R: Resource>(
 ) -> Result<Mutation<BulkResult<R::Item>>> {
     let record = frozen_plan::<R>(bulk_plan_store()?.peek, plan_id.clone(), owner).await?;
     let args = serde_json::json!({ "planId": record.id });
-    bulk_plan::<R>(&record, plan_id, args.into())
+    Ok(bulk_plan::<R>(&record, plan_id, args.into()))
 }
 
 fn bulk_plan<R: Resource>(
     record: &BulkPlanRecord,
     plan_id: Id,
     inputs: contract::JsonAny,
-) -> Result<Mutation<BulkResult<R::Item>>> {
+) -> Mutation<BulkResult<R::Item>> {
     let planned = record
         .ids
         .iter()
@@ -218,9 +218,9 @@ fn bulk_plan<R: Resource>(
     plan.plan_id = Some(plan_id);
     plan.expires_at_ms = Some(record.expires_at_ms);
     plan.how_to_execute = format!("send `{{\"planId\"}}` to {}", R::TOOLS.bulk_patch.name);
-    Ok(Mutation::Plan {
+    Mutation::Plan {
         plan: Box::new(plan),
-    })
+    }
 }
 
 async fn frozen_plan<R: Resource>(
@@ -433,7 +433,7 @@ impl<S: SubResource> OrcaTool for SubPostTool<S> {
                 plan.inputs = contract::JsonAny::default();
                 Mutation::Plan { plan }
             }
-            other => other,
+            other @ (Mutation::Applied { .. } | Mutation::Unknown) => other,
         })
     }
 }
@@ -646,7 +646,7 @@ fn rest_call<'a, T: ResourceTool>(
             serde_json::Map::new()
         } else {
             serde_json::from_slice(&request.body).map_err(|e| {
-                contract::OrcaError::invalid(format!("the request body is not a JSON object: {e}"))
+                OrcaError::invalid(format!("the request body is not a JSON object: {e}"))
                     .with_code("args.invalid")
             })?
         };

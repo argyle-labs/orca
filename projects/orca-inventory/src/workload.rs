@@ -21,6 +21,7 @@ pub struct InheritedSettings {
     pub auto_update: bool,
 }
 
+#[derive(Debug, Clone, Copy)]
 pub struct InheritedSettingsSource {
     pub load: for<'a> fn(&'a ToolCtx) -> BoxFuture<'a, Result<InheritedSettings>>,
 }
@@ -98,7 +99,7 @@ pub struct WorkloadDisk {
     pub size_bytes: Option<u64>,
 }
 
-#[derive::orca_struct(eq, default, description = "The compute a workload has.")]
+#[derive::orca_struct(eq, default, copy, description = "The compute a workload has.")]
 pub struct WorkloadHardware {
     #[orca(optional)]
     pub cpus: Option<u32>,
@@ -514,7 +515,7 @@ fn member_condition(inst: &MeshInstance) -> (WorkloadState, Health) {
     }
 }
 
-fn healthy(state: HealthState) -> Health {
+const fn healthy(state: HealthState) -> Health {
     Health {
         state,
         findings: Vec::new(),
@@ -556,7 +557,11 @@ fn guest(claim: ClaimNode, parent: String) -> Option<WorkloadReading> {
     };
     let health = match state {
         WorkloadState::Running => HealthState::Ok,
-        _ => HealthState::Unknown,
+        WorkloadState::Stopped
+        | WorkloadState::Paused
+        | WorkloadState::Asleep
+        | WorkloadState::Waking
+        | WorkloadState::Unknown => HealthState::Unknown,
     };
     Some(WorkloadReading {
         id,

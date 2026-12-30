@@ -81,7 +81,10 @@ fn primary_type(schema: &JsonSchemaDoc) -> Option<&str> {
             .iter()
             .filter_map(JsonSchemaDoc::as_str)
             .find(|name| *name != "null"),
-        _ => None,
+        JsonSchemaDoc::Null
+        | JsonSchemaDoc::Bool(_)
+        | JsonSchemaDoc::Number(_)
+        | JsonSchemaDoc::Object(_) => None,
     }
 }
 

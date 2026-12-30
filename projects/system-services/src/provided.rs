@@ -15,8 +15,9 @@ use contract::resource::{Method, Query, Resource};
 use rusqlite::params;
 use tokio::sync::MutexGuard;
 use utils::BoxFuture;
+use utils::json::JsonRpcValue;
 
-const REFRESH_EVERY: Duration = Duration::from_secs(60);
+const REFRESH_EVERY: Duration = Duration::from_mins(1);
 
 const DESIRED_SQL: &str = "CREATE TABLE IF NOT EXISTS provided_desired (
     kind TEXT NOT NULL,
@@ -325,7 +326,9 @@ fn served<P: Provided>(
     all
 }
 
-fn current<P: Provided>() -> Result<(Vec<ServedSpec<P::Spec>>, Vec<Finding>)> {
+type Current<S> = (Vec<ServedSpec<S>>, Vec<Finding>);
+
+fn current<P: Provided>() -> Result<Current<P::Spec>> {
     started::<P>();
     let observed = P::cache().get();
     if observed.is_none() {
@@ -375,7 +378,7 @@ pub(crate) fn item<P: Provided>(name: &str) -> Result<P> {
 
 pub(crate) async fn create<P: Provided>(
     spec: P::Spec,
-    args: serde_json::Value,
+    args: JsonRpcValue,
     ctx: &ToolCtx,
 ) -> Result<Mutation<P>> {
     let name = P::name(&spec).to_owned();
@@ -394,7 +397,7 @@ pub(crate) async fn create<P: Provided>(
 
 pub(crate) async fn patch<P: Provided>(
     name: &str,
-    args: serde_json::Value,
+    args: JsonRpcValue,
     ctx: &ToolCtx,
     change: impl FnOnce(P::Spec) -> P::Spec,
 ) -> Result<Mutation<P>> {
@@ -408,7 +411,7 @@ pub(crate) async fn patch<P: Provided>(
 
 pub(crate) async fn delete<P: Provided>(
     name: &str,
-    args: serde_json::Value,
+    args: JsonRpcValue,
     ctx: &ToolCtx,
 ) -> Result<Mutation<P>> {
     write::<P>(name, Method::Delete, args, ctx, |current| {
@@ -420,24 +423,13 @@ pub(crate) async fn delete<P: Provided>(
 async fn write<P: Provided>(
     name: &str,
     method: Method,
-    args: serde_json::Value,
+    args: JsonRpcValue,
     ctx: &ToolCtx,
     change: impl FnOnce(Option<P::Spec>) -> Result<Option<P::Spec>>,
 ) -> Result<Mutation<P>> {
     started::<P>();
-    let writing = P::cache().writes.lock().await;
-    write_holding::<P>(writing, name, method, args, ctx, change).await
-}
-
-async fn write_holding<P: Provided>(
-    _writing: MutexGuard<'static, ()>,
-    name: &str,
-    method: Method,
-    args: serde_json::Value,
-    ctx: &ToolCtx,
-    change: impl FnOnce(Option<P::Spec>) -> Result<Option<P::Spec>>,
-) -> Result<Mutation<P>> {
     let cache = P::cache();
+    let _writing = cache.writes.lock().await;
     let observed = match cache.get() {
         Some(observed) => observed,
         None => observe::<P>().await,
@@ -684,7 +676,7 @@ fn refused_finding<P: Provided>(method: Method, refusals: usize, targets: usize)
     )
 }
 
-pub(crate) fn health_of(findings: Vec<Finding>) -> Health {
+pub(crate) const fn health_of(findings: Vec<Finding>) -> Health {
     Health {
         state: if findings.is_empty() {
             HealthState::Ok
@@ -749,7 +741,7 @@ pub(crate) fn invalid_field(field: &str, problem: impl Into<String>) -> anyhow::
         .into()
 }
 
-pub(crate) fn json<T: serde::Serialize>(value: &T) -> serde_json::Value {
+pub(crate) fn json<T: serde::Serialize>(value: &T) -> JsonRpcValue {
     serde_json::to_value(value).unwrap_or_default()
 }
 
