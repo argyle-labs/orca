@@ -2,15 +2,16 @@ use std::cmp::Ordering;
 
 use anyhow::Result;
 use contract::ToolCtx;
-use contract::api::{Finding, Health, HealthState, IsEmpty, Mutation, SortDir, parse_json};
+use contract::api::{Finding, Health, HealthState, IsEmpty, Mutation, parse_json};
 use contract::paging::Page;
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::remediation::ManualSteps;
 use contract::resource::{Query, Resource, ResourceDecl};
-use route::{RealizeOutcome, RealizeTarget, RouteCapabilities, RouteError};
+use contract::route::{self, RealizeOutcome, RealizeTarget, RouteCapabilities, RouteError};
 use utils::BoxFuture;
 use utils::route::{Route, RouteKind, Routes};
 
+use crate::provided::{health_of, invalid_field, json, paged, set};
 use crate::service_instance::endpoint_db;
 
 const NAMES: [RouteKind; 3] = [
@@ -157,18 +158,11 @@ impl Resource for WorkloadRoute {
 
     fn list(query: Query<Self>, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Page<Self>>> {
         Box::pin(async move {
-            let mut routes: Vec<Self> = published(&route::capabilities())?
+            let routes: Vec<Self> = published(&route::capabilities())?
                 .into_iter()
                 .filter(|r| r.matches(&query.filter))
                 .collect();
-            if let Some(sort) = &query.sort {
-                routes.sort_by(|a, b| sort.dir.apply(a.order(b, sort.key)));
-            }
-            let search = contract::paging::ListQuery {
-                search: query.q.clone(),
-                page: query.page_params(),
-            };
-            Ok(search.apply(routes, |r| {
+            Ok(paged(routes, &query, Self::order, |r| {
                 [
                     r.target.as_str(),
                     r.fqdn.as_deref().unwrap_or_default(),
@@ -579,14 +573,7 @@ impl WorkloadRoute {
 
     fn with_findings(self, findings: Vec<Finding>) -> Self {
         Self {
-            health: Health {
-                state: if findings.is_empty() {
-                    HealthState::Ok
-                } else {
-                    HealthState::Degraded
-                },
-                findings,
-            },
+            health: health_of(findings),
             ..self
         }
     }
@@ -610,27 +597,6 @@ impl WorkloadRoute {
     }
 }
 
-trait Directed {
-    fn apply(self, ordering: Ordering) -> Ordering;
-}
-
-impl Directed for SortDir {
-    fn apply(self, ordering: Ordering) -> Ordering {
-        match self {
-            Self::Asc => ordering,
-            Self::Desc => ordering.reverse(),
-        }
-    }
-}
-
-fn set(current: Option<String>, change: Option<String>) -> Option<String> {
-    match change {
-        Some(value) if value.trim().is_empty() => None,
-        Some(value) => Some(value.trim().to_owned()),
-        None => current,
-    }
-}
-
 fn is_dns_name(name: &str) -> bool {
     name.len() <= 253
         && name.split('.').all(|label| {
@@ -647,24 +613,14 @@ fn missing(id: &str) -> anyhow::Error {
         .into()
 }
 
-fn invalid_field(field: &str, problem: impl Into<String>) -> anyhow::Error {
-    contract::OrcaError::invalid(problem)
-        .with_code("args.invalid")
-        .with_field(field)
-        .into()
-}
-
-fn json<T: serde::Serialize>(value: &T) -> serde_json::Value {
-    serde_json::to_value(value).unwrap_or_default()
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use route::RouteRealizer;
+    use contract::route::RouteRealizer;
 
     use super::*;
+    use crate::provided::test_support::{ctx, in_db};
     use crate::service_instance::EndpointRow;
 
     #[derive(Default)]
@@ -723,13 +679,6 @@ mod tests {
         realizer
     }
 
-    fn ctx(dry_run: bool) -> ToolCtx {
-        let config = contract::config::Config::under(std::path::Path::new("/tmp"));
-        let mut ctx = ToolCtx::new(Arc::new(config));
-        ctx.set_dry_run(dry_run);
-        ctx
-    }
-
     fn workload(name: &str, lan: &str) -> String {
         endpoint_db::insert(&EndpointRow {
             name: name.into(),
@@ -773,16 +722,6 @@ mod tests {
             Mutation::Applied { value } => value,
             other => panic!("expected applied, got {other:?}"),
         }
-    }
-
-    fn in_db(test: impl AsyncFnOnce()) {
-        let dir = tempfile::tempdir().unwrap();
-        db::with_thread_db_path(&dir.path().join("t.db"), || {
-            tokio::runtime::Builder::new_current_thread()
-                .build()
-                .unwrap()
-                .block_on(test());
-        });
     }
 
     fn clear(names: &[&str]) {

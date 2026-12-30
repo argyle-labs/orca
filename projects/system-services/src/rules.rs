@@ -1,0 +1,501 @@
+use std::cmp::Ordering;
+
+use anyhow::Result;
+use contract::ToolCtx;
+use contract::api::{Health, HealthState, IsEmpty, Mutation, parse_json};
+use contract::network::{PeerKind, RULES, Registry, ResolvedRule, Rule, RuleKind, RulePeer};
+use contract::paging::Page;
+use contract::resource::{Query, Resource};
+use utils::BoxFuture;
+use utils::route::RouteKind;
+
+use crate::networks::{NetworkItem, is_name};
+use crate::provided::{self, Cache, Provided, invalid_field, json, paged};
+use crate::service_instance::endpoint_db;
+
+static CACHE: Cache<Rule> = Cache::empty();
+
+#[derive::orca_struct(
+    description = "A firewall or NAT rule between named peers. Core resolves each name to addresses and every registered rule provider applies it where it decides."
+)]
+pub struct RuleItem {
+    #[orca(description = "The rule's name.")]
+    pub id: String,
+    #[orca(flatten)]
+    pub rule: Rule,
+    pub health: Health,
+}
+
+#[derive::orca_struct(args, default, description = "Which rules a list returns.")]
+pub struct RuleFilter {
+    #[arg(long)]
+    #[orca(optional)]
+    pub kind: Option<RuleKind>,
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "Rules with a peer of this name on either side."
+    )]
+    pub peer: Option<String>,
+    #[arg(long)]
+    #[orca(optional)]
+    pub health: Option<HealthState>,
+}
+
+impl IsEmpty for RuleFilter {
+    fn is_empty(&self) -> bool {
+        self.kind.is_none() && self.peer.is_none() && self.health.is_none()
+    }
+}
+
+#[derive::orca_struct(args, copy, eq, description = "What a rule list is ordered by.")]
+pub enum RuleSortKey {
+    Name,
+    Kind,
+}
+
+#[derive::orca_struct(args, description = "Address a rule by its name.")]
+pub struct RuleKey {
+    #[arg(long)]
+    pub id: String,
+}
+
+#[derive::orca_struct(
+    args,
+    description = "A new rule: its name, what it does, its peers and its ports."
+)]
+pub struct RuleDraft {
+    #[arg(long)]
+    #[orca(description = "The rule's name.")]
+    pub name: String,
+    #[command(flatten)]
+    #[orca(flatten)]
+    pub fields: RuleChanges,
+}
+
+#[derive::orca_struct(
+    args,
+    default,
+    description = "The rule fields to set; an omitted field is left as it is."
+)]
+pub struct RuleChanges {
+    #[arg(long)]
+    #[orca(optional)]
+    pub kind: Option<RuleKind>,
+    #[arg(long, value_parser = parse_json::<RulePeer>)]
+    #[orca(
+        optional,
+        description = "The source as JSON, e.g. `{\"kind\":\"network\",\"name\":\"iot\"}`."
+    )]
+    pub from: Option<RulePeer>,
+    #[arg(long, value_parser = parse_json::<RulePeer>)]
+    #[orca(
+        optional,
+        description = "The destination as JSON, e.g. `{\"kind\":\"internet\"}`."
+    )]
+    pub to: Option<RulePeer>,
+    #[arg(long, value_delimiter = ',')]
+    #[orca(
+        optional,
+        description = "The destination ports, comma-separated; an empty list means every port."
+    )]
+    pub ports: Option<Vec<u16>>,
+}
+
+tool_registry::orca_resource!(collection RuleItem = "rule", [list, get, create, patch, delete]);
+
+impl Resource for RuleItem {
+    type Item = Self;
+    type Filter = RuleFilter;
+    type SortKey = RuleSortKey;
+    type Key = RuleKey;
+    type Draft = RuleDraft;
+    type Changes = RuleChanges;
+
+    fn list(query: Query<Self>, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Page<Self>>> {
+        Box::pin(async move {
+            let rules: Vec<Self> = provided::items::<Self>()
+                .await
+                .into_iter()
+                .filter(|r| r.matches(&query.filter))
+                .collect();
+            Ok(paged(rules, &query, Self::order, |r| {
+                [
+                    r.id.as_str(),
+                    r.rule.from.name.as_deref().unwrap_or_default(),
+                    r.rule.to.name.as_deref().unwrap_or_default(),
+                ]
+            }))
+        })
+    }
+
+    fn get(key: RuleKey, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Self>> {
+        Box::pin(async move { provided::item::<Self>(&key.id).await })
+    }
+
+    fn create(draft: RuleDraft, ctx: &ToolCtx) -> BoxFuture<'_, Result<Mutation<Self>>> {
+        Box::pin(async move {
+            let args = json(&draft);
+            let rule = draft.fields.applied(Rule {
+                name: draft.name.trim().to_owned(),
+                ..Rule::default()
+            });
+            provided::create::<Self>(rule, args, ctx).await
+        })
+    }
+
+    fn patch(
+        key: RuleKey,
+        changes: RuleChanges,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Mutation<Self>>> {
+        Box::pin(async move {
+            let args = json(&changes);
+            provided::patch::<Self>(&key.id, args, ctx, |rule| changes.applied(rule)).await
+        })
+    }
+
+    fn delete(key: RuleKey, ctx: &ToolCtx) -> BoxFuture<'_, Result<Mutation<Self>>> {
+        Box::pin(async move { provided::delete::<Self>(&key.id, json(&key), ctx).await })
+    }
+
+    fn select(filter: RuleFilter, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Vec<String>>> {
+        Box::pin(async move {
+            Ok(provided::items::<Self>()
+                .await
+                .into_iter()
+                .filter(|r| r.matches(&filter))
+                .map(|r| r.id)
+                .collect())
+        })
+    }
+}
+
+impl Provided for RuleItem {
+    type Spec = Rule;
+    type Write = ResolvedRule;
+
+    fn registry() -> &'static Registry<Rule, ResolvedRule> {
+        &RULES
+    }
+
+    fn cache() -> &'static Cache<Rule> {
+        &CACHE
+    }
+
+    fn name(spec: &Rule) -> &str {
+        &spec.name
+    }
+
+    fn build(spec: Rule, health: Health) -> Self {
+        Self {
+            id: spec.name.clone(),
+            rule: spec,
+            health,
+        }
+    }
+
+    fn validate(spec: &Rule) -> Result<()> {
+        if !is_name(&spec.name) {
+            return Err(invalid_field(
+                "name",
+                format!("`{}` is not a rule name", spec.name),
+            ));
+        }
+        if spec.kind == RuleKind::Unknown {
+            return Err(invalid_field(
+                "kind",
+                "give a kind: allow, deny, nat-in or nat-out",
+            ));
+        }
+        validate_peer("from", &spec.from)?;
+        validate_peer("to", &spec.to)?;
+        if spec.ports.contains(&0) {
+            return Err(invalid_field("ports", "ports run from 1 to 65535"));
+        }
+        Ok(())
+    }
+
+    fn resolve(spec: &Rule) -> BoxFuture<'_, Result<ResolvedRule>> {
+        Box::pin(async move {
+            Ok(ResolvedRule {
+                from_addresses: addresses("from", &spec.from).await?,
+                to_addresses: addresses("to", &spec.to).await?,
+                rule: spec.clone(),
+            })
+        })
+    }
+}
+
+fn validate_peer(field: &str, peer: &RulePeer) -> Result<()> {
+    match (peer.kind, peer.name.as_deref()) {
+        (PeerKind::Unknown, _) => Err(invalid_field(
+            field,
+            "give a peer kind: workload, network, device or internet",
+        )),
+        (PeerKind::Internet, Some(_)) => Err(invalid_field(field, "the internet takes no name")),
+        (PeerKind::Internet, None) => Ok(()),
+        (_, Some(name)) if !name.trim().is_empty() => Ok(()),
+        (_, _) => Err(invalid_field(field, "name the workload, network or device")),
+    }
+}
+
+async fn addresses(field: &str, peer: &RulePeer) -> Result<Vec<String>> {
+    let name = peer.name.as_deref().unwrap_or_default();
+    let resolved = match peer.kind {
+        PeerKind::Workload => workload_address(name)?,
+        PeerKind::Network => provided::specs::<NetworkItem>()
+            .await
+            .into_iter()
+            .find(|n| n.name == name)
+            .and_then(|n| n.subnet),
+        PeerKind::Internet => return Ok(Vec::new()),
+        PeerKind::Device | PeerKind::Unknown => None,
+    };
+    resolved
+        .map(|address| vec![address])
+        .ok_or_else(|| invalid_field(field, format!("orca cannot resolve `{name}` to an address")))
+}
+
+fn workload_address(name: &str) -> Result<Option<String>> {
+    let Some((id, _)) = endpoint_db::find_key(name)? else {
+        return Ok(None);
+    };
+    Ok(endpoint_db::get_by_id(&id)?.and_then(|row| {
+        row.routes
+            .find_kind(RouteKind::LanV4.as_str())
+            .map(|route| route.value.clone())
+    }))
+}
+
+impl RuleItem {
+    fn matches(&self, filter: &RuleFilter) -> bool {
+        let named = |peer: &RulePeer, name: &str| peer.name.as_deref() == Some(name);
+        filter.kind.is_none_or(|k| k == self.rule.kind)
+            && filter
+                .peer
+                .as_deref()
+                .is_none_or(|p| named(&self.rule.from, p) || named(&self.rule.to, p))
+            && filter.health.is_none_or(|h| h == self.health.state)
+    }
+
+    fn order(&self, other: &Self, key: RuleSortKey) -> Ordering {
+        match key {
+            RuleSortKey::Name => self.id.cmp(&other.id),
+            RuleSortKey::Kind => (self.rule.kind, &self.id).cmp(&(other.rule.kind, &other.id)),
+        }
+    }
+}
+
+impl RuleChanges {
+    fn applied(self, rule: Rule) -> Rule {
+        Rule {
+            kind: self.kind.unwrap_or(rule.kind),
+            from: self.from.unwrap_or(rule.from),
+            to: self.to.unwrap_or(rule.to),
+            ports: self.ports.unwrap_or(rule.ports),
+            ..rule
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use contract::network::ProviderSeam;
+    use utils::route::{Route, Routes};
+
+    use super::*;
+    use crate::networks::tests::{FakeNetworks, iot, registered};
+    use crate::provided::test_support::{ctx, in_db};
+    use crate::service_instance::EndpointRow;
+
+    #[derive(Default)]
+    struct FakeRules {
+        name: &'static str,
+        written: Mutex<Vec<ResolvedRule>>,
+    }
+
+    impl ProviderSeam for FakeRules {
+        type Item = Rule;
+        type Write = ResolvedRule;
+
+        fn provider(&self) -> &str {
+            self.name
+        }
+
+        fn list(&self) -> BoxFuture<'_, Result<Vec<Rule>>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn upsert<'a>(&'a self, write: &'a ResolvedRule) -> BoxFuture<'a, Result<()>> {
+            if let Ok(mut written) = self.written.lock() {
+                written.push(write.clone());
+            }
+            Box::pin(async { Ok(()) })
+        }
+
+        fn remove<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    fn reset() {
+        crate::networks::tests::reset();
+        for seam in RULES.providers() {
+            RULES.deregister(seam.provider());
+        }
+        CACHE.forget();
+    }
+
+    fn workload(name: &str, lan: &str) {
+        endpoint_db::insert(&EndpointRow {
+            name: name.into(),
+            host: "node-a".into(),
+            runtime: String::new(),
+            method: String::new(),
+            routes: Routes::from(vec![Route::new("lan_v4", "http", lan, Some(32400))]),
+            enabled: true,
+        })
+        .unwrap();
+    }
+
+    fn peer(kind: PeerKind, name: Option<&str>) -> RulePeer {
+        RulePeer {
+            kind,
+            name: name.map(ToOwned::to_owned),
+        }
+    }
+
+    fn draft(name: &str, from: RulePeer, to: RulePeer) -> RuleDraft {
+        RuleDraft {
+            name: name.to_owned(),
+            fields: RuleChanges {
+                kind: Some(RuleKind::Allow),
+                from: Some(from),
+                to: Some(to),
+                ports: Some(vec![32400]),
+            },
+        }
+    }
+
+    #[test]
+    #[serial_test::serial(network_providers)]
+    fn a_rule_written_by_name_reaches_providers_resolved_to_addresses() {
+        in_db(async || {
+            reset();
+            let _ = registered(FakeNetworks {
+                name: "router",
+                held: Mutex::new(vec![iot()]),
+                ..FakeNetworks::default()
+            });
+            let firewall = Arc::new(FakeRules {
+                name: "firewall",
+                ..FakeRules::default()
+            });
+            RULES.register(firewall.clone());
+            workload("plex/main", "10.0.0.5");
+            let rule = RuleItem::create(
+                draft(
+                    "iot-to-plex",
+                    peer(PeerKind::Network, Some("iot")),
+                    peer(PeerKind::Workload, Some("plex/main")),
+                ),
+                &ctx(false),
+            )
+            .await
+            .unwrap();
+            let Mutation::Applied { value } = rule else {
+                panic!("expected applied");
+            };
+            assert_eq!(value.health.state, HealthState::Ok);
+            let written = firewall.written.lock().unwrap().clone();
+            assert_eq!(written.len(), 1);
+            assert_eq!(written[0].from_addresses, vec!["10.0.20.0/24".to_owned()]);
+            assert_eq!(written[0].to_addresses, vec!["10.0.0.5".to_owned()]);
+            assert_eq!(written[0].rule.ports, vec![32400]);
+            reset();
+        });
+    }
+
+    #[test]
+    #[serial_test::serial(network_providers)]
+    fn the_internet_resolves_to_any_address_and_an_unknown_name_is_refused() {
+        in_db(async || {
+            reset();
+            let firewall = Arc::new(FakeRules {
+                name: "firewall",
+                ..FakeRules::default()
+            });
+            RULES.register(firewall.clone());
+            workload("plex/main", "10.0.0.5");
+            RuleItem::create(
+                draft(
+                    "plex-out",
+                    peer(PeerKind::Workload, Some("plex/main")),
+                    peer(PeerKind::Internet, None),
+                ),
+                &ctx(false),
+            )
+            .await
+            .unwrap();
+            assert!(firewall.written.lock().unwrap()[0].to_addresses.is_empty());
+            let error = RuleItem::create(
+                draft(
+                    "ghost",
+                    peer(PeerKind::Workload, Some("ghost/main")),
+                    peer(PeerKind::Internet, None),
+                ),
+                &ctx(false),
+            )
+            .await
+            .unwrap_err();
+            let field = error
+                .downcast_ref::<contract::OrcaError>()
+                .and_then(|e| e.field.clone());
+            assert_eq!(field.as_deref(), Some("from"));
+            reset();
+        });
+    }
+
+    #[test]
+    #[serial_test::serial(network_providers)]
+    fn with_no_rule_provider_a_rule_is_unrealized_and_filters_by_peer() {
+        in_db(async || {
+            reset();
+            workload("plex/main", "10.0.0.5");
+            let mutation = RuleItem::create(
+                draft(
+                    "plex-out",
+                    peer(PeerKind::Workload, Some("plex/main")),
+                    peer(PeerKind::Internet, None),
+                ),
+                &ctx(false),
+            )
+            .await
+            .unwrap();
+            let Mutation::Applied { value } = mutation else {
+                panic!("expected applied");
+            };
+            assert_eq!(value.health.findings[0].id, "rule.unrealized");
+            let query = |peer: &str| Query::<RuleItem> {
+                cursor: None,
+                limit: None,
+                q: None,
+                filter: RuleFilter {
+                    peer: Some(peer.to_owned()),
+                    ..RuleFilter::default()
+                },
+                sort: None,
+            };
+            let hit = RuleItem::list(query("plex/main"), &ctx(false))
+                .await
+                .unwrap();
+            assert_eq!(hit.items.len(), 1);
+            let miss = RuleItem::list(query("iot"), &ctx(false)).await.unwrap();
+            assert!(miss.items.is_empty());
+            reset();
+        });
+    }
+}

@@ -3894,6 +3894,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "thiserror 2.0.21",
  "tokio",
  "tracing",
  "uuid",
@@ -4802,17 +4803,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "orca-route"
-version = "0.0.0"
-dependencies = [
- "orca-derive",
- "orca-utils",
- "orca-workspace-hack",
- "thiserror 2.0.21",
- "tokio",
-]
-
-[[package]]
 name = "orca-scrub"
 version = "0.0.0"
 dependencies = [
@@ -5154,7 +5144,6 @@ dependencies = [
  "orca-net",
  "orca-notifications",
  "orca-plugin-toolkit",
- "orca-route",
  "orca-scrub",
  "orca-system",
  "orca-tool-registry",
