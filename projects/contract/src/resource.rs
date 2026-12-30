@@ -297,13 +297,13 @@ pub trait Watchable: Resource {
     fn changes() -> Box<dyn ChangeFeed>;
 }
 
-pub trait Snapshots<T>: Send {
+pub trait WatchSnapshots<T>: Send {
     fn snapshot(&mut self) -> BoxFuture<'_, Result<Vec<T>>>;
 }
 
 pub async fn watch<R: Watchable>(
     query: Query<R>,
-    snapshots: &mut dyn Snapshots<R::Item>,
+    snapshots: &mut dyn WatchSnapshots<R::Item>,
     sink: &mut dyn ChangeSink<R::Item>,
 ) -> Result<()> {
     R::require(Method::List)?;
@@ -349,7 +349,7 @@ impl Watched {
     async fn refresh<R: Resource>(
         &mut self,
         query: &Query<R>,
-        snapshots: &mut dyn Snapshots<R::Item>,
+        snapshots: &mut dyn WatchSnapshots<R::Item>,
         sink: &mut dyn ChangeSink<R::Item>,
     ) -> Result<bool> {
         let items = snapshots.snapshot().await?;

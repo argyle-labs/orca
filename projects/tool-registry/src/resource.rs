@@ -10,8 +10,8 @@ use contract::api::{BulkFilter, BulkItem, BulkOutcome, BulkResult, IsEmpty, Muta
 use contract::paging::Page;
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::resource::{
-    BulkPlanRecord, Change, ChangeSink, Method, Query, Resource, RevealOutcome, Snapshots,
-    SubResource, SubResourceAudit, Watchable,
+    BulkPlanRecord, Change, ChangeSink, Method, Query, Resource, RevealOutcome, SubResource,
+    SubResourceAudit, WatchSnapshots, Watchable,
 };
 use contract::{OrcaError, OrcaTool, OrcaToolDef, ToolCtx};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
@@ -764,7 +764,7 @@ impl<R: Resource> ListedSnapshots<'_, R> {
     }
 }
 
-impl<R: Resource> Snapshots<R::Item> for ListedSnapshots<'_, R> {
+impl<R: Resource> WatchSnapshots<R::Item> for ListedSnapshots<'_, R> {
     fn snapshot(&mut self) -> utils::BoxFuture<'_, Result<Vec<R::Item>>> {
         Box::pin(self.every_row())
     }
