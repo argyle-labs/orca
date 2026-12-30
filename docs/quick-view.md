@@ -26,8 +26,8 @@ An offer is an `AllowedAction`. Its `opens.kind` is one of:
 * `setting`: a choice. Render it as a toggle (two `choices`) or a picker. It
   carries the setting `name`, the `current` value, an optional `window`, the
   `choices` (`value` + `label`) and an optional `pending` change (`value`,
-  `label`, `url`). To change it, call `setting.plan {name, value}` and run the
-  answered plan with `plan.apply`. When `available` is false, show the current
+  `label`, `url`). To change it, call `settings.patch` with `dryRun` and run
+  the answered plan with `plan.apply`. When `available` is false, show the current
   value and the `reason` instead of letting the person change it. While
   `pending` is present, show its `label` and link its `url`.
 
@@ -89,11 +89,11 @@ the offer:
 
 ## Settings
 
-`setting.plan {name, value}` (CLI `orca setting plan --name --value`, REST
-`/api/v1/setting.plan`, MCP the same tool) plans a change to a setting the
-server declares and answers the same plan as `action.plan`; `plan.apply` runs
-it. An unknown name answers `setting.unknown`, a value outside the choices
-`setting.choice`. The setting's own verb checks the caller's role.
+`settings.get` (REST `GET /v1/settings`, MCP `settings_get`, CLI
+`orca settings get`) reads the settings the server declares.
+`settings.patch` with `dryRun` (REST `PATCH /v1/settings`, MCP
+`settings_patch`, CLI `orca settings patch --dry-run`) answers the plan for a
+change; `plan.apply` runs it. The setting's own verb checks the caller's role.
 
 `updates.auto` is the fleet rollout policy's `[defaults] update`
 (`manual`, `auto`, `protected`), read from the applied

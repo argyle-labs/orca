@@ -224,7 +224,6 @@ service.list
 service.overview
 service.update
 service.view
-setting.plan
 settings.get
 settings.patch
 spec.create

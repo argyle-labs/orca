@@ -49217,158 +49217,6 @@
         "x-orca-sensitive": false
       }
     },
-    "/api/v1/setting.plan": {
-      "post": {
-        "description": "Plans changing a setting a view offered (`opens.kind = setting`): checks `value` is one of its choices, runs the setting's verb as a dry run and answers the same plan `action.plan` does, which `plan.apply` runs. Settings are declared by the server; the verb's own role checks apply. `updates.auto` proposes the change to `config/_fleet/rollout.toml` as a change request on the config repo's forge; its value changes only once that is merged with an admin-signed commit and applied.",
-        "operationId": "settingPlan",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "additionalProperties": false,
-                "properties": {
-                  "name": {
-                    "description": "The setting's `opens.name`, as a view offered it.",
-                    "type": "string"
-                  },
-                  "value": {
-                    "description": "One of the setting's `opens.choices` values.",
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "name",
-                  "value"
-                ],
-                "title": "SettingPlanArgs",
-                "type": "object"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "confirmIntent": {
-                      "$ref": "#/components/schemas/ActionIntent"
-                    },
-                    "confirmation": {
-                      "$ref": "#/components/schemas/PlanConfirmation"
-                    },
-                    "expiresAt": {
-                      "format": "int64",
-                      "type": "integer"
-                    },
-                    "groups": {
-                      "items": {
-                        "$ref": "#/components/schemas/PlanGroup"
-                      },
-                      "type": "array"
-                    },
-                    "id": {
-                      "format": "uuid",
-                      "type": "string"
-                    },
-                    "refusals": {
-                      "items": {
-                        "$ref": "#/components/schemas/RefusalView"
-                      },
-                      "type": "array"
-                    },
-                    "risk": {
-                      "$ref": "#/components/schemas/Status"
-                    },
-                    "summary": {
-                      "items": {
-                        "$ref": "#/components/schemas/Segment"
-                      },
-                      "type": "array"
-                    },
-                    "title": {
-                      "items": {
-                        "$ref": "#/components/schemas/Segment"
-                      },
-                      "type": "array"
-                    }
-                  },
-                  "required": [
-                    "id",
-                    "title",
-                    "summary",
-                    "risk",
-                    "confirmIntent",
-                    "groups",
-                    "refusals",
-                    "confirmation",
-                    "expiresAt"
-                  ],
-                  "title": "PlanView",
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Tool result"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OrcaError"
-                }
-              }
-            },
-            "description": "Unknown tool"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OrcaError"
-                }
-              }
-            },
-            "description": "Tool execution failed"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OrcaError"
-                }
-              }
-            },
-            "description": "The call failed; `kind` sets the status"
-          }
-        },
-        "summary": "setting.plan",
-        "tags": [
-          "setting"
-        ],
-        "x-codeSamples": [
-          {
-            "label": "CLI",
-            "lang": "shell",
-            "source": "orca setting plan '<args-json>'"
-          },
-          {
-            "label": "MCP",
-            "lang": "json",
-            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"setting_plan\",\n    \"arguments\": {}\n  }\n}"
-          }
-        ],
-        "x-orca-local-only": true,
-        "x-orca-mutates": true,
-        "x-orca-risk": "medium",
-        "x-orca-role": "read",
-        "x-orca-second-factor": false,
-        "x-orca-sensitive": false
-      }
-    },
     "/api/v1/spec.create": {
       "post": {
         "description": "Fetch a JSON OpenAPI spec from `url` and persist it under `name` in orca.db.",
@@ -62660,9 +62508,6 @@
       "name": "service.instance"
     },
     {
-      "name": "setting"
-    },
-    {
       "name": "spec"
     },
     {
@@ -62998,9 +62843,7 @@
     },
     {
       "name": "Setting",
-      "tags": [
-        "setting"
-      ]
+      "tags": []
     },
     {
       "name": "Spec",

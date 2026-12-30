@@ -50,6 +50,7 @@ fn system_surface_is_collapsed() {
         "system.create",
         "system.delete",
         "system.kill",
+        "setting.plan",
     ] {
         assert!(!names.contains(&gone), "`{gone}` should be gone: {names:?}");
     }
