@@ -71,11 +71,6 @@ fn split_url(url: &str) -> Option<UrlParts> {
     })
 }
 
-#[cfg(feature = "http")]
-async fn probe(url: &str, insecure: bool) -> bool {
-    ::net::route_probe::probe_http(url, insecure).await
-}
-
 #[cfg(all(feature = "delegated-http", not(feature = "http")))]
 fn probe_client(insecure: bool) -> Option<&'static crate::reqwest::Client> {
     static SECURE: std::sync::OnceLock<crate::reqwest::Client> = std::sync::OnceLock::new();
@@ -91,15 +86,22 @@ fn probe_client(insecure: bool) -> Option<&'static crate::reqwest::Client> {
     Some(cell.get_or_init(|| client))
 }
 
-#[cfg(all(feature = "delegated-http", not(feature = "http")))]
+#[cfg(any(feature = "http", feature = "delegated-http"))]
 async fn probe(url: &str, insecure: bool) -> bool {
-    let Some(client) = probe_client(insecure) else {
-        return false;
-    };
-    let Ok(request) = client.get(url).build() else {
-        return false;
-    };
-    client.execute(request).await.is_ok()
+    #[cfg(feature = "http")]
+    {
+        ::net::route_probe::probe_http(url, insecure).await
+    }
+    #[cfg(not(feature = "http"))]
+    {
+        let Some(client) = probe_client(insecure) else {
+            return false;
+        };
+        let Ok(request) = client.get(url).build() else {
+            return false;
+        };
+        client.execute(request).await.is_ok()
+    }
 }
 
 #[cfg(any(feature = "http", feature = "delegated-http"))]

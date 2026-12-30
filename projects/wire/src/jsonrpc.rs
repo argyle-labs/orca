@@ -1,12 +1,11 @@
 use utils::json::JsonRpcValue;
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[derive::orca_struct(omit_empty, no_schema, verbatim)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
     pub jsonrpc: String,
     pub id: JsonRpcValue,
     pub method: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub params: Option<JsonRpcValue>,
 }
 
@@ -25,12 +24,11 @@ impl Request {
     }
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[derive::orca_struct(omit_empty, no_schema, verbatim)]
 #[serde(deny_unknown_fields)]
 pub struct Notification {
     pub jsonrpc: String,
     pub method: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub params: Option<JsonRpcValue>,
 }
 
@@ -44,11 +42,10 @@ impl Notification {
     }
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[derive::orca_struct(omit_empty, no_schema, verbatim)]
 pub struct ErrorObject {
     pub code: i64,
     pub message: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub data: Option<JsonRpcValue>,
 }
 
@@ -81,14 +78,12 @@ impl ErrorObject {
     }
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[derive::orca_struct(omit_empty, no_schema, verbatim)]
 #[serde(deny_unknown_fields)]
 pub struct RpcResponse {
     pub jsonrpc: String,
     pub id: JsonRpcValue,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<JsonRpcValue>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<ErrorObject>,
 }
 

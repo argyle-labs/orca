@@ -663,24 +663,19 @@ impl std::fmt::Debug for ServiceHealthArgs {
 }
 
 #[derive::orca_struct(
+    omit_empty,
     no_clone,
     description = "One backend's projected health in the fleet aggregate."
 )]
 pub struct ServiceHealthRow {
     pub provider: String,
     #[orca(
-        skip_if_none,
         description = "Which registered instance this row reports on. `None` when the provider has no registered instance — the row is then a statement about the REGISTRY, not about the software's health (#615)."
     )]
     pub instance: Option<String>,
     pub health: contract::health::Health,
-    #[orca(skip_if_none)]
     pub detail: Option<String>,
-    #[orca(
-        default,
-        skip_if = "Vec::is_empty",
-        description = "What this row needs, and the fixes."
-    )]
+    #[orca(default, description = "What this row needs, and the fixes.")]
     pub remedies: Vec<contract::Remedy>,
 }
 

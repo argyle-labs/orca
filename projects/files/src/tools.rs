@@ -6,25 +6,22 @@ pub enum FsNodeKind {
     Dir,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[derive::orca_struct(omit_empty, verbatim, no_clone)]
 pub struct FsEntry {
     pub name: String,
     pub path: String,
     #[orca(rename = "type")]
     pub kind: FsNodeKind,
-    #[orca(skip_if_none)]
     pub size: Option<u64>,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[derive::orca_struct(omit_empty, verbatim, no_clone)]
 pub struct FsTreeNode {
     pub name: String,
     pub path: String,
     #[orca(rename = "type")]
     pub kind: FsNodeKind,
-    #[orca(skip_if_none)]
     pub order: Option<u32>,
-    #[orca(skip_if_none)]
     pub children: Option<Vec<Self>>,
 }
 
@@ -80,30 +77,20 @@ pub struct FsListArgs {
     pub cursor: Option<String>,
 }
 
-#[derive::orca_struct(default, no_clone)]
+#[derive::orca_struct(omit_empty, default, no_clone)]
 #[orca(default)]
 pub struct FsListOutput {
-    #[orca(
-        skip_if = "Vec::is_empty",
-        description = "Populated when listing a directory (path supplied)."
-    )]
+    #[orca(description = "Populated when listing a directory (path supplied).")]
     pub entries: Vec<FsEntry>,
-    #[orca(
-        skip_if = "Vec::is_empty",
-        description = "Populated when listing registered roots (no path/root supplied)."
-    )]
+    #[orca(description = "Populated when listing registered roots (no path/root supplied).")]
     pub roots: Vec<FsRootEntry>,
-    #[orca(
-        skip_if = "Vec::is_empty",
-        description = "Populated alongside `roots` — global ignore patterns."
-    )]
+    #[orca(description = "Populated alongside `roots` — global ignore patterns.")]
     pub ignore_patterns: Vec<String>,
     #[orca(
-        skip_if_none,
         description = "Opaque cursor for the next page of `entries`, or absent on the last page."
     )]
     pub next_cursor: Option<String>,
-    #[orca(skip_if_none, description = "Total entries across all pages.")]
+    #[orca(description = "Total entries across all pages.")]
     pub total: Option<u64>,
 }
 

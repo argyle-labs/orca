@@ -22,20 +22,19 @@ fn parse_caller_uid(raw: Option<&str>) -> Option<u32> {
     raw?.parse().ok()
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[derive::orca_struct(omit_empty, no_schema, eq, verbatim)]
 pub struct PrivilegedReply {
     pub ok: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub detail: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub error: Option<String>,
 }
 
-#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
+#[derive::orca_struct(omit_empty, serialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct Request<'a> {
     plugin: &'a str,
     op: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
     payload: Option<&'a JsonRpcValue>,
 }
 

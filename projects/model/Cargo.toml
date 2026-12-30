@@ -16,7 +16,7 @@ contract = { workspace = true, default-features = true }
 derive = { workspace = true }
 derive-tool = { workspace = true }
 
-utils = { workspace = true }
+utils = { workspace = true, features = ["reactor"] }
 net = { workspace = true }
 tls = { workspace = true }
 glob = { workspace = true }

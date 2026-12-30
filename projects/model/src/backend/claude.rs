@@ -8,14 +8,13 @@ use net::http::{Client, StreamResponse};
 use std::collections::HashMap;
 use tokio_util::sync::CancellationToken;
 
-#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone)]
+#[derive::orca_struct(omit_empty, serialize_only, no_schema, verbatim, no_clone)]
 struct MessagesRequest<'a, M, T> {
     model: &'a str,
     max_tokens: u32,
     system: &'a str,
     messages: M,
     stream: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
     tools: Option<T>,
 }
 

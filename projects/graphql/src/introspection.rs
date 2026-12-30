@@ -2,13 +2,12 @@ use anyhow::Result;
 use graphql_parser::query::Type as GqlType;
 use utoipa::ToSchema;
 
-#[derive::orca_struct]
+#[derive::orca_struct(omit_empty)]
 #[derive(ToSchema)]
 pub struct GraphQlField {
     pub name: String,
     #[orca(rename = "typeName")]
     pub type_name: String,
-    #[orca(skip_if_none)]
     pub description: Option<String>,
     pub required: bool,
 }

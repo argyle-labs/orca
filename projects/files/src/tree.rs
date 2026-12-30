@@ -4,16 +4,14 @@ use std::path::Path;
 
 use utoipa::ToSchema;
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[derive::orca_struct(omit_empty, no_schema, verbatim)]
 #[derive(ToSchema)]
 pub struct TreeNode {
     pub name: String,
     pub path: String,
     #[serde(rename = "type")]
     pub node_type: NodeType,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub order: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(no_recursion)]
     pub children: Option<Vec<Self>>,
 }

@@ -198,9 +198,8 @@ mod legacy_id {
         T: LegacyPeerId,
         S: serde::Serializer,
     {
-        #[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
+        #[derive::orca_struct(omit_empty, serialize_only, no_schema, verbatim, no_clone, no_debug)]
         struct WithLegacyId<'a, T> {
-            #[serde(skip_serializing_if = "Option::is_none")]
             peer_id: Option<&'a str>,
             #[serde(flatten)]
             row: &'a T,
@@ -293,14 +292,13 @@ pub enum MeshListResult {
 }
 
 #[derive::camel_aliases]
-#[derive::orca_struct(verbatim, no_clone)]
+#[derive::orca_struct(omit_empty, verbatim, no_clone)]
 pub struct MeshCandidate {
     pub pubkey_fp: String,
     #[orca(
         description = "The system id when announced; otherwise a UUID derived from `pubkey_fp`."
     )]
     pub id: String,
-    #[orca(skip_if_none)]
     pub peer_id: Option<String>,
     pub hostname: String,
     pub addr: String,
@@ -309,7 +307,7 @@ pub struct MeshCandidate {
 }
 
 #[derive::camel_aliases]
-#[derive::orca_struct(verbatim, no_clone)]
+#[derive::orca_struct(omit_empty, verbatim, no_clone)]
 pub struct MeshStaleRow {
     pub id: String,
     pub peer_id: String,
@@ -318,20 +316,18 @@ pub struct MeshStaleRow {
     pub port: u16,
     #[orca(description = "\"departed\" | \"orphan\" | \"stale self identity\".")]
     pub reason: String,
-    #[orca(skip_if_none, description = "Unix seconds.")]
+    #[orca(description = "Unix seconds.")]
     pub last_seen_at: Option<i64>,
 }
 
 #[derive::camel_aliases]
-#[derive::orca_struct(verbatim, no_clone)]
+#[derive::orca_struct(omit_empty, verbatim, no_clone)]
 pub struct MeshInboundOffer {
     pub offer_id: String,
     pub peer_hostname: String,
     pub peer_addr: String,
     pub peer_port: u16,
-    #[orca(skip_if_none)]
     pub inviter_id: Option<String>,
-    #[orca(skip_if_none)]
     pub inviter_peer_id: Option<String>,
     #[orca(description = "Unix seconds.")]
     pub expires_at: i64,
@@ -1091,22 +1087,18 @@ pub struct MeshSyncOutput {
 }
 
 #[derive::snake_aliases]
-#[derive::orca_struct(no_clone)]
+#[derive::orca_struct(omit_empty, no_clone)]
 pub struct MeshPingOutput {
     pub ok: bool,
     pub latency_ms: u32,
-    #[orca(skip_if_none)]
     pub error: Option<String>,
-    #[orca(skip_if_none)]
     pub peer_id: Option<String>,
-    #[orca(skip_if_none)]
     pub hostname: Option<String>,
-    #[orca(skip_if_none)]
     pub version: Option<String>,
 }
 
 #[derive::camel_aliases]
-#[derive::orca_struct(verbatim, no_clone)]
+#[derive::orca_struct(omit_empty, verbatim, no_clone)]
 pub struct MeshDiscoveryRowDto {
     pub pubkey_fp: String,
     #[orca(
@@ -1118,7 +1110,6 @@ pub struct MeshDiscoveryRowDto {
         rename = "id",
         alias = "peer_id",
         alias = "peerId",
-        skip_if_none,
         description = "The discovered system's id, when it advertises one."
     )]
     pub peer_id: Option<String>,
@@ -1139,7 +1130,7 @@ pub struct MeshDiscoveryRowDto {
 pub struct MeshDiscoveryListOutput(pub Vec<MeshDiscoveryRowDto>);
 
 #[derive::camel_aliases]
-#[derive::orca_struct(verbatim, no_clone)]
+#[derive::orca_struct(omit_empty, verbatim, no_clone)]
 pub struct MeshPendingOfferDto {
     pub offer_id: String,
     pub direction: String,
@@ -1147,9 +1138,7 @@ pub struct MeshPendingOfferDto {
     pub peer_hostname: String,
     pub peer_addr: String,
     pub peer_port: u16,
-    #[orca(skip_if_none)]
     pub inviter_peer_id: Option<String>,
-    #[orca(skip_if_none)]
     pub mesh_id: Option<String>,
     pub expires_at: i64,
     pub ttl_secs: i64,
@@ -2570,7 +2559,7 @@ mod replicate_wire {
 pub use replicate_wire::ReplicateBundle;
 
 #[derive::camel_aliases]
-#[derive::orca_struct(no_schema, verbatim)]
+#[derive::orca_struct(omit_empty, no_schema, verbatim)]
 pub struct MeshPingResult {
     pub peer_id: String,
     pub version: String,
@@ -2579,7 +2568,7 @@ pub struct MeshPingResult {
     pub camel_wire: bool,
     #[serde(default)]
     pub bound_envelopes: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub addressing: Option<HostAddressingSnapshot>,
 }
 
@@ -2598,12 +2587,12 @@ pub struct AddressChannel {
     pub value: String,
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[derive::orca_struct(omit_empty, no_schema, verbatim)]
 pub struct MeshDevSyncResult {
     pub status: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub detail: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub commits_pulled: Option<u32>,
 }
 
@@ -2793,27 +2782,27 @@ pub async fn ping(host: &str) -> Result<MeshPingResult> {
     Ok(pong)
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[derive::orca_struct(omit_empty, no_schema, verbatim)]
 pub struct MeshDevEnableResult {
     pub status: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub detail: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub repo_path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub cloned: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub daemon_parked: Option<bool>,
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[derive::orca_struct(omit_empty, no_schema, verbatim)]
 pub struct MeshDevDisableResult {
     pub status: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub detail: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub dev_process_stopped: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub daemon_reclaimed: Option<bool>,
 }
 
@@ -2843,18 +2832,18 @@ mod exec_wire {
         reason = "mesh/exec params and results carry free-form tool args and outputs"
     )]
 
-    #[derive::orca_struct(no_schema, verbatim)]
+    #[derive::orca_struct(omit_empty, no_schema, verbatim)]
     pub struct MeshExecParams {
         pub tool: String,
         #[serde(default)]
         pub args: serde_json::Value,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(default)]
         pub caller_role: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(default)]
         pub caller_token: Option<pki::SignedEnvelope>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(default)]
         pub ca_proof: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(default)]
         pub correlation_id: Option<String>,
     }
 
@@ -3062,7 +3051,7 @@ pub(crate) fn bootstrap_client_tls(
 }
 
 async fn connect_tcp(addr: &str, limit: Duration) -> Result<TcpStream> {
-    tokio::time::timeout(limit, TcpStream::connect(addr))
+    utils::time::bounded(limit, format!("connect {addr}"), TcpStream::connect(addr))
         .await
         .map_err(|_| anyhow::anyhow!("connect {addr} timed out after {}s", limit.as_secs()))?
         .with_context(|| format!("connect {addr}"))

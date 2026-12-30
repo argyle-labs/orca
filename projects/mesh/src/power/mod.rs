@@ -256,11 +256,10 @@ fn system_power_forget_asleep(
     Ok(PowerForgetAsleepOutput { id, was_asleep })
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[derive::orca_struct(omit_empty, args, no_clone)]
 #[orca(default)]
 pub struct PowerArmArgs {
     #[arg(long)]
-    #[orca(skip_if_none)]
     #[orca(description = "Only this interface. Default: every wired interface.")]
     pub iface: Option<String>,
 }

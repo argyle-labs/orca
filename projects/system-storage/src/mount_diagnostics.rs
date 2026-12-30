@@ -152,23 +152,19 @@ fn finding_for(f: &MountFinding) -> Finding {
 const PCT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 async fn pct(args: &[&str]) -> Result<String> {
-    let out = tokio::time::timeout(
+    let what = format!("pct {}", args.join(" "));
+    let out = utils::time::bounded(
         PCT_TIMEOUT,
-        utils::privileged::host_command("pct")?
-            .args(args)
-            .kill_on_drop(true)
-            .stdin(std::process::Stdio::null())
-            .output(),
+        &what,
+        utils::cmd::run_checked_async(
+            utils::privileged::host_command("pct")?
+                .args(args)
+                .kill_on_drop(true)
+                .stdin(std::process::Stdio::null()),
+            &what,
+        ),
     )
-    .await
-    .map_err(|_| anyhow!("pct {} timed out after {:?}", args.join(" "), PCT_TIMEOUT))??;
-    if !out.status.success() {
-        return Err(anyhow!(
-            "pct {} failed: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
+    .await??;
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
 

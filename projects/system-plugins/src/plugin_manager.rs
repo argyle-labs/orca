@@ -2649,7 +2649,7 @@ fn purge_plugin_data(
     Ok((revoked, dropped))
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[derive::orca_struct(omit_empty, args, no_clone)]
 #[orca(default)]
 pub struct PluginFileFetchArgs {
     #[arg(long)]
@@ -2660,23 +2660,21 @@ pub struct PluginFileFetchArgs {
     #[arg(long, default_value = "compose.yml")]
     #[orca(description = "File path within the repo root.")]
     pub path: String,
-    #[orca(rename = "ref", skip_if_none)]
+    #[orca(rename = "ref")]
     #[arg(long = "ref")]
     #[orca(description = "Explicit git ref/tag/branch. Omit for the repo's default branch.")]
     pub ref_: Option<String>,
 }
 
-#[derive::orca_struct(default, no_clone)]
+#[derive::orca_struct(omit_empty, default, no_clone)]
 pub struct PluginFileFetchOutput {
     #[orca(description = "The file's content, decoded to UTF-8.")]
     pub content: String,
     #[orca(
-        skip_if_none,
         description = "The ref that was requested; absent when the repo's default branch was used."
     )]
     pub ref_requested: Option<String>,
     #[orca(
-        skip_if_none,
         description = "Git blob sha of the file's content at the resolved ref, when the host reports one. This is the file's blob sha, not a commit sha."
     )]
     pub blob_sha: Option<String>,

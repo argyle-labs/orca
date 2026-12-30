@@ -135,12 +135,13 @@ async fn run_off_worker<T: Send + 'static>(
     f: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T> {
     let span = tracing::Span::current();
-    let permit = tokio::time::timeout(permit_wait, permits.acquire_owned())
-        .await
-        .map_err(|_| {
-            anyhow::anyhow!("timed out after {permit_wait:?} waiting for a plugin invoke thread")
-        })?
-        .map_err(|e| anyhow::anyhow!("plugin invoke pool closed: {e}"))?;
+    let permit = utils::time::bounded(
+        permit_wait,
+        "waiting for a plugin invoke thread",
+        permits.acquire_owned(),
+    )
+    .await?
+    .map_err(|e| anyhow::anyhow!("plugin invoke pool closed: {e}"))?;
     let (tx, rx) = futures::channel::oneshot::channel();
     std::thread::Builder::new()
         .name("plugin-invoke".into())

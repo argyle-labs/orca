@@ -99,13 +99,10 @@ pub struct PluginDetailArgs {
     pub data_key: Option<String>,
 }
 
-#[derive::orca_struct(no_clone)]
+#[derive::orca_struct(omit_empty, no_clone)]
 pub struct PluginDetailOutput {
     pub plugin: PluginRow,
-    #[orca(
-        skip_if_none,
-        description = "Populated when `data_key` was supplied — the JSON value at that key."
-    )]
+    #[orca(description = "Populated when `data_key` was supplied — the JSON value at that key.")]
     pub data_value: Option<ConfigJson>,
 }
 

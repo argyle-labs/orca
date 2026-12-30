@@ -274,6 +274,7 @@ fn page_slice<T: Clone>(full: &[T], page: usize, per_page: usize) -> Vec<T> {
 
 #[derive::camel_aliases]
 #[derive::orca_struct(
+    omit_empty,
     args,
     verbatim,
     no_clone,
@@ -301,7 +302,7 @@ pub struct SystemUpdateArgs {
     )]
     pub scope: Option<String>,
 
-    #[orca(default, skip_if = "Vec::is_empty")]
+    #[orca(default)]
     #[arg(long = "fleet-option", value_enum)]
     #[orca(description = "Fleet scope only: roll modifiers. Repeat the flag to combine them.")]
     pub fleet_options: Vec<FleetOption>,
@@ -320,7 +321,7 @@ pub struct SystemUpdateArgs {
     )]
     pub version: Option<String>,
 
-    #[orca(default, skip_if = "Vec::is_empty")]
+    #[orca(default)]
     #[arg(skip)]
     #[orca(
         description = "The sha256 digests `version` was verified with on the rollout controller. When set, the downloaded binary must match one of them, on the direct and the delegated fetch alike, and `version` is required."
@@ -415,7 +416,7 @@ pub struct SystemUpdateArgs {
     #[orca(description = "Manual Tailscale IPv6 override.")]
     pub tailscale_v6: Option<String>,
 
-    #[orca(default, skip_if = "Vec::is_empty")]
+    #[orca(default)]
     #[arg(long = "host-action", value_enum)]
     #[orca(
         description = "THIS-system maintenance actions to run. Repeat the flag to combine them."
@@ -1580,10 +1581,7 @@ async fn run_os_package_update() -> Result<String> {
         || "os package update".to_owned(),
         || -> Result<String> {
             let run = |cmd: &str, args: &[&str]| -> Result<String> {
-                let out = utils::command::new(cmd)
-                    .args(args)
-                    .output()
-                    .with_context(|| format!("invoke {cmd}"))?;
+                let out = utils::cmd::run_checked(utils::command::new(cmd).args(args), cmd)?;
                 let tail = String::from_utf8_lossy(&out.stdout)
                     .lines()
                     .rev()
@@ -1593,12 +1591,6 @@ async fn run_os_package_update() -> Result<String> {
                     .rev()
                     .collect::<Vec<_>>()
                     .join("\n");
-                anyhow::ensure!(
-                    out.status.success(),
-                    "{cmd} exited with {}: {}",
-                    out.status,
-                    String::from_utf8_lossy(&out.stderr)
-                );
                 Ok(tail)
             };
             let Some(mgr) = OsPackageManager::detect(which) else {

@@ -8,29 +8,25 @@ use system::policy_scope::{Scope, ScopeWrite, member_classes, trusted_by_name, w
 
 pub const CONFIG_NOUN: &str = "system.power";
 
-#[derive::orca_struct(args, eq)]
+#[derive::orca_struct(omit_empty, args, eq)]
 #[orca(default)]
 pub struct PowerConfig {
     #[arg(long)]
-    #[orca(skip_if_none)]
     #[orca(
         description = "Suspend this system once its user and orca have both been idle this long. Absent inherits the broader scope; 0 never sleeps. Default: never."
     )]
     pub sleep_after_idle_secs: Option<u64>,
     #[arg(long, value_delimiter = ',')]
-    #[orca(skip_if_none)]
     #[orca(
         description = "Work another member may wake this system for while it sleeps, e.g. `model`. Absent inherits the broader scope; empty wakes for nothing. Default: nothing."
     )]
     pub wake_for: Option<Vec<String>>,
     #[arg(long)]
-    #[orca(skip_if_none)]
     #[orca(
         description = "How long this member waits for a system it woke to say it is awake. Default: 90."
     )]
     pub wake_wait_secs: Option<u64>,
     #[arg(long, value_delimiter = ',')]
-    #[orca(skip_if_none)]
     #[orca(
         description = "Ports this system serves models on. Other members send model requests only to these. Absent inherits the broader scope. Default: none."
     )]
@@ -141,11 +137,10 @@ pub fn resolve() -> Result<ResolvedPolicy> {
     })
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[derive::orca_struct(omit_empty, args, no_clone)]
 #[orca(default)]
 pub struct PowerConfigUpsertArgs {
     #[arg(long)]
-    #[orca(skip_if_none)]
     #[orca(
         description = "`fleet`, `class:<name>` or `member:<id>`; the most specific scope wins. Defaults to this member."
     )]
@@ -155,11 +150,10 @@ pub struct PowerConfigUpsertArgs {
     pub config: PowerConfig,
 }
 
-#[derive::orca_struct(no_clone)]
+#[derive::orca_struct(omit_empty, no_clone)]
 pub struct PowerConfigUpsertOutput {
     pub scope: String,
     pub config: PowerConfig,
-    #[orca(skip_if_none)]
     pub warning: Option<String>,
 }
 

@@ -6,12 +6,8 @@ pub struct SearchPolicy {
     pub min_interval_secs: u64,
     pub cooldown_secs: u64,
     pub prefer_global: bool,
-    #[serde(default = "default_request_pace_ms")]
+    #[orca(default = 2000)]
     pub request_pace_ms: u64,
-}
-
-const fn default_request_pace_ms() -> u64 {
-    2000
 }
 
 impl Default for SearchPolicy {
@@ -20,7 +16,7 @@ impl Default for SearchPolicy {
             min_interval_secs: 300,
             cooldown_secs: 45,
             prefer_global: true,
-            request_pace_ms: default_request_pace_ms(),
+            request_pace_ms: Self::orca_default_request_pace_ms(),
         }
     }
 }

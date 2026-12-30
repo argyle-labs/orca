@@ -483,7 +483,7 @@ pub fn staged_tool_call_pins_path(exe: &Path) -> std::path::PathBuf {
 
 pub fn stage_tool_call_pins(exe: &Path, pins: &ToolCallPins) -> Result<()> {
     let tmp = staged_tool_call_pins_path(exe);
-    std::fs::write(&tmp, sj::to_vec_pretty(pins)?)
+    utils::atomic::write_json(&tmp, pins, 0o644)
         .with_context(|| format!("writing {}", tmp.display()))
 }
 

@@ -1,16 +1,13 @@
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 
 use crate::process::{Command, Output};
 
 pub async fn run(cmd: Command) -> Result<Output> {
     let output = cmd.output().await.context("failed to spawn command")?;
     if !output.status.success {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let status = output.status.code.map_or_else(
-            || "killed by signal".to_owned(),
-            |c| format!("exit status: {c}"),
+        return Err(
+            ::utils::cmd::CmdError::failed("command", output.status.code, &output.stderr).into(),
         );
-        bail!("command failed ({status}): {}", stderr.trim());
     }
     Ok(output)
 }
@@ -43,7 +40,7 @@ mod tests {
             .await
             .expect_err("non-zero exit is an error");
         let msg = format!("{err}");
-        assert!(msg.contains("command failed"), "got: {msg}");
+        assert!(msg.contains("command exited 3"), "got: {msg}");
         assert!(msg.contains("boom"), "stderr not surfaced: {msg}");
     }
 

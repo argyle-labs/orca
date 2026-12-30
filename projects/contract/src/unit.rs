@@ -184,7 +184,7 @@ pub struct DeleteArgs {
 pub struct UpsertArgs {
     pub id: UnitId,
     #[orca(
-        default = "default_upsert_action",
+        default = "set",
         description = "Discriminates the upsert variant. Plugin declares supported actions via [`VerbDecl::actions`]; defaults to `set` for single-variant kinds."
     )]
     pub action: String,
@@ -199,10 +199,6 @@ pub struct UpsertArgs {
     )]
     #[schemars(skip)]
     pub caller: Option<crate::CallerIdentity>,
-}
-
-fn default_upsert_action() -> String {
-    "set".to_owned()
 }
 
 #[derive::orca_struct(
@@ -266,6 +262,7 @@ pub fn cheapest_source(
 }
 
 #[derive::orca_struct(
+    omit_empty,
     verbatim,
     description = "A single item returned by [`Verb::Detail`] or a [`Verb::Create`]/[`Verb::Update`] that produces one resource. `payload` is schema-validated JSON from the plugin."
 )]
@@ -287,7 +284,6 @@ pub struct ItemOutcome {
     pub canonical_id: Option<String>,
     #[orca(
         default,
-        skip_if = "Vec::is_empty",
         description = "Every manager that contributed this unit, accumulated during the List merge. Empty on a raw provider item; populated (≥1) after dedup."
     )]
     pub sources: Vec<UnitSource>,
@@ -449,21 +445,21 @@ pub enum VerbOutcome {
     Action(ActionOutcome),
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[derive::orca_struct(omit_empty, no_schema, verbatim)]
 pub struct ActionDecl {
     pub action: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub payload_schema: Option<Schema>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub response_schema: Option<Schema>,
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[derive::orca_struct(omit_empty, no_schema, verbatim)]
 pub struct VerbDecl {
     pub verb: Verb,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub query_schema: Option<Schema>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub actions: Vec<ActionDecl>,
 }
 

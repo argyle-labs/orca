@@ -40,27 +40,24 @@ pub struct MountView {
 }
 
 #[derive::orca_struct(
+    omit_empty,
     description = "One of a share's canonical routes, projected onto a placement with its live state. The addressing fields (`kind`/`value`/`port`/`path`/`enabled`) come from `shares.routes`; `active` is this host's tick-observed reality for the route currently mounted at the target."
 )]
 pub struct MountRoute {
     pub kind: String,
     pub value: String,
-    #[orca(skip_if_none)]
     pub port: Option<u16>,
-    #[orca(skip_if_none)]
     pub path: Option<String>,
     pub enabled: bool,
     #[orca(
-        skip_if_none,
         description = "Present only when THIS route is the source currently mounted at the target, carrying what the tick observed on it."
     )]
     pub active: Option<ActiveRouteState>,
 }
 
-#[derive::orca_struct(eq)]
+#[derive::orca_struct(omit_empty, eq)]
 pub struct ActiveRouteState {
     #[orca(
-        skip_if_none,
         description = "Comma-joined live `-o` option tokens the kernel reports (the STORED value the tick observed, so an operator sees hard-vs-soft per host without SSHing in)."
     )]
     pub options: Option<String>,
@@ -378,14 +375,13 @@ pub struct StorageReplicationDetailArgs {
     pub name: String,
 }
 
-#[derive::orca_struct(no_clone)]
+#[derive::orca_struct(omit_empty, no_clone)]
 pub struct StorageReplicationDetailOutput {
     #[orca(
         description = "The relationship config row — provider/folder, mode, members and routes."
     )]
     pub relationship: crate::replication::EndpointEntry,
     #[orca(
-        skip_if_none,
         description = "Observed sync health with per-member detail, resolved on read. `None` = unknown (no provider registered, or the relationship's provider has no adapter loaded)."
     )]
     pub status: Option<storage::ReplicationStatus>,
@@ -536,12 +532,9 @@ impl From<StorageReplicationRepairAction> for storage::RepairAction {
     }
 }
 
-#[derive::orca_struct(no_clone)]
+#[derive::orca_struct(omit_empty, no_clone)]
 pub struct StorageReplicationChangeOutput {
-    #[orca(
-        skip_if_none,
-        description = "What the provider changed. Absent on a dry run."
-    )]
+    #[orca(description = "What the provider changed. Absent on a dry run.")]
     pub change: Option<storage::ReplicationChange>,
     #[orca(description = "The audit after the change (before it, on a dry run).")]
     pub audit: storage::ReplicationAudit,

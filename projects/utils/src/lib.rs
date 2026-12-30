@@ -6,6 +6,7 @@ pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a
 pub mod atomic;
 pub mod build_info;
 pub mod capabilities;
+pub mod cmd;
 pub mod command;
 pub mod dev_mode;
 pub mod encoding;

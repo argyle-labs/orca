@@ -38,13 +38,13 @@ fn with_env_overrides(base: Ports, env: &OrcaEnv) -> Result<Ports> {
     Ok(base.apply_env_overrides(env))
 }
 
-#[derive::orca_struct(no_schema, copy, default, verbatim)]
+#[derive::orca_struct(omit_empty, no_schema, copy, default, verbatim)]
 pub struct PortsRow {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub http: Option<u16>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub https: Option<u16>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub mesh: Option<u16>,
 }
 

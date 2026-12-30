@@ -658,9 +658,7 @@ async fn target_id(spec: &OpSpec, args: &Value, resolve_wait: Duration) -> Resul
 }
 
 async fn bounded<T>(wait: Duration, fut: impl Future<Output = Result<T>>) -> Result<T> {
-    tokio::time::timeout(wait, fut)
-        .await
-        .map_err(|_| anyhow::anyhow!("timed out after {wait:?}"))?
+    utils::time::bounded(wait, "unit resolve", fut).await?
 }
 
 const MAX_LIST_PAGES: usize = 1000;

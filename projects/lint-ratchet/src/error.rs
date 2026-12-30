@@ -11,11 +11,8 @@ pub(crate) enum RatchetError {
         path: PathBuf,
         source: std::io::Error,
     },
-    #[error("writing {path}: {source}")]
-    Write {
-        path: PathBuf,
-        source: std::io::Error,
-    },
+    #[error("writing {path}: {detail}")]
+    Write { path: PathBuf, detail: String },
     #[error("parsing {what}: {source}")]
     Parse {
         what: String,
@@ -26,8 +23,8 @@ pub(crate) enum RatchetError {
         command: String,
         source: std::io::Error,
     },
-    #[error("{command} failed: {stderr}")]
-    Command { command: String, stderr: String },
+    #[error(transparent)]
+    Command(#[from] utils::cmd::CmdError),
     #[error("compile errors, the lint counts are incomplete:\n{0}")]
     Compile(String),
     #[error("{0} exited non-zero without reporting an error")]

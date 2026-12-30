@@ -33,10 +33,9 @@ const MESH_PEER_FORGET_METHOD: &str = "mesh/peer-forget";
 const MESH_REFRESH_CERT_METHOD: &str = "mesh/refresh-cert";
 const MESH_PUSH_CA_STATE_METHOD: &str = "mesh/push-ca-state";
 
-#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone)]
+#[derive::orca_struct(omit_empty, serialize_only, no_schema, verbatim, no_clone)]
 struct HasCaKeyResult {
     has_key: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
     proof: Option<String>,
 }
 

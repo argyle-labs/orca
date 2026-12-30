@@ -258,14 +258,10 @@ pub struct AccountInfo {
     pub kind: AccountKind,
     #[orca(default)]
     pub roles: Vec<String>,
-    #[orca(default = "default_enabled")]
+    #[orca(default = true)]
     pub enabled: bool,
     #[orca(default)]
     pub managed: bool,
-}
-
-const fn default_enabled() -> bool {
-    true
 }
 
 #[derive::orca_struct(eq, verbatim)]
@@ -398,12 +394,8 @@ pub struct RegenerateRequest {
     pub account: AccountRef,
     #[orca(default, rename = "dryRun")]
     pub dry_run: bool,
-    #[orca(default = "min_secret_len")]
+    #[orca(default = MIN_SECRET_LEN)]
     pub min_len: usize,
-}
-
-const fn min_secret_len() -> usize {
-    MIN_SECRET_LEN
 }
 
 #[derive(Debug, Clone)]

@@ -37,9 +37,9 @@ pub struct PackageBuildArgs {
         help = "Package format: deb / rpm / apk / pkgbuild / pkg / homebrew. Auto-detected when omitted."
     )]
     pub format: Option<PackageFormat>,
-    #[arg(long, default_value = ".")]
+    #[arg(long)]
     #[orca(
-        default = "default_out_dir",
+        default = ".",
         description = "Write the finished package into this directory."
     )]
     #[arg(help = "Write the finished package into this directory")]
@@ -54,9 +54,9 @@ pub struct PackageBuildArgs {
     )]
     #[arg(help = "CPU architecture override for cross-compiled binaries (x86_64 or aarch64)")]
     pub arch: Option<String>,
-    #[arg(long, default_value = "Orca <noreply@orca.local>")]
+    #[arg(long)]
     #[orca(
-        default = "default_maintainer",
+        default = "Orca <noreply@orca.local>",
         description = "Maintainer string embedded in deb/rpm package metadata."
     )]
     #[arg(help = "Maintainer string embedded in deb/rpm package metadata")]
@@ -85,13 +85,6 @@ pub struct PackageBuildArgs {
         help = "`.plg` only — URL where the binary payload will live. Defaults to the github-releases convention for the current arch."
     )]
     pub plg_binary_url: Option<String>,
-}
-
-fn default_out_dir() -> PathBuf {
-    PathBuf::from(".")
-}
-fn default_maintainer() -> String {
-    "Orca <noreply@orca.local>".to_owned()
 }
 
 #[derive::snake_aliases]
@@ -1662,7 +1655,7 @@ mod tests {
             out_dir: dir.to_path_buf(),
             binary: Some(bin.to_path_buf()),
             arch: Some("x86_64".to_owned()),
-            maintainer: default_maintainer(),
+            maintainer: PackageBuildArgs::orca_default_maintainer(),
             codesign_identity: None,
             pkg_sign_identity: None,
             plg_url: None,
@@ -1829,8 +1822,11 @@ mod tests {
 
     #[test]
     fn default_helpers_match_arg_attributes() {
-        assert_eq!(default_out_dir(), PathBuf::from("."));
-        assert_eq!(default_maintainer(), "Orca <noreply@orca.local>");
+        assert_eq!(PackageBuildArgs::orca_default_out_dir(), PathBuf::from("."));
+        assert_eq!(
+            PackageBuildArgs::orca_default_maintainer(),
+            "Orca <noreply@orca.local>"
+        );
     }
 
     #[test]
@@ -2213,7 +2209,7 @@ mod tests {
             out_dir: out.clone(),
             binary: Some(bin),
             arch: Some("x86_64".to_owned()),
-            maintainer: default_maintainer(),
+            maintainer: PackageBuildArgs::orca_default_maintainer(),
             codesign_identity: None,
             pkg_sign_identity: None,
             plg_url: None,
@@ -2237,7 +2233,7 @@ mod tests {
             out_dir: out.clone(),
             binary: Some(bin),
             arch: None,
-            maintainer: default_maintainer(),
+            maintainer: PackageBuildArgs::orca_default_maintainer(),
             codesign_identity: None,
             pkg_sign_identity: None,
             plg_url: None,
@@ -2256,7 +2252,7 @@ mod tests {
             out_dir: dir.path().to_path_buf(),
             binary: Some(dir.path().join("does-not-exist")),
             arch: Some("x86_64".to_owned()),
-            maintainer: default_maintainer(),
+            maintainer: PackageBuildArgs::orca_default_maintainer(),
             codesign_identity: None,
             pkg_sign_identity: None,
             plg_url: None,
@@ -2276,7 +2272,7 @@ mod tests {
             out_dir: out.clone(),
             binary: Some(bin),
             arch: Some("aarch64".to_owned()),
-            maintainer: default_maintainer(),
+            maintainer: PackageBuildArgs::orca_default_maintainer(),
             codesign_identity: None,
             pkg_sign_identity: None,
             plg_url: None,
@@ -2298,7 +2294,7 @@ mod tests {
             out_dir: out.clone(),
             binary: Some(bin),
             arch: Some("x86_64".to_owned()),
-            maintainer: default_maintainer(),
+            maintainer: PackageBuildArgs::orca_default_maintainer(),
             codesign_identity: None,
             pkg_sign_identity: None,
             plg_url: None,
@@ -2330,7 +2326,7 @@ mod tests {
             out_dir: out.clone(),
             binary: Some(bin),
             arch: Some("x86_64".to_owned()),
-            maintainer: default_maintainer(),
+            maintainer: PackageBuildArgs::orca_default_maintainer(),
             codesign_identity: None,
             pkg_sign_identity: None,
             plg_url: None,
@@ -2353,7 +2349,7 @@ mod tests {
             out_dir: out.clone(),
             binary: Some(bin),
             arch: Some("aarch64".to_owned()),
-            maintainer: default_maintainer(),
+            maintainer: PackageBuildArgs::orca_default_maintainer(),
             codesign_identity: None,
             pkg_sign_identity: None,
             plg_url: None,
@@ -2375,7 +2371,7 @@ mod tests {
             out_dir: out.clone(),
             binary: Some(bin),
             arch: Some("x86_64".to_owned()),
-            maintainer: default_maintainer(),
+            maintainer: PackageBuildArgs::orca_default_maintainer(),
             codesign_identity: None,
             pkg_sign_identity: None,
             plg_url: None,
@@ -2552,7 +2548,7 @@ mod tests {
             out_dir: out.clone(),
             binary: None,
             arch: Some("x86_64".to_owned()),
-            maintainer: default_maintainer(),
+            maintainer: PackageBuildArgs::orca_default_maintainer(),
             codesign_identity: None,
             pkg_sign_identity: None,
             plg_url: None,
@@ -2574,7 +2570,7 @@ mod tests {
             out_dir: out.clone(),
             binary: Some(bin),
             arch: Some("x86_64".to_owned()),
-            maintainer: default_maintainer(),
+            maintainer: PackageBuildArgs::orca_default_maintainer(),
             codesign_identity: None,
             pkg_sign_identity: None,
             plg_url: None,

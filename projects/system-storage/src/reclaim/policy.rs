@@ -22,6 +22,7 @@ const MAX_FREE_PCT: u8 = 90;
 const RESERVED_LABEL_PREFIX: &str = "orca.";
 
 #[derive::orca_struct(
+    omit_empty,
     args,
     eq,
     default,
@@ -29,84 +30,59 @@ const RESERVED_LABEL_PREFIX: &str = "orca.";
 )]
 pub struct ReclaimPolicy {
     #[arg(long)]
-    #[orca(skip_if_none, description = "Remove untagged images. Default true.")]
+    #[orca(description = "Remove untagged images. Default true.")]
     pub dangling_images: Option<bool>,
     #[arg(long)]
-    #[orca(
-        skip_if_none,
-        description = "Remove anonymous volumes nothing mounts. Default true."
-    )]
+    #[orca(description = "Remove anonymous volumes nothing mounts. Default true.")]
     pub dangling_volumes: Option<bool>,
     #[arg(long)]
     #[orca(
-        skip_if_none,
         description = "Remove containers created but never started once this many hours old. 0 turns the rule off. Default 24."
     )]
     pub never_started_hours: Option<u64>,
     #[arg(long)]
     #[orca(
-        skip_if_none,
         description = "Remove stopped containers nothing owns once unused this many days. 0 turns the rule off. Default 14."
     )]
     pub unused_container_days: Option<u64>,
     #[arg(long)]
     #[orca(
-        skip_if_none,
         description = "Remove tagged images no container uses once unused this many days, beyond the newest kept per repository. 0 turns the rule off. Default 30."
     )]
     pub unused_image_days: Option<u64>,
     #[arg(long)]
-    #[orca(
-        skip_if_none,
-        description = "Newest tagged images kept per repository regardless of age. Default 2."
-    )]
+    #[orca(description = "Newest tagged images kept per repository regardless of age. Default 2.")]
     pub keep_tags_per_repo: Option<u64>,
     #[arg(long)]
     #[orca(
-        skip_if_none,
         description = "Remove named volumes nothing owns or mounts once this many days old. 0 turns the rule off. Default 7."
     )]
     pub orphan_volume_days: Option<u64>,
     #[arg(long)]
-    #[orca(
-        skip_if_none,
-        description = "Remove networks nothing owns or uses. Default true."
-    )]
+    #[orca(description = "Remove networks nothing owns or uses. Default true.")]
     pub unused_networks: Option<bool>,
     #[arg(long)]
-    #[orca(
-        skip_if_none,
-        description = "Shrink the build cache to this many bytes. Default 10 GiB."
-    )]
+    #[orca(description = "Shrink the build cache to this many bytes. Default 10 GiB.")]
     pub build_cache_keep_bytes: Option<u64>,
     #[arg(long = "protect", value_delimiter = ',')]
     #[orca(
         default,
-        skip_if = "Vec::is_empty",
         description = "Ids, names, image references or owner names never removed."
     )]
     pub protect: Vec<String>,
     #[arg(long)]
     #[orca(
-        skip_if_none,
         description = "Run this policy on its own every this many hours. Absent or 0: never runs unattended."
     )]
     pub schedule_hours: Option<u64>,
     #[arg(long)]
-    #[orca(
-        skip_if_none,
-        description = "Warn when a filesystem has less than this percent free. Default 15."
-    )]
+    #[orca(description = "Warn when a filesystem has less than this percent free. Default 15.")]
     pub warn_free_pct: Option<u8>,
     #[arg(long)]
-    #[orca(
-        skip_if_none,
-        description = "Critical when a filesystem has less than this percent free. Default 5."
-    )]
+    #[orca(description = "Critical when a filesystem has less than this percent free. Default 5.")]
     pub crit_free_pct: Option<u8>,
     #[arg(long)]
     #[orca(
-        skip_if_none,
         description = "Warn when the policy could reclaim at least this many bytes. Default 20 GiB."
     )]
     pub warn_reclaimable_bytes: Option<u64>,

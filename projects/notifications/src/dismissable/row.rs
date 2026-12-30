@@ -93,17 +93,17 @@ impl State {
     }
 }
 
-#[derive::orca_struct(no_schema, eq, default, rename_all = "camelCase")]
+#[derive::orca_struct(omit_empty, no_schema, eq, default, rename_all = "camelCase")]
 pub struct Fix {
-    #[serde(skip_serializing_if = "Option::is_none", default)]
+    #[serde(default)]
     pub url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
+    #[serde(default)]
     pub provider: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
+    #[serde(default)]
     pub repair_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
+    #[serde(default)]
     pub unit: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
+    #[serde(default)]
     pub action: Option<String>,
 }
 

@@ -224,7 +224,7 @@ pub struct PluginVerbDecl {
     pub input_schema: Value,
     #[serde(default)]
     pub output_schema: Option<Value>,
-    #[serde(default = "admin_role")]
+    #[orca(default = ToolRole::Admin)]
     pub role: ToolRole,
     #[serde(default)]
     pub risk: Option<Risk>,
@@ -253,10 +253,6 @@ impl PluginVerbDecl {
 
 fn object_schema() -> Value {
     serde_json::json!({ "type": "object" })
-}
-
-const fn admin_role() -> ToolRole {
-    ToolRole::Admin
 }
 
 pub(crate) fn schema_value<T: JsonSchema>() -> Value {

@@ -2,38 +2,34 @@ use crate::registry::{HookDef, HookEvent};
 use std::collections::BTreeMap;
 
 #[derive::orca_struct(
+    omit_empty,
     default,
     verbatim,
     description = "The subset of Claude Code `settings.json` orca models. Unmodeled keys are dropped on write — orca only rewrites this file when it has hooks to materialize, so a hand-edited settings file is left alone otherwise. Every field is `Option`/collection with `skip_serializing_if` so a round trip emits only what is actually set."
 )]
 pub struct ClaudeSettings {
-    #[orca(rename = "$schema", skip_if_none)]
+    #[orca(rename = "$schema")]
     pub schema: Option<String>,
-    #[orca(skip_if_none)]
     pub model: Option<String>,
-    #[orca(skip_if_none)]
     pub agent: Option<String>,
-    #[orca(skip_if_none)]
     pub language: Option<String>,
-    #[orca(rename = "alwaysThinkingEnabled", skip_if_none)]
+    #[orca(rename = "alwaysThinkingEnabled")]
     pub always_thinking_enabled: Option<bool>,
-    #[orca(rename = "cleanupPeriodDays", skip_if_none)]
+    #[orca(rename = "cleanupPeriodDays")]
     pub cleanup_period_days: Option<u64>,
-    #[orca(rename = "respectGitignore", skip_if_none)]
+    #[orca(rename = "respectGitignore")]
     pub respect_gitignore: Option<bool>,
-    #[orca(skip_if_none)]
     pub permissions: Option<Permissions>,
     #[orca(skip_if = "BTreeMap::is_empty", default)]
     pub env: BTreeMap<String, String>,
     #[orca(rename = "enabledPlugins", skip_if = "BTreeMap::is_empty", default)]
     pub enabled_plugins: BTreeMap<String, bool>,
-    #[orca(rename = "enableAllProjectMcpServers", skip_if_none)]
+    #[orca(rename = "enableAllProjectMcpServers")]
     pub enable_all_project_mcp_servers: Option<bool>,
-    #[orca(rename = "enabledMcpjsonServers", skip_if = "Vec::is_empty", default)]
+    #[orca(rename = "enabledMcpjsonServers", default)]
     pub enabled_mcpjson_servers: Vec<String>,
-    #[orca(rename = "disabledMcpjsonServers", skip_if = "Vec::is_empty", default)]
+    #[orca(rename = "disabledMcpjsonServers", default)]
     pub disabled_mcpjson_servers: Vec<String>,
-    #[orca(skip_if_none)]
     pub attribution: Option<Attribution>,
     #[orca(
         skip_if = "BTreeMap::is_empty",
@@ -44,32 +40,32 @@ pub struct ClaudeSettings {
 }
 
 #[derive::orca_struct(
+    omit_empty,
     default,
     verbatim,
     description = "`permissions` block. Rules are plain strings (e.g. `\"Bash(git *)\"`)."
 )]
 pub struct Permissions {
-    #[orca(skip_if = "Vec::is_empty", default)]
+    #[orca(default)]
     pub allow: Vec<String>,
-    #[orca(skip_if = "Vec::is_empty", default)]
+    #[orca(default)]
     pub deny: Vec<String>,
-    #[orca(skip_if = "Vec::is_empty", default)]
+    #[orca(default)]
     pub ask: Vec<String>,
-    #[orca(rename = "defaultMode", skip_if_none)]
+    #[orca(rename = "defaultMode")]
     pub default_mode: Option<String>,
-    #[orca(rename = "additionalDirectories", skip_if = "Vec::is_empty", default)]
+    #[orca(rename = "additionalDirectories", default)]
     pub additional_directories: Vec<String>,
 }
 
 #[derive::orca_struct(
+    omit_empty,
     default,
     verbatim,
     description = "`attribution` block — controls commit/PR trailers."
 )]
 pub struct Attribution {
-    #[orca(skip_if_none)]
     pub commit: Option<String>,
-    #[orca(skip_if_none)]
     pub pr: Option<String>,
 }
 
@@ -84,6 +80,7 @@ pub struct HookMatcherGroup {
 }
 
 #[derive::orca_struct(
+    omit_empty,
     verbatim,
     description = "A single command hook. Only the `command` type is emitted by composition — `prompt`/`agent` hook types are authored by the user, not orca."
 )]
@@ -91,7 +88,6 @@ pub struct HookCommand {
     #[orca(rename = "type")]
     pub kind: HookCommandKind,
     pub command: String,
-    #[orca(skip_if_none)]
     pub timeout: Option<u64>,
 }
 

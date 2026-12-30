@@ -112,13 +112,9 @@ pub(crate) fn to_json_obj<T: serde::Serialize>(v: &T) -> String {
 #[derive::orca_struct(no_schema, verbatim)]
 pub struct PluginSearchTool {
     pub tool: String,
-    #[serde(default = "default_search_arg")]
+    #[orca(default = "query")]
     pub arg: String,
     pub root: String,
-}
-
-fn default_search_arg() -> String {
-    "query".to_owned()
 }
 
 pub(crate) const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);

@@ -154,12 +154,11 @@ pub enum RestartState {
     Failed,
 }
 
-#[derive::orca_struct(eq)]
+#[derive::orca_struct(omit_empty, eq)]
 pub struct RunnerRestart {
     pub state: RestartState,
     #[orca(optional)]
     pub service: Option<String>,
-    #[orca(skip_if = "Vec::is_empty")]
     #[orca(description = "Commands run, in order.")]
     pub steps: Vec<String>,
     #[orca(optional, description = "Why the restart is pending or failed.")]
@@ -603,19 +602,12 @@ pub fn restart_argv(init: Init, service: &str, uid: u32) -> Option<Vec<String>> 
 
 fn run_argv(argv: &[String]) -> Result<(), String> {
     let (program, rest) = argv.split_first().ok_or("empty command")?;
-    let out = utils::command::new(program)
-        .args(rest)
-        .output()
-        .map_err(|e| format!("`{}`: {e}", argv.join(" ")))?;
-    if out.status.success() {
-        return Ok(());
-    }
-    Err(format!(
-        "`{}` exited {}: {}",
-        argv.join(" "),
-        out.status,
-        String::from_utf8_lossy(&out.stderr).trim()
-    ))
+    utils::cmd::run_checked(
+        utils::command::new(program).args(rest),
+        format!("`{}`", argv.join(" ")),
+    )
+    .map(drop)
+    .map_err(|e| e.to_string())
 }
 
 fn root_config_path() -> PathBuf {

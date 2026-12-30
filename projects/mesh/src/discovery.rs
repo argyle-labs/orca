@@ -297,13 +297,13 @@ pub struct SignedDiscovery {
     pub proof: DiscoveryProof,
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[derive::orca_struct(omit_empty, no_schema, eq, verbatim)]
 #[derive(utoipa::ToSchema)]
 pub struct PublicDiscovery {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub mesh: Option<MeshIdentity>,
     pub api_version: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub endpoint: Option<ReachableEndpoint>,
 }
 

@@ -27,7 +27,7 @@ pub struct Route {
     )]
     pub path: Option<String>,
     #[orca(
-        default = "default_true",
+        default = true,
         description = "When `false`, resolvers skip this entry without probing."
     )]
     pub enabled: bool,
@@ -53,10 +53,6 @@ pub struct Route {
         description = "Epoch-millis this route was last observed reachable, when tracked."
     )]
     pub last_seen_at: Option<i64>,
-}
-
-const fn default_true() -> bool {
-    true
 }
 
 impl Route {

@@ -3737,7 +3737,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.3",
- "tempfile",
  "uuid",
 ]
 
@@ -4302,6 +4301,7 @@ version = "0.0.0"
 dependencies = [
  "orca-derive",
  "orca-env",
+ "orca-utils",
  "orca-workspace-hack",
  "serde",
  "serde_json",

@@ -102,7 +102,7 @@ mod native {
         AdvisorySeverity, DenyAdvisory, DenyReport, DependencyKind, MacheteReport, ToolStatus,
         UdepsReport, UnusedDependency,
     };
-    use anyhow::{Context, Result};
+    use anyhow::Result;
     use std::path::{Path, PathBuf};
     use tokio::process::Command;
 
@@ -110,16 +110,15 @@ mod native {
         if let Some(p) = explicit {
             return Ok(p.to_path_buf());
         }
-        let out = utils::command::new("cargo")
-            .args(["locate-project", "--workspace", "--message-format", "plain"])
-            .output()
-            .context("running `cargo locate-project` to find workspace root")?;
-        if !out.status.success() {
-            anyhow::bail!(
-                "`cargo locate-project` failed: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-        }
+        let out = utils::cmd::run_checked(
+            utils::command::new("cargo").args([
+                "locate-project",
+                "--workspace",
+                "--message-format",
+                "plain",
+            ]),
+            "`cargo locate-project`",
+        )?;
         let manifest = String::from_utf8_lossy(&out.stdout).trim().to_owned();
         let path = PathBuf::from(manifest)
             .parent()

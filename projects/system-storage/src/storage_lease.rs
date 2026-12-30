@@ -272,7 +272,7 @@ pub(crate) fn refuse_covering(path: &Path, janitor_roots: &[PathBuf]) -> anyhow:
     }
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[derive::orca_struct(omit_empty, args, no_clone)]
 #[orca(default)]
 pub struct StorageLockArgs {
     #[arg(long)]
@@ -281,7 +281,6 @@ pub struct StorageLockArgs {
     #[orca(description = "Who holds the lease, e.g. a job or user name.")]
     pub holder: String,
     #[arg(long)]
-    #[orca(skip_if_none)]
     #[orca(
         description = "Lease length. Default 1h; capped by the quota config's `maxLeaseSecs` (default 24h)."
     )]

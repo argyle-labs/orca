@@ -24,15 +24,17 @@ pub struct BackupSafetyArgs {
     pub instance: Option<String>,
 }
 
-#[derive::orca_struct(no_clone, description = "One test restore `backup.verify` ran.")]
+#[derive::orca_struct(
+    omit_empty,
+    no_clone,
+    description = "One test restore `backup.verify` ran."
+)]
 pub struct BackupVerifyRow {
     pub kind: String,
     pub instance: String,
     #[orca(description = "Target the backup was restored from (`<kind>/<name>`).")]
     pub target: String,
-    #[orca(skip_if_none)]
     pub verification: Option<BackupVerification>,
-    #[orca(skip_if_none)]
     pub error: Option<String>,
 }
 
@@ -94,10 +96,9 @@ pub enum SafetyState {
     Gap,
 }
 
-#[derive::orca_struct(no_clone)]
+#[derive::orca_struct(omit_empty, no_clone)]
 pub struct SafetyCheck {
     pub state: SafetyState,
-    #[orca(skip_if_none)]
     pub detail: Option<String>,
 }
 
