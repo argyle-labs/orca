@@ -656,7 +656,7 @@ fn reject_remote_local_only_action(tool: &str, args: &Value) -> Result<()> {
 }
 
 fn reject_insecure_secret_source(tool: &str, secure: impl FnOnce() -> Result<bool>) -> Result<()> {
-    if tool != "secrets.detail" {
+    if tool != "secrets.reveals.create" {
         return Ok(());
     }
     deny_unless!(
@@ -1322,11 +1322,12 @@ mod tests {
 
     #[test]
     fn two_tier_insecure_member_never_serves_secret_values_to_peers() {
-        assert!(reject_insecure_secret_source("secrets.detail", || Ok(false)).is_err());
-        assert!(reject_insecure_secret_source("secrets.detail", || Ok(true)).is_ok());
-        assert!(reject_insecure_secret_source("secrets.upsert", || Ok(false)).is_ok());
+        assert!(reject_insecure_secret_source("secrets.reveals.create", || Ok(false)).is_err());
+        assert!(reject_insecure_secret_source("secrets.reveals.create", || Ok(true)).is_ok());
+        assert!(reject_insecure_secret_source("secrets.create", || Ok(false)).is_ok());
         assert!(
-            reject_insecure_secret_source("secrets.detail", || Err(anyhow::anyhow!("db"))).is_err()
+            reject_insecure_secret_source("secrets.reveals.create", || Err(anyhow::anyhow!("db")))
+                .is_err()
         );
     }
 
@@ -1773,12 +1774,12 @@ mod tests {
         use auth as _;
         dispatch::remote_ok::install(dispatch::local_only_names());
         for tool in [
-            "secrets.put",
-            "secrets.restore",
-            "secrets.upsert",
+            "secrets.create",
+            "secrets.patch",
             "secrets.delete",
+            "secrets.reveals.create",
         ] {
-            let params = serde_json::json!({ "tool": tool, "args": { "name": "s", "value": "v" } });
+            let params = serde_json::json!({ "tool": tool, "args": { "id": "s", "value": "v", "reason": "r" } });
             let err = handle_exec(req_with_params(MESH_EXEC_METHOD, params), "peer-a")
                 .await
                 .unwrap_err();
@@ -2128,7 +2129,7 @@ mod tests {
     #[serial_test::serial(env)]
     #[test]
     fn a_cross_machine_secret_read_is_refused_without_a_ca_proof() {
-        assert_custody_refused_without_a_ca_proof("secrets.detail", "admin");
+        assert_custody_refused_without_a_ca_proof("secrets.reveals.create", "admin");
     }
 
     #[serial_test::serial(env)]
@@ -2250,13 +2251,13 @@ mod tests {
 
     #[serial_test::serial(env)]
     #[test]
-    fn secrets_detail_is_refused_on_an_insecure_member_even_with_a_ca_proof() {
+    fn a_reveal_is_refused_on_an_insecure_member_even_with_a_ca_proof() {
         let _home = system::test_env::fresh_home();
         with_db(async {
             let conn = db::open_default().unwrap();
             pdb::set_secure(&conn, false).unwrap();
             drop(conn);
-            let params = serde_json::json!({ "tool": "secrets.detail", "args": { "name": "s" } });
+            let params = serde_json::json!({ "tool": "secrets.reveals.create", "args": { "id": "s", "reason": "r" } });
             let err = handle_exec(req_with_params(MESH_EXEC_METHOD, params), ROLE_PEER)
                 .await
                 .unwrap_err();

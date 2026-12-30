@@ -66,6 +66,15 @@ pub struct BackendCapabilities {
     pub schemes: Vec<String>,
 }
 
+#[derive::orca_struct(
+    eq,
+    description = "A secrets source on this system and what it can do."
+)]
+pub struct SecretSource {
+    pub name: String,
+    pub capabilities: BackendCapabilities,
+}
+
 impl BackendCapabilities {
     #[must_use]
     pub const fn read_only() -> Self {

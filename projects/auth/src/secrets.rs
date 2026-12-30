@@ -1,239 +1,212 @@
 use anyhow::{anyhow, bail};
-use derive_tool::orca_tool;
+use contract::ToolCtx;
+use contract::api::{IsEmpty, Mutation, SortDir, parse_json};
+use contract::paging::Page;
+use contract::plan::{ExecutionPlan, PlannedChange};
+use contract::resource::{
+    Query, Resource, ResourceDecl, SubResource, SubResourceAudit, SubResourceDecl,
+};
+use tool_registry::resource::SubResourceAuditStore;
+use utils::BoxFuture;
 
-#[derive::snake_aliases]
-#[derive::orca_struct]
-pub struct SecretEntry {
-    pub name: String,
+const INLINE: &str = "inline";
+
+#[derive::orca_struct(eq, description = "Who a grant lets read a secret.")]
+#[orca(tag = "kind")]
+pub enum GrantPrincipal {
+    #[orca(description = "A user, by id.")]
+    User { id: String },
+    #[orca(description = "A workload, by id; a plugin is the workload named by its plugin id.")]
+    Workload { id: String },
+    #[orca(other, description = "A kind of principal this client does not know.")]
+    Unknown,
+}
+
+#[derive::orca_struct(copy, eq, description = "What a grant allows.")]
+pub enum GrantAccess {
+    #[orca(description = "Read the value.")]
+    Read,
+    #[orca(other, description = "An access this client does not know.")]
+    Unknown,
+}
+
+#[derive::orca_struct(eq, description = "One principal's access to a secret.")]
+pub struct SecretAccessGrant {
+    pub principal: GrantPrincipal,
+    pub access: GrantAccess,
+}
+
+#[derive::orca_struct(
+    description = "A reference to a secret: the source that holds the value and its path there. The value is read only through a reveal."
+)]
+pub struct OrcaSecret {
+    pub id: String,
     #[orca(
-        description = "Backend kind. `\"inline\"` stores the value in the encrypted DB; any other kind (e.g. `\"onepassword\"`, `\"bitwarden\"`, `\"vault\"`) is resolved at read time by the matching registered `secrets_backend` plugin."
+        description = "The source holding the value: `inline` (orca's encrypted store) or a registered secrets backend such as `onepassword`."
     )]
-    pub backend: String,
+    pub source: String,
     #[orca(
-        description = "Backend-specific reference (e.g. `op://Personal/orca-gh/token`). Empty for inline."
+        description = "The value's path in its source, e.g. `op://orca/gitea/token`; empty for `inline`."
     )]
-    pub ref_path: String,
+    pub path: String,
     #[orca(optional)]
     pub description: Option<String>,
     pub updated_at: String,
+    #[orca(
+        default,
+        description = "Who may read the value besides the plugin whose namespace holds it."
+    )]
+    pub grants: Vec<SecretAccessGrant>,
 }
 
-#[derive::orca_struct(args, no_clone)]
-#[orca(default)]
-pub struct SecretListArgs {
+#[derive::orca_struct(args, default, description = "Filter secrets.")]
+pub struct SecretFilter {
     #[arg(long)]
-    #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
-    pub limit: Option<u32>,
+    #[orca(optional, description = "Only secrets held by this source.")]
+    pub source: Option<String>,
+}
+
+impl IsEmpty for SecretFilter {
+    fn is_empty(&self) -> bool {
+        self.source.is_none()
+    }
+}
+
+#[derive::orca_struct(args, copy, eq, description = "What a list of secrets is ordered by.")]
+pub enum SecretSortKey {
+    Id,
+    UpdatedAt,
+}
+
+#[derive::orca_struct(args, description = "Address a secret by id.")]
+pub struct SecretKey {
+    #[arg(long)]
+    pub id: String,
+}
+
+#[derive::orca_struct(args, no_debug, description = "A new secret reference.")]
+pub struct SecretDraft {
+    #[arg(long)]
+    pub id: String,
+    #[arg(long, default_value = INLINE)]
+    #[orca(
+        default = "inline_source",
+        description = "The source holding the value; `inline` when omitted."
+    )]
+    pub source: String,
     #[arg(long)]
     #[orca(
-        description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
+        optional,
+        description = "The value's path in its source; required for every source but `inline`."
     )]
-    pub cursor: Option<String>,
-}
-
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone)]
-pub struct SecretListReport {
-    pub secrets: Vec<SecretEntry>,
+    pub path: Option<String>,
+    #[arg(long)]
     #[orca(
-        skip_if_none,
-        description = "Opaque cursor for the next page, or absent on the last page."
+        optional,
+        description = "The value of an `inline` secret. Write-only: it is never returned."
     )]
-    pub next_cursor: Option<String>,
-    #[orca(skip_if_none, description = "Total rows across all pages.")]
-    pub total: Option<u64>,
+    #[schemars(extend("x-orca-secret" = true))]
+    pub value: Option<String>,
+    #[arg(long)]
+    #[orca(optional)]
+    pub description: Option<String>,
+    #[arg(long = "grant", value_parser = parse_json::<SecretAccessGrant>)]
+    #[orca(optional, description = "Who may read the value.")]
+    pub grants: Option<Vec<SecretAccessGrant>>,
 }
 
-#[derive::orca_struct(args, verbatim, no_clone, no_default)]
-pub struct SecretGetArgs {
-    pub name: String,
+#[derive::orca_struct(
+    args,
+    default,
+    no_debug,
+    description = "The secret fields to set; every omitted field is left as it is."
+)]
+pub struct SecretChanges {
+    #[arg(long)]
+    #[orca(optional)]
+    pub source: Option<String>,
+    #[arg(long)]
+    #[orca(optional)]
+    pub path: Option<String>,
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "A new value, written through the source; the replaced value stays restorable. Write-only: it is never returned."
+    )]
+    #[schemars(extend("x-orca-secret" = true))]
+    pub value: Option<String>,
+    #[arg(long)]
+    #[orca(optional)]
+    pub description: Option<String>,
+    #[arg(long = "grant", value_parser = parse_json::<SecretAccessGrant>)]
+    #[orca(
+        optional,
+        description = "Every grant the secret should have; replaces the current grants."
+    )]
+    pub grants: Option<Vec<SecretAccessGrant>>,
 }
 
-#[derive::orca_struct(verbatim, no_clone, no_debug)]
-pub struct SecretGetReport {
-    pub name: String,
-    pub backend: String,
+fn inline_source() -> String {
+    INLINE.to_owned()
+}
+
+fn redacted(value: Option<&String>) -> Option<&'static str> {
+    value.map(|_| "<redacted>")
+}
+
+impl std::fmt::Debug for SecretDraft {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SecretDraft")
+            .field("id", &self.id)
+            .field("source", &self.source)
+            .field("path", &self.path)
+            .field("value", &redacted(self.value.as_ref()))
+            .field("description", &self.description)
+            .field("grants", &self.grants)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for SecretChanges {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SecretChanges")
+            .field("source", &self.source)
+            .field("path", &self.path)
+            .field("value", &redacted(self.value.as_ref()))
+            .field("description", &self.description)
+            .field("grants", &self.grants)
+            .finish()
+    }
+}
+
+#[derive::orca_struct(
+    args,
+    description = "Why the value is being read; recorded with the reveal."
+)]
+pub struct SecretRevealBody {
+    #[arg(long)]
+    pub reason: String,
+}
+
+#[derive::orca_struct(
+    no_debug,
+    description = "A secret's value, read for the stated reason."
+)]
+pub struct SecretReveal {
+    pub id: String,
+    pub source: String,
     #[schemars(extend("x-orca-secret" = true))]
     pub value: String,
 }
 
-impl std::fmt::Debug for SecretGetReport {
+impl std::fmt::Debug for SecretReveal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SecretGetReport")
-            .field("name", &self.name)
-            .field("backend", &self.backend)
+        f.debug_struct("SecretReveal")
+            .field("id", &self.id)
+            .field("source", &self.source)
             .field("value", &"<redacted>")
             .finish()
     }
-}
-
-#[derive::snake_aliases]
-#[derive::orca_struct(args, no_clone, no_debug, no_default)]
-pub struct SecretWriteArgs {
-    pub name: String,
-    #[orca(
-        default = "default_inline",
-        description = "Backend kind. Defaults to \"inline\"."
-    )]
-    #[arg(long, default_value = "inline")]
-    #[arg(help = "Backend kind. Defaults to \"inline\".")]
-    pub backend: String,
-    #[orca(
-        optional,
-        description = "Required for `inline`. Ignored for external backends (which use `ref_path`)."
-    )]
-    #[arg(long)]
-    #[arg(help = "Required for `inline`. Ignored for external backends (which use `ref_path`).")]
-    #[schemars(extend("x-orca-secret" = true))]
-    pub value: Option<String>,
-    #[orca(
-        default,
-        skip_if = "std::ops::Not::not",
-        description = "CLI only: read the value from stdin instead of `--value`, so the secret never lands in `argv` where any local process can read it via `ps`. Consumed into `value` in the calling process (see the manual CliOp at the bottom of this file) and never serialized, so REST/MCP — which have no stdin — can't be asked to honour it."
-    )]
-    #[arg(long)]
-    #[arg(
-        help = "CLI only: read the value from stdin instead of `--value`, so the secret never lands in `argv` where any local process can read it via `ps`. Consumed into `value` in the calling process (see the manual CliOp at the bottom of this file) and never serialized, so REST/MCP — which have no stdin — can't be asked to honour it."
-    )]
-    pub value_stdin: bool,
-    #[orca(
-        optional,
-        description = "Required for external backends (e.g. `op://Personal/orca-gh/token`). Ignored for inline."
-    )]
-    #[arg(long)]
-    #[arg(
-        help = "Required for external backends (e.g. `op://Personal/orca-gh/token`). Ignored for inline."
-    )]
-    pub ref_path: Option<String>,
-    #[orca(optional)]
-    #[arg(long)]
-    pub description: Option<String>,
-}
-
-impl std::fmt::Debug for SecretWriteArgs {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SecretWriteArgs")
-            .field("name", &self.name)
-            .field("backend", &self.backend)
-            .field("value", &self.value.as_ref().map(|_| "<redacted>"))
-            .field("value_stdin", &self.value_stdin)
-            .field("ref_path", &self.ref_path)
-            .field("description", &self.description)
-            .finish()
-    }
-}
-
-fn default_inline() -> String {
-    "inline".into()
-}
-
-#[derive::orca_struct(verbatim, no_clone)]
-pub struct SecretMutationReport {
-    pub name: String,
-    pub backend: String,
-    pub created: bool,
-}
-
-#[derive::snake_aliases]
-#[derive::orca_struct(args, no_clone, no_debug, no_default)]
-pub struct SecretPutArgs {
-    pub name: String,
-    #[orca(optional)]
-    #[arg(long)]
-    #[schemars(extend("x-orca-secret" = true))]
-    pub value: Option<String>,
-    #[orca(
-        default,
-        skip_if = "std::ops::Not::not",
-        description = "CLI only: read the value from stdin instead of `--value`."
-    )]
-    #[arg(long)]
-    #[arg(help = "CLI only: read the value from stdin instead of `--value`")]
-    pub value_stdin: bool,
-}
-
-impl std::fmt::Debug for SecretPutArgs {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SecretPutArgs")
-            .field("name", &self.name)
-            .field("value", &self.value.as_ref().map(|_| "<redacted>"))
-            .field("value_stdin", &self.value_stdin)
-            .finish()
-    }
-}
-
-#[derive::orca_struct(args, verbatim, no_clone, no_default)]
-pub struct SecretRestoreArgs {
-    pub name: String,
-}
-
-#[derive::orca_struct(verbatim, no_clone)]
-pub struct SecretValueChangeReport {
-    pub name: String,
-    pub backend: String,
-}
-
-#[derive::orca_struct(args, copy, verbatim)]
-pub struct SecretBackendListArgs {}
-
-#[derive::orca_struct(verbatim, no_clone)]
-pub struct SecretBackendEntry {
-    pub backend: String,
-    pub capabilities: contract::secrets_backend::BackendCapabilities,
-}
-
-#[derive::orca_struct(verbatim, no_clone)]
-pub struct SecretBackendListReport {
-    pub backends: Vec<SecretBackendEntry>,
-}
-
-#[derive::orca_struct(args, verbatim, no_clone, no_default)]
-pub struct SecretDeleteArgs {
-    pub name: String,
-}
-
-#[derive::orca_struct(verbatim, no_clone)]
-pub struct SecretDeleteReport {
-    pub name: String,
-    pub removed: bool,
-}
-
-#[derive::orca_struct(args, verbatim, no_clone, no_default)]
-pub struct SecretGrantArgs {
-    #[orca(description = "Plugin id that may read the secret.")]
-    #[arg(help = "Plugin id that may read the secret")]
-    pub holder: String,
-    #[orca(description = "Name of an existing secret outside the holder's namespace.")]
-    #[arg(help = "Name of an existing secret outside the holder's namespace")]
-    pub name: String,
-}
-
-#[derive::orca_struct(verbatim, no_clone)]
-pub struct SecretGrantReport {
-    pub holder: String,
-    pub name: String,
-    pub changed: bool,
-}
-
-#[derive::orca_struct(args, verbatim, no_clone)]
-#[orca(default)]
-pub struct SecretGrantListArgs {
-    #[arg(long)]
-    pub holder: Option<String>,
-}
-
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone)]
-pub struct SecretGrantEntry {
-    pub holder: String,
-    pub secret_name: String,
-    pub granted_by: String,
-    pub created_at: String,
-}
-
-#[derive::orca_struct(verbatim, no_clone)]
-pub struct SecretGrantListReport {
-    pub grants: Vec<SecretGrantEntry>,
 }
 
 pub async fn get_secret(name: &str) -> anyhow::Result<(String, utils::secret::Secret<String>)> {
@@ -247,15 +220,6 @@ pub async fn get_secret(name: &str) -> anyhow::Result<(String, utils::secret::Se
         _ => contract::secrets_backend::resolve(&row.backend, &row.ref_path).await?,
     };
     Ok((row.backend, utils::secret::Secret::new(value)))
-}
-
-pub async fn backend_capabilities(
-    backend: &str,
-) -> anyhow::Result<contract::secrets_backend::BackendCapabilities> {
-    if backend == "inline" {
-        return Ok(contract::secrets_backend::BackendCapabilities::writable());
-    }
-    contract::secrets_backend::capabilities(backend).await
 }
 
 type WriteLocks = std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>;
@@ -402,123 +366,6 @@ pub async fn restore_secret(name: &str) -> anyhow::Result<String> {
     Ok(row.backend)
 }
 
-#[orca_tool(
-    id = "2cf75106-8204-7f20-9ea3-e3dd2f9f6a4f",
-    domain = "secrets",
-    verb = "list",
-    role = "admin",
-    description = "List configured secrets (names + backends + metadata). Never returns values."
-)]
-fn secret_list(args: SecretListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<SecretListReport> {
-    let mut rows = db::pool::Db::process().read(secrets::list)?;
-    rows.sort_by(|a, b| a.name.cmp(&b.name));
-    let secrets: Vec<SecretEntry> = rows
-        .into_iter()
-        .map(|r| SecretEntry {
-            name: r.name,
-            backend: r.backend,
-            ref_path: r.ref_path,
-            description: r.description,
-            updated_at: r.updated_at,
-        })
-        .collect();
-    let params = contract::paging::PageParams {
-        limit: args.limit,
-        cursor: args.cursor,
-    };
-    let page = contract::paging::Page::from_slice(secrets, &params);
-    Ok(SecretListReport {
-        secrets: page.items,
-        next_cursor: page.next_cursor,
-        total: page.total,
-    })
-}
-
-#[orca_tool(
-    id = "0f3e084c-a3cc-7dd9-84ca-9ae63fcbd146",
-    domain = "secrets",
-    verb = "detail",
-    role = "admin",
-    sensitive = true,
-    description = "Fetch a secret value by name. Resolves via the configured backend."
-)]
-async fn secret_detail(
-    args: SecretGetArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<SecretGetReport> {
-    let (backend, value) = get_secret(&args.name).await?;
-    Ok(SecretGetReport {
-        name: args.name,
-        backend,
-        value: value.expose_secret().clone(),
-    })
-}
-
-pub(crate) async fn write_secret(
-    args: SecretWriteArgs,
-    registry: BackendRegistry<'_>,
-) -> anyhow::Result<SecretMutationReport> {
-    if args.value_stdin {
-        bail!("`value_stdin` is a CLI-only flag; REST/MCP callers must send `value`");
-    }
-    if args.backend.as_str() == "inline" {
-        if args.value.is_none() {
-            bail!("`value` is required for backend=inline");
-        }
-    } else if let Some(ref_path) = &args.ref_path {
-        ensure_ref_in_orca_vault(&args.backend, ref_path)?;
-        registry.ensure_registered(&args.backend).await?;
-    } else {
-        bail!(
-            "`ref_path` is required for backend={} (e.g. 'op://orca/Item/field')",
-            args.backend
-        );
-    }
-
-    let ref_path_for_storage = if args.backend == "inline" {
-        String::new()
-    } else {
-        args.ref_path.clone().unwrap_or_default()
-    };
-    let _guard = lock_secret(&args.name).await?;
-    let created = db::pool::Db::process().tx(|conn| {
-        let created = secrets::upsert(
-            conn,
-            &args.name,
-            &args.backend,
-            &ref_path_for_storage,
-            args.description.as_deref(),
-        )?;
-        if args.backend == "inline" {
-            secrets::write_inline_value(conn, &args.name, args.value.as_deref().unwrap_or(""))?;
-        }
-        Ok(created)
-    })?;
-    Ok(SecretMutationReport {
-        name: args.name,
-        backend: args.backend,
-        created,
-    })
-}
-
-#[orca_tool(
-    id = "fd222c10-ab67-78b3-880c-dfc0d72723ac",
-    domain = "secrets",
-    verb = "upsert",
-    cli = manual,
-    role = "super-admin",
-    local_only = true,
-    data_mutation = false,
-    description = "Idempotent upsert — create the secret if absent, replace it if present. The single canonical write, used for credential rotation. For 'inline' backend, `value` is required; for external backends, `ref_path` is required (e.g. 'op://Vault/Item/field'). Local-only: never reachable over mesh/exec.",
-)]
-async fn secret_upsert(
-    args: SecretWriteArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<SecretMutationReport> {
-    let daemon = tool_registry::cli::DaemonEndpoint::for_ctx(ctx);
-    write_secret(args, BackendRegistry::for_this_process(&daemon)).await
-}
-
 const ONEPASSWORD_BACKEND: &str = "onepassword";
 const ORCA_VAULT_REF_PREFIX: &str = "op://orca/";
 
@@ -535,358 +382,472 @@ fn ensure_ref_in_orca_vault(backend: &str, ref_path: &str) -> anyhow::Result<()>
     Ok(())
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum BackendRegistry<'a> {
-    ThisProcess,
-    LocalDaemon(&'a tool_registry::cli::DaemonEndpoint),
+pub(crate) struct SecretRegistration<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) source: &'a str,
+    pub(crate) path: Option<&'a str>,
+    pub(crate) value: Option<&'a str>,
+    pub(crate) description: Option<&'a str>,
 }
 
-impl<'a> BackendRegistry<'a> {
-    pub(crate) fn for_this_process(daemon: &'a tool_registry::cli::DaemonEndpoint) -> Self {
-        let serving = crate::loopback_token::get().is_some();
-        if serving || !daemon.reachable() {
-            Self::ThisProcess
-        } else {
-            Self::LocalDaemon(daemon)
-        }
-    }
-
-    async fn ensure_registered(self, backend: &str) -> anyhow::Result<()> {
-        let in_process = secrets::ensure_backend_registered(backend);
-        let Self::LocalDaemon(daemon) = self else {
-            return in_process;
-        };
-        if in_process.is_ok() {
-            return in_process;
-        }
-        let client = tool_registry::cli::daemon_client()
-            .ok_or_else(|| anyhow!("no daemon client installed to list secrets backends"))?;
-        let listed = client
-            .post_tool(
-                daemon,
-                <SecretBackendList as contract::OrcaToolDef>::NAME,
-                serde_json::to_value(SecretBackendListArgs {})?,
-                None,
+pub(crate) async fn register(registration: SecretRegistration<'_>) -> anyhow::Result<()> {
+    let SecretRegistration {
+        id,
+        source,
+        path,
+        value,
+        description,
+    } = registration;
+    let stored_path = if source == INLINE {
+        ""
+    } else {
+        let path = path.filter(|p| !p.is_empty()).ok_or_else(|| {
+            invalid_field(
+                "path",
+                format!(
+                    "`path` is required for source `{source}`, e.g. `op://orca/<item>/<field>`"
+                ),
             )
-            .await?;
-        let report: SecretBackendListReport = serde_json::from_value(listed)
-            .map_err(|e| anyhow!("decode daemon secrets backends: {e}"))?;
-        ensure_listed(backend, &report)
-    }
-}
-
-fn ensure_listed(backend: &str, report: &SecretBackendListReport) -> anyhow::Result<()> {
-    if report.backends.iter().any(|b| b.backend == backend) {
-        return Ok(());
-    }
-    let registered: Vec<&str> = report.backends.iter().map(|b| b.backend.as_str()).collect();
-    bail!(
-        "secrets backend '{backend}' is not registered on this host; registered: {}",
-        registered.join(", ")
-    )
-}
-
-#[orca_tool(
-    id = "ac4c6ce5-4c99-7519-8b93-a2b30ea9853c",
-    domain = "secrets",
-    verb = "put",
-    cli = manual,
-    role = "super-admin",
-    sensitive = true,
-    local_only = true,
-    data_mutation = false,
-    description = "Write a new value for an existing secret through its backend, keeping the replaced value restorable with `secrets restore`. Fails cleanly when the backend reports write as unavailable.",
-)]
-async fn secret_put(
-    args: SecretPutArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<SecretValueChangeReport> {
-    if args.value_stdin {
-        bail!("`value_stdin` is a CLI-only flag; REST/MCP callers must send `value`");
-    }
-    let value = args.value.ok_or_else(|| anyhow!("`value` is required"))?;
-    let backend = put_secret(&args.name, &value).await?;
-    Ok(SecretValueChangeReport {
-        name: args.name,
-        backend,
-    })
-}
-
-#[orca_tool(
-    id = "9ec4bbd4-7ebf-7cba-b5d7-7c71c243086f",
-    domain = "secrets",
-    verb = "restore",
-    role = "super-admin",
-    sensitive = true,
-    local_only = true,
-    data_mutation = false,
-    description = "Restore the value a secret held before its last `secrets put`."
-)]
-async fn secret_restore(
-    args: SecretRestoreArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<SecretValueChangeReport> {
-    let backend = restore_secret(&args.name).await?;
-    Ok(SecretValueChangeReport {
-        name: args.name,
-        backend,
-    })
-}
-
-#[orca_tool(
-    id = "a174d549-9b54-7c71-9a29-9059e5e2ad3c",
-    domain = "secrets.backends",
-    verb = "list",
-    role = "admin",
-    description = "List secrets backends on this host with their resolve/put/restore capability."
-)]
-async fn secret_backend_list(
-    _args: SecretBackendListArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<SecretBackendListReport> {
-    let mut names: Vec<String> = contract::secrets_backend::providers()
-        .iter()
-        .map(|p| p.name().to_owned())
-        .collect();
-    names.sort();
-    names.insert(0, "inline".into());
-    let mut backends = Vec::with_capacity(names.len());
-    for backend in names {
-        let capabilities = backend_capabilities(&backend).await?;
-        backends.push(SecretBackendEntry {
-            backend,
-            capabilities,
-        });
-    }
-    Ok(SecretBackendListReport { backends })
-}
-
-trait StdinValue {
-    fn value_slots(&mut self) -> (&mut Option<String>, &mut bool);
-}
-
-impl StdinValue for SecretWriteArgs {
-    fn value_slots(&mut self) -> (&mut Option<String>, &mut bool) {
-        (&mut self.value, &mut self.value_stdin)
-    }
-}
-
-impl StdinValue for SecretPutArgs {
-    fn value_slots(&mut self) -> (&mut Option<String>, &mut bool) {
-        (&mut self.value, &mut self.value_stdin)
-    }
-}
-
-fn resolve_value_from_stdin<A: StdinValue, R: std::io::Read>(
-    args: &mut A,
-    src: &mut R,
-) -> anyhow::Result<()> {
-    let (value_slot, value_stdin) = args.value_slots();
-    if !*value_stdin {
-        return Ok(());
-    }
-    if value_slot.is_some() {
-        bail!("pass one of --value or --value-stdin, not both");
-    }
-    let mut buf = String::new();
-    src.read_to_string(&mut buf)
-        .map_err(|e| anyhow!("read secret value from stdin: {e}"))?;
-    let value = buf.strip_suffix('\n').unwrap_or(&buf);
-    let value = value.strip_suffix('\r').unwrap_or(value);
-    if value.is_empty() {
-        bail!("--value-stdin got empty stdin; pipe the secret value in");
-    }
-    *value_slot = Some(value.to_owned());
-    *value_stdin = false;
-    Ok(())
-}
-
-macro_rules! stdin_value_cli {
-    ($tool:ident, $verb:literal) => {
-const _: () = {
-    use ::contract::{OrcaToolDef, plan::DRY_RUN_FIELD};
-    use ::clap::ArgMatches;
-    use ::contract::ToolCtx;
-    use ::tool_registry::ToolDispatcher;
-    use ::tool_registry::cli::{CliOp, CliRunFuture};
-    use ::std::sync::Arc;
-
-    fn build() -> ::clap::Command {
-        let cmd = ::clap::Command::new($verb)
-            .about(<$tool as OrcaToolDef>::DESCRIPTION)
-            .arg(
-                ::clap::Arg::new(DRY_RUN_FIELD)
-                    .long(::tool_registry::cli::DRY_RUN_FLAG)
-                    .action(::clap::ArgAction::SetTrue)
-                    .help("Report what WOULD change and change nothing. Omitted, the change is applied."),
-            );
-        <<$tool as OrcaToolDef>::Args as ::clap::Args>::augment_args(cmd)
-    }
-
-    fn run(m: &ArgMatches, ctx: Arc<ToolCtx>, dispatcher: &'static ToolDispatcher) -> CliRunFuture {
-        let m = m.clone();
-        Box::pin(async move {
-            let peer = ctx.peer().map(str::to_owned);
-            let mut args = ::tool_registry::cli::parse_op_args::<$tool>(&m)?;
-            resolve_value_from_stdin(&mut args, &mut ::std::io::stdin().lock())?;
-
-            let dry_run = m.get_flag(DRY_RUN_FIELD);
-            let value = ::tool_registry::cli::exec_gated::<$tool>(
-                dispatcher,
-                args,
-                dry_run,
-                peer.as_deref(),
-                &ctx,
-            )
-            .await?;
-            if dry_run {
-                println!(
-                    "{}",
-                    ::serde_json::to_string_pretty(&value)
-                        .unwrap_or_else(|_| value.to_string())
-                );
-                return Ok(());
-            }
-            let out: <$tool as OrcaToolDef>::Output = ::serde_json::from_value(value)
-                .map_err(|e| {
-                    ::anyhow::anyhow!(
-                        "decode {} output: {e}",
-                        <$tool as OrcaToolDef>::NAME
-                    )
-                })?;
-            let s = ::serde_json::to_string_pretty(&out)
-                .unwrap_or_else(|e| format!("<unserializable output: {e}>"));
-            println!("{s}");
-            Ok(())
-        })
-    }
-
-    ::inventory::submit! {
-        CliOp {
-            domain: "secrets",
-            verb: $verb,
-            summary: <$tool as OrcaToolDef>::DESCRIPTION,
-            build,
-            run,
-        }
-    }
-};
+        })?;
+        ensure_ref_in_orca_vault(source, path)?;
+        secrets::ensure_backend_registered(source)?;
+        path
     };
-}
-
-stdin_value_cli!(SecretUpsert, "upsert");
-stdin_value_cli!(SecretPut, "put");
-
-#[orca_tool(
-    id = "1930070b-1a3d-75c3-ba78-f4b0db6e28f4",
-    domain = "secrets",
-    verb = "delete",
-    role = "super-admin",
-    local_only = true,
-    data_mutation = false,
-    description = "Remove a secret. The inline value is zeroed; for external backends only the orca registration is removed (the upstream vault is untouched)."
-)]
-async fn secret_delete(
-    args: SecretDeleteArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<SecretDeleteReport> {
-    let _guard = lock_secret(&args.name).await?;
-    let removed = db::pool::Db::process().tx(|conn| secrets::delete(conn, &args.name))?;
-    Ok(SecretDeleteReport {
-        name: args.name,
-        removed,
+    let _guard = lock_secret(id).await?;
+    db::pool::Db::process().tx(|conn| {
+        secrets::upsert(conn, id, source, stored_path, description)?;
+        if let Some(value) = value.filter(|_| source == INLINE) {
+            secrets::write_inline_value(conn, id, value)?;
+        }
+        Ok(())
     })
 }
 
-fn caller_name(ctx: &contract::ToolCtx) -> anyhow::Result<String> {
+fn invalid_field(field: &str, problem: impl Into<String>) -> anyhow::Error {
+    contract::OrcaError::invalid(problem)
+        .with_code("args.invalid")
+        .with_field(field)
+        .into()
+}
+
+fn not_found(id: &str) -> anyhow::Error {
+    contract::OrcaError::not_found(format!("no secret named '{id}'")).into()
+}
+
+fn holder_of(grant: &SecretAccessGrant) -> anyhow::Result<&str> {
+    match (&grant.principal, grant.access) {
+        (GrantPrincipal::Workload { id }, GrantAccess::Read) => Ok(id.as_str()),
+        (GrantPrincipal::User { .. }, _) => Err(invalid_field(
+            "grants",
+            "a grant to a user has no backing yet; grant a workload",
+        )),
+        _ => Err(invalid_field(
+            "grants",
+            "a grant needs a known principal and `read` access",
+        )),
+    }
+}
+
+fn holders(grants: &[SecretAccessGrant]) -> anyhow::Result<Vec<String>> {
+    let mut holders = grants
+        .iter()
+        .map(|grant| holder_of(grant).map(str::to_owned))
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    holders.sort();
+    holders.dedup();
+    Ok(holders)
+}
+
+fn workload_read(holder: String) -> SecretAccessGrant {
+    SecretAccessGrant {
+        principal: GrantPrincipal::Workload { id: holder },
+        access: GrantAccess::Read,
+    }
+}
+
+fn caller_name(ctx: &ToolCtx) -> anyhow::Result<String> {
     ctx.relay_caller()
         .map(|c| c.username)
         .filter(|u| !u.is_empty())
         .ok_or_else(|| anyhow!("no caller identity"))
 }
 
-#[orca_tool(
-    id = "4e9e5acb-967f-7454-8fe1-e8d465c7a3e3",
-    domain = "secrets.grant",
-    verb = "create",
-    role = "admin",
-    data_mutation = false,
-    description = "Grant a plugin read access to an existing secret outside its namespace."
-)]
-fn secret_grant_create(
-    args: SecretGrantArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<SecretGrantReport> {
-    let by = caller_name(ctx)?;
-    let changed = db::pool::Db::process()
-        .write(|conn| secrets::grant_checked(conn, &args.holder, &args.name, &by))?;
-    tracing::info!(target: "audit", caller = %by, holder = %args.holder, secret = %args.name, changed, "secret grant");
-    Ok(SecretGrantReport {
-        holder: args.holder,
-        name: args.name,
-        changed,
+fn set_grants(id: &str, wanted: &[String], by: &str) -> anyhow::Result<()> {
+    db::pool::Db::process().tx(|conn| {
+        let current: Vec<String> = secrets::list_grants(conn)?
+            .into_iter()
+            .filter(|g| g.secret_name == id)
+            .map(|g| g.holder)
+            .collect();
+        for holder in current.iter().filter(|h| !wanted.contains(h)) {
+            secrets::revoke(conn, holder, id)?;
+        }
+        for holder in wanted.iter().filter(|h| !current.contains(h)) {
+            secrets::grant_checked(conn, holder, id, by)?;
+        }
+        Ok(())
+    })?;
+    tracing::info!(target: "audit", caller = %by, secret = %id, holders = ?wanted, "secret grants set");
+    Ok(())
+}
+
+fn load_all() -> anyhow::Result<Vec<OrcaSecret>> {
+    db::pool::Db::process().read(|conn| {
+        let grants = secrets::list_grants(conn)?;
+        Ok(secrets::list(conn)?
+            .into_iter()
+            .map(|row| OrcaSecret {
+                grants: grants
+                    .iter()
+                    .filter(|g| g.secret_name == row.name)
+                    .map(|g| workload_read(g.holder.clone()))
+                    .collect(),
+                id: row.name,
+                source: row.backend,
+                path: row.ref_path,
+                description: row.description,
+                updated_at: row.updated_at,
+            })
+            .collect())
     })
 }
 
-#[orca_tool(
-    id = "8d1e2394-1cd1-73cb-865f-47c1c861bb70",
-    domain = "secrets.grant",
-    verb = "delete",
-    role = "admin",
-    data_mutation = false,
-    description = "Revoke a plugin's grant on a secret."
-)]
-fn secret_grant_delete(
-    args: SecretGrantArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<SecretGrantReport> {
-    let by = caller_name(ctx)?;
-    let changed =
-        db::pool::Db::process().write(|conn| secrets::revoke(conn, &args.holder, &args.name))?;
-    tracing::info!(target: "audit", caller = %by, holder = %args.holder, secret = %args.name, changed, "secret revoke");
-    Ok(SecretGrantReport {
-        holder: args.holder,
-        name: args.name,
-        changed,
-    })
-}
-
-#[orca_tool(
-    id = "2b99e33b-6e03-72d8-8781-4dc35d3d567b",
-    domain = "secrets.grant",
-    verb = "list",
-    role = "admin",
-    description = "List secret grants, optionally for one holder. Never returns values."
-)]
-fn secret_grant_list(
-    SecretGrantListArgs { holder }: SecretGrantListArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<SecretGrantListReport> {
-    let grants = db::pool::Db::process()
-        .read(secrets::list_grants)?
+fn load(id: &str) -> anyhow::Result<OrcaSecret> {
+    load_all()?
         .into_iter()
-        .filter(|g| holder.as_ref().is_none_or(|h| *h == g.holder))
-        .map(|g| SecretGrantEntry {
-            holder: g.holder,
-            secret_name: g.secret_name,
-            granted_by: g.granted_by,
-            created_at: g.created_at,
+        .find(|secret| secret.id == id)
+        .ok_or_else(|| not_found(id))
+}
+
+fn matching(filter: &SecretFilter, q: Option<&str>) -> anyhow::Result<Vec<OrcaSecret>> {
+    let q = q.map(str::to_lowercase);
+    Ok(load_all()?
+        .into_iter()
+        .filter(|s| {
+            filter
+                .source
+                .as_ref()
+                .is_none_or(|source| *source == s.source)
         })
-        .collect();
-    Ok(SecretGrantListReport { grants })
+        .filter(|s| {
+            q.as_deref().is_none_or(|q| {
+                [
+                    s.id.as_str(),
+                    s.path.as_str(),
+                    s.description.as_deref().unwrap_or(""),
+                ]
+                .iter()
+                .any(|field| field.to_lowercase().contains(q))
+            })
+        })
+        .collect())
+}
+
+fn plan<T>(tool: &str, id: &str, summary: String, changes: Vec<PlannedChange>) -> Mutation<T> {
+    let plan = ExecutionPlan::generic(tool, serde_json::json!({ "id": id }).into())
+        .detailed(summary, changes);
+    Mutation::Plan {
+        plan: Box::new(plan),
+    }
+}
+
+fn change(id: &str, field: &str, detail: impl Into<String>) -> PlannedChange {
+    PlannedChange::new(format!("secrets/{id}.{field}"), "set").with_detail(detail)
+}
+
+fn planned_changes(
+    id: &str,
+    current: Option<&OrcaSecret>,
+    changes: &SecretChanges,
+) -> Vec<PlannedChange> {
+    let mut planned = Vec::new();
+    let was = |field: Option<&String>| field.map_or_else(String::new, Clone::clone);
+    if let Some(source) = &changes.source {
+        planned.push(change(
+            id,
+            "source",
+            format!("{} -> {source}", was(current.map(|c| &c.source))),
+        ));
+    }
+    if let Some(path) = &changes.path {
+        planned.push(change(
+            id,
+            "path",
+            format!("{} -> {path}", was(current.map(|c| &c.path))),
+        ));
+    }
+    if changes.description.is_some() {
+        planned.push(change(id, "description", "replaced"));
+    }
+    if changes.value.is_some() {
+        planned.push(change(id, "value", "a new value is written"));
+    }
+    if let Some(grants) = &changes.grants {
+        planned.push(change(id, "grants", format!("{} grants", grants.len())));
+    }
+    planned
+}
+
+impl From<SecretDraft> for SecretChanges {
+    fn from(draft: SecretDraft) -> Self {
+        Self {
+            source: Some(draft.source),
+            path: draft.path,
+            value: draft.value,
+            description: draft.description,
+            grants: draft.grants,
+        }
+    }
+}
+
+async fn apply(
+    id: &str,
+    current: Option<OrcaSecret>,
+    changes: SecretChanges,
+    ctx: &ToolCtx,
+) -> anyhow::Result<OrcaSecret> {
+    let wanted = changes.grants.as_deref().map(holders).transpose()?;
+    let source = changes
+        .source
+        .clone()
+        .or_else(|| current.as_ref().map(|c| c.source.clone()))
+        .unwrap_or_else(inline_source);
+    let becomes_inline = source == INLINE && current.as_ref().is_none_or(|c| c.source != INLINE);
+    if becomes_inline && changes.value.is_none() {
+        return Err(invalid_field(
+            "value",
+            "`value` is required for an `inline` secret",
+        ));
+    }
+    let registers = current.is_none()
+        || changes.source.is_some()
+        || changes.path.is_some()
+        || changes.description.is_some();
+    if registers {
+        let path = changes
+            .path
+            .clone()
+            .or_else(|| current.as_ref().map(|c| c.path.clone()));
+        let description = changes
+            .description
+            .clone()
+            .or_else(|| current.as_ref().and_then(|c| c.description.clone()));
+        register(SecretRegistration {
+            id,
+            source: &source,
+            path: path.as_deref(),
+            value: changes.value.as_deref(),
+            description: description.as_deref(),
+        })
+        .await?;
+    }
+    if let Some(value) = changes
+        .value
+        .as_deref()
+        .filter(|_| !(registers && source == INLINE))
+    {
+        put_secret(id, value).await?;
+    }
+    if let Some(wanted) = wanted {
+        set_grants(id, &wanted, &caller_name(ctx)?)?;
+    }
+    load(id)
+}
+
+tool_registry::orca_resource!(collection OrcaSecret = "secrets", [list, get, create, patch, delete]);
+
+impl Resource for OrcaSecret {
+    type Item = Self;
+    type Filter = SecretFilter;
+    type SortKey = SecretSortKey;
+    type Key = SecretKey;
+    type Draft = SecretDraft;
+    type Changes = SecretChanges;
+    const READ_ROLE: &'static str = "admin";
+    const WRITE_ROLE: &'static str = "super-admin";
+
+    fn list(query: Query<Self>, _ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Page<Self>>> {
+        Box::pin(async move {
+            let mut rows = matching(&query.filter, query.q.as_deref())?;
+            if let Some(sort) = &query.sort {
+                match sort.key {
+                    SecretSortKey::Id => rows.sort_by(|a, b| a.id.cmp(&b.id)),
+                    SecretSortKey::UpdatedAt => {
+                        rows.sort_by(|a, b| a.updated_at.cmp(&b.updated_at))
+                    }
+                }
+                if sort.dir == SortDir::Desc {
+                    rows.reverse();
+                }
+            }
+            Ok(Page::from_slice(rows, &query.page_params()))
+        })
+    }
+
+    fn get(key: SecretKey, _ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Self>> {
+        Box::pin(async move { load(&key.id) })
+    }
+
+    fn create(draft: SecretDraft, ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
+        Box::pin(async move {
+            secrets::ensure_valid_name(&draft.id)
+                .map_err(|e| invalid_field("id", e.to_string()))?;
+            if load(&draft.id).is_ok() {
+                return Err(contract::OrcaError::conflict(format!(
+                    "a secret named '{}' already exists; patch it instead",
+                    draft.id
+                ))
+                .into());
+            }
+            let id = draft.id.clone();
+            let changes = SecretChanges::from(draft);
+            if let Some(grants) = &changes.grants {
+                holders(grants)?;
+            }
+            if ctx.dry_run() {
+                let planned = planned_changes(&id, None, &changes);
+                return Ok(plan(
+                    Self::TOOLS.create.name,
+                    &id,
+                    format!("secret `{id}` would be created"),
+                    planned,
+                ));
+            }
+            Ok(Mutation::Applied {
+                value: apply(&id, None, changes, ctx).await?,
+            })
+        })
+    }
+
+    fn patch(
+        key: SecretKey,
+        changes: SecretChanges,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
+        Box::pin(async move {
+            let current = load(&key.id)?;
+            if let Some(grants) = &changes.grants {
+                holders(grants)?;
+            }
+            if ctx.dry_run() {
+                let planned = planned_changes(&key.id, Some(&current), &changes);
+                return Ok(plan(
+                    Self::TOOLS.patch.name,
+                    &key.id,
+                    format!("secret `{}` would change as listed", key.id),
+                    planned,
+                ));
+            }
+            Ok(Mutation::Applied {
+                value: apply(&key.id, Some(current), changes, ctx).await?,
+            })
+        })
+    }
+
+    fn delete(key: SecretKey, ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
+        Box::pin(async move {
+            let current = load(&key.id)?;
+            if ctx.dry_run() {
+                let removed = PlannedChange::new(format!("secrets/{}", key.id), "delete");
+                return Ok(plan(
+                    Self::TOOLS.delete.name,
+                    &key.id,
+                    format!(
+                        "secret `{}` would be deleted; an external source keeps its value",
+                        key.id
+                    ),
+                    vec![removed],
+                ));
+            }
+            let _guard = lock_secret(&key.id).await?;
+            db::pool::Db::process().tx(|conn| secrets::delete(conn, &key.id))?;
+            Ok(Mutation::Applied { value: current })
+        })
+    }
+
+    fn select(filter: SecretFilter, _ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Vec<String>>> {
+        Box::pin(async move { Ok(matching(&filter, None)?.into_iter().map(|s| s.id).collect()) })
+    }
+}
+
+tool_registry::orca_subresource!(SecretReveal = "secrets" / "reveals");
+
+impl SubResource for SecretReveal {
+    type Of = OrcaSecret;
+    type Body = SecretRevealBody;
+    type Output = Self;
+    const SENSITIVE: bool = true;
+
+    fn reason(body: &SecretRevealBody) -> Option<&str> {
+        Some(&body.reason)
+    }
+
+    fn post(
+        key: SecretKey,
+        _body: SecretRevealBody,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
+        Box::pin(async move {
+            let row = db::pool::Db::process()
+                .read(|c| secrets::get(c, &key.id))?
+                .ok_or_else(|| not_found(&key.id))?;
+            if ctx.dry_run() {
+                return Ok(plan(
+                    Self::TOOL.name,
+                    &key.id,
+                    format!("the value of `{}` would be read", key.id),
+                    Vec::new(),
+                ));
+            }
+            if row.backend != INLINE {
+                crate::secret_refs::authorize_ref(&row.backend, &row.ref_path).await?;
+            }
+            let (source, value) = get_secret(&key.id).await?;
+            Ok(Mutation::Applied {
+                value: Self {
+                    id: key.id,
+                    source,
+                    value: value.expose_secret().clone(),
+                },
+            })
+        })
+    }
+}
+
+fn record_reveal(audit: SubResourceAudit) -> BoxFuture<'static, anyhow::Result<()>> {
+    Box::pin(
+        db::pool::Db::process().write_async(move |conn| secrets::reveals::record(conn, &audit)),
+    )
+}
+
+inventory::submit! {
+    SubResourceAuditStore { record: record_reveal }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn inline_args(value: Option<&str>, value_stdin: bool) -> SecretWriteArgs {
-        SecretWriteArgs {
-            name: "s".into(),
-            backend: "inline".into(),
-            value: value.map(str::to_owned),
-            value_stdin,
-            ref_path: None,
+    fn inline(id: &'static str, value: &'static str) -> SecretRegistration<'static> {
+        SecretRegistration {
+            id,
+            source: INLINE,
+            path: None,
+            value: Some(value),
+            description: None,
+        }
+    }
+
+    fn external(
+        id: &'static str,
+        source: &'static str,
+        path: &'static str,
+    ) -> SecretRegistration<'static> {
+        SecretRegistration {
+            id,
+            source,
+            path: Some(path),
+            value: None,
             description: None,
         }
     }
@@ -908,115 +869,45 @@ mod tests {
     }
 
     #[test]
-    fn secrets_verbs_require_admin_and_writes_super_admin() {
+    fn secret_reads_need_admin_and_writes_super_admin() {
         use contract::OrcaToolDef;
-        assert_eq!(<SecretList as OrcaToolDef>::REQUIRED_ROLE, "admin");
-        assert_eq!(<SecretDetail as OrcaToolDef>::REQUIRED_ROLE, "admin");
-        assert_eq!(<SecretDelete as OrcaToolDef>::REQUIRED_ROLE, "super-admin");
-        assert_eq!(<SecretGrantCreate as OrcaToolDef>::REQUIRED_ROLE, "admin");
-        assert_eq!(<SecretGrantDelete as OrcaToolDef>::REQUIRED_ROLE, "admin");
-        assert_eq!(<SecretGrantList as OrcaToolDef>::REQUIRED_ROLE, "admin");
-        assert_eq!(<SecretUpsert as OrcaToolDef>::REQUIRED_ROLE, "super-admin");
-        assert_eq!(<SecretPut as OrcaToolDef>::REQUIRED_ROLE, "super-admin");
-        assert_eq!(<SecretRestore as OrcaToolDef>::REQUIRED_ROLE, "super-admin");
-        assert_eq!(<SecretBackendList as OrcaToolDef>::REQUIRED_ROLE, "admin");
-        const { assert!(!<SecretUpsert as OrcaToolDef>::REMOTE_OK) };
-        const { assert!(!<SecretPut as OrcaToolDef>::REMOTE_OK) };
-        const { assert!(!<SecretRestore as OrcaToolDef>::REMOTE_OK) };
-        const { assert!(!<SecretDelete as OrcaToolDef>::REMOTE_OK) };
-        const { assert!(<SecretPut as OrcaToolDef>::CORE_PLANNED) };
-        const { assert!(<SecretRestore as OrcaToolDef>::CORE_PLANNED) };
-        const { assert!(!<SecretPut as OrcaToolDef>::DATA_MUTATION) };
-        const { assert!(!<SecretRestore as OrcaToolDef>::DATA_MUTATION) };
-        const { assert!(!<SecretGrantCreate as OrcaToolDef>::DATA_MUTATION) };
-        const { assert!(!<SecretGrantDelete as OrcaToolDef>::DATA_MUTATION) };
-        const { assert!(!<SecretGrantList as OrcaToolDef>::DATA_MUTATION) };
-        const { assert!(<SecretGrantCreate as OrcaToolDef>::CORE_PLANNED) };
-        const { assert!(<SecretGrantDelete as OrcaToolDef>::CORE_PLANNED) };
-        const { assert!(!<SecretList as OrcaToolDef>::DATA_MUTATION) };
-        const { assert!(!<SecretDetail as OrcaToolDef>::DATA_MUTATION) };
-        const { assert!(!<SecretUpsert as OrcaToolDef>::DATA_MUTATION) };
-        const { assert!(!<SecretDelete as OrcaToolDef>::DATA_MUTATION) };
-    }
-
-    #[test]
-    fn value_stdin_strips_only_the_trailing_line_ending() {
-        for (input, want) in [
-            ("tok\n", "tok"),
-            ("tok\r\n", "tok"),
-            ("tok", "tok"),
-            ("  a b\nc \n", "  a b\nc "),
-        ] {
-            let mut args = inline_args(None, true);
-            resolve_value_from_stdin(&mut args, &mut input.as_bytes()).expect("resolve");
-            assert_eq!(args.value.as_deref(), Some(want), "input {input:?}");
-            assert!(!args.value_stdin, "flag must be cleared before dispatch");
-        }
-    }
-
-    #[test]
-    fn value_and_value_stdin_together_is_an_error() {
-        let mut args = inline_args(Some("tok"), true);
-        let err = resolve_value_from_stdin(&mut args, &mut &b"other\n"[..])
-            .expect_err("both flags rejected");
-        assert!(
-            err.to_string()
-                .contains("pass one of --value or --value-stdin"),
-            "unexpected error: {err}"
-        );
-    }
-
-    #[test]
-    fn empty_stdin_is_an_error_not_an_empty_secret() {
-        for input in ["", "\n", "\r\n"] {
-            let mut args = inline_args(None, true);
-            assert!(
-                resolve_value_from_stdin(&mut args, &mut input.as_bytes()).is_err(),
-                "input {input:?} must not store an empty secret"
-            );
-        }
-    }
-
-    #[test]
-    fn value_flag_is_untouched_without_value_stdin() {
-        let mut args = inline_args(Some("tok"), false);
-        resolve_value_from_stdin(&mut args, &mut &b"ignored\n"[..]).expect("resolve");
-        assert_eq!(args.value.as_deref(), Some("tok"));
-    }
-
-    #[test]
-    fn value_stdin_parses_as_a_cli_flag() {
-        use clap::{Args, FromArgMatches};
-        let cmd = SecretWriteArgs::augment_args(clap::Command::new("upsert"));
-        let m = cmd.get_matches_from(["upsert", "s", "--value-stdin"]);
-        let args = SecretWriteArgs::from_arg_matches(&m).expect("parse");
-        assert!(args.value_stdin);
-        assert!(args.value.is_none());
-    }
-
-    #[tokio::test]
-    async fn write_rejects_value_stdin_from_a_stdinless_surface() {
-        let Err(err) = write_secret(inline_args(None, true), BackendRegistry::ThisProcess).await
-        else {
-            panic!("value_stdin must be rejected off the CLI");
+        use tool_registry::resource::{
+            CreateTool, DeleteTool, GetTool, ListTool, PatchTool, SubPostTool,
         };
-        assert!(
-            err.to_string().contains("CLI-only"),
-            "unexpected error: {err}"
+        assert_eq!(
+            <ListTool<OrcaSecret> as OrcaToolDef>::REQUIRED_ROLE,
+            "admin"
         );
+        assert_eq!(<GetTool<OrcaSecret> as OrcaToolDef>::REQUIRED_ROLE, "admin");
+        assert_eq!(
+            <CreateTool<OrcaSecret> as OrcaToolDef>::REQUIRED_ROLE,
+            "super-admin"
+        );
+        assert_eq!(
+            <PatchTool<OrcaSecret> as OrcaToolDef>::REQUIRED_ROLE,
+            "super-admin"
+        );
+        assert_eq!(
+            <DeleteTool<OrcaSecret> as OrcaToolDef>::REQUIRED_ROLE,
+            "super-admin"
+        );
+        assert_eq!(
+            <SubPostTool<SecretReveal> as OrcaToolDef>::NAME,
+            "secrets.reveals.create"
+        );
+        const { assert!(<SubPostTool<SecretReveal> as OrcaToolDef>::SENSITIVE) };
+        const { assert!(!<CreateTool<OrcaSecret> as OrcaToolDef>::REMOTE_OK) };
+        const { assert!(!<SubPostTool<SecretReveal> as OrcaToolDef>::REMOTE_OK) };
     }
 
     #[tokio::test]
     async fn onepassword_refs_outside_the_orca_vault_are_refused() {
-        let args = SecretWriteArgs {
-            name: "lidarr.lidarr.api_key".into(),
-            backend: "onepassword".into(),
-            value: None,
-            value_stdin: false,
-            ref_path: Some("op://Homelab/jomfhaddllyuwp2yiibfsn4eba/api key".into()),
-            description: None,
-        };
-        let Err(err) = write_secret(args, BackendRegistry::ThisProcess).await else {
+        let registration = external(
+            "lidarr.lidarr.api_key",
+            "onepassword",
+            "op://Homelab/jomfhaddllyuwp2yiibfsn4eba/api key",
+        );
+        let Err(err) = register(registration).await else {
             panic!("a ref outside the orca vault must be refused");
         };
         assert!(err.to_string().contains("`orca` vault"), "{err}");
@@ -1040,30 +931,9 @@ mod tests {
         assert!(ensure_ref_in_orca_vault("vault", "kv/orca").is_ok());
     }
 
-    #[test]
-    fn a_backend_the_daemon_lists_is_accepted() {
-        let report = SecretBackendListReport {
-            backends: vec![SecretBackendEntry {
-                backend: "onepassword".into(),
-                capabilities: contract::secrets_backend::BackendCapabilities::writable(),
-            }],
-        };
-        assert!(ensure_listed("onepassword", &report).is_ok());
-        let err = ensure_listed("bitwarden", &report).unwrap_err().to_string();
-        assert!(err.contains("registered: onepassword"), "{err}");
-    }
-
     #[tokio::test]
-    async fn upsert_rejects_unknown_backend() {
-        let args = SecretWriteArgs {
-            name: "s".into(),
-            backend: "nope".into(),
-            value: None,
-            value_stdin: false,
-            ref_path: Some("x://y".into()),
-            description: None,
-        };
-        let Err(err) = write_secret(args, BackendRegistry::ThisProcess).await else {
+    async fn registering_an_unknown_source_is_refused() {
+        let Err(err) = register(external("s", "nope", "x://y")).await else {
             panic!("unregistered backend must be rejected");
         };
         let err = err.to_string();
@@ -1085,20 +955,13 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         db::with_db_path(dir.path().join("orca.db"), async {
             contract::secrets_backend::register_provider(std::sync::Arc::new(Upsertable)).unwrap();
-            let report = write_secret(
-                SecretWriteArgs {
-                    name: "gh".into(),
-                    backend: "upsert-test-backend".into(),
-                    value: None,
-                    value_stdin: false,
-                    ref_path: Some("op://Personal/orca-gh/token".into()),
-                    description: None,
-                },
-                BackendRegistry::ThisProcess,
-            )
+            register(external(
+                "gh",
+                "upsert-test-backend",
+                "op://Personal/orca-gh/token",
+            ))
             .await
-            .expect("external-backend upsert succeeds");
-            assert_eq!(report.backend, "upsert-test-backend");
+            .expect("external-backend registration succeeds");
             assert!(contract::secrets_backend::deregister_provider(
                 "upsert-test-backend"
             ));
@@ -1172,12 +1035,7 @@ mod tests {
     }
 
     async fn inline_put_and_restore_round_trip() {
-        write_secret(
-            inline_args(Some("one"), false),
-            BackendRegistry::ThisProcess,
-        )
-        .await
-        .expect("seed inline");
+        register(inline("s", "one")).await.expect("seed inline");
         assert_eq!(put_secret("s", "two").await.unwrap(), "inline");
         assert_eq!(get_secret("s").await.unwrap().1.expose_secret(), "two");
         restore_secret("s").await.unwrap();
@@ -1185,12 +1043,9 @@ mod tests {
         assert!(restore_secret("s").await.is_err());
         assert_eq!(get_secret("s").await.unwrap().1.expose_secret(), "one");
         put_secret("s", "two").await.unwrap();
-        write_secret(
-            inline_args(Some("three"), false),
-            BackendRegistry::ThisProcess,
-        )
-        .await
-        .expect("re-upsert inline");
+        register(inline("s", "three"))
+            .await
+            .expect("re-register inline");
         assert!(restore_secret("s").await.is_err());
         assert_eq!(get_secret("s").await.unwrap().1.expose_secret(), "three");
         assert!(put_secret("s", "").await.is_err());
@@ -1212,17 +1067,14 @@ mod tests {
         ))
         .unwrap();
         for (name, backend) in [("w", "auth-test-writable"), ("r", "auth-test-readonly")] {
-            write_secret(
-                SecretWriteArgs {
-                    name: name.into(),
-                    backend: backend.into(),
-                    value: None,
-                    value_stdin: false,
-                    ref_path: Some(format!("op://v/{name}/password")),
-                    description: None,
-                },
-                BackendRegistry::ThisProcess,
-            )
+            let path = format!("op://v/{name}/password");
+            register(SecretRegistration {
+                id: name,
+                source: backend,
+                path: Some(&path),
+                value: None,
+                description: None,
+            })
             .await
             .expect("seed external");
         }
@@ -1236,19 +1088,9 @@ mod tests {
         let err = restore_secret("w").await.unwrap_err().to_string();
         assert!(err.contains("no previous value"), "{err}");
         put_secret("w", "again").await.unwrap();
-        write_secret(
-            SecretWriteArgs {
-                name: "w".into(),
-                backend: "auth-test-writable".into(),
-                value: None,
-                value_stdin: false,
-                ref_path: Some("op://v/w/password".into()),
-                description: None,
-            },
-            BackendRegistry::ThisProcess,
-        )
-        .await
-        .expect("re-upsert external");
+        register(external("w", "auth-test-writable", "op://v/w/password"))
+            .await
+            .expect("re-register external");
         assert!(restore_secret("w").await.is_err());
         writable.puts.lock().unwrap().pop();
         put_secret("w", "epoch").await.unwrap();
@@ -1277,10 +1119,12 @@ mod tests {
         let err = put_secret("r", "new").await.unwrap_err().to_string();
         assert!(err.contains("service account is read-only"), "{err}");
         assert!(readonly.puts.lock().unwrap().is_empty());
-        let caps = backend_capabilities("auth-test-readonly").await.unwrap();
+        let caps = secrets::backend_capabilities("auth-test-readonly")
+            .await
+            .unwrap();
         assert!(!caps.put.is_available());
         assert!(
-            backend_capabilities("inline")
+            secrets::backend_capabilities("inline")
                 .await
                 .unwrap()
                 .put
@@ -1305,15 +1149,234 @@ mod tests {
         assert_eq!(writable.restores.lock().unwrap().len(), 1);
     }
 
-    #[test]
-    fn put_value_stdin_is_consumed_like_upsert() {
-        let mut args = SecretPutArgs {
-            name: "s".into(),
-            value: None,
-            value_stdin: true,
-        };
-        resolve_value_from_stdin(&mut args, &mut &b"tok\n"[..]).expect("resolve");
-        assert_eq!(args.value.as_deref(), Some("tok"));
-        assert!(!args.value_stdin);
+    fn admin(role: &str) -> ToolCtx {
+        let mut ctx = ToolCtx::new(std::sync::Arc::new(contract::config::Config::sandboxed()));
+        ctx.set_verified_caller(Some(contract::CallerIdentity {
+            user_id: format!("u_{role}"),
+            username: role.to_owned(),
+            role: role.to_owned(),
+            can_mutate: true,
+        }));
+        ctx
+    }
+
+    fn draft(id: &str, value: &str, grants: Option<Vec<SecretAccessGrant>>) -> SecretDraft {
+        SecretDraft {
+            id: id.to_owned(),
+            source: INLINE.to_owned(),
+            path: None,
+            value: Some(value.to_owned()),
+            description: Some("probe".to_owned()),
+            grants,
+        }
+    }
+
+    fn applied<T>(mutation: anyhow::Result<Mutation<T>>) -> T {
+        match mutation {
+            Ok(Mutation::Applied { value }) => value,
+            Ok(Mutation::Plan { .. } | Mutation::Unknown) => panic!("expected an applied change"),
+            Err(e) => panic!("{e:#}"),
+        }
+    }
+
+    fn reveal_args(
+        id: &str,
+        reason: &str,
+    ) -> tool_registry::resource::PostArgs<SecretKey, SecretRevealBody> {
+        tool_registry::resource::PostArgs {
+            key: SecretKey { id: id.to_owned() },
+            body: SecretRevealBody {
+                reason: reason.to_owned(),
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn a_secret_is_created_listed_patched_and_deleted_without_its_value() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        db::with_db_path(dir.path().join("orca.db"), async {
+            let ctx = admin("super-admin");
+            let created = applied(OrcaSecret::create(draft("app.token", "v1", None), &ctx).await);
+            assert_eq!(
+                (created.id.as_str(), created.source.as_str()),
+                ("app.token", INLINE)
+            );
+            let listed = serde_json::to_string(
+                &OrcaSecret::list(
+                    Query::<OrcaSecret> {
+                        cursor: None,
+                        limit: None,
+                        q: Some("app".to_owned()),
+                        filter: SecretFilter::default(),
+                        sort: None,
+                    },
+                    &ctx,
+                )
+                .await
+                .unwrap(),
+            )
+            .unwrap();
+            assert!(
+                listed.contains("app.token") && !listed.contains("v1"),
+                "{listed}"
+            );
+            assert!(
+                OrcaSecret::create(draft("app.token", "v2", None), &ctx)
+                    .await
+                    .is_err()
+            );
+            let changes = SecretChanges {
+                value: Some("v2".to_owned()),
+                ..SecretChanges::default()
+            };
+            applied(
+                OrcaSecret::patch(
+                    SecretKey {
+                        id: "app.token".to_owned(),
+                    },
+                    changes,
+                    &ctx,
+                )
+                .await,
+            );
+            assert_eq!(
+                get_secret("app.token").await.unwrap().1.expose_secret(),
+                "v2"
+            );
+            restore_secret("app.token").await.unwrap();
+            assert_eq!(
+                get_secret("app.token").await.unwrap().1.expose_secret(),
+                "v1"
+            );
+            applied(
+                OrcaSecret::delete(
+                    SecretKey {
+                        id: "app.token".to_owned(),
+                    },
+                    &ctx,
+                )
+                .await,
+            );
+            assert!(
+                OrcaSecret::get(
+                    SecretKey {
+                        id: "app.token".to_owned()
+                    },
+                    &ctx
+                )
+                .await
+                .is_err()
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_dry_run_plans_without_writing_or_echoing_the_value() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        db::with_db_path(dir.path().join("orca.db"), async {
+            let mut ctx = admin("super-admin");
+            ctx.set_dry_run(true);
+            let planned = OrcaSecret::create(draft("dry.token", "hunter2", None), &ctx).await;
+            let Ok(Mutation::Plan { plan }) = planned else {
+                panic!("expected a plan");
+            };
+            assert!(!serde_json::to_string(&plan).unwrap().contains("hunter2"));
+            assert!(
+                OrcaSecret::get(
+                    SecretKey {
+                        id: "dry.token".to_owned()
+                    },
+                    &ctx
+                )
+                .await
+                .is_err()
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn grants_are_a_field_patched_on_the_secret() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        db::with_db_path(dir.path().join("orca.db"), async {
+            let ctx = admin("super-admin");
+            applied(OrcaSecret::create(draft("shared.token", "v", None), &ctx).await);
+            let key = || SecretKey {
+                id: "shared.token".to_owned(),
+            };
+            let grant = |id: &str| workload_read(id.to_owned());
+            let set = |grants: Vec<SecretAccessGrant>| SecretChanges {
+                grants: Some(grants),
+                ..SecretChanges::default()
+            };
+            let granted = applied(
+                OrcaSecret::patch(key(), set(vec![grant("plex"), grant("sonarr")]), &ctx).await,
+            );
+            assert_eq!(granted.grants, vec![grant("plex"), grant("sonarr")]);
+            let narrowed =
+                applied(OrcaSecret::patch(key(), set(vec![grant("sonarr")]), &ctx).await);
+            assert_eq!(narrowed.grants, vec![grant("sonarr")]);
+            let to_user = SecretAccessGrant {
+                principal: GrantPrincipal::User {
+                    id: "u1".to_owned(),
+                },
+                access: GrantAccess::Read,
+            };
+            let err = OrcaSecret::patch(key(), set(vec![to_user]), &ctx)
+                .await
+                .err();
+            let field = err
+                .as_ref()
+                .and_then(|e| e.downcast_ref::<contract::OrcaError>())
+                .and_then(|e| e.field.clone());
+            assert_eq!(field.as_deref(), Some("grants"));
+            assert_eq!(load("shared.token").unwrap().grants, vec![grant("sonarr")]);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_reveal_returns_the_value_and_records_who_why_and_which() {
+        use contract::OrcaTool as _;
+        let dir = tempfile::tempdir().expect("tempdir");
+        db::with_db_path(dir.path().join("orca.db"), async {
+            let ctx = admin("super-admin");
+            applied(OrcaSecret::create(draft("seen.token", "s3cret", None), &ctx).await);
+            let revealed = applied(
+                tool_registry::resource::SubPostTool::<SecretReveal>::run(
+                    reveal_args("seen.token", "orca secrets run make"),
+                    &ctx,
+                )
+                .await,
+            );
+            assert_eq!(revealed.value, "s3cret");
+            assert!(!format!("{revealed:?}").contains("s3cret"));
+            let audits = db::pool::Db::process()
+                .read(|c| secrets::reveals::list(c, "seen.token"))
+                .unwrap();
+            assert_eq!(audits.len(), 1);
+            assert_eq!(audits[0].actor, "u_super-admin");
+            assert_eq!(audits[0].reason, "orca secrets run make");
+            let unexplained = tool_registry::resource::SubPostTool::<SecretReveal>::run(
+                reveal_args("seen.token", ""),
+                &ctx,
+            )
+            .await;
+            assert!(unexplained.is_err());
+            let mut over_mcp = admin("admin");
+            over_mcp.set_via_mcp(true);
+            let refused = tool_registry::resource::SubPostTool::<SecretReveal>::run(
+                reveal_args("seen.token", "curious"),
+                &over_mcp,
+            )
+            .await;
+            assert!(refused.is_err());
+            let audits = db::pool::Db::process()
+                .read(|c| secrets::reveals::list(c, "seen.token"))
+                .unwrap();
+            assert_eq!(audits.len(), 1);
+        })
+        .await;
     }
 }

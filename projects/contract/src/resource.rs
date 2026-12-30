@@ -138,6 +138,8 @@ pub trait Resource: ResourceDecl {
     type Key: ResourceData + clap::Args;
     type Draft: ResourceData + clap::Args;
     type Changes: ResourceData + clap::Args;
+    const READ_ROLE: &'static str = "any";
+    const WRITE_ROLE: &'static str = "admin";
 
     fn list(_query: Query<Self>, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Page<Self::Item>>> {
         Box::pin(async { Err(missing::<Self>(Method::List)) })

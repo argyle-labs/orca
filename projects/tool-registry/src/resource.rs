@@ -309,9 +309,9 @@ macro_rules! resource_tool {
             const NAME: &'static str = R::TOOLS.of(Method::$method).name;
             const DESCRIPTION: &'static str = R::TOOLS.of(Method::$method).summary;
             const REQUIRED_ROLE: &'static str = if Method::$method.writes() {
-                "admin"
+                R::WRITE_ROLE
             } else {
-                "any"
+                R::READ_ROLE
             };
             const DRY_RUN_AWARE: bool = Method::$method.writes();
             const RISK: contract::Risk = if Method::$method.writes() {

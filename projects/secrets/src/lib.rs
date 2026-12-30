@@ -1,4 +1,6 @@
+pub mod allowed_refs;
 pub mod plugin_columns;
+pub mod reveals;
 
 use anyhow::Result;
 use db::settings;
@@ -544,6 +546,30 @@ pub fn ensure_backend_registered(backend: &str) -> Result<()> {
         "secrets backend '{backend}' is not registered on this host; registered: {}",
         registered.join(", ")
     ))
+}
+
+pub async fn backend_capabilities(
+    backend: &str,
+) -> Result<contract::secrets_backend::BackendCapabilities> {
+    if backend == BACKEND_INLINE {
+        return Ok(contract::secrets_backend::BackendCapabilities::writable());
+    }
+    contract::secrets_backend::capabilities(backend).await
+}
+
+pub async fn sources() -> Result<Vec<(String, contract::secrets_backend::BackendCapabilities)>> {
+    let mut names: Vec<String> = contract::secrets_backend::providers()
+        .iter()
+        .map(|p| p.name().to_owned())
+        .collect();
+    names.sort();
+    names.insert(0, BACKEND_INLINE.to_owned());
+    let mut sources = Vec::with_capacity(names.len());
+    for name in names {
+        let capabilities = backend_capabilities(&name).await?;
+        sources.push((name, capabilities));
+    }
+    Ok(sources)
 }
 
 pub fn exec_secret_op_pooled(

@@ -1295,7 +1295,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stdio_tools_call_secrets_put_passes_without_a_second_factor() {
+    async fn stdio_tools_call_secrets_create_passes_without_a_second_factor() {
         use auth as _;
         ::model::ensure_crypto_provider();
         let cfg = Config::sandboxed();
@@ -1305,7 +1305,7 @@ mod tests {
         let mut reg = FederatedTools::default();
         let req = json!({
             "jsonrpc": "2.0", "id": 9, "method": "tools/call",
-            "params": { "name": "secrets.put", "arguments": { "name": "s", "value": "v", "dryRun": true } }
+            "params": { "name": "secrets.create", "arguments": { "id": "s", "value": "v", "dryRun": true } }
         });
         let resp = handle_jsonrpc(
             &req,

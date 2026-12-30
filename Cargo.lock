@@ -4784,6 +4784,7 @@ dependencies = [
  "orca-mesh",
  "orca-net",
  "orca-notifications",
+ "orca-secrets",
  "orca-system",
  "orca-system-lifecycle",
  "orca-system-plugins",

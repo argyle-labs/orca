@@ -1,5 +1,5 @@
 #[test]
-fn secrets_run_is_cli_only_while_inject_is_a_tool() {
+fn secrets_run_and_inject_are_cli_only() {
     let tools: Vec<&str> = inventory::iter::<dispatch::ToolRegistration>
         .into_iter()
         .map(|t| t.name)
@@ -8,7 +8,8 @@ fn secrets_run_is_cli_only_while_inject_is_a_tool() {
         .into_iter()
         .map(|t| t.name)
         .collect();
-    assert!(tools.contains(&"secrets.inject"));
+    assert!(!tools.contains(&"secrets.inject"));
+    assert!(!openapi.contains(&"secrets.inject"));
     assert!(!tools.contains(&"secrets.run"));
     assert!(!openapi.contains(&"secrets.run"));
 }

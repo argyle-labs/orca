@@ -16,8 +16,8 @@ const WRITE_INTERVAL: Duration = Duration::from_millis(2);
 async fn seed_populated_db(owner: &ToolCtx) -> anyhow::Result<()> {
     for i in 0..SEEDED_ROWS {
         dispatch::dispatch(
-            "secrets.upsert",
-            serde_json::json!({ "name": format!("latency-{i}"), "value": "v", "dryRun": false }),
+            "secrets.create",
+            serde_json::json!({ "id": format!("latency-{i}"), "value": "v" }),
             owner,
         )
         .await?;
@@ -45,7 +45,7 @@ async fn p95_per_tool(owner: &ToolCtx) -> anyhow::Result<Vec<(&'static str, Dura
     for (tool, args) in [
         ("system.list", serde_json::json!({})),
         ("plugin.list", serde_json::json!({})),
-        ("secrets.detail", serde_json::json!({ "name": "latency-0" })),
+        ("secrets.get", serde_json::json!({ "id": "latency-0" })),
         ("service.list", serde_json::json!({})),
     ] {
         dispatch::dispatch(tool, args.clone(), owner).await?;
