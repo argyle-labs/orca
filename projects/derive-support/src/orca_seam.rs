@@ -627,13 +627,13 @@ fn numbered_args(sig: &mut syn::Signature) -> Vec<Ident> {
         .enumerate()
         .map(|(i, typed)| {
             let ident = format_ident!("arg{i}");
-            *typed.pat = Box::new(Pat::Ident(PatIdent {
+            *typed.pat = Pat::Ident(PatIdent {
                 attrs: Vec::new(),
                 by_ref: None,
                 mutability: None,
                 ident: ident.clone(),
                 subpat: None,
-            }));
+            });
             ident
         })
         .collect()
