@@ -5,7 +5,7 @@ use anyhow::Result;
 use contract::ToolCtx;
 use contract::api::{Finding, Health, HealthState, Singleton, Versioned};
 use contract::channel::Channel;
-use contract::resource::{Listed, Placement, Resource, SearchText, Store};
+use contract::resource::{Listed, Placement, Resource, ResourceStore, SearchText};
 use contract::topology::Routes;
 use mesh::{MeshInstance, SystemState};
 use utils::BoxFuture;
@@ -235,7 +235,7 @@ impl Resource for Workload {
     }
 }
 
-impl Store<Self> for Workload {
+impl ResourceStore<Self> for Workload {
     fn all(ctx: &ToolCtx) -> BoxFuture<'_, Result<Listed<Self>>> {
         Box::pin(async move { Ok((load(ctx).await?, Vec::new())) })
     }

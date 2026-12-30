@@ -201,13 +201,13 @@ impl<R> SearchText for utils::id::Id<R> {
 
 pub type Listed<T> = (Vec<T>, Vec<Finding>);
 
-pub trait Store<T>: Send + Sync + 'static {
+pub trait ResourceStore<T>: Send + Sync + 'static {
     fn all(ctx: &ToolCtx) -> BoxFuture<'_, Result<Listed<T>>>;
 }
 
 pub struct NoStore;
 
-impl<T> Store<T> for NoStore {
+impl<T> ResourceStore<T> for NoStore {
     fn all(_ctx: &ToolCtx) -> BoxFuture<'_, Result<Listed<T>>> {
         Box::pin(async { Err(crate::OrcaError::invalid("this resource has no list").into()) })
     }
@@ -217,7 +217,7 @@ pub trait Resource: ResourceDecl {
     type Item: ResourceData;
     type Filter: ResourceData + clap::Args + Default + IsEmpty + Filterable<Self::Item>;
     type SortKey: ResourceData + clap::ValueEnum + Sortable<Self::Item>;
-    type Store: Store<Self::Item>;
+    type Store: ResourceStore<Self::Item>;
     type Key: ResourceData + clap::Args;
     type Draft: ResourceData + clap::Args;
     type Changes: ResourceData + clap::Args;
@@ -227,7 +227,7 @@ pub trait Resource: ResourceDecl {
 
     fn list(query: Query<Self>, ctx: &ToolCtx) -> BoxFuture<'_, Result<Page<Self::Item>>> {
         Box::pin(async move {
-            let (items, findings) = <Self::Store as Store<Self::Item>>::all(ctx).await?;
+            let (items, findings) = <Self::Store as ResourceStore<Self::Item>>::all(ctx).await?;
             Ok(crate::paging::paged::<Self>(items, &query).with_findings(findings))
         })
     }

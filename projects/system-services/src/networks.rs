@@ -3,7 +3,7 @@ use contract::ToolCtx;
 use contract::api::{Health, HealthState, Mutation, parse_json};
 use contract::network::{NETWORKS, NetworkSegment, PeerKind, ProviderSeam, WifiBroadcast};
 use contract::provider_registry::ProviderRegistry;
-use contract::resource::{Filterable, Listed, Resource, Store};
+use contract::resource::{Filterable, Listed, Resource, ResourceStore};
 use utils::BoxFuture;
 use utils::id::Id;
 
@@ -169,7 +169,7 @@ impl Resource for NetworkItem {
     }
 }
 
-impl Store<Self> for NetworkItem {
+impl ResourceStore<Self> for NetworkItem {
     fn all(_ctx: &ToolCtx) -> BoxFuture<'_, Result<Listed<Self>>> {
         Box::pin(async { provided::listed::<Self>() })
     }

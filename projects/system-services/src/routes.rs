@@ -4,7 +4,7 @@ use contract::api::{Finding, Health, HealthState, Mutation, parse_json};
 use contract::network::PeerKind;
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::remediation::ManualSteps;
-use contract::resource::{Filterable, Listed, Resource, ResourceDecl, Store};
+use contract::resource::{Filterable, Listed, Resource, ResourceDecl, ResourceStore};
 use contract::route::{self, RealizeOutcome, RealizeTarget, RouteCapabilities, RouteError};
 use utils::BoxFuture;
 use utils::id::Id;
@@ -227,7 +227,7 @@ impl Resource for WorkloadRoute {
     }
 }
 
-impl Store<Self> for WorkloadRoute {
+impl ResourceStore<Self> for WorkloadRoute {
     fn all(_ctx: &ToolCtx) -> BoxFuture<'_, Result<Listed<Self>>> {
         Box::pin(async { Ok((published(&route::capabilities())?, Vec::new())) })
     }

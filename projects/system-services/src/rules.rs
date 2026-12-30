@@ -6,7 +6,7 @@ use contract::network::{
     TrafficRulePeer,
 };
 use contract::provider_registry::ProviderRegistry;
-use contract::resource::{Filterable, Listed, Resource, Store};
+use contract::resource::{Filterable, Listed, Resource, ResourceStore};
 use utils::BoxFuture;
 use utils::id::Id;
 use utils::route::RouteKind;
@@ -150,7 +150,7 @@ impl Resource for RuleItem {
     }
 }
 
-impl Store<Self> for RuleItem {
+impl ResourceStore<Self> for RuleItem {
     fn all(_ctx: &ToolCtx) -> BoxFuture<'_, Result<Listed<Self>>> {
         Box::pin(async { provided::listed::<Self>() })
     }

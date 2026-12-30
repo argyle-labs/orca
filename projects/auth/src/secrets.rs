@@ -3,8 +3,8 @@ use contract::ToolCtx;
 use contract::api::{Mutation, parse_json};
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::resource::{
-    Filterable, Listed, Resource, ResourceDecl, StdinField, Store, SubResource, SubResourceAudit,
-    SubResourceDecl,
+    Filterable, Listed, Resource, ResourceDecl, ResourceStore, StdinField, SubResource,
+    SubResourceAudit, SubResourceDecl,
 };
 use tool_registry::resource::SubResourceAuditStore;
 use utils::BoxFuture;
@@ -643,7 +643,7 @@ async fn apply(
 
 tool_registry::orca_resource!(collection OrcaSecret = "secrets", [list, get, create, patch, delete]);
 
-impl Store<Self> for OrcaSecret {
+impl ResourceStore<Self> for OrcaSecret {
     fn all(_ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Listed<Self>>> {
         Box::pin(async { Ok((load_all()?, Vec::new())) })
     }
