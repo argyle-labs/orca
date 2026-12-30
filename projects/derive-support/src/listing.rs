@@ -2,12 +2,12 @@ use proc_macro2::TokenStream as TokenStream2;
 use quote::{ToTokens, format_ident, quote};
 use syn::parse::{Parse, ParseStream};
 use syn::{
-    Attribute, Data, DeriveInput, Expr, Fields, GenericArgument, Ident, LitStr, Meta, MetaList,
-    Path, PathArguments, Token, Type, Visibility, parse_quote, punctuated::Punctuated,
+    Attribute, DeriveInput, Expr, GenericArgument, Ident, LitStr, Meta, MetaList, Path,
+    PathArguments, Token, Type, Visibility, parse_quote, punctuated::Punctuated,
 };
 
 use crate::plugin_struct::{
-    OrcaStructFlag, PluginStructAttr, dependency_path, expand, is_orca_field_attr,
+    OrcaStructFlag, PluginStructAttr, dependency_path, expand, named_fields_mut, split_orca_metas,
 };
 
 #[derive(Debug, Clone)]
@@ -18,9 +18,16 @@ pub struct ListType {
 
 impl ListType {
     pub fn parse(list: &MetaList) -> syn::Result<Self> {
+        Self::from_metas(list, nested(list)?)
+    }
+
+    pub(crate) fn from_metas(
+        list: &MetaList,
+        metas: impl IntoIterator<Item = Meta>,
+    ) -> syn::Result<Self> {
         let mut name = None;
         let mut description = None;
-        for meta in list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)? {
+        for meta in metas {
             let Meta::NameValue(nv) = meta else {
                 return Err(syn::Error::new_spanned(
                     meta,
@@ -88,16 +95,20 @@ fn pascal(ident: &Ident) -> Ident {
     format_ident!("{text}")
 }
 
-fn unwrapped(ty: &Type) -> Type {
+pub(crate) fn option_inner(ty: &Type) -> Option<&Type> {
     if let Type::Path(path) = ty
         && let Some(last) = path.path.segments.last()
         && last.ident == "Option"
         && let PathArguments::AngleBracketed(args) = &last.arguments
         && let Some(GenericArgument::Type(inner)) = args.args.first()
     {
-        return inner.clone();
+        return Some(inner);
     }
-    ty.clone()
+    None
+}
+
+fn unwrapped(ty: &Type) -> Type {
+    option_inner(ty).unwrap_or(ty).clone()
 }
 
 struct FieldPath {
@@ -144,7 +155,7 @@ fn parse_path(expr: &Expr) -> syn::Result<Path> {
     syn::parse2(expr.to_token_stream())
 }
 
-fn nested(list: &MetaList) -> syn::Result<Punctuated<Meta, Token![,]>> {
+pub(crate) fn nested(list: &MetaList) -> syn::Result<Punctuated<Meta, Token![,]>> {
     list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
 }
 
@@ -266,62 +277,46 @@ fn take_field(
     ty: &Type,
     specs: &mut Specs,
 ) -> syn::Result<()> {
-    let mut kept: Vec<Attribute> = Vec::new();
-    for attr in attrs.drain(..) {
-        if !is_orca_field_attr(&attr) {
-            kept.push(attr);
-            continue;
-        }
-        let mut rest: Vec<Meta> = Vec::new();
-        for meta in attr.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)? {
-            let listing = ["filter", "sort", "search"]
-                .iter()
-                .any(|key| meta.path().is_ident(key));
-            let list = match &meta {
-                Meta::List(list) => Some(list),
-                Meta::NameValue(nv) if listing => {
-                    return Err(syn::Error::new_spanned(
-                        nv,
-                        "write `filter`, `sort` and `search` bare or as `key(...)`, never `key = value`",
-                    ));
-                }
-                Meta::Path(_) | Meta::NameValue(_) => None,
-            };
-            if meta.path().is_ident("filter") {
-                specs.filters.push(filter_spec(field, ty, list)?);
-            } else if meta.path().is_ident("sort") {
-                specs.sorts.push(sort_spec(field, list)?);
-            } else if meta.path().is_ident("search") {
-                specs.searches.push(search_spec(field, list)?);
-            } else {
-                rest.push(meta);
+    split_orca_metas(attrs, |meta| {
+        let listing = ["filter", "sort", "search"]
+            .iter()
+            .any(|key| meta.path().is_ident(key));
+        let list = match &meta {
+            Meta::List(list) => Some(list),
+            Meta::NameValue(nv) if listing => {
+                return Err(syn::Error::new_spanned(
+                    nv,
+                    "write `filter`, `sort` and `search` bare or as `key(...)`, never `key = value`",
+                ));
             }
+            Meta::Path(_) | Meta::NameValue(_) => None,
+        };
+        if meta.path().is_ident("filter") {
+            specs.filters.push(filter_spec(field, ty, list)?);
+        } else if meta.path().is_ident("sort") {
+            specs.sorts.push(sort_spec(field, list)?);
+        } else if meta.path().is_ident("search") {
+            specs.searches.push(search_spec(field, list)?);
+        } else {
+            return Ok(Some(meta));
         }
-        if !rest.is_empty() {
-            kept.push(parse_quote! { #[orca( #( #rest ),* )] });
-        }
-    }
-    *attrs = kept;
-    Ok(())
+        Ok(None)
+    })
 }
 
 fn take(item: &mut DeriveInput) -> syn::Result<Specs> {
     let mut specs = Specs::default();
-    if let Data::Struct(data) = &mut item.data
-        && let Fields::Named(named) = &mut data.fields
-    {
-        for field in &mut named.named {
-            if let Some(ident) = field.ident.clone() {
-                specs.identified |= ident == "id";
-                let ty = field.ty.clone();
-                take_field(&mut field.attrs, &ident, &ty, &mut specs)?;
-            }
+    for field in named_fields_mut(item) {
+        if let Some(ident) = field.ident.clone() {
+            specs.identified |= ident == "id";
+            let ty = field.ty.clone();
+            take_field(&mut field.attrs, &ident, &ty, &mut specs)?;
         }
     }
     Ok(specs)
 }
 
-fn derived(
+pub(crate) fn derived(
     attr: &PluginStructAttr,
     flags: &[OrcaStructFlag],
     description: &LitStr,
@@ -334,6 +329,9 @@ fn derived(
         crate_path: attr.crate_path.clone(),
         filter: None,
         sort: None,
+        patch: None,
+        draft: None,
+        settings: None,
     };
     expand(&generated, item)
 }

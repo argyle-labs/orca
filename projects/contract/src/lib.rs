@@ -91,6 +91,7 @@ pub mod json_any;
 pub mod api;
 pub mod channel;
 pub mod paging;
+pub mod patch;
 pub mod refusal;
 pub mod remediation;
 pub mod resource;

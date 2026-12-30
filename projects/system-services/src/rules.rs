@@ -1,8 +1,8 @@
 use anyhow::Result;
-use contract::api::{Health, HealthState, Mutation, parse_json};
+use contract::api::{Health, HealthState, Mutation};
 use contract::network::{
-    PeerKind, ProviderSeam, RULES, ResolvedTrafficRule, TrafficRule, TrafficRuleKind,
-    TrafficRulePeer,
+    PeerKind, ProviderSeam, RULES, ResolvedTrafficRule, RuleChanges, RuleDraft, TrafficRule,
+    TrafficRuleKind, TrafficRulePeer,
 };
 use contract::provider_registry::ProviderRegistry;
 use contract::resource::{Listed, Resource, ResourceStore};
@@ -51,48 +51,6 @@ pub struct RuleKey {
     pub id: Id,
 }
 
-#[derive::orca_struct(
-    args,
-    description = "A new rule: its name, what it does, its peers and its ports."
-)]
-pub struct RuleDraft {
-    #[arg(long)]
-    #[orca(description = "The rule's name.")]
-    pub name: String,
-    #[command(flatten)]
-    #[orca(flatten)]
-    pub fields: RuleChanges,
-}
-
-#[derive::orca_struct(
-    args,
-    default,
-    description = "The rule fields to set; an omitted field is left as it is."
-)]
-pub struct RuleChanges {
-    #[arg(long)]
-    #[orca(optional)]
-    pub kind: Option<TrafficRuleKind>,
-    #[arg(long, value_parser = parse_json::<TrafficRulePeer>)]
-    #[orca(
-        optional,
-        description = "The source as JSON, e.g. `{\"kind\":\"network\",\"name\":\"iot\"}`."
-    )]
-    pub from: Option<TrafficRulePeer>,
-    #[arg(long, value_parser = parse_json::<TrafficRulePeer>)]
-    #[orca(
-        optional,
-        description = "The destination as JSON, e.g. `{\"kind\":\"internet\"}`."
-    )]
-    pub to: Option<TrafficRulePeer>,
-    #[arg(long, value_delimiter = ',')]
-    #[orca(
-        optional,
-        description = "The destination ports, comma-separated; an empty list means every port."
-    )]
-    pub ports: Option<Vec<u16>>,
-}
-
 tool_registry::orca_resource!(collection RuleItem = "rule", [list, get, create, patch, delete]);
 
 impl Resource for RuleItem {
@@ -111,11 +69,7 @@ impl Resource for RuleItem {
     fn create(draft: RuleDraft, ctx: &ToolCtx) -> BoxFuture<'_, Result<Mutation<Self>>> {
         Box::pin(async move {
             let args = json(&draft);
-            let rule = pinned(draft.fields.applied(TrafficRule {
-                name: draft.name.trim().to_owned(),
-                ..TrafficRule::default()
-            }))?;
-            provided::create::<Self>(rule, args, ctx).await
+            provided::create::<Self>(pinned(draft.into_spec())?, args, ctx).await
         })
     }
 
@@ -124,15 +78,7 @@ impl Resource for RuleItem {
         changes: RuleChanges,
         ctx: &ToolCtx,
     ) -> BoxFuture<'_, Result<Mutation<Self>>> {
-        Box::pin(async move {
-            let args = json(&changes);
-            let pins = RulePins {
-                from: changes.from.clone().map(pinned_peer).transpose()?,
-                to: changes.to.clone().map(pinned_peer).transpose()?,
-            };
-            provided::patch::<Self>(&key.id, args, ctx, |rule| pins.over(changes.applied(rule)))
-                .await
-        })
+        Box::pin(async move { provided::patched::<Self>(&key.id, changes, ctx).await })
     }
 
     fn delete(key: RuleKey, ctx: &ToolCtx) -> BoxFuture<'_, Result<Mutation<Self>>> {
@@ -162,6 +108,14 @@ impl Provided for RuleItem {
 
     fn name(spec: &TrafficRule) -> &str {
         &spec.name
+    }
+
+    fn before_patch(changes: RuleChanges) -> Result<RuleChanges> {
+        Ok(RuleChanges {
+            from: changes.from.map(pinned_peer).transpose()?,
+            to: changes.to.map(pinned_peer).transpose()?,
+            ..changes
+        })
     }
 
     fn build(id: Id, rule: TrafficRule, health: Health) -> Self {
@@ -231,21 +185,6 @@ pub(crate) async fn repoint(kind: PeerKind, id: &str, name: &str, ctx: &ToolCtx)
         });
         if let Err(error) = provided::patch::<RuleItem>(&item.id, key, ctx, renamed).await {
             tracing::warn!(rule = %item.rule.name, %error, "a rule could not be re-resolved");
-        }
-    }
-}
-
-struct RulePins {
-    from: Option<TrafficRulePeer>,
-    to: Option<TrafficRulePeer>,
-}
-
-impl RulePins {
-    fn over(self, rule: TrafficRule) -> TrafficRule {
-        TrafficRule {
-            from: self.from.unwrap_or(rule.from),
-            to: self.to.unwrap_or(rule.to),
-            ..rule
         }
     }
 }
@@ -374,18 +313,6 @@ fn has_peer(item: &RuleItem, name: &str) -> bool {
         .any(|peer| peer.name.as_deref() == Some(name))
 }
 
-impl RuleChanges {
-    fn applied(self, rule: TrafficRule) -> TrafficRule {
-        TrafficRule {
-            kind: self.kind.unwrap_or(rule.kind),
-            from: self.from.unwrap_or(rule.from),
-            to: self.to.unwrap_or(rule.to),
-            ports: self.ports.unwrap_or(rule.ports),
-            ..rule
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
@@ -394,11 +321,11 @@ mod tests {
 
     use super::*;
     use crate::networks::tests::{key, registered};
-    use crate::networks::{NetworkChanges, NetworkSettings};
     use crate::provided::test_support::{ctx, in_db};
     use crate::provided::{refresh, started};
     use crate::routes::{RouteChanges, RouteDraft, RouteKey, WorkloadRoute};
     use crate::service_instance::EndpointRow;
+    use contract::network::{NetworkChanges, NetworkSettings};
     use contract::resource::Query;
     use contract::testing::{FakeNetworks, iot};
 

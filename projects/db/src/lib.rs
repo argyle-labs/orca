@@ -51,38 +51,54 @@ use rusqlite::Connection;
 use utils::sync::LockExt;
 
 pub use rusqlite::Connection as Conn;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
-static SCHEMA_INITIALIZED: Mutex<Option<HashSet<std::path::PathBuf>>> = Mutex::new(None);
+type SchemaGuard = Arc<Mutex<bool>>;
 
-static SCHEMA_INIT_LOCK: Mutex<()> = Mutex::new(());
+static SCHEMA_GUARDS: Mutex<Option<HashMap<std::path::PathBuf, SchemaGuard>>> = Mutex::new(None);
 
-pub(crate) fn ensure_schema_once(conn: &Connection, path: &Path) -> Result<()> {
-    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let _init = SCHEMA_INIT_LOCK.locked();
-    if SCHEMA_INITIALIZED
-        .locked()
-        .as_ref()
-        .is_some_and(|done| done.contains(&canonical))
-    {
-        return Ok(());
+fn schema_key(path: &Path) -> std::path::PathBuf {
+    path.parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .and_then(|dir| {
+            std::fs::create_dir_all(dir).ok()?;
+            dir.canonicalize().ok()
+        })
+        .zip(path.file_name())
+        .map_or_else(|| path.to_path_buf(), |(dir, name)| dir.join(name))
+}
+
+fn schema_guard(path: &Path) -> SchemaGuard {
+    Arc::clone(
+        SCHEMA_GUARDS
+            .locked()
+            .get_or_insert_with(HashMap::new)
+            .entry(schema_key(path))
+            .or_default(),
+    )
+}
+
+fn open_with_schema(
+    path: &Path,
+    connect: impl FnOnce() -> Result<Connection>,
+) -> Result<Connection> {
+    let guard = schema_guard(path);
+    let mut migrated = guard.locked();
+    let conn = connect()?;
+    if !*migrated {
+        apply_schema(&conn)?;
+        run_pending_migrations(&conn)?;
+        *migrated = true;
     }
-    apply_schema(conn)?;
-    run_pending_migrations(conn)?;
-    SCHEMA_INITIALIZED
-        .locked()
-        .get_or_insert_with(HashSet::new)
-        .insert(canonical);
-    Ok(())
+    drop(migrated);
+    Ok(conn)
 }
 
 #[doc(hidden)]
 pub fn reset_schema_init_cache() {
-    if let Ok(mut guard) = SCHEMA_INITIALIZED.lock() {
-        *guard = None;
-    }
+    *SCHEMA_GUARDS.locked() = None;
 }
 
 pub(crate) fn to_json_arr<T: serde::Serialize>(v: &T) -> String {
@@ -313,9 +329,7 @@ pub(crate) fn promote_until_confirmed(
 }
 
 pub fn open(path: &Path) -> Result<Connection> {
-    let conn = open_encrypted(path)?;
-    ensure_schema_once(&conn, path)?;
-    Ok(conn)
+    open_with_schema(path, || open_encrypted(path))
 }
 
 tokio::task_local! {
@@ -482,6 +496,10 @@ pub fn ensure_rollback_journal() -> Result<()> {
 }
 
 pub fn open_unencrypted(path: &Path) -> Result<Connection> {
+    open_with_schema(path, || connect_unencrypted(path))
+}
+
+fn connect_unencrypted(path: &Path) -> Result<Connection> {
     count_open();
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -491,7 +509,6 @@ pub fn open_unencrypted(path: &Path) -> Result<Connection> {
     conn.busy_timeout(BUSY_TIMEOUT)
         .context("failed to set busy_timeout")?;
     apply_tuning_pragmas(&conn)?;
-    ensure_schema_once(&conn, path)?;
     Ok(conn)
 }
 
@@ -513,7 +530,6 @@ static MIGRATION_DIR: include_dir::Dir<'_> =
     include_dir::include_dir!("$CARGO_MANIFEST_DIR/migrations");
 
 fn discover_migrations_inner() -> Vec<Migration> {
-    use std::collections::HashMap;
     let mut groups: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
     for f in MIGRATION_DIR.files() {
         let name = f.path().file_name().and_then(|s| s.to_str()).unwrap_or("");
@@ -852,11 +868,20 @@ fn execute_atomically(
         conn.execute_batch(sql)?;
         return ledger(conn);
     }
-    conn.execute_batch("SAVEPOINT migration_step")?;
+    let (begin, commit, rollback) = if conn.is_autocommit() {
+        ("BEGIN IMMEDIATE", "COMMIT", "ROLLBACK")
+    } else {
+        (
+            "SAVEPOINT migration_step",
+            "RELEASE migration_step",
+            "ROLLBACK TO migration_step; RELEASE migration_step",
+        )
+    };
+    conn.execute_batch(begin)?;
     match run_statements(conn, sql, tolerance).and_then(|()| ledger(conn)) {
-        Ok(()) => conn.execute_batch("RELEASE migration_step"),
+        Ok(()) => conn.execute_batch(commit),
         Err(e) => {
-            conn.execute_batch("ROLLBACK TO migration_step; RELEASE migration_step")?;
+            conn.execute_batch(rollback)?;
             Err(e)
         }
     }
@@ -1466,6 +1491,30 @@ mod registry_tests {
             assert_ne!(mode, "wal", "must have escaped WAL");
             assert_eq!(mode, expected_open_journal_mode(), "got {mode}");
         });
+    }
+
+    #[test]
+    fn concurrent_first_opens_of_one_path_migrate_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("race.db");
+        let start = std::sync::Barrier::new(8);
+        let latest = discover_migrations().last().map_or(0, |m| m.version);
+        let versions: Vec<i64> = std::thread::scope(|scope| {
+            let opened: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        let conn = open_unencrypted(&path).expect("open");
+                        schema_version(&conn).expect("schema version")
+                    })
+                })
+                .collect();
+            opened
+                .into_iter()
+                .map(|task| task.join().expect("task"))
+                .collect()
+        });
+        assert_eq!(versions, vec![latest; 8]);
     }
 
     #[test]

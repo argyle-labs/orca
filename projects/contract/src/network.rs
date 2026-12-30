@@ -7,6 +7,7 @@ use utils::json::JsonRpcValue;
 use utils::op_wire::{decode_args, encode_reply, op_error, op_failed};
 
 use crate::BoxFuture;
+use crate::api::parse_json;
 use crate::provider_registry::{NamedProvider, ProviderRegistry, ProviderRegistryError};
 
 pub const NETWORK_DOMAIN: &str = "network";
@@ -21,25 +22,74 @@ pub struct WifiBroadcast {
     pub ssid: String,
 }
 
+impl crate::patch::Blank for WifiBroadcast {
+    fn is_blank(&self) -> bool {
+        crate::patch::Blank::is_blank(&self.ssid)
+    }
+}
+
+impl crate::patch::Trim for WifiBroadcast {
+    fn trimmed(self) -> Self {
+        Self {
+            ssid: crate::patch::Trim::trimmed(self.ssid),
+        }
+    }
+}
+
 #[derive::orca_struct(
     eq,
-    description = "A network: its VLAN, its subnet and the Wi-Fi broadcast onto it."
+    description = "A network: its VLAN, its subnet and the Wi-Fi broadcast onto it.",
+    patch(
+        name = NetworkChanges,
+        description = "The network fields to set; an omitted field is left as it is."
+    ),
+    settings(name = NetworkSettings, description = "A network's VLAN, subnet and Wi-Fi."),
+    draft(
+        name = NetworkDraft,
+        description = "A new network: its name, VLAN, subnet and Wi-Fi."
+    )
 )]
 pub struct NetworkSegment {
     #[orca(
         default,
         skip_if = "String::is_empty",
-        description = "The network's name; rules address it by this name."
+        description = "The network's name; rules address it by this name.",
+        required(trim),
+        patch(
+            only,
+            trim,
+            description = "A new name; rules that use the network follow it."
+        )
     )]
     pub name: String,
-    #[orca(optional, description = "The 802.1Q VLAN tag, 1 to 4094.")]
+    #[orca(
+        optional,
+        description = "The 802.1Q VLAN tag, 1 to 4094.",
+        patch(
+            clear_empty,
+            description = "The VLAN tag, 1 to 4094; 0 removes the tag."
+        )
+    )]
     pub vlan: Option<u16>,
     #[orca(
         optional,
-        description = "The subnet in CIDR form, e.g. `10.0.20.0/24`."
+        description = "The subnet in CIDR form, e.g. `10.0.20.0/24`.",
+        patch(
+            clear_empty,
+            trim,
+            description = "The subnet in CIDR form; an empty value removes it."
+        )
     )]
     pub subnet: Option<String>,
-    #[orca(optional)]
+    #[orca(
+        optional,
+        patch(
+            clear_empty,
+            trim,
+            parse = parse_json::<WifiBroadcast>,
+            description = "The Wi-Fi as JSON, e.g. `{\"ssid\":\"things\"}`; an empty SSID removes it."
+        )
+    )]
     pub wifi: Option<WifiBroadcast>,
 }
 
@@ -101,21 +151,43 @@ pub struct TrafficRulePeer {
 #[derive::orca_struct(
     eq,
     default,
-    description = "A firewall or NAT rule between two named peers."
+    description = "A firewall or NAT rule between two named peers.",
+    patch(
+        name = RuleChanges,
+        description = "The rule fields to set; an omitted field is left as it is."
+    ),
+    draft(
+        name = RuleDraft,
+        description = "A new rule: its name, what it does, its peers and its ports."
+    )
 )]
 pub struct TrafficRule {
     #[orca(
         default,
         skip_if = "String::is_empty",
-        description = "The rule's name."
+        description = "The rule's name.",
+        required(trim)
     )]
     pub name: String,
+    #[orca(patch)]
     pub kind: TrafficRuleKind,
+    #[orca(patch(
+        parse = parse_json::<TrafficRulePeer>,
+        description = "The source as JSON, e.g. `{\"kind\":\"network\",\"name\":\"iot\"}`."
+    ))]
     pub from: TrafficRulePeer,
+    #[orca(patch(
+        parse = parse_json::<TrafficRulePeer>,
+        description = "The destination as JSON, e.g. `{\"kind\":\"internet\"}`."
+    ))]
     pub to: TrafficRulePeer,
     #[orca(
         default,
-        description = "The destination ports; empty means every port."
+        description = "The destination ports; empty means every port.",
+        patch(
+            value_delimiter = ',',
+            description = "The destination ports, comma-separated; an empty list means every port."
+        )
     )]
     pub ports: Vec<u16>,
 }
@@ -274,7 +346,42 @@ impl<I: ProviderWire, W: ProviderWire> ProviderSeam for SeamProxy<I, W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::IsEmpty;
+    use crate::patch::Apply;
     use crate::testing::{FakeNetworks, iot};
+
+    #[test]
+    fn network_changes_clear_blank_values_and_trim_the_name() {
+        let mut network = NetworkSegment {
+            name: "iot".to_owned(),
+            vlan: Some(20),
+            subnet: Some("10.0.20.0/24".to_owned()),
+            wifi: Some(WifiBroadcast {
+                ssid: "things".to_owned(),
+            }),
+        };
+        NetworkChanges {
+            name: Some(" lab ".to_owned()),
+            settings: NetworkSettings {
+                vlan: Some(0),
+                subnet: Some(" ".to_owned()),
+                wifi: Some(WifiBroadcast {
+                    ssid: " ".to_owned(),
+                }),
+            },
+        }
+        .apply(&mut network);
+        assert_eq!(
+            network,
+            NetworkSegment {
+                name: "lab".to_owned(),
+                vlan: None,
+                subnet: None,
+                wifi: None,
+            }
+        );
+        assert!(NetworkChanges::default().is_empty());
+    }
 
     #[tokio::test]
     async fn dispatch_runs_every_op_over_the_wire() {
