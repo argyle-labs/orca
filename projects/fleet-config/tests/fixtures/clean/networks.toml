@@ -1,0 +1,87 @@
+[[network]]
+name = "lan"
+description = "Trusted LAN"
+vlan = "untagged"
+mtu = 9000
+trust = "trusted"
+
+[network.ipv4]
+subnet = "192.0.2.0/24"
+gateway = "gateway-a"
+dhcp = { server = "gateway-a", range = ["192.0.2.100", "192.0.2.200"], lease = "12h" }
+reserved = ["192.0.2.32/27"]
+
+[network.ipv6]
+prefix = "2001:db8:1::/64"
+mode = "slaac+dhcpv6"
+ra = { server = "gateway-a", dns = true }
+ula = "fd00:1::/64"
+
+[network.dns]
+servers = ["dns-a", "gateway-a"]
+search = ["example.com"]
+zone = "example.com"
+upstream = ["unbound@gateway-a"]
+
+[network.ntp]
+servers = ["gateway-a"]
+
+[network.wan]
+egress = "gateway-a"
+
+[[network.policy]]
+to = "iot"
+allow = ["mqtt-a:1883"]
+
+[[network.policy]]
+to = "wan"
+allow = "any"
+
+[[network]]
+name = "wan"
+vlan = 10
+trust = "isolated"
+
+[network.ipv4]
+mode = "dhcp"
+gateway = "gateway-a"
+
+[[network]]
+name = "iot"
+vlan = 20
+trust = "isolated"
+
+[network.ipv4]
+subnet = "198.51.100.0/24"
+gateway = "gateway-a"
+dhcp = { server = "gateway-a" }
+
+[[network.policy]]
+to = "wan"
+allow = "none"
+
+[[network]]
+name = "vpn-a"
+kind = "tunnel"
+provider = "vpn-provider"
+protocol = "wireguard"
+terminates = "gateway-a"
+interface = "wg4"
+region = "region-a"
+credential = { source = "onepassword", path = "example-vault/vpn/password" }
+port_forward = { enabled = true, to = "torrent-a" }
+
+[network.ipv4]
+subnet = "203.0.113.1/32"
+
+[[network.policy]]
+to = "wan"
+allow = "any"
+killswitch = true
+
+[tailnet]
+name = "example-tailnet"
+kind = "overlay"
+magicdns = "example-tailnet.ts.net"
+auth_key = { source = "onepassword", path = "example-vault/tailscale/auth-key" }
+acl_tags = { fleet = "tag:orca", admin = "tag:admin" }

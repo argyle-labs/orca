@@ -1,0 +1,18 @@
+[system]
+name = "workstation-a"
+kind = "workstation"
+roles = []
+
+[system.orca]
+installed = true
+
+[system.power]
+ups = []
+sleep_when_idle = true
+wake_on_lan = true
+
+[[interface]]
+name = "enp13s0"
+network = "lan"
+mac = "02:00:00:00:00:30"
+wake = true

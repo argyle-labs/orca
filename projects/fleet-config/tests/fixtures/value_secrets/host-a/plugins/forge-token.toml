@@ -1,0 +1,5 @@
+[plugin]
+name = "forge-token"
+
+[config]
+note = "ghp_aaaaBBBBccccDDDDeeee1234"

@@ -1,0 +1,11 @@
+[ups]
+name = "ups-a"
+host = "storage-b"
+driver = "usbhid-ups"
+model = "UPS model"
+nut = { mode = "netserver", credential = { source = "onepassword", path = "example-vault/nut/ups-a" } }
+
+[ups.policy]
+on_battery_after = "60s"
+low_battery = { charge = "35%", runtime = "8m" }
+power_off_ups = true

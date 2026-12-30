@@ -1,6 +1,7 @@
 pub mod authority;
 pub mod fleet_docs;
 pub mod git;
+pub mod lint;
 pub mod native_toml;
 pub mod pipeline;
 pub mod propose;

@@ -1,0 +1,8 @@
+[workload]
+kind = "docker"
+plugin = "pbs"
+
+[[mount]]
+dataset = "backups"
+local = true
+at = "/mnt/pbs"

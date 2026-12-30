@@ -1,0 +1,29 @@
+[dataset]
+name = "backups"
+path = "backups"
+primary = "storage-a"
+secondary = "storage-b"
+
+[[dataset.export]]
+name = "backups-smb"
+protocol = "smb"
+share = "backups"
+access = "rw"
+user = { source = "onepassword", path = "example-vault/smb-backups/login" }
+password = { source = "local", path = "storage/smb-backups/password" }
+clients = ["node-a", "workstation-a"]
+
+[[dataset.export]]
+name = "backups-smb-timemachine"
+protocol = "smb"
+share = "timemachine"
+subpath = "timemachine"
+access = "rw"
+options = { fruit_time_machine = true, max_size = "2TiB" }
+clients = ["workstation-a"]
+
+[dataset.replicate]
+schedule = "0 4 * * *"
+method = "syncthing"
+verify = "checksum"
+retain = { daily = 7, weekly = 4, monthly = 6 }

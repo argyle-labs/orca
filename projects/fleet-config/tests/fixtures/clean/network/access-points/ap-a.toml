@@ -1,0 +1,15 @@
+[access_point]
+name = "ap-a"
+model = "U6-Lite"
+managed_by = { workload = "wifi-controller" }
+uplink = { switch = "switch-a", port = "ether1" }
+ups = "none"
+
+[[access_point.radio]]
+band = "6ghz"
+channel = 37
+width_mhz = 160
+
+[[access_point.radio]]
+band = "2.4ghz"
+enabled = false

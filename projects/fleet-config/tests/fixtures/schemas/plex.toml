@@ -1,0 +1,18 @@
+runtimes = ["docker", "podman"]
+
+[defaults]
+port = 32400
+appdata = "/config"
+mounts = { tv = "/data/tv", media = "/data/media" }
+
+[[settings]]
+name = "server_name"
+required = true
+
+[[settings]]
+name = "transcode"
+default = "auto"
+
+[secrets]
+claim_token = { required = true }
+api_key = { required = true, generate = true }

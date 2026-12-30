@@ -1,0 +1,12 @@
+[device]
+name = "poe-injector"
+kind = "poe-injector"
+ups = "ups-a"
+
+[[device.port]]
+name = "data-in"
+connects = { switch = "switch-a", port = "ether1" }
+
+[[device.port]]
+name = "poe-out"
+connects = { device = "ap-b", kind = "access-point" }

@@ -1,0 +1,10 @@
+[cluster]
+name = "cluster-a"
+kind = "proxmox"
+endpoint = { members = true }
+credential = { source = "onepassword", path = "example-vault/proxmox/api-token" }
+
+[[cluster.storage]]
+name = "pbs"
+kind = "pbs"
+dataset = "backups"

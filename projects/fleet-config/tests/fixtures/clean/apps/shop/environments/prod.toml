@@ -1,0 +1,13 @@
+[environment]
+name = "prod"
+target = { provider = "cloudflare", account = { source = "onepassword", path = "example-vault/cloudflare/account-id" } }
+version = "pinned:1.4.2"
+auto_update = false
+
+[environment.policy]
+never_on = ["fleet"]
+
+[environment.data]
+database = { workload = "object-store", backup = "nightly" }
+media = { dataset = "s3/actcache" }
+refresh = "0 5 * * *"
