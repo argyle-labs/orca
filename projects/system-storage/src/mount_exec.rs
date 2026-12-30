@@ -10,6 +10,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use utils::procs::Process;
 
@@ -17,6 +18,8 @@ const MOUNT_EXEC_TIMEOUT: Duration = Duration::from_secs(25);
 const KILL_GRACE: Duration = Duration::from_secs(2);
 const DAEMON_POLL: Duration = Duration::from_millis(100);
 const HELPER_PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
+const HOLD_SHELL: &str = "/bin/sh";
+const HOLD_UNTIL_RECORDED: &str = r#"read -r _ || exit 125; exec "$0" "$@""#;
 #[cfg(target_os = "macos")]
 pub const DEFAULT_MOUNT_ROOT: &str = "/Volumes/orca";
 #[cfg(not(target_os = "macos"))]
@@ -525,12 +528,15 @@ impl MountRunner {
                 std::process::Stdio::null()
             }
         };
-        let mut child = Command::from(utils::command::new(&program))
+        let mut child = Command::from(utils::command::new(HOLD_SHELL))
+            .arg("-c")
+            .arg(HOLD_UNTIL_RECORDED)
+            .arg(&program)
             .args(&call.argv)
             .env_clear()
             .env("PATH", HELPER_PATH)
             .process_group(0)
-            .stdin(std::process::Stdio::null())
+            .stdin(std::process::Stdio::piped())
             .stdout(piped())
             .stderr(piped())
             .spawn()
@@ -559,7 +565,13 @@ impl MountRunner {
         };
         let mut ledger = AttemptLedger::load(&self.ledger_path);
         let id = ledger.record(target, op, leader, deadline);
-        if let Err(e) = self.save(&ledger) {
+        let recorded = match self.save(&ledger) {
+            Ok(()) => release(&mut child)
+                .await
+                .map_err(|e| format!("release after recording: {e}")),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = recorded {
             kill_group(pgid);
             let _reaped = child.wait().await;
             return Err(format!("{e}; killed {shown} before it could run untracked"));
@@ -1133,6 +1145,14 @@ fn listed_table(path: &Path) -> std::io::Result<Vec<plugin_toolkit::storage::Mou
             options: Vec::new(),
         })
         .collect())
+}
+
+async fn release(child: &mut tokio::process::Child) -> std::io::Result<()> {
+    let mut gate = child
+        .stdin
+        .take()
+        .ok_or_else(|| std::io::Error::other("the hold pipe is gone"))?;
+    gate.write_all(b"\n").await
 }
 
 #[cfg(test)]
