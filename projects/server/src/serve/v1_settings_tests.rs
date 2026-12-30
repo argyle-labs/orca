@@ -38,11 +38,15 @@ impl Channels {
             .header("content-type", "application/json")
             .body(Body::from(body.to_owned()))
             .unwrap();
-        let response = dispatch::v1::router(Arc::new(self.ctx.clone()), super::watch_upgrade)
-            .unwrap()
-            .oneshot(request)
-            .await
-            .unwrap();
+        let response = dispatch::v1::router(
+            Arc::new(self.ctx.clone()),
+            super::watch_upgrade,
+            super::middleware::reauthenticate,
+        )
+        .unwrap()
+        .oneshot(request)
+        .await
+        .unwrap();
         let status = response.status();
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
@@ -315,7 +319,7 @@ async fn every_routed_v1_operation_is_in_the_spec() {
 }
 
 #[tokio::test]
-async fn a_watched_list_streams_its_rows_as_changes() {
+async fn an_unauthorized_watch_is_refused_before_any_upgrade() {
     in_isolated_db(|| async {
         let channels = Channels::new();
         let watched: Vec<_> = rest_routes()
@@ -329,7 +333,7 @@ async fn a_watched_list_streams_its_rows_as_changes() {
             let (status, _) = channels
                 .rest("GET", &format!("{}?watch=true", route.path), "")
                 .await;
-            assert_eq!(status, StatusCode::BAD_REQUEST, "{}", route.path);
+            assert_eq!(status, StatusCode::FORBIDDEN, "{}", route.path);
         }
     })
     .await;

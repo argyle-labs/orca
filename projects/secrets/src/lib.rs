@@ -31,8 +31,7 @@ pub fn list(conn: &Connection) -> Result<Vec<SecretRecord>> {
             updated_at: row.get(5)?,
         })
     })?;
-    rows.collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(Into::into)
+    utils::rows::collect_readable(rows).map_err(Into::into)
 }
 
 pub fn get(conn: &Connection, name: &str) -> Result<Option<SecretRecord>> {
@@ -498,8 +497,7 @@ pub fn list_grants(conn: &Connection) -> Result<Vec<SecretGrant>> {
             created_at: row.get(3)?,
         })
     })?;
-    rows.collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(Into::into)
+    utils::rows::collect_readable(rows).map_err(Into::into)
 }
 
 pub fn exec_secret_op(

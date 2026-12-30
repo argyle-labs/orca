@@ -97,7 +97,7 @@ impl SpecRegistry {
     }
 
     pub fn save(&self) -> Result<()> {
-        utils::json::write_pretty(&specs_dir().join("registry.json"), &self.entries)
+        utils::json::write_pretty_public(&specs_dir().join("registry.json"), &self.entries)
     }
 
     pub fn add(&mut self, entry: SpecEntry) -> Result<PathBuf> {
@@ -116,10 +116,10 @@ impl SpecRegistry {
         let public_path = dir.join(format!("{repo}.public.json"));
 
         if !full_path.exists() {
-            utils::json::write_pretty(&full_path, &scaffold_full)?;
+            utils::json::write_pretty_public(&full_path, &scaffold_full)?;
         }
         if !public_path.exists() {
-            utils::json::write_pretty(&public_path, &scaffold_public)?;
+            utils::json::write_pretty_public(&public_path, &scaffold_public)?;
         }
         Ok(full_path)
     }

@@ -51,8 +51,7 @@ pub fn list(conn: &Connection, plugin_id: &str) -> Result<Vec<DataRow>> {
             updated_at: row.get(3)?,
         })
     })?;
-    rows.collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(Into::into)
+    utils::rows::collect_readable(rows).map_err(Into::into)
 }
 
 pub fn delete(conn: &Connection, plugin_id: &str, key: &str) -> Result<bool> {

@@ -27,7 +27,7 @@ fn run_record_filename(started: &utils::time::Timestamp) -> String {
 
 fn persist(out: &FleetUpdateOutput, path: Option<&std::path::Path>) {
     let Some(path) = path else { return };
-    if let Err(e) = utils::json::write_pretty(path, out) {
+    if let Err(e) = utils::json::write_pretty_public(path, out) {
         tracing::warn!(path = %path.display(), error = %e, "fleet-update run record not written");
     }
 }
@@ -189,7 +189,9 @@ fn acquire_fleet_lock_at(
 
 impl FleetLock {
     pub fn renew(&self) {
-        if let Err(e) = utils::json::write_pretty(&self.path, &lock_record(&utils::time::now())) {
+        if let Err(e) =
+            utils::json::write_pretty_public(&self.path, &lock_record(&utils::time::now()))
+        {
             tracing::warn!(path = %self.path.display(), error = %e, "fleet lock not renewed");
         }
     }

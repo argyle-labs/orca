@@ -94,8 +94,7 @@ pub fn list_for_user(conn: &Connection, user_id: &str) -> Result<Vec<ProfileRow>
             updated_at: r.get(5)?,
         })
     })?;
-    rows.collect::<std::result::Result<Vec<_>, _>>()
-        .map_err(Into::into)
+    utils::rows::collect_readable(rows).map_err(Into::into)
 }
 
 pub fn update(
@@ -157,8 +156,7 @@ pub fn list_shares(conn: &Connection, profile_id: &str) -> Result<Vec<ShareRow>>
             shared_at: r.get(3)?,
         })
     })?;
-    rows.collect::<std::result::Result<Vec<_>, _>>()
-        .map_err(Into::into)
+    utils::rows::collect_readable(rows).map_err(Into::into)
 }
 
 pub fn role_for_user(conn: &Connection, profile_id: &str, user_id: &str) -> Result<Option<String>> {

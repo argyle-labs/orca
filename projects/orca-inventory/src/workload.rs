@@ -110,12 +110,7 @@ pub struct WorkloadHardware {
     pub memory_bytes: Option<u64>,
 }
 
-#[derive::orca_struct(
-    copy,
-    eq,
-    default,
-    description = "What sort of host device is passed through."
-)]
+#[derive::orca_struct(eq, description = "What sort of host device is passed through.")]
 pub enum PassthroughKind {
     Usb,
     Pci,
@@ -123,9 +118,8 @@ pub enum PassthroughKind {
     Serial,
     Block,
     Net,
-    #[default]
-    #[orca(other)]
-    Unknown,
+    #[orca(untagged)]
+    Other(String),
 }
 
 #[derive::orca_struct(eq, description = "A host device passed through to a workload.")]
@@ -213,10 +207,8 @@ pub struct Workload {
 }
 
 fn runs_on(workload: &Workload, parent: &str) -> bool {
-    workload
-        .parent
-        .as_ref()
-        .is_some_and(|p| p.0.as_str() == parent)
+    let wanted = StoredId::stored(parent.to_owned());
+    workload.parent.as_ref().is_some_and(|p| p.0 == wanted)
 }
 
 fn in_area(workload: &Workload, area: &Id) -> bool {
@@ -261,7 +253,7 @@ impl Resource for Workload {
         PLACEMENTS
             .read_now()
             .as_ref()
-            .and_then(|index| index.get(id).cloned())
+            .and_then(|index| index.get(&StoredId::stored(id.to_owned())).cloned())
             .unwrap_or_default()
     }
 }
@@ -272,7 +264,7 @@ impl ResourceStore<Self> for Workload {
     }
 }
 
-static PLACEMENTS: RwLock<Option<HashMap<String, Placement>>> = RwLock::new(None);
+static PLACEMENTS: RwLock<Option<HashMap<StoredId, Placement>>> = RwLock::new(None);
 
 fn remember_placements(workloads: &[Workload]) {
     let index = workloads
@@ -282,7 +274,7 @@ fn remember_placements(workloads: &[Workload]) {
                 parent: w.parent.as_ref().map(|p| p.0.clone()),
                 member: w.member,
             };
-            (w.id.0.as_str().to_owned(), placement)
+            (w.id.0.clone(), placement)
         })
         .collect();
     *PLACEMENTS.write_now() = Some(index);
@@ -297,9 +289,10 @@ async fn load(ctx: &ToolCtx) -> Result<Vec<Workload>> {
 }
 
 fn find(workloads: Vec<Workload>, id: &str) -> Result<Workload> {
+    let wanted = StoredId::stored(id.to_owned());
     workloads
         .into_iter()
-        .find(|w| w.id.0.as_str() == id)
+        .find(|w| w.id.0 == wanted)
         .ok_or_else(|| {
             contract::OrcaError::not_found(format!("no workload has the id `{id}`"))
                 .with_code(contract::ErrorCode::WorkloadsNotFound)
@@ -637,8 +630,32 @@ mod tests {
         assert!(!adguard.member);
         assert_eq!(adguard.plugin.as_deref(), Some("proxmox"));
         assert_eq!(adguard.state, WorkloadState::Running);
+        assert_eq!(
+            find(all.clone(), &APP_UUID.to_uppercase())
+                .expect("upper")
+                .id,
+            adguard.id
+        );
+        assert_eq!(
+            find(all.clone(), &APP_UUID.replace('-', ""))
+                .expect("bare")
+                .id,
+            adguard.id
+        );
         assert!(find(all.clone(), VM_UUID).is_err());
         assert_eq!(find(all, "loki").expect("loki").kind, WorkloadKind::Machine);
+    }
+
+    #[test]
+    fn an_unknown_passthrough_kind_round_trips_exactly() {
+        let kind: PassthroughKind = serde_json::from_str("\"Thunderbolt\"").unwrap();
+        assert_eq!(kind, PassthroughKind::Other("Thunderbolt".to_owned()));
+        assert_eq!(serde_json::to_string(&kind).unwrap(), "\"Thunderbolt\"");
+        let usb = serde_json::to_string(&PassthroughKind::Usb).unwrap();
+        assert_eq!(
+            serde_json::from_str::<PassthroughKind>(&usb).unwrap(),
+            PassthroughKind::Usb
+        );
     }
 
     #[test]

@@ -92,6 +92,10 @@ impl Timestamp {
         Ok(Self(parsed))
     }
 
+    pub fn parse_stored(s: &str) -> Result<Self, ParseError> {
+        Self::parse_rfc3339(s).or_else(|e| Self::parse_rfc3339(&format!("{s}Z")).map_err(|_| e))
+    }
+
     #[must_use]
     pub const fn unix_seconds(&self) -> i64 {
         self.0.unix_timestamp()
@@ -262,7 +266,7 @@ impl<'de> Deserialize<'de> for Timestamp {
 #[cfg(feature = "sqlite")]
 impl rusqlite::types::FromSql for Timestamp {
     fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
-        Self::parse_rfc3339(value.as_str()?)
+        Self::parse_stored(value.as_str()?)
             .map_err(|e| rusqlite::types::FromSqlError::Other(Box::new(e)))
     }
 }
@@ -303,6 +307,13 @@ mod tests {
     fn now_rfc3339_parses_back() {
         let s = now_rfc3339();
         assert!(Timestamp::parse_rfc3339(&s).is_ok(), "round-trips: {s}");
+    }
+
+    #[test]
+    fn stored_offsetless_value_reads_as_utc() {
+        let t = Timestamp::parse_stored("2026-07-09 18:20:05").unwrap();
+        assert_eq!(t.to_rfc3339(), "2026-07-09T18:20:05Z");
+        assert!(Timestamp::parse_stored("not a time").is_err());
     }
 
     #[test]

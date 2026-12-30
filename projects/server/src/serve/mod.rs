@@ -145,7 +145,7 @@ async fn serve_until_shutdown(
 pub async fn run(dev: bool, port: u16, config: Arc<contract::config::Config>) -> Result<()> {
     let db_path = config.db_path.clone();
     install_panic_hook();
-    report_unresolved_seam_domains();
+    require_linked_seam_domains()?;
     dispatch::init()?;
     system::init()?;
     if dev {
@@ -181,10 +181,15 @@ fn unresolved_seam_domains() -> Vec<&'static str> {
     plugin_loader::unresolved_seam_domains(backup::backup::proxy::link())
 }
 
-fn report_unresolved_seam_domains() {
-    for domain in unresolved_seam_domains() {
-        tracing::error!(%domain, "seam domain is not linked into the daemon");
+fn require_linked_seam_domains() -> Result<()> {
+    let unresolved = unresolved_seam_domains();
+    if unresolved.is_empty() {
+        return Ok(());
     }
+    anyhow::bail!(
+        "seam domains are not linked into the daemon: {}",
+        unresolved.join(", ")
+    )
 }
 
 pub fn install_panic_hook() {
@@ -1985,7 +1990,11 @@ fn assemble_router(
                 RouteMount::Tools.prefix(),
                 dispatch::axum_router(Arc::clone(&ctx))?,
             )
-            .merge(dispatch::v1::router(ctx, watch_upgrade)?)
+            .merge(dispatch::v1::router(
+                ctx,
+                watch_upgrade,
+                middleware::reauthenticate,
+            )?)
         }
         Err(e) => {
             tracing::warn!("Config::load failed, /api/v1/* disabled: {e}");

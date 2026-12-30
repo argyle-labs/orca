@@ -25,7 +25,6 @@ const UPSTREAM: RouteKind = RouteKind::LanV4;
 const PUBLISHED_SCHEME: ProxyScheme = ProxyScheme::Https;
 
 #[derive::orca_struct(
-    copy,
     eq,
     rename_all = "snake_case",
     description = "The protocol the proxy speaks to the workload."
@@ -33,27 +32,32 @@ const PUBLISHED_SCHEME: ProxyScheme = ProxyScheme::Https;
 pub enum ProxyScheme {
     Http,
     Https,
+    #[orca(untagged)]
+    Other(String),
 }
 
 impl ProxyScheme {
-    const ALL: [Self; 2] = [Self::Http, Self::Https];
+    const KNOWN: [Self; 2] = [Self::Http, Self::Https];
 
     #[must_use]
-    pub const fn as_str(self) -> &'static str {
+    pub fn as_str(&self) -> &str {
         match self {
             Self::Http => "http",
             Self::Https => "https",
+            Self::Other(scheme) => scheme,
         }
     }
 
     #[must_use]
-    pub fn parse(raw: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|s| s.as_str() == raw)
+    pub fn parse(raw: &str) -> Self {
+        Self::KNOWN
+            .into_iter()
+            .find(|s| s.as_str().eq_ignore_ascii_case(raw))
+            .unwrap_or_else(|| Self::Other(raw.to_owned()))
     }
 }
 
 #[derive::orca_struct(
-    copy,
     eq,
     description = "How the proxy reaches the workload: the scheme and port of its LAN address."
 )]
@@ -321,7 +325,7 @@ fn read(id: &Id, routes: &Routes, realizers: &RouteCapabilities) -> WorkloadRout
         public: name(RouteKind::PublicFqdn),
         proxy: upstream.and_then(|r| {
             Some(RouteProxy {
-                scheme: ProxyScheme::parse(r.scheme.as_deref()?)?,
+                scheme: ProxyScheme::parse(r.scheme.as_deref()?),
                 port: r.port?,
             })
         }),
@@ -710,6 +714,23 @@ mod tests {
         for name in names {
             route::REALIZERS.deregister(name);
         }
+    }
+
+    #[test]
+    fn a_scheme_parses_case_insensitively_and_an_unknown_one_is_kept() {
+        assert_eq!(ProxyScheme::parse("HTTP"), ProxyScheme::Http);
+        let h2c = ProxyScheme::parse("h2c");
+        assert_eq!(h2c, ProxyScheme::Other("h2c".to_owned()));
+        let json = serde_json::to_string(&h2c).unwrap();
+        assert_eq!(json, "\"h2c\"");
+        assert_eq!(serde_json::from_str::<ProxyScheme>(&json).unwrap(), h2c);
+        let routes = Routes::from(vec![Route::new("lan_v4", "h2c", "10.0.0.5", Some(8080))]);
+        let id: Id = "plex".parse().unwrap();
+        let read = read(&id, &routes, &route::capabilities());
+        let proxy = read.proxy.clone().unwrap();
+        assert_eq!(proxy.scheme.as_str(), "h2c");
+        let kept = upstream_route("10.0.0.5", read.proxy.as_ref());
+        assert_eq!(kept.scheme.as_deref(), Some("h2c"));
     }
 
     #[test]

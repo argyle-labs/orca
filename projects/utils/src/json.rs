@@ -28,3 +28,10 @@ pub fn write_pretty<T: serde::Serialize + ?Sized>(
 ) -> anyhow::Result<()> {
     crate::atomic::write_json(path, value, 0o600)
 }
+
+pub fn write_pretty_public<T: serde::Serialize + ?Sized>(
+    path: &std::path::Path,
+    value: &T,
+) -> anyhow::Result<()> {
+    crate::atomic::write_json(path, value, 0o644)
+}

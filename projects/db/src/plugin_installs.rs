@@ -138,7 +138,7 @@ pub fn list(conn: &Connection, system_id: &str) -> Result<Vec<PluginInstallRow>>
          FROM plugin_installs WHERE system_id = ?1 ORDER BY plugin_id",
     )?;
     let rows = stmt.query_map([system_id], install_row)?;
-    Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    Ok(utils::rows::collect_readable(rows)?)
 }
 
 #[cfg(test)]

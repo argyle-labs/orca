@@ -10,8 +10,8 @@ use contract::api::{BulkFilter, BulkItem, BulkOutcome, BulkResult, IsEmpty, Muta
 use contract::paging::Page;
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::resource::{
-    BulkPlanRecord, Change, ChangeSink, Method, Query, Resource, RevealOutcome, SubResource,
-    SubResourceAudit, Watchable,
+    BulkPlanRecord, Change, ChangeSink, Method, Query, Resource, RevealOutcome, Snapshots,
+    SubResource, SubResourceAudit, Watchable,
 };
 use contract::{OrcaError, OrcaTool, OrcaToolDef, ToolCtx};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
@@ -233,7 +233,7 @@ async fn frozen_plan<R: Resource>(
         .await?
         .ok_or_else(|| {
             OrcaError::not_found("the bulk patch plan is unknown or expired")
-                .with_code(contract::ErrorCode::PlanIdExpired)
+                .with_code(contract::ErrorCode::PlanTokenExpired)
                 .into()
         })
 }
@@ -579,7 +579,7 @@ where
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct RestRequest {
     pub id: Option<String>,
     pub query: Vec<(String, String)>,
@@ -596,9 +596,13 @@ pub trait FrameSink: Send {
     fn send(&mut self, frame: Vec<u8>) -> utils::BoxFuture<'_, bool>;
 }
 
+pub trait WatchCaller: Send + Sync {
+    fn current(&self) -> utils::BoxFuture<'_, Result<ToolCtx>>;
+}
+
 pub type RestWatch = for<'a> fn(
     RestRequest,
-    &'a ToolCtx,
+    &'a dyn WatchCaller,
     &'static ToolDispatcher,
     &'a mut dyn FrameSink,
 ) -> utils::BoxFuture<'a, Result<()>>;
@@ -723,17 +727,63 @@ impl<T: serde::Serialize + Send + 'static> ChangeSink<T> for EncodedFrames<'_> {
     }
 }
 
+struct ListedSnapshots<'a, R> {
+    caller: &'a dyn WatchCaller,
+    dispatcher: &'static ToolDispatcher,
+    of: PhantomData<fn() -> R>,
+}
+
+impl<R: Resource> ListedSnapshots<'_, R> {
+    async fn every_row(&self) -> Result<Vec<R::Item>> {
+        let ctx = self.caller.current().await?;
+        let mut rows = Vec::new();
+        let mut cursor = None;
+        loop {
+            let page_query = Query::<R> {
+                cursor,
+                limit: Some(contract::paging::MAX_LIMIT),
+                q: None,
+                filter: R::Filter::default(),
+                sort: None,
+            };
+            let out = (self.dispatcher.dispatch)(
+                ListTool::<R>::NAME,
+                serde_json::to_value(&page_query)?.into(),
+                &ctx,
+            )
+            .await?
+            .0;
+            let page: Page<R::Item> = serde_json::from_value(out)
+                .map_err(|e| anyhow::anyhow!("decode {} output: {e}", ListTool::<R>::NAME))?;
+            rows.extend(page.items);
+            cursor = page.next_cursor;
+            if cursor.is_none() {
+                return Ok(rows);
+            }
+        }
+    }
+}
+
+impl<R: Resource> Snapshots<R::Item> for ListedSnapshots<'_, R> {
+    fn snapshot(&mut self) -> utils::BoxFuture<'_, Result<Vec<R::Item>>> {
+        Box::pin(self.every_row())
+    }
+}
+
 fn rest_watch<'a, R: Watchable>(
     request: RestRequest,
-    ctx: &'a ToolCtx,
+    caller: &'a dyn WatchCaller,
     dispatcher: &'static ToolDispatcher,
     frames: &'a mut dyn FrameSink,
 ) -> utils::BoxFuture<'a, Result<()>> {
     Box::pin(async move {
-        let args = rest_args::<ListTool<R>>(request)?;
-        (dispatcher.dispatch)(ListTool::<R>::NAME, args.clone().into(), ctx).await?;
-        let query: Query<R> = serde_json::from_value(args)?;
-        contract::resource::watch::<R>(query, ctx, &mut EncodedFrames(frames)).await
+        let query: Query<R> = serde_json::from_value(rest_args::<ListTool<R>>(request)?)?;
+        let mut snapshots = ListedSnapshots::<R> {
+            caller,
+            dispatcher,
+            of: PhantomData,
+        };
+        contract::resource::watch::<R>(query, &mut snapshots, &mut EncodedFrames(frames)).await
     })
 }
 
@@ -1340,6 +1390,16 @@ mod tests {
             })
         }
 
+        fn list(query: Query<Self>, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Page<Self>>> {
+            Box::pin(async move {
+                let lamps = vec![Self {
+                    id: "a".to_owned(),
+                    on: true,
+                }];
+                Ok(contract::paging::paged::<Self>(lamps, &query))
+            })
+        }
+
         fn select(_filter: LampFilter, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Vec<String>>> {
             Box::pin(async { Ok(["a", "b", "c", "d"].map(str::to_owned).to_vec()) })
         }
@@ -1359,6 +1419,89 @@ mod tests {
                 ])
             })
         }
+    }
+
+    struct EveryTick;
+
+    impl contract::resource::ChangeFeed for EveryTick {
+        fn next(&mut self) -> BoxFuture<'_, contract::resource::ChangeSignal> {
+            Box::pin(async { contract::resource::ChangeSignal::Changed })
+        }
+    }
+
+    impl Watchable for Lamp {
+        fn changes() -> Box<dyn contract::resource::ChangeFeed> {
+            Box::new(EveryTick)
+        }
+    }
+
+    struct SessionFor {
+        refreshes: AtomicUsize,
+        valid_for: usize,
+    }
+
+    impl WatchCaller for SessionFor {
+        fn current(&self) -> BoxFuture<'_, Result<ToolCtx>> {
+            Box::pin(async move {
+                if self.refreshes.fetch_add(1, Ordering::SeqCst) < self.valid_for {
+                    Ok(as_role("read", false))
+                } else {
+                    Err(OrcaError::unauthorized("the session was revoked").into())
+                }
+            })
+        }
+    }
+
+    #[derive(Default)]
+    struct Frames {
+        received: Vec<Vec<u8>>,
+        wanted: usize,
+    }
+
+    impl FrameSink for Frames {
+        fn send(&mut self, frame: Vec<u8>) -> BoxFuture<'_, bool> {
+            self.received.push(frame);
+            Box::pin(async move { self.received.len() < self.wanted })
+        }
+    }
+
+    async fn watched(valid_for: usize, wanted: usize) -> (Result<()>, Frames) {
+        let caller = SessionFor {
+            refreshes: AtomicUsize::new(0),
+            valid_for,
+        };
+        let mut frames = Frames {
+            wanted,
+            ..Frames::default()
+        };
+        let request = RestRequest {
+            id: None,
+            query: Vec::new(),
+            body: Vec::new(),
+        };
+        let result =
+            rest_watch::<Lamp>(request, &caller, &crate::INVENTORY_DISPATCHER, &mut frames).await;
+        (result, frames)
+    }
+
+    #[tokio::test]
+    async fn a_watch_streams_the_listed_rows_to_an_authorized_caller() {
+        let (result, frames) = watched(usize::MAX, 1).await;
+        assert!(result.is_ok(), "{result:?}");
+        let change: utils::json::JsonRpcValue =
+            serde_json::from_slice(&frames.received[0]).unwrap();
+        assert_eq!(change["value"]["id"], "a");
+    }
+
+    #[tokio::test]
+    async fn a_revoked_session_ends_the_watch_at_its_next_refresh() {
+        let (result, frames) = watched(1, usize::MAX).await;
+        let error = result.unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<OrcaError>().map(|e| e.kind),
+            Some(contract::ErrorKind::Unauthorized)
+        );
+        assert_eq!(frames.received.len(), 1);
     }
 
     #[derive::orca_struct(args, description = "Why a lamp is flashed.")]

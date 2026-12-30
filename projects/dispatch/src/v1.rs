@@ -12,30 +12,75 @@ use contract::ToolCtx;
 use contract::resource::Method;
 use tool_registry::resource::{
     FrameSink, OpenApiDocument, OpenApiOperation, OpenApiResponse, RestRequest, RestRoute,
-    RestWatch, WATCH_FIELD, openapi, rest_routes, watch_route,
+    RestWatch, WATCH_FIELD, WatchCaller, openapi, rest_routes, watch_route,
 };
 
 use crate::registry::{HttpCaller, UnboundCaller, http_caller_ctx};
 
 pub type WatchUpgrade = fn(Parts, WatchCall) -> utils::BoxFuture<'static, Response>;
 
+pub type Reauthenticate =
+    fn(HeaderMap) -> utils::BoxFuture<'static, Option<contract::CallerIdentity>>;
+
 #[derive(Clone)]
 struct V1State {
     ctx: Arc<ToolCtx>,
     upgrade: WatchUpgrade,
+    reauthenticate: Reauthenticate,
 }
 
 #[derive(Debug)]
 pub struct WatchCall {
     watch: RestWatch,
-    ctx: ToolCtx,
+    caller: HttpWatchCaller,
     request: RestRequest,
 }
 
 impl WatchCall {
     pub async fn run(self, frames: &mut dyn FrameSink) -> anyhow::Result<()> {
-        (self.watch)(self.request, &self.ctx, &crate::DISPATCHER, frames).await
+        (self.watch)(self.request, &self.caller, &crate::DISPATCHER, frames).await
     }
+}
+
+#[derive(Debug)]
+struct HttpWatchCaller {
+    ctx: ToolCtx,
+    headers: HeaderMap,
+    reauthenticate: Reauthenticate,
+}
+
+impl WatchCaller for HttpWatchCaller {
+    fn current(&self) -> utils::BoxFuture<'_, anyhow::Result<ToolCtx>> {
+        Box::pin(async move {
+            let caller = (self.reauthenticate)(self.headers.clone())
+                .await
+                .ok_or_else(|| {
+                    contract::OrcaError::unauthorized("the watching session is no longer valid")
+                        .with_code(contract::ErrorCode::AuthRequired)
+                })?;
+            let mut ctx = self.ctx.clone();
+            ctx.set_verified_caller(Some(caller.clone()));
+            ctx.set_caller(Some(caller));
+            Ok(ctx)
+        })
+    }
+}
+
+async fn authorize_watch(
+    route: &'static RestRoute,
+    request: &RestRequest,
+    ctx: &ToolCtx,
+) -> anyhow::Result<()> {
+    if ctx.verified_caller().is_none() {
+        return Err(
+            contract::OrcaError::forbidden("a watch needs a signed-in caller")
+                .with_code(contract::ErrorCode::AuthForbidden)
+                .into(),
+        );
+    }
+    (route.call)(request.clone(), ctx, &crate::DISPATCHER)
+        .await
+        .map(drop)
 }
 
 #[derive(axum::extract::FromRequestParts)]
@@ -143,16 +188,25 @@ async fn serve_or_watch(
         };
         return serve(route, state, None, v1, body).await;
     }
+    let headers = v1.headers.clone();
     let (ctx, mut query) = request_ctx(&state, v1);
     query.retain(|(key, _)| key != WATCH_FIELD);
+    let request = RestRequest {
+        id: None,
+        query,
+        body: Vec::new(),
+    };
+    if let Err(e) = authorize_watch(route, &request, &ctx).await {
+        return error_reply(&e);
+    }
     let call = WatchCall {
         watch,
-        ctx,
-        request: RestRequest {
-            id: None,
-            query,
-            body: Vec::new(),
+        caller: HttpWatchCaller {
+            ctx,
+            headers,
+            reauthenticate: state.reauthenticate,
         },
+        request,
     };
     (state.upgrade)(parts, call).await
 }
@@ -227,10 +281,18 @@ async fn spec() -> Response {
     )
 }
 
-pub fn router(ctx: Arc<ToolCtx>, upgrade: WatchUpgrade) -> anyhow::Result<Router> {
+pub fn router(
+    ctx: Arc<ToolCtx>,
+    upgrade: WatchUpgrade,
+    reauthenticate: Reauthenticate,
+) -> anyhow::Result<Router> {
     let resources =
         crate::routes::route_by_path(rest_routes().map(|route| (route.path, method_router(route))))
-            .with_state(V1State { ctx, upgrade });
+            .with_state(V1State {
+                ctx,
+                upgrade,
+                reauthenticate,
+            });
     let declared = crate::routes::router(
         crate::routes::RouteMount::Rest,
         &crate::routes::RouteStates::default(),

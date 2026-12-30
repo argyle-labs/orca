@@ -452,6 +452,22 @@ mod tests {
         .await;
     }
 
+    #[tokio::test]
+    async fn a_lower_case_stored_timezone_loads_as_its_canonical_zone() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        db::with_db_path(tmp.path().join("orca.db"), async {
+            let loaded = db::pool::Db::process()
+                .write_async(|c| {
+                    db::settings::set(c, TIMEZONE, "\"america/chicago\"")?;
+                    load(c)
+                })
+                .await
+                .unwrap();
+            assert_eq!(loaded.timezone, Some(Tz::AmericaChicago));
+        })
+        .await;
+    }
+
     fn stocked() -> Settings {
         Settings {
             timezone: None,

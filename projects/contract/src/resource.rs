@@ -297,22 +297,26 @@ pub trait Watchable: Resource {
     fn changes() -> Box<dyn ChangeFeed>;
 }
 
+pub trait Snapshots<T>: Send {
+    fn snapshot(&mut self) -> BoxFuture<'_, Result<Vec<T>>>;
+}
+
 pub async fn watch<R: Watchable>(
     query: Query<R>,
-    ctx: &ToolCtx,
+    snapshots: &mut dyn Snapshots<R::Item>,
     sink: &mut dyn ChangeSink<R::Item>,
 ) -> Result<()> {
     R::require(Method::List)?;
     let mut feed = R::changes();
     let mut watched = Watched::default();
-    let mut open = watched.refresh::<R>(&query, ctx, sink).await?;
+    let mut open = watched.refresh::<R>(&query, snapshots, sink).await?;
     while open {
         open = match feed.next().await {
-            ChangeSignal::Changed => watched.refresh::<R>(&query, ctx, sink).await?,
+            ChangeSignal::Changed => watched.refresh::<R>(&query, snapshots, sink).await?,
             ChangeSignal::Lagged => {
                 watched.rows.clear();
                 watched.emit(sink, ChangeOp::Resync, None).await
-                    && watched.refresh::<R>(&query, ctx, sink).await?
+                    && watched.refresh::<R>(&query, snapshots, sink).await?
             }
             ChangeSignal::Closed => false,
         };
@@ -345,10 +349,10 @@ impl Watched {
     async fn refresh<R: Resource>(
         &mut self,
         query: &Query<R>,
-        ctx: &ToolCtx,
+        snapshots: &mut dyn Snapshots<R::Item>,
         sink: &mut dyn ChangeSink<R::Item>,
     ) -> Result<bool> {
-        let (items, _) = <R::Store as ResourceStore<R::Item>>::all(ctx).await?;
+        let items = snapshots.snapshot().await?;
         let mut present = BTreeSet::new();
         for item in items {
             let id = <R::SortKey as Sortable<R::Item>>::id_of(&item);

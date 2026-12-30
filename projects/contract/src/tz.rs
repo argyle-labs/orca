@@ -13,7 +13,7 @@ impl Tz {
     pub fn parse(raw: &str) -> Option<Self> {
         ZONES
             .iter()
-            .find_map(|&(tz, name)| (name == raw).then_some(tz))
+            .find_map(|&(tz, name)| name.eq_ignore_ascii_case(raw).then_some(tz))
     }
 }
 
@@ -73,6 +73,7 @@ mod tests {
         );
         assert_eq!(Tz::parse("Etc/GMT+5"), Some(Tz::EtcGmtPlus5));
         assert_eq!(Tz::parse("UTC").map(Tz::name), Some("UTC"));
+        assert_eq!(Tz::parse("america/chicago"), Some(Tz::AmericaChicago));
         assert!(Tz::parse("Mars/Olympus").is_none());
         assert!(Tz::parse("").is_none());
     }

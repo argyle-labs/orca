@@ -730,6 +730,21 @@ async fn authenticate_bearer(req: &mut Request) -> bool {
     true
 }
 
+pub(crate) fn reauthenticate(
+    headers: axum::http::HeaderMap,
+) -> utils::BoxFuture<'static, Option<contract::CallerIdentity>> {
+    Box::pin(async move {
+        let mut req = Request::new(Body::empty());
+        *req.headers_mut() = headers;
+        let path = req.uri().path().to_owned();
+        let authenticated =
+            authenticate_session(&mut req, &path).await || authenticate_bearer(&mut req).await;
+        authenticated
+            .then(|| req.extensions().get::<contract::CallerIdentity>().cloned())
+            .flatten()
+    })
+}
+
 fn authenticate_bootstrap(req: &mut Request, path: &str) -> bool {
     let peer = req
         .extensions()

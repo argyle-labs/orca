@@ -92,7 +92,7 @@ impl Baseline {
     }
 
     pub(crate) fn write(&self, path: &Path) -> Result<(), RatchetError> {
-        utils::json::write_pretty(path, &self.platforms).map_err(|e| RatchetError::Write {
+        utils::json::write_pretty_public(path, &self.platforms).map_err(|e| RatchetError::Write {
             path: path.to_path_buf(),
             detail: format!("{e:#}"),
         })

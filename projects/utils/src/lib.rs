@@ -30,6 +30,8 @@ pub mod procs;
 #[cfg(feature = "reactor")]
 pub mod reactor;
 pub mod route;
+#[cfg(feature = "sqlite")]
+pub mod rows;
 pub mod secret;
 pub mod shared_buffer;
 pub mod shell;
