@@ -140,16 +140,13 @@ pub struct BulkFilter<F: clap::Args> {
     pub all: bool,
 }
 
-impl<F: clap::Args + serde::Serialize> BulkFilter<F> {
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        serde_json::to_value(&self.fields)
-            .ok()
-            .is_none_or(|fields| {
-                fields
-                    .as_object()
-                    .is_none_or(|obj| obj.values().all(|v| v.is_null()))
-            })
+pub trait IsEmpty {
+    fn is_empty(&self) -> bool;
+}
+
+impl<F: clap::Args + IsEmpty> IsEmpty for BulkFilter<F> {
+    fn is_empty(&self) -> bool {
+        self.fields.is_empty()
     }
 }
 
@@ -167,8 +164,8 @@ pub enum BulkOutcome<T> {
     Applied { value: T },
     #[orca(description = "The change failed on this row.")]
     Failed { error: ApiError },
-    #[orca(description = "Not attempted because an earlier wave failed.")]
-    Skipped,
+    #[orca(description = "Not attempted because the row `causedBy` failed first.")]
+    Skipped { reason: String, caused_by: String },
     #[orca(other, description = "A kind of result this client does not know.")]
     Unknown,
 }
@@ -278,6 +275,12 @@ pub struct Change<T> {
     description = "The filter of a resource that has nothing to filter."
 )]
 pub struct NoFilter {}
+
+impl IsEmpty for NoFilter {
+    fn is_empty(&self) -> bool {
+        true
+    }
+}
 
 #[derive::orca_struct(
     args,

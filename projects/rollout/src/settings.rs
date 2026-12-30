@@ -128,11 +128,10 @@ impl Resource for Settings {
 }
 
 fn authorize_config_repo(ctx: &ToolCtx) -> Result<()> {
-    let role = ctx.relay_caller().map(|c| c.role);
-    let allowed = role
-        .as_deref()
-        .is_none_or(|r| contract::roles::satisfies(r, CONFIG_REPO_ROLE));
-    if !allowed || ctx.relayed() || ctx.peer().is_some() {
+    let allowed = ctx
+        .relay_caller()
+        .is_some_and(|c| contract::roles::satisfies(&c.role, CONFIG_REPO_ROLE));
+    if !allowed || !ctx.local_transport() || ctx.relayed() || ctx.peer().is_some() {
         return Err(contract::OrcaError::forbidden(contract::refusal::deny(
             Settings::TOOLS.patch.name,
             "setting the config repo needs `super-admin` on this system",
@@ -230,4 +229,37 @@ fn save(conn: &Connection, next: &Settings, repo: Option<&ConfigRepo>, actor: &s
     db::settings::set(conn, RELEASE_SOURCES, &json(&next.release_sources))?;
     db::settings::set(conn, AUTO_UPDATE, &json(&next.auto_update))?;
     repo.map_or(Ok(()), |repo| repo::replace(conn, repo, actor))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ctx(role: Option<&str>, local: bool) -> ToolCtx {
+        let config = contract::config::Config::under(std::path::Path::new("/tmp"));
+        let mut ctx = ToolCtx::new(std::sync::Arc::new(config));
+        ctx.set_verified_caller(role.map(|role| contract::CallerIdentity {
+            user_id: "u1".to_owned(),
+            username: "u1".to_owned(),
+            role: role.to_owned(),
+            can_mutate: true,
+        }));
+        ctx.set_local_transport(local);
+        ctx
+    }
+
+    #[test]
+    fn a_local_super_admin_may_set_the_config_repo() {
+        assert!(authorize_config_repo(&ctx(Some("super-admin"), true)).is_ok());
+    }
+
+    #[test]
+    fn a_remote_super_admin_may_not_set_the_config_repo() {
+        assert!(authorize_config_repo(&ctx(Some("super-admin"), false)).is_err());
+    }
+
+    #[test]
+    fn a_caller_without_a_role_may_not_set_the_config_repo() {
+        assert!(authorize_config_repo(&ctx(None, true)).is_err());
+    }
 }

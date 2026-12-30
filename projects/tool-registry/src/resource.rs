@@ -6,7 +6,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use async_trait::async_trait;
 use clap::{ArgMatches, Command};
-use contract::api::{BulkFilter, BulkItem, BulkOutcome, BulkResult, Mutation, parse_json};
+use contract::api::{BulkFilter, BulkItem, BulkOutcome, BulkResult, IsEmpty, Mutation, parse_json};
 use contract::paging::Page;
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::resource::{BulkPlanRecord, Method, Query, Resource};
@@ -58,17 +58,23 @@ pub struct BulkPatchArgs<
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
     #[orca(
         optional,
-        description = "The most rows patched at once; unbounded when omitted."
+        description = "The most rows patched at once; 8 when omitted, and never more than 8."
     )]
     pub max_concurrent: Option<u32>,
 }
 
 pub const BULK_PLAN_TTL: std::time::Duration = std::time::Duration::from_mins(10);
 
+pub const MAX_CONCURRENT: u32 = 8;
+
+pub type BulkPlanLookup =
+    fn(String, &'static str, String) -> utils::BoxFuture<'static, Result<Option<BulkPlanRecord>>>;
+
 #[derive(Debug, Clone, Copy)]
 pub struct BulkPlanStore {
     pub save: fn(BulkPlanRecord) -> utils::BoxFuture<'static, Result<()>>,
-    pub take: fn(String, &'static str) -> utils::BoxFuture<'static, Result<Option<BulkPlanRecord>>>,
+    pub take: BulkPlanLookup,
+    pub peek: BulkPlanLookup,
 }
 
 inventory::collect!(BulkPlanStore);
@@ -80,22 +86,31 @@ fn bulk_plan_store() -> Result<&'static BulkPlanStore> {
         .ok_or_else(|| OrcaError::unavailable("no bulk plan store is linked").into())
 }
 
-fn plan_owner(ctx: &ToolCtx) -> Option<String> {
-    ctx.verified_caller().map(|caller| caller.user_id.clone())
+fn plan_owner(ctx: &ToolCtx) -> Result<String> {
+    ctx.verified_caller()
+        .map(|caller| caller.user_id.clone())
+        .ok_or_else(|| {
+            OrcaError::unauthorized("a bulk patch plan needs a verified caller")
+                .with_code("auth.required")
+                .into()
+        })
 }
 
 async fn bulk_patch<R: Resource>(
     args: BulkPatchArgs<R::Filter, R::Changes>,
     ctx: &ToolCtx,
 ) -> Result<Mutation<BulkResult<R::Item>>> {
+    let owner = plan_owner(ctx)?;
     match args.plan_id {
-        Some(plan_id) => apply_bulk_plan::<R>(plan_id, ctx).await,
-        None => plan_bulk_patch::<R>(args, ctx).await,
+        Some(plan_id) if ctx.dry_run() => preview_bulk_plan::<R>(plan_id, owner).await,
+        Some(plan_id) => apply_bulk_plan::<R>(plan_id, owner, ctx).await,
+        None => plan_bulk_patch::<R>(args, owner, ctx).await,
     }
 }
 
 async fn plan_bulk_patch<R: Resource>(
     args: BulkPatchArgs<R::Filter, R::Changes>,
+    owner: String,
     ctx: &ToolCtx,
 ) -> Result<Mutation<BulkResult<R::Item>>> {
     if args.filter.is_empty() && !args.filter.all {
@@ -118,78 +133,103 @@ async fn plan_bulk_patch<R: Resource>(
     let record = BulkPlanRecord {
         id: plan_id.as_str().to_owned(),
         resource: R::NAME.to_owned(),
-        owner: plan_owner(ctx),
+        owner,
         changes: serde_json::to_string(&changes)?,
-        ids: ids.clone(),
-        max_concurrent: args.max_concurrent,
+        ids,
+        max_concurrent: Some(
+            args.max_concurrent
+                .map_or(MAX_CONCURRENT, |n| n.min(MAX_CONCURRENT)),
+        ),
         expires_at_ms,
     };
-    (bulk_plan_store()?.save)(record).await?;
-    let planned = ids
+    (bulk_plan_store()?.save)(record.clone()).await?;
+    bulk_plan::<R>(&record, plan_id, serde_json::to_value(&args)?)
+}
+
+async fn preview_bulk_plan<R: Resource>(
+    plan_id: Id,
+    owner: String,
+) -> Result<Mutation<BulkResult<R::Item>>> {
+    let record = frozen_plan::<R>(bulk_plan_store()?.peek, plan_id.clone(), owner).await?;
+    let args = serde_json::json!({ "planId": record.id });
+    bulk_plan::<R>(&record, plan_id, args)
+}
+
+fn bulk_plan<R: Resource>(
+    record: &BulkPlanRecord,
+    plan_id: Id,
+    args: serde_json::Value,
+) -> Result<Mutation<BulkResult<R::Item>>> {
+    let planned = record
+        .ids
         .iter()
         .map(|id| PlannedChange::new(format!("{}/{id}", R::NAME), "patch"))
         .collect();
-    let mut plan = ExecutionPlan::generic(
-        R::TOOLS.bulk_patch.name,
-        serde_json::to_value(&args)?.into(),
-    )
-    .detailed(
-        format!("{} {} rows would be patched", ids.len(), R::NAME),
+    let mut plan = ExecutionPlan::generic(R::TOOLS.bulk_patch.name, args.into()).detailed(
+        format!("{} {} rows would be patched", record.ids.len(), R::NAME),
         planned,
     );
     plan.plan_id = Some(plan_id);
-    plan.expires_at_ms = Some(expires_at_ms);
+    plan.expires_at_ms = Some(record.expires_at_ms);
     plan.how_to_execute = format!("send `{{\"planId\"}}` to {}", R::TOOLS.bulk_patch.name);
     Ok(Mutation::Plan {
         plan: Box::new(plan),
     })
 }
 
-async fn apply_bulk_plan<R: Resource>(
+async fn frozen_plan<R: Resource>(
+    lookup: BulkPlanLookup,
     plan_id: Id,
-    ctx: &ToolCtx,
-) -> Result<Mutation<BulkResult<R::Item>>> {
-    let Some(record) = (bulk_plan_store()?.take)(plan_id.into_string(), R::NAME).await? else {
-        return Err(
+    owner: String,
+) -> Result<BulkPlanRecord> {
+    lookup(plan_id.into_string(), R::NAME, owner)
+        .await?
+        .ok_or_else(|| {
             OrcaError::not_found("the bulk patch plan is unknown or expired")
                 .with_code("plan.expired")
-                .into(),
-        );
-    };
-    if record.owner != plan_owner(ctx) {
-        return Err(
-            OrcaError::forbidden("the bulk patch plan belongs to another caller")
-                .with_code("plan.owner")
-                .into(),
-        );
-    }
+                .into()
+        })
+}
+
+async fn apply_bulk_plan<R: Resource>(
+    plan_id: Id,
+    owner: String,
+    ctx: &ToolCtx,
+) -> Result<Mutation<BulkResult<R::Item>>> {
+    let record = frozen_plan::<R>(bulk_plan_store()?.take, plan_id, owner).await?;
     let changes: R::Changes = serde_json::from_str(&record.changes)?;
+    let cap = record
+        .max_concurrent
+        .unwrap_or(MAX_CONCURRENT)
+        .min(MAX_CONCURRENT);
     let mut items = Vec::with_capacity(record.ids.len());
-    let mut failed = false;
+    let mut failure: Option<String> = None;
     for wave in R::order(record.ids, ctx).await? {
-        if failed {
-            items.extend(wave.ids.into_iter().map(|id| BulkItem {
-                id,
-                result: BulkOutcome::Skipped,
-            }));
-            continue;
-        }
-        let width = [wave.limit, record.max_concurrent]
-            .into_iter()
-            .flatten()
-            .min()
-            .map_or(wave.ids.len(), |n| usize::try_from(n).unwrap_or(usize::MAX))
-            .max(1);
-        for chunk in wave.ids.chunks(width) {
+        let width = wave.limit.map_or(cap, |limit| limit.min(cap)).max(1);
+        for chunk in wave
+            .ids
+            .chunks(usize::try_from(width).unwrap_or(usize::MAX))
+        {
+            if let Some(caused_by) = &failure {
+                items.extend(chunk.iter().map(|id| BulkItem {
+                    id: id.clone(),
+                    result: BulkOutcome::Skipped {
+                        reason: format!("`{caused_by}` failed before this row ran"),
+                        caused_by: caused_by.clone(),
+                    },
+                }));
+                continue;
+            }
             let results = futures::future::join_all(
                 chunk
                     .iter()
                     .map(|id| patch_one::<R>(id, changes.clone(), ctx)),
             )
             .await;
-            failed |= results
+            failure = results
                 .iter()
-                .any(|item| matches!(item.result, BulkOutcome::Failed { .. }));
+                .find(|item| matches!(item.result, BulkOutcome::Failed { .. }))
+                .map(|item| item.id.clone());
             items.extend(results);
         }
     }
@@ -406,24 +446,33 @@ fn rest_call<'a, T: ResourceTool>(
                     .with_code("args.invalid")
             })?
         };
-        if let Some(id) = request.id {
-            args.insert(ID_FIELD.to_owned(), id.into());
-        }
+        let body = args.clone();
         for (key, raw) in request.query {
+            let (group, field) = key.split_once('.').unwrap_or((key.as_str(), ""));
+            let from_body = body
+                .get(group)
+                .is_some_and(|value| field.is_empty() || value.get(field).is_some());
+            if from_body || (request.id.is_some() && key == ID_FIELD) {
+                return Err(contract::OrcaError::invalid(format!(
+                    "the query parameter `{key}` collides with the path or the body"
+                ))
+                .with_code("args.conflict")
+                .into());
+            }
             let value = serde_json::from_str(&raw).unwrap_or_else(|_| raw.clone().into());
-            match key.split_once('.') {
-                Some((group, field)) => {
-                    let nested = args
-                        .entry(group.to_owned())
-                        .or_insert_with(|| serde_json::Map::new().into());
-                    if let Some(obj) = nested.as_object_mut() {
-                        obj.insert(field.to_owned(), value);
-                    }
-                }
-                None => {
-                    args.insert(key, value);
+            if field.is_empty() {
+                args.insert(key, value);
+            } else {
+                let nested = args
+                    .entry(group.to_owned())
+                    .or_insert_with(|| serde_json::Map::new().into());
+                if let Some(obj) = nested.as_object_mut() {
+                    obj.insert(field.to_owned(), value);
                 }
             }
+        }
+        if let Some(id) = request.id {
+            args.insert(ID_FIELD.to_owned(), id.into());
         }
         let mut out = (dispatcher.dispatch)(T::NAME, serde_json::to_value(args)?.into(), ctx)
             .await?
@@ -759,21 +808,45 @@ mod tests {
         })
     }
 
-    fn take(
+    fn find(
         id: String,
         resource: &'static str,
+        owner: String,
+        consume: bool,
     ) -> BoxFuture<'static, Result<Option<BulkPlanRecord>>> {
         Box::pin(async move {
             let mut plans = PLANS.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
             let found = plans
                 .iter()
-                .position(|p| p.id == id && p.resource == resource);
-            Ok(found.map(|at| plans.remove(at)))
+                .position(|p| p.id == id && p.resource == resource && p.owner == owner);
+            Ok(found.map(|at| {
+                if consume {
+                    plans.remove(at)
+                } else {
+                    plans[at].clone()
+                }
+            }))
         })
     }
 
+    fn take(
+        id: String,
+        resource: &'static str,
+        owner: String,
+    ) -> BoxFuture<'static, Result<Option<BulkPlanRecord>>> {
+        find(id, resource, owner, true)
+    }
+
+    fn peek(
+        id: String,
+        resource: &'static str,
+        owner: String,
+    ) -> BoxFuture<'static, Result<Option<BulkPlanRecord>>> {
+        find(id, resource, owner, false)
+    }
+
     inventory::submit! {
-        BulkPlanStore { save, take }
+        BulkPlanStore { save, take, peek }
     }
 
     #[derive::orca_struct(description = "A test lamp.")]
@@ -787,6 +860,15 @@ mod tests {
         #[arg(long)]
         #[orca(optional)]
         pub room: Option<String>,
+        #[arg(long)]
+        #[orca(optional)]
+        pub on: Option<bool>,
+    }
+
+    impl IsEmpty for LampFilter {
+        fn is_empty(&self) -> bool {
+            self.room.is_none() && self.on.is_none()
+        }
     }
 
     #[derive::orca_struct(args, description = "Address a lamp.")]
@@ -880,20 +962,44 @@ mod tests {
         })
     }
 
+    fn caller(user: Option<&str>) -> ToolCtx {
+        let mut ctx = crate::test_ctx();
+        ctx.set_verified_caller(user.map(|user| contract::CallerIdentity {
+            user_id: user.to_owned(),
+            username: user.to_owned(),
+            role: "admin".to_owned(),
+            can_mutate: true,
+        }));
+        ctx
+    }
+
+    fn owner() -> ToolCtx {
+        caller(Some("u1"))
+    }
+
     async fn planned(request: BulkPatchArgs<LampFilter, LampChanges>) -> ExecutionPlan {
-        match bulk_patch::<Lamp>(request, &crate::test_ctx()).await {
+        match bulk_patch::<Lamp>(request, &owner()).await {
             Ok(Mutation::Plan { plan }) => *plan,
             other => panic!("expected a plan, got {other:?}"),
         }
     }
 
-    async fn applied(plan: &ExecutionPlan) -> Result<Vec<BulkItem<Lamp>>> {
+    async fn applied_as(plan: &ExecutionPlan, ctx: &ToolCtx) -> Result<Mutation<BulkResult<Lamp>>> {
         let mut request = args(None, false);
         request.plan_id.clone_from(&plan.plan_id);
-        match bulk_patch::<Lamp>(request, &crate::test_ctx()).await? {
+        bulk_patch::<Lamp>(request, ctx).await
+    }
+
+    async fn applied(plan: &ExecutionPlan) -> Result<Vec<BulkItem<Lamp>>> {
+        match applied_as(plan, &owner()).await? {
             Mutation::Applied { value } => Ok(value.items),
             other => panic!("expected applied, got {other:?}"),
         }
+    }
+
+    fn frozen(plan: &ExecutionPlan) -> Option<BulkPlanRecord> {
+        let id = plan.plan_id.as_ref()?.as_str().to_owned();
+        PLANS.lock().ok()?.iter().find(|p| p.id == id).cloned()
     }
 
     fn code(err: &anyhow::Error) -> Option<String> {
@@ -911,7 +1017,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_empty_filter_is_refused_without_all() {
-        let err = bulk_patch::<Lamp>(args(changes(false, None), false), &crate::test_ctx())
+        let err = bulk_patch::<Lamp>(args(changes(false, None), false), &owner())
             .await
             .err();
         assert_eq!(
@@ -953,7 +1059,10 @@ mod tests {
         let items = applied(&plan).await.unwrap_or_default();
         assert!(matches!(items[1].result, BulkOutcome::Failed { .. }));
         assert!(matches!(items[2].result, BulkOutcome::Applied { .. }));
-        assert!(matches!(items[3].result, BulkOutcome::Skipped));
+        assert!(matches!(
+            &items[3].result,
+            BulkOutcome::Skipped { caused_by, .. } if caused_by == "b"
+        ));
     }
 
     #[tokio::test]
@@ -964,5 +1073,128 @@ mod tests {
         let items = applied(&plan).await.unwrap_or_default();
         assert_eq!(items.len(), 4);
         assert_eq!(PEAK.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_filter_of_false_and_empty_values_is_not_empty() {
+        let mut request = args(changes(false, None), false);
+        request.filter.fields = LampFilter {
+            room: Some(String::new()),
+            on: Some(false),
+        };
+        assert!(planned(request).await.plan_id.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_dry_run_with_a_plan_id_leaves_the_plan() {
+        let plan = planned(args(changes(false, None), true)).await;
+        let mut ctx = owner();
+        ctx.set_dry_run(true);
+        let preview = applied_as(&plan, &ctx).await;
+        assert!(matches!(
+            preview,
+            Ok(Mutation::Plan { plan: ref p }) if p.plan_id == plan.plan_id && p.changes.len() == 4
+        ));
+        assert_eq!(applied(&plan).await.unwrap_or_default().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn a_caller_without_an_identity_is_refused() {
+        let err = bulk_patch::<Lamp>(args(changes(false, None), true), &caller(None))
+            .await
+            .err();
+        assert_eq!(
+            err.as_ref().and_then(code).as_deref(),
+            Some("auth.required")
+        );
+    }
+
+    #[tokio::test]
+    async fn another_owner_cannot_take_the_plan() {
+        let plan = planned(args(changes(false, None), true)).await;
+        let err = applied_as(&plan, &caller(Some("u2"))).await.err();
+        assert_eq!(err.as_ref().and_then(code).as_deref(), Some("plan.expired"));
+        assert_eq!(applied(&plan).await.unwrap_or_default().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn max_concurrent_defaults_to_and_is_capped_at_eight() {
+        let defaulted = planned(args(changes(false, None), true)).await;
+        assert_eq!(
+            frozen(&defaulted).and_then(|p| p.max_concurrent),
+            Some(MAX_CONCURRENT)
+        );
+        let mut request = args(changes(false, None), true);
+        request.max_concurrent = Some(100);
+        let capped = planned(request).await;
+        assert_eq!(
+            frozen(&capped).and_then(|p| p.max_concurrent),
+            Some(MAX_CONCURRENT)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_chunk_stops_the_rest_of_its_wave() {
+        let mut request = args(changes(false, Some("a")), true);
+        request.max_concurrent = Some(1);
+        let plan = planned(request).await;
+        let items = applied(&plan).await.unwrap_or_default();
+        assert!(matches!(items[0].result, BulkOutcome::Failed { .. }));
+        assert!(items[1..].iter().all(|item| matches!(
+            &item.result,
+            BulkOutcome::Skipped { caused_by, .. } if caused_by == "a"
+        )));
+    }
+
+    fn echo<'a>(
+        _tool: &'a str,
+        args: contract::JsonAny,
+        _ctx: &'a ToolCtx,
+    ) -> BoxFuture<'a, Result<contract::JsonAny>> {
+        Box::pin(async move { Ok(args) })
+    }
+
+    static ECHO: ToolDispatcher = ToolDispatcher {
+        init: || Ok(()),
+        dispatch: echo,
+        post_local_daemon: echo,
+        tool_manifest_json: String::new,
+    };
+
+    fn get_lamp(query: &[(&str, &str)]) -> BoxFuture<'static, Result<Vec<u8>>> {
+        let request = RestRequest {
+            id: Some("a".to_owned()),
+            query: query
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+            body: br#"{"on":true}"#.to_vec(),
+        };
+        Box::pin(async move { rest_call::<GetTool<Lamp>>(request, &owner(), &ECHO).await })
+    }
+
+    #[tokio::test]
+    async fn a_query_id_cannot_override_the_path_id() {
+        let err = get_lamp(&[("id", "b")]).await.err();
+        assert_eq!(
+            err.as_ref().and_then(code).as_deref(),
+            Some("args.conflict")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_query_key_cannot_override_the_body() {
+        let err = get_lamp(&[("on", "false")]).await.err();
+        assert_eq!(
+            err.as_ref().and_then(code).as_deref(),
+            Some("args.conflict")
+        );
+    }
+
+    #[tokio::test]
+    async fn the_path_id_is_applied_last() {
+        let out = get_lamp(&[]).await.unwrap_or_default();
+        let lamp: Option<Lamp> = serde_json::from_slice(&out).ok();
+        assert_eq!(lamp.map(|l| l.id).as_deref(), Some("a"));
     }
 }

@@ -4,7 +4,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::ToolCtx;
-use crate::api::{BulkWave, ListQuery, Mutation};
+use crate::api::{BulkWave, IsEmpty, ListQuery, Mutation};
 use crate::paging::Page;
 use utils::BoxFuture;
 
@@ -129,7 +129,7 @@ pub type Query<R> = ListQuery<<R as Resource>::Filter, <R as Resource>::SortKey>
 
 pub trait Resource: ResourceDecl {
     type Item: ResourceData;
-    type Filter: ResourceData + clap::Args + Default;
+    type Filter: ResourceData + clap::Args + Default + IsEmpty;
     type SortKey: ResourceData + clap::ValueEnum;
     type Key: ResourceData + clap::Args;
     type Draft: ResourceData + clap::Args;
@@ -172,7 +172,7 @@ pub trait Resource: ResourceDecl {
 pub struct BulkPlanRecord {
     pub id: String,
     pub resource: String,
-    pub owner: Option<String>,
+    pub owner: String,
     pub changes: String,
     pub ids: Vec<String>,
     pub max_concurrent: Option<u32>,

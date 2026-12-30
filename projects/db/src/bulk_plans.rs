@@ -32,30 +32,60 @@ pub fn take(
     conn: &Connection,
     id: &str,
     resource: &str,
+    owner: &str,
     now_ms: i64,
 ) -> Result<Option<BulkPlanRecord>> {
     prune(conn, now_ms)?;
+    one(
+        conn,
+        "DELETE FROM bulk_plans WHERE id = ?1 AND resource = ?2 AND owner = ?3
+         RETURNING changes, ids, max_concurrent, expires_at_ms",
+        id,
+        resource,
+        owner,
+    )
+}
+
+pub fn peek(
+    conn: &Connection,
+    id: &str,
+    resource: &str,
+    owner: &str,
+    now_ms: i64,
+) -> Result<Option<BulkPlanRecord>> {
+    prune(conn, now_ms)?;
+    one(
+        conn,
+        "SELECT changes, ids, max_concurrent, expires_at_ms FROM bulk_plans
+         WHERE id = ?1 AND resource = ?2 AND owner = ?3",
+        id,
+        resource,
+        owner,
+    )
+}
+
+fn one(
+    conn: &Connection,
+    sql: &str,
+    id: &str,
+    resource: &str,
+    owner: &str,
+) -> Result<Option<BulkPlanRecord>> {
     let row = conn
-        .query_row(
-            "DELETE FROM bulk_plans WHERE id = ?1 AND resource = ?2
-             RETURNING owner, changes, ids, max_concurrent, expires_at_ms",
-            params![id, resource],
-            |r| {
-                Ok((
-                    r.get::<_, Option<String>>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, Option<u32>>(3)?,
-                    r.get::<_, i64>(4)?,
-                ))
-            },
-        )
+        .query_row(sql, params![id, resource, owner], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<u32>>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
+        })
         .optional()?;
-    row.map(|(owner, changes, ids, max_concurrent, expires_at_ms)| {
+    row.map(|(changes, ids, max_concurrent, expires_at_ms)| {
         Ok(BulkPlanRecord {
             id: id.to_owned(),
             resource: resource.to_owned(),
-            owner,
+            owner: owner.to_owned(),
             changes,
             ids: serde_json::from_str(&ids)?,
             max_concurrent,
@@ -74,7 +104,7 @@ mod tests {
         BulkPlanRecord {
             id: id.to_owned(),
             resource: "workload".to_owned(),
-            owner: Some("u1".to_owned()),
+            owner: "u1".to_owned(),
             changes: r#"{"state":"stopped"}"#.to_owned(),
             ids: vec!["a".to_owned(), "b".to_owned()],
             max_concurrent: Some(2),
@@ -87,24 +117,56 @@ mod tests {
         let conn = test_conn().unwrap();
         save(&conn, &plan("p1", 2_000), 1_000).unwrap();
         assert_eq!(
-            take(&conn, "p1", "workload", 1_500).unwrap(),
+            take(&conn, "p1", "workload", "u1", 1_500).unwrap(),
             Some(plan("p1", 2_000))
         );
-        assert_eq!(take(&conn, "p1", "workload", 1_500).unwrap(), None);
+        assert_eq!(take(&conn, "p1", "workload", "u1", 1_500).unwrap(), None);
     }
 
     #[test]
     fn an_expired_plan_is_gone() {
         let conn = test_conn().unwrap();
         save(&conn, &plan("p1", 2_000), 1_000).unwrap();
-        assert_eq!(take(&conn, "p1", "workload", 2_000).unwrap(), None);
+        assert_eq!(take(&conn, "p1", "workload", "u1", 2_000).unwrap(), None);
     }
 
     #[test]
     fn a_plan_answers_only_its_resource() {
         let conn = test_conn().unwrap();
         save(&conn, &plan("p1", 2_000), 1_000).unwrap();
-        assert_eq!(take(&conn, "p1", "share", 1_500).unwrap(), None);
-        assert!(take(&conn, "p1", "workload", 1_500).unwrap().is_some());
+        assert_eq!(take(&conn, "p1", "share", "u1", 1_500).unwrap(), None);
+        assert!(
+            take(&conn, "p1", "workload", "u1", 1_500)
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn another_owner_cannot_take_the_plan() {
+        let conn = test_conn().unwrap();
+        save(&conn, &plan("p1", 2_000), 1_000).unwrap();
+        assert_eq!(take(&conn, "p1", "workload", "u2", 1_500).unwrap(), None);
+        assert!(
+            take(&conn, "p1", "workload", "u1", 1_500)
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn peeking_leaves_the_plan() {
+        let conn = test_conn().unwrap();
+        save(&conn, &plan("p1", 2_000), 1_000).unwrap();
+        assert!(
+            peek(&conn, "p1", "workload", "u1", 1_500)
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            take(&conn, "p1", "workload", "u1", 1_500)
+                .unwrap()
+                .is_some()
+        );
     }
 }

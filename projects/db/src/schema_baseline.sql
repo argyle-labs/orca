@@ -227,7 +227,7 @@
         CREATE TABLE IF NOT EXISTS bulk_plans (
             id             TEXT PRIMARY KEY,
             resource       TEXT NOT NULL,
-            owner          TEXT,
+            owner          TEXT NOT NULL,
             changes        TEXT NOT NULL,
             ids            TEXT NOT NULL,
             max_concurrent INTEGER,
