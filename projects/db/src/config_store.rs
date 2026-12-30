@@ -833,6 +833,51 @@ pub fn get_by_id(conn: &Connection, row_id: &str) -> Result<Option<ConfigRow>> {
     Ok(r)
 }
 
+pub fn newest_per_name<T: serde::de::DeserializeOwned>(
+    conn: &Connection,
+    noun: &str,
+) -> Result<Vec<(String, T)>> {
+    let mut stmt = conn.prepare(
+        "SELECT name, json, version, origin FROM config_rows
+          WHERE noun = ?1 ORDER BY name, version DESC, origin DESC",
+    )?;
+    let rows = stmt.query_map(params![noun], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
+    let mut newest: Vec<(String, T)> = Vec::new();
+    for row in rows {
+        let (name, json) = row?;
+        if newest.last().is_some_and(|(held, _)| *held == name) {
+            continue;
+        }
+        let value = serde_json::from_str(&json)
+            .with_context(|| format!("{noun}/{name} row is malformed"))?;
+        newest.push((name, value));
+    }
+    Ok(newest)
+}
+
+pub fn set_local<T: serde::Serialize>(
+    conn: &Connection,
+    noun: &str,
+    name: &str,
+    value: &T,
+) -> Result<()> {
+    let owner = local_system_id(conn);
+    set(
+        conn,
+        &owner,
+        RowKey {
+            host_owner: &owner,
+            noun,
+            name,
+        },
+        &serde_json::to_string(value)?,
+        &owner,
+    )?;
+    Ok(())
+}
+
 fn row_from(r: &rusqlite::Row<'_>) -> rusqlite::Result<ConfigRow> {
     Ok(ConfigRow {
         id: r.get(0)?,

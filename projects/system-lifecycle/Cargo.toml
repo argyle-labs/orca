@@ -24,6 +24,7 @@ derive-tool = { workspace = true }
 inventory = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+semver = { workspace = true }
 
 utils = { workspace = true, features = ["reactor"] }
 net = { workspace = true }
@@ -60,6 +61,7 @@ utils = { workspace = true, features = ["test-scope"] }
 tempfile = { workspace = true }
 serial_test = { workspace = true }
 db = { workspace = true, features = ["test-util"] }
+wiremock = { workspace = true }
 
 [lints]
 workspace = true

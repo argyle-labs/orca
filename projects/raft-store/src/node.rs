@@ -135,6 +135,23 @@ impl RaftNode {
         Ok(())
     }
 
+    pub async fn wait_for_leader(
+        &self,
+        timeout: Duration,
+        eligible: impl Fn(NodeId) -> bool + Send + Sync,
+    ) -> anyhow::Result<NodeId> {
+        self.handler
+            .raft
+            .wait(Some(timeout))
+            .metrics(
+                |metrics| metrics.current_leader.is_some_and(&eligible),
+                "leader",
+            )
+            .await?
+            .current_leader
+            .ok_or_else(|| anyhow::anyhow!("no leader elected"))
+    }
+
     pub async fn wait_for_snapshot(&self, timeout: Duration) -> anyhow::Result<()> {
         self.handler
             .raft

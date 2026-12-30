@@ -293,6 +293,11 @@ system.telemetry.list
 system.topology
 system.uninstall
 system.update
+system.update.pin.clear
+system.update.pin.list
+system.update.pin.set
+system.update.source.list
+system.update.source.set
 system.update.status
 topology.node
 topology.view

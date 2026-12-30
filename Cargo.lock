@@ -5044,6 +5044,7 @@ dependencies = [
  "regex",
  "rusqlite",
  "rustix",
+ "semver",
  "serde",
  "serde_json",
  "serial_test",
@@ -5053,6 +5054,7 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+ "wiremock",
 ]
 
 [[package]]

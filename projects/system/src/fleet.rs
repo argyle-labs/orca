@@ -16,6 +16,8 @@ pub enum UpdateRowStatus {
     Failed,
     #[orca(description = "The host announced it is asleep; it was not contacted.")]
     Asleep,
+    #[orca(description = "The system is pinned; an unpinned roll leaves it at its pin.")]
+    Pinned,
     #[default]
     #[orca(description = "The host gave no comparable versions, or a record predates `status`.")]
     Unknown,
@@ -98,9 +100,10 @@ pub enum FleetUpdateScope {
     DaemonsOnly,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct FleetUpdateRequest {
     pub execute: bool,
+    pub version: Option<String>,
     pub prerelease: bool,
     pub lock: FleetLockPolicy,
     pub scope: FleetUpdateScope,

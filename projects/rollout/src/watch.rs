@@ -9,7 +9,7 @@ use system::update_state::Channel;
 use crate::fleet::{FleetDriver, MeshFleet};
 use crate::plan::{PlanState, PlannedRelease, RolloutPlan, build_plan, retry_unreachable};
 use crate::policy::RolloutPolicy;
-use crate::release::{Artifact, RegistrySource, ReleaseSource, VerifyError};
+use crate::release::{Artifact, RegistrySource, ReleaseFeed, VerifyError};
 use crate::store::{self, PlanPage, ReleaseWatchRow, StoredPlan};
 
 const WATCH_INTERVAL: Duration = Duration::from_mins(10);
@@ -71,7 +71,7 @@ pub trait WatchBook: Send + Sync {
 pub(crate) struct WatchInputs<'a> {
     pub policy: &'a RolloutPolicy,
     pub roster: &'a [SystemId],
-    pub source: &'a dyn ReleaseSource,
+    pub source: &'a dyn ReleaseFeed,
     pub fleet: &'a dyn FleetDriver,
     pub book: &'a dyn WatchBook,
     pub active: &'a [StoredPlan],
@@ -502,7 +502,7 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl ReleaseSource for FakeSource {
+    impl ReleaseFeed for FakeSource {
         async fn latest(&self, artifact: &Artifact, _channel: Channel) -> Result<Option<String>> {
             match artifact {
                 Artifact::Orca => Ok(self.latest.map(str::to_owned)),
