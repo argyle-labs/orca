@@ -16,11 +16,16 @@ struct SeamAttr {
     reply: Option<Expr>,
     state: Vec<StateField>,
     register_err: Option<Expr>,
+    map_err: Option<Expr>,
+    path: TokenStream2,
+    gate: TokenStream2,
 }
 
 enum Entries {
     Single(Box<Binding>),
     Bound(Vec<Binding>),
+    Built(Expr),
+    Extends(Expr, Ident),
 }
 
 impl Entries {
@@ -28,6 +33,7 @@ impl Entries {
         match self {
             Self::Single(binding) => std::slice::from_ref(binding.as_ref()),
             Self::Bound(bindings) => bindings,
+            Self::Built(_) | Self::Extends(..) => &[],
         }
     }
 }
@@ -101,13 +107,25 @@ impl Parse for StateField {
     }
 }
 
+impl StateField {
+    fn init_from(&self, binding: &TokenStream2) -> TokenStream2 {
+        if let Expr::Try(fallible) = &self.init {
+            let init = &fallible.expr;
+            return quote!(#init(#binding)?);
+        }
+        let init = &self.init;
+        quote!(#init(#binding))
+    }
+}
+
 impl SeamAttr {
     fn hooks(&self) -> syn::Result<TokenStream2> {
+        let path = &self.path;
         match (&self.before, &self.reply) {
             (Some(before), Some(reply)) => {
-                Ok(quote!(crate::seam::WireHooks { before: #before, reply: #reply }))
+                Ok(quote!(#path::WireHooks { before: #before, reply: #reply }))
             }
-            (None, None) => Ok(quote!(crate::seam::WireHooks::NONE)),
+            (None, None) => Ok(quote!(#path::WireHooks::NONE)),
             (Some(hook), None) | (None, Some(hook)) => Err(syn::Error::new_spanned(
                 hook,
                 "#[orca_seam] takes before and reply together",
@@ -125,6 +143,7 @@ impl SeamAttr {
                 let domain = &binding.domain;
                 quote!(#domain)
             }
+            Entries::Built(domain) | Entries::Extends(domain, _) => quote!(#domain),
             Entries::Bound(_) => quote!(self.domain),
         }
     }
@@ -138,9 +157,13 @@ impl SeamAttr {
     }
 
     fn link_fn(&self) -> TokenStream2 {
+        if matches!(self.entries, Entries::Built(_) | Entries::Extends(..)) {
+            return quote!();
+        }
         let domains = self.entries.bindings().iter().map(|b| &b.domain);
+        let gate = &self.gate;
         quote! {
-            #[cfg(feature = "in-process")]
+            #gate
             #[must_use]
             #[inline(never)]
             pub fn link() -> &'static [&'static str] {
@@ -149,22 +172,47 @@ impl SeamAttr {
         }
     }
 
+    fn build_fn(&self, seam: &ItemTrait, parts: &SeamParts) -> TokenStream2 {
+        if !matches!(self.entries, Entries::Built(_)) {
+            return quote!();
+        }
+        let (path, gate, proxy, seam_ident) = (&self.path, &self.gate, &parts.proxy, &seam.ident);
+        let state_inits = self.state.iter().map(|f| {
+            let (ident, init) = (&f.ident, f.init_from(&quote!(binding)));
+            quote!(#ident: #init,)
+        });
+        quote! {
+            #gate
+            pub fn proxy(
+                binding: &#path::SeamBinding<'_>,
+            ) -> #path::Result<#path::Arc<dyn #seam_ident>> {
+                Ok(#path::Arc::new(#proxy {
+                    name: binding.def.name.clone(),
+                    #(#state_inits)*
+                    invoke: #path::Arc::clone(&binding.invoke),
+                }))
+            }
+        }
+    }
+
     fn submits(&self, parts: &SeamParts) -> syn::Result<Vec<TokenStream2>> {
+        let path = &self.path;
+        let gate = &self.gate;
         let scoped = self
             .scope
             .as_ref()
-            .map(|s| quote!(.scoped(crate::seam::NameScope::#s)));
+            .map(|s| quote!(.scoped(#path::NameScope::#s)));
         self.entries
             .bindings()
             .iter()
             .map(|binding| {
                 let domain_entry = self.domain_entry(binding, parts)?;
                 let submit = crate::emit_inventory_submit(
-                    &quote!(crate::seam::inventory),
+                    &quote!(#path::inventory),
                     &quote!(#domain_entry #scoped),
                 );
                 Ok(quote! {
-                    #[cfg(feature = "in-process")]
+                    #gate
                     #submit
                 })
             })
@@ -175,23 +223,22 @@ impl SeamAttr {
         let Binding {
             domain, deregister, ..
         } = binding;
+        let path = &self.path;
         if self.is_bound() {
             return self.bound_entry(binding, parts);
         }
         if !self.software && self.state.is_empty() {
-            return Ok(
-                quote!(crate::seam::SeamDomain::by_name(#domain, register_from_def, #deregister)),
-            );
+            return Ok(quote!(#path::SeamDomain::by_name(#domain, register_from_def, #deregister)));
         }
         let software_binding = self.when_software(quote!(binding.software,));
-        let state_inits = self.state.iter().map(|f| &f.init);
-        Ok(quote!(crate::seam::SeamDomain::bound(
+        let state_inits = self.state.iter().map(|f| f.init_from(&quote!(&binding)));
+        Ok(quote!(#path::SeamDomain::bound(
             #domain,
-            |binding: crate::seam::SeamBinding<'_>| {
+            |binding: #path::SeamBinding<'_>| {
                 register_from_def(
                     #software_binding
                     binding.def.name.clone(),
-                    #(#state_inits(&binding),)*
+                    #(#state_inits,)*
                     binding.invoke,
                 )
             },
@@ -220,23 +267,24 @@ impl SeamAttr {
             })
             .collect::<syn::Result<Vec<_>>>()?;
         let state_inits = self.state.iter().map(|f| {
-            let (ident, init) = (&f.ident, &f.init);
-            quote!(#ident: #init(&binding),)
+            let (ident, init) = (&f.ident, f.init_from(&quote!(&binding)));
+            quote!(#ident: #init,)
         });
         let software_binding = self.when_software(quote!(binding.software,));
         let registered_err = self.registered_err();
         let proxy = &parts.proxy;
-        Ok(quote!(crate::seam::SeamDomain::bound(
+        let path = &self.path;
+        Ok(quote!(#path::SeamDomain::bound(
             #domain,
-            |binding: crate::seam::SeamBinding<'_>| {
-                crate::seam::RegisterOutcome::into_result(#register(
+            |binding: #path::SeamBinding<'_>| {
+                #path::RegisterOutcome::into_result(#register(
                     #software_binding
-                    crate::seam::Arc::new(#proxy::<#(#bound_types),*> {
+                    #path::Arc::new(#proxy::<#(#bound_types),*> {
                         name: binding.def.name.clone(),
                         domain: #domain,
                         #(#state_inits)*
                         invoke: binding.invoke,
-                        wire: crate::seam::PhantomData,
+                        wire: #path::PhantomData,
                     }),
                 )#registered_err)
             },
@@ -258,17 +306,18 @@ impl SeamAttr {
         });
         let state_idents = self.state.iter().map(|f| &f.ident);
         let proxy = &parts.proxy;
+        let (path, gate) = (&self.path, &self.gate);
         quote! {
-            #[cfg(feature = "in-process")]
+            #gate
             pub fn register_from_def(
                 #software_param
                 name: String,
                 #(#state_params)*
-                invoke: crate::seam::InvokeThunk,
-            ) -> crate::seam::Result<()> {
-                crate::seam::RegisterOutcome::into_result(#register(
+                invoke: #path::InvokeThunk,
+            ) -> #path::Result<()> {
+                #path::RegisterOutcome::into_result(#register(
                     #software_arg
-                    crate::seam::Arc::new(#proxy { name, #(#state_idents,)* invoke }),
+                    #path::Arc::new(#proxy { name, #(#state_idents,)* invoke }),
                 )#registered_err)
             }
         }
@@ -286,7 +335,7 @@ impl SeamAttr {
             a.path()
                 .segments
                 .last()
-                .is_some_and(|s| s.ident == "async_trait")
+                .is_some_and(|s| s.ident == "async_trait" || s.ident == "orca_async")
         });
         let state_idents = self.state.iter().map(|f| &f.ident);
         let state_tys = self.state.iter().map(|f| &f.ty);
@@ -301,21 +350,31 @@ impl SeamAttr {
                 quote!(#(type #assoc_idents = #assoc_idents;)*),
             )
         };
+        let (path, gate) = (&self.path, &self.gate);
+        if let Entries::Extends(_, host) = &self.entries {
+            return quote! {
+                #gate
+                #(#async_attrs)*
+                impl #seam_ident for #host {
+                    #(#bodies)*
+                }
+            };
+        }
         let bound_fields = if self.is_bound() {
-            quote!(domain: &'static str, wire: crate::seam::PhantomData<fn() -> (#(#assoc_idents,)*)>,)
+            quote!(domain: &'static str, wire: #path::PhantomData<fn() -> (#(#assoc_idents,)*)>,)
         } else {
             quote!()
         };
         quote! {
-            #[cfg(feature = "in-process")]
+            #gate
             struct #proxy #proxy_params {
                 name: String,
                 #(#state_idents: #state_tys,)*
-                invoke: crate::seam::InvokeThunk,
+                invoke: #path::InvokeThunk,
                 #bound_fields
             }
 
-            #[cfg(feature = "in-process")]
+            #gate
             #(#async_attrs)*
             impl #impl_params #seam_ident for #proxy #proxy_params {
                 #assoc_impl
@@ -334,6 +393,8 @@ struct SeamCtx {
     domain: TokenStream2,
     ops: Ident,
     hooks: TokenStream2,
+    path: TokenStream2,
+    map_err: Option<Expr>,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -362,6 +423,7 @@ struct MethodMarks {
     after: Option<Expr>,
     map_err: Option<Expr>,
     field: Option<Ident>,
+    with: Option<Expr>,
 }
 
 impl MethodMarks {
@@ -377,8 +439,13 @@ impl MethodMarks {
 
     const fn conflict(&self) -> Option<&'static str> {
         let name = matches!(self.naming, Naming::Name);
-        if (name || self.field.is_some()) && self.proxies() {
-            Some("#[orca_seam(name)] and #[orca_seam(field)] cannot be combined with a proxy mark")
+        let local = self.field.is_some() || self.with.is_some();
+        if (name || local) && self.proxies() {
+            Some(
+                "#[orca_seam(name)], #[orca_seam(field)] and #[orca_seam(with)] cannot be combined with a proxy mark",
+            )
+        } else if self.with.is_some() && (name || self.field.is_some()) {
+            Some("a seam method takes one of name, field or with")
         } else if name && self.field.is_some() {
             Some("a seam method takes name or field, not both")
         } else if self.guard.is_some() && self.map_err.is_some() {
@@ -392,6 +459,7 @@ impl MethodMarks {
 enum MethodMode {
     Name,
     Field(Ident),
+    With(Box<Expr>),
     Proxied(Box<MethodMarks>),
     Inherited,
 }
@@ -435,11 +503,14 @@ fn expand_seam(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStrea
         domain: attr.call_domain(),
         ops: format_ident!("{}Op", seam.ident),
         hooks: attr.hooks()?,
+        path: attr.path.clone(),
+        map_err: attr.map_err.clone(),
     };
     let (bodies, op_consts) = proxy_methods(&ctx, &mut seam)?;
     let vis = &seam.vis;
     let ops = &ctx.ops;
     let link = attr.link_fn();
+    let build = attr.build_fn(&seam, &parts);
     let proxy_items = attr.proxy_items(&seam, &parts, &bodies);
     let register_fn = attr.register_fn(&parts);
     let submits = attr.submits(&parts)?;
@@ -452,7 +523,9 @@ fn expand_seam(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStrea
         impl #ops {
             #(#op_consts)*
             #link
+            #build
         }
+
 
         #proxy_items
 
@@ -507,6 +580,7 @@ fn parse_seam_attr(attr: TokenStream2) -> syn::Result<SeamAttr> {
     let metas = Punctuated::<Meta, Comma>::parse_terminated.parse2(attr)?;
     let (mut domain, mut register, mut deregister, mut scope) = (None, None, None, None);
     let (mut before, mut reply, mut register_err) = (None, None, None);
+    let (mut path, mut feature, mut host, mut map_err) = (None, None, None, None);
     let mut state = Vec::new();
     let mut binds = Vec::new();
     let mut software = false;
@@ -522,6 +596,12 @@ fn parse_seam_attr(attr: TokenStream2) -> syn::Result<SeamAttr> {
             Meta::NameValue(nv) if nv.path.is_ident("register_err") => {
                 register_err = Some(nv.value);
             }
+            Meta::NameValue(nv) if nv.path.is_ident("path") => path = Some(nv.value),
+            Meta::NameValue(nv) if nv.path.is_ident("feature") => feature = Some(nv.value),
+            Meta::NameValue(nv) if nv.path.is_ident("proxy") => {
+                host = Some(state_name(&nv.value)?);
+            }
+            Meta::NameValue(nv) if nv.path.is_ident("map_err") => map_err = Some(nv.value),
             Meta::List(list) if list.path.is_ident("bind") => binds.push(parse_binding(&list)?),
             Meta::List(list) if list.path.is_ident("state") => {
                 state.extend(
@@ -531,25 +611,25 @@ fn parse_seam_attr(attr: TokenStream2) -> syn::Result<SeamAttr> {
             other @ (Meta::Path(_) | Meta::List(_) | Meta::NameValue(_)) => {
                 return Err(syn::Error::new_spanned(
                     other,
-                    "#[orca_seam] takes domain, register, deregister, bind, scope, software, before, reply, state and register_err",
+                    "#[orca_seam] takes domain, register, deregister, bind, scope, software, before, reply, state, register_err, path, feature, proxy and map_err",
                 ));
             }
         }
     }
     let entries = if binds.is_empty() {
-        Entries::Single(Box::new(Binding {
-            domain: required(domain, "domain")?,
-            register: required(register, "register")?,
-            deregister: required(deregister, "deregister")?,
-            types: Vec::new(),
-        }))
-    } else if domain.is_some() || register.is_some() || deregister.is_some() {
+        single_entries(required(domain, "domain")?, register, deregister, host)?
+    } else if domain.is_some() || register.is_some() || deregister.is_some() || host.is_some() {
         return Err(syn::Error::new(
             Span::call_site(),
-            "#[orca_seam] takes bind(...) or domain/register/deregister, not both",
+            "#[orca_seam] takes bind(...) or domain/register/deregister/proxy, not both",
         ));
     } else {
         Entries::Bound(binds)
+    };
+    let gate = match (&path, feature) {
+        (_, Some(feature)) => quote!(#[cfg(feature = #feature)]),
+        (None, None) => quote!(#[cfg(feature = "in-process")]),
+        (Some(_), None) => quote!(),
     };
     Ok(SeamAttr {
         entries,
@@ -559,7 +639,32 @@ fn parse_seam_attr(attr: TokenStream2) -> syn::Result<SeamAttr> {
         reply,
         state,
         register_err,
+        map_err,
+        path: path.map_or_else(|| quote!(crate::seam), |path| quote!(#path)),
+        gate,
     })
+}
+
+fn single_entries(
+    domain: Expr,
+    register: Option<Expr>,
+    deregister: Option<Expr>,
+    host: Option<Ident>,
+) -> syn::Result<Entries> {
+    match (register, deregister, host) {
+        (Some(register), Some(deregister), None) => Ok(Entries::Single(Box::new(Binding {
+            domain,
+            register,
+            deregister,
+            types: Vec::new(),
+        }))),
+        (None, None, None) => Ok(Entries::Built(domain)),
+        (None, None, Some(host)) => Ok(Entries::Extends(domain, host)),
+        _ => Err(syn::Error::new(
+            Span::call_site(),
+            "#[orca_seam] takes register and deregister together, or proxy = ... without them",
+        )),
+    }
 }
 
 fn take_seam_marks(attrs: &mut Vec<Attribute>) -> syn::Result<Vec<Meta>> {
@@ -643,9 +748,12 @@ fn apply_mark(marks: &mut MethodMarks, meta: &Meta) -> syn::Result<()> {
         Meta::NameValue(nv) if nv.path.is_ident("field") => {
             set_once(&mut marks.field, state_name(&nv.value)?, meta)
         }
+        Meta::NameValue(nv) if nv.path.is_ident("with") => {
+            set_once(&mut marks.with, nv.value.clone(), meta)
+        }
         Meta::Path(_) | Meta::List(_) | Meta::NameValue(_) => Err(syn::Error::new_spanned(
             meta,
-            "a seam method takes name, field, proxy, op, named, or_default, or_else, guard, after or map_err",
+            "a seam method takes name, field, with, proxy, op, named, or_default, or_else, guard, after or map_err",
         )),
     }
 }
@@ -661,6 +769,9 @@ fn take_mode(f: &mut TraitItemFn) -> syn::Result<MethodMode> {
     if let Some(field) = marks.field.take() {
         return Ok(MethodMode::Field(field));
     }
+    if let Some(with) = marks.with.take() {
+        return Ok(MethodMode::With(Box::new(with)));
+    }
     Ok(if marks.naming == Naming::Name {
         MethodMode::Name
     } else if f.default.is_some() && !marks.proxies() {
@@ -670,15 +781,17 @@ fn take_mode(f: &mut TraitItemFn) -> syn::Result<MethodMode> {
     })
 }
 
-fn take_arg_keys(f: &mut TraitItemFn) -> syn::Result<Vec<LitStr>> {
+fn take_arg_keys(f: &mut TraitItemFn) -> syn::Result<Vec<Option<LitStr>>> {
     let mut keys = Vec::new();
     for input in &mut f.sig.inputs {
         let FnArg::Typed(typed) = input else {
             continue;
         };
         let mut rename = None;
+        let mut skip = false;
         for meta in take_seam_marks(&mut typed.attrs)? {
             match &meta {
+                Meta::Path(p) if p.is_ident("skip") => set_flag(&mut skip, &meta)?,
                 Meta::NameValue(nv) if nv.path.is_ident("rename") => {
                     let Expr::Lit(syn::ExprLit {
                         lit: syn::Lit::Str(key),
@@ -695,10 +808,20 @@ fn take_arg_keys(f: &mut TraitItemFn) -> syn::Result<Vec<LitStr>> {
                 Meta::Path(_) | Meta::List(_) | Meta::NameValue(_) => {
                     return Err(syn::Error::new_spanned(
                         &meta,
-                        "a seam argument takes #[orca_seam(rename = \"...\")]",
+                        "a seam argument takes #[orca_seam(rename = \"...\")] or #[orca_seam(skip)]",
                     ));
                 }
             }
+        }
+        if skip {
+            if let Some(key) = rename {
+                return Err(syn::Error::new_spanned(
+                    key,
+                    "a seam argument takes rename or skip, not both",
+                ));
+            }
+            keys.push(None);
+            continue;
         }
         let key = if let Some(key) = rename {
             key
@@ -711,12 +834,12 @@ fn take_arg_keys(f: &mut TraitItemFn) -> syn::Result<Vec<LitStr>> {
             };
             LitStr::new(&camel_case(&pat.ident.to_string()), Span::call_site())
         };
-        keys.push(key);
+        keys.push(Some(key));
     }
     Ok(keys)
 }
 
-fn numbered_args(sig: &mut syn::Signature) -> Vec<Ident> {
+fn numbered_args(sig: &mut syn::Signature, keys: &[Option<LitStr>]) -> (Vec<Ident>, Vec<LitStr>) {
     sig.inputs
         .iter_mut()
         .filter_map(|input| {
@@ -726,8 +849,16 @@ fn numbered_args(sig: &mut syn::Signature) -> Vec<Ident> {
                 None
             }
         })
+        .zip(keys)
         .enumerate()
-        .map(|(i, typed)| {
+        .filter_map(|(i, (typed, key))| {
+            let Some(key) = key else {
+                *typed.pat = Pat::Wild(syn::PatWild {
+                    attrs: Vec::new(),
+                    underscore_token: syn::Token![_](Span::call_site()),
+                });
+                return None;
+            };
             let ident = format_ident!("arg{i}");
             *typed.pat = Pat::Ident(PatIdent {
                 attrs: Vec::new(),
@@ -736,9 +867,9 @@ fn numbered_args(sig: &mut syn::Signature) -> Vec<Ident> {
                 ident: ident.clone(),
                 subpat: None,
             });
-            ident
+            Some((ident, key.clone()))
         })
-        .collect()
+        .unzip()
 }
 
 fn camel_case(name: &str) -> String {
@@ -835,11 +966,18 @@ fn proxy_method(
     ctx: &SeamCtx,
     f: &TraitItemFn,
     mode: MethodMode,
-    keys: &[LitStr],
+    keys: &[Option<LitStr>],
 ) -> syn::Result<Option<ProxiedMethod>> {
-    let sig = f.sig.clone();
+    let mut sig = f.sig.clone();
     match mode {
         MethodMode::Inherited => Ok(None),
+        MethodMode::With(with) => {
+            let (idents, _) = numbered_args(&mut sig, keys);
+            Ok(Some(ProxiedMethod {
+                tokens: quote!(#sig { #with(self, #(#idents),*) }),
+                op_const: quote!(),
+            }))
+        }
         MethodMode::Name => Ok(Some(ProxiedMethod {
             tokens: quote!(#sig { &self.name }),
             op_const: quote!(),
@@ -868,7 +1006,7 @@ fn proxied_method(
     ctx: &SeamCtx,
     mut sig: syn::Signature,
     marks: &MethodMarks,
-    keys: &[LitStr],
+    keys: &[Option<LitStr>],
 ) -> syn::Result<ProxiedMethod> {
     if sig
         .generics
@@ -887,24 +1025,29 @@ fn proxied_method(
         syn::parse_quote!(#lit)
     });
     let op_const = quote!(pub const #op_name: &'static str = #op_value;);
-    let idents = numbered_args(&mut sig);
+    let (idents, keys) = numbered_args(&mut sig, keys);
     let (shape, value) = reply_shape(&sig);
     let unit = unit_reply(value.as_ref());
+    let SeamCtx {
+        domain,
+        ops,
+        hooks,
+        path,
+        ..
+    } = ctx;
     let decoded = match unit {
         UnitReply::No => quote!(_),
-        UnitReply::Bare => quote!(crate::seam::IgnoredReply),
-        UnitReply::Fallible => quote!(()),
+        UnitReply::Bare | UnitReply::Fallible => quote!(#path::IgnoredReply),
     };
-    let error = error_type(marks, value.as_ref());
+    let error = error_type(ctx, marks, value.as_ref());
     let caller = match shape {
-        Shape::Blocking => quote!(crate::seam::call_backend_blocking),
-        Shape::Async | Shape::Boxed => quote!(crate::seam::call_backend),
+        Shape::Blocking => quote!(#path::call_backend_blocking),
+        Shape::Async | Shape::Boxed => quote!(#path::call_backend),
     };
-    let SeamCtx { domain, ops, hooks } = ctx;
-    let encoded = encoded_args(marks.named, &idents, keys);
+    let encoded = encoded_args(path, marks.named, &idents, &keys);
     let call = quote!(#caller::<#decoded, _, #error>(
         &self.invoke,
-        crate::seam::BackendTarget {
+        #path::BackendTarget {
             domain: #domain,
             name: self.name.clone(),
             op: #ops::#op_name,
@@ -913,7 +1056,7 @@ fn proxied_method(
         #hooks,
     ));
     let guard = marks.guard.as_ref().map(|g| quote!(#g(#(&#idents),*)));
-    let tail = reply_tail(marks, &unit, &idents);
+    let tail = reply_tail(ctx, marks, &unit, &idents);
     let body = body_for(&shape, &call, guard.as_ref(), tail.as_ref());
     Ok(ProxiedMethod {
         tokens: quote!(#sig #body),
@@ -921,18 +1064,24 @@ fn proxied_method(
     })
 }
 
-fn encoded_args(named: bool, idents: &[Ident], keys: &[LitStr]) -> TokenStream2 {
+fn encoded_args(
+    path: &TokenStream2,
+    named: bool,
+    idents: &[Ident],
+    keys: &[LitStr],
+) -> TokenStream2 {
     if let [one] = idents
         && !named
     {
-        return quote!(crate::seam::encode_arg(&#one));
+        return quote!(#path::encode_arg(&#one));
     }
-    quote!(crate::seam::named_args([#((#keys, crate::seam::encode_arg(&#idents))),*]))
+    quote!(#path::named_args([#((#keys, #path::encode_arg(&#idents))),*]))
 }
 
-fn error_type(marks: &MethodMarks, value: Option<&Type>) -> TokenStream2 {
-    if marks.map_err.is_some() {
-        return quote!(crate::seam::SeamCallError);
+fn error_type(ctx: &SeamCtx, marks: &MethodMarks, value: Option<&Type>) -> TokenStream2 {
+    let path = &ctx.path;
+    if marks.map_err.is_some() || ctx.map_err.is_some() {
+        return quote!(#path::SeamCallError);
     }
     let result = value
         .and_then(last_segment)
@@ -940,13 +1089,20 @@ fn error_type(marks: &MethodMarks, value: Option<&Type>) -> TokenStream2 {
         .map(type_args);
     match result.as_deref() {
         Some([_, error]) => quote!(#error),
-        Some(_) => quote!(crate::seam::anyhow::Error),
-        None => quote!(crate::seam::SeamCallError),
+        Some(_) => quote!(#path::anyhow::Error),
+        None => quote!(#path::SeamCallError),
     }
 }
 
-fn reply_tail(marks: &MethodMarks, unit: &UnitReply, idents: &[Ident]) -> Option<TokenStream2> {
+fn reply_tail(
+    ctx: &SeamCtx,
+    marks: &MethodMarks,
+    unit: &UnitReply,
+    idents: &[Ident],
+) -> Option<TokenStream2> {
+    let path = &ctx.path;
     let bare = matches!(unit, UnitReply::Bare);
+    let ignored = !matches!(unit, UnitReply::No);
     let mut tail = quote!(out);
     if let Some(map_err) = &marks.map_err {
         tail = if idents.is_empty() {
@@ -954,23 +1110,30 @@ fn reply_tail(marks: &MethodMarks, unit: &UnitReply, idents: &[Ident]) -> Option
         } else {
             quote!(#tail.map_err(|e| #map_err(e, #(&#idents),*)))
         };
+    } else if let Some(map_err) = &ctx.map_err {
+        tail = quote!(#tail.map_err(#map_err));
     }
-    if bare {
-        tail = quote!(#tail.map(|_: crate::seam::IgnoredReply| ()));
+    if ignored {
+        tail = quote!(#tail.map(|_: #path::IgnoredReply| ()));
     }
     if let Some(after) = &marks.after {
         tail = quote!(#after(#tail, &self.name, #(&#idents),*));
     }
     let fallback = match &marks.fallback {
         Fallback::Else(or_else) => Some(quote!(#or_else)),
-        Fallback::Default => Some(quote!(crate::seam::default_on_error)),
-        Fallback::None if bare => Some(quote!(crate::seam::default_on_error)),
+        Fallback::Default => Some(quote!(#path::default_on_error)),
+        Fallback::None if bare => Some(quote!(#path::default_on_error)),
         Fallback::None => None,
     };
     if let Some(fallback) = &fallback {
         tail = quote!(#tail.unwrap_or_else(#fallback));
     }
-    let plain = !bare && marks.after.is_none() && marks.map_err.is_none() && fallback.is_none();
+    let plain = !ignored
+        && marks.after.is_none()
+        && marks.map_err.is_none()
+        && ctx.map_err.is_none()
+        && fallback.is_none();
+
     (!plain).then_some(tail)
 }
 

@@ -9,6 +9,9 @@ license.workspace = true
 name = "container_runtime"
 path = "src/lib.rs"
 
+[features]
+in-process = ["contract/in-process"]
+
 [dependencies]
 contract = { workspace = true }
 derive = { workspace = true }
