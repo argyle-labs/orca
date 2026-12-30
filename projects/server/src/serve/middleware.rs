@@ -891,7 +891,7 @@ pub(crate) fn check_tool_role(
         can_mutate,
     } = caller;
     if let Some(&(extra_path, required)) = EXTRA_PATH_ROLES.iter().find(|(p, _)| *p == path) {
-        return role_decision(extra_path, required, caller_role, can_mutate);
+        return role_decision(extra_path, required.as_str(), caller_role, can_mutate);
     }
     let Some(raw) = tool_name_from_path(path) else {
         return ToolRoleCheck::Pass;
