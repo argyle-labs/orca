@@ -16,9 +16,9 @@ const INLINE: &str = "inline";
 #[orca(tag = "kind")]
 pub enum GrantPrincipal {
     #[orca(description = "A user, by id.")]
-    User { id: String },
-    #[orca(description = "A workload, by id; a plugin is the workload named by its plugin id.")]
-    Workload { id: String },
+    User { id: Id },
+    #[orca(description = "A workload, by name; a plugin is the workload named by its plugin id.")]
+    Workload { name: String },
     #[orca(other, description = "A kind of principal this client does not know.")]
     Unknown,
 }
@@ -443,7 +443,7 @@ fn not_found(key: &str) -> anyhow::Error {
 
 fn holder_of(grant: &SecretAccessGrant) -> anyhow::Result<&str> {
     match (&grant.principal, grant.access) {
-        (GrantPrincipal::Workload { id }, GrantAccess::Read) => Ok(id.as_str()),
+        (GrantPrincipal::Workload { name }, GrantAccess::Read) => Ok(name.as_str()),
         (GrantPrincipal::User { .. }, _) => Err(invalid_field(
             "grants",
             "a grant to a user has no backing yet; grant a workload",
@@ -467,7 +467,7 @@ fn holders(grants: &[SecretAccessGrant]) -> anyhow::Result<Vec<String>> {
 
 const fn workload_read(holder: String) -> SecretAccessGrant {
     SecretAccessGrant {
-        principal: GrantPrincipal::Workload { id: holder },
+        principal: GrantPrincipal::Workload { name: holder },
         access: GrantAccess::Read,
     }
 }
@@ -1425,9 +1425,7 @@ mod tests {
                 applied(OrcaSecret::patch(shared(), set(vec![grant("sonarr")]), &ctx).await);
             assert_eq!(narrowed.grants, vec![grant("sonarr")]);
             let to_user = SecretAccessGrant {
-                principal: GrantPrincipal::User {
-                    id: "u1".to_owned(),
-                },
+                principal: GrantPrincipal::User { id: Id::mint() },
                 access: GrantAccess::Read,
             };
             let err = OrcaSecret::patch(shared(), set(vec![to_user]), &ctx)

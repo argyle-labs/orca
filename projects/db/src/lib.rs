@@ -2635,6 +2635,15 @@ mod api_tokens_super_admin_tests {
     use rusqlite::Connection;
 
     const VERSION: i64 = 20_261_230_000_000;
+
+    fn revert_later_migrations(conn: &Connection) -> anyhow::Result<()> {
+        let later = crate::discover_migrations()
+            .iter()
+            .filter(|m| m.version > VERSION)
+            .count();
+        migrate(conn, MigrateDirection::Down, later)?;
+        Ok(())
+    }
     const TRIGGERS: [&str; 4] = [
         "credential_generation_token_update",
         "credential_generation_token_delete",
@@ -2704,6 +2713,7 @@ mod api_tokens_super_admin_tests {
 
     fn seeded_before_migration() -> anyhow::Result<Connection> {
         let conn = test_conn()?;
+        revert_later_migrations(&conn)?;
         migrate(&conn, MigrateDirection::Down, 1)?;
         assert!(schema_version(&conn)? < VERSION);
         insert_user(&conn, "owner", "owner", "admin", "2026-01-01T00:00:00Z");
@@ -2779,6 +2789,7 @@ mod api_tokens_super_admin_tests {
     #[test]
     fn down_refuses_while_a_super_admin_token_exists() -> anyhow::Result<()> {
         let conn = test_conn()?;
+        revert_later_migrations(&conn)?;
         insert_user(
             &conn,
             "owner",
@@ -2800,6 +2811,7 @@ mod api_tokens_super_admin_tests {
     #[test]
     fn down_without_super_admin_tokens_restores_the_old_check() -> anyhow::Result<()> {
         let conn = test_conn()?;
+        revert_later_migrations(&conn)?;
         insert_user(&conn, "owner", "owner", "admin", "2026-01-01T00:00:00Z");
         conn.execute(
             "INSERT INTO api_tokens (id, name, token_hash, role, created_at, user_id)
@@ -2831,6 +2843,7 @@ mod api_tokens_super_admin_tests {
     #[test]
     fn the_owner_admin_becomes_super_admin_and_others_are_unchanged() -> anyhow::Result<()> {
         let conn = test_conn()?;
+        revert_later_migrations(&conn)?;
         insert_user(&conn, "owner", "owner", "admin", "2026-01-01T00:00:00Z");
         insert_user(&conn, "second", "second", "admin", "2026-02-01T00:00:00Z");
         insert_user(&conn, "reader", "reader", "read", "2026-03-01T00:00:00Z");
@@ -2844,6 +2857,7 @@ mod api_tokens_super_admin_tests {
     #[test]
     fn an_existing_super_admin_keeps_the_owner_as_is() -> anyhow::Result<()> {
         let conn = test_conn()?;
+        revert_later_migrations(&conn)?;
         insert_user(&conn, "owner", "owner", "admin", "2026-01-01T00:00:00Z");
         insert_user(&conn, "boss", "boss", "super-admin", "2026-02-01T00:00:00Z");
         conn.execute_batch(MIGRATION)?;
@@ -2854,6 +2868,7 @@ mod api_tokens_super_admin_tests {
     #[test]
     fn a_token_can_carry_the_super_admin_tier() -> anyhow::Result<()> {
         let conn = test_conn()?;
+        revert_later_migrations(&conn)?;
         conn.execute(
             "INSERT INTO api_tokens (id, name, token_hash, role, created_at)
              VALUES ('t', 't', 'h', 'super-admin', '2026-01-01T00:00:00Z')",

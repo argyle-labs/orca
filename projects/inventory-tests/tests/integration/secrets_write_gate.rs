@@ -1,6 +1,7 @@
 use crate::support::caller_ctx as ctx;
 
 const PROBE: &str = "orca-gate-probe";
+const UNKNOWN_ID: &str = "0190c5a8-0000-7000-8000-000000000001";
 
 #[derive::orca_struct(deserialize_only, no_schema)]
 struct Outcome {
@@ -23,25 +24,26 @@ async fn super_admin_without_a_second_factor_passes_the_gate() -> anyhow::Result
     let owner = ctx("super-admin", false);
     planned(
         "secrets.create",
-        serde_json::json!({ "id": PROBE, "value": "v", "dryRun": true }),
+        serde_json::json!({ "name": PROBE, "value": "v", "dryRun": true }),
         &owner,
     )
     .await?;
     dispatch::dispatch(
         "secrets.create",
-        serde_json::json!({ "id": PROBE, "value": "v" }),
+        serde_json::json!({ "name": PROBE, "value": "v" }),
         &owner,
     )
     .await?;
+    let id = auth::secrets::id_named(PROBE)?.into_string();
     planned(
         "secrets.patch",
-        serde_json::json!({ "id": PROBE, "value": "w", "dryRun": true }),
+        serde_json::json!({ "id": id, "value": "w", "dryRun": true }),
         &owner,
     )
     .await?;
     planned(
         "secrets.delete",
-        serde_json::json!({ "id": PROBE, "dryRun": true }),
+        serde_json::json!({ "id": id, "dryRun": true }),
         &owner,
     )
     .await?;
@@ -53,7 +55,7 @@ async fn admin_is_forbidden_on_secret_writes() {
     for tool in ["secrets.create", "secrets.patch", "secrets.delete"] {
         let err = dispatch::dispatch(
             tool,
-            serde_json::json!({ "id": PROBE, "value": "v", "dryRun": true }),
+            serde_json::json!({ "id": UNKNOWN_ID, "value": "v", "dryRun": true }),
             &ctx("admin", true),
         )
         .await
@@ -69,7 +71,7 @@ async fn admin_is_forbidden_on_secret_writes() {
 async fn super_admin_with_a_second_factor_passes_the_gate() -> anyhow::Result<()> {
     planned(
         "secrets.create",
-        serde_json::json!({ "id": PROBE, "value": "v", "dryRun": true }),
+        serde_json::json!({ "name": PROBE, "value": "v", "dryRun": true }),
         &ctx("super-admin", true),
     )
     .await

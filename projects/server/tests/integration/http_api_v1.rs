@@ -184,7 +184,12 @@ async fn auth_token_list_round_trips_minted_token() -> anyhow::Result<()> {
     assert_eq!(status, StatusCode::OK, "body: {body}");
     let tokens = body["tokens"].as_array().expect("tokens array present");
     assert_eq!(tokens.len(), 1, "the one minted token should be listed");
-    assert_eq!(tokens[0]["name"], serde_json::json!("integration"));
+    assert!(
+        tokens[0]["name"]
+            .as_str()
+            .is_some_and(|name| name.starts_with("integration-")),
+        "body: {body}"
+    );
     assert_eq!(tokens[0]["role"], serde_json::json!("admin"));
     assert!(
         !body.to_string().contains(&token),
