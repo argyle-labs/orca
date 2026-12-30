@@ -3,7 +3,7 @@ use derive_tool::orca_tool;
 use system::system_id::SystemId;
 
 const PIN_NOUN: &str = "update_pin";
-const FLEET_SCOPE: &str = "fleet";
+pub(crate) const FLEET_SCOPE: &str = "fleet";
 
 #[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
 struct PinValue {
@@ -67,23 +67,27 @@ pub struct UpdatePinListArgs {
     pub cursor: Option<String>,
 }
 
-fn scope_of(id: Option<SystemId>) -> String {
+pub(crate) fn scope_of(id: Option<SystemId>) -> String {
     id.map_or_else(|| FLEET_SCOPE.to_owned(), |id| id.to_string())
 }
 
 #[derive(Debug)]
 pub struct Pins(Vec<UpdatePin>);
 
+pub(crate) fn held_pins(noun: &str) -> Result<Vec<UpdatePin>> {
+    let newest =
+        db::pool::Db::process().read(|c| db::config_store::newest_per_name::<PinValue>(c, noun))?;
+    let mut pins: Vec<UpdatePin> = newest
+        .into_iter()
+        .filter_map(|(scope, pin)| pin.version.map(|version| UpdatePin { scope, version }))
+        .collect();
+    pins.sort_by(|a, b| a.scope.cmp(&b.scope));
+    Ok(pins)
+}
+
 impl Pins {
     pub fn load() -> Result<Self> {
-        let newest = db::pool::Db::process()
-            .read(|c| db::config_store::newest_per_name::<PinValue>(c, PIN_NOUN))?;
-        let mut pins: Vec<UpdatePin> = newest
-            .into_iter()
-            .filter_map(|(scope, pin)| pin.version.map(|version| UpdatePin { scope, version }))
-            .collect();
-        pins.sort_by(|a, b| a.scope.cmp(&b.scope));
-        Ok(Self(pins))
+        held_pins(PIN_NOUN).map(Self)
     }
 
     #[must_use]
@@ -99,12 +103,12 @@ pub fn pin_for(system_id: &str) -> Result<Option<String>> {
     Ok(Pins::load()?.of(system_id).map(str::to_owned))
 }
 
-fn record_pin(scope: &str, version: Option<String>) -> Result<()> {
+pub(crate) fn record_pin(noun: &str, scope: &str, version: Option<String>) -> Result<()> {
     db::pool::Db::process()
-        .write(|c| db::config_store::set_stamped(c, PIN_NOUN, scope, PinValue { version }))
+        .write(|c| db::config_store::set_stamped(c, noun, scope, PinValue { version }))
 }
 
-fn require_known_system(id: Option<&SystemId>) -> Result<()> {
+pub(crate) fn require_known_system(id: Option<&SystemId>) -> Result<()> {
     let Some(id) = id else {
         return Ok(());
     };
@@ -127,7 +131,7 @@ fn require_known_system(id: Option<&SystemId>) -> Result<()> {
     }
 }
 
-fn parse_version(raw: &str) -> Result<String> {
+pub(crate) fn parse_version(raw: &str) -> Result<String> {
     let trimmed = raw.trim();
     semver::Version::parse(trimmed.strip_prefix('v').unwrap_or(trimmed))
         .map(|v| format!("v{v}"))
@@ -136,14 +140,19 @@ fn parse_version(raw: &str) -> Result<String> {
         })
 }
 
+pub(crate) const fn list_query(
+    search: Option<String>,
+    limit: Option<u32>,
+    cursor: Option<String>,
+) -> contract::paging::ListQuery {
+    contract::paging::ListQuery {
+        search,
+        page: contract::paging::PageParams { limit, cursor },
+    }
+}
+
 fn listed(pins: Pins, args: UpdatePinListArgs) -> UpdatePins {
-    let query = contract::paging::ListQuery {
-        search: args.search,
-        page: contract::paging::PageParams {
-            limit: args.limit,
-            cursor: args.cursor,
-        },
-    };
+    let query = list_query(args.search, args.limit, args.cursor);
     let page = query.apply(pins.0, |p| [p.scope.as_str(), p.version.as_str()]);
     UpdatePins {
         pins: page.items,
@@ -164,7 +173,7 @@ pub(crate) fn update_pin_set(
 ) -> Result<UpdatePins> {
     let version = parse_version(&args.version)?;
     require_known_system(args.id.as_ref())?;
-    record_pin(&scope_of(args.id), Some(version))?;
+    record_pin(PIN_NOUN, &scope_of(args.id), Some(version))?;
     Ok(listed(Pins::load()?, UpdatePinListArgs::default()))
 }
 
@@ -179,7 +188,7 @@ pub(crate) fn update_pin_clear(
     _ctx: &contract::ToolCtx,
 ) -> Result<UpdatePins> {
     require_known_system(args.id.as_ref())?;
-    record_pin(&scope_of(args.id), None)?;
+    record_pin(PIN_NOUN, &scope_of(args.id), None)?;
     Ok(listed(Pins::load()?, UpdatePinListArgs::default()))
 }
 

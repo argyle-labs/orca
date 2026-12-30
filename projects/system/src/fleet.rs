@@ -49,6 +49,8 @@ pub struct FleetSystemResult {
 pub struct FleetPluginResult {
     #[orca(description = "Display hostname of the host.")]
     pub host: String,
+    #[orca(default, description = "The system's id.")]
+    pub id: String,
     #[orca(description = "Plugin / target-software name.")]
     pub name: String,
     #[orca(description = "Installed version on the host, or `None` when not installed.")]
@@ -116,6 +118,40 @@ pub trait FleetUpdateHook: Send + Sync {
         req: FleetUpdateRequest,
         ctx: &contract::ToolCtx,
     ) -> anyhow::Result<FleetUpdateOutput>;
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum PluginFleetScope {
+    #[default]
+    Local,
+    System(String),
+    AllSystems,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PluginFleetRequest {
+    pub name: Option<String>,
+    pub version: Option<String>,
+    pub scope: PluginFleetScope,
+    pub execute: bool,
+    pub prerelease: bool,
+}
+
+#[derive::orca_struct(default, no_clone)]
+pub struct PluginFleetOutput {
+    #[orca(description = "One row per (system, plugin), in the order the systems were visited.")]
+    pub rows: Vec<FleetPluginResult>,
+    #[orca(description = "Systems whose plugins could not be listed, with the reason.")]
+    pub errors: Vec<String>,
+}
+
+#[async_trait::async_trait]
+pub trait PluginFleetUpdateHook: Send + Sync {
+    async fn plugin_update(
+        &self,
+        req: PluginFleetRequest,
+        ctx: &contract::ToolCtx,
+    ) -> anyhow::Result<PluginFleetOutput>;
 }
 
 pub trait ProvideFleetUpdate {

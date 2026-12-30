@@ -38,21 +38,25 @@ fn count_plugin_list_io() {
 
 #[derive(Debug, Clone)]
 struct DiscoverySource {
-    api_base: Arc<str>,
-    token: utils::secret::Secret<String>,
+    fixed: Option<Vec<system::release_source::ReleaseSource>>,
+    github_token: utils::secret::Secret<String>,
 }
 
 impl DiscoverySource {
     fn resolve(env: &OrcaEnv) -> Self {
-        let token = if system::update::source_is_github() {
-            system::update::resolve_github_token(env)
-        } else {
-            String::new()
-        };
         Self {
-            api_base: system::update::release_host_api_base().into(),
-            token: utils::secret::Secret::new(token),
+            fixed: None,
+            github_token: utils::secret::Secret::new(system::update::resolve_github_token(env)),
         }
+    }
+
+    fn hosts(&self) -> Vec<system::release_source::ReleaseSource> {
+        self.fixed
+            .clone()
+            .unwrap_or_else(system::release_source::configured_or_defaults)
+            .iter()
+            .map(system::release_source::ReleaseSource::host)
+            .collect()
     }
 }
 
@@ -187,21 +191,31 @@ async fn discover_into(
     config: &Config,
 ) -> Vec<CatalogEntry> {
     count_plugin_list_io();
-    let discovered = crate::plugin_discovery::discover_from(
-        &catalog.source.api_base,
-        catalog.source.token.expose_secret(),
-        system::update::build_target(),
-        &previous,
-    )
-    .await;
+    let hosts = catalog.source.hosts();
+    let github_token = catalog.source.github_token.expose_secret();
+    let previous_ref = &previous;
+    let discovered = system::release_source::Attempt::live(&hosts)
+        .first_success(|host| async move {
+            let found = crate::plugin_discovery::discover_from(
+                host.api(),
+                host.token(github_token),
+                system::update::build_target(),
+                previous_ref,
+            )
+            .await?;
+            if found.entries.is_empty() {
+                bail!("{} lists no plugins", host.api());
+            }
+            Ok(found)
+        })
+        .await;
     let (resolved, ttl) = match discovered {
-        Ok(d) if !d.entries.is_empty() => {
+        Ok(d) => {
             if d.complete {
                 save_disk_catalog(&config.app_dir, &d.entries);
             }
             (d.entries, CATALOG_TTL)
         }
-        Ok(_) => (previous, CATALOG_NEGATIVE_TTL),
         Err(e) => {
             tracing::debug!(
                 error = %format!("{e:#}"),
@@ -1088,12 +1102,24 @@ async fn current_plugin_rows(ctx: &ToolCtx) -> Vec<PluginDetailOutput> {
     let catalog = catalog_current(ctx).await;
     let loaded = plugin_loader::loaded_plugins();
     let installed_on_disk = installed_software_cached(&install_dir_in(&ctx.config.app_dir));
-    build_plugin_list_rows(
+    let mut rows = build_plugin_list_rows(
         &catalog,
         &loaded,
         &installed_on_disk,
         &load_failures_snapshot(),
-    )
+    );
+    let versions = crate::install_record::InstalledVersions::load();
+    for row in &mut rows {
+        let software = row
+            .catalog
+            .as_ref()
+            .map_or(row.name.as_str(), |c| c.target_software.as_str());
+        row.installed_version = row
+            .installed_version
+            .take()
+            .and_then(|reported| versions.of(software, &reported));
+    }
+    rows
 }
 
 fn not_loaded_detail(
@@ -1715,9 +1741,10 @@ fn unchanged_install_output(
     let live = plugin_loader::loaded_plugins()
         .into_iter()
         .find(|p| p.software == software)?;
+    record_installed_version(software, &fetched.version);
     Some(PluginInstallOutput {
         software: software.to_owned(),
-        version: live.semver,
+        version: fetched.version.clone(),
         loaded_live: true,
         tools: live.tools,
         installed_path: dest.display().to_string(),
@@ -1804,6 +1831,12 @@ async fn swap_and_activate(
 struct SwappedArtifact<'a> {
     dest: &'a Path,
     incumbent: Option<&'a Path>,
+}
+
+fn record_installed_version(software: &str, version: &str) {
+    if let Err(e) = crate::install_record::record(software, version) {
+        tracing::warn!(plugin = %software, %version, "could not record the installed plugin version: {e:#}");
+    }
 }
 
 async fn fetch_catalog_plugin(
@@ -1919,9 +1952,10 @@ async fn activate_candidate(
         tracing::warn!(path = %prev.display(), error = %rm, "could not remove superseded plugin artifact");
     }
     apply_plugin_schema(&report);
+    record_installed_version(software, &fetched.version);
     tracing::info!(
         plugin = %report.software,
-        version = %report.semver,
+        version = %fetched.version,
         asset = %fetched.asset,
         path = %dest.display(),
         %origin,
@@ -1929,7 +1963,7 @@ async fn activate_candidate(
     );
     Ok(PluginInstallOutput {
         software: report.software,
-        version: report.semver,
+        version: fetched.version.clone(),
         tools: report.tools,
         installed_path: dest.display().to_string(),
         loaded_live: true,
@@ -1940,8 +1974,19 @@ async fn activate_candidate(
 #[derive::orca_struct(args, no_clone)]
 #[orca(default)]
 pub struct PluginUpdateArgs {
-    #[orca(description = "Catalog / target-software name of the plugin to update.")]
-    pub name: String,
+    #[orca(
+        optional,
+        description = "Catalog / target-software name of the plugin to update. Omit to update every installed plugin."
+    )]
+    pub name: Option<String>,
+    #[orca(optional)]
+    #[arg(long)]
+    #[orca(description = "System to update plugins on. Omit for this system.")]
+    pub id: Option<system::system_id::SystemId>,
+    #[orca(optional)]
+    #[arg(long)]
+    #[orca(description = "Update plugins on every system; each resolves its own versions.")]
+    pub all_systems: Option<bool>,
     #[arg(long)]
     #[orca(
         description = "Explicit version/tag to move to (e.g. `0.1.1-rc.2`). Omit for the newest release on the resolved channel (same semantics as `plugin.install`)."
@@ -1987,6 +2032,18 @@ pub struct PluginUpdateOutput {
         description = "Set when the plugin is installed on this host but failed to load: `installedVersion` is then absent because nothing is running, not because nothing is installed."
     )]
     pub load_error: Option<PluginLoadError>,
+    #[orca(
+        default,
+        skip_if = "Vec::is_empty",
+        description = "One row per (system, plugin) when no `name` was given, or `id` / `allSystems` was."
+    )]
+    pub rows: Vec<system::fleet::FleetPluginResult>,
+    #[orca(
+        default,
+        skip_if = "Vec::is_empty",
+        description = "Systems whose plugins could not be listed, with the reason."
+    )]
+    pub errors: Vec<String>,
 }
 
 #[must_use]
@@ -2090,7 +2147,78 @@ fn sideloaded_update_output(
         update_available: false,
         executed: false,
         load_error: None,
+        rows: Vec::new(),
+        errors: Vec::new(),
     }
+}
+
+fn fleet_scope(args: &PluginUpdateArgs) -> Option<system::fleet::PluginFleetScope> {
+    if args.all_systems == Some(true) {
+        return Some(system::fleet::PluginFleetScope::AllSystems);
+    }
+    args.id
+        .as_ref()
+        .map(|id| system::fleet::PluginFleetScope::System(id.to_string()))
+}
+
+async fn update_many(
+    args: PluginUpdateArgs,
+    scope: system::fleet::PluginFleetScope,
+    ctx: &ToolCtx,
+) -> Result<PluginUpdateOutput> {
+    if args.all_systems == Some(true) && args.id.is_some() {
+        return Err(
+            contract::OrcaError::invalid("pass `--id` or `--all-systems`, not both")
+                .with_code("args.invalid")
+                .into(),
+        );
+    }
+    let hook = ctx
+        .service::<Arc<dyn system::fleet::PluginFleetUpdateHook + Send + Sync>>()
+        .map_err(|_| {
+            contract::OrcaError::unavailable(
+                "updating several plugins needs the daemon's mesh wiring; run it against a running orca daemon",
+            )
+            .with_code(PLUGIN_FLEET_UNWIRED_CODE)
+        })?;
+    let request = system::fleet::PluginFleetRequest {
+        name: args.name.clone(),
+        version: args.version.clone(),
+        scope,
+        execute: !ctx.dry_run(),
+        prerelease: system::update_state::prerelease_for_this_host(
+            args.prereleases == crate::plugin_fetch::Prereleases::Include,
+        ),
+    };
+    let out = hook.plugin_update(request, ctx).await?;
+    Ok(PluginUpdateOutput {
+        name: args.name.unwrap_or_default(),
+        installed_version: None,
+        target_version: String::new(),
+        update_available: out
+            .rows
+            .iter()
+            .any(|r| r.status == system::fleet::UpdateRowStatus::UpdateAvailable),
+        executed: !ctx.dry_run(),
+        note: fleet_note(&out.rows),
+        load_error: None,
+        rows: out.rows,
+        errors: out.errors,
+    })
+}
+
+const PLUGIN_FLEET_UNWIRED_CODE: &str = "plugin.update.unwired";
+
+fn fleet_note(rows: &[system::fleet::FleetPluginResult]) -> String {
+    let count = |status| rows.iter().filter(|r| r.status == status).count();
+    format!(
+        "{} plugin row(s): {} updated, {} update available, {} pinned, {} failed",
+        rows.len(),
+        count(system::fleet::UpdateRowStatus::Updated),
+        count(system::fleet::UpdateRowStatus::UpdateAvailable),
+        count(system::fleet::UpdateRowStatus::Pinned),
+        count(system::fleet::UpdateRowStatus::Failed),
+    )
 }
 
 const fn neutralize_plugin_update(_args: &mut PluginUpdateArgs) {}
@@ -2105,21 +2233,19 @@ const fn neutralize_plugin_update(_args: &mut PluginUpdateArgs) {}
     description = "Update ONE installed plugin to the newest release (or a pinned `--version`). Installs by default; `dryRun` resolves installed→target and reports whether an update is available without touching disk. Peer-dispatchable: call with `peer: <host>` to update the plugin on that host. The install path is the same catalog-fetch `plugin.install` uses."
 )]
 async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUpdateOutput> {
-    let entry = find_catalog_entry(catalog_resolved(ctx).await, &args.name, false);
+    let scope = fleet_scope(&args);
+    match args.name.clone().filter(|_| scope.is_none()) {
+        Some(name) => update_one(&name, args, ctx).await,
+        None => update_many(args, scope.unwrap_or_default(), ctx).await,
+    }
+}
 
-    let loaded = plugin_loader::loaded_plugins();
-
-    let Some(entry) = entry else {
-        return Ok(sideloaded_update_output(&args.name, &loaded));
-    };
-
-    let installed_version = loaded
-        .iter()
-        .find(|l| l.software == entry.target_software)
-        .map(|l| l.semver.clone());
-    let load_error = load_error_here(ctx, &entry.target_software, installed_version.is_some());
-
-    let target_version = crate::plugin_fetch::resolve_version(crate::plugin_fetch::PluginSource {
+async fn resolve_update_target(
+    entry: &CatalogEntry,
+    args: &PluginUpdateArgs,
+    ctx: &ToolCtx,
+) -> Result<String> {
+    crate::plugin_fetch::resolve_version(crate::plugin_fetch::PluginSource {
         name: &entry.target_software,
         repo_url: &entry.repo_url,
         version: args.version.as_deref(),
@@ -2130,7 +2256,29 @@ async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUp
         ),
         env: &ctx.config.env,
     })
-    .await?;
+    .await
+}
+
+async fn update_one(
+    name: &str,
+    args: PluginUpdateArgs,
+    ctx: &ToolCtx,
+) -> Result<PluginUpdateOutput> {
+    let entry = find_catalog_entry(catalog_resolved(ctx).await, name, false);
+
+    let loaded = plugin_loader::loaded_plugins();
+
+    let Some(entry) = entry else {
+        return Ok(sideloaded_update_output(name, &loaded));
+    };
+
+    let live = loaded.iter().find(|l| l.software == entry.target_software);
+    let installed_version = live.and_then(|l| {
+        crate::install_record::InstalledVersions::load().of(&entry.target_software, &l.semver)
+    });
+    let load_error = load_error_here(ctx, &entry.target_software, live.is_some());
+
+    let target_version = resolve_update_target(&entry, &args, ctx).await?;
 
     let update_available = plugin_update_available(installed_version.as_deref(), &target_version);
 
@@ -2163,6 +2311,8 @@ async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUp
             executed: false,
             note,
             load_error,
+            rows: Vec::new(),
+            errors: Vec::new(),
         });
     }
 
@@ -2190,6 +2340,8 @@ async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUp
         executed: true,
         note,
         load_error,
+        rows: Vec::new(),
+        errors: Vec::new(),
     })
 }
 
@@ -3223,16 +3375,18 @@ mod tests {
 
     fn test_source(base: &str) -> DiscoverySource {
         DiscoverySource {
-            api_base: base.into(),
-            token: utils::secret::Secret::new(String::new()),
+            fixed: Some(vec![system::release_source::ReleaseSource::Gitea(
+                base.to_owned(),
+            )]),
+            github_token: utils::secret::Secret::new(String::new()),
         }
     }
 
     #[test]
     fn discovery_source_debug_redacts_token() {
         let source = DiscoverySource {
-            api_base: "http://127.0.0.1:9".into(),
-            token: utils::secret::Secret::new("ghp_supersecret".to_owned()),
+            fixed: None,
+            github_token: utils::secret::Secret::new("ghp_supersecret".to_owned()),
         };
         assert!(!format!("{source:?}").contains("ghp_supersecret"));
     }
@@ -4208,7 +4362,9 @@ mod tests {
             PluginUpdateArgs {
                 unsigned: crate::plugin_fetch::Unsigned::Refuse,
                 expected_digests: Vec::new(),
-                name: "wip".to_owned(),
+                name: Some("wip".to_owned()),
+                id: None,
+                all_systems: None,
                 version: None,
                 prereleases: crate::plugin_fetch::Prereleases::Exclude,
             },
@@ -4237,7 +4393,9 @@ mod tests {
             PluginUpdateArgs {
                 unsigned: crate::plugin_fetch::Unsigned::Refuse,
                 expected_digests: Vec::new(),
-                name: "sideloaded-xyz".to_owned(),
+                name: Some("sideloaded-xyz".to_owned()),
+                id: None,
+                all_systems: None,
                 version: None,
                 prereleases: crate::plugin_fetch::Prereleases::Exclude,
             },
@@ -4265,7 +4423,9 @@ mod tests {
             PluginUpdateArgs {
                 unsigned: crate::plugin_fetch::Unsigned::Refuse,
                 expected_digests: Vec::new(),
-                name: "released-xyz".to_owned(),
+                name: Some("released-xyz".to_owned()),
+                id: None,
+                all_systems: None,
                 version: None,
                 prereleases: crate::plugin_fetch::Prereleases::Exclude,
             },

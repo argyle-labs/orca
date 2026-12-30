@@ -30,6 +30,42 @@ impl ReleaseSource {
     }
 
     #[must_use]
+    pub const fn is_github(&self) -> bool {
+        matches!(self, Self::Github(_))
+    }
+
+    #[must_use]
+    pub fn host_api(&self) -> &str {
+        let api = self.api();
+        api.split_once("/repos/")
+            .map_or(api, |(host, _)| host)
+            .trim_end_matches('/')
+    }
+
+    #[must_use]
+    pub const fn at(&self, api: String) -> Self {
+        match self {
+            Self::Gitea(_) => Self::Gitea(api),
+            Self::Github(_) => Self::Github(api),
+        }
+    }
+
+    #[must_use]
+    pub fn host(&self) -> Self {
+        self.at(self.host_api().to_owned())
+    }
+
+    #[must_use]
+    pub fn for_repo(&self, owner_repo: &str) -> Self {
+        self.at(format!("{}/repos/{owner_repo}", self.host_api()))
+    }
+
+    #[must_use]
+    pub const fn token<'a>(&self, github_token: &'a str) -> &'a str {
+        if self.is_github() { github_token } else { "" }
+    }
+
+    #[must_use]
     pub fn defaults() -> Vec<Self> {
         vec![
             Self::Gitea(APP_REPO_GITEA_API_URL.to_owned()),
@@ -91,6 +127,14 @@ pub fn configured() -> Result<Vec<ReleaseSource>> {
         .unwrap_or_else(ReleaseSource::defaults))
 }
 
+#[must_use]
+pub fn configured_or_defaults() -> Vec<ReleaseSource> {
+    configured().unwrap_or_else(|e| {
+        tracing::warn!("release sources unreadable, using the defaults: {e:#}");
+        ReleaseSource::defaults()
+    })
+}
+
 pub fn set(sources: Vec<ReleaseSource>) -> Result<()> {
     if sources.is_empty() {
         bail!("at least one release source is required");
@@ -145,10 +189,7 @@ pub fn failures() -> &'static FailureCache {
 
 #[must_use]
 pub fn preferred() -> ReleaseSource {
-    let sources = configured().unwrap_or_else(|e| {
-        tracing::warn!("release sources unreadable, using the defaults: {e:#}");
-        ReleaseSource::defaults()
-    });
+    let sources = configured_or_defaults();
     let now = Instant::now();
     sources
         .iter()
@@ -165,7 +206,16 @@ pub struct Attempt<'a> {
     pub now: Instant,
 }
 
-impl Attempt<'_> {
+impl<'a> Attempt<'a> {
+    #[must_use]
+    pub fn live(sources: &'a [ReleaseSource]) -> Self {
+        Self {
+            sources,
+            failures: failures(),
+            now: Instant::now(),
+        }
+    }
+
     pub async fn first_success<T, F, Fut>(self, mut attempt: F) -> Result<T>
     where
         F: FnMut(ReleaseSource) -> Fut,
@@ -210,6 +260,24 @@ mod tests {
         );
         assert!("gitlab".parse::<ReleaseSource>().is_err());
         assert!("gitea=ftp://x".parse::<ReleaseSource>().is_err());
+    }
+
+    #[test]
+    fn a_source_maps_to_its_host_and_to_any_repo_on_that_host() {
+        let gitea = ReleaseSource::Gitea("http://g.test/api/v1/repos/o/orca".to_owned());
+        assert_eq!(gitea.host_api(), "http://g.test/api/v1");
+        assert_eq!(
+            gitea.for_repo("o/unraid"),
+            ReleaseSource::Gitea("http://g.test/api/v1/repos/o/unraid".to_owned())
+        );
+        assert_eq!(
+            gitea.host(),
+            ReleaseSource::Gitea("http://g.test/api/v1".to_owned())
+        );
+        assert_eq!(gitea.token("ghp"), "");
+        let github = ReleaseSource::Github(APP_REPO_API_URL.to_owned());
+        assert_eq!(github.host_api(), "https://api.github.com");
+        assert_eq!(github.token("ghp"), "ghp");
     }
 
     #[tokio::test]

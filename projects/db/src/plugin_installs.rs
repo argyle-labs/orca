@@ -68,6 +68,25 @@ pub fn set_versions(
     Ok(n > 0)
 }
 
+pub fn record_installed(
+    conn: &Connection,
+    system_id: &str,
+    plugin_id: &str,
+    installed_version: &str,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO plugin_installs
+            (system_id, plugin_id, installed_version, installed_at, updated_at)
+         VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+         ON CONFLICT(system_id, plugin_id) DO UPDATE SET
+            installed_version = excluded.installed_version,
+            installed_at      = excluded.installed_at,
+            updated_at        = excluded.updated_at",
+        rusqlite::params![system_id, plugin_id, installed_version],
+    )?;
+    Ok(())
+}
+
 pub fn delete(conn: &Connection, system_id: &str, plugin_id: &str) -> Result<bool> {
     let n = conn.execute(
         "DELETE FROM plugin_installs WHERE system_id = ?1 AND plugin_id = ?2",
@@ -175,6 +194,22 @@ mod tests {
 
         assert!(delete(&conn, LOCAL_SYSTEM, "dockge").unwrap());
         assert!(!delete(&conn, LOCAL_SYSTEM, "dockge").unwrap());
+    }
+
+    #[test]
+    fn record_installed_creates_then_replaces_the_installed_version() {
+        let conn = test_conn().unwrap();
+        record_installed(&conn, LOCAL_SYSTEM, "bazarr", "0.1.8").unwrap();
+        let row = get(&conn, LOCAL_SYSTEM, "bazarr").unwrap().unwrap();
+        assert_eq!(row.channel, "latest");
+        assert_eq!(row.installed_version.as_deref(), Some("0.1.8"));
+        assert!(row.installed_at.is_some());
+
+        upsert(&conn, LOCAL_SYSTEM, "bazarr", "locked", Some("0.1.8")).unwrap();
+        record_installed(&conn, LOCAL_SYSTEM, "bazarr", "0.1.9").unwrap();
+        let row = get(&conn, LOCAL_SYSTEM, "bazarr").unwrap().unwrap();
+        assert_eq!(row.installed_version.as_deref(), Some("0.1.9"));
+        assert_eq!(row.locked_version.as_deref(), Some("0.1.8"));
     }
 
     #[test]

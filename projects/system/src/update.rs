@@ -82,7 +82,8 @@ pub fn localize_asset_url(browser: &str) -> String {
     localize_for(&release_api_base(), browser)
 }
 
-fn localize_for(api: &str, browser: &str) -> String {
+#[must_use]
+pub fn localize_for(api: &str, browser: &str) -> String {
     localize_against(browser, is_github_api(api), &host_root_of(api))
 }
 
@@ -203,7 +204,7 @@ async fn fetch_releases<T: for<'de> serde::Deserialize<'de>>(
 
 pub async fn check_for_update(channel: Channel, token: &str) -> Result<Option<UpdateInfo>> {
     let sources = crate::release_source::configured()?;
-    live_attempt(&sources)
+    crate::release_source::Attempt::live(&sources)
         .first_success(
             |source| async move { check_for_update_from(source.api(), channel, token).await },
         )
@@ -356,17 +357,13 @@ pub async fn list_versions(
     token: &str,
 ) -> Result<Vec<VersionEntry>> {
     let sources = crate::release_source::configured()?;
-    list_versions_across(live_attempt(&sources), home, channel, token).await
-}
-
-fn live_attempt(
-    sources: &[crate::release_source::ReleaseSource],
-) -> crate::release_source::Attempt<'_> {
-    crate::release_source::Attempt {
-        sources,
-        failures: crate::release_source::failures(),
-        now: std::time::Instant::now(),
-    }
+    list_versions_across(
+        crate::release_source::Attempt::live(&sources),
+        home,
+        channel,
+        token,
+    )
+    .await
 }
 
 async fn list_versions_across(

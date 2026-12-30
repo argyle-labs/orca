@@ -108,7 +108,9 @@ pub fn daemon_apply_args(version: &str, digests: &[AssetDigest]) -> SystemUpdate
 #[must_use]
 pub fn plugin_apply_args(name: &str, version: &str, digests: &[AssetDigest]) -> PluginUpdateArgs {
     PluginUpdateArgs {
-        name: name.to_owned(),
+        name: Some(name.to_owned()),
+        id: None,
+        all_systems: None,
         version: Some(version.to_owned()),
         prereleases: system_plugins::plugin_fetch::Prereleases::Include,
         unsigned: system_plugins::plugin_fetch::Unsigned::Refuse,
