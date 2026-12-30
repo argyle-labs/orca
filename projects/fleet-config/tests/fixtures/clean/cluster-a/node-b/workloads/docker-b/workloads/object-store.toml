@@ -1,0 +1,8 @@
+[workload]
+name = "object-store"
+kind = "docker"
+plugin = "garage"
+routes = ["lan"]
+
+[[attach]]
+network = "lan"

@@ -1,0 +1,6 @@
+[target]
+name = "local"
+method = "restic"
+dataset = "backups"
+export = "backups-smb"
+password = { source = "onepassword", path = "example-vault/restic/local" }

@@ -1,0 +1,11 @@
+[system]
+name = "storage-b"
+kind = "vm"
+roles = ["storage"]
+
+[system.power]
+ups = ["ups-a"]
+
+[[interface]]
+name = "br0"
+network = "lan"

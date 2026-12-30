@@ -1,0 +1,5 @@
+[plugin]
+name = "private-key"
+
+[config]
+note = "-----BEGIN PRIVATE KEY-----"

@@ -1,0 +1,5 @@
+[dataset]
+name = "backups/network"
+path = "backups/network"
+primary = "storage-a"
+secondary = "storage-b"

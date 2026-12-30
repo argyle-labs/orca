@@ -1,0 +1,5 @@
+[plugin]
+name = "api-key"
+
+[config]
+note = "sk_live_aaaaBBBBcccc1234"

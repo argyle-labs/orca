@@ -1,0 +1,5 @@
+[plugin]
+name = "jwt"
+
+[config]
+note = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJl"

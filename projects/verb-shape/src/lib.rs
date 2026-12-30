@@ -26,6 +26,7 @@ pub fn is_read_shaped(verb: &str) -> bool {
             | "render"
             | "get"
             | "inspect"
+            | "lint"
     )
 }
 
@@ -38,5 +39,10 @@ mod tests {
         assert!(is_read_shaped("inspect"));
         assert!(is_read_shaped("system.power.inspect"));
         assert!(!is_read_shaped("update"));
+    }
+
+    #[test]
+    fn lint_is_read_shaped() {
+        assert!(is_read_shaped("config.lint"));
     }
 }

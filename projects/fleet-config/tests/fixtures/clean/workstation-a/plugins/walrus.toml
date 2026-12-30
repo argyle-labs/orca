@@ -1,0 +1,11 @@
+[plugin]
+name = "walrus"
+version = "1.2.0"
+channel = "beta"
+auto_update = true
+
+[config]
+formulae = ["git", "gh", "jq", "ripgrep"]
+casks = ["ghostty", "tailscale"]
+node = "lts"
+claude_code = true

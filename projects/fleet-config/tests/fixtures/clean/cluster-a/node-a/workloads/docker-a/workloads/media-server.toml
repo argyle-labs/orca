@@ -1,0 +1,24 @@
+[workload]
+name = "media-server"
+plugin = "plex"
+routes = [
+    { network = "lan", ipv4 = "192.0.2.50" },
+    "tailnet",
+    "wan",
+]
+
+[[attach]]
+network = "lan"
+
+[mounts]
+tv = { dataset = "data/media/tv", export = "media-smb", access = "ro" }
+media = "data/media"
+
+[[forward]]
+network = "wan"
+port = 32401
+protocol = "tcp"
+to = { workload = "media-server", port = 32400 }
+
+[secrets]
+PLEX_CLAIM = { source = "onepassword", path = "example-vault/plex/claim-token" }

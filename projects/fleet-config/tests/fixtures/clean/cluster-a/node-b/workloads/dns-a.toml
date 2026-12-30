@@ -1,0 +1,23 @@
+[workload]
+name = "dns-a"
+kind = "lxc"
+plugin = "adguard"
+routes = ["lan"]
+
+[[interface]]
+name = "eth0"
+network = "lan"
+
+[plugin.config]
+admin = { path = "example-vault/adguard/password" }
+upstreams = ["https://dns.quad9.net/dns-query", "tls://1.1.1.1"]
+protection = true
+
+[[plugin.config.blocklist]]
+name = "default-list"
+url = "https://lists.example.org/filter_1.txt"
+enabled = true
+
+[[plugin.config.rewrite]]
+domain = "orca.example.com"
+answer = { route = "docker-b:lan" }

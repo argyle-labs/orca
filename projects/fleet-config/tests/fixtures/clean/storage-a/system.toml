@@ -1,0 +1,17 @@
+[system]
+name = "storage-a"
+kind = "unraid"
+roles = ["storage"]
+
+[system.power]
+ups = ["ups-a"]
+
+[system.orca]
+installed = true
+
+[[interface]]
+name = "br0"
+network = "lan"
+mac = "02:00:00:00:00:20"
+speed = "10G"
+wake = true

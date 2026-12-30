@@ -1,0 +1,4 @@
+[system]
+name = "host-a"
+kind = "workstation"
+routes = ["lan", { net = "tailnet" }]

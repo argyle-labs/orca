@@ -1,0 +1,7 @@
+[app]
+name = "shop"
+plugin = "shop"
+repo = { source = "gitea", path = "example-org/shop", private = true, credential = { source = "local", path = "bootstrap/gitea/shop-deploy-token" } }
+channel = "beta"
+environments = ["dev", "prod"]
+max_workloads = 5

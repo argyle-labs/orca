@@ -1,0 +1,42 @@
+[system]
+name = "docker-a"
+kind = "lxc"
+runtimes = ["docker"]
+vmid = 112
+routes = [
+    { network = "lan", ipv4 = "192.0.2.12", ipv6 = "2001:db8:1::12" },
+    "tailnet",
+]
+
+[system.default_workload]
+kind = "docker"
+
+[system.power]
+ups = ["ups-a"]
+
+[system.orca]
+installed = true
+
+[resources]
+cores = { of_host = "all", reserve = 2 }
+memory = "26GiB"
+cpu_weight = 100
+
+[[interface]]
+name = "eth0"
+network = "lan"
+mac = "02:00:00:00:00:12"
+
+[[container_network]]
+name = "egress-a"
+driver = "bridge"
+egress = "vpn-a"
+ipv4 = { subnet = "10.0.0.0/24", gateway = "10.0.0.1" }
+ipv6 = { subnet = "fd00:20::/64" }
+
+[[container_network]]
+name = "lan"
+driver = "macvlan"
+parent = "eth0"
+network = "lan"
+ipv4 = { range = "192.0.2.48/28" }

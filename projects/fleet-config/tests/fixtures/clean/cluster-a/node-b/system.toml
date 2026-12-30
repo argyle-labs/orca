@@ -1,0 +1,12 @@
+[system]
+name = "node-b"
+kind = "proxmox-node"
+roles = []
+
+[system.power]
+ups = ["ups-a"]
+
+[[interface]]
+name = "nic3"
+network = "lan"
+speed = "10G"

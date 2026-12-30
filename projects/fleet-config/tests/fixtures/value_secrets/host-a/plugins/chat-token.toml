@@ -1,0 +1,5 @@
+[plugin]
+name = "chat-token"
+
+[config]
+note = "xoxb-1234-abcdef"
