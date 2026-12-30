@@ -6,26 +6,47 @@ use contract::channel::Channel;
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::resource::{Resource, ResourceDecl};
 use rusqlite::Connection;
+use std::io::Read;
+use std::path::PathBuf;
+use system::release_source::{self, ReleaseSource};
 use utils::BoxFuture;
 
 const TIMEZONE: &str = "settings.timezone";
 const CHANNEL: &str = "settings.channel";
-const RELEASE_SOURCES: &str = "settings.release_sources";
 const AUTO_UPDATE: &str = "settings.auto_update";
 const CONFIG_REPO_ROLE: &str = "super-admin";
+const SYSTEM_ZONEINFO: &str = "/usr/share/zoneinfo";
+const TZIF_MAGIC: &[u8; 4] = b"TZif";
 
-#[derive::orca_struct(copy, eq, description = "The forge a release source is served by.")]
-pub enum ForgeKind {
-    Gitea,
-    Github,
-    Gitlab,
+pub trait TimezoneCatalog {
+    fn knows(&self, name: &str) -> bool;
 }
 
-#[derive::orca_struct(eq, description = "Where orca looks for releases, in the order tried.")]
-pub struct ReleaseSource {
-    pub kind: ForgeKind,
-    #[orca(description = "Base URL of the forge's repository.")]
-    pub url: String,
+#[derive(Debug, Clone)]
+pub struct Zoneinfo {
+    root: PathBuf,
+}
+
+impl Default for Zoneinfo {
+    fn default() -> Self {
+        Self {
+            root: PathBuf::from(SYSTEM_ZONEINFO),
+        }
+    }
+}
+
+impl TimezoneCatalog for Zoneinfo {
+    fn knows(&self, name: &str) -> bool {
+        let well_formed = !name.is_empty()
+            && name
+                .split('/')
+                .all(|part| !part.is_empty() && part != "." && part != "..");
+        let mut magic = [0_u8; 4];
+        well_formed
+            && std::fs::File::open(self.root.join(name))
+                .and_then(|mut file| file.read_exact(&mut magic))
+                .is_ok_and(|()| &magic == TZIF_MAGIC)
+    }
 }
 
 #[derive::orca_struct(
@@ -51,6 +72,7 @@ pub struct Settings {
 
 #[derive::orca_struct(
     args,
+    default,
     description = "The settings fields to set; every omitted field is left as it is."
 )]
 pub struct SettingsChanges {
@@ -60,10 +82,10 @@ pub struct SettingsChanges {
     #[arg(long)]
     #[orca(optional)]
     pub channel: Option<Channel>,
-    #[arg(long = "release-source", value_parser = parse_json::<ReleaseSource>)]
+    #[arg(long = "release-source", value_name = "SOURCE")]
     #[orca(
         optional,
-        description = "The full ordered list of release sources; replaces the current list."
+        description = "The full ordered list of release sources, each `gitea[=URL]` or `github[=URL]`; replaces the current list."
     )]
     pub release_sources: Option<Vec<ReleaseSource>>,
     #[arg(long)]
@@ -97,14 +119,15 @@ impl Resource for Settings {
         ctx: &ToolCtx,
     ) -> BoxFuture<'_, Result<Mutation<Self>>> {
         Box::pin(async move {
+            validate(&changes, &Zoneinfo::default())?;
             let repo = changes
                 .config_repo
                 .clone()
                 .map(|args| authorize_config_repo(ctx).and_then(|()| config_repo(args)))
                 .transpose()?;
-            let current = db::pool::Db::process().read_async(load).await?;
-            let next = current.clone().with(&changes, repo.clone());
             if ctx.dry_run() {
+                let current = db::pool::Db::process().read_async(load).await?;
+                let next = current.clone().with(&changes, repo);
                 let plan = ExecutionPlan::generic(
                     Self::TOOLS.patch.name,
                     serde_json::to_value(&changes)?.into(),
@@ -114,17 +137,63 @@ impl Resource for Settings {
                     plan: Box::new(plan),
                 });
             }
-            let actor = config_source::tools::actor(ctx);
-            let stored = next.clone();
-            db::pool::Db::process()
-                .write_async(move |conn| save(conn, &stored, repo.as_ref(), &actor))
-                .await?;
-            if changes.config_repo.is_some() {
+            let nudge = changes.config_repo.is_some();
+            let next = apply(changes, repo, config_source::tools::actor(ctx)).await?;
+            if nudge {
                 config_source::watcher::nudge();
             }
             Ok(Mutation::Applied { value: next })
         })
     }
+}
+
+async fn apply(
+    changes: SettingsChanges,
+    repo: Option<ConfigRepo>,
+    actor: String,
+) -> Result<Settings> {
+    db::pool::Db::process()
+        .write_async(move |conn| {
+            let tx = rusqlite::Transaction::new_unchecked(
+                conn,
+                rusqlite::TransactionBehavior::Immediate,
+            )?;
+            let next = load(&tx)?.with(&changes, repo.clone());
+            save(&tx, &next, repo.as_ref(), &actor)?;
+            tx.commit()?;
+            Ok(next)
+        })
+        .await
+}
+
+fn validate(changes: &SettingsChanges, zones: &dyn TimezoneCatalog) -> Result<()> {
+    if let Some(timezone) = changes.timezone.as_deref().filter(|tz| !zones.knows(tz)) {
+        return Err(invalid_field(
+            "timezone",
+            format!("`{timezone}` is not an IANA timezone"),
+        ));
+    }
+    let Some(sources) = &changes.release_sources else {
+        return Ok(());
+    };
+    if sources.is_empty() {
+        return Err(invalid_field(
+            "releaseSources",
+            "give at least one release source",
+        ));
+    }
+    sources.iter().enumerate().try_for_each(|(index, source)| {
+        source
+            .validate()
+            .map_err(|problem| invalid_field(format!("releaseSources[{index}]"), problem))
+    })
+}
+
+fn invalid_field(field: impl Into<String>, problem: impl Into<String>) -> anyhow::Error {
+    contract::OrcaError::invalid(problem)
+        .with_code("args.invalid")
+        .with_field(field)
+        .into()
 }
 
 fn authorize_config_repo(ctx: &ToolCtx) -> Result<()> {
@@ -143,9 +212,10 @@ fn authorize_config_repo(ctx: &ToolCtx) -> Result<()> {
 
 fn config_repo(args: ConfigRepoUpsertArgs) -> Result<ConfigRepo> {
     ConfigRepo::try_from(args).map_err(|problems| {
-        contract::OrcaError::invalid(format!("invalid config repo: {}", problems.join("; ")))
-            .with_code("args.invalid")
-            .into()
+        invalid_field(
+            "configRepo",
+            format!("invalid config repo: {}", problems.join("; ")),
+        )
     })
 }
 
@@ -217,7 +287,7 @@ fn load(conn: &Connection) -> Result<Settings> {
     Ok(Settings {
         timezone: stored(conn, TIMEZONE)?,
         channel: stored(conn, CHANNEL)?.unwrap_or(Channel::Stable),
-        release_sources: stored(conn, RELEASE_SOURCES)?.unwrap_or_default(),
+        release_sources: release_source::load(conn)?,
         auto_update: stored(conn, AUTO_UPDATE)?.unwrap_or(false),
         config_repo: repo::load(conn)?,
     })
@@ -226,7 +296,7 @@ fn load(conn: &Connection) -> Result<Settings> {
 fn save(conn: &Connection, next: &Settings, repo: Option<&ConfigRepo>, actor: &str) -> Result<()> {
     db::settings::set(conn, TIMEZONE, &json(&next.timezone))?;
     db::settings::set(conn, CHANNEL, &json(&next.channel))?;
-    db::settings::set(conn, RELEASE_SOURCES, &json(&next.release_sources))?;
+    release_source::store(conn, next.release_sources.clone())?;
     db::settings::set(conn, AUTO_UPDATE, &json(&next.auto_update))?;
     repo.map_or(Ok(()), |repo| repo::replace(conn, repo, actor))
 }
@@ -246,6 +316,90 @@ mod tests {
         }));
         ctx.set_local_transport(local);
         ctx
+    }
+
+    struct Known(&'static str);
+
+    impl TimezoneCatalog for Known {
+        fn knows(&self, name: &str) -> bool {
+            name == self.0
+        }
+    }
+
+    fn field_of(error: &anyhow::Error) -> Option<String> {
+        error
+            .downcast_ref::<contract::OrcaError>()
+            .filter(|e| e.code.as_deref() == Some("args.invalid"))
+            .and_then(|e| e.field.clone())
+    }
+
+    #[test]
+    fn an_unknown_timezone_is_refused_at_its_field() {
+        let changes = SettingsChanges {
+            timezone: Some("Mars/Olympus".to_owned()),
+            ..SettingsChanges::default()
+        };
+        let error = validate(&changes, &Known("America/Chicago")).unwrap_err();
+        assert_eq!(field_of(&error).as_deref(), Some("timezone"));
+        let known = SettingsChanges {
+            timezone: Some("America/Chicago".to_owned()),
+            ..SettingsChanges::default()
+        };
+        assert!(validate(&known, &Known("America/Chicago")).is_ok());
+    }
+
+    #[test]
+    fn a_non_http_release_source_is_refused_at_its_index() {
+        let changes = SettingsChanges {
+            release_sources: Some(vec![
+                ReleaseSource::Github("https://api.github.com/repos/o/r".to_owned()),
+                ReleaseSource::Gitea("ftp://g.test/api/v1/repos/o/r".to_owned()),
+            ]),
+            ..SettingsChanges::default()
+        };
+        let error = validate(&changes, &Known("UTC")).unwrap_err();
+        assert_eq!(field_of(&error).as_deref(), Some("releaseSources[1]"));
+    }
+
+    #[test]
+    fn zoneinfo_knows_only_tzif_files_under_its_root() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(tmp.path().join("Europe")).expect("dir");
+        std::fs::write(tmp.path().join("Europe/Oslo"), b"TZif2rest").expect("zone");
+        std::fs::write(tmp.path().join("zone.tab"), b"# table").expect("tab");
+        let zones = Zoneinfo {
+            root: tmp.path().to_path_buf(),
+        };
+        assert!(zones.knows("Europe/Oslo"));
+        assert!(!zones.knows("zone.tab"));
+        assert!(!zones.knows("Europe/../Europe/Oslo"));
+        assert!(!zones.knows("Europe"));
+        assert!(!zones.knows(""));
+    }
+
+    #[tokio::test]
+    async fn concurrent_patches_to_different_fields_both_survive() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        db::with_db_path(tmp.path().join("orca.db"), async {
+            let channel = SettingsChanges {
+                channel: Some(Channel::Beta),
+                ..SettingsChanges::default()
+            };
+            let auto_update = SettingsChanges {
+                auto_update: Some(true),
+                ..SettingsChanges::default()
+            };
+            let (first, second) = tokio::join!(
+                apply(channel, None, "a".to_owned()),
+                apply(auto_update, None, "b".to_owned()),
+            );
+            first.expect("channel patch");
+            second.expect("auto-update patch");
+            let settings = db::pool::Db::process().read_async(load).await.unwrap();
+            assert!(matches!(settings.channel, Channel::Beta));
+            assert!(settings.auto_update);
+        })
+        .await;
     }
 
     #[test]

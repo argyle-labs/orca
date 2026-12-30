@@ -36,6 +36,17 @@ impl ReleaseSource {
             Self::Github(APP_REPO_API_URL.to_owned()),
         ]
     }
+
+    pub fn validate(&self) -> Result<(), String> {
+        let api = self.api();
+        let host = api
+            .strip_prefix("https://")
+            .or_else(|| api.strip_prefix("http://"));
+        match host {
+            Some(rest) if !rest.is_empty() && !rest.starts_with('/') => Ok(()),
+            _ => Err(format!("release source URL must be http(s), got `{api}`")),
+        }
+    }
 }
 
 impl std::fmt::Display for ReleaseSource {
@@ -65,12 +76,7 @@ impl std::str::FromStr for ReleaseSource {
                 ));
             }
         };
-        if !(source.api().starts_with("https://") || source.api().starts_with("http://")) {
-            return Err(format!(
-                "release source URL must be http(s), got `{}`",
-                source.api()
-            ));
-        }
+        source.validate()?;
         Ok(source)
     }
 }
@@ -81,8 +87,15 @@ struct SourcesValue {
 }
 
 pub fn configured() -> Result<Vec<ReleaseSource>> {
-    let newest = db::pool::Db::process()
-        .read(|c| db::config_store::newest_per_name::<SourcesValue>(c, SOURCES_NOUN))?;
+    db::pool::Db::process().read(load)
+}
+
+pub fn set(sources: Vec<ReleaseSource>) -> Result<()> {
+    db::pool::Db::process().write(|c| store(c, sources))
+}
+
+pub fn load(conn: &rusqlite::Connection) -> Result<Vec<ReleaseSource>> {
+    let newest = db::config_store::newest_per_name::<SourcesValue>(conn, SOURCES_NOUN)?;
     Ok(newest
         .into_iter()
         .find(|(name, _)| name == SOURCES_NAME)
@@ -91,13 +104,11 @@ pub fn configured() -> Result<Vec<ReleaseSource>> {
         .unwrap_or_else(ReleaseSource::defaults))
 }
 
-pub fn set(sources: Vec<ReleaseSource>) -> Result<()> {
+pub fn store(conn: &rusqlite::Connection, sources: Vec<ReleaseSource>) -> Result<()> {
     if sources.is_empty() {
         bail!("at least one release source is required");
     }
-    db::pool::Db::process().write(|c| {
-        db::config_store::set_local(c, SOURCES_NOUN, SOURCES_NAME, &SourcesValue { sources })
-    })
+    db::config_store::set_local(conn, SOURCES_NOUN, SOURCES_NAME, &SourcesValue { sources })
 }
 
 #[derive(Debug)]
@@ -210,6 +221,7 @@ mod tests {
         );
         assert!("gitlab".parse::<ReleaseSource>().is_err());
         assert!("gitea=ftp://x".parse::<ReleaseSource>().is_err());
+        assert!("gitea=https://".parse::<ReleaseSource>().is_err());
     }
 
     #[tokio::test]
