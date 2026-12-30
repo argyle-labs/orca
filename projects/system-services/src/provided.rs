@@ -6,6 +6,7 @@ use std::time::Duration;
 use anyhow::Result;
 use contract::api::{Finding, Health, HealthState, Mutation};
 use contract::network::{ProviderSeam, ProviderWire, SharedSeam};
+use contract::patch::Apply;
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::provider_registry::{ProviderChange, ProviderRegistry};
 use contract::remediation::ManualSteps;
@@ -493,6 +494,23 @@ pub(crate) async fn patch<P: Provided>(
     .await
 }
 
+pub(crate) async fn patched<P: Provided>(
+    id: &Id,
+    changes: P::Changes,
+    ctx: &ToolCtx,
+) -> Result<Mutation<P>>
+where
+    P::Changes: Apply<P::Spec>,
+{
+    let args = json(&changes);
+    let changes = P::before_patch(changes)?;
+    patch::<P>(id, args, ctx, |mut spec| {
+        changes.apply(&mut spec);
+        spec
+    })
+    .await
+}
+
 pub(crate) async fn delete<P: Provided>(
     id: &Id,
     args: JsonRpcValue,
@@ -812,14 +830,6 @@ fn not_found<P: Provided>(key: &str) -> anyhow::Error {
     OrcaError::not_found(format!("no {} `{key}`", P::NAME))
         .with_code(format!("{}.not_found", P::NAME))
         .into()
-}
-
-pub(crate) fn set(current: Option<String>, change: Option<String>) -> Option<String> {
-    match change {
-        Some(value) if value.trim().is_empty() => None,
-        Some(value) => Some(value.trim().to_owned()),
-        None => current,
-    }
 }
 
 pub(crate) fn json<T: serde::Serialize>(value: &T) -> JsonRpcValue {

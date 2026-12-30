@@ -3,6 +3,7 @@ use syn::{Expr, ExprLit, Lit, LitStr};
 
 pub mod listing;
 pub mod orca_error;
+pub mod patching;
 pub mod plugin_struct;
 pub mod snake_aliases;
 
@@ -116,6 +117,7 @@ const DATA_ANCHORS: [(&str, &str, &[&str]); 3] = [
 #[derive(Debug, PartialEq, Eq)]
 pub enum DataPath {
     Direct,
+    Local,
     Reexport(String),
 }
 
@@ -132,6 +134,11 @@ fn data_path_in(manifest: &toml::Table, dependency: &str) -> DataPath {
         .get("package")
         .and_then(|p| p.get("name"))
         .and_then(toml::Value::as_str);
+    if package
+        .is_some_and(|name| name == dependency || name.strip_prefix("orca-") == Some(dependency))
+    {
+        return DataPath::Local;
+    }
     let dependencies = unconditional_dependencies(manifest);
     let direct = dependencies
         .iter()
@@ -311,6 +318,16 @@ mod tests {
         assert_eq!(
             data_path_in(&anchored, "serde"),
             DataPath::Reexport("utils".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_crate_names_itself_locally() {
+        let contract: toml::Table = "[package]\nname = \"orca-contract\"\n".parse().unwrap();
+        assert_eq!(data_path_in(&contract, "contract"), DataPath::Local);
+        assert_eq!(
+            data_path_in(&contract, "serde"),
+            DataPath::Reexport("plugin_toolkit".to_owned())
         );
     }
 }

@@ -18,9 +18,16 @@ pub struct ListType {
 
 impl ListType {
     pub fn parse(list: &MetaList) -> syn::Result<Self> {
+        Self::from_metas(list, nested(list)?)
+    }
+
+    pub(crate) fn from_metas(
+        list: &MetaList,
+        metas: impl IntoIterator<Item = Meta>,
+    ) -> syn::Result<Self> {
         let mut name = None;
         let mut description = None;
-        for meta in list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)? {
+        for meta in metas {
             let Meta::NameValue(nv) = meta else {
                 return Err(syn::Error::new_spanned(
                     meta,
@@ -88,16 +95,20 @@ fn pascal(ident: &Ident) -> Ident {
     format_ident!("{text}")
 }
 
-fn unwrapped(ty: &Type) -> Type {
+pub(crate) fn option_inner(ty: &Type) -> Option<&Type> {
     if let Type::Path(path) = ty
         && let Some(last) = path.path.segments.last()
         && last.ident == "Option"
         && let PathArguments::AngleBracketed(args) = &last.arguments
         && let Some(GenericArgument::Type(inner)) = args.args.first()
     {
-        return inner.clone();
+        return Some(inner);
     }
-    ty.clone()
+    None
+}
+
+fn unwrapped(ty: &Type) -> Type {
+    option_inner(ty).unwrap_or(ty).clone()
 }
 
 struct FieldPath {
@@ -144,7 +155,7 @@ fn parse_path(expr: &Expr) -> syn::Result<Path> {
     syn::parse2(expr.to_token_stream())
 }
 
-fn nested(list: &MetaList) -> syn::Result<Punctuated<Meta, Token![,]>> {
+pub(crate) fn nested(list: &MetaList) -> syn::Result<Punctuated<Meta, Token![,]>> {
     list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
 }
 
@@ -321,7 +332,7 @@ fn take(item: &mut DeriveInput) -> syn::Result<Specs> {
     Ok(specs)
 }
 
-fn derived(
+pub(crate) fn derived(
     attr: &PluginStructAttr,
     flags: &[OrcaStructFlag],
     description: &LitStr,
@@ -334,6 +345,9 @@ fn derived(
         crate_path: attr.crate_path.clone(),
         filter: None,
         sort: None,
+        patch: None,
+        draft: None,
+        settings: None,
     };
     expand(&generated, item)
 }

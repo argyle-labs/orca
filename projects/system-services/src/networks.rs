@@ -1,13 +1,15 @@
 use anyhow::Result;
-use contract::api::{Health, HealthState, Mutation, parse_json};
-use contract::network::{NETWORKS, NetworkSegment, PeerKind, ProviderSeam, WifiBroadcast};
+use contract::api::{Health, HealthState, Mutation};
+use contract::network::{
+    NETWORKS, NetworkChanges, NetworkDraft, NetworkSegment, PeerKind, ProviderSeam,
+};
 use contract::provider_registry::ProviderRegistry;
 use contract::resource::{Listed, Resource, ResourceStore};
 use contract::{OrcaError, ToolCtx};
 use utils::BoxFuture;
 use utils::id::Id;
 
-use crate::provided::{self, Provided, ProvidedCache, json, set};
+use crate::provided::{self, Provided, ProvidedCache, json};
 use crate::rules;
 
 static CACHE: ProvidedCache<NetworkSegment> = ProvidedCache::empty();
@@ -46,52 +48,6 @@ pub struct NetworkKey {
     pub id: Id,
 }
 
-#[derive::orca_struct(args, description = "A new network: its name, VLAN, subnet and Wi-Fi.")]
-pub struct NetworkDraft {
-    #[arg(long)]
-    #[orca(description = "The network's name; rules address it by this name.")]
-    pub name: String,
-    #[command(flatten)]
-    #[orca(flatten)]
-    pub fields: NetworkSettings,
-}
-
-#[derive::orca_struct(
-    args,
-    default,
-    description = "The network fields to set; an omitted field is left as it is."
-)]
-pub struct NetworkChanges {
-    #[arg(long)]
-    #[orca(
-        optional,
-        description = "A new name; rules that use the network follow it."
-    )]
-    pub name: Option<String>,
-    #[command(flatten)]
-    #[orca(flatten)]
-    pub settings: NetworkSettings,
-}
-
-#[derive::orca_struct(args, default, description = "A network's VLAN, subnet and Wi-Fi.")]
-pub struct NetworkSettings {
-    #[arg(long)]
-    #[orca(optional, description = "The VLAN tag, 1 to 4094; 0 removes the tag.")]
-    pub vlan: Option<u16>,
-    #[arg(long)]
-    #[orca(
-        optional,
-        description = "The subnet in CIDR form; an empty value removes it."
-    )]
-    pub subnet: Option<String>,
-    #[arg(long, value_parser = parse_json::<WifiBroadcast>)]
-    #[orca(
-        optional,
-        description = "The Wi-Fi as JSON, e.g. `{\"ssid\":\"things\"}`; an empty SSID removes it."
-    )]
-    pub wifi: Option<WifiBroadcast>,
-}
-
 tool_registry::orca_resource!(collection NetworkItem = "network", [list, get, create, patch, delete]);
 
 impl Resource for NetworkItem {
@@ -110,13 +66,7 @@ impl Resource for NetworkItem {
     fn create(draft: NetworkDraft, ctx: &ToolCtx) -> BoxFuture<'_, Result<Mutation<Self>>> {
         Box::pin(async move {
             let args = json(&draft);
-            let network = draft.fields.applied(NetworkSegment {
-                name: draft.name.trim().to_owned(),
-                vlan: None,
-                subnet: None,
-                wifi: None,
-            });
-            provided::create::<Self>(network, args, ctx).await
+            provided::create::<Self>(draft.into_spec(), args, ctx).await
         })
     }
 
@@ -126,11 +76,8 @@ impl Resource for NetworkItem {
         ctx: &ToolCtx,
     ) -> BoxFuture<'_, Result<Mutation<Self>>> {
         Box::pin(async move {
-            let args = json(&changes);
             let before = provided::item::<Self>(&key.id)?.network;
-            let mutation =
-                provided::patch::<Self>(&key.id, args, ctx, |network| changes.applied(network))
-                    .await?;
+            let mutation = provided::patched::<Self>(&key.id, changes, ctx).await?;
             if let Mutation::Applied { value } = &mutation
                 && (value.network.subnet != before.subnet || value.network.name != before.name)
             {
@@ -236,39 +183,6 @@ fn ssid_of(item: &NetworkItem) -> &str {
     item.network.wifi.as_ref().map_or("", |w| w.ssid.as_str())
 }
 
-impl NetworkChanges {
-    fn applied(self, network: NetworkSegment) -> NetworkSegment {
-        let network = NetworkSegment {
-            name: self
-                .name
-                .map_or(network.name, |name| name.trim().to_owned()),
-            ..network
-        };
-        self.settings.applied(network)
-    }
-}
-
-impl NetworkSettings {
-    fn applied(self, network: NetworkSegment) -> NetworkSegment {
-        NetworkSegment {
-            vlan: match self.vlan {
-                Some(0) => None,
-                Some(tag) => Some(tag),
-                None => network.vlan,
-            },
-            subnet: set(network.subnet, self.subnet),
-            wifi: match self.wifi {
-                Some(wifi) if wifi.ssid.trim().is_empty() => None,
-                Some(wifi) => Some(WifiBroadcast {
-                    ssid: wifi.ssid.trim().to_owned(),
-                }),
-                None => network.wifi,
-            },
-            ..network
-        }
-    }
-}
-
 pub(crate) fn is_name(name: &str) -> bool {
     (1..=63).contains(&name.len())
         && name
@@ -291,6 +205,7 @@ fn is_cidr(subnet: &str) -> bool {
 pub(crate) mod tests {
     use std::sync::{Arc, Mutex};
 
+    use contract::network::{NetworkSettings, WifiBroadcast};
     use contract::paging::Page;
     use contract::resource::Query;
     use contract::testing::{FakeNetworks, iot};

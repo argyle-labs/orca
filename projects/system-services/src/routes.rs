@@ -11,7 +11,7 @@ use utils::id::Id;
 use utils::json::JsonRpcValue;
 use utils::route::{Route, RouteKind, Routes};
 
-use crate::provided::{health_of, json, set};
+use crate::provided::{health_of, json};
 use crate::rules;
 use crate::service_instance::endpoint_db;
 
@@ -35,7 +35,16 @@ pub struct RouteProxy {
 #[derive::orca_struct(
     description = "The names a workload is published under and the LAN address they point at. Writing one publishes its DNS records, proxy entries and port forwards through every registered realizer.",
     filter(name = RouteFilter, description = "Which routes a list returns."),
-    sort(name = RouteSortKey, description = "What a route list is ordered by.")
+    sort(name = RouteSortKey, description = "What a route list is ordered by."),
+    patch(
+        name = RouteChanges,
+        description = "The route fields to set; an omitted field is left as it is and an empty name removes it."
+    ),
+    draft(
+        name = RouteDraft,
+        description = "A new route: the workload it publishes, its names and its LAN address.",
+        no_default
+    )
 )]
 pub struct WorkloadRoute {
     #[orca(description = "The id of the workload this route publishes.")]
@@ -44,7 +53,8 @@ pub struct WorkloadRoute {
         description = "The workload this route publishes; the same as `id`.",
         filter(description = "The id of the workload the route publishes."),
         sort,
-        search
+        search,
+        required(description = "The id of the workload to publish.")
     )]
     pub target: Id,
     #[orca(
@@ -55,16 +65,23 @@ pub struct WorkloadRoute {
             description = "Routes whose internal DNS name is this name or ends with it."
         ),
         sort,
-        search
+        search,
+        patch(clear_empty, trim)
     )]
     pub fqdn: Option<String>,
     #[orca(
         optional,
         description = "The LAN host or IP the names resolve to and the proxy forwards to.",
-        search
+        search,
+        patch(clear_empty, trim)
     )]
     pub lan: Option<String>,
-    #[orca(optional, description = "The name on the tailnet.", search)]
+    #[orca(
+        optional,
+        description = "The name on the tailnet.",
+        search,
+        patch(clear_empty, trim)
+    )]
     pub tailnet: Option<String>,
     #[orca(
         optional,
@@ -73,10 +90,17 @@ pub struct WorkloadRoute {
             ty = bool,
             description = "Only routes with (`true`) or without (`false`) a public name."
         ),
-        search
+        search,
+        patch(clear_empty, trim)
     )]
     pub public: Option<String>,
-    #[orca(optional)]
+    #[orca(
+        optional,
+        patch(
+            parse = parse_json::<RouteProxy>,
+            description = "The proxy upstream as JSON, e.g. `{\"scheme\":\"http\",\"port\":32400}`."
+        )
+    )]
     pub proxy: Option<RouteProxy>,
     #[orca(filter(on = state, name = health, ty = HealthState))]
     pub health: Health,
@@ -90,46 +114,6 @@ pub struct WorkloadRoute {
 pub struct RouteKey {
     #[arg(long)]
     pub id: Id,
-}
-
-#[derive::orca_struct(
-    args,
-    no_default,
-    description = "A new route: the workload it publishes, its names and its LAN address."
-)]
-pub struct RouteDraft {
-    #[arg(long)]
-    #[orca(description = "The id of the workload to publish.")]
-    pub target: Id,
-    #[command(flatten)]
-    #[orca(flatten)]
-    pub fields: RouteChanges,
-}
-
-#[derive::orca_struct(
-    args,
-    default,
-    description = "The route fields to set; an omitted field is left as it is and an empty name removes it."
-)]
-pub struct RouteChanges {
-    #[arg(long)]
-    #[orca(optional)]
-    pub fqdn: Option<String>,
-    #[arg(long)]
-    #[orca(optional)]
-    pub lan: Option<String>,
-    #[arg(long)]
-    #[orca(optional)]
-    pub tailnet: Option<String>,
-    #[arg(long)]
-    #[orca(optional)]
-    pub public: Option<String>,
-    #[arg(long, value_parser = parse_json::<RouteProxy>)]
-    #[orca(
-        optional,
-        description = "The proxy upstream as JSON, e.g. `{\"scheme\":\"http\",\"port\":32400}`."
-    )]
-    pub proxy: Option<RouteProxy>,
 }
 
 tool_registry::orca_resource!(collection WorkloadRoute = "route", [list, get, create, patch, delete]);
@@ -156,16 +140,23 @@ impl Resource for WorkloadRoute {
     fn create(draft: RouteDraft, ctx: &ToolCtx) -> BoxFuture<'_, Result<Mutation<Self>>> {
         Box::pin(async move {
             let id = draft.target.clone();
-            write(&id, Self::TOOLS.create.name, json(&draft), ctx, |current| {
-                if current.publishes() {
-                    return Err(OrcaError::conflict(format!(
-                        "workload `{}` already has a route; patch it instead",
-                        current.id
-                    ))
-                    .into());
-                }
-                Ok(current.with_changes(draft.fields))
-            })
+            write(
+                &id,
+                Self::TOOLS.create.name,
+                json(&draft),
+                ctx,
+                |mut current| {
+                    if current.publishes() {
+                        return Err(OrcaError::conflict(format!(
+                            "workload `{}` already has a route; patch it instead",
+                            current.id
+                        ))
+                        .into());
+                    }
+                    contract::patch::Apply::apply(draft.fields, &mut current);
+                    Ok(current)
+                },
+            )
             .await
         })
     }
@@ -181,11 +172,12 @@ impl Resource for WorkloadRoute {
                 Self::TOOLS.patch.name,
                 json(&changes),
                 ctx,
-                |current| {
+                |mut current| {
                     if !current.publishes() {
                         return Err(missing(&current.id));
                     }
-                    Ok(current.with_changes(changes))
+                    contract::patch::Apply::apply(changes, &mut current);
+                    Ok(current)
                 },
             )
             .await
@@ -431,17 +423,6 @@ impl WorkloadRoute {
             host: self.lan.clone().unwrap_or_default(),
             port: self.proxy.as_ref().map(|p| p.port),
             scheme: self.proxy.as_ref().map(|p| p.scheme.clone()),
-        }
-    }
-
-    fn with_changes(self, changes: RouteChanges) -> Self {
-        Self {
-            fqdn: set(self.fqdn, changes.fqdn),
-            lan: set(self.lan, changes.lan),
-            tailnet: set(self.tailnet, changes.tailnet),
-            public: set(self.public, changes.public),
-            proxy: changes.proxy.or(self.proxy),
-            ..self
         }
     }
 

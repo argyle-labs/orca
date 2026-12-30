@@ -31,6 +31,9 @@ pub struct PluginStructAttr {
     pub crate_path: Option<syn::Path>,
     pub filter: Option<crate::listing::ListType>,
     pub sort: Option<crate::listing::ListType>,
+    pub patch: Option<crate::listing::ListType>,
+    pub draft: Option<crate::patching::DraftType>,
+    pub settings: Option<crate::listing::ListType>,
 }
 
 const FLAGS: &str = "args|output|no_default|eq|partial_eq|ord|hash|copy|default|verbatim|no_clone|no_debug|serialize_only|deserialize_only|no_schema";
@@ -132,11 +135,20 @@ impl Parse for PluginStructAttr {
                 Meta::List(list) if list.path.is_ident("sort") => {
                     out.sort = Some(crate::listing::ListType::parse(&list)?);
                 }
+                Meta::List(list) if list.path.is_ident("patch") => {
+                    out.patch = Some(crate::listing::ListType::parse(&list)?);
+                }
+                Meta::List(list) if list.path.is_ident("draft") => {
+                    out.draft = Some(crate::patching::DraftType::parse(&list)?);
+                }
+                Meta::List(list) if list.path.is_ident("settings") => {
+                    out.settings = Some(crate::listing::ListType::parse(&list)?);
+                }
                 other @ Meta::List(_) => {
                     return Err(syn::Error::new_spanned(
                         other,
                         format!(
-                            "expected a flag ({FLAGS}), `description = \"...\"`, `rename_all = \"...\"`, or `crate = ::path`"
+                            "expected a flag ({FLAGS}), `description = \"...\"`, `rename_all = \"...\"`, `crate = ::path`, or a `filter`, `sort`, `patch`, `draft` or `settings` list"
                         ),
                     ));
                 }
@@ -485,6 +497,12 @@ pub(crate) fn dependency_path(attr: &PluginStructAttr, dependency: &str) -> Depe
                     crate_attr: None,
                 };
             }
+            crate::DataPath::Local => {
+                return DependencyPath {
+                    path: quote! { crate },
+                    crate_attr: None,
+                };
+            }
             crate::DataPath::Reexport(lib) => {
                 let lib = Ident::new(&lib, proc_macro2::Span::call_site());
                 parse_quote!(::#lib)
@@ -532,6 +550,10 @@ fn prepare_item(attr: &PluginStructAttr, item: &mut DeriveInput) -> syn::Result<
 pub fn expand(attr: &PluginStructAttr, mut item: DeriveInput) -> TokenStream2 {
     let listing = match crate::listing::generate(attr, &mut item) {
         Ok(listing) => listing,
+        Err(e) => return e.to_compile_error(),
+    };
+    let patching = match crate::patching::generate(attr, &mut item) {
+        Ok(patching) => patching,
         Err(e) => return e.to_compile_error(),
     };
     if let Err(e) = prepare_item(attr, &mut item) {
@@ -610,6 +632,7 @@ pub fn expand(attr: &PluginStructAttr, mut item: DeriveInput) -> TokenStream2 {
         #item
 
         #listing
+        #patching
     }
 }
 
