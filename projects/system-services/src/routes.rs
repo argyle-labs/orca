@@ -276,7 +276,7 @@ async fn write(
     let current = read(id, &row.routes, &realizers);
     let next = change(current.clone())?;
     next.validate()?;
-    let delta = Delta::between(&current, &next);
+    let delta = RouteDelta::between(&current, &next);
     if ctx.dry_run() {
         let plan = ExecutionPlan::generic(tool, args.into()).detailed(
             format!("route `{id}` would change as listed"),
@@ -360,13 +360,13 @@ fn upstream_route(host: &str, proxy: Option<&RouteProxy>) -> Route {
     )
 }
 
-struct Delta {
+struct RouteDelta {
     withdraw: Vec<(RouteKind, String)>,
     register: Vec<(RouteKind, String)>,
     upstream: Option<(Option<String>, Option<String>)>,
 }
 
-impl Delta {
+impl RouteDelta {
     fn between(current: &WorkloadRoute, next: &WorkloadRoute) -> Self {
         let moved = current.upstream_moved(next);
         let kept: Vec<(RouteKind, &str)> = next.names().collect();
