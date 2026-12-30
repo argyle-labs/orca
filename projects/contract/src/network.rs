@@ -290,7 +290,7 @@ mod tests {
         }
 
         fn list(&self) -> BoxFuture<'_, Result<Vec<Network>>> {
-            let held = self.held.lock().map(|h| h.clone()).unwrap_or_default();
+            let held = self.held();
             Box::pin(async move { Ok(held) })
         }
 
@@ -307,6 +307,12 @@ mod tests {
                 held.retain(|n| n.name != name);
             }
             Box::pin(async { Ok(()) })
+        }
+    }
+
+    impl FakeNetworks {
+        fn held(&self) -> Vec<Network> {
+            self.held.lock().map(|h| h.clone()).unwrap_or_default()
         }
     }
 
@@ -355,7 +361,7 @@ mod tests {
         dispatch_op(&seam, REMOVE_OP, serde_json::json!({ "name": "iot" }))
             .await
             .unwrap();
-        assert!(seam.held.lock().unwrap().is_empty());
+        assert!(seam.held().is_empty());
         assert!(
             dispatch_op(&seam, "rename", serde_json::json!({}))
                 .await
@@ -392,6 +398,6 @@ mod tests {
         proxy.upsert(&iot()).await.unwrap();
         assert_eq!(proxy.list().await.unwrap(), vec![iot()]);
         proxy.remove("iot").await.unwrap();
-        assert!(plugin.held.lock().unwrap().is_empty());
+        assert!(plugin.held().is_empty());
     }
 }
