@@ -3,14 +3,14 @@ use std::cmp::Ordering;
 use anyhow::Result;
 use contract::ToolCtx;
 use contract::api::{Health, HealthState, IsEmpty, Mutation, parse_json};
-use contract::network::{NETWORKS, Network, Registry, Wifi};
+use contract::network::{NETWORKS, NetworkSegment, ProviderRegistry, WifiBroadcast};
 use contract::paging::Page;
 use contract::resource::{Query, Resource};
 use utils::BoxFuture;
 
-use crate::provided::{self, Cache, Provided, invalid_field, json, paged, set};
+use crate::provided::{self, Provided, ProvidedCache, invalid_field, json, paged, set};
 
-static CACHE: Cache<Network> = Cache::empty();
+static CACHE: ProvidedCache<NetworkSegment> = ProvidedCache::empty();
 
 #[derive::orca_struct(
     description = "A network: its VLAN, its subnet and its Wi-Fi. Writing one applies it through every registered network provider, and each provider decides where it lands."
@@ -79,12 +79,12 @@ pub struct NetworkChanges {
         description = "The subnet in CIDR form; an empty value removes it."
     )]
     pub subnet: Option<String>,
-    #[arg(long, value_parser = parse_json::<Wifi>)]
+    #[arg(long, value_parser = parse_json::<WifiBroadcast>)]
     #[orca(
         optional,
         description = "The Wi-Fi as JSON, e.g. `{\"ssid\":\"things\"}`; an empty SSID removes it."
     )]
-    pub wifi: Option<Wifi>,
+    pub wifi: Option<WifiBroadcast>,
 }
 
 tool_registry::orca_resource!(collection NetworkItem = "network", [list, get, create, patch, delete]);
@@ -121,7 +121,7 @@ impl Resource for NetworkItem {
     fn create(draft: NetworkDraft, ctx: &ToolCtx) -> BoxFuture<'_, Result<Mutation<Self>>> {
         Box::pin(async move {
             let args = json(&draft);
-            let network = draft.fields.applied(Network {
+            let network = draft.fields.applied(NetworkSegment {
                 name: draft.name.trim().to_owned(),
                 vlan: None,
                 subnet: None,
@@ -159,22 +159,22 @@ impl Resource for NetworkItem {
 }
 
 impl Provided for NetworkItem {
-    type Spec = Network;
-    type Write = Network;
+    type Spec = NetworkSegment;
+    type Write = NetworkSegment;
 
-    fn registry() -> &'static Registry<Network, Network> {
+    fn registry() -> &'static ProviderRegistry<NetworkSegment, NetworkSegment> {
         &NETWORKS
     }
 
-    fn cache() -> &'static Cache<Network> {
+    fn cache() -> &'static ProvidedCache<NetworkSegment> {
         &CACHE
     }
 
-    fn name(spec: &Network) -> &str {
+    fn name(spec: &NetworkSegment) -> &str {
         &spec.name
     }
 
-    fn build(spec: Network, health: Health) -> Self {
+    fn build(spec: NetworkSegment, health: Health) -> Self {
         Self {
             id: spec.name.clone(),
             network: spec,
@@ -182,7 +182,7 @@ impl Provided for NetworkItem {
         }
     }
 
-    fn validate(spec: &Network) -> Result<()> {
+    fn validate(spec: &NetworkSegment) -> Result<()> {
         if !is_name(&spec.name) {
             return Err(invalid_field(
                 "name",
@@ -208,7 +208,7 @@ impl Provided for NetworkItem {
         Ok(())
     }
 
-    fn resolve(spec: &Network) -> BoxFuture<'_, Result<Network>> {
+    fn resolve(spec: &NetworkSegment) -> BoxFuture<'_, Result<NetworkSegment>> {
         Box::pin(async move { Ok(spec.clone()) })
     }
 }
@@ -232,8 +232,8 @@ impl NetworkItem {
 }
 
 impl NetworkChanges {
-    fn applied(self, network: Network) -> Network {
-        Network {
+    fn applied(self, network: NetworkSegment) -> NetworkSegment {
+        NetworkSegment {
             vlan: match self.vlan {
                 Some(0) => None,
                 Some(tag) => Some(tag),
@@ -280,25 +280,25 @@ pub(crate) mod tests {
     #[derive(Default)]
     pub(crate) struct FakeNetworks {
         pub(crate) name: &'static str,
-        pub(crate) held: Mutex<Vec<Network>>,
+        pub(crate) held: Mutex<Vec<NetworkSegment>>,
         pub(crate) calls: Mutex<Vec<String>>,
         pub(crate) fail: bool,
     }
 
     impl ProviderSeam for FakeNetworks {
-        type Item = Network;
-        type Write = Network;
+        type Item = NetworkSegment;
+        type Write = NetworkSegment;
 
         fn provider(&self) -> &str {
             self.name
         }
 
-        fn list(&self) -> BoxFuture<'_, Result<Vec<Network>>> {
+        fn list(&self) -> BoxFuture<'_, Result<Vec<NetworkSegment>>> {
             let held = self.held.lock().map(|h| h.clone()).unwrap_or_default();
             Box::pin(async move { Ok(held) })
         }
 
-        fn upsert<'a>(&'a self, write: &'a Network) -> BoxFuture<'a, Result<()>> {
+        fn upsert<'a>(&'a self, write: &'a NetworkSegment) -> BoxFuture<'a, Result<()>> {
             self.record(format!("upsert {}", write.name));
             let fail = self.fail;
             Box::pin(async move {
@@ -340,12 +340,12 @@ pub(crate) mod tests {
         CACHE.forget();
     }
 
-    pub(crate) fn iot() -> Network {
-        Network {
+    pub(crate) fn iot() -> NetworkSegment {
+        NetworkSegment {
             name: "iot".into(),
             vlan: Some(20),
             subnet: Some("10.0.20.0/24".into()),
-            wifi: Some(Wifi {
+            wifi: Some(WifiBroadcast {
                 ssid: "things".into(),
             }),
         }

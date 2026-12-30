@@ -4,16 +4,16 @@ use std::sync::{PoisonError, RwLock};
 use anyhow::Result;
 use contract::ToolCtx;
 use contract::api::{Finding, Health, HealthState, Mutation, SortDir};
-use contract::network::{Registry, SharedSeam, Wire};
+use contract::network::{ProviderRegistry, ProviderWire, SharedSeam};
 use contract::paging::{ListQuery, Page};
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::remediation::ManualSteps;
 use contract::resource::{Query, Resource};
 use utils::BoxFuture;
 
-pub(crate) struct Cache<T>(RwLock<Option<Vec<T>>>);
+pub(crate) struct ProvidedCache<T>(RwLock<Option<Vec<T>>>);
 
-impl<T: Clone> Cache<T> {
+impl<T: Clone> ProvidedCache<T> {
     pub(crate) const fn empty() -> Self {
         Self(RwLock::new(None))
     }
@@ -36,12 +36,12 @@ impl<T: Clone> Cache<T> {
 }
 
 pub(crate) trait Provided: Resource<Item = Self> + Clone {
-    type Spec: Wire + PartialEq;
-    type Write: Wire;
+    type Spec: ProviderWire + PartialEq;
+    type Write: ProviderWire;
 
-    fn registry() -> &'static Registry<Self::Spec, Self::Write>;
+    fn registry() -> &'static ProviderRegistry<Self::Spec, Self::Write>;
 
-    fn cache() -> &'static Cache<Self::Spec>;
+    fn cache() -> &'static ProvidedCache<Self::Spec>;
 
     fn name(spec: &Self::Spec) -> &str;
 

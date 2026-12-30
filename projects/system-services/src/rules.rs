@@ -3,17 +3,20 @@ use std::cmp::Ordering;
 use anyhow::Result;
 use contract::ToolCtx;
 use contract::api::{Health, HealthState, IsEmpty, Mutation, parse_json};
-use contract::network::{PeerKind, RULES, Registry, ResolvedRule, Rule, RuleKind, RulePeer};
+use contract::network::{
+    PeerKind, ProviderRegistry, RULES, ResolvedTrafficRule, TrafficRule, TrafficRuleKind,
+    TrafficRulePeer,
+};
 use contract::paging::Page;
 use contract::resource::{Query, Resource};
 use utils::BoxFuture;
 use utils::route::RouteKind;
 
 use crate::networks::{NetworkItem, is_name};
-use crate::provided::{self, Cache, Provided, invalid_field, json, paged};
+use crate::provided::{self, Provided, ProvidedCache, invalid_field, json, paged};
 use crate::service_instance::endpoint_db;
 
-static CACHE: Cache<Rule> = Cache::empty();
+static CACHE: ProvidedCache<TrafficRule> = ProvidedCache::empty();
 
 #[derive::orca_struct(
     description = "A firewall or NAT rule between named peers. Core resolves each name to addresses and every registered rule provider applies it where it decides."
@@ -22,7 +25,7 @@ pub struct RuleItem {
     #[orca(description = "The rule's name.")]
     pub id: String,
     #[orca(flatten)]
-    pub rule: Rule,
+    pub rule: TrafficRule,
     pub health: Health,
 }
 
@@ -30,7 +33,7 @@ pub struct RuleItem {
 pub struct RuleFilter {
     #[arg(long)]
     #[orca(optional)]
-    pub kind: Option<RuleKind>,
+    pub kind: Option<TrafficRuleKind>,
     #[arg(long)]
     #[orca(
         optional,
@@ -81,19 +84,19 @@ pub struct RuleDraft {
 pub struct RuleChanges {
     #[arg(long)]
     #[orca(optional)]
-    pub kind: Option<RuleKind>,
-    #[arg(long, value_parser = parse_json::<RulePeer>)]
+    pub kind: Option<TrafficRuleKind>,
+    #[arg(long, value_parser = parse_json::<TrafficRulePeer>)]
     #[orca(
         optional,
         description = "The source as JSON, e.g. `{\"kind\":\"network\",\"name\":\"iot\"}`."
     )]
-    pub from: Option<RulePeer>,
-    #[arg(long, value_parser = parse_json::<RulePeer>)]
+    pub from: Option<TrafficRulePeer>,
+    #[arg(long, value_parser = parse_json::<TrafficRulePeer>)]
     #[orca(
         optional,
         description = "The destination as JSON, e.g. `{\"kind\":\"internet\"}`."
     )]
-    pub to: Option<RulePeer>,
+    pub to: Option<TrafficRulePeer>,
     #[arg(long, value_delimiter = ',')]
     #[orca(
         optional,
@@ -136,9 +139,9 @@ impl Resource for RuleItem {
     fn create(draft: RuleDraft, ctx: &ToolCtx) -> BoxFuture<'_, Result<Mutation<Self>>> {
         Box::pin(async move {
             let args = json(&draft);
-            let rule = draft.fields.applied(Rule {
+            let rule = draft.fields.applied(TrafficRule {
                 name: draft.name.trim().to_owned(),
-                ..Rule::default()
+                ..TrafficRule::default()
             });
             provided::create::<Self>(rule, args, ctx).await
         })
@@ -172,22 +175,22 @@ impl Resource for RuleItem {
 }
 
 impl Provided for RuleItem {
-    type Spec = Rule;
-    type Write = ResolvedRule;
+    type Spec = TrafficRule;
+    type Write = ResolvedTrafficRule;
 
-    fn registry() -> &'static Registry<Rule, ResolvedRule> {
+    fn registry() -> &'static ProviderRegistry<TrafficRule, ResolvedTrafficRule> {
         &RULES
     }
 
-    fn cache() -> &'static Cache<Rule> {
+    fn cache() -> &'static ProvidedCache<TrafficRule> {
         &CACHE
     }
 
-    fn name(spec: &Rule) -> &str {
+    fn name(spec: &TrafficRule) -> &str {
         &spec.name
     }
 
-    fn build(spec: Rule, health: Health) -> Self {
+    fn build(spec: TrafficRule, health: Health) -> Self {
         Self {
             id: spec.name.clone(),
             rule: spec,
@@ -195,14 +198,14 @@ impl Provided for RuleItem {
         }
     }
 
-    fn validate(spec: &Rule) -> Result<()> {
+    fn validate(spec: &TrafficRule) -> Result<()> {
         if !is_name(&spec.name) {
             return Err(invalid_field(
                 "name",
                 format!("`{}` is not a rule name", spec.name),
             ));
         }
-        if spec.kind == RuleKind::Unknown {
+        if spec.kind == TrafficRuleKind::Unknown {
             return Err(invalid_field(
                 "kind",
                 "give a kind: allow, deny, nat-in or nat-out",
@@ -216,9 +219,9 @@ impl Provided for RuleItem {
         Ok(())
     }
 
-    fn resolve(spec: &Rule) -> BoxFuture<'_, Result<ResolvedRule>> {
+    fn resolve(spec: &TrafficRule) -> BoxFuture<'_, Result<ResolvedTrafficRule>> {
         Box::pin(async move {
-            Ok(ResolvedRule {
+            Ok(ResolvedTrafficRule {
                 from_addresses: addresses("from", &spec.from).await?,
                 to_addresses: addresses("to", &spec.to).await?,
                 rule: spec.clone(),
@@ -227,7 +230,7 @@ impl Provided for RuleItem {
     }
 }
 
-fn validate_peer(field: &str, peer: &RulePeer) -> Result<()> {
+fn validate_peer(field: &str, peer: &TrafficRulePeer) -> Result<()> {
     match (peer.kind, peer.name.as_deref()) {
         (PeerKind::Unknown, _) => Err(invalid_field(
             field,
@@ -240,7 +243,7 @@ fn validate_peer(field: &str, peer: &RulePeer) -> Result<()> {
     }
 }
 
-async fn addresses(field: &str, peer: &RulePeer) -> Result<Vec<String>> {
+async fn addresses(field: &str, peer: &TrafficRulePeer) -> Result<Vec<String>> {
     let name = peer.name.as_deref().unwrap_or_default();
     let resolved = match peer.kind {
         PeerKind::Workload => workload_address(name)?,
@@ -270,7 +273,7 @@ fn workload_address(name: &str) -> Result<Option<String>> {
 
 impl RuleItem {
     fn matches(&self, filter: &RuleFilter) -> bool {
-        let named = |peer: &RulePeer, name: &str| peer.name.as_deref() == Some(name);
+        let named = |peer: &TrafficRulePeer, name: &str| peer.name.as_deref() == Some(name);
         filter.kind.is_none_or(|k| k == self.rule.kind)
             && filter
                 .peer
@@ -288,8 +291,8 @@ impl RuleItem {
 }
 
 impl RuleChanges {
-    fn applied(self, rule: Rule) -> Rule {
-        Rule {
+    fn applied(self, rule: TrafficRule) -> TrafficRule {
+        TrafficRule {
             kind: self.kind.unwrap_or(rule.kind),
             from: self.from.unwrap_or(rule.from),
             to: self.to.unwrap_or(rule.to),
@@ -314,22 +317,22 @@ mod tests {
     #[derive(Default)]
     struct FakeRules {
         name: &'static str,
-        written: Mutex<Vec<ResolvedRule>>,
+        written: Mutex<Vec<ResolvedTrafficRule>>,
     }
 
     impl ProviderSeam for FakeRules {
-        type Item = Rule;
-        type Write = ResolvedRule;
+        type Item = TrafficRule;
+        type Write = ResolvedTrafficRule;
 
         fn provider(&self) -> &str {
             self.name
         }
 
-        fn list(&self) -> BoxFuture<'_, Result<Vec<Rule>>> {
+        fn list(&self) -> BoxFuture<'_, Result<Vec<TrafficRule>>> {
             Box::pin(async { Ok(Vec::new()) })
         }
 
-        fn upsert<'a>(&'a self, write: &'a ResolvedRule) -> BoxFuture<'a, Result<()>> {
+        fn upsert<'a>(&'a self, write: &'a ResolvedTrafficRule) -> BoxFuture<'a, Result<()>> {
             if let Ok(mut written) = self.written.lock() {
                 written.push(write.clone());
             }
@@ -361,18 +364,18 @@ mod tests {
         .unwrap();
     }
 
-    fn peer(kind: PeerKind, name: Option<&str>) -> RulePeer {
-        RulePeer {
+    fn peer(kind: PeerKind, name: Option<&str>) -> TrafficRulePeer {
+        TrafficRulePeer {
             kind,
             name: name.map(ToOwned::to_owned),
         }
     }
 
-    fn draft(name: &str, from: RulePeer, to: RulePeer) -> RuleDraft {
+    fn draft(name: &str, from: TrafficRulePeer, to: TrafficRulePeer) -> RuleDraft {
         RuleDraft {
             name: name.to_owned(),
             fields: RuleChanges {
-                kind: Some(RuleKind::Allow),
+                kind: Some(TrafficRuleKind::Allow),
                 from: Some(from),
                 to: Some(to),
                 ports: Some(vec![32400]),

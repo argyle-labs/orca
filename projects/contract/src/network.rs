@@ -15,7 +15,7 @@ pub const UPSERT_OP: &str = "upsert";
 pub const REMOVE_OP: &str = "remove";
 
 #[derive::orca_struct(eq, description = "The Wi-Fi broadcast onto a network.")]
-pub struct Wifi {
+pub struct WifiBroadcast {
     #[orca(description = "The SSID clients join.")]
     pub ssid: String,
 }
@@ -24,7 +24,7 @@ pub struct Wifi {
     eq,
     description = "A network: its VLAN, its subnet and the Wi-Fi broadcast onto it."
 )]
-pub struct Network {
+pub struct NetworkSegment {
     #[orca(description = "The network's name; rules address it by this name.")]
     pub name: String,
     #[orca(optional, description = "The 802.1Q VLAN tag, 1 to 4094.")]
@@ -35,7 +35,7 @@ pub struct Network {
     )]
     pub subnet: Option<String>,
     #[orca(optional)]
-    pub wifi: Option<Wifi>,
+    pub wifi: Option<WifiBroadcast>,
 }
 
 #[derive::orca_struct(
@@ -47,7 +47,7 @@ pub struct Network {
     rename_all = "kebab-case",
     description = "What a rule does with the traffic it matches."
 )]
-pub enum RuleKind {
+pub enum TrafficRuleKind {
     Allow,
     Deny,
     NatIn,
@@ -80,7 +80,7 @@ pub enum PeerKind {
     default,
     description = "One side of a rule, by name: a workload, a network, a device, or the internet."
 )]
-pub struct RulePeer {
+pub struct TrafficRulePeer {
     pub kind: PeerKind,
     #[orca(
         optional,
@@ -94,12 +94,12 @@ pub struct RulePeer {
     default,
     description = "A firewall or NAT rule between two named peers."
 )]
-pub struct Rule {
+pub struct TrafficRule {
     #[orca(description = "The rule's name.")]
     pub name: String,
-    pub kind: RuleKind,
-    pub from: RulePeer,
-    pub to: RulePeer,
+    pub kind: TrafficRuleKind,
+    pub from: TrafficRulePeer,
+    pub to: TrafficRulePeer,
     #[orca(
         default,
         description = "The destination ports; empty means every port."
@@ -111,8 +111,8 @@ pub struct Rule {
     eq,
     description = "A rule as a provider receives it: each side resolved by core to addresses. An empty side means any address."
 )]
-pub struct ResolvedRule {
-    pub rule: Rule,
+pub struct ResolvedTrafficRule {
+    pub rule: TrafficRule,
     #[orca(default)]
     pub from_addresses: Vec<String>,
     #[orca(default)]
@@ -124,13 +124,13 @@ pub struct RemoveArgs {
     pub name: String,
 }
 
-pub trait Wire: Serialize + DeserializeOwned + Clone + Send + Sync + 'static {}
+pub trait ProviderWire: Serialize + DeserializeOwned + Clone + Send + Sync + 'static {}
 
-impl<T> Wire for T where T: Serialize + DeserializeOwned + Clone + Send + Sync + 'static {}
+impl<T> ProviderWire for T where T: Serialize + DeserializeOwned + Clone + Send + Sync + 'static {}
 
 pub trait ProviderSeam: Send + Sync {
-    type Item: Wire;
-    type Write: Wire;
+    type Item: ProviderWire;
+    type Write: ProviderWire;
 
     fn provider(&self) -> &str;
 
@@ -141,22 +141,25 @@ pub trait ProviderSeam: Send + Sync {
     fn remove<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<()>>;
 }
 
-pub trait NetworkProvider: ProviderSeam<Item = Network, Write = Network> {}
+pub trait NetworkProvider: ProviderSeam<Item = NetworkSegment, Write = NetworkSegment> {}
 
-impl<T: ProviderSeam<Item = Network, Write = Network> + ?Sized> NetworkProvider for T {}
+impl<T: ProviderSeam<Item = NetworkSegment, Write = NetworkSegment> + ?Sized> NetworkProvider
+    for T
+{
+}
 
-pub trait RuleProvider: ProviderSeam<Item = Rule, Write = ResolvedRule> {}
+pub trait RuleProvider: ProviderSeam<Item = TrafficRule, Write = ResolvedTrafficRule> {}
 
-impl<T: ProviderSeam<Item = Rule, Write = ResolvedRule> + ?Sized> RuleProvider for T {}
+impl<T: ProviderSeam<Item = TrafficRule, Write = ResolvedTrafficRule> + ?Sized> RuleProvider for T {}
 
 pub type SharedSeam<I, W> = Arc<dyn ProviderSeam<Item = I, Write = W>>;
 
-pub struct Registry<I, W>(RwLock<Vec<SharedSeam<I, W>>>);
+pub struct ProviderRegistry<I, W>(RwLock<Vec<SharedSeam<I, W>>>);
 
-pub static NETWORKS: Registry<Network, Network> = Registry::empty();
-pub static RULES: Registry<Rule, ResolvedRule> = Registry::empty();
+pub static NETWORKS: ProviderRegistry<NetworkSegment, NetworkSegment> = ProviderRegistry::empty();
+pub static RULES: ProviderRegistry<TrafficRule, ResolvedTrafficRule> = ProviderRegistry::empty();
 
-impl<I: Wire, W: Wire> Registry<I, W> {
+impl<I: ProviderWire, W: ProviderWire> ProviderRegistry<I, W> {
     #[must_use]
     pub const fn empty() -> Self {
         Self(RwLock::new(Vec::new()))
@@ -232,7 +235,7 @@ struct SeamProxy<I, W> {
 }
 
 #[cfg(feature = "in-process")]
-impl<I: Wire, W: Wire> SeamProxy<I, W> {
+impl<I: ProviderWire, W: ProviderWire> SeamProxy<I, W> {
     fn call<R: DeserializeOwned + Send + 'static>(
         &self,
         op: &'static str,
@@ -243,7 +246,7 @@ impl<I: Wire, W: Wire> SeamProxy<I, W> {
 }
 
 #[cfg(feature = "in-process")]
-impl<I: Wire, W: Wire> ProviderSeam for SeamProxy<I, W> {
+impl<I: ProviderWire, W: ProviderWire> ProviderSeam for SeamProxy<I, W> {
     type Item = I;
     type Write = W;
 
@@ -278,23 +281,23 @@ mod tests {
     #[derive(Default)]
     struct FakeNetworks {
         name: &'static str,
-        held: Mutex<Vec<Network>>,
+        held: Mutex<Vec<NetworkSegment>>,
     }
 
     impl ProviderSeam for FakeNetworks {
-        type Item = Network;
-        type Write = Network;
+        type Item = NetworkSegment;
+        type Write = NetworkSegment;
 
         fn provider(&self) -> &str {
             self.name
         }
 
-        fn list(&self) -> BoxFuture<'_, Result<Vec<Network>>> {
+        fn list(&self) -> BoxFuture<'_, Result<Vec<NetworkSegment>>> {
             let held = self.held();
             Box::pin(async move { Ok(held) })
         }
 
-        fn upsert<'a>(&'a self, write: &'a Network) -> BoxFuture<'a, Result<()>> {
+        fn upsert<'a>(&'a self, write: &'a NetworkSegment) -> BoxFuture<'a, Result<()>> {
             if let Ok(mut held) = self.held.lock() {
                 held.retain(|n| n.name != write.name);
                 held.push(write.clone());
@@ -311,17 +314,17 @@ mod tests {
     }
 
     impl FakeNetworks {
-        fn held(&self) -> Vec<Network> {
+        fn held(&self) -> Vec<NetworkSegment> {
             self.held.lock().map(|h| h.clone()).unwrap_or_default()
         }
     }
 
-    fn iot() -> Network {
-        Network {
+    fn iot() -> NetworkSegment {
+        NetworkSegment {
             name: "iot".into(),
             vlan: Some(20),
             subnet: Some("10.0.20.0/24".into()),
-            wifi: Some(Wifi {
+            wifi: Some(WifiBroadcast {
                 ssid: "things".into(),
             }),
         }
@@ -329,7 +332,7 @@ mod tests {
 
     #[test]
     fn registering_a_provider_twice_replaces_it() {
-        let registry: Registry<Network, Network> = Registry::empty();
+        let registry: ProviderRegistry<NetworkSegment, NetworkSegment> = ProviderRegistry::empty();
         registry.register(Arc::new(FakeNetworks {
             name: "router",
             ..FakeNetworks::default()
@@ -355,7 +358,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            serde_json::from_value::<Vec<Network>>(listed).unwrap(),
+            serde_json::from_value::<Vec<NetworkSegment>>(listed).unwrap(),
             vec![iot()]
         );
         dispatch_op(&seam, REMOVE_OP, serde_json::json!({ "name": "iot" }))
@@ -372,12 +375,12 @@ mod tests {
     #[test]
     fn rule_kinds_are_kebab_case_with_an_unknown_fallback() {
         assert_eq!(
-            serde_json::to_value(RuleKind::NatIn).unwrap(),
+            serde_json::to_value(TrafficRuleKind::NatIn).unwrap(),
             serde_json::json!("nat-in")
         );
         assert_eq!(
-            serde_json::from_value::<RuleKind>(serde_json::json!("redirect")).unwrap(),
-            RuleKind::Unknown
+            serde_json::from_value::<TrafficRuleKind>(serde_json::json!("redirect")).unwrap(),
+            TrafficRuleKind::Unknown
         );
     }
 
@@ -392,7 +395,7 @@ mod tests {
         let invoke: crate::backend_thunk::InvokeThunk = Arc::new(move |op: &str, args, _call| {
             tokio::runtime::Handle::current().block_on(dispatch_op(served.as_ref(), op, args))
         });
-        let registry: Registry<Network, Network> = Registry::empty();
+        let registry: ProviderRegistry<NetworkSegment, NetworkSegment> = ProviderRegistry::empty();
         registry.register_from_def(NETWORK_DOMAIN, "router".into(), invoke);
         let proxy = registry.providers().remove(0);
         proxy.upsert(&iot()).await.unwrap();

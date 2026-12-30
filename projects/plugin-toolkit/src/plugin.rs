@@ -1446,17 +1446,19 @@ mod tests {
 
     struct DemoRules;
     impl contract::network::ProviderSeam for DemoRules {
-        type Item = contract::network::Rule;
-        type Write = contract::network::ResolvedRule;
+        type Item = contract::network::TrafficRule;
+        type Write = contract::network::ResolvedTrafficRule;
         fn provider(&self) -> &'static str {
             "edge"
         }
-        fn list(&self) -> utils::BoxFuture<'_, anyhow::Result<Vec<contract::network::Rule>>> {
+        fn list(
+            &self,
+        ) -> utils::BoxFuture<'_, anyhow::Result<Vec<contract::network::TrafficRule>>> {
             Box::pin(async { Ok(Vec::new()) })
         }
         fn upsert<'a>(
             &'a self,
-            _write: &'a contract::network::ResolvedRule,
+            _write: &'a contract::network::ResolvedTrafficRule,
         ) -> utils::BoxFuture<'a, anyhow::Result<()>> {
             Box::pin(async { Ok(()) })
         }
