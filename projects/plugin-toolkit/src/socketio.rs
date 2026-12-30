@@ -102,7 +102,7 @@ impl SocketSession {
         let client = ::utils::time::bounded(
             cfg.connect_timeout,
             format!("socket.io connect to {}", cfg.url),
-            builder.connect(),
+            Box::pin(builder.connect()),
         )
         .await?
         .with_context(|| format!("socket.io connect to {}", cfg.url))?;
