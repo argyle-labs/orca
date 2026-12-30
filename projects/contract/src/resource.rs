@@ -4,7 +4,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::ToolCtx;
-use crate::api::{ListQuery, Mutation};
+use crate::api::{BulkWave, ListQuery, Mutation};
 use crate::paging::Page;
 use utils::BoxFuture;
 
@@ -14,15 +14,17 @@ pub enum Method {
     Get,
     Create,
     Patch,
+    BulkPatch,
     Delete,
 }
 
 impl Method {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::List,
         Self::Get,
         Self::Create,
         Self::Patch,
+        Self::BulkPatch,
         Self::Delete,
     ];
 
@@ -33,6 +35,7 @@ impl Method {
             Self::Get => "get",
             Self::Create => "create",
             Self::Patch => "patch",
+            Self::BulkPatch => "bulk-patch",
             Self::Delete => "delete",
         }
     }
@@ -42,14 +45,17 @@ impl Method {
         match self {
             Self::List | Self::Get => "get",
             Self::Create => "post",
-            Self::Patch => "patch",
+            Self::Patch | Self::BulkPatch => "patch",
             Self::Delete => "delete",
         }
     }
 
     #[must_use]
     pub const fn writes(self) -> bool {
-        matches!(self, Self::Create | Self::Patch | Self::Delete)
+        matches!(
+            self,
+            Self::Create | Self::Patch | Self::BulkPatch | Self::Delete
+        )
     }
 }
 
@@ -65,6 +71,7 @@ pub struct ResourceTools {
     pub get: ToolDecl,
     pub create: ToolDecl,
     pub patch: ToolDecl,
+    pub bulk_patch: ToolDecl,
     pub delete: ToolDecl,
 }
 
@@ -76,6 +83,7 @@ impl ResourceTools {
             Method::Get => self.get,
             Method::Create => self.create,
             Method::Patch => self.patch,
+            Method::BulkPatch => self.bulk_patch,
             Method::Delete => self.delete,
         }
     }
@@ -89,7 +97,10 @@ pub trait ResourceDecl: Sized + Send + Sync + 'static {
 
     #[must_use]
     fn declares(method: Method) -> bool {
-        Self::METHODS.contains(&method)
+        match method {
+            Method::BulkPatch => !Self::SINGLETON && Self::METHODS.contains(&Method::Patch),
+            _ => Self::METHODS.contains(&method),
+        }
     }
 
     fn require(method: Method) -> Result<ToolDecl> {
@@ -147,6 +158,25 @@ pub trait Resource: ResourceDecl {
     fn delete(_key: Self::Key, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Mutation<Self::Item>>> {
         Box::pin(async { Err(missing::<Self>(Method::Delete)) })
     }
+
+    fn select(_filter: Self::Filter, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Vec<String>>> {
+        Box::pin(async { Err(missing::<Self>(Method::BulkPatch)) })
+    }
+
+    fn order(ids: Vec<String>, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Vec<BulkWave>>> {
+        Box::pin(async { Ok(vec![BulkWave { ids, limit: None }]) })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BulkPlanRecord {
+    pub id: String,
+    pub resource: String,
+    pub owner: Option<String>,
+    pub changes: String,
+    pub ids: Vec<String>,
+    pub max_concurrent: Option<u32>,
+    pub expires_at_ms: i64,
 }
 
 fn missing<R: ResourceDecl>(method: Method) -> anyhow::Error {

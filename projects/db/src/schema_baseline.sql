@@ -224,6 +224,16 @@
             ('build'), ('vendor'), ('.trash'), ('logs'), ('memory'),
             ('plugins'), ('.turbo'), ('coverage'), ('out'), ('.cache');
 
+        CREATE TABLE IF NOT EXISTS bulk_plans (
+            id             TEXT PRIMARY KEY,
+            resource       TEXT NOT NULL,
+            owner          TEXT,
+            changes        TEXT NOT NULL,
+            ids            TEXT NOT NULL,
+            max_concurrent INTEGER,
+            expires_at_ms  INTEGER NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS settings (
             key        TEXT PRIMARY KEY,
             value      TEXT NOT NULL,

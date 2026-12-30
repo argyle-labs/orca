@@ -31,7 +31,7 @@ const fn filter(method: Method) -> axum::routing::MethodFilter {
     match method {
         Method::List | Method::Get => axum::routing::MethodFilter::GET,
         Method::Create => axum::routing::MethodFilter::POST,
-        Method::Patch => axum::routing::MethodFilter::PATCH,
+        Method::Patch | Method::BulkPatch => axum::routing::MethodFilter::PATCH,
         Method::Delete => axum::routing::MethodFilter::DELETE,
     }
 }
@@ -41,20 +41,9 @@ fn json_reply(status: StatusCode, body: Vec<u8>) -> Response {
 }
 
 fn error_reply(err: &anyhow::Error) -> Response {
-    let (code, message) = err
-        .chain()
-        .find_map(|c| c.downcast_ref::<contract::OrcaError>())
-        .map_or_else(
-            || (contract::ErrorKind::Internal, err.to_string()),
-            |oe| (oe.kind, oe.message.clone()),
-        );
+    let body = contract::api::Error::from(err);
     let status =
-        StatusCode::from_u16(code.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    let body = contract::api::Error {
-        code,
-        message,
-        remediation: Vec::new(),
-    };
+        StatusCode::from_u16(body.code.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     json_reply(status, serde_json::to_vec(&body).unwrap_or_default())
 }
 

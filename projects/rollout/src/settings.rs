@@ -1,7 +1,7 @@
 use anyhow::Result;
 use config_source::repo::{self, ConfigRepo, ConfigRepoUpsertArgs};
 use contract::ToolCtx;
-use contract::api::{Mutation, NoFilter, NoSortKey, Singleton};
+use contract::api::{Mutation, NoFilter, NoSortKey, Singleton, parse_json};
 use contract::channel::Channel;
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::resource::{Resource, ResourceDecl};
@@ -47,10 +47,6 @@ pub struct Settings {
         description = "The config repo orca reconciles to; `null` when none is set."
     )]
     pub config_repo: Option<ConfigRepo>,
-}
-
-fn parse_json<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, String> {
-    serde_json::from_str(raw).map_err(|e| e.to_string())
 }
 
 #[derive::orca_struct(

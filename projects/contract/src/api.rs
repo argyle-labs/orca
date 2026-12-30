@@ -100,6 +100,93 @@ pub struct Error {
     pub remediation: Vec<Remediation>,
 }
 
+impl From<&anyhow::Error> for Error {
+    fn from(err: &anyhow::Error) -> Self {
+        let (code, message) = err
+            .chain()
+            .find_map(|c| c.downcast_ref::<crate::OrcaError>())
+            .map_or_else(
+                || (ErrorKind::Internal, err.to_string()),
+                |oe| (oe.kind, oe.message.clone()),
+            );
+        Self {
+            code,
+            message,
+            remediation: Vec::new(),
+        }
+    }
+}
+
+pub fn parse_json<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, String> {
+    serde_json::from_str(raw).map_err(|e| e.to_string())
+}
+
+#[derive::orca_struct(
+    args,
+    default,
+    description = "Which rows a bulk PATCH matches: the resource's typed filter, or every row with `all`."
+)]
+#[schemars(rename = "BulkFilter_for_{F}")]
+pub struct BulkFilter<F: clap::Args> {
+    #[command(flatten)]
+    #[orca(flatten)]
+    pub fields: F,
+    #[arg(long = "all")]
+    #[orca(
+        default,
+        description = "Match every row; required when no filter field is set."
+    )]
+    pub all: bool,
+}
+
+impl<F: clap::Args + serde::Serialize> BulkFilter<F> {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        serde_json::to_value(&self.fields)
+            .ok()
+            .is_none_or(|fields| {
+                fields
+                    .as_object()
+                    .is_none_or(|obj| obj.values().all(|v| v.is_null()))
+            })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BulkWave {
+    pub ids: Vec<String>,
+    pub limit: Option<u32>,
+}
+
+#[derive::orca_struct(description = "What a bulk PATCH did to one row.")]
+#[orca(tag = "kind")]
+#[schemars(rename = "BulkOutcome_for_{T}")]
+pub enum BulkOutcome<T> {
+    #[orca(description = "The change was made; `value` is the row after it.")]
+    Applied { value: T },
+    #[orca(description = "The change failed on this row.")]
+    Failed { error: Error },
+    #[orca(description = "Not attempted because an earlier wave failed.")]
+    Skipped,
+    #[orca(other, description = "A kind of result this client does not know.")]
+    Unknown,
+}
+
+#[derive::orca_struct(description = "One row of a bulk PATCH and what happened to it.")]
+#[schemars(rename = "BulkItem_for_{T}")]
+pub struct BulkItem<T> {
+    pub id: String,
+    pub result: BulkOutcome<T>,
+}
+
+#[derive::orca_struct(
+    description = "The result of applying a bulk PATCH plan: every frozen row, in the order it ran."
+)]
+#[schemars(rename = "BulkResult_for_{T}")]
+pub struct BulkResult<T> {
+    pub items: Vec<BulkItem<T>>,
+}
+
 #[derive::orca_struct(copy, eq, default, description = "Overall health of a resource.")]
 pub enum HealthState {
     Ok,
@@ -217,6 +304,21 @@ mod tests {
         let applied: Mutation<u32> = Mutation::Applied { value: 7 };
         let json = serde_json::to_string(&applied).unwrap_or_default();
         assert_eq!(json, r#"{"kind":"applied","value":7}"#);
+    }
+
+    #[derive::orca_struct(args, default, description = "A filter with one field.")]
+    pub struct NameFilter {
+        #[arg(long)]
+        #[orca(optional)]
+        pub name: Option<String>,
+    }
+
+    #[test]
+    fn bulk_filter_is_empty_until_a_field_is_set() {
+        let mut filter = BulkFilter::<NameFilter>::default();
+        assert!(filter.is_empty());
+        filter.fields.name = Some("plex".to_owned());
+        assert!(!filter.is_empty());
     }
 
     #[test]

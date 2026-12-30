@@ -6,11 +6,13 @@ use std::sync::Arc;
 use anyhow::Result;
 use async_trait::async_trait;
 use clap::{ArgMatches, Command};
-use contract::api::Mutation;
+use contract::api::{BulkFilter, BulkItem, BulkOutcome, BulkResult, Mutation, parse_json};
 use contract::paging::Page;
-use contract::resource::{Method, Query, Resource};
-use contract::{OrcaTool, OrcaToolDef, ToolCtx};
+use contract::plan::{ExecutionPlan, PlannedChange};
+use contract::resource::{BulkPlanRecord, Method, Query, Resource};
+use contract::{OrcaError, OrcaTool, OrcaToolDef, ToolCtx};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
+use utils::id::Id;
 
 use crate::ToolDispatcher;
 use crate::cli::{CliOp, CliRunFuture};
@@ -27,6 +29,198 @@ pub struct PatchArgs<K: clap::Args, C: clap::Args> {
     #[command(flatten)]
     #[orca(flatten)]
     pub changes: C,
+}
+
+#[derive::orca_struct(
+    args,
+    description = "The arguments of a bulk PATCH: a filter and the changes to plan, or the `planId` of a plan to apply."
+)]
+#[schemars(rename = "BulkPatchArgs_for_{F}_and_{C}")]
+pub struct BulkPatchArgs<
+    F: clap::Args + Default,
+    C: serde::de::DeserializeOwned + Clone + Send + Sync + 'static,
+> {
+    #[command(flatten)]
+    #[orca(default)]
+    pub filter: BulkFilter<F>,
+    #[arg(long, value_parser = parse_json::<C>)]
+    #[orca(
+        optional,
+        description = "The fields to set on every matched row; needed to plan."
+    )]
+    pub changes: Option<C>,
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "Apply this plan; the filter and changes are taken from it."
+    )]
+    pub plan_id: Option<Id>,
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    #[orca(
+        optional,
+        description = "The most rows patched at once; unbounded when omitted."
+    )]
+    pub max_concurrent: Option<u32>,
+}
+
+pub const BULK_PLAN_TTL: std::time::Duration = std::time::Duration::from_mins(10);
+
+#[derive(Debug, Clone, Copy)]
+pub struct BulkPlanStore {
+    pub save: fn(BulkPlanRecord) -> utils::BoxFuture<'static, Result<()>>,
+    pub take: fn(String, &'static str) -> utils::BoxFuture<'static, Result<Option<BulkPlanRecord>>>,
+}
+
+inventory::collect!(BulkPlanStore);
+
+fn bulk_plan_store() -> Result<&'static BulkPlanStore> {
+    inventory::iter::<BulkPlanStore>
+        .into_iter()
+        .next()
+        .ok_or_else(|| OrcaError::unavailable("no bulk plan store is linked").into())
+}
+
+fn plan_owner(ctx: &ToolCtx) -> Option<String> {
+    ctx.verified_caller().map(|caller| caller.user_id.clone())
+}
+
+async fn bulk_patch<R: Resource>(
+    args: BulkPatchArgs<R::Filter, R::Changes>,
+    ctx: &ToolCtx,
+) -> Result<Mutation<BulkResult<R::Item>>> {
+    match args.plan_id {
+        Some(plan_id) => apply_bulk_plan::<R>(plan_id, ctx).await,
+        None => plan_bulk_patch::<R>(args, ctx).await,
+    }
+}
+
+async fn plan_bulk_patch<R: Resource>(
+    args: BulkPatchArgs<R::Filter, R::Changes>,
+    ctx: &ToolCtx,
+) -> Result<Mutation<BulkResult<R::Item>>> {
+    if args.filter.is_empty() && !args.filter.all {
+        return Err(OrcaError::invalid(format!(
+            "a bulk patch of {} needs a filter, or `filter.all=true` to match every row",
+            R::NAME
+        ))
+        .with_code("filter.required")
+        .into());
+    }
+    let Some(changes) = args.changes.clone() else {
+        return Err(OrcaError::invalid("a bulk patch plan needs `changes`")
+            .with_code("changes.required")
+            .into());
+    };
+    let ids = R::select(args.filter.fields.clone(), ctx).await?;
+    let plan_id = Id::mint();
+    let expires_at_ms = utils::time::now_millis_since_epoch()
+        .saturating_add(i64::try_from(BULK_PLAN_TTL.as_millis()).unwrap_or(i64::MAX));
+    let record = BulkPlanRecord {
+        id: plan_id.as_str().to_owned(),
+        resource: R::NAME.to_owned(),
+        owner: plan_owner(ctx),
+        changes: serde_json::to_string(&changes)?,
+        ids: ids.clone(),
+        max_concurrent: args.max_concurrent,
+        expires_at_ms,
+    };
+    (bulk_plan_store()?.save)(record).await?;
+    let planned = ids
+        .iter()
+        .map(|id| PlannedChange::new(format!("{}/{id}", R::NAME), "patch"))
+        .collect();
+    let mut plan = ExecutionPlan::generic(
+        R::TOOLS.bulk_patch.name,
+        serde_json::to_value(&args)?.into(),
+    )
+    .detailed(
+        format!("{} {} rows would be patched", ids.len(), R::NAME),
+        planned,
+    );
+    plan.plan_id = Some(plan_id);
+    plan.expires_at_ms = Some(expires_at_ms);
+    plan.how_to_execute = format!("send `{{\"planId\"}}` to {}", R::TOOLS.bulk_patch.name);
+    Ok(Mutation::Plan {
+        plan: Box::new(plan),
+    })
+}
+
+async fn apply_bulk_plan<R: Resource>(
+    plan_id: Id,
+    ctx: &ToolCtx,
+) -> Result<Mutation<BulkResult<R::Item>>> {
+    let Some(record) = (bulk_plan_store()?.take)(plan_id.into_string(), R::NAME).await? else {
+        return Err(
+            OrcaError::not_found("the bulk patch plan is unknown or expired")
+                .with_code("plan.expired")
+                .into(),
+        );
+    };
+    if record.owner != plan_owner(ctx) {
+        return Err(
+            OrcaError::forbidden("the bulk patch plan belongs to another caller")
+                .with_code("plan.owner")
+                .into(),
+        );
+    }
+    let changes: R::Changes = serde_json::from_str(&record.changes)?;
+    let mut items = Vec::with_capacity(record.ids.len());
+    let mut failed = false;
+    for wave in R::order(record.ids, ctx).await? {
+        if failed {
+            items.extend(wave.ids.into_iter().map(|id| BulkItem {
+                id,
+                result: BulkOutcome::Skipped,
+            }));
+            continue;
+        }
+        let width = [wave.limit, record.max_concurrent]
+            .into_iter()
+            .flatten()
+            .min()
+            .map_or(wave.ids.len(), |n| usize::try_from(n).unwrap_or(usize::MAX))
+            .max(1);
+        for chunk in wave.ids.chunks(width) {
+            let results = futures::future::join_all(
+                chunk
+                    .iter()
+                    .map(|id| patch_one::<R>(id, changes.clone(), ctx)),
+            )
+            .await;
+            failed |= results
+                .iter()
+                .any(|item| matches!(item.result, BulkOutcome::Failed { .. }));
+            items.extend(results);
+        }
+    }
+    Ok(Mutation::Applied {
+        value: BulkResult { items },
+    })
+}
+
+async fn patch_one<R: Resource>(id: &str, changes: R::Changes, ctx: &ToolCtx) -> BulkItem<R::Item> {
+    let outcome: Result<R::Item> = async {
+        let address = serde_json::Map::from_iter([(ID_FIELD.to_owned(), id.into())]);
+        let key = serde_json::from_value(address.into())?;
+        match R::patch(key, changes, ctx).await? {
+            Mutation::Applied { value } => Ok(value),
+            Mutation::Plan { .. } | Mutation::Unknown => Err(OrcaError::internal(format!(
+                "{} patch of `{id}` did not apply",
+                R::NAME
+            ))
+            .into()),
+        }
+    }
+    .await;
+    BulkItem {
+        id: id.to_owned(),
+        result: outcome.map_or_else(
+            |e| BulkOutcome::Failed {
+                error: contract::api::Error::from(&e),
+            },
+            |value| BulkOutcome::Applied { value },
+        ),
+    }
 }
 
 pub trait ResourceTool: OrcaTool {
@@ -90,6 +284,13 @@ resource_tool!(
     PatchArgs<R::Key, R::Changes>,
     Mutation<R::Item>,
     |args, ctx| R::patch(args.key, args.changes, ctx)
+);
+resource_tool!(
+    BulkPatchTool,
+    BulkPatch,
+    BulkPatchArgs<R::Filter, R::Changes>,
+    Mutation<BulkResult<R::Item>>,
+    |args, ctx| bulk_patch::<R>(args, ctx)
 );
 resource_tool!(DeleteTool, Delete, R::Key, Mutation<R::Item>, |key, ctx| {
     R::delete(key, ctx)
@@ -353,7 +554,10 @@ fn operation(route: &RestRoute, generator: &mut SchemaGenerator) -> OpenApiOpera
             schema_of::<String>(generator),
         ));
     }
-    let request_body = if matches!(route.method, Method::Create | Method::Patch) {
+    let request_body = if matches!(
+        route.method,
+        Method::Create | Method::Patch | Method::BulkPatch
+    ) {
         Some(OpenApiBody {
             required: true,
             content: json_content(args),
@@ -469,8 +673,12 @@ macro_rules! orca_resource {
     (@register $kind:ident $ty:ty, $name:literal, get) => {
         $crate::orca_resource!(@submit $ty, GetTool, $crate::orca_resource!(@path $kind $name), $crate::orca_resource!(@item $kind));
     };
-    (@register $kind:ident $ty:ty, $name:literal, patch) => {
-        $crate::orca_resource!(@submit $ty, PatchTool, $crate::orca_resource!(@path $kind $name), $crate::orca_resource!(@item $kind));
+    (@register singleton $ty:ty, $name:literal, patch) => {
+        $crate::orca_resource!(@submit $ty, PatchTool, concat!("/v1/", $name), false);
+    };
+    (@register collection $ty:ty, $name:literal, patch) => {
+        $crate::orca_resource!(@submit $ty, PatchTool, concat!("/v1/", $name, "/{id}"), true);
+        $crate::orca_resource!(@submit $ty, BulkPatchTool, concat!("/v1/", $name), false);
     };
     (@register $kind:ident $ty:ty, $name:literal, delete) => {
         $crate::orca_resource!(@submit $ty, DeleteTool, $crate::orca_resource!(@path $kind $name), $crate::orca_resource!(@item $kind));
@@ -515,6 +723,10 @@ macro_rules! orca_resource {
                         name: concat!($name, ".patch"),
                         summary: concat!("Set fields of ", $name, "; `dryRun` returns the plan."),
                     },
+                    bulk_patch: $crate::contract::resource::ToolDecl {
+                        name: concat!($name, ".bulk_patch"),
+                        summary: concat!("Plan a PATCH of every ", $name, " a filter matches, then apply the plan by `planId`."),
+                    },
                     delete: $crate::contract::resource::ToolDecl {
                         name: concat!($name, ".delete"),
                         summary: concat!("Delete ", $name, "; `dryRun` returns the plan."),
@@ -523,4 +735,234 @@ macro_rules! orca_resource {
         }
         $( $crate::orca_resource!(@register $kind $ty, $name, $method); )+
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use contract::api::{BulkWave, NoSortKey, Singleton};
+    use contract::resource::ResourceDecl;
+    use utils::BoxFuture;
+
+    use super::*;
+
+    static PLANS: Mutex<Vec<BulkPlanRecord>> = Mutex::new(Vec::new());
+    static RUNNING: AtomicUsize = AtomicUsize::new(0);
+    static PEAK: AtomicUsize = AtomicUsize::new(0);
+
+    fn save(plan: BulkPlanRecord) -> BoxFuture<'static, Result<()>> {
+        Box::pin(async move {
+            PLANS.lock().map_err(|e| anyhow::anyhow!("{e}"))?.push(plan);
+            Ok(())
+        })
+    }
+
+    fn take(
+        id: String,
+        resource: &'static str,
+    ) -> BoxFuture<'static, Result<Option<BulkPlanRecord>>> {
+        Box::pin(async move {
+            let mut plans = PLANS.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+            let found = plans
+                .iter()
+                .position(|p| p.id == id && p.resource == resource);
+            Ok(found.map(|at| plans.remove(at)))
+        })
+    }
+
+    inventory::submit! {
+        BulkPlanStore { save, take }
+    }
+
+    #[derive::orca_struct(description = "A test lamp.")]
+    pub struct Lamp {
+        pub id: String,
+        pub on: bool,
+    }
+
+    #[derive::orca_struct(args, default, description = "Filter lamps.")]
+    pub struct LampFilter {
+        #[arg(long)]
+        #[orca(optional)]
+        pub room: Option<String>,
+    }
+
+    #[derive::orca_struct(args, description = "Address a lamp.")]
+    pub struct LampKey {
+        #[arg(long)]
+        pub id: String,
+    }
+
+    #[derive::orca_struct(args, description = "Change a lamp.")]
+    pub struct LampChanges {
+        #[arg(long)]
+        #[orca(optional)]
+        pub on: Option<bool>,
+        #[arg(long)]
+        #[orca(optional)]
+        pub fail: Option<String>,
+    }
+
+    crate::orca_resource!(collection Lamp = "lamp", [list, get, patch]);
+
+    impl Resource for Lamp {
+        type Item = Self;
+        type Filter = LampFilter;
+        type SortKey = NoSortKey;
+        type Key = LampKey;
+        type Draft = Singleton;
+        type Changes = LampChanges;
+
+        fn patch(
+            key: LampKey,
+            changes: LampChanges,
+            _ctx: &ToolCtx,
+        ) -> BoxFuture<'_, Result<Mutation<Self>>> {
+            Box::pin(async move {
+                let counted = changes.on == Some(true);
+                if counted {
+                    let now = RUNNING.fetch_add(1, Ordering::SeqCst) + 1;
+                    PEAK.fetch_max(now, Ordering::SeqCst);
+                    tokio::task::yield_now().await;
+                    RUNNING.fetch_sub(1, Ordering::SeqCst);
+                }
+                if changes.fail.as_deref() == Some(key.id.as_str()) {
+                    return Err(OrcaError::conflict("the lamp is stuck").into());
+                }
+                Ok(Mutation::Applied {
+                    value: Self {
+                        id: key.id,
+                        on: changes.on.unwrap_or(false),
+                    },
+                })
+            })
+        }
+
+        fn select(_filter: LampFilter, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Vec<String>>> {
+            Box::pin(async { Ok(["a", "b", "c", "d"].map(str::to_owned).to_vec()) })
+        }
+
+        fn order(ids: Vec<String>, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Vec<BulkWave>>> {
+            Box::pin(async move {
+                let (members, rest): (Vec<_>, Vec<_>) = ids.into_iter().partition(|id| id == "d");
+                Ok(vec![
+                    BulkWave {
+                        ids: rest,
+                        limit: None,
+                    },
+                    BulkWave {
+                        ids: members,
+                        limit: Some(1),
+                    },
+                ])
+            })
+        }
+    }
+
+    fn args(changes: Option<LampChanges>, all: bool) -> BulkPatchArgs<LampFilter, LampChanges> {
+        BulkPatchArgs {
+            filter: BulkFilter {
+                fields: LampFilter::default(),
+                all,
+            },
+            changes,
+            plan_id: None,
+            max_concurrent: None,
+        }
+    }
+
+    fn changes(on: bool, fail: Option<&str>) -> Option<LampChanges> {
+        Some(LampChanges {
+            on: Some(on),
+            fail: fail.map(str::to_owned),
+        })
+    }
+
+    async fn planned(request: BulkPatchArgs<LampFilter, LampChanges>) -> ExecutionPlan {
+        match bulk_patch::<Lamp>(request, &crate::test_ctx()).await {
+            Ok(Mutation::Plan { plan }) => *plan,
+            other => panic!("expected a plan, got {other:?}"),
+        }
+    }
+
+    async fn applied(plan: &ExecutionPlan) -> Result<Vec<BulkItem<Lamp>>> {
+        let mut request = args(None, false);
+        request.plan_id.clone_from(&plan.plan_id);
+        match bulk_patch::<Lamp>(request, &crate::test_ctx()).await? {
+            Mutation::Applied { value } => Ok(value.items),
+            other => panic!("expected applied, got {other:?}"),
+        }
+    }
+
+    fn code(err: &anyhow::Error) -> Option<String> {
+        err.downcast_ref::<OrcaError>().and_then(|e| e.code.clone())
+    }
+
+    #[test]
+    fn collections_declare_bulk_patch() {
+        assert!(Lamp::declares(Method::BulkPatch));
+        assert_eq!(Lamp::TOOLS.bulk_patch.name, "lamp.bulk_patch");
+        assert!(
+            rest_routes().any(|r| r.tool == "lamp.bulk_patch" && r.path == "/v1/lamp" && !r.item)
+        );
+    }
+
+    #[tokio::test]
+    async fn an_empty_filter_is_refused_without_all() {
+        let err = bulk_patch::<Lamp>(args(changes(false, None), false), &crate::test_ctx())
+            .await
+            .err();
+        assert_eq!(
+            err.as_ref().and_then(code).as_deref(),
+            Some("filter.required")
+        );
+    }
+
+    #[tokio::test]
+    async fn the_plan_freezes_the_matched_ids() {
+        let plan = planned(args(changes(false, None), true)).await;
+        assert!(plan.plan_id.is_some());
+        assert!(plan.expires_at_ms.is_some());
+        let targets: Vec<_> = plan.changes.iter().map(|c| c.target.as_str()).collect();
+        assert_eq!(targets, ["lamp/a", "lamp/b", "lamp/c", "lamp/d"]);
+    }
+
+    #[tokio::test]
+    async fn applying_runs_waves_in_order_once() {
+        let plan = planned(args(changes(false, None), true)).await;
+        let items = applied(&plan).await.unwrap_or_default();
+        let ids: Vec<_> = items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, ["a", "b", "c", "d"]);
+        assert!(
+            items
+                .iter()
+                .all(|i| matches!(i.result, BulkOutcome::Applied { .. }))
+        );
+        let again = applied(&plan).await.err();
+        assert_eq!(
+            again.as_ref().and_then(code).as_deref(),
+            Some("plan.expired")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_wave_skips_the_waves_after_it() {
+        let plan = planned(args(changes(false, Some("b")), true)).await;
+        let items = applied(&plan).await.unwrap_or_default();
+        assert!(matches!(items[1].result, BulkOutcome::Failed { .. }));
+        assert!(matches!(items[2].result, BulkOutcome::Applied { .. }));
+        assert!(matches!(items[3].result, BulkOutcome::Skipped));
+    }
+
+    #[tokio::test]
+    async fn max_concurrent_bounds_each_wave() {
+        let mut request = args(changes(true, None), true);
+        request.max_concurrent = Some(1);
+        let plan = planned(request).await;
+        let items = applied(&plan).await.unwrap_or_default();
+        assert_eq!(items.len(), 4);
+        assert_eq!(PEAK.load(Ordering::SeqCst), 1);
+    }
 }
