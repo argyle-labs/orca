@@ -18,11 +18,11 @@ enum QueryType {
     Many(Scalar),
 }
 
-struct ArgsSchema {
+struct QuerySchema {
     root: Value,
 }
 
-impl ArgsSchema {
+impl QuerySchema {
     fn of<T: JsonSchema>() -> Self {
         Self {
             root: schemars::SchemaGenerator::default()
@@ -214,7 +214,7 @@ pub(super) fn merge<T: JsonSchema>(
         .with_code("args.conflict")
         .into());
     }
-    let schema = ArgsSchema::of::<T>();
+    let schema = QuerySchema::of::<T>();
     for (key, raws) in grouped(query) {
         let query_type = if key == contract::plan::DRY_RUN_FIELD {
             Some(QueryType::One(Scalar::Boolean))
