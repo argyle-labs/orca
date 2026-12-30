@@ -132,15 +132,13 @@ pub fn subscribe() -> broadcast::Receiver<&'static str> {
 
 const MERGED: &str = "*";
 
-fn announce_merge(_conn: &Connection) -> Result<()> {
-    announce(MERGED);
-    Ok(())
-}
-
 inventory::submit! {
     MergeHook {
         name: "watch",
-        run: announce_merge,
+        run: |_conn| {
+            announce(MERGED);
+            Ok(())
+        },
     }
 }
 

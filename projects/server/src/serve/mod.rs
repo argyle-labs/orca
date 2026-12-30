@@ -1883,7 +1883,7 @@ async fn watch_socket(socket: ws::WebSocket, call: dispatch::v1::WatchCall) {
     };
     if let Some(error) = failed {
         let frame = serde_json::to_vec(&contract::api::ApiError::from(&error)).unwrap_or_default();
-        drop(tool_registry::resource::FrameSink::send(&mut frames, frame).await);
+        tool_registry::resource::FrameSink::send(&mut frames, frame).await;
     }
     drop(frames.0.close().await);
 }

@@ -82,20 +82,21 @@ fn method_of(method: &Ident) -> syn::Result<(Ident, Ident)> {
 }
 
 fn auth_of(auth: &Expr, krate: &syn::Path) -> syn::Result<TokenStream2> {
-    match auth {
-        Expr::Path(level) => Ok(quote!(#krate::routes::RouteAuth::#level)),
-        Expr::Call(call) => {
-            let func = &call.func;
-            let role = call.args.first().ok_or_else(|| {
-                syn::Error::new_spanned(call, "#[orca_route] `Role(..)` needs a role")
-            })?;
-            Ok(quote!(#krate::routes::RouteAuth::#func(#krate::routes::RoleName::#role)))
-        }
-        other => Err(syn::Error::new_spanned(
-            other,
-            "#[orca_route] auth is `Public`, `Session` or `Role(..)`",
-        )),
+    if let Expr::Path(level) = auth {
+        return Ok(quote!(#krate::routes::RouteAuth::#level));
     }
+    let Expr::Call(call) = auth else {
+        return Err(syn::Error::new_spanned(
+            auth,
+            "#[orca_route] auth is `Public`, `Session` or `Role(..)`",
+        ));
+    };
+    let func = &call.func;
+    let role = call
+        .args
+        .first()
+        .ok_or_else(|| syn::Error::new_spanned(call, "#[orca_route] `Role(..)` needs a role"))?;
+    Ok(quote!(#krate::routes::RouteAuth::#func(#krate::routes::RoleName::#role)))
 }
 
 #[must_use]

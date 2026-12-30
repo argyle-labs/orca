@@ -23,7 +23,7 @@ pub(crate) struct IsolatedEnv {
 impl IsolatedEnv {
     pub(crate) fn router(&self) -> anyhow::Result<Router> {
         dispatch::init()?;
-        Ok(self.scoped_router(true))
+        self.scoped_router(true)
     }
 
     pub(crate) fn config(&self) -> std::sync::Arc<contract::config::Config> {
@@ -36,17 +36,16 @@ impl IsolatedEnv {
         self.home.join("specs")
     }
 
-    pub(crate) fn scoped_router(&self, dev: bool) -> Router {
+    pub(crate) fn scoped_router(&self, dev: bool) -> anyhow::Result<Router> {
         let db_path = self.db_path.clone();
         let router = db::with_thread_db_path(&self.db_path, || {
             orca::serve::build_router_with(dev, &self.db_path, self.config(), &self.specs_dir())
-        })
-        .unwrap();
-        router.layer(axum::middleware::from_fn(
+        })?;
+        Ok(router.layer(axum::middleware::from_fn(
             move |req: axum::extract::Request, next: axum::middleware::Next| {
                 db::with_db_path(db_path.clone(), next.run(req))
             },
-        ))
+        )))
     }
 }
 

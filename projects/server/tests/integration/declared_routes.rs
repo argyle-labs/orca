@@ -9,6 +9,6 @@ fn every_expected_route_is_linked_once() {
 #[test]
 fn the_router_boots_with_every_declared_route() {
     let env = with_isolated_env().unwrap();
-    env.router().unwrap();
+    assert!(env.router().is_ok());
     drop(env);
 }
