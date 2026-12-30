@@ -29,6 +29,8 @@ pub struct PluginStructAttr {
     pub description: Option<syn::LitStr>,
     pub rename_all: Option<syn::LitStr>,
     pub crate_path: Option<syn::Path>,
+    pub filter: Option<crate::listing::ListType>,
+    pub sort: Option<crate::listing::ListType>,
 }
 
 const FLAGS: &str = "args|output|no_default|eq|partial_eq|ord|hash|copy|default|verbatim|no_clone|no_debug|serialize_only|deserialize_only|no_schema";
@@ -123,6 +125,12 @@ impl Parse for PluginStructAttr {
                             ));
                         }
                     }
+                }
+                Meta::List(list) if list.path.is_ident("filter") => {
+                    out.filter = Some(crate::listing::ListType::parse(&list)?);
+                }
+                Meta::List(list) if list.path.is_ident("sort") => {
+                    out.sort = Some(crate::listing::ListType::parse(&list)?);
                 }
                 other @ Meta::List(_) => {
                     return Err(syn::Error::new_spanned(
@@ -522,6 +530,10 @@ fn prepare_item(attr: &PluginStructAttr, item: &mut DeriveInput) -> syn::Result<
 
 #[must_use]
 pub fn expand(attr: &PluginStructAttr, mut item: DeriveInput) -> TokenStream2 {
+    let listing = match crate::listing::generate(attr, &mut item) {
+        Ok(listing) => listing,
+        Err(e) => return e.to_compile_error(),
+    };
     if let Err(e) = prepare_item(attr, &mut item) {
         return e.to_compile_error();
     }
@@ -596,6 +608,8 @@ pub fn expand(attr: &PluginStructAttr, mut item: DeriveInput) -> TokenStream2 {
         #serde_crate
         #schemars_crate
         #item
+
+        #listing
     }
 }
 

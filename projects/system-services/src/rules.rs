@@ -1,15 +1,12 @@
-use std::cmp::Ordering;
-
 use anyhow::Result;
 use contract::ToolCtx;
-use contract::api::{Health, HealthState, IsEmpty, Mutation, parse_json};
+use contract::api::{Health, HealthState, Mutation, parse_json};
 use contract::network::{
     PeerKind, ProviderSeam, RULES, ResolvedTrafficRule, TrafficRule, TrafficRuleKind,
     TrafficRulePeer,
 };
-use contract::paging::Page;
 use contract::provider_registry::ProviderRegistry;
-use contract::resource::{Query, Resource};
+use contract::resource::{Filterable, Listed, Resource, Store};
 use utils::BoxFuture;
 use utils::id::Id;
 use utils::route::RouteKind;
@@ -21,44 +18,31 @@ use crate::service_instance::endpoint_db;
 static CACHE: ProvidedCache<TrafficRule> = ProvidedCache::empty();
 
 #[derive::orca_struct(
-    description = "A firewall or NAT rule between named peers. Core resolves each name to addresses and every registered rule provider applies it where it decides."
+    description = "A firewall or NAT rule between named peers. Core resolves each name to addresses and every registered rule provider applies it where it decides.",
+    filter(name = RuleFilter, description = "Which rules a list returns."),
+    sort(name = RuleSortKey, description = "What a rule list is ordered by.")
 )]
 pub struct RuleItem {
     pub id: Id,
-    #[orca(flatten)]
-    pub rule: TrafficRule,
-    pub health: Health,
-}
-
-#[derive::orca_struct(args, default, description = "Which rules a list returns.")]
-pub struct RuleFilter {
-    #[arg(long)]
-    #[orca(optional)]
-    pub name: Option<String>,
-    #[arg(long)]
-    #[orca(optional)]
-    pub kind: Option<TrafficRuleKind>,
-    #[arg(long)]
     #[orca(
-        optional,
-        description = "Rules with a peer of this name on either side."
+        flatten,
+        filter(on = name, ty = String),
+        filter(on = kind, ty = TrafficRuleKind),
+        filter(
+            name = peer,
+            ty = String,
+            with = has_peer,
+            description = "Rules with a peer of this name on either side."
+        ),
+        sort(on = name),
+        sort(on = (kind, name)),
+        search(on = name),
+        search(on = from.name),
+        search(on = to.name)
     )]
-    pub peer: Option<String>,
-    #[arg(long)]
-    #[orca(optional)]
-    pub health: Option<HealthState>,
-}
-
-impl IsEmpty for RuleFilter {
-    fn is_empty(&self) -> bool {
-        self.name.is_none() && self.kind.is_none() && self.peer.is_none() && self.health.is_none()
-    }
-}
-
-#[derive::orca_struct(args, copy, eq, description = "What a rule list is ordered by.")]
-pub enum RuleSortKey {
-    Name,
-    Kind,
+    pub rule: TrafficRule,
+    #[orca(filter(on = state, name = health, ty = HealthState))]
+    pub health: Health,
 }
 
 #[derive::orca_struct(args, no_default, description = "Address a rule by its id.")]
@@ -115,26 +99,10 @@ impl Resource for RuleItem {
     type Item = Self;
     type Filter = RuleFilter;
     type SortKey = RuleSortKey;
+    type Store = Self;
     type Key = RuleKey;
     type Draft = RuleDraft;
     type Changes = RuleChanges;
-
-    fn list(query: Query<Self>, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Page<Self>>> {
-        Box::pin(async move {
-            provided::page(
-                &query,
-                |r: &Self| r.matches(&query.filter),
-                Self::order,
-                |r| {
-                    [
-                        r.rule.name.as_str(),
-                        r.rule.from.name.as_deref().unwrap_or_default(),
-                        r.rule.to.name.as_deref().unwrap_or_default(),
-                    ]
-                },
-            )
-        })
-    }
 
     fn get(key: RuleKey, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Self>> {
         Box::pin(async move { provided::item::<Self>(&key.id) })
@@ -175,10 +143,16 @@ impl Resource for RuleItem {
         Box::pin(async move {
             Ok(provided::items::<Self>()?
                 .into_iter()
-                .filter(|r| r.matches(&filter))
+                .filter(|r| filter.matches(r))
                 .map(|r| r.id.into_string())
                 .collect())
         })
+    }
+}
+
+impl Store<Self> for RuleItem {
+    fn all(_ctx: &ToolCtx) -> BoxFuture<'_, Result<Listed<Self>>> {
+        Box::pin(async { provided::listed::<Self>() })
     }
 }
 
@@ -407,26 +381,10 @@ fn workload_address(name: &str) -> Result<Option<String>> {
     }))
 }
 
-impl RuleItem {
-    fn matches(&self, filter: &RuleFilter) -> bool {
-        let named = |peer: &TrafficRulePeer, name: &str| peer.name.as_deref() == Some(name);
-        filter.name.as_deref().is_none_or(|n| self.rule.name == n)
-            && filter.kind.is_none_or(|k| k == self.rule.kind)
-            && filter
-                .peer
-                .as_deref()
-                .is_none_or(|p| named(&self.rule.from, p) || named(&self.rule.to, p))
-            && filter.health.is_none_or(|h| h == self.health.state)
-    }
-
-    fn order(&self, other: &Self, key: RuleSortKey) -> Ordering {
-        match key {
-            RuleSortKey::Name => self.rule.name.cmp(&other.rule.name),
-            RuleSortKey::Kind => {
-                (self.rule.kind, &self.rule.name).cmp(&(other.rule.kind, &other.rule.name))
-            }
-        }
-    }
+fn has_peer(item: &RuleItem, name: &str) -> bool {
+    [&item.rule.from, &item.rule.to]
+        .into_iter()
+        .any(|peer| peer.name.as_deref() == Some(name))
 }
 
 impl RuleChanges {
@@ -454,6 +412,7 @@ mod tests {
     use crate::provided::test_support::{ctx, in_db};
     use crate::routes::{RouteChanges, RouteDraft, RouteKey, WorkloadRoute};
     use crate::service_instance::EndpointRow;
+    use contract::resource::Query;
     use contract::testing::{FakeNetworks, iot};
 
     #[derive(Default)]

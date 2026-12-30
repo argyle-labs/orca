@@ -1,12 +1,9 @@
-use std::cmp::Ordering;
-
 use anyhow::Result;
 use contract::ToolCtx;
-use contract::api::{Health, HealthState, IsEmpty, Mutation, parse_json};
+use contract::api::{Health, HealthState, Mutation, parse_json};
 use contract::network::{NETWORKS, NetworkSegment, PeerKind, ProviderSeam, WifiBroadcast};
-use contract::paging::Page;
 use contract::provider_registry::ProviderRegistry;
-use contract::resource::{Query, Resource};
+use contract::resource::{Filterable, Listed, Resource, Store};
 use utils::BoxFuture;
 use utils::id::Id;
 
@@ -16,41 +13,31 @@ use crate::rules;
 static CACHE: ProvidedCache<NetworkSegment> = ProvidedCache::empty();
 
 #[derive::orca_struct(
-    description = "A network: its VLAN, its subnet and its Wi-Fi. Writing one applies it through every registered network provider, and each provider decides where it lands."
+    description = "A network: its VLAN, its subnet and its Wi-Fi. Writing one applies it through every registered network provider, and each provider decides where it lands.",
+    filter(name = NetworkFilter, description = "Which networks a list returns."),
+    sort(name = NetworkSortKey, description = "What a network list is ordered by.")
 )]
 pub struct NetworkItem {
     pub id: Id,
-    #[orca(flatten)]
+    #[orca(
+        flatten,
+        filter(on = name, ty = String),
+        filter(on = vlan, ty = u16, description = "Networks tagged with this VLAN."),
+        filter(
+            name = ssid,
+            ty = String,
+            with = broadcasts,
+            description = "Networks broadcasting this SSID."
+        ),
+        sort(on = name),
+        sort(on = vlan),
+        search(on = name),
+        search(on = subnet),
+        search(with = ssid_of)
+    )]
     pub network: NetworkSegment,
+    #[orca(filter(on = state, name = health, ty = HealthState))]
     pub health: Health,
-}
-
-#[derive::orca_struct(args, default, description = "Which networks a list returns.")]
-pub struct NetworkFilter {
-    #[arg(long)]
-    #[orca(optional)]
-    pub name: Option<String>,
-    #[arg(long)]
-    #[orca(optional, description = "Networks tagged with this VLAN.")]
-    pub vlan: Option<u16>,
-    #[arg(long)]
-    #[orca(optional, description = "Networks broadcasting this SSID.")]
-    pub ssid: Option<String>,
-    #[arg(long)]
-    #[orca(optional)]
-    pub health: Option<HealthState>,
-}
-
-impl IsEmpty for NetworkFilter {
-    fn is_empty(&self) -> bool {
-        self.name.is_none() && self.vlan.is_none() && self.ssid.is_none() && self.health.is_none()
-    }
-}
-
-#[derive::orca_struct(args, copy, eq, description = "What a network list is ordered by.")]
-pub enum NetworkSortKey {
-    Name,
-    Vlan,
 }
 
 #[derive::orca_struct(args, no_default, description = "Address a network by its id.")]
@@ -111,26 +98,10 @@ impl Resource for NetworkItem {
     type Item = Self;
     type Filter = NetworkFilter;
     type SortKey = NetworkSortKey;
+    type Store = Self;
     type Key = NetworkKey;
     type Draft = NetworkDraft;
     type Changes = NetworkChanges;
-
-    fn list(query: Query<Self>, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Page<Self>>> {
-        Box::pin(async move {
-            provided::page(
-                &query,
-                |n: &Self| n.matches(&query.filter),
-                Self::order,
-                |n| {
-                    [
-                        n.network.name.as_str(),
-                        n.network.subnet.as_deref().unwrap_or_default(),
-                        n.network.wifi.as_ref().map_or("", |w| w.ssid.as_str()),
-                    ]
-                },
-            )
-        })
-    }
 
     fn get(key: NetworkKey, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Self>> {
         Box::pin(async move { provided::item::<Self>(&key.id) })
@@ -191,10 +162,16 @@ impl Resource for NetworkItem {
         Box::pin(async move {
             Ok(provided::items::<Self>()?
                 .into_iter()
-                .filter(|n| n.matches(&filter))
+                .filter(|n| filter.matches(n))
                 .map(|n| n.id.into_string())
                 .collect())
         })
+    }
+}
+
+impl Store<Self> for NetworkItem {
+    fn all(_ctx: &ToolCtx) -> BoxFuture<'_, Result<Listed<Self>>> {
+        Box::pin(async { provided::listed::<Self>() })
     }
 }
 
@@ -261,26 +238,12 @@ impl Provided for NetworkItem {
     }
 }
 
-impl NetworkItem {
-    fn matches(&self, filter: &NetworkFilter) -> bool {
-        filter
-            .name
-            .as_deref()
-            .is_none_or(|n| self.network.name == n)
-            && filter.vlan.is_none_or(|v| self.network.vlan == Some(v))
-            && filter
-                .ssid
-                .as_deref()
-                .is_none_or(|s| self.network.wifi.as_ref().is_some_and(|w| w.ssid == s))
-            && filter.health.is_none_or(|h| h == self.health.state)
-    }
+fn broadcasts(item: &NetworkItem, ssid: &str) -> bool {
+    item.network.wifi.as_ref().is_some_and(|w| w.ssid == ssid)
+}
 
-    fn order(&self, other: &Self, key: NetworkSortKey) -> Ordering {
-        match key {
-            NetworkSortKey::Name => self.network.name.cmp(&other.network.name),
-            NetworkSortKey::Vlan => self.network.vlan.cmp(&other.network.vlan),
-        }
-    }
+fn ssid_of(item: &NetworkItem) -> &str {
+    item.network.wifi.as_ref().map_or("", |w| w.ssid.as_str())
 }
 
 impl NetworkChanges {
@@ -338,6 +301,8 @@ fn is_cidr(subnet: &str) -> bool {
 pub(crate) mod tests {
     use std::sync::{Arc, Mutex};
 
+    use contract::paging::Page;
+    use contract::resource::Query;
     use contract::testing::{FakeNetworks, iot};
 
     use super::*;

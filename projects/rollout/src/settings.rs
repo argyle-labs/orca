@@ -6,7 +6,7 @@ use contract::ToolCtx;
 use contract::api::{Mutation, NoFilter, NoSortKey, Singleton, parse_json};
 use contract::channel::Channel;
 use contract::plan::{ExecutionPlan, PlannedChange};
-use contract::resource::{Resource, ResourceDecl};
+use contract::resource::{NoStore, Resource, ResourceDecl};
 use contract::secrets_backend::SecretSource;
 use orca_inventory::workload::{InheritedSettings, InheritedSettingsSource};
 use rusqlite::Connection;
@@ -112,6 +112,7 @@ impl Resource for Settings {
     type Item = Self;
     type Filter = NoFilter;
     type SortKey = NoSortKey;
+    type Store = NoStore;
     type Key = Singleton;
     type Draft = Singleton;
     type Changes = SettingsChanges;

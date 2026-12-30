@@ -1,0 +1,485 @@
+use proc_macro2::TokenStream as TokenStream2;
+use quote::{ToTokens, format_ident, quote};
+use syn::{
+    Attribute, Data, DeriveInput, Expr, Fields, GenericArgument, Ident, LitStr, Meta, MetaList,
+    Path, PathArguments, Token, Type, Visibility, parse_quote, punctuated::Punctuated,
+};
+
+use crate::plugin_struct::{OrcaStructFlag, PluginStructAttr, expand, is_orca_field_attr};
+
+#[derive(Debug, Clone)]
+pub struct ListType {
+    pub name: Ident,
+    pub description: LitStr,
+}
+
+impl ListType {
+    pub fn parse(list: &MetaList) -> syn::Result<Self> {
+        let mut name = None;
+        let mut description = None;
+        for meta in list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)? {
+            let Meta::NameValue(nv) = meta else {
+                return Err(syn::Error::new_spanned(
+                    meta,
+                    "expected `name = Type` or `description = \"...\"`",
+                ));
+            };
+            if nv.path.is_ident("name") {
+                name = Some(syn::parse2::<Ident>(nv.value.to_token_stream())?);
+            } else if nv.path.is_ident("description") {
+                description = Some(crate::lit_str(&nv.value)?);
+            } else {
+                return Err(syn::Error::new_spanned(
+                    nv.path,
+                    "expected `name` or `description`",
+                ));
+            }
+        }
+        let missing = |what: &str| syn::Error::new_spanned(list, format!("`{what}` is required"));
+        Ok(Self {
+            name: name.ok_or_else(|| missing("name"))?,
+            description: description.ok_or_else(|| missing("description"))?,
+        })
+    }
+}
+
+struct FilterSpec {
+    name: Ident,
+    ty: Type,
+    on: TokenStream2,
+    with: Option<Path>,
+    description: Option<LitStr>,
+}
+
+struct SortSpec {
+    name: Ident,
+    on: Vec<TokenStream2>,
+    default: bool,
+    ci: bool,
+}
+
+enum SearchSpec {
+    On(TokenStream2),
+    With(Path),
+}
+
+#[derive(Default)]
+struct Specs {
+    filters: Vec<FilterSpec>,
+    sorts: Vec<SortSpec>,
+    searches: Vec<SearchSpec>,
+}
+
+fn pascal(ident: &Ident) -> Ident {
+    let text: String = ident
+        .to_string()
+        .split('_')
+        .map(|part| {
+            let mut chars = part.chars();
+            chars.next().map_or_else(String::new, |first| {
+                first.to_uppercase().chain(chars).collect()
+            })
+        })
+        .collect();
+    format_ident!("{text}")
+}
+
+fn unwrapped(ty: &Type) -> Type {
+    if let Type::Path(path) = ty
+        && let Some(last) = path.path.segments.last()
+        && last.ident == "Option"
+        && let PathArguments::AngleBracketed(args) = &last.arguments
+        && let Some(GenericArgument::Type(inner)) = args.args.first()
+    {
+        return inner.clone();
+    }
+    ty.clone()
+}
+
+fn sub_path(expr: &Expr) -> syn::Result<(TokenStream2, Ident)> {
+    match expr {
+        Expr::Path(path) => {
+            let ident = path
+                .path
+                .get_ident()
+                .cloned()
+                .ok_or_else(|| syn::Error::new_spanned(path, "expected a field name"))?;
+            Ok((quote! { .#ident }, ident))
+        }
+        Expr::Field(field) => {
+            let (base, _) = sub_path(&field.base)?;
+            let syn::Member::Named(ident) = &field.member else {
+                return Err(syn::Error::new_spanned(field, "expected a named field"));
+            };
+            Ok((quote! { #base.#ident }, ident.clone()))
+        }
+        other => Err(syn::Error::new_spanned(other, "expected a field path")),
+    }
+}
+
+fn parse_type(expr: &Expr) -> syn::Result<Type> {
+    syn::parse2(expr.to_token_stream())
+}
+
+fn parse_path(expr: &Expr) -> syn::Result<Path> {
+    syn::parse2(expr.to_token_stream())
+}
+
+fn nested(list: &MetaList) -> syn::Result<Punctuated<Meta, Token![,]>> {
+    list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+}
+
+fn filter_spec(field: &Ident, field_ty: &Type, list: Option<&MetaList>) -> syn::Result<FilterSpec> {
+    let mut spec = FilterSpec {
+        name: field.clone(),
+        ty: unwrapped(field_ty),
+        on: quote! { .#field },
+        with: None,
+        description: None,
+    };
+    let mut typed = false;
+    let mut rooted = false;
+    for meta in list.map(nested).transpose()?.unwrap_or_default() {
+        let Meta::NameValue(nv) = &meta else {
+            return Err(syn::Error::new_spanned(meta, "expected `key = value`"));
+        };
+        match nv.path.get_ident().map(ToString::to_string).as_deref() {
+            Some("on") => {
+                let (suffix, last) = sub_path(&nv.value)?;
+                spec.on = quote! { .#field #suffix };
+                spec.name = last;
+                rooted = true;
+            }
+            Some("name") => spec.name = syn::parse2(nv.value.to_token_stream())?,
+            Some("ty") => {
+                spec.ty = parse_type(&nv.value)?;
+                typed = true;
+            }
+            Some("with") => spec.with = Some(parse_path(&nv.value)?),
+            Some("description") => spec.description = Some(crate::lit_str(&nv.value)?),
+            _ => {
+                return Err(syn::Error::new_spanned(
+                    &nv.path,
+                    "expected `on`, `name`, `ty`, `with` or `description`",
+                ));
+            }
+        }
+    }
+    if rooted && !typed {
+        return Err(syn::Error::new_spanned(
+            list,
+            "a filter `on` a sub-field needs `ty`",
+        ));
+    }
+    Ok(spec)
+}
+
+fn sort_spec(field: &Ident, list: Option<&MetaList>) -> syn::Result<SortSpec> {
+    let mut spec = SortSpec {
+        name: pascal(field),
+        on: vec![quote! { .#field }],
+        default: false,
+        ci: false,
+    };
+    for meta in list.map(nested).transpose()?.unwrap_or_default() {
+        match &meta {
+            Meta::Path(p) if p.is_ident("default") => spec.default = true,
+            Meta::Path(p) if p.is_ident("ci") => spec.ci = true,
+            Meta::NameValue(nv) if nv.path.is_ident("name") => {
+                spec.name = syn::parse2(nv.value.to_token_stream())?;
+            }
+            Meta::NameValue(nv) if nv.path.is_ident("on") => {
+                let paths: Vec<&Expr> = match &nv.value {
+                    Expr::Tuple(tuple) => tuple.elems.iter().collect(),
+                    single => vec![single],
+                };
+                spec.on = Vec::new();
+                for (index, path) in paths.into_iter().enumerate() {
+                    let (suffix, last) = sub_path(path)?;
+                    if index == 0 {
+                        spec.name = pascal(&last);
+                    }
+                    spec.on.push(quote! { .#field #suffix });
+                }
+            }
+            Meta::Path(_) | Meta::List(_) | Meta::NameValue(_) => {
+                return Err(syn::Error::new_spanned(
+                    meta,
+                    "expected `on`, `name`, `default` or `ci`",
+                ));
+            }
+        }
+    }
+    Ok(spec)
+}
+
+fn search_spec(field: &Ident, list: Option<&MetaList>) -> syn::Result<SearchSpec> {
+    let Some(list) = list else {
+        return Ok(SearchSpec::On(quote! { .#field }));
+    };
+    let metas = nested(list)?;
+    if metas.len() == 1
+        && let Some(Meta::NameValue(nv)) = metas.first()
+    {
+        if nv.path.is_ident("on") {
+            let (suffix, _) = sub_path(&nv.value)?;
+            return Ok(SearchSpec::On(quote! { .#field #suffix }));
+        }
+        if nv.path.is_ident("with") {
+            return Ok(SearchSpec::With(parse_path(&nv.value)?));
+        }
+    }
+    Err(syn::Error::new_spanned(
+        list,
+        "expected `on = path` or `with = path`",
+    ))
+}
+
+fn take_field(
+    attrs: &mut Vec<Attribute>,
+    field: &Ident,
+    ty: &Type,
+    specs: &mut Specs,
+) -> syn::Result<()> {
+    let mut kept: Vec<Attribute> = Vec::new();
+    for attr in attrs.drain(..) {
+        if !is_orca_field_attr(&attr) {
+            kept.push(attr);
+            continue;
+        }
+        let mut rest: Vec<Meta> = Vec::new();
+        for meta in attr.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)? {
+            let list = match &meta {
+                Meta::List(list) => Some(list),
+                Meta::Path(_) | Meta::NameValue(_) => None,
+            };
+            if meta.path().is_ident("filter") && !matches!(meta, Meta::NameValue(_)) {
+                specs.filters.push(filter_spec(field, ty, list)?);
+            } else if meta.path().is_ident("sort") {
+                specs.sorts.push(sort_spec(field, list)?);
+            } else if meta.path().is_ident("search") {
+                specs.searches.push(search_spec(field, list)?);
+            } else {
+                rest.push(meta);
+            }
+        }
+        if !rest.is_empty() {
+            kept.push(parse_quote! { #[orca( #( #rest ),* )] });
+        }
+    }
+    *attrs = kept;
+    Ok(())
+}
+
+fn take(item: &mut DeriveInput) -> syn::Result<Specs> {
+    let mut specs = Specs::default();
+    if let Data::Struct(data) = &mut item.data
+        && let Fields::Named(named) = &mut data.fields
+    {
+        for field in &mut named.named {
+            if let Some(ident) = field.ident.clone() {
+                let ty = field.ty.clone();
+                take_field(&mut field.attrs, &ident, &ty, &mut specs)?;
+            }
+        }
+    }
+    Ok(specs)
+}
+
+fn derived(
+    attr: &PluginStructAttr,
+    flags: &[OrcaStructFlag],
+    description: &LitStr,
+    item: DeriveInput,
+) -> TokenStream2 {
+    let generated = PluginStructAttr {
+        flags: flags.iter().copied().collect(),
+        description: Some(description.clone()),
+        rename_all: None,
+        crate_path: attr.crate_path.clone(),
+        filter: None,
+        sort: None,
+    };
+    expand(&generated, item)
+}
+
+fn filter_items(
+    attr: &PluginStructAttr,
+    owner: &Ident,
+    vis: &Visibility,
+    specs: &Specs,
+) -> syn::Result<TokenStream2> {
+    let Some(kind) = &attr.filter else {
+        if let Some(first) = specs.filters.first() {
+            return Err(syn::Error::new_spanned(
+                &first.name,
+                "a field filter needs `filter(name = ..., description = ...)` on the item",
+            ));
+        }
+        if !specs.searches.is_empty() {
+            return Err(syn::Error::new_spanned(
+                owner,
+                "`search` needs an item `filter(...)`",
+            ));
+        }
+        return Ok(TokenStream2::new());
+    };
+    let name = &kind.name;
+    if specs.filters.is_empty() {
+        return Err(syn::Error::new_spanned(
+            name,
+            "a filter needs at least one `filter` field",
+        ));
+    }
+    let fields = specs.filters.iter().map(|f| {
+        let (field, ty) = (&f.name, &f.ty);
+        let description = f.description.iter();
+        quote! {
+            #[arg(long)]
+            #[orca(optional #( , description = #description )*)]
+            #vis #field: Option<#ty>
+        }
+    });
+    let declared: DeriveInput = parse_quote! {
+        #vis struct #name { #( #fields ),* }
+    };
+    let declared = derived(
+        attr,
+        &[OrcaStructFlag::Args, OrcaStructFlag::Default],
+        &kind.description,
+        declared,
+    );
+    let unset = specs.filters.iter().map(|f| {
+        let field = &f.name;
+        quote! { self.#field.is_none() }
+    });
+    let checks = specs.filters.iter().map(|f| {
+        let field = &f.name;
+        let on = &f.on;
+        f.with.as_ref().map_or_else(
+            || {
+                quote! {
+                    self.#field.as_ref().is_none_or(|wanted| {
+                        ::contract::resource::FilterField::filter_eq(&item #on, wanted)
+                    })
+                }
+            },
+            |with| quote! { self.#field.as_ref().is_none_or(|wanted| #with(item, wanted)) },
+        )
+    });
+    let texts: Vec<TokenStream2> = specs
+        .searches
+        .iter()
+        .map(|s| match s {
+            SearchSpec::On(on) => {
+                quote! { ::contract::resource::SearchText::search_text(&item #on) }
+            }
+            SearchSpec::With(with) => quote! { #with(item) },
+        })
+        .collect();
+    let searched = (!texts.is_empty()).then(|| {
+        quote! {
+            fn searched(item: &#owner) -> ::std::vec::Vec<&str> {
+                ::std::vec![ #( #texts ),* ]
+            }
+        }
+    });
+    Ok(quote! {
+        #declared
+
+        impl ::contract::api::IsEmpty for #name {
+            fn is_empty(&self) -> bool {
+                #( #unset )&&*
+            }
+        }
+
+        impl ::contract::resource::Filterable<#owner> for #name {
+            fn matches(&self, item: &#owner) -> bool {
+                #( #checks )&&*
+            }
+
+            #searched
+        }
+    })
+}
+
+fn sort_items(
+    attr: &PluginStructAttr,
+    owner: &Ident,
+    vis: &Visibility,
+    specs: &Specs,
+) -> syn::Result<TokenStream2> {
+    let Some(kind) = &attr.sort else {
+        return specs.sorts.first().map_or_else(
+            || Ok(TokenStream2::new()),
+            |first| {
+                Err(syn::Error::new_spanned(
+                    &first.name,
+                    "a field sort needs `sort(name = ..., description = ...)` on the item",
+                ))
+            },
+        );
+    };
+    let name = &kind.name;
+    if specs.sorts.is_empty() {
+        return Err(syn::Error::new_spanned(
+            name,
+            "a sort needs at least one `sort` field",
+        ));
+    }
+    let variants = specs.sorts.iter().map(|s| &s.name);
+    let declared: DeriveInput = parse_quote! {
+        #vis enum #name { #( #variants ),* }
+    };
+    let declared = derived(
+        attr,
+        &[
+            OrcaStructFlag::Args,
+            OrcaStructFlag::Copy,
+            OrcaStructFlag::Eq,
+        ],
+        &kind.description,
+        declared,
+    );
+    let defaulted = specs.sorts.iter().find(|s| s.default).map(|s| {
+        let variant = &s.name;
+        quote! { const DEFAULT: ::core::option::Option<Self> = ::core::option::Option::Some(Self::#variant); }
+    });
+    let arms = specs.sorts.iter().map(|s| {
+        let variant = &s.name;
+        let mut keys = s.on.iter().map(|on| {
+            if s.ci {
+                quote! { a #on.to_lowercase().cmp(&b #on.to_lowercase()) }
+            } else {
+                quote! { a #on.cmp(&b #on) }
+            }
+        });
+        let first = keys.next().unwrap_or_default();
+        quote! { Self::#variant => #first #( .then_with(|| #keys) )* }
+    });
+    Ok(quote! {
+        #declared
+
+        impl ::contract::resource::Sortable<#owner> for #name {
+            #defaulted
+
+            fn compare(self, a: &#owner, b: &#owner) -> ::core::cmp::Ordering {
+                match self {
+                    #( #arms, )*
+                }
+                .then_with(|| <Self as ::contract::resource::Sortable<#owner>>::by_id(a, b))
+            }
+
+            fn by_id(a: &#owner, b: &#owner) -> ::core::cmp::Ordering {
+                a.id.cmp(&b.id)
+            }
+        }
+    })
+}
+
+pub fn generate(attr: &PluginStructAttr, item: &mut DeriveInput) -> syn::Result<TokenStream2> {
+    let specs = take(item)?;
+    let filter = filter_items(attr, &item.ident, &item.vis, &specs)?;
+    let sort = sort_items(attr, &item.ident, &item.vis, &specs)?;
+    Ok(quote! { #filter #sort })
+}

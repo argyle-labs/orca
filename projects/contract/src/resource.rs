@@ -1,4 +1,4 @@
-use std::cmp::Reverse;
+use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
@@ -8,7 +8,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::ToolCtx;
-use crate::api::{BulkWave, IsEmpty, ListQuery, Mutation};
+use crate::api::{BulkWave, Finding, IsEmpty, ListQuery, Mutation};
 use crate::paging::Page;
 use utils::BoxFuture;
 
@@ -139,10 +139,85 @@ pub struct StdinField {
     pub flag: &'static str,
 }
 
+pub trait Filterable<T> {
+    fn matches(&self, item: &T) -> bool;
+
+    fn searched(_item: &T) -> Vec<&str> {
+        Vec::new()
+    }
+}
+
+pub trait Sortable<T>: Copy {
+    const DEFAULT: Option<Self> = None;
+
+    fn compare(self, a: &T, b: &T) -> Ordering;
+
+    fn by_id(a: &T, b: &T) -> Ordering;
+}
+
+pub trait FilterField<V> {
+    fn filter_eq(&self, wanted: &V) -> bool;
+}
+
+impl<T: PartialEq> FilterField<T> for T {
+    fn filter_eq(&self, wanted: &T) -> bool {
+        self == wanted
+    }
+}
+
+impl<T: PartialEq> FilterField<T> for Option<T> {
+    fn filter_eq(&self, wanted: &T) -> bool {
+        self.as_ref() == Some(wanted)
+    }
+}
+
+impl FilterField<bool> for Option<String> {
+    fn filter_eq(&self, wanted: &bool) -> bool {
+        self.is_some() == *wanted
+    }
+}
+
+pub trait SearchText {
+    fn search_text(&self) -> &str;
+}
+
+impl SearchText for String {
+    fn search_text(&self) -> &str {
+        self
+    }
+}
+
+impl SearchText for Option<String> {
+    fn search_text(&self) -> &str {
+        self.as_deref().unwrap_or_default()
+    }
+}
+
+impl<R> SearchText for utils::id::Id<R> {
+    fn search_text(&self) -> &str {
+        self.as_str()
+    }
+}
+
+pub type Listed<T> = (Vec<T>, Vec<Finding>);
+
+pub trait Store<T>: Send + Sync + 'static {
+    fn all(ctx: &ToolCtx) -> BoxFuture<'_, Result<Listed<T>>>;
+}
+
+pub struct NoStore;
+
+impl<T> Store<T> for NoStore {
+    fn all(_ctx: &ToolCtx) -> BoxFuture<'_, Result<Listed<T>>> {
+        Box::pin(async { Err(crate::OrcaError::invalid("this resource has no list").into()) })
+    }
+}
+
 pub trait Resource: ResourceDecl {
     type Item: ResourceData;
-    type Filter: ResourceData + clap::Args + Default + IsEmpty;
-    type SortKey: ResourceData + clap::ValueEnum;
+    type Filter: ResourceData + clap::Args + Default + IsEmpty + Filterable<Self::Item>;
+    type SortKey: ResourceData + clap::ValueEnum + Sortable<Self::Item>;
+    type Store: Store<Self::Item>;
     type Key: ResourceData + clap::Args;
     type Draft: ResourceData + clap::Args;
     type Changes: ResourceData + clap::Args;
@@ -150,8 +225,11 @@ pub trait Resource: ResourceDecl {
     const WRITE_ROLE: &'static str = "admin";
     const STDIN_FIELDS: &'static [StdinField] = &[];
 
-    fn list(_query: Query<Self>, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Page<Self::Item>>> {
-        Box::pin(async { Err(missing::<Self>(Method::List)) })
+    fn list(query: Query<Self>, ctx: &ToolCtx) -> BoxFuture<'_, Result<Page<Self::Item>>> {
+        Box::pin(async move {
+            let (items, findings) = <Self::Store as Store<Self::Item>>::all(ctx).await?;
+            Ok(crate::paging::paged::<Self>(items, &query).with_findings(findings))
+        })
     }
 
     fn get(_key: Self::Key, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Self::Item>> {

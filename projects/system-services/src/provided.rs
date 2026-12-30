@@ -1,4 +1,3 @@
-use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as Atomic};
 use std::sync::{Once, PoisonError, RwLock};
@@ -6,13 +5,12 @@ use std::time::Duration;
 
 use anyhow::Result;
 use contract::ToolCtx;
-use contract::api::{Finding, Health, HealthState, Mutation, SortDir};
+use contract::api::{Finding, Health, HealthState, Mutation};
 use contract::network::{ProviderSeam, ProviderWire, SharedSeam};
-use contract::paging::{ListQuery, Page};
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::provider_registry::{ProviderChange, ProviderRegistry};
 use contract::remediation::ManualSteps;
-use contract::resource::{Method, Query, Resource};
+use contract::resource::{Listed, Method, Resource};
 use rusqlite::params;
 use tokio::sync::MutexGuard;
 use utils::BoxFuture;
@@ -446,19 +444,9 @@ pub(crate) fn items<P: Provided>() -> Result<Vec<P>> {
     built::<P>(current::<P>()?.0)
 }
 
-pub(crate) fn page<P, const N: usize>(
-    query: &Query<P>,
-    keep: impl Fn(&P) -> bool,
-    order: impl Fn(&P, &P, P::SortKey) -> Ordering,
-    fields: impl Fn(&P) -> [&str; N],
-) -> Result<Page<P>>
-where
-    P: Provided,
-    P::SortKey: Copy,
-{
+pub(crate) fn listed<P: Provided>() -> Result<Listed<P>> {
     let (served, findings) = current::<P>()?;
-    let items = built::<P>(served)?.into_iter().filter(keep).collect();
-    Ok(paged(items, query, order, fields).with_findings(findings))
+    Ok((built::<P>(served)?, findings))
 }
 
 pub(crate) fn item<P: Provided>(id: &Id) -> Result<P> {
@@ -819,39 +807,6 @@ pub(crate) const fn health_of(findings: Vec<Finding>) -> Health {
             HealthState::Degraded
         },
         findings,
-    }
-}
-
-pub(crate) fn paged<R, const N: usize>(
-    mut items: Vec<R>,
-    query: &Query<R>,
-    order: impl Fn(&R, &R, R::SortKey) -> Ordering,
-    fields: impl Fn(&R) -> [&str; N],
-) -> Page<R>
-where
-    R: Resource<Item = R>,
-    R::SortKey: Copy,
-{
-    if let Some(sort) = &query.sort {
-        items.sort_by(|a, b| sort.dir.apply(order(a, b, sort.key)));
-    }
-    ListQuery {
-        search: query.q.clone(),
-        page: query.page_params(),
-    }
-    .apply(items, fields)
-}
-
-trait Directed {
-    fn apply(self, ordering: Ordering) -> Ordering;
-}
-
-impl Directed for SortDir {
-    fn apply(self, ordering: Ordering) -> Ordering {
-        match self {
-            Self::Asc => ordering,
-            Self::Desc => ordering.reverse(),
-        }
     }
 }
 

@@ -11,6 +11,16 @@ pub enum SortDir {
     Desc,
 }
 
+impl SortDir {
+    #[must_use]
+    pub const fn apply(self, ordering: std::cmp::Ordering) -> std::cmp::Ordering {
+        match self {
+            Self::Asc => ordering,
+            Self::Desc => ordering.reverse(),
+        }
+    }
+}
+
 #[derive::orca_struct(
     args,
     eq,
@@ -289,6 +299,12 @@ impl IsEmpty for NoFilter {
     }
 }
 
+impl<T> crate::resource::Filterable<T> for NoFilter {
+    fn matches(&self, _item: &T) -> bool {
+        true
+    }
+}
+
 #[derive::orca_struct(
     args,
     copy,
@@ -296,6 +312,16 @@ impl IsEmpty for NoFilter {
     description = "The sort key of a resource whose list has one fixed order."
 )]
 pub enum NoSortKey {}
+
+impl<T> crate::resource::Sortable<T> for NoSortKey {
+    fn compare(self, _a: &T, _b: &T) -> std::cmp::Ordering {
+        match self {}
+    }
+
+    fn by_id(_a: &T, _b: &T) -> std::cmp::Ordering {
+        std::cmp::Ordering::Equal
+    }
+}
 
 #[derive::orca_struct(
     args,

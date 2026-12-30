@@ -1,10 +1,10 @@
 use anyhow::{anyhow, bail};
 use contract::ToolCtx;
-use contract::api::{IsEmpty, Mutation, SortDir, parse_json};
-use contract::paging::Page;
+use contract::api::{Mutation, parse_json};
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::resource::{
-    Query, Resource, ResourceDecl, StdinField, SubResource, SubResourceAudit, SubResourceDecl,
+    Filterable, Listed, Resource, ResourceDecl, StdinField, Store, SubResource, SubResourceAudit,
+    SubResourceDecl,
 };
 use tool_registry::resource::SubResourceAuditStore;
 use utils::BoxFuture;
@@ -38,49 +38,33 @@ pub struct SecretAccessGrant {
 }
 
 #[derive::orca_struct(
-    description = "A reference to a secret: the source that holds the value and its path there. The value is read only through a reveal."
+    description = "A reference to a secret: the source that holds the value and its path there. The value is read only through a reveal.",
+    filter(name = SecretFilter, description = "Filter secrets."),
+    sort(name = SecretSortKey, description = "What a list of secrets is ordered by.")
 )]
 pub struct OrcaSecret {
     pub id: Id,
+    #[orca(filter, sort, search)]
     pub name: String,
     #[orca(
-        description = "The source holding the value: `inline` (orca's encrypted store) or a registered secrets backend such as `onepassword`."
+        description = "The source holding the value: `inline` (orca's encrypted store) or a registered secrets backend such as `onepassword`.",
+        filter(description = "Only secrets held by this source.")
     )]
     pub source: String,
     #[orca(
-        description = "The value's path in its source, e.g. `op://orca/gitea/token`; empty for `inline`."
+        description = "The value's path in its source, e.g. `op://orca/gitea/token`; empty for `inline`.",
+        search
     )]
     pub path: String,
-    #[orca(optional)]
+    #[orca(optional, search)]
     pub description: Option<String>,
+    #[orca(sort)]
     pub updated_at: String,
     #[orca(
         default,
         description = "Who may read the value besides the plugin whose namespace holds it."
     )]
     pub grants: Vec<SecretAccessGrant>,
-}
-
-#[derive::orca_struct(args, default, description = "Filter secrets.")]
-pub struct SecretFilter {
-    #[arg(long)]
-    #[orca(optional)]
-    pub name: Option<String>,
-    #[arg(long)]
-    #[orca(optional, description = "Only secrets held by this source.")]
-    pub source: Option<String>,
-}
-
-impl IsEmpty for SecretFilter {
-    fn is_empty(&self) -> bool {
-        self.name.is_none() && self.source.is_none()
-    }
-}
-
-#[derive::orca_struct(args, copy, eq, description = "What a list of secrets is ordered by.")]
-pub enum SecretSortKey {
-    Name,
-    UpdatedAt,
 }
 
 #[derive::orca_struct(args, no_default, description = "Address a secret by id.")]
@@ -540,31 +524,6 @@ pub fn id_named(name: &str) -> anyhow::Result<Id> {
         .ok_or_else(|| not_found(name))
 }
 
-fn matching(filter: &SecretFilter, q: Option<&str>) -> anyhow::Result<Vec<OrcaSecret>> {
-    let q = q.map(str::to_lowercase);
-    Ok(load_all()?
-        .into_iter()
-        .filter(|s| filter.name.as_ref().is_none_or(|name| *name == s.name))
-        .filter(|s| {
-            filter
-                .source
-                .as_ref()
-                .is_none_or(|source| *source == s.source)
-        })
-        .filter(|s| {
-            q.as_deref().is_none_or(|q| {
-                [
-                    s.name.as_str(),
-                    s.path.as_str(),
-                    s.description.as_deref().unwrap_or(""),
-                ]
-                .iter()
-                .any(|field| field.to_lowercase().contains(q))
-            })
-        })
-        .collect())
-}
-
 fn plan<T>(
     tool: &str,
     field: &str,
@@ -684,10 +643,17 @@ async fn apply(
 
 tool_registry::orca_resource!(collection OrcaSecret = "secrets", [list, get, create, patch, delete]);
 
+impl Store<Self> for OrcaSecret {
+    fn all(_ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Listed<Self>>> {
+        Box::pin(async { Ok((load_all()?, Vec::new())) })
+    }
+}
+
 impl Resource for OrcaSecret {
     type Item = Self;
     type Filter = SecretFilter;
     type SortKey = SecretSortKey;
+    type Store = Self;
     type Key = SecretKey;
     type Draft = SecretDraft;
     type Changes = SecretChanges;
@@ -706,24 +672,6 @@ impl Resource for OrcaSecret {
             ));
         }
         Ok(())
-    }
-
-    fn list(query: Query<Self>, _ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Page<Self>>> {
-        Box::pin(async move {
-            let mut rows = matching(&query.filter, query.q.as_deref())?;
-            if let Some(sort) = &query.sort {
-                match sort.key {
-                    SecretSortKey::Name => rows.sort_by(|a, b| a.name.cmp(&b.name)),
-                    SecretSortKey::UpdatedAt => {
-                        rows.sort_by(|a, b| a.updated_at.cmp(&b.updated_at));
-                    }
-                }
-                if sort.dir == SortDir::Desc {
-                    rows.reverse();
-                }
-            }
-            Ok(Page::from_slice(rows, &query.page_params()))
-        })
     }
 
     fn get(key: SecretKey, _ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Self>> {
@@ -811,8 +759,9 @@ impl Resource for OrcaSecret {
 
     fn select(filter: SecretFilter, _ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Vec<String>>> {
         Box::pin(async move {
-            Ok(matching(&filter, None)?
+            Ok(load_all()?
                 .into_iter()
+                .filter(|s| filter.matches(s))
                 .map(|s| s.id.into_string())
                 .collect())
         })
@@ -883,6 +832,8 @@ inventory::submit! {
 
 #[cfg(test)]
 mod tests {
+    use contract::resource::Query;
+
     use super::*;
 
     fn inline(id: &'static str, value: &'static str) -> SecretRegistration<'static> {

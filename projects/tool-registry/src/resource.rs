@@ -1189,6 +1189,12 @@ mod tests {
         }
     }
 
+    impl contract::resource::Filterable<Lamp> for LampFilter {
+        fn matches(&self, lamp: &Lamp) -> bool {
+            self.on.is_none_or(|on| on == lamp.on)
+        }
+    }
+
     #[derive::orca_struct(args, description = "Address a lamp.")]
     pub(super) struct LampKey {
         #[arg(long)]
@@ -1215,6 +1221,7 @@ mod tests {
         type Item = Self;
         type Filter = LampFilter;
         type SortKey = NoSortKey;
+        type Store = contract::resource::NoStore;
         type Key = LampKey;
         type Draft = Singleton;
         type Changes = LampChanges;

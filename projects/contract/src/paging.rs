@@ -1,3 +1,6 @@
+use crate::api::SortDir;
+use crate::resource::{Filterable, Query, Resource, Sortable};
+
 pub const DEFAULT_LIMIT: u32 = 50;
 pub const MAX_LIMIT: u32 = 200;
 
@@ -128,6 +131,30 @@ impl ListQuery {
             .collect();
         Page::from_slice(wanted, &self.page)
     }
+}
+
+#[must_use]
+pub fn paged<R: Resource>(mut items: Vec<R::Item>, query: &Query<R>) -> Page<R::Item> {
+    items.retain(|item| query.filter.matches(item));
+    let (key, dir) = query.sort.as_ref().map_or(
+        (<R::SortKey as Sortable<R::Item>>::DEFAULT, SortDir::Asc),
+        |sort| (Some(sort.key), sort.dir),
+    );
+    items.sort_by(|a, b| {
+        dir.apply(key.map_or_else(
+            || <R::SortKey as Sortable<R::Item>>::by_id(a, b),
+            |key| key.compare(a, b),
+        ))
+    });
+    let search = ListQuery {
+        search: query.q.clone(),
+        page: query.page_params(),
+    };
+    let wanted = items
+        .into_iter()
+        .filter(|item| search.matches(<R::Filter as Filterable<R::Item>>::searched(item)))
+        .collect();
+    Page::from_slice(wanted, &search.page)
 }
 
 #[must_use]
