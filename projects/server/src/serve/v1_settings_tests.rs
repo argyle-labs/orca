@@ -289,8 +289,8 @@ async fn every_routed_v1_operation_is_in_the_spec() {
                 .await;
             assert_ne!(status, StatusCode::METHOD_NOT_ALLOWED, "{uri}");
             if status == StatusCode::NOT_FOUND {
-                let routed = serde_json::from_slice::<contract::api::ApiError>(&body);
-                assert!(routed.is_ok(), "{uri} is not routed");
+                let decoded_error = serde_json::from_slice::<contract::api::ApiError>(&body);
+                assert!(decoded_error.is_ok(), "{uri} is not routed");
             }
         }
     })
