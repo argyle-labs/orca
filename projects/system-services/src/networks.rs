@@ -100,8 +100,7 @@ impl Resource for NetworkItem {
 
     fn list(query: Query<Self>, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Page<Self>>> {
         Box::pin(async move {
-            let networks: Vec<Self> = provided::items::<Self>()
-                .await
+            let networks: Vec<Self> = provided::items::<Self>()?
                 .into_iter()
                 .filter(|n| n.matches(&query.filter))
                 .collect();
@@ -116,7 +115,7 @@ impl Resource for NetworkItem {
     }
 
     fn get(key: NetworkKey, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Self>> {
-        Box::pin(async move { provided::item::<Self>(&key.id).await })
+        Box::pin(async move { provided::item::<Self>(&key.id) })
     }
 
     fn create(draft: NetworkDraft, ctx: &ToolCtx) -> BoxFuture<'_, Result<Mutation<Self>>> {
@@ -149,8 +148,7 @@ impl Resource for NetworkItem {
 
     fn select(filter: NetworkFilter, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Vec<String>>> {
         Box::pin(async move {
-            Ok(provided::items::<Self>()
-                .await
+            Ok(provided::items::<Self>()?
                 .into_iter()
                 .filter(|n| n.matches(&filter))
                 .map(|n| n.id)
@@ -278,7 +276,8 @@ pub(crate) mod tests {
     use contract::testing::{FakeNetworks, iot};
 
     use super::*;
-    use crate::provided::test_support::ctx;
+    use crate::provided::refresh;
+    use crate::provided::test_support::{ctx, in_db};
 
     pub(crate) fn registered(fake: FakeNetworks) -> Arc<FakeNetworks> {
         let fake = Arc::new(fake);
@@ -291,6 +290,61 @@ pub(crate) mod tests {
             NETWORKS.deregister(seam.provider());
         }
         CACHE.forget();
+    }
+
+    struct Stubborn {
+        name: &'static str,
+        held: Vec<NetworkSegment>,
+        unlistable: bool,
+    }
+
+    impl ProviderSeam for Stubborn {
+        type Item = NetworkSegment;
+        type Write = NetworkSegment;
+
+        fn provider(&self) -> &str {
+            self.name
+        }
+
+        fn list(&self) -> BoxFuture<'_, Result<Vec<NetworkSegment>>> {
+            let held = self.held.clone();
+            let unlistable = self.unlistable;
+            Box::pin(async move {
+                if unlistable {
+                    anyhow::bail!("stubborn is unreachable")
+                }
+                Ok(held)
+            })
+        }
+
+        fn upsert<'a>(&'a self, _write: &'a NetworkSegment) -> BoxFuture<'a, Result<()>> {
+            Box::pin(async { Err::<(), _>(anyhow::anyhow!("stubborn refuses")) })
+        }
+
+        fn remove<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Result<()>> {
+            Box::pin(async { Err::<(), _>(anyhow::anyhow!("stubborn refuses")) })
+        }
+    }
+
+    fn stubborn(held: Vec<NetworkSegment>, unlistable: bool) {
+        NETWORKS
+            .register(
+                "network-tests",
+                Arc::new(Stubborn {
+                    name: "stubborn",
+                    held,
+                    unlistable,
+                }),
+            )
+            .unwrap();
+    }
+
+    fn holding(name: &'static str, held: Vec<NetworkSegment>) -> Arc<FakeNetworks> {
+        registered(FakeNetworks {
+            name,
+            held: Mutex::new(held),
+            ..FakeNetworks::default()
+        })
     }
 
     fn draft(name: &str, vlan: u16) -> NetworkDraft {
@@ -314,6 +368,22 @@ pub(crate) mod tests {
         }
     }
 
+    async fn listed() -> Vec<NetworkItem> {
+        NetworkItem::list(query(NetworkFilter::default()), &ctx(false))
+            .await
+            .unwrap()
+            .items
+    }
+
+    fn ids(network: &NetworkItem) -> Vec<&str> {
+        network
+            .health
+            .findings
+            .iter()
+            .map(|f| f.id.as_str())
+            .collect()
+    }
+
     fn applied(mutation: Mutation<NetworkItem>) -> NetworkItem {
         match mutation {
             Mutation::Applied { value } => value,
@@ -321,119 +391,297 @@ pub(crate) mod tests {
         }
     }
 
-    #[tokio::test]
+    #[test]
     #[serial_test::serial(network_providers)]
-    async fn with_no_provider_a_created_network_is_unrealized_with_a_remedy() {
-        reset();
-        let network = applied(
-            NetworkItem::create(draft("lab", 30), &ctx(false))
-                .await
-                .unwrap(),
-        );
-        assert_eq!(network.health.state, HealthState::Degraded);
-        assert_eq!(network.health.findings[0].id, "network.unrealized");
-        assert!(!network.health.findings[0].remediation.is_empty());
-        let listed = NetworkItem::list(query(NetworkFilter::default()), &ctx(false))
-            .await
-            .unwrap();
-        assert_eq!(listed.items.len(), 1);
-        assert_eq!(listed.items[0].health.state, HealthState::Degraded);
-        reset();
+    fn with_no_provider_a_created_network_is_unrealized_with_a_remedy() {
+        in_db(async || {
+            reset();
+            let network = applied(
+                NetworkItem::create(draft("lab", 30), &ctx(false))
+                    .await
+                    .unwrap(),
+            );
+            assert_eq!(network.health.state, HealthState::Degraded);
+            assert_eq!(ids(&network), vec!["network.unrealized"]);
+            assert!(!network.health.findings[0].remediation.is_empty());
+            let all = listed().await;
+            assert_eq!(all.len(), 1);
+            assert_eq!(all[0].health.state, HealthState::Degraded);
+            reset();
+        });
     }
 
-    #[tokio::test]
+    #[test]
     #[serial_test::serial(network_providers)]
-    async fn reads_aggregate_every_provider_and_writes_fan_out_to_each() {
-        reset();
-        let router = registered(FakeNetworks {
-            name: "router",
-            held: Mutex::new(vec![iot()]),
-            ..FakeNetworks::default()
+    fn reads_aggregate_every_provider_and_writes_fan_out_to_each() {
+        in_db(async || {
+            reset();
+            let router = holding("router", vec![iot()]);
+            let ap = holding("ap", vec![iot()]);
+            refresh::<NetworkItem>().await;
+            let all = listed().await;
+            assert_eq!(all.len(), 1);
+            assert_eq!(all[0].health.state, HealthState::Ok);
+            let changes = NetworkChanges {
+                vlan: Some(0),
+                ..NetworkChanges::default()
+            };
+            let patched = applied(
+                NetworkItem::patch(NetworkKey { id: "iot".into() }, changes, &ctx(false))
+                    .await
+                    .unwrap(),
+            );
+            assert_eq!(patched.network.vlan, None);
+            assert_eq!(patched.network.subnet, iot().subnet);
+            assert_eq!(patched.health.state, HealthState::Ok);
+            NetworkItem::delete(NetworkKey { id: "iot".into() }, &ctx(false))
+                .await
+                .unwrap();
+            for fake in [&router, &ap] {
+                assert_eq!(fake.calls(), vec!["upsert iot", "remove iot"]);
+            }
+            assert!(
+                NetworkItem::get(NetworkKey { id: "iot".into() }, &ctx(false))
+                    .await
+                    .is_err()
+            );
+            reset();
         });
-        let ap = registered(FakeNetworks {
-            name: "ap",
-            held: Mutex::new(vec![iot()]),
-            ..FakeNetworks::default()
-        });
-        let all = NetworkItem::list(query(NetworkFilter::default()), &ctx(false))
-            .await
-            .unwrap();
-        assert_eq!(all.items.len(), 1);
-        assert_eq!(all.items[0].health.state, HealthState::Ok);
-        let changes = NetworkChanges {
-            vlan: Some(0),
-            ..NetworkChanges::default()
-        };
-        let patched = applied(
+    }
+
+    #[test]
+    #[serial_test::serial(network_providers)]
+    fn patch_and_delete_reach_only_the_providers_that_list_the_item() {
+        in_db(async || {
+            reset();
+            let router = holding("router", vec![iot()]);
+            let ap = holding("ap", Vec::new());
+            refresh::<NetworkItem>().await;
+            let changes = NetworkChanges {
+                vlan: Some(0),
+                ..NetworkChanges::default()
+            };
             NetworkItem::patch(NetworkKey { id: "iot".into() }, changes, &ctx(false))
                 .await
-                .unwrap(),
-        );
-        assert_eq!(patched.network.vlan, None);
-        assert_eq!(patched.network.subnet, iot().subnet);
-        NetworkItem::delete(NetworkKey { id: "iot".into() }, &ctx(false))
-            .await
-            .unwrap();
-        for fake in [&router, &ap] {
-            assert_eq!(fake.calls(), vec!["upsert iot", "remove iot"]);
-        }
-        assert!(
-            NetworkItem::get(NetworkKey { id: "iot".into() }, &ctx(false))
+                .unwrap();
+            NetworkItem::delete(NetworkKey { id: "iot".into() }, &ctx(false))
                 .await
-                .is_err()
-        );
-        reset();
-    }
-
-    #[tokio::test]
-    #[serial_test::serial(network_providers)]
-    async fn a_dry_run_plans_each_provider_and_calls_none() {
-        reset();
-        let router = registered(FakeNetworks {
-            name: "router",
-            ..FakeNetworks::default()
-        });
-        let Mutation::Plan { plan } = NetworkItem::create(draft("lab", 30), &ctx(true))
-            .await
-            .unwrap()
-        else {
-            panic!("expected a plan");
-        };
-        let planned = serde_json::to_string(&plan).unwrap();
-        assert!(planned.contains("upsert"));
-        assert!(planned.contains("via router"));
-        assert!(router.calls().is_empty());
-        reset();
-    }
-
-    #[tokio::test]
-    #[serial_test::serial(network_providers)]
-    async fn a_provider_failure_is_a_finding_and_bad_fields_are_refused() {
-        reset();
-        let _ = registered(FakeNetworks {
-            name: "switch",
-            fail: true,
-            ..FakeNetworks::default()
-        });
-        let network = applied(
+                .unwrap();
             NetworkItem::create(draft("lab", 30), &ctx(false))
                 .await
-                .unwrap(),
-        );
-        assert_eq!(network.health.state, HealthState::Degraded);
-        assert_eq!(network.health.findings[0].id, "network.refused.switch");
-        let error = NetworkItem::create(draft("guest", 5000), &ctx(false))
-            .await
-            .unwrap_err();
-        let field = error
-            .downcast_ref::<contract::OrcaError>()
-            .and_then(|e| e.field.clone());
-        assert_eq!(field.as_deref(), Some("vlan"));
-        assert!(
+                .unwrap();
+            assert_eq!(
+                router.calls(),
+                vec!["upsert iot", "remove iot", "upsert lab"]
+            );
+            assert_eq!(ap.calls(), vec!["upsert lab"]);
+            reset();
+        });
+    }
+
+    #[test]
+    #[serial_test::serial(network_providers)]
+    fn a_dry_run_plans_without_naming_providers_and_calls_none() {
+        in_db(async || {
+            reset();
+            let router = holding("router", Vec::new());
+            let Mutation::Plan { plan } = NetworkItem::create(draft("lab", 30), &ctx(true))
+                .await
+                .unwrap()
+            else {
+                panic!("expected a plan");
+            };
+            let planned = serde_json::to_string(&plan).unwrap();
+            assert!(planned.contains("upsert"));
+            assert!(planned.contains("via 1 provider"));
+            assert!(!planned.contains("router"));
+            assert!(router.calls().is_empty());
+            reset();
+        });
+    }
+
+    #[test]
+    #[serial_test::serial(network_providers)]
+    fn a_write_every_provider_refused_is_not_recorded_and_bad_fields_are_refused() {
+        in_db(async || {
+            reset();
+            let _ = registered(FakeNetworks {
+                name: "switch",
+                fail: true,
+                ..FakeNetworks::default()
+            });
+            let network = applied(
+                NetworkItem::create(draft("lab", 30), &ctx(false))
+                    .await
+                    .unwrap(),
+            );
+            assert_eq!(network.health.state, HealthState::Degraded);
+            assert_eq!(ids(&network), vec!["network.refused"]);
+            assert!(!network.health.findings[0].cause.contains("switch"));
+            assert!(
+                NetworkItem::get(NetworkKey { id: "lab".into() }, &ctx(false))
+                    .await
+                    .is_err()
+            );
+            CACHE.forget();
+            refresh::<NetworkItem>().await;
+            assert!(listed().await.is_empty());
+            let error = NetworkItem::create(draft("guest", 5000), &ctx(false))
+                .await
+                .unwrap_err();
+            let field = error
+                .downcast_ref::<contract::OrcaError>()
+                .and_then(|e| e.field.clone());
+            assert_eq!(field.as_deref(), Some("vlan"));
+            reset();
+        });
+    }
+
+    #[test]
+    #[serial_test::serial(network_providers)]
+    fn a_refused_delete_keeps_the_item_and_says_retry_the_delete() {
+        in_db(async || {
+            reset();
+            stubborn(vec![iot()], false);
+            refresh::<NetworkItem>().await;
+            let kept = applied(
+                NetworkItem::delete(NetworkKey { id: "iot".into() }, &ctx(false))
+                    .await
+                    .unwrap(),
+            );
+            assert_eq!(ids(&kept), vec!["network.refused"]);
+            let remedy = serde_json::to_string(&kept.health.findings[0].remediation).unwrap();
+            assert!(remedy.contains("Retry the delete"));
+            assert!(!remedy.contains("stubborn"));
+            assert!(
+                NetworkItem::get(NetworkKey { id: "iot".into() }, &ctx(false))
+                    .await
+                    .is_ok()
+            );
+            reset();
+        });
+    }
+
+    #[test]
+    #[serial_test::serial(network_providers)]
+    fn two_simultaneous_creates_of_one_name_apply_once() {
+        in_db(async || {
+            reset();
+            let router = holding("router", Vec::new());
+            let (first, second) = tokio::join!(
+                NetworkItem::create(draft("lab", 30), &ctx(false)),
+                NetworkItem::create(draft("lab", 31), &ctx(false)),
+            );
+            assert_eq!(usize::from(first.is_ok()) + usize::from(second.is_ok()), 1);
+            assert_eq!(router.calls(), vec!["upsert lab"]);
+            assert_eq!(listed().await.len(), 1);
+            reset();
+        });
+    }
+
+    #[test]
+    #[serial_test::serial(network_providers)]
+    fn desired_state_survives_a_restart() {
+        in_db(async || {
+            reset();
             NetworkItem::create(draft("lab", 30), &ctx(false))
                 .await
-                .is_err()
-        );
-        reset();
+                .unwrap();
+            let _ = holding("router", vec![iot()]);
+            NetworkItem::create(draft("guest", 40), &ctx(false))
+                .await
+                .unwrap();
+            CACHE.forget();
+            let cold = listed().await;
+            assert_eq!(cold.len(), 2);
+            assert!(cold.iter().all(|n| ids(n) == vec!["network.refreshing"]));
+            refresh::<NetworkItem>().await;
+            let warm = listed().await;
+            let lab = warm.iter().find(|n| n.id == "lab").unwrap();
+            assert_eq!(ids(lab), vec!["network.unrealized"]);
+            let guest = warm.iter().find(|n| n.id == "guest").unwrap();
+            assert_eq!(guest.health.state, HealthState::Ok);
+            assert!(warm.iter().any(|n| n.id == "iot"));
+            reset();
+        });
+    }
+
+    #[test]
+    #[serial_test::serial(network_providers)]
+    fn providers_disagreeing_on_a_name_is_drift_without_naming_them() {
+        in_db(async || {
+            reset();
+            let mut other = iot();
+            other.vlan = Some(30);
+            let _ = holding("alpha", vec![iot()]);
+            let _ = holding("bravo", vec![other]);
+            refresh::<NetworkItem>().await;
+            let all = listed().await;
+            assert_eq!(all.len(), 1);
+            assert_eq!(ids(&all[0]), vec!["network.drift"]);
+            let shown = serde_json::to_string(&all[0].health).unwrap();
+            assert!(!shown.contains("alpha"));
+            assert!(!shown.contains("bravo"));
+            reset();
+        });
+    }
+
+    #[test]
+    #[serial_test::serial(network_providers)]
+    fn an_invalid_provider_item_is_a_finding_and_is_not_served() {
+        in_db(async || {
+            reset();
+            let bad = NetworkSegment {
+                name: "rm -rf /".into(),
+                vlan: None,
+                subnet: None,
+                wifi: None,
+            };
+            let _ = holding("router", vec![iot(), bad]);
+            refresh::<NetworkItem>().await;
+            let all = listed().await;
+            assert_eq!(all.len(), 1);
+            assert_eq!(all[0].id, "iot");
+            assert_eq!(ids(&all[0]), vec!["network.invalid"]);
+            let shown = serde_json::to_string(&all[0].health).unwrap();
+            assert!(!shown.contains("rm -rf"));
+            reset();
+        });
+    }
+
+    #[test]
+    #[serial_test::serial(network_providers)]
+    fn a_provider_whose_list_fails_is_a_health_finding() {
+        in_db(async || {
+            reset();
+            let _ = holding("router", vec![iot()]);
+            stubborn(Vec::new(), true);
+            refresh::<NetworkItem>().await;
+            let all = listed().await;
+            assert_eq!(all.len(), 1);
+            assert_eq!(ids(&all[0]), vec!["network.unlisted"]);
+            assert!(!all[0].health.findings[0].cause.contains("stubborn"));
+            reset();
+        });
+    }
+
+    #[test]
+    #[serial_test::serial(network_providers)]
+    fn registering_a_provider_invalidates_the_cache() {
+        in_db(async || {
+            reset();
+            let _ = holding("router", vec![iot()]);
+            refresh::<NetworkItem>().await;
+            assert_eq!(listed().await.len(), 1);
+            let mut guest = iot();
+            guest.name = "guest".into();
+            let _ = holding("ap", vec![guest]);
+            assert!(listed().await.is_empty());
+            refresh::<NetworkItem>().await;
+            assert_eq!(listed().await.len(), 2);
+            NETWORKS.deregister("ap");
+            assert!(listed().await.is_empty());
+            reset();
+        });
     }
 }

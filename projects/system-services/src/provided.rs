@@ -1,5 +1,7 @@
 use std::cmp::Ordering;
-use std::sync::{PoisonError, RwLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as Atomic};
+use std::sync::{Once, PoisonError, RwLock};
+use std::time::Duration;
 
 use anyhow::Result;
 use contract::ToolCtx;
@@ -7,32 +9,116 @@ use contract::api::{Finding, Health, HealthState, Mutation, SortDir};
 use contract::network::{ProviderSeam, ProviderWire, SharedSeam};
 use contract::paging::{ListQuery, Page};
 use contract::plan::{ExecutionPlan, PlannedChange};
-use contract::provider_registry::ProviderRegistry;
+use contract::provider_registry::{ProviderChange, ProviderRegistry};
 use contract::remediation::ManualSteps;
-use contract::resource::{Query, Resource};
+use contract::resource::{Method, Query, Resource};
+use rusqlite::params;
 use utils::BoxFuture;
 
-pub(crate) struct ProvidedCache<T>(RwLock<Option<Vec<T>>>);
+const REFRESH_EVERY: Duration = Duration::from_secs(60);
+
+const DESIRED_SQL: &str = "CREATE TABLE IF NOT EXISTS provided_desired (
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    spec_json TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (kind, name)
+)";
+
+inventory::submit! {
+    macro_runtime::SchemaFragment { name: "provided_desired", sql: DESIRED_SQL }
+}
+
+pub(crate) struct ProvidedCache<T> {
+    observed: RwLock<Option<Observed<T>>>,
+    generation: AtomicU64,
+    refreshing: AtomicBool,
+    writes: tokio::sync::Mutex<()>,
+    started: Once,
+}
+
+#[derive(Clone)]
+struct Observed<T> {
+    held: Vec<Held<T>>,
+    findings: Vec<Finding>,
+}
+
+#[derive(Clone)]
+struct Held<T> {
+    spec: T,
+    listed_by: Vec<String>,
+    drifted: bool,
+}
+
+struct Served<T> {
+    spec: T,
+    listed_by: Vec<String>,
+    findings: Vec<Finding>,
+}
 
 impl<T: Clone> ProvidedCache<T> {
     pub(crate) const fn empty() -> Self {
-        Self(RwLock::new(None))
+        Self {
+            observed: RwLock::new(None),
+            generation: AtomicU64::new(0),
+            refreshing: AtomicBool::new(false),
+            writes: tokio::sync::Mutex::const_new(()),
+            started: Once::new(),
+        }
     }
 
-    fn get(&self) -> Option<Vec<T>> {
-        self.0
+    fn get(&self) -> Option<Observed<T>> {
+        self.observed
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 
-    fn set(&self, items: Option<Vec<T>>) {
-        *self.0.write().unwrap_or_else(PoisonError::into_inner) = items;
+    fn generation(&self) -> u64 {
+        self.generation.load(Atomic::SeqCst)
+    }
+
+    fn store(&self, generation: u64, observed: Observed<T>) {
+        let mut slot = self
+            .observed
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        if self.generation() == generation {
+            *slot = Some(observed);
+        }
+    }
+
+    fn update(&self, change: impl FnOnce(&mut Observed<T>)) {
+        if let Some(observed) = self
+            .observed
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+        {
+            change(observed);
+        }
+    }
+
+    fn invalidate(&self) {
+        let mut slot = self
+            .observed
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.generation.fetch_add(1, Atomic::SeqCst);
+        *slot = None;
     }
 
     #[cfg(test)]
     pub(crate) fn forget(&self) {
-        self.set(None);
+        self.invalidate();
+    }
+}
+
+struct Refreshing(&'static AtomicBool);
+
+impl Drop for Refreshing {
+    fn drop(&mut self) {
+        self.0.store(false, Atomic::SeqCst);
     }
 }
 
@@ -54,51 +140,219 @@ pub(crate) trait Provided: Resource<Item = Self> + Clone {
     fn resolve(spec: &Self::Spec) -> BoxFuture<'_, Result<Self::Write>>;
 }
 
-pub(crate) async fn specs<P: Provided>() -> Vec<P::Spec> {
-    match P::cache().get() {
-        Some(specs) => specs,
-        None => refreshed::<P>().await,
+fn started<P: Provided>() {
+    P::cache().started.call_once(|| {
+        P::registry().subscribe(invalidated::<P>);
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(refresh_forever::<P>());
+        }
+    });
+}
+
+fn invalidated<P: Provided>(_change: ProviderChange, _provider: &str) {
+    P::cache().invalidate();
+    kick::<P>();
+}
+
+fn kick<P: Provided>() {
+    let refreshing = &P::cache().refreshing;
+    if refreshing.swap(true, Atomic::SeqCst) {
+        return;
+    }
+    match tokio::runtime::Handle::try_current() {
+        Ok(runtime) => {
+            let done = Refreshing(refreshing);
+            runtime.spawn(async move {
+                let _done = done;
+                refresh::<P>().await;
+            });
+        }
+        Err(_) => refreshing.store(false, Atomic::SeqCst),
     }
 }
 
-async fn refreshed<P: Provided>() -> Vec<P::Spec> {
-    let mut merged: Vec<P::Spec> = Vec::new();
+async fn refresh_forever<P: Provided>() {
+    let mut every = tokio::time::interval(REFRESH_EVERY);
+    loop {
+        every.tick().await;
+        refresh::<P>().await;
+    }
+}
+
+pub(crate) async fn refresh<P: Provided>() {
+    let _writing = P::cache().writes.lock().await;
+    observe::<P>().await;
+}
+
+async fn observe<P: Provided>() -> Observed<P::Spec> {
+    let cache = P::cache();
+    let generation = cache.generation();
+    let mut observed = Observed {
+        held: Vec::new(),
+        findings: Vec::new(),
+    };
+    let (mut unlisted, mut invalid) = (0_usize, 0_usize);
     for seam in P::registry().providers() {
         match seam.list().await {
-            Ok(specs) => {
-                for spec in specs {
-                    if !merged.iter().any(|m| P::name(m) == P::name(&spec)) {
-                        merged.push(spec);
-                    }
-                }
+            Ok(specs) => invalid += hold::<P>(&mut observed, seam.provider(), specs),
+            Err(error) => {
+                unlisted += 1;
+                tracing::warn!(
+                    resource = P::NAME,
+                    provider = seam.provider(),
+                    %error,
+                    "a provider could not list its items"
+                );
             }
-            Err(error) => tracing::warn!(
-                resource = P::NAME,
-                provider = seam.provider(),
-                %error,
-                "a provider could not list its items"
-            ),
         }
     }
-    P::cache().set(Some(merged.clone()));
-    merged
+    observed
+        .findings
+        .extend((unlisted > 0).then(|| unlisted_finding::<P>(unlisted)));
+    observed
+        .findings
+        .extend((invalid > 0).then(|| invalid_finding::<P>(invalid)));
+    cache.store(generation, observed.clone());
+    observed
 }
 
-pub(crate) async fn items<P: Provided>() -> Vec<P> {
-    let health = health::<P>(Vec::new());
-    specs::<P>()
-        .await
-        .into_iter()
-        .map(|spec| P::build(spec, health.clone()))
-        .collect()
+fn hold<P: Provided>(
+    observed: &mut Observed<P::Spec>,
+    provider: &str,
+    specs: Vec<P::Spec>,
+) -> usize {
+    let mut invalid = 0;
+    for spec in specs {
+        if P::validate(&spec).is_err() {
+            invalid += 1;
+            continue;
+        }
+        match observed
+            .held
+            .iter_mut()
+            .find(|held| P::name(&held.spec) == P::name(&spec))
+        {
+            Some(held) => {
+                held.drifted |= held.spec != spec;
+                held.listed_by.push(provider.to_owned());
+            }
+            None => observed.held.push(Held {
+                spec,
+                listed_by: vec![provider.to_owned()],
+                drifted: false,
+            }),
+        }
+    }
+    invalid
 }
 
-pub(crate) async fn item<P: Provided>(name: &str) -> Result<P> {
-    specs::<P>()
-        .await
+fn desired<P: Provided>() -> Result<Vec<P::Spec>> {
+    db::pool::Db::process().read(|conn| {
+        let mut stmt =
+            conn.prepare("SELECT spec_json FROM provided_desired WHERE kind = ?1 ORDER BY name")?;
+        let rows = stmt
+            .query_map([P::NAME], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.iter()
+            .map(|json| Ok(serde_json::from_str(json)?))
+            .collect()
+    })
+}
+
+fn record<P: Provided>(name: &str, next: Option<&P::Spec>) -> Result<()> {
+    let spec_json = next.map(serde_json::to_string).transpose()?;
+    db::pool::Db::process().write(|conn| {
+        match spec_json {
+            Some(json) => conn.execute(
+                "INSERT INTO provided_desired (kind, name, spec_json, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4) \
+                 ON CONFLICT(kind, name) DO UPDATE SET \
+                 spec_json = excluded.spec_json, updated_at = excluded.updated_at",
+                params![P::NAME, name, json, utils::time::now_millis_since_epoch()],
+            )?,
+            None => conn.execute(
+                "DELETE FROM provided_desired WHERE kind = ?1 AND name = ?2",
+                params![P::NAME, name],
+            )?,
+        };
+        Ok(())
+    })
+}
+
+fn served<P: Provided>(
+    observed: Option<&Observed<P::Spec>>,
+    desired: Vec<P::Spec>,
+) -> Vec<Served<P::Spec>> {
+    let Some(observed) = observed else {
+        return desired
+            .into_iter()
+            .map(|spec| Served {
+                spec,
+                listed_by: Vec::new(),
+                findings: vec![refreshing_finding::<P>()],
+            })
+            .collect();
+    };
+    let mut all: Vec<Served<P::Spec>> = observed
+        .held
+        .iter()
+        .map(|held| {
+            let name = P::name(&held.spec);
+            let drifted = held.drifted
+                || desired
+                    .iter()
+                    .any(|wanted| P::name(wanted) == name && *wanted != held.spec);
+            Served {
+                spec: held.spec.clone(),
+                listed_by: held.listed_by.clone(),
+                findings: drifted
+                    .then(drift_finding::<P>)
+                    .into_iter()
+                    .chain(observed.findings.iter().cloned())
+                    .collect(),
+            }
+        })
+        .collect();
+    for spec in desired {
+        if !all.iter().any(|s| P::name(&s.spec) == P::name(&spec)) {
+            all.push(Served {
+                spec,
+                listed_by: Vec::new(),
+                findings: std::iter::once(unrealized_finding::<P>())
+                    .chain(observed.findings.iter().cloned())
+                    .collect(),
+            });
+        }
+    }
+    all
+}
+
+fn current<P: Provided>() -> Result<Vec<Served<P::Spec>>> {
+    started::<P>();
+    let observed = P::cache().get();
+    if observed.is_none() {
+        kick::<P>();
+    }
+    Ok(served::<P>(observed.as_ref(), desired::<P>()?))
+}
+
+fn built<P: Provided>(served: Served<P::Spec>) -> P {
+    P::build(served.spec, health_of(served.findings))
+}
+
+pub(crate) fn specs<P: Provided>() -> Result<Vec<P::Spec>> {
+    Ok(current::<P>()?.into_iter().map(|s| s.spec).collect())
+}
+
+pub(crate) fn items<P: Provided>() -> Result<Vec<P>> {
+    Ok(current::<P>()?.into_iter().map(built::<P>).collect())
+}
+
+pub(crate) fn item<P: Provided>(name: &str) -> Result<P> {
+    current::<P>()?
         .into_iter()
-        .find(|spec| P::name(spec) == name)
-        .map(|spec| P::build(spec, health::<P>(Vec::new())))
+        .find(|s| P::name(&s.spec) == name)
+        .map(built::<P>)
         .ok_or_else(|| not_found::<P>(name))
 }
 
@@ -108,7 +362,7 @@ pub(crate) async fn create<P: Provided>(
     ctx: &ToolCtx,
 ) -> Result<Mutation<P>> {
     let name = P::name(&spec).to_owned();
-    write::<P>(&name, P::TOOLS.create.name, args, ctx, |current| {
+    write::<P>(&name, Method::Create, args, ctx, |current| {
         if current.is_some() {
             return Err(contract::OrcaError::conflict(format!(
                 "{} `{name}` already exists; patch it instead",
@@ -127,7 +381,7 @@ pub(crate) async fn patch<P: Provided>(
     ctx: &ToolCtx,
     change: impl FnOnce(P::Spec) -> P::Spec,
 ) -> Result<Mutation<P>> {
-    write::<P>(name, P::TOOLS.patch.name, args, ctx, |current| {
+    write::<P>(name, Method::Patch, args, ctx, |current| {
         current
             .map(|spec| Some(change(spec)))
             .ok_or_else(|| not_found::<P>(name))
@@ -140,7 +394,7 @@ pub(crate) async fn delete<P: Provided>(
     args: serde_json::Value,
     ctx: &ToolCtx,
 ) -> Result<Mutation<P>> {
-    write::<P>(name, P::TOOLS.delete.name, args, ctx, |current| {
+    write::<P>(name, Method::Delete, args, ctx, |current| {
         current.map(|_| None).ok_or_else(|| not_found::<P>(name))
     })
     .await
@@ -148,16 +402,22 @@ pub(crate) async fn delete<P: Provided>(
 
 async fn write<P: Provided>(
     name: &str,
-    tool: &'static str,
+    method: Method,
     args: serde_json::Value,
     ctx: &ToolCtx,
     change: impl FnOnce(Option<P::Spec>) -> Result<Option<P::Spec>>,
 ) -> Result<Mutation<P>> {
-    let current = specs::<P>()
-        .await
+    started::<P>();
+    let cache = P::cache();
+    let _writing = cache.writes.lock().await;
+    let observed = match cache.get() {
+        Some(observed) => observed,
+        None => observe::<P>().await,
+    };
+    let current = served::<P>(Some(&observed), desired::<P>()?)
         .into_iter()
-        .find(|spec| P::name(spec) == name);
-    let next = change(current.clone())?;
+        .find(|s| P::name(&s.spec) == name);
+    let next = change(current.as_ref().map(|s| s.spec.clone()))?;
     let write = match &next {
         Some(spec) => {
             P::validate(spec)?;
@@ -165,101 +425,235 @@ async fn write<P: Provided>(
         }
         None => None,
     };
-    let seams = P::registry().providers();
+    let seams = targets::<P>(method, current.as_ref());
     if ctx.dry_run() {
-        let plan = ExecutionPlan::generic(tool, args.into()).detailed(
+        let plan = ExecutionPlan::generic(P::TOOLS.of(method).name, args.into()).detailed(
             format!("{} `{name}` would change as listed", P::NAME),
-            planned::<P>(name, write.is_some(), &seams),
+            vec![planned::<P>(name, write.is_some(), seams.len())],
         );
         return Ok(Mutation::Plan {
             plan: Box::new(plan),
         });
     }
-    let mut failures = Vec::new();
+    let mut accepted = Vec::new();
     for seam in &seams {
         let result = match &write {
             Some(write) => seam.upsert(write).await,
             None => seam.remove(name).await,
         };
-        if let Err(error) = result {
-            failures.push(refused::<P>(seam.provider(), name, &error));
+        match result {
+            Ok(()) => accepted.push(seam.provider().to_owned()),
+            Err(error) => tracing::warn!(
+                resource = P::NAME,
+                provider = seam.provider(),
+                %error,
+                "a provider refused a change"
+            ),
         }
     }
-    stored::<P>(name, next.clone());
-    let shown = next.or(current).ok_or_else(|| not_found::<P>(name))?;
+    let refusals = seams.len() - accepted.len();
+    let refused = (refusals > 0).then(|| refused_finding::<P>(method, refusals, seams.len()));
+    let attempted = next
+        .clone()
+        .or_else(|| current.map(|s| s.spec))
+        .ok_or_else(|| not_found::<P>(name))?;
+    if !seams.is_empty() && accepted.is_empty() {
+        return Ok(Mutation::Applied {
+            value: P::build(attempted, health_of(refused.into_iter().collect())),
+        });
+    }
+    record::<P>(name, next.as_ref())?;
+    cache.update(|observed| realized::<P>(observed, name, next, &accepted));
+    let findings = served::<P>(cache.get().as_ref(), desired::<P>()?)
+        .into_iter()
+        .find(|s| P::name(&s.spec) == name)
+        .map(|s| s.findings)
+        .unwrap_or_default();
     Ok(Mutation::Applied {
-        value: P::build(shown, health::<P>(failures)),
+        value: P::build(
+            attempted,
+            health_of(findings.into_iter().chain(refused).collect()),
+        ),
     })
 }
 
-fn stored<P: Provided>(name: &str, next: Option<P::Spec>) {
-    let mut all = P::cache().get().unwrap_or_default();
-    match (all.iter().position(|spec| P::name(spec) == name), next) {
-        (Some(at), Some(spec)) => all[at] = spec,
-        (Some(at), None) => {
-            all.remove(at);
-        }
-        (None, next) => all.extend(next),
+fn targets<P: Provided>(
+    method: Method,
+    current: Option<&Served<P::Spec>>,
+) -> Vec<SharedSeam<P::Spec, P::Write>> {
+    let seams = P::registry().providers();
+    match current {
+        Some(served) if method != Method::Create => seams
+            .into_iter()
+            .filter(|seam| served.listed_by.iter().any(|p| p == seam.provider()))
+            .collect(),
+        Some(_) | None => seams,
     }
-    P::cache().set(Some(all));
 }
 
-fn planned<P: Provided>(
+fn realized<P: Provided>(
+    observed: &mut Observed<P::Spec>,
     name: &str,
-    upsert: bool,
-    seams: &[SharedSeam<P::Spec, P::Write>],
-) -> Vec<PlannedChange> {
-    let action = if upsert { "upsert" } else { "remove" };
-    let target = format!("{}.{name}", P::NAME);
-    if seams.is_empty() {
-        return vec![PlannedChange::new(target, action).with_detail("no provider is registered")];
-    }
-    seams
+    next: Option<P::Spec>,
+    accepted: &[String],
+) {
+    let before = observed
+        .held
         .iter()
-        .map(|seam| {
-            PlannedChange::new(target.clone(), action)
-                .with_detail(format!("via {}", seam.provider()))
-        })
-        .collect()
+        .position(|held| P::name(&held.spec) == name)
+        .map(|at| observed.held.remove(at));
+    let listed_by: Vec<String> = match &next {
+        Some(_) => accepted.to_vec(),
+        None => before.as_ref().map_or_else(Vec::new, |held| {
+            held.listed_by
+                .iter()
+                .filter(|p| !accepted.contains(p))
+                .cloned()
+                .collect()
+        }),
+    };
+    if let Some(spec) = next.or_else(|| before.map(|held| held.spec))
+        && !listed_by.is_empty()
+    {
+        observed.held.push(Held {
+            spec,
+            listed_by,
+            drifted: false,
+        });
+    }
 }
 
-fn health<P: Provided>(failures: Vec<Finding>) -> Health {
-    let unrealized = P::registry().providers().is_empty().then(|| Finding {
-        id: format!("{}.unrealized", P::NAME),
-        cause: format!(
-            "No plugin provides {}s, so this one is not applied anywhere.",
+fn planned<P: Provided>(name: &str, upsert: bool, providers: usize) -> PlannedChange {
+    let action = if upsert { "upsert" } else { "remove" };
+    let detail = match providers {
+        0 => "no provider receives this change".to_owned(),
+        1 => "via 1 provider".to_owned(),
+        n => format!("via {n} providers"),
+    };
+    PlannedChange::new(format!("{}.{name}", P::NAME), action).with_detail(detail)
+}
+
+fn finding(id: String, cause: String, steps: ManualSteps) -> Finding {
+    Finding {
+        id,
+        cause,
+        remediation: vec![steps.into()],
+        dismissed: false,
+    }
+}
+
+fn unrealized_finding<P: Provided>() -> Finding {
+    let id = format!("{}.unrealized", P::NAME);
+    if P::registry().providers().is_empty() {
+        return finding(
+            id,
+            format!(
+                "No plugin provides {}s, so this one is not applied anywhere.",
+                P::NAME
+            ),
+            ManualSteps::new(format!("No installed plugin realizes {}s", P::NAME)).step(
+                "Install a provider",
+                format!(
+                    "Install a plugin that provides {}s, such as a router or firewall plugin.",
+                    P::NAME
+                ),
+            ),
+        );
+    }
+    finding(
+        id,
+        format!(
+            "No provider holds this {}, so it is not applied anywhere.",
             P::NAME
         ),
-        remediation: vec![
-            ManualSteps::new(format!("No installed plugin realizes {}s", P::NAME))
-                .step(
-                    "Install a provider",
-                    format!(
-                        "Install a plugin that provides {}s, such as a router or firewall plugin.",
-                        P::NAME
-                    ),
-                )
-                .into(),
-        ],
-        dismissed: false,
-    });
-    health_of(unrealized.into_iter().chain(failures).collect())
+        ManualSteps::new("No provider holds it").step(
+            "Create it again",
+            format!(
+                "Delete this {} and create it again so every provider receives it.",
+                P::NAME
+            ),
+        ),
+    )
 }
 
-fn refused<P: Provided>(provider: &str, name: &str, error: &anyhow::Error) -> Finding {
-    Finding {
-        id: format!("{}.refused.{provider}", P::NAME),
-        cause: format!("`{provider}` could not apply {} `{name}`: {error}", P::NAME),
-        remediation: vec![
-            ManualSteps::new("The provider refused the change")
-                .step(
-                    "Plan the change again",
-                    format!("orca {} patch --id {name} --dry-run", P::NAME),
-                )
-                .into(),
-        ],
-        dismissed: false,
-    }
+fn refreshing_finding<P: Provided>() -> Finding {
+    finding(
+        format!("{}.refreshing", P::NAME),
+        format!(
+            "orca is still reading {}s from their providers; this shows the desired state.",
+            P::NAME
+        ),
+        ManualSteps::new("Providers are read in the background").step(
+            "Read it again",
+            "List or get it again in a moment to see what the providers hold.",
+        ),
+    )
+}
+
+fn drift_finding<P: Provided>() -> Finding {
+    finding(
+        format!("{}.drift", P::NAME),
+        format!(
+            "Providers disagree on this {}, or hold a version other than the desired one.",
+            P::NAME
+        ),
+        ManualSteps::new("The providers have drifted").step(
+            "Patch it",
+            format!(
+                "Patch this {} with the fields you want; orca writes them to every provider that holds it.",
+                P::NAME
+            ),
+        ),
+    )
+}
+
+fn unlisted_finding<P: Provided>(count: usize) -> Finding {
+    finding(
+        format!("{}.unlisted", P::NAME),
+        format!(
+            "{count} provider(s) could not list their {}s, so what they hold is not shown.",
+            P::NAME
+        ),
+        ManualSteps::new("A provider could not be read").step(
+            "Check the provider",
+            "Check that the provider plugin is running and can reach what it manages.",
+        ),
+    )
+}
+
+fn invalid_finding<P: Provided>(count: usize) -> Finding {
+    finding(
+        format!("{}.invalid", P::NAME),
+        format!(
+            "{count} {} item(s) listed by a provider failed validation and are not served.",
+            P::NAME
+        ),
+        ManualSteps::new("A provider holds items orca cannot accept").step(
+            "Correct them on the provider",
+            format!(
+                "Fix or remove the invalid {}s where the provider manages them.",
+                P::NAME
+            ),
+        ),
+    )
+}
+
+fn refused_finding<P: Provided>(method: Method, refusals: usize, targets: usize) -> Finding {
+    let verb = method.verb();
+    finding(
+        format!("{}.refused", P::NAME),
+        format!(
+            "{refusals} of {targets} provider(s) could not apply the {} {verb}.",
+            P::NAME
+        ),
+        ManualSteps::new("A provider refused the change").step(
+            format!("Retry the {verb}"),
+            format!(
+                "Run the {} {verb} again once the provider is reachable.",
+                P::NAME
+            ),
+        ),
+    )
 }
 
 pub(crate) fn health_of(findings: Vec<Finding>) -> Health {

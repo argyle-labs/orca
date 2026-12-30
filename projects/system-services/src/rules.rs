@@ -118,8 +118,7 @@ impl Resource for RuleItem {
 
     fn list(query: Query<Self>, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Page<Self>>> {
         Box::pin(async move {
-            let rules: Vec<Self> = provided::items::<Self>()
-                .await
+            let rules: Vec<Self> = provided::items::<Self>()?
                 .into_iter()
                 .filter(|r| r.matches(&query.filter))
                 .collect();
@@ -134,7 +133,7 @@ impl Resource for RuleItem {
     }
 
     fn get(key: RuleKey, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Self>> {
-        Box::pin(async move { provided::item::<Self>(&key.id).await })
+        Box::pin(async move { provided::item::<Self>(&key.id) })
     }
 
     fn create(draft: RuleDraft, ctx: &ToolCtx) -> BoxFuture<'_, Result<Mutation<Self>>> {
@@ -165,8 +164,7 @@ impl Resource for RuleItem {
 
     fn select(filter: RuleFilter, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Vec<String>>> {
         Box::pin(async move {
-            Ok(provided::items::<Self>()
-                .await
+            Ok(provided::items::<Self>()?
                 .into_iter()
                 .filter(|r| r.matches(&filter))
                 .map(|r| r.id)
@@ -225,8 +223,8 @@ impl Provided for RuleItem {
     fn resolve(spec: &TrafficRule) -> BoxFuture<'_, Result<ResolvedTrafficRule>> {
         Box::pin(async move {
             Ok(ResolvedTrafficRule {
-                from_addresses: addresses("from", &spec.from).await?,
-                to_addresses: addresses("to", &spec.to).await?,
+                from_addresses: addresses("from", &spec.from)?,
+                to_addresses: addresses("to", &spec.to)?,
                 rule: spec.clone(),
             })
         })
@@ -246,12 +244,11 @@ fn validate_peer(field: &str, peer: &TrafficRulePeer) -> Result<()> {
     }
 }
 
-async fn addresses(field: &str, peer: &TrafficRulePeer) -> Result<Vec<String>> {
+fn addresses(field: &str, peer: &TrafficRulePeer) -> Result<Vec<String>> {
     let name = peer.name.as_deref().unwrap_or_default();
     let resolved = match peer.kind {
         PeerKind::Workload => workload_address(name)?,
-        PeerKind::Network => provided::specs::<NetworkItem>()
-            .await
+        PeerKind::Network => provided::specs::<NetworkItem>()?
             .into_iter()
             .find(|n| n.name == name)
             .and_then(|n| n.subnet),
@@ -313,6 +310,7 @@ mod tests {
 
     use super::*;
     use crate::networks::tests::registered;
+    use crate::provided::refresh;
     use crate::provided::test_support::{ctx, in_db};
     use crate::service_instance::EndpointRow;
     use contract::testing::{FakeNetworks, iot};
@@ -400,6 +398,7 @@ mod tests {
                 name: "firewall",
                 ..FakeRules::default()
             });
+            refresh::<NetworkItem>().await;
             RULES.register("rule-tests", firewall.clone()).unwrap();
             workload("plex/main", "10.0.0.5");
             let rule = RuleItem::create(
