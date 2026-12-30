@@ -1171,9 +1171,14 @@ pub mod testing {
             );
         }
         bring_schema_current(&conn)?;
+        let after = migration_history(&conn)?;
+        let recorded_before: Vec<_> = after
+            .into_iter()
+            .filter(|(version, _, _)| before.iter().any(|(v, _, _)| v == version))
+            .collect();
         anyhow::ensure!(
-            migration_history(&conn)? == before,
-            "bringing the pre-split fixture current changed its migration history"
+            recorded_before == before,
+            "bringing the pre-split fixture current reapplied a recorded migration"
         );
         Ok(conn)
     }
