@@ -2298,6 +2298,7 @@ mod tests {
             let failures = FailureCache::new(std::time::Duration::from_mins(1));
             let now = std::time::Instant::now();
             assert_eq!(newest(&sources, &failures, now).await, "v1.0.0");
+            assert_eq!(hits(&gitea).await, 1);
             assert_eq!(hits(&github).await, 0);
         }
 
